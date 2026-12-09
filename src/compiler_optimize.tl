@@ -71455,14 +71455,16 @@
         [_ -1])]
     (if (< c 0)
       -1
-      (let
-        [c1 : i64
-          (if sw?
-            (bit-xor c 2)
-            c)]
+      (bit-xor
+        (if sw?
+          (bit-xor c 2)
+          c)
         (if neg?
-          (bit-xor c1 3)
-          c1)))))
+          3
+          0)))))
+
+(define (opt-sret-slot0) : OptSretSlot
+  (OptSretSlot 0 0 0 0))
 
 ;; root=-2 drops kind=5; root=-1 drops all; else drops overlapping [off, off+w) on root.
 (define (opt-sret-inv!
@@ -71477,13 +71479,16 @@
       (let
         [e : OptSretSlot (array-ref s.slots i)]
         [eo : i64 (shr e.tag 20)]
-        [ew : i64 (bit-and (shr e.tag 4) 15)]
         (when
           (if (= root -2)
             (!= (bit-and e.tag 15) 5)
             (or
               (and (>= root 0) (!= e.root root))
-              (and (>= off 0) (or (<= (+ eo ew) off) (>= eo (+ off w))))))
+              (and
+                (>= off 0)
+                (or
+                  (<= (+ eo (bit-and (shr e.tag 4) 15)) off)
+                  (>= eo (+ off w))))))
           (set! (array-ref s.slots d) e)
           (+= d 1)))
       (+= i 1))
@@ -71513,7 +71518,27 @@
             (= (bit-and (shr e.tag 4) 15) w))
           (return e)))
       (+= i 1))
-    (OptSretSlot 0 0 0 0)))
+    (opt-sret-slot0)))
+
+(define (opt-ind-blk [d : i64]) : i64
+  (- (bit-and d 1048575) 1))
+
+(define (opt-ind-r [ro : i64]) : i64
+  (- (bit-and ro 16777215) 1))
+
+(define (opt-ind-o [ro : i64]) : i64
+  (- (shr ro 24) 1))
+
+(define (opt-ind-dd [defs : (& OptIndDefs)] [v : i64]) : i64
+  (if (and (>= v 0) (< v defs.frame))
+    (array-ref defs.dd v)
+    0))
+
+(define (opt-ind-vk [defs : (& OptIndDefs)] [v : i64]) : i64
+  (shr (opt-ind-dd defs v) 44))
+
+(define (opt-ind-add1? [defs : (& OptIndDefs)] [v : i64] [t : i64]) : bool
+  (and (= (opt-ind-vk defs v) 4) (= (array-ref defs.va v) t)))
 
 (define (opt-ind-rv [defs : (& OptIndDefs)] [v : (& ir.CompilerIrValue)]) : i64
   (match v
@@ -71531,13 +71556,21 @@
     [(Var _)
       (let
         [r : i64 (opt-ind-rv defs v)]
-        (if (and (>= r 0) (= (shr (array-ref defs.dd r) 44) 2))
+        (if (= (opt-ind-vk defs r) 2)
           (Some (array-ref defs.va r))
           (None)))]
     [_ (None)]))
 
+(define (opt-ind-ro [defs : (& OptIndDefs)] [v : i64]) : i64
+  (if (>= v 0)
+    (array-ref defs.ro v)
+    0))
+
+(define (opt-ind-rov [defs : (& OptIndDefs)] [v : (& ir.CompilerIrValue)]) : i64
+  (opt-ind-ro defs (opt-ind-rv defs v)))
+
 (define (opt-ind-load-slot [defs : (& OptIndDefs)] [v : i64] [i64? : bool]) : i64
-  (if (and (>= v 0) (< v defs.frame) (= (shr (array-ref defs.dd v) 44) 7))
+  (if (= (opt-ind-vk defs v) 7)
     (let
       [x : i64 (array-ref defs.va v)]
       (if (and (>= x 0) (or (not i64?) (= (shr x 24) 8)))
@@ -71548,7 +71581,7 @@
 (define (opt-ind-def-instr [ctx : (& ctx OptCfgContext)] [d : i64]) : (&
     ctx
     ir.CompilerIrInstr)
-  (match (& (array-ref ctx.index.blocks (- (bit-and d 1048575) 1)))
+  (match (& (array-ref ctx.index.blocks (opt-ind-blk d)))
     [(Block _ ins)
       (ir.compiler-ir-instr-seq-borrow ins (bit-and (shr d 20) 16777215))]))
 
@@ -71567,60 +71600,15 @@
             [(Branch c t f)
               (let
                 [cv : i64 (opt-ind-rv defs c)]
-                (if (and (>= cv 0) (> (array-ref defs.dd cv) 0))
-                  (begin
-                    (set! out.root cv)
-                    (set! out.a t)
-                    (set! out.b f)
-                    true)
-                  false))]
+                (when
+                  (> (opt-ind-dd defs cv) 0)
+                  (set! out.root cv)
+                  (set! out.a t)
+                  (set! out.b f)
+                  (return true))
+                false)]
             [_ false])
           false))]))
-
-;; Match 2-input I64 Phi for packed `vh = (v | (hid<<24))` with labels {pl, ll}:
-;; out.tag=1 if pre-val is const (out.a=const, out.root=pre-var), out.b=back-var.
-(define (opt-ind-phi-pair
-  [defs : (& OptIndDefs)]
-  [ctx : (& OptCfgContext)]
-  [vh : i64]
-  [pl : i64]
-  [ll : i64]
-  [out : (&mut OptSretSlot)]) : bool
-  (let
-    [v : i64 (bit-and vh 16777215)]
-    [hid : i64 (shr vh 24)]
-    (when (or (< v 0) (>= v defs.frame)) (return false))
-    (let
-      [vd : i64 (array-ref defs.dd v)]
-      (when (or (<= vd 0) (!= (- (bit-and vd 1048575) 1) hid)) (return false))
-      (match (opt-ind-def-instr ctx vd)
-        [(Phi _ inp (I64))
-          (when (!= inp.len 2) (return false))
-          (let
-            [l0 : i64 (ir.compiler-ir-phi-input-seq-borrow inp 0).label]
-            [l1 : i64 (ir.compiler-ir-phi-input-seq-borrow inp 1).label]
-            [pi : i64
-              (cond
-                [(and (= l0 pl) (= l1 ll)) 0]
-                [(and (= l1 pl) (= l0 ll)) 1]
-                [else -1])]
-            (when (< pi 0) (return false))
-            (let
-              [pv : ir.CompilerIrValue
-                (ir.compiler-ir-phi-input-seq-ref inp pi).value]
-              [bv : ir.CompilerIrValue
-                (ir.compiler-ir-phi-input-seq-ref inp (- 1 pi)).value]
-              (set! out.root (opt-ind-rv defs (& pv)))
-              (set! out.b (opt-ind-rv defs (& bv)))
-              (match (opt-ind-rc defs (& pv))
-                [(Some c)
-                  (set! out.tag 1)
-                  (set! out.a c)]
-                [(None)
-                  (set! out.tag 0)
-                  (set! out.a 0)])
-              true))]
-        [_ false]))))
 
 (define (opt-ind-defs-build
   [func : (& ir.CompilerIrFunction)]
@@ -71683,18 +71671,16 @@
                                 [(I64 c)
                                   (set! vk 2)
                                   (set! av c)]
-                                [(Var s)
-                                  (when
-                                    (and (>= s 0) (< s frame))
-                                    (set! vk 1)
-                                    (set!
-                                      av
-                                      (if (= (shr (array-ref defs.dd s) 44) 1)
-                                        (array-ref defs.va s)
-                                        s))
-                                    (set!
-                                      (array-ref defs.ro d)
-                                      (array-ref defs.ro s)))]
+                                [(Var _)
+                                  (let
+                                    [r : i64 (opt-ind-rv (& defs) src)]
+                                    (when
+                                      (>= r 0)
+                                      (set! vk 1)
+                                      (set! av r)
+                                      (set!
+                                        (array-ref defs.ro d)
+                                        (array-ref defs.ro r))))]
                                 [_ (when (opt-sret-zero? src) (set! vk 10))])]
                             [(Cast _ src (I64) (U64))
                               (let
@@ -71703,13 +71689,9 @@
                             [(or (Cast _ src _ _) (Bitcast _ src _ _))
                               (if (opt-sret-zero? src)
                                 (set! vk 10)
-                                (let
-                                  [r : i64 (opt-ind-rv (& defs) src)]
-                                  (when
-                                    (>= r 0)
-                                    (set!
-                                      (array-ref defs.ro d)
-                                      (array-ref defs.ro r)))))]
+                                (set!
+                                  (array-ref defs.ro d)
+                                  (opt-ind-rov (& defs) src)))]
                             [(Gep _ (Var bv) idx ety)
                               (when
                                 (and (>= bv 0) (< bv frame))
@@ -71717,19 +71699,17 @@
                                   [bro : i64 (array-ref defs.ro bv)]
                                   (if (> bro 0)
                                     (let
-                                      [bo : i64 (- (shr bro 24) 1)]
+                                      [bo : i64 (opt-ind-o bro)]
                                       [es : i64 (opt-sret-sz ety)]
-                                      [no : i64 0]
-                                      (when
-                                        (and (>= bo 0) (> es 0))
-                                        (match (opt-ind-rc (& defs) idx)
-                                          [(Some ci)
-                                            (let
-                                              [off : i64 (+ bo (* ci es))]
-                                              (when
-                                                (>= off 0)
-                                                (set! no (+ off 1))))]
-                                          [(None) unit]))
+                                      [no : i64
+                                        (if (and (>= bo 0) (> es 0))
+                                          (match (opt-ind-rc (& defs) idx)
+                                            [(Some ci)
+                                              (if (>= (+ bo (* ci es)) 0)
+                                                (+ (+ bo (* ci es)) 1)
+                                                0)]
+                                            [(None) 0])
+                                          0)]
                                       (set!
                                         (array-ref defs.ro d)
                                         (bit-or
@@ -71744,8 +71724,8 @@
                                         (set! av -1))))))]
                             [(BinOp _ op l r (I64))
                               (let
-                                [c : i64 0]
                                 [x : i64 -1]
+                                [c : i64 0]
                                 (match (opt-ind-rc (& defs) r)
                                   [(Some v)
                                     (set! c v)
@@ -71771,14 +71751,12 @@
                               (let
                                 [r : i64 (opt-ind-rv (& defs) ptr)]
                                 [w : i64 (opt-sret-sz ty)]
-                                [rro : i64
-                                  (if (>= r 0)
-                                    (array-ref defs.ro r)
-                                    0)]
                                 (set! vk 7)
                                 (set!
                                   av
-                                  (if (and (> w 0) (> rro 0) (> (shr rro 24) 0))
+                                  (if (and
+                                    (> w 0)
+                                    (> (shr (opt-ind-ro (& defs) r) 24) 0))
                                     (bit-or r (shl w 24))
                                     -1)))]
                             [(Call _ c _ _)
@@ -71804,7 +71782,6 @@
   (let
     [rw : ir.CompilerIrInstrRewrite (ir.compiler-ir-instr-rewrite-new)]
     [i : i64 0]
-    [r1 : i64 (+ root 1)]
     (ir.compiler-ir-instr-rewrite-begin! (&mut rw) ins)
     (while (< i rw.uses.len)
       (let
@@ -71815,7 +71792,7 @@
               (and
                 (>= v 0)
                 (< v defs.frame)
-                (= (bit-and (array-ref defs.ro v) 16777215) r1))
+                (= (opt-ind-r (array-ref defs.ro v)) root))
               (return true))]
           [_ unit]))
       (+= i 1))
@@ -71827,7 +71804,8 @@
   [cv : i64]
   [x : i64]
   [neg? : bool]
-  [out : (&mut OptSretSlot)]) : bool
+  [out : (&mut OptSretSlot)])
+  (:cold) : bool
   (match (opt-ind-def-instr ctx (array-ref defs.dd cv))
     [(BinOp _ op l r (I64))
       (let
@@ -71841,12 +71819,8 @@
             [(Some c)
               (let
                 [e : i64 (opt-sret-cmp op sw? neg?)]
-                (if (>= e 0)
-                  (begin
-                    (set! out.a e)
-                    (set! out.b c)
-                    true)
-                  false))]
+                (when (>= e 0) (set! out.a e) (set! out.b c) (return true))
+                false)]
             [(None) false])
           false))]
     [_ false]))
@@ -71855,15 +71829,15 @@
   [defs : (& OptIndDefs)]
   [ctx : (& OptCfgContext)]
   [var : i64]
-  [out : (&mut OptSretSlot)]) : bool
-  (when (or (< var 0) (>= var defs.frame)) (return false))
+  [out : (&mut OptSretSlot)])
+  (:cold) : bool
   (let
-    [vd : i64 (array-ref defs.dd var)]
+    [vd : i64 (opt-ind-dd defs var)]
     (when (<= vd 0) (return false))
     (let
-      [db : i64 (- (bit-and vd 1048575) 1)]
+      [db : i64 (opt-ind-blk vd)]
       [idom : i64 (array-ref ctx.doms.idom db)]
-      [br : OptSretSlot (OptSretSlot 0 0 0 0)]
+      [br : OptSretSlot (opt-sret-slot0)]
       (when
         (or
           (< idom 0)
@@ -71909,7 +71883,7 @@
                   blbl
                   lx)]
               [ct? : bool (and (= ec br.a) (= ex br.b))]
-              [r : OptSretSlot (OptSretSlot 0 0 0 0)]
+              [r : OptSretSlot (opt-sret-slot0)]
               (when
                 (and
                   (>= xv 0)
@@ -71935,8 +71909,8 @@
     [hub? : bool (< ub 0)]
     [cur : i64 b]
     [h : i64 0]
-    [br : OptSretSlot (OptSretSlot 0 0 0 0)]
-    [r : OptSretSlot (OptSretSlot 0 0 0 0)]
+    [br : OptSretSlot (opt-sret-slot0)]
+    [r : OptSretSlot (opt-sret-slot0)]
     (while (and (< h 8) (not (and hlb? hub?)))
       (let
         [p : i64 (array-ref ctx.doms.idom cur)]
@@ -71964,12 +71938,13 @@
   [v : (& ir.CompilerIrValue)]
   [sm? : bool]
   [fl : i64]
-  [out : (&mut OptSretSlot)]) : bool
+  [out : (&mut OptSretSlot)])
+  (:cold) : bool
   (let
     [k : i64 0]
     [a : i64 0]
     [b : i64 0]
-    [mp : OptSretSlot (OptSretSlot 0 0 0 0)]
+    [mp : OptSretSlot (opt-sret-slot0)]
     (match (opt-ind-rc defs v)
       [(Some c)
         (set! k 1)
@@ -72024,19 +71999,19 @@
   [out : (&mut OptSretSlot)]) : bool
   (match (opt-ind-rc defs v)
     [(Some c)
-      (if (>= c 0)
-        (begin
-          (set! out.tag 4352)
-          (set! out.a c)
-          (set! out.b 0)
-          true)
-        false)]
+      (when
+        (>= c 0)
+        (set! out.tag 4352)
+        (set! out.a c)
+        (set! out.b 0)
+        (return true))
+      false]
     [(None)
       (let
         [id : i64 (opt-ind-rv defs v)]
         (when (< id 0) (return false))
         (let
-          [mul? : bool (= (shr (array-ref defs.dd id) 44) 5)]
+          [mul? : bool (= (opt-ind-vk defs id) 5)]
           [va : i64
             (if mul?
               (array-ref defs.va id)
@@ -72049,26 +72024,30 @@
             (if mul?
               (shr va 24)
               1)]
-          [ub : i64
-            (if mul?
-              (/ 9223372036854775807 sc)
-              -1)]
-          (if (and
-            (opt-sret-val-scalar
-              defs
-              ctx
-              (& (ir.CompilerIrValue.Var mv))
-              sm?
-              -1
-              out)
-            (or
-              (not sm?)
-              (and (not mul?) (= out.tag 3))
-              (opt-sret-dom-range? defs ctx b mv 0 ub)))
-            (begin
-              (set! out.tag (bit-or (shl out.tag 8) (shl sc 12)))
-              true)
-            false)))]))
+          (when
+            (and
+              (opt-sret-val-scalar
+                defs
+                ctx
+                (& (ir.CompilerIrValue.Var mv))
+                sm?
+                -1
+                out)
+              (or
+                (not sm?)
+                (and (not mul?) (= out.tag 3))
+                (opt-sret-dom-range?
+                  defs
+                  ctx
+                  b
+                  mv
+                  0
+                  (if mul?
+                    (/ 9223372036854775807 sc)
+                    -1))))
+            (set! out.tag (bit-or (shl out.tag 8) (shl sc 12)))
+            (return true))
+          false))]))
 
 (define (opt-sret-apply-call!
   [defs : (& OptIndDefs)]
@@ -72076,100 +72055,85 @@
   [ent : (& OptSretInitFunc)]
   [args : (& ir.CompilerIrCallArgs)]
   [st : (&mut OptSretState)]
-  [mode : i64]) : bool
+  [dom? : bool]
+  [troot : i64]) : bool
   (let
-    [sm? : bool (< mode 0)]
-    [dom? : bool
-      (if sm?
-        (= mode -1)
-        (!= (bit-and mode 1) 0))]
-    [troot : i64
-      (if sm?
-        -1
-        (shr mode 1))]
-    [sid : i64
+    [sm? : bool (< troot 0)]
+    [sro : i64
       (match (opt-call-memory-arg-at args ent.sret-param-index)
-        [(Some sv) (opt-ind-rv defs (& sv))]
-        [(No) -1])]
-    (when (< sid 0) (return false))
+        [(Some sv) (opt-ind-rov defs (& sv))]
+        [(No) 0])]
+    [sr : i64 (opt-ind-r sro)]
+    [so : i64 (opt-ind-o sro)]
+    (when (or (< sr 0) (< so 0)) (return false))
     (let
-      [sro : i64 (array-ref defs.ro sid)]
-      [sr : i64 (- (bit-and sro 16777215) 1)]
-      [so : i64 (- (shr sro 24) 1)]
-      (when (or (< sr 0) (< so 0)) (return false))
-      (let
-        [ac : i64 (ir.compiler-ir-call-args-count args)]
-        [ai : i64 0]
-        (while (< ai ac)
-          (when
-            (!= ai ent.sret-param-index)
-            (match (opt-call-memory-arg-at args ai)
-              [(Some av)
-                (let
-                  [aid : i64 (opt-ind-rv defs (& av))]
-                  (when
-                    (>= aid 0)
-                    (let
-                      [ar : i64
-                        (- (bit-and (array-ref defs.ro aid) 16777215) 1)]
-                      (when
-                        (or
-                          (and sm? (>= ar 0))
-                          (and (not sm?) (or (= ar troot) (= ar sr))))
-                        (return false)))))]
-              [(No) unit]))
-          (+= ai 1)))
-      (opt-sret-inv! st sr so ent.sret-bytes)
-      (when
-        dom?
-        (let
-          [fi : i64 0]
-          [sf : OptSretSlot (OptSretSlot 0 0 0 0)]
-          (while (< fi ent.field-count)
-            (let
-              [fe : OptSretSlot (array-ref ent.fields fi)]
-              [k : i64 (bit-and fe.tag 15)]
-              [off : i64 (+ so (shr fe.tag 20))]
-              [sk : i64
-                (if (= k 5)
-                  (bit-and (shr fe.tag 8) 15)
-                  k)]
-              (if (= sk 1)
-                (opt-sret-put!
-                  st
-                  (OptSretSlot
-                    sr
-                    (bit-or (bit-and fe.tag 1048575) (shl off 20))
-                    fe.a
-                    fe.b))
+      [ac : i64 (ir.compiler-ir-call-args-count args)]
+      [ai : i64 0]
+      (while (< ai ac)
+        (when
+          (!= ai ent.sret-param-index)
+          (match (opt-call-memory-arg-at args ai)
+            [(Some av)
+              (let
+                [ar : i64 (opt-ind-r (opt-ind-rov defs (& av)))]
                 (when
-                  (or (= sk 2) (= sk 3))
-                  (match (opt-call-memory-arg-at args fe.a)
-                    [(Some av)
-                      (when
-                        (opt-sret-val-scalar
-                          defs
-                          ctx
-                          (& av)
-                          sm?
-                          (if (= sk 3)
-                            fe.b
-                            -1)
-                          (&mut sf))
-                        (opt-sret-put!
-                          st
-                          (OptSretSlot
-                            sr
-                            (bit-or
-                              (if (= k 5)
-                                (bit-or (bit-and fe.tag 1044735) (shl sf.tag 8))
-                                (bit-or sf.tag (bit-and fe.tag 240)))
-                              (shl off 20))
-                            sf.a
-                            sf.b)))]
-                    [(No) unit]))))
-            (+= fi 1))))
-      true)))
+                  (or
+                    (and sm? (>= ar 0))
+                    (and (not sm?) (or (= ar troot) (= ar sr))))
+                  (return false)))]
+            [(No) unit]))
+        (+= ai 1)))
+    (opt-sret-inv! st sr so ent.sret-bytes)
+    (when
+      dom?
+      (let
+        [fi : i64 0]
+        [sf : OptSretSlot (opt-sret-slot0)]
+        (while (< fi ent.field-count)
+          (let
+            [fe : OptSretSlot (array-ref ent.fields fi)]
+            [k : i64 (bit-and fe.tag 15)]
+            [off : i64 (+ so (shr fe.tag 20))]
+            [sk : i64
+              (if (= k 5)
+                (bit-and (shr fe.tag 8) 15)
+                k)]
+            (if (= sk 1)
+              (opt-sret-put!
+                st
+                (OptSretSlot
+                  sr
+                  (bit-or (bit-and fe.tag 1048575) (shl off 20))
+                  fe.a
+                  fe.b))
+              (when
+                (or (= sk 2) (= sk 3))
+                (match (opt-call-memory-arg-at args fe.a)
+                  [(Some av)
+                    (when
+                      (opt-sret-val-scalar
+                        defs
+                        ctx
+                        (& av)
+                        sm?
+                        (if (= sk 3)
+                          fe.b
+                          -1)
+                        (&mut sf))
+                      (opt-sret-put!
+                        st
+                        (OptSretSlot
+                          sr
+                          (bit-or
+                            (if (= k 5)
+                              (bit-or (bit-and fe.tag 1044735) (shl sf.tag 8))
+                              (bit-or sf.tag (bit-and fe.tag 240)))
+                            (shl off 20))
+                          sf.a
+                          sf.b)))]
+                  [(No) unit]))))
+          (+= fi 1))))
+    true))
 
 (define (opt-ind-collect-path
   [ctx : (& OptCfgContext)]
@@ -72240,11 +72204,10 @@
     [sb : i64 -1]
     [st : OptSretState (OptSretState false (__tl_make-array OptSretSlot 32) 0)]
     (if sm?
-      (let
-        [ri : i64 0]
-        [rcnt : i64 0]
-        (when
-          (and (> bc 0) (<= bc 64) (>= defs.sret-root 0))
+      (when
+        (and (> bc 0) (<= bc 64) (>= defs.sret-root 0))
+        (let
+          [ri : i64 0]
           (while (< ri ctx.index.reach-count)
             (let
               [u : i64 (array-ref ctx.index.rpo ri)]
@@ -72258,32 +72221,29 @@
                         (match (ir.compiler-ir-instr-seq-borrow ins (- n 1))
                           [(Return _) true]
                           [_ false]))
-                      (set! stop-b u)
-                      (+= rcnt 1)))]))
+                      (when (>= stop-b 0) (return st))
+                      (set! stop-b u)))]))
             (+= ri 1))
-          (when (= rcnt 1) (set! sb 0))))
+          (when (>= stop-b 0) (set! sb 0))))
       (set!
         sb
-        (if (and (>= troot 0) (= troot defs.sret-root))
+        (if (= troot defs.sret-root)
           0
-          (-
-            (bit-and
-              (array-ref
-                defs.dd
-                (if (>= troot 0)
-                  troot
-                  hvar))
-              1048575)
-            1))))
+          (opt-ind-blk
+            (array-ref
+              defs.dd
+              (if (>= troot 0)
+                troot
+                hvar))))))
     (when
       (and (>= sb 0) (opt-ind-collect-path ctx stop-b sb (&mut vis)))
       (let
         [hv : i64 -1]
         [hz? : bool false]
-        [hsz : OptSretSlot (OptSretSlot 0 0 0 0)]
+        [hsz : OptSretSlot (opt-sret-slot0)]
         [aborted? : bool false]
         [ri : i64 0]
-        [tmp : OptSretSlot (OptSretSlot 0 0 0 0)]
+        [tmp : OptSretSlot (opt-sret-slot0)]
         (while (and (< ri ctx.index.reach-count) (not aborted?))
           (let
             [b : i64 (array-ref ctx.index.rpo ri)]
@@ -72305,70 +72265,51 @@
                               (let
                                 [pv : i64 (opt-ind-rv defs ptr)]
                                 [w : i64 (opt-sret-sz ty)]
-                                [pro : i64
-                                  (if (>= pv 0)
-                                    (array-ref defs.ro pv)
-                                    0)]
-                                [proot : i64 (- (bit-and pro 16777215) 1)]
-                                [poff : i64 (- (shr pro 24) 1)]
+                                [pro : i64 (opt-ind-ro defs pv)]
+                                [pr : i64 (opt-ind-r pro)]
+                                [po : i64 (opt-ind-o pro)]
                                 (cond
-                                  [(and (>= proot 0) (>= poff 0) (> w 0))
-                                    (opt-sret-inv! (&mut st) proot poff w)
+                                  [(and (>= pr 0) (>= po 0) (> w 0))
+                                    (opt-sret-inv! (&mut st) pr po w)
                                     (when
-                                      dom?
-                                      (let
-                                        [ok? : bool
-                                          (if (and
-                                            (>= hv 0)
-                                            (= (opt-ind-rv defs val) hv))
-                                            (begin
-                                              (set! tmp.tag 4)
-                                              (set! tmp.a 0)
-                                              (set! tmp.b 0)
-                                              true)
-                                            (opt-sret-val-scalar
-                                              defs
-                                              ctx
-                                              val
-                                              sm?
-                                              -1
-                                              (&mut tmp)))]
-                                        (when
-                                          ok?
-                                          (opt-sret-put!
-                                            (&mut st)
-                                            (OptSretSlot
-                                              proot
-                                              (bit-or
-                                                tmp.tag
-                                                (bit-or (shl w 4) (shl poff 20)))
-                                              tmp.a
-                                              tmp.b)))))]
-                                  [(and (>= hv 0) (= pv hv))
-                                    (set! hv -1)
-                                    (set! hz? false)
-                                    (when
-                                      (>= troot 0)
-                                      (opt-sret-inv! (&mut st) -2 0 0))]
+                                      (and
+                                        dom?
+                                        (if (and
+                                          (>= hv 0)
+                                          (= (opt-ind-rv defs val) hv))
+                                          (begin
+                                            (set! tmp.tag 4)
+                                            (set! tmp.a 0)
+                                            (set! tmp.b 0)
+                                            true)
+                                          (opt-sret-val-scalar
+                                            defs
+                                            ctx
+                                            val
+                                            sm?
+                                            -1
+                                            (&mut tmp))))
+                                      (opt-sret-put!
+                                        (&mut st)
+                                        (OptSretSlot
+                                          pr
+                                          (bit-or
+                                            tmp.tag
+                                            (bit-or (shl w 4) (shl po 20)))
+                                          tmp.a
+                                          tmp.b)))]
+                                  [(and (>= hv 0) (= pv hv)) (set! clob? true)]
                                   [else
                                     (set! chk? true)
                                     (set! clob? true)]))]
                             [(CopyBytes dp sp nb)
                               (let
-                                [dv : i64 (opt-ind-rv defs dp)]
-                                [sv : i64 (opt-ind-rv defs sp)]
-                                [dro : i64
-                                  (if (>= dv 0)
-                                    (array-ref defs.ro dv)
-                                    0)]
-                                [sro : i64
-                                  (if (>= sv 0)
-                                    (array-ref defs.ro sv)
-                                    0)]
-                                [dr : i64 (- (bit-and dro 16777215) 1)]
-                                [do : i64 (- (shr dro 24) 1)]
-                                [sr : i64 (- (bit-and sro 16777215) 1)]
-                                [so : i64 (- (shr sro 24) 1)]
+                                [dro : i64 (opt-ind-rov defs dp)]
+                                [sro : i64 (opt-ind-rov defs sp)]
+                                [dr : i64 (opt-ind-r dro)]
+                                [do : i64 (opt-ind-o dro)]
+                                [sr : i64 (opt-ind-r sro)]
+                                [so : i64 (opt-ind-o sro)]
                                 (if (and
                                   (>= dr 0)
                                   (>= do 0)
@@ -72386,13 +72327,15 @@
                                             [e : OptSretSlot
                                               (array-ref st.slots ci)]
                                             [eo : i64 (shr e.tag 20)]
-                                            [ew : i64
-                                              (bit-and (shr e.tag 4) 15)]
                                             (when
                                               (and
                                                 (= e.root sr)
                                                 (>= eo so)
-                                                (<= (+ eo ew) (+ so nb)))
+                                                (<=
+                                                  (+
+                                                    eo
+                                                    (bit-and (shr e.tag 4) 15))
+                                                  (+ so nb)))
                                               (opt-sret-put!
                                                 (&mut st)
                                                 (OptSretSlot
@@ -72433,35 +72376,35 @@
                                             (set! hz? (= bi 2)))]
                                         [(No) unit]))]
                                   [(= bi 3)
-                                    (let
-                                      [pv : i64
+                                    (if (and
+                                      (>= hv 0)
+                                      (=
                                         (match (opt-call-memory-arg-at args 0)
                                           [(Some p0) (opt-ind-rv defs (& p0))]
-                                          [(No) -1])]
-                                      (if (and (>= hv 0) (= pv hv))
-                                        (when
-                                          dom?
-                                          (match (opt-call-memory-arg-at args 1)
-                                            [(Some nv)
-                                              (let
-                                                [nvid : i64
-                                                  (opt-ind-rv defs (& nv))]
-                                                (when
-                                                  (or
-                                                    (and
-                                                      (>= nvid 0)
-                                                      (= nvid hsz.root))
-                                                    (and
-                                                      (= hsz.tag 4352)
-                                                      (match (opt-ind-rc
-                                                        defs
-                                                        (& nv))
-                                                        [(Some nc)
-                                                          (>= nc hsz.a)]
-                                                        [_ false])))
-                                                  (set! hz? true)))]
-                                            [(No) unit]))
-                                        (set! clob? true)))]
+                                          [(No) -1])
+                                        hv))
+                                      (when
+                                        dom?
+                                        (match (opt-call-memory-arg-at args 1)
+                                          [(Some nv)
+                                            (let
+                                              [nvid : i64
+                                                (opt-ind-rv defs (& nv))]
+                                              (when
+                                                (or
+                                                  (and
+                                                    (>= nvid 0)
+                                                    (= nvid hsz.root))
+                                                  (and
+                                                    (= hsz.tag 4352)
+                                                    (match (opt-ind-rc
+                                                      defs
+                                                      (& nv))
+                                                      [(Some nc) (>= nc hsz.a)]
+                                                      [_ false])))
+                                                (set! hz? true)))]
+                                          [(No) unit]))
+                                      (set! clob? true))]
                                   [(= bi 4) unit]
                                   [else
                                     (let
@@ -72481,15 +72424,10 @@
                                                 (array-ref summary.entries idx))
                                               args
                                               (&mut st)
+                                              dom?
                                               (if sm?
-                                                (if dom?
-                                                  -1
-                                                  -2)
-                                                (bit-or
-                                                  (shl troot 1)
-                                                  (if dom?
-                                                    1
-                                                    0))))))
+                                                -1
+                                                troot))))
                                         (set! chk? true)
                                         (when
                                           (or
@@ -72578,8 +72516,9 @@
   (cond
     [(or (< ilen 0) (< cl.ii 0) (= ck 0)) false]
     [cl.bc?
-      (if (or (<= cl.bv cl.ii) (> (- cl.bv cl.ii) (- 9223372036854775807 ilen)))
-        false
+      (and
+        (> cl.bv cl.ii)
+        (<= (- cl.bv cl.ii) (- 9223372036854775807 ilen))
         (let
           [need : i64 (+ ilen (- cl.bv cl.ii))]
           (or
@@ -72590,7 +72529,7 @@
       (or
         (= cv cl.bv)
         (let
-          [mp : OptSretSlot (OptSretSlot 0 0 0 0)]
+          [mp : OptSretSlot (opt-sret-slot0)]
           (and
             (opt-sret-max-phi defs ctx cv (&mut mp))
             (>= mp.b 0)
@@ -72632,7 +72571,7 @@
         [body-id : i64 -1]
         [exit-id : i64 -1]
         [st? : bool false]
-        [br : OptSretSlot (OptSretSlot 0 0 0 0)]
+        [br : OptSretSlot (opt-sret-slot0)]
         [pass : i64 0]
         (while (and (< pass 2) (< cv 0))
           (let
@@ -72652,14 +72591,16 @@
                   (and (>= tid 0) (>= fid 0))
                   (let
                     [tm? : bool (array-ref cl.members tid)]
-                    [fm? : bool (array-ref cl.members fid)]
                     (when
                       (and
-                        (!= tm? fm?)
+                        (!= tm? (array-ref cl.members fid))
                         (or
                           (not r?)
-                          (and tm? (= tid hid))
-                          (and fm? (= fid hid))))
+                          (=
+                            (if tm?
+                              tid
+                              fid)
+                            hid)))
                       (set! rot? (or r? (= lid hid)))
                       (set! st? tm?)
                       (set!
@@ -72678,11 +72619,10 @@
           (+= pass 1))
         (when (< cv 0) (return false))
         (let
-          [cd : i64 (array-ref defs.dd cv)]
           [iv : i64 -1]
           [bc? : bool false]
           [bv : i64 -1]
-          (match (opt-ind-def-instr ctx cd)
+          (match (opt-ind-def-instr ctx (array-ref defs.dd cv))
             [(BinOp _ op l r (I64))
               (let
                 [e0 : i64 (opt-sret-cmp op false (not st?))]
@@ -72723,65 +72663,75 @@
                     [bd : i64 (array-ref defs.dd bv)]
                     (and
                       (>= bd 0)
-                      (or
-                        (= bd 0)
-                        (array-ref cl.members (- (bit-and bd 1048575) 1))))))))
+                      (or (= bd 0) (array-ref cl.members (opt-ind-blk bd))))))))
             (return false))
           (let
             [pl : i64 (array-ref ctx.index.labels pre-id)]
             [ll : i64 (array-ref ctx.index.labels lid)]
-            [pp : OptSretSlot (OptSretSlot 0 0 0 0)]
             (match (& (array-ref ctx.index.blocks hid))
               [(Block _ hins)
                 (let
                   [hn : i64 (ir.compiler-ir-instr-seq-count hins)]
                   [hi : i64 0]
                   (while (< hi hn)
-                    (let
-                      [iphi : i64
-                        (ir.compiler-ir-instr-dst
-                          (ir.compiler-ir-instr-seq-borrow hins hi))]
-                      (when
-                        (and
-                          (>= iphi 0)
-                          (opt-ind-phi-pair
-                            defs
-                            ctx
-                            (bit-or iphi (shl hid 24))
-                            pl
-                            ll
-                            (&mut pp))
-                          (= pp.tag 1)
-                          (>= pp.a 0)
-                          (>= pp.b 0)
-                          (= (shr (array-ref defs.dd pp.b) 44) 4)
-                          (= (array-ref defs.va pp.b) iphi)
-                          (or
-                            (and (not rot?) (= iv iphi))
-                            (and
-                              rot?
-                              (= iv pp.b)
-                              (if bc?
-                                (< pp.a bv)
-                                (opt-sret-dom-range?
-                                  defs
-                                  ctx
-                                  pre-id
-                                  bv
-                                  (+ pp.a 1)
-                                  -1)))))
-                        (set! cl.rot? rot?)
-                        (set! cl.hid hid)
-                        (set! cl.body body-id)
-                        (set! cl.lid lid)
-                        (set! cl.pre pre-id)
-                        (set! cl.exit exit-id)
-                        (set! cl.iphi iphi)
-                        (set! cl.inext pp.b)
-                        (set! cl.ii pp.a)
-                        (set! cl.bc? bc?)
-                        (set! cl.bv bv)
-                        (return true)))
+                    (match (ir.compiler-ir-instr-seq-borrow hins hi)
+                      [(Phi iphi inp (I64))
+                        (when
+                          (= inp.len 2)
+                          (let
+                            [l0 : i64
+                              (ir.compiler-ir-phi-input-seq-borrow inp 0).label]
+                            [l1 : i64
+                              (ir.compiler-ir-phi-input-seq-borrow inp 1).label]
+                            [pi : i64
+                              (cond
+                                [(and (= l0 pl) (= l1 ll)) 0]
+                                [(and (= l1 pl) (= l0 ll)) 1]
+                                [else -1])]
+                            (when
+                              (>= pi 0)
+                              (let
+                                [pv : ir.CompilerIrValue
+                                  (ir.compiler-ir-phi-input-seq-ref inp pi).value]
+                                [bv0 : ir.CompilerIrValue
+                                  (ir.compiler-ir-phi-input-seq-ref
+                                    inp
+                                    (- 1 pi)).value]
+                                [inext : i64 (opt-ind-rv defs (& bv0))]
+                                (match (opt-ind-rc defs (& pv))
+                                  [(Some ii)
+                                    (when
+                                      (and
+                                        (>= ii 0)
+                                        (opt-ind-add1? defs inext iphi)
+                                        (or
+                                          (and (not rot?) (= iv iphi))
+                                          (and
+                                            rot?
+                                            (= iv inext)
+                                            (if bc?
+                                              (< ii bv)
+                                              (opt-sret-dom-range?
+                                                defs
+                                                ctx
+                                                pre-id
+                                                bv
+                                                (+ ii 1)
+                                                -1)))))
+                                      (set! cl.rot? rot?)
+                                      (set! cl.hid hid)
+                                      (set! cl.body body-id)
+                                      (set! cl.lid lid)
+                                      (set! cl.pre pre-id)
+                                      (set! cl.exit exit-id)
+                                      (set! cl.iphi iphi)
+                                      (set! cl.inext inext)
+                                      (set! cl.ii ii)
+                                      (set! cl.bc? bc?)
+                                      (set! cl.bv bv)
+                                      (return true))]
+                                  [(None) unit])))))]
+                      [_ unit])
                     (+= hi 1))
                   false)])))))))
 
@@ -72824,57 +72774,6 @@
           (+= e 1))))
     (and (array-ref fast br-b) (array-ref fast fid) (not (array-ref fast sid)))))
 
-(define (opt-ind-fast-phi?
-  [defs : (& OptIndDefs)]
-  [ctx : (& OptCfgContext)]
-  [fast : (& (__tl_dyn-array bool))]
-  [v : i64]
-  [target : i64]
-  [add1? : bool]) : bool
-  (when (or (< v 0) (>= v defs.frame)) (return false))
-  (let
-    [d : i64 (array-ref defs.dd v)]
-    (when
-      (if add1?
-        (and (= (shr d 44) 4) (= (array-ref defs.va v) target))
-        (= v target))
-      (return true))
-    (when (<= d 0) (return false))
-    (let
-      [db : i64 (- (bit-and d 1048575) 1)]
-      (when (not (array-ref fast db)) (return false))
-      (match (opt-ind-def-instr ctx d)
-        [(Phi _ inp (I64))
-          (let
-            [any? : bool false]
-            [k : i64 0]
-            (while (< k inp.len)
-              (let
-                [pid : i64
-                  (opt-loop-promote-block-id
-                    ctx
-                    (ir.compiler-ir-phi-input-seq-borrow inp k).label)]
-                (when
-                  (and (>= pid 0) (array-ref fast pid))
-                  (let
-                    [kv : ir.CompilerIrValue
-                      (ir.compiler-ir-phi-input-seq-ref inp k).value]
-                    [rv : i64 (opt-ind-rv defs (& kv))]
-                    (set! any? true)
-                    (when
-                      (or
-                        (< rv 0)
-                        (not
-                          (if add1?
-                            (and
-                              (= (shr (array-ref defs.dd rv) 44) 4)
-                              (= (array-ref defs.va rv) target))
-                            (= rv target))))
-                      (return false)))))
-              (+= k 1))
-            any?)]
-        [_ false]))))
-
 (define (opt-ind-prove-form1
   [defs : (& OptIndDefs)]
   [ctx : (& OptCfgContext)]
@@ -72885,211 +72784,119 @@
   [lv : i64]
   [cv : i64]) : bool
   (let
-    [lpv : i64 (opt-ind-load-slot defs lv true)]
-    [cpv : i64 (opt-ind-load-slot defs cv true)]
-    (when (or (< lpv 0) (< cpv 0)) (return false))
-    (let
-      [lro : i64 (array-ref defs.ro lpv)]
-      [cro : i64 (array-ref defs.ro cpv)]
-      [root : i64 (- (bit-and lro 16777215) 1)]
-      [loff : i64 (- (shr lro 24) 1)]
-      [coff : i64 (- (shr cro 24) 1)]
-      [rd : i64 (array-ref defs.dd root)]
-      (when
-        (or
-          (!= (- (bit-and cro 16777215) 1) root)
-          (= coff loff)
+    [lro : i64 (opt-ind-ro defs (opt-ind-load-slot defs lv true))]
+    [cro : i64 (opt-ind-ro defs (opt-ind-load-slot defs cv true))]
+    [root : i64 (opt-ind-r lro)]
+    [loff : i64 (opt-ind-o lro)]
+    [coff : i64 (opt-ind-o cro)]
+    (when
+      (or
+        (< root 0)
+        (!= (opt-ind-r cro) root)
+        (= coff loff)
+        (let
+          [rd : i64 (array-ref defs.dd root)]
           (and
             (!= root defs.sret-root)
             (> rd 0)
-            (array-ref cl.members (- (bit-and rd 1048575) 1))))
-        (return false))
+            (array-ref cl.members (opt-ind-blk rd)))))
+      (return false))
+    (let
+      [pre : OptSretState (opt-sret-run-dag defs ctx sret-init dc cl.pre root)]
+      (when (not pre.ok?) (return false))
       (let
-        [pre : OptSretState
-          (opt-sret-run-dag defs ctx sret-init dc cl.pre root)]
-        (when (not pre.ok?) (return false))
+        [lf : OptSretSlot (opt-sret-find (& pre) root loff 8)]
+        [cf : OptSretSlot (opt-sret-find (& pre) root coff 8)]
+        (when
+          (or
+            (!= (bit-and lf.tag 15) 1)
+            (not
+              (opt-ind-cap-covers?
+                defs
+                ctx
+                lf.a
+                cl
+                (bit-and cf.tag 15)
+                cf.a
+                cf.b)))
+          (return false))
         (let
-          [lf : OptSretSlot (opt-sret-find (& pre) root loff 8)]
-          [cf : OptSretSlot (opt-sret-find (& pre) root coff 8)]
-          (when
-            (or
-              (!= (bit-and lf.tag 15) 1)
-              (not
-                (opt-ind-cap-covers?
-                  defs
-                  ctx
-                  lf.a
-                  cl
-                  (bit-and cf.tag 15)
-                  cf.a
-                  cf.b)))
-            (return false))
-          (let
-            [bc : i64 (array-length ctx.index.blocks)]
-            [linc : i64 0]
-            [b : i64 0]
-            (while (< b bc)
-              (when
-                (array-ref fast b)
-                (match (& (array-ref ctx.index.blocks b))
-                  [(Block _ ins)
-                    (let
-                      [n : i64 (ir.compiler-ir-instr-seq-count ins)]
-                      [p : i64 0]
-                      (while (< p n)
-                        (match (ir.compiler-ir-instr-seq-borrow ins p)
-                          [(or (StorePtr ptr val ty) (StoreOwned ptr val ty))
-                            (let
-                              [pv : i64 (opt-ind-rv defs ptr)]
-                              [pro : i64
-                                (if (>= pv 0)
-                                  (array-ref defs.ro pv)
-                                  0)]
-                              [pr : i64 (- (bit-and pro 16777215) 1)]
-                              (cond
-                                [(= pr root)
-                                  (let
-                                    [vv : i64 (opt-ind-rv defs val)]
-                                    (when
-                                      (or
-                                        (!= (- (shr pro 24) 1) loff)
-                                        (!= (opt-sret-sz ty) 8)
-                                        (not
-                                          (or
-                                            (and
-                                              (>= vv 0)
-                                              (=
-                                                (shr (array-ref defs.dd vv) 44)
-                                                4)
-                                              (= (array-ref defs.va vv) lv))
-                                            (and (= lf.a cl.ii) (= vv cl.inext)))))
-                                      (return false))
-                                    (+= linc 1))]
-                                [(or
-                                    (opt-ind-mentions?
-                                      defs
-                                      (ir.compiler-ir-instr-seq-borrow ins p)
-                                      root)
-                                    (not
-                                      (match ptr
-                                        [(or (Global _) (GlobalAddr _)) true]
-                                        [_
-                                          (and
-                                            (>= pv 0)
-                                            (let
-                                              [pd : i64 (array-ref defs.dd pv)]
-                                              [pk : i64 (shr pd 44)]
-                                              (or
-                                                (>= pr 0)
-                                                (< pd 0)
-                                                (= pk 7)
-                                                (= pk 9))))])))
-                                  (return false)]
-                                [else unit]))]
-                          [(Call _ c _ _)
-                            (let
-                              [bi : i64 (opt-sret-bi c)]
-                              (when
-                                (or
+          [bc : i64 (array-length ctx.index.blocks)]
+          [linc : i64 0]
+          [b : i64 0]
+          (while (< b bc)
+            (when
+              (array-ref fast b)
+              (match (& (array-ref ctx.index.blocks b))
+                [(Block _ ins)
+                  (let
+                    [n : i64 (ir.compiler-ir-instr-seq-count ins)]
+                    [p : i64 0]
+                    (while (< p n)
+                      (match (ir.compiler-ir-instr-seq-borrow ins p)
+                        [(or (StorePtr ptr val ty) (StoreOwned ptr val ty))
+                          (let
+                            [pv : i64 (opt-ind-rv defs ptr)]
+                            [pro : i64 (opt-ind-ro defs pv)]
+                            [pr : i64 (opt-ind-r pro)]
+                            (cond
+                              [(= pr root)
+                                (let
+                                  [vv : i64 (opt-ind-rv defs val)]
+                                  (when
+                                    (or
+                                      (!= (opt-ind-o pro) loff)
+                                      (!= (opt-sret-sz ty) 8)
+                                      (not
+                                        (or
+                                          (opt-ind-add1? defs vv lv)
+                                          (and (= lf.a cl.ii) (= vv cl.inext)))))
+                                    (return false))
+                                  (+= linc 1))]
+                              [(or
                                   (opt-ind-mentions?
                                     defs
                                     (ir.compiler-ir-instr-seq-borrow ins p)
                                     root)
                                   (not
-                                    (or
-                                      (opt_i64_i64_map.contains? dc c)
-                                      (= bi 1)
-                                      (= bi 2)
-                                      (= bi 4))))
-                                (return false)))]
-                          [(or (CopyBytes _ _ _) (CallIndirect _)
-                               (TailCall _ _ _) (TailCallIndirect _ _ _))
-                            (return false)]
-                          [_ unit])
-                        (+= p 1)))]))
-              (+= b 1))
-            (<= linc 1)))))))
-
-(define (opt-ind-prove-form2
-  [defs : (& OptIndDefs)]
-  [ctx : (& OptCfgContext)]
-  [sret-init : (& OptSretInitSummary)]
-  [dc : (& opt_i64_i64_map.Map)]
-  [cl : (& OptIndLoop)]
-  [fast : (& (__tl_dyn-array bool))]
-  [lv : i64]
-  [cv : i64]) : bool
-  (when
-    (or (< lv 0) (>= lv defs.frame) (< cv 0) (>= cv defs.frame))
-    (return false))
-  (let
-    [pl : i64 (array-ref ctx.index.labels cl.pre)]
-    [ll : i64 (array-ref ctx.index.labels cl.lid)]
-    [lp : OptSretSlot (OptSretSlot 0 0 0 0)]
-    [cp : OptSretSlot (OptSretSlot 0 0 0 0)]
-    (when
-      (or
-        (not
-          (opt-ind-phi-pair
-            defs
-            ctx
-            (bit-or lv (shl cl.hid 24))
-            pl
-            ll
-            (&mut lp)))
-        (!= lp.tag 1)
-        (< lp.a 0)
-        (not (opt-ind-fast-phi? defs ctx fast lp.b lv true)))
-      (return false))
-    (let
-      [cinit : i64 cv]
-      [cd : i64 (array-ref defs.dd cv)]
-      (when
-        (and (> cd 0) (array-ref cl.members (- (bit-and cd 1048575) 1)))
-        (when
-          (or
-            (not
-              (opt-ind-phi-pair
-                defs
-                ctx
-                (bit-or cv (shl cl.hid 24))
-                pl
-                ll
-                (&mut cp)))
-            (not (opt-ind-fast-phi? defs ctx fast cp.b cv false)))
-          (return false))
-        (set! cinit cp.root))
-      (when (< cinit 0) (return false))
-      (let
-        [c? : bool (= (shr (array-ref defs.dd cinit) 44) 2)]
-        [ck : i64
-          (if c?
-            1
-            2)]
-        [cval : i64
-          (if c?
-            (array-ref defs.va cinit)
-            cinit)]
-        [ce : i64 0]
-        (when
-          (= ck 2)
-          (let
-            [pv : i64 (opt-ind-load-slot defs cinit true)]
-            (when
-              (>= pv 0)
-              (let
-                [pro : i64 (array-ref defs.ro pv)]
-                [pr : i64 (- (bit-and pro 16777215) 1)]
-                [pre : OptSretState
-                  (opt-sret-run-dag defs ctx sret-init dc cl.pre pr)]
-                (when
-                  pre.ok?
-                  (let
-                    [cf : OptSretSlot
-                      (opt-sret-find (& pre) pr (- (shr pro 24) 1) 8)]
-                    [fk : i64 (bit-and cf.tag 15)]
-                    (when (> fk 0) (set! ck fk) (set! cval cf.a) (set! ce cf.b))))))))
-        (opt-ind-cap-covers? defs ctx lp.a cl ck cval ce)))))
+                                    (match ptr
+                                      [(or (Global _) (GlobalAddr _)) true]
+                                      [_
+                                        (let
+                                          [pd : i64 (opt-ind-dd defs pv)]
+                                          [pk : i64 (shr pd 44)]
+                                          (and
+                                            (>= pv 0)
+                                            (or
+                                              (>= pr 0)
+                                              (< pd 0)
+                                              (= pk 7)
+                                              (= pk 9))))])))
+                                (return false)]
+                              [else unit]))]
+                        [(Call _ c _ _)
+                          (let
+                            [bi : i64 (opt-sret-bi c)]
+                            (when
+                              (or
+                                (opt-ind-mentions?
+                                  defs
+                                  (ir.compiler-ir-instr-seq-borrow ins p)
+                                  root)
+                                (not
+                                  (or
+                                    (opt_i64_i64_map.contains? dc c)
+                                    (= bi 1)
+                                    (= bi 2)
+                                    (= bi 4))))
+                              (return false)))]
+                        [(or (CopyBytes _ _ _) (CallIndirect _) (TailCall _ _ _)
+                             (TailCallIndirect _ _ _))
+                          (return false)]
+                        [_ unit])
+                      (+= p 1)))]))
+            (+= b 1))
+          (<= linc 1))))))
 
 (define (opt-ind-find-fold
   [defs : (& OptIndDefs)]
@@ -73097,10 +72904,11 @@
   [sret-init : (& OptSretInitSummary)]
   [dc : (& opt_i64_i64_map.Map)]
   [cl : (& OptIndLoop)]
-  [out : (&mut OptSretSlot)]) : bool
+  [out : (&mut OptSretSlot)])
+  (:cold) : bool
   (let
     [bc : i64 (array-length ctx.index.blocks)]
-    [br : OptSretSlot (OptSretSlot 0 0 0 0)]
+    [br : OptSretSlot (opt-sret-slot0)]
     [b : i64 0]
     (while (< b bc)
       (when
@@ -73134,11 +72942,11 @@
                         l
                         r))]
                   [lv : i64
-                    (if (and (>= lu 0) (= (shr (array-ref defs.dd lu) 44) 3))
+                    (if (= (opt-ind-vk defs lu) 3)
                       (array-ref defs.va lu)
                       lu)]
                   [rv : i64
-                    (if (and (>= ru 0) (= (shr (array-ref defs.dd ru) 44) 3))
+                    (if (= (opt-ind-vk defs ru) 3)
                       (array-ref defs.va ru)
                       ru)]
                   [f0 : i64
@@ -73167,25 +72975,15 @@
                       (when
                         (and
                           (opt-ind-fast-dag? ctx cl b fid sid (&mut fast))
-                          (or
-                            (opt-ind-prove-form1
-                              defs
-                              ctx
-                              sret-init
-                              dc
-                              cl
-                              (& fast)
-                              lv
-                              rv)
-                            (opt-ind-prove-form2
-                              defs
-                              ctx
-                              sret-init
-                              dc
-                              cl
-                              (& fast)
-                              lv
-                              rv)))
+                          (opt-ind-prove-form1
+                            defs
+                            ctx
+                            sret-init
+                            dc
+                            cl
+                            (& fast)
+                            lv
+                            rv))
                         (set! out.a b)
                         (set! out.b f0)
                         (return true)))))))]
@@ -73242,76 +73040,71 @@
                     (let
                       [es : i64 (opt-sret-sz ty)]
                       [pv : i64 (opt-ind-rv defs ptr)]
+                      [pro : i64 (opt-ind-ro defs pv)]
                       (when (or (<= es 0) (< pv 0)) (return false))
-                      (let
-                        [pro : i64 (array-ref defs.ro pv)]
-                        (if (> pro 0)
-                          (let
-                            [vv : i64 (opt-ind-rv defs val)]
-                            [bv2 : i64
-                              (if (and
-                                (>= vv 0)
-                                (= (shr (array-ref defs.dd vv) 44) 4))
-                                (array-ref defs.va vv)
-                                -1)]
-                            (when
-                              (or
-                                (>= lptr 0)
-                                (!= es 8)
-                                (<= (shr pro 24) 0)
-                                (< bv2 0))
-                              (return false))
-                            (when
-                              (!= bv2 cl.iphi)
+                      (if (> pro 0)
+                        (let
+                          [vv : i64 (opt-ind-rv defs val)]
+                          [bv2 : i64
+                            (if (= (opt-ind-vk defs vv) 4)
+                              (array-ref defs.va vv)
+                              -1)]
+                          (when
+                            (or
+                              (>= lptr 0)
+                              (!= es 8)
+                              (<= (shr pro 24) 0)
+                              (< bv2 0))
+                            (return false))
+                          (when
+                            (!= bv2 cl.iphi)
+                            (let
+                              [bd2 : i64 (array-ref defs.dd bv2)]
+                              [b2 : i64 (opt-ind-blk bd2)]
+                              (when
+                                (or
+                                  (<= bd2 0)
+                                  (not (array-ref seen b2))
+                                  (and
+                                    (= b2 cur)
+                                    (>= (bit-and (shr bd2 20) 16777215) p))
+                                  (!=
+                                    (opt-ind-ro
+                                      defs
+                                      (opt-ind-load-slot defs bv2 true))
+                                    pro))
+                                (return false))
+                              (set! lload bv2)))
+                          (set! lptr pv)
+                          (set! lpro pro))
+                        (let
+                          [vr : i64 (opt-ind-rv defs val)]
+                          [pd : i64 (array-ref defs.dd pv)]
+                          (when
+                            (or
+                              (!= zc 0)
+                              (<= pd 0)
+                              (not (array-ref cl.members (opt-ind-blk pd)))
+                              (not
+                                (or
+                                  (opt-sret-zero? val)
+                                  (match (opt-ind-rc defs val)
+                                    [(Some c) (= c 0)]
+                                    [_ false])
+                                  (= (opt-ind-vk defs vr) 10))))
+                            (return false))
+                          (match (opt-ind-def-instr ctx pd)
+                            [(Gep _ gb gi gty)
                               (let
-                                [lpv : i64 (opt-ind-load-slot defs bv2 true)]
-                                [bd2 : i64 (array-ref defs.dd bv2)]
-                                [b2 : i64 (- (bit-and bd2 1048575) 1)]
+                                [iv : i64 (opt-ind-rv defs gi)]
                                 (when
-                                  (or
-                                    (<= bd2 0)
-                                    (not (array-ref seen b2))
-                                    (and
-                                      (= b2 cur)
-                                      (>= (bit-and (shr bd2 20) 16777215) p))
-                                    (< lpv 0)
-                                    (!= (array-ref defs.ro lpv) pro))
+                                  (or (!= (opt-sret-sz gty) es) (< iv 0))
                                   (return false))
-                                (set! lload bv2)))
-                            (set! lptr pv)
-                            (set! lpro pro))
-                          (let
-                            [vr : i64 (opt-ind-rv defs val)]
-                            [z? : bool
-                              (or
-                                (opt-sret-zero? val)
-                                (match (opt-ind-rc defs val)
-                                  [(Some c) (= c 0)]
-                                  [_ false])
-                                (and
-                                  (>= vr 0)
-                                  (= (shr (array-ref defs.dd vr) 44) 10)))]
-                            [pd : i64 (array-ref defs.dd pv)]
-                            [pdb : i64 (- (bit-and pd 1048575) 1)]
-                            (when
-                              (or
-                                (!= zc 0)
-                                (not z?)
-                                (<= pd 0)
-                                (not (array-ref cl.members pdb)))
-                              (return false))
-                            (match (opt-ind-def-instr ctx pd)
-                              [(Gep _ gb gi gty)
-                                (let
-                                  [iv : i64 (opt-ind-rv defs gi)]
-                                  (when
-                                    (or (!= (opt-sret-sz gty) es) (< iv 0))
-                                    (return false))
-                                  (set! zc 1)
-                                  (set! zs es)
-                                  (set! zbv (opt-ind-rv defs gb))
-                                  (when (!= iv cl.iphi) (set! zmi iv)))]
-                              [_ (return false)])))))]
+                                (set! zc 1)
+                                (set! zs es)
+                                (set! zbv (opt-ind-rv defs gb))
+                                (when (!= iv cl.iphi) (set! zmi iv)))]
+                            [_ (return false)]))))]
                   [_ (return false)])
                 (+= p 1)))])
         (set!
@@ -73327,10 +73120,9 @@
                   (return false))
                 (let
                   [nx : i64 (array-ref ctx.index.succs.edges s0)]
+                  (when (and (= cur cl.lid) (!= nx cl.hid)) (return false))
                   (if (= cur cl.lid)
-                    (if (= nx cl.hid)
-                      -1
-                      (return false))
+                    -1
                     nx)))]))))
     (when
       (or (!= zc 1) (< zbv 0) (and (>= zmi 0) (or (< lptr 0) (!= zmi lload))))
@@ -73339,23 +73131,19 @@
       [zd : i64 (array-ref defs.dd zbv)]
       (when (<= zd 0) (return false))
       (let
-        [zmem? : bool (array-ref cl.members (- (bit-and zd 1048575) 1))]
+        [zmem? : bool (array-ref cl.members (opt-ind-blk zd))]
         [zvk : i64 (shr zd 44)]
-        [zpv : i64
-          (if (= zvk 7)
-            (opt-ind-load-slot defs zbv false)
-            -1)]
         [zpro : i64
-          (if (>= zpv 0)
-            (array-ref defs.ro zpv)
+          (if (= zvk 7)
+            (opt-ind-ro defs (opt-ind-load-slot defs zbv false))
             0)]
         [target : i64
           (cond
             [(and (= zvk 9) (not zmem?) (< lptr 0)) (- -1 zbv)]
             [(and (> zpro 0) (not (and zmem? (>= lptr 0) (= zpro lpro))))
               (let
-                [pr : i64 (- (bit-and zpro 16777215) 1)]
-                (if (and (>= lptr 0) (!= (- (bit-and lpro 16777215) 1) pr))
+                [pr : i64 (opt-ind-r zpro)]
+                (if (and (>= lptr 0) (!= (opt-ind-r lpro) pr))
                   -999999999
                   pr))]
             [else -999999999])]
@@ -73368,7 +73156,7 @@
             (>= lptr 0)
             (let
               [lf : OptSretSlot
-                (opt-sret-find (& pre) target (- (shr lpro 24) 1) 8)]
+                (opt-sret-find (& pre) target (opt-ind-o lpro) 8)]
               (when (or (!= (bit-and lf.tag 15) 1) (!= lf.a 0)) (return false))))
           (let
             [ff : OptSretSlot
@@ -73379,14 +73167,14 @@
                   target)
                 (if (< target 0)
                   0
-                  (- (shr zpro 24) 1))
+                  (opt-ind-o zpro))
                 8)]
             [fsc : i64 (bit-and (shr ff.tag 12) 255)]
             [fck : i64 (bit-and (shr ff.tag 8) 15)]
             (when
-              (not
-                (and
-                  (= (bit-and ff.tag 15) 5)
+              (or
+                (!= (bit-and ff.tag 15) 5)
+                (not
                   (if (and (= fsc 1) (= fck 1))
                     (and
                       cl.bc?
@@ -73406,20 +73194,20 @@
           [ng? : bool
             (and (not cl.rot?) (>= lptr 0) (not (and cl.bc? (> cl.bv 0))))]
           (when
-            ng?
-            (match (& (array-ref ctx.index.blocks cl.pre))
-              [(Block _ pins)
-                (let
-                  [pn : i64 (ir.compiler-ir-instr-seq-count pins)]
-                  (when
-                    (or
-                      (<= pn 0)
-                      (not
+            (and
+              ng?
+              (not
+                (match (& (array-ref ctx.index.blocks cl.pre))
+                  [(Block _ pins)
+                    (let
+                      [pn : i64 (ir.compiler-ir-instr-seq-count pins)]
+                      (and
+                        (> pn 0)
                         (match (ir.compiler-ir-instr-seq-borrow pins (- pn 1))
                           [(Jump tgt)
                             (= tgt (array-ref ctx.index.labels cl.hid))]
-                          [_ false])))
-                    (return false)))]))
+                          [_ false])))])))
+            (return false))
           (while (< b bc)
             (if (array-ref cl.members b)
               (when (not (array-ref seen b)) (return false))
@@ -73436,23 +73224,22 @@
                   (opt-count-instr-seq-uses! (&mut uses) ins)]))
             (+= b 1))
           (while (< u defs.frame)
-            (when
-              (> (array-ref uses u) 0)
-              (let
-                [ud : i64 (array-ref defs.dd u)]
-                (when
-                  (and
-                    (> ud 0)
-                    (array-ref cl.members (- (bit-and ud 1048575) 1)))
-                  (return false))))
+            (let
+              [ud : i64 (array-ref defs.dd u)]
+              (when
+                (and
+                  (> (array-ref uses u) 0)
+                  (> ud 0)
+                  (array-ref cl.members (opt-ind-blk ud)))
+                (return false)))
             (+= u 1))
           (when
             (>= lptr 0)
             (let
               [ld : i64 (array-ref defs.dd lptr)]
               (when
-                (and (> ld 0) (array-ref cl.members (- (bit-and ld 1048575) 1)))
-                (set! loff (- (shr lpro 24) 1))
+                (and (> ld 0) (array-ref cl.members (opt-ind-blk ld)))
+                (set! loff (opt-ind-o lpro))
                 (set!
                   lroot
                   (if (= target defs.sret-root)
@@ -73475,7 +73262,8 @@
   [cl : (& OptIndLoop)]
   [plan : (& OptSretSlot)]
   [blocks : (& ir.CompilerIrBlockList)]
-  [frame : i64]) : OptBlockRewriteResult
+  [frame : i64])
+  (:cold) : OptBlockRewriteResult
   (let
     [hl : i64 (array-ref ctx.index.labels cl.hid)]
     [el : i64 (array-ref ctx.index.labels cl.exit)]
@@ -73582,7 +73370,8 @@
   [dc : (& opt_i64_i64_map.Map)]
   [ctx : (& OptCfgContext)]
   [verified? : bool]
-  [func : (& ir.CompilerIrFunction)]) : OptFunctionCtxResult
+  [func : (& ir.CompilerIrFunction)])
+  (:cold) : OptFunctionCtxResult
   (match func
     [(Function _ _ _ frame blocks _ _)
       (let
@@ -73654,15 +73443,17 @@
           verified?
           rw))]))
 
-(define (opt-inductive-cap-function
+(define (opt-ind-test-fn
+  [zfe? : bool]
   [sret-init : (& OptSretInitSummary)]
   [dc : (& opt_i64_i64_map.Map)]
-  [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
+  [func : (& ir.CompilerIrFunction)])
+  (:cold) : ir.CompilerIrFunction
   (let
     [ctx : OptCfgContext
       (opt-cfg-context-build-borrowed (& (opt-function-blocks func)))]
     (match (opt-ind-or-zfe-with-context-result
-      false
+      zfe?
       sret-init
       dc
       (& ctx)
@@ -73670,21 +73461,17 @@
       func)
       [(Result out _) out])))
 
+(define (opt-inductive-cap-function
+  [sret-init : (& OptSretInitSummary)]
+  [dc : (& opt_i64_i64_map.Map)]
+  [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
+  (opt-ind-test-fn false sret-init dc func))
+
 (define (opt-zero-fill-elide-function
   [sret-init : (& OptSretInitSummary)]
   [dc : (& opt_i64_i64_map.Map)]
   [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
-  (let
-    [ctx : OptCfgContext
-      (opt-cfg-context-build-borrowed (& (opt-function-blocks func)))]
-    (match (opt-ind-or-zfe-with-context-result
-      true
-      sret-init
-      dc
-      (& ctx)
-      true
-      func)
-      [(Result out _) out])))
+  (opt-ind-test-fn true sret-init dc func))
 
 ;; --- constant-trip full unrolling ---------------------------------------------
 ;;
@@ -131113,7 +130900,7 @@
       (let
         [comp : i64
           (array-ref index.scc.scc-of (array-ref index.scc.members at))]
-        [end : i64 at]
+        [end : i64 (+ at 1)]
         (while (and
           (< end count)
           (=
@@ -131124,43 +130911,33 @@
           (= (- end at) 1)
           (let
             [slot : i64 (array-ref index.scc.members at)]
-            [id : i64 (opt-program-function-id index slot)]
-            (when
-              (not (opt_i64_i64_map.contains? (& out.func-index) id))
-              (let
-                [f : ir.CompilerIrFunction
-                  (opt-function-index-at-slot index.functions slot)]
-                (match (& f)
-                  [(Function _ _ _ frame blocks (ReturnStorage rs) _)
+            [f : ir.CompilerIrFunction
+              (opt-function-index-at-slot index.functions slot)]
+            (match (& f)
+              [(Function _ _ _ frame blocks (ReturnStorage rs) _)
+                (when
+                  (and (>= rs.index 0) (> rs.bytes 0) (> frame 0))
+                  (let
+                    [ctx : OptCfgContext
+                      (opt-cfg-context-build-borrowed blocks)]
+                    [defs : OptIndDefs (opt-ind-defs-build (& f) (& ctx))]
+                    [ret-st : OptSretState
+                      (opt-sret-run-dag (& defs) (& ctx) (& out) (& dc) -1 -1)]
                     (when
-                      (and (>= rs.index 0) (> rs.bytes 0) (> frame 0))
-                      (let
-                        [ctx : OptCfgContext
-                          (opt-cfg-context-build-borrowed blocks)]
-                        [defs : OptIndDefs (opt-ind-defs-build (& f) (& ctx))]
-                        [ret-st : OptSretState
-                          (opt-sret-run-dag
-                            (& defs)
-                            (& ctx)
-                            (& out)
-                            (& dc)
-                            -1
-                            -1)]
-                        (when
-                          (and ret-st.ok? (> ret-st.len 0))
-                          (set!
-                            (array-ref out.entries out.len)
-                            (OptSretInitFunc
-                              rs.index
-                              rs.bytes
-                              ret-st.slots
-                              ret-st.len))
-                          (+= out.len 1)
-                          (opt_i64_i64_map.insert-ref!
-                            (&mut out.func-index)
-                            id
-                            out.len))))]
-                  [_ unit])))))
+                      (and ret-st.ok? (> ret-st.len 0))
+                      (set!
+                        (array-ref out.entries out.len)
+                        (OptSretInitFunc
+                          rs.index
+                          rs.bytes
+                          ret-st.slots
+                          ret-st.len))
+                      (+= out.len 1)
+                      (opt_i64_i64_map.insert-ref!
+                        (&mut out.func-index)
+                        (opt-program-function-id index slot)
+                        out.len))))]
+              [_ unit])))
         (set! at end)))
     out))
 
@@ -139558,7 +139335,8 @@
 ;; needs no per-iteration `tl_region_mark`/`tl_region_reset` overhead.
 (define (opt-scratch-body-has-live-alloc?
   [state : (& OptScratchScopeState)]
-  [body-blocks : (& (Slice ir.CompilerIrBlock))]) : bool
+  [body-blocks : (& (Slice ir.CompilerIrBlock))])
+  (:cold) : bool
   (match state
     [(State _ _ roots _ _)
       (let
@@ -139578,20 +139356,24 @@
                     (return true))
                   (match (ir.compiler-ir-instr-seq-borrow ins p)
                     [(Alloc dst _)
-                      (let
-                        [p? : bool
-                          (and
-                            (> p 0)
-                            (match (ir.compiler-ir-instr-seq-borrow ins (- p 1))
-                              [(Alloc pd _) (= (+ pd 1) dst)]
-                              [_ false]))]
-                        [n? : bool
-                          (and
-                            (< (+ p 1) n)
-                            (match (ir.compiler-ir-instr-seq-borrow ins (+ p 1))
-                              [(Alloc nd _) (= (+ dst 1) nd)]
-                              [_ false]))]
-                        (when (not (or p? n?)) (return true)))]
+                      (when
+                        (not
+                          (or
+                            (and
+                              (> p 0)
+                              (match (ir.compiler-ir-instr-seq-borrow
+                                ins
+                                (- p 1))
+                                [(Alloc pd _) (= (+ pd 1) dst)]
+                                [_ false]))
+                            (and
+                              (< (+ p 1) n)
+                              (match (ir.compiler-ir-instr-seq-borrow
+                                ins
+                                (+ p 1))
+                                [(Alloc nd _) (= (+ dst 1) nd)]
+                                [_ false]))))
+                        (return true))]
                     [(Call _ name _ _)
                       (when
                         (ir.compiler-ir-symbol-eq?

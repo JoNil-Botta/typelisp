@@ -14194,7 +14194,7 @@
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : ResultCompilerLoadWithPaths
   (compiler-load-file-with-paths-and-roots-expect-cfg-root-cache-current-with-pools
-    (& load-state)
+    load-state
     (& (string.copy path))
     seen
     stdlib-roots

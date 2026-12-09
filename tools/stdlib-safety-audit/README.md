@@ -33,7 +33,7 @@ fragments. For a reviewed graph, proof or authority change, run
 fragments, and inspect the resulting snapshot diff.
 
 PR CI runs this gate only when a change selects it. The `ledger-freshness`
-job of `.github/workflows/self-compile-reference.yml` runs it on every push to
+job of `.github/workflows/stdlib-proof-ledger-main.yml` runs it on every push to
 main (`scripts/check-stdlib-proof-ledger-main.sh`). A merge that leaves the
 ledger stale fails there, and the job lists the stale shards and rows.
 

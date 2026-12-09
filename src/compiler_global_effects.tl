@@ -57,11 +57,21 @@
 
 ;; Retained edges never point into the source collector's scratch arena.
 (define (append! [out : (&mut out Graph)] [source : (& source Graph)]) : unit
+  (append-except! out source -1))
+
+;; `append!` without the call edges into node `skip`.
+(define (append-except!
+  [out : (&mut out Graph)]
+  [source : (& source Graph)]
+  [skip : i64]) : unit
   (when (= (words.len (& source.links)) 0) (return unit))
   (for [index (iterator.range 0 (words.len (& source.callee-nodes)))]
     (let
       [callee : i64 (words.get (& source.callee-nodes) index 0)]
-      [head : i64 (array-ref source.callers callee)]
+      [head : i64
+        (if (= callee skip)
+          0
+          (array-ref source.callers callee))]
       (while (!= head 0)
         (let
           [edge : Edge (link-at (& source.links) (- head 1))]

@@ -67,6 +67,18 @@
 ;# Emit the complete owned family in one declaration splice.
 (text_buf_family.owned)
 
+;: Number of committed slots in a dense store.
+(define (text-buf-store-committed [store : (& store TextBufStringStore)]) : i64
+  store.len)
+
+;: True when two stores record the same arena owner root and head.
+(define (text-buf-store-same-owner?
+  [left : (& left TextBufStringStore)]
+  [right : (& right TextBufStringStore)]) : bool
+  (and
+    (= left.owner-root right.owner-root)
+    (= left.owner-head right.owner-head)))
+
 ;: Mutably append `chunk` to the owned `buf` place without rendering its prefix.
 (defmacro (append! [buf : comptime.Expr] [chunk : String]) : unit
   `(let

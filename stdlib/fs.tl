@@ -424,19 +424,7 @@
       [info : (Ptr u8)]
       [size : u32]) : i32 (:symbol "SetFileInformationByHandle"))))
 
-;: Windows kernel32 bindings for a crash-released advisory byte-range lock.
-(cfg
-  windows
-  (unsafe
-    (extern (fs-win-create-file
-      [arg0 : (Ptr u8)]
-      [arg1 : i64]
-      [arg2 : i64]
-      [arg3 : i64]
-      [arg4 : i64]
-      [arg5 : i64]
-      [arg6 : i64]) : i64 (:symbol "CreateFileA"))))
-
+;: Windows kernel32 LockFileEx/UnlockFileEx bindings for a crash-released advisory byte-range lock.
 (cfg
   windows
   (unsafe

@@ -4,8 +4,10 @@
 (import build_run_core)
 (import package_dep_core)
 (import build_cli_core)
+(import test_cli_core)
 (import compiler_backend_state as be_state)
 (import package_profile_core as pkg_profile)
+(import package_policy_core as pkg_policy)
 
 ;; doc_cli_core.tl - Selfhost doc command logic.
 ;;
@@ -280,14 +282,19 @@
     [modules : doc_module_vec.Vec
       (try
         (doc-modules-from-paths (ast.ast-decl-root-path-cons input-path paths)))]
-    [all-modules : doc_module_vec.Vec
-      (doc_render.doc-module-list-append modules generated-modules)]
-    (Ok
-      (if (> (doc_module_vec.len (& all-modules)) 1)
-        (doc_render.doc-render-module-graph-markdown all-modules)
-        (doc_render.doc-render-markdown
-          (doc_render.doc-module-docs
-            (doc_render.doc-module-list-ref (& all-modules) 0)))))))
+    (for [module (doc_module_vec.view (& generated-modules))]
+      (doc_module_vec.push-ref!
+        (&mut modules)
+        (doc_render.doc-module-copy module)))
+    (let
+      [all-modules : doc_module_vec.Vec
+        (try (doc_render.doc-module-list-consolidate (& modules)))]
+      (Ok
+        (if (> (doc_module_vec.len (& all-modules)) 1)
+          (doc_render.doc-render-module-graph-markdown all-modules)
+          (doc_render.doc-render-markdown
+            (doc_render.doc-module-docs
+              (doc_render.doc-module-list-ref (& all-modules) 0))))))))
 
 ;; Compilation may elide unused dotted imports after reading their surfaces.
 ;; Documentation graphs instead describe the source's complete explicit import
@@ -859,7 +866,6 @@
           (&mut cli-options.paths)
           (string.copy (& manifest-path))
           (& source-set.manifest)
-          (build_cli_core.BuildPackageLockPolicy.Default)
           (package_dep_core.PackageDepContext.NormalContext)
           (target_cfg.clone-compiler-target-cfg (& config.values.target)))
           [(Ok value) value]
@@ -1193,13 +1199,13 @@
   (:cold) : ResultDocTestCliConfig
   (when
     (and
-      options.has-profile
+      (cli_option.cli-package-mode-options? (& options))
       (or
         (not (doc_svec.is-empty? (& input-paths)))
         (match (& batch-list)
           [(Some _) true]
           [_ false])))
-    (return (Err (string.copy (& cli_option.cli-package-profile-mode-error)))))
+    (return (Err (string.copy (& cli_option.cli-package-mode-error)))))
   (match batch-list
     [(Some list-path)
       (if has-manifest
@@ -1243,12 +1249,12 @@
 (define (doc-test-cli-options) : String
   (str_cat.str-cat
     "--stdlib-root <dir> --manifest-path <file> --batch <file> --prefix-cache-stats"
-    (cli_option.cli-package-profile-options)))
+    (cli_option.cli-package-options)))
 
 (define (doc-default-cli-options) : String
   (str_cat.str-cat
     "--stdlib-root <dir> -o <out.md> --manifest-path <file> --open --no-deps"
-    (cli_option.cli-package-profile-options)))
+    (cli_option.cli-package-options)))
 
 (define (doc-test-config-from [base : i64] [count : i64])
   (:cold) : ResultDocTestCliConfig
@@ -1263,8 +1269,7 @@
     [prefix-stats : bool false]
     (while (cli_option.cli-args-next! (&mut args))
       (cond
-        [(cli_option.cli-package-profile-option! (&mut options) (&mut args))
-          unit]
+        [(cli_option.cli-package-option! (&mut options) (&mut args)) unit]
         [(cli_option.cli-compile-option! (&mut options) (&mut args)) unit]
         [(string.eq args.name "--manifest-path")
           (if has-manifest
@@ -1382,13 +1387,18 @@
         (package_dep_core.PackageDepContext.TestContext)
         (build_run_core.source-tool-backend-target-cfg
           (be_state.clone-compiler-backend-target (& target))))]
+    ;; The dependency worker already resolved and maintained the lock under
+    ;; the requested policy; this pass reads that lock.
+    [_policy : unit
+      (set!
+        paths.package-policy
+        (pkg_policy.package-policy-after-worker (& paths.package-policy)))]
     [resolved
       (try
         (build_cli_core.build-package-resolve-manifest-deps
           paths
           (string.copy (& path))
           manifest
-          (build_cli_core.BuildPackageLockPolicy.Default)
           (package_dep_core.PackageDepContext.TestContext)
           (build_run_core.source-tool-backend-target-cfg
             (be_state.clone-compiler-backend-target (& target)))))]
@@ -1419,6 +1429,26 @@
         false)
       resolved.deps
       inputs)))
+
+;; `typelisp test` package harnesses link the same inputs (#9744).
+(define (doc-test-package-link-inputs-for-test
+  [paths : cli_option.CompilerInvocationPaths]
+  [manifest-path : String]
+  [manifest : compiler_load.CompilerPkgManifest]
+  [profile : pkg_profile.PackageProfile]
+  [target : be_state.CompilerBackendTarget])
+  (:cold) : test_cli_core.ResultTlTestPackageLinkInputs
+  (match (doc-test-package-link-inputs
+    (&mut paths)
+    (& manifest-path)
+    manifest
+    profile
+    target)
+    [(Err failure)
+      (doc-report-build-failure failure)
+      (test_cli_core.ResultTlTestPackageLinkInputs.Failed)]
+    [(Ok link-inputs _ _)
+      (test_cli_core.ResultTlTestPackageLinkInputs.Ok link-inputs)]))
 
 (define (doc-test-package
   [manifest-path : String]
@@ -1574,8 +1604,7 @@
     [no-deps? : bool false]
     (while (cli_option.cli-args-next! (&mut args))
       (cond
-        [(cli_option.cli-package-profile-option! (&mut options) (&mut args))
-          unit]
+        [(cli_option.cli-package-option! (&mut options) (&mut args)) unit]
         [(cli_option.cli-compile-option! (&mut options) (&mut args)) unit]
         [(string.eq args.name "-o")
           (match output-path

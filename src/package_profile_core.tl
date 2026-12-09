@@ -12,6 +12,7 @@
   (Dev))
 
 (defenum ResultPackageProfile
+  (:must-use)
   (Ok PackageProfile)
   (Err String))
 

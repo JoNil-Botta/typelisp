@@ -3,6 +3,7 @@
 ;; per-phase monotonic timing via --phase-profile.
 (import linker_elf_object_reader as elf)
 (import linker_elf_static as linker)
+(import linker_elf_partial as partial)
 (import native_link_manifest_types as native)
 (import linker_elf_static_build_id as build_id)
 (import linker_elf_static_image as image)
@@ -33,6 +34,8 @@
   (has-out bool)
   (phase-profile bool)
   (strip-debug bool)
+  ;; `-r`: write an ET_REL partial link of the ordered objects instead.
+  (relocatable bool)
   (inputs strings.Vec))
 
 (defenum ResultConfig
@@ -198,7 +201,7 @@
   (let
     [argc : i64 (io.arg-count)]
     [expanded : strings.Vec (strings.new)]
-    [cfg : LinkConfig (LinkConfig "" false false false (strings.new))]
+    [cfg : LinkConfig (LinkConfig "" false false false false (strings.new))]
     [i : i64 1]
     (while (< i argc)
       (match (expand-token! (io.arg i) (&mut expanded) 0)
@@ -217,6 +220,9 @@
             (+= i 1)]
           [(or (string.eq (& tok) "-S") (string.eq (& tok) "--strip-debug"))
             (set! cfg.strip-debug true)
+            (+= i 1)]
+          [(or (string.eq (& tok) "-r") (string.eq (& tok) "--relocatable"))
+            (set! cfg.relocatable true)
             (+= i 1)]
           [(string.eq (& tok) "--phase-profile")
             (set! cfg.phase-profile true)
@@ -288,6 +294,9 @@
             (+= i 1)])))
     (unless cfg.has-out (return (ErrConfig "missing required -o <output>")))
     (when (= cfg.inputs.len 0) (return (ErrConfig "no input files")))
+    (when
+      (and cfg.relocatable (or cfg.strip-debug cfg.phase-profile))
+      (return (ErrConfig "-r takes no -S or --phase-profile")))
     (OkConfig cfg)))
 
 (define (bytes-is-archive? [raw : (& bytes)]) : bool
@@ -671,9 +680,11 @@
     [(OkConfig cfg)
       (let
         [status : graph.Status
-          (if cfg.phase-profile
-            (link-profiled (& cfg))
-            (link-normal (& cfg)))]
+          (cond
+            [cfg.relocatable
+              (partial.link-relocatable (& cfg.inputs) (& cfg.out-path))]
+            [cfg.phase-profile (link-profiled (& cfg))]
+            [else (link-normal (& cfg))])]
         (match status
           [(Ok) 0]
           [(Err reason)

@@ -32,6 +32,11 @@ fragments. For a reviewed graph, proof or authority change, run
 `scripts/verify-stdlib-proof-ledger.sh --regenerate` after updating the relevant
 fragments, and inspect the resulting snapshot diff.
 
+PR CI runs this gate only when a change selects it. The `ledger-freshness`
+job of `.github/workflows/self-compile-reference.yml` runs it on every push to
+main (`scripts/check-stdlib-proof-ledger-main.sh`). A merge that leaves the
+ledger stale fails there, and the job lists the stale shards and rows.
+
 PRs already green against a base before this gate was introduced may need
 fragments for their added or changed modules when they pick up the new base.
 A green result on the older base does not cover the new census. Include the
@@ -102,15 +107,19 @@ semantic snapshots, then emits a full v2 stream with the sorted census after
 the configuration matrix and before the first shared graph section.
 
 The LF-delimited index `ledger.tsv` holds the matrix, section headers, and
-proof dispositions. Each header identifies a file under `ledger.d/`.
-`shared-<target>.tsv` holds the sorted intersection for that target.
-`profile-<id>.tsv` holds the sorted remaining records for one representative.
-Both files start with the corresponding header from the index. To recover
-a configuration, look up its profile ID in the matrix and merge that profile
-with its shared section in C locale sort order. Identical configurations
-across targets can reference the same profile. The two sections are disjoint.
-The verifier reconstructs each configuration, validates the union, and
-checks the index and exact shard set. `--emit-ledger` writes the complete
+proof dispositions. A `shared` section holds the sorted intersection for its
+target. A `profile` section holds the sorted remaining records for one
+representative. The graph rows live under `ledger.d/`, one file per source
+that declares their owner, at the census path with `.tsv` appended
+(`roots.tsv` for the checked root). Within a file, each section's rows follow
+its header from the index, in index order. Independent modules therefore
+change disjoint files. To recover a section, concatenate its rows from every
+file in C locale sort order. To recover a configuration, look up its profile
+ID in the matrix and merge that profile with its shared section. Identical
+configurations across targets can reference the same profile. The two
+sections are disjoint. The verifier reconstructs each configuration,
+validates the union, and checks the index and the exact file set and bytes
+under `ledger.d/`. `--emit-ledger` writes the complete
 `stdlib-proof-ledger-v2` stream with each section inline.
 The current owner is
 `<kind>:<compiler-qualified declaration name>`. Unnamed entry-module members
@@ -177,7 +186,7 @@ runtime hooks. Samples stay on stderr.
 | configs | Reader form visit, including predicate classification | 32,768 | 48 | 2.209 / 2.208 |
 | anchors | Visit to a fixture form in the assertion-site walker | 4,096 | 32 | 1.264 / 1.257 |
 | observe | Compiler semantic observer callback, including filtered events | 1,048,576 | 640 | 1,737 / 1,616 |
-| graph | Traversal edge visit, root/node scan or emitted closure observation | 16,000,000 | 32 | 426.4 / 451.7 |
+| graph | Traversal edge visit, root/node scan or emitted closure observation | 16,000,000 | 44 | 426.4 / 451.7 |
 | verify | Outer-loop fact, contract, risk, pin or issue row visit, including repeat passes | 131,072 | 80 | 60.75 / 62.72 |
 | policy | Column, authority record or graph fact visited by the join | 65,536 | 96 | 282.7 / 305.1 |
 

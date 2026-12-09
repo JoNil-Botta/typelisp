@@ -26,13 +26,13 @@
       (match abi
         [(ir.CompilerIrFunctionAbi.ReturnStorage boxed)
           (let
-            [contract : ir.CompilerIrReturnStorageAbi
-              (ir.compiler-ir-box-shared-view boxed)]
+            [source-signature
+              (ast.clone-ast-type (& (deref boxed).source-signature))]
             (ir.CompilerIrExtern.Extern
               name
               name
               "make"
-              contract.source-signature
+              source-signature
               (ast.AstExternAbi.C)
               name
               (ast.ast-extern-link-input-list-new)
@@ -317,11 +317,7 @@
       [(ir.CompilerIrFunction.Function _ _ _ _ _ abi _)
         (match abi
           [(ir.CompilerIrFunctionAbi.ReturnStorage boxed)
-            (let
-              [contract : ir.CompilerIrReturnStorageAbi
-                (ir.compiler-ir-box-shared-view boxed)]
-              (set! contract.bytes 8)
-              (set! (deref boxed) contract))]
+            (set! (deref boxed).bytes 8)]
           [_ unit])])
     (let
       [result : ir.CompilerIrReturnStorageIndex
@@ -383,7 +379,7 @@
     [invalid-clone : ir.CompilerIrReturnStorageAuthority
       (ir.compiler-ir-clone-return-storage-authority
         copy
-        (ir.compiler-ir-global-shared-view authority))]
+        (ir.clone-compiler-ir-return-storage-authority (& authority)))]
     [after-invalid-clone : ir.CompilerIrReturnStorageIndex
       (ir.compiler-ir-return-storage-index-authorized
         copy

@@ -184,9 +184,13 @@
               (&
                 (diag.compiler-diagnostic-list-first
                   (& (__tl-box-place diagnostics))))))]
-        [(Ok _ ctx env checked-paths)
+        [(Ok _ ctx env typed-paths)
           (tc.tc-checked-let-binding-facts-freeze! let-facts)
           (let
+            ;; Archive symbols take each module's one recorded source path, the
+            ;; spelling a program hydrates from `stdlib.tli` (#11097).
+            [checked-paths : ast.AstDeclPathList
+              (extract.tli-extract-stdlib-owner-paths ctx (& typed-paths))]
             [all-sources : (__tl_dyn-array extract.TliSource)
               (extract.tli-extract-add-generated-sources
                 ctx

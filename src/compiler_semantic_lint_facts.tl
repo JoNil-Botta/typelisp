@@ -260,6 +260,14 @@
 (defstruct CompilerSemanticCoverageTable
   (enums (__tl_dyn-array CompilerSemanticCoverageEnum)))
 
+;; One check of a call-argument borrow `(& r)` or `(&mut r)` at a listed call:
+;; `redundant` when `r` already is a reference of the needed kind there, and
+;; `source-mutable` when that reference is a `&mut`.
+(defstruct CompilerSemanticReborrowFact
+  (span ast.AstSourceSpan)
+  (redundant bool)
+  (source-mutable bool))
+
 (defstruct CompilerSemanticFactStorage
   (expressions (__tl_dyn-array CompilerSemanticExpressionFact))
   (expression-count i64)
@@ -271,7 +279,8 @@
   (coverage (__tl_dyn-array CompilerSemanticCoverageFact))
   (coverage-enums (__tl_dyn-array CompilerSemanticCoverageEnum))
   ;; The symbol handle of each entry of `coverage-enums`.
-  (coverage-handles (__tl_dyn-array i64)))
+  (coverage-handles (__tl_dyn-array i64))
+  (reborrows (__tl_dyn-array CompilerSemanticReborrowFact)))
 
 (defstruct CompilerSemanticFactFrame
   (expression i64)
@@ -298,6 +307,7 @@
   (facts CompilerSemanticFactStorage)
   (request-path String)
   (must-use-only bool)
+  (discard-only bool)
   ;; Also query a `match` scrutinee against the enclosing return carrier.
   ;; Off for every caller except the manual-result-propagation lint.
   (propagation-facts bool)
@@ -308,6 +318,9 @@
   ;; Sorted packed start positions of the match scrutinees whose enum
   ;; coverage the covered-match-arm lint reads; empty for every other caller.
   (coverage-positions (__tl_dyn-array i64))
+  ;; Sorted packed start positions of the calls whose borrowed arguments the
+  ;; redundant-reborrow lint reads; empty for every other caller.
+  (reborrow-positions (__tl_dyn-array i64))
   (source-provenance CompilerSemanticFactProvenance)
   (recording bool)
   (initializer i64)
@@ -369,7 +382,8 @@
     0
     (__tl_make-array CompilerSemanticCoverageFact 0)
     (__tl_make-array CompilerSemanticCoverageEnum 0)
-    (__tl_make-array i64 0)))
+    (__tl_make-array i64 0)
+    (__tl_make-array CompilerSemanticReborrowFact 0)))
 
 (define (compiler-semantic-fact-recorder-new
   [path : String]
@@ -382,6 +396,12 @@
     [_copy : unit
       (for [index (iterator.range 0 (array-length propagation-ranges))]
         (set! (array-ref ranges index) (array-ref propagation-ranges index)))]
+    [initial-path : String
+      (if must-use-only
+        (string.copy (& path))
+        "")]
+    [discard-only? : bool
+      (and must-use-only (= (array-length propagation-ranges) 0))]
     [cell : (__tl_dyn-array CompilerSemanticFactRecorderData)
       (__tl_make-array
         (CompilerSemanticFactRecorderData
@@ -389,15 +409,17 @@
           (compiler-semantic-facts-new)
           path
           must-use-only
+          discard-only?
           (> (array-length propagation-ranges) 0)
           ranges
+          (__tl_make-array i64 0)
           (__tl_make-array i64 0)
           (if checked-generated-source
             CompilerSemanticFactProvenance.CheckedGenerated
             CompilerSemanticFactProvenance.Source)
           false
           -1
-          ""
+          initial-path
           -1
           -1
           (__tl_make-array CompilerSemanticFactFrame 0)
@@ -590,6 +612,29 @@
         span.end-col)
       (array-ref storage.coverage index).root)))
 
+(define (compiler-semantic-facts-reborrow-count
+  [facts : (& facts CompilerSemanticFacts)]) : i64
+  (array-length
+    (unsafe
+      (compiler-semantic-facts-storage facts)).reborrows))
+
+(define (compiler-semantic-facts-reborrow-at
+  [facts : (& facts CompilerSemanticFacts)]
+  [index : i64]) : CompilerSemanticReborrowFact
+  (let
+    [storage : CompilerSemanticFactStorage
+      (unsafe
+        (compiler-semantic-facts-storage facts))]
+    [span : ast.AstSourceSpan (array-ref storage.reborrows index).span]
+    (CompilerSemanticReborrowFact
+      (ast.AstSourceSpan
+        span.start-line
+        span.start-col
+        span.end-line
+        span.end-col)
+      (array-ref storage.reborrows index).redundant
+      (array-ref storage.reborrows index).source-mutable)))
+
 (define (compiler-semantic-fact-editable?
   [fact : (& fact CompilerSemanticExpressionFact)]) : bool
   (and
@@ -763,74 +808,96 @@
   [path : String]
   [decl : ast.AstDecl]) : unit
   (let
-    [run : parser.CompilerParseMaybeSemanticOriginRun
-      (parser.compiler-parse-semantic-origin-run-key-slot-in-state
-        (tc.tc-job-state-parser-control ctx.job-state)
-        storage
-        slot)]
-    [_declaration-origin : unit
-      (unless
-        (array-ref (compiler-semantic-fact-recorder-slot recorder) 0).must-use-only
-        (compiler-semantic-fact-declaration-origins!
-          recorder
-          ctx
-          (owned_view.compiler-owned-shared-view decl)
-          (owned_view.compiler-owned-shared-view path)
-          run))]
     [data-slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
       (compiler-semantic-fact-recorder-slot recorder)]
-    [data (&mut (array-ref data-slot 0))]
-    [_select : unit
-      (set!
-        data.recording
-        (and
-          (string.eq (& data.request-path) (& path))
-          (match (ast.ast-decl-unwrapped (& decl))
-            [(ast.AstDecl.DefMacro _ _ _ _ _) false]
-            [_ true])))]
-    (in-arena
-      data.owner
-      (unless data.recording (return unit))
-      (set! data.current-path (string.copy (& path)))
-      (set!
-        data.initializer
-        (match (ast.ast-decl-unwrapped (& decl))
-          [(ast.AstDecl.Def _ _ _ body) body]
-          [_ -1]))
-      (set!
-        data.generated
-        (match (ast.ast-decl-generated-meta (& decl))
-          [(ast.AstGeneratedDeclMeta.No) false]
-          [(ast.AstGeneratedDeclMeta.Some _ _ _ _) true]))
-      (set! data.origins (__tl_make-array parser.CompilerParseSemanticOrigin 0))
-      (set! data.origin-used (__tl_make-array bool 0))
-      ;; Only binding events of a source declaration consume origins: a
-      ;; must-use-only recorder drops them and a generated declaration takes
-      ;; the fallback span. Copying the run for those made `check` and `lint`
-      ;; quadratic in the field count of a struct.
-      (match (if (or data.must-use-only data.generated)
-        (parser.CompilerParseMaybeSemanticOriginRun.None)
-        run)
-        [(parser.CompilerParseMaybeSemanticOriginRun.None) unit]
-        [(parser.CompilerParseMaybeSemanticOriginRun.Some origins)
-          (for [i
-            (iterator.range
-              0
-              (parser.compiler-parse-semantic-origin-run-len (& origins)))]
-            (__tl_array-push!
-              data.origins
-              (parser.compiler-parse-semantic-origin-run-get
-                (& origins)
-                i
-                (parser.compiler-parse-semantic-origin-fallback)))
-            (__tl_array-push! data.origin-used false))])
-      ;; The declaration's name precedes parameters and body bindings.
-      (when
-        (> (array-length data.origin-used) 0)
-        (match (array-ref data.origins 0).kind
-          [(parser.CompilerParseSemanticOriginKind.ValueName)
-            (set! (array-ref data.origin-used 0) true)]
-          [_ unit])))))
+    (if (array-ref data-slot 0).must-use-only
+      (let
+        [data (&mut (array-ref data-slot 0))]
+        [recording? : bool
+          (and
+            (string.eq (& data.request-path) (& path))
+            (match (ast.ast-decl-unwrapped (& decl))
+              [(ast.AstDecl.DefMacro _ _ _ _ _) false]
+              [_ true]))]
+        (set! data.recording recording?)
+        (when
+          recording?
+          (set!
+            data.initializer
+            (match (ast.ast-decl-unwrapped (& decl))
+              [(ast.AstDecl.Def _ _ _ body) body]
+              [_ -1]))
+          (set!
+            data.generated
+            (match (ast.ast-decl-generated-meta (& decl))
+              [(ast.AstGeneratedDeclMeta.No) false]
+              [(ast.AstGeneratedDeclMeta.Some _ _ _ _) true]))))
+      (let
+        [run : parser.CompilerParseMaybeSemanticOriginRun
+          (parser.compiler-parse-semantic-origin-run-key-slot-in-state
+            (tc.tc-job-state-parser-control ctx.job-state)
+            storage
+            slot)]
+        [_declaration-origin : unit
+          (compiler-semantic-fact-declaration-origins!
+            recorder
+            ctx
+            (owned_view.compiler-owned-shared-view decl)
+            (owned_view.compiler-owned-shared-view path)
+            run)]
+        [data (&mut (array-ref data-slot 0))]
+        [_select : unit
+          (set!
+            data.recording
+            (and
+              (string.eq (& data.request-path) (& path))
+              (match (ast.ast-decl-unwrapped (& decl))
+                [(ast.AstDecl.DefMacro _ _ _ _ _) false]
+                [_ true])))]
+        (in-arena
+          data.owner
+          (unless data.recording (return unit))
+          (set! data.current-path (string.copy (& path)))
+          (set!
+            data.initializer
+            (match (ast.ast-decl-unwrapped (& decl))
+              [(ast.AstDecl.Def _ _ _ body) body]
+              [_ -1]))
+          (set!
+            data.generated
+            (match (ast.ast-decl-generated-meta (& decl))
+              [(ast.AstGeneratedDeclMeta.No) false]
+              [(ast.AstGeneratedDeclMeta.Some _ _ _ _) true]))
+          (set!
+            data.origins
+            (__tl_make-array parser.CompilerParseSemanticOrigin 0))
+          (set! data.origin-used (__tl_make-array bool 0))
+          ;; Only binding events of a source declaration consume origins: a
+          ;; generated declaration takes the fallback span. Copying the run for
+          ;; those made `lint` quadratic in the field count of a struct.
+          (match (if data.generated
+            (parser.CompilerParseMaybeSemanticOriginRun.None)
+            run)
+            [(parser.CompilerParseMaybeSemanticOriginRun.None) unit]
+            [(parser.CompilerParseMaybeSemanticOriginRun.Some origins)
+              (for [i
+                (iterator.range
+                  0
+                  (parser.compiler-parse-semantic-origin-run-len (& origins)))]
+                (__tl_array-push!
+                  data.origins
+                  (parser.compiler-parse-semantic-origin-run-get
+                    (& origins)
+                    i
+                    (parser.compiler-parse-semantic-origin-fallback)))
+                (__tl_array-push! data.origin-used false))])
+          ;; The declaration's name precedes parameters and body bindings.
+          (when
+            (> (array-length data.origin-used) 0)
+            (match (array-ref data.origins 0).kind
+              [(parser.CompilerParseSemanticOriginKind.ValueName)
+                (set! (array-ref data.origin-used 0) true)]
+              [_ unit])))))))
 
 (define (compiler-semantic-fact-declaration-origins!
   [recorder : CompilerSemanticFactRecorder]
@@ -1489,6 +1556,7 @@
   [data : (&mut data CompilerSemanticFactRecorderData)]
   [expression : i64]
   [use : CompilerSemanticValueUse]) : unit
+  (when (= data.facts.expression-count 0) (return unit))
   (let
     [next : i64 expression]
     (while (>= next 0)
@@ -1930,15 +1998,15 @@
                     (tuple store node)
                     -1)))]
             [(tc.TcSemanticEvent.SpmdEnter)
-              (in-arena
-                data.owner
-                (when
-                  (>= data.spmd-depth (array-length data.spmd-functions))
-                  (__tl_array-push! data.spmd-functions -1))
-                (set!
-                  (array-ref data.spmd-functions data.spmd-depth)
-                  data.current-function)
-                (+= data.spmd-depth 1))]
+              (when
+                (>= data.spmd-depth (array-length data.spmd-functions))
+                (in-arena data.owner (__tl_array-push! data.spmd-functions -1)))
+              (set!
+                (array-ref data.spmd-functions data.spmd-depth)
+                (if data.discard-only
+                  data.function-depth
+                  data.current-function))
+              (+= data.spmd-depth 1)]
             [(tc.TcSemanticEvent.SpmdLeave)
               (when (> data.spmd-depth 0) (-= data.spmd-depth 1))]
             [(tc.TcSemanticEvent.ScopeEnter scope)
@@ -1965,23 +2033,23 @@
                   (array-ref data.frames (- data.frame-count 1)).member-handle
                   handle))]
             [(tc.TcSemanticEvent.ExpansionEnter path name inner)
-              (in-arena
-                data.owner
-                (let
-                  [expansion : CompilerSemanticFactExpansion
-                    (compiler-semantic-fact-expansion
-                      ctx
-                      (compiler-semantic-fact-current-expansion data)
-                      path
-                      name
-                      inner)]
-                  (when
-                    (>= data.expansion-depth (array-length data.expansions))
-                    (__tl_array-push! data.expansions expansion))
-                  (set!
-                    (array-ref data.expansions data.expansion-depth)
-                    expansion)
-                  (+= data.expansion-depth 1)))]
+              (let
+                [expansion : CompilerSemanticFactExpansion
+                  (compiler-semantic-fact-expansion
+                    ctx
+                    (compiler-semantic-fact-current-expansion data)
+                    path
+                    name
+                    inner)]
+                (when
+                  (>= data.expansion-depth (array-length data.expansions))
+                  (in-arena
+                    data.owner
+                    (__tl_array-push! data.expansions expansion)))
+                (set!
+                  (array-ref data.expansions data.expansion-depth)
+                  expansion)
+                (+= data.expansion-depth 1))]
             [(tc.TcSemanticEvent.ExpansionLeave)
               (when (> data.expansion-depth 0) (-= data.expansion-depth 1))]
             [(tc.TcSemanticEvent.ExpressionEnter expression)
@@ -2011,6 +2079,14 @@
                   ctx
                   expression
                   (& result)))
+              (when
+                (> (array-length data.reborrow-positions) 0)
+                (compiler-semantic-fact-record-reborrow!
+                  recorder
+                  ctx
+                  env
+                  expression
+                  (& result)))
               (if (or
                 (not data.must-use-only)
                 (and
@@ -2034,20 +2110,31 @@
                   expression
                   CompilerSemanticValueUse.Unreliable))
               (compiler-semantic-fact-recorder-expression-leave! recorder)]
+            [(tc.TcSemanticEvent.DiscardedValue expression ty)
+              (compiler-semantic-fact-recorder-discarded-value!
+                recorder
+                ctx
+                env
+                expression
+                ty)]
             [(tc.TcSemanticEvent.Declaration _ _ _ _) unit]
             [(tc.TcSemanticEvent.FunctionEnter name body _ ret)
-              (compiler-semantic-fact-recorder-function-enter!
-                recorder
-                ctx
-                name
-                body
-                ret)]
+              (if data.discard-only
+                (+= data.function-depth 1)
+                (compiler-semantic-fact-recorder-function-enter!
+                  recorder
+                  ctx
+                  name
+                  body
+                  ret))]
             [(tc.TcSemanticEvent.FunctionLeave compatible? inferred-return)
-              (compiler-semantic-fact-recorder-function-leave!
-                recorder
-                ctx
-                compatible?
-                inferred-return)]
+              (if data.discard-only
+                (when (> data.function-depth 0) (-= data.function-depth 1))
+                (compiler-semantic-fact-recorder-function-leave!
+                  recorder
+                  ctx
+                  compatible?
+                  inferred-return))]
             [(tc.TcSemanticEvent.Binding epoch slot generation name _ _)
               (compiler-semantic-fact-recorder-binding!
                 recorder
@@ -2090,6 +2177,14 @@
 
 ;; Give the recorder the sorted packed scrutinee start positions whose enum
 ;; coverage it records. Never called when the covered-match-arm lint is off.
+(define (compiler-semantic-fact-positions-copy
+  [positions : (& positions (__tl_dyn-array i64))]) : (__tl_dyn-array i64)
+  (let
+    [copy : (__tl_dyn-array i64) (__tl_make-array i64 (array-length positions))]
+    (for [index (iterator.range 0 (array-length positions))]
+      (set! (array-ref copy index) (array-ref positions index)))
+    copy))
+
 (define (compiler-semantic-fact-recorder-coverage-positions!
   [recorder : CompilerSemanticFactRecorder]
   [positions : (& positions (__tl_dyn-array i64))]) : unit
@@ -2099,12 +2194,26 @@
     [data (&mut (array-ref data-slot 0))]
     (in-arena
       data.owner
-      (let
-        [copy : (__tl_dyn-array i64)
-          (__tl_make-array i64 (array-length positions))]
-        (for [index (iterator.range 0 (array-length positions))]
-          (set! (array-ref copy index) (array-ref positions index)))
-        (set! data.coverage-positions copy)))))
+      (set!
+        data.coverage-positions
+        (compiler-semantic-fact-positions-copy positions))
+      (when (> (array-length positions) 0) (set! data.discard-only false)))))
+
+;; Listed call positions need every expression event, so they leave the
+;; discard-only fast path.
+(define (compiler-semantic-fact-recorder-reborrow-positions!
+  [recorder : CompilerSemanticFactRecorder]
+  [positions : (& positions (__tl_dyn-array i64))]) : unit
+  (let
+    [data-slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
+      (compiler-semantic-fact-recorder-slot recorder)]
+    [data (&mut (array-ref data-slot 0))]
+    (in-arena
+      data.owner
+      (set!
+        data.reborrow-positions
+        (compiler-semantic-fact-positions-copy positions))
+      (when (> (array-length positions) 0) (set! data.discard-only false)))))
 
 (define (compiler-semantic-fact-position-listed?
   [positions : (& positions (__tl_dyn-array i64))]
@@ -2292,6 +2401,186 @@
             [(tc.ResultTcType.Err _) unit])))]
     [(tc.TcMaybeAstSourceSpan.No) unit]))
 
+;; Whether `expression` is source code or a source macro argument, by the
+;; provenance its observation frame has or would have. A call a macro
+;; template spells may treat its operands as syntax.
+(define (compiler-semantic-fact-reborrow-source?
+  [ctx : tc.TcContext]
+  [data : (& data CompilerSemanticFactRecorderData)]
+  [expression : i64]) : bool
+  (match (compiler-semantic-fact-expression-expansion
+    ctx
+    expression
+    (compiler-semantic-fact-current-expansion data)).provenance
+    [(or (CompilerSemanticFactProvenance.Source)
+         (CompilerSemanticFactProvenance.MacroArgument))
+      true]
+    [_ false]))
+
+;; Whether `name` heads a call of a declared function or a function value.
+;; Such a call reborrows a `&mut` argument passed bare, and weakens it where a
+;; `&` is expected; builtins and other forms may move it instead.
+(define (compiler-semantic-fact-reborrow-callee?
+  [ctx : tc.TcContext]
+  [env : tc.TcTypeEnv]
+  [name : i64]) : bool
+  (or
+    (>= (tc.tc-selected-call-declared-function ctx env name) 0)
+    (match (tc.tc-lookup-visible-id ctx env name)
+      [(tc.ResultTcType.Ok ty)
+        (match (tc.tc-type-strip-region ty)
+          [(ast.AstType.Func _ _) true]
+          [_ false])]
+      [_ false])))
+
+;; For the call argument `arg`: 1 when it is `(& r)` or `(&mut r)` and `r`
+;; is already a `&mut` reference, 0 when it is `(& r)` and `r` a `&` one,
+;; -1 for any other such borrow of a name, else -2. A `String` referent borrows as `str`, and a fixed array unsizes
+;; only through an explicit borrow, so neither is reported.
+(define (compiler-semantic-fact-reborrow-kind
+  [ctx : tc.TcContext]
+  [env : tc.TcTypeEnv]
+  [arg : i64]) : i64
+  (let
+    [pools : ast.AstNodePoolContext (tc.tc-context-pools ctx)]
+    (match (ast.ast-expr-unspan-with-pools
+      (& pools)
+      (& (tc.tc-context-expr-get ctx arg)))
+      [(ast.AstExpr.Borrow mutable lifetime operand)
+        (let
+          [name : i64
+            (if (= lifetime ast.ast-borrow-lifetime-id-absent)
+              (match (ast.ast-expr-unspan-with-pools
+                (& pools)
+                (& (tc.tc-context-expr-get ctx operand)))
+                [(ast.AstExpr.Var name) name]
+                [_ -1])
+              -1)]
+          (if (< name 0)
+            -2
+            (match (tc.tc-lookup-visible-id ctx env name)
+              [(tc.ResultTcType.Ok ty)
+                (let
+                  [source : ast.AstType (tc.tc-type-strip-region ty)]
+                  [kind : i64
+                    (match (& source)
+                      [(ast.AstType.Ref _ _)
+                        (if mutable
+                          -1
+                          0)]
+                      [(ast.AstType.MutRef _ _) 1]
+                      [_ -1])]
+                  [referent : i64
+                    (match (& source)
+                      [(or (ast.AstType.Ref _ inner)
+                           (ast.AstType.MutRef _ inner))
+                        inner]
+                      [_ -1])]
+                  (if (or (< kind 0) (< referent 0))
+                    -1
+                    (let
+                      [referent-ty : ast.AstType
+                        (tc.tc-type-strip-region
+                          (tc.tc-context-type-get ctx referent))]
+                      (if (or
+                        (tc.tc-poison-type?
+                          (ast.clone-ast-type (& referent-ty)))
+                        (match (& referent-ty)
+                          [(or (ast.AstType.String) (ast.AstType.Array _ _))
+                            true]
+                          [_ false]))
+                        -1
+                        kind))))]
+              [_ -1])))]
+      [_ -2])))
+
+;; The source span of `expression`, or of the parser node that owns it: an
+;; operand may be checked through its unwrapped node.
+(define (compiler-semantic-fact-reborrow-span
+  [ctx : tc.TcContext]
+  [expression : i64]) : tc.TcMaybeAstSourceSpan
+  (match (tc.tc-expr-id-maybe-span (tc.tc-context-expr-bases ctx) expression)
+    [(tc.TcMaybeAstSourceSpan.Some span) (tc.TcMaybeAstSourceSpan.Some span)]
+    [(tc.TcMaybeAstSourceSpan.No)
+      (let
+        [pools : ast.AstNodePoolContext (tc.tc-context-pools ctx)]
+        [owner : i64
+          (ast.ast-node-pool-context-expr-source-owner (& pools) expression)]
+        (if (or (< owner 0) (= owner expression))
+          tc.TcMaybeAstSourceSpan.No
+          (tc.tc-expr-id-maybe-span (tc.tc-context-expr-bases ctx) owner)))]))
+
+;; At each check of a listed call, record for every direct argument `(& r)`
+;; or `(&mut r)` whether it can pass `r` itself: only when the call checked,
+;; source code spells it and its callee reborrows. Runs for every checked
+;; expression, so anything but a call returns before the span lookup.
+(define (compiler-semantic-fact-record-reborrow!
+  [recorder : CompilerSemanticFactRecorder]
+  [ctx : tc.TcContext]
+  [env : tc.TcTypeEnv]
+  [expression : i64]
+  [result : (& result tc.ResultTcType)]) : unit
+  (let
+    [pools : ast.AstNodePoolContext (tc.tc-context-pools ctx)]
+    (match (ast.ast-expr-unspan-with-pools
+      (& pools)
+      (& (tc.tc-context-expr-get ctx expression)))
+      [(ast.AstExpr.Call head args)
+        (match (compiler-semantic-fact-reborrow-span ctx expression)
+          [(tc.TcMaybeAstSourceSpan.Some span)
+            (let
+              [data-slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
+                (compiler-semantic-fact-recorder-slot recorder)]
+              [data (&mut (array-ref data-slot 0))]
+              (when
+                (and
+                  (not data.sealed)
+                  (compiler-semantic-fact-position-listed?
+                    (& data.reborrow-positions)
+                    (+
+                      (* (cast span.start-line : i64) 1048576)
+                      (cast span.start-col : i64))))
+                (let
+                  [head-id : i64 (tc.tc-call-head-var-id ctx head)]
+                  [eligible : bool
+                    (and
+                      (match result
+                        [(tc.ResultTcType.Ok resolved)
+                          (not
+                            (tc.tc-poison-type? (ast.clone-ast-type resolved)))]
+                        [(tc.ResultTcType.Err _) false])
+                      (compiler-semantic-fact-reborrow-source?
+                        ctx
+                        data
+                        expression)
+                      (>= head-id 0)
+                      (compiler-semantic-fact-reborrow-callee?
+                        ctx
+                        env
+                        (tc.tc-expr-var-name-id
+                          (tc.tc-context-expr-bases ctx)
+                          (tc.tc-context-expr-get ctx head-id))))]
+                  (for [index (iterator.range 0 args.len)]
+                    (let
+                      [arg : i64 (ast.ast-expr-list-get (& args) index -1)]
+                      [kind : i64
+                        (compiler-semantic-fact-reborrow-kind ctx env arg)]
+                      (when
+                        (>= kind -1)
+                        (match (compiler-semantic-fact-reborrow-span ctx arg)
+                          [(tc.TcMaybeAstSourceSpan.Some arg-span)
+                            (in-arena
+                              data.owner
+                              (__tl_array-push!
+                                data.facts.reborrows
+                                (CompilerSemanticReborrowFact
+                                  arg-span
+                                  (and eligible (>= kind 0))
+                                  (= kind 1))))]
+                          [(tc.TcMaybeAstSourceSpan.No) unit])))))))]
+          [(tc.TcMaybeAstSourceSpan.No) unit])]
+      [_ unit])))
+
 (define (compiler-semantic-fact-recorder-observer
   [recorder : CompilerSemanticFactRecorder]) : tc.TcSemanticObserver
   (let
@@ -2307,6 +2596,9 @@
       (tc.tc-semantic-observer-limit-to-source!
         observer
         (string.copy (& data.request-path))))
+    (when
+      data.discard-only
+      (tc.tc-semantic-observer-set-discard-only! observer true))
     observer))
 
 (define (compiler-semantic-fact-recorder-finish!
@@ -2460,30 +2752,213 @@
           (array-ref ready.facts.functions ready.current-function).body
           -1)))))
 
+(define (compiler-semantic-fact-marked-ast-type?
+  [ctx : tc.TcContext]
+  [ty : (& ty ast.AstType)]) : bool
+  (let
+    [name : i64 (compiler-semantic-fact-direct-nominal-name ctx ty)]
+    (if (< name 0)
+      false
+      (let
+        [symbols (tc.tc-context-symbols ctx)]
+        [handle : i64
+          (tc.tc-resolve-type-name-symbol-lookup-id
+            (tc.tc-job-state-nominal-cache (tc.tc-context-job-state ctx))
+            symbols
+            (ast.ast-nominal-name-id-key name))]
+        (if (csym.compiler-symbols-handle-found? handle)
+          (match (csym.compiler-symbols-decl-at-index
+            symbols
+            (csym.compiler-symbol-handle-index handle))
+            [(Ok decl) (ast.ast-decl-must-use? (& decl))]
+            [_ false])
+          false)))))
+
 (define (compiler-semantic-fact-marked-type?
   [ctx : tc.TcContext]
   [result : (& result tc.ResultTcType)]) : bool
   (match result
-    [(tc.ResultTcType.Ok ty)
-      (let
-        [name : i64 (compiler-semantic-fact-direct-nominal-name ctx ty)]
-        (if (< name 0)
-          false
-          (let
-            [symbols (tc.tc-context-symbols ctx)]
-            [handle : i64
-              (tc.tc-resolve-type-name-symbol-lookup-id
-                (tc.tc-job-state-nominal-cache (tc.tc-context-job-state ctx))
-                symbols
-                (ast.ast-nominal-name-id-key name))]
-            (if (csym.compiler-symbols-handle-found? handle)
-              (match (csym.compiler-symbols-decl-at-index
-                symbols
-                (csym.compiler-symbol-handle-index handle))
-                [(Ok decl) (ast.ast-decl-must-use? (& decl))]
-                [_ false])
-              false))))]
+    [(tc.ResultTcType.Ok ty) (compiler-semantic-fact-marked-ast-type? ctx ty)]
     [_ false]))
+
+(defstruct CompilerSemanticFactLocation
+  (provenance CompilerSemanticFactProvenance)
+  (expansion-path i64)
+  (span ast.AstSourceSpan))
+
+;; Walk transparent `Spanned` / `Ann` / `MacroExpansion` wrappers to match the
+;; full recorder's `wrapper-result-index` promotion of a `MacroArgument` operand.
+(define (compiler-semantic-fact-discard-location
+  [ctx : tc.TcContext]
+  [pools : (& pools ast.AstNodePoolContext)]
+  [expression : i64]
+  [current : CompilerSemanticFactExpansion]) : CompilerSemanticFactLocation
+  (let
+    [expansion : CompilerSemanticFactExpansion
+      (compiler-semantic-fact-expression-expansion ctx expression current)]
+    [span : ast.AstSourceSpan
+      (match (& expansion.provenance)
+        [(MacroArgument)
+          (match (ast.ast-node-pool-context-expr-view-span pools expression)
+            [(ast.AstMaybeSourceSpan.Some own) own]
+            [_ (ast.ast-decl-span-fallback)])]
+        [_
+          (match (tc.tc-expr-id-maybe-span
+            (tc.tc-context-expr-bases ctx)
+            expression)
+            [(tc.TcMaybeAstSourceSpan.Some source) source]
+            [(tc.TcMaybeAstSourceSpan.No) (ast.ast-source-span 0 0 0 0)])])]
+    [provenance : CompilerSemanticFactProvenance
+      (if (> span.start-line 0)
+        expansion.provenance
+        (match expansion.provenance
+          [(CompilerSemanticFactProvenance.Synthetic)
+            CompilerSemanticFactProvenance.Synthetic]
+          [_ CompilerSemanticFactProvenance.Unknown]))]
+    (match (& provenance)
+      [(or (Synthetic) (Unknown))
+        (let
+          [fallback : CompilerSemanticFactLocation
+            (CompilerSemanticFactLocation provenance expansion.path span)]
+          (match (tc.tc-context-expr-get ctx expression)
+            [(ast.AstExpr.Spanned inner _)
+              (let
+                [child : CompilerSemanticFactLocation
+                  (match (tc.tc-context-expr-get ctx inner)
+                    [(ast.AstExpr.MacroExpansion expanded prov name)
+                      (compiler-semantic-fact-discard-location
+                        ctx
+                        pools
+                        expanded
+                        (compiler-semantic-fact-expansion
+                          ctx
+                          current
+                          (tc.macro-expansion-origin-path-id prov)
+                          name
+                          expanded))]
+                    [_
+                      (compiler-semantic-fact-discard-location
+                        ctx
+                        pools
+                        inner
+                        current)])]
+                (match (& child.provenance)
+                  [(MacroArgument)
+                    (if (> child.span.start-line 0)
+                      child
+                      fallback)]
+                  [_ fallback]))]
+            [(ast.AstExpr.MacroExpansion expanded prov name)
+              (let
+                [child : CompilerSemanticFactLocation
+                  (compiler-semantic-fact-discard-location
+                    ctx
+                    pools
+                    expanded
+                    (compiler-semantic-fact-expansion
+                      ctx
+                      current
+                      (tc.macro-expansion-origin-path-id prov)
+                      name
+                      expanded))]
+                (match (& child.provenance)
+                  [(MacroArgument)
+                    (if (> child.span.start-line 0)
+                      child
+                      fallback)]
+                  [_ fallback]))]
+            [(ast.AstExpr.Ann inner _)
+              (let
+                [child : CompilerSemanticFactLocation
+                  (compiler-semantic-fact-discard-location
+                    ctx
+                    pools
+                    inner
+                    current)]
+                (match (& child.provenance)
+                  [(MacroArgument)
+                    (if (> child.span.start-line 0)
+                      child
+                      fallback)]
+                  [_ fallback]))]
+            [_ fallback]))]
+      [_ (CompilerSemanticFactLocation provenance expansion.path span)])))
+
+(define (compiler-semantic-fact-recorder-discarded-value!
+  [recorder : CompilerSemanticFactRecorder]
+  [ctx : tc.TcContext]
+  [env : tc.TcTypeEnv]
+  [expression : i64]
+  [ty : ast.AstType]) : unit
+  (unless (compiler-semantic-fact-marked-ast-type? ctx (& ty)) (return unit))
+  (let
+    [data-slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
+      (compiler-semantic-fact-recorder-slot recorder)]
+    [fact : CompilerSemanticExpressionFact
+      (let
+        [data (& (array-ref data-slot 0))]
+        [forbidden? : bool
+          (and
+            (> data.spmd-depth 0)
+            (=
+              (array-ref data.spmd-functions (- data.spmd-depth 1))
+              data.function-depth))]
+        [early-exit-allowed? : bool
+          (and (> data.function-depth 0) (not forbidden?))]
+        [pools : ast.AstNodePoolContext (tc.tc-context-pools ctx)]
+        [location : CompilerSemanticFactLocation
+          (compiler-semantic-fact-discard-location
+            ctx
+            (& pools)
+            expression
+            (compiler-semantic-fact-current-expansion data))]
+        (in-arena
+          data.owner
+          (let
+            [fact-ty : CompilerSemanticFactType
+              (compiler-semantic-fact-type
+                ctx
+                (ast.clone-ast-type (& ty))
+                (string.copy (& data.current-path)))]
+            [must-use : CompilerSemanticMustUse
+              (if (< fact-ty.nominal.declaration 0)
+                CompilerSemanticMustUse.Unmarked
+                (compiler-semantic-fact-must-use
+                  ctx
+                  env
+                  (ast.clone-ast-type (& ty))
+                  fact-ty.nominal.declaration
+                  early-exit-allowed?))]
+            [must-use-type : String
+              (match (& must-use)
+                [(Unmarked) ""]
+                [_
+                  (tc.tc-type-render
+                    (tc.tc-type-strip-region (ast.clone-ast-type (& ty))))])]
+            [path : String
+              (if (>= location.expansion-path 0)
+                (string.copy (ci.intern-str location.expansion-path))
+                (string.copy (& data.current-path)))]
+            (CompilerSemanticExpressionFact
+              expression
+              fact-ty
+              (compiler-semantic-fact-identity-empty)
+              (if (> data.function-depth 0)
+                0
+                -1)
+              -1
+              path
+              location.span
+              location.provenance
+              CompilerSemanticFactReliability.Reliable
+              early-exit-allowed?
+              CompilerSemanticTryFact.NotTry
+              CompilerSemanticValueUse.Discarded
+              expression
+              -1
+              must-use
+              must-use-type))))]
+    (compiler-semantic-fact-recorder-store! recorder fact)))
 
 (define (compiler-semantic-fact-recorder-expression!
   [recorder : CompilerSemanticFactRecorder]
@@ -2666,6 +3141,9 @@
   ;; Sorted packed scrutinee start positions for the covered-match-arm lint;
   ;; empty for every other caller, which keeps the recorder unchanged.
   (coverage-positions (__tl_dyn-array i64))
+  ;; Sorted packed start positions of the calls the redundant-reborrow lint
+  ;; reads; empty for every other caller.
+  (reborrow-positions (__tl_dyn-array i64))
   (consumer-context i64)
   (consumer (-> i64 (& facts CompilerSemanticFacts) unit)))
 
@@ -2698,6 +3176,7 @@
   [must-use-only : bool]
   [propagation-ranges : (& (__tl_dyn-array i64))]
   [coverage-positions : (& (__tl_dyn-array i64))]
+  [reborrow-positions : (& (__tl_dyn-array i64))]
   [consumer-context : i64]
   [consumer : (-> i64 (& facts CompilerSemanticFacts) unit)]) : check.CompilerCheckObservation
   (let
@@ -2720,6 +3199,14 @@
           (compiler-semantic-fact-recorder-coverage-positions!
             recorder
             coverage-positions)))]
+    [_reborrows : unit
+      (when
+        (> (array-length reborrow-positions) 0)
+        (in-arena
+          owner
+          (compiler-semantic-fact-recorder-reborrow-positions!
+            recorder
+            reborrow-positions)))]
     [observer : tc.TcSemanticObserver
       (in-arena owner (compiler-semantic-fact-recorder-observer recorder))]
     [handoff : (__tl_dyn-array CompilerSemanticConsumerHandoff)
@@ -2769,5 +3256,6 @@
           request.must-use-only
           (& request.propagation-ranges)
           (& request.coverage-positions)
+          (& request.reborrow-positions)
           request.consumer-context
           request.consumer)))))

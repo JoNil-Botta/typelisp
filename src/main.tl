@@ -35,6 +35,7 @@
 (import build_cli_core)
 (import build_run_core)
 (import config_cli_core)
+(import package_fetch_cli_core)
 (import user_config_core as user_config)
 (import run_cli_core)
 (import check_cli_core)
@@ -231,9 +232,14 @@
         count
         (build_identity.compiler-build-producer-identity))]
     [(cli-eq? command "check") (check_cli_core.selfhost-check-run-from 2 count)]
+    [(cli-eq? command "fetch") (package_fetch_cli_core.fetch-run-from 2 count)]
     [(cli-eq? command "fmt") (format_cli_core.fmt-run-from 2 count)]
     [(cli-eq? command "lint") (lint_driver_core.selfhost-lint-run-from 2 count)]
-    [(cli-eq? command "test") (test_cli_core.tltest-run-from 2 count)]
+    [(cli-eq? command "test")
+      (test_cli_core.tltest-run-from
+        2
+        count
+        doc_cli_core.doc-test-package-link-inputs-for-test)]
     [(cli-eq? command "doc") (doc_cli_core.doc-run-from 2 count)]
     [(cli-eq? command "compile") (compile_cli_core.compile-cli-run count)]
     [(cli-eq? command "expand")

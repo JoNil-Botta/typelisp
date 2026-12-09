@@ -316,6 +316,20 @@
   (DebugLowerHex)
   (DebugUpperHex))
 
+;: Debug integer modes named for generated code in modules that do not import
+;: stdlib.format; qualified variant names resolve only through an import.
+;: Functions rather than values, so stdlib.format needs no module initializer.
+(define (debug-mode-decimal) : DebugIntegerMode
+  (DebugDecimal))
+
+;: Lower-hexadecimal Debug integer mode for generated code.
+(define (debug-mode-lower-hex) : DebugIntegerMode
+  (DebugLowerHex))
+
+;: Upper-hexadecimal Debug integer mode for generated code.
+(define (debug-mode-upper-hex) : DebugIntegerMode
+  (DebugUpperHex))
+
 ;: Immutable options shared by primitive and custom Debug.
 ;:
 ;: `format-options.alternate` is the pretty/alternate intent. Keeping the
@@ -2865,7 +2879,7 @@
               root-context))]
         `(let
           [sink (stdlib.format.formatter-borrow ,formatter)]
-          [root-context : stdlib.format.DebugContext ,context]
+          [root-context ,context]
           (when (stdlib.format.debug-formatter-ready? sink) ,body)
           ""))]
     [_ (comptime.comptime-error "format: internal Debug capture is malformed")]))
@@ -2893,9 +2907,9 @@
       (let
         [mode : comptime.Expr
           (match (comptime.expr-string-value selector-expr)
-            ["x?" `stdlib.format.DebugLowerHex]
-            ["X?" `stdlib.format.DebugUpperHex]
-            [_ `stdlib.format.DebugDecimal])]
+            ["x?" `(stdlib.format.debug-mode-lower-hex)]
+            ["X?" `(stdlib.format.debug-mode-upper-hex)]
+            [_ `(stdlib.format.debug-mode-decimal)])]
         [context : comptime.Expr
           `(stdlib.format.DebugContext
             (stdlib.format.DebugOptions
@@ -7485,11 +7499,11 @@
           (if (= dispatch 2)
             (comptime.string-append "format-writer-cell-" nominal-name)
             "format-writer-cell")]
-        [context-name : String
+        [register-name : String
           (if (= dispatch 2)
-            (comptime.string-append "format-writer-context-" nominal-name)
-            "format-writer-context")]
-        [context-present? : bool (comptime.module-value? owner context-name)]
+            (comptime.string-append "format-writer-register-" nominal-name)
+            "format-writer-register")]
+        [register-present? : bool (comptime.module-value? owner register-name)]
         [capability-name : String
           (if (= dispatch 2)
             (comptime.string-append "format-write-capability-" nominal-name)
@@ -7526,18 +7540,31 @@
                   (comptime.string-append
                     "format: unsupported writer type from canonical module "
                     owner)))])]
-        (if context-present?
+        (if register-present?
           (let
-            [context-hook : comptime.Expr
-              (comptime.module-value-expr owner context-name)]
+            [register-hook : comptime.Expr
+              (comptime.module-value-expr owner register-name)]
+            ;; An unsafe register hook borrows the writer and returns the
+            ;; formatter registry token it registered for this call; the
+            ;; token is unregistered before returning. The writer is borrowed
+            ;; in safe code so only the hook runs unsafe.
             `(let
-              [__tl_format_writer_context : i64 (,context-hook ,writer)]
-              (stdlib.format.format-write-callback-dispatch
-                ,template
-                ,argument-carrier
-                __tl_format_writer_context
-                ,hook
-                ,newline)))
+              [__tl_format_writer_borrow (& ,writer)]
+              [__tl_format_writer_registered : i64
+                (unsafe
+                  (,register-hook __tl_format_writer_borrow))]
+              [__tl_format_writer_result
+                (stdlib.format.format-write-callback-dispatch
+                  ,template
+                  ,argument-carrier
+                  __tl_format_writer_registered
+                  ,hook
+                  ,newline)]
+              [__tl_format_writer_unregistered : unit
+                (unsafe
+                  (stdlib.format_writer_core.format-writer-unregister
+                    __tl_format_writer_registered))]
+              __tl_format_writer_result))
           (let
             [cell-present? : bool (comptime.module-value? owner cell-name)]
             [cell-hook : comptime.Expr

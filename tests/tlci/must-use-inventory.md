@@ -151,6 +151,83 @@ Exclusions:
   `CompilerWindowsCoffLinkability` and `CompilerWindowsBatchSideAssembly`, no
   longer exist.
 
+## Macro expansion, hygiene, splice and TLCI dispatch (#7590)
+
+Mark 37 declarations in the macro sections of
+`src/compiler_typecheck_core.tl` at `6c2048181a`. #7590 counted 33
+error-bearing candidates. All of them still exist, and the re-audit adds three
+carriers with an error outcome: `MacroDeclsSpliceAdmission`
+(`SpliceAdmissionError`), `ResultMacroModuleEnvWithSeen` (`Err String`) and
+`MacroTliFallbackBody`, whose `Unavailable` message becomes the transformer's
+`Err` diagnostic. It also adds `CompilerCtfeSpliceExtensionResult` under the
+required environment/state rule: its consumer rebuilds the CTFE environment on
+`SemanticRejected` and `CacheUnavailable`, so a discarded result leaves a stale
+environment. Every existing consumer already matches, binds, returns or
+passes its value, so no call site changes: lint over the module and all 56
+importers reports no must-use finding for the default build, for
+`--cfg compile-profile`, and for the Windows target with `compile-profile`.
+
+Route outcomes stay distinct from errors. In `ResultMacroCompatCall`, `No`
+means the call is not a compat call and the ordinary expansion runs; `Err`
+returns its diagnostic. In `MacroNativeStdlibTlciResult`, `No` (no catalog,
+metadata only, missing or unavailable) and `Shell` select the source or
+captured-environment fallback, `Value` is the native result and `Err` returns
+the native diagnostic unchanged. In `MacroDirectStdlibTlciResult`, `No` and
+`BoundFallback` select the source body, `PreparedEnv` carries the folded
+operand environment for the source fallback, `Value` is the native result and
+`Err` returns its diagnostic. The consumers match every variant, so an `Err`
+can neither vanish nor be mistaken for a fallback, and the fallback counters
+are recorded in the same arms as before.
+
+`compiler-typecheck-macro-check-must-use-inventory!` in
+[`src/compiler_typecheck_macro_must_use_tests.tl`](../../src/compiler_typecheck_macro_must_use_tests.tl)
+parses `src/compiler_typecheck_core.tl` twice, with no cfg and with every cfg
+that guards a top-level declaration there, so declarations inside `(cfg ...)`
+forms are checked too. Every enum, and every marked struct, whose name contains
+`Macro`, `Hygiene`, `Splice`, `Tlci` or `Materializ` needs a row. The name
+selects the gate's scope only; each decision is explicit. The gate fails when a
+listed declaration loses or gains `(:must-use)` or disappears, when an
+in-scope declaration has no row, or when an in-scope `defenum` or `defstruct`
+in the source text was hidden from both parses, for example by a new cfg name.
+
+| Role | Count | Declarations | Rationale |
+| --- | ---: | --- | --- |
+| Expansion | 17 | `ResultMacroCallDecl`, `ResultMacroCallDeclModule`, `ResultMacroExpr`, `ResultMacroCompatCall`, `ResultMacroExprList`, `ResultMacroArms`, `ResultMacroLetBindings`, `ResultMacroLetBindingsBuild`, `ResultMacroResourceBindings`, `ResultMacroResourceBindingsBuild`, `ResultMacroCheck`, `ResultMacroModuleArg`, `ResultMacroClause`, `ResultMacroClauseList`, `ResultMacroBindingClause`, `ResultMacroBindingClauseList`, `ResultMacroTypeArg` | Preserve the primary macro diagnostic and call-site provenance; the rewritten expression, bindings or type environment is used only from `Ok`. |
+| Generated declarations and modules | 7 | `ResultMacroDecl`, `ResultMacroDeclExpansion`, `ResultMacroDeclsWithPaths`, `ResultMacroExpand`, `ResultMacroSexpr`, `ResultMacroParsedDecls`, `ResultMacroModuleEnvWithSeen` | Preserve generated-output conversion, parse and module-scope errors and keep declaration/path alignment. |
+| Transformer values and environments | 5 | `ResultMacroEnv`, `ResultMacroValue`, `ResultMacroCapturedValue`, `ResultMacroCapturedOperands`, `ResultMacroValueEnv` | Preserve transformer errors and carry the captured operands, CTFE environment and syntax pools forward. |
+| Splice and materialized imports | 5 | `ResultMacroSpliceRebuild`, `MacroDeclsSpliceAdmission`, `ResultMacroSpliceApply`, `ResultMacroMaterializeImport`, `CompilerCtfeSpliceExtensionResult` | Preserve rebuild, memo-conflict and materialization errors; the rebuilt context, type environment and spliced declarations are published only from `Ok`. A rejected or uncached CTFE splice extension must trigger the environment rebuild. |
+| TLCI dispatch | 3 | `MacroNativeStdlibTlciResult`, `MacroDirectStdlibTlciResult`, `MacroTliFallbackBody` | The outcome is the authoritative native or source route decision; dropping it loses a native diagnostic or the hydrated-body unavailability error. |
+
+Exclusions:
+
+- `MacroSurfaceCallDeclCacheLookup`, `MacroFlatImportTargetCacheLookup`,
+  `MacroGeneratedTargetReplayScan` and `MacroGeneratedTargetReplay` are cache
+  lookups and replay classifications.
+- `MacroMaybeDecl`, `TcMaybeMacroCallHead`,
+  `MacroMaybeGeneratedModuleExtension`, `MacroMaybeDeclList`,
+  `MacroMaybeHygieneName`, `MacroMaybeAstDecl`, `MacroMaybeSpliceDecls` and
+  `MacroMaybeGeneratedNormalImport` report absence.
+- `TcHygieneGlobalName`, `MacroHygieneName` and `TcMacroAbstractGuard` are
+  names and guard observations. `MacroHygieneCallee`, `MacroHygieneParams`,
+  `MacroHygieneLetBindings`, `MacroHygieneResourceBindings`,
+  `MacroHygienePattern` and `MacroHygienePatternList` thread the hygiene
+  environment through one rewriter and have no error outcome.
+- `MacroSpliceEnvPlan`, `MacroPendingOperands`,
+  `MacroGeneratedCatalogClosure`, `MacroGeneratedModuleCatalogEntry`,
+  `MacroAliasReplay`, `TcMacroLazyExpected` and `MacroSurfacePrefixPlan` are
+  plans, state and catalog values.
+- `MacroTlciResolvedCatalog` and `MacroTlciCatalogSelection` (both under
+  `embedded-stdlib-tlci`) are catalog route selections with no error payload:
+  `Shell`, `MetadataOnly`, `Missing` and `Unavailable` each select the bound
+  source fallback and only update profile counters.
+
+`tests/tlci/must-use.cases` discards a macro expansion, a compat call, a
+splice rebuild, a materialized import, a CTFE splice extension and both TLCI
+dispatch results through source imports and hydrated interfaces. It also
+matches the compat `Ok`/`No`/`Err` outcomes, every native and direct TLCI
+outcome and the extension outcomes that force a rebuild, and acknowledges a
+splice application.
+
 ## Specialization and generated-program normalization (#7592)
 
 Mark 15 declarations in `src/compiler_specialize.tl` at `5798129062`. Each
@@ -196,6 +273,93 @@ Exclusions:
   `SpecBinderScope` are values and bindings.
 - `SpecHeldFailure` is the `held` field of `SpecSubstWalk`, never a returned
   value; the walk turns a held diagnostic into its `Err` when it ends.
+
+## Compiler driver and command frontends (#7457, partial)
+
+Mark 15 declarations in the driver, compile, clean and option cores. Each
+carries a driver diagnostic or a command configuration error, so a discard
+would drop a diagnostic or run an incomplete command. Every existing consumer
+already matches, binds, returns or passes its value, so no call site changes,
+and error precedence, exit codes and advisory lists are unchanged.
+`ResultCompilerDriverObject`, the mixed `Unavailable` carrier #7457 named, no
+longer exists. The REPL core already marked its three carriers.
+
+`compiler-driver-check-must-use-inventory!` in
+[`src/compiler_object_must_use_tests.tl`](../../src/compiler_object_must_use_tests.tl)
+holds these decisions and shares the object gate's checks.
+
+| Module | Count | Declarations | Rationale |
+| --- | ---: | --- | --- |
+| `compiler_driver_core` | 7 | `ResultCompilerDriver`, `ResultCompilerDriverBuffer`, `ResultCompilerDriverPic`, `ResultCompilerDriverLowered`, `ResultCompilerDriverEmit`, `CompilerDriverEmitted`, `ResultCompilerDriverPackagePaths` | Preserve the driver diagnostic and the job's advisory list. `CompilerDriverEmitted` wraps an emit result with its advisories. |
+| `compile_cli_core` | 6 | `ResultCompileCliBatchEntryList`, `ResultCompileCliWindowsBatchEntryList`, `ResultCompileCliWindowsBatchEntry`, `ResultCompileCliConfig`, `ResultCompileCliBatchConfig`, `CompileCliAction` | Preserve batch-plan decoding statuses and argument errors. `CompileCliAction` carries the parsed command or its `Error`. |
+| `clean_cli_core` | 1 | `ResultCleanConfig` | Preserve argument errors. |
+| `cli_option_core` | 1 | `ResultCliBackendMode` | Preserve an invalid `--backend` value. |
+| `repl_cli_core` | 3 | `ReplLineResult`, `ResultReplString`, `ResultReplDeclList` | Marked earlier; listed so the gate covers the module. |
+
+Exclusions:
+
+- `CacheDirectory` in `cache_cli_core` reports what a cache probe observed;
+  `Unavailable` is an observation, not a failure. The cache command has no
+  recoverable Result carrier.
+- `CliOptionMatch` reports whether an option was present.
+- `compiler_check_core`, `test_cli_core` and the check and run command cores
+  are left to the rest of #7457.
+
+## Compiler loader (#7457, partial)
+
+Mark all 29 `Result*` carriers in `src/compiler_load.tl`: module loading,
+import and include resolution, package entry, `.tli` hydration and dependency
+imports, the dependency catalog, surface summaries, and package manifest,
+settings, target, link and dependency parsing. Each carries a load diagnostic
+or a manifest error, so a discard would load an incomplete program. Every
+consumer already matches, binds, returns or passes its value, so no call site
+changes, and error precedence and exit codes are unchanged.
+`compiler-load-check-must-use-inventory!` in
+[`src/compiler_object_must_use_tests.tl`](../../src/compiler_object_must_use_tests.tl)
+holds these decisions.
+
+Exclude `CompilerLoadSurfaceMacroResultKind`, which classifies a macro's
+result shape.
+
+Replacing a dependency-catalog mapping for a changed artifact releases the old
+mapping first. A failed release is secondary cleanup and never replaces the
+load's own diagnostic: the registry keeps the first such error and
+`compiler-load-session-state-dependency-catalog-release!` reports it once,
+ahead of any later release failure.
+
+## Unowned CLI commands (#7457, partial)
+
+Mark 14 declarations in the run, expand, expand-query and `.tli` command
+cores. Each carries an argument error, a catalog or interface diagnostic, or
+a failed expansion query, so a discard would run a command on an incomplete
+configuration or drop its diagnostics. Every consumer already matches, binds,
+returns or passes its value, so no call site changes, and error precedence,
+exit codes and output are unchanged. The inspect, explain, config, scaffold,
+event, discovery and schema cores, `compiler_diagnostic` and
+`diagnostic_explain_workflows` declare no recoverable Result carrier.
+`cli-command-check-must-use-inventory!` in
+[`src/compiler_object_must_use_tests.tl`](../../src/compiler_object_must_use_tests.tl)
+holds these decisions, and
+[`tests/cli/cli-command-must-use.cases`](../cli/cli-command-must-use.cases)
+lints a discard of each.
+
+| Module | Count | Declarations | Rationale |
+| --- | ---: | --- | --- |
+| `run_cli_core` | 1 | `ResultRunCliConfig` | Preserve argument and package errors. |
+| `expand_cli_core` | 1 | `ResultSelfhostExpandConfig` | Preserve argument errors. |
+| `compiler_expand_query` | 2 | `CompilerExpandQueryResult`, `CompilerExpandReport` | Preserve the `Failed`/`QueryFailed` answer and the diagnostics every answer carries. |
+| `tli_cli_core` | 10 | `TliSysrootOpenCatalog`, `TliOpenNonStdlibDir`, `ResultTliCatalogOpen`, `TliExtraCatalogOpen`, `ResultTliPackageCatalogOpen`, `ResultTliSpmdCallables`, `ResultTliPackageSourceDigest`, `TliInspectSysroot`, `TliInspectBytes`, `TliSysrootDirectory` | Preserve catalog open, integrity, companion and digest diagnostics. The mixed `Inactive` and `DifferentCfg` statuses are outcomes of the same open. |
+
+Exclusions:
+
+- `TliBatchCatalogOutcome` and `TliBatchExtraOutcome` are stored in batch
+  cache entries to replay an earlier open; they are records, not results.
+- `TliSysroot` reports which sysroot a lookup observed.
+- `DiagnosticExplainLookup` reports whether a code has a detailed page.
+- Discarded status calls in these files are best-effort cleanup on a path
+  that already failed: `scaffold-close` of a rejected Windows directory handle
+  and `write-guarded` of the event-stream failure notice, whose command
+  already exits 1.
 
 ## Verification
 
@@ -314,3 +478,86 @@ Exclusions:
 
 `tests/tlci/target-cfg-must-use.cases` checks a discarded and a handled
 target-config result through source imports.
+
+## Build and package (#7458, #7459)
+
+Mark 85 declarations: every `Result*` enum in the build, source-tool and
+package lock, source, cache and dependency modules, plus the domain-named
+outcomes that carry a failure or a fail-closed decision. The Git codec half of
+#7459 is in the SSH, local IPC and Git section above.
+
+| Module | Count | Declarations | Rationale |
+| --- | ---: | --- | --- |
+| `src/build_cli_core` | 33 | `ResultBuildConfig`, `ResultBuildCliConfig`, `ResultBuildPackageString`, `ResultBuildPackageLockEntry`, `ResultBuildManifest`, `BuildPackageRollbackDisposition`, `ResultBuildPackageCommit`, `ResultBuildPackageStagePaths`, `ResultBuildPackageFileDigest`, `ResultBuildPackageGraph`, `ResultBuildPackageGraphState`, `ResultBuildPackageGraphNode`, `ResultBuildGitDependency`, `ResultBuildResolvedGitDependency`, `ResultBuildString`, `ResultBuildPackageLockState`, `ResultBuildResolvedPkgDep`, `ResultBuildResolvedPkgDeps`, `ResultBuildPackageWorkerConfig`, `ResultBuildPackageGraphWorker`, `ResultBuildPackageSchedulePass`, `ResultBuildPackageWait`, `ResultBuildPackageCheckoutProof`, `ResultBuildPackageCheckpoint`, `ResultBuildCachedGitCheckout`, `ResultBuildPackageLinkInputs`, `ResultBuildPackageTlciText`, `ResultBuildPackageTlciExports`, `ResultBuildPackageLibFingerprint`, `ResultBuildPackageLibraryPlan`, `ResultBuildPackageLibraryPublication`, `ResultBuildPackageGraphGuard`, `ResultBuildPackageGraphLocks` | Preserve option, manifest, graph, dependency, stage, digest, worker, schedule, wait, checkout, TLCI, library publication and graph lock failures. `BuildPackageRollbackDisposition` carries retained `.previous` backups and secondary rollback errors. |
+| `src/build_run_core` | 13 | `SourceToolCommandStatus`, `ResultSourceToolCommand`, `ResultSourceToolString`, `ResultSourceToolTarget`, `ResultSourceToolBackendMode`, `ResultSourceToolLinkInputs`, `ResultSourceToolArchiveMembers`, `SourceToolRunOutcome`, `ResultSourceToolBindings`, `ResultSourceToolWorkerCommand`, `ResultSourceToolWorkerPayload`, `ResultSourceToolDependencyWorker`, `SourceToolCancellableOutcome` | Preserve command construction, target, backend, link input, archive, binding and dependency worker failures. `SourceToolCommandStatus` and `SourceToolRunOutcome` report command, link and spawn failures. `SourceToolCancellableOutcome` carries a cancellable tool's process result or its interruption. |
+| `src/package_cache_core` | 8 | `ResultPackageCacheRemoteSpec`, `ResultPackageCacheKey`, `PackageCacheEntryState`, `ResultPackageCachePinKind`, `ResultPackageCacheProof`, `ResultPackageCacheProofRead`, `ResultPackageVerifiedInventory`, `PackageCacheMetadataState` | Preserve remote spec, cache key, pin, proof and inventory errors. `PackageCacheEntryState` and `PackageCacheMetadataState` carry the partial or corrupt classification that forces a refetch. |
+| `src/package_cache_inventory` | 3 | `BlobVerification`, `ResultPackageInventoryWalk`, `ResultPackageInventoryEntry` | Preserve walk and entry errors. `BlobVerification` is the content check; dropping it admits unverified bytes. |
+| `src/package_cache_prune` | 3 | `ResultRecord`, `Outcome`, `ResultRecordReport` | Preserve record errors and per-entry prune failures. |
+| `src/package_cache_transaction` | 4 | `ResultStage`, `Admission`, `ResultPublication`, `PublishAttempt` | Preserve stage and publication errors. `Admission` and `PublishAttempt` carry the verification and publication decisions. |
+| `src/package_dep_core` | 3 | `ResultPackageDepActivation`, `ResultPackageDepContext`, `ResultPackageDepSource` | Preserve dependency activation, context and source errors. |
+| `src/package_lock_core` | 10 | `ResultPackageLockString`, `ResultPackageLockPinKind`, `ResultPackageLockPin`, `ResultPackageLockEntry`, `ResultPackageLockEntryList`, `ResultPackageLockFile`, `ResultPackageLockSnapshot`, `ResultPackageLockCommit`, `ResultPackageEditSnapshot`, `ResultPackageEditGuard` | Preserve lock parse, validation, snapshot, commit, edit snapshot and edit guard failures. |
+| `src/package_profile_core` | 1 | `ResultPackageProfile` | Preserve profile parse errors. |
+| `src/package_source_core` | 7 | `ResultPackageSourceSet`, `ResultPackageSourceSetDiagnostic`, `ResultPackageSourceList`, `ResultPackageSourceConfinedPath`, `ResultPackageSourceDigest`, `ResultPackageSourceDigestDiagnostic`, `PackageSourceBindingVerification` | Preserve source enumeration, confinement and digest errors. `PackageSourceBindingVerification` rejects a stale, unreadable or malformed TLCI source binding. |
+
+Exclusions:
+
+- Lookups and observations: `PackageLockMaybeEntry` (absence),
+  `BuildMaybeLockEntry`, `BuildPackageArtifactState`,
+  `BuildPackageArchiveFreshness` (a `Stale` state is not a failure),
+  `PackageSourceMembership` and `package_cache_prune/Presence` (its one caller
+  matches `Unknown`).
+- Success payloads inside a marked result: `PackageLockCommitOutcome`,
+  `package_cache_transaction/Publication`, `BuildPackageTlciEmitted`, and
+  `BuildPackageBackupRollback` inside `BuildPackageRollbackDisposition`.
+- Inputs, policies and classifications: `BuildConfig`, `BuildCliConfig`,
+  `PackagePolicy`, `BuildPackageSourceProvenance`,
+  `BuildPackageValidation`, `SourceToolRole`, `SourceToolProgram`,
+  `SourceToolLinkDestination`, `SourceToolCancel`, `PackageCachePinKind`,
+  `CompletionWrite`, `PackageSourceConfinedPathKind`, `PackageEditLockValidator`,
+  `PackageDepContext`, `PackageDepTargets`, `PackageDepSource`,
+  `PackageProfile`, and the fault and state selectors
+  `package_cache_prune/Step`, `package_cache_prune/Operation`,
+  `package_cache_transaction/Checkpoint` and `StageState`.
+- Error payloads: `BuildPackageFailure`, `SourceToolDependencyWorkerFailure`,
+  `PackageSourceFailure` and `PackageSourceDigestFailure`.
+- Owned containers with cleanup: `BuildPackageGraphWorkerList` and
+  `BuildPackageGraphLocks`.
+
+The marks exposed four discards, all in `package-lock-stage-write-opened`:
+stage removal after a failed stage write, flush or close. They now go through
+`package-lock-stage-failed`, which attempts the removal and keeps the stage
+error (first error wins; a failed removal leaves only an unreferenced stage
+file). Every other consumer already matched, propagated or bound its value.
+The repository lint gate checks that no unused value remains.
+
+`tests/cli/build-package-must-use.cases` (gate `stage2-build-package-must-use`)
+checks that a discarded `ResultBuildPackageCommit`, `SourceToolCommandStatus`,
+`ResultPackageLockFile` and `ResultPackageCacheKey` is flagged, that underscore
+bindings and a match are accepted, and that discarding the excluded
+`PackageLockMaybeEntry`, `BuildPackageArtifactState` and prune `Presence` is not.
+`package-lock-stage-failure-keeps-first-error` in
+`src/tests/package_lock_smoke.tl` checks that `package-lock-stage-failed`
+removes a removable stage and that, when the removal fails too, the stage
+write error is returned.
+
+Existing failure coverage for the cleanup and worker paths:
+
+| Path | Test |
+| --- | --- |
+| Rollback removal failure | `src/build_cli_core_tests.tl`: `build-package-commit-rollback-recovery` (`build-package-rollback-remove-failure-test-ok?`) |
+| Rollback restore failure, retained `.previous` | `build-package-commit-rollback-recovery` (`build-package-rollback-partial-restore-test-ok?`) |
+| Complete rollback and stage cleanup after it | `build-package-commit-rollback-recovery` (`build-package-rollback-complete-test-ok?`), `build-package-debug-pair-rollback` |
+| Interrupted archive commit, commit preflight | `build-package-commit-rollback-recovery` |
+| Backup cleanup after a successful commit (success only) | `build-package-commit-rollback-recovery` (`build-package-commit-success-cleanup-test-ok?`) |
+| Worker start failure drains started children (#7585) | `build-package-worker-start-error-drains-started-child` |
+| Lock stage and replace faults | `src/tests/package_lock_smoke.tl`: `package-lock-atomic-transaction`; `tests/cli/selfhost-build-run.cases`: `package-graph-github-lock-fault-before-stage`, `-during-stage`, `-before-replace` |
+| Source-tool temp removal failure, after success and after a failure | `src/build_run_core_tests.tl`: `source-tool-temp-cleanup-keeps-first-error` |
+
+`source-tool-clean-temp` attempts every removal (assembly, object, PDB,
+binary, directory) and returns the first failure as `SourceToolCommandStatus`.
+`source-tool-temp-cleanup-status` reports it and fails a command that
+succeeded; a command that failed keeps its status. Callers whose primary
+failure is already known bind the cleanup result to `_cleanup`.
+
+Gaps: no test injects a failed backup removal after a successful commit or a
+failed worker wait.

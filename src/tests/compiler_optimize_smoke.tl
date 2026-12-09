@@ -14,7 +14,6 @@
 (import compiler_ir_types as ir)
 (import compiler_ir_text as irt)
 (import compiler_ast_types as ast)
-(import compiler_owned_view as owned_view)
 (import compiler_builtin_ids as cbi)
 (import stdlib.string)
 (import stdlib.test)
@@ -89,7 +88,7 @@
           [_ 0]))))
   acc)
 
-(define (opt-count-switch-instr-seq [instrs : ir.CompilerIrInstrSeq]) : i64
+(define (opt-count-switch-instr-seq [instrs : (& ir.CompilerIrInstrSeq)]) : i64
   (opt-count-switch-instr-seq-from instrs 0))
 
 (define (opt-count-switch-blocks
@@ -97,11 +96,11 @@
   (match blocks
     [(slice) 0]
     [(slice block & rest)
-      (match (owned_view.compiler-owned-reference-shared-view block)
+      (match block
         [(Block _ instrs)
           (+ (opt-count-switch-instr-seq instrs) (opt-count-switch-blocks rest))])]))
 
-(define (opt-switch-case-seq-count [cases : ir.CompilerIrSwitchCaseSeq]) : i64
+(define (opt-switch-case-seq-count [cases : (& ir.CompilerIrSwitchCaseSeq)]) : i64
   cases.len)
 
 (define (opt-switch-entry-base [blocks : (& blocks ir.CompilerIrBlockList)]) : i64
@@ -217,7 +216,7 @@
       (ir.CompilerIrInstr.Branch (Var eq-var) arm-label next-label))))
 
 (define (opt-switch-test-block-tail-base [block : (& block ir.CompilerIrBlock)]) : i64
-  (match (owned_view.compiler-owned-reference-shared-view block)
+  (match block
     [(Block _ instrs)
       (match (ir.compiler-ir-instr-seq-borrow
         instrs
@@ -228,7 +227,7 @@
 
 (define (opt-switch-test-block-tail-case-count
   [block : (& block ir.CompilerIrBlock)]) : i64
-  (match (owned_view.compiler-owned-reference-shared-view block)
+  (match block
     [(Block _ instrs)
       (match (ir.compiler-ir-instr-seq-ref
         instrs
@@ -239,7 +238,7 @@
 
 (define (opt-switch-test-block-tail-default
   [block : (& block ir.CompilerIrBlock)]) : i64
-  (match (owned_view.compiler-owned-reference-shared-view block)
+  (match block
     [(Block _ instrs)
       (match (ir.compiler-ir-instr-seq-borrow
         instrs
@@ -250,7 +249,7 @@
 
 (define (opt-switch-test-block-tail-total?
   [block : (& block ir.CompilerIrBlock)]) : bool
-  (match (owned_view.compiler-owned-reference-shared-view block)
+  (match block
     [(Block _ instrs)
       (match (ir.compiler-ir-instr-seq-borrow
         instrs
@@ -266,7 +265,7 @@
         [_ false])]))
 
 (define (opt-switch-test-cases-have?
-  [cases : ir.CompilerIrSwitchCaseSeq]
+  [cases : (& ir.CompilerIrSwitchCaseSeq)]
   [want-tag : i64]
   [want-label : i64]) : bool
   (for [index (iterator.range 0 cases.len)]
@@ -278,7 +277,7 @@
   [block : (& block ir.CompilerIrBlock)]
   [tag : i64]
   [label : i64]) : bool
-  (match (owned_view.compiler-owned-reference-shared-view block)
+  (match block
     [(Block _ instrs)
       (match (ir.compiler-ir-instr-seq-ref
         instrs
@@ -745,7 +744,7 @@
     [dense : ir.CompilerIrFunction
       (ot.opt-switch-form-function
         (opt-switch-test-function
-          (opt.compiler-opt-global-shared-view dense-source)))]
+          (ir.clone-compiler-ir-block-list (& dense-source))))]
     [dense-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks dense)]
     [short : ir.CompilerIrFunction
       (ot.opt-switch-form-function
@@ -802,7 +801,7 @@
             (ir.compiler-ir-label "fallback"))))]
     [prefix-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks prefix)]
     [prefix-twice : ir.CompilerIrFunction
-      (ot.opt-switch-form-function (opt.compiler-opt-global-shared-view prefix))]
+      (ot.opt-switch-form-function (ir.clone-compiler-ir-function (& prefix)))]
     [prefix-entry : ir.CompilerIrBlock
       (match (opt.opt-cfg-find-block
         prefix-blocks
@@ -859,7 +858,7 @@
     [total-twice : ir.CompilerIrFunction
       (ot.opt-late-total-switch-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (opt.compiler-opt-global-shared-view total-late))]
+        (ir.clone-compiler-ir-function (& total-late)))]
     [cloned-total : ir.CompilerIrInstr
       (let
         [instr
@@ -948,7 +947,7 @@
         (ast.ast-node-pool-reader-context-current)
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-switch-test-function
-          (opt.compiler-opt-global-shared-view dense-source))
+          (ir.clone-compiler-ir-block-list (& dense-source)))
         1)]
     [level2 : ir.CompilerIrFunction
       (ot.optimize-function-with-level
@@ -995,7 +994,7 @@
     [hop-fallback-blocks : ir.CompilerIrBlockList
       (opt.opt-function-blocks hop-fallback)]
     [hop-twice : ir.CompilerIrFunction
-      (ot.opt-switch-form-function (opt.compiler-opt-global-shared-view hop))]
+      (ot.opt-switch-form-function (ir.clone-compiler-ir-function (& hop)))]
     [hop-twice-entry : ir.CompilerIrBlock
       (match (let
         [blocks (opt.opt-function-blocks hop-twice)]
@@ -1663,8 +1662,8 @@
     11
     12
     (Var 1)
-    (opt.compiler-opt-global-shared-view offset)
-    (opt.compiler-opt-global-shared-view slot-ty)
+    (ir.compiler-ir-clone-value (& offset))
+    (ast.clone-ast-type (& slot-ty))
     (Var 0)
     (ir.compiler-ir-label "bounds_ok.0")
     (smoke-bounds-object-length-check-fragment
@@ -1840,9 +1839,9 @@
   [both-edges-enter : bool]) : ir.CompilerIrBlockList
   (ir.compiler-ir-blocks
     (smoke-rotated-bce-entry
-      (opt.compiler-opt-global-shared-view start)
-      (opt.compiler-opt-global-shared-view guard-bound)
-      (opt.compiler-opt-global-shared-view op))
+      (ir.compiler-ir-clone-value (& start))
+      (ir.compiler-ir-clone-value (& guard-bound))
+      (ir.clone-compiler-ir-bin-op (& op)))
     (smoke-rotated-bce-body start check-bound)
     (smoke-rotated-bce-latch guard-bound op both-edges-enter)
     (irt.block "exit:
@@ -1867,7 +1866,7 @@
         (ast.ast-node-pool-reader-type-segment-bases)
         (&
           (opt.opt-cfg-context-build
-            (opt.compiler-opt-global-shared-view blocks)))
+            (ir.clone-compiler-ir-block-list (& blocks))))
         (& (smoke-rotated-bce-params))
         6
         (& blocks))]
@@ -2132,8 +2131,7 @@
               (if (opt.opt-phi-input-seq-eq
                 inputs
                 (&
-                  (match (irt.instr
-                    "%1 = phi [0, entry], [%0, inl.latch.0.cont] : i64")
+                  (match (irt.instr "%1 = phi [0, entry], [%0, i0.cont] : i64")
                     [(Phi _ expected _) expected]
                     [_ (ir.compiler-ir-phi-input-seq-empty)])))
                 (match (opt.opt-cfg-find-block
@@ -2149,7 +2147,7 @@
                               exit-inputs
                               (&
                                 (match (irt.instr
-                                  "%2 = phi [%1, header], [%0, inl.latch.0.cont] : i64")
+                                  "%2 = phi [%1, header], [%0, i0.cont] : i64")
                                   [(Phi _ expected _) expected]
                                   [_ (ir.compiler-ir-phi-input-seq-empty)])))]
                           [_ false])])])
@@ -2218,9 +2216,9 @@
         (ot.opt-test-span 163 35))]
     [result-mov : ir.CompilerIrInstr (Mov 0 (Var 3) (I64))]
     [repaired-header : ir.CompilerIrInstr
-      (smoke-inline-phi-header (ir.compiler-ir-label "inl.latch.0.cont"))]
+      (smoke-inline-phi-header (ir.compiler-ir-label "i0.cont"))]
     [repaired-exit : ir.CompilerIrInstr
-      (smoke-inline-phi-exit (ir.compiler-ir-label "inl.latch.0.cont"))]
+      (smoke-inline-phi-exit (ir.compiler-ir-label "i0.cont"))]
     (match (ot.opt-test-inline-program-with-spans
       (ast.ast-node-pool-reader-context-current)
       (ast.ast-node-pool-reader-type-segment-bases)
@@ -2383,7 +2381,7 @@
     false))
 
 (define (smoke-c27-count-scalar-selects-instrs
-  [instrs : ir.CompilerIrInstrSeq]
+  [instrs : (& ir.CompilerIrInstrSeq)]
   [index : i64]) : i64
   (if (>= index (ir.compiler-ir-instr-seq-count instrs))
     0
@@ -2403,14 +2401,14 @@
   (match blocks
     [(slice) 0]
     [(slice block & rest)
-      (match (owned_view.compiler-owned-reference-shared-view block)
+      (match block
         [(Block _ instrs)
           (+
             (smoke-c27-count-scalar-selects-instrs instrs 0)
             (smoke-c27-count-scalar-selects rest))])]))
 
 (define (smoke-c27-count-binop-instrs
-  [instrs : ir.CompilerIrInstrSeq]
+  [instrs : (& ir.CompilerIrInstrSeq)]
   [index : i64]
   [wanted : (& wanted ir.CompilerIrBinOp)]) : i64
   (if (>= index (ir.compiler-ir-instr-seq-count instrs))
@@ -2430,7 +2428,7 @@
   (match blocks
     [(slice) 0]
     [(slice block & rest)
-      (match (owned_view.compiler-owned-reference-shared-view block)
+      (match block
         [(Block _ instrs)
           (+
             (smoke-c27-count-binop-instrs instrs 0 wanted)

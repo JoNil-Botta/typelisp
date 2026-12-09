@@ -3,6 +3,7 @@
 (import package_lock_controls_core as lock_controls)
 (import package_cache_core as pkg_cache)
 (import package_profile_core as pkg_profile)
+(import package_policy_core as pkg_policy)
 
 ;; cli_option_core.tl - The declarative option layer every command parses
 ;; its arguments with.
@@ -349,6 +350,7 @@
 (clone_gen.gen-clone CliBackendMode)
 
 (defenum ResultCliBackendMode
+  (:must-use)
   (Ok CliBackendMode)
   (Err String))
 
@@ -476,7 +478,8 @@
   (origins CompilerInvocationOrigins)
   (fetched-sources pkg_cache.PackageSourceInputs)
   (lock-controls lock_controls.PackageLockTestControls)
-  (native-tools native_tools.InvocationNativeTools))
+  (native-tools native_tools.InvocationNativeTools)
+  (package-policy pkg_policy.PackagePolicy))
 
 (define (compiler-invocation-path [path : (& str)] [cwd : (& str)]) : String
   (native_tools.compiler-invocation-path path cwd))
@@ -768,7 +771,8 @@
           "argv[0]"))
       (pkg_cache.package-source-inputs-empty)
       lock-inputs
-      native-tools)))
+      native-tools
+      (pkg_policy.package-policy-default))))
 
 (define (clone-compiler-invocation-paths [paths : (& CompilerInvocationPaths)]) : CompilerInvocationPaths
   (CompilerInvocationPaths
@@ -790,7 +794,8 @@
     (clone-compiler-invocation-origins (& paths.origins))
     (pkg_cache.clone-package-source-inputs (& paths.fetched-sources))
     (lock_controls.clone-controls (& paths.lock-controls))
-    (native_tools.clone-invocation-native-tools (& paths.native-tools))))
+    (native_tools.clone-invocation-native-tools (& paths.native-tools))
+    (pkg_policy.clone-package-policy (& paths.package-policy))))
 
 (define (compiler-invocation-paths-with-debug
   [paths : (& CompilerInvocationPaths)]
@@ -946,19 +951,38 @@
     args
     (string.concat3-borrowed "" (& args.name) " was provided more than once")))
 
-(define (cli-package-profile-options)
+;: Package-mode options shared by every package consumer: the build profile
+;: and the package policy (`package_policy_core`).
+(define (cli-package-options)
   (:cold) : String
-  " --profile <dev|release> --release ")
+  (str_cat.str-cat-scoped
+    " --profile <dev|release> --release"
+    (pkg_policy.package-policy-cli-options)))
 
-(define cli-package-profile-mode-error : String
-  "--profile and --release are only valid in package mode")
+(define cli-package-mode-error : String
+  "--profile, --release, --locked, --offline, --frozen and --update-lock are only valid in package mode")
 
-(define (cli-package-profile-option!
+;: Whether a package-only option (profile or package policy) was given.
+(define (cli-package-mode-options? [options : (& CliCompileOptions)]) : bool
+  (or
+    options.has-profile
+    (pkg_policy.package-policy-given? (& options.paths.package-policy))))
+
+(define (cli-package-option!
   [options : (&mut options CliCompileOptions)]
   [args : (&mut args CliArgs)])
   (:cold) : bool
   (let
     [release : bool (string.eq args.name "--release")]
+    (when
+      (pkg_policy.package-policy-flag? (& args.name))
+      (let
+        [error : String
+          (pkg_policy.package-policy-option!
+            (&mut options.paths.package-policy)
+            (& args.name))]
+        (unless (string.eq (& error) "") (cli-args-fail! args error))
+        (return true)))
     (if (or release (string.eq args.name "--profile"))
       (let
         [name : String

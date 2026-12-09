@@ -1,0 +1,203 @@
+shared	linux
+blocked-call-closure	function:stdlib.io_caller_result/read-file-or-result	unknown
+call	function:stdlib.io_caller_result/read-file-or-result	function:stdlib.byte_buf/to-string
+call	function:stdlib.io_caller_result/read-file-or-result	function:stdlib.io/try-read-file
+call	function:stdlib.io_caller_result/read-file-or-result	function:stdlib.io_caller_result/read-file-or-borrowed-result
+call	function:stdlib.io_caller_result/read-file-or-result	function:stdlib.io_caller_result/read-file-or-owned-result-like
+call	function:stdlib.io_caller_result/read-file-or-result-string	function:stdlib.io_caller_result/read-file-or-result-owned?
+call	function:stdlib.io_caller_result/read-file-or-result-string	function:stdlib.string/copy
+call	function:stdlib.io_caller_result/test-string-eq	function:stdlib.io_caller_result/test-fail
+call	function:stdlib.io_caller_result/test-string-eq	function:stdlib.string/eq
+decl	function:stdlib.io_caller_result/read-file-or-borrowed-result	function	stdlib/io_caller_result.tl	33	1	ordinary	-	-	-
+decl	function:stdlib.io_caller_result/read-file-or-owned-result-like	function	stdlib/io_caller_result.tl	40	1	ordinary	-	-	-
+decl	function:stdlib.io_caller_result/read-file-or-result	function	stdlib/io_caller_result.tl	54	1	ordinary	-	-	-
+decl	function:stdlib.io_caller_result/read-file-or-result-borrowed?	function	stdlib/io_caller_result.tl	23	1	ordinary	-	-	-
+decl	function:stdlib.io_caller_result/read-file-or-result-owned?	function	stdlib/io_caller_result.tl	28	1	ordinary	-	-	-
+decl	function:stdlib.io_caller_result/read-file-or-result-string	function	stdlib/io_caller_result.tl	47	1	ordinary	-	-	-
+decl	function:stdlib.io_caller_result/test-fail	function	stdlib/io_caller_result.tl	71	1	ordinary	-	-	-
+decl	function:stdlib.io_caller_result/test-string-eq	function	stdlib/io_caller_result.tl	76	1	ordinary	-	-	-
+decl	struct:stdlib.io_caller_result/ReadFileOrResult	struct	stdlib/io_caller_result.tl	16	1	ordinary	-	-	-
+operation	function:stdlib.io_caller_result/read-file-or-result	surface:begin
+operation	function:stdlib.io_caller_result/read-file-or-result-borrowed?	surface:not
+operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:if
+operation	function:stdlib.io_caller_result/test-fail	surface:/
+operation	function:stdlib.io_caller_result/test-fail	surface:begin
+operation	function:stdlib.io_caller_result/test-string-eq	surface:if
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:+
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:-
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:<
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:<=
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:=
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:>
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:>=
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:__tl_array-data
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:__tl_array-set!
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:__tl_box-take
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:__tl_make-array
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:__tl_string_length
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:array-length
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:array-ref
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:begin
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:break
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:cast
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:if
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:ptr->int
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:ptr-cast
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:ptr-offset
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:ptr-read
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:ptr-write!
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:return
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:string-data
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:string-from-bytes
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:string-length
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:syscall
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:unsafe
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:while
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result-borrowed?	surface:not
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:-
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:<
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:>
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:__tl_string_length
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:begin
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:if
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:ptr-cast
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:ptr-offset
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:string-data
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:string-from-bytes
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:unsafe
+reaches-operation	function:stdlib.io_caller_result/test-fail	surface:/
+reaches-operation	function:stdlib.io_caller_result/test-fail	surface:begin
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:+
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:-
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:/
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:<
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:=
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:>=
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:__tl_string_length
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:begin
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:if
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:not
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:ptr->int
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:ptr-cast
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:ptr-offset
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:ptr-read
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:return
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:shr
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:string-data
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:unsafe
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:while
+scc	function:stdlib.io_caller_result/read-file-or-borrowed-result	function:stdlib.io_caller_result/read-file-or-borrowed-result
+scc	function:stdlib.io_caller_result/read-file-or-owned-result-like	function:stdlib.io_caller_result/read-file-or-owned-result-like
+scc	function:stdlib.io_caller_result/read-file-or-result	function:stdlib.io_caller_result/read-file-or-result
+scc	function:stdlib.io_caller_result/read-file-or-result-borrowed?	function:stdlib.io_caller_result/read-file-or-result-borrowed?
+scc	function:stdlib.io_caller_result/read-file-or-result-owned?	function:stdlib.io_caller_result/read-file-or-result-owned?
+scc	function:stdlib.io_caller_result/read-file-or-result-string	function:stdlib.io_caller_result/read-file-or-result-string
+scc	function:stdlib.io_caller_result/test-fail	function:stdlib.io_caller_result/test-fail
+scc	function:stdlib.io_caller_result/test-string-eq	function:stdlib.io_caller_result/test-string-eq
+scc	struct:stdlib.io_caller_result/ReadFileOrResult	struct:stdlib.io_caller_result/ReadFileOrResult
+unsafe-declaration-path	function:stdlib.io_caller_result/read-file-or-result	present
+unsafe-declaration-path	function:stdlib.io_caller_result/read-file-or-result-string	present
+shared	windows
+blocked-call-closure	function:stdlib.io_caller_result/read-file-or-result	unknown
+call	function:stdlib.io_caller_result/read-file-or-result	function:stdlib.byte_buf/to-string
+call	function:stdlib.io_caller_result/read-file-or-result	function:stdlib.io/try-read-file
+call	function:stdlib.io_caller_result/read-file-or-result	function:stdlib.io_caller_result/read-file-or-borrowed-result
+call	function:stdlib.io_caller_result/read-file-or-result	function:stdlib.io_caller_result/read-file-or-owned-result-like
+call	function:stdlib.io_caller_result/read-file-or-result-string	function:stdlib.io_caller_result/read-file-or-result-owned?
+call	function:stdlib.io_caller_result/read-file-or-result-string	function:stdlib.string/copy
+call	function:stdlib.io_caller_result/test-string-eq	function:stdlib.io_caller_result/test-fail
+call	function:stdlib.io_caller_result/test-string-eq	function:stdlib.string/eq
+decl	function:stdlib.io_caller_result/read-file-or-borrowed-result	function	stdlib/io_caller_result.tl	33	1	ordinary	-	-	-
+decl	function:stdlib.io_caller_result/read-file-or-owned-result-like	function	stdlib/io_caller_result.tl	40	1	ordinary	-	-	-
+decl	function:stdlib.io_caller_result/read-file-or-result	function	stdlib/io_caller_result.tl	54	1	ordinary	-	-	-
+decl	function:stdlib.io_caller_result/read-file-or-result-borrowed?	function	stdlib/io_caller_result.tl	23	1	ordinary	-	-	-
+decl	function:stdlib.io_caller_result/read-file-or-result-owned?	function	stdlib/io_caller_result.tl	28	1	ordinary	-	-	-
+decl	function:stdlib.io_caller_result/read-file-or-result-string	function	stdlib/io_caller_result.tl	47	1	ordinary	-	-	-
+decl	function:stdlib.io_caller_result/test-fail	function	stdlib/io_caller_result.tl	71	1	ordinary	-	-	-
+decl	function:stdlib.io_caller_result/test-string-eq	function	stdlib/io_caller_result.tl	76	1	ordinary	-	-	-
+decl	struct:stdlib.io_caller_result/ReadFileOrResult	struct	stdlib/io_caller_result.tl	16	1	ordinary	-	-	-
+operation	function:stdlib.io_caller_result/read-file-or-result	surface:begin
+operation	function:stdlib.io_caller_result/read-file-or-result-borrowed?	surface:not
+operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:if
+operation	function:stdlib.io_caller_result/test-fail	surface:/
+operation	function:stdlib.io_caller_result/test-fail	surface:begin
+operation	function:stdlib.io_caller_result/test-string-eq	surface:if
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:!=
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:+
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:-
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:<
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:<=
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:=
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:>
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:>=
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:__tl_array-data
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:__tl_array-set!
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:__tl_box-take
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:__tl_make-array
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:__tl_string_length
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:array
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:array-length
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:array-ref
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:atomic-cas!
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:atomic-load
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:atomic-store!
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:begin
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:bit-and
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:break
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:cast
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:if
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:int->ptr
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:not
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:ptr-addr-of
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:ptr-cast
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:ptr-offset
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:return
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:string-data
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:string-from-bytes
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:string-length
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:unsafe
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:while
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result-borrowed?	surface:not
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:-
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:<
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:>
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:__tl_string_length
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:begin
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:if
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:ptr-cast
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:ptr-offset
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:string-data
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:string-from-bytes
+reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:unsafe
+reaches-operation	function:stdlib.io_caller_result/test-fail	surface:/
+reaches-operation	function:stdlib.io_caller_result/test-fail	surface:begin
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:+
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:-
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:/
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:<
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:=
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:>=
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:__tl_string_length
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:begin
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:if
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:not
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:ptr->int
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:ptr-cast
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:ptr-offset
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:ptr-read
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:return
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:shr
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:string-data
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:unsafe
+reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:while
+scc	function:stdlib.io_caller_result/read-file-or-borrowed-result	function:stdlib.io_caller_result/read-file-or-borrowed-result
+scc	function:stdlib.io_caller_result/read-file-or-owned-result-like	function:stdlib.io_caller_result/read-file-or-owned-result-like
+scc	function:stdlib.io_caller_result/read-file-or-result	function:stdlib.io_caller_result/read-file-or-result
+scc	function:stdlib.io_caller_result/read-file-or-result-borrowed?	function:stdlib.io_caller_result/read-file-or-result-borrowed?
+scc	function:stdlib.io_caller_result/read-file-or-result-owned?	function:stdlib.io_caller_result/read-file-or-result-owned?
+scc	function:stdlib.io_caller_result/read-file-or-result-string	function:stdlib.io_caller_result/read-file-or-result-string
+scc	function:stdlib.io_caller_result/test-fail	function:stdlib.io_caller_result/test-fail
+scc	function:stdlib.io_caller_result/test-string-eq	function:stdlib.io_caller_result/test-string-eq
+scc	struct:stdlib.io_caller_result/ReadFileOrResult	struct:stdlib.io_caller_result/ReadFileOrResult
+unsafe-declaration-path	function:stdlib.io_caller_result/read-file-or-result	present
+unsafe-declaration-path	function:stdlib.io_caller_result/read-file-or-result-string	present

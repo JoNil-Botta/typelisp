@@ -34,6 +34,7 @@
 (import compiler_ir_types as ir)
 (import compiler_load as load)
 (import package_dep_core)
+(import package_policy_core as pkg_policy)
 (import compiler_runtime_bindings as runtime_bindings)
 (import stdlib.byte_buf)
 (import stdlib.json)
@@ -45,26 +46,48 @@
 (import sym_i64_env)
 
 (defenum SourceToolCommandStatus
+  (:must-use)
   (Ok)
   (Err String))
 
 (clone_gen.gen-clone SourceToolCommandStatus)
 
+;; A package build defers SIGINT/SIGTERM (or Windows console events) around
+;; its native link. `Cancel` carries that scope's registration and query so
+;; the host tool runs contained and is reaped when cancellation arrives.
+(defenum SourceToolCancel
+  (NoCancel)
+  (Cancel i64 (-> i64 bool)))
+
+(defenum SourceToolCancellableOutcome
+  (:must-use)
+  (ToolFinished process.ResultProcessOutput)
+  (ToolInterrupted))
+
+(define source-tool-cancel-poll-ms : i64
+  20)
+(define source-tool-interrupted-message : String
+  "build: native link interrupted")
+
 (defenum ResultSourceToolCommand
+  (:must-use)
   (Ok process.ProcessCommand)
   (Err String))
 
 (defenum ResultSourceToolString
+  (:must-use)
   (Ok String)
   (Err String))
 
 (clone_gen.gen-clone ResultSourceToolString)
 
 (defenum ResultSourceToolTarget
+  (:must-use)
   (Ok be_state.CompilerBackendTarget)
   (Err String))
 
 (defenum ResultSourceToolBackendMode
+  (:must-use)
   (Ok be_state.CompilerBackendMode)
   (Err String))
 
@@ -95,6 +118,7 @@
 (clone_gen.gen-clone SourceToolLinkInputs)
 
 (defenum ResultSourceToolLinkInputs
+  (:must-use)
   (Ok SourceToolLinkInputs)
   (Err String))
 
@@ -1099,12 +1123,52 @@
 
 ;; Run `command`; a failed linker names the declarations behind the libraries
 ;; it could not find (source-tool-link-failure-notes).
+;; Poll the contained child between cancellation queries. A timeout moves the
+;; live authority into the result, so each round owns exactly one child.
+(define (source-tool-await-cancellable
+  [child : (&mut process.ProcessChild)]
+  [mask : i64]
+  [cancelled? : (-> i64 bool)])
+  (:cold) : SourceToolCancellableOutcome
+  (match (process.wait-for child source-tool-cancel-poll-ms)
+    [(ProcessWaitReady output) (ToolFinished (OkProcessOutput output))]
+    [(ProcessWaitErr error) (ToolFinished (ErrProcessOutput error))]
+    [(ProcessWaitTimeout running)
+      (with
+        ([pending running process.cleanup-process-child])
+        (if (cancelled? mask)
+          (match (process.terminate-and-wait (&mut pending))
+            [(OkProcessOutput _) (ToolInterrupted)]
+            [(ErrProcessOutput error) (ToolFinished (ErrProcessOutput error))])
+          (source-tool-await-cancellable (&mut pending) mask cancelled?)))]))
+
+;; Inside a cancel scope the tool runs in an owned process group or Job, so
+;; reaping it also stops descendants such as `cc`'s linker. A host without
+;; contained children keeps the uncancellable run.
+(define (source-tool-run-output
+  [command : process.ProcessCommand]
+  [cancel : (& SourceToolCancel)])
+  (:cold) : SourceToolCancellableOutcome
+  (match cancel
+    [(NoCancel) (ToolFinished (process.output command))]
+    [(Cancel mask cancelled?)
+      (match (process.start-contained
+        (process.clone-process-command (& command)))
+        [(OkProcessChild started)
+          (with
+            ([child started process.cleanup-process-child])
+            (source-tool-await-cancellable (&mut child) mask cancelled?))]
+        [(ErrProcessChild (ProcessUnsupported _))
+          (ToolFinished (process.output command))]
+        [(ErrProcessChild error) (ToolFinished (ErrProcessOutput error))])]))
+
 (define (source-tool-run-command-for
   [tools : (& native_tools.SourceToolBindings)]
   [role : SourceToolRole]
   [target : be_state.CompilerBackendTarget]
   [command : process.ProcessCommand]
-  [link-inputs : SourceToolLinkInputs])
+  [link-inputs : SourceToolLinkInputs]
+  [cancel : (& SourceToolCancel)])
   (:cold) : SourceToolCommandStatus
   (let
     [role-name : String
@@ -1124,7 +1188,11 @@
     [tool : String (process.command-executable command)]
     [command-to-run : process.ProcessCommand
       (source-tool-execution-command tools command)]
-    (match (process.output command-to-run)
+    (match (match (source-tool-run-output command-to-run cancel)
+      [(ToolFinished result) result]
+      [(ToolInterrupted)
+        (source-tool-native-event! (& role-name) target (& tool) -1)
+        (return (Err (string.copy (& source-tool-interrupted-message))))])
       [(OkProcessOutput output)
         (source-tool-native-event!
           (& role-name)
@@ -1588,24 +1656,81 @@
         (Err
           "TYPELISP_WINDOWS_LIB must resolve to llvm-ar(.exe) or MSVC lib(.exe); deterministic Windows archives require llvm-ar --format=coff rcsD or lib.exe /Brepro")])))
 
+(define (source-tool-clean-temp-step
+  [first : SourceToolCommandStatus]
+  [path : (& path str)]
+  [removed : io.ResultIoUnit])
+  (:cold) : SourceToolCommandStatus
+  (match first
+    [(Err message) (Err message)]
+    [(Ok)
+      (match removed
+        [(OkIoUnit) (Ok)]
+        [(ErrIoUnit error)
+          (Err
+            (str_cat.str-cat
+              "failed to remove temporary path '"
+              (string.copy path)
+              "': "
+              (io.error-message error)))])]))
+
+;; Attempt every removal in order and keep the first failure.
 (define (source-tool-clean-temp
   [temp-dir : String]
   [asm-path : String]
   [obj-path : String]
   [bin-path : String]
   [remove-bin : bool])
-  (:cold) : unit
-  (source-tool-try-remove-file-if-exists asm-path)
-  (source-tool-try-remove-file-if-exists obj-path)
-  ;; A Windows debug link writes its PDB beside the image.
-  (if remove-bin
-    (begin
-      (source-tool-try-remove-file-if-exists
-        (source-tool-pdb-path (& bin-path)))
-      (source-tool-try-remove-file-if-exists bin-path))
-    io.OkIoUnit)
-  (source-tool-try-remove-dir-if-exists temp-dir)
-  unit)
+  (:cold) : SourceToolCommandStatus
+  (let
+    [status : SourceToolCommandStatus
+      (source-tool-clean-temp-step
+        (Ok)
+        (& asm-path)
+        (source-tool-try-remove-file-if-exists asm-path))]
+    (set!
+      status
+      (source-tool-clean-temp-step
+        status
+        (& obj-path)
+        (source-tool-try-remove-file-if-exists obj-path)))
+    ;; A Windows debug link writes its PDB beside the image.
+    (when
+      remove-bin
+      (let
+        [pdb : String (source-tool-pdb-path (& bin-path))]
+        (set!
+          status
+          (source-tool-clean-temp-step
+            status
+            (& pdb)
+            (source-tool-try-remove-file-if-exists pdb)))
+        (set!
+          status
+          (source-tool-clean-temp-step
+            status
+            (& bin-path)
+            (source-tool-try-remove-file-if-exists bin-path)))))
+    (source-tool-clean-temp-step
+      status
+      (& temp-dir)
+      (source-tool-try-remove-dir-if-exists temp-dir))))
+
+;; The exit status after temporary cleanup. A cleanup failure after success is
+;; reported and fails the command; after a failure, the command's status wins.
+(define (source-tool-temp-cleanup-status
+  [status : i64]
+  [cleanup : SourceToolCommandStatus])
+  (:cold) : i64
+  (match cleanup
+    [(Ok) status]
+    [(Err message)
+      (if (= status 0)
+        (begin
+          (events.report-error message)
+          1)
+        ;; First error wins: the cleanup failure is secondary.
+        status)]))
 
 (define (source-tool-assemble-text
   [target : be_state.CompilerBackendTarget]
@@ -1876,7 +2001,8 @@
   [link-inputs : SourceToolLinkInputs]
   [debug? : bool]
   [pdb-name : String]
-  [external-fallback : (&mut bool)])
+  [external-fallback : (&mut bool)]
+  [cancel : (& SourceToolCancel)])
   (:cold) : SourceToolCommandStatus
   (match target
     [(Linux)
@@ -1944,7 +2070,8 @@
           (Linker)
           target
           (source-tool-linker-command tools obj-path bin-path (& link-inputs))
-          link-inputs)
+          link-inputs
+          cancel)
           [(Ok) (Ok)]
           [(Err message)
             (if (deref external-fallback)
@@ -2039,7 +2166,8 @@
             (Linker)
             target
             command
-            link-inputs)
+            link-inputs
+            cancel)
             [(Ok) (Ok)]
             [(Err message)
               (Err
@@ -2057,7 +2185,8 @@
   [link-inputs : SourceToolLinkInputs]
   [debug? : bool]
   [pdb-name : String]
-  [external-fallback : (&mut bool)])
+  [external-fallback : (&mut bool)]
+  [cancel : (& SourceToolCancel)])
   (:cold) : SourceToolCommandStatus
   (let
     [_
@@ -2074,7 +2203,8 @@
       link-inputs
       debug?
       pdb-name
-      external-fallback)))
+      external-fallback
+      cancel)))
 
 (define (source-tool-assemble-text-and-link
   [tools : (& native_tools.SourceToolBindings)]
@@ -2102,7 +2232,8 @@
       link-inputs
       debug?
       pdb-name
-      (&mut fallback))))
+      (&mut fallback)
+      (& (NoCancel)))))
 
 (define (source-tool-archive-profile [target : be_state.CompilerBackendTarget]) : String
   (archive.profile-name target))
@@ -2247,6 +2378,7 @@
     (Ok member)))
 
 (defenum ResultSourceToolArchiveMembers
+  (:must-use)
   (Ok cli_svec.Vec)
   (Err String))
 
@@ -2366,6 +2498,7 @@
 
 ;; How running a linked program ended.
 (defenum SourceToolRunOutcome
+  (:must-use)
   (LinkFailed String)
   (Ran process.ProcessOutput)
   (SpawnFailed process.ProcessError))
@@ -2398,7 +2531,7 @@
 (define (source-tool-clean-temp-files
   [files : SourceToolTempFiles]
   [remove-bin : bool])
-  (:cold) : unit
+  (:cold) : SourceToolCommandStatus
   (source-tool-clean-temp files.dir files.asm files.obj files.bin remove-bin))
 
 ;; Emit the final assembly for the target assembler.
@@ -2430,7 +2563,8 @@
         mode
         opt-level
         lower-state
-        harness-entry?)
+        harness-entry?
+        (source-tool-linux-crt-entry? target link-inputs))
         [(Ok asm advisories)
           (compiler_driver_core.compiler-driver-print-advisories (& advisories))
           (Ok (source-tool-augment-assembly-for-target asm target))]
@@ -2745,11 +2879,12 @@
                     (events.write-report
                       (& (str_cat.str-cat "Built " destination "\n"))))
                   0])])])]
-    (source-tool-clean-temp-files files false)
+    [cleanup : SourceToolCommandStatus
+      (source-tool-clean-temp-files files false)]
     (match link-dir
       [(Private dir) (source-tool-remove-private-link-dir (& dir))]
       [_ unit])
-    status))
+    (source-tool-temp-cleanup-status status cleanup)))
 
 (define (source-tool-build-source
   [source : String]
@@ -2842,8 +2977,9 @@
               ": "
               (process.error-message error)))
           1])]
-    (source-tool-clean-temp-files files true)
-    status))
+    (source-tool-temp-cleanup-status
+      status
+      (source-tool-clean-temp-files files true))))
 
 (define (source-tool-run-source
   [source : String]
@@ -3086,7 +3222,7 @@
   [args : process.ProcessStringList]
   [paths : (& paths cli_option.CompilerInvocationPaths)]) : process.ProcessStringList
   (let
-    [values : (Array String 16)
+    [values : (Array String 17)
       (array
         (string.copy (& paths.cwd))
         (string.copy (& paths.stdlib-fallback))
@@ -3111,7 +3247,8 @@
         (string.copy (& paths.origins.image-path))
         (string.copy (& paths.origins.program))
         (string.copy (& paths.native-tools.git))
-        (string.copy (& paths.embedded-stdlib-source-manifest)))]
+        (string.copy (& paths.embedded-stdlib-source-manifest))
+        (pkg_policy.package-policy-name (& paths.package-policy)))]
     [out : process.ProcessStringList
       (source-tool-args-append args "--worker-invocation")]
     (for [index (iterator.range 0 (array-length values))]
@@ -3183,6 +3320,7 @@
   args)
 
 (defenum ResultSourceToolBindings
+  (:must-use)
   (Ok native_tools.SourceToolBindings)
   (Err String))
 
@@ -3392,10 +3530,12 @@
       (package_source_core.package-source-render-tool-failure failure))))
 
 (defenum ResultSourceToolWorkerCommand
+  (:must-use)
   (Ok process.ProcessCommand)
   (Err SourceToolWorkerManifestFailure))
 
 (defenum ResultSourceToolWorkerPayload
+  (:must-use)
   (Ok SourceToolWorkerPayload)
   (Err SourceToolWorkerManifestFailure))
 
@@ -3563,6 +3703,7 @@
   (InvocationFailure String))
 
 (defenum ResultSourceToolDependencyWorker
+  (:must-use)
   (Ok)
   (Err SourceToolDependencyWorkerFailure))
 
@@ -3577,6 +3718,31 @@
         (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))])
   1)
 
+;; Whether a package consumer needs its dependency worker: to build active
+;; dependencies, or, under `--locked`, `--frozen`, or `--update-lock`, to check
+;; or maintain the lock when the package declares a remote dependency or has a
+;; lock. A local-only package without a lock starts no worker.
+(define (source-tool-deps-worker-needed?
+  [active-count : i64]
+  [force-source : bool]
+  [policy : (& pkg_policy.PackagePolicy)]
+  [declares-remote : bool]
+  [has-lock : bool]) : bool
+  (or
+    (and (> active-count 0) (not force-source))
+    (and
+      (pkg_policy.package-policy-lock-given? policy)
+      (or declares-remote has-lock))))
+
+(define (source-tool-declares-remote? [deps : (& load.CompilerPkgDepList)]) : bool
+  (for [index (iterator.range 0 (load.compiler-pkg-dep-list-count deps))]
+    (let
+      [dep : load.CompilerPkgDep (load.compiler-pkg-dep-list-at deps index)]
+      (when
+        (load.compiler-load-github-dependency-path? (& dep.path))
+        (return true))))
+  false)
+
 (define (source-tool-build-package-deps-only!
   [manifest-path : (& str)]
   [target : target_cfg.CompilerTargetCfg]
@@ -3584,17 +3750,20 @@
   [options : (& cli_option.CliCompileOptions)]
   [manifest : (& load.CompilerPkgManifest)])
   (:cold) : ResultSourceToolDependencyWorker
-  (when
-    (or
-      (=
-        (load.compiler-pkg-deps-count
-          (&
-            (source-tool-package-deps-view
-              (& manifest.deps)
-              (package_dep_core.clone-package-dep-context (& context))
-              (target_cfg.clone-compiler-target-cfg (& target)))))
-        0)
-      options.paths.force-dependency-source)
+  (unless
+    (source-tool-deps-worker-needed?
+      (load.compiler-pkg-deps-count
+        (&
+          (source-tool-package-deps-view
+            (& manifest.deps)
+            (package_dep_core.clone-package-dep-context (& context))
+            (target_cfg.clone-compiler-target-cfg (& target)))))
+      options.paths.force-dependency-source
+      (& options.paths.package-policy)
+      (source-tool-declares-remote? (& manifest.deps.ordered))
+      (match (& manifest.lock-input)
+        [(Ok file) file.existed]
+        [(Err _) true]))
     (return (Ok)))
   (let
     [exe : String (string.copy (& options.paths.sysroot.image-path))]

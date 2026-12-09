@@ -14,6 +14,10 @@ HOST_OS=linux
 EXE_SUFFIX=
 ARCHIVE_PREFIX=lib
 ARCHIVE_SUFFIX=.a
+OBJECT_SUFFIX=.o
+UNDEFINED_SYMBOLS='nm -u'
+RELOCATIONS='readelf -rW'
+CALL_RELOCATION=R_X86_64_PLT32
 case "$(uname -s)" in
     Linux*) ;;
     MINGW* | MSYS* | CYGWIN*)
@@ -21,6 +25,10 @@ case "$(uname -s)" in
         EXE_SUFFIX=.exe
         ARCHIVE_PREFIX=
         ARCHIVE_SUFFIX=.lib
+        OBJECT_SUFFIX=.obj
+        UNDEFINED_SYMBOLS='llvm-nm -u'
+        RELOCATIONS='llvm-readobj --relocations'
+        CALL_RELOCATION=IMAGE_REL_AMD64_REL32
         ;;
     *)
         echo "spmd package-call verification is unsupported on this host" >&2
@@ -30,6 +38,9 @@ esac
 
 GATE_FAIL_PREFIX='spmd-package-calls: '
 . "$ROOT/scripts/lib-gate.sh"
+for tool in "${UNDEFINED_SYMBOLS%% *}" "${RELOCATIONS%% *}"; do
+    command -v "$tool" >/dev/null 2>&1 || fail "consumer object inspection requires $tool"
+done
 gate_compiler
 gate_require_compiler
 . "$ROOT/scripts/lib-simd-execution.sh"
@@ -44,6 +55,7 @@ PRODUCER_ASM="$PRODUCER_TARGET/spmd_fixture.s"
 PRODUCER_ARCHIVE="$PRODUCER_TARGET/${ARCHIVE_PREFIX}spmd_fixture$ARCHIVE_SUFFIX"
 PRODUCER_TLCI="$PRODUCER_TARGET/spmd_fixture.tlci"
 CONSUMER_ASM="$CONSUMER_TARGET/spmd_consumer.s"
+CONSUMER_OBJ="$CONSUMER_TARGET/spmd_consumer$OBJECT_SUFFIX"
 CONSUMER_BIN="$CONSUMER_TARGET/spmd_consumer$EXE_SUFFIX"
 # The archive export escapes the producer path and qualified declaration.
 ORDINARY_SINE_SYMBOL=_tl___tl_package_spmd_5ffixture_2fsrc_2flib_2etl_3a_3aspmd_5ffixture_2fordinary_2dsine
@@ -83,6 +95,20 @@ verify_mode() {
     if grep -E '^\.globl .*spmd_pkg_' "$CONSUMER_ASM" >/dev/null; then
         fail "$mode consumer regenerated a package helper locally"
     fi
+
+    # Every helper the producer's TLCI catalogs, and the ordinary archive
+    # function, stays undefined in the consumer object behind a call relocation.
+    [ -s "$CONSUMER_OBJ" ] || fail "$mode consumer object is missing"
+    $UNDEFINED_SYMBOLS "$CONSUMER_OBJ" | tr -d '\r' > "$CONSUMER_TARGET/undefined.txt"
+    $RELOCATIONS "$CONSUMER_OBJ" | tr -d '\r' > "$CONSUMER_TARGET/relocations.txt"
+    catalog=$(grep -ao '(symbol "[^"]*spmd_pkg_[^"]*")' "$PRODUCER_TLCI" | sed 's/^(symbol "//; s/")$//' | sort -u)
+    [ -n "$catalog" ] || fail "$mode producer TLCI catalogs no package helper"
+    for symbol in $catalog $ORDINARY_SINE_SYMBOL; do
+        grep -Eq "^[[:space:]]*U[[:space:]]+$symbol\$" "$CONSUMER_TARGET/undefined.txt" \
+            || fail "$mode consumer object does not leave $symbol undefined"
+        grep -Eq "[[:space:]]$CALL_RELOCATION[[:space:]](.*[[:space:]])?$symbol([[:space:]]|\$)" "$CONSUMER_TARGET/relocations.txt" \
+            || fail "$mode consumer object has no $CALL_RELOCATION relocation against $symbol"
+    done
 
     if [ "$execute" = yes ]; then
         run_consumer "$mode"

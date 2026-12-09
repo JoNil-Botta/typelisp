@@ -1,0 +1,462 @@
+shared	linux
+blocked-call-closure	macro:stdlib.serialize/decode-enum-payload-items	unknown
+blocked-call-closure	macro:stdlib.serialize/decode-enum-variants	unknown
+blocked-call-closure	macro:stdlib.serialize/decode-fields	unknown
+blocked-call-closure	macro:stdlib.serialize/decode-tuple-items	unknown
+blocked-call-closure	macro:stdlib.serialize/encode-fields	unknown
+blocked-call-closure	macro:stdlib.serialize/nested-imports	unknown
+blocked-call-closure	macro:stdlib.serialize/nested-imports-for-enum	unknown
+blocked-call-closure	macro:stdlib.serialize/nested-imports-for-enum-payloads	unknown
+blocked-call-closure	macro:stdlib.serialize/nested-imports-for-tuple	unknown
+call	function:stdlib.serialize/copy-string	function:stdlib.string/copy
+call	macro:stdlib.serialize/array-fixed-length	function:stdlib.comptime/expr-int
+call	macro:stdlib.serialize/decode-enum-payload-items	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/decode-enum-variants	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/decode-enum-variants	function:stdlib.comptime/expr-string
+call	macro:stdlib.serialize/decode-field	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/decode-fields	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/decode-fields	function:stdlib.comptime/expr-int
+call	macro:stdlib.serialize/decode-fields	function:stdlib.comptime/expr-let-scope
+call	macro:stdlib.serialize/decode-tuple-items	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/decode-value	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/decode-value	function:stdlib.comptime/expr-var
+call	macro:stdlib.serialize/decode-value	function:stdlib.comptime/string-append
+call	macro:stdlib.serialize/encode-enum-dispatch	function:stdlib.comptime/expr-match
+call	macro:stdlib.serialize/encode-enum-dispatch	function:stdlib.comptime/match-arm
+call	macro:stdlib.serialize/encode-enum-dispatch	function:stdlib.comptime/match-arm-list-cons
+call	macro:stdlib.serialize/encode-enum-payload-elements	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/encode-field	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/encode-field	function:stdlib.comptime/expr-var
+call	macro:stdlib.serialize/encode-fields	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/encode-fields	function:stdlib.comptime/expr-int
+call	macro:stdlib.serialize/encode-tuple-elements	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/encode-value	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/encode-value	function:stdlib.comptime/string-append
+call	macro:stdlib.serialize/enum-source-import	function:stdlib.comptime/expr-var
+call	macro:stdlib.serialize/enum-source-import	function:stdlib.string/eq
+call	macro:stdlib.serialize/nested-import-for-type	function:stdlib.comptime/expr-var
+call	macro:stdlib.serialize/nested-imports	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/nested-imports	function:stdlib.comptime/expr-var
+call	macro:stdlib.serialize/nested-imports-for-enum	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/nested-imports-for-enum-payloads	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/nested-imports-for-tuple	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/serialize	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/serialize	function:stdlib.comptime/expr-string
+call	macro:stdlib.serialize/serialize	function:stdlib.comptime/string-append
+decl	function:stdlib.serialize/copy-string	function	stdlib/serialize.tl	71	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/array-fixed-length	macro	stdlib/serialize.tl	75	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/decode-enum-payload-items	macro	stdlib/serialize.tl	326	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/decode-enum-variants	macro	stdlib/serialize.tl	423	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/decode-field	macro	stdlib/serialize.tl	966	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/decode-fields	macro	stdlib/serialize.tl	1003	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/decode-tuple-items	macro	stdlib/serialize.tl	135	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/decode-value	macro	stdlib/serialize.tl	677	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encode-enum-dispatch	macro	stdlib/serialize.tl	260	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encode-enum-payload-elements	macro	stdlib/serialize.tl	187	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encode-field	macro	stdlib/serialize.tl	902	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encode-fields	macro	stdlib/serialize.tl	932	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encode-tuple-elements	macro	stdlib/serialize.tl	79	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encode-value	macro	stdlib/serialize.tl	474	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encoder	macro	stdlib/serialize.tl	1482	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/enum-source-import	macro	stdlib/serialize.tl	1052	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/nested-import-for-type	macro	stdlib/serialize.tl	1066	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/nested-imports	macro	stdlib/serialize.tl	1267	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/nested-imports-for-enum	macro	stdlib/serialize.tl	1234	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/nested-imports-for-enum-payloads	macro	stdlib/serialize.tl	1172	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/nested-imports-for-tuple	macro	stdlib/serialize.tl	1130	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/serialize	macro	stdlib/serialize.tl	1297	1	ordinary	-	-	-
+operation	macro:stdlib.serialize/array-fixed-length	surface:array-length
+operation	macro:stdlib.serialize/decode-enum-payload-items	surface:>=
+operation	macro:stdlib.serialize/decode-enum-payload-items	surface:if
+operation	macro:stdlib.serialize/decode-enum-payload-items	surface:quasiquote
+operation	macro:stdlib.serialize/decode-enum-variants	surface:>=
+operation	macro:stdlib.serialize/decode-enum-variants	surface:if
+operation	macro:stdlib.serialize/decode-enum-variants	surface:quasiquote
+operation	macro:stdlib.serialize/decode-field	surface:quasiquote
+operation	macro:stdlib.serialize/decode-fields	surface:>=
+operation	macro:stdlib.serialize/decode-fields	surface:if
+operation	macro:stdlib.serialize/decode-fields	surface:quasiquote
+operation	macro:stdlib.serialize/decode-tuple-items	surface:>=
+operation	macro:stdlib.serialize/decode-tuple-items	surface:if
+operation	macro:stdlib.serialize/decode-tuple-items	surface:quasiquote
+operation	macro:stdlib.serialize/decode-value	surface:quasiquote
+operation	macro:stdlib.serialize/encode-enum-dispatch	surface:-
+operation	macro:stdlib.serialize/encode-enum-dispatch	surface:=
+operation	macro:stdlib.serialize/encode-enum-dispatch	surface:>=
+operation	macro:stdlib.serialize/encode-enum-dispatch	surface:begin
+operation	macro:stdlib.serialize/encode-enum-dispatch	surface:if
+operation	macro:stdlib.serialize/encode-enum-dispatch	surface:quasiquote
+operation	macro:stdlib.serialize/encode-enum-dispatch	surface:while
+operation	macro:stdlib.serialize/encode-enum-payload-elements	surface:<
+operation	macro:stdlib.serialize/encode-enum-payload-elements	surface:if
+operation	macro:stdlib.serialize/encode-enum-payload-elements	surface:quasiquote
+operation	macro:stdlib.serialize/encode-field	surface:quasiquote
+operation	macro:stdlib.serialize/encode-fields	surface:>=
+operation	macro:stdlib.serialize/encode-fields	surface:if
+operation	macro:stdlib.serialize/encode-fields	surface:quasiquote
+operation	macro:stdlib.serialize/encode-tuple-elements	surface:<
+operation	macro:stdlib.serialize/encode-tuple-elements	surface:if
+operation	macro:stdlib.serialize/encode-tuple-elements	surface:quasiquote
+operation	macro:stdlib.serialize/encode-value	surface:if
+operation	macro:stdlib.serialize/encode-value	surface:quasiquote
+operation	macro:stdlib.serialize/encoder	surface:quasiquote
+operation	macro:stdlib.serialize/enum-source-import	surface:if
+operation	macro:stdlib.serialize/enum-source-import	surface:quasiquote
+operation	macro:stdlib.serialize/nested-import-for-type	surface:quasiquote
+operation	macro:stdlib.serialize/nested-imports	surface:>=
+operation	macro:stdlib.serialize/nested-imports	surface:if
+operation	macro:stdlib.serialize/nested-imports	surface:quasiquote
+operation	macro:stdlib.serialize/nested-imports-for-enum	surface:>=
+operation	macro:stdlib.serialize/nested-imports-for-enum	surface:if
+operation	macro:stdlib.serialize/nested-imports-for-enum	surface:quasiquote
+operation	macro:stdlib.serialize/nested-imports-for-enum-payloads	surface:>=
+operation	macro:stdlib.serialize/nested-imports-for-enum-payloads	surface:if
+operation	macro:stdlib.serialize/nested-imports-for-enum-payloads	surface:quasiquote
+operation	macro:stdlib.serialize/nested-imports-for-tuple	surface:>=
+operation	macro:stdlib.serialize/nested-imports-for-tuple	surface:if
+operation	macro:stdlib.serialize/nested-imports-for-tuple	surface:quasiquote
+operation	macro:stdlib.serialize/serialize	surface:if
+operation	macro:stdlib.serialize/serialize	surface:quasiquote
+reaches-operation	function:stdlib.serialize/copy-string	surface:-
+reaches-operation	function:stdlib.serialize/copy-string	surface:<
+reaches-operation	function:stdlib.serialize/copy-string	surface:>
+reaches-operation	function:stdlib.serialize/copy-string	surface:__tl_string_length
+reaches-operation	function:stdlib.serialize/copy-string	surface:begin
+reaches-operation	function:stdlib.serialize/copy-string	surface:if
+reaches-operation	function:stdlib.serialize/copy-string	surface:ptr-cast
+reaches-operation	function:stdlib.serialize/copy-string	surface:ptr-offset
+reaches-operation	function:stdlib.serialize/copy-string	surface:string-data
+reaches-operation	function:stdlib.serialize/copy-string	surface:string-from-bytes
+reaches-operation	function:stdlib.serialize/copy-string	surface:unsafe
+reaches-operation	macro:stdlib.serialize/array-fixed-length	surface:array-length
+reaches-operation	macro:stdlib.serialize/decode-enum-payload-items	surface:>=
+reaches-operation	macro:stdlib.serialize/decode-enum-payload-items	surface:if
+reaches-operation	macro:stdlib.serialize/decode-enum-payload-items	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/decode-enum-variants	surface:>=
+reaches-operation	macro:stdlib.serialize/decode-enum-variants	surface:if
+reaches-operation	macro:stdlib.serialize/decode-enum-variants	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/decode-field	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/decode-fields	surface:>=
+reaches-operation	macro:stdlib.serialize/decode-fields	surface:if
+reaches-operation	macro:stdlib.serialize/decode-fields	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/decode-tuple-items	surface:>=
+reaches-operation	macro:stdlib.serialize/decode-tuple-items	surface:if
+reaches-operation	macro:stdlib.serialize/decode-tuple-items	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/decode-value	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/encode-enum-dispatch	surface:-
+reaches-operation	macro:stdlib.serialize/encode-enum-dispatch	surface:=
+reaches-operation	macro:stdlib.serialize/encode-enum-dispatch	surface:>=
+reaches-operation	macro:stdlib.serialize/encode-enum-dispatch	surface:begin
+reaches-operation	macro:stdlib.serialize/encode-enum-dispatch	surface:if
+reaches-operation	macro:stdlib.serialize/encode-enum-dispatch	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/encode-enum-dispatch	surface:while
+reaches-operation	macro:stdlib.serialize/encode-enum-payload-elements	surface:<
+reaches-operation	macro:stdlib.serialize/encode-enum-payload-elements	surface:if
+reaches-operation	macro:stdlib.serialize/encode-enum-payload-elements	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/encode-field	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/encode-fields	surface:>=
+reaches-operation	macro:stdlib.serialize/encode-fields	surface:if
+reaches-operation	macro:stdlib.serialize/encode-fields	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/encode-tuple-elements	surface:<
+reaches-operation	macro:stdlib.serialize/encode-tuple-elements	surface:if
+reaches-operation	macro:stdlib.serialize/encode-tuple-elements	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/encode-value	surface:if
+reaches-operation	macro:stdlib.serialize/encode-value	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/encoder	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:+
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:-
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:<
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:=
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:>=
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:__tl_string_length
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:begin
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:if
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:not
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:ptr->int
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:ptr-cast
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:ptr-offset
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:ptr-read
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:return
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:shr
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:string-data
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:unsafe
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:while
+reaches-operation	macro:stdlib.serialize/nested-import-for-type	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/nested-imports	surface:>=
+reaches-operation	macro:stdlib.serialize/nested-imports	surface:if
+reaches-operation	macro:stdlib.serialize/nested-imports	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/nested-imports-for-enum	surface:>=
+reaches-operation	macro:stdlib.serialize/nested-imports-for-enum	surface:if
+reaches-operation	macro:stdlib.serialize/nested-imports-for-enum	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/nested-imports-for-enum-payloads	surface:>=
+reaches-operation	macro:stdlib.serialize/nested-imports-for-enum-payloads	surface:if
+reaches-operation	macro:stdlib.serialize/nested-imports-for-enum-payloads	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/nested-imports-for-tuple	surface:>=
+reaches-operation	macro:stdlib.serialize/nested-imports-for-tuple	surface:if
+reaches-operation	macro:stdlib.serialize/nested-imports-for-tuple	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/serialize	surface:if
+reaches-operation	macro:stdlib.serialize/serialize	surface:quasiquote
+scc	function:stdlib.serialize/copy-string	function:stdlib.serialize/copy-string
+scc	macro:stdlib.serialize/array-fixed-length	macro:stdlib.serialize/array-fixed-length
+scc	macro:stdlib.serialize/decode-enum-payload-items	macro:stdlib.serialize/decode-enum-payload-items
+scc	macro:stdlib.serialize/decode-enum-variants	macro:stdlib.serialize/decode-enum-variants
+scc	macro:stdlib.serialize/decode-field	macro:stdlib.serialize/decode-field
+scc	macro:stdlib.serialize/decode-fields	macro:stdlib.serialize/decode-fields
+scc	macro:stdlib.serialize/decode-tuple-items	macro:stdlib.serialize/decode-tuple-items
+scc	macro:stdlib.serialize/decode-value	macro:stdlib.serialize/decode-value
+scc	macro:stdlib.serialize/encode-enum-dispatch	macro:stdlib.serialize/encode-enum-dispatch
+scc	macro:stdlib.serialize/encode-enum-payload-elements	macro:stdlib.serialize/encode-enum-payload-elements
+scc	macro:stdlib.serialize/encode-field	macro:stdlib.serialize/encode-field
+scc	macro:stdlib.serialize/encode-fields	macro:stdlib.serialize/encode-fields
+scc	macro:stdlib.serialize/encode-tuple-elements	macro:stdlib.serialize/encode-tuple-elements
+scc	macro:stdlib.serialize/encode-value	macro:stdlib.serialize/encode-value
+scc	macro:stdlib.serialize/encoder	macro:stdlib.serialize/encoder
+scc	macro:stdlib.serialize/enum-source-import	macro:stdlib.serialize/enum-source-import
+scc	macro:stdlib.serialize/nested-import-for-type	macro:stdlib.serialize/nested-import-for-type
+scc	macro:stdlib.serialize/nested-imports	macro:stdlib.serialize/nested-imports
+scc	macro:stdlib.serialize/nested-imports-for-enum	macro:stdlib.serialize/nested-imports-for-enum
+scc	macro:stdlib.serialize/nested-imports-for-enum-payloads	macro:stdlib.serialize/nested-imports-for-enum-payloads
+scc	macro:stdlib.serialize/nested-imports-for-tuple	macro:stdlib.serialize/nested-imports-for-tuple
+scc	macro:stdlib.serialize/serialize	macro:stdlib.serialize/serialize
+unresolved-call	macro:stdlib.serialize/decode-enum-payload-items	unknown@341:14
+unresolved-call	macro:stdlib.serialize/decode-enum-variants	unknown@433:30
+unresolved-call	macro:stdlib.serialize/decode-fields	unknown@1012:22
+unresolved-call	macro:stdlib.serialize/decode-tuple-items	unknown@145:22
+unresolved-call	macro:stdlib.serialize/encode-fields	unknown@939:22
+unresolved-call	macro:stdlib.serialize/nested-imports	unknown@1274:22
+unresolved-call	macro:stdlib.serialize/nested-imports-for-enum	unknown@1242:30
+unresolved-call	macro:stdlib.serialize/nested-imports-for-enum-payloads	unknown@1185:14
+unresolved-call	macro:stdlib.serialize/nested-imports-for-tuple	unknown@1138:22
+unsafe-declaration-path	function:stdlib.serialize/copy-string	present
+shared	windows
+blocked-call-closure	macro:stdlib.serialize/decode-enum-payload-items	unknown
+blocked-call-closure	macro:stdlib.serialize/decode-enum-variants	unknown
+blocked-call-closure	macro:stdlib.serialize/decode-fields	unknown
+blocked-call-closure	macro:stdlib.serialize/decode-tuple-items	unknown
+blocked-call-closure	macro:stdlib.serialize/encode-fields	unknown
+blocked-call-closure	macro:stdlib.serialize/nested-imports	unknown
+blocked-call-closure	macro:stdlib.serialize/nested-imports-for-enum	unknown
+blocked-call-closure	macro:stdlib.serialize/nested-imports-for-enum-payloads	unknown
+blocked-call-closure	macro:stdlib.serialize/nested-imports-for-tuple	unknown
+call	function:stdlib.serialize/copy-string	function:stdlib.string/copy
+call	macro:stdlib.serialize/array-fixed-length	function:stdlib.comptime/expr-int
+call	macro:stdlib.serialize/decode-enum-payload-items	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/decode-enum-variants	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/decode-enum-variants	function:stdlib.comptime/expr-string
+call	macro:stdlib.serialize/decode-field	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/decode-fields	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/decode-fields	function:stdlib.comptime/expr-int
+call	macro:stdlib.serialize/decode-fields	function:stdlib.comptime/expr-let-scope
+call	macro:stdlib.serialize/decode-tuple-items	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/decode-value	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/decode-value	function:stdlib.comptime/expr-var
+call	macro:stdlib.serialize/decode-value	function:stdlib.comptime/string-append
+call	macro:stdlib.serialize/encode-enum-dispatch	function:stdlib.comptime/expr-match
+call	macro:stdlib.serialize/encode-enum-dispatch	function:stdlib.comptime/match-arm
+call	macro:stdlib.serialize/encode-enum-dispatch	function:stdlib.comptime/match-arm-list-cons
+call	macro:stdlib.serialize/encode-enum-payload-elements	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/encode-field	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/encode-field	function:stdlib.comptime/expr-var
+call	macro:stdlib.serialize/encode-fields	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/encode-fields	function:stdlib.comptime/expr-int
+call	macro:stdlib.serialize/encode-tuple-elements	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/encode-value	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/encode-value	function:stdlib.comptime/string-append
+call	macro:stdlib.serialize/enum-source-import	function:stdlib.comptime/expr-var
+call	macro:stdlib.serialize/enum-source-import	function:stdlib.string/eq
+call	macro:stdlib.serialize/nested-import-for-type	function:stdlib.comptime/expr-var
+call	macro:stdlib.serialize/nested-imports	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/nested-imports	function:stdlib.comptime/expr-var
+call	macro:stdlib.serialize/nested-imports-for-enum	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/nested-imports-for-enum-payloads	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/nested-imports-for-tuple	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/serialize	function:stdlib.comptime/comptime-error
+call	macro:stdlib.serialize/serialize	function:stdlib.comptime/expr-string
+call	macro:stdlib.serialize/serialize	function:stdlib.comptime/string-append
+decl	function:stdlib.serialize/copy-string	function	stdlib/serialize.tl	71	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/array-fixed-length	macro	stdlib/serialize.tl	75	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/decode-enum-payload-items	macro	stdlib/serialize.tl	326	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/decode-enum-variants	macro	stdlib/serialize.tl	423	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/decode-field	macro	stdlib/serialize.tl	966	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/decode-fields	macro	stdlib/serialize.tl	1003	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/decode-tuple-items	macro	stdlib/serialize.tl	135	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/decode-value	macro	stdlib/serialize.tl	677	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encode-enum-dispatch	macro	stdlib/serialize.tl	260	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encode-enum-payload-elements	macro	stdlib/serialize.tl	187	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encode-field	macro	stdlib/serialize.tl	902	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encode-fields	macro	stdlib/serialize.tl	932	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encode-tuple-elements	macro	stdlib/serialize.tl	79	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encode-value	macro	stdlib/serialize.tl	474	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encoder	macro	stdlib/serialize.tl	1482	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/enum-source-import	macro	stdlib/serialize.tl	1052	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/nested-import-for-type	macro	stdlib/serialize.tl	1066	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/nested-imports	macro	stdlib/serialize.tl	1267	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/nested-imports-for-enum	macro	stdlib/serialize.tl	1234	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/nested-imports-for-enum-payloads	macro	stdlib/serialize.tl	1172	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/nested-imports-for-tuple	macro	stdlib/serialize.tl	1130	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/serialize	macro	stdlib/serialize.tl	1297	1	ordinary	-	-	-
+operation	macro:stdlib.serialize/array-fixed-length	surface:array-length
+operation	macro:stdlib.serialize/decode-enum-payload-items	surface:>=
+operation	macro:stdlib.serialize/decode-enum-payload-items	surface:if
+operation	macro:stdlib.serialize/decode-enum-payload-items	surface:quasiquote
+operation	macro:stdlib.serialize/decode-enum-variants	surface:>=
+operation	macro:stdlib.serialize/decode-enum-variants	surface:if
+operation	macro:stdlib.serialize/decode-enum-variants	surface:quasiquote
+operation	macro:stdlib.serialize/decode-field	surface:quasiquote
+operation	macro:stdlib.serialize/decode-fields	surface:>=
+operation	macro:stdlib.serialize/decode-fields	surface:if
+operation	macro:stdlib.serialize/decode-fields	surface:quasiquote
+operation	macro:stdlib.serialize/decode-tuple-items	surface:>=
+operation	macro:stdlib.serialize/decode-tuple-items	surface:if
+operation	macro:stdlib.serialize/decode-tuple-items	surface:quasiquote
+operation	macro:stdlib.serialize/decode-value	surface:quasiquote
+operation	macro:stdlib.serialize/encode-enum-dispatch	surface:-
+operation	macro:stdlib.serialize/encode-enum-dispatch	surface:=
+operation	macro:stdlib.serialize/encode-enum-dispatch	surface:>=
+operation	macro:stdlib.serialize/encode-enum-dispatch	surface:begin
+operation	macro:stdlib.serialize/encode-enum-dispatch	surface:if
+operation	macro:stdlib.serialize/encode-enum-dispatch	surface:quasiquote
+operation	macro:stdlib.serialize/encode-enum-dispatch	surface:while
+operation	macro:stdlib.serialize/encode-enum-payload-elements	surface:<
+operation	macro:stdlib.serialize/encode-enum-payload-elements	surface:if
+operation	macro:stdlib.serialize/encode-enum-payload-elements	surface:quasiquote
+operation	macro:stdlib.serialize/encode-field	surface:quasiquote
+operation	macro:stdlib.serialize/encode-fields	surface:>=
+operation	macro:stdlib.serialize/encode-fields	surface:if
+operation	macro:stdlib.serialize/encode-fields	surface:quasiquote
+operation	macro:stdlib.serialize/encode-tuple-elements	surface:<
+operation	macro:stdlib.serialize/encode-tuple-elements	surface:if
+operation	macro:stdlib.serialize/encode-tuple-elements	surface:quasiquote
+operation	macro:stdlib.serialize/encode-value	surface:if
+operation	macro:stdlib.serialize/encode-value	surface:quasiquote
+operation	macro:stdlib.serialize/encoder	surface:quasiquote
+operation	macro:stdlib.serialize/enum-source-import	surface:if
+operation	macro:stdlib.serialize/enum-source-import	surface:quasiquote
+operation	macro:stdlib.serialize/nested-import-for-type	surface:quasiquote
+operation	macro:stdlib.serialize/nested-imports	surface:>=
+operation	macro:stdlib.serialize/nested-imports	surface:if
+operation	macro:stdlib.serialize/nested-imports	surface:quasiquote
+operation	macro:stdlib.serialize/nested-imports-for-enum	surface:>=
+operation	macro:stdlib.serialize/nested-imports-for-enum	surface:if
+operation	macro:stdlib.serialize/nested-imports-for-enum	surface:quasiquote
+operation	macro:stdlib.serialize/nested-imports-for-enum-payloads	surface:>=
+operation	macro:stdlib.serialize/nested-imports-for-enum-payloads	surface:if
+operation	macro:stdlib.serialize/nested-imports-for-enum-payloads	surface:quasiquote
+operation	macro:stdlib.serialize/nested-imports-for-tuple	surface:>=
+operation	macro:stdlib.serialize/nested-imports-for-tuple	surface:if
+operation	macro:stdlib.serialize/nested-imports-for-tuple	surface:quasiquote
+operation	macro:stdlib.serialize/serialize	surface:if
+operation	macro:stdlib.serialize/serialize	surface:quasiquote
+reaches-operation	function:stdlib.serialize/copy-string	surface:-
+reaches-operation	function:stdlib.serialize/copy-string	surface:<
+reaches-operation	function:stdlib.serialize/copy-string	surface:>
+reaches-operation	function:stdlib.serialize/copy-string	surface:__tl_string_length
+reaches-operation	function:stdlib.serialize/copy-string	surface:begin
+reaches-operation	function:stdlib.serialize/copy-string	surface:if
+reaches-operation	function:stdlib.serialize/copy-string	surface:ptr-cast
+reaches-operation	function:stdlib.serialize/copy-string	surface:ptr-offset
+reaches-operation	function:stdlib.serialize/copy-string	surface:string-data
+reaches-operation	function:stdlib.serialize/copy-string	surface:string-from-bytes
+reaches-operation	function:stdlib.serialize/copy-string	surface:unsafe
+reaches-operation	macro:stdlib.serialize/array-fixed-length	surface:array-length
+reaches-operation	macro:stdlib.serialize/decode-enum-payload-items	surface:>=
+reaches-operation	macro:stdlib.serialize/decode-enum-payload-items	surface:if
+reaches-operation	macro:stdlib.serialize/decode-enum-payload-items	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/decode-enum-variants	surface:>=
+reaches-operation	macro:stdlib.serialize/decode-enum-variants	surface:if
+reaches-operation	macro:stdlib.serialize/decode-enum-variants	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/decode-field	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/decode-fields	surface:>=
+reaches-operation	macro:stdlib.serialize/decode-fields	surface:if
+reaches-operation	macro:stdlib.serialize/decode-fields	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/decode-tuple-items	surface:>=
+reaches-operation	macro:stdlib.serialize/decode-tuple-items	surface:if
+reaches-operation	macro:stdlib.serialize/decode-tuple-items	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/decode-value	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/encode-enum-dispatch	surface:-
+reaches-operation	macro:stdlib.serialize/encode-enum-dispatch	surface:=
+reaches-operation	macro:stdlib.serialize/encode-enum-dispatch	surface:>=
+reaches-operation	macro:stdlib.serialize/encode-enum-dispatch	surface:begin
+reaches-operation	macro:stdlib.serialize/encode-enum-dispatch	surface:if
+reaches-operation	macro:stdlib.serialize/encode-enum-dispatch	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/encode-enum-dispatch	surface:while
+reaches-operation	macro:stdlib.serialize/encode-enum-payload-elements	surface:<
+reaches-operation	macro:stdlib.serialize/encode-enum-payload-elements	surface:if
+reaches-operation	macro:stdlib.serialize/encode-enum-payload-elements	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/encode-field	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/encode-fields	surface:>=
+reaches-operation	macro:stdlib.serialize/encode-fields	surface:if
+reaches-operation	macro:stdlib.serialize/encode-fields	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/encode-tuple-elements	surface:<
+reaches-operation	macro:stdlib.serialize/encode-tuple-elements	surface:if
+reaches-operation	macro:stdlib.serialize/encode-tuple-elements	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/encode-value	surface:if
+reaches-operation	macro:stdlib.serialize/encode-value	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/encoder	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:+
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:-
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:<
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:=
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:>=
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:__tl_string_length
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:begin
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:if
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:not
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:ptr->int
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:ptr-cast
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:ptr-offset
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:ptr-read
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:return
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:shr
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:string-data
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:unsafe
+reaches-operation	macro:stdlib.serialize/enum-source-import	surface:while
+reaches-operation	macro:stdlib.serialize/nested-import-for-type	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/nested-imports	surface:>=
+reaches-operation	macro:stdlib.serialize/nested-imports	surface:if
+reaches-operation	macro:stdlib.serialize/nested-imports	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/nested-imports-for-enum	surface:>=
+reaches-operation	macro:stdlib.serialize/nested-imports-for-enum	surface:if
+reaches-operation	macro:stdlib.serialize/nested-imports-for-enum	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/nested-imports-for-enum-payloads	surface:>=
+reaches-operation	macro:stdlib.serialize/nested-imports-for-enum-payloads	surface:if
+reaches-operation	macro:stdlib.serialize/nested-imports-for-enum-payloads	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/nested-imports-for-tuple	surface:>=
+reaches-operation	macro:stdlib.serialize/nested-imports-for-tuple	surface:if
+reaches-operation	macro:stdlib.serialize/nested-imports-for-tuple	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/serialize	surface:if
+reaches-operation	macro:stdlib.serialize/serialize	surface:quasiquote
+scc	function:stdlib.serialize/copy-string	function:stdlib.serialize/copy-string
+scc	macro:stdlib.serialize/array-fixed-length	macro:stdlib.serialize/array-fixed-length
+scc	macro:stdlib.serialize/decode-enum-payload-items	macro:stdlib.serialize/decode-enum-payload-items
+scc	macro:stdlib.serialize/decode-enum-variants	macro:stdlib.serialize/decode-enum-variants
+scc	macro:stdlib.serialize/decode-field	macro:stdlib.serialize/decode-field
+scc	macro:stdlib.serialize/decode-fields	macro:stdlib.serialize/decode-fields
+scc	macro:stdlib.serialize/decode-tuple-items	macro:stdlib.serialize/decode-tuple-items
+scc	macro:stdlib.serialize/decode-value	macro:stdlib.serialize/decode-value
+scc	macro:stdlib.serialize/encode-enum-dispatch	macro:stdlib.serialize/encode-enum-dispatch
+scc	macro:stdlib.serialize/encode-enum-payload-elements	macro:stdlib.serialize/encode-enum-payload-elements
+scc	macro:stdlib.serialize/encode-field	macro:stdlib.serialize/encode-field
+scc	macro:stdlib.serialize/encode-fields	macro:stdlib.serialize/encode-fields
+scc	macro:stdlib.serialize/encode-tuple-elements	macro:stdlib.serialize/encode-tuple-elements
+scc	macro:stdlib.serialize/encode-value	macro:stdlib.serialize/encode-value
+scc	macro:stdlib.serialize/encoder	macro:stdlib.serialize/encoder
+scc	macro:stdlib.serialize/enum-source-import	macro:stdlib.serialize/enum-source-import
+scc	macro:stdlib.serialize/nested-import-for-type	macro:stdlib.serialize/nested-import-for-type
+scc	macro:stdlib.serialize/nested-imports	macro:stdlib.serialize/nested-imports
+scc	macro:stdlib.serialize/nested-imports-for-enum	macro:stdlib.serialize/nested-imports-for-enum
+scc	macro:stdlib.serialize/nested-imports-for-enum-payloads	macro:stdlib.serialize/nested-imports-for-enum-payloads
+scc	macro:stdlib.serialize/nested-imports-for-tuple	macro:stdlib.serialize/nested-imports-for-tuple
+scc	macro:stdlib.serialize/serialize	macro:stdlib.serialize/serialize
+unresolved-call	macro:stdlib.serialize/decode-enum-payload-items	unknown@341:14
+unresolved-call	macro:stdlib.serialize/decode-enum-variants	unknown@433:30
+unresolved-call	macro:stdlib.serialize/decode-fields	unknown@1012:22
+unresolved-call	macro:stdlib.serialize/decode-tuple-items	unknown@145:22
+unresolved-call	macro:stdlib.serialize/encode-fields	unknown@939:22
+unresolved-call	macro:stdlib.serialize/nested-imports	unknown@1274:22
+unresolved-call	macro:stdlib.serialize/nested-imports-for-enum	unknown@1242:30
+unresolved-call	macro:stdlib.serialize/nested-imports-for-enum-payloads	unknown@1185:14
+unresolved-call	macro:stdlib.serialize/nested-imports-for-tuple	unknown@1138:22
+unsafe-declaration-path	function:stdlib.serialize/copy-string	present

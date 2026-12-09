@@ -76,6 +76,7 @@
     [8 (neg (Pair (mark 1) (return 42)).a)]
     ;; condition
     [9
+      ;; lint-allow: identical-if-branches -- the exiting condition is the consumer under test
       (if (= (Pair (mark 1) (return 42)).a 1)
         (mark 9)
         (mark 9))]

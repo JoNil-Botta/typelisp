@@ -1,0 +1,524 @@
+shared	linux
+blocked-call-closure	function:stdlib.hash/string-key	unknown
+blocked-call-closure	macro:stdlib.hash/enum-hash-dispatch	unknown
+blocked-call-closure	macro:stdlib.hash/enum-hash-payloads	unknown
+blocked-call-closure	macro:stdlib.hash/gen	unknown
+blocked-call-closure	macro:stdlib.hash/hash	unknown
+blocked-call-closure	macro:stdlib.hash/hash-ref	unknown
+blocked-call-closure	macro:stdlib.hash/hash-value	unknown
+blocked-call-closure	macro:stdlib.hash/inline-hash	unknown
+blocked-call-closure	macro:stdlib.hash/struct-hash-fields	unknown
+blocked-call-closure	macro:stdlib.hash/tuple-hash-elements	unknown
+call	function:stdlib.hash/char	function:stdlib.hash/normalize
+call	function:stdlib.hash/combine	function:stdlib.hash/combine-normalized
+call	function:stdlib.hash/combine	function:stdlib.hash/normalize
+call	function:stdlib.hash/i64	function:stdlib.hash/normalize
+call	function:stdlib.hash/key-string-eq?	function:stdlib.string/eq
+call	macro:stdlib.hash/enum-hash-dispatch	function:stdlib.comptime/comptime-error
+call	macro:stdlib.hash/enum-hash-dispatch	function:stdlib.comptime/expr-match
+call	macro:stdlib.hash/enum-hash-dispatch	function:stdlib.comptime/match-arm
+call	macro:stdlib.hash/enum-hash-dispatch	function:stdlib.comptime/match-arm-list-cons
+call	macro:stdlib.hash/enum-hash-dispatch	function:stdlib.comptime/match-arm-list-empty
+call	macro:stdlib.hash/enum-hash-dispatch	function:stdlib.comptime/pattern-wildcard
+call	macro:stdlib.hash/enum-hash-payloads	function:stdlib.comptime/comptime-error
+call	macro:stdlib.hash/gen	function:stdlib.comptime/comptime-error
+call	macro:stdlib.hash/gen	function:stdlib.comptime/string-append
+call	macro:stdlib.hash/gen-named	function:stdlib.comptime/comptime-error
+call	macro:stdlib.hash/gen-named	function:stdlib.comptime/module-value?
+call	macro:stdlib.hash/gen-named	function:stdlib.comptime/string-append
+call	macro:stdlib.hash/hash-ref	function:stdlib.comptime/expr-type
+call	macro:stdlib.hash/hash-value	function:stdlib.comptime/expr-type
+call	macro:stdlib.hash/inline-hash	function:stdlib.comptime/comptime-error
+call	macro:stdlib.hash/inline-hash	function:stdlib.comptime/expr-string
+call	macro:stdlib.hash/inline-hash	function:stdlib.comptime/string-append
+call	macro:stdlib.hash/struct-hash-fields	function:stdlib.comptime/comptime-error
+call	macro:stdlib.hash/tuple-hash-elements	function:stdlib.comptime/comptime-error
+decl	function:stdlib.hash/bool	function	stdlib/hash.tl	72	1	ordinary	-	-	-
+decl	function:stdlib.hash/char	function	stdlib/hash.tl	82	1	ordinary	-	-	-
+decl	function:stdlib.hash/combine	function	stdlib/hash.tl	49	1	ordinary	-	-	-
+decl	function:stdlib.hash/combine-normalized	function	stdlib/hash.tl	55	1	ordinary	-	-	-
+decl	function:stdlib.hash/i64	function	stdlib/hash.tl	64	1	ordinary	-	-	-
+decl	function:stdlib.hash/key-bool-eq?	function	stdlib/hash.tl	78	1	ordinary	-	-	-
+decl	function:stdlib.hash/key-char-eq?	function	stdlib/hash.tl	86	1	ordinary	-	-	-
+decl	function:stdlib.hash/key-i64-eq?	function	stdlib/hash.tl	68	1	ordinary	-	-	-
+decl	function:stdlib.hash/key-string-eq?	function	stdlib/hash.tl	163	1	ordinary	-	-	-
+decl	function:stdlib.hash/modulus	function	stdlib/hash.tl	27	1	ordinary	-	-	-
+decl	function:stdlib.hash/multiplier	function	stdlib/hash.tl	31	1	ordinary	-	-	-
+decl	function:stdlib.hash/normalize	function	stdlib/hash.tl	35	1	ordinary	-	-	-
+decl	function:stdlib.hash/string-key	function	stdlib/hash.tl	93	1	ordinary	-	-	-
+decl	macro:stdlib.hash/enum-hash-dispatch	macro	stdlib/hash.tl	445	1	ordinary	-	-	-
+decl	macro:stdlib.hash/enum-hash-payloads	macro	stdlib/hash.tl	372	1	ordinary	-	-	-
+decl	macro:stdlib.hash/gen	macro	stdlib/hash.tl	521	1	ordinary	-	-	-
+decl	macro:stdlib.hash/gen-named	macro	stdlib/hash.tl	566	1	ordinary	-	-	-
+decl	macro:stdlib.hash/hash	macro	stdlib/hash.tl	602	1	ordinary	-	-	-
+decl	macro:stdlib.hash/hash-ref	macro	stdlib/hash.tl	172	1	ordinary	-	-	-
+decl	macro:stdlib.hash/hash-value	macro	stdlib/hash.tl	179	1	ordinary	-	-	-
+decl	macro:stdlib.hash/inline-fixed-array-hash	macro	stdlib/hash.tl	350	1	ordinary	-	-	-
+decl	macro:stdlib.hash/inline-hash	macro	stdlib/hash.tl	187	1	ordinary	-	-	-
+decl	macro:stdlib.hash/owner-hash	macro	stdlib/hash.tl	497	1	ordinary	-	-	-
+decl	macro:stdlib.hash/struct-hash-fields	macro	stdlib/hash.tl	267	1	ordinary	-	-	-
+decl	macro:stdlib.hash/tuple-hash-elements	macro	stdlib/hash.tl	308	1	ordinary	-	-	-
+operation	function:stdlib.hash/bool	surface:if
+operation	function:stdlib.hash/char	surface:cast
+operation	function:stdlib.hash/combine-normalized	surface:*
+operation	function:stdlib.hash/combine-normalized	surface:+
+operation	function:stdlib.hash/combine-normalized	surface:-
+operation	function:stdlib.hash/combine-normalized	surface:>=
+operation	function:stdlib.hash/combine-normalized	surface:bit-and
+operation	function:stdlib.hash/combine-normalized	surface:if
+operation	function:stdlib.hash/combine-normalized	surface:shr
+operation	function:stdlib.hash/key-bool-eq?	surface:=
+operation	function:stdlib.hash/key-char-eq?	surface:=
+operation	function:stdlib.hash/key-char-eq?	surface:cast
+operation	function:stdlib.hash/key-i64-eq?	surface:=
+operation	function:stdlib.hash/normalize	surface:+
+operation	function:stdlib.hash/normalize	surface:-
+operation	function:stdlib.hash/normalize	surface:<
+operation	function:stdlib.hash/normalize	surface:>=
+operation	function:stdlib.hash/normalize	surface:bit-and
+operation	function:stdlib.hash/normalize	surface:if
+operation	function:stdlib.hash/normalize	surface:shr
+operation	function:stdlib.hash/string-key	surface:*
+operation	function:stdlib.hash/string-key	surface:+
+operation	function:stdlib.hash/string-key	surface:-
+operation	function:stdlib.hash/string-key	surface:<
+operation	function:stdlib.hash/string-key	surface:>=
+operation	function:stdlib.hash/string-key	surface:begin
+operation	function:stdlib.hash/string-key	surface:bit-and
+operation	function:stdlib.hash/string-key	surface:cast
+operation	function:stdlib.hash/string-key	surface:if
+operation	function:stdlib.hash/string-key	surface:ptr-offset
+operation	function:stdlib.hash/string-key	surface:ptr-read
+operation	function:stdlib.hash/string-key	surface:shr
+operation	function:stdlib.hash/string-key	surface:string-data
+operation	function:stdlib.hash/string-key	surface:string-length
+operation	function:stdlib.hash/string-key	surface:unsafe
+operation	function:stdlib.hash/string-key	surface:while
+operation	macro:stdlib.hash/enum-hash-dispatch	surface:>=
+operation	macro:stdlib.hash/enum-hash-dispatch	surface:if
+operation	macro:stdlib.hash/enum-hash-dispatch	surface:quasiquote
+operation	macro:stdlib.hash/enum-hash-payloads	surface:>=
+operation	macro:stdlib.hash/enum-hash-payloads	surface:if
+operation	macro:stdlib.hash/enum-hash-payloads	surface:quasiquote
+operation	macro:stdlib.hash/gen	surface:begin
+operation	macro:stdlib.hash/gen	surface:if
+operation	macro:stdlib.hash/gen	surface:quasiquote
+operation	macro:stdlib.hash/gen	surface:string-eq
+operation	macro:stdlib.hash/gen-named	surface:begin
+operation	macro:stdlib.hash/gen-named	surface:if
+operation	macro:stdlib.hash/gen-named	surface:quasiquote
+operation	macro:stdlib.hash/hash	surface:quasiquote
+operation	macro:stdlib.hash/hash-ref	surface:quasiquote
+operation	macro:stdlib.hash/hash-value	surface:quasiquote
+operation	macro:stdlib.hash/inline-fixed-array-hash	surface:quasiquote
+operation	macro:stdlib.hash/inline-hash	surface:if
+operation	macro:stdlib.hash/inline-hash	surface:quasiquote
+operation	macro:stdlib.hash/owner-hash	surface:quasiquote
+operation	macro:stdlib.hash/struct-hash-fields	surface:>=
+operation	macro:stdlib.hash/struct-hash-fields	surface:if
+operation	macro:stdlib.hash/struct-hash-fields	surface:quasiquote
+operation	macro:stdlib.hash/tuple-hash-elements	surface:>=
+operation	macro:stdlib.hash/tuple-hash-elements	surface:if
+operation	macro:stdlib.hash/tuple-hash-elements	surface:quasiquote
+reaches-operation	function:stdlib.hash/bool	surface:if
+reaches-operation	function:stdlib.hash/char	surface:+
+reaches-operation	function:stdlib.hash/char	surface:-
+reaches-operation	function:stdlib.hash/char	surface:<
+reaches-operation	function:stdlib.hash/char	surface:>=
+reaches-operation	function:stdlib.hash/char	surface:bit-and
+reaches-operation	function:stdlib.hash/char	surface:cast
+reaches-operation	function:stdlib.hash/char	surface:if
+reaches-operation	function:stdlib.hash/char	surface:shr
+reaches-operation	function:stdlib.hash/combine	surface:*
+reaches-operation	function:stdlib.hash/combine	surface:+
+reaches-operation	function:stdlib.hash/combine	surface:-
+reaches-operation	function:stdlib.hash/combine	surface:<
+reaches-operation	function:stdlib.hash/combine	surface:>=
+reaches-operation	function:stdlib.hash/combine	surface:bit-and
+reaches-operation	function:stdlib.hash/combine	surface:if
+reaches-operation	function:stdlib.hash/combine	surface:shr
+reaches-operation	function:stdlib.hash/combine-normalized	surface:*
+reaches-operation	function:stdlib.hash/combine-normalized	surface:+
+reaches-operation	function:stdlib.hash/combine-normalized	surface:-
+reaches-operation	function:stdlib.hash/combine-normalized	surface:>=
+reaches-operation	function:stdlib.hash/combine-normalized	surface:bit-and
+reaches-operation	function:stdlib.hash/combine-normalized	surface:if
+reaches-operation	function:stdlib.hash/combine-normalized	surface:shr
+reaches-operation	function:stdlib.hash/i64	surface:+
+reaches-operation	function:stdlib.hash/i64	surface:-
+reaches-operation	function:stdlib.hash/i64	surface:<
+reaches-operation	function:stdlib.hash/i64	surface:>=
+reaches-operation	function:stdlib.hash/i64	surface:bit-and
+reaches-operation	function:stdlib.hash/i64	surface:if
+reaches-operation	function:stdlib.hash/i64	surface:shr
+reaches-operation	function:stdlib.hash/key-bool-eq?	surface:=
+reaches-operation	function:stdlib.hash/key-char-eq?	surface:=
+reaches-operation	function:stdlib.hash/key-char-eq?	surface:cast
+reaches-operation	function:stdlib.hash/key-i64-eq?	surface:=
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:+
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:-
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:<
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:=
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:>=
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:__tl_string_length
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:begin
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:if
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:not
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:ptr->int
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:ptr-cast
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:ptr-offset
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:ptr-read
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:return
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:shr
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:string-data
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:unsafe
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:while
+reaches-operation	function:stdlib.hash/normalize	surface:+
+reaches-operation	function:stdlib.hash/normalize	surface:-
+reaches-operation	function:stdlib.hash/normalize	surface:<
+reaches-operation	function:stdlib.hash/normalize	surface:>=
+reaches-operation	function:stdlib.hash/normalize	surface:bit-and
+reaches-operation	function:stdlib.hash/normalize	surface:if
+reaches-operation	function:stdlib.hash/normalize	surface:shr
+reaches-operation	function:stdlib.hash/string-key	surface:*
+reaches-operation	function:stdlib.hash/string-key	surface:+
+reaches-operation	function:stdlib.hash/string-key	surface:-
+reaches-operation	function:stdlib.hash/string-key	surface:<
+reaches-operation	function:stdlib.hash/string-key	surface:>=
+reaches-operation	function:stdlib.hash/string-key	surface:begin
+reaches-operation	function:stdlib.hash/string-key	surface:bit-and
+reaches-operation	function:stdlib.hash/string-key	surface:cast
+reaches-operation	function:stdlib.hash/string-key	surface:if
+reaches-operation	function:stdlib.hash/string-key	surface:ptr-offset
+reaches-operation	function:stdlib.hash/string-key	surface:ptr-read
+reaches-operation	function:stdlib.hash/string-key	surface:shr
+reaches-operation	function:stdlib.hash/string-key	surface:string-data
+reaches-operation	function:stdlib.hash/string-key	surface:string-length
+reaches-operation	function:stdlib.hash/string-key	surface:unsafe
+reaches-operation	function:stdlib.hash/string-key	surface:while
+reaches-operation	macro:stdlib.hash/enum-hash-dispatch	surface:>=
+reaches-operation	macro:stdlib.hash/enum-hash-dispatch	surface:if
+reaches-operation	macro:stdlib.hash/enum-hash-dispatch	surface:quasiquote
+reaches-operation	macro:stdlib.hash/enum-hash-payloads	surface:>=
+reaches-operation	macro:stdlib.hash/enum-hash-payloads	surface:if
+reaches-operation	macro:stdlib.hash/enum-hash-payloads	surface:quasiquote
+reaches-operation	macro:stdlib.hash/gen	surface:begin
+reaches-operation	macro:stdlib.hash/gen	surface:if
+reaches-operation	macro:stdlib.hash/gen	surface:quasiquote
+reaches-operation	macro:stdlib.hash/gen	surface:string-eq
+reaches-operation	macro:stdlib.hash/gen-named	surface:begin
+reaches-operation	macro:stdlib.hash/gen-named	surface:if
+reaches-operation	macro:stdlib.hash/gen-named	surface:quasiquote
+reaches-operation	macro:stdlib.hash/hash	surface:quasiquote
+reaches-operation	macro:stdlib.hash/hash-ref	surface:quasiquote
+reaches-operation	macro:stdlib.hash/hash-value	surface:quasiquote
+reaches-operation	macro:stdlib.hash/inline-fixed-array-hash	surface:quasiquote
+reaches-operation	macro:stdlib.hash/inline-hash	surface:if
+reaches-operation	macro:stdlib.hash/inline-hash	surface:quasiquote
+reaches-operation	macro:stdlib.hash/owner-hash	surface:quasiquote
+reaches-operation	macro:stdlib.hash/struct-hash-fields	surface:>=
+reaches-operation	macro:stdlib.hash/struct-hash-fields	surface:if
+reaches-operation	macro:stdlib.hash/struct-hash-fields	surface:quasiquote
+reaches-operation	macro:stdlib.hash/tuple-hash-elements	surface:>=
+reaches-operation	macro:stdlib.hash/tuple-hash-elements	surface:if
+reaches-operation	macro:stdlib.hash/tuple-hash-elements	surface:quasiquote
+scc	function:stdlib.hash/bool	function:stdlib.hash/bool
+scc	function:stdlib.hash/char	function:stdlib.hash/char
+scc	function:stdlib.hash/combine	function:stdlib.hash/combine
+scc	function:stdlib.hash/combine-normalized	function:stdlib.hash/combine-normalized
+scc	function:stdlib.hash/i64	function:stdlib.hash/i64
+scc	function:stdlib.hash/key-bool-eq?	function:stdlib.hash/key-bool-eq?
+scc	function:stdlib.hash/key-char-eq?	function:stdlib.hash/key-char-eq?
+scc	function:stdlib.hash/key-i64-eq?	function:stdlib.hash/key-i64-eq?
+scc	function:stdlib.hash/key-string-eq?	function:stdlib.hash/key-string-eq?
+scc	function:stdlib.hash/modulus	function:stdlib.hash/modulus
+scc	function:stdlib.hash/multiplier	function:stdlib.hash/multiplier
+scc	function:stdlib.hash/normalize	function:stdlib.hash/normalize
+scc	function:stdlib.hash/string-key	function:stdlib.hash/string-key
+scc	macro:stdlib.hash/enum-hash-dispatch	macro:stdlib.hash/enum-hash-dispatch
+scc	macro:stdlib.hash/enum-hash-payloads	macro:stdlib.hash/enum-hash-payloads
+scc	macro:stdlib.hash/gen	macro:stdlib.hash/gen
+scc	macro:stdlib.hash/gen-named	macro:stdlib.hash/gen-named
+scc	macro:stdlib.hash/hash	macro:stdlib.hash/hash
+scc	macro:stdlib.hash/hash-ref	macro:stdlib.hash/hash-ref
+scc	macro:stdlib.hash/hash-value	macro:stdlib.hash/hash-value
+scc	macro:stdlib.hash/inline-fixed-array-hash	macro:stdlib.hash/inline-fixed-array-hash
+scc	macro:stdlib.hash/inline-hash	macro:stdlib.hash/inline-hash
+scc	macro:stdlib.hash/owner-hash	macro:stdlib.hash/owner-hash
+scc	macro:stdlib.hash/struct-hash-fields	macro:stdlib.hash/struct-hash-fields
+scc	macro:stdlib.hash/tuple-hash-elements	macro:stdlib.hash/tuple-hash-elements
+unresolved-call	function:stdlib.hash/string-key	function:stdlib.string/string-length
+unresolved-call	macro:stdlib.hash/enum-hash-dispatch	unknown@452:30
+unresolved-call	macro:stdlib.hash/enum-hash-payloads	unknown@387:16
+unresolved-call	macro:stdlib.hash/gen	unknown@540:16
+unresolved-call	macro:stdlib.hash/hash	unknown@607:13
+unresolved-call	macro:stdlib.hash/hash-ref	unknown@173:11
+unresolved-call	macro:stdlib.hash/hash-value	unknown@180:11
+unresolved-call	macro:stdlib.hash/inline-hash	unknown@195:13
+unresolved-call	macro:stdlib.hash/inline-hash	unknown@241:14
+unresolved-call	macro:stdlib.hash/inline-hash	unknown@246:18
+unresolved-call	macro:stdlib.hash/inline-hash	unknown@263:16
+unresolved-call	macro:stdlib.hash/struct-hash-fields	unknown@277:24
+unresolved-call	macro:stdlib.hash/tuple-hash-elements	unknown@318:24
+shared	windows
+blocked-call-closure	function:stdlib.hash/string-key	unknown
+blocked-call-closure	macro:stdlib.hash/enum-hash-dispatch	unknown
+blocked-call-closure	macro:stdlib.hash/enum-hash-payloads	unknown
+blocked-call-closure	macro:stdlib.hash/gen	unknown
+blocked-call-closure	macro:stdlib.hash/hash	unknown
+blocked-call-closure	macro:stdlib.hash/hash-ref	unknown
+blocked-call-closure	macro:stdlib.hash/hash-value	unknown
+blocked-call-closure	macro:stdlib.hash/inline-hash	unknown
+blocked-call-closure	macro:stdlib.hash/struct-hash-fields	unknown
+blocked-call-closure	macro:stdlib.hash/tuple-hash-elements	unknown
+call	function:stdlib.hash/char	function:stdlib.hash/normalize
+call	function:stdlib.hash/combine	function:stdlib.hash/combine-normalized
+call	function:stdlib.hash/combine	function:stdlib.hash/normalize
+call	function:stdlib.hash/i64	function:stdlib.hash/normalize
+call	function:stdlib.hash/key-string-eq?	function:stdlib.string/eq
+call	macro:stdlib.hash/enum-hash-dispatch	function:stdlib.comptime/comptime-error
+call	macro:stdlib.hash/enum-hash-dispatch	function:stdlib.comptime/expr-match
+call	macro:stdlib.hash/enum-hash-dispatch	function:stdlib.comptime/match-arm
+call	macro:stdlib.hash/enum-hash-dispatch	function:stdlib.comptime/match-arm-list-cons
+call	macro:stdlib.hash/enum-hash-dispatch	function:stdlib.comptime/match-arm-list-empty
+call	macro:stdlib.hash/enum-hash-dispatch	function:stdlib.comptime/pattern-wildcard
+call	macro:stdlib.hash/enum-hash-payloads	function:stdlib.comptime/comptime-error
+call	macro:stdlib.hash/gen	function:stdlib.comptime/comptime-error
+call	macro:stdlib.hash/gen	function:stdlib.comptime/string-append
+call	macro:stdlib.hash/gen-named	function:stdlib.comptime/comptime-error
+call	macro:stdlib.hash/gen-named	function:stdlib.comptime/module-value?
+call	macro:stdlib.hash/gen-named	function:stdlib.comptime/string-append
+call	macro:stdlib.hash/hash-ref	function:stdlib.comptime/expr-type
+call	macro:stdlib.hash/hash-value	function:stdlib.comptime/expr-type
+call	macro:stdlib.hash/inline-hash	function:stdlib.comptime/comptime-error
+call	macro:stdlib.hash/inline-hash	function:stdlib.comptime/expr-string
+call	macro:stdlib.hash/inline-hash	function:stdlib.comptime/string-append
+call	macro:stdlib.hash/struct-hash-fields	function:stdlib.comptime/comptime-error
+call	macro:stdlib.hash/tuple-hash-elements	function:stdlib.comptime/comptime-error
+decl	function:stdlib.hash/bool	function	stdlib/hash.tl	72	1	ordinary	-	-	-
+decl	function:stdlib.hash/char	function	stdlib/hash.tl	82	1	ordinary	-	-	-
+decl	function:stdlib.hash/combine	function	stdlib/hash.tl	49	1	ordinary	-	-	-
+decl	function:stdlib.hash/combine-normalized	function	stdlib/hash.tl	55	1	ordinary	-	-	-
+decl	function:stdlib.hash/i64	function	stdlib/hash.tl	64	1	ordinary	-	-	-
+decl	function:stdlib.hash/key-bool-eq?	function	stdlib/hash.tl	78	1	ordinary	-	-	-
+decl	function:stdlib.hash/key-char-eq?	function	stdlib/hash.tl	86	1	ordinary	-	-	-
+decl	function:stdlib.hash/key-i64-eq?	function	stdlib/hash.tl	68	1	ordinary	-	-	-
+decl	function:stdlib.hash/key-string-eq?	function	stdlib/hash.tl	163	1	ordinary	-	-	-
+decl	function:stdlib.hash/modulus	function	stdlib/hash.tl	27	1	ordinary	-	-	-
+decl	function:stdlib.hash/multiplier	function	stdlib/hash.tl	31	1	ordinary	-	-	-
+decl	function:stdlib.hash/normalize	function	stdlib/hash.tl	35	1	ordinary	-	-	-
+decl	function:stdlib.hash/string-key	function	stdlib/hash.tl	93	1	ordinary	-	-	-
+decl	macro:stdlib.hash/enum-hash-dispatch	macro	stdlib/hash.tl	445	1	ordinary	-	-	-
+decl	macro:stdlib.hash/enum-hash-payloads	macro	stdlib/hash.tl	372	1	ordinary	-	-	-
+decl	macro:stdlib.hash/gen	macro	stdlib/hash.tl	521	1	ordinary	-	-	-
+decl	macro:stdlib.hash/gen-named	macro	stdlib/hash.tl	566	1	ordinary	-	-	-
+decl	macro:stdlib.hash/hash	macro	stdlib/hash.tl	602	1	ordinary	-	-	-
+decl	macro:stdlib.hash/hash-ref	macro	stdlib/hash.tl	172	1	ordinary	-	-	-
+decl	macro:stdlib.hash/hash-value	macro	stdlib/hash.tl	179	1	ordinary	-	-	-
+decl	macro:stdlib.hash/inline-fixed-array-hash	macro	stdlib/hash.tl	350	1	ordinary	-	-	-
+decl	macro:stdlib.hash/inline-hash	macro	stdlib/hash.tl	187	1	ordinary	-	-	-
+decl	macro:stdlib.hash/owner-hash	macro	stdlib/hash.tl	497	1	ordinary	-	-	-
+decl	macro:stdlib.hash/struct-hash-fields	macro	stdlib/hash.tl	267	1	ordinary	-	-	-
+decl	macro:stdlib.hash/tuple-hash-elements	macro	stdlib/hash.tl	308	1	ordinary	-	-	-
+operation	function:stdlib.hash/bool	surface:if
+operation	function:stdlib.hash/char	surface:cast
+operation	function:stdlib.hash/combine-normalized	surface:*
+operation	function:stdlib.hash/combine-normalized	surface:+
+operation	function:stdlib.hash/combine-normalized	surface:-
+operation	function:stdlib.hash/combine-normalized	surface:>=
+operation	function:stdlib.hash/combine-normalized	surface:bit-and
+operation	function:stdlib.hash/combine-normalized	surface:if
+operation	function:stdlib.hash/combine-normalized	surface:shr
+operation	function:stdlib.hash/key-bool-eq?	surface:=
+operation	function:stdlib.hash/key-char-eq?	surface:=
+operation	function:stdlib.hash/key-char-eq?	surface:cast
+operation	function:stdlib.hash/key-i64-eq?	surface:=
+operation	function:stdlib.hash/normalize	surface:+
+operation	function:stdlib.hash/normalize	surface:-
+operation	function:stdlib.hash/normalize	surface:<
+operation	function:stdlib.hash/normalize	surface:>=
+operation	function:stdlib.hash/normalize	surface:bit-and
+operation	function:stdlib.hash/normalize	surface:if
+operation	function:stdlib.hash/normalize	surface:shr
+operation	function:stdlib.hash/string-key	surface:*
+operation	function:stdlib.hash/string-key	surface:+
+operation	function:stdlib.hash/string-key	surface:-
+operation	function:stdlib.hash/string-key	surface:<
+operation	function:stdlib.hash/string-key	surface:>=
+operation	function:stdlib.hash/string-key	surface:begin
+operation	function:stdlib.hash/string-key	surface:bit-and
+operation	function:stdlib.hash/string-key	surface:cast
+operation	function:stdlib.hash/string-key	surface:if
+operation	function:stdlib.hash/string-key	surface:ptr-offset
+operation	function:stdlib.hash/string-key	surface:ptr-read
+operation	function:stdlib.hash/string-key	surface:shr
+operation	function:stdlib.hash/string-key	surface:string-data
+operation	function:stdlib.hash/string-key	surface:string-length
+operation	function:stdlib.hash/string-key	surface:unsafe
+operation	function:stdlib.hash/string-key	surface:while
+operation	macro:stdlib.hash/enum-hash-dispatch	surface:>=
+operation	macro:stdlib.hash/enum-hash-dispatch	surface:if
+operation	macro:stdlib.hash/enum-hash-dispatch	surface:quasiquote
+operation	macro:stdlib.hash/enum-hash-payloads	surface:>=
+operation	macro:stdlib.hash/enum-hash-payloads	surface:if
+operation	macro:stdlib.hash/enum-hash-payloads	surface:quasiquote
+operation	macro:stdlib.hash/gen	surface:begin
+operation	macro:stdlib.hash/gen	surface:if
+operation	macro:stdlib.hash/gen	surface:quasiquote
+operation	macro:stdlib.hash/gen	surface:string-eq
+operation	macro:stdlib.hash/gen-named	surface:begin
+operation	macro:stdlib.hash/gen-named	surface:if
+operation	macro:stdlib.hash/gen-named	surface:quasiquote
+operation	macro:stdlib.hash/hash	surface:quasiquote
+operation	macro:stdlib.hash/hash-ref	surface:quasiquote
+operation	macro:stdlib.hash/hash-value	surface:quasiquote
+operation	macro:stdlib.hash/inline-fixed-array-hash	surface:quasiquote
+operation	macro:stdlib.hash/inline-hash	surface:if
+operation	macro:stdlib.hash/inline-hash	surface:quasiquote
+operation	macro:stdlib.hash/owner-hash	surface:quasiquote
+operation	macro:stdlib.hash/struct-hash-fields	surface:>=
+operation	macro:stdlib.hash/struct-hash-fields	surface:if
+operation	macro:stdlib.hash/struct-hash-fields	surface:quasiquote
+operation	macro:stdlib.hash/tuple-hash-elements	surface:>=
+operation	macro:stdlib.hash/tuple-hash-elements	surface:if
+operation	macro:stdlib.hash/tuple-hash-elements	surface:quasiquote
+reaches-operation	function:stdlib.hash/bool	surface:if
+reaches-operation	function:stdlib.hash/char	surface:+
+reaches-operation	function:stdlib.hash/char	surface:-
+reaches-operation	function:stdlib.hash/char	surface:<
+reaches-operation	function:stdlib.hash/char	surface:>=
+reaches-operation	function:stdlib.hash/char	surface:bit-and
+reaches-operation	function:stdlib.hash/char	surface:cast
+reaches-operation	function:stdlib.hash/char	surface:if
+reaches-operation	function:stdlib.hash/char	surface:shr
+reaches-operation	function:stdlib.hash/combine	surface:*
+reaches-operation	function:stdlib.hash/combine	surface:+
+reaches-operation	function:stdlib.hash/combine	surface:-
+reaches-operation	function:stdlib.hash/combine	surface:<
+reaches-operation	function:stdlib.hash/combine	surface:>=
+reaches-operation	function:stdlib.hash/combine	surface:bit-and
+reaches-operation	function:stdlib.hash/combine	surface:if
+reaches-operation	function:stdlib.hash/combine	surface:shr
+reaches-operation	function:stdlib.hash/combine-normalized	surface:*
+reaches-operation	function:stdlib.hash/combine-normalized	surface:+
+reaches-operation	function:stdlib.hash/combine-normalized	surface:-
+reaches-operation	function:stdlib.hash/combine-normalized	surface:>=
+reaches-operation	function:stdlib.hash/combine-normalized	surface:bit-and
+reaches-operation	function:stdlib.hash/combine-normalized	surface:if
+reaches-operation	function:stdlib.hash/combine-normalized	surface:shr
+reaches-operation	function:stdlib.hash/i64	surface:+
+reaches-operation	function:stdlib.hash/i64	surface:-
+reaches-operation	function:stdlib.hash/i64	surface:<
+reaches-operation	function:stdlib.hash/i64	surface:>=
+reaches-operation	function:stdlib.hash/i64	surface:bit-and
+reaches-operation	function:stdlib.hash/i64	surface:if
+reaches-operation	function:stdlib.hash/i64	surface:shr
+reaches-operation	function:stdlib.hash/key-bool-eq?	surface:=
+reaches-operation	function:stdlib.hash/key-char-eq?	surface:=
+reaches-operation	function:stdlib.hash/key-char-eq?	surface:cast
+reaches-operation	function:stdlib.hash/key-i64-eq?	surface:=
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:+
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:-
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:<
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:=
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:>=
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:__tl_string_length
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:begin
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:if
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:not
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:ptr->int
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:ptr-cast
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:ptr-offset
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:ptr-read
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:return
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:shr
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:string-data
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:unsafe
+reaches-operation	function:stdlib.hash/key-string-eq?	surface:while
+reaches-operation	function:stdlib.hash/normalize	surface:+
+reaches-operation	function:stdlib.hash/normalize	surface:-
+reaches-operation	function:stdlib.hash/normalize	surface:<
+reaches-operation	function:stdlib.hash/normalize	surface:>=
+reaches-operation	function:stdlib.hash/normalize	surface:bit-and
+reaches-operation	function:stdlib.hash/normalize	surface:if
+reaches-operation	function:stdlib.hash/normalize	surface:shr
+reaches-operation	function:stdlib.hash/string-key	surface:*
+reaches-operation	function:stdlib.hash/string-key	surface:+
+reaches-operation	function:stdlib.hash/string-key	surface:-
+reaches-operation	function:stdlib.hash/string-key	surface:<
+reaches-operation	function:stdlib.hash/string-key	surface:>=
+reaches-operation	function:stdlib.hash/string-key	surface:begin
+reaches-operation	function:stdlib.hash/string-key	surface:bit-and
+reaches-operation	function:stdlib.hash/string-key	surface:cast
+reaches-operation	function:stdlib.hash/string-key	surface:if
+reaches-operation	function:stdlib.hash/string-key	surface:ptr-offset
+reaches-operation	function:stdlib.hash/string-key	surface:ptr-read
+reaches-operation	function:stdlib.hash/string-key	surface:shr
+reaches-operation	function:stdlib.hash/string-key	surface:string-data
+reaches-operation	function:stdlib.hash/string-key	surface:string-length
+reaches-operation	function:stdlib.hash/string-key	surface:unsafe
+reaches-operation	function:stdlib.hash/string-key	surface:while
+reaches-operation	macro:stdlib.hash/enum-hash-dispatch	surface:>=
+reaches-operation	macro:stdlib.hash/enum-hash-dispatch	surface:if
+reaches-operation	macro:stdlib.hash/enum-hash-dispatch	surface:quasiquote
+reaches-operation	macro:stdlib.hash/enum-hash-payloads	surface:>=
+reaches-operation	macro:stdlib.hash/enum-hash-payloads	surface:if
+reaches-operation	macro:stdlib.hash/enum-hash-payloads	surface:quasiquote
+reaches-operation	macro:stdlib.hash/gen	surface:begin
+reaches-operation	macro:stdlib.hash/gen	surface:if
+reaches-operation	macro:stdlib.hash/gen	surface:quasiquote
+reaches-operation	macro:stdlib.hash/gen	surface:string-eq
+reaches-operation	macro:stdlib.hash/gen-named	surface:begin
+reaches-operation	macro:stdlib.hash/gen-named	surface:if
+reaches-operation	macro:stdlib.hash/gen-named	surface:quasiquote
+reaches-operation	macro:stdlib.hash/hash	surface:quasiquote
+reaches-operation	macro:stdlib.hash/hash-ref	surface:quasiquote
+reaches-operation	macro:stdlib.hash/hash-value	surface:quasiquote
+reaches-operation	macro:stdlib.hash/inline-fixed-array-hash	surface:quasiquote
+reaches-operation	macro:stdlib.hash/inline-hash	surface:if
+reaches-operation	macro:stdlib.hash/inline-hash	surface:quasiquote
+reaches-operation	macro:stdlib.hash/owner-hash	surface:quasiquote
+reaches-operation	macro:stdlib.hash/struct-hash-fields	surface:>=
+reaches-operation	macro:stdlib.hash/struct-hash-fields	surface:if
+reaches-operation	macro:stdlib.hash/struct-hash-fields	surface:quasiquote
+reaches-operation	macro:stdlib.hash/tuple-hash-elements	surface:>=
+reaches-operation	macro:stdlib.hash/tuple-hash-elements	surface:if
+reaches-operation	macro:stdlib.hash/tuple-hash-elements	surface:quasiquote
+scc	function:stdlib.hash/bool	function:stdlib.hash/bool
+scc	function:stdlib.hash/char	function:stdlib.hash/char
+scc	function:stdlib.hash/combine	function:stdlib.hash/combine
+scc	function:stdlib.hash/combine-normalized	function:stdlib.hash/combine-normalized
+scc	function:stdlib.hash/i64	function:stdlib.hash/i64
+scc	function:stdlib.hash/key-bool-eq?	function:stdlib.hash/key-bool-eq?
+scc	function:stdlib.hash/key-char-eq?	function:stdlib.hash/key-char-eq?
+scc	function:stdlib.hash/key-i64-eq?	function:stdlib.hash/key-i64-eq?
+scc	function:stdlib.hash/key-string-eq?	function:stdlib.hash/key-string-eq?
+scc	function:stdlib.hash/modulus	function:stdlib.hash/modulus
+scc	function:stdlib.hash/multiplier	function:stdlib.hash/multiplier
+scc	function:stdlib.hash/normalize	function:stdlib.hash/normalize
+scc	function:stdlib.hash/string-key	function:stdlib.hash/string-key
+scc	macro:stdlib.hash/enum-hash-dispatch	macro:stdlib.hash/enum-hash-dispatch
+scc	macro:stdlib.hash/enum-hash-payloads	macro:stdlib.hash/enum-hash-payloads
+scc	macro:stdlib.hash/gen	macro:stdlib.hash/gen
+scc	macro:stdlib.hash/gen-named	macro:stdlib.hash/gen-named
+scc	macro:stdlib.hash/hash	macro:stdlib.hash/hash
+scc	macro:stdlib.hash/hash-ref	macro:stdlib.hash/hash-ref
+scc	macro:stdlib.hash/hash-value	macro:stdlib.hash/hash-value
+scc	macro:stdlib.hash/inline-fixed-array-hash	macro:stdlib.hash/inline-fixed-array-hash
+scc	macro:stdlib.hash/inline-hash	macro:stdlib.hash/inline-hash
+scc	macro:stdlib.hash/owner-hash	macro:stdlib.hash/owner-hash
+scc	macro:stdlib.hash/struct-hash-fields	macro:stdlib.hash/struct-hash-fields
+scc	macro:stdlib.hash/tuple-hash-elements	macro:stdlib.hash/tuple-hash-elements
+unresolved-call	function:stdlib.hash/string-key	function:stdlib.string/string-length
+unresolved-call	macro:stdlib.hash/enum-hash-dispatch	unknown@452:30
+unresolved-call	macro:stdlib.hash/enum-hash-payloads	unknown@387:16
+unresolved-call	macro:stdlib.hash/gen	unknown@540:16
+unresolved-call	macro:stdlib.hash/hash	unknown@607:13
+unresolved-call	macro:stdlib.hash/hash-ref	unknown@173:11
+unresolved-call	macro:stdlib.hash/hash-value	unknown@180:11
+unresolved-call	macro:stdlib.hash/inline-hash	unknown@195:13
+unresolved-call	macro:stdlib.hash/inline-hash	unknown@241:14
+unresolved-call	macro:stdlib.hash/inline-hash	unknown@246:18
+unresolved-call	macro:stdlib.hash/inline-hash	unknown@263:16
+unresolved-call	macro:stdlib.hash/struct-hash-fields	unknown@277:24
+unresolved-call	macro:stdlib.hash/tuple-hash-elements	unknown@318:24

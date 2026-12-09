@@ -518,6 +518,7 @@ inline_test_plan_chunks() {
                 comb_job[ncomb] = job
                 comb_cap[ncomb] = bcap
                 comb_w[ncomb] = u_lines + f_lines + bcount[b] * 4000
+                comb_np[ncomb] = no_prebuilt
             }
             if (defn > 0) {
                 plan_contiguous_combined(deff, defn, 1, bcap, use_leader, no_prebuilt)
@@ -612,12 +613,19 @@ inline_test_plan_chunks() {
 
             # Emit combined chunks in descending estimated weight order (LPT) so
             # the heaviest chunks start first regardless of group discovery order.
+            # The weight estimates compile size only. A no-prebuilt-stdlib chunk
+            # is one indivisible cohort that also runs its tests against stdlib
+            # compiled from source (the source-stdlib cohort spends ~70% of its
+            # wall time executing crypto and TLS tests), so it is the
+            # longest chunk whatever its line weight: no-prebuilt chunks go
+            # first, then descending weight.
             for (i = 1; i <= ncomb; i++) comb_ord[i] = i
             for (i = 2; i <= ncomb; i++) {
                 idx = comb_ord[i]
                 kw = comb_w[idx]
+                knp = comb_np[idx]
                 j = i - 1
-                while (j >= 1 && comb_w[comb_ord[j]] < kw) {
+                while (j >= 1 && (comb_np[comb_ord[j]] < knp || (comb_np[comb_ord[j]] == knp && comb_w[comb_ord[j]] < kw))) {
                     comb_ord[j + 1] = comb_ord[j]
                     j--
                 }
@@ -1139,6 +1147,11 @@ inline_test_self_test_chunks() {
         [ "$(LC_ALL=C sort "$_comb_dir/chunk-004.list")" != "$(printf '%s\n' tests/inline/mod.tl tests/inline/vector_macro_i64.tl tests/inline/vector_macro_mixed_generated_imports.tl tests/integration/loc.tl tools/src_imp.tl)" ] ||
         [ "$(cat "$_comb_dir"/chunk-*.list | LC_ALL=C sort)" != "$(printf '%s\n' examples/p4.tl src/a.tl src/b.tl src/c.tl stdlib/s1.tl stdlib/s2.tl tests/inline/gen.tl tests/inline/mod.tl tests/inline/p1.tl tests/inline/vector_macro_i64.tl tests/inline/vector_macro_mixed_generated_imports.tl tests/integration/loc.tl tests/integration/p2.tl tools/p3.tl tools/src_imp.tl)" ]; then
         echo "inline test chunk self-test: combined chunk planner did not group and partition sources" >&2
+        exit 1
+    fi
+    if [ "$(head -n 1 "$_comb_dir/queue" | cut -d '|' -f 1)" != chunk-003 ]; then
+        echo "inline test chunk self-test: the no-prebuilt-stdlib chunk is not queued first" >&2
+        cat "$_comb_dir/queue" >&2
         exit 1
     fi
 

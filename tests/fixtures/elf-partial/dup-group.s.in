@@ -1,0 +1,5 @@
+# Strong `foo` in the COMDAT group `foo`.
+	.section .text.foo,"axG",@progbits,foo,comdat
+	.globl	foo
+foo:
+	ret

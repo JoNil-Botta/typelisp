@@ -1,0 +1,5 @@
+# Codegen target-dispatch boundary inventory (#5347); see scripts/check-codegen-target-dispatch.sh.
+# file	scope	boundary	category	token-regex	count	rationale
+src/compiler_backend_operands.tl	compiler-backend-function-section	policy	object-format	[(]Linux[)]|[(]Windows[)]	2	Function section name per object format (ELF or COFF).
+src/compiler_backend_operands.tl	compiler-backend-shared-function-section	policy	object-format	[(]Linux[)]|[(]Windows[)]	2	Shared-object function section name per object format (ELF or COFF).
+src/compiler_backend_operands.tl	compiler-backend-win64-xmm-callee-highest-at	adapter	abi	[(]Windows[)]	2	Win64-only XMM callee-save adapter reads the Win64 ABI table directly.

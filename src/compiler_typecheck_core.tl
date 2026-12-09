@@ -79522,14 +79522,11 @@
   (TcCtfePendingAlias -1 -1))
 
 (define (tc-ctfe-pending-alias? [alias : (& alias TcCtfePendingAlias)]) : bool
-  (not (= alias.name -1)))
+  (!= alias.name -1))
 
-;; Whether the agg layout cache holds `name-id`'s layout: 0 when it does, 1
-;; when the layout is cacheable but was not stored, -1 when the cache cannot
-;; tell. Right after a layout is computed every nominal it reaches went
-;; through `tc-inline-aggregate-layout-fill-cache`, which leaves only a
-;; pending layout out, so 1 then means pending.
-(define (tc-agg-layout-cache-status [ctx : TcContext] [name-id : i64]) : i64
+;; Whether the agg layout cache holds `name-id`'s layout; it never holds a
+;; pending one.
+(define (tc-agg-layout-cached? [ctx : TcContext] [name-id : i64]) : bool
   (let
     [handle : i64
       (tc-type-handle-lookup-id
@@ -79547,23 +79544,21 @@
       (unsafe
         (deref (tc-agg-layout-cache-state-view state)).agg-layout-cache)]
     (if (< slot 0)
-      -1
+      false
       (match (& (array-ref slots slot))
-        [(Full _ _) 0]
-        [(Empty) 1]))))
+        [(Full _ _) true]
+        [(Empty) false]))))
 
 ;; The first `alias.Name` that `ty`, a member type of `owner`'s layout, still
 ;; reaches unresolved: a generated module macro expansion has not published
 ;; yet (#8614). Ordinary checking lays such a name out as a word until it
-;; resolves; comptime layout treats it as unknown instead (#11055). Unless
-;; `named?`, a nested nominal the cache left out answers -2 without being laid
-;; out again. `memo` maps a visited nominal to 1 when pending.
+;; resolves; comptime layout treats it as unknown instead (#11055). `memo`
+;; maps a visited nominal to 1 when pending.
 (define (tc-ctfe-type-pending-alias
   [ctx : TcContext]
   [owner : i64]
   [ty : (& ty ast.AstType)]
-  [memo : (&mut memo tc_i64_i64_map.Map)]
-  [named? : bool]) : TcCtfePendingAlias
+  [memo : (&mut memo tc_i64_i64_map.Map)]) : TcCtfePendingAlias
   (match ty
     [(or (Var name) (VarArgs name _))
       (if (>= (tc-name-first-dot-id (tc-context-structural-session ctx) name) 0)
@@ -79585,8 +79580,7 @@
                       (& (deref types))
                       index
                       (ast.ast-type-id-fallback))))
-                memo
-                named?)]
+                memo)]
             (when (tc-ctfe-pending-alias? (& found)) (return found))))
         (tc-ctfe-pending-alias-none))]
     [(or (Array elem _) (Region _ elem) (Invalidate _ elem))
@@ -79594,8 +79588,7 @@
         ctx
         owner
         (& (tc-context-type-get ctx elem))
-        memo
-        named?)]
+        memo)]
     [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
       (match (tc_i64_i64_map.get (& memo) name)
         [(LookupFound pending)
@@ -79603,28 +79596,20 @@
             (TcCtfePendingAlias -2 -1)
             (tc-ctfe-pending-alias-none))]
         [(LookupMissing)
-          (let
-            [status : i64 (tc-agg-layout-cache-status ctx name)]
-            (cond
-              [(= status 0) (tc-ctfe-pending-alias-none)]
-              [(and (= status 1) (not named?)) (TcCtfePendingAlias -2 -1)]
-              [else
-                (tc_i64_i64_map.insert-ref! memo name 0)
-                (let
-                  [found : TcCtfePendingAlias
-                    (match (tc-inline-aggregate-layout-for-id ctx name)
-                      [(Ok layout)
-                        (tc-ctfe-layout-pending-alias
-                          ctx
-                          name
-                          (& layout)
-                          memo
-                          named?)]
-                      [(Err _) (TcCtfePendingAlias -2 -1)])]
-                  (when
-                    (tc-ctfe-pending-alias? (& found))
-                    (tc_i64_i64_map.insert-ref! memo name 1))
-                  found)]))])]
+          (if (tc-agg-layout-cached? ctx name)
+            (tc-ctfe-pending-alias-none)
+            (begin
+              (tc_i64_i64_map.insert-ref! memo name 0)
+              (let
+                [found : TcCtfePendingAlias
+                  (match (tc-inline-aggregate-layout-for-id ctx name)
+                    [(Ok layout)
+                      (tc-ctfe-layout-pending-alias ctx name (& layout) memo)]
+                    [(Err _) (TcCtfePendingAlias -2 -1)])]
+                (when
+                  (tc-ctfe-pending-alias? (& found))
+                  (tc_i64_i64_map.insert-ref! memo name 1))
+                found)))])]
     [_ (tc-ctfe-pending-alias-none)]))
 
 ;; The first unresolved `alias.Name` the layout of `name-id` reaches.
@@ -79632,8 +79617,7 @@
   [ctx : TcContext]
   [name-id : i64]
   [layout : (& layout TcInlineAggregateLayout)]
-  [memo : (&mut memo tc_i64_i64_map.Map)]
-  [named? : bool]) : TcCtfePendingAlias
+  [memo : (&mut memo tc_i64_i64_map.Map)]) : TcCtfePendingAlias
   (match layout
     ;; Field types are recorded resolved; payload types as written.
     [(Struct _ _ fields)
@@ -79642,7 +79626,7 @@
           [(Field _ ty _)
             (let
               [found : TcCtfePendingAlias
-                (tc-ctfe-type-pending-alias ctx name-id ty memo named?)]
+                (tc-ctfe-type-pending-alias ctx name-id ty memo)]
               (when (tc-ctfe-pending-alias? (& found)) (return found)))]))
       (tc-ctfe-pending-alias-none)]
     [(Enum _ _ variants)
@@ -79660,8 +79644,7 @@
                           ctx
                           name-id
                           (& (tc-resolve-type-ref owner-ctx ty))
-                          memo
-                          named?)]
+                          memo)]
                       (when (tc-ctfe-pending-alias? (& found)) (return found)))]))]))
         (tc-ctfe-pending-alias-none))]))
 
@@ -79673,7 +79656,7 @@
   (let
     [memo : tc_i64_i64_map.Map (tc-ctfe-pending-memo)]
     [found : TcCtfePendingAlias
-      (tc-ctfe-layout-pending-alias ctx name-id layout (&mut memo) false)]
+      (tc-ctfe-layout-pending-alias ctx name-id layout (&mut memo))]
     (tc-ctfe-pending-alias? (& found))))
 
 ;; Whether `alias` still names an unresolved `alias.Name`; an unnamed pending
@@ -79722,12 +79705,7 @@
       (let
         [memo : tc_i64_i64_map.Map (tc-ctfe-pending-memo)]
         [alias : TcCtfePendingAlias
-          (tc-ctfe-layout-pending-alias
-            ctx
-            type-name-id
-            (& layout)
-            (&mut memo)
-            true)]
+          (tc-ctfe-layout-pending-alias ctx type-name-id (& layout) (&mut memo))]
         (if (tc-ctfe-pending-alias? (& alias))
           (TcCtfeLayoutResult
             (tc-ctfe-unknown-layout-info ctx type-name type-name-id)
@@ -79824,8 +79802,7 @@
                                 layout-ctx
                                 type-name-id
                                 (& resolved)
-                                (&mut memo)
-                                false))))))]))
+                                (&mut memo)))))))]))
                 (set! known (+ known 1)))
               (Info
                 type-name

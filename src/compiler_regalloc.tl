@@ -9446,18 +9446,18 @@
       (let
         [bucket : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [_count-blocks : unit
-          (compiler-reg-count-block-defs! (& blocks) (&mut bucket))]
+          (compiler-reg-count-block-defs! blocks (&mut bucket))]
         [counts : (__tl_dyn-array i64)
           (clone-compiler-reg-i64-array (& bucket))]
         [_count-params : unit
-          (compiler-reg-param-count-defs! (& params) (&mut counts))]
+          (compiler-reg-param-count-defs! params (&mut counts))]
         [phi-defs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [parents : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [class-multi : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [int-ok : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [def-off : (__tl_dyn-array i64) (__tl_make-array i64 (+ vars 1))]
         [index : i64 0]
-        (compiler-reg-mark-phi-defs-blocks! (& blocks) (&mut phi-defs))
+        (compiler-reg-mark-phi-defs-blocks! blocks (&mut phi-defs))
         (set! (array-ref def-off 0) 0)
         (while (< index vars)
           (set!
@@ -9496,12 +9496,12 @@
           (let
             [_fill : i64
               (compiler-reg-sv-def-points-fill-blocks
-                (& blocks)
+                blocks
                 0
                 cursor
                 (&mut def-pts))]
             (compiler-reg-sv-multi-blocks!
-              (& blocks)
+              blocks
               (&
                 (CompilerRegSvMultiCtx
                   (compiler-reg-global-shared-view parents)
@@ -14499,7 +14499,7 @@
         [def-status : (__tl_dyn-array i64) (__tl_make-array i64 fn-vars)]
         [rebates : (__tl_dyn-array i64) (__tl_make-array i64 fn-vars)]
         [bw : CompilerRegBlockWeights
-          (compiler-reg-function-block-weights-with-loop (& blocks))]
+          (compiler-reg-function-block-weights-with-loop blocks)]
         [weights : (__tl_dyn-array i64) bw.weights]
         [depths : (__tl_dyn-array i64) bw.depths]
         [has-loop? : bool bw.has-loop?]
@@ -14514,7 +14514,7 @@
           (&mut def-status)
           (&mut rebates)
           (&mut raw-in-loop)
-          (& blocks)
+          blocks
           (& weights)
           (& depths)
           0
@@ -18782,9 +18782,6 @@
 ;; refusals (still-spilled selections and a plan that did not get cheaper).
 ;; Fused single-pass computation of both `benefit` (weighted ref count minus
 ;; foldable-operand rebates) and `max-ref` (hottest block referencing each var).
-;; Fused single-pass computation of un-rebated `raw-refs` (for `base-cost`),
-;; `benefit` (weighted ref count minus foldable-operand rebates), and `max-ref`
-;; (hottest block referencing each var).
 (define (compiler-reg-call-hole-ref-and-max-weights!
   [refs : (&mut refs (__tl_dyn-array i64))]
   [maxw : (&mut maxw (__tl_dyn-array i64))]
@@ -18886,7 +18883,7 @@
                 (compiler-reg-call-hole-plan-cost-from-refs
                   type-segment-bases
                   target-abi
-                  (& params)
+                  params
                   (& (compiler-reg-var-types-representations type-info))
                   (& benefit)
                   (compiler-reg-call-hole-entry-weight weights)
@@ -18958,7 +18955,7 @@
           none
           (let
             [seq : ir.CompilerIrBlockSeq
-              (live.compiler-live-ir-block-list-to-seq (& blocks))]
+              (live.compiler-live-ir-block-list-to-seq blocks)]
             ;; Qualification requires either a discounted cold arm or a strict
             ;; block-weight spread (`max-clobber < max-ref`), neither of which
             ;; can exist in a < 2-block function.
@@ -22238,7 +22235,7 @@
           none
           (let
             [seq : ir.CompilerIrBlockSeq
-              (live.compiler-live-ir-block-list-to-seq (& blocks))]
+              (live.compiler-live-ir-block-list-to-seq blocks)]
             [count : i64 (ir.compiler-ir-block-seq-count (& seq))]
             (if (< count 2)
               none
@@ -22298,7 +22295,7 @@
                               (compiler-reg-call-hole-plan-cost-from-refs
                                 type-segment-bases
                                 target-abi
-                                (& params)
+                                params
                                 (&
                                   (compiler-reg-var-types-representations
                                     type-info))
@@ -22430,9 +22427,9 @@
                                       (compiler-reg-loop-park-rewrite-function
                                         type-segment-bases
                                         target-abi
-                                        (& park-func)
+                                        park-func
                                         park-types
-                                        (& park-plan)
+                                        park-plan
                                         park-threshold
                                         cold-split
                                         true))]))))))))))))))]))
@@ -24530,7 +24527,7 @@
                 [(Function _ _ _ _ blocks _ _)
                   (let
                     [depths : (__tl_dyn-array i64)
-                      (compiler-reg-function-loop-depths (& blocks))]
+                      (compiler-reg-function-loop-depths blocks)]
                     [buckets : (__tl_dyn-array CompilerRegCallRegionStatSeq)
                       (__tl_make-array CompilerRegCallRegionStatSeq an)]
                     [present : (__tl_dyn-array i64)
@@ -24601,7 +24598,7 @@
                         (compiler-reg-call-region-stat-seq-empty)))
                     (compiler-reg-call-region-collect!
                       type-segment-bases
-                      (& blocks)
+                      blocks
                       depths
                       cand
                       n
@@ -24611,7 +24608,7 @@
                     ;; iteration invariant reload can leave its loop.
                     (compiler-reg-call-region-loop-rows!
                       type-segment-bases
-                      (& blocks)
+                      blocks
                       depths
                       (& cand)
                       (& order)
@@ -24881,7 +24878,7 @@
                                           _)
                                           (-= evict-attempts 1)
                                           (match (compiler-reg-call-region-evict-try
-                                            (& blocks)
+                                            blocks
                                             depths
                                             weights
                                             interval-index
@@ -26634,13 +26631,13 @@
   (let
     [parents : (__tl_dyn-array i64) coalesce.parents]
     [n : i64 (array-length parents)]
-    [wc : i64 (live.compiler-live-set-word-count (& source))]
+    [wc : i64 (live.compiler-live-set-word-count source)]
     (if (or (= n 0) (= wc 0))
       (live.clone-compiler-live-i64-set source)
       (let
         [cap-words : i64 (live.compiler-live-var-word-count n)]
         [builder : CompilerRegBitBuilder (compiler-reg-bit-builder-new)]
-        [data : (MutPtr i64) (live.compiler-live-set-word-data (& source))]
+        [data : (MutPtr i64) (live.compiler-live-set-word-data source)]
         (for [w (iterator.range 0 wc)]
           (let
             [bits : i64 (live.compiler-live-set-word-at-data data w)]
@@ -31406,15 +31403,15 @@
           [vars : i64 (array-length starts)]
           [param-vars : live.CompilerLiveI64Set
             (compiler-reg-ineligible-params
-              (& params)
+              params
               (& (live.compiler-live-set-empty)))]
           [addr-groups : live.CompilerLiveI64Set
-            (compiler-reg-addressable-group-vars group-vars (& blocks))]
+            (compiler-reg-addressable-group-vars group-vars blocks)]
           [const-pack-vars : live.CompilerLiveI64Set
             (compiler-reg-const-pack-vars
               type-segment-bases
-              (& params)
-              (& blocks)
+              params
+              blocks
               type-info
               group-vars
               (& addr-groups)
@@ -31424,14 +31421,14 @@
               const-pack-vars
               (compiler-reg-group-pair-excluded-blocks
                 (compiler-reg-ineligible-memory
-                  (& blocks)
+                  blocks
                   (live.compiler-live-set-empty))
-                (& blocks)
+                blocks
                 group-vars))]
           [caller-unsafe : live.CompilerLiveI64Set
             (compiler-reg-group-pair-caller-unsafe-blocks
               (live.compiler-live-set-empty)
-              (& blocks))]
+              blocks)]
           [def-counts : (__tl_dyn-array i64)
             (compiler-reg-function-def-counts func)]
           [parents : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
@@ -31442,7 +31439,7 @@
             (set! (array-ref parents v) v)
             (set! (array-ref poisoned v) false))
           (compiler-reg-group-pair-mov-edges-blocks
-            (& blocks)
+            blocks
             group-vars
             (& excluded)
             starts
@@ -31562,7 +31559,7 @@
                               (set!
                                 pack-words
                                 (compiler-reg-group-pair-pack-words
-                                  (& blocks)
+                                  blocks
                                   group-vars
                                   vars))
                               (set!
@@ -31574,7 +31571,7 @@
                                 copy-shared
                                 (compiler-reg-copy-endpoints-sharing-register
                                   moves
-                                  (& blocks)
+                                  blocks
                                   assignments
                                   vars))
                               (set! rehome-ready true))
@@ -32997,16 +32994,14 @@
           [(Selection _ cons-idx)
             (match func
               [(Function _ params _ _ _ _ _)
-                (compiler-reg-param-intervals-extend-entry!
-                  (& params)
-                  (& cons-idx))])
+                (compiler-reg-param-intervals-extend-entry! params (& cons-idx))])
             cons-idx])
         (compiler-reg-interval-index-empty))]
     [param-vars : live.CompilerLiveI64Set
       (match func
         [(Function _ params _ _ _ _ _)
           (compiler-reg-ineligible-params
-            (& params)
+            params
             (& (live.compiler-live-set-empty)))])]
     [prepared : CompilerRegPlanPrepared
       (CompilerRegPlanPrepared
@@ -33206,7 +33201,7 @@
             type-segment-bases
             (& (compiler-reg-var-types-representations type-info))
             target-abi
-            (& params)
+            params
             coalesce.parents
             (array-length interval-index.starts))])]
     [scratch-candidates : CompilerRegIntervalSeq
@@ -33220,7 +33215,7 @@
           [(Function _ _ _ _ blocks _ _)
             (compiler-reg-priority-keys!
               (&mut weights)
-              (& blocks)
+              blocks
               (& eff-index)
               (& coalesce.parents))])
         weights)]
@@ -33240,7 +33235,7 @@
           (array-length allocation-index.starts)
           early-scratch-base
           early-scratch-count
-          (& early-scratch-weights)))]
+          early-scratch-weights))]
     [prepass-assignments : CompilerRegAssignmentTable assignment-table]
     [integer-state : CompilerRegAssignState
       (compiler-reg-greedy-state
@@ -33348,7 +33343,7 @@
     [call-save-shadows : live.CompilerLiveI64Set
       (match (& call-save-split)
         [(CompilerRegCallSplit shadows _ _ _)
-          (live.clone-compiler-live-i64-set (& shadows))])]
+          (live.clone-compiler-live-i64-set shadows)])]
     [scalar-state : CompilerRegAssignState
       (if has-float-var?
         (compiler-reg-greedy-state
@@ -33571,7 +33566,7 @@
         [retry-ineligible : live.CompilerLiveI64Set
           (match (& base-plan)
             [(Plan _ base-inelig _ _ _)
-              (live.clone-compiler-live-i64-set (& base-inelig))])]
+              (live.clone-compiler-live-i64-set base-inelig)])]
         [retry-intervals : CompilerRegIntervalSeq
           (compiler-reg-interval-arrays-to-seq
             interval-index.starts
@@ -33609,7 +33604,7 @@
             [(Function _ params _ fn-vars blocks _ _)
               (let
                 [seq : ir.CompilerIrBlockSeq
-                  (live.compiler-live-ir-block-list-to-seq (& blocks))]
+                  (live.compiler-live-ir-block-list-to-seq blocks)]
                 [weights : (__tl_dyn-array i64)
                   (compiler-reg-loop-park-block-weights
                     (& prepared.spill-raw.depths))]
@@ -33623,7 +33618,7 @@
                   (compiler-reg-call-hole-plan-cost-from-refs
                     type-segment-bases
                     target-abi
-                    (& params)
+                    params
                     (& (compiler-reg-var-types-representations type-info))
                     (& refs)
                     entry
@@ -33632,7 +33627,7 @@
                   (compiler-reg-call-hole-plan-cost-from-refs
                     type-segment-bases
                     target-abi
-                    (& params)
+                    params
                     (& (compiler-reg-var-types-representations type-info))
                     (& refs)
                     entry
@@ -33649,10 +33644,10 @@
             (& eff-index)
             (& base-eviction-ref-counts)
             (& coalesce.parents)
-            (& base-inelig)
+            base-inelig
             blocked
             (& prepared.clobber-points)
-            (& base-split)
+            base-split
             forced-spill-from
             split-from)]))
     base-plan))
@@ -34411,7 +34406,7 @@
             (match func
               [(Function _ params _ _ _ _ _)
                 (compiler-reg-param-intervals-extend-entry!
-                  (& params)
+                  params
                   (& interval-index))])]
           [intervals : CompilerRegIntervalSeq
             (compiler-reg-interval-arrays-to-seq
@@ -35056,7 +35051,7 @@
                         (let
                           [pm : i64
                             (compiler-reg-incr-subword-phi-inputs!
-                              (& inputs)
+                              inputs
                               (& delta.var-to-bit)
                               new-vars
                               (& label-to-block)
@@ -35085,7 +35080,7 @@
                         (let
                           [pm : i64
                             (compiler-reg-incr-subword-phi-inputs!
-                              (& inputs)
+                              inputs
                               (& delta.var-to-bit)
                               new-vars
                               (& label-to-block)
@@ -35259,7 +35254,7 @@
                           (ir.compiler-ir-block-seq-borrow new-seq bi)))
                       label))]
                 (compiler-reg-phi-touched-safe-seq!
-                  (& instrs)
+                  instrs
                   (& hybrid-out)
                   self-loop?
                   label
@@ -36088,12 +36083,12 @@
                         (&mut ep-al-segs)
                         (&mut ep-co-segs)))))
                 (compiler-reg-param-intervals-extend-entry!
-                  (& params)
+                  params
                   (& interval-index))
                 (when
                   need-cons?
                   (compiler-reg-param-intervals-extend-entry!
-                    (& params)
+                    params
                     (& cons-index)))
                 (let
                   [plan-moves : CompilerRegPlanMoves

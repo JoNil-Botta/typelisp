@@ -1,0 +1,17 @@
+# Safety corpus cases: #11159 (E0222 plain-graph signature buckets + immediate ptr-read),
+# #10635 (arena-store Copy DefStruct / ptr-write! / ssh_aes128_gcm under with-scratch),
+# and #11144 (E0205 across if join inside while).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+global_borrow_disjoint_fnptr_ok|run-exit|tests/safety/global_borrow_disjoint_fnptr_ok.tl|42|-
+global_borrow_same_sig_fnptr_reject|check-fail|tests/safety/global_borrow_same_sig_fnptr_reject.tl|-|error[E0222]: typecheck: cannot call `call-str` while global `g` is borrowed: it may assign `g`
+global_borrow_omitted_ret_lambda_reject|check-fail|tests/safety/global_borrow_omitted_ret_lambda_reject.tl|-|error[E0222]: typecheck: cannot call `call-str` while global `g` is borrowed: it may assign `g`
+global_borrow_ptr_read_addr_of_ok|run-exit|tests/safety/global_borrow_ptr_read_addr_of_ok.tl|42|-
+global_borrow_ptr_addr_of_let_escape_reject|check-fail|tests/safety/global_borrow_ptr_addr_of_let_escape_reject.tl|-|error[E0222]: typecheck: cannot call `peek-via-let` while global `g` is borrowed: it may assign `g`
+global_borrow_ptr_read_cast_reject|check-fail|tests/safety/global_borrow_ptr_read_cast_reject.tl|-|error[E0222]: typecheck: cannot call `peek-via-cast` while global `g` is borrowed: it may assign `g`
+arena_store_copy_struct_and_ptr_write_ok|run-exit|tests/safety/arena_store_copy_struct_and_ptr_write_ok.tl|42|-
+arena_store_ssh_aes128_gcm_scratch_ok|run-exit|tests/safety/arena_store_ssh_aes128_gcm_scratch_ok.tl|42|-
+arena_store_ptr_write_raw_ptr_reject|check-fail|tests/safety/arena_store_ptr_write_raw_ptr_reject.tl|-|error[E0205]: typecheck: cannot call `stash-ptr!` here: it allocates in the active arena and may store an allocation through this argument
+arena_store_ptr_write_box_struct_reject|check-fail|tests/safety/arena_store_ptr_write_box_struct_reject.tl|-|error[E0205]: typecheck: cannot call `write-holder!` here: it allocates in the active arena and may store an allocation through this argument
+while_if_join_borrow_struct_ok|run-exit|tests/safety/while_if_join_borrow_struct_ok.tl|42|-
+while_if_join_borrow_escape_outer_reject|check-fail|tests/safety/while_if_join_borrow_escape_outer_reject.tl|-|source lifetime `cb` does not outlive required lifetime `seed`

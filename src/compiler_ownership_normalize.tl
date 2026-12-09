@@ -1378,25 +1378,29 @@
   (normalize-note-edge! state from to false true))
 
 ;; A read of `from` (a place of a split binding) redirected to the binding's
-;; definition value `root`: the read keeps its own place, whose type spells the
-;; binding's lifetime names, and takes its regions from `root`, whose type is
-;; the binding's (`normalize-region-edges` relates regions by name).
+;; definition value `source-place`: a whole-place read flows directly from
+;; `source-place` so covariant lifetime coercions keep `source-place`'s own
+;; shape and outer node instead of falling back to bidirectional matching
+;; (#11144); a projected field read keeps `from`'s place when its lifetime
+;; names exist in `source-place`'s root.
 (define (normalize-note-redirect!
   [state : (&mut state NormalizeState)]
   [from : i64]
-  [root : i64]
+  [source-place : i64]
   [to : i64]) : NormalizeUnit
   (let
-    [count : i64 state.flow-count]
+    [root : i64 (normalize-place-root (& state) source-place)]
     (when
       (!= (normalize-reference-kind (& state) root) 0)
-      (try (normalize-note-edge! state from to false false))
-      (when
-        (> state.flow-count count)
-        (set!
-          (array-ref state.flow-from count)
-          (normalize-place-root (& state) root))))
-    (Ok unit)))
+      (if (< (own.ownership-parent (& (array-ref state.body.places from))) 0)
+        (try (normalize-note-edge! state source-place to false false))
+        (let
+          [count : i64 state.flow-count]
+          (try (normalize-note-edge! state from to false false))
+          (when
+            (> state.flow-count count)
+            (set! (array-ref state.flow-from count) root))))))
+  (Ok unit))
 
 ;; `to` (a reborrow made through the reference `from`) must not outlive the
 ;; loans `from` holds: they stay live while `to` is.
@@ -11130,11 +11134,13 @@
     [_ -1]))
 
 ;; The root place an operation copies or moves into as a whole (the
-;; destination is a root), or -1; `source` receives the source's root.
+;; destination is a root), or -1; `source` receives the source's root and
+;; `source-place` receives the exact source place.
 (define (normalize-whole-transfer-target
   [state : (& state NormalizeState)]
   [operation : (& operation own.OwnershipOperation)]
-  [source : (&mut source i64)]) : i64
+  [source : (&mut source i64)]
+  [source-place : (&mut source-place i64)]) : i64
   (match operation
     [(or (own.OwnershipOperation.Copy from to)
          (own.OwnershipOperation.Move from to))
@@ -11142,6 +11148,7 @@
         (own.ownership-parent (& (array-ref state.body.places to.index)))
         0)
         (begin
+          (set! (deref source-place) from.index)
           (set! (deref source) (normalize-place-root state from.index))
           to.index)
         -1)]
@@ -11236,9 +11243,50 @@
                   (set! row (+ row 1))))))))
       out)))
 
+(defenum NormalizeMaybeShapes
+  (:lifetimes a)
+  (Some (& a NormalizeShapes))
+  (No))
+
+;; Whether every lifetime name in projected place `from`'s shape exists in
+;; `root`'s shape, so redirecting `from` to `root` will not trigger a
+;; bidirectional fallback in `normalize-relate-triple!` (#11144).
+(define (normalize-projected-redirect-ok?
+  [maybe-shapes : (& maybe-shapes (NormalizeMaybeShapes a))]
+  [from : i64]
+  [root : i64]) : bool
+  (match maybe-shapes
+    [(NormalizeMaybeShapes.No) true]
+    [(NormalizeMaybeShapes.Some shapes)
+      (let
+        [from-shape : i64 (array-ref shapes.place-shapes from)]
+        [root-shape : i64 (array-ref shapes.place-shapes root)]
+        (if (or (< from-shape 0) (< root-shape 0))
+          false
+          (let
+            [from-count : i64
+              (normalize-shape-name-count shapes from-shape false)]
+            [root-count : i64
+              (normalize-shape-name-count shapes root-shape false)]
+            [i : i64 0]
+            (while (< i from-count)
+              (let
+                [name : i64 (normalize-shape-name-at shapes from-shape false i)]
+                [found : bool false]
+                [j : i64 0]
+                (while (and (not found) (< j root-count))
+                  (when
+                    (= (normalize-shape-name-at shapes root-shape false j) name)
+                    (set! found true))
+                  (set! j (+ j 1)))
+                (unless found (return false)))
+              (set! i (+ i 1)))
+            true)))]))
+
 ;; `keep` names the places to split (the lender lane's); empty splits all.
 (define (normalize-split-reassigned!
   [state : (&mut state NormalizeState)]
+  [shapes : (& shapes (NormalizeMaybeShapes a))]
   [keep : (& keep (__tl_dyn-array bool))]
   [alt-start : (&mut alt-start (__tl_dyn-array i64))]
   [alt-count : (&mut alt-count (__tl_dyn-array i64))]
@@ -11246,11 +11294,12 @@
   (let
     [blocks : i64 (array-length state.body.blocks)]
     [places : i64 (array-length state.body.places)]
-    ;; Definitions: (place, block, index, value) in block order.
+    ;; Definitions: (place, block, index, value, source-place) in block order.
     [def-place : (__tl_dyn-array i64) (normalize-no-i64s)]
     [def-block : (__tl_dyn-array i64) (normalize-no-i64s)]
     [def-index : (__tl_dyn-array i64) (normalize-no-i64s)]
     [def-value : (__tl_dyn-array i64) (normalize-no-i64s)]
+    [def-source : (__tl_dyn-array i64) (normalize-no-i64s)]
     [def-total : (__tl_dyn-array i64) (__tl_make-array i64 places)]
     [flow-total : (__tl_dyn-array i64) (__tl_make-array i64 places)]
     [opaque : (__tl_dyn-array bool) (__tl_make-array bool places)]
@@ -11300,8 +11349,13 @@
                   (array-ref state.body.blocks block).instructions
                   index).operation)]
             [value : i64 -1]
+            [source-place : i64 -1]
             [target : i64
-              (normalize-whole-transfer-target (& state) operation (&mut value))]
+              (normalize-whole-transfer-target
+                (& state)
+                operation
+                (&mut value)
+                (&mut source-place))]
             (when
               (and
                 (>= target 0)
@@ -11310,6 +11364,7 @@
               (__tl_array-push! def-block block)
               (__tl_array-push! def-index index)
               (__tl_array-push! def-value value)
+              (__tl_array-push! def-source source-place)
               (set!
                 (array-ref def-total target)
                 (+ (array-ref def-total target) 1))))
@@ -11335,12 +11390,14 @@
             (try
               (normalize-split-place!
                 state
+                shapes
                 place
                 (& transfers)
                 (& def-place)
                 (& def-block)
                 (& def-index)
                 (& def-value)
+                (& def-source)
                 alt-start
                 alt-count
                 alt-places)))
@@ -11406,12 +11463,14 @@
 ;; definitions' values.
 (define (normalize-split-place!
   [state : (&mut state NormalizeState)]
+  [shapes : (& shapes (NormalizeMaybeShapes a))]
   [place : i64]
   [transfers : (& transfers NormalizeTransfers)]
   [def-place : (& def-place (__tl_dyn-array i64))]
   [def-block : (& def-block (__tl_dyn-array i64))]
   [def-index : (& def-index (__tl_dyn-array i64))]
   [def-value : (& def-value (__tl_dyn-array i64))]
+  [def-source : (& def-source (__tl_dyn-array i64))]
   [alt-start : (&mut alt-start (__tl_dyn-array i64))]
   [alt-count : (&mut alt-count (__tl_dyn-array i64))]
   [alt-places : (&mut alt-places (__tl_dyn-array i64))]) : NormalizeUnit
@@ -11485,19 +11544,42 @@
                       def-index
                       b
                       i)]
+                  [from-place : i64 (array-ref state.flow-from-place edge)]
+                  [projected? : bool
+                    (>=
+                      (own.ownership-parent
+                        (& (array-ref state.body.places from-place)))
+                      0)]
+                  [redirect-ok? : bool true]
                   [r : i64 0]
                   (set! matched true)
                   (when (= (array-length reaching) 0) (set! unreached true))
-                  (while (< r (array-length reaching))
-                    (try
-                      (normalize-note-redirect!
-                        state
-                        (array-ref state.flow-from-place edge)
-                        (array-ref
-                          def-value
-                          (array-ref defs (array-ref reaching r)))
-                        (array-ref state.flow-to-place edge)))
-                    (set! r (+ r 1))))
+                  (when
+                    projected?
+                    (while (and redirect-ok? (< r (array-length reaching)))
+                      (unless
+                        (normalize-projected-redirect-ok?
+                          shapes
+                          from-place
+                          (array-ref
+                            def-value
+                            (array-ref defs (array-ref reaching r))))
+                        (set! redirect-ok? false))
+                      (set! r (+ r 1))))
+                  (if (not redirect-ok?)
+                    (set! unreached true)
+                    (begin
+                      (set! r 0)
+                      (while (< r (array-length reaching))
+                        (try
+                          (normalize-note-redirect!
+                            state
+                            from-place
+                            (array-ref
+                              def-source
+                              (array-ref defs (array-ref reaching r)))
+                            (array-ref state.flow-to-place edge)))
+                        (set! r (+ r 1))))))
                 (set! read (array-ref transfers.next (- read 1))))
               (when
                 (and matched (not unreached))
@@ -15782,6 +15864,7 @@
       (try
         (normalize-split-reassigned!
           state
+          (& (NormalizeMaybeShapes.Some shapes))
           (& (normalize-no-bools))
           (&mut alt-start)
           (&mut alt-count)
@@ -18856,6 +18939,7 @@
           (while (< at (array-ref w.state.instruction-counts index))
             (let
               [value : i64 -1]
+              [source-place : i64 -1]
               [target : i64
                 (normalize-whole-transfer-target
                   (& w.state)
@@ -18863,7 +18947,8 @@
                     (array-ref
                       (array-ref w.state.body.blocks index).instructions
                       at).operation)
-                  (&mut value))]
+                  (&mut value)
+                  (&mut source-place))]
               (when
                 (and
                   (>= target 0)
@@ -18887,6 +18972,7 @@
           (try
             (normalize-split-reassigned!
               w.state
+              (& NormalizeMaybeShapes.No)
               (& keep)
               (&mut alt-start)
               (&mut alt-count)

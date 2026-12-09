@@ -968,6 +968,16 @@
                                   (if nominal?
                                     (type-nominal-name value-type)
                                     "")]
+                                ;; Owner-hook diagnostics name the source
+                                ;; spelling and module, never the internal key.
+                                [owner-display : String
+                                  (if (string.eq owner "")
+                                    "the main module"
+                                    (comptime.string-append "module " owner))]
+                                [hook-prefix : String
+                                  (if (string.eq owner "")
+                                    ""
+                                    (comptime.string-append owner "."))]
                                 [plain-name : String "to-string"]
                                 [qualified-name : String
                                   (comptime.string-append
@@ -1030,24 +1040,22 @@
                                     false)]
                                 [plain-contract : String
                                   (comptime.string-append
-                                    owner
+                                    hook-prefix
                                     (comptime.string-append
-                                      ".to-string : (-> (& "
+                                      "to-string : (-> (& "
                                       (comptime.string-append
-                                        value-key
+                                        nominal-name
                                         ") String)")))]
                                 [qualified-contract : String
                                   (comptime.string-append
-                                    owner
+                                    hook-prefix
                                     (comptime.string-append
-                                      "."
+                                      qualified-name
                                       (comptime.string-append
-                                        qualified-name
+                                        " : (-> (& "
                                         (comptime.string-append
-                                          " : (-> (& "
-                                          (comptime.string-append
-                                            value-key
-                                            ") String)")))))]
+                                          nominal-name
+                                          ") String)"))))]
                                 [expected-contract : String
                                   (comptime.string-append
                                     plain-contract
@@ -1149,11 +1157,11 @@
                                             (comptime.string-append
                                               "format: ambiguous owner hooks for "
                                               (comptime.string-append
-                                                value-key
+                                                nominal-name
                                                 (comptime.string-append
-                                                  " in canonical module "
+                                                  " in "
                                                   (comptime.string-append
-                                                    owner
+                                                    owner-display
                                                     (comptime.string-append
                                                       "; define only one of "
                                                       expected-contract))))))]
@@ -1185,11 +1193,11 @@
                                               (comptime.string-append
                                                 "format: owner hook has wrong signature for "
                                                 (comptime.string-append
-                                                  value-key
+                                                  nominal-name
                                                   (comptime.string-append
-                                                    " in canonical module "
+                                                    " in "
                                                     (comptime.string-append
-                                                      owner
+                                                      owner-display
                                                       (comptime.string-append
                                                         "; expected "
                                                         expected-contract))))))
@@ -1197,11 +1205,11 @@
                                               (comptime.string-append
                                                 "format: unsupported nominal type "
                                                 (comptime.string-append
-                                                  value-key
+                                                  nominal-name
                                                   (comptime.string-append
-                                                    " from canonical owner module "
+                                                    " defined in "
                                                     (comptime.string-append
-                                                      owner
+                                                      owner-display
                                                       (comptime.string-append
                                                         "; expected "
                                                         expected-contract)))))))]))

@@ -153,7 +153,7 @@ The [ledger](../tools/stdlib-safety-audit/ledger.tsv) covers the import closure 
 
 Disposition coverage in this import closure is incomplete. Unreviewed owners remain. Blocked proofs remain. Submitted proofs await substantive review. The ledger's `coverage` records name each unreviewed owner, and each blocked or submitted proof is listed below. Submission records an obligation and witnesses. Substantive review and execution remain release requirements.
 
-Unresolved call sites remain. Some owners have unresolved sites. Some owners have blocked call closures. The ledger's `unresolved-call` and `blocked-call-closure` records list them. An unresolved site key can name a location or a candidate declaration.
+Unresolved call sites remain. Some owners have unresolved sites. Some owners have blocked call closures. The ledger's `unresolved-call` and `blocked-call-closure` records list them. An unresolved site key is a per-owner ordinal (`unknown#N`) or names a candidate declaration.
 
 Distinct observed operations without a matching surface ID: 0.
 

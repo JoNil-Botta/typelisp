@@ -3417,7 +3417,7 @@ scc	value:stdlib.io/io-status-unsupported	value:stdlib.io/io-status-unsupported
 scc	value:stdlib.io/io-stdin-eof-state	value:stdlib.io/io-stdin-eof-state
 unresolved-call	function:stdlib.io/c-string	function:stdlib.string/string-length
 unresolved-call	function:stdlib.io/empty-path?	function:stdlib.string/string-length
-unresolved-call	function:stdlib.io/file-close	unknown@2826:26
+unresolved-call	function:stdlib.io/file-close	unknown#1
 unresolved-call	function:stdlib.io/float-parse-decimal	function:stdlib.string/string-length
 unresolved-call	function:stdlib.io/float-parse-decimal	function:stdlib.string/string-ref
 unresolved-call	function:stdlib.io/format-stdio-write-piece!	function:stdlib.string/string-length
@@ -7683,7 +7683,7 @@ scc	value:stdlib.io/io-windows-error-index	value:stdlib.io/io-windows-error-inde
 scc	value:stdlib.io/windows-extended-path-max-units	value:stdlib.io/windows-extended-path-max-units
 unresolved-call	function:stdlib.io/c-string	function:stdlib.string/string-length
 unresolved-call	function:stdlib.io/empty-path?	function:stdlib.string/string-length
-unresolved-call	function:stdlib.io/file-close	unknown@2826:26
+unresolved-call	function:stdlib.io/file-close	unknown#1
 unresolved-call	function:stdlib.io/float-parse-decimal	function:stdlib.string/string-length
 unresolved-call	function:stdlib.io/float-parse-decimal	function:stdlib.string/string-ref
 unresolved-call	function:stdlib.io/format-stdio-write-piece!	function:stdlib.string/string-length

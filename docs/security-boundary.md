@@ -2146,8 +2146,6 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `function:stdlib.io/try-write-file` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
-- `function:stdlib.io/valid-handle?` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
-
 - `function:stdlib.io/write-all-fd-status` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.io/write-bytes-fd-status` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
@@ -2215,8 +2213,6 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 - `function:stdlib.io_core/io-file-states-ptr` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.io_core/io-file-table-init!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
-
-- `function:stdlib.io_core/io-file-valid-handle?` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.json/char-code` (safe-wrapper, submitted). Applicability: G1.
 
@@ -3352,7 +3348,7 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `function:stdlib.text_buf/text-buf-store-string-stride` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 
-- `function:stdlib.text_buf/write-chunks` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
+- `function:stdlib.text_buf/write-chunks` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 
 - `function:stdlib.text_buf/write-file` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 
@@ -3426,7 +3422,7 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `function:stdlib.text_buf_borrowed/text-buf-borrowed-view` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 
-- `function:stdlib.text_buf_family/text-buf-family-arena-owner-root` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
+- `function:stdlib.text_buf_family/text-buf-family-arena-owner-root` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 
 - `function:stdlib.text_buf_family/text-buf-family-string-stride` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 

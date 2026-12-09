@@ -408,6 +408,40 @@ HOST_MANIFEST="$WORKDIR/manifest.normalized"
 awk -v host="$HOST_OS" -v work_root="target/integration-verify/$HOST_OS$INTEGRATION_SHARD_SUFFIX" \
     -f "$ROOT/scripts/expand-integration-manifest.awk" "$COMBINED_MANIFEST" \
     > "$HOST_MANIFEST"
+# Windows runner start weights (case<TAB>ms) from
+# scripts/windows-runner-weights.d/*.tsv. They only order process starts; a
+# name that is not a manifest case fails here on every host so the table cannot
+# silently rot.
+RUNNER_WEIGHTS="$WORKDIR/runner-weights.tsv"
+awk -F '\t' -v manifest="$COMBINED_MANIFEST" '
+    BEGIN {
+        while ((getline mline < manifest) > 0) {
+            if (mline ~ /^#/ || mline == "") continue
+            split(mline, mf, "|")
+            known[mf[1]] = 1
+        }
+        close(manifest)
+    }
+    { sub(/\r$/, "") }
+    /^#/ || $0 == "" { next }
+    NF != 2 || $2 !~ /^[0-9]+$/ {
+        print "FAIL: malformed Windows runner weight row in " FILENAME ": " $0 > "/dev/stderr"
+        bad = 1
+        exit 1
+    }
+    !($1 in known) {
+        print "FAIL: Windows runner weight names unknown integration case " $1 " in " FILENAME > "/dev/stderr"
+        bad = 1
+        exit 1
+    }
+    ($1 in weight) {
+        print "FAIL: duplicate Windows runner weight for " $1 " in " FILENAME > "/dev/stderr"
+        bad = 1
+        exit 1
+    }
+    { weight[$1] = $2; print $1 "\t" $2 }
+    END { if (bad) exit 1 }
+' "$ROOT"/scripts/windows-runner-weights.d/*.tsv > "$RUNNER_WEIGHTS" || exit 1
 
 # Batch chunks compile in a pool with TYPELISP_INTEGRATION_WORKERS slots
 # (1-4; default 4). Each chunk has an enforced memory cap and timeout. Admit
@@ -896,7 +930,8 @@ WINDOWS_DIFFERENTIAL_POWERSHELL_STARTS=0
 WINDOWS_DIFFERENTIAL_CYGPATH_CONVERSIONS=0
 # Eight link/assemble jobs matches the faster median for the Windows COFF
 # toolchain queue. Four runner jobs parallelizes independent `.exe` execution
-# (LPT order, with serial/lock-group isolation for self-tests and shared paths).
+# (LPT order by committed start weight, then executable size, with
+# serial/lock-group isolation for self-tests and shared paths).
 WINDOWS_LINK_JOBS=${TYPELISP_WINDOWS_LINK_JOBS:-8}
 WINDOWS_ASSEMBLE_JOBS=${TYPELISP_WINDOWS_ASSEMBLE_JOBS:-$WINDOWS_LINK_JOBS}
 WINDOWS_RUNNER_JOBS=${TYPELISP_WINDOWS_RUNNER_JOBS:-4}
@@ -963,7 +998,7 @@ if [ "$HOST_OS" = windows ] && [ "$SELF_TEST_WITHOUT_COMPILER" -eq 0 ]; then
     : > "$WINDOWS_ASSEMBLE_CASES"
     printf 'tlwinlink1\000' > "$WINDOWS_LINK_REQUEST"
     : > "$WINDOWS_LINK_CASES"
-    printf 'tlwinq4\000' > "$WINDOWS_QUEUE"
+    printf 'tlwinq5\000' > "$WINDOWS_QUEUE"
     : > "$WINDOWS_QUEUED_CASES"
     : > "$WINDOWS_LOCATION_MUTANTS_FILE"
     : > "$WINDOWS_COFF_ARTIFACTS"
@@ -1426,9 +1461,10 @@ windows_queue_decode() {
     esac
 }
 
-# Append one native-path request to the NUL-delimited UTF-8 queue (`tlwinq4`).
+# Append one native-path request to the NUL-delimited UTF-8 queue (`tlwinq5`).
 # NUL cannot occur in a Windows path or process argument, so this preserves the
 # already split argument vector without launching per-field base64/tr helpers.
+# These ad hoc requests carry start weight 0.
 windows_queue_append_request() {
     _queue=$1
     _label=$2
@@ -1443,7 +1479,7 @@ windows_queue_append_request() {
     _lock_group=$1
     shift 1
     if [ ! -s "$_queue" ]; then
-        printf 'tlwinq4\000' > "$_queue"
+        printf 'tlwinq5\000' > "$_queue"
     fi
     printf '%s\000' \
         "$_label" \
@@ -1456,6 +1492,7 @@ windows_queue_append_request() {
         "$_expected_stdout" \
         "$_expected_stderr" \
         "$_lock_group" \
+        0 \
         "$#" \
         "$@" >> "$_queue"
 }
@@ -4369,10 +4406,11 @@ windows_process_manifest_link_results() {
 
     # Single-pass awk validates link results in exact order, emits link timing
     # rows, writes expected stdout/stderr streams for simple/empty specs, and
-    # queues every manifest row (owners + deduplicated aliases) into tlwinq4.
+    # queues every manifest row (owners + deduplicated aliases) into tlwinq5.
     # A row whose expected stderr holds a @loc{} anchor is also queued twice
     # more, rerunning its executable against the wrong-line and wrong-column
     # mutants of that stderr, so the runner's own comparator must reject them.
+    # Mutant requests rerun the same executable, so they carry its row weight.
     if ! AWK_WORKDIR_WIN="$WINDOWS_WORKDIR_WIN" \
         awk \
         -v cases_file="$WINDOWS_LINK_CASES" \
@@ -4383,6 +4421,7 @@ windows_process_manifest_link_results() {
         -v timeout_sec="$INTEGRATION_CASE_TIMEOUT_SECONDS" \
         -v queue_out="$WINDOWS_QUEUE" \
         -v queued_out="$WINDOWS_QUEUED_CASES" \
+        -v weights_file="$RUNNER_WEIGHTS" \
         -v timing_file="$_link_timing_file" \
         -v timing_gate="${TYPELISP_CI_TIMING_GATE:-ungated}" \
         -v timing_host="${TYPELISP_CI_TIMING_HOST:-$HOST_OS}" \
@@ -4433,7 +4472,7 @@ windows_process_manifest_link_results() {
             close(out_path)
         }
         function queue_request(label, out_base, expected_stderr,    i) {
-            printf "%s%c%s%c%s%c%s%c%s%c%s%c%s%c%s%c%s%c%s%c%d%c", \
+            printf "%s%c%s%c%s%c%s%c%s%c%s%c%s%c%s%c%s%c%s%c%s%c%d%c", \
                 label, 0, \
                 exe_win, 0, \
                 out_base ".stdout", 0, \
@@ -4444,6 +4483,7 @@ windows_process_manifest_link_results() {
                 cdir_win "\\" name ".expected.stdout", 0, \
                 expected_stderr, 0, \
                 lock_group, 0, \
+                weight, 0, \
                 nargs, 0 >> queue_out
             for (i = 1; i <= nargs; i++) {
                 printf "%s%c", argv[i], 0 >> queue_out
@@ -4451,6 +4491,11 @@ windows_process_manifest_link_results() {
         }
         BEGIN {
             workdir_win = ENVIRON["AWK_WORKDIR_WIN"]
+            while ((getline wline < weights_file) > 0) {
+                split(wline, wf, "\t")
+                start_weight[wf[1]] = wf[2]
+            }
+            close(weights_file)
             nc = 0
             while ((getline cline < cases_file) > 0) {
                 sub(/\r$/, "", cline)
@@ -4536,6 +4581,10 @@ windows_process_manifest_link_results() {
                 # compiler_codegen_smoke_suite and compiler_lower_smoke both
                 # write under target/typelisp-fs/; serialize only that pair.
                 lock_group = (name == "compiler_codegen_smoke_suite" || name == "compiler_lower_smoke") ? "typelisp-fs" : "-"
+                # Pinned rows (name_optN) inherit their manifest base weight.
+                base = name
+                if (extra ~ /^opt-level:/) sub(/_opt[0-9]+$/, "", base)
+                weight = (name in start_weight) ? start_weight[name] : ((base in start_weight) ? start_weight[base] : 0)
 
                 nargs = 0
                 if (runtime_args != "" && runtime_args != "-") {

@@ -11,7 +11,9 @@ blocked-call-closure	function:stdlib.text_buf/render	unknown
 blocked-call-closure	function:stdlib.text_buf/render-chunks	unknown
 blocked-call-closure	function:stdlib.text_buf/write-chunks	unknown
 blocked-call-closure	function:stdlib.text_buf/write-file	unknown
+call	function:stdlib.text_buf/append	function:stdlib.checked_size/overflow
 call	function:stdlib.text_buf/append	function:stdlib.text_buf/chunk-cons
+call	function:stdlib.text_buf/append-buffer	function:stdlib.checked_size/overflow
 call	function:stdlib.text_buf/append-buffer	function:stdlib.text_buf/chunk-list-concat
 call	function:stdlib.text_buf/append-char	function:stdlib.text_buf/append
 call	function:stdlib.text_buf/append-char	function:stdlib.text_buf/char-string
@@ -32,6 +34,7 @@ call	function:stdlib.text_buf/clone-text-buf	function:stdlib.text_buf/clone-chun
 call	function:stdlib.text_buf/empty	function:stdlib.text_buf/text-buf-empty-chunks
 call	function:stdlib.text_buf/fill-rev-into	function:stdlib.text_buf/copy-chunk-into
 call	function:stdlib.text_buf/fill-rev-into	function:stdlib.text_buf/render-small-chunk-limit
+call	function:stdlib.text_buf/fill-rev-into	function:stdlib.text_buf/text-buf-render-start
 call	function:stdlib.text_buf/format-write-capability	function:stdlib.format_writer_core/format-writer-acquire-address
 call	function:stdlib.text_buf/format-write-capability	function:stdlib.format_writer_core/format-writer-release
 call	function:stdlib.text_buf/format-write-capability	function:stdlib.text_buf/format-write-raw
@@ -42,11 +45,18 @@ call	function:stdlib.text_buf/format-write-raw	function:stdlib.text_buf/append
 call	function:stdlib.text_buf/int-string	function:stdlib.string/int->string
 call	function:stdlib.text_buf/render	function:stdlib.text_buf/render-chunks
 call	function:stdlib.text_buf/render-chunks	function:stdlib.text_buf/fill-rev-into
+call	function:stdlib.text_buf/render-chunks	function:stdlib.text_buf_family/text-buf-family-length-mismatch
 call	function:stdlib.text_buf/reset	function:stdlib.text_buf/clear
+call	function:stdlib.text_buf/text-buf-render-start	function:stdlib.text_buf_family/text-buf-family-length-mismatch
+call	function:stdlib.text_buf/text-buf-store-commit-slow	function:stdlib.text_buf/text-buf-store-capacity
 call	function:stdlib.text_buf/text-buf-store-commit-slow	function:stdlib.text_buf/text-buf-store-copy-and-commit
 call	function:stdlib.text_buf/text-buf-store-commit-slow	function:stdlib.text_buf_family/text-buf-family-arena-owner-root
 call	function:stdlib.text_buf/text-buf-store-copy-and-commit	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!
+call	function:stdlib.text_buf/text-buf-store-copy-and-commit	function:stdlib.checked_size/add
+call	function:stdlib.text_buf/text-buf-store-copy-and-commit	function:stdlib.text_buf/text-buf-store-capacity
 call	function:stdlib.text_buf/text-buf-store-copy-and-commit	function:stdlib.text_buf/text-buf-store-string-stride
+call	function:stdlib.text_buf/text-buf-store-copy-and-commit	function:stdlib.text_buf_family/text-buf-family-arena-owner-root
+call	function:stdlib.text_buf/text-buf-store-copy-and-commit	function:stdlib.text_buf_family/text-buf-family-count-overrun
 call	function:stdlib.text_buf/text-buf-store-new	function:stdlib.text_buf_family/text-buf-family-arena-owner-root
 call	function:stdlib.text_buf/text-buf-store-string-stride	function:stdlib.text_buf_family/text-buf-family-string-stride
 call	function:stdlib.text_buf/write-chunks	function:stdlib.byte_buf/append-bytes
@@ -55,11 +65,10 @@ call	function:stdlib.text_buf/write-chunks	function:stdlib.byte_buf/clear!
 call	function:stdlib.text_buf/write-chunks	function:stdlib.byte_buf/len
 call	function:stdlib.text_buf/write-chunks	function:stdlib.byte_buf/str-as-bytes
 call	function:stdlib.text_buf/write-chunks	function:stdlib.byte_buf/with-capacity
-call	function:stdlib.text_buf/write-chunks	function:stdlib.io/file-write-status
+call	function:stdlib.text_buf/write-chunks	function:stdlib.io/file-write-handle-status
 call	function:stdlib.text_buf/write-chunks	function:stdlib.text_buf/batched-write-threshold
 call	function:stdlib.text_buf/write-file	function:stdlib.io/file-close
 call	function:stdlib.text_buf/write-file	function:stdlib.io/file-open
-call	function:stdlib.text_buf/write-file	function:stdlib.io/format-writer-context-FileHandle
 call	function:stdlib.text_buf/write-file	function:stdlib.io/result-unit-ok?
 call	function:stdlib.text_buf/write-file	function:stdlib.text_buf/batched-write-threshold
 call	function:stdlib.text_buf/write-file	function:stdlib.text_buf/write-chunks
@@ -82,9 +91,9 @@ decl	function:stdlib.text_buf/copy-chunk-into	function	stdlib/text_buf.tl	68	1	u
 decl	function:stdlib.text_buf/empty	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	empty	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_5_101_109_112_116_121:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
 decl	function:stdlib.text_buf/empty?	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	empty?	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_6_101_109_112_116_121_63:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
 decl	function:stdlib.text_buf/fill-rev-into	function	stdlib/text_buf.tl	68	1	unsafe	stdlib.text_buf_family/owned	fill-rev-into	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_13_102_105_108_108_45_114_101_118_45_105_110_116_111:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
-decl	function:stdlib.text_buf/format-write-capability	function	stdlib/text_buf.tl	131	1	ordinary	-	-	-
-decl	function:stdlib.text_buf/format-write-raw	function	stdlib/text_buf.tl	108	3	unsafe	-	-	-
-decl	function:stdlib.text_buf/format-writer-cell	function	stdlib/text_buf.tl	101	1	ordinary	-	-	-
+decl	function:stdlib.text_buf/format-write-capability	function	stdlib/text_buf.tl	143	1	ordinary	-	-	-
+decl	function:stdlib.text_buf/format-write-raw	function	stdlib/text_buf.tl	120	3	unsafe	-	-	-
+decl	function:stdlib.text_buf/format-writer-cell	function	stdlib/text_buf.tl	113	1	ordinary	-	-	-
 decl	function:stdlib.text_buf/int-string	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	int-string	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_10_105_110_116_45_115_116_114_105_110_103:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
 decl	function:stdlib.text_buf/length	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	length	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_6_108_101_110_103_116_104:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
 decl	function:stdlib.text_buf/render	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	render	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_6_114_101_110_100_101_114:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
@@ -92,26 +101,31 @@ decl	function:stdlib.text_buf/render-chunks	function	stdlib/text_buf.tl	68	1	ord
 decl	function:stdlib.text_buf/render-small-chunk-limit	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	render-small-chunk-limit	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_24_114_101_110_100_101_114_45_115_109_97_108_108_45_99_104_117_110_107_45_108_105_109_105_116:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
 decl	function:stdlib.text_buf/reset	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	reset	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_5_114_101_115_101_116:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
 decl	function:stdlib.text_buf/text-buf-empty-chunks	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	text-buf-empty-chunks	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_21_116_101_120_116_45_98_117_102_45_101_109_112_116_121_45_99_104_117_110_107_115:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
+decl	function:stdlib.text_buf/text-buf-render-start	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	text-buf-render-start	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_21_116_101_120_116_45_98_117_102_45_114_101_110_100_101_114_45_115_116_97_114_116:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
 decl	function:stdlib.text_buf/text-buf-store-capacity	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	text-buf-store-capacity	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_23_116_101_120_116_45_98_117_102_45_115_116_111_114_101_45_99_97_112_97_99_105_116_121:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
 decl	function:stdlib.text_buf/text-buf-store-commit-slow	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	text-buf-store-commit-slow	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_26_116_101_120_116_45_98_117_102_45_115_116_111_114_101_45_99_111_109_109_105_116_45_115_108_111_119:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
+decl	function:stdlib.text_buf/text-buf-store-committed	function	stdlib/text_buf.tl	71	1	ordinary	-	-	-
 decl	function:stdlib.text_buf/text-buf-store-copy-and-commit	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	text-buf-store-copy-and-commit	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_30_116_101_120_116_45_98_117_102_45_115_116_111_114_101_45_99_111_112_121_45_97_110_100_45_99_111_109_109_105_116:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
 decl	function:stdlib.text_buf/text-buf-store-new	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	text-buf-store-new	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_18_116_101_120_116_45_98_117_102_45_115_116_111_114_101_45_110_101_119:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
+decl	function:stdlib.text_buf/text-buf-store-same-owner?	function	stdlib/text_buf.tl	75	1	ordinary	-	-	-
 decl	function:stdlib.text_buf/text-buf-store-string-stride	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	text-buf-store-string-stride	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_28_116_101_120_116_45_98_117_102_45_115_116_111_114_101_45_115_116_114_105_110_103_45_115_116_114_105_100_101:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
-decl	function:stdlib.text_buf/write-chunks	function	stdlib/text_buf.tl	68	1	unsafe	stdlib.text_buf_family/owned	write-chunks	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_12_119_114_105_116_101_45_99_104_117_110_107_115:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
+decl	function:stdlib.text_buf/write-chunks	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	write-chunks	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_12_119_114_105_116_101_45_99_104_117_110_107_115:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
 decl	function:stdlib.text_buf/write-file	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	write-file	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_10_119_114_105_116_101_45_102_105_108_101:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
-decl	macro:stdlib.text_buf/append!	macro	stdlib/text_buf.tl	71	1	ordinary	-	-	-
-decl	macro:stdlib.text_buf/append-char!	macro	stdlib/text_buf.tl	81	1	ordinary	-	-	-
-decl	macro:stdlib.text_buf/append-int!	macro	stdlib/text_buf.tl	85	1	ordinary	-	-	-
-decl	macro:stdlib.text_buf/clear!	macro	stdlib/text_buf.tl	89	1	ordinary	-	-	-
-decl	macro:stdlib.text_buf/reset!	macro	stdlib/text_buf.tl	93	1	ordinary	-	-	-
+decl	macro:stdlib.text_buf/append!	macro	stdlib/text_buf.tl	83	1	ordinary	-	-	-
+decl	macro:stdlib.text_buf/append-char!	macro	stdlib/text_buf.tl	93	1	ordinary	-	-	-
+decl	macro:stdlib.text_buf/append-int!	macro	stdlib/text_buf.tl	97	1	ordinary	-	-	-
+decl	macro:stdlib.text_buf/clear!	macro	stdlib/text_buf.tl	101	1	ordinary	-	-	-
+decl	macro:stdlib.text_buf/reset!	macro	stdlib/text_buf.tl	105	1	ordinary	-	-	-
 decl	struct:stdlib.text_buf/TextBuf	struct	stdlib/text_buf.tl	0	0	ordinary	stdlib.text_buf_family/owned	TextBuf	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_7_84_101_120_116_66_117_102:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
 decl	struct:stdlib.text_buf/TextBufStringStore	struct	stdlib/text_buf.tl	0	0	ordinary	stdlib.text_buf_family/owned	TextBufStringStore	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_18_84_101_120_116_66_117_102_83_116_114_105_110_103_83_116_111_114_101:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
 decl	value:stdlib.text_buf/text-buf-ascii-printable-table	value	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	text-buf-ascii-printable-table	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_30_116_101_120_116_45_98_117_102_45_97_115_99_105_105_45_112_114_105_110_116_97_98_108_101_45_116_97_98_108_101:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
 operation	function:stdlib.text_buf/append	surface:+
+operation	function:stdlib.text_buf/append	surface:<
 operation	function:stdlib.text_buf/append	surface:=
 operation	function:stdlib.text_buf/append	surface:if
 operation	function:stdlib.text_buf/append	surface:string-length
 operation	function:stdlib.text_buf/append-buffer	surface:+
+operation	function:stdlib.text_buf/append-buffer	surface:<
 operation	function:stdlib.text_buf/append-buffer	surface:=
 operation	function:stdlib.text_buf/append-buffer	surface:if
 operation	function:stdlib.text_buf/char-string	surface:-
@@ -208,13 +222,16 @@ operation	function:stdlib.text_buf/format-writer-cell	surface:array
 operation	function:stdlib.text_buf/render-chunks	surface:=
 operation	function:stdlib.text_buf/render-chunks	surface:__tl_array-data
 operation	function:stdlib.text_buf/render-chunks	surface:__tl_make-array
-operation	function:stdlib.text_buf/render-chunks	surface:begin
 operation	function:stdlib.text_buf/render-chunks	surface:if
 operation	function:stdlib.text_buf/render-chunks	surface:ptr-cast
 operation	function:stdlib.text_buf/render-chunks	surface:string-from-bytes
 operation	function:stdlib.text_buf/render-chunks	surface:unsafe
+operation	function:stdlib.text_buf/text-buf-render-start	surface:-
+operation	function:stdlib.text_buf/text-buf-render-start	surface:>
+operation	function:stdlib.text_buf/text-buf-render-start	surface:if
 operation	function:stdlib.text_buf/text-buf-store-capacity	surface:array-length
 operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:+
+operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:<
 operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:=
 operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:__tl_array-data
 operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:__tl_box-get
@@ -224,10 +241,11 @@ operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:not
 operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:ptr-cast
 operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:ptr-offset
 operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:ptr-write!
+operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:tls-current-arena
 operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:unsafe
 operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:*
-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:+
 operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:<
+operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:>
 operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:__tl_array-data
 operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:__tl_box-get
 operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:__tl_make-array
@@ -237,12 +255,16 @@ operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:if
 operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:ptr-cast
 operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:ptr-offset
 operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:ptr-write!
+operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:tls-current-arena
 operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:unsafe
 operation	function:stdlib.text_buf/text-buf-store-new	surface:__tl_box-get
 operation	function:stdlib.text_buf/text-buf-store-new	surface:__tl_make-array
 operation	function:stdlib.text_buf/text-buf-store-new	surface:begin
 operation	function:stdlib.text_buf/text-buf-store-new	surface:box
 operation	function:stdlib.text_buf/text-buf-store-new	surface:tls-current-arena
+operation	function:stdlib.text_buf/text-buf-store-new	surface:unsafe
+operation	function:stdlib.text_buf/text-buf-store-same-owner?	surface:=
+operation	function:stdlib.text_buf/text-buf-store-same-owner?	surface:if
 operation	function:stdlib.text_buf/write-chunks	surface:+
 operation	function:stdlib.text_buf/write-chunks	surface:<
 operation	function:stdlib.text_buf/write-chunks	surface:=
@@ -253,11 +275,9 @@ operation	function:stdlib.text_buf/write-chunks	surface:begin
 operation	function:stdlib.text_buf/write-chunks	surface:if
 operation	function:stdlib.text_buf/write-chunks	surface:not
 operation	function:stdlib.text_buf/write-chunks	surface:string-length
-operation	function:stdlib.text_buf/write-chunks	surface:unsafe
 operation	function:stdlib.text_buf/write-chunks	surface:while
 operation	function:stdlib.text_buf/write-file	surface:<
 operation	function:stdlib.text_buf/write-file	surface:if
-operation	function:stdlib.text_buf/write-file	surface:unsafe
 operation	macro:stdlib.text_buf/append!	surface:quasiquote
 operation	macro:stdlib.text_buf/append-char!	surface:quasiquote
 operation	macro:stdlib.text_buf/append-int!	surface:quasiquote
@@ -265,8 +285,10 @@ operation	macro:stdlib.text_buf/clear!	surface:quasiquote
 operation	macro:stdlib.text_buf/reset!	surface:quasiquote
 reaches-operation	function:stdlib.text_buf/append	surface:*
 reaches-operation	function:stdlib.text_buf/append	surface:+
+reaches-operation	function:stdlib.text_buf/append	surface:-
 reaches-operation	function:stdlib.text_buf/append	surface:<
 reaches-operation	function:stdlib.text_buf/append	surface:=
+reaches-operation	function:stdlib.text_buf/append	surface:>
 reaches-operation	function:stdlib.text_buf/append	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/append	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/append	surface:__tl_make-array
@@ -397,8 +419,10 @@ reaches-operation	function:stdlib.text_buf/char-string	surface:unsafe
 reaches-operation	function:stdlib.text_buf/char-string	surface:while
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:*
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:+
+reaches-operation	function:stdlib.text_buf/chunk-cons	surface:-
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:<
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:=
+reaches-operation	function:stdlib.text_buf/chunk-cons	surface:>
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:__tl_make-array
@@ -518,6 +542,7 @@ reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:-
 reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:/
 reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:<
 reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:<=
+reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:>
 reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:>=
 reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:array-ref
@@ -571,8 +596,10 @@ reaches-operation	function:stdlib.text_buf/format-write-capability	surface:unsaf
 reaches-operation	function:stdlib.text_buf/format-write-capability	surface:while
 reaches-operation	function:stdlib.text_buf/format-write-raw	surface:*
 reaches-operation	function:stdlib.text_buf/format-write-raw	surface:+
+reaches-operation	function:stdlib.text_buf/format-write-raw	surface:-
 reaches-operation	function:stdlib.text_buf/format-write-raw	surface:<
 reaches-operation	function:stdlib.text_buf/format-write-raw	surface:=
+reaches-operation	function:stdlib.text_buf/format-write-raw	surface:>
 reaches-operation	function:stdlib.text_buf/format-write-raw	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/format-write-raw	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/format-write-raw	surface:__tl_make-array
@@ -618,6 +645,7 @@ reaches-operation	function:stdlib.text_buf/render	surface:/
 reaches-operation	function:stdlib.text_buf/render	surface:<
 reaches-operation	function:stdlib.text_buf/render	surface:<=
 reaches-operation	function:stdlib.text_buf/render	surface:=
+reaches-operation	function:stdlib.text_buf/render	surface:>
 reaches-operation	function:stdlib.text_buf/render	surface:>=
 reaches-operation	function:stdlib.text_buf/render	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/render	surface:__tl_box-get
@@ -641,6 +669,7 @@ reaches-operation	function:stdlib.text_buf/render-chunks	surface:/
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:<
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:<=
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:=
+reaches-operation	function:stdlib.text_buf/render-chunks	surface:>
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:>=
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:__tl_box-get
@@ -657,14 +686,20 @@ reaches-operation	function:stdlib.text_buf/render-chunks	surface:string-from-byt
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:string-length
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:unsafe
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:while
+reaches-operation	function:stdlib.text_buf/text-buf-render-start	surface:-
+reaches-operation	function:stdlib.text_buf/text-buf-render-start	surface:>
+reaches-operation	function:stdlib.text_buf/text-buf-render-start	surface:if
 reaches-operation	function:stdlib.text_buf/text-buf-store-capacity	surface:array-length
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:*
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:+
+reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:-
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:<
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:=
+reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:>
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:array-length
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:begin
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:box
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:comptime
@@ -675,20 +710,28 @@ reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:pt
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:ptr-offset
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:ptr-read
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:ptr-write!
+reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:tls-current-arena
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:unsafe
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:*
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:+
+reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:-
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:<
+reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:=
+reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:>
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:array-length
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:begin
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:box
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:comptime
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:if
+reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:int->ptr
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:ptr-cast
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:ptr-offset
+reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:ptr-read
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:ptr-write!
+reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:tls-current-arena
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:unsafe
 reaches-operation	function:stdlib.text_buf/text-buf-store-new	surface:=
 reaches-operation	function:stdlib.text_buf/text-buf-store-new	surface:__tl_box-get
@@ -701,9 +744,14 @@ reaches-operation	function:stdlib.text_buf/text-buf-store-new	surface:ptr-offset
 reaches-operation	function:stdlib.text_buf/text-buf-store-new	surface:ptr-read
 reaches-operation	function:stdlib.text_buf/text-buf-store-new	surface:tls-current-arena
 reaches-operation	function:stdlib.text_buf/text-buf-store-new	surface:unsafe
+reaches-operation	function:stdlib.text_buf/text-buf-store-same-owner?	surface:=
+reaches-operation	function:stdlib.text_buf/text-buf-store-same-owner?	surface:if
 reaches-operation	function:stdlib.text_buf/text-buf-store-string-stride	surface:comptime
+reaches-operation	function:stdlib.text_buf/write-chunks	surface:!=
+reaches-operation	function:stdlib.text_buf/write-chunks	surface:%
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:+
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:-
+reaches-operation	function:stdlib.text_buf/write-chunks	surface:/
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:<
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:<=
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:=
@@ -735,9 +783,12 @@ reaches-operation	function:stdlib.text_buf/write-chunks	surface:string-length
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:syscall
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:unsafe
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:while
+reaches-operation	function:stdlib.text_buf/write-file	surface:!=
 reaches-operation	function:stdlib.text_buf/write-file	surface:%
+reaches-operation	function:stdlib.text_buf/write-file	surface:*
 reaches-operation	function:stdlib.text_buf/write-file	surface:+
 reaches-operation	function:stdlib.text_buf/write-file	surface:-
+reaches-operation	function:stdlib.text_buf/write-file	surface:/
 reaches-operation	function:stdlib.text_buf/write-file	surface:<
 reaches-operation	function:stdlib.text_buf/write-file	surface:<=
 reaches-operation	function:stdlib.text_buf/write-file	surface:=
@@ -807,10 +858,13 @@ scc	function:stdlib.text_buf/render-chunks	function:stdlib.text_buf/render-chunk
 scc	function:stdlib.text_buf/render-small-chunk-limit	function:stdlib.text_buf/render-small-chunk-limit
 scc	function:stdlib.text_buf/reset	function:stdlib.text_buf/reset
 scc	function:stdlib.text_buf/text-buf-empty-chunks	function:stdlib.text_buf/text-buf-empty-chunks
+scc	function:stdlib.text_buf/text-buf-render-start	function:stdlib.text_buf/text-buf-render-start
 scc	function:stdlib.text_buf/text-buf-store-capacity	function:stdlib.text_buf/text-buf-store-capacity
 scc	function:stdlib.text_buf/text-buf-store-commit-slow	function:stdlib.text_buf/text-buf-store-commit-slow
+scc	function:stdlib.text_buf/text-buf-store-committed	function:stdlib.text_buf/text-buf-store-committed
 scc	function:stdlib.text_buf/text-buf-store-copy-and-commit	function:stdlib.text_buf/text-buf-store-copy-and-commit
 scc	function:stdlib.text_buf/text-buf-store-new	function:stdlib.text_buf/text-buf-store-new
+scc	function:stdlib.text_buf/text-buf-store-same-owner?	function:stdlib.text_buf/text-buf-store-same-owner?
 scc	function:stdlib.text_buf/text-buf-store-string-stride	function:stdlib.text_buf/text-buf-store-string-stride
 scc	function:stdlib.text_buf/write-chunks	function:stdlib.text_buf/write-chunks
 scc	function:stdlib.text_buf/write-file	function:stdlib.text_buf/write-file
@@ -845,6 +899,7 @@ unsafe-declaration-path	function:stdlib.text_buf/render	present
 unsafe-declaration-path	function:stdlib.text_buf/render-chunks	present
 unsafe-declaration-path	function:stdlib.text_buf/text-buf-store-commit-slow	present
 unsafe-declaration-path	function:stdlib.text_buf/text-buf-store-copy-and-commit	present
+unsafe-declaration-path	function:stdlib.text_buf/text-buf-store-new	present
 unsafe-declaration-path	function:stdlib.text_buf/write-chunks	present
 unsafe-declaration-path	function:stdlib.text_buf/write-file	present
 shared	windows
@@ -860,7 +915,9 @@ blocked-call-closure	function:stdlib.text_buf/render	unknown
 blocked-call-closure	function:stdlib.text_buf/render-chunks	unknown
 blocked-call-closure	function:stdlib.text_buf/write-chunks	unknown
 blocked-call-closure	function:stdlib.text_buf/write-file	unknown
+call	function:stdlib.text_buf/append	function:stdlib.checked_size/overflow
 call	function:stdlib.text_buf/append	function:stdlib.text_buf/chunk-cons
+call	function:stdlib.text_buf/append-buffer	function:stdlib.checked_size/overflow
 call	function:stdlib.text_buf/append-buffer	function:stdlib.text_buf/chunk-list-concat
 call	function:stdlib.text_buf/append-char	function:stdlib.text_buf/append
 call	function:stdlib.text_buf/append-char	function:stdlib.text_buf/char-string
@@ -881,6 +938,7 @@ call	function:stdlib.text_buf/clone-text-buf	function:stdlib.text_buf/clone-chun
 call	function:stdlib.text_buf/empty	function:stdlib.text_buf/text-buf-empty-chunks
 call	function:stdlib.text_buf/fill-rev-into	function:stdlib.text_buf/copy-chunk-into
 call	function:stdlib.text_buf/fill-rev-into	function:stdlib.text_buf/render-small-chunk-limit
+call	function:stdlib.text_buf/fill-rev-into	function:stdlib.text_buf/text-buf-render-start
 call	function:stdlib.text_buf/format-write-capability	function:stdlib.format_writer_core/format-writer-acquire-address
 call	function:stdlib.text_buf/format-write-capability	function:stdlib.format_writer_core/format-writer-release
 call	function:stdlib.text_buf/format-write-capability	function:stdlib.text_buf/format-write-raw
@@ -891,11 +949,18 @@ call	function:stdlib.text_buf/format-write-raw	function:stdlib.text_buf/append
 call	function:stdlib.text_buf/int-string	function:stdlib.string/int->string
 call	function:stdlib.text_buf/render	function:stdlib.text_buf/render-chunks
 call	function:stdlib.text_buf/render-chunks	function:stdlib.text_buf/fill-rev-into
+call	function:stdlib.text_buf/render-chunks	function:stdlib.text_buf_family/text-buf-family-length-mismatch
 call	function:stdlib.text_buf/reset	function:stdlib.text_buf/clear
+call	function:stdlib.text_buf/text-buf-render-start	function:stdlib.text_buf_family/text-buf-family-length-mismatch
+call	function:stdlib.text_buf/text-buf-store-commit-slow	function:stdlib.text_buf/text-buf-store-capacity
 call	function:stdlib.text_buf/text-buf-store-commit-slow	function:stdlib.text_buf/text-buf-store-copy-and-commit
 call	function:stdlib.text_buf/text-buf-store-commit-slow	function:stdlib.text_buf_family/text-buf-family-arena-owner-root
 call	function:stdlib.text_buf/text-buf-store-copy-and-commit	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!
+call	function:stdlib.text_buf/text-buf-store-copy-and-commit	function:stdlib.checked_size/add
+call	function:stdlib.text_buf/text-buf-store-copy-and-commit	function:stdlib.text_buf/text-buf-store-capacity
 call	function:stdlib.text_buf/text-buf-store-copy-and-commit	function:stdlib.text_buf/text-buf-store-string-stride
+call	function:stdlib.text_buf/text-buf-store-copy-and-commit	function:stdlib.text_buf_family/text-buf-family-arena-owner-root
+call	function:stdlib.text_buf/text-buf-store-copy-and-commit	function:stdlib.text_buf_family/text-buf-family-count-overrun
 call	function:stdlib.text_buf/text-buf-store-new	function:stdlib.text_buf_family/text-buf-family-arena-owner-root
 call	function:stdlib.text_buf/text-buf-store-string-stride	function:stdlib.text_buf_family/text-buf-family-string-stride
 call	function:stdlib.text_buf/write-chunks	function:stdlib.byte_buf/append-bytes
@@ -904,11 +969,10 @@ call	function:stdlib.text_buf/write-chunks	function:stdlib.byte_buf/clear!
 call	function:stdlib.text_buf/write-chunks	function:stdlib.byte_buf/len
 call	function:stdlib.text_buf/write-chunks	function:stdlib.byte_buf/str-as-bytes
 call	function:stdlib.text_buf/write-chunks	function:stdlib.byte_buf/with-capacity
-call	function:stdlib.text_buf/write-chunks	function:stdlib.io/file-write-status
+call	function:stdlib.text_buf/write-chunks	function:stdlib.io/file-write-handle-status
 call	function:stdlib.text_buf/write-chunks	function:stdlib.text_buf/batched-write-threshold
 call	function:stdlib.text_buf/write-file	function:stdlib.io/file-close
 call	function:stdlib.text_buf/write-file	function:stdlib.io/file-open
-call	function:stdlib.text_buf/write-file	function:stdlib.io/format-writer-context-FileHandle
 call	function:stdlib.text_buf/write-file	function:stdlib.io/result-unit-ok?
 call	function:stdlib.text_buf/write-file	function:stdlib.text_buf/batched-write-threshold
 call	function:stdlib.text_buf/write-file	function:stdlib.text_buf/write-chunks
@@ -931,9 +995,9 @@ decl	function:stdlib.text_buf/copy-chunk-into	function	stdlib/text_buf.tl	68	1	u
 decl	function:stdlib.text_buf/empty	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	empty	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_5_101_109_112_116_121:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
 decl	function:stdlib.text_buf/empty?	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	empty?	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_6_101_109_112_116_121_63:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
 decl	function:stdlib.text_buf/fill-rev-into	function	stdlib/text_buf.tl	68	1	unsafe	stdlib.text_buf_family/owned	fill-rev-into	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_13_102_105_108_108_45_114_101_118_45_105_110_116_111:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
-decl	function:stdlib.text_buf/format-write-capability	function	stdlib/text_buf.tl	131	1	ordinary	-	-	-
-decl	function:stdlib.text_buf/format-write-raw	function	stdlib/text_buf.tl	108	3	unsafe	-	-	-
-decl	function:stdlib.text_buf/format-writer-cell	function	stdlib/text_buf.tl	101	1	ordinary	-	-	-
+decl	function:stdlib.text_buf/format-write-capability	function	stdlib/text_buf.tl	143	1	ordinary	-	-	-
+decl	function:stdlib.text_buf/format-write-raw	function	stdlib/text_buf.tl	120	3	unsafe	-	-	-
+decl	function:stdlib.text_buf/format-writer-cell	function	stdlib/text_buf.tl	113	1	ordinary	-	-	-
 decl	function:stdlib.text_buf/int-string	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	int-string	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_10_105_110_116_45_115_116_114_105_110_103:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
 decl	function:stdlib.text_buf/length	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	length	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_6_108_101_110_103_116_104:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
 decl	function:stdlib.text_buf/render	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	render	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_6_114_101_110_100_101_114:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
@@ -941,26 +1005,31 @@ decl	function:stdlib.text_buf/render-chunks	function	stdlib/text_buf.tl	68	1	ord
 decl	function:stdlib.text_buf/render-small-chunk-limit	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	render-small-chunk-limit	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_24_114_101_110_100_101_114_45_115_109_97_108_108_45_99_104_117_110_107_45_108_105_109_105_116:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
 decl	function:stdlib.text_buf/reset	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	reset	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_5_114_101_115_101_116:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
 decl	function:stdlib.text_buf/text-buf-empty-chunks	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	text-buf-empty-chunks	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_21_116_101_120_116_45_98_117_102_45_101_109_112_116_121_45_99_104_117_110_107_115:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
+decl	function:stdlib.text_buf/text-buf-render-start	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	text-buf-render-start	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_21_116_101_120_116_45_98_117_102_45_114_101_110_100_101_114_45_115_116_97_114_116:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
 decl	function:stdlib.text_buf/text-buf-store-capacity	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	text-buf-store-capacity	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_23_116_101_120_116_45_98_117_102_45_115_116_111_114_101_45_99_97_112_97_99_105_116_121:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
 decl	function:stdlib.text_buf/text-buf-store-commit-slow	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	text-buf-store-commit-slow	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_26_116_101_120_116_45_98_117_102_45_115_116_111_114_101_45_99_111_109_109_105_116_45_115_108_111_119:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
+decl	function:stdlib.text_buf/text-buf-store-committed	function	stdlib/text_buf.tl	71	1	ordinary	-	-	-
 decl	function:stdlib.text_buf/text-buf-store-copy-and-commit	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	text-buf-store-copy-and-commit	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_30_116_101_120_116_45_98_117_102_45_115_116_111_114_101_45_99_111_112_121_45_97_110_100_45_99_111_109_109_105_116:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
 decl	function:stdlib.text_buf/text-buf-store-new	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	text-buf-store-new	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_18_116_101_120_116_45_98_117_102_45_115_116_111_114_101_45_110_101_119:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
+decl	function:stdlib.text_buf/text-buf-store-same-owner?	function	stdlib/text_buf.tl	75	1	ordinary	-	-	-
 decl	function:stdlib.text_buf/text-buf-store-string-stride	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	text-buf-store-string-stride	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_28_116_101_120_116_45_98_117_102_45_115_116_111_114_101_45_115_116_114_105_110_103_45_115_116_114_105_100_101:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
-decl	function:stdlib.text_buf/write-chunks	function	stdlib/text_buf.tl	68	1	unsafe	stdlib.text_buf_family/owned	write-chunks	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_12_119_114_105_116_101_45_99_104_117_110_107_115:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
+decl	function:stdlib.text_buf/write-chunks	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	write-chunks	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_12_119_114_105_116_101_45_99_104_117_110_107_115:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
 decl	function:stdlib.text_buf/write-file	function	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	write-file	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_10_119_114_105_116_101_45_102_105_108_101:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
-decl	macro:stdlib.text_buf/append!	macro	stdlib/text_buf.tl	71	1	ordinary	-	-	-
-decl	macro:stdlib.text_buf/append-char!	macro	stdlib/text_buf.tl	81	1	ordinary	-	-	-
-decl	macro:stdlib.text_buf/append-int!	macro	stdlib/text_buf.tl	85	1	ordinary	-	-	-
-decl	macro:stdlib.text_buf/clear!	macro	stdlib/text_buf.tl	89	1	ordinary	-	-	-
-decl	macro:stdlib.text_buf/reset!	macro	stdlib/text_buf.tl	93	1	ordinary	-	-	-
+decl	macro:stdlib.text_buf/append!	macro	stdlib/text_buf.tl	83	1	ordinary	-	-	-
+decl	macro:stdlib.text_buf/append-char!	macro	stdlib/text_buf.tl	93	1	ordinary	-	-	-
+decl	macro:stdlib.text_buf/append-int!	macro	stdlib/text_buf.tl	97	1	ordinary	-	-	-
+decl	macro:stdlib.text_buf/clear!	macro	stdlib/text_buf.tl	101	1	ordinary	-	-	-
+decl	macro:stdlib.text_buf/reset!	macro	stdlib/text_buf.tl	105	1	ordinary	-	-	-
 decl	struct:stdlib.text_buf/TextBuf	struct	stdlib/text_buf.tl	0	0	ordinary	stdlib.text_buf_family/owned	TextBuf	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_7_84_101_120_116_66_117_102:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
 decl	struct:stdlib.text_buf/TextBufStringStore	struct	stdlib/text_buf.tl	0	0	ordinary	stdlib.text_buf_family/owned	TextBufStringStore	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_18_84_101_120_116_66_117_102_83_116_114_105_110_103_83_116_111_114_101:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
 decl	value:stdlib.text_buf/text-buf-ascii-printable-table	value	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	text-buf-ascii-printable-table	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_30_116_101_120_116_45_98_117_102_45_97_115_99_105_105_45_112_114_105_110_116_97_98_108_101_45_116_97_98_108_101:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
 operation	function:stdlib.text_buf/append	surface:+
+operation	function:stdlib.text_buf/append	surface:<
 operation	function:stdlib.text_buf/append	surface:=
 operation	function:stdlib.text_buf/append	surface:if
 operation	function:stdlib.text_buf/append	surface:string-length
 operation	function:stdlib.text_buf/append-buffer	surface:+
+operation	function:stdlib.text_buf/append-buffer	surface:<
 operation	function:stdlib.text_buf/append-buffer	surface:=
 operation	function:stdlib.text_buf/append-buffer	surface:if
 operation	function:stdlib.text_buf/char-string	surface:-
@@ -1057,13 +1126,16 @@ operation	function:stdlib.text_buf/format-writer-cell	surface:array
 operation	function:stdlib.text_buf/render-chunks	surface:=
 operation	function:stdlib.text_buf/render-chunks	surface:__tl_array-data
 operation	function:stdlib.text_buf/render-chunks	surface:__tl_make-array
-operation	function:stdlib.text_buf/render-chunks	surface:begin
 operation	function:stdlib.text_buf/render-chunks	surface:if
 operation	function:stdlib.text_buf/render-chunks	surface:ptr-cast
 operation	function:stdlib.text_buf/render-chunks	surface:string-from-bytes
 operation	function:stdlib.text_buf/render-chunks	surface:unsafe
+operation	function:stdlib.text_buf/text-buf-render-start	surface:-
+operation	function:stdlib.text_buf/text-buf-render-start	surface:>
+operation	function:stdlib.text_buf/text-buf-render-start	surface:if
 operation	function:stdlib.text_buf/text-buf-store-capacity	surface:array-length
 operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:+
+operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:<
 operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:=
 operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:__tl_array-data
 operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:__tl_box-get
@@ -1073,10 +1145,11 @@ operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:not
 operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:ptr-cast
 operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:ptr-offset
 operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:ptr-write!
+operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:tls-current-arena
 operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:unsafe
 operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:*
-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:+
 operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:<
+operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:>
 operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:__tl_array-data
 operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:__tl_box-get
 operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:__tl_make-array
@@ -1086,12 +1159,16 @@ operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:if
 operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:ptr-cast
 operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:ptr-offset
 operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:ptr-write!
+operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:tls-current-arena
 operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:unsafe
 operation	function:stdlib.text_buf/text-buf-store-new	surface:__tl_box-get
 operation	function:stdlib.text_buf/text-buf-store-new	surface:__tl_make-array
 operation	function:stdlib.text_buf/text-buf-store-new	surface:begin
 operation	function:stdlib.text_buf/text-buf-store-new	surface:box
 operation	function:stdlib.text_buf/text-buf-store-new	surface:tls-current-arena
+operation	function:stdlib.text_buf/text-buf-store-new	surface:unsafe
+operation	function:stdlib.text_buf/text-buf-store-same-owner?	surface:=
+operation	function:stdlib.text_buf/text-buf-store-same-owner?	surface:if
 operation	function:stdlib.text_buf/write-chunks	surface:+
 operation	function:stdlib.text_buf/write-chunks	surface:<
 operation	function:stdlib.text_buf/write-chunks	surface:=
@@ -1102,11 +1179,9 @@ operation	function:stdlib.text_buf/write-chunks	surface:begin
 operation	function:stdlib.text_buf/write-chunks	surface:if
 operation	function:stdlib.text_buf/write-chunks	surface:not
 operation	function:stdlib.text_buf/write-chunks	surface:string-length
-operation	function:stdlib.text_buf/write-chunks	surface:unsafe
 operation	function:stdlib.text_buf/write-chunks	surface:while
 operation	function:stdlib.text_buf/write-file	surface:<
 operation	function:stdlib.text_buf/write-file	surface:if
-operation	function:stdlib.text_buf/write-file	surface:unsafe
 operation	macro:stdlib.text_buf/append!	surface:quasiquote
 operation	macro:stdlib.text_buf/append-char!	surface:quasiquote
 operation	macro:stdlib.text_buf/append-int!	surface:quasiquote
@@ -1114,8 +1189,10 @@ operation	macro:stdlib.text_buf/clear!	surface:quasiquote
 operation	macro:stdlib.text_buf/reset!	surface:quasiquote
 reaches-operation	function:stdlib.text_buf/append	surface:*
 reaches-operation	function:stdlib.text_buf/append	surface:+
+reaches-operation	function:stdlib.text_buf/append	surface:-
 reaches-operation	function:stdlib.text_buf/append	surface:<
 reaches-operation	function:stdlib.text_buf/append	surface:=
+reaches-operation	function:stdlib.text_buf/append	surface:>
 reaches-operation	function:stdlib.text_buf/append	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/append	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/append	surface:__tl_make-array
@@ -1256,8 +1333,10 @@ reaches-operation	function:stdlib.text_buf/char-string	surface:unsafe
 reaches-operation	function:stdlib.text_buf/char-string	surface:while
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:*
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:+
+reaches-operation	function:stdlib.text_buf/chunk-cons	surface:-
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:<
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:=
+reaches-operation	function:stdlib.text_buf/chunk-cons	surface:>
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:__tl_make-array
@@ -1377,6 +1456,7 @@ reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:-
 reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:/
 reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:<
 reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:<=
+reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:>
 reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:>=
 reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:array-ref
@@ -1430,8 +1510,10 @@ reaches-operation	function:stdlib.text_buf/format-write-capability	surface:unsaf
 reaches-operation	function:stdlib.text_buf/format-write-capability	surface:while
 reaches-operation	function:stdlib.text_buf/format-write-raw	surface:*
 reaches-operation	function:stdlib.text_buf/format-write-raw	surface:+
+reaches-operation	function:stdlib.text_buf/format-write-raw	surface:-
 reaches-operation	function:stdlib.text_buf/format-write-raw	surface:<
 reaches-operation	function:stdlib.text_buf/format-write-raw	surface:=
+reaches-operation	function:stdlib.text_buf/format-write-raw	surface:>
 reaches-operation	function:stdlib.text_buf/format-write-raw	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/format-write-raw	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/format-write-raw	surface:__tl_make-array
@@ -1477,6 +1559,7 @@ reaches-operation	function:stdlib.text_buf/render	surface:/
 reaches-operation	function:stdlib.text_buf/render	surface:<
 reaches-operation	function:stdlib.text_buf/render	surface:<=
 reaches-operation	function:stdlib.text_buf/render	surface:=
+reaches-operation	function:stdlib.text_buf/render	surface:>
 reaches-operation	function:stdlib.text_buf/render	surface:>=
 reaches-operation	function:stdlib.text_buf/render	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/render	surface:__tl_box-get
@@ -1500,6 +1583,7 @@ reaches-operation	function:stdlib.text_buf/render-chunks	surface:/
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:<
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:<=
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:=
+reaches-operation	function:stdlib.text_buf/render-chunks	surface:>
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:>=
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:__tl_box-get
@@ -1516,14 +1600,20 @@ reaches-operation	function:stdlib.text_buf/render-chunks	surface:string-from-byt
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:string-length
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:unsafe
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:while
+reaches-operation	function:stdlib.text_buf/text-buf-render-start	surface:-
+reaches-operation	function:stdlib.text_buf/text-buf-render-start	surface:>
+reaches-operation	function:stdlib.text_buf/text-buf-render-start	surface:if
 reaches-operation	function:stdlib.text_buf/text-buf-store-capacity	surface:array-length
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:*
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:+
+reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:-
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:<
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:=
+reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:>
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:array-length
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:begin
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:box
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:comptime
@@ -1534,20 +1624,28 @@ reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:pt
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:ptr-offset
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:ptr-read
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:ptr-write!
+reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:tls-current-arena
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:unsafe
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:*
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:+
+reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:-
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:<
+reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:=
+reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:>
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:array-length
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:begin
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:box
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:comptime
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:if
+reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:int->ptr
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:ptr-cast
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:ptr-offset
+reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:ptr-read
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:ptr-write!
+reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:tls-current-arena
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:unsafe
 reaches-operation	function:stdlib.text_buf/text-buf-store-new	surface:=
 reaches-operation	function:stdlib.text_buf/text-buf-store-new	surface:__tl_box-get
@@ -1560,10 +1658,14 @@ reaches-operation	function:stdlib.text_buf/text-buf-store-new	surface:ptr-offset
 reaches-operation	function:stdlib.text_buf/text-buf-store-new	surface:ptr-read
 reaches-operation	function:stdlib.text_buf/text-buf-store-new	surface:tls-current-arena
 reaches-operation	function:stdlib.text_buf/text-buf-store-new	surface:unsafe
+reaches-operation	function:stdlib.text_buf/text-buf-store-same-owner?	surface:=
+reaches-operation	function:stdlib.text_buf/text-buf-store-same-owner?	surface:if
 reaches-operation	function:stdlib.text_buf/text-buf-store-string-stride	surface:comptime
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:!=
+reaches-operation	function:stdlib.text_buf/write-chunks	surface:%
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:+
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:-
+reaches-operation	function:stdlib.text_buf/write-chunks	surface:/
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:<
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:<=
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:=
@@ -1594,8 +1696,10 @@ reaches-operation	function:stdlib.text_buf/write-chunks	surface:unsafe
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:while
 reaches-operation	function:stdlib.text_buf/write-file	surface:!=
 reaches-operation	function:stdlib.text_buf/write-file	surface:%
+reaches-operation	function:stdlib.text_buf/write-file	surface:*
 reaches-operation	function:stdlib.text_buf/write-file	surface:+
 reaches-operation	function:stdlib.text_buf/write-file	surface:-
+reaches-operation	function:stdlib.text_buf/write-file	surface:/
 reaches-operation	function:stdlib.text_buf/write-file	surface:<
 reaches-operation	function:stdlib.text_buf/write-file	surface:<=
 reaches-operation	function:stdlib.text_buf/write-file	surface:=
@@ -1666,10 +1770,13 @@ scc	function:stdlib.text_buf/render-chunks	function:stdlib.text_buf/render-chunk
 scc	function:stdlib.text_buf/render-small-chunk-limit	function:stdlib.text_buf/render-small-chunk-limit
 scc	function:stdlib.text_buf/reset	function:stdlib.text_buf/reset
 scc	function:stdlib.text_buf/text-buf-empty-chunks	function:stdlib.text_buf/text-buf-empty-chunks
+scc	function:stdlib.text_buf/text-buf-render-start	function:stdlib.text_buf/text-buf-render-start
 scc	function:stdlib.text_buf/text-buf-store-capacity	function:stdlib.text_buf/text-buf-store-capacity
 scc	function:stdlib.text_buf/text-buf-store-commit-slow	function:stdlib.text_buf/text-buf-store-commit-slow
+scc	function:stdlib.text_buf/text-buf-store-committed	function:stdlib.text_buf/text-buf-store-committed
 scc	function:stdlib.text_buf/text-buf-store-copy-and-commit	function:stdlib.text_buf/text-buf-store-copy-and-commit
 scc	function:stdlib.text_buf/text-buf-store-new	function:stdlib.text_buf/text-buf-store-new
+scc	function:stdlib.text_buf/text-buf-store-same-owner?	function:stdlib.text_buf/text-buf-store-same-owner?
 scc	function:stdlib.text_buf/text-buf-store-string-stride	function:stdlib.text_buf/text-buf-store-string-stride
 scc	function:stdlib.text_buf/write-chunks	function:stdlib.text_buf/write-chunks
 scc	function:stdlib.text_buf/write-file	function:stdlib.text_buf/write-file
@@ -1704,5 +1811,6 @@ unsafe-declaration-path	function:stdlib.text_buf/render	present
 unsafe-declaration-path	function:stdlib.text_buf/render-chunks	present
 unsafe-declaration-path	function:stdlib.text_buf/text-buf-store-commit-slow	present
 unsafe-declaration-path	function:stdlib.text_buf/text-buf-store-copy-and-commit	present
+unsafe-declaration-path	function:stdlib.text_buf/text-buf-store-new	present
 unsafe-declaration-path	function:stdlib.text_buf/write-chunks	present
 unsafe-declaration-path	function:stdlib.text_buf/write-file	present

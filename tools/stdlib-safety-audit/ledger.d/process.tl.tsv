@@ -1825,6 +1825,7 @@ reaches-operation	function:stdlib.process/inherit	surface:array-ref
 reaches-operation	function:stdlib.process/inherit	surface:atomic-load
 reaches-operation	function:stdlib.process/inherit	surface:begin
 reaches-operation	function:stdlib.process/inherit	surface:bit-and
+reaches-operation	function:stdlib.process/inherit	surface:bit-or
 reaches-operation	function:stdlib.process/inherit	surface:cast
 reaches-operation	function:stdlib.process/inherit	surface:if
 reaches-operation	function:stdlib.process/inherit	surface:int->ptr
@@ -2045,6 +2046,7 @@ reaches-operation	function:stdlib.process/process-child-authority-cleanup	surfac
 reaches-operation	function:stdlib.process/process-child-authority-cleanup	surface:atomic-store!
 reaches-operation	function:stdlib.process/process-child-authority-cleanup	surface:begin
 reaches-operation	function:stdlib.process/process-child-authority-cleanup	surface:bit-and
+reaches-operation	function:stdlib.process/process-child-authority-cleanup	surface:bit-or
 reaches-operation	function:stdlib.process/process-child-authority-cleanup	surface:cast
 reaches-operation	function:stdlib.process/process-child-authority-cleanup	surface:if
 reaches-operation	function:stdlib.process/process-child-authority-cleanup	surface:int->ptr
@@ -5000,6 +5002,7 @@ reaches-operation	function:stdlib.process/inherit	surface:atomic-load
 reaches-operation	function:stdlib.process/inherit	surface:atomic-store!
 reaches-operation	function:stdlib.process/inherit	surface:begin
 reaches-operation	function:stdlib.process/inherit	surface:bit-and
+reaches-operation	function:stdlib.process/inherit	surface:bit-or
 reaches-operation	function:stdlib.process/inherit	surface:break
 reaches-operation	function:stdlib.process/inherit	surface:cast
 reaches-operation	function:stdlib.process/inherit	surface:if
@@ -5046,6 +5049,7 @@ reaches-operation	function:stdlib.process/output	surface:atomic-load
 reaches-operation	function:stdlib.process/output	surface:atomic-store!
 reaches-operation	function:stdlib.process/output	surface:begin
 reaches-operation	function:stdlib.process/output	surface:bit-and
+reaches-operation	function:stdlib.process/output	surface:bit-or
 reaches-operation	function:stdlib.process/output	surface:break
 reaches-operation	function:stdlib.process/output	surface:cast
 reaches-operation	function:stdlib.process/output	surface:if
@@ -5117,6 +5121,7 @@ reaches-operation	function:stdlib.process/output-with-creation-mask	surface:atom
 reaches-operation	function:stdlib.process/output-with-creation-mask	surface:atomic-store!
 reaches-operation	function:stdlib.process/output-with-creation-mask	surface:begin
 reaches-operation	function:stdlib.process/output-with-creation-mask	surface:bit-and
+reaches-operation	function:stdlib.process/output-with-creation-mask	surface:bit-or
 reaches-operation	function:stdlib.process/output-with-creation-mask	surface:break
 reaches-operation	function:stdlib.process/output-with-creation-mask	surface:cast
 reaches-operation	function:stdlib.process/output-with-creation-mask	surface:if
@@ -5187,6 +5192,7 @@ reaches-operation	function:stdlib.process/process-child-authority-cleanup	surfac
 reaches-operation	function:stdlib.process/process-child-authority-cleanup	surface:atomic-store!
 reaches-operation	function:stdlib.process/process-child-authority-cleanup	surface:begin
 reaches-operation	function:stdlib.process/process-child-authority-cleanup	surface:bit-and
+reaches-operation	function:stdlib.process/process-child-authority-cleanup	surface:bit-or
 reaches-operation	function:stdlib.process/process-child-authority-cleanup	surface:break
 reaches-operation	function:stdlib.process/process-child-authority-cleanup	surface:cast
 reaches-operation	function:stdlib.process/process-child-authority-cleanup	surface:continue
@@ -5268,6 +5274,7 @@ reaches-operation	function:stdlib.process/run	surface:atomic-load
 reaches-operation	function:stdlib.process/run	surface:atomic-store!
 reaches-operation	function:stdlib.process/run	surface:begin
 reaches-operation	function:stdlib.process/run	surface:bit-and
+reaches-operation	function:stdlib.process/run	surface:bit-or
 reaches-operation	function:stdlib.process/run	surface:break
 reaches-operation	function:stdlib.process/run	surface:cast
 reaches-operation	function:stdlib.process/run	surface:if
@@ -5489,6 +5496,7 @@ reaches-operation	function:stdlib.process/start	surface:atomic-load
 reaches-operation	function:stdlib.process/start	surface:atomic-store!
 reaches-operation	function:stdlib.process/start	surface:begin
 reaches-operation	function:stdlib.process/start	surface:bit-and
+reaches-operation	function:stdlib.process/start	surface:bit-or
 reaches-operation	function:stdlib.process/start	surface:box
 reaches-operation	function:stdlib.process/start	surface:break
 reaches-operation	function:stdlib.process/start	surface:cast
@@ -5540,6 +5548,7 @@ reaches-operation	function:stdlib.process/start-bounded	surface:atomic-load
 reaches-operation	function:stdlib.process/start-bounded	surface:atomic-store!
 reaches-operation	function:stdlib.process/start-bounded	surface:begin
 reaches-operation	function:stdlib.process/start-bounded	surface:bit-and
+reaches-operation	function:stdlib.process/start-bounded	surface:bit-or
 reaches-operation	function:stdlib.process/start-bounded	surface:box
 reaches-operation	function:stdlib.process/start-bounded	surface:break
 reaches-operation	function:stdlib.process/start-bounded	surface:cast
@@ -5591,6 +5600,7 @@ reaches-operation	function:stdlib.process/start-contained	surface:atomic-load
 reaches-operation	function:stdlib.process/start-contained	surface:atomic-store!
 reaches-operation	function:stdlib.process/start-contained	surface:begin
 reaches-operation	function:stdlib.process/start-contained	surface:bit-and
+reaches-operation	function:stdlib.process/start-contained	surface:bit-or
 reaches-operation	function:stdlib.process/start-contained	surface:box
 reaches-operation	function:stdlib.process/start-contained	surface:break
 reaches-operation	function:stdlib.process/start-contained	surface:cast
@@ -5642,6 +5652,7 @@ reaches-operation	function:stdlib.process/start-test-harness	surface:atomic-load
 reaches-operation	function:stdlib.process/start-test-harness	surface:atomic-store!
 reaches-operation	function:stdlib.process/start-test-harness	surface:begin
 reaches-operation	function:stdlib.process/start-test-harness	surface:bit-and
+reaches-operation	function:stdlib.process/start-test-harness	surface:bit-or
 reaches-operation	function:stdlib.process/start-test-harness	surface:box
 reaches-operation	function:stdlib.process/start-test-harness	surface:break
 reaches-operation	function:stdlib.process/start-test-harness	surface:cast
@@ -5719,6 +5730,7 @@ reaches-operation	function:stdlib.process/terminate-and-wait	surface:atomic-load
 reaches-operation	function:stdlib.process/terminate-and-wait	surface:atomic-store!
 reaches-operation	function:stdlib.process/terminate-and-wait	surface:begin
 reaches-operation	function:stdlib.process/terminate-and-wait	surface:bit-and
+reaches-operation	function:stdlib.process/terminate-and-wait	surface:bit-or
 reaches-operation	function:stdlib.process/terminate-and-wait	surface:box
 reaches-operation	function:stdlib.process/terminate-and-wait	surface:break
 reaches-operation	function:stdlib.process/terminate-and-wait	surface:cast
@@ -5919,6 +5931,7 @@ reaches-operation	function:stdlib.process/wait	surface:atomic-load
 reaches-operation	function:stdlib.process/wait	surface:atomic-store!
 reaches-operation	function:stdlib.process/wait	surface:begin
 reaches-operation	function:stdlib.process/wait	surface:bit-and
+reaches-operation	function:stdlib.process/wait	surface:bit-or
 reaches-operation	function:stdlib.process/wait	surface:box
 reaches-operation	function:stdlib.process/wait	surface:break
 reaches-operation	function:stdlib.process/wait	surface:cast

@@ -24,6 +24,9 @@ blocked-call-closure	function:stdlib.format/debug-struct	unknown
 blocked-call-closure	function:stdlib.format/debug-struct-finish	unknown
 blocked-call-closure	function:stdlib.format/debug-tuple	unknown
 blocked-call-closure	function:stdlib.format/debug-tuple-finish	unknown
+blocked-call-closure	function:stdlib.format/debug-unordered-emit-entry!	unknown
+blocked-call-closure	function:stdlib.format/debug-unordered-finish-map!	unknown
+blocked-call-closure	function:stdlib.format/debug-unordered-finish-set!	unknown
 blocked-call-closure	function:stdlib.format/debug-variant	unknown
 blocked-call-closure	function:stdlib.format/format-f32-core	unknown
 blocked-call-closure	function:stdlib.format/format-f32-debug-core	unknown
@@ -39,9 +42,11 @@ blocked-call-closure	function:stdlib.format/formatter-write-string!	unknown
 blocked-call-closure	function:stdlib.format/formatter-write-string-at!	unknown
 blocked-call-closure	function:stdlib.format/ftoa-render	unknown
 blocked-call-closure	function:stdlib.format/ftoa-shortest	unknown
+blocked-call-closure	macro:stdlib.format/debug-owner-call!	unknown
 blocked-call-closure	macro:stdlib.format/debug-projection!	unknown
 blocked-call-closure	macro:stdlib.format/debug-registered!	unknown
 blocked-call-closure	macro:stdlib.format/debug-render-resolved!	unknown
+blocked-call-closure	macro:stdlib.format/debug-unordered!	unknown
 blocked-call-closure	macro:stdlib.format/format-arguments-package	unknown
 blocked-call-closure	macro:stdlib.format/format-arguments-render-at!	unknown
 blocked-call-closure	macro:stdlib.format/format-arguments-render-at-resolved!	unknown
@@ -136,6 +141,21 @@ call	function:stdlib.format/debug-struct	function:stdlib.format/debug-builder
 call	function:stdlib.format/debug-struct-finish	function:stdlib.format/debug-builder-finish
 call	function:stdlib.format/debug-tuple	function:stdlib.format/debug-builder
 call	function:stdlib.format/debug-tuple-finish	function:stdlib.format/debug-builder-finish
+call	function:stdlib.format/debug-unordered-emit-entry!	function:stdlib.format/debug-builder-after!
+call	function:stdlib.format/debug-unordered-emit-entry!	function:stdlib.format/debug-builder-before!
+call	function:stdlib.format/debug-unordered-emit-entry!	function:stdlib.format/formatter-write-string!
+call	function:stdlib.format/debug-unordered-emit-entry!	function:stdlib.string/string-length
+call	function:stdlib.format/debug-unordered-finish-map!	function:stdlib.format/debug-map
+call	function:stdlib.format/debug-unordered-finish-map!	function:stdlib.format/debug-map-finish
+call	function:stdlib.format/debug-unordered-finish-map!	function:stdlib.format/debug-map-state
+call	function:stdlib.format/debug-unordered-finish-map!	function:stdlib.format/debug-unordered-emit-entry!
+call	function:stdlib.format/debug-unordered-finish-map!	function:stdlib.format/debug-unordered-scan-failed
+call	function:stdlib.format/debug-unordered-finish-set!	function:stdlib.format/debug-set
+call	function:stdlib.format/debug-unordered-finish-set!	function:stdlib.format/debug-set-finish
+call	function:stdlib.format/debug-unordered-finish-set!	function:stdlib.format/debug-set-state
+call	function:stdlib.format/debug-unordered-finish-set!	function:stdlib.format/debug-unordered-emit-entry!
+call	function:stdlib.format/debug-unordered-finish-set!	function:stdlib.format/debug-unordered-scan-failed
+call	function:stdlib.format/debug-unordered-scan-failed	function:stdlib.format/debug-note-result!
 call	function:stdlib.format/debug-variant	function:stdlib.format/debug-builder
 call	function:stdlib.format/format-apply-options	function:stdlib.format/format-layout
 call	function:stdlib.format/format-char-string	extern:stdlib.format/format-runtime-abort-string
@@ -265,6 +285,7 @@ call	macro:stdlib.format/debug-child!	function:stdlib.comptime/type-expr
 call	macro:stdlib.format/debug-child-resolved!	function:stdlib.comptime/type-expr
 call	macro:stdlib.format/debug-owner-call!	function:stdlib.comptime/expr-list-length
 call	macro:stdlib.format/debug-owner-call!	function:stdlib.comptime/expr-list-nth
+call	macro:stdlib.format/debug-owner-call!	function:stdlib.comptime/module-value?
 call	macro:stdlib.format/debug-owner-call!	function:stdlib.comptime/type-expr
 call	macro:stdlib.format/debug-owner-dispatch!	function:stdlib.comptime/comptime-error
 call	macro:stdlib.format/debug-owner-dispatch!	function:stdlib.comptime/string-append
@@ -285,6 +306,11 @@ call	macro:stdlib.format/debug-render-resolved!	function:stdlib.comptime/module-
 call	macro:stdlib.format/debug-render-resolved!	function:stdlib.comptime/string-append
 call	macro:stdlib.format/debug-render-resolved!	function:stdlib.comptime/type-expr
 call	macro:stdlib.format/debug-render-resolved!	function:stdlib.string/eq
+call	macro:stdlib.format/debug-unordered!	function:stdlib.comptime/expr-list-nth
+call	macro:stdlib.format/debug-unordered!	function:stdlib.comptime/module-value?
+call	macro:stdlib.format/debug-unordered!	function:stdlib.comptime/type-expr
+call	macro:stdlib.format/debug-unordered!	function:stdlib.string/eq
+call	macro:stdlib.format/debug-unordered-fragment!	function:stdlib.comptime/type-expr
 call	macro:stdlib.format/format	function:stdlib.comptime/expr-list-length
 call	macro:stdlib.format/format-arguments-materialize	function:stdlib.comptime/expr-shared-let-scope
 call	macro:stdlib.format/format-arguments-package	function:stdlib.comptime/comptime-error
@@ -414,76 +440,82 @@ call	macro:stdlib.format/format-writer-hook-probe	function:stdlib.comptime/expr-
 call	macro:stdlib.format/format-writer-hook-probe	function:stdlib.string/eq
 call	macro:stdlib.format/writeln!	function:stdlib.comptime/expr-list-cons
 call	macro:stdlib.format/writeln!	function:stdlib.comptime/expr-list-nth
-decl	enum:stdlib.format/DebugBuilderKind	enum	stdlib/format.tl	2426	1	ordinary	-	-	-
+decl	enum:stdlib.format/DebugBuilderKind	enum	stdlib/format.tl	2767	1	ordinary	-	-	-
 decl	enum:stdlib.format/DebugIntegerMode	enum	stdlib/format.tl	314	1	ordinary	-	-	-
 decl	enum:stdlib.format/FormatLayout	enum	stdlib/format.tl	616	1	ordinary	-	-	-
 decl	enum:stdlib.format/FormatResult	enum	stdlib/format.tl	334	1	ordinary	-	-	-
 decl	extern:stdlib.format/format-runtime-abort-string	extern	stdlib/format.tl	70	1	ordinary	-	-	-
-decl	function:stdlib.format/arguments-renderer-call-at	function	stdlib/format.tl	6483	3	unsafe	-	-	-
+decl	function:stdlib.format/arguments-renderer-call-at	function	stdlib/format.tl	6824	3	unsafe	-	-	-
 decl	function:stdlib.format/arguments-string-write-capability	function	stdlib/format.tl	412	1	ordinary	-	-	-
 decl	function:stdlib.format/arguments-string-write-raw	function	stdlib/format.tl	359	3	unsafe	-	-	-
-decl	function:stdlib.format/bn-add	function	stdlib/format.tl	8092	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-bit-set?	function	stdlib/format.tl	8280	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-cmp	function	stdlib/format.tl	8059	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-cmp-mul-u32	function	stdlib/format.tl	8153	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-decimal-string	function	stdlib/format.tl	8404	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-div-digit	function	stdlib/format.tl	8364	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-div-u32	function	stdlib/format.tl	8342	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-from-u64	function	stdlib/format.tl	8055	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-from-u64-cap	function	stdlib/format.tl	8041	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-low-bits-nonzero?	function	stdlib/format.tl	8295	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-mul-pow10	function	stdlib/format.tl	8191	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-mul-pow5	function	stdlib/format.tl	8204	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-mul-u32	function	stdlib/format.tl	8132	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-norm-len	function	stdlib/format.tl	8084	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-round-shr-even	function	stdlib/format.tl	8317	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-shl-bits	function	stdlib/format.tl	8159	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-shr-bits	function	stdlib/format.tl	8246	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-sub	function	stdlib/format.tl	8217	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-zero	function	stdlib/format.tl	8037	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-zero-cap	function	stdlib/format.tl	8033	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-builder	function	stdlib/format.tl	2468	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-builder-after!	function	stdlib/format.tl	2555	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-builder-before!	function	stdlib/format.tl	2521	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-builder-finish	function	stdlib/format.tl	2561	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-byte-list-open?	function	stdlib/format.tl	2712	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-byte-ref	function	stdlib/format.tl	2724	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-bytes-entry!	function	stdlib/format.tl	2733	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-add	function	stdlib/format.tl	8433	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-bit-set?	function	stdlib/format.tl	8621	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-cmp	function	stdlib/format.tl	8400	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-cmp-mul-u32	function	stdlib/format.tl	8494	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-decimal-string	function	stdlib/format.tl	8745	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-div-digit	function	stdlib/format.tl	8705	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-div-u32	function	stdlib/format.tl	8683	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-from-u64	function	stdlib/format.tl	8396	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-from-u64-cap	function	stdlib/format.tl	8382	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-low-bits-nonzero?	function	stdlib/format.tl	8636	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-mul-pow10	function	stdlib/format.tl	8532	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-mul-pow5	function	stdlib/format.tl	8545	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-mul-u32	function	stdlib/format.tl	8473	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-norm-len	function	stdlib/format.tl	8425	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-round-shr-even	function	stdlib/format.tl	8658	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-shl-bits	function	stdlib/format.tl	8500	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-shr-bits	function	stdlib/format.tl	8587	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-sub	function	stdlib/format.tl	8558	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-zero	function	stdlib/format.tl	8378	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-zero-cap	function	stdlib/format.tl	8374	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-builder	function	stdlib/format.tl	2809	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-builder-after!	function	stdlib/format.tl	2896	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-builder-before!	function	stdlib/format.tl	2862	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-builder-finish	function	stdlib/format.tl	2902	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-byte-list-open?	function	stdlib/format.tl	3053	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-byte-ref	function	stdlib/format.tl	3065	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-bytes-entry!	function	stdlib/format.tl	3074	1	ordinary	-	-	-
 decl	function:stdlib.format/debug-descend	function	stdlib/format.tl	1723	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-entry-field	function	stdlib/format.tl	2695	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-float32	function	stdlib/format.tl	2118	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-float64	function	stdlib/format.tl	2109	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-formatter-ready?	function	stdlib/format.tl	2316	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-entry-field	function	stdlib/format.tl	3036	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-float32	function	stdlib/format.tl	2459	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-float64	function	stdlib/format.tl	2450	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-formatter-ready?	function	stdlib/format.tl	2657	1	ordinary	-	-	-
 decl	function:stdlib.format/debug-has-depth?	function	stdlib/format.tl	1719	1	ordinary	-	-	-
 decl	function:stdlib.format/debug-hook-tail	function	stdlib/format.tl	1740	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-indent!	function	stdlib/format.tl	2513	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-integer	function	stdlib/format.tl	2090	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-layout	function	stdlib/format.tl	2320	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-list	function	stdlib/format.tl	2477	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-list-finish	function	stdlib/format.tl	2590	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-list-ready?	function	stdlib/format.tl	2708	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-list-state	function	stdlib/format.tl	2610	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-map	function	stdlib/format.tl	2503	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-map-finish	function	stdlib/format.tl	2602	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-map-state	function	stdlib/format.tl	2628	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-indent!	function	stdlib/format.tl	2854	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-integer	function	stdlib/format.tl	2431	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-layout	function	stdlib/format.tl	2661	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-list	function	stdlib/format.tl	2818	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-list-finish	function	stdlib/format.tl	2931	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-list-ready?	function	stdlib/format.tl	3049	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-list-state	function	stdlib/format.tl	2951	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-map	function	stdlib/format.tl	2844	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-map-finish	function	stdlib/format.tl	2943	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-map-state	function	stdlib/format.tl	2969	1	ordinary	-	-	-
 decl	function:stdlib.format/debug-note-result!	function	stdlib/format.tl	1731	1	ordinary	-	-	-
 decl	function:stdlib.format/debug-options	function	stdlib/format.tl	1715	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-pointer	function	stdlib/format.tl	2127	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-render-bytes!	function	stdlib/format.tl	2741	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-render-mut-bytes!	function	stdlib/format.tl	2762	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-render-str!	function	stdlib/format.tl	2324	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-set	function	stdlib/format.tl	2508	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-set-finish	function	stdlib/format.tl	2606	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-set-state	function	stdlib/format.tl	2634	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-struct	function	stdlib/format.tl	2496	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-struct-finish	function	stdlib/format.tl	2598	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-struct-state	function	stdlib/format.tl	2622	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-tuple	function	stdlib/format.tl	2483	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-tuple-finish	function	stdlib/format.tl	2594	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-tuple-state	function	stdlib/format.tl	2616	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-variant	function	stdlib/format.tl	2489	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-pointer	function	stdlib/format.tl	2468	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-render-bytes!	function	stdlib/format.tl	3082	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-render-mut-bytes!	function	stdlib/format.tl	3103	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-render-str!	function	stdlib/format.tl	2665	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-set	function	stdlib/format.tl	2849	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-set-finish	function	stdlib/format.tl	2947	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-set-state	function	stdlib/format.tl	2975	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-struct	function	stdlib/format.tl	2837	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-struct-finish	function	stdlib/format.tl	2939	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-struct-state	function	stdlib/format.tl	2963	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-tuple	function	stdlib/format.tl	2824	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-tuple-finish	function	stdlib/format.tl	2935	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-tuple-state	function	stdlib/format.tl	2957	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-unordered-emit-entry!	function	stdlib/format.tl	2314	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-unordered-entry-context	function	stdlib/format.tl	2294	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-unordered-finish-map!	function	stdlib/format.tl	2335	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-unordered-finish-set!	function	stdlib/format.tl	2359	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-unordered-scan-failed	function	stdlib/format.tl	2327	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-unordered-take-status!	function	stdlib/format.tl	2303	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-variant	function	stdlib/format.tl	2830	1	ordinary	-	-	-
 decl	function:stdlib.format/format-apply-options	function	stdlib/format.tl	773	1	ordinary	-	-	-
-decl	function:stdlib.format/format-array-const-ptr	function	stdlib/format.tl	8399	1	ordinary	-	-	-
+decl	function:stdlib.format/format-array-const-ptr	function	stdlib/format.tl	8740	1	ordinary	-	-	-
 decl	function:stdlib.format/format-borrowed-display-length	function	stdlib/format.tl	595	1	ordinary	-	-	-
 decl	function:stdlib.format/format-char-string	function	stdlib/format.tl	73	1	ordinary	-	-	-
 decl	function:stdlib.format/format-copy-rendered-range!	function	stdlib/format.tl	575	3	unsafe	-	-	-
@@ -498,29 +530,29 @@ decl	function:stdlib.format/format-debug-source-byte	function	stdlib/format.tl	1
 decl	function:stdlib.format/format-debug-string-core	function	stdlib/format.tl	271	1	ordinary	-	-	-
 decl	function:stdlib.format/format-debug-write-byte!	function	stdlib/format.tl	179	3	unsafe	-	-	-
 decl	function:stdlib.format/format-debug-write-code!	function	stdlib/format.tl	170	3	unsafe	-	-	-
-decl	function:stdlib.format/format-exponent-layout	function	stdlib/format.tl	7736	1	ordinary	-	-	-
-decl	function:stdlib.format/format-exponent-normalize	function	stdlib/format.tl	8478	1	ordinary	-	-	-
-decl	function:stdlib.format/format-f32-core	function	stdlib/format.tl	8876	1	ordinary	-	-	-
-decl	function:stdlib.format/format-f32-debug-core	function	stdlib/format.tl	8916	1	ordinary	-	-	-
-decl	function:stdlib.format/format-f32-exponent-core	function	stdlib/format.tl	9012	1	ordinary	-	-	-
-decl	function:stdlib.format/format-f32-fixed-core	function	stdlib/format.tl	8958	1	ordinary	-	-	-
-decl	function:stdlib.format/format-float-core	function	stdlib/format.tl	8867	1	ordinary	-	-	-
-decl	function:stdlib.format/format-float-debug-core	function	stdlib/format.tl	8891	1	ordinary	-	-	-
-decl	function:stdlib.format/format-float-exponent-core	function	stdlib/format.tl	8968	1	ordinary	-	-	-
-decl	function:stdlib.format/format-float-exponent-exact	function	stdlib/format.tl	8834	1	ordinary	-	-	-
-decl	function:stdlib.format/format-float-fixed-core	function	stdlib/format.tl	8942	1	ordinary	-	-	-
-decl	function:stdlib.format/format-float-fixed-parts	function	stdlib/format.tl	8775	1	ordinary	-	-	-
-decl	function:stdlib.format/format-float-parts	function	stdlib/format.tl	8740	1	ordinary	-	-	-
-decl	function:stdlib.format/format-i64-exponent-core	function	stdlib/format.tl	7960	1	ordinary	-	-	-
+decl	function:stdlib.format/format-exponent-layout	function	stdlib/format.tl	8077	1	ordinary	-	-	-
+decl	function:stdlib.format/format-exponent-normalize	function	stdlib/format.tl	8819	1	ordinary	-	-	-
+decl	function:stdlib.format/format-f32-core	function	stdlib/format.tl	9217	1	ordinary	-	-	-
+decl	function:stdlib.format/format-f32-debug-core	function	stdlib/format.tl	9257	1	ordinary	-	-	-
+decl	function:stdlib.format/format-f32-exponent-core	function	stdlib/format.tl	9353	1	ordinary	-	-	-
+decl	function:stdlib.format/format-f32-fixed-core	function	stdlib/format.tl	9299	1	ordinary	-	-	-
+decl	function:stdlib.format/format-float-core	function	stdlib/format.tl	9208	1	ordinary	-	-	-
+decl	function:stdlib.format/format-float-debug-core	function	stdlib/format.tl	9232	1	ordinary	-	-	-
+decl	function:stdlib.format/format-float-exponent-core	function	stdlib/format.tl	9309	1	ordinary	-	-	-
+decl	function:stdlib.format/format-float-exponent-exact	function	stdlib/format.tl	9175	1	ordinary	-	-	-
+decl	function:stdlib.format/format-float-fixed-core	function	stdlib/format.tl	9283	1	ordinary	-	-	-
+decl	function:stdlib.format/format-float-fixed-parts	function	stdlib/format.tl	9116	1	ordinary	-	-	-
+decl	function:stdlib.format/format-float-parts	function	stdlib/format.tl	9081	1	ordinary	-	-	-
+decl	function:stdlib.format/format-i64-exponent-core	function	stdlib/format.tl	8301	1	ordinary	-	-	-
 decl	function:stdlib.format/format-layout	function	stdlib/format.tl	626	1	ordinary	-	-	-
-decl	function:stdlib.format/format-pointer-core	function	stdlib/format.tl	8004	1	ordinary	-	-	-
+decl	function:stdlib.format/format-pointer-core	function	stdlib/format.tl	8345	1	ordinary	-	-	-
 decl	function:stdlib.format/format-precision-count-runtime	function	stdlib/format.tl	547	1	ordinary	-	-	-
 decl	function:stdlib.format/format-rendered-display-length	function	stdlib/format.tl	608	1	ordinary	-	-	-
-decl	function:stdlib.format/format-u64-core	function	stdlib/format.tl	7641	1	ordinary	-	-	-
-decl	function:stdlib.format/format-u64-digit-count	function	stdlib/format.tl	7631	1	ordinary	-	-	-
-decl	function:stdlib.format/format-u64-exponent-core	function	stdlib/format.tl	7982	1	ordinary	-	-	-
-decl	function:stdlib.format/format-u64-radix-core	function	stdlib/format.tl	7680	1	ordinary	-	-	-
-decl	function:stdlib.format/format-u64-radix-digit-count	function	stdlib/format.tl	7664	1	ordinary	-	-	-
+decl	function:stdlib.format/format-u64-core	function	stdlib/format.tl	7982	1	ordinary	-	-	-
+decl	function:stdlib.format/format-u64-digit-count	function	stdlib/format.tl	7972	1	ordinary	-	-	-
+decl	function:stdlib.format/format-u64-exponent-core	function	stdlib/format.tl	8323	1	ordinary	-	-	-
+decl	function:stdlib.format/format-u64-radix-core	function	stdlib/format.tl	8021	1	ordinary	-	-	-
+decl	function:stdlib.format/format-u64-radix-digit-count	function	stdlib/format.tl	8005	1	ordinary	-	-	-
 decl	function:stdlib.format/format-width-count-runtime	function	stdlib/format.tl	540	1	ordinary	-	-	-
 decl	function:stdlib.format/format-write-fill!	function	stdlib/format.tl	557	3	unsafe	-	-	-
 decl	function:stdlib.format/format-write-layout!	function	stdlib/format.tl	782	1	ordinary	-	-	-
@@ -536,93 +568,95 @@ decl	function:stdlib.format/formatter-write-raw-at!	function	stdlib/format.tl	48
 decl	function:stdlib.format/formatter-write-string!	function	stdlib/format.tl	456	1	ordinary	-	-	-
 decl	function:stdlib.format/formatter-write-string-at!	function	stdlib/format.tl	481	3	unsafe	-	-	-
 decl	function:stdlib.format/formatter-writer	function	stdlib/format.tl	430	1	ordinary	-	-	-
-decl	function:stdlib.format/ftoa-fixed-output-length	function	stdlib/format.tl	8549	1	ordinary	-	-	-
-decl	function:stdlib.format/ftoa-floor-div	function	stdlib/format.tl	8375	1	ordinary	-	-	-
-decl	function:stdlib.format/ftoa-msb-index	function	stdlib/format.tl	8381	1	ordinary	-	-	-
-decl	function:stdlib.format/ftoa-pow10-u64	function	stdlib/format.tl	8646	1	ordinary	-	-	-
-decl	function:stdlib.format/ftoa-render	function	stdlib/format.tl	8450	1	ordinary	-	-	-
-decl	function:stdlib.format/ftoa-render-fixed	function	stdlib/format.tl	8571	1	ordinary	-	-	-
-decl	function:stdlib.format/ftoa-shortest	function	stdlib/format.tl	8656	1	ordinary	-	-	-
-decl	function:stdlib.format/ftoa-strip-zeros	function	stdlib/format.tl	8391	1	ordinary	-	-	-
-decl	function:stdlib.format/ftoa-zeros	function	stdlib/format.tl	8438	1	ordinary	-	-	-
-decl	macro:stdlib.format/args	macro	stdlib/format.tl	7343	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-arguments!	macro	stdlib/format.tl	2412	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-box-element!	macro	stdlib/format.tl	2355	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-builder-entry!	macro	stdlib/format.tl	2641	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-builder-render!	macro	stdlib/format.tl	2655	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-child!	macro	stdlib/format.tl	2401	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-child-dispatch!	macro	stdlib/format.tl	2373	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-child-resolved!	macro	stdlib/format.tl	2388	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-list-entry!	macro	stdlib/format.tl	2700	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-map-entry!	macro	stdlib/format.tl	2788	1	ordinary	-	-	-
+decl	function:stdlib.format/ftoa-fixed-output-length	function	stdlib/format.tl	8890	1	ordinary	-	-	-
+decl	function:stdlib.format/ftoa-floor-div	function	stdlib/format.tl	8716	1	ordinary	-	-	-
+decl	function:stdlib.format/ftoa-msb-index	function	stdlib/format.tl	8722	1	ordinary	-	-	-
+decl	function:stdlib.format/ftoa-pow10-u64	function	stdlib/format.tl	8987	1	ordinary	-	-	-
+decl	function:stdlib.format/ftoa-render	function	stdlib/format.tl	8791	1	ordinary	-	-	-
+decl	function:stdlib.format/ftoa-render-fixed	function	stdlib/format.tl	8912	1	ordinary	-	-	-
+decl	function:stdlib.format/ftoa-shortest	function	stdlib/format.tl	8997	1	ordinary	-	-	-
+decl	function:stdlib.format/ftoa-strip-zeros	function	stdlib/format.tl	8732	1	ordinary	-	-	-
+decl	function:stdlib.format/ftoa-zeros	function	stdlib/format.tl	8779	1	ordinary	-	-	-
+decl	macro:stdlib.format/args	macro	stdlib/format.tl	7684	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-arguments!	macro	stdlib/format.tl	2753	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-box-element!	macro	stdlib/format.tl	2696	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-builder-entry!	macro	stdlib/format.tl	2982	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-builder-render!	macro	stdlib/format.tl	2996	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-child!	macro	stdlib/format.tl	2742	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-child-dispatch!	macro	stdlib/format.tl	2714	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-child-resolved!	macro	stdlib/format.tl	2729	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-list-entry!	macro	stdlib/format.tl	3041	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-map-entry!	macro	stdlib/format.tl	3129	1	ordinary	-	-	-
 decl	macro:stdlib.format/debug-owner-call!	macro	stdlib/format.tl	2015	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-owner-dispatch!	macro	stdlib/format.tl	2039	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-projection!	macro	stdlib/format.tl	2332	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-owner-dispatch!	macro	stdlib/format.tl	2380	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-projection!	macro	stdlib/format.tl	2673	1	ordinary	-	-	-
 decl	macro:stdlib.format/debug-registered!	macro	stdlib/format.tl	1746	1	ordinary	-	-	-
 decl	macro:stdlib.format/debug-registration-call!	macro	stdlib/format.tl	1998	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-render-resolved!	macro	stdlib/format.tl	2137	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-set-entry!	macro	stdlib/format.tl	2799	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-struct-field!	macro	stdlib/format.tl	2777	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-tuple-entry!	macro	stdlib/format.tl	2769	1	ordinary	-	-	-
-decl	macro:stdlib.format/format	macro	stdlib/format.tl	7350	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-arguments-materialize	macro	stdlib/format.tl	7179	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-arguments-package	macro	stdlib/format.tl	6505	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-arguments-render-at!	macro	stdlib/format.tl	7155	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-arguments-render-at-resolved!	macro	stdlib/format.tl	7102	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-classified-call	macro	stdlib/format.tl	2944	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-classify-precision	macro	stdlib/format.tl	3065	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-classify-value	macro	stdlib/format.tl	3281	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-classify-width	macro	stdlib/format.tl	3176	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-count-resolved	macro	stdlib/format.tl	2807	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-debug-at!	macro	stdlib/format.tl	2849	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-debug-root-resolved!	macro	stdlib/format.tl	2874	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-direct-hook-call-at!	macro	stdlib/format.tl	3410	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-direct-hook-materialize	macro	stdlib/format.tl	3482	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-dispatch-with-piece-writer	macro	stdlib/format.tl	7275	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-expand	macro	stdlib/format.tl	4456	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-expand-arguments-finish	macro	stdlib/format.tl	6699	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-expand-call	macro	stdlib/format.tl	4148	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-materialize-at!	macro	stdlib/format.tl	3437	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-parse	macro	stdlib/format.tl	5594	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-prepare-stream-plan!	macro	stdlib/format.tl	3985	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-select-plain-template	macro	stdlib/format.tl	7231	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-stream-default-for-writer!	macro	stdlib/format.tl	3774	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-stream-direct-owner-at-resolved!	macro	stdlib/format.tl	3642	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-stream-owner-for-writer!	macro	stdlib/format.tl	3654	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-stream-piece-at-resolved!	macro	stdlib/format.tl	3532	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-stream-plan!	macro	stdlib/format.tl	4009	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-stream-value-at!	macro	stdlib/format.tl	3887	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-stream-value-at-default-resolved!	macro	stdlib/format.tl	3738	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-stream-value-at-resolved!	macro	stdlib/format.tl	3496	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-value	macro	stdlib/format.tl	3381	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-render-resolved!	macro	stdlib/format.tl	2478	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-set-entry!	macro	stdlib/format.tl	3140	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-struct-field!	macro	stdlib/format.tl	3118	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-tuple-entry!	macro	stdlib/format.tl	3110	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-unordered!	macro	stdlib/format.tl	2063	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-unordered-fragment!	macro	stdlib/format.tl	2279	1	ordinary	-	-	-
+decl	macro:stdlib.format/format	macro	stdlib/format.tl	7691	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-arguments-materialize	macro	stdlib/format.tl	7520	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-arguments-package	macro	stdlib/format.tl	6846	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-arguments-render-at!	macro	stdlib/format.tl	7496	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-arguments-render-at-resolved!	macro	stdlib/format.tl	7443	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-classified-call	macro	stdlib/format.tl	3285	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-classify-precision	macro	stdlib/format.tl	3406	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-classify-value	macro	stdlib/format.tl	3622	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-classify-width	macro	stdlib/format.tl	3517	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-count-resolved	macro	stdlib/format.tl	3148	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-debug-at!	macro	stdlib/format.tl	3190	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-debug-root-resolved!	macro	stdlib/format.tl	3215	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-direct-hook-call-at!	macro	stdlib/format.tl	3751	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-direct-hook-materialize	macro	stdlib/format.tl	3823	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-dispatch-with-piece-writer	macro	stdlib/format.tl	7616	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-expand	macro	stdlib/format.tl	4797	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-expand-arguments-finish	macro	stdlib/format.tl	7040	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-expand-call	macro	stdlib/format.tl	4489	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-materialize-at!	macro	stdlib/format.tl	3778	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-parse	macro	stdlib/format.tl	5935	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-prepare-stream-plan!	macro	stdlib/format.tl	4326	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-select-plain-template	macro	stdlib/format.tl	7572	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-stream-default-for-writer!	macro	stdlib/format.tl	4115	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-stream-direct-owner-at-resolved!	macro	stdlib/format.tl	3983	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-stream-owner-for-writer!	macro	stdlib/format.tl	3995	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-stream-piece-at-resolved!	macro	stdlib/format.tl	3873	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-stream-plan!	macro	stdlib/format.tl	4350	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-stream-value-at!	macro	stdlib/format.tl	4228	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-stream-value-at-default-resolved!	macro	stdlib/format.tl	4079	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-stream-value-at-resolved!	macro	stdlib/format.tl	3837	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-value	macro	stdlib/format.tl	3722	1	ordinary	-	-	-
 decl	macro:stdlib.format/format-value-for-writer	macro	stdlib/format.tl	833	1	ordinary	-	-	-
 decl	macro:stdlib.format/format-value-resolved	macro	stdlib/format.tl	795	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-write-callback-dispatch	macro	stdlib/format.tl	7259	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-write-expand	macro	stdlib/format.tl	7432	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-write-literal-callback	macro	stdlib/format.tl	7381	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-write-literal-pieces	macro	stdlib/format.tl	7405	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-writer-hook-probe	macro	stdlib/format.tl	3916	1	ordinary	-	-	-
-decl	macro:stdlib.format/named	macro	stdlib/format.tl	4137	1	ordinary	-	-	-
-decl	macro:stdlib.format/write!	macro	stdlib/format.tl	7594	1	ordinary	-	-	-
-decl	macro:stdlib.format/writeln!	macro	stdlib/format.tl	7609	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-write-callback-dispatch	macro	stdlib/format.tl	7600	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-write-expand	macro	stdlib/format.tl	7773	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-write-literal-callback	macro	stdlib/format.tl	7722	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-write-literal-pieces	macro	stdlib/format.tl	7746	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-writer-hook-probe	macro	stdlib/format.tl	4257	1	ordinary	-	-	-
+decl	macro:stdlib.format/named	macro	stdlib/format.tl	4478	1	ordinary	-	-	-
+decl	macro:stdlib.format/write!	macro	stdlib/format.tl	7935	1	ordinary	-	-	-
+decl	macro:stdlib.format/writeln!	macro	stdlib/format.tl	7950	1	ordinary	-	-	-
 decl	struct:stdlib.format/ArgumentsStringSink	struct	stdlib/format.tl	352	1	ordinary	-	-	-
-decl	struct:stdlib.format/BigDigitStep	struct	stdlib/format.tl	8359	1	ordinary	-	-	-
-decl	struct:stdlib.format/BigDivU32Step	struct	stdlib/format.tl	8337	1	ordinary	-	-	-
-decl	struct:stdlib.format/BigNum	struct	stdlib/format.tl	8008	1	ordinary	-	-	-
-decl	struct:stdlib.format/DebugBuilderState	struct	stdlib/format.tl	2435	1	ordinary	-	-	-
+decl	struct:stdlib.format/BigDigitStep	struct	stdlib/format.tl	8700	1	ordinary	-	-	-
+decl	struct:stdlib.format/BigDivU32Step	struct	stdlib/format.tl	8678	1	ordinary	-	-	-
+decl	struct:stdlib.format/BigNum	struct	stdlib/format.tl	8349	1	ordinary	-	-	-
+decl	struct:stdlib.format/DebugBuilderState	struct	stdlib/format.tl	2776	1	ordinary	-	-	-
 decl	struct:stdlib.format/DebugContext	struct	stdlib/format.tl	1708	1	ordinary	-	-	-
-decl	struct:stdlib.format/DebugList	struct	stdlib/format.tl	2443	1	ordinary	-	-	-
-decl	struct:stdlib.format/DebugMap	struct	stdlib/format.tl	2458	1	ordinary	-	-	-
+decl	struct:stdlib.format/DebugList	struct	stdlib/format.tl	2784	1	ordinary	-	-	-
+decl	struct:stdlib.format/DebugMap	struct	stdlib/format.tl	2799	1	ordinary	-	-	-
 decl	struct:stdlib.format/DebugOptions	struct	stdlib/format.tl	324	1	ordinary	-	-	-
-decl	struct:stdlib.format/DebugSet	struct	stdlib/format.tl	2463	1	ordinary	-	-	-
-decl	struct:stdlib.format/DebugStruct	struct	stdlib/format.tl	2453	1	ordinary	-	-	-
-decl	struct:stdlib.format/DebugTuple	struct	stdlib/format.tl	2448	1	ordinary	-	-	-
+decl	struct:stdlib.format/DebugSet	struct	stdlib/format.tl	2804	1	ordinary	-	-	-
+decl	struct:stdlib.format/DebugStruct	struct	stdlib/format.tl	2794	1	ordinary	-	-	-
+decl	struct:stdlib.format/DebugTuple	struct	stdlib/format.tl	2789	1	ordinary	-	-	-
 decl	struct:stdlib.format/FormatOptions	struct	stdlib/format.tl	300	1	ordinary	-	-	-
 decl	struct:stdlib.format/Formatter	struct	stdlib/format.tl	344	1	ordinary	-	-	-
-decl	value:stdlib.format/ftoa-cap	value	stdlib/format.tl	8013	1	ordinary	-	-	-
-decl	value:stdlib.format/ftoa-fixed-cap	value	stdlib/format.tl	8021	1	ordinary	-	-	-
-decl	value:stdlib.format/ftoa-fixed-decimal-cap	value	stdlib/format.tl	8025	1	ordinary	-	-	-
-decl	value:stdlib.format/ftoa-mask32	value	stdlib/format.tl	8029	1	ordinary	-	-	-
+decl	value:stdlib.format/ftoa-cap	value	stdlib/format.tl	8354	1	ordinary	-	-	-
+decl	value:stdlib.format/ftoa-fixed-cap	value	stdlib/format.tl	8362	1	ordinary	-	-	-
+decl	value:stdlib.format/ftoa-fixed-decimal-cap	value	stdlib/format.tl	8366	1	ordinary	-	-	-
+decl	value:stdlib.format/ftoa-mask32	value	stdlib/format.tl	8370	1	ordinary	-	-	-
 extern-link	extern:stdlib.format/format-runtime-abort-string	tl_abort_string
 operation	function:stdlib.format/arguments-renderer-call-at	surface:+
 operation	function:stdlib.format/arguments-renderer-call-at	surface:-
@@ -893,6 +927,33 @@ operation	function:stdlib.format/debug-render-bytes!	surface:break
 operation	function:stdlib.format/debug-render-bytes!	surface:if
 operation	function:stdlib.format/debug-render-bytes!	surface:string-length
 operation	function:stdlib.format/debug-render-bytes!	surface:while
+operation	function:stdlib.format/debug-unordered-emit-entry!	surface:>
+operation	function:stdlib.format/debug-unordered-emit-entry!	surface:begin
+operation	function:stdlib.format/debug-unordered-emit-entry!	surface:if
+operation	function:stdlib.format/debug-unordered-entry-context	surface:+
+operation	function:stdlib.format/debug-unordered-finish-map!	surface:!=
+operation	function:stdlib.format/debug-unordered-finish-map!	surface:*
+operation	function:stdlib.format/debug-unordered-finish-map!	surface:+
+operation	function:stdlib.format/debug-unordered-finish-map!	surface:<
+operation	function:stdlib.format/debug-unordered-finish-map!	surface:array-ref
+operation	function:stdlib.format/debug-unordered-finish-map!	surface:begin
+operation	function:stdlib.format/debug-unordered-finish-map!	surface:if
+operation	function:stdlib.format/debug-unordered-finish-map!	surface:replace!
+operation	function:stdlib.format/debug-unordered-finish-map!	surface:while
+operation	function:stdlib.format/debug-unordered-finish-set!	surface:!=
+operation	function:stdlib.format/debug-unordered-finish-set!	surface:+
+operation	function:stdlib.format/debug-unordered-finish-set!	surface:<
+operation	function:stdlib.format/debug-unordered-finish-set!	surface:array-ref
+operation	function:stdlib.format/debug-unordered-finish-set!	surface:begin
+operation	function:stdlib.format/debug-unordered-finish-set!	surface:if
+operation	function:stdlib.format/debug-unordered-finish-set!	surface:replace!
+operation	function:stdlib.format/debug-unordered-finish-set!	surface:while
+operation	function:stdlib.format/debug-unordered-scan-failed	surface:begin
+operation	function:stdlib.format/debug-unordered-take-status!	surface:!=
+operation	function:stdlib.format/debug-unordered-take-status!	surface:=
+operation	function:stdlib.format/debug-unordered-take-status!	surface:__tl_box-take
+operation	function:stdlib.format/debug-unordered-take-status!	surface:begin
+operation	function:stdlib.format/debug-unordered-take-status!	surface:if
 operation	function:stdlib.format/format-array-const-ptr	surface:__tl_array-data
 operation	function:stdlib.format/format-array-const-ptr	surface:ptr-cast
 operation	function:stdlib.format/format-array-const-ptr	surface:unsafe
@@ -1273,6 +1334,13 @@ operation	macro:stdlib.format/debug-render-resolved!	surface:quasiquote
 operation	macro:stdlib.format/debug-set-entry!	surface:quasiquote
 operation	macro:stdlib.format/debug-struct-field!	surface:quasiquote
 operation	macro:stdlib.format/debug-tuple-entry!	surface:quasiquote
+operation	macro:stdlib.format/debug-unordered!	surface:+
+operation	macro:stdlib.format/debug-unordered!	surface:<
+operation	macro:stdlib.format/debug-unordered!	surface:begin
+operation	macro:stdlib.format/debug-unordered!	surface:if
+operation	macro:stdlib.format/debug-unordered!	surface:quasiquote
+operation	macro:stdlib.format/debug-unordered!	surface:while
+operation	macro:stdlib.format/debug-unordered-fragment!	surface:quasiquote
 operation	macro:stdlib.format/format	surface:=
 operation	macro:stdlib.format/format	surface:if
 operation	macro:stdlib.format/format	surface:quasiquote
@@ -2149,6 +2217,55 @@ reaches-operation	function:stdlib.format/debug-tuple-finish	surface:begin
 reaches-operation	function:stdlib.format/debug-tuple-finish	surface:if
 reaches-operation	function:stdlib.format/debug-tuple-finish	surface:not
 reaches-operation	function:stdlib.format/debug-tuple-finish	surface:while
+reaches-operation	function:stdlib.format/debug-unordered-emit-entry!	surface:!=
+reaches-operation	function:stdlib.format/debug-unordered-emit-entry!	surface:+
+reaches-operation	function:stdlib.format/debug-unordered-emit-entry!	surface:<
+reaches-operation	function:stdlib.format/debug-unordered-emit-entry!	surface:<=
+reaches-operation	function:stdlib.format/debug-unordered-emit-entry!	surface:=
+reaches-operation	function:stdlib.format/debug-unordered-emit-entry!	surface:>
+reaches-operation	function:stdlib.format/debug-unordered-emit-entry!	surface:__tl_box-take
+reaches-operation	function:stdlib.format/debug-unordered-emit-entry!	surface:__tl_string_length
+reaches-operation	function:stdlib.format/debug-unordered-emit-entry!	surface:begin
+reaches-operation	function:stdlib.format/debug-unordered-emit-entry!	surface:if
+reaches-operation	function:stdlib.format/debug-unordered-emit-entry!	surface:while
+reaches-operation	function:stdlib.format/debug-unordered-entry-context	surface:+
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:!=
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:*
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:+
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:<
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:<=
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:=
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:>
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:__tl_box-take
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:__tl_string_length
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:array-ref
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:begin
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:if
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:not
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:replace!
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:while
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:!=
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:+
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:<
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:<=
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:=
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:>
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:__tl_box-take
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:__tl_string_length
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:array-ref
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:begin
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:if
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:not
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:replace!
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:while
+reaches-operation	function:stdlib.format/debug-unordered-scan-failed	surface:=
+reaches-operation	function:stdlib.format/debug-unordered-scan-failed	surface:begin
+reaches-operation	function:stdlib.format/debug-unordered-scan-failed	surface:if
+reaches-operation	function:stdlib.format/debug-unordered-take-status!	surface:!=
+reaches-operation	function:stdlib.format/debug-unordered-take-status!	surface:=
+reaches-operation	function:stdlib.format/debug-unordered-take-status!	surface:__tl_box-take
+reaches-operation	function:stdlib.format/debug-unordered-take-status!	surface:begin
+reaches-operation	function:stdlib.format/debug-unordered-take-status!	surface:if
 reaches-operation	function:stdlib.format/debug-variant	surface:!=
 reaches-operation	function:stdlib.format/debug-variant	surface:<=
 reaches-operation	function:stdlib.format/debug-variant	surface:=
@@ -3121,6 +3238,26 @@ reaches-operation	macro:stdlib.format/debug-render-resolved!	surface:while
 reaches-operation	macro:stdlib.format/debug-set-entry!	surface:quasiquote
 reaches-operation	macro:stdlib.format/debug-struct-field!	surface:quasiquote
 reaches-operation	macro:stdlib.format/debug-tuple-entry!	surface:quasiquote
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:+
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:-
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:<
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:=
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:>=
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:__tl_string_length
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:begin
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:if
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:not
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:ptr->int
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:ptr-cast
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:ptr-offset
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:ptr-read
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:quasiquote
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:return
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:shr
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:string-data
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:unsafe
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:while
+reaches-operation	macro:stdlib.format/debug-unordered-fragment!	surface:quasiquote
 reaches-operation	macro:stdlib.format/format	surface:=
 reaches-operation	macro:stdlib.format/format	surface:if
 reaches-operation	macro:stdlib.format/format	surface:quasiquote
@@ -3518,6 +3655,12 @@ scc	function:stdlib.format/debug-struct-state	function:stdlib.format/debug-struc
 scc	function:stdlib.format/debug-tuple	function:stdlib.format/debug-tuple
 scc	function:stdlib.format/debug-tuple-finish	function:stdlib.format/debug-tuple-finish
 scc	function:stdlib.format/debug-tuple-state	function:stdlib.format/debug-tuple-state
+scc	function:stdlib.format/debug-unordered-emit-entry!	function:stdlib.format/debug-unordered-emit-entry!
+scc	function:stdlib.format/debug-unordered-entry-context	function:stdlib.format/debug-unordered-entry-context
+scc	function:stdlib.format/debug-unordered-finish-map!	function:stdlib.format/debug-unordered-finish-map!
+scc	function:stdlib.format/debug-unordered-finish-set!	function:stdlib.format/debug-unordered-finish-set!
+scc	function:stdlib.format/debug-unordered-scan-failed	function:stdlib.format/debug-unordered-scan-failed
+scc	function:stdlib.format/debug-unordered-take-status!	function:stdlib.format/debug-unordered-take-status!
 scc	function:stdlib.format/debug-variant	function:stdlib.format/debug-variant
 scc	function:stdlib.format/format-apply-options	function:stdlib.format/format-apply-options
 scc	function:stdlib.format/format-array-const-ptr	function:stdlib.format/format-array-const-ptr
@@ -3601,6 +3744,8 @@ scc	macro:stdlib.format/debug-render-resolved!	macro:stdlib.format/debug-render-
 scc	macro:stdlib.format/debug-set-entry!	macro:stdlib.format/debug-set-entry!
 scc	macro:stdlib.format/debug-struct-field!	macro:stdlib.format/debug-struct-field!
 scc	macro:stdlib.format/debug-tuple-entry!	macro:stdlib.format/debug-tuple-entry!
+scc	macro:stdlib.format/debug-unordered!	macro:stdlib.format/debug-unordered!
+scc	macro:stdlib.format/debug-unordered-fragment!	macro:stdlib.format/debug-unordered-fragment!
 scc	macro:stdlib.format/format	macro:stdlib.format/format
 scc	macro:stdlib.format/format-arguments-materialize	macro:stdlib.format/format-arguments-materialize
 scc	macro:stdlib.format/format-arguments-package	macro:stdlib.format/format-arguments-package
@@ -3660,7 +3805,7 @@ scc	value:stdlib.format/ftoa-cap	value:stdlib.format/ftoa-cap
 scc	value:stdlib.format/ftoa-fixed-cap	value:stdlib.format/ftoa-fixed-cap
 scc	value:stdlib.format/ftoa-fixed-decimal-cap	value:stdlib.format/ftoa-fixed-decimal-cap
 scc	value:stdlib.format/ftoa-mask32	value:stdlib.format/ftoa-mask32
-unresolved-call	function:stdlib.format/arguments-renderer-call-at	unknown@6490:10
+unresolved-call	function:stdlib.format/arguments-renderer-call-at	unknown@6831:10
 unresolved-call	function:stdlib.format/debug-byte-ref	function:stdlib.string/string-length
 unresolved-call	function:stdlib.format/debug-render-bytes!	function:stdlib.string/string-length
 unresolved-call	function:stdlib.format/format-write-layout!	unknown@789:22
@@ -3668,7 +3813,8 @@ unresolved-call	function:stdlib.format/format-write-layout!	unknown@790:37
 unresolved-call	function:stdlib.format/formatter-write-raw!	unknown@450:24
 unresolved-call	function:stdlib.format/formatter-write-raw-at!	unknown@506:16
 unresolved-call	function:stdlib.format/ftoa-render	function:stdlib.string/string-length
-unresolved-call	macro:stdlib.format/debug-projection!	unknown@2339:13
+unresolved-call	macro:stdlib.format/debug-owner-call!	unknown@2031:32
+unresolved-call	macro:stdlib.format/debug-projection!	unknown@2680:13
 unresolved-call	macro:stdlib.format/debug-registered!	unknown@1767:25
 unresolved-call	macro:stdlib.format/debug-registered!	unknown@1768:19
 unresolved-call	macro:stdlib.format/debug-registered!	unknown@1772:31
@@ -3686,27 +3832,33 @@ unresolved-call	macro:stdlib.format/debug-registered!	unknown@1788:30
 unresolved-call	macro:stdlib.format/debug-registered!	unknown@1788:40
 unresolved-call	macro:stdlib.format/debug-registered!	unknown@1789:30
 unresolved-call	macro:stdlib.format/debug-registered!	unknown@1789:40
-unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2180:64
-unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2191:23
-unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2220:39
-unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2224:25
-unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2226:22
-unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2226:33
-unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2228:33
-unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2228:44
-unresolved-call	macro:stdlib.format/format-arguments-package	unknown@6528:18
-unresolved-call	macro:stdlib.format/format-arguments-render-at!	unknown@7158:11
-unresolved-call	macro:stdlib.format/format-arguments-render-at-resolved!	unknown@7113:18
-unresolved-call	macro:stdlib.format/format-count-resolved	unknown@2835:20
-unresolved-call	macro:stdlib.format/format-count-resolved	unknown@2841:20
-unresolved-call	macro:stdlib.format/format-stream-owner-for-writer!	unknown@3721:16
-unresolved-call	macro:stdlib.format/format-stream-plan!	unknown@4073:32
-unresolved-call	macro:stdlib.format/format-stream-plan!	unknown@4073:43
-unresolved-call	macro:stdlib.format/format-writer-hook-probe	unknown@3969:23
-unresolved-call	macro:stdlib.format/format-writer-hook-probe	unknown@3971:20
-unresolved-call	macro:stdlib.format/format-writer-hook-probe	unknown@3971:31
-unresolved-call	macro:stdlib.format/format-writer-hook-probe	unknown@3974:22
-unresolved-call	macro:stdlib.format/format-writer-hook-probe	unknown@3974:33
+unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2521:64
+unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2532:23
+unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2561:39
+unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2565:25
+unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2567:22
+unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2567:33
+unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2569:33
+unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2569:44
+unresolved-call	macro:stdlib.format/debug-unordered!	unknown@2088:17
+unresolved-call	macro:stdlib.format/debug-unordered!	unknown@2089:34
+unresolved-call	macro:stdlib.format/debug-unordered!	unknown@2090:38
+unresolved-call	macro:stdlib.format/debug-unordered!	unknown@2092:25
+unresolved-call	macro:stdlib.format/debug-unordered!	unknown@2093:27
+unresolved-call	macro:stdlib.format/debug-unordered!	unknown@2159:20
+unresolved-call	macro:stdlib.format/format-arguments-package	unknown@6869:18
+unresolved-call	macro:stdlib.format/format-arguments-render-at!	unknown@7499:11
+unresolved-call	macro:stdlib.format/format-arguments-render-at-resolved!	unknown@7454:18
+unresolved-call	macro:stdlib.format/format-count-resolved	unknown@3176:20
+unresolved-call	macro:stdlib.format/format-count-resolved	unknown@3182:20
+unresolved-call	macro:stdlib.format/format-stream-owner-for-writer!	unknown@4062:16
+unresolved-call	macro:stdlib.format/format-stream-plan!	unknown@4414:32
+unresolved-call	macro:stdlib.format/format-stream-plan!	unknown@4414:43
+unresolved-call	macro:stdlib.format/format-writer-hook-probe	unknown@4310:23
+unresolved-call	macro:stdlib.format/format-writer-hook-probe	unknown@4312:20
+unresolved-call	macro:stdlib.format/format-writer-hook-probe	unknown@4312:31
+unresolved-call	macro:stdlib.format/format-writer-hook-probe	unknown@4315:22
+unresolved-call	macro:stdlib.format/format-writer-hook-probe	unknown@4315:33
 unsafe-declaration-path	function:stdlib.format/arguments-renderer-call-at	present
 unsafe-declaration-path	function:stdlib.format/arguments-string-write-capability	present
 unsafe-declaration-path	function:stdlib.format/arguments-string-write-raw	present
@@ -3776,6 +3928,9 @@ blocked-call-closure	function:stdlib.format/debug-struct	unknown
 blocked-call-closure	function:stdlib.format/debug-struct-finish	unknown
 blocked-call-closure	function:stdlib.format/debug-tuple	unknown
 blocked-call-closure	function:stdlib.format/debug-tuple-finish	unknown
+blocked-call-closure	function:stdlib.format/debug-unordered-emit-entry!	unknown
+blocked-call-closure	function:stdlib.format/debug-unordered-finish-map!	unknown
+blocked-call-closure	function:stdlib.format/debug-unordered-finish-set!	unknown
 blocked-call-closure	function:stdlib.format/debug-variant	unknown
 blocked-call-closure	function:stdlib.format/format-f32-core	unknown
 blocked-call-closure	function:stdlib.format/format-f32-debug-core	unknown
@@ -3791,9 +3946,11 @@ blocked-call-closure	function:stdlib.format/formatter-write-string!	unknown
 blocked-call-closure	function:stdlib.format/formatter-write-string-at!	unknown
 blocked-call-closure	function:stdlib.format/ftoa-render	unknown
 blocked-call-closure	function:stdlib.format/ftoa-shortest	unknown
+blocked-call-closure	macro:stdlib.format/debug-owner-call!	unknown
 blocked-call-closure	macro:stdlib.format/debug-projection!	unknown
 blocked-call-closure	macro:stdlib.format/debug-registered!	unknown
 blocked-call-closure	macro:stdlib.format/debug-render-resolved!	unknown
+blocked-call-closure	macro:stdlib.format/debug-unordered!	unknown
 blocked-call-closure	macro:stdlib.format/format-arguments-package	unknown
 blocked-call-closure	macro:stdlib.format/format-arguments-render-at!	unknown
 blocked-call-closure	macro:stdlib.format/format-arguments-render-at-resolved!	unknown
@@ -3888,6 +4045,21 @@ call	function:stdlib.format/debug-struct	function:stdlib.format/debug-builder
 call	function:stdlib.format/debug-struct-finish	function:stdlib.format/debug-builder-finish
 call	function:stdlib.format/debug-tuple	function:stdlib.format/debug-builder
 call	function:stdlib.format/debug-tuple-finish	function:stdlib.format/debug-builder-finish
+call	function:stdlib.format/debug-unordered-emit-entry!	function:stdlib.format/debug-builder-after!
+call	function:stdlib.format/debug-unordered-emit-entry!	function:stdlib.format/debug-builder-before!
+call	function:stdlib.format/debug-unordered-emit-entry!	function:stdlib.format/formatter-write-string!
+call	function:stdlib.format/debug-unordered-emit-entry!	function:stdlib.string/string-length
+call	function:stdlib.format/debug-unordered-finish-map!	function:stdlib.format/debug-map
+call	function:stdlib.format/debug-unordered-finish-map!	function:stdlib.format/debug-map-finish
+call	function:stdlib.format/debug-unordered-finish-map!	function:stdlib.format/debug-map-state
+call	function:stdlib.format/debug-unordered-finish-map!	function:stdlib.format/debug-unordered-emit-entry!
+call	function:stdlib.format/debug-unordered-finish-map!	function:stdlib.format/debug-unordered-scan-failed
+call	function:stdlib.format/debug-unordered-finish-set!	function:stdlib.format/debug-set
+call	function:stdlib.format/debug-unordered-finish-set!	function:stdlib.format/debug-set-finish
+call	function:stdlib.format/debug-unordered-finish-set!	function:stdlib.format/debug-set-state
+call	function:stdlib.format/debug-unordered-finish-set!	function:stdlib.format/debug-unordered-emit-entry!
+call	function:stdlib.format/debug-unordered-finish-set!	function:stdlib.format/debug-unordered-scan-failed
+call	function:stdlib.format/debug-unordered-scan-failed	function:stdlib.format/debug-note-result!
 call	function:stdlib.format/debug-variant	function:stdlib.format/debug-builder
 call	function:stdlib.format/format-apply-options	function:stdlib.format/format-layout
 call	function:stdlib.format/format-char-string	extern:stdlib.format/format-runtime-abort-string
@@ -4017,6 +4189,7 @@ call	macro:stdlib.format/debug-child!	function:stdlib.comptime/type-expr
 call	macro:stdlib.format/debug-child-resolved!	function:stdlib.comptime/type-expr
 call	macro:stdlib.format/debug-owner-call!	function:stdlib.comptime/expr-list-length
 call	macro:stdlib.format/debug-owner-call!	function:stdlib.comptime/expr-list-nth
+call	macro:stdlib.format/debug-owner-call!	function:stdlib.comptime/module-value?
 call	macro:stdlib.format/debug-owner-call!	function:stdlib.comptime/type-expr
 call	macro:stdlib.format/debug-owner-dispatch!	function:stdlib.comptime/comptime-error
 call	macro:stdlib.format/debug-owner-dispatch!	function:stdlib.comptime/string-append
@@ -4037,6 +4210,11 @@ call	macro:stdlib.format/debug-render-resolved!	function:stdlib.comptime/module-
 call	macro:stdlib.format/debug-render-resolved!	function:stdlib.comptime/string-append
 call	macro:stdlib.format/debug-render-resolved!	function:stdlib.comptime/type-expr
 call	macro:stdlib.format/debug-render-resolved!	function:stdlib.string/eq
+call	macro:stdlib.format/debug-unordered!	function:stdlib.comptime/expr-list-nth
+call	macro:stdlib.format/debug-unordered!	function:stdlib.comptime/module-value?
+call	macro:stdlib.format/debug-unordered!	function:stdlib.comptime/type-expr
+call	macro:stdlib.format/debug-unordered!	function:stdlib.string/eq
+call	macro:stdlib.format/debug-unordered-fragment!	function:stdlib.comptime/type-expr
 call	macro:stdlib.format/format	function:stdlib.comptime/expr-list-length
 call	macro:stdlib.format/format-arguments-materialize	function:stdlib.comptime/expr-shared-let-scope
 call	macro:stdlib.format/format-arguments-package	function:stdlib.comptime/comptime-error
@@ -4166,76 +4344,82 @@ call	macro:stdlib.format/format-writer-hook-probe	function:stdlib.comptime/expr-
 call	macro:stdlib.format/format-writer-hook-probe	function:stdlib.string/eq
 call	macro:stdlib.format/writeln!	function:stdlib.comptime/expr-list-cons
 call	macro:stdlib.format/writeln!	function:stdlib.comptime/expr-list-nth
-decl	enum:stdlib.format/DebugBuilderKind	enum	stdlib/format.tl	2426	1	ordinary	-	-	-
+decl	enum:stdlib.format/DebugBuilderKind	enum	stdlib/format.tl	2767	1	ordinary	-	-	-
 decl	enum:stdlib.format/DebugIntegerMode	enum	stdlib/format.tl	314	1	ordinary	-	-	-
 decl	enum:stdlib.format/FormatLayout	enum	stdlib/format.tl	616	1	ordinary	-	-	-
 decl	enum:stdlib.format/FormatResult	enum	stdlib/format.tl	334	1	ordinary	-	-	-
 decl	extern:stdlib.format/format-runtime-abort-string	extern	stdlib/format.tl	70	1	ordinary	-	-	-
-decl	function:stdlib.format/arguments-renderer-call-at	function	stdlib/format.tl	6483	3	unsafe	-	-	-
+decl	function:stdlib.format/arguments-renderer-call-at	function	stdlib/format.tl	6824	3	unsafe	-	-	-
 decl	function:stdlib.format/arguments-string-write-capability	function	stdlib/format.tl	412	1	ordinary	-	-	-
 decl	function:stdlib.format/arguments-string-write-raw	function	stdlib/format.tl	359	3	unsafe	-	-	-
-decl	function:stdlib.format/bn-add	function	stdlib/format.tl	8092	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-bit-set?	function	stdlib/format.tl	8280	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-cmp	function	stdlib/format.tl	8059	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-cmp-mul-u32	function	stdlib/format.tl	8153	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-decimal-string	function	stdlib/format.tl	8404	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-div-digit	function	stdlib/format.tl	8364	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-div-u32	function	stdlib/format.tl	8342	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-from-u64	function	stdlib/format.tl	8055	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-from-u64-cap	function	stdlib/format.tl	8041	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-low-bits-nonzero?	function	stdlib/format.tl	8295	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-mul-pow10	function	stdlib/format.tl	8191	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-mul-pow5	function	stdlib/format.tl	8204	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-mul-u32	function	stdlib/format.tl	8132	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-norm-len	function	stdlib/format.tl	8084	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-round-shr-even	function	stdlib/format.tl	8317	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-shl-bits	function	stdlib/format.tl	8159	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-shr-bits	function	stdlib/format.tl	8246	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-sub	function	stdlib/format.tl	8217	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-zero	function	stdlib/format.tl	8037	1	ordinary	-	-	-
-decl	function:stdlib.format/bn-zero-cap	function	stdlib/format.tl	8033	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-builder	function	stdlib/format.tl	2468	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-builder-after!	function	stdlib/format.tl	2555	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-builder-before!	function	stdlib/format.tl	2521	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-builder-finish	function	stdlib/format.tl	2561	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-byte-list-open?	function	stdlib/format.tl	2712	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-byte-ref	function	stdlib/format.tl	2724	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-bytes-entry!	function	stdlib/format.tl	2733	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-add	function	stdlib/format.tl	8433	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-bit-set?	function	stdlib/format.tl	8621	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-cmp	function	stdlib/format.tl	8400	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-cmp-mul-u32	function	stdlib/format.tl	8494	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-decimal-string	function	stdlib/format.tl	8745	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-div-digit	function	stdlib/format.tl	8705	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-div-u32	function	stdlib/format.tl	8683	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-from-u64	function	stdlib/format.tl	8396	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-from-u64-cap	function	stdlib/format.tl	8382	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-low-bits-nonzero?	function	stdlib/format.tl	8636	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-mul-pow10	function	stdlib/format.tl	8532	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-mul-pow5	function	stdlib/format.tl	8545	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-mul-u32	function	stdlib/format.tl	8473	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-norm-len	function	stdlib/format.tl	8425	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-round-shr-even	function	stdlib/format.tl	8658	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-shl-bits	function	stdlib/format.tl	8500	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-shr-bits	function	stdlib/format.tl	8587	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-sub	function	stdlib/format.tl	8558	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-zero	function	stdlib/format.tl	8378	1	ordinary	-	-	-
+decl	function:stdlib.format/bn-zero-cap	function	stdlib/format.tl	8374	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-builder	function	stdlib/format.tl	2809	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-builder-after!	function	stdlib/format.tl	2896	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-builder-before!	function	stdlib/format.tl	2862	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-builder-finish	function	stdlib/format.tl	2902	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-byte-list-open?	function	stdlib/format.tl	3053	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-byte-ref	function	stdlib/format.tl	3065	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-bytes-entry!	function	stdlib/format.tl	3074	1	ordinary	-	-	-
 decl	function:stdlib.format/debug-descend	function	stdlib/format.tl	1723	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-entry-field	function	stdlib/format.tl	2695	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-float32	function	stdlib/format.tl	2118	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-float64	function	stdlib/format.tl	2109	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-formatter-ready?	function	stdlib/format.tl	2316	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-entry-field	function	stdlib/format.tl	3036	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-float32	function	stdlib/format.tl	2459	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-float64	function	stdlib/format.tl	2450	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-formatter-ready?	function	stdlib/format.tl	2657	1	ordinary	-	-	-
 decl	function:stdlib.format/debug-has-depth?	function	stdlib/format.tl	1719	1	ordinary	-	-	-
 decl	function:stdlib.format/debug-hook-tail	function	stdlib/format.tl	1740	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-indent!	function	stdlib/format.tl	2513	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-integer	function	stdlib/format.tl	2090	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-layout	function	stdlib/format.tl	2320	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-list	function	stdlib/format.tl	2477	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-list-finish	function	stdlib/format.tl	2590	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-list-ready?	function	stdlib/format.tl	2708	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-list-state	function	stdlib/format.tl	2610	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-map	function	stdlib/format.tl	2503	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-map-finish	function	stdlib/format.tl	2602	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-map-state	function	stdlib/format.tl	2628	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-indent!	function	stdlib/format.tl	2854	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-integer	function	stdlib/format.tl	2431	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-layout	function	stdlib/format.tl	2661	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-list	function	stdlib/format.tl	2818	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-list-finish	function	stdlib/format.tl	2931	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-list-ready?	function	stdlib/format.tl	3049	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-list-state	function	stdlib/format.tl	2951	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-map	function	stdlib/format.tl	2844	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-map-finish	function	stdlib/format.tl	2943	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-map-state	function	stdlib/format.tl	2969	1	ordinary	-	-	-
 decl	function:stdlib.format/debug-note-result!	function	stdlib/format.tl	1731	1	ordinary	-	-	-
 decl	function:stdlib.format/debug-options	function	stdlib/format.tl	1715	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-pointer	function	stdlib/format.tl	2127	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-render-bytes!	function	stdlib/format.tl	2741	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-render-mut-bytes!	function	stdlib/format.tl	2762	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-render-str!	function	stdlib/format.tl	2324	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-set	function	stdlib/format.tl	2508	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-set-finish	function	stdlib/format.tl	2606	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-set-state	function	stdlib/format.tl	2634	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-struct	function	stdlib/format.tl	2496	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-struct-finish	function	stdlib/format.tl	2598	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-struct-state	function	stdlib/format.tl	2622	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-tuple	function	stdlib/format.tl	2483	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-tuple-finish	function	stdlib/format.tl	2594	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-tuple-state	function	stdlib/format.tl	2616	1	ordinary	-	-	-
-decl	function:stdlib.format/debug-variant	function	stdlib/format.tl	2489	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-pointer	function	stdlib/format.tl	2468	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-render-bytes!	function	stdlib/format.tl	3082	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-render-mut-bytes!	function	stdlib/format.tl	3103	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-render-str!	function	stdlib/format.tl	2665	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-set	function	stdlib/format.tl	2849	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-set-finish	function	stdlib/format.tl	2947	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-set-state	function	stdlib/format.tl	2975	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-struct	function	stdlib/format.tl	2837	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-struct-finish	function	stdlib/format.tl	2939	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-struct-state	function	stdlib/format.tl	2963	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-tuple	function	stdlib/format.tl	2824	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-tuple-finish	function	stdlib/format.tl	2935	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-tuple-state	function	stdlib/format.tl	2957	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-unordered-emit-entry!	function	stdlib/format.tl	2314	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-unordered-entry-context	function	stdlib/format.tl	2294	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-unordered-finish-map!	function	stdlib/format.tl	2335	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-unordered-finish-set!	function	stdlib/format.tl	2359	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-unordered-scan-failed	function	stdlib/format.tl	2327	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-unordered-take-status!	function	stdlib/format.tl	2303	1	ordinary	-	-	-
+decl	function:stdlib.format/debug-variant	function	stdlib/format.tl	2830	1	ordinary	-	-	-
 decl	function:stdlib.format/format-apply-options	function	stdlib/format.tl	773	1	ordinary	-	-	-
-decl	function:stdlib.format/format-array-const-ptr	function	stdlib/format.tl	8399	1	ordinary	-	-	-
+decl	function:stdlib.format/format-array-const-ptr	function	stdlib/format.tl	8740	1	ordinary	-	-	-
 decl	function:stdlib.format/format-borrowed-display-length	function	stdlib/format.tl	595	1	ordinary	-	-	-
 decl	function:stdlib.format/format-char-string	function	stdlib/format.tl	73	1	ordinary	-	-	-
 decl	function:stdlib.format/format-copy-rendered-range!	function	stdlib/format.tl	575	3	unsafe	-	-	-
@@ -4250,29 +4434,29 @@ decl	function:stdlib.format/format-debug-source-byte	function	stdlib/format.tl	1
 decl	function:stdlib.format/format-debug-string-core	function	stdlib/format.tl	271	1	ordinary	-	-	-
 decl	function:stdlib.format/format-debug-write-byte!	function	stdlib/format.tl	179	3	unsafe	-	-	-
 decl	function:stdlib.format/format-debug-write-code!	function	stdlib/format.tl	170	3	unsafe	-	-	-
-decl	function:stdlib.format/format-exponent-layout	function	stdlib/format.tl	7736	1	ordinary	-	-	-
-decl	function:stdlib.format/format-exponent-normalize	function	stdlib/format.tl	8478	1	ordinary	-	-	-
-decl	function:stdlib.format/format-f32-core	function	stdlib/format.tl	8876	1	ordinary	-	-	-
-decl	function:stdlib.format/format-f32-debug-core	function	stdlib/format.tl	8916	1	ordinary	-	-	-
-decl	function:stdlib.format/format-f32-exponent-core	function	stdlib/format.tl	9012	1	ordinary	-	-	-
-decl	function:stdlib.format/format-f32-fixed-core	function	stdlib/format.tl	8958	1	ordinary	-	-	-
-decl	function:stdlib.format/format-float-core	function	stdlib/format.tl	8867	1	ordinary	-	-	-
-decl	function:stdlib.format/format-float-debug-core	function	stdlib/format.tl	8891	1	ordinary	-	-	-
-decl	function:stdlib.format/format-float-exponent-core	function	stdlib/format.tl	8968	1	ordinary	-	-	-
-decl	function:stdlib.format/format-float-exponent-exact	function	stdlib/format.tl	8834	1	ordinary	-	-	-
-decl	function:stdlib.format/format-float-fixed-core	function	stdlib/format.tl	8942	1	ordinary	-	-	-
-decl	function:stdlib.format/format-float-fixed-parts	function	stdlib/format.tl	8775	1	ordinary	-	-	-
-decl	function:stdlib.format/format-float-parts	function	stdlib/format.tl	8740	1	ordinary	-	-	-
-decl	function:stdlib.format/format-i64-exponent-core	function	stdlib/format.tl	7960	1	ordinary	-	-	-
+decl	function:stdlib.format/format-exponent-layout	function	stdlib/format.tl	8077	1	ordinary	-	-	-
+decl	function:stdlib.format/format-exponent-normalize	function	stdlib/format.tl	8819	1	ordinary	-	-	-
+decl	function:stdlib.format/format-f32-core	function	stdlib/format.tl	9217	1	ordinary	-	-	-
+decl	function:stdlib.format/format-f32-debug-core	function	stdlib/format.tl	9257	1	ordinary	-	-	-
+decl	function:stdlib.format/format-f32-exponent-core	function	stdlib/format.tl	9353	1	ordinary	-	-	-
+decl	function:stdlib.format/format-f32-fixed-core	function	stdlib/format.tl	9299	1	ordinary	-	-	-
+decl	function:stdlib.format/format-float-core	function	stdlib/format.tl	9208	1	ordinary	-	-	-
+decl	function:stdlib.format/format-float-debug-core	function	stdlib/format.tl	9232	1	ordinary	-	-	-
+decl	function:stdlib.format/format-float-exponent-core	function	stdlib/format.tl	9309	1	ordinary	-	-	-
+decl	function:stdlib.format/format-float-exponent-exact	function	stdlib/format.tl	9175	1	ordinary	-	-	-
+decl	function:stdlib.format/format-float-fixed-core	function	stdlib/format.tl	9283	1	ordinary	-	-	-
+decl	function:stdlib.format/format-float-fixed-parts	function	stdlib/format.tl	9116	1	ordinary	-	-	-
+decl	function:stdlib.format/format-float-parts	function	stdlib/format.tl	9081	1	ordinary	-	-	-
+decl	function:stdlib.format/format-i64-exponent-core	function	stdlib/format.tl	8301	1	ordinary	-	-	-
 decl	function:stdlib.format/format-layout	function	stdlib/format.tl	626	1	ordinary	-	-	-
-decl	function:stdlib.format/format-pointer-core	function	stdlib/format.tl	8004	1	ordinary	-	-	-
+decl	function:stdlib.format/format-pointer-core	function	stdlib/format.tl	8345	1	ordinary	-	-	-
 decl	function:stdlib.format/format-precision-count-runtime	function	stdlib/format.tl	547	1	ordinary	-	-	-
 decl	function:stdlib.format/format-rendered-display-length	function	stdlib/format.tl	608	1	ordinary	-	-	-
-decl	function:stdlib.format/format-u64-core	function	stdlib/format.tl	7641	1	ordinary	-	-	-
-decl	function:stdlib.format/format-u64-digit-count	function	stdlib/format.tl	7631	1	ordinary	-	-	-
-decl	function:stdlib.format/format-u64-exponent-core	function	stdlib/format.tl	7982	1	ordinary	-	-	-
-decl	function:stdlib.format/format-u64-radix-core	function	stdlib/format.tl	7680	1	ordinary	-	-	-
-decl	function:stdlib.format/format-u64-radix-digit-count	function	stdlib/format.tl	7664	1	ordinary	-	-	-
+decl	function:stdlib.format/format-u64-core	function	stdlib/format.tl	7982	1	ordinary	-	-	-
+decl	function:stdlib.format/format-u64-digit-count	function	stdlib/format.tl	7972	1	ordinary	-	-	-
+decl	function:stdlib.format/format-u64-exponent-core	function	stdlib/format.tl	8323	1	ordinary	-	-	-
+decl	function:stdlib.format/format-u64-radix-core	function	stdlib/format.tl	8021	1	ordinary	-	-	-
+decl	function:stdlib.format/format-u64-radix-digit-count	function	stdlib/format.tl	8005	1	ordinary	-	-	-
 decl	function:stdlib.format/format-width-count-runtime	function	stdlib/format.tl	540	1	ordinary	-	-	-
 decl	function:stdlib.format/format-write-fill!	function	stdlib/format.tl	557	3	unsafe	-	-	-
 decl	function:stdlib.format/format-write-layout!	function	stdlib/format.tl	782	1	ordinary	-	-	-
@@ -4288,93 +4472,95 @@ decl	function:stdlib.format/formatter-write-raw-at!	function	stdlib/format.tl	48
 decl	function:stdlib.format/formatter-write-string!	function	stdlib/format.tl	456	1	ordinary	-	-	-
 decl	function:stdlib.format/formatter-write-string-at!	function	stdlib/format.tl	481	3	unsafe	-	-	-
 decl	function:stdlib.format/formatter-writer	function	stdlib/format.tl	430	1	ordinary	-	-	-
-decl	function:stdlib.format/ftoa-fixed-output-length	function	stdlib/format.tl	8549	1	ordinary	-	-	-
-decl	function:stdlib.format/ftoa-floor-div	function	stdlib/format.tl	8375	1	ordinary	-	-	-
-decl	function:stdlib.format/ftoa-msb-index	function	stdlib/format.tl	8381	1	ordinary	-	-	-
-decl	function:stdlib.format/ftoa-pow10-u64	function	stdlib/format.tl	8646	1	ordinary	-	-	-
-decl	function:stdlib.format/ftoa-render	function	stdlib/format.tl	8450	1	ordinary	-	-	-
-decl	function:stdlib.format/ftoa-render-fixed	function	stdlib/format.tl	8571	1	ordinary	-	-	-
-decl	function:stdlib.format/ftoa-shortest	function	stdlib/format.tl	8656	1	ordinary	-	-	-
-decl	function:stdlib.format/ftoa-strip-zeros	function	stdlib/format.tl	8391	1	ordinary	-	-	-
-decl	function:stdlib.format/ftoa-zeros	function	stdlib/format.tl	8438	1	ordinary	-	-	-
-decl	macro:stdlib.format/args	macro	stdlib/format.tl	7343	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-arguments!	macro	stdlib/format.tl	2412	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-box-element!	macro	stdlib/format.tl	2355	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-builder-entry!	macro	stdlib/format.tl	2641	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-builder-render!	macro	stdlib/format.tl	2655	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-child!	macro	stdlib/format.tl	2401	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-child-dispatch!	macro	stdlib/format.tl	2373	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-child-resolved!	macro	stdlib/format.tl	2388	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-list-entry!	macro	stdlib/format.tl	2700	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-map-entry!	macro	stdlib/format.tl	2788	1	ordinary	-	-	-
+decl	function:stdlib.format/ftoa-fixed-output-length	function	stdlib/format.tl	8890	1	ordinary	-	-	-
+decl	function:stdlib.format/ftoa-floor-div	function	stdlib/format.tl	8716	1	ordinary	-	-	-
+decl	function:stdlib.format/ftoa-msb-index	function	stdlib/format.tl	8722	1	ordinary	-	-	-
+decl	function:stdlib.format/ftoa-pow10-u64	function	stdlib/format.tl	8987	1	ordinary	-	-	-
+decl	function:stdlib.format/ftoa-render	function	stdlib/format.tl	8791	1	ordinary	-	-	-
+decl	function:stdlib.format/ftoa-render-fixed	function	stdlib/format.tl	8912	1	ordinary	-	-	-
+decl	function:stdlib.format/ftoa-shortest	function	stdlib/format.tl	8997	1	ordinary	-	-	-
+decl	function:stdlib.format/ftoa-strip-zeros	function	stdlib/format.tl	8732	1	ordinary	-	-	-
+decl	function:stdlib.format/ftoa-zeros	function	stdlib/format.tl	8779	1	ordinary	-	-	-
+decl	macro:stdlib.format/args	macro	stdlib/format.tl	7684	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-arguments!	macro	stdlib/format.tl	2753	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-box-element!	macro	stdlib/format.tl	2696	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-builder-entry!	macro	stdlib/format.tl	2982	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-builder-render!	macro	stdlib/format.tl	2996	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-child!	macro	stdlib/format.tl	2742	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-child-dispatch!	macro	stdlib/format.tl	2714	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-child-resolved!	macro	stdlib/format.tl	2729	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-list-entry!	macro	stdlib/format.tl	3041	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-map-entry!	macro	stdlib/format.tl	3129	1	ordinary	-	-	-
 decl	macro:stdlib.format/debug-owner-call!	macro	stdlib/format.tl	2015	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-owner-dispatch!	macro	stdlib/format.tl	2039	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-projection!	macro	stdlib/format.tl	2332	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-owner-dispatch!	macro	stdlib/format.tl	2380	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-projection!	macro	stdlib/format.tl	2673	1	ordinary	-	-	-
 decl	macro:stdlib.format/debug-registered!	macro	stdlib/format.tl	1746	1	ordinary	-	-	-
 decl	macro:stdlib.format/debug-registration-call!	macro	stdlib/format.tl	1998	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-render-resolved!	macro	stdlib/format.tl	2137	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-set-entry!	macro	stdlib/format.tl	2799	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-struct-field!	macro	stdlib/format.tl	2777	1	ordinary	-	-	-
-decl	macro:stdlib.format/debug-tuple-entry!	macro	stdlib/format.tl	2769	1	ordinary	-	-	-
-decl	macro:stdlib.format/format	macro	stdlib/format.tl	7350	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-arguments-materialize	macro	stdlib/format.tl	7179	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-arguments-package	macro	stdlib/format.tl	6505	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-arguments-render-at!	macro	stdlib/format.tl	7155	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-arguments-render-at-resolved!	macro	stdlib/format.tl	7102	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-classified-call	macro	stdlib/format.tl	2944	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-classify-precision	macro	stdlib/format.tl	3065	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-classify-value	macro	stdlib/format.tl	3281	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-classify-width	macro	stdlib/format.tl	3176	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-count-resolved	macro	stdlib/format.tl	2807	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-debug-at!	macro	stdlib/format.tl	2849	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-debug-root-resolved!	macro	stdlib/format.tl	2874	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-direct-hook-call-at!	macro	stdlib/format.tl	3410	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-direct-hook-materialize	macro	stdlib/format.tl	3482	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-dispatch-with-piece-writer	macro	stdlib/format.tl	7275	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-expand	macro	stdlib/format.tl	4456	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-expand-arguments-finish	macro	stdlib/format.tl	6699	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-expand-call	macro	stdlib/format.tl	4148	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-materialize-at!	macro	stdlib/format.tl	3437	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-parse	macro	stdlib/format.tl	5594	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-prepare-stream-plan!	macro	stdlib/format.tl	3985	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-select-plain-template	macro	stdlib/format.tl	7231	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-stream-default-for-writer!	macro	stdlib/format.tl	3774	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-stream-direct-owner-at-resolved!	macro	stdlib/format.tl	3642	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-stream-owner-for-writer!	macro	stdlib/format.tl	3654	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-stream-piece-at-resolved!	macro	stdlib/format.tl	3532	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-stream-plan!	macro	stdlib/format.tl	4009	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-stream-value-at!	macro	stdlib/format.tl	3887	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-stream-value-at-default-resolved!	macro	stdlib/format.tl	3738	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-stream-value-at-resolved!	macro	stdlib/format.tl	3496	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-value	macro	stdlib/format.tl	3381	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-render-resolved!	macro	stdlib/format.tl	2478	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-set-entry!	macro	stdlib/format.tl	3140	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-struct-field!	macro	stdlib/format.tl	3118	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-tuple-entry!	macro	stdlib/format.tl	3110	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-unordered!	macro	stdlib/format.tl	2063	1	ordinary	-	-	-
+decl	macro:stdlib.format/debug-unordered-fragment!	macro	stdlib/format.tl	2279	1	ordinary	-	-	-
+decl	macro:stdlib.format/format	macro	stdlib/format.tl	7691	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-arguments-materialize	macro	stdlib/format.tl	7520	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-arguments-package	macro	stdlib/format.tl	6846	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-arguments-render-at!	macro	stdlib/format.tl	7496	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-arguments-render-at-resolved!	macro	stdlib/format.tl	7443	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-classified-call	macro	stdlib/format.tl	3285	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-classify-precision	macro	stdlib/format.tl	3406	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-classify-value	macro	stdlib/format.tl	3622	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-classify-width	macro	stdlib/format.tl	3517	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-count-resolved	macro	stdlib/format.tl	3148	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-debug-at!	macro	stdlib/format.tl	3190	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-debug-root-resolved!	macro	stdlib/format.tl	3215	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-direct-hook-call-at!	macro	stdlib/format.tl	3751	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-direct-hook-materialize	macro	stdlib/format.tl	3823	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-dispatch-with-piece-writer	macro	stdlib/format.tl	7616	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-expand	macro	stdlib/format.tl	4797	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-expand-arguments-finish	macro	stdlib/format.tl	7040	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-expand-call	macro	stdlib/format.tl	4489	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-materialize-at!	macro	stdlib/format.tl	3778	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-parse	macro	stdlib/format.tl	5935	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-prepare-stream-plan!	macro	stdlib/format.tl	4326	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-select-plain-template	macro	stdlib/format.tl	7572	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-stream-default-for-writer!	macro	stdlib/format.tl	4115	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-stream-direct-owner-at-resolved!	macro	stdlib/format.tl	3983	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-stream-owner-for-writer!	macro	stdlib/format.tl	3995	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-stream-piece-at-resolved!	macro	stdlib/format.tl	3873	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-stream-plan!	macro	stdlib/format.tl	4350	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-stream-value-at!	macro	stdlib/format.tl	4228	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-stream-value-at-default-resolved!	macro	stdlib/format.tl	4079	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-stream-value-at-resolved!	macro	stdlib/format.tl	3837	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-value	macro	stdlib/format.tl	3722	1	ordinary	-	-	-
 decl	macro:stdlib.format/format-value-for-writer	macro	stdlib/format.tl	833	1	ordinary	-	-	-
 decl	macro:stdlib.format/format-value-resolved	macro	stdlib/format.tl	795	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-write-callback-dispatch	macro	stdlib/format.tl	7259	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-write-expand	macro	stdlib/format.tl	7432	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-write-literal-callback	macro	stdlib/format.tl	7381	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-write-literal-pieces	macro	stdlib/format.tl	7405	1	ordinary	-	-	-
-decl	macro:stdlib.format/format-writer-hook-probe	macro	stdlib/format.tl	3916	1	ordinary	-	-	-
-decl	macro:stdlib.format/named	macro	stdlib/format.tl	4137	1	ordinary	-	-	-
-decl	macro:stdlib.format/write!	macro	stdlib/format.tl	7594	1	ordinary	-	-	-
-decl	macro:stdlib.format/writeln!	macro	stdlib/format.tl	7609	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-write-callback-dispatch	macro	stdlib/format.tl	7600	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-write-expand	macro	stdlib/format.tl	7773	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-write-literal-callback	macro	stdlib/format.tl	7722	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-write-literal-pieces	macro	stdlib/format.tl	7746	1	ordinary	-	-	-
+decl	macro:stdlib.format/format-writer-hook-probe	macro	stdlib/format.tl	4257	1	ordinary	-	-	-
+decl	macro:stdlib.format/named	macro	stdlib/format.tl	4478	1	ordinary	-	-	-
+decl	macro:stdlib.format/write!	macro	stdlib/format.tl	7935	1	ordinary	-	-	-
+decl	macro:stdlib.format/writeln!	macro	stdlib/format.tl	7950	1	ordinary	-	-	-
 decl	struct:stdlib.format/ArgumentsStringSink	struct	stdlib/format.tl	352	1	ordinary	-	-	-
-decl	struct:stdlib.format/BigDigitStep	struct	stdlib/format.tl	8359	1	ordinary	-	-	-
-decl	struct:stdlib.format/BigDivU32Step	struct	stdlib/format.tl	8337	1	ordinary	-	-	-
-decl	struct:stdlib.format/BigNum	struct	stdlib/format.tl	8008	1	ordinary	-	-	-
-decl	struct:stdlib.format/DebugBuilderState	struct	stdlib/format.tl	2435	1	ordinary	-	-	-
+decl	struct:stdlib.format/BigDigitStep	struct	stdlib/format.tl	8700	1	ordinary	-	-	-
+decl	struct:stdlib.format/BigDivU32Step	struct	stdlib/format.tl	8678	1	ordinary	-	-	-
+decl	struct:stdlib.format/BigNum	struct	stdlib/format.tl	8349	1	ordinary	-	-	-
+decl	struct:stdlib.format/DebugBuilderState	struct	stdlib/format.tl	2776	1	ordinary	-	-	-
 decl	struct:stdlib.format/DebugContext	struct	stdlib/format.tl	1708	1	ordinary	-	-	-
-decl	struct:stdlib.format/DebugList	struct	stdlib/format.tl	2443	1	ordinary	-	-	-
-decl	struct:stdlib.format/DebugMap	struct	stdlib/format.tl	2458	1	ordinary	-	-	-
+decl	struct:stdlib.format/DebugList	struct	stdlib/format.tl	2784	1	ordinary	-	-	-
+decl	struct:stdlib.format/DebugMap	struct	stdlib/format.tl	2799	1	ordinary	-	-	-
 decl	struct:stdlib.format/DebugOptions	struct	stdlib/format.tl	324	1	ordinary	-	-	-
-decl	struct:stdlib.format/DebugSet	struct	stdlib/format.tl	2463	1	ordinary	-	-	-
-decl	struct:stdlib.format/DebugStruct	struct	stdlib/format.tl	2453	1	ordinary	-	-	-
-decl	struct:stdlib.format/DebugTuple	struct	stdlib/format.tl	2448	1	ordinary	-	-	-
+decl	struct:stdlib.format/DebugSet	struct	stdlib/format.tl	2804	1	ordinary	-	-	-
+decl	struct:stdlib.format/DebugStruct	struct	stdlib/format.tl	2794	1	ordinary	-	-	-
+decl	struct:stdlib.format/DebugTuple	struct	stdlib/format.tl	2789	1	ordinary	-	-	-
 decl	struct:stdlib.format/FormatOptions	struct	stdlib/format.tl	300	1	ordinary	-	-	-
 decl	struct:stdlib.format/Formatter	struct	stdlib/format.tl	344	1	ordinary	-	-	-
-decl	value:stdlib.format/ftoa-cap	value	stdlib/format.tl	8013	1	ordinary	-	-	-
-decl	value:stdlib.format/ftoa-fixed-cap	value	stdlib/format.tl	8021	1	ordinary	-	-	-
-decl	value:stdlib.format/ftoa-fixed-decimal-cap	value	stdlib/format.tl	8025	1	ordinary	-	-	-
-decl	value:stdlib.format/ftoa-mask32	value	stdlib/format.tl	8029	1	ordinary	-	-	-
+decl	value:stdlib.format/ftoa-cap	value	stdlib/format.tl	8354	1	ordinary	-	-	-
+decl	value:stdlib.format/ftoa-fixed-cap	value	stdlib/format.tl	8362	1	ordinary	-	-	-
+decl	value:stdlib.format/ftoa-fixed-decimal-cap	value	stdlib/format.tl	8366	1	ordinary	-	-	-
+decl	value:stdlib.format/ftoa-mask32	value	stdlib/format.tl	8370	1	ordinary	-	-	-
 extern-link	extern:stdlib.format/format-runtime-abort-string	tl_abort_string
 operation	function:stdlib.format/arguments-renderer-call-at	surface:+
 operation	function:stdlib.format/arguments-renderer-call-at	surface:-
@@ -4645,6 +4831,33 @@ operation	function:stdlib.format/debug-render-bytes!	surface:break
 operation	function:stdlib.format/debug-render-bytes!	surface:if
 operation	function:stdlib.format/debug-render-bytes!	surface:string-length
 operation	function:stdlib.format/debug-render-bytes!	surface:while
+operation	function:stdlib.format/debug-unordered-emit-entry!	surface:>
+operation	function:stdlib.format/debug-unordered-emit-entry!	surface:begin
+operation	function:stdlib.format/debug-unordered-emit-entry!	surface:if
+operation	function:stdlib.format/debug-unordered-entry-context	surface:+
+operation	function:stdlib.format/debug-unordered-finish-map!	surface:!=
+operation	function:stdlib.format/debug-unordered-finish-map!	surface:*
+operation	function:stdlib.format/debug-unordered-finish-map!	surface:+
+operation	function:stdlib.format/debug-unordered-finish-map!	surface:<
+operation	function:stdlib.format/debug-unordered-finish-map!	surface:array-ref
+operation	function:stdlib.format/debug-unordered-finish-map!	surface:begin
+operation	function:stdlib.format/debug-unordered-finish-map!	surface:if
+operation	function:stdlib.format/debug-unordered-finish-map!	surface:replace!
+operation	function:stdlib.format/debug-unordered-finish-map!	surface:while
+operation	function:stdlib.format/debug-unordered-finish-set!	surface:!=
+operation	function:stdlib.format/debug-unordered-finish-set!	surface:+
+operation	function:stdlib.format/debug-unordered-finish-set!	surface:<
+operation	function:stdlib.format/debug-unordered-finish-set!	surface:array-ref
+operation	function:stdlib.format/debug-unordered-finish-set!	surface:begin
+operation	function:stdlib.format/debug-unordered-finish-set!	surface:if
+operation	function:stdlib.format/debug-unordered-finish-set!	surface:replace!
+operation	function:stdlib.format/debug-unordered-finish-set!	surface:while
+operation	function:stdlib.format/debug-unordered-scan-failed	surface:begin
+operation	function:stdlib.format/debug-unordered-take-status!	surface:!=
+operation	function:stdlib.format/debug-unordered-take-status!	surface:=
+operation	function:stdlib.format/debug-unordered-take-status!	surface:__tl_box-take
+operation	function:stdlib.format/debug-unordered-take-status!	surface:begin
+operation	function:stdlib.format/debug-unordered-take-status!	surface:if
 operation	function:stdlib.format/format-array-const-ptr	surface:__tl_array-data
 operation	function:stdlib.format/format-array-const-ptr	surface:ptr-cast
 operation	function:stdlib.format/format-array-const-ptr	surface:unsafe
@@ -5025,6 +5238,13 @@ operation	macro:stdlib.format/debug-render-resolved!	surface:quasiquote
 operation	macro:stdlib.format/debug-set-entry!	surface:quasiquote
 operation	macro:stdlib.format/debug-struct-field!	surface:quasiquote
 operation	macro:stdlib.format/debug-tuple-entry!	surface:quasiquote
+operation	macro:stdlib.format/debug-unordered!	surface:+
+operation	macro:stdlib.format/debug-unordered!	surface:<
+operation	macro:stdlib.format/debug-unordered!	surface:begin
+operation	macro:stdlib.format/debug-unordered!	surface:if
+operation	macro:stdlib.format/debug-unordered!	surface:quasiquote
+operation	macro:stdlib.format/debug-unordered!	surface:while
+operation	macro:stdlib.format/debug-unordered-fragment!	surface:quasiquote
 operation	macro:stdlib.format/format	surface:=
 operation	macro:stdlib.format/format	surface:if
 operation	macro:stdlib.format/format	surface:quasiquote
@@ -5901,6 +6121,55 @@ reaches-operation	function:stdlib.format/debug-tuple-finish	surface:begin
 reaches-operation	function:stdlib.format/debug-tuple-finish	surface:if
 reaches-operation	function:stdlib.format/debug-tuple-finish	surface:not
 reaches-operation	function:stdlib.format/debug-tuple-finish	surface:while
+reaches-operation	function:stdlib.format/debug-unordered-emit-entry!	surface:!=
+reaches-operation	function:stdlib.format/debug-unordered-emit-entry!	surface:+
+reaches-operation	function:stdlib.format/debug-unordered-emit-entry!	surface:<
+reaches-operation	function:stdlib.format/debug-unordered-emit-entry!	surface:<=
+reaches-operation	function:stdlib.format/debug-unordered-emit-entry!	surface:=
+reaches-operation	function:stdlib.format/debug-unordered-emit-entry!	surface:>
+reaches-operation	function:stdlib.format/debug-unordered-emit-entry!	surface:__tl_box-take
+reaches-operation	function:stdlib.format/debug-unordered-emit-entry!	surface:__tl_string_length
+reaches-operation	function:stdlib.format/debug-unordered-emit-entry!	surface:begin
+reaches-operation	function:stdlib.format/debug-unordered-emit-entry!	surface:if
+reaches-operation	function:stdlib.format/debug-unordered-emit-entry!	surface:while
+reaches-operation	function:stdlib.format/debug-unordered-entry-context	surface:+
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:!=
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:*
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:+
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:<
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:<=
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:=
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:>
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:__tl_box-take
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:__tl_string_length
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:array-ref
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:begin
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:if
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:not
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:replace!
+reaches-operation	function:stdlib.format/debug-unordered-finish-map!	surface:while
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:!=
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:+
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:<
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:<=
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:=
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:>
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:__tl_box-take
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:__tl_string_length
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:array-ref
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:begin
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:if
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:not
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:replace!
+reaches-operation	function:stdlib.format/debug-unordered-finish-set!	surface:while
+reaches-operation	function:stdlib.format/debug-unordered-scan-failed	surface:=
+reaches-operation	function:stdlib.format/debug-unordered-scan-failed	surface:begin
+reaches-operation	function:stdlib.format/debug-unordered-scan-failed	surface:if
+reaches-operation	function:stdlib.format/debug-unordered-take-status!	surface:!=
+reaches-operation	function:stdlib.format/debug-unordered-take-status!	surface:=
+reaches-operation	function:stdlib.format/debug-unordered-take-status!	surface:__tl_box-take
+reaches-operation	function:stdlib.format/debug-unordered-take-status!	surface:begin
+reaches-operation	function:stdlib.format/debug-unordered-take-status!	surface:if
 reaches-operation	function:stdlib.format/debug-variant	surface:!=
 reaches-operation	function:stdlib.format/debug-variant	surface:<=
 reaches-operation	function:stdlib.format/debug-variant	surface:=
@@ -6873,6 +7142,26 @@ reaches-operation	macro:stdlib.format/debug-render-resolved!	surface:while
 reaches-operation	macro:stdlib.format/debug-set-entry!	surface:quasiquote
 reaches-operation	macro:stdlib.format/debug-struct-field!	surface:quasiquote
 reaches-operation	macro:stdlib.format/debug-tuple-entry!	surface:quasiquote
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:+
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:-
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:<
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:=
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:>=
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:__tl_string_length
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:begin
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:if
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:not
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:ptr->int
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:ptr-cast
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:ptr-offset
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:ptr-read
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:quasiquote
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:return
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:shr
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:string-data
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:unsafe
+reaches-operation	macro:stdlib.format/debug-unordered!	surface:while
+reaches-operation	macro:stdlib.format/debug-unordered-fragment!	surface:quasiquote
 reaches-operation	macro:stdlib.format/format	surface:=
 reaches-operation	macro:stdlib.format/format	surface:if
 reaches-operation	macro:stdlib.format/format	surface:quasiquote
@@ -7270,6 +7559,12 @@ scc	function:stdlib.format/debug-struct-state	function:stdlib.format/debug-struc
 scc	function:stdlib.format/debug-tuple	function:stdlib.format/debug-tuple
 scc	function:stdlib.format/debug-tuple-finish	function:stdlib.format/debug-tuple-finish
 scc	function:stdlib.format/debug-tuple-state	function:stdlib.format/debug-tuple-state
+scc	function:stdlib.format/debug-unordered-emit-entry!	function:stdlib.format/debug-unordered-emit-entry!
+scc	function:stdlib.format/debug-unordered-entry-context	function:stdlib.format/debug-unordered-entry-context
+scc	function:stdlib.format/debug-unordered-finish-map!	function:stdlib.format/debug-unordered-finish-map!
+scc	function:stdlib.format/debug-unordered-finish-set!	function:stdlib.format/debug-unordered-finish-set!
+scc	function:stdlib.format/debug-unordered-scan-failed	function:stdlib.format/debug-unordered-scan-failed
+scc	function:stdlib.format/debug-unordered-take-status!	function:stdlib.format/debug-unordered-take-status!
 scc	function:stdlib.format/debug-variant	function:stdlib.format/debug-variant
 scc	function:stdlib.format/format-apply-options	function:stdlib.format/format-apply-options
 scc	function:stdlib.format/format-array-const-ptr	function:stdlib.format/format-array-const-ptr
@@ -7353,6 +7648,8 @@ scc	macro:stdlib.format/debug-render-resolved!	macro:stdlib.format/debug-render-
 scc	macro:stdlib.format/debug-set-entry!	macro:stdlib.format/debug-set-entry!
 scc	macro:stdlib.format/debug-struct-field!	macro:stdlib.format/debug-struct-field!
 scc	macro:stdlib.format/debug-tuple-entry!	macro:stdlib.format/debug-tuple-entry!
+scc	macro:stdlib.format/debug-unordered!	macro:stdlib.format/debug-unordered!
+scc	macro:stdlib.format/debug-unordered-fragment!	macro:stdlib.format/debug-unordered-fragment!
 scc	macro:stdlib.format/format	macro:stdlib.format/format
 scc	macro:stdlib.format/format-arguments-materialize	macro:stdlib.format/format-arguments-materialize
 scc	macro:stdlib.format/format-arguments-package	macro:stdlib.format/format-arguments-package
@@ -7412,7 +7709,7 @@ scc	value:stdlib.format/ftoa-cap	value:stdlib.format/ftoa-cap
 scc	value:stdlib.format/ftoa-fixed-cap	value:stdlib.format/ftoa-fixed-cap
 scc	value:stdlib.format/ftoa-fixed-decimal-cap	value:stdlib.format/ftoa-fixed-decimal-cap
 scc	value:stdlib.format/ftoa-mask32	value:stdlib.format/ftoa-mask32
-unresolved-call	function:stdlib.format/arguments-renderer-call-at	unknown@6490:10
+unresolved-call	function:stdlib.format/arguments-renderer-call-at	unknown@6831:10
 unresolved-call	function:stdlib.format/debug-byte-ref	function:stdlib.string/string-length
 unresolved-call	function:stdlib.format/debug-render-bytes!	function:stdlib.string/string-length
 unresolved-call	function:stdlib.format/format-write-layout!	unknown@789:22
@@ -7420,7 +7717,8 @@ unresolved-call	function:stdlib.format/format-write-layout!	unknown@790:37
 unresolved-call	function:stdlib.format/formatter-write-raw!	unknown@450:24
 unresolved-call	function:stdlib.format/formatter-write-raw-at!	unknown@506:16
 unresolved-call	function:stdlib.format/ftoa-render	function:stdlib.string/string-length
-unresolved-call	macro:stdlib.format/debug-projection!	unknown@2339:13
+unresolved-call	macro:stdlib.format/debug-owner-call!	unknown@2031:32
+unresolved-call	macro:stdlib.format/debug-projection!	unknown@2680:13
 unresolved-call	macro:stdlib.format/debug-registered!	unknown@1767:25
 unresolved-call	macro:stdlib.format/debug-registered!	unknown@1768:19
 unresolved-call	macro:stdlib.format/debug-registered!	unknown@1772:31
@@ -7438,27 +7736,33 @@ unresolved-call	macro:stdlib.format/debug-registered!	unknown@1788:30
 unresolved-call	macro:stdlib.format/debug-registered!	unknown@1788:40
 unresolved-call	macro:stdlib.format/debug-registered!	unknown@1789:30
 unresolved-call	macro:stdlib.format/debug-registered!	unknown@1789:40
-unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2180:64
-unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2191:23
-unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2220:39
-unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2224:25
-unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2226:22
-unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2226:33
-unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2228:33
-unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2228:44
-unresolved-call	macro:stdlib.format/format-arguments-package	unknown@6528:18
-unresolved-call	macro:stdlib.format/format-arguments-render-at!	unknown@7158:11
-unresolved-call	macro:stdlib.format/format-arguments-render-at-resolved!	unknown@7113:18
-unresolved-call	macro:stdlib.format/format-count-resolved	unknown@2835:20
-unresolved-call	macro:stdlib.format/format-count-resolved	unknown@2841:20
-unresolved-call	macro:stdlib.format/format-stream-owner-for-writer!	unknown@3721:16
-unresolved-call	macro:stdlib.format/format-stream-plan!	unknown@4073:32
-unresolved-call	macro:stdlib.format/format-stream-plan!	unknown@4073:43
-unresolved-call	macro:stdlib.format/format-writer-hook-probe	unknown@3969:23
-unresolved-call	macro:stdlib.format/format-writer-hook-probe	unknown@3971:20
-unresolved-call	macro:stdlib.format/format-writer-hook-probe	unknown@3971:31
-unresolved-call	macro:stdlib.format/format-writer-hook-probe	unknown@3974:22
-unresolved-call	macro:stdlib.format/format-writer-hook-probe	unknown@3974:33
+unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2521:64
+unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2532:23
+unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2561:39
+unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2565:25
+unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2567:22
+unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2567:33
+unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2569:33
+unresolved-call	macro:stdlib.format/debug-render-resolved!	unknown@2569:44
+unresolved-call	macro:stdlib.format/debug-unordered!	unknown@2088:17
+unresolved-call	macro:stdlib.format/debug-unordered!	unknown@2089:34
+unresolved-call	macro:stdlib.format/debug-unordered!	unknown@2090:38
+unresolved-call	macro:stdlib.format/debug-unordered!	unknown@2092:25
+unresolved-call	macro:stdlib.format/debug-unordered!	unknown@2093:27
+unresolved-call	macro:stdlib.format/debug-unordered!	unknown@2159:20
+unresolved-call	macro:stdlib.format/format-arguments-package	unknown@6869:18
+unresolved-call	macro:stdlib.format/format-arguments-render-at!	unknown@7499:11
+unresolved-call	macro:stdlib.format/format-arguments-render-at-resolved!	unknown@7454:18
+unresolved-call	macro:stdlib.format/format-count-resolved	unknown@3176:20
+unresolved-call	macro:stdlib.format/format-count-resolved	unknown@3182:20
+unresolved-call	macro:stdlib.format/format-stream-owner-for-writer!	unknown@4062:16
+unresolved-call	macro:stdlib.format/format-stream-plan!	unknown@4414:32
+unresolved-call	macro:stdlib.format/format-stream-plan!	unknown@4414:43
+unresolved-call	macro:stdlib.format/format-writer-hook-probe	unknown@4310:23
+unresolved-call	macro:stdlib.format/format-writer-hook-probe	unknown@4312:20
+unresolved-call	macro:stdlib.format/format-writer-hook-probe	unknown@4312:31
+unresolved-call	macro:stdlib.format/format-writer-hook-probe	unknown@4315:22
+unresolved-call	macro:stdlib.format/format-writer-hook-probe	unknown@4315:33
 unsafe-declaration-path	function:stdlib.format/arguments-renderer-call-at	present
 unsafe-declaration-path	function:stdlib.format/arguments-string-write-capability	present
 unsafe-declaration-path	function:stdlib.format/arguments-string-write-raw	present

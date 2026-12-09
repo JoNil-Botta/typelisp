@@ -1,47 +1,17 @@
-;# History-independent Debug for unordered generated collections.
+;# Byte ordering for history-independent Debug of unordered generated
+;# collections.
 ;#
 ;# `hashmap.Map` and `set.Set` store entries in open-addressed bucket order,
-;# which depends on capacity and on insertion/removal history. Their Debug
-;# owner hooks therefore render every logical key/value once into an owned
-;# fragment, using exactly the child context a `DebugMap`/`DebugSet` entry
-;# would receive, and then emit the fragments ordered by their final rendered
-;# bytes (map entries by key bytes, then value bytes). Equal logical contents
-;# print identically regardless of history or capacity. The order is computed
-;# per formatting mode, so `{:#?}` and `{:x?}` order by their own bytes.
-;#
-;# Only dense i64 indices are sorted, by a three-way byte compare per field;
-;# fragments are compared through shared borrows and are never cloned. Each
-;# child hook runs exactly once; its relative invocation order across entries
-;# is unspecified. The first explicit child-hook error stops the scan and is
-;# returned; final-sink failures follow the canonical emission order.
-;#
-;# The owner hooks are emitted by `stdlib.debug_unordered_hook.debug-hook`,
-;# which imports this module into a generated collection only when it emits a
-;# hook, so a program that never loads `stdlib.format` never loads this module.
-;# Emitted code names its runtime helpers through the `debug_unordered` alias.
-;# The comptime-only `fragment!` macros live in the hook module, which is loaded
-;# with hashmap/set, so they keep their native embedded-catalog route.
-(import stdlib.format)
+;# which depends on capacity and on insertion/removal history.
+;# `stdlib.format.debug-unordered!` renders every logical key/value once into an
+;# owned fragment and emits the fragments ordered by this module's
+;# `record-order` (map entries by key bytes, then value bytes), so equal logical
+;# contents print identically regardless of history or capacity. Only dense i64
+;# indices are sorted, by a three-way byte compare per field; fragments are
+;# compared through shared borrows and are never cloned. This module is
+;# format-free; `stdlib.debug_unordered_hook` imports it, so it is loaded with
+;# every generated collection.
 (import stdlib.string)
-
-;: Context a builder entry passes to its children: one more indentation level.
-(define (entry-context [context : format.DebugContext]) : format.DebugContext
-  (format.DebugContext
-    context.options
-    context.remaining-depth
-    (+ context.indentation 1)
-    context.width-present))
-
-;: Move the scratch Formatter's first error into `status` and clear it, so the
-;: String sink never treats a child-hook error as its own failure.
-(define (take-status!
-  [formatter : (&mut formatter format.Formatter)]
-  [status : (&mut status i64)]) : String
-  (when
-    (!= formatter.status 0)
-    (when (= (deref status) 0) (set! (deref status) formatter.status))
-    (set! formatter.status 0))
-  "")
 
 ;: Compare `left` and `right` by bytes: -1, 0, or 1. A prefix sorts first.
 (define (compare-bytes [left : (& left str)] [right : (& right str)]) : i64
@@ -172,66 +142,3 @@
                 (set! left right)))
             (set! width (* width 2))))))
     order))
-
-;: Write one pre-rendered entry with the builder's punctuation and layout.
-;: A nonempty `key` is a map key followed by `": "`; set entries pass "".
-(define (emit-entry!
-  [state : (&mut builder (format.DebugBuilderState sink))]
-  [key : String]
-  [value : String]) : unit
-  (format.debug-builder-before! state)
-  (when
-    (> (string.string-length (& key)) 0)
-    (format.formatter-write-string! state.formatter key)
-    (format.formatter-write-string! state.formatter ": "))
-  (format.formatter-write-string! state.formatter value)
-  (format.debug-builder-after! state))
-
-;: Report the first child-hook error without writing any collection output.
-(define (scan-failed [sink : (&mut sink format.Formatter)] [status : i64]) : format.FormatResult
-  (format.debug-note-result! sink (FormatErr status))
-  (FormatErr status))
-
-;: Emit `count` rendered key/value records as a map in canonical order.
-(define (finish-map!
-  [sink : (&mut sink format.Formatter)]
-  [context : format.DebugContext]
-  [fragments : (__tl_dyn-array String)]
-  [count : i64]
-  [status : i64]) : format.FormatResult
-  (if (!= status 0)
-    (scan-failed sink status)
-    (let
-      [order : (__tl_dyn-array i64) (record-order (& fragments) 2 count)]
-      [builder (format.debug-map sink context)]
-      [i : i64 0]
-      (while (< i count)
-        (let
-          [record : i64 (array-ref order i)]
-          (emit-entry!
-            (format.debug-map-state (&mut builder))
-            (replace! (array-ref fragments (* record 2)) "")
-            (replace! (array-ref fragments (+ (* record 2) 1)) "")))
-        (set! i (+ i 1)))
-      (format.debug-map-finish builder))))
-
-;: Emit `count` rendered values as a set in canonical order.
-(define (finish-set!
-  [sink : (&mut sink format.Formatter)]
-  [context : format.DebugContext]
-  [fragments : (__tl_dyn-array String)]
-  [count : i64]
-  [status : i64]) : format.FormatResult
-  (if (!= status 0)
-    (scan-failed sink status)
-    (let
-      [order : (__tl_dyn-array i64) (record-order (& fragments) 1 count)]
-      [builder (format.debug-set sink context)]
-      [i : i64 0]
-      (while (< i count)
-        (emit-entry!
-          (format.debug-set-state (&mut builder))
-          ""
-          (replace! (array-ref fragments (array-ref order i)) ""))
-        (set! i (+ i 1)))
-      (format.debug-set-finish builder))))

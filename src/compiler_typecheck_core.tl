@@ -13524,6 +13524,165 @@
     [(Ok subst) subst]
     [(Err _) TcLifetimeSubst.Nil]))
 
+;; Advance `items` by `count` entries (or to `Nil`).
+(define (tc-name-id-list-skip [items : TcNameIdList] [count : i64]) : TcNameIdList
+  (let
+    [cur : TcNameIdList items]
+    [rem : i64 count]
+    (while (and (> rem 0) (not (tc-name-id-list-empty? cur)))
+      (set! cur (tc-name-id-list-rest cur))
+      (set! rem (- rem 1)))
+    cur))
+
+;; Push `args` onto `items` in reverse order so `args[0]` sits at the head.
+(define (tc-name-id-list-push-lifetimes
+  [items : TcNameIdList]
+  [args : (& args ast.AstLifetimeList)]) : TcNameIdList
+  (let
+    [acc : TcNameIdList items]
+    [index : i64 (- (ast.ast-lifetime-list-len args) 1)]
+    (while (>= index 0)
+      (set!
+        acc
+        (tc-name-id-list-cons
+          acc
+          (ast.ast-lifetime-list-get args index (ast.ast-lifetime-fallback))))
+      (set! index (- index 1)))
+    acc))
+
+;; Whether the leading `(ast-lifetime-list-len args)` entries of `items` equal
+;; `args` in order.
+(define (tc-name-id-list-matches-lifetimes?
+  [items : TcNameIdList]
+  [args : (& args ast.AstLifetimeList)]) : bool
+  (let
+    [cur : TcNameIdList items]
+    [index : i64 0]
+    [len : i64 (ast.ast-lifetime-list-len args)]
+    (while (< index len)
+      (when (tc-name-id-list-empty? cur) (return false))
+      (when
+        (!=
+          (tc-name-id-list-head cur)
+          (ast.ast-lifetime-list-get args index (ast.ast-lifetime-fallback)))
+        (return false))
+      (set! cur (tc-name-id-list-rest cur))
+      (set! index (+ index 1)))
+    true))
+
+;; Encode visited nominal instantiation `(name, args)` in `seen` as length-framed
+;; entries `[args-len, name, arg_0, ..., arg_{len-1}]` so lifetime-permuting
+;; recursive nominals are not short-circuited on `name` alone.
+(define (tc-nominal-inst-seen-push
+  [seen : TcNameIdList]
+  [name : i64]
+  [args : (& args ast.AstLifetimeList)]) : TcNameIdList
+  (let
+    [len : i64 (ast.ast-lifetime-list-len args)]
+    [with-args : TcNameIdList (tc-name-id-list-push-lifetimes seen args)]
+    [with-name : TcNameIdList (tc-name-id-list-cons with-args name)]
+    (tc-name-id-list-cons with-name len)))
+
+(define (tc-nominal-inst-seen-contains?
+  [seen : TcNameIdList]
+  [name : i64]
+  [args : (& args ast.AstLifetimeList)]) : bool
+  (let
+    [cur : TcNameIdList seen]
+    [want-len : i64 (ast.ast-lifetime-list-len args)]
+    (while (not (tc-name-id-list-empty? cur))
+      (let
+        [entry-len : i64 (tc-name-id-list-head cur)]
+        [after-len : TcNameIdList (tc-name-id-list-rest cur)]
+        [entry-name : i64 (tc-name-id-list-head after-len)]
+        [entry-args : TcNameIdList (tc-name-id-list-rest after-len)]
+        (when
+          (and
+            (= entry-name name)
+            (= entry-len want-len)
+            (tc-name-id-list-matches-lifetimes?
+              (tc-clone-name-id-list (& entry-args))
+              args))
+          (return true))
+        (set! cur (tc-name-id-list-skip entry-args entry-len))))
+    false))
+
+;; Encode visited nominal instantiation pair `(name, g-args, w-args)` in `seen`
+;; as `[g-len, w-len, name, g_0.., w_0..]`.
+(define (tc-nominal-pair-seen-push
+  [seen : TcNameIdList]
+  [name : i64]
+  [g-args : (& g-args ast.AstLifetimeList)]
+  [w-args : (& w-args ast.AstLifetimeList)]) : TcNameIdList
+  (let
+    [g-len : i64 (ast.ast-lifetime-list-len g-args)]
+    [w-len : i64 (ast.ast-lifetime-list-len w-args)]
+    [with-w : TcNameIdList (tc-name-id-list-push-lifetimes seen w-args)]
+    [with-g : TcNameIdList (tc-name-id-list-push-lifetimes with-w g-args)]
+    [with-name : TcNameIdList (tc-name-id-list-cons with-g name)]
+    [with-w-len : TcNameIdList (tc-name-id-list-cons with-name w-len)]
+    (tc-name-id-list-cons with-w-len g-len)))
+
+(define (tc-nominal-pair-seen-contains?
+  [seen : TcNameIdList]
+  [name : i64]
+  [g-args : (& g-args ast.AstLifetimeList)]
+  [w-args : (& w-args ast.AstLifetimeList)]) : bool
+  (let
+    [cur : TcNameIdList seen]
+    [want-g-len : i64 (ast.ast-lifetime-list-len g-args)]
+    [want-w-len : i64 (ast.ast-lifetime-list-len w-args)]
+    (while (not (tc-name-id-list-empty? cur))
+      (let
+        [entry-g-len : i64 (tc-name-id-list-head cur)]
+        [after-g-len : TcNameIdList (tc-name-id-list-rest cur)]
+        [entry-w-len : i64 (tc-name-id-list-head after-g-len)]
+        [after-w-len : TcNameIdList (tc-name-id-list-rest after-g-len)]
+        [entry-name : i64 (tc-name-id-list-head after-w-len)]
+        [entry-g-args : TcNameIdList (tc-name-id-list-rest after-w-len)]
+        [entry-w-args : TcNameIdList
+          (tc-name-id-list-skip
+            (tc-clone-name-id-list (& entry-g-args))
+            entry-g-len)]
+        (when
+          (and
+            (= entry-name name)
+            (= entry-g-len want-g-len)
+            (= entry-w-len want-w-len)
+            (tc-name-id-list-matches-lifetimes?
+              (tc-clone-name-id-list (& entry-g-args))
+              g-args)
+            (tc-name-id-list-matches-lifetimes?
+              (tc-clone-name-id-list (& entry-w-args))
+              w-args))
+          (return true))
+        (set! cur (tc-name-id-list-skip entry-w-args entry-w-len))))
+    false))
+
+;; Collect all active atomic arena owners referenced anywhere in `ty` (including
+;; `Region`, `Ref`, `Func`, and `StructArgs`/`EnumArgs` lifetime arguments), used
+;; to fail closed when `tc-func-return-thread-user-atomic-owners-at` exceeds its
+;; structural recursion depth bound.
+(define (tc-type-active-atomic-owners-into
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [ty : (& ty ast.AstType)]
+  [out : TcNameIdList]) : TcNameIdList
+  (let
+    [resolved : ast.AstType (tc-resolve-type-ref ctx ty)]
+    [regions : TcNameIdList (tc-type-collect-regions (& resolved))]
+    [acc : TcNameIdList out]
+    [cursor : TcNameIdList regions]
+    (while (not (tc-name-id-list-empty? cursor))
+      (let
+        [owner : i64
+          (tc-arena-region-owner-id env (tc-name-id-list-head cursor))]
+        (when
+          (tc-atomic-arena-owner-any-active-id? env owner)
+          (set! acc (tc-name-id-list-add acc owner)))
+        (set! cursor (tc-name-id-list-rest cursor))))
+    acc))
+
 ;; Collect active atomic arena owners referenced by thread handles / spawn
 ;; results inside `Func` return types within `ty` (including higher-order `Func`
 ;; return types and `Func` values nested inside containers). Never inspects
@@ -13567,15 +13726,19 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name : i64]
+  [args : (& args ast.AstLifetimeList)]
   [subst : TcLifetimeSubst]
   [seen : TcNameIdList]
   [depth : i64]
   [out : TcNameIdList]) : TcNameIdList
-  (if (tc-name-id-list-contains (tc-clone-name-id-list (& seen)) name)
+  (if (tc-nominal-inst-seen-contains?
+    (tc-clone-name-id-list (& seen))
+    name
+    args)
     out
     (let
       [next-seen : TcNameIdList
-        (tc-name-id-list-cons (tc-clone-name-id-list (& seen)) name)]
+        (tc-nominal-inst-seen-push (tc-clone-name-id-list (& seen)) name args)]
       [field-ctx : TcContext (tc-nominal-field-context ctx name)]
       (match (tc-struct-decl-id field-ctx name)
         [(ResultTcStructDecl.Ok (TcStructDecl _ _ fields))
@@ -13610,15 +13773,19 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name : i64]
+  [args : (& args ast.AstLifetimeList)]
   [subst : TcLifetimeSubst]
   [seen : TcNameIdList]
   [depth : i64]
   [out : TcNameIdList]) : TcNameIdList
-  (if (tc-name-id-list-contains (tc-clone-name-id-list (& seen)) name)
+  (if (tc-nominal-inst-seen-contains?
+    (tc-clone-name-id-list (& seen))
+    name
+    args)
     out
     (let
       [next-seen : TcNameIdList
-        (tc-name-id-list-cons (tc-clone-name-id-list (& seen)) name)]
+        (tc-nominal-inst-seen-push (tc-clone-name-id-list (& seen)) name args)]
       [field-ctx : TcContext (tc-nominal-field-context ctx name)]
       (match (tc-enum-decl-id field-ctx name)
         [(ResultTcEnumDecl.Ok (TcEnumDecl _ variants))
@@ -13650,7 +13817,7 @@
   [depth : i64]
   [out : TcNameIdList]) : TcNameIdList
   (if (> depth 16)
-    out
+    (tc-type-active-atomic-owners-into ctx env ty out)
     (let
       [resolved : ast.AstType
         (tc-type-strip-region (tc-resolve-type-ref ctx ty))]
@@ -13692,37 +13859,45 @@
             (+ depth 1)
             out)]
         [(ast.AstType.Struct name)
-          (tc-struct-func-return-thread-user-atomic-owners-at
-            ctx
-            env
-            name
-            TcLifetimeSubst.Nil
-            seen
-            depth
-            out)]
+          (let
+            [no-args : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
+            (tc-struct-func-return-thread-user-atomic-owners-at
+              ctx
+              env
+              name
+              (& no-args)
+              TcLifetimeSubst.Nil
+              seen
+              depth
+              out))]
         [(ast.AstType.StructArgs name args-box)
           (tc-struct-func-return-thread-user-atomic-owners-at
             ctx
             env
             name
+            (& (deref args-box))
             (tc-nominal-lifetime-subst-or-nil ctx name (& (deref args-box)))
             seen
             depth
             out)]
         [(ast.AstType.Enum name)
-          (tc-enum-func-return-thread-user-atomic-owners-at
-            ctx
-            env
-            name
-            TcLifetimeSubst.Nil
-            seen
-            depth
-            out)]
+          (let
+            [no-args : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
+            (tc-enum-func-return-thread-user-atomic-owners-at
+              ctx
+              env
+              name
+              (& no-args)
+              TcLifetimeSubst.Nil
+              seen
+              depth
+              out))]
         [(ast.AstType.EnumArgs name args-box)
           (tc-enum-func-return-thread-user-atomic-owners-at
             ctx
             env
             name
+            (& (deref args-box))
             (tc-nominal-lifetime-subst-or-nil ctx name (& (deref args-box)))
             seen
             depth
@@ -13763,14 +13938,16 @@
     [g-len : i64 (ast.ast-type-list-len g-types)]
     [w-len : i64 (ast.ast-type-list-len w-types)]
     (if (!= g-len w-len)
-      (tc-type-list-func-return-thread-user-atomic-owners-at
-        ctx
-        env
-        g-types
-        g-subst
-        seen
-        depth
-        out)
+      (let
+        [empty-seen : TcNameIdList Nil]
+        (tc-type-list-func-return-thread-user-atomic-owners-at
+          ctx
+          env
+          g-types
+          g-subst
+          (& empty-seen)
+          depth
+          out))
       (let
         [acc : TcNameIdList out]
         [index : i64 0]
@@ -13815,16 +13992,26 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name : i64]
+  [g-args : (& g-args ast.AstLifetimeList)]
   [g-subst : TcLifetimeSubst]
+  [w-args : (& w-args ast.AstLifetimeList)]
   [w-subst : TcLifetimeSubst]
   [seen : TcNameIdList]
   [depth : i64]
   [out : TcNameIdList]) : TcNameIdList
-  (if (tc-name-id-list-contains (tc-clone-name-id-list (& seen)) name)
+  (if (tc-nominal-pair-seen-contains?
+    (tc-clone-name-id-list (& seen))
+    name
+    g-args
+    w-args)
     out
     (let
       [next-seen : TcNameIdList
-        (tc-name-id-list-cons (tc-clone-name-id-list (& seen)) name)]
+        (tc-nominal-pair-seen-push
+          (tc-clone-name-id-list (& seen))
+          name
+          g-args
+          w-args)]
       [field-ctx : TcContext (tc-nominal-field-context ctx name)]
       (match (tc-struct-decl-id field-ctx name)
         [(ResultTcStructDecl.Ok (TcStructDecl _ _ fields))
@@ -13867,16 +14054,26 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name : i64]
+  [g-args : (& g-args ast.AstLifetimeList)]
   [g-subst : TcLifetimeSubst]
+  [w-args : (& w-args ast.AstLifetimeList)]
   [w-subst : TcLifetimeSubst]
   [seen : TcNameIdList]
   [depth : i64]
   [out : TcNameIdList]) : TcNameIdList
-  (if (tc-name-id-list-contains (tc-clone-name-id-list (& seen)) name)
+  (if (tc-nominal-pair-seen-contains?
+    (tc-clone-name-id-list (& seen))
+    name
+    g-args
+    w-args)
     out
     (let
       [next-seen : TcNameIdList
-        (tc-name-id-list-cons (tc-clone-name-id-list (& seen)) name)]
+        (tc-nominal-pair-seen-push
+          (tc-clone-name-id-list (& seen))
+          name
+          g-args
+          w-args)]
       [field-ctx : TcContext (tc-nominal-field-context ctx name)]
       (match (tc-enum-decl-id field-ctx name)
         [(ResultTcEnumDecl.Ok (TcEnumDecl _ variants))
@@ -14037,48 +14234,60 @@
           (match (& w-res)
             [(ast.AstType.Struct w-name)
               (if (= g-name w-name)
-                (tc-struct-erased-func-thread-user-atomic-owners-at
-                  ctx
-                  env
-                  g-name
-                  TcLifetimeSubst.Nil
-                  TcLifetimeSubst.Nil
-                  seen
-                  depth
-                  out)
+                (let
+                  [no-args : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
+                  (tc-struct-erased-func-thread-user-atomic-owners-at
+                    ctx
+                    env
+                    g-name
+                    (& no-args)
+                    TcLifetimeSubst.Nil
+                    (& no-args)
+                    TcLifetimeSubst.Nil
+                    seen
+                    depth
+                    out))
                 (tc-erased-func-fail-closed ctx env (& g-res) out))]
             [(ast.AstType.StructArgs w-name w-args)
               (if (= g-name w-name)
-                (tc-struct-erased-func-thread-user-atomic-owners-at
-                  ctx
-                  env
-                  g-name
-                  TcLifetimeSubst.Nil
-                  (tc-nominal-lifetime-subst-or-nil
+                (let
+                  [no-args : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
+                  (tc-struct-erased-func-thread-user-atomic-owners-at
                     ctx
-                    w-name
-                    (& (deref w-args)))
-                  seen
-                  depth
-                  out)
+                    env
+                    g-name
+                    (& no-args)
+                    TcLifetimeSubst.Nil
+                    (& (deref w-args))
+                    (tc-nominal-lifetime-subst-or-nil
+                      ctx
+                      w-name
+                      (& (deref w-args)))
+                    seen
+                    depth
+                    out))
                 (tc-erased-func-fail-closed ctx env (& g-res) out))]
             [_ (tc-erased-func-fail-closed ctx env (& g-res) out)])]
         [(ast.AstType.StructArgs g-name g-args)
           (match (& w-res)
             [(ast.AstType.Struct w-name)
               (if (= g-name w-name)
-                (tc-struct-erased-func-thread-user-atomic-owners-at
-                  ctx
-                  env
-                  g-name
-                  (tc-nominal-lifetime-subst-or-nil
+                (let
+                  [no-args : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
+                  (tc-struct-erased-func-thread-user-atomic-owners-at
                     ctx
+                    env
                     g-name
-                    (& (deref g-args)))
-                  TcLifetimeSubst.Nil
-                  seen
-                  depth
-                  out)
+                    (& (deref g-args))
+                    (tc-nominal-lifetime-subst-or-nil
+                      ctx
+                      g-name
+                      (& (deref g-args)))
+                    (& no-args)
+                    TcLifetimeSubst.Nil
+                    seen
+                    depth
+                    out))
                 (tc-erased-func-fail-closed ctx env (& g-res) out))]
             [(ast.AstType.StructArgs w-name w-args)
               (if (= g-name w-name)
@@ -14086,10 +14295,12 @@
                   ctx
                   env
                   g-name
+                  (& (deref g-args))
                   (tc-nominal-lifetime-subst-or-nil
                     ctx
                     g-name
                     (& (deref g-args)))
+                  (& (deref w-args))
                   (tc-nominal-lifetime-subst-or-nil
                     ctx
                     w-name
@@ -14103,48 +14314,60 @@
           (match (& w-res)
             [(ast.AstType.Enum w-name)
               (if (= g-name w-name)
-                (tc-enum-erased-func-thread-user-atomic-owners-at
-                  ctx
-                  env
-                  g-name
-                  TcLifetimeSubst.Nil
-                  TcLifetimeSubst.Nil
-                  seen
-                  depth
-                  out)
+                (let
+                  [no-args : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
+                  (tc-enum-erased-func-thread-user-atomic-owners-at
+                    ctx
+                    env
+                    g-name
+                    (& no-args)
+                    TcLifetimeSubst.Nil
+                    (& no-args)
+                    TcLifetimeSubst.Nil
+                    seen
+                    depth
+                    out))
                 (tc-erased-func-fail-closed ctx env (& g-res) out))]
             [(ast.AstType.EnumArgs w-name w-args)
               (if (= g-name w-name)
-                (tc-enum-erased-func-thread-user-atomic-owners-at
-                  ctx
-                  env
-                  g-name
-                  TcLifetimeSubst.Nil
-                  (tc-nominal-lifetime-subst-or-nil
+                (let
+                  [no-args : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
+                  (tc-enum-erased-func-thread-user-atomic-owners-at
                     ctx
-                    w-name
-                    (& (deref w-args)))
-                  seen
-                  depth
-                  out)
+                    env
+                    g-name
+                    (& no-args)
+                    TcLifetimeSubst.Nil
+                    (& (deref w-args))
+                    (tc-nominal-lifetime-subst-or-nil
+                      ctx
+                      w-name
+                      (& (deref w-args)))
+                    seen
+                    depth
+                    out))
                 (tc-erased-func-fail-closed ctx env (& g-res) out))]
             [_ (tc-erased-func-fail-closed ctx env (& g-res) out)])]
         [(ast.AstType.EnumArgs g-name g-args)
           (match (& w-res)
             [(ast.AstType.Enum w-name)
               (if (= g-name w-name)
-                (tc-enum-erased-func-thread-user-atomic-owners-at
-                  ctx
-                  env
-                  g-name
-                  (tc-nominal-lifetime-subst-or-nil
+                (let
+                  [no-args : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
+                  (tc-enum-erased-func-thread-user-atomic-owners-at
                     ctx
+                    env
                     g-name
-                    (& (deref g-args)))
-                  TcLifetimeSubst.Nil
-                  seen
-                  depth
-                  out)
+                    (& (deref g-args))
+                    (tc-nominal-lifetime-subst-or-nil
+                      ctx
+                      g-name
+                      (& (deref g-args)))
+                    (& no-args)
+                    TcLifetimeSubst.Nil
+                    seen
+                    depth
+                    out))
                 (tc-erased-func-fail-closed ctx env (& g-res) out))]
             [(ast.AstType.EnumArgs w-name w-args)
               (if (= g-name w-name)
@@ -14152,10 +14375,12 @@
                   ctx
                   env
                   g-name
+                  (& (deref g-args))
                   (tc-nominal-lifetime-subst-or-nil
                     ctx
                     g-name
                     (& (deref g-args)))
+                  (& (deref w-args))
                   (tc-nominal-lifetime-subst-or-nil
                     ctx
                     w-name

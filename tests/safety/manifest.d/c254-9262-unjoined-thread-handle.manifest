@@ -69,6 +69,8 @@ c254_9262_struct_enum_args_lambda_reject|check-fail|tests/safety/c254_9262_struc
 c254_9262_tuple_partial_erasure_reject|check-fail|tests/safety/c254_9262_tuple_partial_erasure_reject.tl|-|is released while an unjoined thread handle may still use it
 c254_9262_higher_order_partial_tuple_reject|check-fail|tests/safety/c254_9262_higher_order_partial_tuple_reject.tl|-|is released while an unjoined thread handle may still use it
 c254_9262_poly_callee_func_arg_reject|check-fail|tests/safety/c254_9262_poly_callee_func_arg_reject.tl|-|is released while an unjoined thread handle may still use it
+c254_9262_lifetime_permuting_enum_lambda_reject|check-fail|tests/safety/c254_9262_lifetime_permuting_enum_lambda_reject.tl|-|is released while an unjoined thread handle may still use it
+c254_9262_deep_nested_struct_lambda_reject|check-fail|tests/safety/c254_9262_deep_nested_struct_lambda_reject.tl|-|is released while an unjoined thread handle may still use it
 c254_9262_joined_twin_ok|run-exit|tests/safety/c254_9262_joined_twin_ok.tl|42|-
 c254_9262_helper_join_ok|run-exit|tests/safety/c254_9262_helper_join_ok.tl|42|-
 c254_9262_joined_set_reinit_ok|run-exit|tests/safety/c254_9262_joined_set_reinit_ok.tl|42|-
@@ -83,3 +85,4 @@ c254_9262_global_owner_joined_ok|run-exit|tests/safety/c254_9262_global_owner_jo
 c254_9262_lambda_outer_region_destroy_ok|run-exit|tests/safety/c254_9262_lambda_outer_region_destroy_ok.tl|42|-
 c254_9262_lambda_param_region_destroy_ok|run-exit|tests/safety/c254_9262_lambda_param_region_destroy_ok.tl|42|-
 c254_9262_local_struct_wrap_lambda_joined_ok|run-exit|tests/safety/c254_9262_local_struct_wrap_lambda_joined_ok.tl|42|-
+c254_9262_recursive_enum_list_destroy_ok|run-exit|tests/safety/c254_9262_recursive_enum_list_destroy_ok.tl|42|-

@@ -615,12 +615,12 @@ Exclusions:
   `HttpBodyFraming`, `HttpBodyCapability`, `HttpConnectCapability`,
   `HttpChunkedAuthorization`, `HttpResponseRequestMethod`, `HttpTlsMode`,
   `HttpTlsTrust`, `HttpTransportPolicy`, `HttpOverallDeadline`, the
-  `HttpRedirect*Mode` and disclosure enums, `SecurityPlan`, `HttpPreparedTls`,
+  `HttpRedirect*Mode` and disclosure enums, `SecurityPlan`,
   `ValidationTime`, `UrlHost`, `UrlPart`, `HttpScheme` and other plain values.
 - States, phases and stored reports: the body decoder, encoder, source and
   exchange phases and states, `HttpResponseTrailerParserState`, the transcript
   lifecycle, retry and boundary enums, the `tls_client` phase, end and slot
-  enums, `tls_stream` `Health` and `Pump`, `PoolSlot`, `PoolTlsCache`,
+  enums, `tls_stream` `Health` and `Pump`, `PoolSlot`, `HttpTlsSessionConfig`,
   `RetrySlot`, `ChainSourceReport`, `AttemptHistory` and `ChainHead`.
 - Inputs: `HttpExchangeControl`, `HttpExchangeInterest`,
   `HttpExchangeUploadInput`, `HttpExchangeDriveInput`, `ChainBodyInput`,

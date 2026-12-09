@@ -3,7 +3,7 @@
 ;#
 ;# Connect an HTTP origin or URL using `stdlib.net.resolver` under the DNS
 ;# deadline and `stdlib.net.connect.connect-addresses!` under the connect
-;# deadline. `connect-origin-tls!` with `HttpTlsVerified` then completes a
+;# deadline. `connect-origin-tls!` over an `HttpTlsVerified` session then completes a
 ;# default-verifying TLS 1.3 handshake (`stdlib.net.tls_stream`) for `https`
 ;# origins under the profile's TLS-handshake deadline. SNI and the reference
 ;# identity always come from the canonical origin host. There is no switch
@@ -939,13 +939,28 @@
   (SecurityPlain)
   (SecurityTls (& c tls.TlsConfig) i64))
 
-;: A TLS configuration the caller already built for its `HttpTlsMode`, so a
-;: dial does not reload the trust store. `HttpTlsUnprepared` builds one for
-;: this connection only.
-(defenum HttpPreparedTls
-  (:lifetimes c)
-  (HttpTlsUnprepared)
-  (HttpTlsPrepared (& c tls.TlsConfig)))
+;: Whether an `HttpTlsSession` has loaded the configuration of its mode.
+(defenum HttpTlsSessionConfig
+  (HttpTlsSessionUnloaded)
+  (HttpTlsSessionLoaded tls.TlsConfig))
+
+;: The TLS state of one `HttpTlsMode`: the mode and, after the first verified
+;: `https` dial, the configuration built from that same mode in `home`, the
+;: arena the session was made in. Only `tls-session` builds one, so the trust
+;: identity a stream carries always names the configuration that verified it,
+;: and every dial through the session reads the trust store at most once.
+(defstruct HttpTlsSession
+  (home arena.Arena (:opaque))
+  (mode HttpTlsMode (:opaque))
+  (config HttpTlsSessionConfig (:opaque)))
+
+;: A TLS session for `mode` in the current arena; it loads nothing yet.
+(define (tls-session [mode : HttpTlsMode]) : HttpTlsSession
+  (HttpTlsSession (arena.current) mode (HttpTlsSessionUnloaded)))
+
+;: The TLS mode of `session`.
+(define (tls-session-mode [session : (& s HttpTlsSession)]) : (& s HttpTlsMode)
+  (& session.mode))
 
 ;: The transport policy of an origin, decided without touching any trust store.
 (defenum SecurityCheck
@@ -1090,44 +1105,28 @@
   [origin : (& url.HttpOrigin)]
   [config : HttpConnectorConfig]
   [cap : query.Capabilities]) : HttpConnectResult
-  (connect-origin-tls! state origin config (& (HttpTlsOff)) cap))
+  (let
+    [session : HttpTlsSession (tls-session (HttpTlsOff))]
+    (connect-origin-tls! state origin config (&mut session) cap)))
 
 ;: Resolve and connect to a canonical HTTP origin under distinct DNS and
 ;: connect deadlines. Under `HttpTlsVerified`, an `https` origin then
 ;: completes a verified TLS handshake under the profile's handshake deadline.
-;: The trust store is loaded for this connection alone; a pool lends one
-;: configuration to every dial through `connect-origin-prepared!`.
+;: The first such dial loads the session's configuration, unless canceled
+;: first; an unreadable trust source is `TlsTrustUnavailable` before any
+;: socket, and the next dial tries again.
 (define (connect-origin-tls!
   [state : (&mut resolver.Resolver)]
   [origin : (& url.HttpOrigin)]
   [config : HttpConnectorConfig]
-  [mode : (& HttpTlsMode)]
-  [cap : query.Capabilities]) : HttpConnectResult
-  (connect-origin-prepared!
-    state
-    origin
-    config
-    mode
-    (& (HttpTlsUnprepared))
-    cap))
-
-;: `connect-origin-tls!` over a configuration `prepared` lends when it is
-;: `HttpTlsPrepared`; it must have been built for `mode`. Otherwise an `https`
-;: dial builds its own, unless canceled first, and an unreadable trust source
-;: is `TlsTrustUnavailable` before any socket.
-(define (connect-origin-prepared!
-  [state : (&mut resolver.Resolver)]
-  [origin : (& url.HttpOrigin)]
-  [config : HttpConnectorConfig]
-  [mode : (& HttpTlsMode)]
-  [prepared : (& (HttpPreparedTls c))]
+  [session : (&mut HttpTlsSession)]
   [cap : query.Capabilities]) : HttpConnectResult
   (let
     [origin-key : String (url.http-origin-key origin)]
     (when
       (or
         (not (connector-config-valid? (& config)))
-        (not (tls-mode-valid? mode))
+        (not (tls-mode-valid? (& session.mode)))
         (< origin.port 1)
         (> origin.port 65535))
       (return
@@ -1138,40 +1137,49 @@
             origin-key
             (HttpRetryNotSafe)
             (HttpDispositionNotOpened)))))
-    (match (security-check origin mode)
+    (match (security-check origin (& session.mode))
       [(SecurityCheckRejected error) (HttpConnectErr error)]
       [(SecurityCheckPlain)
-        (connect-planned! state origin config mode (& (SecurityPlain)) cap)]
+        (connect-planned!
+          state
+          origin
+          config
+          (& session.mode)
+          (& (SecurityPlain))
+          cap)]
       [(SecurityCheckTls handshake-ms)
-        (match prepared
-          [(HttpTlsPrepared tls-config)
-            (connect-planned!
-              state
-              origin
-              config
-              mode
-              (& (SecurityTls tls-config handshake-ms))
-              cap)]
-          [(HttpTlsUnprepared)
-            ;; A canceled dial fails as `connect-planned!` would, without loading.
-            (if (cap.canceled)
-              (HttpConnectErr
-                (HttpTransportError
-                  (HttpPhaseDns)
-                  (Canceled)
-                  origin-key
-                  (HttpRetryNotSafe)
-                  (HttpDispositionNotOpened)))
-              (match (tls-mode-config mode)
-                [(ConfigErr _) (HttpConnectErr (trust-unavailable origin))]
-                [(ConfigOk loaded)
-                  (connect-planned!
-                    state
-                    origin
-                    config
-                    mode
-                    (& (SecurityTls (& loaded) handshake-ms))
-                    cap)]))])])))
+        (begin
+          (match (& session.config)
+            [(HttpTlsSessionUnloaded)
+              ;; A canceled dial fails as `connect-planned!` would, without loading.
+              (if (cap.canceled)
+                (return
+                  (HttpConnectErr
+                    (HttpTransportError
+                      (HttpPhaseDns)
+                      (Canceled)
+                      origin-key
+                      (HttpRetryNotSafe)
+                      (HttpDispositionNotOpened))))
+                (match (in-arena
+                  session.home
+                  (tls-mode-config (& session.mode)))
+                  [(ConfigErr _)
+                    (return (HttpConnectErr (trust-unavailable origin)))]
+                  [(ConfigOk loaded)
+                    (set! session.config (HttpTlsSessionLoaded loaded))]))]
+            [_ unit])
+          (match (& session.config)
+            [(HttpTlsSessionLoaded tls-config)
+              (connect-planned!
+                state
+                origin
+                config
+                (& session.mode)
+                (& (SecurityTls tls-config handshake-ms))
+                cap)]
+            [(HttpTlsSessionUnloaded)
+              (HttpConnectErr (trust-unavailable origin))]))])))
 
 ;: Resolve, connect and, for `https`, verify the TLS peer. `security` was
 ;: checked before any network work.

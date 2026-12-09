@@ -48,7 +48,6 @@
 (import stdlib.net.resolver)
 (import stdlib.net.resolver_policy as policy)
 (import stdlib.net.resolver_query as query)
-(import stdlib.net.tls_stream as tls)
 (import stdlib.net.url)
 (import stdlib.string)
 
@@ -376,12 +375,6 @@
   (active i64)
   (idle i64))
 
-;: The pool's TLS configuration, built in `pool.home` by the first `https`
-;: dial and lent to every later one, so the trust store is read once.
-(defenum PoolTlsCache
-  (PoolTlsUnloaded)
-  (PoolTlsLoaded tls.TlsConfig))
-
 ;: Move-only bounded HTTP/1.1 connection pool with deterministic `:cleanup`.
 ;: All internal keys and arrays allocate in the pool's creating arena.
 (defstruct HttpPool
@@ -389,8 +382,7 @@
   (id i64 (:opaque))
   (home arena.Arena (:opaque))
   (config HttpPoolConfig (:opaque))
-  (tls connector.HttpTlsMode (:opaque))
-  (tls-cache PoolTlsCache (:opaque))
+  (tls connector.HttpTlsSession (:opaque))
   (origins (__tl_dyn-array PoolOriginEntry) (:opaque))
   (table PoolSlotTable (:opaque) (:cleanup cleanup-slot-table))
   (next-seq i64 (:opaque))
@@ -435,8 +427,7 @@
         (next-pool-id)
         home
         config
-        mode
-        (PoolTlsUnloaded)
+        (connector.tls-session mode)
         origins
         table
         1
@@ -473,7 +464,9 @@
 (define (pool-origin-counts [pool : (& HttpPool)] [origin : (& url.HttpOrigin)]) : HttpPoolOriginCounts
   (let
     [identity : connector.HttpTransportIdentity
-      (connector.transport-identity origin (& pool.tls))]
+      (connector.transport-identity
+        origin
+        (connector.tls-session-mode (& pool.tls)))]
     (pool-origin-counts-for-identity
       pool
       (& identity)
@@ -958,29 +951,6 @@
         [(HttpSchemeHttp) unit])
       (tuple true ok-placeholder))))
 
-;: Before an `https` dial under `HttpTlsVerified`, build the pool's TLS
-;: configuration once in `pool.home`. A canceled dial or an unreadable trust
-;: source leaves the cache empty; the connector then reports the error.
-(define (pool-tls-prepare!
-  [pool : (&mut HttpPool)]
-  [origin : (& url.HttpOrigin)]
-  [cap : query.Capabilities]) : unit
-  (when
-    (and
-      (match (& origin.scheme)
-        [(HttpSchemeHttps) true]
-        [_ false])
-      (match (& pool.tls-cache)
-        [(PoolTlsUnloaded) true]
-        [_ false])
-      (match (& pool.tls)
-        [(HttpTlsVerified _) true]
-        [_ false])
-      (not (cap.canceled)))
-    (match (in-arena pool.home (connector.tls-mode-config (& pool.tls)))
-      [(ConfigOk config) (set! pool.tls-cache (PoolTlsLoaded config))]
-      [(ConfigErr _) unit])))
-
 ;: Internal checkout supporting idle reuse, idle peek-probe, eviction, and fresh dial.
 (define (checkout-internal!
   [pool : (&mut HttpPool)]
@@ -991,7 +961,10 @@
   [force-fresh? : bool]) : HttpPoolCheckoutResult
   (let
     [check : (Tuple bool HttpPoolError)
-      (validate-dial-target target (& dial-config) (& pool.tls))]
+      (validate-dial-target
+        target
+        (& dial-config)
+        (connector.tls-session-mode (& pool.tls)))]
     (unless
       (tuple-ref check 0)
       (return (HttpPoolCheckoutErr (tuple-ref check 1)))))
@@ -1044,7 +1017,9 @@
       (pool-prune! pool now-ms)
       (let
         [identity : connector.HttpTransportIdentity
-          (connector.transport-identity origin (& pool.tls))]
+          (connector.transport-identity
+            origin
+            (connector.tls-session-mode (& pool.tls)))]
         [origin-idx : i64
           (find-origin-index pool (& identity) (& dial-config.family))]
         (when
@@ -1151,24 +1126,13 @@
               [(PoolDialUrl o _) o]
               [(PoolDialRedirect plan) (& plan.origin)]
               [(PoolDialAuth o _) o])]
-          [_ (pool-tls-prepare! pool dial-origin cap)]
           [dial-result : connector.HttpConnectResult
-            (match (& pool.tls-cache)
-              [(PoolTlsLoaded tls-config)
-                (connector.connect-origin-prepared!
-                  state
-                  dial-origin
-                  dial-config
-                  (& pool.tls)
-                  (& (connector.HttpTlsPrepared tls-config))
-                  cap)]
-              [(PoolTlsUnloaded)
-                (connector.connect-origin-tls!
-                  state
-                  dial-origin
-                  dial-config
-                  (& pool.tls)
-                  cap)])]
+            (connector.connect-origin-tls!
+              state
+              dial-origin
+              dial-config
+              (&mut pool.tls)
+              cap)]
           (match dial-result
             [(HttpConnectErr err)
               (HttpPoolCheckoutErr (PoolTransportError err))]
@@ -2452,7 +2416,10 @@
   [cap : query.Capabilities]) : HttpPoolRequestResult
   (let
     [check : (Tuple bool HttpPoolError)
-      (validate-dial-target dial-target (& dial-config) (& pool.tls))]
+      (validate-dial-target
+        dial-target
+        (& dial-config)
+        (connector.tls-session-mode (& pool.tls)))]
     (unless (tuple-ref check 0) (return (PoolResponseErr (tuple-ref check 1)))))
   (let
     [origin
@@ -2947,7 +2914,10 @@
       (copy-connector-config (& pool.config.connector))]
     [dial-init : (PoolDialTarget origin d) (PoolDialUrl (& origin) destination)]
     [check : (Tuple bool HttpPoolError)
-      (validate-dial-target (& dial-init) (& dial-config) (& pool.tls))]
+      (validate-dial-target
+        (& dial-init)
+        (& dial-config)
+        (connector.tls-session-mode (& pool.tls)))]
     (unless
       (tuple-ref check 0)
       (return
@@ -3300,7 +3270,10 @@
   [cap : query.Capabilities]) : (HttpPoolFactoryResult input)
   (let
     [check : (Tuple bool HttpPoolError)
-      (validate-dial-target dial-target (& dial-config) (& pool.tls))]
+      (validate-dial-target
+        dial-target
+        (& dial-config)
+        (connector.tls-session-mode (& pool.tls)))]
     (unless
       (tuple-ref check 0)
       (return

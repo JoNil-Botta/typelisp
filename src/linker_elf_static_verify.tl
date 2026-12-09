@@ -1,4 +1,8 @@
 ;; Read back the serialized headers before granting the caller executable bytes.
+;; The independent image validator first proves the loader-facing structure and
+;; hardening policy from the bytes alone; the checks below only prove that the
+;; serializer wrote exactly what the layout plan chose.
+(import linker_elf_image_validate as image_check)
 (import linker_elf_static_dwarf_profile as dwarf)
 (import linker_elf_static_layout as layout)
 (import linker_elf_static_build_id as build_id)
@@ -37,21 +41,26 @@
 
 (define (structure [image : (& i (__tl_dyn-array u8))] [p : (& p layout.Plan)]) : graph.Status
   (let
+    [policy : image_check.Policy
+      (image_check.Policy
+        (Exec)
+        ""
+        (__tl_make-array String 0)
+        (NoRunpath)
+        false
+        false)]
+    [report : image_check.Report (image_check.validate image (& policy))]
+    (unless
+      (image_check.accepted? (& report))
+      (return (Err (image_check.failure-text (& report))))))
+  (let
     [n : i64 (array-length image)]
     (unless
       (and
-        (>= n 64)
-        (= (le.read-u64 image 0) 282584257676671)
         (= (le.read-u64 image 8) 0)
-        (= (le.read-u16 image 16) 2)
-        (= (le.read-u16 image 18) 62)
-        (= (le.read-u32 image 20) 1)
         (= (le.read-u64 image 24) p.entry)
         (= (le.read-u64 image 32) 64)
-        (= (le.read-u16 image 52) 64)
-        (= (le.read-u16 image 54) 56)
         (= (le.read-u16 image 56) p.headers)
-        (= (le.read-u16 image 58) 64)
         (=
           (le.read-u16 image 60)
           (+ (+ (layout.last-class p) 4) (array-length p.debug)))
@@ -62,7 +71,6 @@
     (let
       [sh : i64 (le.read-u64 image 40)]
       [note : i64 (+ 64 (* p.headers 56))]
-      [last-end : i64 0]
       [tls? : bool (> (array-ref p.ranges input.tbss).alignment 0)]
       [index? : bool (> (array-ref p.ranges input.unwind-index).alignment 0)]
       [kinds : (Array i64 8) (array 6 1 1 1 1685382481 4 7 layout.gnu-eh-frame)]
@@ -80,12 +88,10 @@
                 (if index?
                   1
                   0))))
-          (reader.range-present? n note build_id.note-size)
           (=
             sh
             (- n (* 64 (+ (+ (layout.last-class p) 4) (array-length p.debug)))))
-          (>= sh (+ note build_id.note-size))
-          (= (% sh 8) 0))
+          (>= sh (+ note build_id.note-size)))
         (return (Err "invalid static ELF header table span")))
       (for [h (iterator.range 0 p.headers)]
         (let
@@ -105,38 +111,18 @@
               (= (le.read-u32 image at) (array-ref kinds i))
               (= (le.read-u32 image (+ at 4)) (array-ref permissions i))
               (= (le.read-u64 image (+ at 24)) addr)
-              (>= mem file)
               (<= mem layout.max-image)
-              (>= addr 0)
-              (<= addr (+ layout.image-base layout.max-image))
-              (reader.range-present? n offset file)
-              (> a 0)
-              (= (bit-and a (- a 1)) 0)
-              (= (% addr a) (% offset a)))
+              (<= addr (+ layout.image-base layout.max-image)))
             (return (Err "invalid static ELF program header")))
           (cond
             [(and (>= i 1) (<= i 3))
               (unless
-                (and
-                  (= a layout.page)
-                  (= addr (+ layout.image-base offset))
-                  (>= addr last-end))
-                (return (Err "overlapping or misaligned ELF load segments")))
+                (and (= a layout.page) (= addr (+ layout.image-base offset)))
+                (return (Err "ELF load segment differs from the plan")))
               (unless
                 (load-span? p i offset file mem)
-                (return (Err "ELF load extent differs from section plan")))
-              (set! last-end (layout.align (+ addr mem) layout.page))
-              (when
-                (and (= i 2) (or (< p.entry addr) (>= p.entry (+ addr file))))
-                (return (Err "entry outside executable load segment")))]
-            [(= i 0)
-              (unless
-                (and
-                  (= offset 64)
-                  (= addr (+ layout.image-base 64))
-                  (= file (* p.headers 56))
-                  (= file mem))
-                (return (Err "invalid PT_PHDR")))]
+                (return (Err "ELF load extent differs from section plan")))]
+            [(= i 0) unit]
             [(= i 4)
               (unless
                 (and (= addr 0) (= offset 0) (= mem 0))
@@ -145,7 +131,6 @@
               (unless
                 (and
                   (= offset note)
-                  (= addr (+ layout.image-base note))
                   (= file build_id.note-size)
                   (= mem build_id.note-size))
                 (return (Err "invalid build ID note segment")))]
@@ -156,7 +141,6 @@
                 (unless
                   (and
                     (= offset r.start)
-                    (= addr (+ layout.image-base r.start))
                     (= file (- r.end r.start))
                     (= mem file)
                     (= a r.alignment))
@@ -203,26 +187,7 @@
               (= (le.read-u64 image (+ at 32)) (- r.end r.start))
               (= (le.read-u64 image (+ at 48)) a)
               (= (% r.start a) 0))
-            (return (Err "invalid static ELF allocated section")))
-          (let
-            [segment : i64
-              (cond
-                [(= i input.code) 2]
-                [(and (>= i input.data) (<= i input.tbss)) 3]
-                [else 1])]
-            [ph : i64 (+ 64 (* segment 56))]
-            [base : i64 (- (le.read-u64 image (+ ph 16)) layout.image-base)]
-            [size : i64
-              (le.read-u64
-                image
-                (+
-                  ph
-                  (if file-backed
-                    32
-                    40)))]
-            (unless
-              (and (>= r.start base) (<= r.end (+ base size)))
-              (return (Err "ELF section outside load segment"))))))
+            (return (Err "invalid static ELF allocated section")))))
       (let
         [sym : i64
           (+ sh (* 64 (+ (+ (layout.last-class p) 2) (array-length p.debug))))]

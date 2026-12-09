@@ -4649,6 +4649,33 @@ Example:
   inactive dependency keeps its matching entry; a missing or refreshed one
   records its `rev` pin directly or resolves its tag or branch with
   `git ls-remote` alone, never creating a checkout or cache entry.
+- Every package consumer (`build`, `run`, `check`, `test`, `doc`, `lint`,
+  `config show`, and `fetch`) applies one package policy with three
+  independent axes, and passes it unchanged to its dependency and graph
+  workers. The lock axis is default, `--locked`, or `--update-lock`. The
+  network axis is online or `--offline`: an offline command runs no remote Git
+  operation (`clone` or `ls-remote`). It uses only locally provable pins (a
+  `rev`, or a matching lock entry; `--offline --update-lock` reads no lock, so
+  only `rev` pins) and verified existing cache entries. An unprovable tag or
+  branch fails with E0404; a missing (E0409) or corrupt (E0410) entry fails
+  without repair, naming the alias, exact commit, and entry path and never the
+  remote URL. A lock is written only when every row is provable, so a failure
+  publishes nothing. The source axis is mutable or `--frozen`, and `--frozen`
+  is `--locked` plus `--offline`: it creates, populates, repairs,
+  quarantines, or restores nothing in the package cache and creates no guard
+  or lease (it locks the entry's existing guard and lease files). Admission
+  verification always runs. Build outputs are still written to their normal
+  roots. A repeated flag, `--frozen` with `--locked` or `--offline`, and
+  `--update-lock` with `--locked` or `--frozen` are rejected before any
+  manifest, lock, cache, or Git I/O.
+- `typelisp fetch [--manifest-path <file>] [--target <target>]
+  [--dependency-context normal|test]` resolves the root's active remote
+  dependencies under that policy, publishes verified exact sources to the
+  package cache, and maintains the lock as the policy permits. The context
+  defaults to `test`, a superset of `normal`. Nothing is compiled, assembled,
+  linked, or run, and no runtime or TLCI artifact is produced. A later
+  `--frozen` or `--offline` command for the same target and context then needs
+  no remote operation.
 - `typelisp.lock` is a deterministic v2 S-expression lockfile for resolved
   remote package pins:
 
@@ -4782,8 +4809,9 @@ Example:
   | `release` | 2 | Off | `target/release/` |
 
   Where supported, `--opt-level 0|1|2|s` overrides the profile's optimizer level.
-- Package builds accept `--locked` and `--update-lock` as described above.
-  These flags are rejected for source-file builds and non-package commands.
+- Package commands accept `--locked`, `--offline`, `--frozen`, and
+  `--update-lock` as described above. These flags are rejected for source-file
+  builds and non-package commands.
 - Build outputs are written under `target/<profile>/` in the package root.
   `bin` packages produce `<package-name>` on Linux and `<package-name>.exe` on
   Windows. `staticlib` packages produce `lib<package-name>.a` on Linux and
@@ -11158,6 +11186,7 @@ Commands:
   typelisp doc            Generate documentation or run doc tests
   typelisp expand         Show the checked expansion of a macro invocation
   typelisp explain        Explain a diagnostic code
+  typelisp fetch          Fetch package dependency sources without compiling
   typelisp fmt            Format source files or a package
   typelisp init           Scaffold a package in the current directory
   typelisp inspect        Inspect a TypeLisp comptime image
@@ -11192,9 +11221,9 @@ Selected Command Forms:
   typelisp compile --batch <input-output-list> [--no-entry]
   typelisp compile --batch <artifact-list> --windows-coff-plan <result-plan> --target windows-x86_64
   typelisp build <file.tl> [-o <exe>] [--cfg <name>...]
-  typelisp build [--manifest-path <typelisp.pkg>] [--profile dev|release] [--locked|--update-lock] [--cfg <name>...]
+  typelisp build [--manifest-path <typelisp.pkg>] [--profile dev|release] [--locked|--offline|--frozen|--update-lock] [--cfg <name>...]
   typelisp run <file.tl> [--cfg <name>...] [-- <args>...]
-  typelisp run [--manifest-path <typelisp.pkg>] [--profile dev|release] [--locked|--update-lock] [--cfg <name>...] [-- <args>...]
+  typelisp run [--manifest-path <typelisp.pkg>] [--profile dev|release] [--locked|--offline|--frozen|--update-lock] [--cfg <name>...] [-- <args>...]
   typelisp fmt [<file.tl>...] [--check]
   typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--target <target>] [--cfg <name>...]
   typelisp test [<file.tl>] [--check]
@@ -11333,8 +11362,10 @@ than retaining every manifest entry in the process arena.
 `--manifest-path <file>` uses an explicit package manifest (default: the
 nearest `typelisp.pkg` upward). `--locked` requires a matching
 `typelisp.lock` and does not rewrite it; `--update-lock` refreshes remote
-pins and transactionally commits changed canonical lock bytes. The lock-policy
-flags are valid only for package builds. `--opt-level <0|1|2|s>` selects the
+pins and transactionally commits changed canonical lock bytes; `--offline`
+runs no remote Git operation; `--frozen` is `--locked` and `--offline` with an
+unchanged package cache (section 4.6). The package-policy flags are valid only
+for package commands. `--opt-level <0|1|2|s>` selects the
 optimizer level. `-Os` selects size optimization and is equivalent to
 `--opt-level s`. For package builds an explicit level overrides the profile
 default (release `2`, dev `0`).

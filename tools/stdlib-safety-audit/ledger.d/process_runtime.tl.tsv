@@ -2061,6 +2061,7 @@ reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surfac
 reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:>=
 reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:__tl_array-data
 reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:__tl_array-set!
+reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:__tl_make-array
 reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:array-length
 reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:array-ref
@@ -2244,10 +2245,11 @@ reaches-operation	function:stdlib.process_runtime/env-cstring	surface:<=
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:=
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:>
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:>=
+reaches-operation	function:stdlib.process_runtime/env-cstring	surface:__tl_array-data
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:__tl_array-set!
+reaches-operation	function:stdlib.process_runtime/env-cstring	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:__tl_make-array
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:array-length
-reaches-operation	function:stdlib.process_runtime/env-cstring	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:begin
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:cast
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:if
@@ -2365,6 +2367,7 @@ reaches-operation	function:stdlib.process_runtime/finish-bounded-child-output	su
 reaches-operation	function:stdlib.process_runtime/finish-bounded-child-output	surface:array-length
 reaches-operation	function:stdlib.process_runtime/finish-bounded-child-output	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/finish-bounded-child-output	surface:begin
+reaches-operation	function:stdlib.process_runtime/finish-bounded-child-output	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/finish-bounded-child-output	surface:cast
 reaches-operation	function:stdlib.process_runtime/finish-bounded-child-output	surface:if
 reaches-operation	function:stdlib.process_runtime/finish-bounded-child-output	surface:neg
@@ -2722,6 +2725,7 @@ reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surfac
 reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:/
 reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:<
+reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:<=
 reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:>
 reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:>=
@@ -2730,6 +2734,7 @@ reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surfac
 reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:array-length
 reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:begin
+reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:not
@@ -3047,6 +3052,7 @@ reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:/
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:<
+reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:<=
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:>
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:>=
@@ -3055,6 +3061,7 @@ reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:ar
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:array-length
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:begin
+reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:not
@@ -3074,6 +3081,7 @@ reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:/
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:<
+reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:<=
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:>
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:>=
@@ -3082,6 +3090,7 @@ reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:array-length
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:begin
+reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:ptr-cast
@@ -3101,6 +3110,7 @@ reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:/
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:<
+reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:<=
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:>
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:>=
@@ -3109,6 +3119,7 @@ reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:a
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:array-length
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:begin
+reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:not
@@ -3149,6 +3160,7 @@ reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surfa
 reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:/
 reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:<
+reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:<=
 reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:>
 reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:>=
@@ -3157,6 +3169,7 @@ reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surfa
 reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:array-length
 reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:begin
+reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:not
@@ -3176,6 +3189,7 @@ reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:/
 reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:<
+reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:<=
 reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:>
 reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:>=
@@ -3188,6 +3202,7 @@ reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:arr
 reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:not
@@ -3224,6 +3239,7 @@ reaches-operation	function:stdlib.process_runtime/linux-inherit	surface:array-re
 reaches-operation	function:stdlib.process_runtime/linux-inherit	surface:atomic-load
 reaches-operation	function:stdlib.process_runtime/linux-inherit	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-inherit	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/linux-inherit	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-inherit	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-inherit	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-inherit	surface:int->ptr
@@ -3266,6 +3282,7 @@ reaches-operation	function:stdlib.process_runtime/linux-inherit-parent	surface:a
 reaches-operation	function:stdlib.process_runtime/linux-inherit-parent	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-inherit-parent	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-inherit-parent	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/linux-inherit-parent	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-inherit-parent	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-inherit-parent	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-inherit-parent	surface:int->ptr
@@ -3366,6 +3383,7 @@ reaches-operation	function:stdlib.process_runtime/linux-output-parent	surface:ar
 reaches-operation	function:stdlib.process_runtime/linux-output-parent	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-output-parent	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-output-parent	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/linux-output-parent	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-output-parent	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-output-parent	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-output-parent	surface:int->ptr
@@ -3521,6 +3539,7 @@ reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:/
 reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:<
+reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:<=
 reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:>
 reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:>=
@@ -3532,6 +3551,7 @@ reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:a
 reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:array-length
 reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:begin
+reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:not
@@ -3626,6 +3646,7 @@ reaches-operation	function:stdlib.process_runtime/linux-reap-leased-child	surfac
 reaches-operation	function:stdlib.process_runtime/linux-reap-leased-child	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/linux-reap-leased-child	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-reap-leased-child	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/linux-reap-leased-child	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-reap-leased-child	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-reap-leased-child	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-reap-leased-child	surface:int->ptr
@@ -3660,6 +3681,7 @@ reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child
 reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:/
 reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:<
+reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:<=
 reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:>
 reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:>=
@@ -3674,6 +3696,7 @@ reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child
 reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:not
@@ -3733,6 +3756,7 @@ reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contai
 reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:/
 reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:<
+reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:<=
 reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:>
 reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:>=
@@ -3741,6 +3765,7 @@ reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contai
 reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:array-length
 reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:begin
+reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:not
@@ -3887,6 +3912,7 @@ reaches-operation	function:stdlib.process_runtime/linux-start-parent	surface:ato
 reaches-operation	function:stdlib.process_runtime/linux-start-parent	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/linux-start-parent	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-start-parent	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/linux-start-parent	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-start-parent	surface:box
 reaches-operation	function:stdlib.process_runtime/linux-start-parent	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-start-parent	surface:if
@@ -4005,6 +4031,7 @@ reaches-operation	function:stdlib.process_runtime/linux-wait-owned	surface:atomi
 reaches-operation	function:stdlib.process_runtime/linux-wait-owned	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/linux-wait-owned	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-wait-owned	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/linux-wait-owned	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-wait-owned	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-wait-owned	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-wait-owned	surface:int->ptr
@@ -4200,6 +4227,7 @@ reaches-operation	function:stdlib.process_runtime/process-runtime-child-authorit
 reaches-operation	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	surface:begin
 reaches-operation	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	surface:cast
 reaches-operation	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	surface:if
 reaches-operation	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	surface:int->ptr
@@ -4534,6 +4562,7 @@ reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-con
 reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:-
 reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:/
 reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:<
+reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:<=
 reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:=
 reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:>
 reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:>=
@@ -4542,6 +4571,7 @@ reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-con
 reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:array-length
 reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:begin
+reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:cast
 reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:if
 reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:not
@@ -4964,6 +4994,7 @@ reaches-operation	function:stdlib.process_runtime/tl_process_inherit	surface:arr
 reaches-operation	function:stdlib.process_runtime/tl_process_inherit	surface:atomic-load
 reaches-operation	function:stdlib.process_runtime/tl_process_inherit	surface:begin
 reaches-operation	function:stdlib.process_runtime/tl_process_inherit	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/tl_process_inherit	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/tl_process_inherit	surface:cast
 reaches-operation	function:stdlib.process_runtime/tl_process_inherit	surface:if
 reaches-operation	function:stdlib.process_runtime/tl_process_inherit	surface:int->ptr
@@ -5106,6 +5137,7 @@ reaches-operation	function:stdlib.process_runtime/tl_process_wait	surface:atomic
 reaches-operation	function:stdlib.process_runtime/tl_process_wait	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/tl_process_wait	surface:begin
 reaches-operation	function:stdlib.process_runtime/tl_process_wait	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/tl_process_wait	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/tl_process_wait	surface:cast
 reaches-operation	function:stdlib.process_runtime/tl_process_wait	surface:if
 reaches-operation	function:stdlib.process_runtime/tl_process_wait	surface:int->ptr
@@ -5176,29 +5208,37 @@ reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:<
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:<=
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:=
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:>
+reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:__tl_array-data
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:__tl_array-set!
+reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:__tl_make-array
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:array-length
-reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:begin
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:cast
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:if
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:not
+reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:ptr-cast
+reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:ptr-offset
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:string-length
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:string-ref
+reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:while
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:+
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:-
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:<
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:<=
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:>
+reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:__tl_array-data
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:__tl_array-set!
+reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:__tl_make-array
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:array-length
-reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:begin
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:cast
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:if
+reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:ptr-cast
+reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:ptr-offset
+reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:while
 reaches-operation	function:stdlib.process_runtime/windows-arg-encoded-size	surface:+
 reaches-operation	function:stdlib.process_runtime/windows-arg-encoded-size	surface:<
@@ -5229,6 +5269,7 @@ reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:=
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:>
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:__tl_array-data
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:__tl_array-set!
+reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:__tl_make-array
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:array-length
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:array-ref
@@ -5237,6 +5278,7 @@ reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:cast
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:if
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:not
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:ptr-cast
+reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:ptr-offset
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:string-from-bytes
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:string-length
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:string-ref
@@ -5800,6 +5842,9 @@ unsafe-declaration-path	function:stdlib.process_runtime/tl_process_output	presen
 unsafe-declaration-path	function:stdlib.process_runtime/tl_process_start	present
 unsafe-declaration-path	function:stdlib.process_runtime/tl_process_wait	present
 unsafe-declaration-path	function:stdlib.process_runtime/wait-for-bounded-child	present
+unsafe-declaration-path	function:stdlib.process_runtime/windows-append-arg	present
+unsafe-declaration-path	function:stdlib.process_runtime/windows-append-slashes	present
+unsafe-declaration-path	function:stdlib.process_runtime/windows-cmdline	present
 unsafe-declaration-path	value:stdlib.process_runtime/process-runtime-child-registry-authorities	present
 unsafe-declaration-path	value:stdlib.process_runtime/process-runtime-child-registry-capture	present
 unsafe-declaration-path	value:stdlib.process_runtime/process-runtime-child-registry-containment	present
@@ -7958,6 +8003,7 @@ reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surfac
 reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:>
 reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:__tl_array-data
 reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:__tl_array-set!
+reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:__tl_make-array
 reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:array-length
 reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:array-ref
@@ -7981,23 +8027,20 @@ reaches-operation	function:stdlib.process_runtime/byte-at	surface:cast
 reaches-operation	function:stdlib.process_runtime/byte-at	surface:ptr-offset
 reaches-operation	function:stdlib.process_runtime/byte-at	surface:ptr-read
 reaches-operation	function:stdlib.process_runtime/byte-at	surface:unsafe
-reaches-operation	function:stdlib.process_runtime/byte-builder-addr	surface:+
 reaches-operation	function:stdlib.process_runtime/byte-builder-addr	surface:-
 reaches-operation	function:stdlib.process_runtime/byte-builder-addr	surface:<
 reaches-operation	function:stdlib.process_runtime/byte-builder-addr	surface:>
 reaches-operation	function:stdlib.process_runtime/byte-builder-addr	surface:__tl_array-data
-reaches-operation	function:stdlib.process_runtime/byte-builder-addr	surface:__tl_array-set!
 reaches-operation	function:stdlib.process_runtime/byte-builder-addr	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/byte-builder-addr	surface:__tl_make-array
 reaches-operation	function:stdlib.process_runtime/byte-builder-addr	surface:array-length
-reaches-operation	function:stdlib.process_runtime/byte-builder-addr	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/byte-builder-addr	surface:begin
 reaches-operation	function:stdlib.process_runtime/byte-builder-addr	surface:cast
 reaches-operation	function:stdlib.process_runtime/byte-builder-addr	surface:if
 reaches-operation	function:stdlib.process_runtime/byte-builder-addr	surface:ptr->int
 reaches-operation	function:stdlib.process_runtime/byte-builder-addr	surface:ptr-cast
+reaches-operation	function:stdlib.process_runtime/byte-builder-addr	surface:ptr-offset
 reaches-operation	function:stdlib.process_runtime/byte-builder-addr	surface:unsafe
-reaches-operation	function:stdlib.process_runtime/byte-builder-addr	surface:while
 reaches-operation	function:stdlib.process_runtime/capture-bounded?	surface:!=
 reaches-operation	function:stdlib.process_runtime/capture-cap-valid?	surface:<=
 reaches-operation	function:stdlib.process_runtime/capture-cap-valid?	surface:>=
@@ -8151,6 +8194,7 @@ reaches-operation	function:stdlib.process_runtime/env-cstring	surface:=
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:>
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:__tl_array-data
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:__tl_array-set!
+reaches-operation	function:stdlib.process_runtime/env-cstring	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:__tl_make-array
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:array-length
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:array-ref
@@ -8279,6 +8323,7 @@ reaches-operation	function:stdlib.process_runtime/finish-bounded-child-output	su
 reaches-operation	function:stdlib.process_runtime/finish-bounded-child-output	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/finish-bounded-child-output	surface:begin
 reaches-operation	function:stdlib.process_runtime/finish-bounded-child-output	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/finish-bounded-child-output	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/finish-bounded-child-output	surface:cast
 reaches-operation	function:stdlib.process_runtime/finish-bounded-child-output	surface:if
 reaches-operation	function:stdlib.process_runtime/finish-bounded-child-output	surface:neg
@@ -8563,6 +8608,7 @@ reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:/
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:<
+reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:<=
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:>
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:>=
@@ -8571,6 +8617,7 @@ reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:ar
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:array-length
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:begin
+reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:not
@@ -8590,6 +8637,7 @@ reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:/
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:<
+reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:<=
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:>
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:>=
@@ -8598,6 +8646,7 @@ reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:array-length
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:begin
+reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:ptr-cast
@@ -8617,6 +8666,7 @@ reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:/
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:<
+reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:<=
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:>
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:>=
@@ -8625,6 +8675,7 @@ reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:a
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:array-length
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:begin
+reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:not
@@ -8860,6 +8911,7 @@ reaches-operation	function:stdlib.process_runtime/process-runtime-child-authorit
 reaches-operation	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	surface:begin
 reaches-operation	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	surface:break
 reaches-operation	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	surface:cast
 reaches-operation	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	surface:continue
@@ -9016,6 +9068,7 @@ reaches-operation	function:stdlib.process_runtime/process-runtime-finish-contain
 reaches-operation	function:stdlib.process_runtime/process-runtime-finish-contained	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/process-runtime-finish-contained	surface:begin
 reaches-operation	function:stdlib.process_runtime/process-runtime-finish-contained	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/process-runtime-finish-contained	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/process-runtime-finish-contained	surface:break
 reaches-operation	function:stdlib.process_runtime/process-runtime-finish-contained	surface:cast
 reaches-operation	function:stdlib.process_runtime/process-runtime-finish-contained	surface:continue
@@ -9076,6 +9129,7 @@ reaches-operation	function:stdlib.process_runtime/process-runtime-observe-window
 reaches-operation	function:stdlib.process_runtime/process-runtime-observe-window	surface:-
 reaches-operation	function:stdlib.process_runtime/process-runtime-observe-window	surface:/
 reaches-operation	function:stdlib.process_runtime/process-runtime-observe-window	surface:<
+reaches-operation	function:stdlib.process_runtime/process-runtime-observe-window	surface:<=
 reaches-operation	function:stdlib.process_runtime/process-runtime-observe-window	surface:=
 reaches-operation	function:stdlib.process_runtime/process-runtime-observe-window	surface:>
 reaches-operation	function:stdlib.process_runtime/process-runtime-observe-window	surface:>=
@@ -9085,6 +9139,7 @@ reaches-operation	function:stdlib.process_runtime/process-runtime-observe-window
 reaches-operation	function:stdlib.process_runtime/process-runtime-observe-window	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/process-runtime-observe-window	surface:begin
 reaches-operation	function:stdlib.process_runtime/process-runtime-observe-window	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/process-runtime-observe-window	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/process-runtime-observe-window	surface:cast
 reaches-operation	function:stdlib.process_runtime/process-runtime-observe-window	surface:if
 reaches-operation	function:stdlib.process_runtime/process-runtime-observe-window	surface:ptr-cast
@@ -9117,6 +9172,7 @@ reaches-operation	function:stdlib.process_runtime/process-runtime-settle-contain
 reaches-operation	function:stdlib.process_runtime/process-runtime-settle-contained	surface:atomic-load
 reaches-operation	function:stdlib.process_runtime/process-runtime-settle-contained	surface:begin
 reaches-operation	function:stdlib.process_runtime/process-runtime-settle-contained	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/process-runtime-settle-contained	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/process-runtime-settle-contained	surface:break
 reaches-operation	function:stdlib.process_runtime/process-runtime-settle-contained	surface:cast
 reaches-operation	function:stdlib.process_runtime/process-runtime-settle-contained	surface:continue
@@ -9161,6 +9217,7 @@ reaches-operation	function:stdlib.process_runtime/process-runtime-terminate-and-
 reaches-operation	function:stdlib.process_runtime/process-runtime-terminate-and-wait	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/process-runtime-terminate-and-wait	surface:begin
 reaches-operation	function:stdlib.process_runtime/process-runtime-terminate-and-wait	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/process-runtime-terminate-and-wait	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/process-runtime-terminate-and-wait	surface:box
 reaches-operation	function:stdlib.process_runtime/process-runtime-terminate-and-wait	surface:break
 reaches-operation	function:stdlib.process_runtime/process-runtime-terminate-and-wait	surface:cast
@@ -9208,6 +9265,7 @@ reaches-operation	function:stdlib.process_runtime/process-runtime-wait	surface:a
 reaches-operation	function:stdlib.process_runtime/process-runtime-wait	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/process-runtime-wait	surface:begin
 reaches-operation	function:stdlib.process_runtime/process-runtime-wait	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/process-runtime-wait	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/process-runtime-wait	surface:box
 reaches-operation	function:stdlib.process_runtime/process-runtime-wait	surface:break
 reaches-operation	function:stdlib.process_runtime/process-runtime-wait	surface:cast
@@ -9447,6 +9505,7 @@ reaches-operation	function:stdlib.process_runtime/settle-bounded-child	surface:a
 reaches-operation	function:stdlib.process_runtime/settle-bounded-child	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/settle-bounded-child	surface:begin
 reaches-operation	function:stdlib.process_runtime/settle-bounded-child	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/settle-bounded-child	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/settle-bounded-child	surface:break
 reaches-operation	function:stdlib.process_runtime/settle-bounded-child	surface:cast
 reaches-operation	function:stdlib.process_runtime/settle-bounded-child	surface:continue
@@ -9492,6 +9551,7 @@ reaches-operation	function:stdlib.process_runtime/start-contained-command	surfac
 reaches-operation	function:stdlib.process_runtime/start-contained-command	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/start-contained-command	surface:begin
 reaches-operation	function:stdlib.process_runtime/start-contained-command	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/start-contained-command	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/start-contained-command	surface:box
 reaches-operation	function:stdlib.process_runtime/start-contained-command	surface:break
 reaches-operation	function:stdlib.process_runtime/start-contained-command	surface:cast
@@ -9543,6 +9603,7 @@ reaches-operation	function:stdlib.process_runtime/start-harness	surface:atomic-l
 reaches-operation	function:stdlib.process_runtime/start-harness	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/start-harness	surface:begin
 reaches-operation	function:stdlib.process_runtime/start-harness	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/start-harness	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/start-harness	surface:box
 reaches-operation	function:stdlib.process_runtime/start-harness	surface:break
 reaches-operation	function:stdlib.process_runtime/start-harness	surface:cast
@@ -9593,6 +9654,7 @@ reaches-operation	function:stdlib.process_runtime/tl_process_inherit	surface:ato
 reaches-operation	function:stdlib.process_runtime/tl_process_inherit	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/tl_process_inherit	surface:begin
 reaches-operation	function:stdlib.process_runtime/tl_process_inherit	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/tl_process_inherit	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/tl_process_inherit	surface:break
 reaches-operation	function:stdlib.process_runtime/tl_process_inherit	surface:cast
 reaches-operation	function:stdlib.process_runtime/tl_process_inherit	surface:if
@@ -9639,6 +9701,7 @@ reaches-operation	function:stdlib.process_runtime/tl_process_output	surface:atom
 reaches-operation	function:stdlib.process_runtime/tl_process_output	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/tl_process_output	surface:begin
 reaches-operation	function:stdlib.process_runtime/tl_process_output	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/tl_process_output	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/tl_process_output	surface:break
 reaches-operation	function:stdlib.process_runtime/tl_process_output	surface:cast
 reaches-operation	function:stdlib.process_runtime/tl_process_output	surface:if
@@ -9686,6 +9749,7 @@ reaches-operation	function:stdlib.process_runtime/tl_process_start	surface:atomi
 reaches-operation	function:stdlib.process_runtime/tl_process_start	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/tl_process_start	surface:begin
 reaches-operation	function:stdlib.process_runtime/tl_process_start	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/tl_process_start	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/tl_process_start	surface:box
 reaches-operation	function:stdlib.process_runtime/tl_process_start	surface:break
 reaches-operation	function:stdlib.process_runtime/tl_process_start	surface:cast
@@ -9736,6 +9800,7 @@ reaches-operation	function:stdlib.process_runtime/tl_process_wait	surface:atomic
 reaches-operation	function:stdlib.process_runtime/tl_process_wait	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/tl_process_wait	surface:begin
 reaches-operation	function:stdlib.process_runtime/tl_process_wait	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/tl_process_wait	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/tl_process_wait	surface:break
 reaches-operation	function:stdlib.process_runtime/tl_process_wait	surface:cast
 reaches-operation	function:stdlib.process_runtime/tl_process_wait	surface:continue
@@ -9818,29 +9883,37 @@ reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:<
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:<=
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:=
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:>
+reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:__tl_array-data
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:__tl_array-set!
+reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:__tl_make-array
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:array-length
-reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:begin
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:cast
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:if
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:not
+reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:ptr-cast
+reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:ptr-offset
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:string-length
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:string-ref
+reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:while
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:+
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:-
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:<
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:<=
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:>
+reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:__tl_array-data
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:__tl_array-set!
+reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:__tl_make-array
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:array-length
-reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:begin
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:cast
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:if
+reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:ptr-cast
+reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:ptr-offset
+reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:while
 reaches-operation	function:stdlib.process_runtime/windows-arg-encoded-size	surface:+
 reaches-operation	function:stdlib.process_runtime/windows-arg-encoded-size	surface:<
@@ -10004,6 +10077,7 @@ reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:=
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:>
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:__tl_array-data
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:__tl_array-set!
+reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:__tl_make-array
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:array-length
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:array-ref
@@ -10012,6 +10086,7 @@ reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:cast
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:if
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:not
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:ptr-cast
+reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:ptr-offset
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:string-from-bytes
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:string-length
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:string-ref
@@ -10052,7 +10127,9 @@ reaches-operation	function:stdlib.process_runtime/windows-copy-inherited-env	sur
 reaches-operation	function:stdlib.process_runtime/windows-copy-inherited-env	surface:=
 reaches-operation	function:stdlib.process_runtime/windows-copy-inherited-env	surface:>
 reaches-operation	function:stdlib.process_runtime/windows-copy-inherited-env	surface:>=
+reaches-operation	function:stdlib.process_runtime/windows-copy-inherited-env	surface:__tl_array-data
 reaches-operation	function:stdlib.process_runtime/windows-copy-inherited-env	surface:__tl_array-set!
+reaches-operation	function:stdlib.process_runtime/windows-copy-inherited-env	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/windows-copy-inherited-env	surface:__tl_make-array
 reaches-operation	function:stdlib.process_runtime/windows-copy-inherited-env	surface:__tl_string_length
 reaches-operation	function:stdlib.process_runtime/windows-copy-inherited-env	surface:array-length
@@ -10064,6 +10141,7 @@ reaches-operation	function:stdlib.process_runtime/windows-copy-inherited-env	sur
 reaches-operation	function:stdlib.process_runtime/windows-copy-inherited-env	surface:int->ptr
 reaches-operation	function:stdlib.process_runtime/windows-copy-inherited-env	surface:not
 reaches-operation	function:stdlib.process_runtime/windows-copy-inherited-env	surface:ptr->int
+reaches-operation	function:stdlib.process_runtime/windows-copy-inherited-env	surface:ptr-cast
 reaches-operation	function:stdlib.process_runtime/windows-copy-inherited-env	surface:ptr-offset
 reaches-operation	function:stdlib.process_runtime/windows-copy-inherited-env	surface:ptr-read
 reaches-operation	function:stdlib.process_runtime/windows-copy-inherited-env	surface:return
@@ -10177,6 +10255,7 @@ reaches-operation	function:stdlib.process_runtime/windows-failure-error	surface:
 reaches-operation	function:stdlib.process_runtime/windows-failure-error	surface:-
 reaches-operation	function:stdlib.process_runtime/windows-failure-error	surface:/
 reaches-operation	function:stdlib.process_runtime/windows-failure-error	surface:<
+reaches-operation	function:stdlib.process_runtime/windows-failure-error	surface:<=
 reaches-operation	function:stdlib.process_runtime/windows-failure-error	surface:=
 reaches-operation	function:stdlib.process_runtime/windows-failure-error	surface:>
 reaches-operation	function:stdlib.process_runtime/windows-failure-error	surface:>=
@@ -10185,6 +10264,7 @@ reaches-operation	function:stdlib.process_runtime/windows-failure-error	surface:
 reaches-operation	function:stdlib.process_runtime/windows-failure-error	surface:array-length
 reaches-operation	function:stdlib.process_runtime/windows-failure-error	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/windows-failure-error	surface:begin
+reaches-operation	function:stdlib.process_runtime/windows-failure-error	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/windows-failure-error	surface:cast
 reaches-operation	function:stdlib.process_runtime/windows-failure-error	surface:if
 reaches-operation	function:stdlib.process_runtime/windows-failure-error	surface:ptr-cast
@@ -10217,6 +10297,7 @@ reaches-operation	function:stdlib.process_runtime/windows-finalize-contained	sur
 reaches-operation	function:stdlib.process_runtime/windows-finalize-contained	surface:atomic-load
 reaches-operation	function:stdlib.process_runtime/windows-finalize-contained	surface:begin
 reaches-operation	function:stdlib.process_runtime/windows-finalize-contained	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/windows-finalize-contained	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/windows-finalize-contained	surface:break
 reaches-operation	function:stdlib.process_runtime/windows-finalize-contained	surface:cast
 reaches-operation	function:stdlib.process_runtime/windows-finalize-contained	surface:continue
@@ -10259,6 +10340,7 @@ reaches-operation	function:stdlib.process_runtime/windows-finish	surface:atomic-
 reaches-operation	function:stdlib.process_runtime/windows-finish	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/windows-finish	surface:begin
 reaches-operation	function:stdlib.process_runtime/windows-finish	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/windows-finish	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/windows-finish	surface:cast
 reaches-operation	function:stdlib.process_runtime/windows-finish	surface:if
 reaches-operation	function:stdlib.process_runtime/windows-finish	surface:make-array
@@ -10297,6 +10379,7 @@ reaches-operation	function:stdlib.process_runtime/windows-finish-child	surface:a
 reaches-operation	function:stdlib.process_runtime/windows-finish-child	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/windows-finish-child	surface:begin
 reaches-operation	function:stdlib.process_runtime/windows-finish-child	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/windows-finish-child	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/windows-finish-child	surface:cast
 reaches-operation	function:stdlib.process_runtime/windows-finish-child	surface:if
 reaches-operation	function:stdlib.process_runtime/windows-finish-child	surface:int->ptr
@@ -10409,6 +10492,7 @@ reaches-operation	function:stdlib.process_runtime/windows-make-temp-file	surface
 reaches-operation	function:stdlib.process_runtime/windows-make-temp-file	surface:-
 reaches-operation	function:stdlib.process_runtime/windows-make-temp-file	surface:/
 reaches-operation	function:stdlib.process_runtime/windows-make-temp-file	surface:<
+reaches-operation	function:stdlib.process_runtime/windows-make-temp-file	surface:<=
 reaches-operation	function:stdlib.process_runtime/windows-make-temp-file	surface:=
 reaches-operation	function:stdlib.process_runtime/windows-make-temp-file	surface:>
 reaches-operation	function:stdlib.process_runtime/windows-make-temp-file	surface:>=
@@ -10420,6 +10504,7 @@ reaches-operation	function:stdlib.process_runtime/windows-make-temp-file	surface
 reaches-operation	function:stdlib.process_runtime/windows-make-temp-file	surface:atomic-fetch-add!
 reaches-operation	function:stdlib.process_runtime/windows-make-temp-file	surface:begin
 reaches-operation	function:stdlib.process_runtime/windows-make-temp-file	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/windows-make-temp-file	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/windows-make-temp-file	surface:cast
 reaches-operation	function:stdlib.process_runtime/windows-make-temp-file	surface:if
 reaches-operation	function:stdlib.process_runtime/windows-make-temp-file	surface:make-array
@@ -10443,6 +10528,7 @@ reaches-operation	function:stdlib.process_runtime/windows-observe-child	surface:
 reaches-operation	function:stdlib.process_runtime/windows-observe-child	surface:-
 reaches-operation	function:stdlib.process_runtime/windows-observe-child	surface:/
 reaches-operation	function:stdlib.process_runtime/windows-observe-child	surface:<
+reaches-operation	function:stdlib.process_runtime/windows-observe-child	surface:<=
 reaches-operation	function:stdlib.process_runtime/windows-observe-child	surface:=
 reaches-operation	function:stdlib.process_runtime/windows-observe-child	surface:>
 reaches-operation	function:stdlib.process_runtime/windows-observe-child	surface:>=
@@ -10452,6 +10538,7 @@ reaches-operation	function:stdlib.process_runtime/windows-observe-child	surface:
 reaches-operation	function:stdlib.process_runtime/windows-observe-child	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/windows-observe-child	surface:begin
 reaches-operation	function:stdlib.process_runtime/windows-observe-child	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/windows-observe-child	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/windows-observe-child	surface:cast
 reaches-operation	function:stdlib.process_runtime/windows-observe-child	surface:if
 reaches-operation	function:stdlib.process_runtime/windows-observe-child	surface:ptr-cast
@@ -10479,6 +10566,7 @@ reaches-operation	function:stdlib.process_runtime/windows-prepare-stdio	surface:
 reaches-operation	function:stdlib.process_runtime/windows-prepare-stdio	surface:-
 reaches-operation	function:stdlib.process_runtime/windows-prepare-stdio	surface:/
 reaches-operation	function:stdlib.process_runtime/windows-prepare-stdio	surface:<
+reaches-operation	function:stdlib.process_runtime/windows-prepare-stdio	surface:<=
 reaches-operation	function:stdlib.process_runtime/windows-prepare-stdio	surface:=
 reaches-operation	function:stdlib.process_runtime/windows-prepare-stdio	surface:>
 reaches-operation	function:stdlib.process_runtime/windows-prepare-stdio	surface:>=
@@ -10491,6 +10579,7 @@ reaches-operation	function:stdlib.process_runtime/windows-prepare-stdio	surface:
 reaches-operation	function:stdlib.process_runtime/windows-prepare-stdio	surface:atomic-fetch-add!
 reaches-operation	function:stdlib.process_runtime/windows-prepare-stdio	surface:begin
 reaches-operation	function:stdlib.process_runtime/windows-prepare-stdio	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/windows-prepare-stdio	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/windows-prepare-stdio	surface:cast
 reaches-operation	function:stdlib.process_runtime/windows-prepare-stdio	surface:if
 reaches-operation	function:stdlib.process_runtime/windows-prepare-stdio	surface:make-array
@@ -10516,15 +10605,17 @@ reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:<
 reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:<=
 reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:=
 reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:>
+reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:__tl_array-data
 reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:__tl_array-set!
+reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:__tl_make-array
 reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:array-length
-reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:begin
 reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:cast
 reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:if
 reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:int->ptr
 reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:not
+reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:ptr-cast
 reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:ptr-offset
 reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:ptr-read
 reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:unsafe
@@ -10551,6 +10642,7 @@ reaches-operation	function:stdlib.process_runtime/windows-read-and-close	surface
 reaches-operation	function:stdlib.process_runtime/windows-read-and-close	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/windows-read-and-close	surface:begin
 reaches-operation	function:stdlib.process_runtime/windows-read-and-close	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/windows-read-and-close	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/windows-read-and-close	surface:cast
 reaches-operation	function:stdlib.process_runtime/windows-read-and-close	surface:if
 reaches-operation	function:stdlib.process_runtime/windows-read-and-close	surface:neg
@@ -10617,6 +10709,7 @@ reaches-operation	function:stdlib.process_runtime/windows-read-settled-contained
 reaches-operation	function:stdlib.process_runtime/windows-read-settled-contained	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/windows-read-settled-contained	surface:begin
 reaches-operation	function:stdlib.process_runtime/windows-read-settled-contained	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/windows-read-settled-contained	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/windows-read-settled-contained	surface:cast
 reaches-operation	function:stdlib.process_runtime/windows-read-settled-contained	surface:if
 reaches-operation	function:stdlib.process_runtime/windows-read-settled-contained	surface:neg
@@ -10638,6 +10731,7 @@ reaches-operation	function:stdlib.process_runtime/windows-release-contained	surf
 reaches-operation	function:stdlib.process_runtime/windows-release-contained	surface:-
 reaches-operation	function:stdlib.process_runtime/windows-release-contained	surface:/
 reaches-operation	function:stdlib.process_runtime/windows-release-contained	surface:<
+reaches-operation	function:stdlib.process_runtime/windows-release-contained	surface:<=
 reaches-operation	function:stdlib.process_runtime/windows-release-contained	surface:=
 reaches-operation	function:stdlib.process_runtime/windows-release-contained	surface:>
 reaches-operation	function:stdlib.process_runtime/windows-release-contained	surface:>=
@@ -10650,6 +10744,7 @@ reaches-operation	function:stdlib.process_runtime/windows-release-contained	surf
 reaches-operation	function:stdlib.process_runtime/windows-release-contained	surface:atomic-load
 reaches-operation	function:stdlib.process_runtime/windows-release-contained	surface:begin
 reaches-operation	function:stdlib.process_runtime/windows-release-contained	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/windows-release-contained	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/windows-release-contained	surface:cast
 reaches-operation	function:stdlib.process_runtime/windows-release-contained	surface:if
 reaches-operation	function:stdlib.process_runtime/windows-release-contained	surface:int->ptr
@@ -10705,6 +10800,7 @@ reaches-operation	function:stdlib.process_runtime/windows-run	surface:atomic-loa
 reaches-operation	function:stdlib.process_runtime/windows-run	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/windows-run	surface:begin
 reaches-operation	function:stdlib.process_runtime/windows-run	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/windows-run	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/windows-run	surface:break
 reaches-operation	function:stdlib.process_runtime/windows-run	surface:cast
 reaches-operation	function:stdlib.process_runtime/windows-run	surface:if
@@ -10771,6 +10867,7 @@ reaches-operation	function:stdlib.process_runtime/windows-settle-contained	surfa
 reaches-operation	function:stdlib.process_runtime/windows-settle-contained	surface:atomic-load
 reaches-operation	function:stdlib.process_runtime/windows-settle-contained	surface:begin
 reaches-operation	function:stdlib.process_runtime/windows-settle-contained	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/windows-settle-contained	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/windows-settle-contained	surface:break
 reaches-operation	function:stdlib.process_runtime/windows-settle-contained	surface:cast
 reaches-operation	function:stdlib.process_runtime/windows-settle-contained	surface:continue
@@ -10815,6 +10912,7 @@ reaches-operation	function:stdlib.process_runtime/windows-spawn	surface:atomic-l
 reaches-operation	function:stdlib.process_runtime/windows-spawn	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/windows-spawn	surface:begin
 reaches-operation	function:stdlib.process_runtime/windows-spawn	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/windows-spawn	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/windows-spawn	surface:break
 reaches-operation	function:stdlib.process_runtime/windows-spawn	surface:cast
 reaches-operation	function:stdlib.process_runtime/windows-spawn	surface:if
@@ -10860,6 +10958,7 @@ reaches-operation	function:stdlib.process_runtime/windows-spawn-contained	surfac
 reaches-operation	function:stdlib.process_runtime/windows-spawn-contained	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/windows-spawn-contained	surface:begin
 reaches-operation	function:stdlib.process_runtime/windows-spawn-contained	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/windows-spawn-contained	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/windows-spawn-contained	surface:break
 reaches-operation	function:stdlib.process_runtime/windows-spawn-contained	surface:cast
 reaches-operation	function:stdlib.process_runtime/windows-spawn-contained	surface:if
@@ -10906,6 +11005,7 @@ reaches-operation	function:stdlib.process_runtime/windows-start	surface:atomic-l
 reaches-operation	function:stdlib.process_runtime/windows-start	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/windows-start	surface:begin
 reaches-operation	function:stdlib.process_runtime/windows-start	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/windows-start	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/windows-start	surface:box
 reaches-operation	function:stdlib.process_runtime/windows-start	surface:break
 reaches-operation	function:stdlib.process_runtime/windows-start	surface:cast
@@ -10957,6 +11057,7 @@ reaches-operation	function:stdlib.process_runtime/windows-start-reserved	surface
 reaches-operation	function:stdlib.process_runtime/windows-start-reserved	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/windows-start-reserved	surface:begin
 reaches-operation	function:stdlib.process_runtime/windows-start-reserved	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/windows-start-reserved	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/windows-start-reserved	surface:box
 reaches-operation	function:stdlib.process_runtime/windows-start-reserved	surface:break
 reaches-operation	function:stdlib.process_runtime/windows-start-reserved	surface:cast
@@ -11069,6 +11170,7 @@ reaches-operation	function:stdlib.process_runtime/windows-wait-child	surface:ato
 reaches-operation	function:stdlib.process_runtime/windows-wait-child	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/windows-wait-child	surface:begin
 reaches-operation	function:stdlib.process_runtime/windows-wait-child	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/windows-wait-child	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/windows-wait-child	surface:break
 reaches-operation	function:stdlib.process_runtime/windows-wait-child	surface:cast
 reaches-operation	function:stdlib.process_runtime/windows-wait-child	surface:continue
@@ -11611,6 +11713,7 @@ unsafe-declaration-path	function:stdlib.process_runtime/args-cons	present
 unsafe-declaration-path	function:stdlib.process_runtime/bind-child-capture-limits	present
 unsafe-declaration-path	function:stdlib.process_runtime/build-override-cstrings	present
 unsafe-declaration-path	function:stdlib.process_runtime/byte-at	present
+unsafe-declaration-path	function:stdlib.process_runtime/byte-builder-addr	present
 unsafe-declaration-path	function:stdlib.process_runtime/capture-read-chunk	present
 unsafe-declaration-path	function:stdlib.process_runtime/capture-read-exact	present
 unsafe-declaration-path	function:stdlib.process_runtime/capture-seek	present
@@ -11713,6 +11816,8 @@ unsafe-declaration-path	function:stdlib.process_runtime/tl_process_start	present
 unsafe-declaration-path	function:stdlib.process_runtime/tl_process_wait	present
 unsafe-declaration-path	function:stdlib.process_runtime/wait-for-bounded-child	present
 unsafe-declaration-path	function:stdlib.process_runtime/windows-abort-child	present
+unsafe-declaration-path	function:stdlib.process_runtime/windows-append-arg	present
+unsafe-declaration-path	function:stdlib.process_runtime/windows-append-slashes	present
 unsafe-declaration-path	function:stdlib.process_runtime/windows-build-exact-env	present
 unsafe-declaration-path	function:stdlib.process_runtime/windows-build-policy-env	present
 unsafe-declaration-path	function:stdlib.process_runtime/windows-capture-writer	present
@@ -11721,6 +11826,7 @@ unsafe-declaration-path	function:stdlib.process_runtime/windows-close-captures	p
 unsafe-declaration-path	function:stdlib.process_runtime/windows-close-job-member	present
 unsafe-declaration-path	function:stdlib.process_runtime/windows-close-owned	present
 unsafe-declaration-path	function:stdlib.process_runtime/windows-close-spawn	present
+unsafe-declaration-path	function:stdlib.process_runtime/windows-cmdline	present
 unsafe-declaration-path	function:stdlib.process_runtime/windows-copy-inherited-env	present
 unsafe-declaration-path	function:stdlib.process_runtime/windows-create	present
 unsafe-declaration-path	function:stdlib.process_runtime/windows-drain-job	present

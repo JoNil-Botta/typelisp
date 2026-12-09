@@ -38,7 +38,8 @@ fail() {
 
 # case|exports
 CASES='basic|fh_add fh_widen fh_mix fh_vec_dot fh_rec_fill fh_is_positive fh_counter_bump fh_answer fh_spill
-opaque|fo_session_init fo_session_hit fo_session_id'
+opaque|fo_session_init fo_session_hit fo_session_id
+byvalue|fb_bool_xor fb_bool_count fb_vec3_scale fb_int_float_step fb_rgb_invert fb_rgb_bright fb_big_shift fb_big_sum fb_mixed_swap fb_segment_flip fb_tagged_bump fb_spill'
 
 while IFS='|' read -r case exports; do
     [ -n "$case" ] || continue
@@ -91,7 +92,7 @@ if grep -q 'struct Session {' "benchmarks/ffi_header_opaque/ffi_header_opaque.h"
 fi
 
 if command -v cc > /dev/null 2>&1; then
-    for case in basic opaque; do
+    for case in basic opaque byvalue; do
         if ! cc -std=c11 -Wall -Wextra -Werror -pedantic \
             -c "benchmarks/ffi_header_$case/baseline.c" -o "$WORK/$case.driver.o" \
             > "$WORK/$case.cc.log" 2>&1; then
@@ -105,7 +106,7 @@ else
 fi
 
 if command -v c++ > /dev/null 2>&1; then
-    for case in basic opaque; do
+    for case in basic opaque byvalue; do
         printf '#include "ffi_header_%s.h"\nint main() { return 0; }\n' "$case" > "$WORK/$case.cpp"
         if ! c++ -std=c++11 -Wall -Wextra -Werror -pedantic -I "benchmarks/ffi_header_$case" \
             -fsyntax-only "$WORK/$case.cpp" > "$WORK/$case.cxx.log" 2>&1; then

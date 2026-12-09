@@ -1,0 +1,2 @@
+path	required	advisory	reason
+scripts/check-stdlib-proof-ledger-main.sh	stdlib-proof-ledger	-	Push-to-main ledger freshness wrapper around the stdlib-proof-ledger gate.

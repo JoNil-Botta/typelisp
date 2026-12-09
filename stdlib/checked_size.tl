@@ -37,3 +37,9 @@
       too-large)
       (size-abort "size: arithmetic overflow\n")
       count)))
+
+;: Abort for a size sum that wrapped. Out of line and cold so a caller's single
+;: sign test leaves its hot path small enough to inline.
+(define (overflow)
+  (:cold) : never
+  (size-abort "size: arithmetic overflow\n"))

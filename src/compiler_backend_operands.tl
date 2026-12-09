@@ -4815,7 +4815,7 @@
         commit
         exclude
         exclude-n
-        (compiler-backend-scavenge-exclude-mask (& exclude) exclude-n)
+        (compiler-backend-scavenge-exclude-mask exclude exclude-n)
         occupied-mask
         narrow-mask
         (be_state.compiler-backend-function-scratch-i64

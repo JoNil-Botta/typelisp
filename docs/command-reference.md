@@ -31,6 +31,7 @@ Commands:
     typelisp run            Compile, link, and run a source file or package
     typelisp test           Run or check inline tests
     typelisp toolchain      Discover an installed toolchain for explicit import
+    typelisp tree           Show the package's declared and active dependencies
     typelisp help           Look up command, language, and diagnostic topics
     typelisp completions    Generate completion scripts for interactive shells
     typelisp reference      Generate the command reference or man page
@@ -665,6 +666,26 @@ Options:
     --driver <path>                Absolute path of the driver to probe
     --dialect <gcc|clang>          Declared driver command-line dialect
     --scratch <dir>                Existing absolute directory to hold the private probe directory
+```
+
+## typelisp tree
+
+```text
+Usage:
+    typelisp tree [--manifest-path <typelisp.pkg>] [--target <target>] [--dependency-context normal|test] [--invert <selector>|--duplicates]
+
+Summary:
+    List the root package's direct dependencies in manifest order: alias,
+    package, source, exact locked commit, and whether each is active, omitted
+    (with the reason), or unresolved. Reads the manifest, typelisp.lock, and the
+    package cache only; nothing is fetched, written, built, or run.
+
+Options:
+    --manifest-path <file>         Defaults to nearest typelisp.pkg upward
+    --target <target>              linux-x86_64 or windows-x86_64 (default host)
+    --dependency-context <normal|test>  Dependency context (default test)
+    --invert <selector>            Show the edges that reach one dependency, by alias or package name
+    --duplicates                   Show only sources shared by aliases and names with several sources
 ```
 
 ## typelisp help

@@ -467,3 +467,35 @@
           (ci.intern-composite-pair-id left 7002)
           (ci.intern-composite-pair-id left 7002)))
       (io.panic "child structural release disturbed the parent table"))))
+
+;; A user dotted import makes the child session create its dotted-path cache
+;; owner; the scope's release retires it with the session (#8529).
+(test
+  package-runtime-release-destroys-child-cache-owners
+  (load.compiler-load-test-mkdir "target/exp")
+  (load.compiler-load-test-mkdir "target/exp/package-runtime-lifetime")
+  (load.compiler-load-test-mkdir "target/exp/package-runtime-lifetime/dotted")
+  (load_tests.compiler-load-write-file-text
+    "target/exp/package-runtime-lifetime/dotted/inner.tl"
+    "(module dotted.inner) (define value : i64 42)")
+  (load_tests.compiler-load-write-file-text
+    "target/exp/package-runtime-lifetime/dotted_main.tl"
+    "(import dotted.inner as inner) (define (main) : i64 inner.value)")
+  (unless
+    (string.eq
+      (runtime-owner-load-message
+        "target/exp/package-runtime-lifetime/dotted_main.tl")
+      "loaded")
+    (io.panic "dotted package import must load"))
+  (let
+    [owners : i64 load.compiler-load-test-live-cache-owners]
+    (for [index (iterator.range 0 3)]
+      (unless
+        (string.eq
+          (runtime-owner-load-message
+            "target/exp/package-runtime-lifetime/dotted_main.tl")
+          "loaded")
+        (io.panic "dotted package import must load")))
+    (unless
+      (= owners load.compiler-load-test-live-cache-owners)
+      (io.panic "package runtime release retained child cache owners"))))

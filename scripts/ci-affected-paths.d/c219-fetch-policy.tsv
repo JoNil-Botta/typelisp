@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/public-package-policy.cases	ci-affected-selector-self-test,stage2-public-tool-cli-transcripts-2	@corpus	Package policy (--locked, --offline, --frozen, --update-lock) and fetch transcript.

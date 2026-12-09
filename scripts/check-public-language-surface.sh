@@ -26,6 +26,14 @@ fi
 "$inspect" --check-scan-order
 "$inspect" > "$work/repeated.tsv"
 cmp "$work/derived.tsv" "$work/repeated.tsv"
+# A dynamic site is covered by recognized sites or by nothing (`-`).
+awk -F '\t' -v OFS='\t' 'NR == 2 { $2 = "prelude /unsafe" } { print }' \
+    "$tool/dynamic-sites.tsv" > "$work/dynamic-sites.tsv"
+if "$inspect" --dynamic-sites "$work/dynamic-sites.tsv" > "$work/dynamic.log" 2>&1; then
+    echo "accepted an unknown dynamic covering site" >&2
+    exit 1
+fi
+grep -F "unknown covering site prelude /unsafe for " "$work/dynamic.log" >/dev/null || { cat "$work/dynamic.log" >&2; exit 1; }
 "$COMPILER" build "$tool/check.tl" --stdlib-root stdlib -o "$check" >&2
 
 # CI uses a depth-two checkout of the synthetic PR merge, or of a pushed
@@ -211,9 +219,25 @@ sample_availability=parse
 sample_source=unavailable
 fixture
 cp "$work/review.tsv" "$work/previous.tsv"
+for exposed in reachable conditional; do
+    sample_source=$exposed
+    fixture
+    expect_rejection 'ordinary source exposure grows for a compiler-private identity at builtin/fixed'
+done
+sample_source=unassessed
+fixture
+cp "$work/review.tsv" "$work/previous.tsv"
+sample_source=conditional
+fixture
+expect_rejection 'ordinary source exposure grows for a compiler-private identity at builtin/fixed'
+sample_source=unavailable
+fixture
+cp "$work/review.tsv" "$work/previous.tsv"
+sample_class=stdlib
 sample_source=reachable
 fixture
-expect_rejection 'ordinary source newly resolves a compiler-private identity at builtin/fixed'
+expect_rejection 'compiler-private identity reclassified'
+sample_class=compiler-private
 sample_source=unavailable
 sample_safety=unassessed
 fixture
@@ -226,7 +250,9 @@ sample_issue='#11189'
 fixture
 cp "$work/review.tsv" "$work/previous.tsv"
 "$check" "$work/sample.tsv" "$work/review.tsv" "$work/previous.tsv"
-sample_issue='#7069'
-fixture
-expect_rejection 'transition needs its own removal issue'
+for inventory in '#7069' '#07069'; do
+    sample_issue=$inventory
+    fixture
+    expect_rejection 'transition needs its own removal issue'
+done
 echo "public-language-surface: deterministic registry, policy and admission checks passed"

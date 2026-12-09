@@ -417,11 +417,32 @@
       (and (= (strings.len (& facts)) 9) (= (strings.len (& dynamic)) 2))
       (io.panic "owner filter recognized another function"))))
 
-(define (check-dynamic-sites! [dynamic : (&mut strings.Vec)]) : unit
+(define (covering-site? [facts : (& strings.Vec)] [prefix : (& str)]) : bool
+  (for [i (iterator.range 0 (strings.len facts))]
+    (let
+      [fact : String (strings.get facts i "")]
+      [site : String
+        (string.substring
+          fact
+          (+ (string.index-of-byte fact 0 9) 1)
+          (- (string.string-length fact) (+ (string.index-of-byte fact 0 9) 1)))]
+      (when
+        (or
+          (string.eq site prefix)
+          (string.is-string-prefix-at
+            (& site)
+            (cat.str-cat (string.copy prefix) "/")
+            0))
+        (return true))))
+  false)
+
+(define (check-dynamic-sites!
+  [dynamic : (&mut strings.Vec)]
+  [facts : (& strings.Vec)]
+  [path : String]) : unit
   ;; Computed recognition arguments cannot be inventoried by spelling. Each
   ;; enclosing function needs a reviewed entry naming the covering sites.
   (let
-    [path : String "tools/public-language-surface/dynamic-sites.tsv"]
     [lines
       (env.path-split-with-separator-vec
         (& (byte_buf.to-string (io.read-file (string.copy (& path)))))
@@ -435,7 +456,26 @@
         [line : String (strings.get (& lines) i "")]
         (unless
           (string.eq line "")
-          (strings.push-ref! (&mut reviewed) (fact-key (& line))))))
+          (let
+            [cells (env.path-split-with-separator-vec (& line) "\t")]
+            [covered : String (strings.get (& cells) 1 "")]
+            [prefixes (env.path-split-with-separator-vec (& covered) ",")]
+            (unless
+              (string.eq covered "-")
+              (for [j (iterator.range 0 (strings.len (& prefixes)))]
+                (let
+                  [prefix : String (strings.get (& prefixes) j "")]
+                  (unless
+                    (covering-site? facts (& prefix))
+                    (io.panic
+                      (cat.str-cat
+                        "unknown covering site "
+                        prefix
+                        " for "
+                        (strings.get (& cells) 0 "")
+                        " in "
+                        path))))))
+            (strings.push-ref! (&mut reviewed) (fact-key (& line)))))))
     (for [i (iterator.range 0 (strings.len dynamic))]
       (let
         [site : String (strings.get dynamic i "")]
@@ -516,7 +556,6 @@
       "lsp/hover/"
       "lsp-builtin-hover")
     (ordered.sort! (&mut dynamic) sort.string-less?)
-    (check-dynamic-sites! (&mut dynamic))
     (call-facts! (&mut facts))
     (completion-facts! (&mut facts) (lsp.lsp-completion-keywords) "lsp/keyword")
     (completion-facts! (&mut facts) (lsp.lsp-completion-builtins) "lsp/builtin")
@@ -547,6 +586,12 @@
             platform
             (& extra)))))
     (ordered.sort! (&mut facts) sort.string-less?)
+    (check-dynamic-sites!
+      (&mut dynamic)
+      (& facts)
+      (if (and (= (io.arg-count) 3) (string.eq (io.arg 1) "--dynamic-sites"))
+        (io.arg 2)
+        "tools/public-language-surface/dynamic-sites.tsv"))
     (for [i (iterator.range 0 (strings.len (& facts)))]
       (let
         [fact : String (strings.get (& facts) i "")]

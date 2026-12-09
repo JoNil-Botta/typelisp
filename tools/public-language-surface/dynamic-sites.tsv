@@ -8,4 +8,4 @@ typechecker/unsafe-context/tc-builtin-start	builtin/unsafe-call	The atomic and v
 typechecker/unsafe-context/tc-infer-selected-pointer-unary	parser/dispatch	Chooses among the literal spellings ptr-cast, ptr->int and int->ptr, each an unsafe row. ptr-null? is admitted without unsafe.
 typechecker/unsafe-context/tc-program-entry-ptr-type	typechecker/process-entry	Called only with program-argv or program-envp, both unsafe rows.
 typechecker/unsafe-context/tc-sealed-handle-require-unsafe	-	Guards construction and access on foreign sealed handle types. The type name belongs to the user, not to a compiler spelling.
-typechecker/unsafe-context/tc-unsafe-callable-use	prelude /unsafe	Guards calls to callables declared unsafe. Their spellings are user or prelude declarations.
+typechecker/unsafe-context/tc-unsafe-callable-use	stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/linux-x86_64+cfg/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64+cfg/unsafe	Guards calls to callables declared unsafe. Their spellings are user or prelude declarations.

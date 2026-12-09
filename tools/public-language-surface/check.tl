@@ -58,6 +58,20 @@
       (unless (and (>= c 48) (<= c 57)) (return false))))
   true)
 
+(define (inventory-issue? [issue : (& str)]) : bool
+  (match (string.parse-i64
+    (& (string.substring issue 1 (- (string.string-length issue) 1))))
+    [(string.ResultParseI64.OkParseI64 value) (= value 7069)]
+    [(string.ResultParseI64.ErrParseI64 _) false]))
+
+;; Ordinary-source exposure only grows along this order. An unassessed row has
+;; no reviewed exposure, so any assessment above unavailable is new.
+(define (exposure [source : (& str)]) : i64
+  (cond
+    [(string.eq source "reachable") 2]
+    [(string.eq source "conditional") 1]
+    [else 0]))
+
 (define (repository-file? [path : (& str)]) : bool
   (and
     (> (string.string-length path) 0)
@@ -267,16 +281,23 @@
         (not initial?)
         (string.eq class "compiler-private")
         (not (string.eq (field cells 3) "private-fallback"))
-        (string.eq source "reachable")
-        (not
-          (and
-            (string.eq previous-class "compiler-private")
-            (string.eq (field previous 6) "reachable"))))
+        (>
+          (exposure (& source))
+          (if (string.eq previous-class "compiler-private")
+            (exposure (& (field previous 6)))
+            0)))
       (fail
         (& id)
         (cat.str-cat
-          "ordinary source newly resolves a compiler-private identity at "
+          "ordinary source exposure grows for a compiler-private identity at "
           sites)))
+    ;; Leaving compiler-private is a language decision, never a relabel.
+    (when
+      (and
+        (not initial?)
+        (string.eq previous-class "compiler-private")
+        (not (one-of? (& class) "|compiler-private|public|")))
+      (fail (& id) "compiler-private identity reclassified"))
     ;; New rows are assessed when they land, and assessments do not regress.
     (unless
       initial?
@@ -304,7 +325,7 @@
         (or initial? (string.eq previous-class "transitional"))
         (fail (& id) "transitional budget cannot grow"))
       (when
-        (string.eq issue "#7069")
+        (inventory-issue? (& issue))
         (fail
           (& id)
           "transition needs its own removal issue, not the #7069 inventory")))

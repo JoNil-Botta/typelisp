@@ -1,6 +1,5 @@
 ;; inspect_cli_core.tl - Public tlci inspection command.
 (import stdlib.iterator)
-(import compiler_owned_view as owned_view)
 (import stdlib.byte_buf)
 (import stdlib.io)
 (import stdlib.string)
@@ -164,7 +163,7 @@
       (tlci-inspect-spmd-callables metadata.spmd-callables))
     ""))
 
-(define (tlci-inspect-source-binding [rodata : (__tl_dyn-array u8)])
+(define (tlci-inspect-source-binding [rodata : (& rodata (__tl_dyn-array u8))])
   (:cold) : String
   (match (tlci_core.tlci-package-source-binding-read rodata)
     [(Bound digest)
@@ -200,13 +199,7 @@
   (match (tlci_core.tlci-aux-find rodata kind)
     [(Missing) (str_cat.str-cat name ": missing\n")]
     [(Err message)
-      (str_cat.str-cat
-        (owned_view.compiler-owned-shared-view name)
-        ": malformed\n"
-        name
-        "-error: "
-        message
-        "\n")]
+      (str_cat.str-cat (& name) ": malformed\n" name "-error: " message "\n")]
     [(Ok schema payload)
       (str_cat.str-cat
         name
@@ -243,8 +236,7 @@
   [image : tlci_core.TlciImage])
   (:cold) : String
   (let
-    [metadata : tlci_core.TlciMetadata
-      (owned_view.compiler-owned-shared-view image.metadata)]
+    [metadata : (& image tlci_core.TlciMetadata) (& image.metadata)]
     [host-platform : i64 image.host-platform]
     [sections : String (tlci-inspect-section-lines (& bytes) (& image))]
     (str_cat.str-cat
@@ -267,10 +259,9 @@
       (string.int->string image.callback-abi-version)
       "\n"
       "producer-compiler-identity: "
-      (owned_view.compiler-owned-shared-view image.compiler-build-hash)
+      (& image.compiler-build-hash)
       "\n"
-      (tlci-inspect-source-binding
-        (owned_view.compiler-owned-shared-view image.rodata))
+      (tlci-inspect-source-binding (& image.rodata))
       (tlci-inspect-surface image.rodata image.compiler-build-hash)
       "content-hash: "
       (string.int->string
@@ -281,13 +272,13 @@
         (tlci_core.tlci-read-u64 bytes tlci_core.tlci-file-size-field-offset))
       "\n"
       "metadata-version: "
-      (owned_view.compiler-owned-shared-view metadata.version)
+      (& metadata.version)
       "\n"
       "package-name: "
-      (owned_view.compiler-owned-shared-view metadata.package-name)
+      (& metadata.package-name)
       "\n"
       "package-version: "
-      (owned_view.compiler-owned-shared-view metadata.package-version)
+      (& metadata.package-version)
       "\n"
       (tlci-inspect-spmd-section metadata)
       "sections:\n"

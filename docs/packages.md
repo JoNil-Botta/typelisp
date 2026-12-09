@@ -170,8 +170,22 @@ setting on each node. `--debug` enables debug info.
 Cfgs and stdlib roots are additive. The compiler keeps the first occurrence
 in CLI, target-specific, then package-wide order. Relative manifest paths
 resolve from the declaring manifest directory. Relative CLI paths resolve from
-the invocation directory. For stdlib lookup, local files precede configured
-roots, then the existing `TYPELISP_STDLIB_ROOT` and embedded fallbacks apply.
+the invocation directory.
+
+A `stdlib.<name>` import resolves to one source for the whole load, whatever
+the importer and the import order. The order is the local stdlib tree, then
+the configured roots, then `TYPELISP_STDLIB_ROOT`, then the embedded stdlib.
+The local tree is `<root>/stdlib/`, where `<root>` is the entry file's
+directory, or the directory holding the `stdlib/` tree the entry lies in. A
+package build uses the invocation directory. A `stdlib/` directory in an
+unrelated working directory is a last resort, used only for a module that
+nothing else supplies. A module resolved to the embedded stdlib is read from
+the embedded copy even when the working directory holds a file with the same
+`stdlib/<name>.tl` spelling. The implicit prelude modules (`runtime`,
+`core_macros`, `clone`, `comptime`) come only from a configured root or the
+embedded stdlib. A local tree does not shadow them, except that checking one
+of these files by name reads that file.
+
 A static library archives code from its package source set. When one of its
 runtime references uses a custom module outside that source set, the consuming
 executable needs a linked definition for the referenced symbol. The `link`
@@ -423,8 +437,8 @@ path may be absent:
 | Phase | Active dependencies |
 | --- | --- |
 | `build`/`run` emission, archives, public `tli`/`tlci`, link, freshness; plain `doc` | normal |
-| `test`, `test --check`, `doc --test`, inline tests and doctests in `build` and `check`, `lint` | normal and test-only |
-| entry checking in `check` and `test` | normal |
+| `test`, `test --check`, `doc --test`, inline tests and doctests in `build`, `check` and `lint`, `lint` dead-code analysis and sources only `cfg test` code reaches, editor checks of files other than the entry | normal and test-only |
+| entry checking in `check` and `test`; `lint` of sources the entry reaches without `cfg test`; editor checks of the entry | normal |
 
 Import a test-only dependency from test material under `cfg test`, for example
 `(cfg test (import test-kit.src.lib as kit))`. A production entry that imports
@@ -838,7 +852,7 @@ command. The relative release-file path is bound to the invocation directory.
 
 | Environment input | Use |
 | --- | --- |
-| `TYPELISP_STDLIB_ROOT` | Last configured stdlib search root, after invocation and manifest roots. File lookup still checks local sources first. |
+| `TYPELISP_STDLIB_ROOT` | Last configured stdlib search root, after invocation and manifest roots. The entry's local `stdlib/` tree still comes first, and the embedded stdlib after it. |
 | `TYPELISP_SYSROOT` | Automatic prebuilt stdlib location. A missing foreign target uses source. `none` disables discovery unless the invocation explicitly selects a sysroot. |
 | `TYPELISP_REMAP_PATH_PREFIX` | A `FROM=TO` mapping for emitted debug paths when debug information is enabled. |
 | `TYPELISP_LAZY_IMPORTS`, `TYPELISP_LAZY_DOTTED_IMPORTS` | Loader execution policy. `0`, `false`, or `off` disables lazy imports. |

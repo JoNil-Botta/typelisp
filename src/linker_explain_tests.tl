@@ -1,15 +1,20 @@
 ;; Link explanations over real ELF and COFF inputs: archive members loaded
 ;; and skipped, weak overrides, group and COMDAT losers, duplicates,
 ;; unresolved references, and section liveness. Each link runs twice and must
-;; render the same bytes; a plain link records counters but no rows.
+;; render the same bytes; a plain link records counters but no rows. Each
+;; decision class also appears in the `link-trace-v1` machine trace, which is
+;; byte-stable across links and reports what its limits omitted.
 (import compiler_archive as archive)
 (import compiler_assemble_linux_x64 as elf_asm)
 (import compiler_assemble_windows_x64 as coff_asm)
 (import compiler_backend_state as target)
 (import compiler_object_archive as summary)
+(import linker_ar_dialect_reader as ar)
+(import linker_elf_object_reader as elf)
 (import linker_elf_static_input as elf_input)
 (import linker_explain as explain)
 (import linker_explain_render as render)
+(import linker_explain_trace as trace)
 (import linker_gc_core as gc)
 (import linker_pe_imports as imports)
 (import linker_pe_input as pe_input)
@@ -18,6 +23,7 @@
 (import stdlib.byte_buf as buf)
 (import stdlib.hashmap)
 (import stdlib.io)
+(import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.test)
 (import stdlib.vector)
@@ -98,6 +104,11 @@ shared: ret
 ;; Resolve, mark from `main`, and check references, as the static link does.
 (define (elf-link [explaining : bool] [rows : i64]) : String
   (let
+    [g (elf-graph explaining)]
+    (render.render (& g) rows)))
+
+(define (elf-graph [explaining : bool]) : graph.Graph
+  (let
     [g (graph.new)]
     [signatures (names.with-capacity 8)]
     [data (elf-archive)]
@@ -139,7 +150,18 @@ shared: ret
         0
         "no rows while not explaining")
       (test.assert-i64-eq g.explain.names.len 0 "no names while not explaining"))
-    (render.render (& g) rows)))
+    g))
+
+(define (trace-text [g : (& graph.Graph)] [limits : trace.Limits]) : String
+  (let
+    [t (trace.encode g "elf-x86_64" false limits)]
+    t.text))
+
+(define (assert-has [text : (& str)] [line : (& str)] [what : (& str)]) : unit
+  (unless
+    (string.contains text line)
+    (io.eprint "{}\n" (string.copy text))
+    (test.assert-true false (string.copy what))))
 
 (define elf-expected : String
   "link explanation v1
@@ -175,11 +197,12 @@ sections: live 3, retained 0, unreached 7, discarded 1, folded 0, not allocated 
     (let
       [plain (elf-link false render.default-max-rows)]
       [capped (elf-link true 1)]
+      ;; Totals come from the counters, which a plain link keeps too.
       (test.assert-true
         (string.contains
           (& plain)
-          "archive members: considered 0, loaded 0, skipped 0\nsymbol decisions: 0\nsections:")
-        "a plain link records no decisions")
+          "archive members: considered 2, loaded 1, skipped 1\n  ... 2 more omitted\nsymbol decisions: 3\n  ... 3 more omitted\nsections:")
+        "a plain link counts decisions without rows")
       (test.assert-true
         (string.contains
           (& capped)
@@ -239,7 +262,15 @@ sections: live 3, retained 0, unreached 7, discarded 1, folded 0, not allocated 
       (string.contains
         (& (render.render (& g) render.default-max-rows))
         "  `dup`: duplicate strong definition in dup.a(d.o); first defined in primary object\n")
-      "duplicate explained")))
+      "duplicate explained")
+    (assert-has
+      (& (trace-text (& g) (trace.default-limits)))
+      "\"reason\":\"symbol/duplicate\",\"symbol\":\"dup\",\"first\":1,\"again\":11}\n"
+      "duplicate traced with both definitions")
+    (assert-has
+      (& (trace-text (& g) (trace.default-limits)))
+      "\"status\":\"failed\",\"failure\":\"duplicate-symbol\"}\n"
+      "duplicate failure classified in the trace")))
 
 (define pe-primary : String
   ".text
@@ -257,6 +288,11 @@ dead_fn: ret
 ")
 
 (define (pe-link) : String
+  (let
+    [g (pe-graph)]
+    (render.render (& g) render.default-max-rows)))
+
+(define (pe-graph) : graph.Graph
   (let
     [format (target.CompilerBackendTarget.Windows)]
     [g (graph.new)]
@@ -308,7 +344,42 @@ shared: ret
           (pe.select! (&mut g) (&mut libs) (&mut state) (&mut inspect))))
       "unresolved external: missing_fn"
       "unresolved COFF reference stops resolution")
-    (render.render (& g) render.default-max-rows)))
+    g))
+
+;; A reference the freestanding import profile resolves.
+(define (pe-builtin-graph) : graph.Graph
+  (let
+    [format (target.CompilerBackendTarget.Windows)]
+    [g (graph.new)]
+    [libs (pe.new)]
+    [state (imports.new)]
+    [inspect (pe.inspection false)]
+    (explain.set-enabled! (&mut g.explain) true)
+    (graph.add-section!
+      (&mut g)
+      (graph.LinkSection "" 0 1 0 (__tl_make-array u8 0) -1 -1 0))
+    (test.assert-string-eq
+      (&
+        (status-text
+          (pe.admit!
+            (&mut g)
+            (&mut libs.keys)
+            (& libs.paths)
+            (&mut inspect)
+            (pe_input.primary)
+            (object-bytes
+              (assemble
+                format
+                ".text\n.globl _tl_start\n_tl_start: call CloseHandle\nret\n")))))
+      "ok"
+      "builtin primary admitted")
+    (test.assert-string-eq
+      (&
+        (status-text
+          (pe.select! (&mut g) (&mut libs) (&mut state) (&mut inspect))))
+      "ok"
+      "builtin import resolves")
+    g))
 
 (define pe-expected : String
   "link explanation v1
@@ -334,10 +405,349 @@ sections: live 7, retained 0, unreached 2, discarded 1, folded 0, not allocated 
   (let
     [text (pe-link)]
     (test.assert-string-eq (& text) (& pe-expected) "COFF explanation")
-    (test.assert-string-eq (& text) (& (pe-link)) "COFF explanation is stable")))
+    (test.assert-string-eq (& text) (& (pe-link)) "COFF explanation is stable")
+    (let
+      [g (pe-graph)]
+      [again (pe-graph)]
+      [machine (trace.encode (& g) "pe-x86_64" false (trace.default-limits))]
+      [repeat (trace.encode (& again) "pe-x86_64" false (trace.default-limits))]
+      (test.assert-string-eq
+        (& machine.text)
+        (& repeat.text)
+        "COFF trace is byte-stable")
+      (assert-has
+        (& machine.text)
+        "{\"seq\":2,\"kind\":\"input\",\"input\":1,\"label\":\"demo.lib member 2\",\"first_section\":6,\"past_section\":10}\n{\"seq\":3,\"kind\":\"decision\",\"reason\":\"symbol/comdat-loser\",\"symbol\":\"shared\",\"winner\":4,\"loser\":9}\n{\"seq\":4,\"kind\":\"decision\",\"reason\":\"archive/loaded\",\"symbol\":\"helper\",\"archive\":\"demo.lib\",\"member\":2,\"input\":1}\n{\"seq\":5,\"kind\":\"decision\",\"reason\":\"symbol/unresolved\",\"symbol\":\"missing_fn\",\"referenced_from\":1}\n"
+        "COFF decisions traced")
+      (assert-has
+        (& machine.text)
+        "\"outcome\":\"live\",\"reason\":\"gc/root/forced\"}\n"
+        "COFF forced root traced")
+      (assert-has
+        (& machine.text)
+        "\"outcome\":\"discarded\",\"reason\":\"gc/discard/comdat-loser\"}\n"
+        "COFF COMDAT loser section traced")
+      (assert-has
+        (& machine.text)
+        "{\"seq\":17,\"kind\":\"status\",\"status\":\"failed\",\"failure\":\"unclassified\"}\n"
+        "COFF failure traced"))
+    (let
+      [g (pe-builtin-graph)]
+      [machine (trace.encode (& g) "pe-x86_64" true (trace.default-limits))]
+      (assert-has
+        (& machine.text)
+        "{\"seq\":2,\"kind\":\"decision\",\"reason\":\"symbol/builtin\",\"symbol\":\"CloseHandle\",\"referenced_from\":1}\n"
+        "built-in import traced")
+      (assert-has
+        (& machine.text)
+        "{\"seq\":8,\"kind\":\"status\",\"status\":\"success\"}\n"
+        "successful link traced")
+      (assert-has
+        (& (render.render (& g) render.default-max-rows))
+        "symbol decisions: 1\n  `CloseHandle`: resolved by a built-in import for .text in primary object\n"
+        "built-in import explained"))))
+
+;; The ELF fixture's trace: byte-stable, one record per decision and section,
+;; and counters equal to a plain link's.
+(define (assert-elf-trace) : unit
+  (let
+    [g (elf-graph true)]
+    [plain (elf-graph false)]
+    [text (trace-text (& g) (trace.default-limits))]
+    (assert-has
+      (& text)
+      "{\"seq\":0,\"kind\":\"header\",\"schema\":\"link-trace-v1\",\"target\":\"elf-x86_64\",\"max_events\":1048576,\"max_bytes\":268435456}\n{\"seq\":1,\"kind\":\"input\",\"input\":0,\"label\":\"primary object\",\"first_section\":0,\"past_section\":13}\n{\"seq\":2,\"kind\":\"input\",\"input\":1,\"label\":\"demo.a(a.o)\",\"first_section\":13,\"past_section\":25}\n"
+      "trace header and inputs")
+    (assert-has
+      (& text)
+      "{\"seq\":3,\"kind\":\"decision\",\"reason\":\"symbol/group-loser\",\"symbol\":\"shared\",\"loser\":13}\n{\"seq\":4,\"kind\":\"decision\",\"reason\":\"symbol/overrides\",\"symbol\":\"w\",\"winner\":15,\"loser\":2}\n{\"seq\":5,\"kind\":\"decision\",\"reason\":\"archive/loaded\",\"symbol\":\"helper\",\"archive\":\"demo.a\",\"member\":1,\"input\":1}\n{\"seq\":6,\"kind\":\"decision\",\"reason\":\"archive/already-satisfied\",\"symbol\":\"helper\",\"archive\":\"demo.a\",\"member\":2}\n{\"seq\":7,\"kind\":\"decision\",\"reason\":\"symbol/unresolved\",\"symbol\":\"missing_fn\",\"referenced_from\":2}\n"
+      "decisions traced in commit order")
+    (assert-has
+      (& text)
+      "{\"seq\":10,\"kind\":\"section\",\"section\":2,\"name\":\".text\",\"input\":0,\"outcome\":\"live\",\"reason\":\"gc/root/entry\"}\n{\"seq\":11,\"kind\":\"section\",\"section\":3,\"name\":\".data\",\"input\":0,\"outcome\":\"unreached\",\"reason\":\"gc/none\"}\n"
+      "root and unreached sections traced")
+    (assert-has
+      (& text)
+      "{\"seq\":23,\"kind\":\"section\",\"section\":15,\"name\":\".text\",\"input\":1,\"outcome\":\"live\",\"reason\":\"gc/edge/relocation\",\"witness_section\":2}\n"
+      "live section names its witness")
+    (assert-has
+      (& text)
+      "{\"seq\":27,\"kind\":\"section\",\"section\":19,\"name\":\".text.shared\",\"input\":1,\"outcome\":\"discarded\",\"reason\":\"gc/discard/group-loser\"}\n"
+      "group loser section traced")
+    (assert-has
+      (& text)
+      "\"trace/records\":33,\"trace/bytes\":3836,\"trace/omitted\":0}\n{\"seq\":34,\"kind\":\"status\",\"status\":\"failed\",\"failure\":\"undefined-symbol\"}\n"
+      "trace ends with counters and status")
+    ;; Limits keep a prefix and say what they left out; the footer stays. The
+    ;; header and both inputs are exactly 300 bytes.
+    (let
+      [events
+        (trace.encode (& g) "elf-x86_64" false (trace.Limits 4 268435456))]
+      [bytes (trace.encode (& g) "elf-x86_64" false (trace.Limits 1048576 300))]
+      (test.assert-i64-eq events.omitted 29 "event limit omits the rest")
+      (assert-has
+        (& events.text)
+        "\"symbol/group-loser\",\"symbol\":\"shared\",\"loser\":13}\n{\"seq\":4,\"kind\":\"truncated\",\"observed\":32,\"omitted\":29}\n{\"seq\":5,\"kind\":\"counters\","
+        "event limit reported")
+      (assert-has
+        (& events.text)
+        "\"trace/records\":5,\"trace/bytes\":"
+        "truncated counters")
+      (assert-has
+        (& events.text)
+        "\"trace/omitted\":29}\n{\"seq\":6,\"kind\":\"status\""
+        "truncated trace still ends with its status")
+      (test.assert-i64-eq bytes.omitted 30 "byte limit omits the rest")
+      (assert-has
+        (& bytes.text)
+        "\"past_section\":25}\n{\"seq\":3,\"kind\":\"truncated\",\"observed\":32,\"omitted\":30}\n"
+        "byte limit reported; a record that exactly fits is kept"))
+    (test.assert-string-eq
+      (& text)
+      (& (trace-text (& (elf-graph true)) (trace.default-limits)))
+      "ELF trace is byte-stable")
+    (for [code (iterator.range 0 explain.code-count)]
+      (test.assert-i64-eq
+        (explain.count (& plain.explain) code)
+        (explain.count (& g.explain) code)
+        "a plain link counts the same decisions"))))
+
+;; Already loaded, kept over a later weak definition, merged commons, a
+;; member probed for a common it only declares, and a link limit.
+(define (elf-classes-graph [explaining : bool] [collect : bool]) : graph.Graph
+  (let
+    [format (target.CompilerBackendTarget.Linux)]
+    [g (graph.new)]
+    [signatures (names.with-capacity 8)]
+    [data
+      (encode-archive
+        (__tl_make-array
+          (fixture-member
+            format
+            "m1.o"
+            ".text
+.globl twin_a
+twin_a: ret
+.globl twin_b
+twin_b: ret
+.weak strong
+strong: ret
+.comm pool,16,8
+")
+          (fixture-member
+            format
+            "m2.o"
+            ".text\n.globl other\nother: ret\n.comm lonely,8,8\n"))
+        format)]
+    (explain.set-enabled! (&mut g.explain) explaining)
+    (test.assert-string-eq
+      (&
+        (status-text
+          (elf_input.add-object!
+            (&mut g)
+            (&mut signatures)
+            (&
+              (object-bytes
+                (assemble
+                  format
+                  ".text
+.globl main
+main: call strong
+call twin_a
+call twin_b
+ret
+.globl strong
+strong: ret
+.comm pool,8,8
+.comm lonely,8,8
+")))
+            true)))
+      "ok"
+      "classes primary admitted")
+    (test.assert-string-eq
+      (&
+        (status-text
+          (elf_input.extract! (&mut g) (&mut signatures) "cls.a" (& data) true)))
+      "ok"
+      "classes archive searched")
+    (gc.set-enabled! (&mut g.gc) collect)
+    (graph.root!
+      (&mut g)
+      (array-ref g.symbols.slots (graph.global (& g) "main")).section
+      (gc.Entry))
+    (test.assert-string-eq
+      (& (status-text (graph.mark! (&mut g))))
+      "ok"
+      "classes sections marked")
+    (graph.capacity! (&mut g) "fixture limit")
+    g))
+
+(define (assert-elf-classes) : unit
+  (let
+    [g (elf-classes-graph true true)]
+    [plain (elf-classes-graph false true)]
+    [text (trace-text (& g) (trace.default-limits))]
+    [human (render.render (& g) render.default-max-rows)]
+    (assert-has
+      (& text)
+      "{\"seq\":3,\"kind\":\"decision\",\"reason\":\"symbol/kept\",\"symbol\":\"strong\",\"winner\":1,\"loser\":13}\n{\"seq\":4,\"kind\":\"decision\",\"reason\":\"symbol/common-merged\",\"symbol\":\"pool\",\"winner\":10,\"loser\":21}\n{\"seq\":5,\"kind\":\"decision\",\"reason\":\"archive/loaded\",\"symbol\":\"twin_a\",\"archive\":\"cls.a\",\"member\":1,\"input\":1}\n{\"seq\":6,\"kind\":\"decision\",\"reason\":\"archive/already-loaded\",\"symbol\":\"twin_b\",\"archive\":\"cls.a\",\"member\":1,\"input\":1}\n"
+      "kept, merged, loaded and already-loaded traced")
+    (assert-has
+      (& text)
+      "{\"seq\":8,\"kind\":\"decision\",\"reason\":\"archive/not-defined\",\"symbol\":\"lonely\",\"archive\":\"cls.a\",\"member\":2}\n{\"seq\":9,\"kind\":\"decision\",\"reason\":\"limit/capacity\",\"message\":\"fixture limit\"}\n"
+      "not-defined member and limit traced")
+    (assert-has
+      (& text)
+      "\"limit/capacity\":1,\"inputs\":2,\"sections/live\":2,"
+      "counters close the trace")
+    (assert-has
+      (& text)
+      "{\"seq\":33,\"kind\":\"status\",\"status\":\"failed\",\"failure\":\"limit\"}\n"
+      "a limit fails the traced link")
+    (assert-has
+      (& human)
+      "  cls.a(m1.o) for `twin_b`: skipped: already loaded\n  cls.a(m1.o) for `pool`: skipped: already loaded\n  cls.a member 2 for `lonely`: skipped: member does not define the common symbol\n"
+      "member skips explained")
+    (assert-has
+      (& human)
+      "limits reached: 1\n  fixture limit\nsections:"
+      "limit explained")
+    (for [code (iterator.range 0 explain.code-count)]
+      (test.assert-i64-eq
+        (explain.count (& plain.explain) code)
+        (explain.count (& g.explain) code)
+        "a plain link counts the same decisions"))
+    ;; With section GC off every allocated section is live through the
+    ;; GC-disabled root, and the decisions are unchanged.
+    (let
+      [kept (elf-classes-graph true false)]
+      [all (trace-text (& kept) (trace.default-limits))]
+      (assert-has
+        (& all)
+        "\"name\":\".text\",\"input\":1,\"outcome\":\"live\",\"reason\":\"gc/root/gc-disabled\"}\n"
+        "GC-disabled sections are live with a reason")
+      (assert-has
+        (& all)
+        "\"symbol/kept\":1,\"symbol/common-merged\":1,\"symbol/duplicate\":0,\"symbol/comdat-loser\":0,\"symbol/group-loser\":0,\"symbol/builtin\":0,\"symbol/unresolved\":0,\"limit/capacity\":1,\"inputs\":2,\"sections/live\":11,\"sections/retained\":0,\"sections/unreached\":0,"
+        "GC-disabled counters"))))
+
+;; Limits met while reading an archive keep only the reason and the archive
+;; in the ledger, so neither view names the path as given; the returned
+;; error still does.
+(define (assert-limit-paths) : unit
+  (let
+    [g (graph.new)]
+    [member-path "/tmp-root/build/deep.a"]
+    [whole-path "/tmp-root/build/whole.a"]
+    [error
+      (elf.ElfError
+        (elf.ElfErrorKind.SectionLimit)
+        (elf.ElfIdentity (cast 1 : u64) (cast 0 : u64))
+        -1
+        -1
+        12)]
+    (explain.set-enabled! (&mut g.explain) true)
+    (test.assert-string-eq
+      (&
+        (status-text
+          (elf_input.read-error (&mut g) (& error) member-path 3 100)))
+      "/tmp-root/build/deep.a member 3 at byte 112: ELF object exceeds reader capacity"
+      "the member limit error keeps the path as given")
+    (graph.archive-capacity!
+      (&mut g)
+      whole-path
+      -1
+      "archive exceeds input limit"
+      (ar.diagnostic whole-path -1 -1 0 "archive exceeds input limit"))
+    (let
+      [human (render.render (& g) render.default-max-rows)]
+      [machine (trace-text (& g) (trace.default-limits))]
+      (assert-has
+        (& human)
+        "limits reached: 2\n  deep.a member 3: ELF object exceeds reader capacity\n  whole.a: archive exceeds input limit\n"
+        "limits explained by archive basename")
+      (assert-has
+        (& machine)
+        "\"reason\":\"limit/capacity\",\"message\":\"ELF object exceeds reader capacity\",\"archive\":\"deep.a\",\"member\":3}\n"
+        "member limit traced by archive basename")
+      (assert-has
+        (& machine)
+        "\"reason\":\"limit/capacity\",\"message\":\"archive exceeds input limit\",\"archive\":\"whole.a\"}\n"
+        "archive limit traced by archive basename")
+      (test.assert-true
+        (and
+          (not (string.contains (& human) "tmp-root"))
+          (not (string.contains (& human) "build/"))
+          (not (string.contains (& machine) "tmp-root"))
+          (not (string.contains (& machine) "build/")))
+        "no directory component in either view"))))
+
+;; A trace limit fails an otherwise successful link. Counting the limit adds
+;; no record, so the message and the trace report the same omitted count.
+(define (assert-trace-limit-fails) : unit
+  (let
+    [g (elf-graph true)]
+    [limits (trace.Limits 4 268435456)]
+    [failed (trace.finish! (&mut g) "elf-x86_64" false limits)]
+    [complete (trace.finish! (&mut g) "elf-x86_64" true (trace.default-limits))]
+    [limited (trace.finish! (&mut g) "elf-x86_64" true limits)]
+    (test.assert-string-eq
+      (& failed.failure)
+      ""
+      "an already failed link keeps its own failure")
+    (test.assert-string-eq
+      (& complete.failure)
+      ""
+      "a complete trace does not fail the link")
+    (test.assert-string-eq
+      (& limited.failure)
+      "link trace limit: 29 records omitted"
+      "a truncated trace fails the link")
+    (test.assert-i64-eq limited.trace.omitted 29 "re-encoding omits as many")
+    (assert-has
+      (& limited.trace.text)
+      "{\"seq\":4,\"kind\":\"truncated\",\"observed\":32,\"omitted\":29}\n"
+      "the truncation record reports the message's count")
+    (assert-has
+      (& limited.trace.text)
+      "\"limit/capacity\":1,"
+      "the trace limit is counted")
+    (assert-has
+      (& limited.trace.text)
+      "\"trace/omitted\":29}\n{\"seq\":6,\"kind\":\"status\",\"status\":\"failed\",\"failure\":\"limit\"}\n"
+      "the re-encoded trace ends failed by the limit")))
+
+;; Names that are not valid UTF-8 still give valid JSON: each stray byte is
+;; written as `\u00XX`; valid UTF-8, quotes and controls are escaped as JSON.
+(define (assert-trace-utf8) : unit
+  (let
+    [g (graph.new)]
+    [raw : (__tl_dyn-array u8) (__tl_make-array u8 6)]
+    (set! (array-ref raw 0) (cast 97 : u8))
+    (set! (array-ref raw 1) (cast 255 : u8))
+    (set! (array-ref raw 2) (cast 195 : u8))
+    (set! (array-ref raw 3) (cast 169 : u8))
+    (set! (array-ref raw 4) (cast 34 : u8))
+    (set! (array-ref raw 5) (cast 195 : u8))
+    (explain.set-enabled! (&mut g.explain) true)
+    (explain.note!
+      (&mut g.explain)
+      explain.link-limit
+      (& (buf.to-string (buf.from-array raw)))
+      -1
+      -1)
+    (assert-has
+      (& (trace-text (& g) (trace.default-limits)))
+      "\"message\":\"a\\u00ffé\\\"\\u00c3\"}\n"
+      "invalid UTF-8 bytes are escaped")))
 
 (define (main) : i64
+  (assert-limit-paths)
+  (assert-trace-limit-fails)
+  (assert-trace-utf8)
   (assert-elf)
+  (assert-elf-trace)
+  (assert-elf-classes)
   (assert-elf-duplicate)
   (assert-pe)
   42)

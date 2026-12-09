@@ -77,7 +77,7 @@
           (process.command "tool" (process.args-single (string.copy (& raw))))]
         [actual : String
           (process_runtime.windows-cmdline
-            (& (process.runtime-command (& command))))]
+            (& (process.runtime-command command)))]
         [line : String (str_cat.str-cat "tool " (string.copy (& expected)))]
         (test.assert-string-eq (& actual) (& line) "Microsoft C argv encoding")
         (test.assert-i64-eq
@@ -95,9 +95,9 @@
     [fit-raw : process_runtime.ProcessRuntimeCommand
       (process.runtime-command fit)]
     [large-raw : process_runtime.ProcessRuntimeCommand
-      (process.runtime-command large)]
+      (process.runtime-command (process.clone-process-command (& large)))]
     [bad-raw : process_runtime.ProcessRuntimeCommand
-      (process.runtime-command bad-path)]
+      (process.runtime-command (process.clone-process-command (& bad-path)))]
     [fit-error : process_runtime.ProcessRuntimeMaybeString
       (process_runtime.windows-cmdline-error (& fit-raw))]
     [large-error : process_runtime.ProcessRuntimeMaybeString

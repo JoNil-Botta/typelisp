@@ -91,6 +91,7 @@
   (Package String bool cli_option.CliCompileOptions BuildPackageLockPolicy))
 
 (defenum ResultBuildConfig
+  (:must-use)
   (Ok BuildConfig)
   (Err String))
 
@@ -109,6 +110,7 @@
     cli_option.CompilerInvocationPaths))
 
 (defenum ResultBuildCliConfig
+  (:must-use)
   (Ok BuildCliConfig)
   (Err String))
 
@@ -125,14 +127,17 @@
   (OperationalFailure String))
 
 (defenum ResultBuildPackageString
+  (:must-use)
   (Ok String)
   (Err BuildPackageFailure))
 
 (defenum ResultBuildPackageLockEntry
+  (:must-use)
   (Ok package_lock_core.PackageLockEntry)
   (Err BuildPackageFailure))
 
 (defenum ResultBuildManifest
+  (:must-use)
   (Ok load.CompilerPkgManifest)
   (Err BuildPackageFailure))
 
@@ -190,11 +195,13 @@
   (Retained String String String))
 
 (defstruct BuildPackageRollbackDisposition
+  (:must-use)
   (backups (__tl_dyn-array BuildPackageBackupRollback))
   (len i64)
   (errors String))
 
 (defenum ResultBuildPackageCommit
+  (:must-use)
   (Ok)
   (Err String BuildPackageRollbackDisposition))
 
@@ -208,10 +215,12 @@
   (tlci String))
 
 (defenum ResultBuildPackageStagePaths
+  (:must-use)
   (Ok BuildPackageStagePaths)
   (Err String))
 
 (defenum ResultBuildPackageFileDigest
+  (:must-use)
   (Ok String)
   (Err String))
 
@@ -232,14 +241,17 @@
   (order BuildPackageGraphNodeVec))
 
 (defenum ResultBuildPackageGraph
+  (:must-use)
   (Ok BuildPackageGraph)
   (Err BuildPackageFailure))
 
 (defenum ResultBuildPackageGraphState
+  (:must-use)
   (Ok BuildPackageGraphState)
   (Err BuildPackageFailure))
 
 (defenum ResultBuildPackageGraphNode
+  (:must-use)
   (Ok BuildPackageGraphNode)
   (Err BuildPackageFailure))
 
@@ -253,14 +265,17 @@
   (lock-entry package_lock_core.PackageLockEntry))
 
 (defenum ResultBuildGitDependency
+  (:must-use)
   (Ok BuildGitDependency)
   (Err BuildPackageFailure))
 
 (defenum ResultBuildResolvedGitDependency
+  (:must-use)
   (Ok BuildResolvedGitDependency)
   (Err BuildPackageFailure))
 
 (defenum ResultBuildString
+  (:must-use)
   (Ok String)
   (Err String))
 
@@ -275,6 +290,7 @@
   (snapshot package_lock_core.PackageEditSnapshot))
 
 (defenum ResultBuildPackageLockState
+  (:must-use)
   (Ok BuildPackageLockState)
   (Err BuildPackageFailure))
 
@@ -283,6 +299,7 @@
   (lock-entry BuildMaybeLockEntry))
 
 (defenum ResultBuildResolvedPkgDep
+  (:must-use)
   (Ok BuildResolvedPkgDep)
   (Err BuildPackageFailure))
 
@@ -292,6 +309,7 @@
   (has-remote bool))
 
 (defenum ResultBuildResolvedPkgDeps
+  (:must-use)
   (Ok BuildResolvedPkgDeps)
   (Err BuildPackageFailure))
 
@@ -306,6 +324,7 @@
   (dependency-context package_dep_core.PackageDepContext))
 
 (defenum ResultBuildPackageWorkerConfig
+  (:must-use)
   (Ok BuildPackageWorkerConfig)
   (Err String))
 
@@ -317,6 +336,7 @@
 
 (defenum ResultBuildPackageGraphWorker
   (:cleanup cleanup-result-build-package-graph-worker)
+  (:must-use)
   (Ok BuildPackageGraphWorker (:owned))
   (Err BuildPackageFailure))
 
@@ -341,10 +361,12 @@
 
 (defenum ResultBuildPackageSchedulePass
   (:cleanup cleanup-result-build-package-schedule-pass)
+  (:must-use)
   (Ok BuildPackageSchedulePass (:owned))
   (Err BuildPackageFailure))
 
 (defenum ResultBuildPackageWait
+  (:must-use)
   (Ok build_string_i64_map.Map)
   (Err i64))
 
@@ -2021,6 +2043,7 @@
   (listing String))
 
 (defenum ResultBuildPackageCheckoutProof
+  (:must-use)
   (Ok BuildPackageCheckoutProof)
   (Err BuildPackageFailure))
 
@@ -2042,6 +2065,7 @@
       ResultBuildPackageCheckoutProof)))
 
 (defenum ResultBuildPackageCheckpoint
+  (:must-use)
   (Ok unit)
   (Err BuildPackageFailure))
 
@@ -2721,6 +2745,7 @@
   (commit String))
 
 (defenum ResultBuildCachedGitCheckout
+  (:must-use)
   (Ok BuildCachedGitCheckout)
   (Err BuildPackageFailure))
 
@@ -3876,6 +3901,76 @@
           "windows-"
           (& link.windows))])))
 
+;; Package lowering names declarations by owned `<package>/...` paths and the
+;; entry `main` by none. Report the declaring file as `check` does.
+(define (build-package-diagnostic-physical-path
+  [source : (& test_cli_core.TlTestDiagnosticSource)]
+  [path : String])
+  (:cold) : String
+  ;; An empty label path names the primary file; keep it empty.
+  (if (string.eq (& path) "")
+    path
+    (compiler_driver_core.compiler-driver-diagnostic-physical-path
+      path
+      (& source.paths))))
+
+(define (build-package-diagnostic-physical
+  [entry-path : String]
+  [source : (& test_cli_core.TlTestDiagnosticSource)]
+  [diag : compiler_diagnostic.CompilerDiagnostic])
+  (:cold) : compiler_diagnostic.CompilerDiagnostic
+  (let
+    [fallback : compiler_diagnostic.CompilerDiagnostic
+      (compiler_diagnostic.compiler-diagnostic-with-fallback-path
+        diag
+        entry-path)]
+    [located : compiler_diagnostic.CompilerDiagnostic
+      (compiler_diagnostic.compiler-diagnostic-with-path
+        (& fallback)
+        (&
+          (build-package-diagnostic-physical-path
+            source
+            (compiler_diagnostic.compiler-diagnostic-path (& fallback)))))]
+    [labels : compiler_diagnostic.CompilerDiagnosticLabelList
+      (compiler_diagnostic.compiler-diagnostic-secondary-spans (& located))]
+    [count : i64
+      (compiler_diagnostic.compiler-diagnostic-label-list-count (& labels))]
+    [mapped : compiler_diagnostic.CompilerDiagnosticLabelList
+      (compiler_diagnostic.compiler-diagnostic-label-list-empty)]
+    ;; Prepend from the last label to keep the established order.
+    (for [index (iterator.range 0 count)]
+      (let
+        [entry : compiler_diagnostic.CompilerDiagnosticLabel
+          (compiler_diagnostic.compiler-diagnostic-label-list-get
+            (& labels)
+            (- count (+ index 1)))]
+        (set!
+          mapped
+          (compiler_diagnostic.compiler-diagnostic-label-list-prepend
+            (compiler_diagnostic.CompilerDiagnosticLabel
+              (compiler_diagnostic.CompilerDiagnosticSpan
+                (build-package-diagnostic-physical-path
+                  source
+                  (compiler_diagnostic.compiler-diagnostic-span-path
+                    (& entry.span)))
+                entry.span.start-line
+                entry.span.start-col
+                entry.span.end-line
+                entry.span.end-col)
+              entry.label
+              entry.macro-name)
+            mapped))))
+    (compiler_diagnostic.CompilerDiagnostic
+      (compiler_diagnostic.compiler-diagnostic-message (& located))
+      (compiler_diagnostic.compiler-diagnostic-level (& located))
+      (compiler_diagnostic.compiler-diagnostic-code (& located))
+      (compiler_diagnostic.compiler-diagnostic-category (& located))
+      (compiler_diagnostic.compiler-diagnostic-primary-span (& located))
+      (compiler_diagnostic.compiler-diagnostic-help (& located))
+      mapped
+      (compiler_diagnostic.compiler-diagnostic-notes (& located))
+      (compiler_diagnostic.compiler-diagnostic-fixes (& located)))))
+
 (define (build-package-link-assembly
   [tools : (& native_tools.SourceToolBindings)]
   [debug? : bool]
@@ -3887,7 +3982,8 @@
   [artifact-path : (& str)]
   [link-inputs : build_run_core.SourceToolLinkInputs]
   [pdb-name : String]
-  [external-fallback : (&mut bool)])
+  [external-fallback : (&mut bool)]
+  [cancel : (& build_run_core.SourceToolCancel)])
   (:cold) : build_run_core.SourceToolCommandStatus
   (match kind
     [(CompilerPkgKindBin)
@@ -3900,7 +3996,8 @@
         link-inputs
         debug?
         pdb-name
-        external-fallback)]
+        external-fallback
+        cancel)]
     [(CompilerPkgKindLib)
       (build_run_core.source-tool-assemble-and-archive
         target
@@ -3958,6 +4055,7 @@
 ;; Libraries, search paths and archives merge once; raw arguments stay with
 ;; each package (source-tool-link-inputs-merge-with).
 (defenum ResultBuildPackageLinkInputs
+  (:must-use)
   (Ok build_run_core.SourceToolLinkInputs)
   (Err BuildPackageFailure))
 
@@ -4738,6 +4836,7 @@
     (tlci.tlci-empty-bytes)))
 
 (defenum ResultBuildPackageTlciText
+  (:must-use)
   (Ok String)
   (Err String))
 
@@ -4764,6 +4863,7 @@
 ;; Only canonical text and owned catalog strings cross runtime lowering. Native
 ;; captures themselves contain AST pool indices and must remain inside capture.
 (defenum ResultBuildPackageTlciExports
+  (:must-use)
   (Ok String (__tl_dyn-array String) String bool)
   (Err String))
 
@@ -5049,7 +5149,7 @@
               [last : (__tl_dyn-array u8) (__tl_make-array u8 0)]
               [ok : bool true]
               [error-message : String ""]
-              (match (io.file-read-chunk handle sample-size)
+              (match (io.file-read-chunk (& handle) sample-size)
                 [(ErrIoRead error)
                   (set! ok false)
                   (set! error-message (io.error-message error))]
@@ -5058,12 +5158,12 @@
               (if (and ok (> size sample-size))
                 ;; This branch keeps the handle from file-open live until file-close below.
                 (match (unsafe
-                  (io.file-seek handle (- size sample-size)))
+                  (io.file-seek (& handle) (- size sample-size)))
                   [(ErrIoUnit _)
                     (set! ok false)
                     (set! error-message "seek failed")]
                   [(OkIoUnit)
-                    (match (io.file-read-chunk handle sample-size)
+                    (match (io.file-read-chunk (& handle) sample-size)
                       [(ErrIoRead error)
                         (set! ok false)
                         (set! error-message (io.error-message error))]
@@ -5659,6 +5759,7 @@
     debug))
 
 (defenum ResultBuildPackageLibFingerprint
+  (:must-use)
   (Ok String String)
   (Err String))
 
@@ -6961,6 +7062,18 @@
               [(Ok stage)
                 (let
                   [external-fallback : bool false]
+                  ;; Defer SIGINT/SIGTERM (or console events) over the link so
+                  ;; an interrupted build reaps the linker and its stage.
+                  [cancel-mask : i64
+                    (if runtime-dirty
+                      (build-package-publication-cancel-enter)
+                      -1)]
+                  [cancel : build_run_core.SourceToolCancel
+                    (if (< cancel-mask 0)
+                      (build_run_core.SourceToolCancel.NoCancel)
+                      (build_run_core.SourceToolCancel.Cancel
+                        cancel-mask
+                        build-package-publication-cancelled?))]
                   [runtime-status : build_run_core.SourceToolCommandStatus
                     (if runtime-dirty
                       (match (build-package-write-assembly
@@ -6980,8 +7093,33 @@
                             (& stage.artifact)
                             link-inputs
                             (build-package-pdb-name (& artifact-path))
-                            (&mut external-fallback))])
+                            (&mut external-fallback)
+                            (& cancel))])
                       Ok)]
+                  (when
+                    (>= cancel-mask 0)
+                    (let
+                      [interrupted : bool
+                        (build-package-publication-cancelled? cancel-mask)]
+                      (when interrupted (build-package-clean-stage (& stage)))
+                      ;; A deferred Linux signal is delivered here. Removing
+                      ;; the stage first is best-effort: a signal that arrives
+                      ;; after the pending check but before unblocking still
+                      ;; finds it. Windows reports its console event.
+                      (let
+                        [status : i64
+                          (build-package-publication-cancel-leave cancel-mask)]
+                        (when
+                          (!= status 0)
+                          (unless
+                            interrupted
+                            (build-package-clean-stage (& stage))))
+                        (when
+                          (= status 1)
+                          (events.report-error
+                            "build: failed to restore cancellation delivery"))
+                        (when (!= status 0) (return status))
+                        (when interrupted (return 1)))))
                   (match runtime-status
                     [(Err message)
                       (build-package-clean-stage (& stage))
@@ -7070,6 +7208,13 @@
       [cfg-digest : String (build-package-runtime-cfg-digest cfgs)]
       [stdlib-inputs : String
         (build-package-stdlib-transcript (& scope.state.load-session))]
+      ;; Owned paths are virtual and the entry `main` has none. Snapshot
+      ;; their physical provenance before lowering consumes them.
+      [diagnostic-source : test_cli_core.TlTestDiagnosticSource
+        (test_cli_core.tltest-diagnostic-source
+          (string.copy (& entry-path))
+          (& decls)
+          (& owned-paths))]
       [lowered : compiler_driver_core.ResultCompilerDriverLowered
         (events.compiler-phase
           "lower"
@@ -7108,9 +7253,22 @@
           [(Err diag advisories)
             (compiler_driver_core.compiler-driver-print-advisories
               (& advisories))
-            (Err
-              (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
-                (deref diag)))]
+            (let
+              [located : compiler_diagnostic.CompilerDiagnostic
+                (build-package-diagnostic-physical
+                  (string.copy (& entry-path))
+                  (& diagnostic-source)
+                  (deref diag))]
+              (Err
+                (if (events.machine?)
+                  (begin
+                    (compiler_driver_core.compiler-driver-emit-diagnostic!
+                      (& located))
+                    "")
+                  (test_cli_core.tltest-render-source-diagnostic
+                    (string.copy (& entry-path))
+                    diagnostic-source
+                    located))))]
           [(Ok asm advisories)
             (compiler_driver_core.compiler-driver-print-advisories
               (& advisories))
@@ -7566,6 +7724,7 @@
                 [(Ok emitted) (BuildPackageLibCode.Emitted emitted)]))])))))
 
 (defenum ResultBuildPackageLibraryPlan
+  (:must-use)
   (Ok BuildPackageCommitPlan String bool)
   (Err String))
 
@@ -7646,6 +7805,7 @@
                   tlci-dirty)])])))))
 
 (defenum ResultBuildPackageLibraryPublication
+  (:must-use)
   (Ok String bool)
   (Err String))
 
@@ -10035,6 +10195,7 @@
   (path String))
 
 (defenum ResultBuildPackageGraphGuard
+  (:must-use)
   (Ok BuildPackageGraphGuard)
   (Err io.IoError))
 
@@ -10096,6 +10257,7 @@
         (build-package-graph-release-guards (deref rest) result))]))
 
 (defenum ResultBuildPackageGraphLocks
+  (:must-use)
   (Ok BuildPackageGraphLocks)
   (Err i64 io.IoError))
 

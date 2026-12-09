@@ -6,7 +6,9 @@
     [p : (MutPtr i64)
       (unsafe
         (ptr-addr-of value))]
-    [x : i64
+    [x
+      : i64
+      ;; lint-allow: identical-if-branches -- the address-taken join under test
       (if flag
         (let
           [loaded : i64

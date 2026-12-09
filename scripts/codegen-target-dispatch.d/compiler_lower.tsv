@@ -17,3 +17,9 @@ src/compiler_lower.tl	lower-mode-simd	lower	backend-mode	CompilerLowerMode[.](Li
 src/compiler_lower.tl	lower-mode-windows-c-abi?	lower	abi	lower-mode-windows-c-abi[?]	1	Windows-target lower modes select Win64 C ABI lowering.
 src/compiler_lower.tl	lower-compiler-program-checked-with-names-mode	lower	abi	lower-mode-windows-c-abi[?]	1	The return-storage authority records the lowering mode's C ABI (Win64 or System V).
 src/compiler_lower.tl	lower-return-storage-extern	lower	abi	lower-mode-windows-c-abi[?]	1	A C extern's hidden return storage follows the Win64 or System V convention of the lowering mode.
+src/compiler_lower.tl	lower-mode-abi	lower	abi	[(]Linux[)]|[(]Windows[)]	2	A lower mode names its ABI half.
+src/compiler_lower.tl	lower-mode-of	lower	abi	[(]Linux[)]|[(]Windows[)]	2	Builds a lower mode from its ABI and SIMD halves.
+src/compiler_lower.tl	lower-mode-linux-c-abi?	lower	abi	[(]Linux[)]	1	Lower-mode System V C ABI predicate.
+src/compiler_lower.tl	lower-mode-windows-c-abi?	lower	abi	[(]Windows[)]	1	Lower-mode Win64 C ABI predicate.
+src/compiler_lower.tl	lower-request-mode-abi	lower	abi	[(]Linux[)]|[(]Windows[)]	4	A lowering request maps its target to the lower-mode ABI.
+src/compiler_lower.tl	lower-source-request-cfgs	lower	target-cfg	[(]Linux[)]|[(]Windows[)]	2	A source request enables the cfgs of its ABI.

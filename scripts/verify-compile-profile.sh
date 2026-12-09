@@ -1348,7 +1348,9 @@ c typecheck.macro.walk_splice_env_reresolve_updates >= 1
 # The cache-local candidate scan revisits only unresolved signatures.
 c typecheck.macro.walk_splice_env_reresolve_candidates >= 1
 # A ceiling on re-resolution allocation; it grows with the compiler source.
-c typecheck.macro.walk_sp_reresolve_alloc_kb <= 31400
+# The selfhost probe measured 502 KB (Windows target, 506 KB Linux) after
+# #11066; the ceiling keeps about 4x headroom.
+c typecheck.macro.walk_sp_reresolve_alloc_kb <= 2000
 ROWS
     # Inspect the retained reader before its final exact-prefix compaction;
     # measuring only after compaction would hide stranded growth arrays.

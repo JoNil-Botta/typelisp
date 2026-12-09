@@ -1,0 +1,2 @@
+path	required	advisory	reason
+src/compiler_typecheck_macro_must_use_tests.tl	stage2-inline-typelisp-tests	@compiler	Macro, hygiene, splice and TLCI dispatch must-use declaration gate.

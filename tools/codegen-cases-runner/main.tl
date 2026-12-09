@@ -451,7 +451,9 @@
             (while (< i w)
               (match (thread.spawn-string
                 (lambda () : String
-                  (worker-loop)))
+                  ;; prepare-wave-work! publishes wave globals before spawning and all workers join before the next wave.
+                  (unsafe
+                    (worker-loop))))
                 [(thread.ThreadStringSpawnOk h)
                   (thvec.push-ref!
                     (&mut handles)

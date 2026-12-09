@@ -4,6 +4,7 @@
 (import build_run_core)
 (import package_dep_core)
 (import build_cli_core)
+(import test_cli_core)
 (import compiler_backend_state as be_state)
 (import package_profile_core as pkg_profile)
 
@@ -280,14 +281,19 @@
     [modules : doc_module_vec.Vec
       (try
         (doc-modules-from-paths (ast.ast-decl-root-path-cons input-path paths)))]
-    [all-modules : doc_module_vec.Vec
-      (doc_render.doc-module-list-append modules generated-modules)]
-    (Ok
-      (if (> (doc_module_vec.len (& all-modules)) 1)
-        (doc_render.doc-render-module-graph-markdown all-modules)
-        (doc_render.doc-render-markdown
-          (doc_render.doc-module-docs
-            (doc_render.doc-module-list-ref (& all-modules) 0)))))))
+    (for [module (doc_module_vec.view (& generated-modules))]
+      (doc_module_vec.push-ref!
+        (&mut modules)
+        (doc_render.doc-module-copy module)))
+    (let
+      [all-modules : doc_module_vec.Vec
+        (try (doc_render.doc-module-list-consolidate (& modules)))]
+      (Ok
+        (if (> (doc_module_vec.len (& all-modules)) 1)
+          (doc_render.doc-render-module-graph-markdown all-modules)
+          (doc_render.doc-render-markdown
+            (doc_render.doc-module-docs
+              (doc_render.doc-module-list-ref (& all-modules) 0))))))))
 
 ;; Compilation may elide unused dotted imports after reading their surfaces.
 ;; Documentation graphs instead describe the source's complete explicit import
@@ -1419,6 +1425,26 @@
         false)
       resolved.deps
       inputs)))
+
+;; `typelisp test` package harnesses link the same inputs (#9744).
+(define (doc-test-package-link-inputs-for-test
+  [paths : cli_option.CompilerInvocationPaths]
+  [manifest-path : String]
+  [manifest : compiler_load.CompilerPkgManifest]
+  [profile : pkg_profile.PackageProfile]
+  [target : be_state.CompilerBackendTarget])
+  (:cold) : test_cli_core.ResultTlTestPackageLinkInputs
+  (match (doc-test-package-link-inputs
+    (&mut paths)
+    (& manifest-path)
+    manifest
+    profile
+    target)
+    [(Err failure)
+      (doc-report-build-failure failure)
+      (test_cli_core.ResultTlTestPackageLinkInputs.Failed)]
+    [(Ok link-inputs _ _)
+      (test_cli_core.ResultTlTestPackageLinkInputs.Ok link-inputs)]))
 
 (define (doc-test-package
   [manifest-path : String]

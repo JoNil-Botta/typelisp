@@ -24,7 +24,7 @@ src/tests/compiler_typecheck_smoke.tl	stage2-compile-profile-verifier,stage2-nat
 src/tests/comptime_host_smoke.tl	stage2-compile-profile-verifier	@compiler	Direct fixture input in verify-compile-profile.sh.
 src/tests/doc_test_smoke.tl	stage2-compile-profile-verifier,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Direct fixture input in verify-compile-profile.sh.
 src/tests/scan_storage_growth.tl	stage2-compile-profile-verifier	@compiler	Direct fixture input in verify-compile-profile.sh.
-src/build_run_core.tl	stage2-selfhost-compile-manifest,stage2-static-elf-link,stage2-static-pe-link	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/build_run_core.tl	stage2-selfhost-compile-manifest,stage2-static-elf-link,stage2-static-pe-link,stage2-build-package-must-use	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_ast_types.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_backend.tl	stage2-selfhost-compile-manifest,stage2-cli-build-run-and-chooser-smoke,stage2-dwarf-parameters	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_check_core.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
@@ -43,7 +43,7 @@ src/compiler_ir_return_storage_tests.tl	stage2-selfhost-compile-manifest	@compil
 src/compiler_ir_return_storage.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_ir_types.tl	stage2-selfhost-compile-manifest,stage2-core-ir-dependency-boundary	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_liveness.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
-src/compiler_load.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_load.tl	stage2-selfhost-compile-manifest,stage2-inline-typelisp-tests	@compiler	Direct tracked input named by its owning verifier or compile manifest. Its must-use declarations are checked by an inline gate.
 src/compiler_lower.tl	stage2-selfhost-compile-manifest,ci-affected-selector-self-test,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4,stage2-public-tool-corpora	@compiler	Direct tracked input named by its owning verifier or compile manifest. The public-tool runner invokes a structural guard that directly reads this source.
 src/compiler_lzss.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_module_name.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
@@ -71,7 +71,7 @@ src/compiler_tli_extract.tl	stage2-selfhost-compile-manifest,stage2-codegen-targ
 src/compiler_tli_extract_tests.tl	stage2-inline-typelisp-tests	@compiler	Checked interface extraction and wire round trip.
 src/compiler_tli_hydrate_tests.tl	stage2-inline-typelisp-tests,package-native-tlci-dependency-macros	@compiler	Checked interface hydration and multi-bundle package tests; direct input in verify-package-native-tlci.sh.
 src/compiler_tli_types.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by the compile manifest.
-src/compiler_typecheck_core.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_typecheck_core.tl	stage2-selfhost-compile-manifest,stage2-must-use-metadata-and-abi-codegen	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_typed_occurrence_tests.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_typed_occurrence.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/doc_expand.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
@@ -87,7 +87,7 @@ src/lex.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly,stage2
 src/linker_ar_dialect_reader.tl	stage2-selfhost-compile-manifest,stage2-static-elf-link	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/linker_archive_core_tests.tl	stage2-selfhost-compile-manifest,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/linker_coff_import_reader.tl	stage2-selfhost-compile-manifest,stage2-static-pe-link	@compiler	Direct tracked input named by its owning verifier or compile manifest.
-src/linker_elf_object_reader.tl	stage2-selfhost-compile-manifest,stage2-static-elf-link	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/linker_elf_object_reader.tl	stage2-selfhost-compile-manifest,stage2-static-elf-link,stage2-elf-partial-link	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/read.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly,stage2-must-use-metadata-and-abi-codegen	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/sym_i64_env.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/token.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly	@compiler	Direct tracked input named by its owning verifier or compile manifest.
@@ -152,5 +152,5 @@ src/tests/read_pool_arena_smoke.tl	stage2-native-integration-corpus,stage2-nativ
 src/tests/test_cli_entry_memory_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
 src/tests/test_cli_entry_state_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
 src/tests/tlci_loader_smoke.tl	build-invariance-batch-reuse-self-tests,stage2-opt1-opt2-build-invariance,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in lib-build-invariance-batch.sh and the reviewed fixture inventories.
-src/build_cli_core.tl	ci-affected-selector-self-test,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4,stage2-public-tool-corpora,stage2-static-elf-link,stage2-static-pe-link,stage2-archive-cancellation,windows-native-link-build-run	@compiler	The public-tool runner reads this source, and the archive gates exercise the package commit.
+src/build_cli_core.tl	ci-affected-selector-self-test,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4,stage2-public-tool-corpora,stage2-static-elf-link,stage2-static-pe-link,stage2-archive-cancellation,windows-native-link-build-run,stage2-build-package-must-use	@compiler	The public-tool runner reads this source, and the archive gates exercise the package commit.
 src/lsp_frame_core.tl	ci-affected-selector-self-test,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4,stage2-public-tool-corpora	@compiler	The public-tool runner invokes a structural guard that directly reads this source.

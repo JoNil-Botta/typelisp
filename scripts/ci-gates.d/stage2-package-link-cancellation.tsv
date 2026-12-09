@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-package-link-cancellation	96	linux	package native link cancellation	bootstrap-compiler	stage2	1536	-	scripts/verify-package-link-cancellation.sh	linux-2	-	compiler,stdlib,corpus	Sends SIGTERM to a package build held in its host linker and checks the linker is reaped, staging is removed and the retry is identical.

@@ -428,12 +428,14 @@
                             (if (cancel)
                               Cancelled
                               Ok)
-                            (verify-kind child false cancel)))]
+                            (verify-kind child directory cancel)))]
                       (set! (deref state).owned-child create)
                       state)]
                   [_ (new-state -1 (relative-open-error result))]))]))))))
 
-;: Open an existing physical directory relative to the retained parent.
+;: Open an existing physical directory relative to the retained parent with
+;: FILE_OPEN. A reparse point at the name, such as a junction, is refused with
+;: UnsafeResolution, and a non-directory with WrongKind.
 (cfg
   windows
   (define (reopen-directory
@@ -443,30 +445,81 @@
     [cancel : (-> bool)]) : Directory
     (Directory
       (unsafe
-        (let
-          [handle : i64 (deref parent.state).handle]
-          (when (= handle -1) (return (Directory (new-state -1 Closed))))
-          (match (wide-name name true budget)
-            [(Rejected reason) (new-state -1 reason)]
-            [(Encoded units)
-              (if (cancel)
-                (new-state -1 Cancelled)
-                (let
-                  [result : fs.FsWindowsNtCreateResult
-                    (fs.windows-nt-create-file-relative
-                      handle
-                      (__tl_array-data units)
-                      (cast (* 2 (array-length units)) : u16)
-                      directory-access
-                      (cast 7 : u32)
-                      fs.fs-windows-file-open
-                      (bit-or
-                        fs.fs-windows-file-synchronous-io-nonalert
-                        fs.fs-windows-file-directory-file))]
-                  (match result
-                    [(OkWindowsNtCreate child)
-                      (admit child (verify-kind child true cancel))]
-                    [_ (new-state -1 (relative-open-error result))])))]))))))
+        (acquire-child parent name budget true false directory-access cancel)))))
+
+;: FILE_ID_INFO returned by GetFileInformationByHandleEx: the volume serial
+;: number and the 128-bit file ID that name one object on that volume.
+(defstruct FileId
+  (:repr c)
+  (volume u64)
+  (low u64)
+  (high u64))
+
+;: Ok when both handles name one object, UnsafeResolution otherwise.
+(cfg
+  windows
+  (unsafe
+    (define (same-object [held : i64] [other : i64]) : Outcome
+      (let
+        [first : FileId (FileId (cast 0 : u64) (cast 0 : u64) (cast 0 : u64))]
+        [second : FileId (FileId (cast 0 : u64) (cast 0 : u64) (cast 0 : u64))]
+        [size : u32 (cast (comptime (size-of (type FileId))) : u32)]
+        (when
+          (or
+            (=
+              (unsafe
+                (query-tag
+                  held
+                  (cast 18 : i32)
+                  (ptr-cast (ptr-addr-of first) : (MutPtr u8))
+                  size))
+              (cast 0 : i32))
+            (=
+              (unsafe
+                (query-tag
+                  other
+                  (cast 18 : i32)
+                  (ptr-cast (ptr-addr-of second) : (MutPtr u8))
+                  size))
+              (cast 0 : i32)))
+          (return (win32-outcome (io.io-win-get-last-error) IoFailure)))
+        (if (and
+          (= first.volume second.volume)
+          (= first.low second.low)
+          (= first.high second.high))
+          Ok
+          UnsafeResolution)))))
+
+;: Report whether `name` under the retained parent still names the retained
+;: directory: Ok when it does, UnsafeResolution when it names another object or
+;: a reparse point. The observation handle's close outcome is kept alongside.
+(cfg
+  windows
+  (define (directory-at
+    [parent : (& Directory)]
+    [name : (& str)]
+    [budget : i64]
+    [dir : (& Directory)]
+    [cancel : (-> bool)]) : Status
+    (with
+      ([observed (reopen-directory parent name budget cancel) drop-directory])
+      (let
+        [opened : Status (directory-status (& observed))]
+        [held : i64
+          (unsafe
+            (deref dir.state).handle)]
+        (cond
+          [(not (ok-outcome? opened.operation)) opened]
+          [(= held -1) (Status Closed (close-directory! (&mut observed)))]
+          [else
+            (let
+              [same : Outcome
+                (unsafe
+                  (same-object
+                    held
+                    (unsafe
+                      (deref observed.state).handle)))]
+              (Status same (close-directory! (&mut observed))))])))))
 
 ;: Map a failed relative NT open to a rooted filesystem outcome.
 (define (relative-open-error [error : fs.FsWindowsNtCreateResult]) : Outcome

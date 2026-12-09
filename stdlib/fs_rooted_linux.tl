@@ -750,6 +750,14 @@
   fs-rooted-linux-test-hooks
   (define fs-linux-rooted-test-mode-drift-enabled : bool
     false))
+(cfg
+  fs-rooted-linux-test-hooks
+  (define fs-linux-rooted-test-publish-swap-enabled : bool
+    false))
+(cfg
+  fs-rooted-linux-test-hooks
+  (define fs-linux-rooted-test-publish-swap-ok : bool
+    false))
 
 ;: Reset every focused fault-injection setting and call counter.
 (cfg
@@ -783,7 +791,9 @@
     (set! fs-linux-rooted-test-mkdir-race-enabled false)
     (set! fs-linux-rooted-test-mkdir-race-ok false)
     (set! fs-linux-rooted-test-after-mkdir-pause-ms 0)
-    (set! fs-linux-rooted-test-mode-drift-enabled false)))
+    (set! fs-linux-rooted-test-mode-drift-enabled false)
+    (set! fs-linux-rooted-test-publish-swap-enabled false)
+    (set! fs-linux-rooted-test-publish-swap-ok false)))
 
 ;: Inject `errno-code` (zero means a zero-progress return) for one numbered
 ;: syscall attempt of `kind`. A negative code injects a positive raw result,
@@ -821,6 +831,18 @@
   fs-rooted-linux-test-hooks
   (define (linux-rooted-test-mkdir-race-ok?) : bool
     fs-linux-rooted-test-mkdir-race-ok))
+
+;: Swap the publication source once, between its check and its rename.
+(cfg
+  fs-rooted-linux-test-hooks
+  (define (linux-rooted-test-enable-publish-swap!) : unit
+    (set! fs-linux-rooted-test-publish-swap-enabled true)))
+
+;: Return whether the deterministic publication swap succeeded.
+(cfg
+  fs-rooted-linux-test-hooks
+  (define (linux-rooted-test-publish-swap-ok?) : bool
+    fs-linux-rooted-test-publish-swap-ok))
 
 ;: Pause after mkdir so a privileged shell gate can install a real bind mount
 ;: before openat2. Non-positive durations disable the pause.
@@ -1100,6 +1122,47 @@
                     : i64)
                   0)))))))))
 
+;: Deterministically move a checked publication source to `publish-original`
+;: and leave a new empty directory at its name. This is compiled only into the
+;: native adversarial gate.
+(cfg
+  fs-rooted-linux-test-hooks
+  (unsafe
+    (define (linux-rooted-test-swap-publish-source
+      [parent-fd : i64]
+      [component : (Ptr u8)]) : unit
+      (let
+        [saved : String "publish-original"]
+        [saved-c : (__tl_dyn-array u8) (linux-rooted-c-string (& saved))]
+        [saved-ptr : (Ptr u8) (io.array-const-ptr saved-c)]
+        [rename-result : i64
+          (cfg
+            windows
+            -38
+            (unsafe
+              (syscall
+                fs-linux-rooted-syscall-renameat
+                parent-fd
+                (linux-rooted-ptr-arg component)
+                parent-fd
+                (linux-rooted-ptr-arg saved-ptr))))]
+        [mkdir-result : i64
+          (if (= rename-result 0)
+            (cfg
+              windows
+              -38
+              (unsafe
+                (syscall
+                  fs-linux-rooted-syscall-mkdirat
+                  parent-fd
+                  (linux-rooted-ptr-arg component)
+                  (cast fs-linux-rooted-private-directory-mode : i64))))
+            -1)]
+        (set! fs-linux-rooted-test-publish-swap-enabled false)
+        (set!
+          fs-linux-rooted-test-publish-swap-ok
+          (and (= rename-result 0) (= mkdir-result 0)))))))
+
 ;: Erased production bridge to the deterministic race-window hook.
 (unsafe
   (define (linux-rooted-after-mkdir [_parent-fd : i64] [_component : (Ptr u8)]) : unit
@@ -1112,6 +1175,24 @@
           unit)
         (linux-rooted-test-pause-after-mkdir))
       unit)))
+
+;: Erased production bridge to the deterministic publication-swap hook.
+(define (linux-rooted-before-publish-rename
+  [_parent : (& FsLinuxRootedDirectory)]
+  [_name : (& str)]) : unit
+  (cfg
+    fs-rooted-linux-test-hooks
+    (if fs-linux-rooted-test-publish-swap-enabled
+      (unsafe
+        (let
+          [state : FsLinuxRootedHandleState
+            (linux-rooted-state-read _parent.state)]
+          [bytes : (__tl_dyn-array u8) (linux-rooted-c-string _name)]
+          (linux-rooted-test-swap-publish-source
+            state.fd
+            (io.array-const-ptr bytes))))
+      unit)
+    unit))
 
 ;: Erased production bridge to the deterministic mode-drift hook.
 (define (linux-rooted-after-source-mode [_fd : i64]) : unit
@@ -3269,6 +3350,62 @@
           (FsLinuxRootedFinishResult
             result
             (linux-rooted-directory-close-result (& observed))))))))
+
+;: Move the retained staging directory `dir`, named `name` under `parent`,
+;: to the empty `target` under `destination`. Linux renames only by name, so
+;: no check can be atomic with the rename: callers must exclude every other
+;: mutation of the source name until this returns. The source is checked
+;: before the rename, and the target is checked after it. If the target then
+;: names anything other than `dir`, or cannot be observed, the entry is moved
+;: back to the source name without replacement and the check's own failure is
+;: returned: UnsafeResolution for a different object, WrongKind for a
+;: non-directory, or IoFailure when the observation open fails. Until that move
+;: back, the target name can briefly show the foreign entry. If the move back
+;: fails, the entry stays at the target, is never deleted, and the check's
+;: failure is still returned.
+(cfg
+  linux
+  (define (linux-rooted-publish-directory
+    [parent : (& FsLinuxRootedDirectory)]
+    [name : (& str)]
+    [dir : (& FsLinuxRootedDirectory)]
+    [destination : (& FsLinuxRootedDirectory)]
+    [target : (& str)]
+    [cancel-check : (-> bool)]) : FsLinuxRootedFinishResult
+    (let
+      [current : FsLinuxRootedFinishResult
+        (linux-rooted-directory-at parent name dir)]
+      (if (linux-rooted-finish-ok? current)
+        (begin
+          (linux-rooted-before-publish-rename parent name)
+          (let
+            [moved : FsLinuxRootedResult
+              (linux-rooted-rename-no-replace
+                parent
+                name
+                destination
+                target
+                cancel-check)]
+            (if (linux-rooted-result-ok? moved)
+              (let
+                [published : FsLinuxRootedFinishResult
+                  (linux-rooted-directory-at destination target dir)]
+                [_restored : FsLinuxRootedResult
+                  (if (linux-rooted-result-ok? published.operation)
+                    LinuxRootedOk
+                    (linux-rooted-rename-no-replace
+                      destination
+                      target
+                      parent
+                      name
+                      linux-rooted-never-cancelled))]
+                published)
+              (FsLinuxRootedFinishResult moved current.close))))
+        (FsLinuxRootedFinishResult
+          (if (linux-rooted-result-ok? current.operation)
+            LinuxRootedIoFailure
+            current.operation)
+          current.close)))))
 
 (cfg
   linux

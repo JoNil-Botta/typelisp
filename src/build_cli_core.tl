@@ -8480,14 +8480,13 @@
           stdlib-roots
           manifest-dir
           deps
-          (&
-            (compiler_check_core.compiler-check-package-config
-              (compiler_driver_core.compiler-driver-target-cfgs-with-debug
-                target
-                (target_cfg.compiler-target-user-cfgs cfg-names)
-                debug?)
-              (cfg_core.compiler-cfg-snapshot-to-env graph-cfgs)
-              (cli_svec.clone-vec graph-roots)))))]))
+          (compiler_check_core.compiler-check-package-config
+            (compiler_driver_core.compiler-driver-target-cfgs-with-debug
+              target
+              (target_cfg.compiler-target-user-cfgs cfg-names)
+              debug?)
+            (cfg_core.compiler-cfg-snapshot-to-env graph-cfgs)
+            (cli_svec.clone-vec graph-roots))))]))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -10158,13 +10157,11 @@
   (:cold) : i64
   (let
     [doctest-status : i64
-      (doc_test.doc-test-report-status
-        (doc_test.doc-test-typecheck-file-with-roots-and-cfg
-          (owned_view.compiler-owned-shared-view source)
-          (owned_view.compiler-owned-shared-view stdlib-roots)
-          (compiler_driver_core.compiler-driver-target-cfgs
-            target
-            (target_cfg.compiler-target-user-cfgs (& cfg-names)))))]
+      (doc_test.doc-test-typecheck-file-status
+        (owned_view.compiler-owned-shared-view source)
+        (owned_view.compiler-owned-shared-view stdlib-roots)
+        target
+        (& cfg-names))]
     (if (= doctest-status 0)
       (let
         [inline-test-status : i64

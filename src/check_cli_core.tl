@@ -874,18 +874,17 @@
                     options.stdlib-bindings
                     manifest-dir
                     test-deps
-                    (&
-                      (compiler_check_core.compiler-check-package-config
-                        (compiler_load.compiler-pkg-graph-cfgs
-                          (target_cfg.clone-compiler-target-cfg
-                            (& options.values.target))
-                          (& options.values.cfgs)
-                          options.values.debug)
-                        (compiler_load.compiler-pkg-graph-cfgs
-                          options.values.target
-                          (& cli-options.cfgs)
-                          cli-options.debug)
-                        cli-options.stdlib-roots))))]
+                    (compiler_check_core.compiler-check-package-config
+                      (compiler_load.compiler-pkg-graph-cfgs
+                        (target_cfg.clone-compiler-target-cfg
+                          (& options.values.target))
+                        (& options.values.cfgs)
+                        options.values.debug)
+                      (compiler_load.compiler-pkg-graph-cfgs
+                        options.values.target
+                        (& cli-options.cfgs)
+                        cli-options.debug)
+                      cli-options.stdlib-roots)))]
               (cond
                 [(!= doctest-status 0) doctest-status]
                 [report.denied 1]

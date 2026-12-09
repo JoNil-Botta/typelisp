@@ -675,3 +675,95 @@ step source-in-arena-lambda
 run compile "{{dir}}/use/arena_lam.tl" --target {{host-target}} -o "{{dir}}/arena_lam.s"
 exit nonzero
 stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `counter` without synchronization
+
+# A call inside `in-arena` through a function value whose signature no other
+# call site or lambda names: the untagged rescan interns that bucket, and the
+# row routes through it to the escaping writer of another prebuilt library.
+# Without a lambda of another bucket in the library, emitting it must not crash.
+case spawn-in-arena-new-bucket-extra-tli
+file p/pw.tl
+(define g : i64 0)
+
+(define (writer! [x : u16]) : bool
+  (set! g 1)
+  true)
+end-file
+file p/root.tl
+(import pw)
+
+(define (main) : i64 0)
+end-file
+file l/lr.tl
+(import stdlib.arena)
+(import pw)
+
+(define (grab) : (-> u16 bool) pw.writer!)
+
+(define (run [a : (& a arena.Arena)] [f : (-> u16 bool)]) : bool
+  (in-arena (deref a) (f (cast 7 : u16))))
+
+(define (other) : (-> i64 i64)
+  (lambda ([x : i64]) : i64 x))
+end-file
+file l/root.tl
+(import lr)
+
+(define (main) : i64 0)
+end-file
+file m/lr.tl
+(import stdlib.arena)
+(import pw)
+
+(define (grab) : (-> u16 bool) pw.writer!)
+
+(define (run [a : (& a arena.Arena)] [f : (-> u16 bool)]) : bool
+  (in-arena (deref a) (f (cast 7 : u16))))
+end-file
+file m/root.tl
+(import lr)
+
+(define (main) : i64 0)
+end-file
+file use/app.tl
+(import stdlib.arena)
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import lr)
+
+(define (main) : i64
+  (lr.grab)
+  (match (ti.spawn
+    (lambda () : i64
+      (let
+        [s (arena.make)]
+        (if (lr.run (& s) (lambda ([x : u16]) : bool true))
+          0
+          1))))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+step emit-writer-tli
+run compile "{{dir}}/p/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/p.tli"
+exit 0
+stderr empty
+step emit-with-other-bucket-tli
+run compile "{{dir}}/l/root.tl" --emit-tli --extra-tli "{{dir}}/p.tli" --target {{host-target}} -o "{{dir}}/l.tli"
+exit 0
+stderr empty
+step emit-without-other-bucket-tli
+run compile "{{dir}}/m/root.tl" --emit-tli --extra-tli "{{dir}}/p.tli" --target {{host-target}} -o "{{dir}}/m.tli"
+exit 0
+stderr empty
+step prebuilt-with-other-bucket
+run compile "{{dir}}/use/app.tl" --extra-tli "{{dir}}/p.tli" --extra-tli "{{dir}}/l.tli" --target {{host-target}} -o "{{dir}}/l.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `g` without synchronization
+step prebuilt-without-other-bucket
+run compile "{{dir}}/use/app.tl" --extra-tli "{{dir}}/p.tli" --extra-tli "{{dir}}/m.tli" --target {{host-target}} -o "{{dir}}/m.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `g` without synchronization
+step source-in-arena-new-bucket
+sh cp "{{dir}}/p/pw.tl" "{{dir}}/l/lr.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/app.tl" --target {{host-target}} -o "{{dir}}/src.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `g` without synchronization

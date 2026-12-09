@@ -750,6 +750,9 @@
     (tc.tc-global-call-effects-collect! ctx state count false)
     (tc.tc-global-call-effects-collect! ctx state count true)
     (let
+      ;; Rescan first: a rescan may add a bucket node to the arena-store
+      ;; graph, so read both graphs only after it.
+      [rescanned : effects.Graph (tli-extract-untagged-rescans ctx state count)]
       [graph : effects.Graph
         (unsafe
           (deref state).graph)]
@@ -757,7 +760,12 @@
         (unsafe
           (deref state).arena-graph)]
       [routed : effects.Graph
-        (tli-extract-routed-graph ctx state count (& graph) (& arena-graph))]
+        (tli-extract-routed-graph
+          ctx
+          count
+          (& graph)
+          (& arena-graph)
+          (& rescanned))]
       ;; Declarations, the indirect union, then the arena-store union nodes
       ;; of lambda callback rows.
       [write-nodes : i64 (array-length routed.callers)]
@@ -880,27 +888,28 @@
 ;; call through a function value to the arena-store bucket of its signature,
 ;; so a row does not take every write of the library's indirect union: the
 ;; plain graph without its edges into the union, plus the arena-store graph,
-;; whose calls reach the buckets. A caller with no body here keeps its plain
-;; edge into the union (#11168).
+;; whose calls reach the buckets, plus the untagged rescans
+;; (`tli-extract-untagged-rescans`). A caller with no body here keeps its
+;; plain edge into the union (#11168).
 (define (tli-extract-routed-graph
   [ctx : tc.TcContext]
-  [state : (MutPtr tc.TcGlobalCallEffects)]
   [count : i64]
   [graph : (& graph effects.Graph)]
-  [arena-graph : (& arena-graph effects.Graph)])
+  [arena-graph : (& arena-graph effects.Graph)]
+  [rescanned : (& rescanned effects.Graph)])
   (:cold) : effects.Graph
   (let
     [size : i64
       (math.i64-max
         (array-length graph.callers)
-        (array-length arena-graph.callers))]
+        (math.i64-max
+          (array-length arena-graph.callers)
+          (array-length rescanned.callers)))]
     [routed : effects.Graph (effects.new-with-extra count (- size (+ count 1)))]
-    [union-count : i64
-      (unsafe
-        (deref state).union-count)]
     [cursor : i64 (array-ref graph.callers count)]
     (effects.append-except! (&mut routed) graph count)
     (effects.append! (&mut routed) arena-graph)
+    (effects.append! (&mut routed) rescanned)
     (while (!= cursor 0)
       (let
         [edge : effects.Edge (effects.link-at (& graph.links) (- cursor 1))]
@@ -908,10 +917,24 @@
           (and (< edge.node count) (< (tli-extract-body ctx edge.node) 0))
           (effects.add-call! (&mut routed) edge.node count))
         (set! cursor edge.next)))
-    ;; The arena-store scan drops a call inside an explicit `in-arena` whose
-    ;; arguments bring no outside value. Only a body the union scan found
-    ;; contributing holds a call inside an arena scope: scan each one holding
-    ;; `in-arena` again with no arena operand tagged, which keeps that call.
+    routed))
+
+;; The arena-store scan drops a call inside an explicit `in-arena` whose
+;; arguments bring no outside value. Only a body the union scan found
+;; contributing holds a call inside an arena scope: scan each one holding
+;; `in-arena` again with no arena operand tagged, which keeps that call. A
+;; rescan may intern a bucket node no other call site named, which grows the
+;; arena-store graph in `state`.
+(define (tli-extract-untagged-rescans
+  [ctx : tc.TcContext]
+  [state : (MutPtr tc.TcGlobalCallEffects)]
+  [count : i64])
+  (:cold) : effects.Graph
+  (let
+    [rescanned : effects.Graph (effects.new count)]
+    [union-count : i64
+      (unsafe
+        (deref state).union-count)]
     (for [k
       (iterator.range
         0
@@ -927,8 +950,8 @@
         [body : i64 (tli-extract-body ctx index)]
         (when
           (and (>= body 0) (with-scratch (tli-extract-in-arena-body? ctx body)))
-          (tli-extract-untagged-scan! ctx state count index (&mut routed)))))
-    routed))
+          (tli-extract-untagged-scan! ctx state count index (&mut rescanned)))))
+    rescanned))
 
 ;; The body of runtime declaration `index`, else -1.
 (define (tli-extract-body [ctx : tc.TcContext] [index : i64])
@@ -966,7 +989,7 @@
                   [_ unit])))])))
     false))
 
-;; Add to `routed` an arena-store scan of declaration `index` with no arena
+;; Add to `out` an arena-store scan of declaration `index` with no arena
 ;; operand tagged: its calls reach their buckets, and every call inside an
 ;; explicit `in-arena` stays (see `tc-arena-store-direct-mask`).
 (define (tli-extract-untagged-scan!
@@ -974,9 +997,11 @@
   [state : (MutPtr tc.TcGlobalCallEffects)]
   [count : i64]
   [index : i64]
-  [routed : (&mut routed effects.Graph)])
+  [out : (&mut out effects.Graph)])
   (:cold) : unit
   (let
+    ;; Mirrors the collector `tc-global-call-effects-collect!` builds for an
+    ;; arena-store scan, field by field; keep the two in sync.
     [collector : tc.TcGlobalEffectCollector
       (tc.TcGlobalEffectCollector
         (effects.new-with-extra count (tc.tc-arena-store-union-nodes state))
@@ -1006,9 +1031,9 @@
     (let
       [needed : i64 (array-length collector.graph.callers)]
       (when
-        (> needed (array-length routed.callers))
-        (effects.reserve-node! routed (- needed 1))))
-    (effects.append! routed (& collector.graph))))
+        (> needed (array-length out.callers))
+        (effects.reserve-node! out (- needed 1))))
+    (effects.append! out (& collector.graph))))
 
 ;; The distinct call signatures recorded for each arena-store bucket, in one
 ;; pass over the recorded calls.

@@ -1459,7 +1459,8 @@
       [(= family 3) (cleanup.generate seed)]
       [(= family 4) (arena.generate seed)]
       [(= family 5) (conc.generate seed)]
-      [(= family 6) (metamorphic.generate (core-case (% seed gen.family-span)) seed)]
+      [(= family 6)
+        (metamorphic.generate (core-case (% seed gen.family-span)) seed)]
       [else (core-case seed)])))
 
 ;; ---------------------------------------------------------------------------

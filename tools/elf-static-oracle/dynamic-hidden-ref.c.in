@@ -1,0 +1,5 @@
+/* Dynamic binding oracle: a hidden reference to the DSO's default lib_api.
+   The most constraining visibility applies, so lib_api is hidden in the whole
+   output and leaves .dynsym. */
+extern int lib_api(void) __attribute__((visibility("hidden")));
+int lib_hidden_user(void) { return lib_api() + 1; }

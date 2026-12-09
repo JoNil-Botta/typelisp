@@ -339,6 +339,26 @@
 (cfg
   test
   (test
+    diagnostic-summary-record-fields
+    (unless
+      (and
+        (string.eq
+          (&
+            (events.record-text
+              (events.diagnostic-summary-record
+                (events.DiagnosticSummary (events.Parse) 50 50 true 0))))
+          "{\"schema_version\":1,\"kind\":\"diagnostic-summary\",\"code\":\"E0900\",\"phase\":\"parse\",\"reported_errors\":50,\"budget\":50,\"truncated\":true,\"suppressed_declarations\":0}\n")
+        (string.eq
+          (&
+            (events.record-text
+              (events.diagnostic-summary-record
+                (events.DiagnosticSummary (events.Typecheck 7) 3 50 false 2))))
+          "{\"schema_version\":1,\"kind\":\"diagnostic-summary\",\"code\":\"E0900\",\"phase\":\"typecheck\",\"reported_errors\":3,\"budget\":50,\"truncated\":false,\"suppressed_declarations\":2,\"unchecked_declarations\":7}\n"))
+      (io.panic "events: diagnostic-summary record mismatch"))))
+
+(cfg
+  test
+  (test
     diagnostic-explain-registry
     (unless
       (and

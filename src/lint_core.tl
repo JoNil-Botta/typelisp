@@ -5925,9 +5925,6 @@
   (cursor i64)
   (findings LintFindings))
 
-(define (lint-name-case-space? [c : char]) : bool
-  (or (= c ' ') (= c '\t') (= c '\n') (= c '\r')))
-
 (define (lint-name-case-skip-space-comments
   [source : (& source str)]
   [start : i64]) : i64
@@ -5937,14 +5934,10 @@
     [again : bool true]
     (while (and again (< index n))
       (set! again false)
-      (while (and
-        (< index n)
-        (lint-name-case-space? (string.string-ref source index)))
-        (+= index 1))
+      (set! index (source_text.source-text-skip-space source index n))
       (when
         (and (< index n) (= (string.string-ref source index) ';'))
-        (while (and (< index n) (!= (string.string-ref source index) '\n'))
-          (+= index 1))
+        (set! index (source_text.source-text-skip-line source index n))
         (set! again true)))
     index))
 

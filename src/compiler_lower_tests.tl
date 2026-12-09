@@ -619,14 +619,13 @@
     [(Cons decl rest)
       (let
         [rest : ast.AstDeclList rest]
-        (match (owned_view.compiler-owned-shared-view decl)
+        (match (& decl)
           [(Module _) decls]
           [_
             (let
               [kept-rest : ast.AstDeclList
                 (lower-skip-runtime-until-next-module rest)]
-              (if (lower.lower-type-decl?
-                (owned_view.compiler-owned-shared-view decl))
+              (if (lower.lower-type-decl-ref? (& decl))
                 (ast.ast-decl-list-prepend-builder decl kept-rest)
                 kept-rest))]))]))
 
@@ -950,7 +949,7 @@
   (instrs i64)
   (product-block i64))
 
-(define (lower-test-product-instr? [instr : ir.CompilerIrInstr]) : bool
+(define (lower-test-product-instr? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
     [(BinOp _ (Mul) _ _ (I64)) true]
     [(BinOp _ op _ _ (I64)) (ir.compiler-ir-binop-shl? (& op))]
@@ -963,7 +962,7 @@
   (match blocks
     [(slice) shape]
     [(slice block & rest)
-      (match (owned_view.compiler-owned-reference-shared-view block)
+      (match block
         [(Block _ instrs)
           (let
             [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
@@ -972,7 +971,7 @@
               (if (and
                 (< product-block 0)
                 (lower-test-product-instr?
-                  (ir.compiler-ir-instr-seq-ref instrs index)))
+                  (ir.compiler-ir-instr-seq-borrow instrs index)))
                 (set! product-block block-index)
                 unit))
             (lower-test-product-shape-blocks
@@ -1013,7 +1012,7 @@
     [power : LowerTestProductShape
       (lower-test-optimized-product-shape
         (compiler-optimize-wide-power-product-source "17179869184")
-        (owned_view.compiler-owned-shared-view name))]
+        (string.copy name))]
     [control : LowerTestProductShape
       (lower-test-optimized-product-shape
         (compiler-optimize-wide-power-product-source "17179869185")
@@ -1522,7 +1521,7 @@
       (compiler-lower-maybe-span-start-ok?
         (lower.lower-ast-expr-span
           pools
-          (& (Call plain (owned_view.compiler-owned-shared-view items))))
+          (& (Call plain (ast.clone-ast-expr-list (& items)))))
         17
         5)
       (compiler-lower-maybe-span-start-ok?
@@ -1549,7 +1548,7 @@
               (box
                 (ast.AstWithResource.WithResource
                   resources
-                  (owned_view.compiler-owned-shared-view items))))))
+                  (ast.clone-ast-expr-list (& items)))))))
         17
         5)
       (compiler-lower-maybe-span-start-ok?
@@ -1599,8 +1598,7 @@
   (match (lower.lower-compiler-source-with-mode src mode)
     [(Err diag-box)
       (let
-        [diag : cdiag.CompilerDiagnostic
-          (cdiag.compiler-diagnostic-box-shared-view diag-box)]
+        [diag (& (deref diag-box))]
         (and
           (string.eq (cdiag.compiler-diagnostic-message diag) want)
           (= (cdiag.compiler-diagnostic-line diag) line)
@@ -1771,14 +1769,13 @@
 (define (lower-test-nominal-id
   [program : (& program ast.AstProgram)]
   [name : String]) : i64
-  (match (owned_view.compiler-owned-reference-shared-view program)
-    [(Program decls-box)
+  (match program
+    [(Program decls)
       (let
-        [decls : ast.AstDeclList (ast.ast-decl-list-box-shared-view decls-box)]
         [index : i64 0]
         [name-id : i64 -1]
         (while (and (< name-id 0) (< index decls.len))
-          (match (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback))
+          (match (ast.ast-decl-list-get decls index (ast.ast-decl-fallback))
             [(DefStruct _ candidate _ _ _)
               (when
                 (string.eq (tc_core.tc-env-key-name-text candidate) name)
@@ -1849,7 +1846,7 @@
               (let
                 [ctx : tc_core.TcContext
                   (tc_core.tc-context-new
-                    (ast.ast-global-shared-view program)
+                    (ast.clone-ast-program (& program))
                     symbols
                     registries
                     ""
@@ -2403,22 +2400,14 @@
                           (if (array-ref captured used)
                             1
                             0)))
-                      (if (lower-test-instr-call-name?
-                        (ir.clone-compiler-ir-instr (& instr))
-                        effect)
+                      (if (lower-test-instr-call-name? (& instr) effect)
                         (set! effect-seen true)
                         (when
                           (and
                             (not effect-seen)
                             (or
-                              (>
-                                (lower-test-instr-copy-mov-count
-                                  (ir.clone-compiler-ir-instr (& instr)))
-                                0)
-                              (>
-                                (lower-test-instr-load-count
-                                  (ir.clone-compiler-ir-instr (& instr)))
-                                0)
+                              (> (lower-test-instr-copy-mov-count (& instr)) 0)
+                              (> (lower-test-instr-load-count (& instr)) 0)
                               (match (ir.compiler-ir-instr-effect (& instr))
                                 [(Pure)
                                   (ir.compiler-ir-instr-fold-uses
@@ -3695,7 +3684,7 @@
 
 (define (lower-test-runtime-memcpy-instr-count
   [count : i64]
-  [instr : ir.CompilerIrInstr]) : i64
+  [instr : (& ir.CompilerIrInstr)]) : i64
   (+
     count
     (match instr
@@ -3709,11 +3698,13 @@
   [functions : (& functions ir.CompilerIrFunctionSeq)]
   [name : String]) : i64
   (match (lower-test-function-seq-find functions name)
-    [(Some (Function _ _ _ _ blocks _ _))
-      (optimize.opt-blocks-fold
-        blocks
-        (cast 0 : i64)
-        lower-test-runtime-memcpy-instr-count)]
+    [(Some found)
+      (match found
+        [(Function _ _ _ _ blocks _ _)
+          (optimize.opt-blocks-fold
+            blocks
+            (cast 0 : i64)
+            lower-test-runtime-memcpy-instr-count)])]
     [(No) -1]))
 
 (test
@@ -4226,9 +4217,7 @@
   [args : ir.CompilerIrCallArgs]
   [ty : ast.AstType]) : bool
   (and
-    (=
-      (ir.compiler-ir-call-args-count (& (lower.lower-global-shared-view args)))
-      1)
+    (= (ir.compiler-ir-call-args-count (& args)) 1)
     (match args
       [(ir.CompilerIrCallArgs.Sret _ _) false]
       [_ true])
@@ -4239,9 +4228,7 @@
 (define (compiler-lower-never-function-ok?
   [functions : (& functions ir.CompilerIrFunctionSeq)]
   [name : String]) : bool
-  (match (lower-test-function-seq-find
-    (lower.lower-global-shared-view functions)
-    name)
+  (match (lower-test-function-seq-find functions name)
     [(LowerTestMaybeFunction.No) false]
     [(LowerTestMaybeFunction.Some func)
       (match func
@@ -4720,11 +4707,11 @@
 ;;
 ;; side table should also receive entries from expression-backed emits.
 (define (compiler-lower-span-start-line-ok?
-  [spans : ir.CompilerSourceSpans]
+  [spans : (& ir.CompilerSourceSpans)]
   [name : String]
   [want-line : i64]) : bool
   (match (ir.compiler-source-spans-lookup
-    (& spans)
+    spans
     (ir.compiler-ir-symbol-typed-id (ci.intern name)))
     [(Some span) (= (ast.ast-source-span-start-line span) want-line)]
     [(No) false]))
@@ -4736,10 +4723,7 @@
         [ok : bool
           (and
             (= (ir.compiler-source-spans-count (& spans)) 2)
-            (compiler-lower-span-start-line-ok?
-              (owned_view.compiler-owned-shared-view spans)
-              "inc"
-              3)
+            (compiler-lower-span-start-line-ok? (& spans) "inc" 3)
             (compiler-lower-span-start-line-ok? spans "main" 5))]
         (lower.compiler-lower-arena-state-release!
           (lower.compiler-lower-state-arenas lower-owner))
@@ -4775,50 +4759,53 @@
 
 ;; Count `CompilerIrInstr.Phi` nodes, to assert the merge-phi shape of lowered scalar
 ;; matches: value-returning matches emit a merge phi, unit matches none.
-(define (lower-test-instr-phi-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-phi-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(Phi _ _ _) 1]
     [_ 0]))
 
-(define (lower-test-instr-load-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-load-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(Load _ _ _) 1]
     [_ 0]))
 
 (define (lower-test-instr-splat-shape-count
-  [instr : ir.CompilerIrInstr]
+  [instr : (& ir.CompilerIrInstr)]
   [lanes : i64]
-  [elem-ty : ast.AstType]) : i64
+  [elem-ty : (& elem-ty ast.AstType)]) : i64
   (match instr
     [(Splat _ _ actual-lanes actual-ty)
-      (if (and (= actual-lanes lanes) (tc_core.tc-type-eq actual-ty elem-ty))
+      (if (and
+        (= actual-lanes lanes)
+        (tc_core.tc-type-eq-ref actual-ty elem-ty))
         1
         0)]
     [_ 0]))
 
-(define (lower-test-instr-branch-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-branch-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(or (Branch _ _ _) (TotalEnumBranch _ _ _)) 1]
     [_ 0]))
 
-(define (lower-test-instr-total-enum-branch-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-total-enum-branch-count
+  [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(TotalEnumBranch _ _ _) 1]
     [_ 0]))
 
-(define (lower-test-instr-bounds-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-bounds-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(BoundsCheck _ _ _) 1]
     [_ 0]))
 
-(define (lower-test-instr-return-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-return-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(Return _) 1]
     [_ 0]))
 
 (define (lower-test-shared-slice-ref-type?
   [pools : (& pools ast.AstNodePoolContext)]
-  [ty : ast.AstType]) : bool
+  [ty : (& ast.AstType)]) : bool
   (match ty
     [(Ref _ referent-id)
       (match (ast.ast-node-pool-context-type-get pools referent-id)
@@ -4829,20 +4816,20 @@
         [_ false])]
     [_ false]))
 
-(define (lower-test-pack-values-shape? [values : ir.CompilerIrValueSeq]) : bool
+(define (lower-test-pack-values-shape? [values : (& ir.CompilerIrValueSeq)]) : bool
   (if (= (ir.compiler-ir-value-seq-count values) 2)
     (match (ir.compiler-ir-value-seq-borrow values 1)
       [(I64 length) (= length 3)]
       [_ false])
     false))
 
-(define (lower-test-instr-pack-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-pack-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(Pack _ _ _) 1]
     [_ 0]))
 
 (define (lower-test-instr-pack-shape-count
-  [instr : ir.CompilerIrInstr]
+  [instr : (& ir.CompilerIrInstr)]
   [pools : (& pools ast.AstNodePoolContext)]) : i64
   (match instr
     [(Pack _ values ty)
@@ -4854,8 +4841,8 @@
     [_ 0]))
 
 (define (lower-test-instr-call-count
-  [instr : ir.CompilerIrInstr]
-  [name : String]) : i64
+  [instr : (& ir.CompilerIrInstr)]
+  [name : (& name str)]) : i64
   (match instr
     [(Call _ call-name _ _)
       (if (string.eq (ir.compiler-ir-symbol-text call-name) name)
@@ -4869,45 +4856,47 @@
           0))]
     [_ 0]))
 
-(define (lower-test-instr-cpuid-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-cpuid-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(CpuId _ _ _ _) 1]
     [_ 0]))
 
-(define (lower-test-instr-xgetbv-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-xgetbv-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(Xgetbv _ _) 1]
     [_ 0]))
 
-(define (lower-test-instr-indirect-call-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-indirect-call-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(CallIndirect _) 1]
     [_ 0]))
 
-(define (lower-test-instr-indirect-tail-call-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-indirect-tail-call-count
+  [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(TailCallIndirect _ _ _) 1]
     [_ 0]))
 
-(define (lower-test-instr-indirect-c-call-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-indirect-c-call-count
+  [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(CallIndirectC _) 1]
     [_ 0]))
 
-(define (lower-test-instr-indirect-unit-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-indirect-unit-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(TailCallIndirect _ _ ty)
       (match ty
         [(Unit) 1]
         [_ 0])]
-    [(CallIndirect (box (fields ty)))
-      (match ty
+    [(CallIndirect payload)
+      (match (& payload.ty)
         [(Unit) 1]
         [_ 0])]
     [_ 0]))
 
 (define (lower-test-value-function-count
-  [value : ir.CompilerIrValue]
+  [value : (& ir.CompilerIrValue)]
   [name : (& name str)]) : i64
   (match value
     [(Function found)
@@ -4917,32 +4906,30 @@
     [_ 0]))
 
 (define (lower-test-call-args-function-count
-  [args : ir.CompilerIrCallArgs]
+  [args : (& ir.CompilerIrCallArgs)]
   [name : (& name str)]) : i64
   (match args
     [(Nil) 0]
     [(One value) (lower-test-value-function-count value name)]
-    [(Two (box pair))
+    [(Two pair)
       (+
-        (lower-test-value-function-count pair.first name)
-        (lower-test-value-function-count pair.second name))]
+        (lower-test-value-function-count (& pair.first) name)
+        (lower-test-value-function-count (& pair.second) name))]
     [(or (Array values) (Sret values _))
       (lower-test-call-args-array-function-count values name 0)]))
 
 (define (lower-test-call-args-array-function-count
-  [values : (__tl_dyn-array ir.CompilerIrValue)]
+  [values : (& values (__tl_dyn-array ir.CompilerIrValue))]
   [name : (& name str)]
   [index : i64]) : i64
   (if (>= index (array-length values))
     0
     (+
-      (lower-test-value-function-count
-        (ir.compiler-ir-array-shared-view values index)
-        name)
+      (lower-test-value-function-count (& (array-ref values index)) name)
       (lower-test-call-args-array-function-count values name (+ index 1)))))
 
 (define (lower-test-instr-return-function-count
-  [instr : ir.CompilerIrInstr]
+  [instr : (& ir.CompilerIrInstr)]
   [function-name : (& function-name str)]) : i64
   (match instr
     [(Return maybe-value)
@@ -4952,17 +4939,17 @@
     [_ 0]))
 
 (define (lower-test-instr-indirect-callee-function-count
-  [instr : ir.CompilerIrInstr]
+  [instr : (& ir.CompilerIrInstr)]
   [function-name : (& function-name str)]) : i64
   (match instr
     [(TailCallIndirect func _ _)
       (lower-test-value-function-count func function-name)]
-    [(CallIndirect (box (fields [func callee])))
-      (lower-test-value-function-count func function-name)]
+    [(CallIndirect payload)
+      (lower-test-value-function-count (& payload.callee) function-name)]
     [_ 0]))
 
 (define (lower-test-instr-call-arg-function-count
-  [instr : ir.CompilerIrInstr]
+  [instr : (& ir.CompilerIrInstr)]
   [call-name : (& call-name str)]
   [function-name : (& function-name str)]) : i64
   (match instr
@@ -4973,7 +4960,7 @@
     [_ 0]))
 
 (define (lower-test-instr-tail-call-count
-  [instr : ir.CompilerIrInstr]
+  [instr : (& ir.CompilerIrInstr)]
   [name : (& name str)]) : i64
   (match instr
     [(TailCall call-name _ _)
@@ -4982,104 +4969,106 @@
         0)]
     [_ 0]))
 
-(define (lower-test-instr-store-ptr-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-store-ptr-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(StorePtr _ _ _) 1]
     [_ 0]))
 
-(define (lower-test-instr-copy-bytes-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-copy-bytes-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(CopyBytes _ _ _) 1]
     [_ 0]))
 
-(define (lower-test-instr-alloc-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-alloc-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(Alloc _ _) 1]
     [_ 0]))
 
-(define (lower-test-instr-addr-of-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-addr-of-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(AddrOf _ _ _storage-words) 1]
     [_ 0]))
 
-(define (lower-test-instr-vector-load-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-vector-load-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(VectorLoad _ _ _ _ _) 1]
     [_ 0]))
 
-(define (lower-test-instr-vector-binop-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-vector-binop-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(VectorBinOp _) 1]
     [_ 0]))
 
 (define (lower-test-instr-vector-binop-op-count
-  [instr : ir.CompilerIrInstr]
+  [instr : (& ir.CompilerIrInstr)]
   [want : ir.CompilerIrBinOp]) : i64
   (match instr
-    [(VectorBinOp (box (fields op)))
-      (if (lower-test-binop-same? op want)
+    [(VectorBinOp payload)
+      (if (lower-test-binop-same? (deref (& payload.op)) want)
         1
         0)]
     [_ 0]))
 
-(define (lower-test-instr-vector-reduce-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-vector-reduce-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(VectorReduce _ _ _ _ _) 1]
     [_ 0]))
 
-(define (lower-test-instr-vector-store-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-vector-store-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(VectorStore _) 1]
     [_ 0]))
 
-(define (lower-test-instr-predicated-load-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-predicated-load-count
+  [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(PredicatedLoad _) 1]
     [_ 0]))
 
-(define (lower-test-instr-predicated-store-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-predicated-store-count
+  [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(PredicatedStore _) 1]
     [_ 0]))
 
-(define (lower-test-instr-select-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-select-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(Select _) 1]
     [_ 0]))
 
-(define (lower-test-instr-tail-mask-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-tail-mask-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(TailMask _ _ _ _) 1]
     [_ 0]))
 
-(define (lower-test-instr-spmd-call-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-spmd-call-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(SpmdCall _) 1]
     [_ 0]))
 
-(define (lower-test-instr-seq-spmd-call-count [instrs : ir.CompilerIrInstrSeq]) : i64
+(define (lower-test-instr-seq-spmd-call-count
+  [instrs : (& ir.CompilerIrInstrSeq)]) : i64
   (let
     [count : i64 instrs.len]
-    [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
     [acc : i64 0]
     (for [index (iterator.range 0 count)]
       (+=
         acc
-        (lower-test-instr-spmd-call-count
-          (ir.compiler-ir-array-shared-view slots index))))
+        (lower-test-instr-spmd-call-count (& (array-ref instrs.slots index)))))
     acc))
 
-(define (lower-test-blocks-spmd-call-count [blocks : ir.CompilerIrBlockList]) : i64
+(define (lower-test-blocks-spmd-call-count
+  [blocks : (& ir.CompilerIrBlockList)]) : i64
   (match blocks
     [(Array seq) (lower-test-block-seq-spmd-call-count seq)]))
 
-(define (lower-test-block-seq-spmd-call-count [blocks : ir.CompilerIrBlockSeq]) : i64
+(define (lower-test-block-seq-spmd-call-count
+  [blocks : (& ir.CompilerIrBlockSeq)]) : i64
   (let
-    [slots : (__tl_dyn-array ir.CompilerIrBlock) blocks.slots]
     [count : i64 blocks.len]
     [acc : i64 0]
     (for [index (iterator.range 0 count)]
-      (match (ir.compiler-ir-array-shared-view slots index)
+      (match (& (array-ref blocks.slots index))
         [(Block _ instrs)
           (+= acc (lower-test-instr-seq-spmd-call-count instrs))]))
     acc))
@@ -5093,12 +5082,11 @@
   [funcs : (& funcs ir.CompilerIrFunctionSeq)]
   [name : String]) : i64
   (let
-    [slots : (__tl_dyn-array ir.CompilerIrFunction) funcs.slots]
     [count : i64 funcs.len]
     [index : i64 0]
     [result : i64 (- 0 1)]
     (while (and (< index count) (< result 0))
-      (match (ir.compiler-ir-array-shared-view slots index)
+      (match (& (array-ref funcs.slots index))
         [(Function fname _ _ _ blocks _ _)
           (if (string.eq (ir.compiler-ir-symbol-text fname) name)
             (set! result (lower-test-blocks-spmd-call-count blocks))
@@ -5108,15 +5096,15 @@
 
 (define (lower-test-vector-shape?
   [actual-lanes : i64]
-  [actual-ty : ast.AstType]
+  [actual-ty : (& actual-ty ast.AstType)]
   [lanes : i64]
-  [elem-ty : ast.AstType]) : bool
-  (and (= actual-lanes lanes) (tc_core.tc-type-eq actual-ty elem-ty)))
+  [elem-ty : (& elem-ty ast.AstType)]) : bool
+  (and (= actual-lanes lanes) (tc_core.tc-type-eq-ref actual-ty elem-ty)))
 
 (define (lower-test-instr-vector-shape-count
-  [instr : ir.CompilerIrInstr]
+  [instr : (& ir.CompilerIrInstr)]
   [lanes : i64]
-  [elem-ty : ast.AstType]) : i64
+  [elem-ty : (& elem-ty ast.AstType)]) : i64
   (match instr
     [(or (VectorLoad _ _ _ actual-lanes actual-ty)
          (VectorReduce _ _ _ actual-lanes actual-ty)
@@ -5124,34 +5112,34 @@
       (if (lower-test-vector-shape? actual-lanes actual-ty lanes elem-ty)
         1
         0)]
-    [(VectorBinOp (box (fields [actual-lanes lanes] [actual-ty ty])))
-      (if (lower-test-vector-shape? actual-lanes actual-ty lanes elem-ty)
+    [(VectorBinOp payload)
+      (if (lower-test-vector-shape? payload.lanes (& payload.ty) lanes elem-ty)
         1
         0)]
-    [(VectorStore (box (fields [actual-lanes lanes] [actual-ty ty])))
-      (if (lower-test-vector-shape? actual-lanes actual-ty lanes elem-ty)
+    [(VectorStore payload)
+      (if (lower-test-vector-shape? payload.lanes (& payload.ty) lanes elem-ty)
         1
         0)]
-    [(PredicatedLoad (box (fields [actual-lanes lanes] [actual-ty ty])))
-      (if (lower-test-vector-shape? actual-lanes actual-ty lanes elem-ty)
+    [(PredicatedLoad payload)
+      (if (lower-test-vector-shape? payload.lanes (& payload.ty) lanes elem-ty)
         1
         0)]
-    [(GatherLoad (box (fields [actual-lanes lanes] [actual-ty ty])))
-      (if (lower-test-vector-shape? actual-lanes actual-ty lanes elem-ty)
+    [(GatherLoad payload)
+      (if (lower-test-vector-shape? payload.lanes (& payload.ty) lanes elem-ty)
         1
         0)]
-    [(PredicatedStore (box (fields [actual-lanes lanes] [actual-ty ty])))
-      (if (lower-test-vector-shape? actual-lanes actual-ty lanes elem-ty)
+    [(PredicatedStore payload)
+      (if (lower-test-vector-shape? payload.lanes (& payload.ty) lanes elem-ty)
         1
         0)]
-    [(Select (box (fields [actual-lanes lanes] [actual-ty ty])))
-      (if (lower-test-vector-shape? actual-lanes actual-ty lanes elem-ty)
+    [(Select payload)
+      (if (lower-test-vector-shape? payload.lanes (& payload.ty) lanes elem-ty)
         1
         0)]
     [_ 0]))
 
 ;; A `mov` that copies a var rather than materializing a constant.
-(define (lower-test-instr-copy-mov-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-copy-mov-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(Mov _ value _)
       (match value
@@ -5159,7 +5147,7 @@
         [_ 0])]
     [_ 0]))
 
-(define (lower-test-instr-u64-mov-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-u64-mov-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(Mov _ _ ty)
       (match ty
@@ -5258,7 +5246,7 @@
     [_ (= actual want)]))
 
 (define (lower-test-instr-binop-op-count
-  [instr : ir.CompilerIrInstr]
+  [instr : (& ir.CompilerIrInstr)]
   [op : ir.CompilerIrBinOp]) : i64
   (match instr
     [(BinOp _ actual _ _ _)
@@ -5268,7 +5256,7 @@
     [_ 0]))
 
 (define (lower-test-instr-i64-binop-op-count
-  [instr : ir.CompilerIrInstr]
+  [instr : (& ir.CompilerIrInstr)]
   [op : ir.CompilerIrBinOp]) : i64
   (match instr
     [(BinOp _ actual _ _ ty)
@@ -5281,18 +5269,18 @@
         0)]
     [_ 0]))
 
-(define (lower-test-instr-cast-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-cast-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(Cast _ _ _ _) 1]
     [_ 0]))
 
-(define (lower-test-instr-bitcast-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-bitcast-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(Bitcast _ _ _ _) 1]
     [_ 0]))
 
 (define (lower-test-instr-store-global-count
-  [instr : ir.CompilerIrInstr]
+  [instr : (& ir.CompilerIrInstr)]
   [name : (& name str)]) : i64
   (match instr
     [(Store store-name _ _)
@@ -5302,7 +5290,7 @@
     [_ 0]))
 
 (define (lower-test-instr-call-name?
-  [instr : ir.CompilerIrInstr]
+  [instr : (& ir.CompilerIrInstr)]
   [name : (& name str)]) : bool
   (match instr
     [(Call _ call-name _ _)
@@ -5311,33 +5299,28 @@
       (string.eq (ir.compiler-ir-symbol-text call-name) name)]
     [_ false]))
 
-(define (lower-test-instr-seq-phi-count [instrs : ir.CompilerIrInstrSeq]) : i64
+(define (lower-test-instr-seq-phi-count [instrs : (& ir.CompilerIrInstrSeq)]) : i64
   (let
-    [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
     [count : i64 instrs.len]
     [acc : i64 0]
     (for [index (iterator.range 0 count)]
-      (+=
-        acc
-        (lower-test-instr-phi-count
-          (ir.compiler-ir-array-shared-view slots index))))
+      (+= acc (lower-test-instr-phi-count (& (array-ref instrs.slots index)))))
     acc))
 
 (define (lower-test-instr-seq-splat-shape-count
-  [instrs : ir.CompilerIrInstrSeq]
+  [instrs : (& ir.CompilerIrInstrSeq)]
   [lanes : i64]
-  [elem-ty : ast.AstType]) : i64
+  [elem-ty : (& elem-ty ast.AstType)]) : i64
   (let
-    [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
     [count : i64 instrs.len]
     [acc : i64 0]
     (for [index (iterator.range 0 count)]
       (+=
         acc
         (lower-test-instr-splat-shape-count
-          (owned_view.compiler-owned-array-element-shared-view slots index)
+          (& (array-ref instrs.slots index))
           lanes
-          (owned_view.compiler-owned-shared-view elem-ty))))
+          elem-ty)))
     acc))
 
 ;; The instruction kinds the count checks look for; each counts through its
@@ -5379,7 +5362,7 @@
   (Xgetbv))
 
 (define (lower-test-instr-count
-  [instr : ir.CompilerIrInstr]
+  [instr : (& ir.CompilerIrInstr)]
   [kind : LowerTestInstr]) : i64
   (match kind
     [(AddrOf) (lower-test-instr-addr-of-count instr)]
@@ -5424,18 +5407,13 @@
     [(Xgetbv) (lower-test-instr-xgetbv-count instr)]))
 
 (define (lower-test-instr-seq-count
-  [instrs : ir.CompilerIrInstrSeq]
+  [instrs : (& ir.CompilerIrInstrSeq)]
   [kind : LowerTestInstr]) : i64
   (let
     [count : i64 instrs.len]
-    [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
     [acc : i64 0]
     (for [index (iterator.range 0 count)]
-      (+=
-        acc
-        (lower-test-instr-count
-          (ir.compiler-ir-array-shared-view slots index)
-          kind)))
+      (+= acc (lower-test-instr-count (& (array-ref instrs.slots index)) kind)))
     acc))
 
 (define (lower-test-blocks-count
@@ -5444,7 +5422,7 @@
   (match blocks
     [(slice) 0]
     [(slice block & rest)
-      (match (owned_view.compiler-owned-reference-shared-view block)
+      (match block
         [(Block _ instrs)
           (+
             (lower-test-instr-seq-count instrs kind)
@@ -5463,198 +5441,181 @@
           (lower-test-blocks-count (ir.compiler-ir-block-list-view blocks) kind)])]))
 
 (define (lower-test-instr-seq-pack-shape-count
-  [instrs : ir.CompilerIrInstrSeq]
+  [instrs : (& ir.CompilerIrInstrSeq)]
   [pools : (& pools ast.AstNodePoolContext)]) : i64
   (let
     [count : i64 instrs.len]
-    [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
     [acc : i64 0]
     (for [index (iterator.range 0 count)]
       (+=
         acc
         (lower-test-instr-pack-shape-count
-          (ir.compiler-ir-array-shared-view slots index)
+          (& (array-ref instrs.slots index))
           pools)))
     acc))
 
 (define (lower-test-instr-seq-call-count
-  [instrs : ir.CompilerIrInstrSeq]
-  [name : String]) : i64
+  [instrs : (& ir.CompilerIrInstrSeq)]
+  [name : (& name str)]) : i64
   (let
     [count : i64 instrs.len]
-    [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
     [acc : i64 0]
     (for [index (iterator.range 0 count)]
       (+=
         acc
-        (lower-test-instr-call-count
-          (ir.compiler-ir-array-shared-view slots index)
-          (ir.compiler-ir-global-shared-view name))))
+        (lower-test-instr-call-count (& (array-ref instrs.slots index)) name)))
     acc))
 
 (define (lower-test-instr-seq-call-before?
-  [instrs : ir.CompilerIrInstrSeq]
+  [instrs : (& ir.CompilerIrInstrSeq)]
   [first : (& first str)]
   [second : (& second str)]) : bool
   (let
     [count : i64 instrs.len]
-    [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
     [index : i64 0]
     [seen-first : bool false]
     [done : bool false]
     [result : bool false]
     (while (and (< index count) (not done))
-      (let
-        [instr : ir.CompilerIrInstr
-          (ir.compiler-ir-array-shared-view slots index)]
+      (if (lower-test-instr-call-name?
+        (& (array-ref instrs.slots index))
+        second)
+        (begin
+          (set! result seen-first)
+          (set! done true))
         (if (lower-test-instr-call-name?
-          (ir.compiler-ir-global-shared-view instr)
-          second)
-          (begin
-            (set! result seen-first)
-            (set! done true))
-          (if (lower-test-instr-call-name? instr first)
-            (set! seen-first true)
-            unit))
-        (+= index 1)))
+          (& (array-ref instrs.slots index))
+          first)
+          (set! seen-first true)
+          unit))
+      (+= index 1))
     result))
 
 (define (lower-test-instr-seq-return-function-count
-  [instrs : ir.CompilerIrInstrSeq]
+  [instrs : (& ir.CompilerIrInstrSeq)]
   [function-name : (& function-name str)]) : i64
   (let
     [count : i64 instrs.len]
-    [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
     [acc : i64 0]
     (for [index (iterator.range 0 count)]
       (+=
         acc
         (lower-test-instr-return-function-count
-          (ir.compiler-ir-array-shared-view slots index)
+          (& (array-ref instrs.slots index))
           function-name)))
     acc))
 
 (define (lower-test-instr-seq-indirect-callee-function-count
-  [instrs : ir.CompilerIrInstrSeq]
+  [instrs : (& ir.CompilerIrInstrSeq)]
   [function-name : (& function-name str)]) : i64
   (let
     [count : i64 instrs.len]
-    [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
     [acc : i64 0]
     (for [index (iterator.range 0 count)]
       (+=
         acc
         (lower-test-instr-indirect-callee-function-count
-          (ir.compiler-ir-array-shared-view slots index)
+          (& (array-ref instrs.slots index))
           function-name)))
     acc))
 
 (define (lower-test-instr-seq-call-arg-function-count
-  [instrs : ir.CompilerIrInstrSeq]
+  [instrs : (& ir.CompilerIrInstrSeq)]
   [call-name : (& call-name str)]
   [function-name : (& function-name str)]) : i64
   (let
     [count : i64 instrs.len]
-    [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
     [acc : i64 0]
     (for [index (iterator.range 0 count)]
       (+=
         acc
         (lower-test-instr-call-arg-function-count
-          (ir.compiler-ir-array-shared-view slots index)
+          (& (array-ref instrs.slots index))
           call-name
           function-name)))
     acc))
 
 (define (lower-test-instr-seq-tail-call-count
-  [instrs : ir.CompilerIrInstrSeq]
+  [instrs : (& ir.CompilerIrInstrSeq)]
   [name : (& name str)]) : i64
   (let
     [count : i64 instrs.len]
-    [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
     [acc : i64 0]
     (for [index (iterator.range 0 count)]
       (+=
         acc
         (lower-test-instr-tail-call-count
-          (ir.compiler-ir-array-shared-view slots index)
+          (& (array-ref instrs.slots index))
           name)))
     acc))
 
 (define (lower-test-instr-seq-vector-binop-op-count
-  [instrs : ir.CompilerIrInstrSeq]
+  [instrs : (& ir.CompilerIrInstrSeq)]
   [want : ir.CompilerIrBinOp]) : i64
   (let
     [count : i64 instrs.len]
-    [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
     [acc : i64 0]
     (for [index (iterator.range 0 count)]
       (+=
         acc
         (lower-test-instr-vector-binop-op-count
-          (ir.compiler-ir-array-shared-view slots index)
-          (owned_view.compiler-owned-shared-view want))))
+          (& (array-ref instrs.slots index))
+          want)))
     acc))
 
 (define (lower-test-instr-seq-vector-shape-count
-  [instrs : ir.CompilerIrInstrSeq]
+  [instrs : (& ir.CompilerIrInstrSeq)]
   [lanes : i64]
-  [elem-ty : ast.AstType]) : i64
+  [elem-ty : (& elem-ty ast.AstType)]) : i64
   (let
     [count : i64 instrs.len]
-    [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
     [acc : i64 0]
     (for [index (iterator.range 0 count)]
       (+=
         acc
         (lower-test-instr-vector-shape-count
-          (ir.compiler-ir-array-shared-view slots index)
+          (& (array-ref instrs.slots index))
           lanes
-          (ast.ast-global-shared-view elem-ty))))
+          elem-ty)))
     acc))
 
 (define (lower-test-instr-seq-binop-op-count
-  [instrs : ir.CompilerIrInstrSeq]
+  [instrs : (& ir.CompilerIrInstrSeq)]
   [op : ir.CompilerIrBinOp]) : i64
   (let
     [count : i64 instrs.len]
-    [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
     [acc : i64 0]
     (for [index (iterator.range 0 count)]
       (+=
         acc
-        (lower-test-instr-binop-op-count
-          (ir.compiler-ir-array-shared-view slots index)
-          (ir.compiler-ir-global-shared-view op))))
+        (lower-test-instr-binop-op-count (& (array-ref instrs.slots index)) op)))
     acc))
 
 (define (lower-test-instr-seq-i64-binop-op-count
-  [instrs : ir.CompilerIrInstrSeq]
+  [instrs : (& ir.CompilerIrInstrSeq)]
   [op : ir.CompilerIrBinOp]) : i64
   (let
     [count : i64 instrs.len]
-    [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
     [acc : i64 0]
     (for [index (iterator.range 0 count)]
       (+=
         acc
         (lower-test-instr-i64-binop-op-count
-          (ir.compiler-ir-array-shared-view slots index)
-          (ir.compiler-ir-global-shared-view op))))
+          (& (array-ref instrs.slots index))
+          op)))
     acc))
 
 (define (lower-test-instr-seq-store-global-count
-  [instrs : ir.CompilerIrInstrSeq]
+  [instrs : (& ir.CompilerIrInstrSeq)]
   [name : (& name str)]) : i64
   (let
     [count : i64 instrs.len]
-    [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
     [acc : i64 0]
     (for [index (iterator.range 0 count)]
       (+=
         acc
         (lower-test-instr-store-global-count
-          (ir.compiler-ir-array-shared-view slots index)
+          (& (array-ref instrs.slots index))
           name)))
     acc))
 
@@ -5663,7 +5624,7 @@
   (match blocks
     [(slice) 0]
     [(slice block & rest)
-      (match (owned_view.compiler-owned-reference-shared-view block)
+      (match block
         [(Block _ instrs)
           (+
             (lower-test-instr-seq-phi-count instrs)
@@ -5672,17 +5633,14 @@
 (define (lower-test-blocks-splat-shape-count
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
   [lanes : i64]
-  [elem-ty : ast.AstType]) : i64
+  [elem-ty : (& elem-ty ast.AstType)]) : i64
   (match blocks
     [(slice) 0]
     [(slice block & rest)
-      (match (owned_view.compiler-owned-reference-shared-view block)
+      (match block
         [(Block _ instrs)
           (+
-            (lower-test-instr-seq-splat-shape-count
-              instrs
-              lanes
-              (owned_view.compiler-owned-shared-view elem-ty))
+            (lower-test-instr-seq-splat-shape-count instrs lanes elem-ty)
             (lower-test-blocks-splat-shape-count rest lanes elem-ty))])]))
 
 (define (lower-test-blocks-label-load-count
@@ -5691,7 +5649,7 @@
   (match blocks
     [(slice) (- 0 1)]
     [(slice block & rest)
-      (match (owned_view.compiler-owned-reference-shared-view block)
+      (match block
         [(Block label instrs)
           (if (string.eq (ir.compiler-ir-label-text label) want-label)
             (lower-test-instr-seq-count instrs (Load))
@@ -5703,7 +5661,7 @@
   (match blocks
     [(slice) 0]
     [(slice block & rest)
-      (match (owned_view.compiler-owned-reference-shared-view block)
+      (match block
         [(Block _ instrs)
           (+
             (lower-test-instr-seq-pack-shape-count instrs pools)
@@ -5711,16 +5669,14 @@
 
 (define (lower-test-blocks-call-count
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
-  [name : String]) : i64
+  [name : (& name str)]) : i64
   (match blocks
     [(slice) 0]
     [(slice block & rest)
-      (match (owned_view.compiler-owned-reference-shared-view block)
+      (match block
         [(Block _ instrs)
           (+
-            (lower-test-instr-seq-call-count
-              instrs
-              (ir.compiler-ir-global-shared-view name))
+            (lower-test-instr-seq-call-count instrs name)
             (lower-test-blocks-call-count rest name))])]))
 
 (define (lower-test-blocks-call-before?
@@ -5730,7 +5686,7 @@
   (match blocks
     [(slice) false]
     [(slice block & rest)
-      (match (owned_view.compiler-owned-reference-shared-view block)
+      (match block
         [(Block _ instrs)
           (if (lower-test-instr-seq-call-before? instrs first second)
             true
@@ -5742,7 +5698,7 @@
   (match blocks
     [(slice) 0]
     [(slice block & rest)
-      (match (owned_view.compiler-owned-reference-shared-view block)
+      (match block
         [(Block _ instrs)
           (+
             (lower-test-instr-seq-return-function-count instrs function-name)
@@ -5754,7 +5710,7 @@
   (match blocks
     [(slice) 0]
     [(slice block & rest)
-      (match (owned_view.compiler-owned-reference-shared-view block)
+      (match block
         [(Block _ instrs)
           (+
             (lower-test-instr-seq-indirect-callee-function-count
@@ -5771,7 +5727,7 @@
   (match blocks
     [(slice) 0]
     [(slice block & rest)
-      (match (owned_view.compiler-owned-reference-shared-view block)
+      (match block
         [(Block _ instrs)
           (+
             (lower-test-instr-seq-call-arg-function-count
@@ -5789,7 +5745,7 @@
   (match blocks
     [(slice) 0]
     [(slice block & rest)
-      (match (owned_view.compiler-owned-reference-shared-view block)
+      (match block
         [(Block _ instrs)
           (+
             (lower-test-instr-seq-tail-call-count instrs name)
@@ -5801,28 +5757,23 @@
   (match blocks
     [(slice) 0]
     [(slice block & rest)
-      (match (owned_view.compiler-owned-reference-shared-view block)
+      (match block
         [(Block _ instrs)
           (+
-            (lower-test-instr-seq-vector-binop-op-count
-              instrs
-              (owned_view.compiler-owned-shared-view want))
+            (lower-test-instr-seq-vector-binop-op-count instrs want)
             (lower-test-blocks-vector-binop-op-count rest want))])]))
 
 (define (lower-test-blocks-vector-shape-count
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
   [lanes : i64]
-  [elem-ty : ast.AstType]) : i64
+  [elem-ty : (& elem-ty ast.AstType)]) : i64
   (match blocks
     [(slice) 0]
     [(slice block & rest)
-      (match (owned_view.compiler-owned-reference-shared-view block)
+      (match block
         [(Block _ instrs)
           (+
-            (lower-test-instr-seq-vector-shape-count
-              instrs
-              lanes
-              (ast.ast-global-shared-view elem-ty))
+            (lower-test-instr-seq-vector-shape-count instrs lanes elem-ty)
             (lower-test-blocks-vector-shape-count rest lanes elem-ty))])]))
 
 (define (lower-test-blocks-binop-op-count
@@ -5831,12 +5782,10 @@
   (match blocks
     [(slice) 0]
     [(slice block & rest)
-      (match (owned_view.compiler-owned-reference-shared-view block)
+      (match block
         [(Block _ instrs)
           (+
-            (lower-test-instr-seq-binop-op-count
-              instrs
-              (ir.compiler-ir-global-shared-view op))
+            (lower-test-instr-seq-binop-op-count instrs op)
             (lower-test-blocks-binop-op-count rest op))])]))
 
 (define (lower-test-blocks-i64-binop-op-count
@@ -5845,12 +5794,10 @@
   (match blocks
     [(slice) 0]
     [(slice block & rest)
-      (match (owned_view.compiler-owned-reference-shared-view block)
+      (match block
         [(Block _ instrs)
           (+
-            (lower-test-instr-seq-i64-binop-op-count
-              instrs
-              (ir.compiler-ir-global-shared-view op))
+            (lower-test-instr-seq-i64-binop-op-count instrs op)
             (lower-test-blocks-i64-binop-op-count rest op))])]))
 
 (define (lower-test-blocks-store-global-count
@@ -5859,7 +5806,7 @@
   (match blocks
     [(slice) 0]
     [(slice block & rest)
-      (match (owned_view.compiler-owned-reference-shared-view block)
+      (match block
         [(Block _ instrs)
           (+
             (lower-test-instr-seq-store-global-count instrs name)
@@ -5876,13 +5823,12 @@
   [name : String]) : LowerTestMaybeFunction
   (for [index (iterator.range 0 funcs.len)]
     (let
-      [func : ir.CompilerIrFunction
-        (ir.compiler-ir-array-shared-view funcs.slots index)]
-      (match (ir.compiler-ir-global-shared-view func)
+      [func (& (array-ref funcs.slots index))]
+      (match func
         [(Function fname _ _ _ _ _ _)
           (when
             (string.eq (ir.compiler-ir-symbol-text fname) name)
-            (return (Some func)))])))
+            (return (Some (ir.clone-compiler-ir-function func))))])))
   (No))
 
 (define (lower-test-function-seq-find
@@ -5907,12 +5853,12 @@
         [(Function _ params _ _ _ _ _) (ir.compiler-ir-param-seq-count params)])]))
 
 (define (lower-test-param-name-at
-  [params : ir.CompilerIrParamSeq]
+  [params : (& params ir.CompilerIrParamSeq)]
   [index : i64]) : String
   (if (or (< index 0) (>= index params.len))
     ""
-    (match (ir.compiler-ir-param-seq-ref params index)
-      [(Param name _ _) name])))
+    (match (& (array-ref params.slots index))
+      [(Param name _ _) (string.copy name)])))
 
 (define (lower-test-function-param-name
   [funcs : (& funcs ir.CompilerIrFunctionSeq)]
@@ -5947,7 +5893,7 @@
           (lower-test-blocks-splat-shape-count
             (ir.compiler-ir-block-list-view blocks)
             lanes
-            elem-ty)])]))
+            (& elem-ty))])]))
 
 (define (lower-test-function-label-load-count
   [funcs : (& funcs ir.CompilerIrFunctionSeq)]
@@ -5981,13 +5927,13 @@
   (let
     [count : i64 0]
     (for [index (iterator.range 0 funcs.len)]
-      (match (ir.compiler-ir-array-shared-view funcs.slots index)
+      (match (& (array-ref funcs.slots index))
         [(Function _ _ _ _ blocks _ _)
           (+=
             count
             (lower-test-blocks-call-count
               (ir.compiler-ir-block-list-view blocks)
-              (ir.compiler-ir-global-shared-view name)))]))
+              name))]))
     count))
 
 (define (lower-test-functions-branch-count
@@ -5995,7 +5941,7 @@
   (let
     [count : i64 0]
     (for [index (iterator.range 0 funcs.len)]
-      (match (ir.compiler-ir-array-shared-view funcs.slots index)
+      (match (& (array-ref funcs.slots index))
         [(Function _ _ _ _ blocks _ _)
           (+=
             count
@@ -6009,7 +5955,7 @@
   (let
     [count : i64 0]
     (for [index (iterator.range 0 funcs.len)]
-      (match (ir.compiler-ir-array-shared-view funcs.slots index)
+      (match (& (array-ref funcs.slots index))
         [(Function _ _ _ _ blocks _ _)
           (+=
             count
@@ -6024,7 +5970,7 @@
   (let
     [count : i64 0]
     (for [index (iterator.range 0 funcs.len)]
-      (match (ir.compiler-ir-array-shared-view funcs.slots index)
+      (match (& (array-ref funcs.slots index))
         [(Function _ _ _ _ blocks _ _)
           (+=
             count
@@ -6037,9 +5983,7 @@
   [funcs : (& funcs ir.CompilerIrFunctionSeq)]
   [name : String]) : i64
   (+
-    (lower-test-functions-call-count
-      funcs
-      (owned_view.compiler-owned-shared-view name))
+    (lower-test-functions-call-count funcs (string.copy name))
     (lower-test-functions-tail-call-count funcs name)))
 
 (define (lower-test-functions-cpuid-count
@@ -6047,7 +5991,7 @@
   (let
     [count : i64 0]
     (for [index (iterator.range 0 funcs.len)]
-      (match (ir.compiler-ir-array-shared-view funcs.slots index)
+      (match (& (array-ref funcs.slots index))
         [(Function _ _ _ _ blocks _ _)
           (+=
             count
@@ -6061,7 +6005,7 @@
   (let
     [count : i64 0]
     (for [index (iterator.range 0 funcs.len)]
-      (match (ir.compiler-ir-array-shared-view funcs.slots index)
+      (match (& (array-ref funcs.slots index))
         [(Function _ _ _ _ blocks _ _)
           (+=
             count
@@ -6159,13 +6103,13 @@
   (+
     (lower-test-function-call-count
       funcs
-      (owned_view.compiler-owned-shared-view name)
-      (owned_view.compiler-owned-shared-view call-name))
+      (string.copy name)
+      (string.copy call-name))
     (lower-test-function-tail-call-count funcs name call-name)))
 
 (define (lower-test-values-distinct-vars
-  [a : ir.CompilerIrValue]
-  [b : ir.CompilerIrValue]) : i64
+  [a : (& ir.CompilerIrValue)]
+  [b : (& ir.CompilerIrValue)]) : i64
   (match a
     [(Var a-id)
       (match b
@@ -6177,30 +6121,30 @@
     [_ 0]))
 
 (define (lower-test-call-args-array-distinct-vars
-  [values : (__tl_dyn-array ir.CompilerIrValue)]) : i64
+  [values : (& (__tl_dyn-array ir.CompilerIrValue))]) : i64
   (if (< (array-length values) 2)
     0
     (lower-test-values-distinct-vars
-      (ir.compiler-ir-array-shared-view values 0)
-      (ir.compiler-ir-array-shared-view values 1))))
+      (& (array-ref values 0))
+      (& (array-ref values 1)))))
 
 ;; 1 when the call's first two arguments are two different variables.
-(define (lower-test-call-args-distinct-vars [args : ir.CompilerIrCallArgs]) : i64
+(define (lower-test-call-args-distinct-vars [args : (& ir.CompilerIrCallArgs)]) : i64
   (match args
-    [(Two (box pair)) (lower-test-values-distinct-vars pair.first pair.second)]
+    [(Two pair)
+      (lower-test-values-distinct-vars (& pair.first) (& pair.second))]
     [(or (Array values) (Sret values _))
       (lower-test-call-args-array-distinct-vars values)]
     [_ 0]))
 
 (define (lower-test-instr-seq-distinct-arg-call-count
-  [instrs : ir.CompilerIrInstrSeq]
+  [instrs : (& ir.CompilerIrInstrSeq)]
   [call-name : (& call-name str)]) : i64
   (let
     [count : i64 instrs.len]
-    [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
     [acc : i64 0]
     (for [index (iterator.range 0 count)]
-      (match (ir.compiler-ir-array-shared-view slots index)
+      (match (& (array-ref instrs.slots index))
         [(Call _ found args _)
           (when
             (string.eq (ir.compiler-ir-symbol-text found) call-name)
@@ -6214,7 +6158,7 @@
   (match blocks
     [(slice) 0]
     [(slice block & rest)
-      (match (owned_view.compiler-owned-reference-shared-view block)
+      (match block
         [(Block _ instrs)
           (+
             (lower-test-instr-seq-distinct-arg-call-count instrs call-name)
@@ -6261,7 +6205,7 @@
           (lower-test-blocks-vector-shape-count
             (ir.compiler-ir-block-list-view blocks)
             lanes
-            elem-ty)])]))
+            (& elem-ty))])]))
 
 (define (lower-test-function-binop-op-count
   [funcs : (& funcs ir.CompilerIrFunctionSeq)]
@@ -6294,7 +6238,7 @@
   (let
     [count : i64 0]
     (for [index (iterator.range 0 funcs.len)]
-      (match (ir.compiler-ir-array-shared-view funcs.slots index)
+      (match (& (array-ref funcs.slots index))
         [(Function _ _ _ _ blocks _ _)
           (+=
             count
@@ -6317,7 +6261,7 @@
             global-name)])]))
 
 (define (lower-test-global-seq-has-name-at?
-  [globals : ir.CompilerIrGlobalSeq]
+  [globals : (& ir.CompilerIrGlobalSeq)]
   [name : String]) : bool
   (for [index (iterator.range 0 globals.len)]
     (match (ir.compiler-ir-global-seq-borrow globals index)
@@ -6330,10 +6274,7 @@
 (define (lower-test-global-list-has-name?
   [globals : (& globals ir.CompilerIrGlobalSeq)]
   [name : String]) : bool
-  (let
-    [globals : ir.CompilerIrGlobalSeq
-      (owned_view.compiler-owned-reference-shared-view globals)]
-    (lower-test-global-seq-has-name-at? globals name)))
+  (lower-test-global-seq-has-name-at? globals name))
 
 (define (lower-test-global-function-initializer-at?
   [globals : ir.CompilerIrGlobalSeq]
@@ -6408,13 +6349,13 @@
                   (lower-test-function-defined? functions "<source>::dot")
                   (lower-test-function-defined?
                     functions
-                    (owned_view.compiler-owned-shared-view scalar-name))
+                    (string.copy scalar-name))
                   (lower-test-function-defined?
                     functions
-                    (owned_view.compiler-owned-shared-view avx2-name))
+                    (string.copy avx2-name))
                   (lower-test-function-defined?
                     functions
-                    (owned_view.compiler-owned-shared-view avx512-name))
+                    (string.copy avx512-name))
                   (not
                     (lower-test-function-defined?
                       functions
@@ -6622,7 +6563,7 @@
                 (Some
                   "point-family"
                   "Point"
-                  (owned_view.compiler-owned-shared-view args)
+                  (ast.clone-ast-expr-list (& args))
                   "")
                 (ast.ast-decl-list-get (& decls) 0 (ast.ast-decl-fallback))))
             (set!
@@ -7039,7 +6980,7 @@
           (ast.ast-decl-cons
             (&
               (ast.ast-decl-comptime-decl
-                (ast.ast-decl-unsafe (owned_view.compiler-owned-shared-view fn))))
+                (ast.ast-decl-unsafe (ast.clone-ast-decl (& fn)))))
             (& (ast.ast-decl-list-new))))
         1)
       (=
@@ -7961,7 +7902,7 @@
 ;; so the function body must contain a `Mov` of the expected literal and no
 ;; `BinOp`/`UnOp` instructions (the arithmetic was evaluated at compile time).
 (define (lower-test-instr-i64-mov-count
-  [instr : ir.CompilerIrInstr]
+  [instr : (& ir.CompilerIrInstr)]
   [want : i64]) : i64
   (match instr
     [(Mov _ value _)
@@ -7974,7 +7915,7 @@
     [_ 0]))
 
 (define (lower-test-instr-f64-mov-count
-  [instr : ir.CompilerIrInstr]
+  [instr : (& ir.CompilerIrInstr)]
   [want : u64]) : i64
   (match instr
     [(Mov _ value _)
@@ -7986,13 +7927,13 @@
         [_ 0])]
     [_ 0]))
 
-(define (lower-test-instr-binop-count [instr : ir.CompilerIrInstr]) : i64
+(define (lower-test-instr-binop-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(or (BinOp _ _ _ _ _) (UnOp _ _ _ _)) 1]
     [_ 0]))
 
 (define (lower-test-instr-gep-offset-count
-  [instr : ir.CompilerIrInstr]
+  [instr : (& ir.CompilerIrInstr)]
   [want : i64]) : i64
   (match instr
     [(Gep _ _ offset _)
@@ -8780,15 +8721,10 @@
               (=
                 (lower-test-function-call-count
                   functions
-                  (owned_view.compiler-owned-shared-view name)
+                  (string.copy name)
                   "tl_hash_string")
                 0)
-              (>
-                (lower-test-count
-                  functions
-                  (owned_view.compiler-owned-shared-view name)
-                  (Bounds))
-                0)
+              (> (lower-test-count functions (string.copy name) (Bounds)) 0)
               (=
                 (lower-test-function-direct-call-count functions "main" name)
                 1)))]
@@ -8872,7 +8808,7 @@
 
 ;; Capture a raw C callee before evaluating the argument that replaces it.
 (define (compiler-lower-c-callee-snapshot-instrs-ok?
-  [instrs : ir.CompilerIrInstrSeq]) : bool
+  [instrs : (& ir.CompilerIrInstrSeq)]) : bool
   (let
     [index : i64 0]
     [captured : i64 -1]
@@ -8922,9 +8858,10 @@
          (probe f g))"))
     [(LowerTestFunctions.Some functions)
       (match (lower-test-function-seq-find functions "probe")
-        [(LowerTestMaybeFunction.Some
-            (ir.CompilerIrFunction.Function _ _ _ _ blocks _ _))
-          (compiler-lower-c-callee-snapshot-blocks-ok? blocks)]
+        [(LowerTestMaybeFunction.Some found)
+          (match found
+            [(ir.CompilerIrFunction.Function _ _ _ _ blocks _ _)
+              (compiler-lower-c-callee-snapshot-blocks-ok? blocks)])]
         [_ false])]
     [_ false]))
 
@@ -8980,24 +8917,24 @@
 ;; "static:<b0>,<b1>,..." (the static array's bytes), "function:<symbol>",
 ;; "global:<symbol>", "other" or "missing".
 (define (lower-test-global-initializer-kind-at
-  [globals : ir.CompilerIrGlobalSeq]
+  [globals : (& ir.CompilerIrGlobalSeq)]
   [global-name : String]) : String
   (for [index (iterator.range 0 globals.len)]
-    (match (ir.compiler-ir-global-seq-ref globals index)
+    (match (& (array-ref globals.slots index))
       [(Global name _ initial _)
         (when
           (string.eq (ir.compiler-ir-symbol-text name) global-name)
           (return
             (match initial
               [(I64 _) "i64"]
-              [(StaticArray (box bytes))
+              [(StaticArray bytes)
                 (str_cat.str-cat
                   "static:"
                   (lower-test-byte-list
                     (string.substring
-                      (& bytes)
+                      bytes
                       0
-                      (ir.compiler-ir-static-data-size (& bytes)))
+                      (ir.compiler-ir-static-data-size bytes))
                     0))]
               [(RuntimeGlobal _) "runtime"]
               [(Function found)
@@ -9010,10 +8947,7 @@
 (define (lower-test-global-initializer-kind
   [globals : (& globals ir.CompilerIrGlobalSeq)]
   [global-name : String]) : String
-  (let
-    [globals : ir.CompilerIrGlobalSeq
-      (owned_view.compiler-owned-reference-shared-view globals)]
-    (lower-test-global-initializer-kind-at globals global-name)))
+  (lower-test-global-initializer-kind-at globals global-name))
 
 (define (compiler-lower-global-reference-initializer-mode-shape-ok?
   [mode : lower.CompilerLowerMode]) : bool
@@ -9206,7 +9140,7 @@
           (>=
             (lower-test-count
               functions
-              (owned_view.compiler-owned-shared-view capturing-name)
+              (string.copy capturing-name)
               (IndirectTailCall))
             1)
           (>= (lower-test-count functions capturing-name (Load)) 2)))]
@@ -10063,8 +9997,7 @@
   (match (lower.lower-compiler-source-with-mode src mode)
     [(Err diag-box)
       (let
-        [diag : cdiag.CompilerDiagnostic
-          (cdiag.compiler-diagnostic-box-shared-view diag-box)]
+        [diag (& (deref diag-box))]
         (unless
           (string.eq (cdiag.compiler-diagnostic-message diag) want)
           (io.panic
@@ -10193,8 +10126,7 @@
       mode)
       [(Err diag-box)
         (let
-          [diag : cdiag.CompilerDiagnostic
-            (cdiag.compiler-diagnostic-box-shared-view diag-box)]
+          [diag (& (deref diag-box))]
           (if (and
             (string.eq (cdiag.compiler-diagnostic-message diag) want)
             (= (cdiag.compiler-diagnostic-line diag) 6)
@@ -11933,21 +11865,21 @@
       (ast.AstImportedSpmdCallable
         (lower-test-renderable-name-id-with-state
           (&mut interns)
-          (owned_view.compiler-owned-shared-view signature))
+          (string.copy signature))
         (owned_view.compiler-owned-shared-view specializations)))
     (ast.ast-imported-spmd-callable-list-push
       (&mut duplicate-callables)
       (ast.AstImportedSpmdCallable
         (lower-test-renderable-name-id-with-state
           (&mut interns)
-          (owned_view.compiler-owned-shared-view signature))
+          (string.copy signature))
         (owned_view.compiler-owned-shared-view specializations)))
     (ast.ast-imported-spmd-callable-list-push
       (&mut duplicate-callables)
       (ast.AstImportedSpmdCallable
         (lower-test-renderable-name-id-with-state
           (&mut interns)
-          (owned_view.compiler-owned-shared-view signature))
+          (string.copy signature))
         specializations))
     (ast.ast-imported-spmd-specialization-list-push
       (&mut unsupported-specializations)
@@ -11966,7 +11898,7 @@
       (ast.AstImportedSpmdCallable
         (lower-test-renderable-name-id-with-state
           (&mut interns)
-          (owned_view.compiler-owned-shared-view signature))
+          (string.copy signature))
         unsupported-specializations))
     (and
       (match (lower.lower-imported-spmd-select
@@ -11974,7 +11906,7 @@
         pools
         canonical-name
         (& callables)
-        (owned_view.compiler-owned-shared-view signature)
+        (string.copy signature)
         (Scalar)
         1
         "v"
@@ -11997,7 +11929,7 @@
         pools
         canonical-name
         (& empty-callables)
-        (owned_view.compiler-owned-shared-view signature)
+        (string.copy signature)
         (Scalar)
         1
         "v"
@@ -12030,7 +11962,7 @@
           pools
           canonical-name
           (& callables)
-          (owned_view.compiler-owned-shared-view signature)
+          (string.copy signature)
           (Avx512)
           8
           "v"
@@ -12044,7 +11976,7 @@
           pools
           canonical-name
           (& callables)
-          (owned_view.compiler-owned-shared-view signature)
+          (string.copy signature)
           (Scalar)
           1
           "v"
@@ -12058,7 +11990,7 @@
           pools
           canonical-name
           (& unsupported-callables)
-          (owned_view.compiler-owned-shared-view signature)
+          (string.copy signature)
           (Scalar)
           1
           "v"
@@ -12072,7 +12004,7 @@
           pools
           canonical-name
           (& duplicate-callables)
-          (owned_view.compiler-owned-shared-view signature)
+          (string.copy signature)
           (Scalar)
           1
           "v"
@@ -12137,14 +12069,14 @@
     [found : bool false]
     [ordinary : bool false]
     (for [index (iterator.range 0 functions.len)]
-      (match (ir.compiler-ir-array-shared-view functions.slots index)
+      (match (& (array-ref functions.slots index))
         [(Function fname _ _ _ _ function-abi _)
           (if (string.eq (ir.compiler-ir-symbol-text fname) name)
             (begin
               (set! found true)
               (set!
                 ordinary
-                (ir.compiler-ir-function-abi-ordinary? (& function-abi))))
+                (ir.compiler-ir-function-abi-ordinary? function-abi)))
             unit)]))
     (and found ordinary)))
 
@@ -12178,9 +12110,9 @@
         [ok : bool
           (let
             [before : String
-              (match (ir.compiler-ir-global-shared-view program)
+              (match (& program)
                 [(Program _ functions _ _authority)
-                  (ir.compiler-ir-test-spmd-private-abi-shapes (& functions))])]
+                  (ir.compiler-ir-test-spmd-private-abi-shapes functions)])]
             [optimized : ir.CompilerIrProgram
               (match (optimize.optimize-program-with-spans-and-level
                 (& program)
@@ -13221,12 +13153,10 @@
               (lower-test-decl-list-defines? rest name))]
           [(Unsafe inner-box)
             (let
-              [inner : ast.AstDecl (ast.ast-decl-box-shared-view inner-box)]
+              [inner (& (deref inner-box))]
               (if (let
-                [arg (ast.ast-decl-cons (& inner) (& (ast.ast-decl-list-new)))]
-                (lower-test-decl-list-defines?
-                  arg
-                  (owned_view.compiler-owned-shared-view name)))
+                [arg (ast.ast-decl-cons inner (& (ast.ast-decl-list-new)))]
+                (lower-test-decl-list-defines? arg (string.copy name)))
                 true
                 (lower-test-decl-list-defines? rest name)))]
           [_ (lower-test-decl-list-defines? rest name)]))]))
@@ -13481,14 +13411,13 @@
                               (ast.ast-node-push (Literal (ast.ast-lit-int 0)))))
                           (& (ast.ast-decl-list-new))))))))))))]
     [names : lower.LowerNameEnv
-      (match (owned_view.compiler-owned-shared-view program)
+      (match (& program)
         [(Program decls-box)
           (let
-            [decls : ast.AstDeclList
-              (ast.ast-decl-list-box-shared-view decls-box)]
+            [decls decls-box]
             (lower-name-env-from-decls
               decls
-              (ast.ast-decl-path-list-new)
+              (& (ast.ast-decl-path-list-new))
               "entry.tl"
               Nil))])]
     [pruned : LowerPrunedProgram
@@ -13502,8 +13431,7 @@
         (match kept-program
           [(Program kept-box)
             (let
-              [kept : ast.AstDeclList
-                (ast.ast-decl-list-box-shared-view kept-box)]
+              [kept (& (deref kept-box))]
               (and
                 (lower-test-decl-list-defines? kept "ExprClauseList")
                 (lower-test-decl-list-defines? kept "main")
@@ -13953,25 +13881,23 @@
     [program : ast.AstProgram (compiler-lower-ast-dce-program)]
     [no-main-program : ast.AstProgram (compiler-lower-ast-dce-no-main-program)]
     [names : lower.LowerNameEnv
-      (match (owned_view.compiler-owned-shared-view program)
+      (match (& program)
         [(Program decls-box)
           (let
-            [decls : ast.AstDeclList
-              (ast.ast-decl-list-box-shared-view decls-box)]
+            [decls decls-box]
             (lower-name-env-from-decls
               decls
-              (ast.ast-decl-path-list-new)
+              (& (ast.ast-decl-path-list-new))
               "entry.tl"
               Nil))])]
     [no-main-names : lower.LowerNameEnv
-      (match (owned_view.compiler-owned-shared-view no-main-program)
+      (match (& no-main-program)
         [(Program decls-box)
           (let
-            [decls : ast.AstDeclList
-              (ast.ast-decl-list-box-shared-view decls-box)]
+            [decls decls-box]
             (lower-name-env-from-decls
               decls
-              (ast.ast-decl-path-list-new)
+              (& (ast.ast-decl-path-list-new))
               "entry.tl"
               Nil))])]
     [pruned : LowerPrunedProgram
@@ -13993,13 +13919,11 @@
             (match kept-program
               [(Program kept-box)
                 (let
-                  [kept : ast.AstDeclList
-                    (ast.ast-decl-list-box-shared-view kept-box)]
+                  [kept (& (deref kept-box))]
                   (match kept-no-main
                     [(Program no-main-kept-box)
                       (let
-                        [no-main-kept : ast.AstDeclList
-                          (ast.ast-decl-list-box-shared-view no-main-kept-box)]
+                        [no-main-kept (& (deref no-main-kept-box))]
                         (and
                           (= (lower-test-decl-list-count kept) 4)
                           (lower-test-decl-list-defines? kept "main")
@@ -14013,16 +13937,11 @@
     [program : ast.AstProgram (compiler-lower-type-decl-dce-program)]
     [paths : ast.AstDeclPathList (compiler-lower-type-decl-dce-paths)]
     [names : lower.LowerNameEnv
-      (match (owned_view.compiler-owned-shared-view program)
+      (match (& program)
         [(Program decls-box)
           (let
-            [decls : ast.AstDeclList
-              (ast.ast-decl-list-box-shared-view decls-box)]
-            (lower-name-env-from-decls
-              decls
-              (owned_view.compiler-owned-shared-view paths)
-              "entry.tl"
-              Nil))])]
+            [decls decls-box]
+            (lower-name-env-from-decls decls (& paths) "entry.tl" Nil))])]
     [pruned : LowerPrunedProgram
       (lower-test-prune-unreachable-functions "entry.tl" program paths names)]
     (match pruned
@@ -14030,8 +13949,7 @@
         (match kept-program
           [(Program kept-box)
             (let
-              [kept : ast.AstDeclList
-                (ast.ast-decl-list-box-shared-view kept-box)]
+              [kept (& (deref kept-box))]
               (and
                 (= (lower-test-decl-list-count kept) 3)
                 (lower-test-decl-list-defines? kept "main")
@@ -14047,16 +13965,11 @@
     [paths : ast.AstDeclPathList
       (compiler-lower-type-decl-dce-qualified-base-paths)]
     [names : lower.LowerNameEnv
-      (match (owned_view.compiler-owned-shared-view program)
+      (match (& program)
         [(Program decls-box)
           (let
-            [decls : ast.AstDeclList
-              (ast.ast-decl-list-box-shared-view decls-box)]
-            (lower-name-env-from-decls
-              decls
-              (owned_view.compiler-owned-shared-view paths)
-              "entry.tl"
-              Nil))])]
+            [decls decls-box]
+            (lower-name-env-from-decls decls (& paths) "entry.tl" Nil))])]
     [pruned : LowerPrunedProgram
       (lower-test-prune-unreachable-functions "entry.tl" program paths names)]
     (match pruned
@@ -14064,8 +13977,7 @@
         (match kept-program
           [(Program kept-box)
             (let
-              [kept : ast.AstDeclList
-                (ast.ast-decl-list-box-shared-view kept-box)]
+              [kept (& (deref kept-box))]
               (and
                 (= (lower-test-decl-list-count kept) 2)
                 (lower-test-decl-list-defines? kept "main")
@@ -14079,16 +13991,11 @@
     [paths : ast.AstDeclPathList
       (compiler-lower-type-decl-dce-arena-support-paths)]
     [names : lower.LowerNameEnv
-      (match (owned_view.compiler-owned-shared-view program)
+      (match (& program)
         [(Program decls-box)
           (let
-            [decls : ast.AstDeclList
-              (ast.ast-decl-list-box-shared-view decls-box)]
-            (lower-name-env-from-decls
-              decls
-              (owned_view.compiler-owned-shared-view paths)
-              "entry.tl"
-              Nil))])]
+            [decls decls-box]
+            (lower-name-env-from-decls decls (& paths) "entry.tl" Nil))])]
     [pruned : LowerPrunedProgram
       (lower-test-prune-unreachable-functions "entry.tl" program paths names)]
     (match pruned
@@ -14096,8 +14003,7 @@
         (match kept-program
           [(Program kept-box)
             (let
-              [kept : ast.AstDeclList
-                (ast.ast-decl-list-box-shared-view kept-box)]
+              [kept (& (deref kept-box))]
               (and
                 (lower-test-decl-list-defines? kept "main")
                 (lower-test-decl-list-defines? kept "ThreadBox")
@@ -14110,16 +14016,11 @@
     [program : ast.AstProgram (compiler-lower-type-decl-dce-test-body-program)]
     [paths : ast.AstDeclPathList (compiler-lower-type-decl-dce-test-body-paths)]
     [names : lower.LowerNameEnv
-      (match (owned_view.compiler-owned-shared-view program)
+      (match (& program)
         [(Program decls-box)
           (let
-            [decls : ast.AstDeclList
-              (ast.ast-decl-list-box-shared-view decls-box)]
-            (lower-name-env-from-decls
-              decls
-              (owned_view.compiler-owned-shared-view paths)
-              "entry.tl"
-              Nil))])]
+            [decls decls-box]
+            (lower-name-env-from-decls decls (& paths) "entry.tl" Nil))])]
     [pruned : LowerPrunedProgram
       (lower-test-prune-unreachable-functions "entry.tl" program paths names)]
     (match pruned
@@ -14127,8 +14028,7 @@
         (match kept-program
           [(Program kept-box)
             (let
-              [kept : ast.AstDeclList
-                (ast.ast-decl-list-box-shared-view kept-box)]
+              [kept (& (deref kept-box))]
               (and
                 (= (lower-test-decl-list-count kept) 3)
                 (lower-test-decl-list-defines? kept "main")
@@ -14142,16 +14042,11 @@
     [paths : ast.AstDeclPathList
       (compiler-lower-type-decl-dce-body-pattern-paths)]
     [names : lower.LowerNameEnv
-      (match (owned_view.compiler-owned-shared-view program)
+      (match (& program)
         [(Program decls-box)
           (let
-            [decls : ast.AstDeclList
-              (ast.ast-decl-list-box-shared-view decls-box)]
-            (lower-name-env-from-decls
-              decls
-              (owned_view.compiler-owned-shared-view paths)
-              "entry.tl"
-              Nil))])]
+            [decls decls-box]
+            (lower-name-env-from-decls decls (& paths) "entry.tl" Nil))])]
     [pruned : LowerPrunedProgram
       (lower-test-prune-unreachable-functions "entry.tl" program paths names)]
     (match pruned
@@ -14159,8 +14054,7 @@
         (match kept-program
           [(Program kept-box)
             (let
-              [kept : ast.AstDeclList
-                (ast.ast-decl-list-box-shared-view kept-box)]
+              [kept (& (deref kept-box))]
               (and
                 (lower-test-decl-list-defines? kept "main")
                 (lower-test-decl-list-defines? kept "QPoint")
@@ -14170,14 +14064,13 @@
   (let
     [program : ast.AstProgram (compiler-lower-macro-body-dce-program)]
     [names : lower.LowerNameEnv
-      (match (owned_view.compiler-owned-shared-view program)
+      (match (& program)
         [(Program decls-box)
           (let
-            [decls : ast.AstDeclList
-              (ast.ast-decl-list-box-shared-view decls-box)]
+            [decls decls-box]
             (lower-name-env-from-decls
               decls
-              (ast.ast-decl-path-list-new)
+              (& (ast.ast-decl-path-list-new))
               "entry.tl"
               Nil))])]
     [pruned : LowerPrunedProgram
@@ -14191,8 +14084,7 @@
         (match kept-program
           [(Program kept-box)
             (let
-              [kept : ast.AstDeclList
-                (ast.ast-decl-list-box-shared-view kept-box)]
+              [kept (& (deref kept-box))]
               (and
                 (= (lower-test-decl-list-count kept) 2)
                 (lower-test-decl-list-defines? kept "main")
@@ -14217,7 +14109,7 @@
         ok)]
     [(Err _) false]))
 
-(define (compiler-lower-unsafe-ast-dce-kept-ok? [kept : ast.AstDeclList]) : bool
+(define (compiler-lower-unsafe-ast-dce-kept-ok? [kept : (& ast.AstDeclList)]) : bool
   (and
     (= (lower-test-decl-list-count kept) 3)
     (lower-test-decl-list-defines? kept "main")
@@ -14229,15 +14121,14 @@
 (define (compiler-lower-unsafe-ast-dce-ok?) : bool
   (match (parser.parse-ast-source (& (compiler-lower-unsafe-ast-dce-source)))
     [(Ok program)
-      (match (owned_view.compiler-owned-shared-view program)
+      (match (& program)
         [(Program decls-box)
           (let
-            [decls : ast.AstDeclList
-              (ast.ast-decl-list-box-shared-view decls-box)]
+            [decls decls-box]
             [names : lower.LowerNameEnv
               (lower-name-env-from-decls
                 decls
-                (ast.ast-decl-path-list-new)
+                (& (ast.ast-decl-path-list-new))
                 "entry.tl"
                 Nil)]
             [pruned : LowerPrunedProgram
@@ -14251,7 +14142,7 @@
                 (match kept-program
                   [(Program kept-box)
                     (compiler-lower-unsafe-ast-dce-kept-ok?
-                      (ast.ast-decl-list-box-shared-view kept-box))])]))])]
+                      (& (deref kept-box)))])]))])]
     [(Err _) false]))
 
 (define (compiler-lower-name-env-dense-snapshots-ok?) : bool
@@ -15413,8 +15304,7 @@
         "name_cache_split_alias_3940"
         "name_cache_split_value_3940")]
     [split-source-missing-before : bool
-      (match (ci.intern-lookup
-        (owned_view.compiler-owned-shared-view split-source))
+      (match (ci.intern-lookup (string.copy split-source))
         [(InternLookupFound _) false]
         [(InternLookupMissing) true])]
     [split-alias-id : i64
@@ -15427,11 +15317,11 @@
     [names : lower.LowerNameEnv
       (lower-name-env-bind-logical-id
         split-source-id
-        (owned_view.compiler-owned-shared-view split-logical)
+        (string.copy split-logical)
         split-source-id
         (lower-name-env-bind-logical-id
           source-id
-          (owned_view.compiler-owned-shared-view logical)
+          (string.copy logical)
           source-id
           Nil))]
     [cache : lower.LowerNameCache
@@ -15446,9 +15336,7 @@
       (match (ci.intern-lookup split-source)
         [(InternLookupFound _) false]
         [(InternLookupMissing) true])
-      (match (lower.lower-name-cache-resolve-id-display
-        (owned_view.compiler-owned-shared-view cache)
-        source-id)
+      (match (lower.lower-name-cache-resolve-id-display-ref (& cache) source-id)
         [(Some resolved) (string.eq resolved logical)]
         [(No) false])
       (match (lower.lower-name-cache-resolve-id-display cache split-source-id)
@@ -15469,9 +15357,7 @@
       (array-ref storage.rtf-generations slot)
       (lower.compiler-lower-function-state-rtf-generation function-state))
     (set! (array-ref storage.rtf-ids slot) key)
-    (set!
-      (array-ref storage.rtf-types slot)
-      (owned_view.compiler-owned-shared-view ty))
+    (set! (array-ref storage.rtf-types slot) (ast.clone-ast-type (& ty)))
     (set!
       (array-ref storage.variant-stamps slot)
       (lower.compiler-lower-function-state-variant-generation function-state))
@@ -15495,22 +15381,17 @@
         (lower.compiler-lower-function-state-rtf-generation function-state))
       (= (array-ref storage.rtf-ids slot) key)
       (ast.ast-type-eq?
-        (owned_view.compiler-owned-array-element-shared-view
-          storage.rtf-types
-          slot)
-        (owned_view.compiler-owned-shared-view ty))
+        (ast.clone-ast-type (& (array-ref storage.rtf-types slot)))
+        (ast.clone-ast-type (& ty)))
       (=
         (array-ref storage.variant-stamps slot)
         (lower.compiler-lower-function-state-variant-generation function-state))
       (= (array-ref storage.variant-keys slot) key)
       (ast.ast-type-eq?
-        (owned_view.compiler-owned-array-element-shared-view
-          storage.variant-scrutinee-types
-          slot)
+        (ast.clone-ast-type
+          (& (array-ref storage.variant-scrutinee-types slot)))
         ty)
-      (match (owned_view.compiler-owned-array-element-shared-view
-        storage.variant-outcomes
-        slot)
+      (match (& (array-ref storage.variant-outcomes slot))
         [(Missing name) (string.eq name outcome-name)]
         [_ false]))))
 
@@ -15741,20 +15622,15 @@
     [module-id : i64 (ci.intern-generated-name (& module))]
     [name-id : i64 (ci.intern-generated-name (& name))]
     [qualified-name : String
-      (csym.compiler-symbol-module-key
-        (owned_view.compiler-owned-shared-view module)
-        name)]
+      (csym.compiler-symbol-module-key (string.copy module) name)]
     [qualified-id : i64
       (csym.compiler-symbol-module-key-id-by-id module-id name-id)]
     [fallback-name : String "TypeCacheFallback3939"]
     [fallback-id : i64 (ci.intern-generated-name (& fallback-name))]
     [fallback-primary : String
-      (csym.compiler-symbol-module-key
-        module
-        (owned_view.compiler-owned-shared-view fallback-name))]
+      (csym.compiler-symbol-module-key module (string.copy fallback-name))]
     [fallback-primary-missing-before : bool
-      (match (ci.intern-lookup
-        (owned_view.compiler-owned-shared-view fallback-primary))
+      (match (ci.intern-lookup (string.copy fallback-primary))
         [(InternLookupFound _) false]
         [(InternLookupMissing) true])]
     [env : tc_core.TcTypeEnv
@@ -15767,7 +15643,7 @@
     [missing : String "TypeCacheMissing3939"]
     [missing-id : i64 (+ (ci.intern-capacity) 3939)]
     [missing-before : bool
-      (match (ci.intern-lookup (owned_view.compiler-owned-shared-view missing))
+      (match (ci.intern-lookup (string.copy missing))
         [(InternLookupFound _) false]
         [(InternLookupMissing) true])]
     (and
@@ -15778,22 +15654,22 @@
         qualified-name)
       fallback-primary-missing-before
       missing-before
-      (match (lower.lower-type-cache-lookup-id
-        (owned_view.compiler-owned-shared-view cache)
+      (match (lower.lower-type-cache-lookup-id-ref
+        (& cache)
         qualified-id
-        qualified-name)
+        (& qualified-name))
         [(Ok ty) (tc_core.tc-type-eq ty (I64))]
         [(Err _) false])
-      (match (lower.lower-type-cache-lookup-id
-        (owned_view.compiler-owned-shared-view cache)
+      (match (lower.lower-type-cache-lookup-id-ref
+        (& cache)
         fallback-id
-        fallback-name)
+        (& fallback-name))
         [(Ok ty) (tc_core.tc-type-eq ty (Bool))]
         [(Err _) false])
-      (match (lower.lower-type-cache-lookup-id
-        cache
+      (match (lower.lower-type-cache-lookup-id-ref
+        (& cache)
         missing-id
-        (owned_view.compiler-owned-shared-view missing))
+        (& missing))
         [(Ok _) false]
         [(Err _) true])
       (match (ci.intern-lookup fallback-primary)
@@ -15896,44 +15772,26 @@
         (= (lower.lower-type-size ctx ref) 16)
         (= (lower.lower-type-align ctx ref) 8)
         (lower.lower-type-register-resident? ctx ref)
-        (=
-          (lower.lower-type-register-words
-            ctx
-            (owned_view.compiler-owned-shared-view ref))
-          2)
+        (= (lower.lower-type-register-words-borrowed ctx (& ref)) 2)
         (tc_core.tc-type-eq (lower.lower-register-word-type ctx ref 0) (U64))
         (tc_core.tc-type-eq (lower.lower-register-word-type ctx ref 1) (I64))
         (= (lower.lower-type-size ctx mut-ref) 16)
         (= (lower.lower-type-align ctx mut-ref) 8)
         (lower.lower-type-register-resident? ctx mut-ref)
-        (=
-          (lower.lower-type-register-words
-            ctx
-            (owned_view.compiler-owned-shared-view mut-ref))
-          2)
+        (= (lower.lower-type-register-words-borrowed ctx (& mut-ref)) 2)
         (= (lower.lower-type-size ctx ordinary-ref) 8)
         (not (lower.lower-type-register-resident? ctx ordinary-ref))
-        (=
-          (lower.lower-type-register-words
-            ctx
-            (owned_view.compiler-owned-shared-view ordinary-ref))
-          0)
+        (= (lower.lower-type-register-words-borrowed ctx (& ordinary-ref)) 0)
         (= (lower.lower-type-size ctx pointer-ref) 8)
         (not (lower.lower-type-register-resident? ctx pointer-ref))
         (lower.lower-supported-reference-type? ctx pointer-ref)
         (lower.lower-supported-reference-type? ctx mutable-pointer-ref)
         (= (lower.lower-type-size ctx bare-slice) 0)
         (not (lower.lower-type-register-resident? ctx bare-slice))
-        (lower.lower-supported-reference-type?
-          ctx
-          (owned_view.compiler-owned-shared-view ref))
-        (lower.lower-supported-reference-type?
-          ctx
-          (owned_view.compiler-owned-shared-view mut-ref))
+        (lower.lower-supported-reference-type-borrowed? ctx (& ref))
+        (lower.lower-supported-reference-type-borrowed? ctx (& mut-ref))
         (not
-          (lower.lower-supported-reference-type?
-            ctx
-            (owned_view.compiler-owned-shared-view bare-slice)))
+          (lower.lower-supported-reference-type-borrowed? ctx (& bare-slice)))
         ;; A borrowed Slice of shared references views an array's inline
         ;; one-word pointer elements (#8111).
         (lower.lower-supported-reference-type? ctx nested-ref)
@@ -16063,7 +15921,7 @@
     [nested-id : i64
       (ast.ast-node-pool-context-type-push
         pools
-        (Tuple (box (owned_view.compiler-owned-shared-view u8-u64-elements))))]
+        (Tuple (box (ast.clone-ast-type-list (& u8-u64-elements)))))]
     [array-u8-id : i64
       (ast.ast-node-pool-context-type-push pools (Array u8-id 3))]
     [nested-elements : ast.AstTypeList
@@ -16159,7 +16017,7 @@
         (match (lower.lower-internal-aggregate-class
           ctx
           (lower.CompilerLowerMode.LinuxScalar)
-          (ast.ast-global-shared-view tuple-string))
+          (ast.clone-ast-type (& tuple-string)))
           [(Register slots size)
             (and
               (= size 16)
@@ -16178,7 +16036,7 @@
         (match (lower.lower-internal-aggregate-class
           ctx
           (lower.CompilerLowerMode.LinuxScalar)
-          (ast.ast-global-shared-view array-nested))
+          (ast.clone-ast-type (& array-nested)))
           [(Memory size) (= size 32)]
           [_ false])
         (match (lower.lower-internal-return-aggregate-class
@@ -16190,13 +16048,13 @@
         (match (lower.lower-internal-aggregate-class
           ctx
           (lower.CompilerLowerMode.WindowsScalar)
-          (ast.ast-global-shared-view array-u8))
+          (ast.clone-ast-type (& array-u8)))
           [(ByRef size) (= size 3)]
           [_ false])
         (match (lower.lower-internal-return-aggregate-class
           ctx
           (lower.CompilerLowerMode.WindowsScalar)
-          (ast.ast-global-shared-view array-u8))
+          (ast.clone-ast-type (& array-u8)))
           [(Sret size) (= size 3)]
           [_ false])
         (match (lower.lower-internal-aggregate-class
@@ -16221,13 +16079,13 @@
         (match (lower.lower-internal-aggregate-class
           ctx
           (lower.CompilerLowerMode.WindowsScalar)
-          (ast.ast-global-shared-view u8-u64))
+          (ast.clone-ast-type (& u8-u64)))
           [(ByRef size) (= size 16)]
           [_ false])
         (match (lower.lower-internal-return-aggregate-class
           ctx
           (lower.CompilerLowerMode.WindowsScalar)
-          (ast.ast-global-shared-view u8-u64))
+          (ast.clone-ast-type (& u8-u64)))
           [(Sret size) (= size 16)]
           [_ false])
         (match (lower.lower-internal-aggregate-class
@@ -17550,8 +17408,8 @@
     rest))
 
 (define (lower-name-env-from-decls
-  [decls : ast.AstDeclList]
-  [paths : ast.AstDeclPathList]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)]
   [entry-path : String]
   [names : lower.LowerNameEnv]) : lower.LowerNameEnv
   (lower.lower-name-env-from-decls-with-state
@@ -18711,8 +18569,11 @@
       (let
         [valid : bool
           (match (lower-test-function-seq-find functions name)
-            [(Some (Function _ _ _ _ blocks _ _))
-              (lower-test-block-exits? (ir.compiler-ir-block-list-view blocks))]
+            [(Some found)
+              (match found
+                [(Function _ _ _ _ blocks _ _)
+                  (lower-test-block-exits?
+                    (ir.compiler-ir-block-list-view blocks))])]
             [_ false])]
         (lower.compiler-lower-arena-state-release!
           (lower.compiler-lower-state-arenas owner))
@@ -18731,42 +18592,50 @@
     (match (lower-test-functions (lower.lower-compiler-source source))
       [(Some functions)
         (match (lower-test-function-seq-find functions "main")
-          [(Some (Function _ _ _ _ blocks _ _))
-            (let
-              [view (ir.compiler-ir-block-list-view blocks)]
-              (test.assert-true
-                (lower-test-block-exits? view)
-                "with-scratch return terminates its block")
-              (match view
-                [(slice block)
-                  (match block
-                    [(Block _ instrs)
+          [(Some found)
+            (match found
+              [(Function _ _ _ _ blocks _ _)
+                (let
+                  [view (ir.compiler-ir-block-list-view blocks)]
+                  (test.assert-true
+                    (lower-test-block-exits? view)
+                    "with-scratch return terminates its block")
+                  (match view
+                    [(slice block)
+                      (match block
+                        [(Block _ instrs)
+                          (test.assert-true
+                            (and
+                              (>= instrs.len 3)
+                              (match (&
+                                (array-ref instrs.slots (- instrs.len 3)))
+                                [(Call _ name _ _)
+                                  (string.eq
+                                    (ir.compiler-ir-symbol-text name)
+                                    "tl_arena_set")]
+                                [_ false])
+                              (match (&
+                                (array-ref instrs.slots (- instrs.len 2)))
+                                [(Call _ name _ _)
+                                  (string.eq
+                                    (ir.compiler-ir-symbol-text name)
+                                    "tl_arena_destroy")]
+                                [_ false])
+                              (match (&
+                                (array-ref instrs.slots (- instrs.len 1)))
+                                [(Return _) true]
+                                [_ false]))
+                            "with-scratch return restores and destroys its arena before returning")])]
+                    [_
                       (test.assert-true
-                        (and
-                          (>= instrs.len 3)
-                          (match (& (array-ref instrs.slots (- instrs.len 3)))
-                            [(Call _ name _ _)
-                              (string.eq
-                                (ir.compiler-ir-symbol-text name)
-                                "tl_arena_set")]
-                            [_ false])
-                          (match (& (array-ref instrs.slots (- instrs.len 2)))
-                            [(Call _ name _ _)
-                              (string.eq
-                                (ir.compiler-ir-symbol-text name)
-                                "tl_arena_destroy")]
-                            [_ false])
-                          (match (& (array-ref instrs.slots (- instrs.len 1)))
-                            [(Return _) true]
-                            [_ false]))
-                        "with-scratch return restores and destroys its arena before returning")])]
-                [_ (test.assert-true false "with-scratch return has one block")]))]
+                        false
+                        "with-scratch return has one block")]))])]
           [_ (test.assert-true false "with-scratch return has main")])]
       [_ (test.assert-true false "with-scratch return lowers")])))
 
 (define (lower-test-unit-field-memory-count
   [count : i64]
-  [instr : ir.CompilerIrInstr]) : i64
+  [instr : (& ir.CompilerIrInstr)]) : i64
   (+
     count
     (match instr
@@ -18775,7 +18644,7 @@
 
 (define (lower-test-unit-field-return-count
   [count : i64]
-  [instr : ir.CompilerIrInstr]) : i64
+  [instr : (& ir.CompilerIrInstr)]) : i64
   (+
     count
     (match instr
@@ -18825,21 +18694,23 @@
             (array-ref modes mode))
             [(Ok (Program _ functions _ _authority) _ owner)
               (match (lower-test-function-seq-find functions "main")
-                [(Some (Function _ _ _ _ blocks _ _))
-                  (test.assert-i64-eq
-                    (optimize.opt-blocks-fold
-                      blocks
-                      (cast 0 : i64)
-                      lower-test-unit-field-memory-count)
-                    0
-                    "zero-sized fields have no address, load or packed-word extraction")
-                  (test.assert-i64-eq
-                    (optimize.opt-blocks-fold
-                      blocks
-                      (cast 0 : i64)
-                      lower-test-unit-field-return-count)
-                    1
-                    "unit returns carry no machine operand")]
+                [(Some found)
+                  (match found
+                    [(Function _ _ _ _ blocks _ _)
+                      (test.assert-i64-eq
+                        (optimize.opt-blocks-fold
+                          blocks
+                          (cast 0 : i64)
+                          lower-test-unit-field-memory-count)
+                        0
+                        "zero-sized fields have no address, load or packed-word extraction")
+                      (test.assert-i64-eq
+                        (optimize.opt-blocks-fold
+                          blocks
+                          (cast 0 : i64)
+                          lower-test-unit-field-return-count)
+                        1
+                        "unit returns carry no machine operand")])]
                 [_ (test.assert-true false "unit field fixture has main")])
               (lower.compiler-lower-arena-state-release!
                 (lower.compiler-lower-state-arenas owner))]
@@ -19497,7 +19368,7 @@
       0
       (__tl_make-array i64 0)
       -1
-      (__tl_make-array tli.TliGlobalWrite 0)
+      -1
       -1
       (cast 0 : u8)
       0
@@ -19787,6 +19658,7 @@
         (__tl_make-array tli.TliDispatchDecl 0)
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
+        (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
       (tli.TliBundle
@@ -19828,6 +19700,7 @@
         (__tl_make-array tli.TliDispatchDecl 0)
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
+        (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
       (tli.TliBundle
@@ -20392,7 +20265,7 @@
       [names : lower.LowerNameEnv
         (lower-name-env-from-decls
           all-decls-for-names
-          (ast.ast-decl-path-list-new)
+          (& (ast.ast-decl-path-list-new))
           "entry.tl"
           Nil)]
       [pruned : LowerPrunedProgram
@@ -22278,3 +22151,235 @@
       (not
         (lower-test-source-mode-ok? fallback-src (lower.CompilerLowerMode.Avx2)))
       "unsupported let plan rejects direct-map SIMD lowering cleanly")))
+
+(test
+  lower-with-arena-library-and-export-isolate
+  (let
+    [lib-src : String
+      "(module sample_lib)
+(define (string.int->string [value : i64]) : String
+  \"41\")
+(define (run [n : i64]) : i64
+  (with-arena r
+    (let [s : String (string.int->string n)]
+      (__tl_string_length s))))"]
+    [export-src : String
+      "(define (string.int->string [value : i64]) : String
+  \"41\")
+(define (helper [n : i64]) (:export-symbol \"helper\") : i64
+  (with-arena r
+    (let [s : String (string.int->string n)]
+      (__tl_string_length s))))
+(define (main) : i64
+  (helper 41))"]
+    [closed-src : String (compiler-lower-region-source)]
+    (match (lower-test-functions (lower.lower-compiler-source lib-src))
+      [(Some functions)
+        (test.assert-true
+          (and
+            (> (lower-test-functions-call-count functions "tl_arena_make") 0)
+            (> (lower-test-functions-call-count functions "tl_arena_destroy") 0)
+            (= (lower-test-functions-call-count functions "tl_region_mark") 0))
+          "library without main must isolate with-arena")]
+      [_ (test.assert-true false "library with-arena fixture should lower")])
+    (match (lower-test-functions (lower.lower-compiler-source export-src))
+      [(Some functions)
+        (test.assert-true
+          (and
+            (> (lower-test-functions-call-count functions "tl_arena_make") 0)
+            (> (lower-test-functions-call-count functions "tl_arena_destroy") 0)
+            (= (lower-test-functions-call-count functions "tl_region_mark") 0))
+          "exported function must isolate with-arena")]
+      [_ (test.assert-true false "exported with-arena fixture should lower")])
+    (match (lower-test-functions (lower.lower-compiler-source closed-src))
+      [(Some functions)
+        (test.assert-true
+          (and
+            (> (lower-test-functions-call-count functions "tl_region_mark") 0)
+            (> (lower-test-functions-call-count functions "tl_region_reset") 0)
+            (= (lower-test-functions-call-count functions "tl_arena_make") 0))
+          "closed main-only program without in-arena keeps region mark fast path")]
+      [_ (test.assert-true false "closed with-arena fixture should lower")])))
+
+(test
+  compiler-lower-reach-plan-scratch
+  (let
+    [_builtins : unit (cbi.compiler-builtin-initialize-for-parse!)]
+    [pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 4 4)]
+    [owner : i64 (ci.intern "reach-plan-owner")]
+    [provenance : i64 (ci.intern "reach-plan-provenance")]
+    [counts : (Array i64 3) (array 0 3 80)]
+    (for [case-index (iterator.range 0 (array-length counts))]
+      (let
+        [count : i64 (array-ref counts case-index)]
+        [paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
+        [scratch : i64 (arena.tl_arena_make)]
+        (for [index (iterator.range 0 count)]
+          (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+            (&mut paths)
+            (str_cat.str-cat "decl-" (string.int->string index))
+            owner
+            provenance))
+        (let
+          [escaped : lower.LowerDeclKeepPlan
+            (in-arena
+              (unsafe
+                (arena.from-raw-handle scratch))
+              (let
+                [keep : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+                (for [index (iterator.range 0 count)]
+                  (set! (array-ref keep index) (- 1 (bit-and index 1))))
+                (lower.lower-decl-keep-plan-copy-into-pools
+                  (lower.LowerDeclKeepPlan keep count)
+                  (& pools))))]
+          [_released : unit
+            (unsafe
+              (arena.tl_arena_destroy scratch))]
+          [selected : ast.AstDeclPathList
+            (lower.lower-decl-keep-plan-apply-paths escaped paths)]
+          [ordinal : i64 0]
+          (test.assert-true
+            (= (ast.ast-decl-path-list-len (& selected)) (/ (+ count 1) 2))
+            "the escaped plan keeps exactly the selected declarations")
+          (for [index (iterator.range 0 count)]
+            (when
+              (= (bit-and index 1) 0)
+              (test.assert-true
+                (and
+                  (string.eq
+                    (ast.ast-decl-path-list-get (& selected) ordinal "")
+                    (str_cat.str-cat "decl-" (string.int->string index)))
+                  (=
+                    (ast.ast-decl-path-list-owner-id (& selected) ordinal -1)
+                    owner)
+                  (=
+                    (ast.ast-decl-path-list-provenance-id
+                      (& selected)
+                      ordinal
+                      -1)
+                    provenance))
+                "selection, owner and provenance survive the source arena")
+              (+= ordinal 1))))))
+    ;; Exercise the plan-only walk in a temporary outer scratch arena, copying
+    ;; the keep plan into the pool owner and resetting lower reach-cache
+    ;; descriptors in the enclosing owner before destroying the outer scratch.
+    (let
+      [src : String
+        "(define (used) : i64 42)\n(define (dead) : i64 99)\n(define (main) : i64 (used))\n"]
+      [parse-pools : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-new-with-capacities 16 16)]
+      [saved : ast.AstPoolSelection (ast.ast-pool-selection-save)]
+      (unsafe
+        (ast.ast-node-pool-context-install! parse-pools))
+      (let
+        [parsed-ok : bool
+          (match (parser.parse-ast-source (& src))
+            [(Ok program)
+              (match (parser.parse-ast-source (& src))
+                [(Ok program-apply)
+                  (match (parser.parse-ast-source (& src))
+                    [(Ok program-second)
+                      (match (parser.parse-ast-source (& src))
+                        [(Ok program-second-apply)
+                          (let
+                            [decls-count : i64
+                              (match (& program)
+                                [(Program decls) (ast.ast-decl-list-len decls)])]
+                            [paths : ast.AstDeclPathList
+                              (ast.ast-decl-path-list-new)]
+                            [paths-second : ast.AstDeclPathList
+                              (ast.ast-decl-path-list-new)]
+                            (for [_index (iterator.range 0 decls-count)]
+                              (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+                                (&mut paths)
+                                "reach_scratch.tl"
+                                cbi.compiler-builtin-id-fix-empty
+                                cbi.compiler-builtin-id-fix-empty)
+                              (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+                                (&mut paths-second)
+                                "reach_scratch.tl"
+                                cbi.compiler-builtin-id-fix-empty
+                                cbi.compiler-builtin-id-fix-empty))
+                            (let
+                              [lower-state : lower.CompilerLowerState
+                                (lower.compiler-lower-state-new)]
+                              [names : lower.LowerNameEnv
+                                (match (& program)
+                                  [(Program decls)
+                                    (lower.lower-name-env-from-decls-with-state
+                                      lower-state
+                                      decls
+                                      (& paths)
+                                      "reach_scratch.tl"
+                                      (lower.LowerNameEnv.Nil))])]
+                              [names-second : lower.LowerNameEnv
+                                (match (& program-second)
+                                  [(Program decls)
+                                    (lower.lower-name-env-from-decls-with-state
+                                      lower-state
+                                      decls
+                                      (& paths-second)
+                                      "reach_scratch.tl"
+                                      (lower.LowerNameEnv.Nil))])]
+                              [outer-scratch : i64 (arena.tl_arena_make)]
+                              [plan-scratch : lower.LowerDeclKeepPlan
+                                (in-arena
+                                  (unsafe
+                                    (arena.from-raw-handle outer-scratch))
+                                  (lower.lower-prune-unreachable-functions-keep-plan
+                                    lower-state
+                                    parse-pools
+                                    "reach_scratch.tl"
+                                    program
+                                    paths
+                                    names))]
+                              [plan-escaped : lower.LowerDeclKeepPlan
+                                (lower.lower-decl-keep-plan-copy-into-pools
+                                  plan-scratch
+                                  (& parse-pools))]
+                              [_retire : unit
+                                (lower.lower-reach-scratch-state-reset!
+                                  lower-state)]
+                              [_destroy : unit
+                                (unsafe
+                                  (arena.tl_arena_destroy outer-scratch))]
+                              [applied : ast.AstProgram
+                                (lower.lower-decl-keep-plan-apply
+                                  (& plan-escaped)
+                                  program-apply)]
+                              [kept-count : i64
+                                (match (& applied)
+                                  [(Program decls)
+                                    (ast.ast-decl-list-len decls)])]
+                              ;; Confirm reset reach caches remain valid after
+                              ;; outer scratch destruction by running another
+                              ;; reachability walk on the same lower-state.
+                              [second-plan : lower.LowerDeclKeepPlan
+                                (lower.lower-prune-unreachable-functions-keep-plan
+                                  lower-state
+                                  parse-pools
+                                  "reach_scratch.tl"
+                                  program-second
+                                  paths-second
+                                  names-second)]
+                              [second-applied : ast.AstProgram
+                                (lower.lower-decl-keep-plan-apply
+                                  (& second-plan)
+                                  program-second-apply)]
+                              [second-count : i64
+                                (match (& second-applied)
+                                  [(Program decls)
+                                    (ast.ast-decl-list-len decls)])]
+                              (lower.compiler-lower-state-release-arenas!
+                                lower-state)
+                              (and (= kept-count 2) (= second-count 2))))]
+                        [(Err _) false])]
+                    [(Err _) false])]
+                [(Err _) false])]
+            [(Err _) false])]
+        (unsafe
+          (ast.ast-pool-selection-restore! saved))
+        (test.assert-true
+          parsed-ok
+          "plan-only reachability walk survives outer scratch destruction and state reset")))))

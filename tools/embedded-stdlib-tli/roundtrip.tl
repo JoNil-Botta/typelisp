@@ -176,7 +176,12 @@
         (!= item.summary.arena-arg-store-mask 0)
         (> (array-length item.summary.arena-arg-store-extra) 0))
       (+= counts.arena-param 1))
-    (+= counts.writes (array-length item.summary.global-writes)))
+    (when
+      (>= item.summary.global-write-set 0)
+      (+=
+        counts.writes
+        (array-length
+          (array-ref row.global-write-sets item.summary.global-write-set)))))
   (for [item (& row.macros)]
     (when
       (!= (bit-and item.flags 1) 0)

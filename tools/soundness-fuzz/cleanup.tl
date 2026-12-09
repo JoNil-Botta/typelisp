@@ -990,9 +990,9 @@
     w))
 
 ;; Generates both programs of family-3 seed `seed`.
-(define (generate [seed : i64]) : gen.Case
+(define (generate [state : gen.GenState]) : gen.Case
   (let
-    [g : gen.GenState (gen.gen-init seed)]
+    [g : gen.GenState state]
     [nscen : i64 (gen.gen-range! (&mut g) 1 4)]
     [ks : (Array i64 4) (make-array i64 4)]
     [out : i64 0]

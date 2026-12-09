@@ -325,3 +325,16 @@ exit 0
 stderr count-fixed = 1 warning[unused-must-use-value]
 stdout contains Built ../dep/target/dev/libdep.a
 test -s "{{dir}}/dep/target/dev/libdep.a.lint"
+step machine-output-rebuilds-warnings
+exec "{{compiler}}" build --message-format json
+exit 0
+stdout contains unused-must-use-value
+stderr contains Built ../dep/target/dev/libdep.a
+step clean-stamp-serves-both-output-modes
+sh printf '(define (touch) : i64 1)\n' > "{{dir}}/dep/src/lib.tl"
+exec "{{compiler}}" build
+exit 0
+stdout contains Built ../dep/target/dev/libdep.a
+exec "{{compiler}}" build --message-format json
+exit 0
+stderr contains Fresh ../dep/target/dev/libdep.a

@@ -468,12 +468,7 @@
     [(Linted config)
       (let
         [rules : cli_svec.Vec (build-package-lint-configured-rules config)]
-        ;; Machine output emits findings as events, so a stamp's stored
-        ;; rendering belongs to one output mode.
-        [out : String
-          (if (events.machine?)
-            "machine rules"
-            "rules")]
+        [out : String "rules"]
         (for [index (iterator.range 0 (cli_svec.len (& rules)))]
           (set! out (str_cat.str-cat out " " (cli_svec.get (& rules) index ""))))
         (str_cat.str-cat
@@ -5243,20 +5238,34 @@
   (str_cat.str-cat-scoped artifact-path ".runtime-inputs"))
 
 ;; A library archive's lint stamp: the lint identity its build published
-;; under, then that check's rendered warnings.
+;; under, then that check's findings (see `build-package-lint-stamp-findings`).
 (define (build-package-lint-stamp-path [artifact-path : (& str)])
   (:cold) : String
   (str_cat.str-cat-scoped artifact-path ".lint"))
 
+;: The stamp text after the lint identity for `report`: none for a clean
+;: check, which replays the same in either output mode; otherwise the
+;: rendered warnings, or a marker that no fresh build can replay events.
+(define (build-package-lint-stamp-findings
+  [report : (& check_cli_core.SelfhostCheckLintReport)])
+  (:cold) : String
+  (cond
+    [(= report.findings 0) ""]
+    ;; Machine output emitted its findings as events and stores none.
+    [(events.machine?) "\nevents\n"]
+    [else (str_cat.str-cat "\nwarnings\n" (string.copy (& report.rendered)))]))
+
 ;: Whether a fresh library archive's stamp holds `header`, the lint its
-;: build publishes under; its stored warnings then print as the check would.
-;: An empty header is a build that publishes no lint and reads no stamp.
+;: build publishes under, with findings this output mode can replay; its
+;: stored warnings then print as the check would. An empty header is a
+;: build that publishes no lint and reads no stamp.
 (define (build-package-lint-stamp-replayed!
   [artifact-path : (& str)]
   [header : (& str)])
   (:cold) : bool
   (let
     [size : i64 (string.string-length header)]
+    [marker : i64 (string.string-length "\nwarnings\n")]
     (when (= size 0) (return true))
     (match (load.compiler-load-try-read-file-text
       (& (build-package-lint-stamp-path artifact-path)))
@@ -5264,14 +5273,26 @@
       [(OkIoString text)
         (let
           [total : i64 (string.string-length (& text))]
-          (if (and
-            (>= total size)
-            (string.eq (string.substring-view (& text) 0 size) header))
-            (begin
+          (cond
+            [(not
+                (and
+                  (>= total size)
+                  (string.eq (string.substring-view (& text) 0 size) header)))
+              false]
+            [(= total size) true]
+            [(and
+              (not (events.machine?))
+              (>= total (+ size marker))
+              (string.eq
+                (string.substring-view (& text) size marker)
+                "\nwarnings\n"))
               (check_cli_core.selfhost-check-print-lint
-                (string.substring (& text) size (- total size)))
-              true)
-            false))])))
+                (string.substring
+                  (& text)
+                  (+ size marker)
+                  (- total (+ size marker))))
+              true]
+            [else false]))])))
 
 (define (build-package-file-regular? [path : (& str)])
   (:cold) : bool
@@ -8959,7 +8980,8 @@
     (state compiler_check_core.CompilerCheckObserverState)
     (collector lint_driver_core.SelfhostLintMustUseCollector)
     (source String)
-    ;; The published warnings, rendered, once the gate passed.
+    ;; The published findings as the lint stamp stores them, once the gate
+    ;; passed.
     (rendered String)))
 
 (cfg
@@ -8987,7 +9009,7 @@
           (& session.source))]
       (check_cli_core.selfhost-check-print-lint
         (string.copy (& report.rendered)))
-      (set! session.rendered report.rendered)
+      (set! session.rendered (build-package-lint-stamp-findings (& report)))
       report.denied)))
 
 (cfg

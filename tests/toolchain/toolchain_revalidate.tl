@@ -68,19 +68,12 @@
 
 (define (one [row : rv.ToolchainFileSeal]) : (__tl_dyn-array
     rv.ToolchainFileSeal)
-  (let
-    [rows : (__tl_dyn-array rv.ToolchainFileSeal)
-      (__tl_make-array rv.ToolchainFileSeal 1)]
-    (set! (array-ref rows 0) row)
-    rows))
+  (__tl_make-array row))
 
 (define (profile-rows) : (__tl_dyn-array rv.ToolchainFileSeal)
-  (let
-    [rows : (__tl_dyn-array rv.ToolchainFileSeal)
-      (__tl_make-array rv.ToolchainFileSeal 2)]
-    (set! (array-ref rows 0) (seal "usr/lib/crt1.o" (rv.ElfFile) (crt1)))
-    (set! (array-ref rows 1) (seal "usr/lib/libc.a" (rv.ArchiveFile) (libc)))
-    rows))
+  (__tl_make-array
+    (seal "usr/lib/crt1.o" (rv.ElfFile) (crt1))
+    (seal "usr/lib/libc.a" (rv.ArchiveFile) (libc))))
 
 (define (bindings [root : (& str)]) : rv.ToolchainRootBindings
   (let

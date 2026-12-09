@@ -2,10 +2,14 @@
 ;#
 ;# Discovery runs only a fixed, versioned matrix of bounded print and dry-run
 ;# probes through `toolchain_profile_probe`, with `LC_ALL=C` as the whole
-;# environment and the caller's sealed scratch directory as the working
-;# directory. It never searches `PATH`, never executes an emitted command and
-;# never persists anything: the result is one `LinuxDiscoveredImportRequest`
-;# for the explicit importer.
+;# environment. Probes run in a fresh private directory that discovery creates
+;# inside the caller's absolute scratch directory; the embedded probe object is
+;# created there with a create-new open that never follows or overwrites an
+;# existing path, and the directory is removed before discovery returns.
+;# Nothing else in the scratch directory is touched, and every filesystem
+;# failure is a typed discovery error. It never searches `PATH`, never executes
+;# an emitted command and never persists anything: the result is one
+;# `LinuxDiscoveredImportRequest` for the explicit importer.
 ;#
 ;# Probe matrix v1: target (`-dumpmachine`), version (GCC `-dumpfullversion`,
 ;# Clang `-dumpversion`), GCC `-print-sysroot`, `-print-search-dirs`,
@@ -30,12 +34,12 @@
 (define probe-matrix-version : u32
   1)
 
-;: Probe object file name inside the scratch directory.
+;: Probe object file name inside the private probe directory.
 (define probe-object-name : String
   "typelisp-probe.o")
 
-;: Probe output file name inside the scratch directory. Dry runs never
-;: create it.
+;: Probe output file name inside the private probe directory. Dry runs
+;: never create it.
 (define probe-output-name : String
   "typelisp-probe.out")
 
@@ -223,14 +227,16 @@
       (set! (array-ref out i) (svec.get values i "")))
     out))
 
-(define (pinned-file [pinned : probe.PinnedExecutable]) : d.DiscoveredFile
-  (d.DiscoveredFile pinned.path pinned.size pinned.digest))
-
 (define (regular-file? [path : (& str)]) : bool
   (match (fs.try-file-metadata path)
     [(OkFsMetadata metadata)
       (fs.file-kind-regular? (fs.metadata-kind metadata))]
     [(ErrFsMetadata _) false]))
+
+;: A resolved tool's pinned identity, or why it is unsupported.
+(defenum ToolPin
+  (ToolPinned probe.PinnedExecutable)
+  (ToolNotPinned String))
 
 ;: Resolve one `-print-prog-name` result. An absolute result is pinned
 ;: directly. A bare name is looked up only in the driver directory and then
@@ -240,14 +246,14 @@
   [reported : (& str)]
   [driver-dir : (& str)]
   [program-dirs : (& svec.Vec)]
-  [limits : (& probe.ProbeLimits)]) : d.DiscoveredTool
+  [limits : (& probe.ProbeLimits)]) : ToolPin
   (let
     [chosen : String ""]
     (cond
       [(string.is-string-prefix-at reported "/" 0)
         (set! chosen (string.copy reported))]
       [(string.contains-char reported '/')
-        (return (d.ToolUnsupported "tool result is a relative path"))]
+        (return (ToolNotPinned "tool result is a relative path"))]
       [else
         (let
           [dirs : svec.Vec (svec.new)]
@@ -264,8 +270,7 @@
                 (match (fs.file-identity (& candidate))
                   [(ErrFsFileIdentity _)
                     (return
-                      (d.ToolUnsupported
-                        "tool candidate identity is unavailable"))]
+                      (ToolNotPinned "tool candidate identity is unavailable"))]
                   [(OkFsFileIdentity identity)
                     (cond
                       [(= (string.string-length (& chosen)) 0)
@@ -274,39 +279,41 @@
                         (set! file identity.file)]
                       [(or (!= identity.device device) (!= identity.file file))
                         (return
-                          (d.ToolUnsupported
-                            "tool name matches more than one file"))]
+                          (ToolNotPinned "tool name matches more than one file"))]
                       [else unit])]))))
           (when
             (= (string.string-length (& chosen)) 0)
             (return
-              (d.ToolUnsupported
+              (ToolNotPinned
                 "tool name matches no file in the driver program directories"))))])
     (match (probe.acquire (& chosen) limits)
-      [(OkPinnedExecutable pinned) (d.ToolResolved (pinned-file pinned))]
+      [(OkPinnedExecutable pinned) (ToolPinned pinned)]
       [(ErrPinnedExecutable failure)
-        (d.ToolUnsupported (probe.failure-message (& failure)))])))
+        (ToolNotPinned (probe.failure-message (& failure)))])))
 
-(define (tool-path [tool : (& d.DiscoveredTool)]) : String
+;: The discovered form of a resolved tool.
+(define (discovered-tool [tool : (& ToolPin)]) : d.DiscoveredTool
   (match tool
-    [(ToolResolved file) (string.copy (& file.path))]
-    [(ToolUnsupported _) ""]))
+    [(ToolPinned pinned)
+      (d.ToolResolved
+        (d.DiscoveredFile
+          (string.copy (& pinned.path))
+          pinned.size
+          (string.copy (& pinned.digest))))]
+    [(ToolNotPinned reason) (d.ToolUnsupported (string.copy reason))]))
 
-;: Re-measure a resolved tool; empty means unchanged.
-(define (tool-changed
-  [tool : (& d.DiscoveredTool)]
-  [limits : (& probe.ProbeLimits)]) : String
+(define (tool-path [tool : (& ToolPin)]) : String
   (match tool
-    [(ToolUnsupported _) ""]
-    [(ToolResolved file)
-      (match (probe.acquire (& file.path) limits)
-        [(OkPinnedExecutable pinned)
-          (if (and
-            (= pinned.size file.size)
-            (string.eq (& pinned.digest) (& file.digest)))
-            ""
-            "a resolved tool changed during discovery")]
-        [(ErrPinnedExecutable _) "a resolved tool changed during discovery"])]))
+    [(ToolPinned pinned) (string.copy (& pinned.path))]
+    [(ToolNotPinned _) ""]))
+
+;: Re-measure a resolved tool, file identity included, exactly as the probe
+;: runner revalidates its driver.
+(define (tool-changed? [tool : (& ToolPin)] [limits : (& probe.ProbeLimits)]) : bool
+  (match tool
+    [(ToolNotPinned _) false]
+    [(ToolPinned pinned)
+      (> (string.string-length (& (probe.revalidate pinned limits))) 0)]))
 
 (define (unsupported-plan [mode : d.LinuxOutputMode] [reason : (& str)]) : d.DiscoveredLinkPlan
   (d.DiscoveredLinkPlan
@@ -328,9 +335,10 @@
     [args : svec.Vec (svec.new)]
     (when
       (not
-        (string.eq
-          (& (byte_buf.to-string (io.read-file (string.copy (& object)))))
-          (& (probe-object-bytes))))
+        (match (io.try-read-file (& object))
+          [(OkIoBytes bytes)
+            (string.eq (& (byte_buf.to-string bytes)) (& (probe-object-bytes)))]
+          [(ErrIoBytes _) false]))
       (return (ErrPlan "probe object bytes changed")))
     (match context.dialect
       [(DialectGcc) (svec.push-ref! (&mut args) "-fno-use-linker-plugin")]
@@ -403,13 +411,88 @@
   (ErrLinuxDiscovery
     (string.substring text 1 (- (string.string-length text) 1))))
 
-;: Discover one driver. `extra-env-names`/`extra-env-values` add
-;: caller-admitted rows after `LC_ALL=C`; they must pass the runner policy.
+;: Create the probe object with a create-new open, which fails on any
+;: existing path, a symlink included, instead of following or truncating it.
+(define (write-probe-object [path : (& str)]) : bool
+  (match (io.file-open path (OpenWriteCreateNew))
+    [(ErrIoFile _) false]
+    [(OkIoFile handle)
+      (let
+        [image : String (probe-object-bytes)]
+        [written : bool
+          (match (io.file-write (& handle) (byte_buf.str-as-bytes (& image)))
+            [(OkIoUnit) true]
+            [(ErrIoUnit _) false])]
+        (match (io.file-close handle)
+          [(OkIoUnit) written]
+          [(ErrIoUnit _) false]))]))
+
+(define (removed? [result : io.ResultIoUnit]) : bool
+  (match result
+    [(OkIoUnit) true]
+    [(ErrIoUnit _) false]))
+
+;: Remove the private directory: only the names discovery owns, then the
+;: directory itself, which must then be empty.
+(define (remove-private-dir [private : (& str)]) : bool
+  (let
+    [object : bool
+      (removed?
+        (fs.try-remove-file-if-exists
+          (& (fs.path-join private (& probe-object-name)))))]
+    [output : bool
+      (removed?
+        (fs.try-remove-file-if-exists
+          (& (fs.path-join private (& probe-output-name)))))]
+    [dir : bool (removed? (fs.try-remove-dir private))]
+    (and object output dir)))
+
+;: Discover one driver. `scratch` must be an existing absolute directory.
+;: Discovery creates a fresh private directory inside it, runs every probe
+;: there, creates the probe object there with a create-new open and removes
+;: the directory again on every path; nothing else in `scratch` is touched.
+;: Every failure, filesystem ones included, is an `ErrLinuxDiscovery`.
+;: `extra-env-names`/`extra-env-values` add caller-admitted rows after
+;: `LC_ALL=C`; they must pass the runner policy.
 (define (discover
   [authority : probe.ProbeAuthority]
   [driver : (& str)]
   [dialect : d.LinuxDriverDialect]
   [scratch : (& str)]
+  [extra-env-names : svec.Vec]
+  [extra-env-values : svec.Vec]) : ResultLinuxDiscovery
+  (when
+    (not (fs.path-absolute? scratch))
+    (return (fail "scratch directory must be absolute")))
+  (match (fs.try-create-temp-dir-in scratch "typelisp-probe")
+    [(ErrIoString _)
+      (fail "a private probe directory could not be created in scratch")]
+    [(OkIoString private)
+      (let
+        [result : ResultLinuxDiscovery
+          (discover-in
+            authority
+            driver
+            dialect
+            (& private)
+            extra-env-names
+            extra-env-values)]
+        [cleaned : bool (remove-private-dir (& private))]
+        [ok : bool
+          (match (& result)
+            [(OkLinuxDiscovery _) true]
+            [(ErrLinuxDiscovery _) false])]
+        (if (and ok (not cleaned))
+          (fail "the private probe directory could not be removed")
+          result))]))
+
+;: Discover with `private`, which `discover` owns, as the probes' working
+;: directory and the probe object's location.
+(define (discover-in
+  [authority : probe.ProbeAuthority]
+  [driver : (& str)]
+  [dialect : d.LinuxDriverDialect]
+  [private : (& str)]
   [extra-env-names : svec.Vec]
   [extra-env-values : svec.Vec]) : ResultLinuxDiscovery
   (let
@@ -420,24 +503,18 @@
     (svec.push-ref! (&mut env-values) "C")
     (append-all (&mut env-names) (& extra-env-names))
     (append-all (&mut env-values) (& extra-env-values))
-    (match (probe.open-session authority driver scratch limits extra-env-names)
+    (match (probe.open-session authority driver private limits extra-env-names)
       [(ErrProbeSession failure)
         (ErrLinuxDiscovery (probe.failure-message (& failure)))]
       [(OkProbeSession opened)
         (let
           [session : probe.ProbeSession opened]
           [context : Context
-            (Context dialect (string.copy scratch) env-names env-values)]
-          [object : String (fs.path-join scratch (& probe-object-name))]
-          (let
-            [image : String (probe-object-bytes)]
-            (io.write-file (& object) (byte_buf.str-as-bytes (& image))))
-          (let
-            [result : ResultLinuxDiscovery
-              (discover-with (&mut session) (& context) driver)]
-            ;; Leave the caller's scratch directory as it was found.
-            (fs.remove-file-status (& object))
-            result))])))
+            (Context dialect (string.copy private) env-names env-values)]
+          (if (write-probe-object
+            (& (fs.path-join private (& probe-object-name))))
+            (discover-with (&mut session) (& context) driver)
+            (fail "the probe object could not be created")))])))
 
 (define (fail [message : (& str)]) : ResultLinuxDiscovery
   (ErrLinuxDiscovery (string.copy message)))
@@ -527,11 +604,11 @@
     (when (failed? (& ar-name)) (return (fail-marked (& ar-name))))
     (when (failed? (& nonshared)) (return (fail-marked (& nonshared))))
     (let
-      [assembler : d.DiscoveredTool
+      [assembler : ToolPin
         (resolve-tool (& as-name) (& driver-dir) (& programs) (& limits))]
-      [linker : d.DiscoveredTool
+      [linker : ToolPin
         (resolve-tool (& ld-name) (& driver-dir) (& programs) (& limits))]
-      [archiver : d.DiscoveredTool
+      [archiver : ToolPin
         (resolve-tool (& ar-name) (& driver-dir) (& programs) (& limits))]
       [linker-path : String (tool-path (& linker))]
       [loader : String (string.copy "")]
@@ -562,13 +639,11 @@
               (if (regular-file? (& nonshared))
                 (string.copy (& nonshared))
                 (string.copy "libc_nonshared.a"))))]
-        [changed : String
-          (str_cat.str-cat
-            (tool-changed (& assembler) (& limits))
-            (tool-changed (& linker) (& limits))
-            (tool-changed (& archiver) (& limits)))]
         (when
-          (> (string.string-length (& changed)) 0)
+          (or
+            (tool-changed? (& assembler) (& limits))
+            (tool-changed? (& linker) (& limits))
+            (tool-changed? (& archiver) (& limits)))
           (return (fail "a resolved tool changed during discovery")))
         (match (probe.finish session)
           [(ErrProbeProvenance failure)
@@ -591,9 +666,9 @@
                 loader
                 (to-array (& programs))
                 (to-array (& libraries))
-                assembler
-                linker
-                archiver
+                (discovered-tool (& assembler))
+                (discovered-tool (& linker))
+                (discovered-tool (& archiver))
                 plans))])))))
 
 ;; ---- canonical text --------------------------------------------------------

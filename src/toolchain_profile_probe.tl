@@ -822,42 +822,62 @@
         (> (string.string-length (& before)) 0)
         (set! session.poisoned true)
         (return (ProbeErr (ProbeIdentityChanged before)))))
-    (+= session.probes 1)
+    ;; The clock is read again after the pre-spawn hash: hashing never eats
+    ;; into the probe's own timeout or its elapsed time, and the deadline
+    ;; never runs past the session wall-time budget.
     (let
+      [launched : i64 (now-ms)]
       [remaining : i64
-        (- session.limits.total-ms (- started session.started-ms))]
-      [deadline : i64
-        (if (< remaining session.limits.timeout-ms)
-          remaining
-          session.limits.timeout-ms)]
-      [result : ProbeResult
-        (match (process.capture-limits
-          session.limits.stdout-bytes
-          session.limits.stderr-bytes
-          (process.FailAndTerminate))
-          [(ErrProcessCaptureLimits _)
-            (ProbeErr (ProbeInvalidPolicy "probe: capture limits are invalid"))]
-          [(OkProcessCaptureLimits capture)
-            (match (launch
-              (& session.pinned)
-              (& session.cwd)
-              request
-              (& capture))
-              [(ErrProcessChild _)
-                (ProbeErr
-                  (ProbeSpawnFailed "probe: executable could not be started"))]
-              [(OkProcessChild started-child)
-                (with
-                  ([child started-child process.cleanup-process-child])
-                  (await (&mut child) deadline started))])])]
-      (+= session.output-bytes (result-output-bytes (& result)))
-      (let
-        [after : String (revalidate (& session.pinned) (& session.limits))]
-        (if (> (string.string-length (& after)) 0)
-          (begin
-            (set! session.poisoned true)
-            (ProbeErr (ProbeIdentityChanged after)))
-          result)))))
+        (- session.limits.total-ms (- launched session.started-ms))]
+      (when
+        (< launched 0)
+        (return
+          (ProbeErr
+            (ProbeInvalidPolicy "probe: monotonic clock is unavailable"))))
+      (when
+        (<= remaining 0)
+        (return
+          (ProbeErr
+            (ProbeBudgetExhausted
+              "probe: session wall-time budget is exhausted"))))
+      (+= session.probes 1)
+      (run-launched session request launched remaining))))
+
+;; Spawn one admitted probe at `launched` with `remaining` session time.
+(define (run-launched
+  [session : (&mut ProbeSession)]
+  [request : (& ProbeRequest)]
+  [launched : i64]
+  [remaining : i64]) : ProbeResult
+  (let
+    [deadline : i64
+      (if (< remaining session.limits.timeout-ms)
+        remaining
+        session.limits.timeout-ms)]
+    [result : ProbeResult
+      (match (process.capture-limits
+        session.limits.stdout-bytes
+        session.limits.stderr-bytes
+        (process.FailAndTerminate))
+        [(ErrProcessCaptureLimits _)
+          (ProbeErr (ProbeInvalidPolicy "probe: capture limits are invalid"))]
+        [(OkProcessCaptureLimits capture)
+          (match (launch (& session.pinned) (& session.cwd) request (& capture))
+            [(ErrProcessChild _)
+              (ProbeErr
+                (ProbeSpawnFailed "probe: executable could not be started"))]
+            [(OkProcessChild started-child)
+              (with
+                ([child started-child process.cleanup-process-child])
+                (await (&mut child) deadline launched))])])]
+    (+= session.output-bytes (result-output-bytes (& result)))
+    (let
+      [after : String (revalidate (& session.pinned) (& session.limits))]
+      (if (> (string.string-length (& after)) 0)
+        (begin
+          (set! session.poisoned true)
+          (ProbeErr (ProbeIdentityChanged after)))
+        result))))
 
 ;: Finish a session: revalidate the identity once more and return its
 ;: provenance, or the reason no provenance exists.

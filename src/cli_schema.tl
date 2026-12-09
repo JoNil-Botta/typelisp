@@ -725,11 +725,13 @@ Summary:
 Summary:
     Run bounded, clean-environment probes of one installed x86-64 Linux GCC or
     Clang driver and print the discovered import request. PATH is never
-    searched and no command the driver emits is executed.
+    searched and no command the driver emits is executed. Probes run in a new
+    private directory inside --scratch, removed afterwards; nothing else in
+    --scratch is written.
 "
     "    --driver <path>\t                Absolute path of the driver to probe
     --dialect <gcc|clang>\t          Declared driver command-line dialect
-    --scratch <dir>\t                Existing absolute working directory for the probes
+    --scratch <dir>\t                Existing absolute directory to hold the private probe directory
 "
     ""))
 

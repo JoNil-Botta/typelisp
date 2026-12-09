@@ -422,8 +422,8 @@
         "/nonexistent-driver-dir"
         (& none)
         (& limits))
-        [(ToolResolved _) false]
-        [(ToolUnsupported _) true])
+        [(ToolPinned _) false]
+        [(ToolNotPinned _) true])
       "relative tool path")
     (test.assert-true
       (match (discovery.resolve-tool
@@ -431,8 +431,8 @@
         "/nonexistent-driver-dir"
         (& none)
         (& limits))
-        [(ToolResolved _) false]
-        [(ToolUnsupported _) true])
+        [(ToolPinned _) false]
+        [(ToolNotPinned _) true])
       "a bare name outside the driver directories is unsupported")))
 
 (test

@@ -9,6 +9,7 @@
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.iterator)
+(import stdlib.process)
 (import stdlib.string)
 (import stdlib.str_cat)
 (import stdlib.test)
@@ -260,6 +261,9 @@
     unit))
 
 (define (fake-run [mode : (& str)]) : discovery.ResultLinuxDiscovery
+  (fake-run-in mode (& (scratch-dir))))
+
+(define (fake-run-in [mode : (& str)] [scratch : (& str)]) : discovery.ResultLinuxDiscovery
   (let
     [names : svec.Vec (svec.new)]
     [values : svec.Vec (svec.new)]
@@ -269,7 +273,7 @@
       (probe.setup-discovery-authority)
       (& (self-path))
       (d.DialectGcc)
-      (& (scratch-dir))
+      scratch
       names
       values)))
 
@@ -324,6 +328,97 @@
     "a changed probe object stops discovery")
   (remove-fake-root))
 
+;; Fixture setup runs a fixed system tool; a failure aborts the smoke. An
+;; empty `c` is left out.
+(define (run-tool! [tool : (& str)] [a : (& str)] [b : (& str)] [c : (& str)]) : unit
+  (match (process.output
+    (process.command
+      (string.copy tool)
+      (process.args-cons
+        (string.copy a)
+        (process.args-cons
+          (string.copy b)
+          (if (= (string.string-length c) 0)
+            (process.args-empty)
+            (process.args-cons (string.copy c) (process.args-empty)))))))
+    [(OkProcessOutput output)
+      (test.assert-true (= output.status 0) (string.copy tool))]
+    [(ErrProcessOutput _) (io.panic tool)]))
+
+(define (read-text [path : (& str)]) : String
+  (match (io.try-read-file path)
+    [(OkIoBytes bytes) (byte_buf.to-string bytes)]
+    [(ErrIoBytes _) ""]))
+
+(define (dir-entries [path : (& str)]) : i64
+  (match (fs.try-read-dir path)
+    [(OkIoStringVector entries) (svec.len (& entries.items))]
+    [(ErrIoStringVector _) -1]))
+
+(define (discovered? [result : discovery.ResultLinuxDiscovery]) : bool
+  (match result
+    [(OkLinuxDiscovery _) true]
+    [(ErrLinuxDiscovery message)
+      (io.panic (& (str_cat.str-cat "fake gcc: " message)))]))
+
+;; Discovery owns only a private directory inside scratch: a user file named
+;; like the probe object survives untouched, a symlink there is never
+;; followed, and an unwritable scratch is a typed error, not an abort.
+(define (check-scratch-safety) : unit
+  (make-fake-root)
+  (let
+    [scratch : String (scratch-dir)]
+    [planted : String
+      (fs.path-join (& scratch) (& discovery.probe-object-name))]
+    [victim : String (str_cat.str-cat (self-path) ".victim")]
+    (io.write-file (& planted) (byte_buf.str-as-bytes "user bytes"))
+    (test.assert-true (discovered? (fake-run "fake-gcc")) "planted file run")
+    (test.assert-true
+      (string.eq (& (read-text (& planted))) "user bytes")
+      "a pre-existing probe-object name in scratch survives untouched")
+    (test.assert-true
+      (= (dir-entries (& scratch)) 1)
+      "the private probe directory is removed")
+    (fs.remove-file-status (& planted))
+    (io.write-file (& victim) (byte_buf.str-as-bytes "victim bytes"))
+    (run-tool! "/bin/ln" "-s" (& victim) (& planted))
+    (test.assert-true (discovered? (fake-run "fake-gcc")) "symlink run")
+    (test.assert-true
+      (string.eq (& (read-text (& victim))) "victim bytes")
+      "a symlink in scratch is never followed")
+    (test.assert-true
+      (string.eq (& (read-text (& planted))) "victim bytes")
+      "the symlink itself is left in place")
+    (fs.remove-file-status (& planted))
+    (fs.remove-file-status (& victim))
+    (test.assert-true
+      (= (dir-entries (& scratch)) 0)
+      "scratch is left as it was found"))
+  (let
+    [locked : String (str_cat.str-cat (self-path) ".locked-scratch")]
+    [canary : String
+      (fs.path-join
+        (& (str_cat.str-cat (self-path) ".locked-scratch"))
+        "canary")]
+    (fs.mkdir-status (& locked))
+    (run-tool! "/bin/chmod" "555" (& locked) "")
+    (if (= (fs.mkdir-status (& canary)) 0)
+      ;; Privileged users ignore directory modes; nothing to observe.
+      (begin
+        (fs.remove-dir-status (& canary))
+        (out "skip: unwritable scratch needs an unprivileged user\n"))
+      (test.assert-true
+        (match (fake-run-in "fake-gcc" (& locked))
+          [(OkLinuxDiscovery _) false]
+          [(ErrLinuxDiscovery message)
+            (string.eq
+              (& message)
+              "a private probe directory could not be created in scratch")])
+        "an unwritable scratch is a typed discovery error"))
+    (run-tool! "/bin/chmod" "755" (& locked) "")
+    (fs.remove-dir-status (& locked)))
+  (remove-fake-root))
+
 (define (main) : i64
   (when
     (env.var-exists? "TYPELISP_PROBE_FIXTURE")
@@ -342,9 +437,11 @@
     [scratch : String (scratch-dir)]
     (fs.mkdir-status (& scratch))
     (check-fake-gcc)
+    (check-scratch-safety)
     (check-driver "/usr/bin/gcc" (d.DialectGcc) "gcc")
     (check-driver "/usr/bin/clang" (d.DialectClang) "clang")
-    (fs.remove-file-status
-      (& (fs.path-join (& scratch) (& discovery.probe-object-name))))
+    (test.assert-true
+      (= (dir-entries (& scratch)) 0)
+      "discovery leaves scratch empty")
     (fs.remove-dir-status (& scratch))
     42))

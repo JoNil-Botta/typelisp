@@ -44,3 +44,49 @@ stderr contains --> exports.tl:12:1
 stderr contains C export `node_int`: raw-pointer result is not post-return safe: result may be a pointer made from an integer; witness: `int->ptr` at exports.tl:20:11 (call chain: round-trip)
 stderr contains --> exports.tl:18:1
 stderr not-contains node_next
+
+case ffi-return-provenance-reassigned-parameter
+file params.tl
+(define (reassign [p : (MutPtr i64)])
+  (:export-symbol "param_stack") : (MutPtr i64)
+  (let
+    [x : i64 7]
+    (set! p (unsafe (ptr-addr-of x)))
+    p))
+
+(define (helper [p : (MutPtr i64)]) : (MutPtr i64)
+  (let
+    [y : i64 7]
+    (set! p (unsafe (ptr-addr-of y)))
+    p))
+
+(define (via-helper [q : (MutPtr i64)])
+  (:export-symbol "param_helper") : (MutPtr i64)
+  (helper q))
+
+(define (nulled [p : (MutPtr i64)] [c : bool])
+  (:export-symbol "param_null") : (MutPtr i64)
+  (begin
+    (when c (set! p (ptr-null : (MutPtr i64))))
+    p))
+
+(define (stepped [p : (MutPtr i64)])
+  (:export-symbol "param_step") : (MutPtr i64)
+  (begin
+    (set! p (unsafe (ptr-offset p 1)))
+    p))
+end-file
+cwd {{dir}}
+run header params.tl --export param_null --export param_step
+stderr empty
+stdout contains int64_t *param_null(int64_t *, bool);
+stdout contains int64_t *param_step(int64_t *);
+run header params.tl --export param_stack --export param_helper --export param_null --export param_step
+exit 1
+stdout empty
+stderr contains C export `param_stack`: raw-pointer result is not post-return safe: result may be the address of entry-local stack storage; witness: `ptr-addr-of` at params.tl:5:21 (call chain: reassign)
+stderr contains --> params.tl:1:1
+stderr contains C export `param_helper`: raw-pointer result is not post-return safe: result may be the address of entry-local stack storage; witness: `ptr-addr-of` at params.tl:11:21 (call chain: via-helper -> helper)
+stderr contains --> params.tl:14:1
+stderr not-contains param_null
+stderr not-contains param_step

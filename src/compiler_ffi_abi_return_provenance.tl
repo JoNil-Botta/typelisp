@@ -180,8 +180,9 @@
 (define ffi-prov-rule-unknown : i64
   21)
 
-;; A form the evidence does not model (pattern, lambda or loop binders): reads
-;; inside it may resolve wrongly, so it rejects its whole function.
+;; A form the evidence does not model (pattern, lambda or loop binders, or an
+;; assignment whose target binding is unresolved): reads inside it may resolve
+;; wrongly, so it rejects its whole function.
 (define ffi-prov-rule-unmodelled : i64
   22)
 
@@ -234,6 +235,7 @@
     [(IndirectCall) "indirect call"]
     [(Join) "branch join"]
     [(Binding) "binding join"]
+    [(Parameter _) "reassigned parameter"]
     [(IntegerToPointer) "`int->ptr`"]
     [(AddressOf) "`ptr-addr-of`"]
     [(MemoryRead) "`ptr-read`"]
@@ -241,6 +243,7 @@
     [(ArrayData) "`array-data`"]
     [(or (ProgramArgv) (ProgramEnvp)) "program argument/environment pointer"]
     [(Global _) "global read"]
+    [(Assignment _) "assignment to an unresolved binding"]
     [(Unsupported)
       "a form the pointer evidence does not model (match, lambda, loop or resource binder)"]
     [(or (TupleProjection _) (StructProjection _) (ArrayProjection)
@@ -350,7 +353,11 @@
                 [_ 0])]
             (prov_ivec.push-ref!
               (&mut state.rules)
-              (if (< pointer 0)
+              (if (or
+                (< pointer 0)
+                (and
+                  (= rule ffi-prov-rule-assign)
+                  (or (< arg 0) (>= arg count))))
                 ffi-prov-rule-unmodelled
                 rule))
             (prov_ivec.push-ref! (&mut state.args) arg)
@@ -495,6 +502,21 @@
               (ffi-prov-reject ffi-prov-unknown use))]
           [else summary])))))
 
+;; A binding or parameter USE holds its initial VALUE joined with every value
+;; assigned to it.
+(define (ffi-prov-join-assignments
+  [state : (& FfiProvState)]
+  [use : i64]
+  [value : FfiProvValue]) : FfiProvValue
+  (let
+    [assign : i64 (ffi-prov-get (& state.assign-heads) use)]
+    (while (>= assign 0)
+      (set!
+        value
+        (ffi-prov-join state value (ffi-prov-operand-value state assign 0) use))
+      (set! assign (ffi-prov-get (& state.assign-nexts) assign)))
+    value))
+
 (define (ffi-prov-transfer [state : (& FfiProvState)] [use : i64]) : FfiProvValue
   (let
     [rule : i64 (ffi-prov-get (& state.rules) use)]
@@ -503,23 +525,17 @@
     [count : i64 (ffi-prov-get (& state.operand-counts) use)]
     (cond
       [(= rule ffi-prov-rule-param)
-        (if pointer
-          (FfiProvValue ffi-prov-caller arg false -1)
-          (ffi-prov-value ffi-prov-scalar))]
+        (ffi-prov-join-assignments
+          state
+          use
+          (if pointer
+            (FfiProvValue ffi-prov-caller arg false -1)
+            (ffi-prov-value ffi-prov-scalar)))]
       [(= rule ffi-prov-rule-binding)
-        (let
-          [value : FfiProvValue (ffi-prov-operand-value state use 0)]
-          [assign : i64 (ffi-prov-get (& state.assign-heads) use)]
-          (while (>= assign 0)
-            (set!
-              value
-              (ffi-prov-join
-                state
-                value
-                (ffi-prov-operand-value state assign 0)
-                use))
-            (set! assign (ffi-prov-get (& state.assign-nexts) assign)))
-          value)]
+        (ffi-prov-join-assignments
+          state
+          use
+          (ffi-prov-operand-value state use 0))]
       [(= rule ffi-prov-rule-read)
         (let
           [target : i64 (ffi-prov-get (& state.rules) arg)]

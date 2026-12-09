@@ -7,7 +7,7 @@
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.iterator)
-(import stdlib.process)
+(cfg (not windows) (import stdlib.process))
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.vector)
@@ -83,10 +83,16 @@
   (expect-rooted "a/../b/x" "a/../c/y" "a/..|b/x|c/y")
   (let
     [here : String (publish.normalize cwd)]
+    [lead : String (publish.anchor (& (publish.slashed cwd)))]
+    ;; On Windows "/abs" and the working directory's drive are other anchors.
     (expect-rooted
       "/abs/x"
       "rel/y"
-      (& (str_cat.str-cat "/|abs/x|" (& here) "/rel/y")))
+      (&
+        (cfg
+          windows
+          (string.copy "!")
+          (str_cat.str-cat "/|abs/x|" (& here) "/rel/y"))))
     (expect-rooted
       "../p/x"
       "q/y"
@@ -94,7 +100,7 @@
         (let
           [cut : i64 (publish.parent-length (& here))]
           (str_cat.str-cat
-            "/"
+            (& lead)
             (string.substring-view (& here) 0 cut)
             "|p/x|"
             (string.substring-view
@@ -103,7 +109,22 @@
               (- (string.string-length (& here)) (+ cut 1)))
             "/q/y")))))
   (expect-rooted "a/x" "a/link/../y" "!")
-  (expect-rooted "a/x" "" "!"))
+  (expect-rooted "a/x" "" "!")
+  (cfg windows (windows-root-tests) unit))
+
+;; Backslashes separate, drives and UNC shares anchor, and device paths and
+;; two drives are refused.
+(cfg
+  windows
+  (define (windows-root-tests) : unit
+    (expect-rooted "src\\a.tl" "src\\b\\c.tl" "src|a.tl|b/c.tl")
+    (expect-rooted "C:\\t\\a\\x" "C:/t/b/y" "C:/t|a/x|b/y")
+    (expect-rooted "C:/t/x" "D:/t/y" "!")
+    (expect-rooted "//?/C:/t/x" "//?/C:/t/y" "!")
+    (expect-rooted
+      "\\\\srv\\share\\a\\x"
+      "//srv/share/b/y"
+      "//srv/share|a/x|b/y")))
 
 (define (path [root : (& str)] [name : (& str)]) : String
   (str_cat.str-cat root "/" name))
@@ -213,12 +234,22 @@
       (and (contents? root "old\n") (clean? root) (= errors 1))
       "rollback keeps every old file"))
   (crash-tests root)
+  ;; A backslash separates components on Windows and is refused elsewhere.
   (let
     [v : candidate_vec.Vec (candidate_vec.new)]
+    (write! root "a/x.tl" "old\n")
     (add! (&mut v) (& (path root "a\\x.tl")) "old\n" "new\n")
-    (expect
-      (and (string.eq (& (run (&mut v) tx.no-faults)) "Invalid") (= errors 1))
-      "unsupported name refused"))
+    (cfg
+      windows
+      (expect
+        (and
+          (string.eq (& (run (&mut v) tx.no-faults)) "Committed")
+          (string.eq (& (read root "a/x.tl")) "new\n")
+          (clean? root))
+        "backslash separates")
+      (expect
+        (and (string.eq (& (run (&mut v) tx.no-faults)) "Invalid") (= errors 1))
+        "unsupported name refused")))
   (let
     [v : candidate_vec.Vec (candidate_vec.new)]
     (for [i (iterator.range 0 (+ tx.max-destinations 1))]
@@ -347,6 +378,47 @@
       (and (holds? root (& two) "new\n") (clean? root) (> notes 0) (= errors 0))
       "nothing-changed rerun removes the records")))
 
+(cfg
+  (not windows)
+  (define (remove-tree! [root : (& str)]) : unit
+    (match (process.output
+      (process.command
+        "/bin/rm"
+        (process.args-cons
+          "-rf"
+          (process.args-cons (string.copy root) (process.args-empty)))))
+      [(OkProcessOutput _) unit]
+      [(ErrProcessOutput _) (io.panic "c230: cleanup")])))
+
+;; Remove `dir` and everything below it; no link is created under it.
+(cfg
+  windows
+  (define (remove-tree! [dir : (& str)]) : unit
+    (let
+      [listing : String (fs.read-dir (string.copy dir))]
+      [start : i64 0]
+      (while (< start (string.string-length (& listing)))
+        (let
+          [end : i64 (string.index-of-byte (& listing) start (cast '\n' : u8))]
+          [stop : i64
+            (if (< end 0)
+              (string.string-length (& listing))
+              end)]
+          [name : String
+            (string.copy
+              (string.substring-view (& listing) start (- stop start)))]
+          (when
+            (> (string.string-length (& name)) 0)
+            (let
+              [entry : String (path dir (& name))]
+              (match (fs.try-remove-file-if-exists (& entry))
+                [(OkIoUnit) unit]
+                [(ErrIoUnit _) (remove-tree! (& entry))])))
+          (set! start (+ stop 1))))
+      (match (fs.try-remove-dir-if-exists dir)
+        [(OkIoUnit) unit]
+        [(ErrIoUnit _) (io.panic "c230: cleanup")]))))
+
 (define (main) : i64
   (let
     [cwd : String (fs.current-dir)]
@@ -356,14 +428,7 @@
         [(ErrIoString _) (io.panic "c230: temporary directory")])]
     (root-tests (& cwd))
     (publish-tests (& root))
-    (match (process.output
-      (process.command
-        "/bin/rm"
-        (process.args-cons
-          "-rf"
-          (process.args-cons (string.copy (& root)) (process.args-empty)))))
-      [(OkProcessOutput _) unit]
-      [(ErrProcessOutput _) (io.panic "c230: cleanup")])
+    (remove-tree! (& root))
     (if (= failures 0)
       42
       1)))

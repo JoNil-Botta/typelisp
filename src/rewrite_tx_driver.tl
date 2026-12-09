@@ -1,9 +1,10 @@
 ;; rewrite_tx_driver.tl - The rewrite transaction's platform-neutral state
 ;; machine: admission, prepare, cutover, rollback, cleanup and recovery.
 ;;
-;; Every file-system step is a platform effect (`fx`); the contract is
-;; documented at the top of rewrite_tx_linux.tl. Fault hooks run at the same
-;; boundaries on every platform.
+;; Every file-system step is a platform effect (`fx`: rewrite_tx_linux or
+;; rewrite_tx_windows); the contract is documented at the top of
+;; rewrite_tx_linux.tl. Fault hooks run at the same boundaries on every
+;; platform.
 (import rewrite_tx_core as core)
 (import stdlib.byte_buf)
 (import stdlib.crypto_random as random)
@@ -16,6 +17,7 @@
 (import (vector.vector core.Entry core) as entry_vec)
 (import (vector.vector String) as string_vec)
 (cfg linux (import rewrite_tx_linux as fx))
+(cfg windows (import rewrite_tx_windows as fx))
 
 ;; Return a refusal from an Outcome-returning entry point.
 (defmacro (settle [step : Expr]) : Expr

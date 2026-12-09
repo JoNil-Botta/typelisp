@@ -1,3 +1,3 @@
 # Native integration case: recoverable multi-file source rewrite transactions.
 # Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
-c213_rewrite_tx|all|0,1,2|tests/integration/c213_rewrite_tx.tl|42|-|-|rewrite_tx_core_tests.tl rewrite_tx_core.tl rewrite_tx_linux.tl rewrite_tx_driver.tl rewrite_tx_publish.tl|stage-stdlib
+c213_rewrite_tx|all|0,1,2|tests/integration/c213_rewrite_tx.tl|42|-|-|rewrite_tx_core_tests.tl rewrite_tx_core.tl rewrite_tx_linux.tl rewrite_tx_windows.tl rewrite_tx_driver.tl rewrite_tx_publish.tl|stage-stdlib

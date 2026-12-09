@@ -599,7 +599,3 @@
             (Ok checked)
             (Err (RecoveryRequired (shown coord)))))]
       [(Err _) (Err (RecoveryRequired (shown coord)))])))
-
-(define (windows-unsupported) : Outcome
-  (Unsupported
-    "rooted source snapshots and guards are not available on Windows (#7560, #7109)"))

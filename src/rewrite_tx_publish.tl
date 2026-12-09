@@ -2,7 +2,9 @@
 ;; transaction and render its outcome for a tool.
 ;;
 ;; Caller paths are normalized lexically: empty and "." components are
-;; dropped. The trusted root is their deepest common parent, opened by the
+;; dropped; on Windows "\\" also separates them, and a drive "X:/" or the
+;; "//" of a UNC path anchors an absolute path like a leading "/". The
+;; trusted root is their deepest common parent, opened by the
 ;; kernel as given, so every transaction path below it is plain. Mixed absolute
 ;; and relative paths, or a ".." below that root, are retried from the current
 ;; directory; a ".." that still remains is refused, never resolved lexically.
@@ -17,91 +19,94 @@
 (import stdlib.vector)
 (import (vector.vector core.Candidate core) as candidate_vec)
 (import (vector.vector String) as string_vec)
-(cfg (not windows) (import rewrite_tx_driver as driver))
+(import rewrite_tx_driver as driver)
 
 ;; Side-effect-free observation: no guard, stage, pointer or journal.
-(cfg
-  (not windows)
-  (define (preflight
-    [root : (& str)]
-    [checked : (& checked-l core.Plan)]
-    [candidates : (& candidates-l candidate_vec.Vec)]) : core.Outcome
-    (driver.preflight root checked candidates)))
+(define (preflight
+  [root : (& str)]
+  [checked : (& checked-l core.Plan)]
+  [candidates : (& candidates-l candidate_vec.Vec)]) : core.Outcome
+  (driver.preflight root checked candidates))
 
 ;; Commit the plan. Every refusal or handled failure leaves the complete old
 ;; set authoritative; Interrupted and RecoveryRequired leave a record that
 ;; `recover` resolves, and CleanupFailed after the decision keeps the new set.
-(cfg
-  (not windows)
-  (define (commit
-    [root : (& str)]
-    [checked : (& checked-l core.Plan)]
-    [candidates : (& candidates-l candidate_vec.Vec)]
-    [fault : (-> i64 i64 core.Fault)]
-    [cancel : (-> bool)]
-    [deadline-ms : i64]) : core.Outcome
-    (driver.commit root checked candidates fault cancel deadline-ms)))
+(define (commit
+  [root : (& str)]
+  [checked : (& checked-l core.Plan)]
+  [candidates : (& candidates-l candidate_vec.Vec)]
+  [fault : (-> i64 i64 core.Fault)]
+  [cancel : (-> bool)]
+  [deadline-ms : i64]) : core.Outcome
+  (driver.commit root checked candidates fault cancel deadline-ms))
 
 ;; Finish the transaction whose pointer lives in directory `path` (relative
 ;; to `root`): the complete old set under restore-old, the complete new set
 ;; under keep-new. Unchanged when no pointer is present.
-(cfg
-  (not windows)
-  (define (recover
-    [root : (& str)]
-    [path : (& str)]
-    [fault : (-> i64 i64 core.Fault)]
-    [cancel : (-> bool)]
-    [deadline-ms : i64]) : core.Outcome
-    (driver.recover root path fault cancel deadline-ms)))
+(define (recover
+  [root : (& str)]
+  [path : (& str)]
+  [fault : (-> i64 i64 core.Fault)]
+  [cancel : (-> bool)]
+  [deadline-ms : i64]) : core.Outcome
+  (driver.recover root path fault cancel deadline-ms))
 
 ;; Levels from `dir` up to its pointer's coordinator; -1 without a pointer.
-(cfg
-  (not windows)
-  (define (pending-levels [dir : (& str)]) : i64
-    (driver.pending-levels dir)))
-
-;; Windows: the same entry points refuse before any side effect.
-(cfg
-  windows
-  (define (preflight
-    [_root : (& str)]
-    [_checked : (& checked-l core.Plan)]
-    [_candidates : (& candidates-l candidate_vec.Vec)]) : core.Outcome
-    (core.windows-unsupported)))
-
-(cfg
-  windows
-  (define (commit
-    [_root : (& str)]
-    [_checked : (& checked-l core.Plan)]
-    [_candidates : (& candidates-l candidate_vec.Vec)]
-    [_fault : (-> i64 i64 core.Fault)]
-    [_cancel : (-> bool)]
-    [_deadline-ms : i64]) : core.Outcome
-    (core.windows-unsupported)))
-
-(cfg
-  windows
-  (define (recover
-    [_root : (& str)]
-    [_path : (& str)]
-    [_fault : (-> i64 i64 core.Fault)]
-    [_cancel : (-> bool)]
-    [_deadline-ms : i64]) : core.Outcome
-    (core.windows-unsupported)))
-
-(cfg
-  windows
-  (define (pending-levels [_dir : (& str)]) : i64
-    -1))
+(define (pending-levels [dir : (& str)]) : i64
+  (driver.pending-levels dir))
 
 ;; Guard waits share one absolute deadline this far ahead.
 (define wait-ms : i64
   5000)
 
+(define (letter? [c : char]) : bool
+  (or (and (>= c 'a') (<= c 'z')) (and (>= c 'A') (<= c 'Z'))))
+
+;; `path` with every Windows separator spelled "/"; unchanged elsewhere.
+(define (slashed [path : (& str)]) : String
+  (cfg windows (string.replace (string.copy path) "\\" "/") (string.copy path)))
+
+;; What precedes the first component of slashed `path`: "/" when it is
+;; absolute, and on Windows a drive "X:/" or a UNC "//"; "" when relative.
+(define (anchor [path : (& str)]) : String
+  (let
+    [len : i64 (string.string-length path)]
+    (cond
+      [(cfg
+          windows
+          (and
+            (>= len 3)
+            (letter? (string.char-at path 0))
+            (= (string.char-at path 1) ':')
+            (= (string.char-at path 2) '/'))
+          false)
+        (string.copy (string.substring-view path 0 3))]
+      [(cfg
+          windows
+          (and
+            (>= len 2)
+            (= (string.char-at path 0) '/')
+            (= (string.char-at path 1) '/'))
+          false)
+        "//"]
+      [(and (> len 0) (= (string.char-at path 0) '/')) "/"]
+      [else ""])))
+
 (define (absolute? [path : (& str)]) : bool
-  (and (> (string.string-length path) 0) (= (string.char-at path 0) '/')))
+  (> (string.string-length (& (anchor path))) 0))
+
+;; A Windows device namespace path ("//?/", "//./"), which is never rooted.
+(cfg
+  windows
+  (define (device? [path : (& str)]) : bool
+    (or
+      (string.is-string-prefix-at path "//?/" 0)
+      (string.is-string-prefix-at path "//./" 0))))
+
+(cfg
+  (not windows)
+  (define (device? [_path : (& str)]) : bool
+    false))
 
 ;; End of the component that starts at `start`.
 (define (component-end [path : (& str)] [start : i64]) : i64
@@ -111,11 +116,13 @@
       (string.string-length path)
       slash)))
 
-;; `path` without its leading slash and empty or "." components.
-(define (normalize [path : (& str)]) : String
+;; `path` without its anchor and empty or "." components.
+(define (normalize [given : (& str)]) : String
   (let
+    [text : String (slashed given)]
+    [path (& text)]
     [out : String ""]
-    [start : i64 0]
+    [start : i64 (string.string-length (& (anchor path)))]
     (while (<= start (string.string-length path))
       (let
         [end : i64 (component-end path start)]
@@ -163,7 +170,9 @@
 ;; ".." run is exactly its parent chain and may be resolved lexically.
 (define (from-cwd [cwd : (& str)] [rel : (& str)]) : String
   (let
-    [base : String (normalize cwd)]
+    [dir : String (slashed cwd)]
+    [lead : String (anchor (& dir))]
+    [base : String (normalize (& dir))]
     [keep : i64 (string.string-length (& base))]
     [start : i64 0]
     [len : i64 (string.string-length rel)]
@@ -176,7 +185,7 @@
       (set! keep (parent-length (string.substring-view (& base) 0 keep)))
       (set! start (core.min len (+ (component-end rel start) 1))))
     (str_cat.str-cat
-      "/"
+      (& lead)
       (string.substring-view (& base) 0 keep)
       "/"
       (string.substring-view rel start (- len start)))))
@@ -201,23 +210,26 @@
   (let
     [view (candidate_vec.view changes)]
     [names : string_vec.Vec (string_vec.new)]
-    [abs : bool false]
+    [lead : String ""]
     [retry : bool (= (string.string-length cwd) 0)]
     (when (= (length view) 0) (return (Ok (Split "." (string_vec.new)))))
     (for [i (iterator.range 0 (length view))]
       (let
-        [path (& (array-ref view i).path)]
-        [given : String (normalize path)]
+        [path : String (slashed (& (array-ref view i).path))]
+        [given : String (normalize (& path))]
         (when
-          (= (string.string-length (& given)) 0)
-          (return (Err (string.copy path))))
+          (or (= (string.string-length (& given)) 0) (device? (& path)))
+          (return (Err (string.copy (& (array-ref view i).path)))))
         (let
           [full : String
-            (if (or (absolute? path) retry)
-              (string.copy path)
+            (if (or (absolute? (& path)) retry)
+              (string.copy (& path))
               (from-cwd cwd (& given)))]
-          (when (and (> i 0) (!= (absolute? (& full)) abs)) (return Retry))
-          (set! abs (absolute? (& full)))
+          [here : String (anchor (& full))]
+          (when
+            (and (> i 0) (not (string.eq (& here) (& lead))))
+            (return Retry))
+          (set! lead here)
           (string_vec.push-ref! (&mut names) (normalize (& full))))))
     (let
       [all (string_vec.view (& names))]
@@ -257,7 +269,10 @@
         (Ok
           (Split
             (cond
-              [abs (str_cat.str-cat "/" (string.substring-view first 0 prefix))]
+              [(> (string.string-length (& lead)) 0)
+                (str_cat.str-cat
+                  (& lead)
+                  (string.substring-view first 0 prefix))]
               [(= prefix 0) "."]
               [else (string.copy (string.substring-view first 0 prefix))])
             rest))))))
@@ -286,7 +301,7 @@
   (cond
     [(string.eq detail ".") (string.copy root)]
     [(string.eq root ".") (string.copy detail)]
-    [(string.eq root "/") (str_cat.str-cat "/" detail)]
+    [(string.eq (& (anchor root)) root) (str_cat.str-cat root detail)]
     [else (str_cat.str-cat root "/" detail)]))
 
 ;; One line for each outcome that needs one; "" otherwise.
@@ -361,21 +376,21 @@
         -1
         cut))))
 
-;; Recover the pointer in caller directory `dir` (normalized, `abs` when it
-;; was absolute) whose coordinator is `levels` up. The root is the prefix of
+;; Recover the pointer in caller directory `dir` (normalized, below `lead`
+;; when it was absolute) whose coordinator is `levels` up. The root is the prefix of
 ;; `dir` above those levels, or of its physical absolute name when `dir` is
 ;; too short, so only components the interrupted commit walked are walked.
 ;; A failure is reported with the root it was resolved from.
 (define (recover-dir
   [tool : (& str)]
   [dir : (& str)]
-  [abs : bool]
+  [lead : (& str)]
   [levels : i64]
   [deadline : i64]
   [report : (-> bool String unit)]) : core.Outcome
   (let
     [cut : i64 (levels-up dir levels)]
-    (if (or abs (>= cut 0))
+    (if (or (> (string.string-length lead) 0) (>= cut 0))
       (let
         [skip : i64
           (if (< cut 0)
@@ -387,7 +402,7 @@
             (string.copy (string.substring-view dir 0 cut)))]
         [root : String
           (cond
-            [abs (str_cat.str-cat "/" (& head))]
+            [(> (string.string-length lead) 0) (str_cat.str-cat lead (& head))]
             [(= cut 0) "."]
             [else head])]
         [got : core.Outcome
@@ -419,13 +434,15 @@
             [got : core.Outcome (RecoveryRequired (string.copy dir))]
             (report true (message tool "." (& got)))
             got)
-          (recover-dir
-            tool
-            (& (normalize (& (from-cwd (& cwd) dir))))
-            true
-            levels
-            deadline
-            report))))))
+          (let
+            [full : String (from-cwd (& cwd) dir)]
+            (recover-dir
+              tool
+              (& (normalize (& full)))
+              (& (anchor (& full)))
+              levels
+              deadline
+              report)))))))
 
 ;; Finish every interrupted rewrite whose pointer is in the directory of one
 ;; of `paths`, before the tool reads them: the files read are then the
@@ -447,14 +464,15 @@
           [(ErrTimeMs _) 0]))]
     (for [given (string_vec.view paths)]
       (let
-        [abs : bool (absolute? given)]
+        [lead : String (anchor (& (slashed given)))]
         [full : String (normalize given)]
         [dir : String
           (string.copy
             (string.substring-view (& full) 0 (parent-length (& full))))]
         [opened : String
           (cond
-            [abs (str_cat.str-cat "/" (& dir))]
+            [(> (string.string-length (& lead)) 0)
+              (str_cat.str-cat (& lead) (& dir))]
             [(= (string.string-length (& dir)) 0) "."]
             [else (string.copy (& dir))])]
         (when
@@ -466,7 +484,7 @@
               (>= levels 0)
               (let
                 [got : core.Outcome
-                  (recover-dir tool (& dir) abs levels deadline report)]
+                  (recover-dir tool (& dir) (& lead) levels deadline report)]
                 (match (& got)
                   [(Recovered)
                     (report

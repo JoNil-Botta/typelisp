@@ -127,7 +127,7 @@ verify_rep_rejections() {
                 print "    nop"; mutated=1; next
             }
             block && filled && slot!="" && /^    callq? / {
-                arg=(target ~ /windows/ ? "%rcx" : $2 ~ /^"/ ? array_reg : "%rdi")
+                arg=($2 ~ /^("|[.]L_tl_arg_entry_)/ ? array_reg : target ~ /windows/ ? "%rcx" : "%rdi")
                 if (!arg) exit 1
                 print "    movq " (mutation=="octal-reload" ? "0" : "") slot "(%rsp), " arg
                 slot=""

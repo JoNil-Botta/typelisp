@@ -59,16 +59,42 @@ function known_chkstk(  code,steps,i,num,line) {
     for (i=1;i<=num;i++) if (trim(source[line+i])!=steps[i]) return 0
     return 1
 }
-function wipe_arg(symbol, wipe,  line,move) {
-    if (symbol==wipe) return (target ~ /windows/ ? "%rcx" : "%rdi")
-    # The Linux group entry can marshal the pointer into RDI then fall through.
+function wipe_arg(symbol, wipe,  line,move,want_reg,target_offset) {
+    want_reg=(target ~ /windows/ ? "%rcx" : "%rdi")
+    if (symbol==wipe) return want_reg
+    # The group entry can marshal the pointer into the first ABI argument
+    # register (%rdi on SysV, %rcx on Win64) then fall through.
     line=label[symbol]
-    if (target ~ /windows/ || symbol !~ /^"__tl_arg_entry:[0-9]+"$/ || !line ||
-        trim(source[line+2])!=".size " symbol ", . - " symbol ||
-        trim(source[line+3])!=wipe ":") return ""
+    if (!line) return ""
+    if (target ~ /windows/) {
+        if (symbol !~ /^\.L_tl_arg_entry_[0-9]+$/) return ""
+        target_offset=2
+    } else {
+        if (symbol !~ /^"__tl_arg_entry:[0-9]+"$/ ||
+            trim(source[line+2])!=".size " symbol ", . - " symbol) return ""
+        target_offset=3
+    }
+    if (trim(source[line+target_offset])!=wipe ":") return ""
     if (split(trim(source[line+1]),move,/[ ,]+/)!=3 || move[1]!="movq" ||
-        !gp(move[2]) || move[3]!="%rdi") return ""
+        !gp(move[2]) || move[3]!=want_reg) return ""
     return move[2]
+}
+function resolve_arg_entry(symbol,  line,move,target_offset,callee) {
+    line=label[symbol]
+    if (!line) return symbol
+    if (target ~ /windows/) {
+        if (symbol !~ /^\.L_tl_arg_entry_[0-9]+$/) return symbol
+        target_offset=2
+    } else {
+        if (symbol !~ /^"__tl_arg_entry:[0-9]+"$/ ||
+            trim(source[line+2])!=".size " symbol ", . - " symbol) return symbol
+        target_offset=3
+    }
+    if (split(trim(source[line+1]),move,/[ ,]+/)!=3 || move[1]!="movq" ||
+        !gp(move[2]) || !gp(move[3])) return symbol
+    callee=trim(source[line+target_offset])
+    if (callee !~ /^[A-Za-z0-9_$]+:$/) return symbol
+    return substr(callee,1,length(callee)-1)
 }
 # Prove only straight-line REP fills from the ABI entry, where DF is clear.
 # Facts distinguish stack offsets from integers. Unknown instructions, changes
@@ -146,7 +172,7 @@ function extent(n,  best,i,c,d) {
     visiting[n]=1
     best=frame[n]+red[n]
     for (i=1;i<=edge_count[n];i++) {
-        c=edge_target[n,i]
+        c=resolve_arg_entry(edge_target[n,i])
         if (!selected(c) || reclaim(c) || !(c in defined)) continue
         d=(edge_tail[n,i] ? 0 : frame[n]+8)+extent(c)
         if (d>best) best=d
@@ -186,7 +212,7 @@ function instrument_call(line,n,kind,required,high,  top,d,badphase,after,origin
     sub(/\r$/, "")
     source[NR]=$0
     s=trim($0)
-    if (s ~ /^(__chkstk|"__tl_arg_entry:[0-9]+"):$/) {
+    if (s ~ /^(__chkstk|"__tl_arg_entry:[0-9]+"|\.L_tl_arg_entry_[0-9]+):$/) {
         key=substr(s,1,length(s)-1)
         # Duplicate labels will not assemble, and must not supply proof either.
         if (key in label) fail("duplicate entry: " key)
@@ -348,7 +374,7 @@ END {
         if (!(line_number in call_kind)) continue
         n=owner[line_number]; k=call_kind[line_number]; depth=0
         for (j=1;j<=edge_count[n];j++) {
-            c=edge_target[n,j]
+            c=resolve_arg_entry(edge_target[n,j])
             if (!selected(c) || reclaim(c) || !(c in defined)) continue
             if (k=="setup" && c !~ /^_tl_stdlib_crypto_aes_core_/) continue
             d=(edge_tail[n,j] ? -frame[n] : 8)+extent(c)

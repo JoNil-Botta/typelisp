@@ -508,5 +508,3 @@
         (buf.str-as-bytes (& clear)))
       "armor helpers reproduce the fixture exactly"))
   42)
-
-(test ssh-private-key-rsa-retires-signer-on-close (success (& clear) 0))

@@ -112,6 +112,8 @@
   (RelocTargetNotWritable)
   (LazySlotUnprotected)
   (LazySlotReadOnly)
+  ;; DT_RELACOUNT exceeds .rela.dyn or names a row other than RELATIVE.
+  (RelaCountMismatch)
   ;; Section headers.
   (SectionOutsideFile)
   (SectionOverlap)
@@ -659,6 +661,8 @@
   11)
 (define slot-syment : i64
   12)
+(define slot-relacount : i64
+  13)
 
 (define (slot-of [tag : i64]) : i64
   (cond
@@ -675,6 +679,7 @@
     [(= tag 29) slot-runpath]
     [(= tag 6) slot-symtab]
     [(= tag 11) slot-syment]
+    [(= tag 1879048185) slot-relacount]
     [else -1]))
 
 ;; Bytes written by a supported x86-64 dynamic relocation type; 0 for
@@ -788,6 +793,28 @@
           [else unit]))))
   unit)
 
+;; glibc applies the first DT_RELACOUNT rows of DT_RELA as RELATIVE without
+;; reading their type, so each of them must be one.
+(define (check-relacount!
+  [image : (& (__tl_dyn-array u8))]
+  [segs : (& (__tl_dyn-array Segment))]
+  [address : i64]
+  [size : i64]
+  [count : i64]
+  [out : (&mut Report)]) : unit
+  (let
+    [at : i64 (file-offset segs address size)]
+    (when
+      (or (< at 0) (< count 0) (> count (/ size 24)))
+      (when (!= count 0) (fail! out (RelaCountMismatch) -1 count))
+      (return unit))
+    (for [k (iterator.range 0 count)]
+      (unless
+        (= (bit-and (le.read-u64 image (+ (+ at (* k 24)) 8)) 4294967295) 8)
+        (fail! out (RelaCountMismatch) k count)
+        (return unit))))
+  unit)
+
 (define (check-dynamic!
   [image : (& (__tl_dyn-array u8))]
   [segs : (& (__tl_dyn-array Segment))]
@@ -827,7 +854,7 @@
         (return unit))
       (let
         [rows : i64 (/ s.filesz 16)]
-        [values : (Array i64 13) (make-array i64 13)]
+        [values : (Array i64 14) (make-array i64 14)]
         [seen : i64 0]
         [needed : (__tl_dyn-array i64) (__tl_make-array i64 rows)]
         [needed-count : i64 0]
@@ -978,13 +1005,23 @@
                 (bit? seen slot-relasz)
                 (bit? seen slot-relaent)
                 (= (array-ref values slot-relaent) 24))
-                (check-relocations!
-                  image
-                  segs
-                  (array-ref values slot-rela)
-                  (array-ref values slot-relasz)
-                  (&mut scope)
-                  out)
+                (begin
+                  (check-relocations!
+                    image
+                    segs
+                    (array-ref values slot-rela)
+                    (array-ref values slot-relasz)
+                    (&mut scope)
+                    out)
+                  (check-relacount!
+                    image
+                    segs
+                    (array-ref values slot-rela)
+                    (array-ref values slot-relasz)
+                    (if (bit? seen slot-relacount)
+                      (array-ref values slot-relacount)
+                      0)
+                    out))
                 (fail!
                   out
                   (RelocTableMalformed)
@@ -1273,6 +1310,7 @@
     [(RelocTargetNotWritable) "relocation target not writable data"]
     [(LazySlotUnprotected) "PLT slot outside RELRO under NOW"]
     [(LazySlotReadOnly) "lazy PLT slot inside RELRO"]
+    [(RelaCountMismatch) "DT_RELACOUNT does not count leading RELATIVE rows"]
     [(SectionOutsideFile) "section outside the file"]
     [(SectionOverlap) "sections overlap in the file"]
     [(SectionOutsideLoad) "allocated section outside its PT_LOAD"]))

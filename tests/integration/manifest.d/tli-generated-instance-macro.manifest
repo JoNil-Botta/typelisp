@@ -1,0 +1,9 @@
+# A program reuses a generated instance that the prebuilt stdlib interface
+# already holds (stdlib.thread, stdlib.random and stdlib.fs instantiate it) and
+# expands its macros (#10633).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+tli_generated_instance_macro_thread_i64|all|0,2|tests/integration/tli_generated_instance_macro/thread_i64.tl|42|-|-|stdlib/thread.tl stdlib/vector.tl|-
+tli_generated_instance_macro_random_i64|all|0,2|tests/integration/tli_generated_instance_macro/random_i64.tl|42|-|-|stdlib/random.tl stdlib/vector.tl|-
+tli_generated_instance_macro_fs_string|all|0,2|tests/integration/tli_generated_instance_macro/fs_string.tl|42|-|-|stdlib/fs.tl stdlib/vector.tl|-
+tli_generated_instance_macro_two_files|all|0,2|tests/integration/tli_generated_instance_macro/two_files.tl|42|-|-|helper.tl stdlib/random.tl stdlib/vector.tl|-

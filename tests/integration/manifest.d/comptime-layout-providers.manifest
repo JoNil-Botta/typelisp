@@ -1,0 +1,6 @@
+# Comptime layout queries reached through another module's `[T : type]` macro,
+# and over same-named generated instances of two providers (#8105).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+comptime_layout_macro_cross_module|all|0,2|tests/integration/comptime_layout_providers/macro_cross_module.tl|0|owned 32 40 ok\ninstance 24 8 ok\n|-|layout_macros.tl stdlib/comptime.tl stdlib/io.tl stdlib/string.tl stdlib/vector.tl|-
+comptime_layout_two_providers|all|0,2|tests/integration/comptime_layout_providers/two_providers.tl|0|a 16 8 ok\nb 32 24 ok\nboth 24 56 ok\n|-|provider_a.tl provider_b.tl stdlib/comptime.tl stdlib/io.tl stdlib/string.tl|-

@@ -111,7 +111,7 @@
 
 (define (mir-data-sink-new [coff : bool] [prune-optional-literals : bool]) : MirDataSinkHandle
   (let
-    [home : i64 (arena.tl_arena_current)]
+    [home : i64 (arena.raw-handle (arena.current))]
     [cell : (__tl_dyn-array MirDataSinkData)
       (__tl_make-array MirDataSinkData 1)]
     (set!

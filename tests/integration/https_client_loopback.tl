@@ -705,12 +705,7 @@
             (match (send
               (&mut http-client)
               (&mut state)
-              (&
-                (str_cat.str-cat
-                  (origin "localhost" relay-port)
-                  "/"
-                  dir
-                  "/truncated.txt")))
+              (& (file-url relay-port (& dir) "truncated.txt")))
               [(HttpClientFailed _) 121]
               [(HttpClientOk response)
                 (match (read-all (&mut http-client) response)
@@ -922,12 +917,7 @@
             146
             (idle-close-steps
               (&mut http-client)
-              (&
-                (str_cat.str-cat
-                  (origin "localhost" relay-port)
-                  "/"
-                  dir
-                  "/keep.txt"))
+              (& (file-url relay-port (& dir) "keep.txt"))
               relay-port))]
         (client.client-close http-client)
         (let

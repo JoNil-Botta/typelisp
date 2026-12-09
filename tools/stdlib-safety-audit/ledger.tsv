@@ -189,6 +189,7 @@ coverage	enum:stdlib.fs_rooted/Outcome	unreviewed
 coverage	enum:stdlib.fs_rooted_linux/FsLinuxRootedFileMode	unreviewed
 coverage	enum:stdlib.fs_rooted_linux/FsLinuxRootedResult	unreviewed
 coverage	enum:stdlib.fs_rooted_windows/Durability	unreviewed
+coverage	enum:stdlib.fs_rooted_windows/EntryKind	unreviewed
 coverage	enum:stdlib.fs_rooted_windows/Outcome	unreviewed
 coverage	enum:stdlib.fs_rooted_windows/ReadResult	unreviewed
 coverage	enum:stdlib.fs_rooted_windows/RenamePolicy	unreviewed
@@ -607,6 +608,7 @@ coverage	function:stdlib.fs_rooted_windows/clear-owned-directory	unreviewed
 coverage	function:stdlib.fs_rooted_windows/create-population-directory	unreviewed
 coverage	function:stdlib.fs_rooted_windows/directory-at	unreviewed
 coverage	function:stdlib.fs_rooted_windows/drop-guard-state	unreviewed
+coverage	function:stdlib.fs_rooted_windows/entry-kind	unreviewed
 coverage	function:stdlib.fs_rooted_windows/failed-source-snapshot	unreviewed
 coverage	function:stdlib.fs_rooted_windows/finish-with-source-attributes!	unreviewed
 coverage	function:stdlib.fs_rooted_windows/flush-directory	unreviewed

@@ -950,6 +950,7 @@ reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:bit-and
 reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:bit-or
 reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:break
 reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:cast
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:comptime
 reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:if
 reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:not
 reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:ptr->int
@@ -979,8 +980,10 @@ reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:bit-and
 reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:bit-or
 reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:break
 reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:cast
+reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:comptime
 reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:if
 reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:int->ptr
+reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:not
 reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:ptr->int
 reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:ptr-addr-of
 reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:ptr-cast

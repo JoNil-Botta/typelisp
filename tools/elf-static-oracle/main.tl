@@ -1,6 +1,7 @@
 ;; Test access to the object route and structural readback for deliberately
 ;; malformed inputs. Public executables use the compiler's ordinary driver.
 (import linker_elf_static as linker)
+(import linker_elf_partial as partial)
 (import driver as bench)
 (import build_id_fixtures as fixtures)
 (import linker_elf_static_build_id as build_id)
@@ -20,6 +21,8 @@
 (import stdlib.byte_buf)
 (import stdlib.byte_le as le)
 (import stdlib.string)
+(import stdlib.vector)
+(import (vector.vector String core) as strings)
 
 (defstruct SemanticFrames
   (manifest byte_buf.ByteBuf)
@@ -166,8 +169,17 @@
       (byte_buf.as-bytes (& profile))
       false)))
 
+;; `--relocatable <out> <in>...`: the partial link the parity checks drive.
+(define (relocatable) : graph.Status
+  (let
+    [paths : strings.Vec (strings.new)]
+    (for [i (iterator.range 3 (io.arg-count))]
+      (strings.push-ref! (&mut paths) (string.copy (io.arg i))))
+    (partial.link-relocatable (& paths) (io.arg 2))))
+
 (define (main) : i64
   (match (cond
+    [(string.eq (io.arg 1) "--relocatable") (relocatable)]
     [(string.eq (io.arg 1) "--build-id-fixtures") (fixtures.run (io.arg 2))]
     [(string.eq (io.arg 1) "--mutate-semantic-frames")
       (fixtures.check-semantic-bytes

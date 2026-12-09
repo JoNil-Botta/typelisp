@@ -116049,12 +116049,98 @@
     (ir.compiler-ir-instr-builder-append-seq-range! (&mut builder) b 0 bcount)
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
-(define (opt-inline-site-prefix [block-label : i64] [pos : i64]) : String
-  (str_cat.str-cat
-    "inl."
-    (ir.compiler-ir-label-text block-label)
-    "."
-    (string.int->string pos)))
+;; Per-caller monotonic site counter for `opt-inline-site-prefix`.
+;; `-1` means unseeded for the current caller; lazily seeded above any existing
+;; `i<N>.` label on the caller's first expanded site and preserved across
+;; generations (never reset by `opt-inline-static-generation-begin!`).
+(define opt-inline-caller-next-site : i64
+  -1)
+
+;; If `label` begins with the inline site prefix `i<N>.` (decimal digits
+;; followed by `.`), return `N`; otherwise return -1. Used to seed the
+;; per-caller monotonic site counter above any prefix already present in the
+;; caller's IR across repeated inline runs.
+(define (opt-inline-label-site-id [label : i64]) : i64
+  (let
+    [text : String (ir.compiler-ir-label-text label)]
+    [n : i64 (string.string-length (& text))]
+    (when (or (< n 3) (!= (string.string-ref (& text) 0) 'i')) (return -1))
+    (let
+      [value : i64 0]
+      [digits : i64 0]
+      [i : i64 1]
+      (while (< i n)
+        (let
+          [ch : i64 (cast (string.string-ref (& text) i) : i64)]
+          (cond
+            [(and (>= ch 48) (<= ch 57))
+              (when (>= digits 15) (return -1))
+              (set! value (+ (* value 10) (- ch 48)))
+              (+= digits 1)
+              (+= i 1)]
+            [(and (= ch 46) (> digits 0)) (return value)]
+            [else (return -1)])))
+      -1)))
+
+(define (opt-inline-seed-next-site [blocks : (& ir.CompilerIrBlockList)]) : i64
+  (let
+    [next : i64 0]
+    (match blocks
+      [(Array seq)
+        (for [b (iterator.range 0 seq.len)]
+          (match (ir.compiler-ir-block-seq-borrow seq b)
+            [(Block label instrs)
+              (let
+                [site-id : i64 (opt-inline-label-site-id label)]
+                (when (>= site-id next) (set! next (+ site-id 1))))
+              (for [i (iterator.range 0 instrs.len)]
+                (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                  [(BoundsCheck _ _ ok-label)
+                    (let
+                      [site-id : i64 (opt-inline-label-site-id ok-label)]
+                      (when (>= site-id next) (set! next (+ site-id 1))))]
+                  [_ unit]))]))])
+    next))
+
+;; Compact, deterministic, function-local prefix for one inlined call site:
+;; `i<N>`, so cloned callee labels become `i<N>.<callee-label>` and the site's
+;; continuation block becomes `i<N>.cont`.
+;;
+;; Uniqueness invariant:
+;; 1. Within one caller invocation (`opt-inline-function-with-spans` or
+;;    `opt-inline-tiny-leaf-function-with-spans`), `opt-inline-caller-next-site`
+;;    is seeded via `opt-inline-seed-next-site` to `1 + max M` over every
+;;    pre-existing block label and `BoundsCheck` ok-label beginning with `i<M>.`
+;;    (or `0` when none exists). Every label emitted by this run therefore has a
+;;    leading segment `i<N>.` with `N > M`, disjoint from every label already in
+;;    the caller -- including labels left behind by earlier inline runs, prior
+;;    generations, or later suffix-appending passes (`__bce_*`, `__preheader`).
+;; 2. `opt-inline-caller-next-site` increments monotonically by 1 on every
+;;    expanded site across single-block, multiblock, tiny-leaf, throwaway, and
+;;    multi-generation runs (`opt-inline-static-generation-begin!` does not
+;;    reset it), so distinct sites in the caller receive distinct leading
+;;    segments `i<N1>.` != `i<N2>.`, and nested inlining in the same caller
+;;    never re-embeds enclosing caller block labels.
+;; 3. Within one site `i<N>`, the callee's own block labels and `BoundsCheck`
+;;    ok-labels are pairwise distinct (and never bare `cont`), so prefixing each
+;;    with `i<N>.` is injective and preserves every trailing marker suffix
+;;    (`__bce_guard`, `__bce_fast`, `__unroll2_guard`, etc.), while `i<N>.cont`
+;;    remains distinct from all cloned callee labels.
+;; 4. Because `N` depends solely on the caller's own label text and the
+;;    deterministic block/instruction walk order (never on intern IDs, session
+;;    state, or cross-function counters), the spelling is byte-identical across
+;;    single-file, `--batch`, LSP, and TLCI native vs source routes.
+(define (opt-inline-site-prefix) : String
+  (when
+    (< opt-inline-caller-next-site 0)
+    (set!
+      opt-inline-caller-next-site
+      (opt-inline-seed-next-site
+        (& (array-ref opt-inline-caller-facts-blocks 0)))))
+  (let
+    [site-id : i64 opt-inline-caller-next-site]
+    (+= opt-inline-caller-next-site 1)
+    (str_cat.str-cat "i" (string.int->string site-id))))
 
 (define (opt-inline-cont-label [prefix : (& str)]) : i64
   (ir.compiler-ir-label (& (string.concat3-borrowed prefix ".cont" ""))))
@@ -116408,7 +116494,8 @@
       (array-ref opt-inline-caller-cold-blocks 0)
       (opt_i64_i64_map.with-capacity 0))
     (set! opt-inline-caller-cold-blocks-ready? false))
-  (set! (array-ref opt-inline-pred-renames 0) (OptInlinePredRenameList.Nil)))
+  (set! (array-ref opt-inline-pred-renames 0) (OptInlinePredRenameList.Nil))
+  (set! opt-inline-caller-next-site -1))
 
 (define (opt-inline-caller-facts-ensure!) : unit
   (unless
@@ -119517,8 +119604,11 @@
   (set! opt-inline-static-gen-call-carrying? false)
   (set! opt-inline-static-selected-count 0)
   (set! opt-inline-caller-large-sb-sites 0)
-  (set! opt-inline-caller-large-sb-instrs 0))
+  (set! opt-inline-caller-large-sb-instrs 0)
+  (set! opt-inline-caller-next-site -1))
 
+;; Intentionally leaves `opt-inline-caller-next-site` untouched so later
+;; generations on the same caller never reuse an earlier generation's `i<N>`.
 (define (opt-inline-static-generation-begin!) : unit
   (+= opt-inline-checked-generation 1)
   (set! opt-inline-caller-checked-blocks 0)
@@ -120827,7 +120917,6 @@
   (func-name i64)
   (caller-blocks i64)
   (caller-scc i64)
-  (block-label i64)
   (head-label i64)
   (seq-start i64)
   (count i64)
@@ -121010,8 +121099,7 @@
                     ctx)
                   (return false))
                 (let
-                  [prefix : String
-                    (opt-inline-site-prefix ctx.block-label ctx.pos)]
+                  [prefix : String (opt-inline-site-prefix)]
                   [instrs : ir.CompilerIrInstrSeq
                     (opt-inline-single-block-instrs blocks)]
                   (+= opt-inline-caller-site-count 1)
@@ -121054,7 +121142,6 @@
         ctx.func-name
         ctx.caller-blocks
         ctx.caller-scc
-        ctx.block-label
         ctx.head-label
         ctx.seq-start
         ctx.count
@@ -121754,7 +121841,6 @@
                   st.func-name
                   st.caller-blocks
                   st.caller-scc
-                  label
                   label
                   0
                   icount
@@ -122476,8 +122562,7 @@
                 (let
                   [_site-note : unit
                     (opt-inline-site-note! (& plan) callee-name)]
-                  [prefix : String
-                    (opt-inline-site-prefix ctx.block-label call-pos)]
+                  [prefix : String (opt-inline-site-prefix)]
                   [entry-label : i64
                     (opt-inline-maybe-prefix-label
                       (& prefix)
@@ -122591,7 +122676,6 @@
                               ctx.func-name
                               ctx.caller-blocks
                               ctx.caller-scc
-                              ctx.block-label
                               cont-label
                               (+ call-pos 1)
                               ctx.count
@@ -122752,7 +122836,6 @@
         ctx.caller-blocks
         ctx.caller-scc
         label
-        label
         0
         seq.len
         0
@@ -122791,7 +122874,6 @@
             func-name
             caller-blocks
             caller-scc
-            0
             0
             0
             0
@@ -123257,8 +123339,6 @@
 
 (defstruct OptInlineTinySite
   (caller i64)
-  (label i64)
-  (pos i64)
   (vars i64))
 
 (define (opt-inline-tiny-leaf-expand
@@ -123282,8 +123362,7 @@
                   (let
                     [staging : OptInlineMaybeArgStaging
                       (opt-inline-call-staging cparams cargs cblocks)]
-                    [prefix : String
-                      (opt-inline-site-prefix site.label site.pos)]
+                    [prefix : String (opt-inline-site-prefix)]
                     (+= opt-inline-caller-site-count 1)
                     (let
                       [clone-base : i64
@@ -123335,8 +123414,7 @@
           (&mut builder)
           instrs
           cursor
-          (+ cursor 1)))
-      (+= site.pos 1))
+          (+ cursor 1))))
     (State
       (ir.compiler-ir-instr-builder-to-seq builder)
       site.vars
@@ -123371,7 +123449,7 @@
                   instrs
                   index
                   flags
-                  (OptInlineTinySite func-name label 0 vars-now)
+                  (OptInlineTinySite func-name vars-now)
                   source-spans
                   spans-now)
                   [(State next-instrs next-vars _ next-spans)
@@ -123396,30 +123474,37 @@
       (when
         (opt-blocks-any? blocks opt-inline-tiny-leaf-site? index flags)
         (set! opt-inline-caller-site-count 0)
-        (match (opt-inline-tiny-leaf-blocks-with-spans
-          (& blocks)
-          index
-          flags
-          name
-          vars
-          source-spans
-          (compiler-opt-global-shared-view out-spans))
-          [(Blocks new-blocks new-vars _ next-spans)
-            (when
-              (and
-                (> opt-inline-caller-site-count 0)
-                (opt-inline-structure-ok-reclaiming? (& new-blocks)))
-              (return
-                (OptInlineFunctionSpans
-                  (Function
-                    name
-                    params
-                    ret
-                    new-vars
-                    new-blocks
-                    function-abi
-                    cold?)
-                  next-spans)))]))
+        (set!
+          opt-inline-caller-next-site
+          (opt-inline-seed-next-site (& blocks)))
+        (let
+          [rewritten : OptInlineSpanBlocks
+            (opt-inline-tiny-leaf-blocks-with-spans
+              (& blocks)
+              index
+              flags
+              name
+              vars
+              source-spans
+              (compiler-opt-global-shared-view out-spans))]
+          (set! opt-inline-caller-next-site -1)
+          (match rewritten
+            [(Blocks new-blocks new-vars _ next-spans)
+              (when
+                (and
+                  (> opt-inline-caller-site-count 0)
+                  (opt-inline-structure-ok-reclaiming? (& new-blocks)))
+                (return
+                  (OptInlineFunctionSpans
+                    (Function
+                      name
+                      params
+                      ret
+                      new-vars
+                      new-blocks
+                      function-abi
+                      cold?)
+                    next-spans)))])))
       (OptInlineFunctionSpans
         (Function name params ret vars blocks function-abi cold?)
         out-spans)]))

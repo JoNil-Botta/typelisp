@@ -381,6 +381,7 @@
           false
           (__tl_make-array i64 0)
           (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
           0
           consumer))]
     (arena.destroy-safe! owner)
@@ -545,6 +546,7 @@
           false
           (__tl_make-array i64 0)
           (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
           0
           semantic-facts-test-consumer))]
     [file-count : i64 semantic-facts-test-expression-count]
@@ -566,6 +568,7 @@
             (arena.from-raw-handle (arena.raw-handle package-owner)))
           false
           false
+          (__tl_make-array i64 0)
           (__tl_make-array i64 0)
           (__tl_make-array i64 0)
           0
@@ -685,6 +688,7 @@
               ranges)
             (__tl_make-array i64 0))
           (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
           0
           semantic-facts-test-carrier-consumer))]
     (arena.destroy-safe! owner)
@@ -803,6 +807,7 @@
           true
           (__tl_make-array i64 0)
           positions
+          (__tl_make-array i64 0)
           0
           semantic-facts-test-coverage-consumer))]
     (arena.destroy-safe! owner)
@@ -838,6 +843,133 @@
     (test.assert-true
       semantic-facts-test-coverage-shape-ok
       "the scrutinee enum and its payload enum list their declared variants")))
+
+;; The reborrow facts of the last reborrow check, one per argument span (a
+;; borrow checked more than once records a fact per check): how many spans
+;; were recorded, how many are redundant, and how many borrow from a `&mut`
+;; source.
+(define semantic-facts-test-reborrow-count : i64
+  0)
+(define semantic-facts-test-reborrow-redundant : i64
+  0)
+(define semantic-facts-test-reborrow-mutable : i64
+  0)
+
+(define (semantic-facts-test-reborrow-consumer
+  [_context : i64]
+  [snapshot : (& snapshot facts.CompilerSemanticFacts)]) : unit
+  (let
+    [seen : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    (for [index
+      (iterator.range 0 (facts.compiler-semantic-facts-reborrow-count snapshot))]
+      (let
+        [fact : facts.CompilerSemanticReborrowFact
+          (facts.compiler-semantic-facts-reborrow-at snapshot index)]
+        [position : i64
+          (+
+            (* (cast fact.span.start-line : i64) 1048576)
+            (cast fact.span.start-col : i64))]
+        [repeated : bool false]
+        (for [prior (iterator.range 0 (array-length seen))]
+          (when (= (array-ref seen prior) position) (set! repeated true)))
+        (when
+          (not repeated)
+          (__tl_array-push! seen position)
+          (set!
+            semantic-facts-test-reborrow-count
+            (+ semantic-facts-test-reborrow-count 1))
+          (when
+            fact.redundant
+            (set!
+              semantic-facts-test-reborrow-redundant
+              (+ semantic-facts-test-reborrow-redundant 1)))
+          (when
+            fact.source-mutable
+            (set!
+              semantic-facts-test-reborrow-mutable
+              (+ semantic-facts-test-reborrow-mutable 1))))))))
+
+;; Check `source` in the lint's mode with every position of `lines` listed as
+;; a call start, or none.
+(define (semantic-facts-test-reborrow-source
+  [source : String]
+  [lines : (& lines (__tl_dyn-array i64))]) : bool
+  (set! semantic-facts-test-reborrow-count 0)
+  (set! semantic-facts-test-reborrow-redundant 0)
+  (set! semantic-facts-test-reborrow-mutable 0)
+  (let
+    [owner : arena.Arena (arena.make)]
+    [_next-job : unit (check.compiler-check-reset-interns!)]
+    [positions : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [_fill : unit
+      (for [line-index (iterator.range 0 (array-length lines))]
+        (for [column (iterator.range 0 64)]
+          (__tl_array-push!
+            positions
+            (+ (* (array-ref lines line-index) 1048576) column))))]
+    [result : check.ResultCompilerCheck
+      (facts.compiler-check-semantic-request
+        (facts.CompilerSemanticCheckRequest
+          (check.CompilerSemanticCheckInput.Source
+            "semantic_facts_reborrow_test.tl"
+            source)
+          (roots.new)
+          (check.compiler-check-language-cfgs)
+          (tc.tc-serial-job-state)
+          ;; The request borrows the facts arena destroyed after it.
+          (unsafe
+            (arena.from-raw-handle (arena.raw-handle owner)))
+          false
+          ;; The lint's mode: must-use-only plus the call positions.
+          true
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          positions
+          0
+          semantic-facts-test-reborrow-consumer))]
+    (arena.destroy-safe! owner)
+    (tc.compiler-typecheck-reset-file-state!)
+    (match result
+      [(check.ResultCompilerCheck.Ok _ _) true]
+      [(check.ResultCompilerCheck.Err _ _) false])))
+
+(test
+  semantic-facts-call-reborrows-are-opt-in
+  (let
+    [source : String
+      "(defstruct H (v i64))
+(define (get [h : (& H)]) : i64 h.v)
+(define (shared [h : (& a H)] [o : H]) : i64
+  (+ (get (& h)) (get (& o))))
+(define (bump [x : (&mut i64)]) : unit (set! (deref x) (+ (deref x) 1)))
+(define (mutable [r : (&mut a i64)]) : unit
+  (bump (&mut r)))"]
+    [none : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [lines : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    (__tl_array-push! lines 4)
+    (__tl_array-push! lines 7)
+    (test.assert-true
+      (semantic-facts-test-reborrow-source (string.copy (& source)) (& none))
+      "must-use-only check")
+    (test.assert-i64-eq
+      semantic-facts-test-reborrow-count
+      0
+      "no reborrow is recorded without positions")
+    (test.assert-true
+      (semantic-facts-test-reborrow-source source (& lines))
+      "reborrow check")
+    (test.assert-i64-eq
+      semantic-facts-test-reborrow-count
+      3
+      "each borrowed name argument of a listed call records its span")
+    (test.assert-i64-eq
+      semantic-facts-test-reborrow-redundant
+      2
+      "re-borrows of `&` and `&mut` references are redundant; the owned borrow is needed")
+    (test.assert-i64-eq
+      semantic-facts-test-reborrow-mutable
+      1
+      "only the `&mut` re-borrow has a mutable source")))
 
 (test
   semantic-facts-exact-macro-argument-and-synthetic-expansion
@@ -989,6 +1121,7 @@
                     (arena.from-raw-handle (arena.raw-handle owner)))
                   generated
                   false
+                  (__tl_make-array i64 0)
                   (__tl_make-array i64 0)
                   (__tl_make-array i64 0)
                   (arena.raw-handle home)
@@ -1415,3 +1548,359 @@
       (lint_core.lint-findings-count without-fallback)
       2
       "the same two test discards with unsafe tracking disabled")))
+
+(define semantic-facts-parity-signature : String
+  "")
+(define semantic-facts-parity-count : i64
+  0)
+(define semantic-facts-parity-propagate-count : i64
+  0)
+(define semantic-facts-parity-result-count : i64
+  0)
+
+(define (semantic-facts-parity-provenance-tag
+  [prov : (& facts.CompilerSemanticFactProvenance)]) : String
+  (match prov
+    [(Source) "source"]
+    [(CheckedGenerated) "generated"]
+    [(MacroArgument) "macro-arg"]
+    [(Synthetic) "synthetic"]
+    [(Unknown) "unknown"]))
+
+(define (semantic-facts-parity-must-use-tag
+  [kind : (& facts.CompilerSemanticMustUse)]) : String
+  (match kind
+    [(Unmarked) "unmarked"]
+    [(Marked) "marked"]
+    [(Result) "result"]
+    [(Propagate) "propagate"]))
+
+(define (semantic-facts-parity-str-lt? [left : (& str)] [right : (& str)]) : bool
+  (let
+    [left-len : i64 (string.string-length left)]
+    [right-len : i64 (string.string-length right)]
+    [limit : i64
+      (if (< left-len right-len)
+        left-len
+        right-len)]
+    (for [i (iterator.range 0 limit)]
+      (let
+        [lc : u32 (cast (string.char-at left i) : u32)]
+        [rc : u32 (cast (string.char-at right i) : u32)]
+        (when (< lc rc) (return true))
+        (when (> lc rc) (return false))))
+    (< left-len right-len)))
+
+(define (semantic-facts-parity-collect-consumer
+  [_context : i64]
+  [snapshot : (& snapshot facts.CompilerSemanticFacts)]) : unit
+  (let
+    [entries : (__tl_dyn-array String) (__tl_make-array String 0)]
+    [out : String ""]
+    (set! semantic-facts-parity-count 0)
+    (set! semantic-facts-parity-propagate-count 0)
+    (set! semantic-facts-parity-result-count 0)
+    (for [index
+      (iterator.range
+        0
+        (facts.compiler-semantic-facts-expression-count snapshot))]
+      (match (facts.compiler-semantic-facts-expression-at snapshot index)
+        [(facts.CompilerSemanticFactLookup.Found fact)
+          (when
+            (and
+              (= fact.expression fact.report-expression)
+              (facts.compiler-semantic-fact-editable? (& fact))
+              (match (& fact.value-use)
+                [(Discarded) true]
+                [_ false])
+              (match (& fact.must-use)
+                [(Unmarked) false]
+                [_ true]))
+            (+= semantic-facts-parity-count 1)
+            (match (& fact.must-use)
+              [(Propagate) (+= semantic-facts-parity-propagate-count 1)]
+              [(Result) (+= semantic-facts-parity-result-count 1)]
+              [_ unit])
+            (__tl_array-push!
+              entries
+              (str_cat.str-cat
+                (string.copy (& fact.path))
+                ":"
+                (string.int->string (cast fact.span.start-line : i64))
+                ":"
+                (string.int->string (cast fact.span.start-col : i64))
+                "-"
+                (string.int->string (cast fact.span.end-line : i64))
+                ":"
+                (string.int->string (cast fact.span.end-col : i64))
+                ":"
+                (semantic-facts-parity-provenance-tag (& fact.provenance))
+                ":"
+                (semantic-facts-parity-must-use-tag (& fact.must-use))
+                ":"
+                (string.copy (& fact.must-use-type))
+                "\n")))]
+        [_ unit]))
+    ;; Insertion-sort lines so comparison is independent of recording order.
+    (let
+      [n : i64 (array-length entries)]
+      (for [i (iterator.range 1 n)]
+        (let
+          [j : i64 i]
+          (while (and
+            (> j 0)
+            (semantic-facts-parity-str-lt?
+              (& (array-ref entries j))
+              (& (array-ref entries (- j 1)))))
+            (let
+              [a : String (string.copy (& (array-ref entries (- j 1))))]
+              [b : String (string.copy (& (array-ref entries j)))]
+              (set! (array-ref entries (- j 1)) b)
+              (set! (array-ref entries j) a)
+              (-= j 1)))))
+      (for [i (iterator.range 0 n)]
+        (set! out (str_cat.str-cat out (string.copy (& (array-ref entries i))))))
+      (set! semantic-facts-parity-signature out))))
+
+(define (semantic-facts-parity-run-mode
+  [source : String]
+  [must-use-only? : bool]) : bool
+  (let
+    [owner : arena.Arena (arena.make)]
+    [_next-job : unit (check.compiler-check-reset-interns!)]
+    [result : check.ResultCompilerCheck
+      (facts.compiler-check-semantic-request
+        (facts.CompilerSemanticCheckRequest
+          (check.CompilerSemanticCheckInput.Source
+            "semantic_facts_parity.tl"
+            source)
+          (roots.new)
+          (check.compiler-check-language-cfgs)
+          (tc.tc-serial-job-state)
+          (unsafe
+            (arena.from-raw-handle (arena.raw-handle owner)))
+          false
+          must-use-only?
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          0
+          semantic-facts-parity-collect-consumer))]
+    (arena.destroy-safe! owner)
+    (tc.compiler-typecheck-reset-file-state!)
+    (test.assert-i64-eq
+      tc.tc-semantic-observed-jobs
+      0
+      "observed jobs counter returns to zero")
+    (test.assert-i64-eq
+      tc.tc-semantic-expression-observed-jobs
+      0
+      "expression-observed jobs counter returns to zero")
+    (match result
+      [(check.ResultCompilerCheck.Ok _ _) true]
+      [(check.ResultCompilerCheck.Err _ _) false])))
+
+(define (semantic-facts-assert-discard-only-parity
+  [source : (& str)]
+  [expect-ok? : bool]
+  [expect-count : i64]
+  [label : (& str)]) : unit
+  (let
+    [full-ok? : bool
+      (semantic-facts-parity-run-mode (string.copy source) false)]
+    [full-sig : String (string.copy (& semantic-facts-parity-signature))]
+    [full-count : i64 semantic-facts-parity-count]
+    [fast-ok? : bool (semantic-facts-parity-run-mode (string.copy source) true)]
+    [fast-sig : String (string.copy (& semantic-facts-parity-signature))]
+    [fast-count : i64 semantic-facts-parity-count]
+    (test.assert-true (= full-ok? expect-ok?) (string.copy label))
+    (test.assert-true (= fast-ok? expect-ok?) (string.copy label))
+    (test.assert-i64-eq full-count expect-count (string.copy label))
+    (test.assert-i64-eq fast-count expect-count (string.copy label))
+    (test.assert-string-eq fast-sig full-sig (string.copy label))))
+
+(test
+  semantic-facts-discard-only-parity-source-ann-and-macros
+  (semantic-facts-assert-discard-only-parity
+    "(defstruct Marked (:must-use) (value i64))
+(defstruct Plain (value i64))
+(defmacro (id [x : Expr]) : Expr x)
+(defmacro (fwd [x : Expr]) : Expr `(id ,x))
+(defmacro (ann-id [x : Expr]) : Expr `(ann ,x : Marked))
+(defmacro (drop-arg [x : Expr]) : Expr `(begin ,x unit))
+(defmacro (synth-drop) : Expr `(begin (Marked 99) unit))
+(define (run [flag : bool]) : Marked
+  (Marked 1)
+  (Plain 2)
+  (ann (ann (if flag (Marked 3) (Marked 4)) : Marked) : Marked)
+  (ann (id (Marked 5)) : Marked)
+  (id (Marked 6))
+  (fwd (Marked 7))
+  (ann-id (Marked 8))
+  (drop-arg (Marked 9))
+  (synth-drop)
+  (let [_keep (Marked 10)] unit)
+  (Marked 11))"
+    true
+    7
+    "source, ann, id/fwd/ann-id/drop-arg macro arguments and synthetic suppression match full mode"))
+
+(test
+  semantic-facts-discard-only-parity-while-post-diverge-top-level-and-recovery
+  (semantic-facts-assert-discard-only-parity
+    "(defstruct Marked (:must-use) (value i64))
+(define top-val : i64
+  (begin
+    (Marked 1)
+    7))
+(define (post-diverge) : unit
+  (return unit)
+  (Marked 2)
+  unit)"
+    true
+    1
+    "top-level def discard is reported and post-diverge capture discard is suppressed identically")
+  (semantic-facts-assert-discard-only-parity
+    "(defstruct Marked (:must-use) (value i64))
+(define (bad-while) : unit
+  (while true
+    (Marked 1)
+    unit))
+(define (bad-recovery) : i64
+  (Marked 2)
+  true)
+(define (bad-lambda) : (-> i64)
+  (lambda () : i64
+    (Marked 3)
+    false))"
+    false
+    2
+    "while unit-each and recovered function/lambda discards match full mode"))
+
+(test
+  semantic-facts-discard-only-parity-spmd-and-lambda-in-spmd
+  (let
+    [source : String
+      "(defenum Res (:must-use) (Ok i64) (Err i64))
+(define (ok-res [v : i64]) : Res (Res.Ok v))
+(define (spmd-cases [r : Res]) : Res
+  (ok-res 1)
+  (foreach ([i : i64 (begin (ok-res 2) 0) 4])
+    (begin
+      (ok-res 3)
+      (let [f : (-> Res) (lambda () : Res (ok-res 4) (Res.Ok i))] unit)
+      unit))
+  (foreach ([r2 : i64 0 2] [c2 : i64 0 2])
+    (begin
+      (ok-res 5)
+      unit))
+  (spmd-scan sum ([i : i64 0 4] [p : i64 0]) i (begin (ok-res 6) unit))
+  (let [_n : i64 (spmd-compact ([i : i64 0 4] [s : i64 0]) (begin r (= i 1)) (begin (ok-res 8) unit))] unit)
+  (Res.Ok 0))"]
+    (semantic-facts-assert-discard-only-parity
+      (& source)
+      true
+      8
+      "SPMD and lambda-in-SPMD Propagate vs Result parity")
+    (test.assert-i64-eq
+      semantic-facts-parity-propagate-count
+      3
+      "direct body, foreach bound, and lambda-in-SPMD allow early exit (Propagate)")
+    (test.assert-i64-eq
+      semantic-facts-parity-result-count
+      5
+      "foreach, foreach2, scan body, compact keep/body forbid early exit (Result)")))
+
+(test
+  semantic-facts-nested-full-and-discard-only-jobs-stay-balanced
+  (with-scratch
+    (let
+      [outer : tc.TcJobState (tc.tc-job-state-new)]
+      [inner : tc.TcJobState (tc.tc-job-state-new)]
+      [discard-recorder : facts.CompilerSemanticFactRecorder
+        (facts.compiler-semantic-fact-recorder-new
+          "discard.tl"
+          false
+          true
+          (& (__tl_make-array i64 0)))]
+      [discard-observer : tc.TcSemanticObserver
+        (facts.compiler-semantic-fact-recorder-observer discard-recorder)]
+      [full-recorder : facts.CompilerSemanticFactRecorder
+        (facts.compiler-semantic-fact-recorder-new
+          "full.tl"
+          false
+          false
+          (& (__tl_make-array i64 0)))]
+      [full-observer : tc.TcSemanticObserver
+        (facts.compiler-semantic-fact-recorder-observer full-recorder)]
+      [cov-recorder : facts.CompilerSemanticFactRecorder
+        (facts.compiler-semantic-fact-recorder-new
+          "cov.tl"
+          false
+          true
+          (& (__tl_make-array i64 0)))]
+      [cov-pos : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+      (set! (array-ref cov-pos 0) 1048577)
+      (facts.compiler-semantic-fact-recorder-coverage-positions!
+        cov-recorder
+        (& cov-pos))
+      (let
+        [cov-observer : tc.TcSemanticObserver
+          (facts.compiler-semantic-fact-recorder-observer cov-recorder)]
+        (test.assert-true
+          (tc.tc-semantic-observer-discard-only? discard-observer)
+          "must-use-only with no propagation/coverage is discard-only")
+        (test.assert-true
+          (not (tc.tc-semantic-observer-discard-only? full-observer))
+          "full recorder is not discard-only")
+        (test.assert-true
+          (not (tc.tc-semantic-observer-discard-only? cov-observer))
+          "coverage positions clear discard-only")
+        (tc.tc-job-state-set-semantic-observer! outer discard-observer)
+        (test.assert-i64-eq
+          tc.tc-semantic-observed-jobs
+          1
+          "outer discard-only observed")
+        (test.assert-i64-eq
+          tc.tc-semantic-expression-observed-jobs
+          0
+          "outer discard-only leaves expression-observed at zero")
+        (tc.tc-job-state-set-semantic-observer! inner full-observer)
+        (test.assert-i64-eq
+          tc.tc-semantic-observed-jobs
+          2
+          "nested full observed")
+        (test.assert-i64-eq
+          tc.tc-semantic-expression-observed-jobs
+          1
+          "nested full increments expression-observed")
+        (tc.tc-job-state-set-semantic-observer! outer cov-observer)
+        (test.assert-i64-eq
+          tc.tc-semantic-observed-jobs
+          2
+          "in-place replacement keeps observed")
+        (test.assert-i64-eq
+          tc.tc-semantic-expression-observed-jobs
+          2
+          "replacing discard-only with coverage observer increments expression-observed")
+        (tc.tc-job-state-set-semantic-observer! inner discard-observer)
+        (test.assert-i64-eq
+          tc.tc-semantic-observed-jobs
+          2
+          "in-place downgrade keeps observed")
+        (test.assert-i64-eq
+          tc.tc-semantic-expression-observed-jobs
+          1
+          "replacing full with discard-only decrements expression-observed")
+        (tc.tc-job-state-set-semantic-observer! outer (tc.TcSemanticObserver 0))
+        (test.assert-i64-eq tc.tc-semantic-observed-jobs 1 "outer retired")
+        (test.assert-i64-eq
+          tc.tc-semantic-expression-observed-jobs
+          0
+          "expression-observed returns to zero while inner discard-only stays active")
+        (tc.tc-job-state-set-semantic-observer! inner (tc.TcSemanticObserver 0))
+        (test.assert-i64-eq tc.tc-semantic-observed-jobs 0 "both retired")
+        (test.assert-i64-eq
+          tc.tc-semantic-expression-observed-jobs
+          0
+          "expression-observed stays zero")))))

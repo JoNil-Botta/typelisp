@@ -6,3 +6,4 @@ src/compiler_backend_program_data.tl	compiler-backend-runtime-externs-for-target
 src/compiler_backend_program_data.tl	compiler-backend-runtime-features-for-emission	adapter	runtime	CompilerBackendTarget[.]Linux|CompilerBackendTarget[.]Windows	2	Linux prunes runtime leaves by use and Windows only the arena sanitizer's; both targets select the private global allocator only when referenced.
 src/compiler_backend_program_data.tl	compiler-backend-runtime-functions-for-target	adapter	runtime	CompilerBackendTarget[.]Linux|CompilerBackendTarget[.]Windows	2	Selects the runtime leaf's functions.
 src/compiler_backend_program_data.tl	compiler-backend-target-entry-text-with-crt	adapter	entry	CompilerBackendTarget[.]Linux|CompilerBackendTarget[.]Windows	2	Selects the platform entry section text.
+src/compiler_backend_program_data.tl	compiler-backend-emit-global	policy	object-format	[(]Linux[)]|[(]Windows[)]	2	Library global data section per object format (ELF or COFF).

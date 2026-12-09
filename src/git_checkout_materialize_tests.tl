@@ -428,7 +428,8 @@
     (set! concurrent-lookup lookup)
     (match (worker.spawn
       (lambda () : i64
-        (concurrent-attempt concurrent-lookup)))
+        (unsafe
+          (concurrent-attempt concurrent-lookup))))
       [(I64SpawnErr reason) (io.panic reason)]
       [(I64SpawnOk first)
         (let

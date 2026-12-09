@@ -54,3 +54,83 @@ lowering rejects them).
 The use-after-closure-capture class never uses the `while` wrapper: a closure
 captures its whole root by value, so a capture inside a loop is a second
 (loop-carried move, E0211) violation.
+
+## Family 3: cleanup
+
+Seeds 3000000..3999999 (`cleanup.tl`, #7860) exercise cleanup-owning
+aggregates and `with` scopes across every exit edge.
+
+- **Grammar.** Owners `Leaf` (`(:cleanup note)` id), `Mid` (`tag`, two
+  `(:owned)` `Leaf`s), `Top` (`(:cleanup note)` id, `(:owned)` `Mid` and
+  `Leaf`) and the enum `Slot` (`One Leaf` | `Pair Mid i64 Leaf`), bound by
+  one to three bindings of a `with`. Bodies read owner fields (direct paths,
+  `&` borrows, a borrowed `match`), close and reinitialize an owned field on
+  one line, nest `with` up to three deep and counted loops two deep, and
+  leave through fallthrough, `return`, `try` propagation, `break` and
+  `continue`. An initializer may fail through `try`, only in its first
+  operand (before any cleanup-owning temporary exists).
+- **Model.** `note` folds each cleaned leaf id into a positional hash and a
+  counter; the valid program prints `out=<results mixed with the hash>
+  hits=<cleanup calls>`. An owner cleans its leaf ids in reverse flattened
+  declaration order (SPEC 4.7.1: reverse field and payload order, nested
+  owners first); a `with` cleans its completed bindings in reverse on every
+  exit of its body, and a binding whose initializer propagated a failure is
+  not cleaned and stops the later ones (SPEC 5.19). A missing, doubled or
+  misordered cleanup is a wrong result. A loop body is generated once: its
+  draws are taped on the first walk and replayed per model iteration.
+- **Invalid twins** name the innermost `with`'s owner: moving it or an owned
+  field (only at the body's end, since a later read would report E0208
+  first), moving it in an arm that leaves by `return`/`try`/`break`/
+  `continue`, a `with` result escaping, lambda capture, storing it in a
+  tuple, an ordinary `let` that never discharges (#6947), a `let` taking the
+  owner, and a use after its cleanup (E0208). All others carry E0211.
+  Storing in a tuple and a `let` taking the owner report at the enclosing
+  `let`, so they count as `reject-wrong-span`.
+- **Bounds.** One to three scenario functions, each with two top-level item
+  lists and a closing `with`; at most 24 nested items per scenario.
+
+## Family 4: arena
+
+Seeds `4000000..4999999` come from `arena.tl` (#7861): arena lifetimes,
+rewind and escape in the currently supported subset. Each scenario nests
+`with-arena` regions holding Box-backed `Cell`s, and stores borrows of them
+two aggregate levels deep (`Deep` over `View`, `Pick` over a tuple over
+`View`), chosen across an `if`/`match` join. A region may be a loop body left
+by `break`/`continue`, or be left early by `return`. Scenarios also use a
+first-class arena: `in-arena`, `arena.phase`/`rewind-safe!`, `with-escape`
+and `with-scratch` clone-out, helpers that take it bare or branded, and
+`destroy-safe!`.
+
+Oracle: a canary. A value is copied out (a scalar or a clone-out result), or
+kept in an outer region or an earlier phase. The region then ends or rewinds,
+a new allocation with different contents reuses the memory (poisoning is on),
+and the kept value is read through `canary`. A match counts 1 hit and a
+mismatch 1000, so `hits` is exact. The emitted `mix` also folds bits above 20
+into `out`, so a clobbered high half changes `out`.
+
+Invalid classes: a region value leaking into an outer binding, struct field,
+tuple field or enum (`arena-escape-local|field|tuple|enum`); a closure
+capture (`arena-escape-closure`, `-ref-closure`); a `with-arena` result
+(`arena-escape-result`, and `arena-region-return` at top level); an
+`in-arena` value stored outward (`arena-escape-in-arena`); clone-out of a
+reference (`arena-clone-ref`; the rule comes from
+`tests/safety/adversarial_arena_escape_reference_result_reject.tl`, SPEC 5.16
+does not state it yet); use after a phase rewind or after
+`destroy-safe!` (E0208). Shapes of the now-fixed #8171/#8173 holes carry the
+issue number in the class name (`arena-forged-8171`,
+`arena-bare-return-8173`, `arena-bare-store-8173`). They are rejected today,
+so they stay in the default seeds. Shapes that need #6670/#6671/#6256/#6450
+semantics are never generated. `arena-escape-field`/`-tuple` (#10955) and
+`arena-forged-8171` (E0221 points at the enclosing `let`) are known
+`reject-wrong-span` sources.
+
+Two compiler bugs shape what is generated:
+
+- #11143 (soundness): an `in-arena` body ignores the binding's expected type, so
+  `[t : (Box i64) (in-arena s (box 24))]` stores a 4-byte payload and reads 8.
+  Box payloads allocated through `in-arena` are therefore written
+  `(box (cast N : i64))`.
+- #11144: in a `while` body, a lifetime-parameterized struct built from local borrows
+  across an `if`/`match` join is rejected with E0205 ("does not live long
+  enough"), although the same code outside a loop is accepted. A looped
+  region therefore builds its views without a join.

@@ -24,6 +24,7 @@ tests/fixtures/test-report/** text eol=lf
 
 # ci-verify.sh and ci-affected.sh read the CI fragment tables on both hosts; keep them LF.
 scripts/ci-gates.d/*.tsv text eol=lf
+scripts/windows-runner-weights.d/*.tsv text eol=lf
 scripts/ci-affected-paths.d/*.tsv text eol=lf
 tests/fixtures/ci-affected/** text eol=lf
 tests/integration/manifest.d/*.manifest text eol=lf

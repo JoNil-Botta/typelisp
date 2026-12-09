@@ -255,6 +255,11 @@
   "remove the covered arm or reorder the arms so it can run")
 
 (deflint-rule
+  redundant-reborrow
+  "redundant reborrow: the call argument already is a reference of the needed kind"
+  "pass the reference itself instead of borrowing it again")
+
+(deflint-rule
   deprecated-string-concat
   "deprecated string concatenation primitive: use str-cat for fixed arity or text_buf for incremental building"
   "import stdlib/str_cat.tl and use str-cat, or use stdlib/text_buf.tl in accumulation loops")
@@ -593,12 +598,18 @@
         Warn
         lint-group-correctness-mask)
       (LintRule
+        (lint-rule-redundant-reborrow-id)
+        (lint-rule-redundant-reborrow-message)
+        (lint-rule-redundant-reborrow-suggestion)
+        Warn
+        lint-group-style-mask)
+      (LintRule
         (lint-rule-unknown-string-escape-id)
         (lint-rule-unknown-string-escape-message)
         (lint-rule-unknown-string-escape-suggestion)
         Warn
         lint-group-correctness-mask))
-    35))
+    36))
 
 (define (lint-rule-find-at [rules : LintRuleList] [rule-id : String]) : LintMaybeRule
   (for [index (iterator.range 0 rules.len)]
@@ -956,7 +967,7 @@
 
 (define (lint-dead-code-finding [name : (& str)] [span : ast.AstSourceSpan]) : LintFinding
   (lint-finding-new
-    (string.copy (& name))
+    (string.copy name)
     (str_cat.str-cat
       "dead code: top-level declaration "
       (string.copy name)
@@ -970,7 +981,7 @@
   [name : (& str)]
   [span : ast.AstSourceSpan]) : LintFinding
   (lint-finding-new
-    (string.copy (& name))
+    (string.copy name)
     (str_cat.str-cat
       "unused assignment: value assigned to "
       (string.copy name)
@@ -985,7 +996,7 @@
   [field : String]
   [span : ast.AstSourceSpan]) : LintFinding
   (lint-finding-new
-    (string.copy (& name))
+    (string.copy name)
     (str_cat.str-cat
       "copy-on-update struct mutation: "
       (string.copy name)
@@ -1001,7 +1012,7 @@
   [name : (& str)]
   [span : ast.AstSourceSpan]) : LintFinding
   (lint-finding-new
-    (string.copy (& name))
+    (string.copy name)
     (str_cat.str-cat
       "single-element array scalar cell: "
       (string.copy name)
@@ -1015,7 +1026,7 @@
   [name : (& str)]
   [span : ast.AstSourceSpan]) : LintFinding
   (lint-finding-new
-    (string.copy (& name))
+    (string.copy name)
     (str_cat.str-cat
       "hand-filled private dynamic buffer: "
       (string.copy name)
@@ -1029,7 +1040,7 @@
   [name : (& str)]
   [span : ast.AstSourceSpan]) : LintFinding
   (lint-finding-new
-    (string.copy (& name))
+    (string.copy name)
     (str_cat.str-cat "unused variable: " (string.copy name) " is never used")
     (lint-rule-unused-variable-id)
     0
@@ -1066,7 +1077,7 @@
         (string.substring name (+ module-len 1) (- name-len (+ module-len 1)))
         (string.copy name))]
     (lint-finding-new
-      (string.copy (& name))
+      (string.copy name)
       (str_cat.str-cat
         "redundant function name: "
         (string.copy name)
@@ -1392,7 +1403,7 @@
   [suggested : String]
   [span : ast.AstSourceSpan]) : LintFinding
   (lint-finding-new
-    (string.copy (& name))
+    (string.copy name)
     (lint-name-case-message
       (lint-rule-message (owned_view.compiler-owned-shared-view rule-id))
       name
@@ -2860,7 +2871,7 @@
       (lint-expr-names call-expr names)]
     [(Import _ _) names]
     [(DefDispatch _ _ variants)
-      (lint-dispatch-variant-list-names-from (& variants) names 0)]
+      (lint-dispatch-variant-list-names-from variants names 0)]
     [(Unsafe inner) (lint-decl-names-with-meta inner names)]))
 
 (define (lint-decl-names-with-meta
@@ -4660,7 +4671,7 @@
   [value : i64]) : bool
   (if (> args.len 1)
     (lint-single-element-array-int-literal?
-      (ast.ast-node-get (ast.ast-expr-list-get (& args) 1 0))
+      (ast.ast-node-get (ast.ast-expr-list-get args 1 0))
       value)
     false))
 
@@ -4668,7 +4679,7 @@
   [args : (& args ast.AstExprList)]) : String
   (if (> args.len 0)
     (lint-single-element-array-var-name
-      (ast.ast-node-get (ast.ast-expr-list-get (& args) 0 0)))
+      (ast.ast-node-get (ast.ast-expr-list-get args 0 0)))
     ""))
 
 (define (lint-single-element-array-make-array-one? [expr : ast.AstExpr]) : bool
@@ -6213,7 +6224,7 @@
   (if (= args.len 0)
     ""
     (match (ast.ast-expr-unspan
-      (& (ast.ast-node-get (ast.ast-expr-list-get (& args) 0 0))))
+      (& (ast.ast-node-get (ast.ast-expr-list-get args 0 0))))
       [(Call fn-head _)
         (lint-redundant-function-name-callee (ast.ast-node-get fn-head))]
       [_ ""])))
@@ -6223,14 +6234,14 @@
   (if (= args.len 0)
     ""
     (match (ast.ast-expr-unspan
-      (& (ast.ast-node-get (ast.ast-expr-list-get (& args) 0 0))))
+      (& (ast.ast-node-get (ast.ast-expr-list-get args 0 0))))
       [(Var name) (lint-module-default-alias (ci.intern-str name))]
       [_ ""])))
 
 (define (lint-redundant-function-name-quoted-expr-list
   [exprs : (& exprs ast.AstExprList)]
   [state : LintRedundantFunctionNameState]) : LintRedundantFunctionNameState
-  (lint-redundant-function-name-quoted-expr-list-at (& exprs) 0 state))
+  (lint-redundant-function-name-quoted-expr-list-at exprs 0 state))
 
 (define (lint-redundant-function-name-quoted-expr-list-at
   [exprs : (& exprs ast.AstExprList)]
@@ -7205,14 +7216,12 @@
   [fallback : ast.AstSourceSpan]
   [reportable : bool]) : LintUnusedVariableBindingBuild
   (lint-unused-variable-param-bindings-at
-    (& params)
+    params
     source
     cursor
     fallback
     reportable
-    (__tl_make-array
-      LintUnusedVariableBinding
-      (ast.ast-param-list-len (& params)))))
+    (__tl_make-array LintUnusedVariableBinding (ast.ast-param-list-len params))))
 
 ;; Params are scanned in signature order so the source cursor advances, but the
 ;; slot order is reversed: the first param ends up in the last slot, where the
@@ -7256,14 +7265,14 @@
   [fallback : ast.AstSourceSpan]
   [reportable : bool]) : LintUnusedVariableBindingBuild
   (lint-unused-variable-macro-param-bindings-at
-    (& params)
+    params
     source
     cursor
     fallback
     reportable
     (__tl_make-array
       LintUnusedVariableBinding
-      (ast.ast-macro-param-list-len (& params)))))
+      (ast.ast-macro-param-list-len params))))
 
 (define (lint-unused-variable-macro-param-bindings-at
   [params : (& params ast.AstMacroParamList)]
@@ -8553,7 +8562,7 @@
     [(Let let-box)
       (match (& (deref let-box))
         [(Let inner-bindings _)
-          (lint-let-bindings-shadow-outer? outer (& inner-bindings))])]
+          (lint-let-bindings-shadow-outer? outer inner-bindings)])]
     [_ false]))
 
 (define (lint-walk-let
@@ -8769,7 +8778,7 @@
       (match (& (deref let-box))
         [(Let bindings body-box)
           (lint-walk-let
-            (& bindings)
+            bindings
             (& (ast.ast-node-get body-box))
             span
             tail?
@@ -8818,7 +8827,7 @@
       (match (& (deref match-box))
         [(Match scrutinee-box arms)
           (lint-walk-tail-match-arms
-            (& arms)
+            arms
             threshold
             (lint-walk-expr (& (ast.ast-node-get scrutinee-box)) threshold acc)
             0)])]
@@ -8850,11 +8859,11 @@
       (match (& (deref wr-box))
         [(WithResource bindings body)
           (lint-walk-sequence
-            (& body)
+            body
             tail?
             true
             threshold
-            (lint-walk-resource-bindings (& bindings) threshold acc 0)
+            (lint-walk-resource-bindings bindings threshold acc 0)
             false
             0)])]
     [_ acc]))

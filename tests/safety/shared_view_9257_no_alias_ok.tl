@@ -20,20 +20,19 @@
 
 (define (main) : i64
   (let
-    ;; 1. `process` accessors return independent copies: mutating the returned
-    ;; `ProcessEnvList` or `ProcessStringList` cannot mutate the original owner.
+    ;; 1. `process` step accessors borrow/consume cleanly and command
+    ;; `ProcessEnvList` / `ProcessStringList` accessors return independent copies.
     [env : process.ProcessEnvList
       (process.env-cons
         "B"
         "two"
         (process.env-cons "A" "one" (process.env-empty)))]
     [step : process.ProcessEnvStep (process.env-step env)]
-    [rest : process.ProcessEnvList (process.env-step-rest (& step))]
-    [step-ref (& step)]
-    (set! (array-ref rest.values 0) "changed")
-    (when
-      (not (string.eq (& (array-ref step-ref.rest.values 0)) "one"))
-      (return 1))
+    (when (not (string.eq (process.env-step-name (& step)) "B")) (return 1))
+    (when (not (string.eq (process.env-step-value (& step)) "two")) (return 1))
+    (let
+      [rest : process.ProcessEnvList (process.env-step-rest step)]
+      (when (not (string.eq (& (array-ref rest.values 0)) "one")) (return 1)))
     (let
       [cmd : process.ProcessCommand
         (process.command-with-env
@@ -51,7 +50,7 @@
       (when
         (not (string.eq (& (array-ref cmd-ref.argv.slots 0)) "arg0"))
         (return 3)))
-    ;; 2. `process_borrowed` clones spines safely without aliasing or copying bytes.
+    ;; 2. `process_borrowed` borrows command lists safely without aliasing or copying bytes.
     (let
       [exe : String "echo"]
       [arg : String "hello"]
@@ -59,10 +58,10 @@
         (process_borrowed.command
           (& exe)
           (process_borrowed.args-single (& arg)))]
-      [bargs : (process_borrowed.ProcessBorrowedStringList arg)
+      [bargs : (& bcmd (process_borrowed.ProcessBorrowedStringList arg))
         (process_borrowed.command-argv (& bcmd))]
       (when
-        (not (string.eq (process_borrowed.args-ref (& bargs) 0) (& arg)))
+        (not (string.eq (process_borrowed.args-ref bargs 0) (& arg)))
         (return 4)))
     ;; 3. `args` and `msvc` string accessors return owned copies.
     (let

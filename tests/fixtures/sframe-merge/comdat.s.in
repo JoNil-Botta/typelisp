@@ -1,0 +1,14 @@
+# The losing copy of `shared` (see frames.s.in), linked after the winner.
+	.cfi_sections .sframe
+	.section	.text.shared,"axG",@progbits,shared,comdat
+	.weak	shared
+	.type	shared, @function
+shared:
+	.cfi_startproc
+	nop
+	nop
+	nop
+	ret
+	.cfi_endproc
+	.size	shared, .-shared
+	.section	.note.GNU-stack,"",@progbits

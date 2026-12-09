@@ -83,7 +83,7 @@
         0
         0
         0)]
-    [names : (Array String 11)
+    [names : (Array String 12)
       (array
         ""
         ".text"
@@ -95,8 +95,9 @@
         "tl_backtrace_map_data"
         "tl_backtrace_string_data"
         ".eh_frame"
-        ".eh_frame_hdr")]
-    [flags : (Array i64 11) (array 0 6 2 2 3 3 1027 2 2 2 2)]
+        ".eh_frame_hdr"
+        ".sframe")]
+    [flags : (Array i64 12) (array 0 6 2 2 3 3 1027 2 2 2 2 2)]
     [first-global : i64 0]
     (buf.byte-buf-builder-push (&mut t.names) (cast 0 : u8))
     (obj.compiler-object-layout-push-zeroes! (&mut t.headers) 64)
@@ -123,9 +124,7 @@
         (elf.compiler-object-elf-push-section-header!
           (&mut t.headers)
           name
-          (if nobits?
-            8
-            1)
+          (layout.section-type i)
           (array-ref flags i)
           (+ layout.image-base range.start)
           offset

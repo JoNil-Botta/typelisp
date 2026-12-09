@@ -5,6 +5,7 @@
 (import linker_gc_core as gc)
 (import linker_explain as explain)
 (import compiler_eh_frame as eh)
+(import compiler_sframe_v3 as sframe)
 (import stdlib.vector)
 (import stdlib.hashmap)
 (import stdlib.string)
@@ -50,7 +51,8 @@
 ;; Associated metadata relocations describe a selected owner. They are applied
 ;; after GC, and never participate in the ordinary relocation worklist.
 ;; `records` is the first GC node of per-record subsections, or -1. `image`
-;; indexes `unwind-images`: a frame table decoded once at input, or -1.
+;; indexes `unwind-images` for an `.eh_frame` and `sframe-images` for an
+;; `.sframe` section: a table decoded once at input, or -1.
 (defstruct AssociatedFixups
   (owner i64)
   (section i64)
@@ -63,6 +65,7 @@
 ;; Full mode: the layout sorts the array keys with `(sort.vec i64)`.
 (import (vector.vector i64) as array-keys)
 (import (vector.vector eh.CompilerEhFrameImage core) as unwind-images)
+(import (vector.vector sframe.CompilerSframeV3Image core) as sframe-images)
 
 (defstruct Graph
   (sections sections.Vec)
@@ -70,6 +73,7 @@
   (edges edges.Vec)
   (associated associations.Vec)
   (unwind-images unwind-images.Vec)
+  (sframe-images sframe-images.Vec)
   (globals names.Map)
   (gc gc.Core)
   (explain explain.Ledger)
@@ -119,6 +123,7 @@
     (edges.new)
     (associations.new)
     (unwind-images.new)
+    (sframe-images.new)
     (names.with-capacity 256)
     (gc.new)
     (explain.new)
@@ -258,6 +263,13 @@
   [image : eh.CompilerEhFrameImage]) : i64
   (unwind-images.push-ref! (&mut g.unwind-images) image)
   (- g.unwind-images.len 1))
+
+;; Keep an SFrame table decoded at input for the merge stage; returns its index.
+(define (keep-sframe-image!
+  [g : (&mut Graph)]
+  [image : sframe.CompilerSframeV3Image]) : i64
+  (sframe-images.push-ref! (&mut g.sframe-images) image)
+  (- g.sframe-images.len 1))
 
 (define (defer-associated!
   [g : (&mut Graph)]

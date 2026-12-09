@@ -41,6 +41,7 @@
 (import stdlib.net.http_body_source as source)
 (import stdlib.net.http_connector as connector)
 (import stdlib.net.http_exchange as exchange)
+(import stdlib.net.http_origin_auth as oauth)
 (import stdlib.net.http_redirect as redirect)
 (import stdlib.net.http_trailer as trailer)
 (import stdlib.net.http_trailer_policy as trailer_policy)
@@ -2836,50 +2837,194 @@
         (PoolResponseErr
           (PoolExchangeRejected (exchange.HttpExchangeInvalidSource) origin-key))])))
 
-;: Execute a `#7339` origin-auth `(origin, target)` bodyless request through `pool`.
-;: Malformed or non-origin-form targets fail closed with `UnapprovedTarget` before I/O.
-(define (pool-request-auth-target!
-  [pool : (&mut HttpPool)]
-  [state : (&mut resolver.Resolver)]
-  [origin : (& o url.HttpOrigin)]
-  [method : http.HttpMethod]
-  [target : (& t bytes)]
-  [headers : http.HttpHeaders]
-  [trailer-policy : trailer_policy.HttpTrailerPolicy]
-  [cap : query.Capabilities]) : HttpPoolRequestResult
-  (unless
-    (connector.origin-form-target-valid? target)
+;: The overall deadline of a request that starts now, or the secret-free
+;: reason it cannot start: cancellation, an unavailable clock or expiry.
+(defenum RequestStart
+  (RequestStartAt net.NetDeadline)
+  (RequestStartFailed HttpPoolError))
+
+;: Check cancellation and the clock, then anchor the overall deadline.
+(define (request-start
+  [deadlines : (& connector.HttpPhaseDeadlines)]
+  [origin-key : String]
+  [cap : query.Capabilities]) : RequestStart
+  (when
+    (cap.canceled)
     (return
-      (PoolResponseErr
+      (RequestStartFailed
         (PoolTransportError
           (connector.HttpTransportError
-            (connector.HttpPhasePolicy)
-            (connector.UnapprovedTarget)
-            (url.http-origin-key origin)
+            (connector.HttpPhaseDns)
+            (connector.Canceled)
+            origin-key
             (connector.HttpRetryNotSafe)
             (connector.HttpDispositionNotOpened))))))
   (let
-    [req-target : http.HttpRequestTarget
-      (http.HttpRequestTarget (byte_buf.from-bytes target))]
-    [empty-buf : byte_buf.ByteBuf (byte_buf.new)]
-    [no-body : http.HttpRequestBodyIntent (http.HttpRequestBodyNone)]
-    [upload-limits : encode.HttpRequestBodyLimits
-      (encode.default-request-body-limits)]
-    [dial : (PoolDialTarget o t) (PoolDialAuth origin target)]
-    (execute-simple-request!
-      pool
-      state
-      (& dial)
-      (copy-connector-config (& pool.config.connector))
-      (& method)
-      (& req-target)
-      (& headers)
-      false
-      (byte_buf.as-bytes (& empty-buf))
-      (& no-body)
-      (& upload-limits)
-      (& trailer-policy)
-      cap)))
+    [started-ms : i64 (cap.transport.now-ms cap.transport.context)]
+    (when
+      (< started-ms 0)
+      (return
+        (RequestStartFailed
+          (PoolTransportError
+            (connector.HttpTransportError
+              (connector.HttpPhaseDns)
+              (connector.ClockUnavailable)
+              origin-key
+              (connector.HttpRetryBeforeRequestBytes)
+              (connector.HttpDispositionNotOpened))))))
+    (let
+      [overall : net.NetDeadline
+        (connector.resolve-overall-deadline deadlines started-ms)]
+      (if (connector.deadline-expired? started-ms overall)
+        (RequestStartFailed
+          (PoolTransportError
+            (connector.HttpTransportError
+              (connector.HttpPhaseDns)
+              (connector.TimedOut)
+              origin-key
+              (connector.HttpRetryBeforeRequestBytes)
+              (connector.HttpDispositionNotOpened))))
+        (RequestStartAt overall)))))
+
+;: Hand the unread body of a 401 to origin authentication, which parses its
+;: challenges and abandons it, closing the connection. The pool counts the
+;: connection closed here, once.
+(define (pool-response-into-challenge!
+  [pool : (&mut HttpPool)]
+  [response : HttpPooledResponse]) : exchange.HttpExchangeBody
+  (record-closed-active!
+    pool
+    response.pool-id
+    response.origin-index
+    response.origin-gen)
+  response.body)
+
+;: A response to an authenticated retry, a pool or transport failure before
+;: the frame was sent, or the redacted reason the authenticated send stopped.
+(defenum HttpPoolAuthResult
+  (:cleanup drop-pool-auth-result)
+  (:must-use)
+  (PoolAuthResponse HttpPooledResponse (:owned))
+  (PoolAuthFailed HttpPoolError)
+  (PoolAuthStopped wire.AuthFailure))
+
+;: Wipe an unsent frame and report a failure before any credential byte left.
+(define (auth-frame-failed [frame : wire.AuthFrame] [failure : HttpPoolError]) : HttpPoolAuthResult
+  (wire.wipe-frame frame)
+  (PoolAuthFailed failure))
+
+;: Send one `#7339` origin-auth retry built for `origin` and the origin-form
+;: `target`. A credential is never replayed, so the frame goes on a freshly
+;: dialed connection and no stale retry applies. The connection's destination
+;: is attested from its transport identity, the frame is written through its
+;: own TCP or TLS stream under the session's step budget and the request-write
+;: plus response-head deadline, and the response is pooled like any other.
+;: A malformed target fails with `UnapprovedTarget` before any I/O.
+(define (pool-request-auth-frame!
+  [pool : (&mut HttpPool)]
+  [state : (&mut resolver.Resolver)]
+  [session : (&mut oauth.AuthSession)]
+  [origin : (& o url.HttpOrigin)]
+  [target : (& t bytes)]
+  [frame : wire.AuthFrame]
+  [cap : query.Capabilities]) : HttpPoolAuthResult
+  (let
+    [origin-key : String (url.http-origin-key origin)]
+    (unless
+      (connector.origin-form-target-valid? target)
+      (return
+        (auth-frame-failed
+          frame
+          (PoolTransportError
+            (connector.HttpTransportError
+              (connector.HttpPhasePolicy)
+              (connector.UnapprovedTarget)
+              origin-key
+              (connector.HttpRetryNotSafe)
+              (connector.HttpDispositionNotOpened))))))
+    (let
+      [dial-config : connector.HttpConnectorConfig
+        (copy-connector-config (& pool.config.connector))]
+      [overall : net.NetDeadline
+        (match (request-start
+          (& dial-config.deadlines)
+          (string.copy origin-key)
+          cap)
+          [(RequestStartAt deadline) deadline]
+          [(RequestStartFailed failure)
+            (return (auth-frame-failed frame failure))])]
+      [anchored-config : connector.HttpConnectorConfig
+        (connector-config-with-overall (& dial-config) overall)]
+      [dial : (PoolDialTarget o t) (PoolDialAuth origin target)]
+      (match (checkout-internal!
+        pool
+        state
+        (& dial)
+        (copy-connector-config (& anchored-config))
+        cap
+        true)
+        [(HttpPoolCheckoutErr failure) (auth-frame-failed frame failure)]
+        [(HttpPoolLeased lease)
+          (let
+            [pool-id : i64 lease.pool-id]
+            [origin-index : i64 lease.origin-index]
+            [origin-gen : i64 lease.origin-gen]
+            [destination : String
+              (connector.transport-destination-key (& lease.identity) target)]
+            [now-ms : i64 (cap.transport.now-ms cap.transport.context)]
+            [deadline : i64
+              (connector.phase-deadline-at
+                now-ms
+                (+
+                  anchored-config.deadlines.request-write-ms
+                  anchored-config.deadlines.response-header-ms)
+                overall)]
+            [canceled cap.canceled]
+            [clock cap.transport.now-ms]
+            [context : i64 cap.transport.context]
+            [control
+              (lambda ([_interest : exchange.HttpExchangeInterest]) : exchange.HttpExchangeControl
+                (let
+                  [now : i64 (clock context)]
+                  (cond
+                    [(canceled) (exchange.HttpExchangeCancel)]
+                    [(or (< now 0) (>= now deadline))
+                      (exchange.HttpExchangeTimeout)]
+                    [else (exchange.HttpExchangeContinue)])))]
+            (lease-set-limits!
+              (&mut lease)
+              (net.NetLimits
+                (net.Deadline deadline)
+                cap.canceled
+                anchored-config.io-work))
+            (match (oauth.send-on-transport
+              session
+              frame
+              (wire.bind-connection destination lease.connection)
+              control)
+              [(RoundFailed reason)
+                (record-closed-active! pool pool-id origin-index origin-gen)
+                (PoolAuthStopped reason)]
+              [(RoundResponse response-body)
+                (match (finalize-response-head!
+                  pool
+                  pool-id
+                  origin-index
+                  origin-gen
+                  lease.origin
+                  lease.identity
+                  lease.peer
+                  lease.created-ms
+                  lease.requests-served
+                  false
+                  false
+                  (copy-phase-deadlines (& anchored-config.deadlines))
+                  overall
+                  anchored-config.io-work
+                  response-body
+                  cap)
+                  [(PoolResponseOk response) (PoolAuthResponse response)]
+                  [(PoolResponseErr failure) (PoolAuthFailed failure)])]))]))))
 
 ;: Retire an unadmitted source attempt and wrap its counters/close status.
 (define (retire-source-attempt [attempt : (source.HttpBodySource input)]) : exchange.HttpExchangeSourceReport

@@ -386,6 +386,15 @@
               callbacks.control
               (&mut state.fuel))]))]))
 
+;: Send one approved bodyless retry on a transport the caller opened and
+;: attested, under this session's shared step budget.
+(define (send-on-transport
+  [state : (&mut AuthSession)]
+  [frame : wire.AuthFrame]
+  [transport : wire.AuthTransport]
+  [control : (-> exchange.HttpExchangeInterest exchange.HttpExchangeControl)]) : wire.Round
+  (wire.send-frame frame transport control (&mut state.fuel)))
+
 ;: Consume an unread 401/407 response and drive approved bodyless retries.
 (define (authenticate
   [state : (&mut AuthSession)]

@@ -13501,46 +13501,184 @@
         name-id
         (tc-atomic-arena-owner-marker-id))]))
 
-;; Active atomic arena owners erased from a function value's return type when
-;; coerced to expected type `want` (e.g. `(-> (in g SpawnResult))` passed to
-;; `[f : (-> SpawnResult)]`).
+;; Collect active atomic arena owners referenced by thread handles / spawn
+;; results inside `Func` return types within `ty` (including higher-order `Func`
+;; return types and `Func` values nested inside containers). Never inspects
+;; `Func` parameter types and never collects outer `Region` tags wrapping a
+;; `Func` or container itself.
+(define (tc-type-list-func-return-thread-user-atomic-owners-at
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [types : (& types ast.AstTypeList)]
+  [seen : (& seen TcNameIdList)]
+  [depth : i64]
+  [out : TcNameIdList]) : TcNameIdList
+  (let
+    [acc : TcNameIdList out]
+    [index : i64 0]
+    [len : i64 (ast.ast-type-list-len types)]
+    (while (< index len)
+      (set!
+        acc
+        (tc-func-return-thread-user-atomic-owners-at
+          ctx
+          env
+          (&
+            (tc-context-type-get
+              ctx
+              (ast.ast-type-list-get types index (ast.ast-type-id-fallback))))
+          (tc-clone-name-id-list seen)
+          depth
+          acc))
+      (set! index (+ index 1)))
+    acc))
+
+(define (tc-func-return-thread-user-atomic-owners-at
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [ty : (& ty ast.AstType)]
+  [seen : TcNameIdList]
+  [depth : i64]
+  [out : TcNameIdList]) : TcNameIdList
+  (if (> depth 16)
+    out
+    (let
+      [resolved : ast.AstType
+        (tc-type-strip-region (tc-resolve-type-ref ctx ty))]
+      (match (& resolved)
+        [(ast.AstType.Func _ ret)
+          (let
+            [ret-ty : ast.AstType (tc-context-type-get ctx ret)]
+            [direct : TcNameIdList
+              (tc-thread-user-atomic-owners ctx env (& ret-ty))]
+            [next-out : TcNameIdList
+              (if (tc-name-id-list-empty? direct)
+                out
+                (tc-name-id-list-add-all out direct))]
+            (tc-func-return-thread-user-atomic-owners-at
+              ctx
+              env
+              (& ret-ty)
+              seen
+              (+ depth 1)
+              next-out))]
+        [(or (ast.AstType.Box inner) (ast.AstType.Array inner _)
+             (ast.AstType.DynArray inner) (ast.AstType.Slice inner)
+             (ast.AstType.Ref _ inner) (ast.AstType.MutRef _ inner)
+             (ast.AstType.Invalidate _ inner))
+          (tc-func-return-thread-user-atomic-owners-at
+            ctx
+            env
+            (& (tc-context-type-get ctx inner))
+            seen
+            (+ depth 1)
+            out)]
+        [(ast.AstType.Tuple elems-box)
+          (tc-type-list-func-return-thread-user-atomic-owners-at
+            ctx
+            env
+            (& (deref elems-box))
+            (& seen)
+            (+ depth 1)
+            out)]
+        [(or (ast.AstType.Struct name) (ast.AstType.StructArgs name _))
+          (if (tc-name-id-list-contains (tc-clone-name-id-list (& seen)) name)
+            out
+            (let
+              [next-seen : TcNameIdList
+                (tc-name-id-list-cons (tc-clone-name-id-list (& seen)) name)]
+              (match (tc-struct-decl-id ctx name)
+                [(ResultTcStructDecl.Ok (TcStructDecl _ _ fields))
+                  (let
+                    [acc : TcNameIdList out]
+                    [index : i64 0]
+                    (while (< index fields.len)
+                      (match (& (array-ref fields.slots index))
+                        [(ast.AstFieldDef.Def _ field-ty _ _)
+                          (set!
+                            acc
+                            (tc-func-return-thread-user-atomic-owners-at
+                              ctx
+                              env
+                              field-ty
+                              (tc-clone-name-id-list (& next-seen))
+                              (+ depth 1)
+                              acc))])
+                      (set! index (+ index 1)))
+                    acc)]
+                [(ResultTcStructDecl.Err _) out])))]
+        [(or (ast.AstType.Enum name) (ast.AstType.EnumArgs name _))
+          (if (tc-name-id-list-contains (tc-clone-name-id-list (& seen)) name)
+            out
+            (let
+              [next-seen : TcNameIdList
+                (tc-name-id-list-cons (tc-clone-name-id-list (& seen)) name)]
+              (match (tc-enum-decl-id ctx name)
+                [(ResultTcEnumDecl.Ok (TcEnumDecl _ variants))
+                  (let
+                    [acc : TcNameIdList out]
+                    [vindex : i64 0]
+                    (while (< vindex variants.len)
+                      (match (& (array-ref variants.slots vindex))
+                        [(ast.AstVariantDef.Def _ payloads _)
+                          (set!
+                            acc
+                            (tc-type-list-func-return-thread-user-atomic-owners-at
+                              ctx
+                              env
+                              payloads
+                              (& next-seen)
+                              (+ depth 1)
+                              acc))])
+                      (set! vindex (+ vindex 1)))
+                    acc)]
+                [(ResultTcEnumDecl.Err _) out])))]
+        [_ out]))))
+
+(define (tc-func-return-thread-user-atomic-owners
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [ty : (& ty ast.AstType)]) : TcNameIdList
+  (if (and tc-atomic-arena-owner-seen? (tc-type-contains-region-tag-ref? ty))
+    (tc-func-return-thread-user-atomic-owners-at ctx env ty Nil 0 Nil)
+    Nil))
+
+;; Active atomic arena owners erased from any `Func` return type within `got`
+;; when coerced to expected type `want` (including higher-order functions and
+;; container-wrapped functions).
 (define (tc-erased-func-thread-user-atomic-owners
   [ctx : TcContext]
   [env : TcTypeEnv]
   [got : (& got ast.AstType)]
   [want : (& want ast.AstType)]) : TcNameIdList
-  (if (and tc-atomic-arena-owner-seen? (tc-type-contains-region-tag-ref? got))
-    (match (tc-type-strip-region (tc-resolve-type-ref ctx got))
-      [(ast.AstType.Func _ got-ret)
-        (if (tc-type-contains-thread-safe-user?
-          ctx
-          (& (ast.ty-node-get got-ret)))
-          (let
-            [kept : TcNameIdList
-              (match (tc-type-strip-region (tc-resolve-type-ref ctx want))
-                [(ast.AstType.Func _ want-ret)
-                  (tc-thread-user-atomic-owners
-                    ctx
-                    env
-                    (& (ast.ty-node-get want-ret)))]
-                [_ Nil])]
-            [regions : TcNameIdList (tc-type-collect-regions got)]
-            [owners : TcNameIdList Nil]
-            [cursor : TcNameIdList regions]
-            (while (not (tc-name-id-list-empty? cursor))
-              (let
-                [owner : i64
-                  (tc-arena-region-owner-id env (tc-name-id-list-head cursor))]
-                (when
-                  (and
-                    (tc-atomic-arena-owner-any-active-id? env owner)
-                    (not (tc-name-id-list-contains kept owner)))
-                  (set! owners (tc-name-id-list-add owners owner))))
-              (set! cursor (tc-name-id-list-rest cursor)))
-            owners)
-          Nil)]
-      [_ Nil])
-    Nil))
+  (let
+    [got-owners : TcNameIdList
+      (tc-func-return-thread-user-atomic-owners ctx env got)]
+    (if (tc-name-id-list-empty? got-owners)
+      Nil
+      (let
+        [kept : TcNameIdList
+          (tc-func-return-thread-user-atomic-owners ctx env want)]
+        (if (tc-name-id-list-empty? kept)
+          got-owners
+          (tc-name-id-list-difference got-owners kept))))))
+
+;; Active atomic arena owners either held directly as a thread user in `got` or
+;; erased from a `Func` return type within `got` when stored/passed as `want`.
+(define (tc-store-thread-user-atomic-owners
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [got : (& got ast.AstType)]
+  [want : (& want ast.AstType)]) : TcNameIdList
+  (let
+    [direct : TcNameIdList (tc-thread-user-atomic-owners ctx env got)]
+    [erased : TcNameIdList
+      (tc-erased-func-thread-user-atomic-owners ctx env got want)]
+    (if (tc-name-id-list-empty? direct)
+      erased
+      (if (tc-name-id-list-empty? erased)
+        direct
+        (tc-name-id-list-add-all direct erased)))))
 
 ;; Active atomic arena owners referenced by `ty` when `ty` holds or contains a
 ;; thread handle or spawn result; fast-exits when no atomic arena has been seen
@@ -14084,6 +14222,19 @@
           [(TcSelectedSink.Query) TcSelectedSink.Query]
           [(TcSelectedSink.Capture store lease bindings)
             (let
+              [store-form? : bool
+                (and
+                  (!= code 109)
+                  (!= code 114)
+                  (!= code 115)
+                  (> (array-length children) 0))]
+              [kept-target : ast.AstType
+                (if store-form?
+                  (tc-selected-occurrence-type!
+                    store
+                    lease
+                    (& (array-ref children 0)))
+                  (ast.clone-ast-type (& ty)))]
               [i : i64 0]
               (while (< i (array-length children))
                 (let
@@ -14094,9 +14245,20 @@
                       (& (array-ref children i)))]
                   [found : TcNameIdList
                     (tc-thread-user-atomic-owners ctx env (& cty))]
+                  [erased : TcNameIdList
+                    (if (and store-form? (= i 0))
+                      Nil
+                      (tc-erased-func-thread-user-atomic-owners
+                        ctx
+                        env
+                        (& cty)
+                        (& kept-target)))]
                   (unless
                     (tc-name-id-list-empty? found)
-                    (set! lost (tc-name-id-list-add-all lost found))))
+                    (set! lost (tc-name-id-list-add-all lost found)))
+                  (unless
+                    (tc-name-id-list-empty? erased)
+                    (set! lost (tc-name-id-list-add-all lost erased))))
                 (set! i (+ i 1))))
             (TcSelectedSink.Capture store lease bindings)])
         sink)]
@@ -16494,10 +16656,11 @@
                               (if tc-atomic-arena-owner-seen?
                                 (let
                                   [owners : TcNameIdList
-                                    (tc-thread-user-atomic-owners
+                                    (tc-store-thread-user-atomic-owners
                                       ctx
                                       env
-                                      (& value-ty))]
+                                      (& value-ty)
+                                      (& element-ty))]
                                   (tc-selected-with-unjoined-thread-users
                                     ctx
                                     env
@@ -17480,10 +17643,22 @@
                             (tc-selected-capture-types store lease (& captures))]
                           [ret-owners : TcNameIdList
                             (if tc-atomic-arena-owner-seen?
-                              (tc-thread-user-atomic-owners
-                                ctx
-                                env
-                                (& return-ty))
+                              (let
+                                [direct : TcNameIdList
+                                  (tc-thread-user-atomic-owners
+                                    ctx
+                                    env
+                                    (& return-ty))]
+                                [nested : TcNameIdList
+                                  (tc-func-return-thread-user-atomic-owners
+                                    ctx
+                                    env
+                                    (& return-ty))]
+                                (if (tc-name-id-list-empty? direct)
+                                  nested
+                                  (if (tc-name-id-list-empty? nested)
+                                    direct
+                                    (tc-name-id-list-add-all direct nested))))
                               Nil)]
                           [typed : ResultTcType
                             (match known
@@ -17574,37 +17749,25 @@
                                             (tc-name-id-list-empty? ret-owners)
                                             (let
                                               [kept-ret-owners : TcNameIdList
-                                                (match (tc-type-strip-region
-                                                  (tc-resolve-type-ref
-                                                    ctx
-                                                    (& ty)))
-                                                  [(ast.AstType.Func _ result)
-                                                    (tc-thread-user-atomic-owners
-                                                      ctx
-                                                      env
-                                                      (&
-                                                        (ast.ty-node-get result)))]
-                                                  [_ Nil])]
-                                              [rcursor : TcNameIdList
-                                                ret-owners]
-                                              (while (not
-                                                (tc-name-id-list-empty? rcursor))
-                                                (let
-                                                  [owner : i64
-                                                    (tc-name-id-list-head
-                                                      rcursor)]
-                                                  (unless
-                                                    (tc-name-id-list-contains
-                                                      kept-ret-owners
-                                                      owner)
-                                                    (set!
-                                                      lost-capture-owners
-                                                      (tc-name-id-list-add
-                                                        lost-capture-owners
-                                                        owner))))
+                                                (tc-func-return-thread-user-atomic-owners
+                                                  ctx
+                                                  env
+                                                  (& ty))]
+                                              [erased-ret-owners : TcNameIdList
+                                                (if (tc-name-id-list-empty?
+                                                  kept-ret-owners)
+                                                  ret-owners
+                                                  (tc-name-id-list-difference
+                                                    ret-owners
+                                                    kept-ret-owners))]
+                                              (unless
+                                                (tc-name-id-list-empty?
+                                                  erased-ret-owners)
                                                 (set!
-                                                  rcursor
-                                                  (tc-name-id-list-rest rcursor))))))
+                                                  lost-capture-owners
+                                                  (tc-name-id-list-add-all
+                                                    lost-capture-owners
+                                                    erased-ret-owners))))))
                                         (tc-selected-publish-closure
                                           ctx
                                           env
@@ -18118,6 +18281,38 @@
                 [(TcSelectedArgsResult.Ok children represented? next)
                   (if represented?
                     (let
+                      [lost : TcNameIdList
+                        (if tc-atomic-arena-owner-seen?
+                          (tc-thread-user-atomic-owners ctx env (& ty))
+                          Nil)]
+                      [checked-next : (TcSelectedSink store lease intern bind)
+                        (if tc-atomic-arena-owner-seen?
+                          (match next
+                            [(TcSelectedSink.Query) TcSelectedSink.Query]
+                            [(TcSelectedSink.Capture store lease bindings)
+                              (let
+                                [i : i64 0]
+                                (while (< i (array-length children))
+                                  (let
+                                    [cty : ast.AstType
+                                      (tc-selected-occurrence-type!
+                                        store
+                                        lease
+                                        (& (array-ref children i)))]
+                                    [erased : TcNameIdList
+                                      (tc-erased-func-thread-user-atomic-owners
+                                        ctx
+                                        env
+                                        (& cty)
+                                        (& ty))]
+                                    (unless
+                                      (tc-name-id-list-empty? erased)
+                                      (set!
+                                        lost
+                                        (tc-name-id-list-add-all lost erased))))
+                                  (set! i (+ i 1))))
+                              (TcSelectedSink.Capture store lease bindings)])
+                          next)]
                       [published : (TcSelectedResult store lease intern bind)
                         (tc-selected-publish
                           (ResultTcType.Ok (ast.clone-ast-type (& ty)))
@@ -18128,12 +18323,12 @@
                               129
                               (array-length children)))
                           children
-                          next)]
+                          checked-next)]
                       (if tc-atomic-arena-owner-seen?
                         (tc-selected-with-unjoined-thread-users
                           ctx
                           env
-                          (tc-thread-user-atomic-owners ctx env (& ty))
+                          lost
                           syntax
                           (& source)
                           published)
@@ -22455,24 +22650,23 @@
             (when
               (and
                 tc-atomic-arena-owner-seen?
-                (tc-type-contains-region-tag-ref? (& got))
-                (not
-                  (match (tc-type-strip-region
-                    (tc-resolve-type-ref ctx (& want)))
-                    [(ast.AstType.Ref _ _) true]
-                    [_ false])))
+                (tc-type-contains-region-tag-ref? (& got)))
               (let
                 [lost : TcNameIdList
-                  (let
-                    [direct : TcNameIdList
-                      (tc-thread-user-atomic-owners ctx env (& got))]
-                    (if (tc-name-id-list-empty? direct)
-                      (tc-erased-func-thread-user-atomic-owners
-                        ctx
-                        env
-                        (& got)
-                        (& want))
-                      direct))]
+                  (if (match (tc-type-strip-region
+                    (tc-resolve-type-ref ctx (& want)))
+                    [(ast.AstType.Ref _ _) true]
+                    [_ false])
+                    (tc-erased-func-thread-user-atomic-owners
+                      ctx
+                      env
+                      (& got)
+                      (& want))
+                    (tc-store-thread-user-atomic-owners
+                      ctx
+                      env
+                      (& got)
+                      (& want)))]
                 (when
                   (not (tc-name-id-list-empty? lost))
                   (if (or
@@ -27021,17 +27215,18 @@
                                 [(tc-selected-same-type?
                                     (tc-selected-canonical-type
                                       ctx
-                                      (tc-type-strip-region field-ty))
+                                      (tc-type-strip-region-ref (& field-ty)))
                                     (tc-selected-canonical-type
                                       ctx
                                       (ast.clone-ast-type (& value-ty))))
                                   (if tc-atomic-arena-owner-seen?
                                     (let
                                       [owners : TcNameIdList
-                                        (tc-thread-user-atomic-owners
+                                        (tc-store-thread-user-atomic-owners
                                           ctx
                                           env
-                                          (& value-ty))]
+                                          (& value-ty)
+                                          (& field-ty))]
                                       (tc-selected-with-unjoined-thread-users
                                         ctx
                                         env
@@ -63476,18 +63671,52 @@
                           ctx
                           (& else-ty)
                           (tc-global-shared-view joined)))]
-                    (tc-selected-publish-if
-                      joined
-                      syntax
-                      (& source)
-                      condition
-                      (if aligned?
-                        then-occurrence
-                        TcSelectedOccurrence.Unrepresented)
-                      (if aligned?
-                        else-occurrence
-                        TcSelectedOccurrence.Unrepresented)
-                      done))])])])]))
+                    [erased : TcNameIdList
+                      (if tc-atomic-arena-owner-seen?
+                        (match (& joined)
+                          [(ResultTcType.Ok joined-ty)
+                            (let
+                              [e1 : TcNameIdList
+                                (tc-erased-func-thread-user-atomic-owners
+                                  ctx
+                                  env
+                                  (& then-ty)
+                                  joined-ty)]
+                              [e2 : TcNameIdList
+                                (tc-erased-func-thread-user-atomic-owners
+                                  ctx
+                                  env
+                                  (& else-ty)
+                                  joined-ty)]
+                              (if (tc-name-id-list-empty? e1)
+                                e2
+                                (if (tc-name-id-list-empty? e2)
+                                  e1
+                                  (tc-name-id-list-add-all e1 e2))))]
+                          [(ResultTcType.Err _) Nil])
+                        Nil)]
+                    [published : (TcSelectedResult store lease intern bind)
+                      (tc-selected-publish-if
+                        joined
+                        syntax
+                        (& source)
+                        condition
+                        (if aligned?
+                          then-occurrence
+                          TcSelectedOccurrence.Unrepresented)
+                        (if aligned?
+                          else-occurrence
+                          TcSelectedOccurrence.Unrepresented)
+                        done)]
+                    (if (tc-name-id-list-empty? erased)
+                      published
+                      (tc-selected-with-unjoined-thread-users
+                        ctx
+                        env
+                        erased
+                        syntax
+                        (& source)
+                        published)))])])])]))
 
 ;; Flow each tuple element into its expected element type so contextual
 ;; literals (e.g. f32 floats) resolve against the tuple's declared element
@@ -75688,10 +75917,20 @@
                   (tc-selected-canonical-type
                     ctx
                     (ast.clone-ast-type (& replacement-ty))))))
-              (if (and tc-atomic-arena-owner-seen? (not direct-var-place?))
+              (if tc-atomic-arena-owner-seen?
                 (let
                   [owners : TcNameIdList
-                    (tc-thread-user-atomic-owners ctx env (& replacement-ty))]
+                    (if direct-var-place?
+                      (tc-erased-func-thread-user-atomic-owners
+                        ctx
+                        env
+                        (& replacement-ty)
+                        (& own-ty))
+                      (tc-store-thread-user-atomic-owners
+                        ctx
+                        env
+                        (& replacement-ty)
+                        (& own-ty)))]
                   (tc-selected-with-unjoined-thread-users
                     ctx
                     env
@@ -76954,6 +77193,14 @@
                   (TcSelectedResult.Err message next)]
                 [(ResultTcLetBinding.Ok next-env binding-ty)
                   (let
+                    [erased-func-owners : TcNameIdList
+                      (if tc-atomic-arena-owner-seen?
+                        (tc-erased-func-thread-user-atomic-owners
+                          ctx
+                          next-env
+                          (& init-ty)
+                          (& binding-ty))
+                        Nil)]
                     [track-owners : TcNameIdList
                       (if tc-atomic-arena-owner-seen?
                         (tc-thread-user-atomic-owners
@@ -76961,17 +77208,23 @@
                           next-env
                           (& binding-ty))
                         Nil)]
-                    (match (tc-selected-let-initialize
+                    (match (tc-selected-with-unjoined-thread-users
                       ctx
                       next-env
-                      name
-                      binding-ty
-                      (& init-ty)
-                      false
-                      false
-                      -1
-                      occurrence
-                      next)
+                      erased-func-owners
+                      syntax
+                      (& source)
+                      (tc-selected-let-initialize
+                        ctx
+                        next-env
+                        name
+                        binding-ty
+                        (& init-ty)
+                        false
+                        false
+                        -1
+                        occurrence
+                        next))
                       [(TcSelectedResult.Err message next)
                         (TcSelectedResult.Err message next)]
                       [(TcSelectedResult.Ok initialized-ty initialized next)
@@ -86427,7 +86680,17 @@
                               (tc-env-atomic-escape-rewound-owners env)
                               typed.TypedSyntax.Generated
                               (& source)
-                              (TcSelectedResult.Ok value-ty child flow-sink))
+                              (tc-selected-with-unjoined-thread-users
+                                ctx
+                                env
+                                (tc-erased-func-thread-user-atomic-owners
+                                  ctx
+                                  env
+                                  (& value-ty)
+                                  (& return-ty))
+                                typed.TypedSyntax.Generated
+                                (& source)
+                                (TcSelectedResult.Ok value-ty child flow-sink)))
                               [(TcSelectedResult.Err message after)
                                 (TcSelectedResult.Err message after)]
                               [(TcSelectedResult.Ok _ checked after)
@@ -98055,10 +98318,11 @@
                             (if tc-atomic-arena-owner-seen?
                               (let
                                 [owners : TcNameIdList
-                                  (tc-thread-user-atomic-owners
+                                  (tc-store-thread-user-atomic-owners
                                     ctx
                                     env
-                                    (& value-ty))]
+                                    (& value-ty)
+                                    (& var-ty))]
                                 (tc-selected-with-unjoined-thread-users
                                   ctx
                                   env
@@ -98112,13 +98376,31 @@
                               TcSelectedOccurrence.Unrepresented
                               next)])]
                       [else
-                        (tc-selected-assignment
-                          env
-                          origin
-                          child
-                          syntax
-                          (& source)
-                          next)]))])]))])))
+                        (if tc-atomic-arena-owner-seen?
+                          (tc-selected-with-unjoined-thread-users
+                            ctx
+                            env
+                            (tc-erased-func-thread-user-atomic-owners
+                              ctx
+                              env
+                              (& value-ty)
+                              (& var-ty))
+                            syntax
+                            (& source)
+                            (tc-selected-assignment
+                              env
+                              origin
+                              child
+                              syntax
+                              (& source)
+                              next))
+                          (tc-selected-assignment
+                            env
+                            origin
+                            child
+                            syntax
+                            (& source)
+                            next))]))])]))])))
 
 (define (tc-for-owned-step-guarded? [ctx : TcContext] [done-id : i64]) : bool
   ;; A step whose done slot is the literal `true` is already guarded by its

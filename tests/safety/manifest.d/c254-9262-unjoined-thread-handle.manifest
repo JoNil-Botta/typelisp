@@ -60,6 +60,11 @@ c254_9262_lambda_channel_send_destroy_reject|check-fail|tests/safety/c254_9262_l
 c254_9262_global_owner_lambda_drop_with_escape_reject|check-fail|tests/safety/c254_9262_global_owner_lambda_drop_with_escape_reject.tl|-|is released while an unjoined thread handle may still use it
 c254_9262_global_owner_coerced_lambda_with_escape_reject|check-fail|tests/safety/c254_9262_global_owner_coerced_lambda_with_escape_reject.tl|-|is released while an unjoined thread handle may still use it
 c254_9262_global_owner_coerced_let_lambda_with_escape_reject|check-fail|tests/safety/c254_9262_global_owner_coerced_let_lambda_with_escape_reject.tl|-|is released while an unjoined thread handle may still use it
+c254_9262_higher_order_coerced_lambda_reject|check-fail|tests/safety/c254_9262_higher_order_coerced_lambda_reject.tl|-|is released while an unjoined thread handle may still use it
+c254_9262_box_coerced_lambda_reject|check-fail|tests/safety/c254_9262_box_coerced_lambda_reject.tl|-|is released while an unjoined thread handle may still use it
+c254_9262_array_coerced_lambda_reject|check-fail|tests/safety/c254_9262_array_coerced_lambda_reject.tl|-|is released while an unjoined thread handle may still use it
+c254_9262_tuple_coerced_lambda_reject|check-fail|tests/safety/c254_9262_tuple_coerced_lambda_reject.tl|-|is released while an unjoined thread handle may still use it
+c254_9262_let_box_coerced_lambda_reject|check-fail|tests/safety/c254_9262_let_box_coerced_lambda_reject.tl|-|is released while an unjoined thread handle may still use it
 c254_9262_joined_twin_ok|run-exit|tests/safety/c254_9262_joined_twin_ok.tl|42|-
 c254_9262_helper_join_ok|run-exit|tests/safety/c254_9262_helper_join_ok.tl|42|-
 c254_9262_joined_set_reinit_ok|run-exit|tests/safety/c254_9262_joined_set_reinit_ok.tl|42|-
@@ -71,3 +76,5 @@ c254_9262_holder_box_container_joined_ok|run-exit|tests/safety/c254_9262_holder_
 c254_9262_lambda_join_and_return_ok|run-exit|tests/safety/c254_9262_lambda_join_and_return_ok.tl|42|-
 c254_9262_lambda_early_return_and_coerced_no_destroy_ok|run-exit|tests/safety/c254_9262_lambda_early_return_and_coerced_no_destroy_ok.tl|42|-
 c254_9262_global_owner_joined_ok|run-exit|tests/safety/c254_9262_global_owner_joined_ok.tl|42|-
+c254_9262_lambda_outer_region_destroy_ok|run-exit|tests/safety/c254_9262_lambda_outer_region_destroy_ok.tl|42|-
+c254_9262_lambda_param_region_destroy_ok|run-exit|tests/safety/c254_9262_lambda_param_region_destroy_ok.tl|42|-

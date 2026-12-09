@@ -672,6 +672,28 @@ Summary:
 "
     ""))
 
+(define (cli-tree-page) : CommandPage
+  (CommandPage
+    "tree"
+    "Show the package's declared and active dependencies"
+    ""
+    "Usage:
+    typelisp tree [--manifest-path <typelisp.pkg>] [--target <target>] [--dependency-context normal|test] [--invert <selector>|--duplicates]
+
+Summary:
+    List the root package's direct dependencies in manifest order: alias,
+    package, source, exact locked commit, and whether each is active, omitted
+    (with the reason), or unresolved. Reads the manifest, typelisp.lock, and the
+    package cache only; nothing is fetched, written, built, or run.
+"
+    "    --manifest-path <file>\t         Defaults to nearest typelisp.pkg upward
+    --target <target>\t              linux-x86_64 or windows-x86_64 (default host)
+    --dependency-context <normal|test>\t  Dependency context (default test)
+    --invert <selector>\t            Show the edges that reach one dependency, by alias or package name
+    --duplicates\t                   Show only sources shared by aliases and names with several sources
+"
+    ""))
+
 (define (cli-help-page) : CommandPage
   (CommandPage
     "help"
@@ -737,9 +759,10 @@ Summary:
     [18 (cli-repl-page)]
     [19 (cli-run-page)]
     [20 (cli-test-page)]
-    [21 (cli-help-page)]
-    [22 (cli-completions-page)]
-    [23 (cli-reference-page)]
+    [21 (cli-tree-page)]
+    [22 (cli-help-page)]
+    [23 (cli-completions-page)]
+    [24 (cli-reference-page)]
     [_ (CommandPage "" "" "" "" "" "")]))
 
 (define (page [name : (& str)]) : CommandPage

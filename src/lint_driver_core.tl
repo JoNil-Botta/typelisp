@@ -70,6 +70,7 @@
     bool))
 
 (defenum ResultSelfhostLintConfig
+  (:must-use)
   (Ok SelfhostLintConfig baseline.Options)
   (Err String))
 
@@ -252,25 +253,6 @@
         [c : char (string.string-ref source idx)]
         (or (source_text.source-text-space? c) (= c ')'))))))
 
-(define (selfhost-lint-line-start-index
-  [source : (& source str)]
-  [target-line : i64]) : i64
-  (let
-    [source-len : i64 (string.string-length source)]
-    [idx : i64 0]
-    [line : i64 1]
-    [start : i64 0]
-    (while (and (< idx source-len) (< line target-line))
-      (if (= (string.string-ref source idx) '\n')
-        (begin
-          (+= line 1)
-          (set! start (+ idx 1))
-          (+= idx 1))
-        (+= idx 1)))
-    (if (= line target-line)
-      start
-      source-len)))
-
 (define (selfhost-lint-indexed-line-start
   [source : (& source cdiag.CompilerDiagnosticSource)]
   [line : i64]) : i64
@@ -395,18 +377,13 @@
   [rule-id : String]) : bool
   (let
     [needle : String (str_cat.str-cat "lint-allow: " rule-id)]
-    [source-len : i64 (string.string-length source)]
+    [line-end : i64 (source_text.line-end source line-start)]
     [found : bool false]
     [idx : i64 line-start]
-    [stop : bool false]
-    (while (and (< idx source-len) (not stop))
-      (if (= (string.string-ref source idx) '\n')
-        (set! stop true)
-        (if (string.is-string-prefix-at source needle idx)
-          (begin
-            (set! found true)
-            (set! stop true))
-          (+= idx 1))))
+    (while (and (< idx line-end) (not found))
+      (if (string.is-string-prefix-at source needle idx)
+        (set! found true)
+        (+= idx 1)))
     found))
 
 ;; A finding is suppressed when the line immediately above its flagged form
@@ -423,7 +400,7 @@
       false
       (selfhost-lint-line-allows?
         source
-        (selfhost-lint-line-start-index source (- line 1))
+        (source_text.source-text-offset-at-byte-position source (- line 2) 0)
         rule-id))))
 
 ;: One `lint-allow` flag per finding, read from the line above each finding
@@ -2659,6 +2636,7 @@
   (explicit-roots lint_svec.Vec))
 
 (defenum ResultSelfhostLintSource
+  (:must-use)
   (Ok String)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -2690,10 +2668,12 @@
     [(CompilerDiagnosticNoString) 1]))
 
 (defenum ResultSelfhostLintDeadSourceList
+  (:must-use)
   (Ok lint_svec.Vec)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultSelfhostLintDeadImportList
+  (:must-use)
   (Ok lint_svec.Vec)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -2704,6 +2684,7 @@
     [(Err diag) (Err (box (cdiag.clone-compiler-diagnostic (& (deref diag)))))]))
 
 (defenum ResultSelfhostLintDeadSources
+  (:must-use)
   (Ok SelfhostLintDeadSourceSet)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -3039,24 +3020,6 @@
         found
         (selfhost-lint-dead-find-name-prefix-from source needle (+ found 1))))))
 
-(define (selfhost-lint-dead-index-line [source : (& source str)] [target : i64]) : i64
-  (let
-    [line : i64 1]
-    (for [i (iterator.range 0 target)]
-      (if (= (string.string-ref source i) '\n')
-        (+= line 1)
-        unit))
-    line))
-
-(define (selfhost-lint-dead-index-col [source : (& source str)] [target : i64]) : i64
-  (let
-    [col : i64 1]
-    (for [i (iterator.range 0 target)]
-      (if (= (string.string-ref source i) '\n')
-        (set! col 1)
-        (+= col 1)))
-    col))
-
 (define (selfhost-lint-dead-index-span
   [source : (& source str)]
   [idx : i64]
@@ -3064,9 +3027,9 @@
   (if (< idx 0)
     fallback
     (let
-      [line : i64 (selfhost-lint-dead-index-line source idx)]
-      [col : i64 (selfhost-lint-dead-index-col source idx)]
-      (ast.ast-source-span line col line (+ col 1)))))
+      [at : source_text.SourceTextLineCol
+        (source_text.source-text-line-col-at-offset source idx false)]
+      (ast.ast-source-span at.line at.col at.line (+ at.col 1)))))
 
 (define (selfhost-lint-dead-decl-span
   [source : (& source str)]
@@ -3432,6 +3395,7 @@
     source-scan.roots))
 
 (defenum ResultSelfhostLintDeadScan
+  (:must-use)
   (Ok SelfhostLintDeadScan)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -3442,6 +3406,7 @@
     [(Err diag) (Err (box (cdiag.clone-compiler-diagnostic (& (deref diag)))))]))
 
 (defenum ResultSelfhostLintDeadDecls
+  (:must-use)
   (Ok SelfhostLintDeadDecls)
   (Err (Box cdiag.CompilerDiagnostic)))
 

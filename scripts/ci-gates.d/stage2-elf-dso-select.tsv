@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-elf-dso-select	30	linux	ELF DSO provider selection GNU ld parity	bootstrap-compiler	stage2	2048	-	sh scripts/verify-elf-dso-select.sh	linux-2	-	compiler,stdlib,corpus	The oracle built by the bootstrap compiler selects DSO providers for a glibc link and compares them with GNU ld.

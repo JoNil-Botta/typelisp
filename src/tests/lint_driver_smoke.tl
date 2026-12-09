@@ -2719,6 +2719,8 @@
     [unreachable-arm-result : i64
       (driver_tests.selfhost-lint-unreachable-match-arm-self-test)]
     [reborrow-result : i64 (lint-driver-smoke-reborrow-self-test)]
+    [line-terminator-result : i64
+      (driver_tests.selfhost-lint-line-terminator-self-test)]
     (cond
       [(!= core-result 42) core-result]
       [(!= unused-import-result 42) unused-import-result]
@@ -2751,4 +2753,5 @@
       [(!= append-new-result 42) append-new-result]
       [(!= unreachable-arm-result 42) (+ 900 unreachable-arm-result)]
       [(!= reborrow-result 42) reborrow-result]
+      [(!= line-terminator-result 42) line-terminator-result]
       [else 42])))

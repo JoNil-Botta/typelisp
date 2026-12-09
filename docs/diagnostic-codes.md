@@ -10,7 +10,7 @@ duplicate rows.
 
 | Code | Category | Kind | Owner | Public construction site | Explain |
 | --- | --- | --- | --- | --- | --- |
-| E0100 | parse | parse error | parser | `parse-ast-canonical-diagnostic` for a message without a kind; only `lsp-analyze-validation-error` publishes it today | internal fallback |
+| E0100 | parse | parse error | parser | `parse-ast-canonical-diagnostic` for a message without a kind; no command or the language server publishes it | internal fallback |
 | E0200 | typecheck | unclassified typecheck error | typechecker | `tc-canonical-diagnostic` for a diagnostic without a code | internal fallback with a worked public example |
 | E0201 | typecheck | unbound name | typechecker | raise-site `CompilerTypecheckKind` | detailed |
 | E0202 | typecheck | arity mismatch | typechecker | raise-site `CompilerTypecheckKind` | detailed |

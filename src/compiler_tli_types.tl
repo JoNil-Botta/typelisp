@@ -7,7 +7,7 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
-  8)
+  9)
 (define tli-header-size : i64
   144)
 
@@ -284,7 +284,9 @@
   ;; The module record's `arena-call-sets` row naming the arena-store call
   ;; buckets the function reaches, else -1.
   (arena-call-set i64)
-  (global-writes (__tl_dyn-array TliGlobalWrite))
+  ;; The module record's `global-write-sets` row listing the globals the
+  ;; function writes, else -1.
+  (global-write-set i64)
   (call-memory i64)
   (call-clean u8)
   (return-alias i64)
@@ -374,6 +376,8 @@
   (arena-call-types (__tl_dyn-array TliType))
   ;; Each distinct set of `arena-call-types` indices a summary reaches, once.
   (arena-call-sets (__tl_dyn-array (__tl_dyn-array i64)))
+  ;; Each distinct non-empty list of globals a summary writes, once.
+  (global-write-sets (__tl_dyn-array (__tl_dyn-array TliGlobalWrite)))
   (templates TliTemplatePayload))
 
 (defenum TliCompactValue

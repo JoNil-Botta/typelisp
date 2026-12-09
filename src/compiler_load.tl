@@ -4039,6 +4039,39 @@
   [state : (& CompilerLoadSessionState)]) : bool
   (array-ref state.embedded-stdlib-provenance.noted 0))
 
+;; End the current load's stdlib resolution on STATE. The resolver keeps a
+;; load's local tree and settled sources on the session active as it resolves,
+;; and one load can span STATE, the active session and the default one serial
+;; helpers fall back to (a driver loads its prelude on the default session,
+;; then its entry on its own), so they end on each and the next in-process
+;; load starts clean.
+(define (compiler-load-session-state-load-resolution-end!
+  [state : (& state CompilerLoadSessionState)]) : unit
+  (compiler-load-session-state-load-resolution-reset! state)
+  (compiler-load-session-state-load-resolution-reset!
+    (& compiler-load-active-session-state))
+  (compiler-load-session-state-load-resolution-reset!
+    (&
+      (compiler-load-global-array-element-shared-view
+        compiler-load-default-session-state
+        0))))
+
+;; Drop the local stdlib tree and the sources settled for the current load.
+(define (compiler-load-session-state-load-resolution-reset!
+  [state : (& state CompilerLoadSessionState)]) : unit
+  (owned_view.compiler-owned-cell-set!
+    state.embedded-stdlib-provenance.resolved-embedded
+    0
+    (compiler-load-no-stdlib-roots))
+  (owned_view.compiler-owned-cell-set!
+    state.embedded-stdlib-provenance.resolved-disk
+    0
+    (compiler-load-no-stdlib-roots))
+  (owned_view.compiler-owned-cell-set!
+    state.embedded-stdlib-provenance.local-tree
+    0
+    (compiler-load-no-stdlib-roots)))
+
 (define (compiler-load-session-state-embedded-provenance-reset!
   [state : (& state CompilerLoadSessionState)]) : unit
   (owned_view.compiler-owned-cell-set!
@@ -4065,18 +4098,7 @@
     state.embedded-stdlib-provenance.roots
     0
     (compiler-load-no-stdlib-roots))
-  (owned_view.compiler-owned-cell-set!
-    state.embedded-stdlib-provenance.resolved-embedded
-    0
-    (compiler-load-no-stdlib-roots))
-  (owned_view.compiler-owned-cell-set!
-    state.embedded-stdlib-provenance.resolved-disk
-    0
-    (compiler-load-no-stdlib-roots))
-  (owned_view.compiler-owned-cell-set!
-    state.embedded-stdlib-provenance.local-tree
-    0
-    (compiler-load-no-stdlib-roots))
+  (compiler-load-session-state-load-resolution-end! state)
   (owned_view.compiler-owned-cell-set!
     state.embedded-stdlib-provenance.tli-stdlib-provenance-ids
     0
@@ -4552,6 +4574,9 @@
 
 (define (compiler-load-session-reset-pools!) : unit
   (parser.compiler-parse-decl-origin-cache-reset!)
+  ;; Reset pools end every load whose programs they held.
+  (compiler-load-session-state-load-resolution-end!
+    (& compiler-load-active-session-state))
   ;; Global resets do not own the previously installed context cells. Detach
   ;; before truncating so stale scratch-owned cells are not updated.
   (ast.ast-node-pool-active-context-clear!)
@@ -4624,6 +4649,7 @@
   [state : CompilerLoadSessionState]
   [pools : ast.AstNodePoolContext]) : unit
   (parser.compiler-parse-decl-origin-cache-reset!)
+  (compiler-load-session-state-load-resolution-end! (& state))
   (compiler-load-session-state-surface-summaries-reset! (& state))
   (compiler-load-session-state-lazy-qualified-observer-reset! (&mut state))
   (set! (array-ref state.surface-summary-load-depth 0) 0)
@@ -5573,12 +5599,12 @@
     (or (= (string.string-length (& normalized)) 0) (string.eq normalized "."))))
 
 ;; Start a load whose entry is rooted at IMPORT-ROOT: its local stdlib tree
-;; serves every stdlib resolution until the next entry.
-(define (compiler-load-session-state-set-local-stdlib-tree!
-  [state : (& state CompilerLoadSessionState)]
-  [import-root : (& str)]) : unit
+;; serves every stdlib resolution until the next entry. The tree lives on the
+;; active session, where the resolver reads it, whichever session the entry
+;; loads into.
+(define (compiler-load-set-local-stdlib-tree! [import-root : (& str)]) : unit
   (compiler-load-session-state-fix-local-stdlib-tree!
-    state
+    (& compiler-load-active-session-state)
     (compiler-load-local-stdlib-tree import-root)))
 
 ;; Make TREE the local stdlib tree of the load. A different tree starts a new
@@ -14445,9 +14471,7 @@
   [cfgs : sym_i64_env.SymI64Env]
   [module-id-fallback : String]
   [source-module-fallback : (& str)]) : ResultCompilerLoadWithPaths
-  (compiler-load-session-state-set-local-stdlib-tree!
-    (& (compiler-load-serial-test-session-state))
-    (& (compiler-load-dirname path)))
+  (compiler-load-set-local-stdlib-tree! (& (compiler-load-dirname path)))
   (let
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [result : ResultCompilerLoadWithPaths
@@ -14571,9 +14595,7 @@
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
-  (compiler-load-session-state-set-local-stdlib-tree!
-    (& compiler-load-active-session-state)
-    (& (compiler-load-dirname path)))
+  (compiler-load-set-local-stdlib-tree! (& (compiler-load-dirname path)))
   (compiler-load-file-with-paths-and-roots-expect-cfg-root-cache-current
     (string.copy path)
     seen
@@ -14590,9 +14612,7 @@
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : ResultCompilerLoadWithPaths
-  (compiler-load-session-state-set-local-stdlib-tree!
-    (& load-state)
-    (& (compiler-load-dirname path)))
+  (compiler-load-set-local-stdlib-tree! (& (compiler-load-dirname path)))
   (compiler-load-file-with-paths-and-roots-expect-cfg-root-cache-current-with-pools
     load-state
     (& (string.copy path))
@@ -16647,9 +16667,7 @@
   [emit-entry : bool]
   [cfgs : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
   ;; A package load keeps the invocation directory as its local tree.
-  (compiler-load-session-state-set-local-stdlib-tree!
-    (& compiler-load-active-session-state)
-    "")
+  (compiler-load-set-local-stdlib-tree! "")
   (if emit-entry
     (match (compiler-load-package-stdlib-prelude-file-with-roots-cfg
       (& (string.copy (& compiler-load-runtime-prelude-path)))

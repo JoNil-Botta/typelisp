@@ -12691,6 +12691,14 @@
     [(Function _ params _ frame blocks _ _)
       (opt-verify-single-defs? params frame blocks)]))
 
+;; Entry SSA predicate when verifier diagnostics are off: production checks
+;; single-definition SSA, while non-diagnostic `cfg test` runs keep full
+;; verification aligned with `opt-verify-entry?`.
+(define (opt-function-entry-ssa-ok? [func : (& ir.CompilerIrFunction)]) : bool
+  (if (cfg test true false)
+    (opt-verify-ok? (& (opt-verify-function func)))
+    (opt-function-single-defs? func)))
+
 (define (opt-function-rewrite-verdict
   [func : (& ir.CompilerIrFunction)]
   [plan : OptBlockRewriteResult]) : OptRewriteVerdict
@@ -12813,7 +12821,11 @@
           (opt-verify-post-at
             ""
             (opt-verify-function-with-context func context)))))
-    (opt-function-single-defs? func)))
+    (and
+      (opt-function-single-defs? func)
+      (or
+        (opt-cfg-context-all-blocks-reachable? context)
+        (opt-verify-ok? (& (opt-verify-function-with-context func context)))))))
 
 (define (opt-function-ctx-commit
   [pass : String]
@@ -12865,7 +12877,7 @@
       [(Unchanged) (Unchanged)])
     (match plan
       [(Result blocks frame changed?)
-        (if (and changed? (opt-function-single-defs? func))
+        (if (and changed? (opt-function-entry-ssa-ok? func))
           (let
             [next-context (opt-cfg-context-build-borrowed (& blocks))]
             (Kept
@@ -12886,7 +12898,7 @@
         [_ (Result func false)])
       (match owned-plan
         [(Result blocks frame changed?)
-          (if (and changed? (opt-function-single-defs? (& func)))
+          (if (and changed? (opt-function-entry-ssa-ok? (& func)))
             (Result (opt-function-with-frame-blocks (& func) frame blocks) true)
             (Result func false))]))))
 
@@ -12914,7 +12926,7 @@
           (match verdict
             [(Accepted) true]
             [(Refused) false]
-            [(Unchecked) (opt-function-single-defs? (& func))]))
+            [(Unchecked) (opt-function-entry-ssa-ok? (& func))]))
           (let
             [next-context (opt-cfg-context-build-borrowed (& blocks))]
             (Result
@@ -14848,8 +14860,10 @@
     [verified? (Ok)]
     [(or (opt-verify-diagnostics-active?) (cfg test true false))
       (opt-verify-function-with-context func context)]
-    [(opt-function-single-defs? func) (Ok)]
-    [else (Err "optimizer verify: duplicate var definition")]))
+    [(not (opt-function-single-defs? func))
+      (Err "optimizer verify: duplicate var definition")]
+    [(opt-cfg-context-all-blocks-reachable? context) (Ok)]
+    [else (opt-verify-function-with-context func context)]))
 
 (define (opt-verify-function [func : (& ir.CompilerIrFunction)]) : ResultCompilerOptimizeVerify
   (match (owned_view.compiler-owned-reference-shared-view func)
@@ -18145,53 +18159,66 @@
           (if entry-context-valid?
             (owned_view.compiler-owned-reference-shared-view entry-context)
             (opt-cfg-context-build-borrowed blocks))]
-        (if (opt-verify-single-defs? (& params) frame blocks)
-          (OptSsaConstructResult.Result
-            func
-            context
-            (cfg test (OptSsaVerdict.Unchecked) (OptSsaVerdict.Accepted)))
-          (let
-            [facts : OptSsaFacts
-              (opt-ssa-facts-mark-return-storage-hidden
-                (& function-abi)
-                (& params)
-                (opt-ssa-facts-from-function-with-representations
-                  type-segment-bases
-                  representations
+        (cond
+          [(opt-verify-single-defs? (& params) frame blocks)
+            (let
+              [verdict : OptSsaVerdict
+                (cond
+                  [(or (opt-verify-diagnostics-active?) (cfg test true false))
+                    (OptSsaVerdict.Unchecked)]
+                  [(opt-cfg-context-all-blocks-reachable? (& context))
+                    (OptSsaVerdict.Accepted)]
+                  [(opt-verify-ok?
+                      (&
+                        (opt-verify-function-with-context (& func) (& context))))
+                    (OptSsaVerdict.Accepted)]
+                  [else (OptSsaVerdict.Refused)])]
+              (OptSsaConstructResult.Result func context verdict))]
+          [(not (opt-cfg-context-all-blocks-reachable? (& context)))
+            (OptSsaConstructResult.Result func context (OptSsaVerdict.Refused))]
+          [else
+            (let
+              [facts : OptSsaFacts
+                (opt-ssa-facts-mark-return-storage-hidden
+                  (& function-abi)
                   (& params)
-                  blocks))]
-            (cond
-              ;; Pre-existing lowerer phis are fine (their inputs are rewritten
-              ;; per edge during materialization); only a phi DST that is
-              ;; itself a rename candidate is out of scope.
-              [(opt-ssa-blocks-have-candidate-phi-dst? (& facts) blocks)
-                (OptSsaConstructResult.Result
-                  func
-                  context
-                  (OptSsaVerdict.Refused))]
-              [(not (opt-ssa-any-candidate? facts))
-                (OptSsaConstructResult.Result
-                  func
-                  context
-                  (OptSsaVerdict.Refused))]
-              [(not (opt-ssa-all-multi-defs-candidates? (& facts) frame))
-                (OptSsaConstructResult.Result
-                  func
-                  context
-                  (OptSsaVerdict.Refused))]
-              [(opt-ssa-entry-has-preds? context)
-                (OptSsaConstructResult.Result
-                  func
-                  context
-                  (OptSsaVerdict.Refused))]
-              [else
-                (opt-ssa-construct-with-context-result
-                  (& func)
-                  (& params)
-                  frame
-                  (& blocks)
-                  (& facts)
-                  (& context))]))))]))
+                  (opt-ssa-facts-from-function-with-representations
+                    type-segment-bases
+                    representations
+                    (& params)
+                    blocks))]
+              (cond
+                ;; Pre-existing lowerer phis are fine (their inputs are rewritten
+                ;; per edge during materialization); only a phi DST that is
+                ;; itself a rename candidate is out of scope.
+                [(opt-ssa-blocks-have-candidate-phi-dst? (& facts) blocks)
+                  (OptSsaConstructResult.Result
+                    func
+                    context
+                    (OptSsaVerdict.Refused))]
+                [(not (opt-ssa-any-candidate? facts))
+                  (OptSsaConstructResult.Result
+                    func
+                    context
+                    (OptSsaVerdict.Refused))]
+                [(not (opt-ssa-all-multi-defs-candidates? (& facts) frame))
+                  (OptSsaConstructResult.Result
+                    func
+                    context
+                    (OptSsaVerdict.Refused))]
+                [(opt-ssa-entry-has-preds? context)
+                  (OptSsaConstructResult.Result
+                    func
+                    context
+                    (OptSsaVerdict.Refused))]
+                [else
+                  (opt-ssa-construct-with-context-result
+                    (& func)
+                    (& params)
+                    frame
+                    (& blocks)
+                    (& facts)
+                    (& context))]))]))]))
 
 ;; The same construction for a caller that keeps no context.
 (define (opt-ssa-construct-function-with-representations
@@ -97648,7 +97675,7 @@
             any?
             (or
               (opt-verify-diagnostics-active?)
-              (opt-verify-single-defs? (& params) frame (& blocks)))
+              (opt-function-entry-ssa-ok? func))
             (opt-gep-split-drop-addr-taken!
               frame
               (& opt-function-addr-taken.marks)
@@ -99223,9 +99250,14 @@
                   next-blocks
                   function-abi
                   cold?)]
-              (match (opt-verify-post
-                "opt-cmp-dup-function-with-budget"
-                (opt-verify-function (& next)))
+              (match (if (opt-verify-diagnostics-active?)
+                (opt-verify-post
+                  "opt-cmp-dup-function-with-budget"
+                  (opt-verify-function (& next)))
+                (cfg
+                  test
+                  (opt-verify-function (& next))
+                  (ResultCompilerOptimizeVerify.Ok)))
                 [(Ok) next]
                 [(Err _) (owned_view.compiler-owned-reference-shared-view func)])))))]))
 
@@ -101758,7 +101790,7 @@
       (match verdict
         [(Accepted) false]
         [(Refused) true]
-        [(Unchecked) (not (opt-function-single-defs? (& func)))]))
+        [(Unchecked) (not (opt-function-entry-ssa-ok? (& func)))]))
     (return (Result func false)))
   (let
     [blocks : ir.CompilerIrBlockList (opt-function-blocks (& func))]
@@ -111816,7 +111848,7 @@
           (= (opt-global-facts-count fact-list) 0)
           (and
             (not (opt-verify-diagnostics-active?))
-            (not (opt-verify-single-defs? (& params) frame (& blocks)))))
+            (not (opt-function-entry-ssa-ok? (& func)))))
           (Result func false)
           (let
             [forwarded : ir.CompilerIrFunction

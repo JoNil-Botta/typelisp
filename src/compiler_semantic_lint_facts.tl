@@ -260,6 +260,14 @@
 (defstruct CompilerSemanticCoverageTable
   (enums (__tl_dyn-array CompilerSemanticCoverageEnum)))
 
+;; One check of a call-argument borrow `(& r)` or `(&mut r)` at a listed call:
+;; `redundant` when `r` already is a reference of the needed kind there, and
+;; `source-mutable` when that reference is a `&mut`.
+(defstruct CompilerSemanticReborrowFact
+  (span ast.AstSourceSpan)
+  (redundant bool)
+  (source-mutable bool))
+
 (defstruct CompilerSemanticFactStorage
   (expressions (__tl_dyn-array CompilerSemanticExpressionFact))
   (expression-count i64)
@@ -271,7 +279,8 @@
   (coverage (__tl_dyn-array CompilerSemanticCoverageFact))
   (coverage-enums (__tl_dyn-array CompilerSemanticCoverageEnum))
   ;; The symbol handle of each entry of `coverage-enums`.
-  (coverage-handles (__tl_dyn-array i64)))
+  (coverage-handles (__tl_dyn-array i64))
+  (reborrows (__tl_dyn-array CompilerSemanticReborrowFact)))
 
 (defstruct CompilerSemanticFactFrame
   (expression i64)
@@ -309,6 +318,9 @@
   ;; Sorted packed start positions of the match scrutinees whose enum
   ;; coverage the covered-match-arm lint reads; empty for every other caller.
   (coverage-positions (__tl_dyn-array i64))
+  ;; Sorted packed start positions of the calls whose borrowed arguments the
+  ;; redundant-reborrow lint reads; empty for every other caller.
+  (reborrow-positions (__tl_dyn-array i64))
   (source-provenance CompilerSemanticFactProvenance)
   (recording bool)
   (initializer i64)
@@ -370,7 +382,8 @@
     0
     (__tl_make-array CompilerSemanticCoverageFact 0)
     (__tl_make-array CompilerSemanticCoverageEnum 0)
-    (__tl_make-array i64 0)))
+    (__tl_make-array i64 0)
+    (__tl_make-array CompilerSemanticReborrowFact 0)))
 
 (define (compiler-semantic-fact-recorder-new
   [path : String]
@@ -399,6 +412,7 @@
           discard-only?
           (> (array-length propagation-ranges) 0)
           ranges
+          (__tl_make-array i64 0)
           (__tl_make-array i64 0)
           (if checked-generated-source
             CompilerSemanticFactProvenance.CheckedGenerated
@@ -597,6 +611,29 @@
         span.end-line
         span.end-col)
       (array-ref storage.coverage index).root)))
+
+(define (compiler-semantic-facts-reborrow-count
+  [facts : (& facts CompilerSemanticFacts)]) : i64
+  (array-length
+    (unsafe
+      (compiler-semantic-facts-storage facts)).reborrows))
+
+(define (compiler-semantic-facts-reborrow-at
+  [facts : (& facts CompilerSemanticFacts)]
+  [index : i64]) : CompilerSemanticReborrowFact
+  (let
+    [storage : CompilerSemanticFactStorage
+      (unsafe
+        (compiler-semantic-facts-storage facts))]
+    [span : ast.AstSourceSpan (array-ref storage.reborrows index).span]
+    (CompilerSemanticReborrowFact
+      (ast.AstSourceSpan
+        span.start-line
+        span.start-col
+        span.end-line
+        span.end-col)
+      (array-ref storage.reborrows index).redundant
+      (array-ref storage.reborrows index).source-mutable)))
 
 (define (compiler-semantic-fact-editable?
   [fact : (& fact CompilerSemanticExpressionFact)]) : bool
@@ -2042,6 +2079,14 @@
                   ctx
                   expression
                   (& result)))
+              (when
+                (> (array-length data.reborrow-positions) 0)
+                (compiler-semantic-fact-record-reborrow!
+                  recorder
+                  ctx
+                  env
+                  expression
+                  (& result)))
               (if (or
                 (not data.must-use-only)
                 (and
@@ -2132,6 +2177,14 @@
 
 ;; Give the recorder the sorted packed scrutinee start positions whose enum
 ;; coverage it records. Never called when the covered-match-arm lint is off.
+(define (compiler-semantic-fact-positions-copy
+  [positions : (& positions (__tl_dyn-array i64))]) : (__tl_dyn-array i64)
+  (let
+    [copy : (__tl_dyn-array i64) (__tl_make-array i64 (array-length positions))]
+    (for [index (iterator.range 0 (array-length positions))]
+      (set! (array-ref copy index) (array-ref positions index)))
+    copy))
+
 (define (compiler-semantic-fact-recorder-coverage-positions!
   [recorder : CompilerSemanticFactRecorder]
   [positions : (& positions (__tl_dyn-array i64))]) : unit
@@ -2141,13 +2194,26 @@
     [data (&mut (array-ref data-slot 0))]
     (in-arena
       data.owner
-      (let
-        [copy : (__tl_dyn-array i64)
-          (__tl_make-array i64 (array-length positions))]
-        (for [index (iterator.range 0 (array-length positions))]
-          (set! (array-ref copy index) (array-ref positions index)))
-        (set! data.coverage-positions copy)
-        (when (> (array-length positions) 0) (set! data.discard-only false))))))
+      (set!
+        data.coverage-positions
+        (compiler-semantic-fact-positions-copy positions))
+      (when (> (array-length positions) 0) (set! data.discard-only false)))))
+
+;; Listed call positions need every expression event, so they leave the
+;; discard-only fast path.
+(define (compiler-semantic-fact-recorder-reborrow-positions!
+  [recorder : CompilerSemanticFactRecorder]
+  [positions : (& positions (__tl_dyn-array i64))]) : unit
+  (let
+    [data-slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
+      (compiler-semantic-fact-recorder-slot recorder)]
+    [data (&mut (array-ref data-slot 0))]
+    (in-arena
+      data.owner
+      (set!
+        data.reborrow-positions
+        (compiler-semantic-fact-positions-copy positions))
+      (when (> (array-length positions) 0) (set! data.discard-only false)))))
 
 (define (compiler-semantic-fact-position-listed?
   [positions : (& positions (__tl_dyn-array i64))]
@@ -2334,6 +2400,186 @@
                           (CompilerSemanticCoverageFact span root)))))))]
             [(tc.ResultTcType.Err _) unit])))]
     [(tc.TcMaybeAstSourceSpan.No) unit]))
+
+;; Whether `expression` is source code or a source macro argument, by the
+;; provenance its observation frame has or would have. A call a macro
+;; template spells may treat its operands as syntax.
+(define (compiler-semantic-fact-reborrow-source?
+  [ctx : tc.TcContext]
+  [data : (& data CompilerSemanticFactRecorderData)]
+  [expression : i64]) : bool
+  (match (compiler-semantic-fact-expression-expansion
+    ctx
+    expression
+    (compiler-semantic-fact-current-expansion data)).provenance
+    [(or (CompilerSemanticFactProvenance.Source)
+         (CompilerSemanticFactProvenance.MacroArgument))
+      true]
+    [_ false]))
+
+;; Whether `name` heads a call of a declared function or a function value.
+;; Such a call reborrows a `&mut` argument passed bare, and weakens it where a
+;; `&` is expected; builtins and other forms may move it instead.
+(define (compiler-semantic-fact-reborrow-callee?
+  [ctx : tc.TcContext]
+  [env : tc.TcTypeEnv]
+  [name : i64]) : bool
+  (or
+    (>= (tc.tc-selected-call-declared-function ctx env name) 0)
+    (match (tc.tc-lookup-visible-id ctx env name)
+      [(tc.ResultTcType.Ok ty)
+        (match (tc.tc-type-strip-region ty)
+          [(ast.AstType.Func _ _) true]
+          [_ false])]
+      [_ false])))
+
+;; For the call argument `arg`: 1 when it is `(& r)` or `(&mut r)` and `r`
+;; is already a `&mut` reference, 0 when it is `(& r)` and `r` a `&` one,
+;; -1 for any other such borrow of a name, else -2. A `String` referent borrows as `str`, and a fixed array unsizes
+;; only through an explicit borrow, so neither is reported.
+(define (compiler-semantic-fact-reborrow-kind
+  [ctx : tc.TcContext]
+  [env : tc.TcTypeEnv]
+  [arg : i64]) : i64
+  (let
+    [pools : ast.AstNodePoolContext (tc.tc-context-pools ctx)]
+    (match (ast.ast-expr-unspan-with-pools
+      (& pools)
+      (& (tc.tc-context-expr-get ctx arg)))
+      [(ast.AstExpr.Borrow mutable lifetime operand)
+        (let
+          [name : i64
+            (if (= lifetime ast.ast-borrow-lifetime-id-absent)
+              (match (ast.ast-expr-unspan-with-pools
+                (& pools)
+                (& (tc.tc-context-expr-get ctx operand)))
+                [(ast.AstExpr.Var name) name]
+                [_ -1])
+              -1)]
+          (if (< name 0)
+            -2
+            (match (tc.tc-lookup-visible-id ctx env name)
+              [(tc.ResultTcType.Ok ty)
+                (let
+                  [source : ast.AstType (tc.tc-type-strip-region ty)]
+                  [kind : i64
+                    (match (& source)
+                      [(ast.AstType.Ref _ _)
+                        (if mutable
+                          -1
+                          0)]
+                      [(ast.AstType.MutRef _ _) 1]
+                      [_ -1])]
+                  [referent : i64
+                    (match (& source)
+                      [(or (ast.AstType.Ref _ inner)
+                           (ast.AstType.MutRef _ inner))
+                        inner]
+                      [_ -1])]
+                  (if (or (< kind 0) (< referent 0))
+                    -1
+                    (let
+                      [referent-ty : ast.AstType
+                        (tc.tc-type-strip-region
+                          (tc.tc-context-type-get ctx referent))]
+                      (if (or
+                        (tc.tc-poison-type?
+                          (ast.clone-ast-type (& referent-ty)))
+                        (match (& referent-ty)
+                          [(or (ast.AstType.String) (ast.AstType.Array _ _))
+                            true]
+                          [_ false]))
+                        -1
+                        kind))))]
+              [_ -1])))]
+      [_ -2])))
+
+;; The source span of `expression`, or of the parser node that owns it: an
+;; operand may be checked through its unwrapped node.
+(define (compiler-semantic-fact-reborrow-span
+  [ctx : tc.TcContext]
+  [expression : i64]) : tc.TcMaybeAstSourceSpan
+  (match (tc.tc-expr-id-maybe-span (tc.tc-context-expr-bases ctx) expression)
+    [(tc.TcMaybeAstSourceSpan.Some span) (tc.TcMaybeAstSourceSpan.Some span)]
+    [(tc.TcMaybeAstSourceSpan.No)
+      (let
+        [pools : ast.AstNodePoolContext (tc.tc-context-pools ctx)]
+        [owner : i64
+          (ast.ast-node-pool-context-expr-source-owner (& pools) expression)]
+        (if (or (< owner 0) (= owner expression))
+          tc.TcMaybeAstSourceSpan.No
+          (tc.tc-expr-id-maybe-span (tc.tc-context-expr-bases ctx) owner)))]))
+
+;; At each check of a listed call, record for every direct argument `(& r)`
+;; or `(&mut r)` whether it can pass `r` itself: only when the call checked,
+;; source code spells it and its callee reborrows. Runs for every checked
+;; expression, so anything but a call returns before the span lookup.
+(define (compiler-semantic-fact-record-reborrow!
+  [recorder : CompilerSemanticFactRecorder]
+  [ctx : tc.TcContext]
+  [env : tc.TcTypeEnv]
+  [expression : i64]
+  [result : (& result tc.ResultTcType)]) : unit
+  (let
+    [pools : ast.AstNodePoolContext (tc.tc-context-pools ctx)]
+    (match (ast.ast-expr-unspan-with-pools
+      (& pools)
+      (& (tc.tc-context-expr-get ctx expression)))
+      [(ast.AstExpr.Call head args)
+        (match (compiler-semantic-fact-reborrow-span ctx expression)
+          [(tc.TcMaybeAstSourceSpan.Some span)
+            (let
+              [data-slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
+                (compiler-semantic-fact-recorder-slot recorder)]
+              [data (&mut (array-ref data-slot 0))]
+              (when
+                (and
+                  (not data.sealed)
+                  (compiler-semantic-fact-position-listed?
+                    (& data.reborrow-positions)
+                    (+
+                      (* (cast span.start-line : i64) 1048576)
+                      (cast span.start-col : i64))))
+                (let
+                  [head-id : i64 (tc.tc-call-head-var-id ctx head)]
+                  [eligible : bool
+                    (and
+                      (match result
+                        [(tc.ResultTcType.Ok resolved)
+                          (not
+                            (tc.tc-poison-type? (ast.clone-ast-type resolved)))]
+                        [(tc.ResultTcType.Err _) false])
+                      (compiler-semantic-fact-reborrow-source?
+                        ctx
+                        data
+                        expression)
+                      (>= head-id 0)
+                      (compiler-semantic-fact-reborrow-callee?
+                        ctx
+                        env
+                        (tc.tc-expr-var-name-id
+                          (tc.tc-context-expr-bases ctx)
+                          (tc.tc-context-expr-get ctx head-id))))]
+                  (for [index (iterator.range 0 args.len)]
+                    (let
+                      [arg : i64 (ast.ast-expr-list-get (& args) index -1)]
+                      [kind : i64
+                        (compiler-semantic-fact-reborrow-kind ctx env arg)]
+                      (when
+                        (>= kind -1)
+                        (match (compiler-semantic-fact-reborrow-span ctx arg)
+                          [(tc.TcMaybeAstSourceSpan.Some arg-span)
+                            (in-arena
+                              data.owner
+                              (__tl_array-push!
+                                data.facts.reborrows
+                                (CompilerSemanticReborrowFact
+                                  arg-span
+                                  (and eligible (>= kind 0))
+                                  (= kind 1))))]
+                          [(tc.TcMaybeAstSourceSpan.No) unit])))))))]
+          [(tc.TcMaybeAstSourceSpan.No) unit])]
+      [_ unit])))
 
 (define (compiler-semantic-fact-recorder-observer
   [recorder : CompilerSemanticFactRecorder]) : tc.TcSemanticObserver
@@ -2895,6 +3141,9 @@
   ;; Sorted packed scrutinee start positions for the covered-match-arm lint;
   ;; empty for every other caller, which keeps the recorder unchanged.
   (coverage-positions (__tl_dyn-array i64))
+  ;; Sorted packed start positions of the calls the redundant-reborrow lint
+  ;; reads; empty for every other caller.
+  (reborrow-positions (__tl_dyn-array i64))
   (consumer-context i64)
   (consumer (-> i64 (& facts CompilerSemanticFacts) unit)))
 
@@ -2927,6 +3176,7 @@
   [must-use-only : bool]
   [propagation-ranges : (& (__tl_dyn-array i64))]
   [coverage-positions : (& (__tl_dyn-array i64))]
+  [reborrow-positions : (& (__tl_dyn-array i64))]
   [consumer-context : i64]
   [consumer : (-> i64 (& facts CompilerSemanticFacts) unit)]) : check.CompilerCheckObservation
   (let
@@ -2949,6 +3199,14 @@
           (compiler-semantic-fact-recorder-coverage-positions!
             recorder
             coverage-positions)))]
+    [_reborrows : unit
+      (when
+        (> (array-length reborrow-positions) 0)
+        (in-arena
+          owner
+          (compiler-semantic-fact-recorder-reborrow-positions!
+            recorder
+            reborrow-positions)))]
     [observer : tc.TcSemanticObserver
       (in-arena owner (compiler-semantic-fact-recorder-observer recorder))]
     [handoff : (__tl_dyn-array CompilerSemanticConsumerHandoff)
@@ -2998,5 +3256,6 @@
           request.must-use-only
           (& request.propagation-ranges)
           (& request.coverage-positions)
+          (& request.reborrow-positions)
           request.consumer-context
           request.consumer)))))

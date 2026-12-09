@@ -1,0 +1,4 @@
+# The bulk byte-buf range copy traps on every out-of-range request.
+byte_buf_copy_array_range_src_oob_trap|run-trap|tests/safety/byte_buf_copy_array_range_src_oob_trap.tl|134|array index out of bounds
+byte_buf_copy_array_range_dst_oob_trap|run-trap|tests/safety/byte_buf_copy_array_range_dst_oob_trap.tl|134|array index out of bounds
+byte_buf_copy_array_range_negative_count_trap|run-trap|tests/safety/byte_buf_copy_array_range_negative_count_trap.tl|134|array index out of bounds

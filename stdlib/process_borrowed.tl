@@ -15,9 +15,10 @@
 ;# Borrowed argv and env lists keep typed references in dense, capacity-doubling
 ;# arrays behind opaque fields, so safe code cannot inject raw reference words.
 ;# Like `process.tl`, builders consume their list or command and append in
-;# place; a value kept for later use is copied with `args-clone`, `env-clone`
-;# or the `command-argv`/`command-env` accessors and never observes later
-;# appends. Bytes are not copied before the explicit owned boundary.
+;# place. Command accessors borrow that storage, so finish using a field borrow
+;# before moving the command into another builder; use `args-clone` or
+;# `env-clone` when a list must outlive a builder step. Bytes are not copied
+;# before the explicit owned boundary.
 (import stdlib.io)
 (import stdlib.iterator)
 
@@ -299,29 +300,33 @@
     str)
   command.executable)
 
-;: Return a copy of the borrowed argv list from `command`.
+;: Return the borrowed argv list from `command`.
 (define (command-argv
-  [command : (& command (ProcessBorrowedCommand executable argv cwd env stdin))]) : (ProcessBorrowedStringList
-    argv)
-  (args-clone (& command.argv)))
+  [command : (& command (ProcessBorrowedCommand executable argv cwd env stdin))]) : (&
+    command
+    (ProcessBorrowedStringList argv))
+  (& command.argv))
 
 ;: Return the borrowed cwd setting from `command`.
 (define (command-cwd
-  [command : (& command (ProcessBorrowedCommand executable argv cwd env stdin))]) : (ProcessBorrowedMaybeString
-    cwd)
-  (maybe-clone (& command.cwd)))
+  [command : (& command (ProcessBorrowedCommand executable argv cwd env stdin))]) : (&
+    command
+    (ProcessBorrowedMaybeString cwd))
+  (& command.cwd))
 
-;: Return a copy of the borrowed env override list from `command`.
+;: Return the borrowed env override list from `command`.
 (define (command-env
-  [command : (& command (ProcessBorrowedCommand executable argv cwd env stdin))]) : (ProcessBorrowedEnvList
-    env)
-  (env-clone (& command.env)))
+  [command : (& command (ProcessBorrowedCommand executable argv cwd env stdin))]) : (&
+    command
+    (ProcessBorrowedEnvList env))
+  (& command.env))
 
 ;: Return the borrowed stdin setting from `command`.
 (define (command-stdin
-  [command : (& command (ProcessBorrowedCommand executable argv cwd env stdin))]) : (ProcessBorrowedMaybeString
-    stdin)
-  (maybe-clone (& command.stdin)))
+  [command : (& command (ProcessBorrowedCommand executable argv cwd env stdin))]) : (&
+    command
+    (ProcessBorrowedMaybeString stdin))
+  (& command.stdin))
 
 (import stdlib.process)
 (import stdlib.string)
@@ -507,11 +512,11 @@
 (define (command-owned
   [command : (& command (ProcessBorrowedCommand executable argv cwd env stdin))]) : process.ProcessCommand
   (process.command-full
-    (string-owned command.executable)
-    (args-owned (& command.argv))
-    (maybe-owned (command-cwd command))
-    (env-owned (& command.env))
-    (maybe-owned (command-stdin command))))
+    (string-owned (command-executable command))
+    (args-owned (command-argv command))
+    (maybe-owned (deref (command-cwd command)))
+    (env-owned (command-env command))
+    (maybe-owned (deref (command-stdin command)))))
 
 ;: Return the first borrowed argv validation error, including the storage cap,
 ;: or `ProcessNoString`.
@@ -617,8 +622,7 @@
     [info : process.ProcessMaybeStringInfo
       (process.maybe-string-info (command-validation-error command))]
     (if (process.maybe-string-info-present? info)
-      (ErrProcessOutput
-        (ProcessInvalidCommand (process.maybe-string-info-value info)))
+      (ErrProcessOutput (ProcessInvalidCommand info.value))
       (process.output (command-owned command)))))
 
 ;: Run a borrowed command using the same captured-output path as
@@ -634,8 +638,7 @@
     [info : process.ProcessMaybeStringInfo
       (process.maybe-string-info (command-validation-error command))]
     (if (process.maybe-string-info-present? info)
-      (ErrProcessChild
-        (ProcessInvalidCommand (process.maybe-string-info-value info)))
+      (ErrProcessChild (ProcessInvalidCommand info.value))
       (process.start (command-owned command)))))
 
 ;: Inline test helper that forces a borrowed process test failure.
@@ -670,147 +673,115 @@
 (define (test-assert-i64-eq [actual : i64] [expected : i64]) : unit
   (test-assert-true (= actual expected)))
 
-;: Inline test assertion for owned process strings.
-(define (test-assert-owned-string-eq [actual : String] [expected : String]) : unit
+;: Inline test assertion for process strings.
+(define (test-assert-owned-string-eq
+  [actual : (& actual str)]
+  [expected : (& expected str)]) : unit
   (test-assert-true (string.eq actual expected)))
 
-;: Inline test assertion for a one-element owned process string list.
+;: Inline test assertion for a one-element owned process string list, stepped
+;: with `string-step`; each value is read before its step is consumed.
 (define (test-assert-process-string-list1
   [items : process.ProcessStringList]
-  [first : String]) : unit
+  [first : (& first str)]) : unit
   (let
     [step : process.ProcessStringStep (process.string-step items)]
-    (if (process.string-step-present? step)
-      (let
-        [rest-step : process.ProcessStringStep
-          (process.string-step (process.string-step-rest step))]
-        (if (process.string-step-present? rest-step)
-          (test-fail)
-          (test-assert-owned-string-eq (process.string-step-value step) first)))
-      (test-fail))))
+    (test-assert-true (process.string-step-present? step))
+    (test-assert-owned-string-eq (process.string-step-value step) first)
+    (test-assert-false
+      (process.string-step-present?
+        (& (process.string-step (process.string-step-rest step)))))))
 
 ;: Inline test assertion for a three-element owned process string list.
 (define (test-assert-process-string-list3
   [items : process.ProcessStringList]
-  [first : String]
-  [second : String]
-  [third : String]) : unit
+  [first : (& first str)]
+  [second : (& second str)]
+  [third : (& third str)]) : unit
   (let
     [a : process.ProcessStringStep (process.string-step items)]
-    (if (not (process.string-step-present? a))
-      (test-fail)
+    (test-assert-true (process.string-step-present? a))
+    (test-assert-owned-string-eq (process.string-step-value a) first)
+    (let
+      [b : process.ProcessStringStep
+        (process.string-step (process.string-step-rest a))]
+      (test-assert-true (process.string-step-present? b))
+      (test-assert-owned-string-eq (process.string-step-value b) second)
       (let
-        [b : process.ProcessStringStep
-          (process.string-step (process.string-step-rest a))]
-        (if (not (process.string-step-present? b))
-          (test-fail)
-          (let
-            [c : process.ProcessStringStep
-              (process.string-step (process.string-step-rest b))]
-            (if (not (process.string-step-present? c))
-              (test-fail)
-              (let
-                [tail : process.ProcessStringStep
-                  (process.string-step (process.string-step-rest c))]
-                (if (process.string-step-present? tail)
-                  (test-fail)
-                  (begin
-                    (test-assert-owned-string-eq
-                      (process.string-step-value a)
-                      first)
-                    (test-assert-owned-string-eq
-                      (process.string-step-value b)
-                      second)
-                    (test-assert-owned-string-eq
-                      (process.string-step-value c)
-                      third)))))))))))
+        [c : process.ProcessStringStep
+          (process.string-step (process.string-step-rest b))]
+        (test-assert-true (process.string-step-present? c))
+        (test-assert-owned-string-eq (process.string-step-value c) third)
+        (test-assert-false
+          (process.string-step-present?
+            (& (process.string-step (process.string-step-rest c)))))))))
 
-;: Inline test assertion for an owned optional process string.
+;: Inline test assertion for an optional process string.
 (define (test-assert-process-some-string
-  [value : process.ProcessMaybeString]
-  [expected : String]) : unit
-  (let
-    [info : process.ProcessMaybeStringInfo (process.maybe-string-info value)]
-    (if (process.maybe-string-info-present? info)
-      (test-assert-owned-string-eq
-        (process.maybe-string-info-value info)
-        expected)
-      (test-fail))))
+  [value : (& value process.ProcessMaybeString)]
+  [expected : (& expected str)]) : unit
+  (match value
+    [(ProcessSomeString text) (test-assert-owned-string-eq text expected)]
+    [(ProcessNoString) (test-fail)]))
 
 ;: Inline test assertion for a one-element borrowed process string list.
 (define (test-assert-borrowed-string-list1
   [items : (& items (ProcessBorrowedStringList text))]
-  [expected : String]) : unit
+  [expected : (& expected str)]) : unit
   (test-assert-i64-eq (args-count items) 1)
-  (test-assert-true (string.eq (args-ref items 0) (& expected))))
+  (test-assert-true (string.eq (args-ref items 0) expected)))
 
 ;: Inline test assertion for a borrowed optional process string.
 (define (test-assert-borrowed-some-string
-  [value : (ProcessBorrowedMaybeString text)]
-  [expected : String]) : unit
-  (match (maybe-normalize value)
+  [value : (& value (ProcessBorrowedMaybeString text))]
+  [expected : (& expected str)]) : unit
+  (match value
     [(ProcessBorrowedSomeString actual)
-      (test-assert-true (string.eq actual (& expected)))]
+      (test-assert-true (string.eq actual expected))]
     [(ProcessBorrowedNoString) (test-fail)]))
 
-;: Inline test assertion for the head of an owned process environment list.
+;: Inline test assertion for the head of an owned process environment list,
+;: stepped with `env-step`.
 (define (test-assert-process-env-head
   [env : process.ProcessEnvList]
-  [expected-name : String]
-  [expected-value : String]) : unit
+  [expected-name : (& expected-name str)]
+  [expected-value : (& expected-value str)]) : unit
   (let
     [step : process.ProcessEnvStep (process.env-step env)]
-    (if (process.env-step-present? step)
-      (begin
-        (test-assert-owned-string-eq (process.env-step-name step) expected-name)
-        (test-assert-owned-string-eq
-          (process.env-step-value step)
-          expected-value))
-      (test-fail))))
+    (test-assert-true (process.env-step-present? step))
+    (test-assert-owned-string-eq (process.env-step-name step) expected-name)
+    (test-assert-owned-string-eq (process.env-step-value step) expected-value)))
 
 ;: Inline test assertion for a two-element owned process environment list.
 (define (test-assert-process-env-list2
   [env : process.ProcessEnvList]
-  [first-name : String]
-  [first-value : String]
-  [second-name : String]
-  [second-value : String]) : unit
+  [first-name : (& first-name str)]
+  [first-value : (& first-value str)]
+  [second-name : (& second-name str)]
+  [second-value : (& second-value str)]) : unit
   (let
     [first : process.ProcessEnvStep (process.env-step env)]
-    (if (not (process.env-step-present? first))
-      (test-fail)
-      (let
-        [second : process.ProcessEnvStep
-          (process.env-step (process.env-step-rest first))]
-        (if (not (process.env-step-present? second))
-          (test-fail)
-          (let
-            [tail : process.ProcessEnvStep
-              (process.env-step (process.env-step-rest second))]
-            (if (process.env-step-present? tail)
-              (test-fail)
-              (begin
-                (test-assert-owned-string-eq
-                  (process.env-step-name first)
-                  first-name)
-                (test-assert-owned-string-eq
-                  (process.env-step-value first)
-                  first-value)
-                (test-assert-owned-string-eq
-                  (process.env-step-name second)
-                  second-name)
-                (test-assert-owned-string-eq
-                  (process.env-step-value second)
-                  second-value)))))))))
+    (test-assert-true (process.env-step-present? first))
+    (test-assert-owned-string-eq (process.env-step-name first) first-name)
+    (test-assert-owned-string-eq (process.env-step-value first) first-value)
+    (let
+      [second : process.ProcessEnvStep
+        (process.env-step (process.env-step-rest first))]
+      (test-assert-true (process.env-step-present? second))
+      (test-assert-owned-string-eq (process.env-step-name second) second-name)
+      (test-assert-owned-string-eq (process.env-step-value second) second-value)
+      (test-assert-false
+        (process.env-step-present?
+          (& (process.env-step (process.env-step-rest second))))))))
 
 ;: Inline test assertion for the head of a borrowed process environment list.
 (define (test-assert-borrowed-env-head
   [env : (& env (ProcessBorrowedEnvList text))]
-  [expected-name : String]
-  [expected-value : String]) : unit
+  [expected-name : (& expected-name str)]
+  [expected-value : (& expected-value str)]) : unit
   (test-assert-true (> (env-count env) 0))
-  (test-assert-true (string.eq (env-name-ref env 0) (& expected-name)))
-  (test-assert-true (string.eq (env-value-ref env 0) (& expected-value))))
+  (test-assert-true (string.eq (env-name-ref env 0) expected-name))
+  (test-assert-true (string.eq (env-value-ref env 0) expected-value)))
 
 ;: Inline test assertion for invalid borrowed process output results.
 (define (test-assert-invalid-output
@@ -852,8 +823,10 @@
     [borrowed : (ProcessBorrowedCommand exe arg cwd env-pair stdin)
       (command-with-stdin with-env-list (& stdin))]
     [owned : process.ProcessCommand (command-owned borrowed)]
-    [borrowed-argv : (ProcessBorrowedStringList arg) (command-argv borrowed)]
-    [borrowed-env : (ProcessBorrowedEnvList env-pair) (command-env borrowed)]
+    [borrowed-argv : (& borrowed (ProcessBorrowedStringList arg))
+      (command-argv borrowed)]
+    [borrowed-env : (& borrowed (ProcessBorrowedEnvList env-pair))
+      (command-env borrowed)]
     (test-assert-true (string.eq (command-executable borrowed) (& exe)))
     (test-assert-borrowed-string-list1 borrowed-argv "hello")
     (test-assert-i64-eq (args-count borrowed-argv) 1)
@@ -907,8 +880,9 @@
       [cmd : (ProcessBorrowedCommand exe argv-pack exe env-pack exe)
         (command-with-env-list args-command env)]
       [owned : process.ProcessCommand (command-owned cmd)]
-      [cmd-argv : (ProcessBorrowedStringList argv-pack) (command-argv cmd)]
-      [cmd-env : (ProcessBorrowedEnvList env-pack) (command-env cmd)]
+      [cmd-argv : (& cmd (ProcessBorrowedStringList argv-pack))
+        (command-argv cmd)]
+      [cmd-env : (& cmd (ProcessBorrowedEnvList env-pack)) (command-env cmd)]
       (test-assert-i64-eq (args-count empty-args) 0)
       (test-assert-i64-eq (args-count single-arg) 1)
       (test-assert-true (string.eq (args-ref single-arg 0) first-arg))

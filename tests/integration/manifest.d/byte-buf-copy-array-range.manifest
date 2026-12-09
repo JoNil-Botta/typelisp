@@ -1,0 +1,2 @@
+# The bulk byte-buf range copy handles empty, full and offset ranges.
+byte_buf_copy_array_range|all|0,1,2|tests/integration/byte_buf_copy_array_range.tl|42|-|-|stdlib/byte_buf_core.tl stdlib/iterator.tl|-

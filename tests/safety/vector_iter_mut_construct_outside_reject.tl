@@ -1,4 +1,5 @@
-;: A generated Vec mutable iterator cannot advance while its prior result is live.
+;: Only the vector module may construct its mutable iterator: a hand-made
+;: cursor could hand out a slot twice.
 (import stdlib.vector)
 (import (vector.vector i64) as vec)
 
@@ -13,8 +14,6 @@
     (begin
       (vec.push! values 7)
       (let
-        [iter : (vec.IterMut values) (vec.iterator-mut (&mut values))]
-        [first : (vec.IterMutNext iter) (vec.next-mut (&mut iter))]
-        (begin
-          (vec.next-mut (&mut iter))
-          (consume first))))))
+        [iter : (vec.IterMut values)
+          (vec.IterMut (vec.slots-mut (&mut values)) 1 0)]
+        (consume (vec.next-mut (&mut iter)))))))

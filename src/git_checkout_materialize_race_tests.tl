@@ -608,7 +608,8 @@
 
 (define (toggle-worker) : i64
   (for [_ (iterator.range 0 race-toggles)]
-    (swap!))
+    (unsafe
+      (swap!)))
   0)
 
 (define (concurrent-race [parent : (& str)] [checked : (& checked plan.Plan)]) : unit

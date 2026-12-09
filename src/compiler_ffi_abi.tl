@@ -12,12 +12,11 @@
 ;; the caller names it explicitly. A raw `:export-symbol` never enters alone.
 ;;
 ;; The admitted type vocabulary is closed: fixed-width integers, f32/f64,
-;; bool (result and field only), unit as a result or `void` pointee, raw
-;; pointers, `(:repr c)` structs (behind pointers and as fields), and
-;; `(:opaque)` aggregates behind pointers. Everything else is rejected with a
-;; diagnostic spanning the exporting declaration. By-value aggregate parameters
-;; and results and `bool` parameters are rejected on every target: the
-;; `:export-symbol` entry does not yet lower them per the platform C ABI.
+;; bool, unit as a result or `void` pointee, raw pointers, `(:repr c)` structs
+;; (by value, behind pointers and as fields), and `(:opaque)` aggregates behind
+;; pointers. Everything else is rejected with a diagnostic spanning the
+;; exporting declaration. The `:export-symbol` entry lowers bool parameters and
+;; by-value `(:repr c)` structs per the System V and Microsoft x64 C ABIs.
 ;;
 ;; Layout facts come from the typechecker's inline aggregate layout
 ;; (`tc-inline-aggregate-layout-for-id`). The header declares plain C members,
@@ -629,9 +628,6 @@
 (define (ffi-abi-enum-message) : String
   "is an enum: enums have no C layout; export an integer + constants")
 
-(define (ffi-abi-by-value-aggregate-message) : String
-  "is an aggregate passed by value: the :export-symbol C entry does not yet lower by-value aggregates per the platform C ABI (System V 9-16 byte and float aggregates, Win64 16-byte and float aggregates); pass a pointer instead")
-
 ;; The declaration of nominal NAME-ID, when it is a struct or enum.
 (define (ffi-abi-aggregate-decl [ctx : tc.TcContext] [name-id : i64]) : parse_core.ResultAstDecl
   (let
@@ -719,12 +715,7 @@
       [(U64) (Ok (Int 64 false))]
       [(F32) (Ok F32)]
       [(F64) (Ok F64)]
-      [(Bool)
-        (if (= position ffi-abi-position-param)
-          (ffi-abi-unsupported
-            resolved
-            "is a bool parameter: the :export-symbol C entry reads the whole register instead of its low byte; pass an integer instead")
-          (Ok Bool))]
+      [(Bool) (Ok Bool)]
       [(Unit)
         (if (or
           (= position ffi-abi-position-result)
@@ -791,10 +782,6 @@
             (ffi-abi-unsupported
               resolved
               "is not (:repr c): only (:repr c) structs have a C layout")]
-          [(or
-              (= position ffi-abi-position-param)
-              (= position ffi-abi-position-result))
-            (ffi-abi-unsupported resolved (ffi-abi-by-value-aggregate-message))]
           [(>= known 0)
             (Ok (Struct (string.copy (& (array-ref build.names.slots known)))))]
           [else

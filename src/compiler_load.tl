@@ -170,10 +170,12 @@
   (reader.sp-node-pool-compact-retained!))
 
 (defenum ResultCompilerLoad
+  (:must-use)
   (Ok ast.AstDeclList sym_i64_env.SymI64Env)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultCompilerLoadWithPaths
+  (:must-use)
   (Ok
     ast.AstDeclList
     ast.AstDeclPathList
@@ -192,6 +194,7 @@
 
 ;; The error carries the original spelling needed for a source diagnostic.
 (defenum ResultCompilerLoadFilePath
+  (:must-use)
   (Ok String)
   (Err String))
 
@@ -200,6 +203,7 @@
   (CompilerLoadSomeString String))
 
 (defenum ResultPkgResolve
+  (:must-use)
   (Ok String)
   (Err String)
   (ManifestError (Box cdiag.CompilerDiagnostic)))
@@ -214,6 +218,7 @@
   (alias ast.AstMaybeImportAlias))
 
 (defenum ResultCompilerLoadResolvedImport
+  (:must-use)
   (Ok CompilerLoadResolvedImport)
   (Err String)
   (ManifestError (Box cdiag.CompilerDiagnostic)))
@@ -226,6 +231,7 @@
   (settings CompilerPkgSettings))
 
 (defenum ResultCompilerLoadPackageEntry
+  (:must-use)
   (Ok CompilerLoadPackageEntry)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -234,6 +240,7 @@
   (Available String tlci.TlciSpmdCallables))
 
 (defenum ResultCompilerLoadPackageSpmdInterface
+  (:must-use)
   (Ok CompilerLoadPackageSpmdInterface)
   (Err String))
 
@@ -246,10 +253,12 @@
   (CompilerLoadSomeDecl ast.AstDecl))
 
 (defenum ResultCompilerLoadInclude
+  (:must-use)
   (Ok ast.AstDecl)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultCompilerLoadModuleId
+  (:must-use)
   (Ok String i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -266,6 +275,7 @@
   (stdlib-source? bool))
 
 (defenum ResultCompilerLoadAliasCheck
+  (:must-use)
   (Ok)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -633,6 +643,7 @@
     (- (- summaries.len index) 1)))
 
 (defenum ResultCompilerLoadSurfaceSummary
+  (:must-use)
   (Ok CompilerLoadSurfaceSummary)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -827,7 +838,10 @@
   ;; released before this arena is destroyed.
   (owner-arena (__tl_dyn-array i64))
   (entries (__tl_dyn-array CompilerLoadDependencyCatalogList))
-  (generation (__tl_dyn-array i64)))
+  (generation (__tl_dyn-array i64))
+  ;; The first failed release of a replaced mapping, copied into the owner
+  ;; arena; empty when none failed. Session release reports it once.
+  (deferred-release-error (__tl_dyn-array String)))
 
 ;; Small lifetime-bound capability used by typechecking after dependency
 ;; discovery is complete. The address points at the registry's stable one-slot
@@ -890,6 +904,7 @@
   (tli-force-source bool))
 
 (defenum ResultCompilerLoadDependencyCatalogUnit
+  (:must-use)
   (Ok)
   (Err String))
 
@@ -907,7 +922,8 @@
   (CompilerLoadDependencyCatalogRegistry
     (__tl_make-array 0)
     (__tl_make-array (compiler-load-dependency-catalog-empty-list))
-    (__tl_make-array 0)))
+    (__tl_make-array 0)
+    (__tl_make-array "")))
 
 ;; What answers a session's source reads during an overlay check (#7455). While
 ;; `active`, an admitted overlay entry answers its canonical path, every other
@@ -930,6 +946,7 @@
   (package-tli-hits i64))
 
 (defenum ResultCompilerLoadPackageTliHydrate
+  (:must-use)
   (Ok
     ast.AstDeclList
     ast.AstDeclPathList
@@ -940,6 +957,7 @@
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultCompilerLoadPackageDepImport
+  (:must-use)
   (Ok
     ast.AstDeclList
     ast.AstDeclPathList
@@ -2293,7 +2311,9 @@
 ;; `entry` and everything reachable from it must be allocated in the owner
 ;; arena returned by `compiler-load-dependency-catalog-owner-arena-ensure!`.
 ;; Exact stable-key matches reuse an existing mapping. A changed artifact for
-;; the same package root replaces it only after releasing the old mapping.
+;; the same package root replaces it after releasing the old mapping. A failed
+;; release is secondary cleanup: it never replaces the load's own diagnostic.
+;; The registry keeps the first such error and session release reports it once.
 (define (compiler-load-dependency-catalog-record-owned!
   [state : CompilerLoadSessionState]
   [entry : CompilerLoadDependencyCatalogEntry]) : i64
@@ -2314,7 +2334,21 @@
           slot
           (begin
             (match (compiler-load-dependency-catalog-entry-release-mapping! old)
-              [(or (Ok) (Err _)) unit])
+              [(Ok) unit]
+              [(Err message)
+                (when
+                  (=
+                    (string.string-length
+                      (& (array-ref registry.deferred-release-error 0)))
+                    0)
+                  (set!
+                    (array-ref registry.deferred-release-error 0)
+                    (in-arena
+                      (unsafe
+                        (arena.from-raw-handle
+                          (compiler-load-dependency-catalog-owner-arena-ensure!
+                            state)))
+                      (string.copy (& message)))))])
             (set! (array-ref items.slots slot) entry)
             (set!
               (array-ref registry.generation 0)
@@ -2365,12 +2399,18 @@
     [items : CompilerLoadDependencyCatalogList
       (owned_view.compiler-owned-array-element-shared-view registry.entries 0)]
     [owner : i64 (array-ref registry.owner-arena 0)]
-    [error : String (compiler-load-dependency-catalog-release-from! items 0 "")]
+    ;; Copy the deferred error out of the owner arena before destroying it.
+    [error : String
+      (compiler-load-dependency-catalog-release-from!
+        items
+        0
+        (string.copy (& (array-ref registry.deferred-release-error 0))))]
     (if (> owner 0)
       (unsafe
         (arena.tl_arena_destroy owner))
       unit)
     (set! (array-ref registry.owner-arena 0) 0)
+    (set! (array-ref registry.deferred-release-error 0) "")
     (set!
       (array-ref registry.entries 0)
       (compiler-load-dependency-catalog-empty-list))
@@ -6304,6 +6344,7 @@
       (ErrIoString (IoNotFound (string.copy path)))]))
 
 (defenum ResultCompilerLoadIncludeHistory
+  (:must-use)
   (Ok String)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -16380,11 +16421,13 @@
   (windows CompilerPkgLinkSet))
 
 (defenum ResultCompilerPkgLink
+  (:must-use)
   (Ok CompilerPkgLink)
   (Err String))
 
 ;: Internal: a parsed list of `link` field string values, or a diagnostic.
 (defenum ResultPkgStrVec
+  (:must-use)
   (Ok fs.FsStringVector)
   (Err String))
 
@@ -16553,6 +16596,7 @@
     [(Invocation) "explicit invocation option"]))
 
 (defenum ResultResolvedCompilerOrigin
+  (:must-use)
   (Ok ResolvedCompilerOrigin)
   (Err String))
 
@@ -16602,18 +16646,22 @@
       (pkg_profile.package-profile-release? (& right.profile)))))
 
 (defenum ResultCompilerPkgField
+  (:must-use)
   (Ok)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultCompilerPkgOverrides
+  (:must-use)
   (Ok CompilerPkgOverrides)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultCompilerPkgTarget
+  (:must-use)
   (Ok target_cfg.CompilerTargetCfg)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultCompilerPkgStringList
+  (:must-use)
   (Ok svec.Vec)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -16756,26 +16804,31 @@
 
 ;: Parse result: the manifest or a legacy string diagnostic.
 (defenum ResultCompilerPkgManifest
+  (:must-use)
   (Ok CompilerPkgManifest)
   (Err String))
 
 ;: Source-facing parse result: the manifest or a path/span-bearing diagnostic.
 (defenum ResultCompilerPkgManifestDiagnostic
+  (:must-use)
   (Ok CompilerPkgManifest)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 ;: Internal: a single extracted string field value, or a diagnostic.
 (defenum ResultPkgString
+  (:must-use)
   (Ok String)
   (Err String))
 
 ;: Internal: a parsed package kind, or a diagnostic.
 (defenum ResultCompilerPkgKind
+  (:must-use)
   (Ok CompilerPkgKind)
   (Err String))
 
 ;: Internal: parsed dependencies, or a diagnostic.
 (defenum ResultCompilerPkgDeps
+  (:must-use)
   (Ok CompilerPkgDeps)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -17459,6 +17512,7 @@
           (Ok (compiler-pkg-link-set-vec acc scope cat values)))))))
 
 (defenum ResultCompilerPkgSpannedLink
+  (:must-use)
   (Ok CompilerPkgLink)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -18507,6 +18561,7 @@
     (Ok out)))
 
 (defenum ResultCompilerPkgSettings
+  (:must-use)
   (Ok CompilerPkgSettings)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -19562,7 +19617,8 @@
 
 ;: The provider of a source no physical path names: a synthetic `<...>` path,
 ;: a `tli:` catalog name, or none. It is the provider of no other source, not
-;: even itself (#8733).
+;: even itself (#8733); the (:opaque) check keys such a source by its own
+;: source instead (`tc-opaque-provider-key`, #9293).
 (define (compiler-load-provider-unknown) : i64
   -1)
 

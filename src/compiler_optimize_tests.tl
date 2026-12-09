@@ -1826,7 +1826,7 @@
       (not (opt.opt-used-contains set dst))]
     [(BinOp dst op _ rhs ty)
       (and
-        (not (opt.opt-dce-binop-traps? (& op) (& rhs) (& ty)))
+        (not (opt.opt-dce-binop-traps? (& op) rhs ty))
         (not (opt.opt-used-contains set dst)))]
     [(VectorBinOp payload-box)
       (let
@@ -2222,7 +2222,7 @@
   [next : ir.CompilerIrFunction]) : ir.CompilerIrFunction
   (match (& next)
     [(Function _ _ _ _ blocks _ _)
-      (if (opt.opt-inline-structure-ok? (& blocks))
+      (if (opt.opt-inline-structure-ok? blocks)
         next
         (ir.clone-compiler-ir-function fallback))]))
 
@@ -3615,9 +3615,7 @@
     [(slice block & rest)
       (match block
         [(Block _ instrs)
-          (+
-            (opt-count-cpuid-instr-seq (& instrs))
-            (opt-count-cpuid-blocks rest))])]))
+          (+ (opt-count-cpuid-instr-seq instrs) (opt-count-cpuid-blocks rest))])]))
 
 (define (opt-count-xgetbv-blocks
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]) : i64
@@ -3626,9 +3624,7 @@
     [(slice block & rest)
       (match block
         [(Block _ instrs)
-          (+
-            (opt-count-xgetbv-instr-seq (& instrs))
-            (opt-count-xgetbv-blocks rest))])]))
+          (+ (opt-count-xgetbv-instr-seq instrs) (opt-count-xgetbv-blocks rest))])]))
 
 (define (opt-count-exact-instr-seq-from
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
@@ -3880,9 +3876,9 @@
   [line : i64]
   [col : i64]) : bool
   (match (ir.compiler-source-spans-lookup-instr
-    (& spans)
+    spans
     (ir.compiler-ir-symbol-typed-id function)
-    (& instr))
+    instr)
     [(Some span) (opt-source-span-line-col-ok? span line col)]
     [(No) false]))
 
@@ -3891,7 +3887,7 @@
   [function : i64]
   [instr : (& ir.CompilerIrInstr)]) : bool
   (match (ir.compiler-source-spans-lookup-instr
-    (& spans)
+    spans
     (ir.compiler-ir-symbol-typed-id function)
     instr)
     [(Some _) false]
@@ -3905,7 +3901,7 @@
   [line : i64]
   [col : i64]) : bool
   (match (ir.compiler-source-spans-lookup-instr-location
-    (& spans)
+    spans
     (ir.compiler-ir-symbol-typed-id function)
     (& instr))
     [(Some (ir.CompilerSourceLocation found-path-id span))
@@ -6118,7 +6114,7 @@
         (ir.compiler-ir-instr-seq-ref instrs index)
         kind
         arg)
-      (opt-agsplit-count-seq (& instrs) kind arg (+ index 1)))))
+      (opt-agsplit-count-seq instrs kind arg (+ index 1)))))
 
 (define (opt-agsplit-count-blocks
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
@@ -10813,7 +10809,7 @@
             1
             0)]
         [_ 0])
-      (opt-dce-late-instrs-count-mov-dst (& instrs) (+ pos 1) dst))))
+      (opt-dce-late-instrs-count-mov-dst instrs (+ pos 1) dst))))
 
 (define (opt-dce-late-blocks-count-mov-dst
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
@@ -10835,7 +10831,7 @@
       (match (ir.compiler-ir-instr-seq-borrow instrs pos)
         [(Branch _ _ _) 1]
         [_ 0])
-      (opt-dce-late-instrs-count-branches (& instrs) (+ pos 1)))))
+      (opt-dce-late-instrs-count-branches instrs (+ pos 1)))))
 
 (define (opt-dce-late-blocks-count-branches
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]) : i64
@@ -13315,7 +13311,7 @@
             [(U64) 1]
             [_ 0])]
         [_ 0])
-      (opt-range-merge-count-instrs (& instrs) (+ pos 1)))))
+      (opt-range-merge-count-instrs instrs (+ pos 1)))))
 
 ;; How many unsigned-typed comparisons the output holds.
 (define (opt-range-merge-count-unsigned
@@ -14583,10 +14579,10 @@
 (define (opt-phi-carried-run [blocks : (& blocks ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
   (opt.opt-bounds-dom-blocks-with-context
     (ast.ast-node-pool-reader-type-segment-bases)
-    (& (opt.opt-cfg-context-build-borrowed (& blocks)))
+    (& (opt.opt-cfg-context-build-borrowed blocks))
     (& (opt-phi-carried-params))
     12
-    (& blocks)))
+    blocks))
 
 (define (compiler-optimize-dom-cmp-phi-carried-self-test) : i64
   (let
@@ -14838,10 +14834,10 @@
 (define (opt-branch-fold-run [blocks : (& blocks ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
   (opt.opt-bounds-dom-blocks-with-context
     (ast.ast-node-pool-reader-type-segment-bases)
-    (& (opt.opt-cfg-context-build-borrowed (& blocks)))
+    (& (opt.opt-cfg-context-build-borrowed blocks))
     (& (opt-branch-fold-params))
     12
-    (& blocks)))
+    blocks))
 
 (define (opt-branch-fold-count-is?
   [blocks : (& blocks ir.CompilerIrBlockList)]
@@ -26507,7 +26503,7 @@
               caller-name
               line
               col)
-            (opt-inline-phi-span-ok-blocks? rest (& spans) caller-name line col))])]))
+            (opt-inline-phi-span-ok-blocks? rest spans caller-name line col))])]))
 
 ;; The span cases run at a chosen optimizer LEVEL. The negative direction used
 ;; to be supplied by a callee name the opt2 gate refused (`qs-partition`, when
@@ -28243,7 +28239,7 @@
       (opt-inline-private-memory-test-caller
         caller-name
         callee-name
-        (ast.clone-ast-type (& value-ty))))
+        (ast.clone-ast-type value-ty)))
     (&
       (ir.compiler-ir-function-seq-prepend
         (&
@@ -35213,8 +35209,8 @@
 (define (opt-ssa-fixed-handle-diamond-function [ty : (& ty ast.AstType)]) : ir.CompilerIrFunction
   (Function
     (opt-test-symbol "ssa_fixed_handle_diamond")
-    (opt-ssa-fixed-handle-params (ast.clone-ast-type (& ty)))
-    (ast.clone-ast-type (& ty))
+    (opt-ssa-fixed-handle-params (ast.clone-ast-type ty))
+    (ast.clone-ast-type ty)
     4
     (opt-ssa-fixed-handle-diamond-blocks (ast.clone-ast-type ty))
     Ordinary
@@ -35428,7 +35424,7 @@
   [func : (& func ir.CompilerIrFunction)]) : ir.CompilerIrRepresentationIndex
   (opt-ssa-representation-index-for-functions
     (ir.compiler-ir-function-seq-prepend
-      (& func)
+      func
       (& (ir.compiler-ir-function-seq-empty)))))
 
 (define (opt-ssa-representation-group-evidence-function [ty : ast.AstType]) : ir.CompilerIrFunction
@@ -36244,7 +36240,7 @@
   (let
     [successors : opt.OptLabelSet
       (let
-        [index (opt.opt-cfg-index-build (& blocks))]
+        [index (opt.opt-cfg-index-build blocks)]
         (opt.opt-cfg-index-successors index label))]
     (and
       (= (opt.opt-label-count successors) 2)
@@ -39853,7 +39849,7 @@
   (let
     [successors : opt.OptLabelSet
       (let
-        [index (opt.opt-cfg-index-build (& blocks))]
+        [index (opt.opt-cfg-index-build blocks)]
         (opt.opt-cfg-index-successors index label))]
     (and
       (= (opt.opt-label-count successors) 1)
@@ -40255,7 +40251,7 @@
   [label : i64]) : i64
   (opt.opt-label-count
     (let
-      [index (opt.opt-cfg-index-build (& blocks))]
+      [index (opt.opt-cfg-index-build blocks)]
       (opt.opt-cfg-index-successors index label))))
 
 (define (compiler-optimize-licm-unswitch-chain-self-test) : i64
@@ -46594,7 +46590,7 @@ exit:
             1
             0)]
         [_ 0])
-      (opt-pcd-test-calls-from (& instrs) (+ index 1) callee))))
+      (opt-pcd-test-calls-from instrs (+ index 1) callee))))
 
 (define (opt-pcd-test-calls
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
@@ -62095,7 +62091,7 @@ done:
         (& params)
         blocks))
     (opt.opt-value-sources-new)
-    (& call-memory)
+    call-memory
     (opt.opt-load-cse-state-with-caps-and-facts
       (profile_state.compiler-profile-state-metrics
         (profile_state.compiler-profile-state-new))
@@ -66489,14 +66485,14 @@ done:
 
 (define (opt-gc-test-functions1 [f : (& f ir.CompilerIrFunction)]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& f)
+    f
     (& (ir.compiler-ir-function-seq-empty))))
 
 (define (opt-gc-test-functions2
   [f : (& f ir.CompilerIrFunction)]
   [g : ir.CompilerIrFunction]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
-    (& f)
+    f
     (&
       (ir.compiler-ir-function-seq-prepend
         (& g)
@@ -76104,7 +76100,7 @@ return 0" true)
     [call-memory
       (opt.opt-call-memory-build
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& functions)
+        functions
         16)]
     (opt.opt-direct-call-clean-map functions call-memory 16)))
 
@@ -89620,7 +89616,7 @@ exit:
     [(Function _ _ _ frame blocks _ _)
       ;; A raw pass fixture is off-pipeline: it installs the set for the body it
       ;; hands the pass.
-      (opt.opt-function-addr-taken-install! frame (& blocks))
+      (opt.opt-function-addr-taken-install! frame blocks)
       (opt.opt-global-value-number-function-with-context
         type-segment-bases
         (& (opt.opt-cfg-context-build-borrowed blocks))
@@ -89643,7 +89639,7 @@ exit:
     [(Function _ _ _ frame blocks _ _)
       ;; A raw pass fixture is off-pipeline: it installs the set for the body it
       ;; hands the pass.
-      (opt.opt-function-addr-taken-install! frame (& blocks))
+      (opt.opt-function-addr-taken-install! frame blocks)
       (match (opt.opt-switch-form-function-pass
         (ir.clone-compiler-ir-function (& func)))
         [(Result next changed)
@@ -89707,8 +89703,8 @@ exit:
   (if (or (< from-slot 0) (>= from-slot graph.count))
     -1
     (-
-      (opt.opt-callgraph-row-end (& graph) from-slot)
-      (opt.opt-callgraph-row-start (& graph) from-slot))))
+      (opt.opt-callgraph-row-end graph from-slot)
+      (opt.opt-callgraph-row-start graph from-slot))))
 
 (define (opt-devirt-known-function-function [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
   (opt.opt-devirt-known-function-function! (& func))
@@ -89717,7 +89713,7 @@ exit:
 (define (opt-function-seq-find
   [functions : (& functions ir.CompilerIrFunctionSeq)]
   [name : String]) : opt.OptMaybeFunction
-  (opt.opt-function-seq-find-from (& functions) name))
+  (opt.opt-function-seq-find-from functions name))
 
 (define (opt-alias-mark-invalidated [facts : opt.OptAliasFacts] [var : i64]) : opt.OptAliasFacts
   (opt.opt-alias-bind facts var (Invalidated)))
@@ -89737,7 +89733,7 @@ exit:
 
 (define (opt-alias-facts-len [facts : (& facts opt.OptAliasFacts)]) : i64
   (match facts
-    [(Facts map) (opt_i64_i64_map.len (& map))]))
+    [(Facts map) (opt_i64_i64_map.len map)]))
 
 (define (opt-dead-store-instr-seq
   [type-segment-bases : i64]
@@ -91937,7 +91933,7 @@ return 4
       [(Function _ _ _ frame blocks _ _)
         ;; A raw pass fixture is off-pipeline: it installs the set for the body
         ;; it hands the pass.
-        (opt.opt-function-addr-taken-install! frame (& blocks))])
+        (opt.opt-function-addr-taken-install! frame blocks)])
     (match (opt.opt-switch-form-function-pass func)
       [(Result _ changed?) (test.assert-true changed? "switch boundary ran")]))
   ;; The public unroller can receive an unverified input independently of the

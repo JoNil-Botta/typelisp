@@ -424,7 +424,7 @@ path may be absent:
 | --- | --- |
 | `build`/`run` emission, archives, public `tli`/`tlci`, link, freshness; plain `doc` | normal |
 | `test`, `test --check`, `doc --test`, inline tests and doctests in `build`, `check` and `lint`, `lint` dead-code analysis, editor checks of files under `tests/` | normal and test-only |
-| entry checking in `check` and `test`; `lint` and editor checks of production sources | normal |
+| entry checking in `check` and `test`; `lint` of sources the entry reaches without `cfg test`; editor checks outside `tests/` | normal |
 
 Import a test-only dependency from test material under `cfg test`, for example
 `(cfg test (import test-kit.src.lib as kit))`. A production entry that imports

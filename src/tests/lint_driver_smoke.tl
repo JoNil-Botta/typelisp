@@ -1233,6 +1233,7 @@
           smoke-paths
           (lint_svec.new)
           (& (lint_driver.SelfhostLintCheckContext.FileContext))
+          (& (lint_svec.new))
           true
           (lint_driver.selfhost-lint-dead-decls-with-capacity 0)
           false
@@ -1255,6 +1256,7 @@
           smoke-paths
           (lint_svec.new)
           (& (lint_driver.SelfhostLintCheckContext.FileContext))
+          (& (lint_svec.new))
           false
           (lint_driver.selfhost-lint-dead-decls-with-capacity 0)
           false
@@ -1906,11 +1908,16 @@
       (lint-driver-smoke-check-counts
         "target/lint_one_check/main_and_test.tl"
         "(define (one) : i64 1)\n(define (main) : i64 (one))\n(test one-is-one (one))")]
+    [not-test : i64
+      (lint-driver-smoke-check-counts
+        "target/lint_one_check/not_test.tl"
+        "(define (one) : i64 1)\n(cfg (not test) (define (two) : i64 2))\n(test one-is-one (one))")]
     (cond
       [(!= plain 110) 231]
       [(!= inline-test 110) 232]
       [(!= cfg-test 111) 233]
       [(!= main-and-test 121) 234]
+      [(!= not-test 121) 235]
       [else 42])))
 
 ;; A source with inline tests is checked as `check` checks it: `main` in the
@@ -1951,6 +1958,70 @@
     (if (= count 3)
       42
       (+ 240 count))))
+
+;; Code `test` deselects is checked as production source even without `main`:
+;; its must-use discard is reported (#10835 review).
+(define (lint-driver-smoke-not-test-must-use-self-test) : i64
+  (let
+    [invocation : lint_driver.SelfhostLintInvocation
+      (lint_driver.selfhost-lint-default-invocation true)]
+    [source : String
+      "(defenum Outcome (:must-use) (Good) (Bad))
+(define (make) : Outcome (Good))
+(cfg (not test)
+  (define (prod) : i64
+    (make)
+    1))
+(define (one) : i64 1)\n(test one-is-one (let [_one : i64 (one)] unit))"]
+    [count : i64
+      (match (lint_driver.selfhost-lint-source-findings
+        "target/lint_one_check/not_test_must_use.tl"
+        source
+        (& (lint_svec.new))
+        (& (lint_driver.SelfhostLintCheckContext.FileContext))
+        (lint_driver.selfhost-lint-language-cfgs (& invocation))
+        (& invocation.policy)
+        0)
+        [(Ok findings)
+          (driver_tests.selfhost-lint-findings-rule-count
+            (& findings)
+            (lint_core.lint-rule-unused-must-use-value-id))]
+        [(Err _) -1])]
+    (lint_driver.selfhost-lint-reset-file-state!)
+    (if (= count 1)
+      42
+      (+ 250 count))))
+
+(define (lint-driver-smoke-dedup-finding [line : i64]) : lint_core.LintFinding
+  (lint_core.lint-finding-new
+    "make"
+    "unused must-use value"
+    (lint_core.lint-rule-unused-must-use-value-id)
+    0
+    (ast.ast-source-span line 1 line 5)
+    (lint_core.lint-fix-unproven)))
+
+;; Test-phase findings drop only what the production check reported; a site
+;; the test phase reports twice keeps both.
+(define (lint-driver-smoke-append-new-self-test) : i64
+  (let
+    [first : lint_core.LintFindings
+      (lint_core.lint-findings-add
+        (lint-driver-smoke-dedup-finding 1)
+        (lint_core.lint-findings-empty))]
+    [second : lint_core.LintFindings
+      (lint_core.lint-findings-add
+        (lint-driver-smoke-dedup-finding 2)
+        (lint_core.lint-findings-add
+          (lint-driver-smoke-dedup-finding 2)
+          (lint_core.lint-findings-add
+            (lint-driver-smoke-dedup-finding 1)
+            (lint_core.lint-findings-empty))))]
+    [merged : lint_core.LintFindings
+      (lint_driver.selfhost-lint-findings-append-new first second)]
+    (if (= merged.len 3)
+      42
+      (+ 260 merged.len))))
 
 (define (lint-driver-smoke-typed-intern-isolation-self-test) : i64
   (load.compiler-load-test-mkdir "target/lint_intern_isolation")
@@ -2642,6 +2713,9 @@
     [one-check-result : i64 (lint-driver-smoke-one-check-self-test)]
     [inline-must-use-result : i64
       (lint-driver-smoke-inline-test-must-use-self-test)]
+    [not-test-must-use-result : i64
+      (lint-driver-smoke-not-test-must-use-self-test)]
+    [append-new-result : i64 (lint-driver-smoke-append-new-self-test)]
     [unreachable-arm-result : i64
       (driver_tests.selfhost-lint-unreachable-match-arm-self-test)]
     [reborrow-result : i64 (lint-driver-smoke-reborrow-self-test)]
@@ -2673,6 +2747,8 @@
       [(!= intern-isolation-result 42) intern-isolation-result]
       [(!= one-check-result 42) one-check-result]
       [(!= inline-must-use-result 42) inline-must-use-result]
+      [(!= not-test-must-use-result 42) not-test-must-use-result]
+      [(!= append-new-result 42) append-new-result]
       [(!= unreachable-arm-result 42) (+ 900 unreachable-arm-result)]
       [(!= reborrow-result 42) reborrow-result]
       [else 42])))

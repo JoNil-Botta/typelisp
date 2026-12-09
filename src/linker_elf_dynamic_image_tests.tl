@@ -991,3 +991,36 @@
           ""
           "validator accepts the image"))]
     [(Err why) (test.assert-owned-string-eq why "" "link aligned copy PIE")]))
+
+;; An input `.sframe` table fails closed: the image has no .sframe or
+;; PT_GNU_SFRAME to carry it, and dropping it would lose unwind metadata.
+(test
+  dynamic-image-rejects-sframe-input
+  (let
+    [g : graph.Graph (graph.new)]
+    [text : i64 (section! (&mut g) ".text" input.code 32)]
+    [_frames : i64 (section! (&mut g) ".sframe" input.sframe 64)]
+    [_start : i64 (symbol! (&mut g) "_start" text 0 2)]
+    [names : (__tl_dyn-array String) (__tl_make-array "puts" "stdout")]
+    [rows : (__tl_dyn-array bind.Provider) (providers)]
+    (graph.resolve-winners! (&mut g))
+    (match (image.link!
+      (&mut g)
+      (&
+        (bind.Policy
+          (bind.Pie)
+          false
+          true
+          (bind.ExportReferenced)
+          (__tl_make-array String 0)))
+      (slice-view rows 0 2)
+      (& (selection (& names)))
+      (& (pie-plan))
+      "_start")
+      [(Ok _) (test.assert-true false "an .sframe input linked")]
+      [(Err why)
+        (test.assert-true
+          (string.contains
+            (& why)
+            "dynamic image: .sframe: SFrame is not written into a dynamic image")
+          why)])))

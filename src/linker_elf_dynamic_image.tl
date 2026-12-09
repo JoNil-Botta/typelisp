@@ -13,8 +13,8 @@
 ;; PT_INTERP or DT_NEEDED.
 ;;
 ;; Addresses equal file offsets from 0. The image carries no .eh_frame,
-;; PT_GNU_EH_FRAME or PT_TLS yet: inputs with unwind tables, TLS or
-;; TypeLisp's static tables are rejected, never dropped.
+;; PT_GNU_EH_FRAME, .sframe, PT_GNU_SFRAME or PT_TLS yet: inputs with unwind
+;; tables, SFrame, TLS or TypeLisp's static tables are rejected, never dropped.
 (import linker_static_graph as graph)
 (import linker_gc_core as gc)
 (import linker_elf_static_input as input)
@@ -665,7 +665,7 @@
     (let
       [p : layout.Plan
         (layout.Plan
-          (make-array layout.Range 11)
+          (make-array layout.Range 12)
           (make-array layout.Range 3)
           0
           0
@@ -1051,11 +1051,14 @@
   (graph.mark! g))
 
 ;; Inputs the dynamic image cannot carry yet fail closed rather than being
-;; dropped: unwind tables (.eh_frame), TLS and TypeLisp's static tables.
+;; dropped: unwind tables (.eh_frame), SFrame (.sframe), TLS and TypeLisp's
+;; static tables.
 (define (unsupported-reason [class : i64]) : String
   (cond
     [(= class input.unwind)
       "unwind tables are not written into a dynamic image yet (no .eh_frame or PT_GNU_EH_FRAME); compile with -fno-asynchronous-unwind-tables"]
+    [(= class input.sframe)
+      "SFrame is not written into a dynamic image yet (no .sframe or PT_GNU_SFRAME); compile with -fno-asynchronous-unwind-tables"]
     [(= class input.tbss)
       "TLS is not written into a dynamic image yet (no PT_TLS)"]
     [(or
@@ -1075,7 +1078,10 @@
         (and
           (> (string.string-length (& why)) 0)
           (> s.size 0)
-          (or (= s.class input.unwind) (graph.section-live? g s)))
+          (or
+            (= s.class input.unwind)
+            (= s.class input.sframe)
+            (graph.section-live? g s)))
         (return
           (Err
             (cat.str-cat "dynamic image: " (string.copy (& s.name)) ": " why))))))

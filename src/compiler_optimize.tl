@@ -137520,11 +137520,16 @@
       (let
         [succ : i64 (opt-label-ref successors 0)]
         (and
-          (or
-            (opt-label-contains body succ)
-            (= label header)
-            (= label latch)
-            (= label mark-block))
+          ;; `tl_region_reset` runs before `latch`'s terminator, so `latch`
+          ;; may only jump back to `header` (ending the iteration) or exit
+          ;; outside `body` — never branch to another block inside `body`
+          ;; that could still read storage freed by the reset.
+          (if (= label latch)
+            (or (= succ header) (not (opt-label-contains body succ)))
+            (or
+              (opt-label-contains body succ)
+              (= label header)
+              (= label mark-block)))
           (opt-scratch-successors-loop-safe?
             body
             label
@@ -137892,6 +137897,8 @@
   [params : (& ir.CompilerIrParamSeq)]
   [frame : i64]
   [blocks : (& blocks ir.CompilerIrBlockList)]
+  [defs : (&mut (__tl_dyn-array i64))]
+  [defs-ready? : (&mut bool)]
   [loop : (& OptNaturalLoop)]) : bool
   (match (opt-scratch-reset-loop-mark-block context loop)
     [(No) false]
@@ -137902,49 +137909,57 @@
         [body : OptLabelSet (opt-natural-loop-body loop)]
         [body-blocks : ir.CompilerIrBlockList
           (opt-natural-loop-current-body-blocks loop blocks)]
-        [quick : OptScratchScopeState
-          (opt-scratch-scope-scan-blocks
-            type-segment-bases
-            (opt-scratch-state-initial)
-            (ir.compiler-ir-block-list-view (& body-blocks)))]
-        (if (not (opt-scratch-state-candidate? (& quick)))
+        (if (not
+          (opt-scratch-loop-blocks-exits-safe?
+            (& context.index)
+            body
+            header
+            latch
+            mark-block
+            (ir.compiler-ir-block-list-view (& body-blocks))))
           false
           (let
-            [defs : (__tl_dyn-array i64)
-              (opt-scratch-count-function-defs params frame blocks)]
-            [state : OptScratchScopeState
-              (opt-scratch-loop-scan-fixpoint
+            [quick : OptScratchScopeState
+              (opt-scratch-scope-scan-blocks
                 type-segment-bases
-                (& defs)
-                (& body-blocks))]
-            (and
-              (opt-scratch-state-candidate? (& state))
-              (or
-                (= header latch)
-                (=
-                  (opt-scratch-block-alloc-count
-                    type-segment-bases
-                    blocks
-                    header)
-                  0))
-              (not (opt-scratch-loop-live-out? (& state) body blocks))
-              (not
-                (opt-scratch-state-loop-carried-candidate?
-                  (& state)
-                  (& body-blocks)))
-              (not
-                (opt-scratch-loop-header-live-in-derived?
-                  (& context.index)
-                  (& state)
-                  header
-                  (& body-blocks)))
-              (opt-scratch-loop-blocks-exits-safe?
-                (& context.index)
-                body
-                header
-                latch
-                mark-block
-                (ir.compiler-ir-block-list-view (& body-blocks)))))))]))
+                (opt-scratch-state-initial)
+                (ir.compiler-ir-block-list-view (& body-blocks)))]
+            (if (not (opt-scratch-state-candidate? (& quick)))
+              false
+              (begin
+                (when
+                  (not (deref defs-ready?))
+                  (set!
+                    (deref defs)
+                    (opt-scratch-count-function-defs params frame blocks))
+                  (set! (deref defs-ready?) true))
+                (let
+                  [state : OptScratchScopeState
+                    (opt-scratch-loop-scan-fixpoint
+                      type-segment-bases
+                      defs
+                      (& body-blocks))]
+                  (and
+                    (opt-scratch-state-candidate? (& state))
+                    (or
+                      (= header latch)
+                      (=
+                        (opt-scratch-block-alloc-count
+                          type-segment-bases
+                          blocks
+                          header)
+                        0))
+                    (not (opt-scratch-loop-live-out? (& state) body blocks))
+                    (not
+                      (opt-scratch-state-loop-carried-candidate?
+                        (& state)
+                        (& body-blocks)))
+                    (not
+                      (opt-scratch-loop-header-live-in-derived?
+                        (& context.index)
+                        (& state)
+                        header
+                        (& body-blocks))))))))))]))
 
 (define (opt-scratch-reset-mark-instr [mark-var : i64]) : ir.CompilerIrInstr
   (cbi.compiler-builtin-refresh!)
@@ -138023,24 +138038,27 @@
   [blocks : ir.CompilerIrBlockList]
   [frame : i64]
   [loops : (& loops (Slice OptNaturalLoop))]) : OptScratchResetApplyResult
-  (match loops
-    [(slice) (Result blocks frame false)]
-    [(slice loop & rest)
-      (if (opt-scratch-loop-eligible?
-        type-segment-bases
-        context
-        params
-        frame
-        (& blocks)
-        loop)
-        (opt-scratch-reset-apply-loop context blocks frame loop)
-        (opt-scratch-reset-apply-loops
+  (let
+    [defs : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [defs-ready? : bool false]
+    (for [index (iterator.range 0 (length loops))]
+      (when
+        (opt-scratch-loop-eligible?
           type-segment-bases
           context
           params
-          blocks
           frame
-          rest))]))
+          (& blocks)
+          (&mut defs)
+          (&mut defs-ready?)
+          (& (array-ref loops index)))
+        (return
+          (opt-scratch-reset-apply-loop
+            context
+            blocks
+            frame
+            (& (array-ref loops index))))))
+    (Result blocks frame false)))
 
 (define (opt-scratch-reset-function-with-context-result
   [type-segment-bases : i64]

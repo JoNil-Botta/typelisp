@@ -61697,6 +61697,32 @@ done:
     (irt.block "exit:
            return 0")))
 
+;; Nested-loop latch whose terminator branches into `body \ {header}`:
+;; `inner_hdr` is the sole latch of `outer_hdr`, so a reset placed before
+;; `inner_hdr`'s branch would free `%1` immediately before `inner_body` reads it.
+(define (opt-scratch-reset-nested-latch-in-body-blocks) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks
+    (irt.block "entry:
+           jump preheader")
+    (irt.block "preheader:
+           jump outer_hdr")
+    (irt.block "outer_hdr:
+           branch true, outer_body, exit")
+    (ir.CompilerIrBlock.Block
+      (ir.compiler-ir-label "outer_body")
+      (opt-test-instrs
+        (Call 1 cbi.compiler-builtin-id-tl-alloc (One (I64 8)) (U64))
+        (irt.instr "store_ptr %1, 41 : i64")
+        (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "inner_hdr"))))
+    (irt.block "inner_hdr:
+           branch true, inner_body, outer_hdr")
+    (irt.block
+      "inner_body:
+           %5 = load %1 : i64
+           jump inner_hdr")
+    (irt.block "exit:
+           return 0")))
+
 ;; A self loop whose exit reads its candidate: the reset would free it first.
 (define (opt-scratch-reset-self-loop-blocks [exit : ir.CompilerIrInstrSeq]) : ir.CompilerIrBlockList
   (ir.compiler-ir-blocks
@@ -61866,6 +61892,12 @@ done:
     [reset-non-ssa-killed-ok : ir.CompilerIrFunction
       (opt-scratch-reset-unchecked-rewrite
         (opt-scratch-reset-non-ssa-killed-before-use-blocks))]
+    [reset-nested-latch-in-body : ir.CompilerIrFunction
+      (opt-scratch-reset-rewrite
+        (opt-scratch-reset-nested-latch-in-body-blocks))]
+    [reset-nested-latch-in-body-unchecked : ir.CompilerIrFunction
+      (opt-scratch-reset-unchecked-rewrite
+        (opt-scratch-reset-nested-latch-in-body-blocks))]
     [reset-live-out : ir.CompilerIrFunction
       (opt-scratch-reset-rewrite
         (opt-scratch-reset-self-loop-blocks
@@ -61995,6 +62027,10 @@ done:
         28]
       [(not (opt-scratch-reset-not-emitted? reset-non-ssa-multidef-store)) 29]
       [(not (opt-scratch-reset-emitted? (& reset-non-ssa-killed-ok))) 30]
+      [(not (opt-scratch-reset-not-emitted? reset-nested-latch-in-body)) 31]
+      [(not
+          (opt-scratch-reset-not-emitted? reset-nested-latch-in-body-unchecked))
+        32]
       [else 42])))
 
 ;; --- identical function merging self-test ----------------------------------

@@ -4,3 +4,4 @@
 
 c264_11149_reassigned_tuple_loop_box_ok|run-exit|tests/safety/c264_11149_reassigned_tuple_loop_box_ok.tl|115|-
 c264_11149_branch_tuple_loop_box_ok|run-exit|tests/safety/c264_11149_branch_tuple_loop_box_ok.tl|2|-
+c264_11149_nested_latch_loop_box_ok|run-exit|tests/safety/c264_11149_nested_latch_loop_box_ok.tl|175|-

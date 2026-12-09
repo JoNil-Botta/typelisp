@@ -25,7 +25,6 @@
 ;; intact.
 (import stdlib.arena)
 (cfg compile-profile (import stdlib.profile))
-(cfg compile-profile (import compiler_profile_state as profile_state))
 (import stdlib.clone as clone_gen)
 (import stdlib.iterator)
 (import compiler_owned_view as owned_view)
@@ -1284,8 +1283,9 @@
         (driver.compiler-driver-package-runtime-release-entry! scope))
       result)))
 
+;; The row keeps the lifetime schema but prints `-` for peak_delta: each line's
+;; peak is measured by its nested source-tool job, not the REPL's (#11220).
 (defmacro (repl-with-source-scratch
-  [_profile : Expr]
   [_owner : Expr]
   [_lifetime : Expr]
   [body : Expr]) : Expr
@@ -1293,22 +1293,22 @@
     compile-profile
     `(with-scratch
       (let
-        [profile-owner : profile_state.CompilerProfileState ,_profile]
         [start-total : i64 (profile.alloc-total)]
-        [start-peak : i64
-          (profile_state.compiler-profile-state-peak-current profile-owner)]
         [result ,body]
+        [cumulative-alloc : i64 (- (profile.alloc-total) start-total)]
+        [retained-live : i64
+          (driver.compiler-driver-profile-arena-bytes (arena.tl_arena_current))]
         (io.print-error
-          (driver.compiler-driver-profile-lifetime-line
-            "repl-source-release"
+          (str_cat.str-cat
+            "compile-profile-lifetime|repl-source-release|"
             ,_owner
+            "|"
             ,_lifetime
-            (- (profile.alloc-total) start-total)
-            (driver.compiler-driver-profile-arena-bytes
-              (arena.tl_arena_current))
-            (-
-              (profile_state.compiler-profile-state-peak-current profile-owner)
-              start-peak)))
+            "|"
+            (string.int->string cumulative-alloc)
+            "|"
+            (string.int->string retained-live)
+            "|-\n"))
         result))
     `(with-scratch ,body)))
 
@@ -1319,7 +1319,6 @@
   [session-source : (& str)])
   (:cold) : ReplLineResult
   (repl-with-source-scratch
-    (driver.compiler-driver-state-profile (& scope.state))
     "repl-pending"
     "command"
     (let
@@ -1346,7 +1345,6 @@
   [chunks : (& svec.Vec)])
   (:cold) : ReplLineResult
   (repl-with-source-scratch
-    (driver.compiler-driver-state-profile (& scope.state))
     "repl-accepted-view"
     "until-commit"
     (let
@@ -1388,7 +1386,6 @@
         (tc.tc-serial-job-state-set!
           (driver.compiler-driver-state-typecheck (& scope.state)))
         (repl-with-source-scratch
-          (driver.compiler-driver-state-profile (& scope.state))
           "repl-accepted-chunks"
           "session"
           (unsafe

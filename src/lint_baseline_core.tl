@@ -315,6 +315,7 @@
   (failed bool))
 
 (defenum Result
+  (:must-use)
   (Ok Outcome)
   (Err String))
 

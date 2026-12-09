@@ -26,7 +26,7 @@
 (include-str bad-encrypted-seed "stdlib/tests/fixtures/openssh-private-key/encrypted-seed-mismatch.txt")
 (include-str bad-seed "stdlib/tests/fixtures/openssh-private-key/seed-mismatch.txt")
 (include-str bad-public "stdlib/tests/fixtures/openssh-private-key/public-mismatch.txt")
-(include-str rsa "stdlib/tests/fixtures/openssh-private-key/rsa.txt")
+(include-str rsa1024 "stdlib/tests/fixtures/openssh-private-key/rsa.txt")
 
 (define prompts : i64
   0)
@@ -185,6 +185,9 @@
       (&mut control)
       (&mut attempts))
       [(Rejected _) (io.panic "fixture unlock failed")]
+      [(UnlockedRsa other)
+        (private_key.close-rsa-key other)
+        (io.panic "Ed25519 fixture unlocked as RSA")]
       [(Unlocked key)
         (with
           ([owned key private_key.close-key])
@@ -234,6 +237,9 @@
       (&mut control)
       (&mut attempts))
       [(Rejected _) (io.panic "fixture unlock failed")]
+      [(UnlockedRsa other)
+        (private_key.close-rsa-key other)
+        (io.panic "Ed25519 fixture unlocked as RSA")]
       [(Unlocked key)
         (with
           ([owned key private_key.close-key])
@@ -266,6 +272,9 @@
     [(Unlocked key)
       (private_key.close-key key)
       (io.panic "invalid fixture published a signer")]
+    [(UnlockedRsa key)
+      (private_key.close-rsa-key key)
+      (io.panic "invalid fixture published an RSA signer")]
     [(Rejected actual)
       (let
         [actual-label (credentials.failure-label actual)]
@@ -353,7 +362,7 @@
     (reject (& bad-seed) correct Corrupt 4096 deadline 0)
     (reject (& bad-public) correct Corrupt 4096 deadline 0)
     (reject (& bad-cipher) correct Unsupported 4096 deadline 0)
-    (reject (& rsa) correct Unsupported 4096 deadline 0)
+    (reject (& rsa1024) correct Unsupported 4096 deadline 0)
     (reject (& bad-rounds) correct ResourceLimit 4096 deadline 0)
     (reject (& encrypted) correct ResourceLimit 1000 deadline 0)
     (reject (& encrypted) correct Deadline 4096 -1 0)

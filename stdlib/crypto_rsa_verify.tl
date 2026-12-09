@@ -16,6 +16,7 @@
 ;: Stable verification outcomes. Encoding failures deliberately share one
 ;: non-secret category; callers must not infer partial acceptance from it.
 (defenum RsaVerifyResult
+  (:must-use)
   (RsaVerifyOk)
   (RsaVerifyInvalidSignature)
   (RsaVerifyCoreFailure rsa.RsaCoreError)
@@ -24,6 +25,7 @@
 
 ;: Internal bounded MGF1 result.
 (defenum RsaMgf1Result
+  (:must-use)
   (RsaMgf1Ok byte_buf.ByteBuf)
   (RsaMgf1InvalidLength i64)
   (RsaMgf1HashFailure sha.Sha256Error))

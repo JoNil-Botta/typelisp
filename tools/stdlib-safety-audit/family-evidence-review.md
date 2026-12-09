@@ -138,4 +138,12 @@ The original staged JSON fixture still reports E0502 on Linux at opt0 and
 opt2 with a freshly built compiler and sysroot. With `--no-prebuilt-stdlib`,
 both builds return 42. The default and forced-source Windows cross-builds
 both produce PE executables at each optimization level. The four JSON vector
-place macro rows remain blocked under #10494.
+place macro rows were blocked under #10494 at that point.
+
+#10494 has since closed: `97116bc23` pins
+`tests/integration/c221_prebuilt_json_vector_push.tl` on the default and
+staged prebuilt routes. That fixture checks only that a Json `push!` compiles
+and that the length then reads 1. It gives no positive or adversarial witness
+for any risk of these four owners, and no fixture exercises the Json or
+JsonMember `set!`. The four rows remain blocked, now under #7466, with their
+contracts and generated identities unchanged.

@@ -281,6 +281,14 @@
   (symbol-revision csym.CompilerSymbolMapRevision)
   (field-revision csym.CompilerSymbolMapRevision))
 
+;; A source operand's inferred type (`tc-checked-expr-type-fact-record!`).
+(defstruct TcCheckedExprTypeFact
+  ;; tc-checked-expr-type-fact-key-of; zero marks an empty slot.
+  (key i64)
+  (result ast.AstType)
+  ;; tc-checked-expr-type-fact-conflicted and -lifetime-free bits.
+  (flags i64))
+
 (defstruct TcCheckedLetBindingFactStateData
   (enabled bool)
   (complete-required bool)
@@ -303,6 +311,13 @@
   (nominal-fact-arena i64)
   (nominal-session-owner i64)
   (nominal-generation i64)
+  (expr-type-facts (__tl_dyn-array TcCheckedExprTypeFact))
+  (expr-type-fact-count i64)
+  (expr-type-fact-arena i64)
+  ;; The facts' AstType payloads, kept across rehashes of the slot table.
+  (expr-type-payload-arena i64)
+  (expr-type-pool-cell i64)
+  (expr-type-expr-limit i64)
   ;; Facts can contain aggregate AstType payloads. Keep the whole generation in
   ;; a separately resettable arena rather than leaking boxes into the job arena.
   (payload-arena i64)
@@ -902,6 +917,12 @@
         0
         0
         -1
+        (__tl_make-array TcCheckedExprTypeFact 0)
+        0
+        0
+        0
+        0
+        0
         0
         0
         (arena.tl_arena_current)))
@@ -2760,7 +2781,10 @@
               (__tl_make-array TcCheckedBinaryFact 0))
             (set!
               (deref data).nominal-facts
-              (__tl_make-array TcCheckedNominalFact 0)))
+              (__tl_make-array TcCheckedNominalFact 0))
+            (set!
+              (deref data).expr-type-facts
+              (__tl_make-array TcCheckedExprTypeFact 0)))
           (set! (deref data).binary-pool-cell 0)
           (set! (deref data).binary-fact-count 0)
           (when
@@ -2775,6 +2799,17 @@
             (arena.tl_arena_destroy (deref data).nominal-fact-arena)
             (set! (deref data).nominal-fact-arena 0))
           (set! (deref data).nominal-generation -1)
+          (set! (deref data).expr-type-fact-count 0)
+          (set! (deref data).expr-type-pool-cell 0)
+          (set! (deref data).expr-type-expr-limit 0)
+          (when
+            (!= (deref data).expr-type-fact-arena 0)
+            (arena.tl_arena_destroy (deref data).expr-type-fact-arena)
+            (set! (deref data).expr-type-fact-arena 0))
+          (when
+            (!= (deref data).expr-type-payload-arena 0)
+            (arena.tl_arena_destroy (deref data).expr-type-payload-arena)
+            (set! (deref data).expr-type-payload-arena 0))
           (set! (deref data).enabled false)
           (set! (deref data).complete-required false)
           (set! (deref data).recording false)
@@ -2896,6 +2931,12 @@
                 data.nominal-fact-arena
                 data.nominal-session-owner
                 data.nominal-generation
+                data.expr-type-facts
+                data.expr-type-fact-count
+                data.expr-type-fact-arena
+                data.expr-type-payload-arena
+                data.expr-type-pool-cell
+                data.expr-type-expr-limit
                 fresh
                 data.return-arena
                 data.owner-arena)))]
@@ -3582,7 +3623,10 @@
   ;; The serial of the selected body lease whose typing is inside a `let`
   ;; lambda initializer that was typed beforehand, or 0
   ;; (`tc-infer-selected-let-init-at`).
-  (let-lambda-pretyped-lease u64))
+  (let-lambda-pretyped-lease u64)
+  ;; Active during post-typecheck SPMD classification passes that re-query
+  ;; already-validated subexpressions without outer expected types.
+  (spmd-classifying? bool))
 
 ;; Serialized identity allocation, not a registry of bodies or payloads.
 ;; Structural interner owners use a packed-key range and cannot supply this
@@ -5370,22 +5414,33 @@
         ;; its arm's type, a literal adopting its annotation), which is an
         ;; adjustment rather than the expression's type. Record only
         ;; unadjusted results, as the legacy expected-type path does.
-        [intrinsic? : bool
-          (match (& ,expected)
-            [(ast.AstMaybeType.No) true]
-            [(ast.AstMaybeType.Some _) false])]
+        [fact-state : i64
+          (if (> tc-checked-expr-type-fact-recording-jobs 0)
+            (tc-checked-expr-type-fact-want-state ,ctx ,expr-id (& ,expected))
+            (match (& ,expected)
+              [(ast.AstMaybeType.No) 1]
+              [(ast.AstMaybeType.Some _) 0]))]
         (when ,observed? (tc-semantic-observe-enter! ,ctx ,env ,expr-id))
         (match ,body
           [(TcSelectedResult.Ok ty occurrence next)
             (when
-              intrinsic?
-              (tc-expr-id-record-type!
-                ,ctx
-                ,expr-id
-                ty
-                (match (& next)
-                  [(TcSelectedSink.Query) true]
-                  [_ false])))
+              (!= fact-state 0)
+              (when
+                (!= (bit-and fact-state 1) 0)
+                (tc-expr-id-record-type!
+                  ,ctx
+                  ,expr-id
+                  ty
+                  (match (& next)
+                    [(TcSelectedSink.Query) true]
+                    [_ false])))
+              (when
+                (>= fact-state 2)
+                (tc-checked-expr-type-fact-record!
+                  ,ctx
+                  ,expr-id
+                  fact-state
+                  (& ty))))
             (when
               ,observed?
               (tc-semantic-observe-expression!
@@ -5603,7 +5658,24 @@
   [literal : ast.AstLiteral]
   [expected : ast.AstMaybeType]) : ResultTcType
   (match expected
-    [(ast.AstMaybeType.No) (tc-literal-type-checked literal)]
+    [(ast.AstMaybeType.No)
+      (match literal
+        [(ast.AstLiteral.Int value text)
+          (if (or
+            (tc-post-typecheck-literal-query? (tc-context-body-state ctx))
+            (tc-integer-literal-fits-i32? value (& text)))
+            (ResultTcType.Ok (ast.AstType.I32))
+            (ResultTcType.Err
+              (tc-integer-literal-range-message
+                ctx
+                value
+                text
+                (ast.AstType.I32))))]
+        [(ast.AstLiteral.Float text) (tc-float-literal-f64-type text)]
+        [(ast.AstLiteral.Bool _) (ResultTcType.Ok (ast.AstType.Bool))]
+        [(ast.AstLiteral.Char _) (ResultTcType.Ok (ast.AstType.Char))]
+        [(ast.AstLiteral.String _) (ResultTcType.Ok (ast.AstType.String))]
+        [(ast.AstLiteral.Unit) (ResultTcType.Ok (ast.AstType.Unit))])]
     [(ast.AstMaybeType.Some want)
       (match (tc-global-shared-view literal)
         [(ast.AstLiteral.Int value text)
@@ -5793,6 +5865,16 @@
             ,source
             (TcSelectedSink.Capture store lease bindings))])]))
 
+;; Nesting depth of expression typecheck recursion (#10991). Macro expansions
+;; constructed in CTFE bypass the parser's depth limit, so bound
+;; `tc-infer-selected-inner` with enough headroom above the 4096-level parser
+;; and ownership limits to avoid overflowing the main stack.
+(define tc-expr-typecheck-depth : i64
+  0)
+
+(define (tc-expr-typecheck-depth-limit) : i64
+  4608)
+
 (define (tc-infer-selected-inner
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -5808,7 +5890,7 @@
     lease
     intern
     bind)
-  (match (tc-global-shared-view expr)
+  (match (& expr)
     [(Spanned inner-id at)
       (tc-infer-spanned-operand
         ctx
@@ -5821,6 +5903,50 @@
         syntax
         source
         sink)]
+    [_
+      (if (>= tc-expr-typecheck-depth (tc-expr-typecheck-depth-limit))
+        (TcSelectedResult.Err
+          (tc-kind-message
+            (cdiag.CompilerTypecheckKind.ComptimeConstraint)
+            "typecheck: expression nesting exceeds the limit of 4608 levels")
+          sink)
+        (let
+          [saved-depth : i64 tc-expr-typecheck-depth]
+          (set! tc-expr-typecheck-depth (+ saved-depth 1))
+          (let
+            [result
+              (tc-infer-selected-inner-body
+                ctx
+                env
+                expr
+                syntax
+                expected
+                source
+                span
+                allow-mut-by-value-borrow
+                ordinary?
+                sink)]
+            (set! tc-expr-typecheck-depth saved-depth)
+            result)))]))
+
+(define (tc-infer-selected-inner-body
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [expr : ast.AstExpr]
+  [syntax : typed.TypedSyntax]
+  [expected : ast.AstMaybeType]
+  [source : ownership.OwnershipSource]
+  [span : (& span TcMaybeAstSourceSpan)]
+  [allow-mut-by-value-borrow : bool]
+  [ordinary? : bool]
+  [sink : (TcSelectedSink store lease intern bind)]) : (TcSelectedResult
+    store
+    lease
+    intern
+    bind)
+  (match (tc-global-shared-view expr)
+    [(Spanned _ _)
+      (TcSelectedResult.Err (tc-selected-error typed.TypedError.Shape) sink)]
     [(ast.AstExpr.Literal literal)
       (match sink
         [(TcSelectedSink.Query)
@@ -6238,7 +6364,7 @@
         (tc-box-type ctx env inner expected)
         109
         (tc-selected-ids1 inner)
-        (tc-selected-ids1 2))]
+        (tc-selected-ids1 7))]
     [(ast.AstExpr.BoxSet box-id value-id)
       (tc-infer-selected-typed-form
         ctx
@@ -6818,8 +6944,7 @@
             [_
               (if (tc-selected-call-type-ok? ctx (& ty))
                 (tc-selected-publish-nullary-variant ty syntax source sink)
-                (tc-selected-unrepresented (ResultTcType.Ok ty) sink))])])]
-    [_ (TcSelectedResult.Err "typecheck: unsupported expression" sink)]))
+                (tc-selected-unrepresented (ResultTcType.Ok ty) sink))])])]))
 
 ;; --- Unsafe blocks and macro expansions (#8449) ------------------------------
 ;; Most operands already have their own ID policy. A span-sensitive node
@@ -7222,6 +7347,50 @@
         sink)]
     [(TcSelectedChildren.No) (tc-selected-unrepresented result sink)]))
 
+;; An integer literal cast source may span i64::MIN..=u64::MAX without
+;; triggering the unsuffixed i32 default, while literals outside that range
+;; are rejected at the literal's span (#10912).
+(define (tc-cast-integer-literal-type [value : i64] [text : String]) : ast.AstType
+  (cond
+    [(= (string.string-length text) 0)
+      (if (and (>= value -2147483648) (<= value 2147483647))
+        (ast.AstType.I32)
+        (ast.AstType.I64))]
+    [(ast.ast-int-literal-negative? text)
+      (if (ast.ast-int-literal-magnitude-fits-limit?
+        text
+        "2147483648"
+        "80000000"
+        "10000000000000000000000000000000")
+        (ast.AstType.I32)
+        (ast.AstType.I64))]
+    [(ast.ast-int-literal-magnitude-fits-limit?
+        text
+        "2147483647"
+        "7fffffff"
+        "1111111111111111111111111111111")
+      (ast.AstType.I32)]
+    [(ast.ast-int-literal-magnitude-fits-limit?
+        text
+        "9223372036854775807"
+        "7fffffffffffffff"
+        "111111111111111111111111111111111111111111111111111111111111111")
+      (ast.AstType.I64)]
+    [else (ast.AstType.U64)]))
+
+(define (tc-cast-integer-literal-expected [ctx : TcContext] [inner-id : i64]) : ast.AstMaybeType
+  (let
+    [inner : ast.AstExpr (tc-context-expr-get ctx inner-id)]
+    (match (ast.ast-expr-unspan-with-segment-bases
+      (tc-context-expr-bases ctx)
+      (& inner))
+      [(Literal lit)
+        (match lit
+          [(Int value text)
+            (ast.AstMaybeType.Some (tc-cast-integer-literal-type value text))]
+          [_ ast.AstMaybeType.No])]
+      [_ ast.AstMaybeType.No])))
+
 (define (tc-infer-selected-cast
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -7239,7 +7408,7 @@
     env
     (& syntax)
     inner-id
-    ast.AstMaybeType.No
+    (tc-cast-integer-literal-expected ctx inner-id)
     (tc-global-shared-view source)
     sink)
     [(TcSelectedResult.Err message next) (TcSelectedResult.Err message next)]
@@ -7674,7 +7843,7 @@
       ctx
       env
       (array-ref indices index)
-      ast.AstMaybeType.No
+      (ast.AstMaybeType.Some ast.AstType.I64)
       (tc-ownership-source-copy (& source))
       sink)
       [(TcSelectedResult.Err message next) (TcSelectedResult.Err message next)]
@@ -16201,12 +16370,12 @@
               (tc-context-expr-get ctx leaf)
               (tc-context-expr-get ctx subleaf))
             (tc-selected-cpuid-form-code (& expr))
-            (Two leaf subleaf 2 2))]
+            (Two leaf subleaf 3 3))]
         [(Xgetbv index)
           (TcIntrinsic
             (tc-xgetbv-type ctx env (tc-context-expr-get ctx index))
             134
-            (One index 2))]
+            (One index 3))]
         [(Syscall args)
           (TcIntrinsic
             (tc-syscall-type ctx env args)
@@ -16249,7 +16418,7 @@
                         (TcSelectedFormPlan
                           code
                           (tc-selected-list-ids args)
-                          (tc-selected-modes args.len 2))]
+                          (tc-selected-modes args.len 3))]
                       [(Quasiquote template)
                         (let
                           [ids
@@ -16359,13 +16528,16 @@
           [(ResultTcArrayReceiver.Ok (TcArrayReceiver _ elem))
             (ast.AstMaybeType.Some elem)]
           [(ResultTcArrayReceiver.Err _) ast.AstMaybeType.No])]
-      ;; An element of an array literal: the literal's element type.
+      ;; An element of an array literal or box constructor: the constructed
+      ;; container's element type without projecting the container's region.
       [(= mode 7)
         (match (tc-type-strip-region (tc-resolve-type-ref ctx (& container)))
           [(ast.AstType.Array elem _)
             (ast.AstMaybeType.Some (ast.ty-node-get elem))]
           [(ast.AstType.DynArray elem)
             (ast.AstMaybeType.Some (ast.ty-node-get elem))]
+          [(ast.AstType.Box inner)
+            (ast.AstMaybeType.Some (ast.ty-node-get inner))]
           [_ ast.AstMaybeType.No])]
       ;; A value stored through a box (or a reborrowed mutable referent).
       [(= mode 6)
@@ -17886,7 +18058,11 @@
           (cond
             [(and (= arm 8) (> index 0))
               (ast.AstMaybeType.Some (ast.clone-ast-type (& carried)))]
-            [(or (= arm 13) (and (>= arm 24) (<= arm 28)))
+            [(or
+                (= arm 13)
+                (= arm 32)
+                (and (>= arm 24) (<= arm 28))
+                (and (> index 0) (or (= arm 3) (= arm 4) (= arm 6) (= arm 7))))
               (ast.AstMaybeType.Some ast.AstType.I64)]
             [else ast.AstMaybeType.No])]
         (match (match (& children)
@@ -23208,82 +23384,7 @@
     lease
     intern
     bind)
-  (match expr
-    [(ast.AstExpr.Var name)
-      (if (not (tc-source-dotted-name? ctx name))
-        (let
-          [binding : ResultTcBinding
-            (tc-var-binding-after-local-field-check-mode
-              ctx
-              env
-              name
-              (tc-hygiene-name-text-id-for-session
-                (tc-context-structural-session ctx)
-                name)
-              false)]
-          ;; A module value is a permanent static place of its own.
-          [global : i64
-            (match (& binding)
-              [(ResultTcBinding.Ok _ _ origin)
-                (match origin
-                  [(TcBindingOrigin.Unrepresented)
-                    (tc-selected-global-index ctx env name)]
-                  [_ -1])]
-              [_ -1])]
-          (if (< global 0)
-            (tc-selected-place-root env binding sink)
-            (tc-selected-global-place-of
-              ctx
-              (&
-                (match binding
-                  [(ResultTcBinding.Ok type _ _) type]
-                  [_ ast.AstType.Unit]))
-              global
-              name
-              (& source)
-              sink)))
-        (match (tc-selected-dotted-field
-          ctx
-          env
-          (typed.TypedSyntax.Source id)
-          name)
-          [(TcSelectedDotted.Field rewritten)
-            (tc-infer-selected-place-node ctx env id rewritten source sink)]
-          [(TcSelectedDotted.Err message)
-            (TcSelectedPlaceResult.Err message sink)]
-          ;; A module-qualified name of a module value is its static place.
-          [(TcSelectedDotted.No)
-            (let
-              [global : i64 (tc-selected-global-index ctx env name)]
-              (if (< global 0)
-                (tc-selected-place-unrepresented (tc-expr-id ctx env id) sink)
-                (match (tc-expr-id ctx env id)
-                  [(ResultTcType.Err message)
-                    (TcSelectedPlaceResult.Err message sink)]
-                  [(ResultTcType.Ok type)
-                    (tc-selected-global-place-of
-                      ctx
-                      (& type)
-                      global
-                      name
-                      (& source)
-                      sink)])))]))]
-    ;; An expansion or an annotation is transparent to the place it forms.
-    [(ast.AstExpr.MacroExpansion expanded _ macro-name-id)
-      (match (tc-macro-unsafe-enter-expansion! ctx env macro-name-id)
-        [(TcMacroUnsafeEnterResult inner-env unsafe-save)
-          (let
-            [result
-              (tc-infer-selected-place-id
-                ctx
-                inner-env
-                expanded
-                (& source)
-                sink)]
-            (tc-macro-unsafe-leave! ctx unsafe-save)
-            result)])]
-    [(ast.AstExpr.Ann inner _)
-      (tc-infer-selected-place-id ctx env inner (& source) sink)]
+  (match (& expr)
     [(ast.AstExpr.Spanned inner span)
       (match (tc-infer-selected-place-id
         ctx
@@ -23307,36 +23408,164 @@
               span
               message)
             next)])]
-    [(ast.AstExpr.TupleRef receiver index)
-      (tc-selected-place-tuple
-        ctx
-        index
-        (& source)
-        (tc-infer-selected-receiver-place ctx env receiver (& source) sink))]
-    [(ast.AstExpr.StructGet receiver field)
-      (tc-selected-place-field
-        ctx
-        env
-        field
-        (& source)
-        (tc-infer-selected-receiver-place ctx env receiver (& source) sink))]
-    [(ast.AstExpr.ArrayRef receiver index)
-      (tc-infer-selected-array-place ctx env receiver index (& source) sink)]
-    [(ast.AstExpr.BoxTake receiver)
-      (tc-selected-place-box
-        ctx
-        (TcMaybeTypeEnv.Some env)
-        (& source)
-        (tc-infer-selected-receiver-place ctx env receiver (& source) sink))]
-    ;; `(box-get b)` names the same contents place as `box-take`; only the
-    ;; access (a read, a borrow) differs, and the consumer decides it.
-    [(ast.AstExpr.BoxGet receiver)
-      (tc-selected-place-box
-        ctx
-        (TcMaybeTypeEnv.Some env)
-        (& source)
-        (tc-infer-selected-receiver-place ctx env receiver (& source) sink))]
-    [_ (tc-selected-place-unrepresented (tc-expr-id ctx env id) sink)]))
+    [_
+      (if (>= tc-expr-typecheck-depth (tc-expr-typecheck-depth-limit))
+        (TcSelectedPlaceResult.Err
+          (tc-kind-message
+            (cdiag.CompilerTypecheckKind.ComptimeConstraint)
+            "typecheck: expression nesting exceeds the limit of 4608 levels")
+          sink)
+        (let
+          [saved-depth : i64 tc-expr-typecheck-depth]
+          (set! tc-expr-typecheck-depth (+ saved-depth 1))
+          (let
+            [result
+              (match expr
+                [(ast.AstExpr.Var name)
+                  (if (not (tc-source-dotted-name? ctx name))
+                    (let
+                      [binding : ResultTcBinding
+                        (tc-var-binding-after-local-field-check-mode
+                          ctx
+                          env
+                          name
+                          (tc-hygiene-name-text-id-for-session
+                            (tc-context-structural-session ctx)
+                            name)
+                          false)]
+                      ;; A module value is a permanent static place of its own.
+                      [global : i64
+                        (match (& binding)
+                          [(ResultTcBinding.Ok _ _ origin)
+                            (match origin
+                              [(TcBindingOrigin.Unrepresented)
+                                (tc-selected-global-index ctx env name)]
+                              [_ -1])]
+                          [_ -1])]
+                      (if (< global 0)
+                        (tc-selected-place-root env binding sink)
+                        (tc-selected-global-place-of
+                          ctx
+                          (&
+                            (match binding
+                              [(ResultTcBinding.Ok type _ _) type]
+                              [_ ast.AstType.Unit]))
+                          global
+                          name
+                          (& source)
+                          sink)))
+                    (match (tc-selected-dotted-field
+                      ctx
+                      env
+                      (typed.TypedSyntax.Source id)
+                      name)
+                      [(TcSelectedDotted.Field rewritten)
+                        (tc-infer-selected-place-node
+                          ctx
+                          env
+                          id
+                          rewritten
+                          source
+                          sink)]
+                      [(TcSelectedDotted.Err message)
+                        (TcSelectedPlaceResult.Err message sink)]
+                      ;; A module-qualified name of a module value is its static place.
+                      [(TcSelectedDotted.No)
+                        (let
+                          [global : i64 (tc-selected-global-index ctx env name)]
+                          (if (< global 0)
+                            (tc-selected-place-unrepresented
+                              (tc-expr-id ctx env id)
+                              sink)
+                            (match (tc-expr-id ctx env id)
+                              [(ResultTcType.Err message)
+                                (TcSelectedPlaceResult.Err message sink)]
+                              [(ResultTcType.Ok type)
+                                (tc-selected-global-place-of
+                                  ctx
+                                  (& type)
+                                  global
+                                  name
+                                  (& source)
+                                  sink)])))]))]
+                ;; An expansion or an annotation is transparent to the place it forms.
+                [(ast.AstExpr.MacroExpansion expanded _ macro-name-id)
+                  (match (tc-macro-unsafe-enter-expansion!
+                    ctx
+                    env
+                    macro-name-id)
+                    [(TcMacroUnsafeEnterResult inner-env unsafe-save)
+                      (let
+                        [result
+                          (tc-infer-selected-place-id
+                            ctx
+                            inner-env
+                            expanded
+                            (& source)
+                            sink)]
+                        (tc-macro-unsafe-leave! ctx unsafe-save)
+                        result)])]
+                [(ast.AstExpr.Ann inner _)
+                  (tc-infer-selected-place-id ctx env inner (& source) sink)]
+                [(ast.AstExpr.TupleRef receiver index)
+                  (tc-selected-place-tuple
+                    ctx
+                    index
+                    (& source)
+                    (tc-infer-selected-receiver-place
+                      ctx
+                      env
+                      receiver
+                      (& source)
+                      sink))]
+                [(ast.AstExpr.StructGet receiver field)
+                  (tc-selected-place-field
+                    ctx
+                    env
+                    field
+                    (& source)
+                    (tc-infer-selected-receiver-place
+                      ctx
+                      env
+                      receiver
+                      (& source)
+                      sink))]
+                [(ast.AstExpr.ArrayRef receiver index)
+                  (tc-infer-selected-array-place
+                    ctx
+                    env
+                    receiver
+                    index
+                    (& source)
+                    sink)]
+                [(ast.AstExpr.BoxTake receiver)
+                  (tc-selected-place-box
+                    ctx
+                    (TcMaybeTypeEnv.Some env)
+                    (& source)
+                    (tc-infer-selected-receiver-place
+                      ctx
+                      env
+                      receiver
+                      (& source)
+                      sink))]
+                ;; `(box-get b)` names the same contents place as `box-take`; only the
+                ;; access (a read, a borrow) differs, and the consumer decides it.
+                [(ast.AstExpr.BoxGet receiver)
+                  (tc-selected-place-box
+                    ctx
+                    (TcMaybeTypeEnv.Some env)
+                    (& source)
+                    (tc-infer-selected-receiver-place
+                      ctx
+                      env
+                      receiver
+                      (& source)
+                      sink))]
+                [_
+                  (tc-selected-place-unrepresented (tc-expr-id ctx env id) sink)])]
+            (set! tc-expr-typecheck-depth saved-depth)
+            result)))]))
 
 ;; A form the place resolver projects through (as opposed to a value). The
 ;; bootstrap bridge `(box-get b)` (`__tl-box-place`) names the same contents
@@ -25682,7 +25911,8 @@
         (__tl_make-array i64 0)
         false
         (__tl_make-array i64 0)
-        (cast 0 : u64)))
+        (cast 0 : u64)
+        false))
     (TcBodyState
       (cast
         (unsafe
@@ -25762,6 +25992,35 @@
 
 (define (tc-selected-lowering? [state : TcBodyState]) : bool
   (__tl-project-field (tc-body-state-data-value state) selected-lowering?))
+
+(define (tc-body-spmd-classifying? [state : TcBodyState]) : bool
+  (unsafe
+    (deref (tc-body-state-view state)).spmd-classifying?))
+
+(define (tc-body-spmd-classifying-set! [state : TcBodyState] [active? : bool]) : unit
+  (unsafe
+    (set! (deref (tc-body-state-ptr state)).spmd-classifying? active?)))
+
+;; Lowering and post-typecheck SPMD classification re-query subexpressions
+;; without their outer expected types after typechecking already validated
+;; integer literal ranges.
+(define (tc-post-typecheck-literal-query? [state : TcBodyState]) : bool
+  (let
+    [view : (Ptr TcBodyStateData) (tc-body-state-view state)]
+    (unsafe
+      (or
+        (deref view).spmd-classifying?
+        (and (deref view).selected-lowering? (deref view).selected-ready?)))))
+
+(defmacro (tc-with-spmd-classification [ctx : Expr] [body : Expr]) : Expr
+  `(let
+    [_spmd-state : TcBodyState (tc-context-body-state ,ctx)]
+    [_spmd-prev : bool (tc-body-spmd-classifying? _spmd-state)]
+    (tc-body-spmd-classifying-set! _spmd-state true)
+    (let
+      [_spmd-result ,body]
+      (tc-body-spmd-classifying-set! _spmd-state _spmd-prev)
+      _spmd-result)))
 
 (define (tc-selected-lowering-finish! [state : TcBodyState]) : unit
   (let
@@ -37510,7 +37769,7 @@
                   (& resolved-index-ty)
                   start-box
                   end-box
-                  false
+                  true
                   "spmd-reduce"))]
             [value-env : TcTypeEnv
               (tc-bind-id env index (tc-global-shared-view resolved-index-ty))]
@@ -45288,6 +45547,24 @@
       (and
         (>= prefix-id 0)
         (tc-source-leading-segment-wins-over-exact-id? env name-id prefix-id)
+        ;; A top-level definition or unqualified import in the entry module is
+        ;; hidden from named modules (#11194); it must not shadow an imported
+        ;; module's import alias. Lexical bindings and this module's own
+        ;; top-level bindings remain visible.
+        (not
+          (and
+            (tc-entry-hidden-filter-hit? prefix-id)
+            (tc-entry-name-hidden?
+              ctx
+              env
+              prefix-id
+              (tc-env-name-key-id
+                (tc-type-env-structural-session env)
+                prefix-id))
+            (not
+              (tc-source-name-bound-exact-id?
+                env
+                (tc-entry-hidden-key-id ctx env prefix-id)))))
         ;; A bare variant can bind the same name as its enum. A lexical
         ;; binding or a struct value still provides an ordinary field root.
         (match (tc-enum-qualified-variant-lookup-handle ctx name-id)
@@ -54202,6 +54479,21 @@
     " does not fit expected type "
     (tc-type-render (tc-type-without-regions (tc-resolve-type ctx expected)))))
 
+(define (tc-integer-literal-fits-i32? [value : i64] [text : (& text str)]) : bool
+  (if (> (string.string-length text) 0)
+    (if (ast.ast-int-literal-negative? text)
+      (ast.ast-int-literal-magnitude-fits-limit?
+        text
+        "2147483648"
+        "80000000"
+        "10000000000000000000000000000000")
+      (ast.ast-int-literal-magnitude-fits-limit?
+        text
+        "2147483647"
+        "7fffffff"
+        "1111111111111111111111111111111"))
+    (and (>= value -2147483648) (<= value 2147483647))))
+
 (define (tc-integer-literal-type-with-expected
   [ctx : TcContext]
   [value : i64]
@@ -54211,97 +54503,98 @@
     [resolved-expected : ast.AstType (tc-resolve-type-ref ctx (& expected))]
     [resolved : ast.AstType (tc-type-without-regions-ref (& resolved-expected))]
     (if (tc-integer-type-ref? (& resolved))
-      (if (let
-        [text : String (string.copy (& text))]
-        [ty : ast.AstType (tc-global-shared-view resolved)]
-        (if (> (string.string-length text) 0)
-          (if (ast.ast-int-literal-negative? text)
-            (match (tc-type-strip-region ty)
-              [(I8)
-                (ast.ast-int-literal-magnitude-fits-limit?
-                  text
-                  "128"
-                  "80"
-                  "10000000")]
-              [(I16)
-                (ast.ast-int-literal-magnitude-fits-limit?
-                  text
-                  "32768"
-                  "8000"
-                  "1000000000000000")]
-              [(I32)
-                (ast.ast-int-literal-magnitude-fits-limit?
-                  text
-                  "2147483648"
-                  "80000000"
-                  "10000000000000000000000000000000")]
-              [(I64)
-                (ast.ast-int-literal-magnitude-fits-limit?
-                  text
-                  "9223372036854775808"
-                  "8000000000000000"
-                  "1000000000000000000000000000000000000000000000000000000000000000")]
-              [_ false])
-            (match (tc-type-strip-region ty)
-              [(I8)
-                (ast.ast-int-literal-magnitude-fits-limit?
-                  text
-                  "127"
-                  "7f"
-                  "1111111")]
-              [(I16)
-                (ast.ast-int-literal-magnitude-fits-limit?
-                  text
-                  "32767"
-                  "7fff"
-                  "111111111111111")]
-              [(I32)
-                (ast.ast-int-literal-magnitude-fits-limit?
-                  text
-                  "2147483647"
-                  "7fffffff"
-                  "1111111111111111111111111111111")]
-              [(I64)
-                (ast.ast-int-literal-magnitude-fits-limit?
-                  text
-                  "9223372036854775807"
-                  "7fffffffffffffff"
-                  "111111111111111111111111111111111111111111111111111111111111111")]
-              [(U8)
-                (ast.ast-int-literal-magnitude-fits-limit?
-                  text
-                  "255"
-                  "ff"
-                  "11111111")]
-              [(U16)
-                (ast.ast-int-literal-magnitude-fits-limit?
-                  text
-                  "65535"
-                  "ffff"
-                  "1111111111111111")]
-              [(U32)
-                (ast.ast-int-literal-magnitude-fits-limit?
-                  text
-                  "4294967295"
-                  "ffffffff"
-                  "11111111111111111111111111111111")]
-              [(U64)
-                (ast.ast-int-literal-magnitude-fits-limit?
-                  text
-                  "18446744073709551615"
-                  "ffffffffffffffff"
-                  "1111111111111111111111111111111111111111111111111111111111111111")]
-              [_ false]))
-          (match (tc-type-strip-region ty)
-            [(I8) (and (>= value -128) (<= value 127))]
-            [(I16) (and (>= value -32768) (<= value 32767))]
-            [(I32) (and (>= value -2147483648) (<= value 2147483647))]
-            [(I64) true]
-            [(U8) (and (>= value 0) (<= value 255))]
-            [(U16) (and (>= value 0) (<= value 65535))]
-            [(U32) (and (>= value 0) (<= value 4294967295))]
-            [(U64) (>= value 0)]
-            [_ false])))
+      (if (or
+        (tc-post-typecheck-literal-query? (tc-context-body-state ctx))
+        (let
+          [ty : ast.AstType (tc-type-strip-region-ref (& resolved))]
+          (if (> (string.string-length (& text)) 0)
+            (if (ast.ast-int-literal-negative? (& text))
+              (match ty
+                [(I8)
+                  (ast.ast-int-literal-magnitude-fits-limit?
+                    (& text)
+                    "128"
+                    "80"
+                    "10000000")]
+                [(I16)
+                  (ast.ast-int-literal-magnitude-fits-limit?
+                    (& text)
+                    "32768"
+                    "8000"
+                    "1000000000000000")]
+                [(I32)
+                  (ast.ast-int-literal-magnitude-fits-limit?
+                    (& text)
+                    "2147483648"
+                    "80000000"
+                    "10000000000000000000000000000000")]
+                [(I64)
+                  (ast.ast-int-literal-magnitude-fits-limit?
+                    (& text)
+                    "9223372036854775808"
+                    "8000000000000000"
+                    "1000000000000000000000000000000000000000000000000000000000000000")]
+                [_ false])
+              (match ty
+                [(I8)
+                  (ast.ast-int-literal-magnitude-fits-limit?
+                    (& text)
+                    "127"
+                    "7f"
+                    "1111111")]
+                [(I16)
+                  (ast.ast-int-literal-magnitude-fits-limit?
+                    (& text)
+                    "32767"
+                    "7fff"
+                    "111111111111111")]
+                [(I32)
+                  (ast.ast-int-literal-magnitude-fits-limit?
+                    (& text)
+                    "2147483647"
+                    "7fffffff"
+                    "1111111111111111111111111111111")]
+                [(I64)
+                  (ast.ast-int-literal-magnitude-fits-limit?
+                    (& text)
+                    "9223372036854775807"
+                    "7fffffffffffffff"
+                    "111111111111111111111111111111111111111111111111111111111111111")]
+                [(U8)
+                  (ast.ast-int-literal-magnitude-fits-limit?
+                    (& text)
+                    "255"
+                    "ff"
+                    "11111111")]
+                [(U16)
+                  (ast.ast-int-literal-magnitude-fits-limit?
+                    (& text)
+                    "65535"
+                    "ffff"
+                    "1111111111111111")]
+                [(U32)
+                  (ast.ast-int-literal-magnitude-fits-limit?
+                    (& text)
+                    "4294967295"
+                    "ffffffff"
+                    "11111111111111111111111111111111")]
+                [(U64)
+                  (ast.ast-int-literal-magnitude-fits-limit?
+                    (& text)
+                    "18446744073709551615"
+                    "ffffffffffffffff"
+                    "1111111111111111111111111111111111111111111111111111111111111111")]
+                [_ false]))
+            (match ty
+              [(I8) (and (>= value -128) (<= value 127))]
+              [(I16) (and (>= value -32768) (<= value 32767))]
+              [(I32) (and (>= value -2147483648) (<= value 2147483647))]
+              [(I64) true]
+              [(U8) (and (>= value 0) (<= value 255))]
+              [(U16) (and (>= value 0) (<= value 65535))]
+              [(U32) (and (>= value 0) (<= value 4294967295))]
+              [(U64) (>= value 0)]
+              [_ false]))))
         (Ok resolved-expected)
         (Err (tc-integer-literal-range-message ctx value text expected)))
       (Ok (I32)))))
@@ -58736,15 +59029,20 @@
     expr
     expected))
 
-(define (tc-integer-literal-expr? [ctx : TcContext] [expr : ast.AstExpr]) : bool
+(define (tc-integer-literal-expr-ref?
+  [ctx : TcContext]
+  [expr : (& expr ast.AstExpr)]) : bool
   (match (ast.ast-expr-unspan-with-segment-bases
     (tc-context-expr-bases ctx)
-    (& expr))
+    expr)
     [(Literal lit)
       (match lit
         [(Int _ _) true]
         [_ false])]
     [_ false]))
+
+(define (tc-integer-literal-expr? [ctx : TcContext] [expr : ast.AstExpr]) : bool
+  (tc-integer-literal-expr-ref? ctx (& expr)))
 
 ;; Literal classification only peels span/expansion wrappers and cannot install
 ;; another pool. Snapshot its owner at the public boundary and keep that scalar
@@ -59077,16 +59375,25 @@
             [(TcSelectedResult.Err message next)
               (TcSelectedBinOpResult.Err message next)]
             [(TcSelectedResult.Ok _ _ next)
-              (tc-infer-selected-binop-after-left
-                ctx
-                env
-                op
-                -1
-                -1
-                right
-                right-syntax
-                source
-                (tc-selected-literal-publish left-ty candidate next))])))]))
+              (match (if float?
+                (ResultTcType.Ok left-ty)
+                (tc-integer-literal-expr-with-expected
+                  ctx
+                  left
+                  (ast.AstType.I32)))
+                [(ResultTcType.Err message)
+                  (TcSelectedBinOpResult.Err message next)]
+                [(ResultTcType.Ok checked-left-ty)
+                  (tc-infer-selected-binop-after-left
+                    ctx
+                    env
+                    op
+                    -1
+                    -1
+                    right
+                    right-syntax
+                    source
+                    (tc-selected-literal-publish checked-left-ty candidate next))])])))]))
 
 ;; `op` shifts its left operand by its right.
 (define (tc-shift-binop? [op : ast.AstBinOp]) : bool
@@ -59166,85 +59473,90 @@
     lease
     intern
     bind)
-  (if (or
-    (tc-float-literal-expr? ctx (tc-global-shared-view left))
-    (tc-integer-literal-expr? ctx (tc-global-shared-view left)))
-    (let
-      [source : ownership.OwnershipSource (tc-ownership-source-copy source)]
-      (match (tc-selected-literal-candidate
-        ctx
-        (tc-global-shared-view left)
-        left-syntax
-        (& source)
-        sink)
-        [(TcSelectedLiteralCandidateResult.Err message next)
-          (TcSelectedBinOpResult.Err message next)]
-        [(TcSelectedLiteralCandidateResult.Ok candidate next)
-          (match (tc-expr ctx env (tc-global-shared-view left))
-            [(ResultTcType.Err message)
-              (TcSelectedBinOpResult.Err message next)]
-            [(ResultTcType.Ok left-ty)
-              (match (let
-                [sink : (TcSelectedSink store lease intern bind) next]
-                (match sink
-                  [(TcSelectedSink.Query)
-                    (TcSelectedProbeStart.Ok
-                      TcSelectedProbe.Query
-                      TcSelectedSink.Query)]
-                  [(TcSelectedSink.Capture store lease bindings)
-                    (match (typed.typed-attempt-begin!
-                      store
-                      lease
-                      typed.TypedMode.Executable)
-                      [(typed.TypedAttemptResult.Err error)
-                        (TcSelectedProbeStart.Err
-                          (tc-selected-error error)
-                          (TcSelectedSink.Capture store lease bindings))]
-                      [(typed.TypedAttemptResult.Ok attempt)
-                        (TcSelectedProbeStart.Ok
-                          (TcSelectedProbe.Attempt attempt bindings.len)
-                          (TcSelectedSink.Capture store lease bindings))])]))
-                [(TcSelectedProbeStart.Err message ready)
-                  (TcSelectedBinOpResult.Err message ready)]
-                [(TcSelectedProbeStart.Ok probe ready)
-                  (tc-infer-selected-binop-literal-after-probe
-                    ctx
-                    env
-                    op
-                    left
-                    (tc-global-shared-view right)
-                    right-syntax
-                    left-ty
-                    candidate
-                    (& source)
-                    probe
-                    (tc-infer-selected
+  (let
+    [left-float? : bool
+      (tc-float-literal-expr? ctx (tc-global-shared-view left))]
+    (if (or
+      left-float?
+      (tc-integer-literal-expr? ctx (tc-global-shared-view left)))
+      (let
+        [source : ownership.OwnershipSource (tc-ownership-source-copy source)]
+        (match (tc-selected-literal-candidate
+          ctx
+          (tc-global-shared-view left)
+          left-syntax
+          (& source)
+          sink)
+          [(TcSelectedLiteralCandidateResult.Err message next)
+            (TcSelectedBinOpResult.Err message next)]
+          [(TcSelectedLiteralCandidateResult.Ok candidate next)
+            (match (if left-float?
+              (tc-expr ctx env (tc-global-shared-view left))
+              (ResultTcType.Ok (ast.AstType.I32)))
+              [(ResultTcType.Err message)
+                (TcSelectedBinOpResult.Err message next)]
+              [(ResultTcType.Ok left-ty)
+                (match (let
+                  [sink : (TcSelectedSink store lease intern bind) next]
+                  (match sink
+                    [(TcSelectedSink.Query)
+                      (TcSelectedProbeStart.Ok
+                        TcSelectedProbe.Query
+                        TcSelectedSink.Query)]
+                    [(TcSelectedSink.Capture store lease bindings)
+                      (match (typed.typed-attempt-begin!
+                        store
+                        lease
+                        typed.TypedMode.Executable)
+                        [(typed.TypedAttemptResult.Err error)
+                          (TcSelectedProbeStart.Err
+                            (tc-selected-error error)
+                            (TcSelectedSink.Capture store lease bindings))]
+                        [(typed.TypedAttemptResult.Ok attempt)
+                          (TcSelectedProbeStart.Ok
+                            (TcSelectedProbe.Attempt attempt bindings.len)
+                            (TcSelectedSink.Capture store lease bindings))])]))
+                  [(TcSelectedProbeStart.Err message ready)
+                    (TcSelectedBinOpResult.Err message ready)]
+                  [(TcSelectedProbeStart.Ok probe ready)
+                    (tc-infer-selected-binop-literal-after-probe
                       ctx
                       env
-                      right
+                      op
+                      left
+                      (tc-global-shared-view right)
                       right-syntax
-                      ast.AstMaybeType.No
-                      source
-                      false
-                      ready))])])]))
-    (tc-infer-selected-binop-after-left
-      ctx
-      env
-      op
-      (tc-owner-equality-root ctx op (& left))
-      (tc-owner-equality-root ctx op (& right))
-      right
-      right-syntax
-      source
-      (tc-infer-selected
+                      left-ty
+                      candidate
+                      (& source)
+                      probe
+                      (tc-infer-selected
+                        ctx
+                        env
+                        right
+                        right-syntax
+                        ast.AstMaybeType.No
+                        source
+                        false
+                        ready))])])]))
+      (tc-infer-selected-binop-after-left
         ctx
         env
-        left
-        left-syntax
-        ast.AstMaybeType.No
-        (tc-ownership-source-copy source)
-        false
-        sink))))
+        op
+        (tc-owner-equality-root ctx op (& left))
+        (tc-owner-equality-root ctx op (& right))
+        right
+        right-syntax
+        source
+        (tc-infer-selected
+          ctx
+          env
+          left
+          left-syntax
+          ast.AstMaybeType.No
+          (tc-ownership-source-copy source)
+          false
+          sink)))))
 
 ;; Scalar tags occupy a nibble each. Zero marks an empty lane and -1
 ;; permanently disables a lane whose observations disagreed.
@@ -59524,6 +59836,550 @@
     (tc-checked-binary-scalar-type (bit-and (shr fact 4) 15))
     (tc-checked-binary-fact-result fact)))
 
+;; Count of active lowering typecheck jobs recording checked expression-type
+;; facts. Keeps `tc-infer-id-checked` to a single global check when inactive
+;; (e.g. `check`) and avoids `unsafe` in the macro body.
+(define tc-checked-expr-type-fact-recording-jobs : i64
+  0)
+
+(define (tc-checked-expr-type-fact-recording-begin!) : unit
+  (+= tc-checked-expr-type-fact-recording-jobs 1))
+
+(define (tc-checked-expr-type-fact-recording-end!) : unit
+  (-= tc-checked-expr-type-fact-recording-jobs 1))
+
+;; Lowering queries that typecheck already answered for a source operand reuse
+;; its retained type instead of re-walking the operand. A fact is intrinsic
+;; (inferred without an expected type) or contextual (inferred under an
+;; expected type equal to the result with regions erased); lowering's query
+;; under expected type E reuses a fact whose result with regions erased is E.
+;; Two different observations under one key conflict, and a conflicted fact is
+;; never reused.
+(define (tc-checked-expr-type-fact-recorded-kind? [expr : (& ast.AstExpr)]) : bool
+  (match expr
+    [(or (Spanned _ _) (MacroExpansion _ _ _) (Literal _) (Var _) (Call _ _)
+         (Unary _ _) (Binary _ _ _) (Borrow _ _ _) (Return _) (Set _ _)
+         (StructSet _ _ _) (BoxSet _ _) (While _ _) (ArraySet _ _ _)
+         (ArrayPush _ _) (PtrWrite _ _) (Break) (Continue) (BinaryData _)
+         (StringData _) (MakeArray _ _) (SpmdProgramIndex) (SpmdProgramCount)
+         (PtrNullCheck _) (PtrToInt _) (Ann _ _) (Cast _ _) (PtrNull _)
+         (PtrCast _ _) (IntToPtr _ _))
+      false]
+    [_ true]))
+
+;; Bit 0 of a key marks a contextual fact; the expression id and declaration
+;; ordinal plus one fill the bits above, so zero marks an empty slot.
+(define (tc-checked-expr-type-fact-key-of
+  [ordinal : i64]
+  [expr-id : i64]
+  [contextual? : bool]) : i64
+  (+
+    (shl (+ ordinal 1) 33)
+    (shl expr-id 1)
+    (if contextual?
+      1
+      0)))
+
+(define (tc-checked-expr-type-fact-slot
+  [facts : (& facts (__tl_dyn-array TcCheckedExprTypeFact))]
+  [key : i64]) : i64
+  (let
+    [mask (- (array-length facts) 1)]
+    [index (bit-and (bit-xor key (shr key 17)) mask)]
+    (while (let
+      [stored (array-ref facts index).key]
+      (and (!= stored 0) (!= stored key)))
+      (set! index (bit-and (+ index 1) mask)))
+    index))
+
+(define (tc-checked-expr-type-facts-grow!
+  [data : (MutPtr TcCheckedLetBindingFactStateData)]) : unit
+  (unsafe
+    (let
+      [old-arena (deref data).expr-type-fact-arena]
+      [fresh (arena.tl_arena_make)]
+      [old (deref data).expr-type-facts]
+      [old-len (array-length old)]
+      [old-slots (ptr-cast (__tl_array-data old) : (Ptr TcCheckedExprTypeFact))]
+      [capacity (* 2 old-len)]
+      (in-arena
+        (arena.from-raw-handle fresh)
+        (let
+          [next (__tl_make-array TcCheckedExprTypeFact capacity)]
+          [next-slots
+            (ptr-cast (__tl_array-data next) : (MutPtr TcCheckedExprTypeFact))]
+          (for [index (iterator.range 0 old-len)]
+            (let
+              [src (ptr-offset old-slots index)]
+              [key (deref src).key]
+              (when
+                (!= key 0)
+                (ptr-write!
+                  (ptr-offset
+                    next-slots
+                    (tc-checked-expr-type-fact-slot (& next) key))
+                  (ptr-read src)))))
+          (set! (deref data).expr-type-facts next)))
+      (set! (deref data).expr-type-fact-arena fresh)
+      (arena.tl_arena_destroy old-arena))))
+
+;; DAG-memoized `tc-type-contains-any-region` (or non-Region lifetimes when
+;; `include-region?` is false). Fails closed (returns true) after the 64-visit
+;; budget when no type-walk table is bound so deep DAGs never walk exponentially.
+(define (tc-checked-expr-type-fact-has-region-list?
+  [types : (& types ast.AstTypeList)]
+  [include-region? : bool]) : bool
+  (for [index (iterator.range 0 (ast.ast-type-list-len types))]
+    (let
+      [id : i64 (ast.ast-type-list-get types index (ast.ast-type-id-fallback))]
+      (when
+        (tc-walk-fan
+          tc-walk-visits-0
+          tc-walk-serial-0
+          0
+          0
+          (tc-checked-expr-type-fact-has-region?
+            (& (ast.ty-node-get id))
+            include-region?)
+          (tc-checked-expr-type-fact-has-region-id? id include-region?))
+        (return true))))
+  false)
+
+(define (tc-checked-expr-type-fact-has-region?
+  [ty : (& ty ast.AstType)]
+  [include-region? : bool]) : bool
+  (match ty
+    [(Func args ret)
+      (if (tc-checked-expr-type-fact-has-region-list? args include-region?)
+        true
+        (tc-walk-fan
+          tc-walk-visits-0
+          tc-walk-serial-0
+          0
+          0
+          (tc-checked-expr-type-fact-has-region?
+            (& (ast.ty-node-get ret))
+            include-region?)
+          (tc-checked-expr-type-fact-has-region-id? ret include-region?)))]
+    [(Tuple elems)
+      (tc-checked-expr-type-fact-has-region-list? elems include-region?)]
+    [(or (Array elem _) (DynArray elem) (Slice elem) (Box elem) (Ptr elem)
+         (MutPtr elem))
+      (tc-checked-expr-type-fact-has-region?
+        (& (ast.ty-node-get elem))
+        include-region?)]
+    [(Region _ inner)
+      (if include-region?
+        true
+        (tc-checked-expr-type-fact-has-region?
+          (& (ast.ty-node-get inner))
+          false))]
+    [(or (Ref _ _) (MutRef _ _) (Invalidate _ _)) true]
+    [(or (EnumArgs _ lifetimes) (StructArgs _ lifetimes) (VarArgs _ lifetimes))
+      (> (tc-lifetime-list-count lifetimes) 0)]
+    [_ false]))
+
+(define (tc-checked-expr-type-fact-has-region-id?
+  [id : i64]
+  [include-region? : bool]) : bool
+  (if (<= tc-walk-serial-0 0)
+    true
+    (let
+      [code : i64 (tc-walk-probe-table! 0 tc-walk-serial-0 id)]
+      (if (= code 2)
+        (= tc-walk-hit 1)
+        (let
+          [answer : bool
+            (tc-checked-expr-type-fact-has-region?
+              (& (ast.ty-node-get id))
+              include-region?)]
+          (when
+            (= code 1)
+            (tc-walk-store!
+              tc-walk-serial-0
+              id
+              (if answer
+                1
+                0)))
+          answer)))))
+
+;; Compact non-negative encoding of a lifetime-free erased type for single-word
+;; contextual matching, or -2 for types that carry lifetimes or composite lists.
+(define (tc-checked-expr-type-fact-encode-type
+  [ctx : TcContext]
+  [ty : (& ast.AstType)]) : i64
+  (let
+    [resolved : ast.AstType (tc-resolve-type-ref ctx ty)]
+    [stripped : ast.AstType (tc-type-strip-region-ref (& resolved))]
+    (match (& stripped)
+      [(Struct name-id) (bit-or (shl name-id 4) 1)]
+      [(Enum name-id) (bit-or (shl name-id 4) 2)]
+      [(StructArgs name-id _) (bit-or (shl name-id 4) 9)]
+      [(EnumArgs name-id _) (bit-or (shl name-id 4) 10)]
+      [(or (Tuple _) (Func _ _) (Array _ _) (Slice _) (CFunc _ _)) -2]
+      [(or (DynArray elem-id) (Ptr elem-id) (MutPtr elem-id) (Box elem-id))
+        (if (tc-checked-expr-type-fact-has-region?
+          (& (ast.ty-node-get elem-id))
+          false)
+          -2
+          (let
+            [erased : ast.AstType (tc-type-without-regions resolved)]
+            (match (& erased)
+              [(DynArray e) (bit-or (shl e 4) 3)]
+              [(Ptr e) (bit-or (shl e 4) 4)]
+              [(MutPtr e) (bit-or (shl e 4) 5)]
+              [(Box e) (bit-or (shl e 4) 6)]
+              [_ -2])))]
+      [(or (Ref _ elem-id) (MutRef _ elem-id))
+        (match (tc-type-strip-region-ref (& (ast.ty-node-get elem-id)))
+          [(or (Tuple _) (Func _ _)) -2]
+          [_
+            (let
+              [erased : ast.AstType (tc-type-without-regions resolved)]
+              (match (& erased)
+                [(Ref _ e) (bit-or (shl e 4) 7)]
+                [(MutRef _ e) (bit-or (shl e 4) 8)]
+                [_ -2]))])]
+      [_
+        (let
+          [tag : i64 (ast.ast-type-tag (& stripped))]
+          (if (and (>= tag 1) (<= tag 17))
+            (shl tag 4)
+            -2))])))
+
+;; How operand `expr-id` records its result under `expected` while packing
+;; `intrinsic?` in bit 0: 0/1 skip, 3 record intrinsic, >= 4 contextual with
+;; encoded expected type `(shr state 2)`.
+(define (tc-checked-expr-type-fact-want-state
+  [ctx : TcContext]
+  [expr-id : i64]
+  [expected : (& ast.AstMaybeType)]) : i64
+  (let
+    [intrinsic-bit : i64
+      (match expected
+        [(ast.AstMaybeType.No) 1]
+        [(ast.AstMaybeType.Some _) 0])]
+    [state (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx))]
+    [data (tc-checked-let-binding-fact-state-ptr state)]
+    (unsafe
+      (if (and
+        (deref data).recording
+        (not (deref data).complete-required)
+        (>= (deref data).current-declaration-ordinal 0)
+        (< (deref data).current-declaration-ordinal 536870912)
+        (>= expr-id 0)
+        (< expr-id 2147483648)
+        (tc-checked-expr-type-fact-recorded-kind?
+          (& (tc-context-expr-get ctx expr-id))))
+        (let
+          [pools (tc-context-pools ctx)]
+          [pool-cell (ast.ast-node-pool-context-expr-cell-address pools)]
+          (when
+            (= (deref data).expr-type-pool-cell 0)
+            (set! (deref data).expr-type-fact-arena (arena.tl_arena_make))
+            (set! (deref data).expr-type-payload-arena (arena.tl_arena_make))
+            (in-arena
+              (arena.from-raw-handle (deref data).expr-type-fact-arena)
+              (set!
+                (deref data).expr-type-facts
+                (__tl_make-array TcCheckedExprTypeFact 4096)))
+            (set! (deref data).expr-type-pool-cell pool-cell)
+            (set!
+              (deref data).expr-type-expr-limit
+              (ast.ast-node-pool-context-expr-len pools)))
+          (if (and
+            (= pool-cell (deref data).expr-type-pool-cell)
+            (< expr-id (deref data).expr-type-expr-limit))
+            (match expected
+              [(ast.AstMaybeType.No) 3]
+              [(ast.AstMaybeType.Some want)
+                (let
+                  [encoded : i64
+                    (tc-checked-expr-type-fact-encode-type ctx want)]
+                  (if (>= encoded 0)
+                    (+ (shl encoded 2) 4)
+                    0))])
+            intrinsic-bit))
+        intrinsic-bit))))
+
+;; Bits of a fact's flags.
+(define (tc-checked-expr-type-fact-conflicted) : i64
+  1)
+
+(define (tc-checked-expr-type-fact-lifetime-free) : i64
+  2)
+
+;; Record `result`. A contextual result is retained only when its expected
+;; type is the result with regions erased, and no result whose regions-erased
+;; form still names a lifetime is retained, since none is reused.
+(define (tc-checked-expr-type-fact-record!
+  [ctx : TcContext]
+  [expr-id : i64]
+  [fact-state : i64]
+  [result : (& ast.AstType)]) : unit
+  (if (= fact-state 3)
+    (let
+      [encoded : i64 (tc-checked-expr-type-fact-encode-type ctx result)]
+      (if (>= encoded 0)
+        (tc-checked-expr-type-fact-store! ctx expr-id false result)
+        (let
+          [resolved : ast.AstType (tc-resolve-type-ref ctx result)]
+          (unless
+            (tc-checked-expr-type-fact-has-region? (& resolved) true)
+            (tc-checked-expr-type-fact-store! ctx expr-id false result)))))
+    (when
+      (and
+        (>= fact-state 4)
+        (=
+          (tc-checked-expr-type-fact-encode-type ctx result)
+          (shr (- fact-state 4) 2)))
+      (tc-checked-expr-type-fact-store! ctx expr-id true result))))
+
+(define (tc-checked-expr-type-fact-store!
+  [ctx : TcContext]
+  [expr-id : i64]
+  [contextual? : bool]
+  [result : (& ast.AstType)]) : unit
+  (let
+    [state (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx))]
+    [data (tc-checked-let-binding-fact-state-ptr state)]
+    (unsafe
+      (let
+        [facts (deref data).expr-type-facts]
+        (when
+          (and (deref data).recording (> (array-length facts) 0))
+          (let
+            [key
+              (tc-checked-expr-type-fact-key-of
+                (deref data).current-declaration-ordinal
+                expr-id
+                contextual?)]
+            [index (tc-checked-expr-type-fact-slot (& facts) key)]
+            [poison? : bool
+              (match result
+                [(Var id) (= id tc-poison-type-name-id)]
+                [_ false])]
+            (if (= (array-ref facts index).key 0)
+              (begin
+                (in-arena
+                  (arena.from-raw-handle (deref data).expr-type-payload-arena)
+                  (set!
+                    (array-ref facts index)
+                    (TcCheckedExprTypeFact
+                      key
+                      (ast.ty-node-persist result)
+                      (if poison?
+                        (tc-checked-expr-type-fact-conflicted)
+                        (if (tc-checked-expr-type-fact-has-region? result true)
+                          0
+                          (tc-checked-expr-type-fact-lifetime-free))))))
+                (let
+                  [count (+ (deref data).expr-type-fact-count 1)]
+                  (set! (deref data).expr-type-fact-count count)
+                  (when
+                    (> (* count 4) (* (array-length facts) 3))
+                    (tc-checked-expr-type-facts-grow! data))))
+              (when
+                (=
+                  (bit-and
+                    (array-ref facts index).flags
+                    (tc-checked-expr-type-fact-conflicted))
+                  0)
+                (unless
+                  (and
+                    (not poison?)
+                    (ast.ast-type-eq-with-pools?
+                      (tc-context-pools ctx)
+                      (& (array-ref facts index).result)
+                      result))
+                  (set!
+                    (array-ref facts index).flags
+                    (bit-or
+                      (array-ref facts index).flags
+                      (tc-checked-expr-type-fact-conflicted))))))))))))
+
+;; The type typecheck inferred for source operand `expr-id` of the declaration
+;; being lowered under `expected`, or Miss. `lifetime-free?` asks for a type
+;; naming no lifetime, for a site that reads the type as it is.
+(define (tc-checked-expr-type-fact-inner
+  [ctx : TcContext]
+  [expr-id : i64]
+  [expected : (& ast.AstMaybeType)]
+  [lifetime-free? : bool]
+  [erase-regions? : bool]) : TcBodyTypeFact
+  (let
+    [state (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx))]
+    [data (tc-checked-let-binding-fact-state-view state)]
+    (unsafe
+      (let
+        [ordinal (deref data).current-declaration-ordinal]
+        [facts (deref data).expr-type-facts]
+        (if (and
+          (>= ordinal 0)
+          (>= expr-id 0)
+          (not (deref data).recording)
+          (> (array-length facts) 0)
+          (< expr-id (deref data).expr-type-expr-limit)
+          (=
+            (deref data).expr-type-pool-cell
+            (ast.ast-node-pool-context-expr-cell-address (tc-context-pools ctx))))
+          (match expected
+            [(ast.AstMaybeType.No)
+              (let
+                [no-expected : ast.AstMaybeType ast.AstMaybeType.No]
+                (tc-checked-expr-type-fact-use
+                  ctx
+                  (&
+                    (array-ref
+                      facts
+                      (tc-checked-expr-type-fact-slot
+                        (& facts)
+                        (tc-checked-expr-type-fact-key-of ordinal expr-id false))))
+                  (& no-expected)
+                  lifetime-free?
+                  erase-regions?))]
+            [(ast.AstMaybeType.Some want)
+              (let
+                [want-code : i64
+                  (tc-checked-expr-type-fact-encode-type ctx want)]
+                (if (>= want-code 0)
+                  (match (tc-checked-expr-type-fact-use-code
+                    ctx
+                    (&
+                      (array-ref
+                        facts
+                        (tc-checked-expr-type-fact-slot
+                          (& facts)
+                          (tc-checked-expr-type-fact-key-of
+                            ordinal
+                            expr-id
+                            true))))
+                    want-code
+                    lifetime-free?
+                    erase-regions?)
+                    [(TcBodyTypeFact.Hit ty) (TcBodyTypeFact.Hit ty)]
+                    [(TcBodyTypeFact.Miss)
+                      (tc-checked-expr-type-fact-use-code
+                        ctx
+                        (&
+                          (array-ref
+                            facts
+                            (tc-checked-expr-type-fact-slot
+                              (& facts)
+                              (tc-checked-expr-type-fact-key-of
+                                ordinal
+                                expr-id
+                                false))))
+                        want-code
+                        lifetime-free?
+                        erase-regions?)])
+                  (let
+                    [resolved-want : ast.AstType (tc-resolve-type-ref ctx want)]
+                    (if (tc-checked-expr-type-fact-has-region?
+                      (& resolved-want)
+                      false)
+                      TcBodyTypeFact.Miss
+                      (let
+                        [want-erased : ast.AstMaybeType
+                          (ast.AstMaybeType.Some
+                            (tc-type-without-regions resolved-want))]
+                        (match (tc-checked-expr-type-fact-use
+                          ctx
+                          (&
+                            (array-ref
+                              facts
+                              (tc-checked-expr-type-fact-slot
+                                (& facts)
+                                (tc-checked-expr-type-fact-key-of
+                                  ordinal
+                                  expr-id
+                                  true))))
+                          (& want-erased)
+                          lifetime-free?
+                          erase-regions?)
+                          [(TcBodyTypeFact.Hit ty) (TcBodyTypeFact.Hit ty)]
+                          [(TcBodyTypeFact.Miss)
+                            (tc-checked-expr-type-fact-use
+                              ctx
+                              (&
+                                (array-ref
+                                  facts
+                                  (tc-checked-expr-type-fact-slot
+                                    (& facts)
+                                    (tc-checked-expr-type-fact-key-of
+                                      ordinal
+                                      expr-id
+                                      false))))
+                              (& want-erased)
+                              lifetime-free?
+                              erase-regions?)]))))))])
+          TcBodyTypeFact.Miss)))))
+
+(define (tc-checked-expr-type-fact
+  [ctx : TcContext]
+  [expr-id : i64]
+  [expected : (& ast.AstMaybeType)]
+  [lifetime-free? : bool]) : TcBodyTypeFact
+  (tc-checked-expr-type-fact-inner ctx expr-id expected lifetime-free? false))
+
+(define (tc-checked-expr-type-fact-erased
+  [ctx : TcContext]
+  [expr-id : i64]
+  [expected : (& ast.AstMaybeType)]
+  [lifetime-free? : bool]) : TcBodyTypeFact
+  (tc-checked-expr-type-fact-inner ctx expr-id expected lifetime-free? true))
+
+(define (tc-checked-expr-type-fact-hit-type
+  [ctx : TcContext]
+  [fact : (& TcCheckedExprTypeFact)]
+  [erase-regions? : bool]) : ast.AstType
+  (if erase-regions?
+    (let
+      [resolved : ast.AstType (tc-resolve-type-ref ctx (& fact.result))]
+      (if (!= (bit-and fact.flags (tc-checked-expr-type-fact-lifetime-free)) 0)
+        resolved
+        (tc-type-without-regions resolved)))
+    (ast.clone-ast-type (& fact.result))))
+
+(define (tc-checked-expr-type-fact-use-code
+  [ctx : TcContext]
+  [fact : (& TcCheckedExprTypeFact)]
+  [want-code : i64]
+  [lifetime-free? : bool]
+  [erase-regions? : bool]) : TcBodyTypeFact
+  (if (and
+    (!= fact.key 0)
+    (= (bit-and fact.flags (tc-checked-expr-type-fact-conflicted)) 0)
+    (or
+      (not lifetime-free?)
+      (!= (bit-and fact.flags (tc-checked-expr-type-fact-lifetime-free)) 0))
+    (= (tc-checked-expr-type-fact-encode-type ctx (& fact.result)) want-code))
+    (TcBodyTypeFact.Hit
+      (tc-checked-expr-type-fact-hit-type ctx fact erase-regions?))
+    TcBodyTypeFact.Miss))
+
+;; Reuse `fact` when it exists, agreed, and its result with regions erased is
+;; `erased` when given.
+(define (tc-checked-expr-type-fact-use
+  [ctx : TcContext]
+  [fact : (& TcCheckedExprTypeFact)]
+  [erased : (& ast.AstMaybeType)]
+  [lifetime-free? : bool]
+  [erase-regions? : bool]) : TcBodyTypeFact
+  (if (and
+    (!= fact.key 0)
+    (= (bit-and fact.flags (tc-checked-expr-type-fact-conflicted)) 0)
+    (or
+      (not lifetime-free?)
+      (!= (bit-and fact.flags (tc-checked-expr-type-fact-lifetime-free)) 0))
+    (match erased
+      [(ast.AstMaybeType.No) true]
+      [(ast.AstMaybeType.Some want)
+        (tc-type-eq-ref (& (tc-resolve-type-ref ctx (& fact.result))) want)]))
+    (TcBodyTypeFact.Hit
+      (tc-checked-expr-type-fact-hit-type ctx fact erase-regions?))
+    TcBodyTypeFact.Miss))
+
 (define (tc-infer-selected-binary-plain
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -59678,74 +60534,119 @@
           source
           sink)]
       [(ast.AstMaybeType.Some operand-ty)
-        (match (tc-infer-selected
-          ctx
-          env
-          (tc-context-expr-get ctx left-id)
-          (typed.TypedSyntax.Source left-id)
-          (ast.AstMaybeType.Some (tc-global-shared-view operand-ty))
-          (tc-global-shared-view source)
-          false
-          sink)
-          [(TcSelectedResult.Ok left-ty left-occurrence next)
+        (match (match sink
+          [(TcSelectedSink.Query)
+            (TcSelectedProbeStart.Ok TcSelectedProbe.Query TcSelectedSink.Query)]
+          [(TcSelectedSink.Capture store lease bindings)
+            (match (typed.typed-attempt-begin!
+              store
+              lease
+              typed.TypedMode.Executable)
+              [(typed.TypedAttemptResult.Err error)
+                (TcSelectedProbeStart.Err
+                  (tc-selected-error error)
+                  (TcSelectedSink.Capture store lease bindings))]
+              [(typed.TypedAttemptResult.Ok attempt)
+                (TcSelectedProbeStart.Ok
+                  (TcSelectedProbe.Attempt attempt bindings.len)
+                  (TcSelectedSink.Capture store lease bindings))])])
+          [(TcSelectedProbeStart.Err message ready)
+            (TcSelectedResult.Err message ready)]
+          [(TcSelectedProbeStart.Ok probe started)
             (match (tc-infer-selected
               ctx
               env
-              (tc-context-expr-get ctx right-id)
-              (typed.TypedSyntax.Source right-id)
-              ;; A shift's computed count keeps its own type; only the shifted
-              ;; value takes the result's. A literal count takes it too, as
-              ;; legacy typing gives it (`(shl 1 -1)` shifts by an i64).
-              (if (and (tc-shift-binop? op) (not literal-right?))
-                ast.AstMaybeType.No
-                (ast.AstMaybeType.Some operand-ty))
+              (tc-context-expr-get ctx left-id)
+              (typed.TypedSyntax.Source left-id)
+              (ast.AstMaybeType.Some (tc-global-shared-view operand-ty))
               (tc-global-shared-view source)
               false
-              next)
-              [(TcSelectedResult.Ok right-ty right-occurrence ready)
-                ;; Only arithmetic, shifts and boolean connectives select an
-                ;; operand type from their result. Equality uses the plain route.
-                (match (tc-binop-type
-                  op
-                  (tc-global-shared-view left-ty)
-                  (tc-global-shared-view right-ty))
-                  [(ResultTcType.Ok result-ty)
-                    (let
-                      [expected-tag (tc-checked-binary-scalar-tag (& expected))]
-                      (when
-                        (> expected-tag 0)
-                        (tc-checked-binary-fact-record!
-                          ctx
-                          (& expr)
-                          (& op)
-                          expected-tag
-                          (& left-ty)
-                          (& right-ty)
-                          (& result-ty))))
-                    (tc-selected-publish-binary
-                      (if (tc-type-compatible-ref? (& expected) (& result-ty))
-                        (ResultTcType.Ok
-                          (tc-contextual-result-type-inline expected result-ty))
-                        (ResultTcType.Ok result-ty))
-                      syntax
-                      source
+              started)
+              [(TcSelectedResult.Ok left-ty left-occurrence next)
+                (match (tc-infer-selected
+                  ctx
+                  env
+                  (tc-context-expr-get ctx right-id)
+                  (typed.TypedSyntax.Source right-id)
+                  ;; A shift's computed count keeps its own type; only the shifted
+                  ;; value takes the result's. A literal count takes it too, as
+                  ;; legacy typing gives it (`(shl 1 -1)` shifts by an i64).
+                  (if (and (tc-shift-binop? op) (not literal-right?))
+                    ast.AstMaybeType.No
+                    (ast.AstMaybeType.Some operand-ty))
+                  (tc-global-shared-view source)
+                  false
+                  next)
+                  [(TcSelectedResult.Ok right-ty right-occurrence ready)
+                    ;; Only arithmetic, shifts and boolean connectives select an
+                    ;; operand type from their result. Equality uses the plain route.
+                    (match (tc-binop-type
                       op
-                      left-occurrence
-                      right-occurrence
-                      ready)]
-                  [(ResultTcType.Err _)
-                    (tc-selected-unrepresented
-                      (tc-infer-binary-actual
-                        ctx
-                        env
-                        op
-                        (tc-context-expr-get ctx left-id)
-                        (tc-context-expr-get ctx right-id))
-                      ready)])]
-              [(TcSelectedResult.Err message ready)
-                (TcSelectedResult.Err message ready)])]
-          [(TcSelectedResult.Err message next)
-            (TcSelectedResult.Err message next)])])))
+                      (tc-global-shared-view left-ty)
+                      (tc-global-shared-view right-ty))
+                      [(ResultTcType.Ok result-ty)
+                        (let
+                          [expected-tag
+                            (tc-checked-binary-scalar-tag (& expected))]
+                          (when
+                            (> expected-tag 0)
+                            (tc-checked-binary-fact-record!
+                              ctx
+                              (& expr)
+                              (& op)
+                              expected-tag
+                              (& left-ty)
+                              (& right-ty)
+                              (& result-ty))))
+                        (tc-selected-probe-finish
+                          probe
+                          true
+                          (tc-selected-publish-binary
+                            (if (tc-type-compatible-ref?
+                              (& expected)
+                              (& result-ty))
+                              (ResultTcType.Ok
+                                (tc-contextual-result-type-inline
+                                  expected
+                                  result-ty))
+                              (ResultTcType.Ok result-ty))
+                            syntax
+                            source
+                            op
+                            left-occurrence
+                            right-occurrence
+                            ready))]
+                      [(ResultTcType.Err _)
+                        (match (tc-selected-probe-finish
+                          probe
+                          false
+                          (TcSelectedResult.Ok
+                            ast.AstType.Unit
+                            TcSelectedOccurrence.Unrepresented
+                            ready))
+                          [(TcSelectedResult.Err message after)
+                            (TcSelectedResult.Err message after)]
+                          [(TcSelectedResult.Ok _ _ after)
+                            (tc-infer-selected-binary-plain
+                              ctx
+                              env
+                              expr
+                              syntax
+                              op
+                              left-id
+                              right-id
+                              source
+                              after)])])]
+                  [(TcSelectedResult.Err message ready)
+                    (tc-selected-probe-finish
+                      probe
+                      false
+                      (TcSelectedResult.Err message ready))])]
+              [(TcSelectedResult.Err message next)
+                (tc-selected-probe-finish
+                  probe
+                  false
+                  (TcSelectedResult.Err message next))])])])))
 
 (define (tc-unop-contextual-operand-type
   [op : ast.AstUnOp]
@@ -61711,12 +62612,22 @@
       (tc-global-shared-view message))
       [(Some rich) (Err rich)]
       [(No)
-        (if (and
-          (tc-call-expr? expr-bases inner)
-          (tc-diag-string-prefix? message (tc-call-arity-message-prefix))
-          (not (tc-encoded-error? message)))
-          (Err (tc-located-error span message))
-          (Err message))])))
+        (cond
+          [(and
+              (match (& inner)
+                [(Literal _) true]
+                [_ false])
+              (tc-message-text-prefix?
+                (& message)
+                "typecheck: integer literal ")
+              (not (tc-encoded-error? message)))
+            (Err (tc-located-error span message))]
+          [(and
+              (tc-call-expr? expr-bases inner)
+              (tc-diag-string-prefix? message (tc-call-arity-message-prefix))
+              (not (tc-encoded-error? message)))
+            (Err (tc-located-error span message))]
+          [else (Err message)])])))
 
 (define (tc-unbound-name-message-prefix) : String
   (tc-kind-message (UnboundName) "typecheck: unbound name "))
@@ -76451,9 +77362,11 @@
     (tc-spmd-inline-helper-stack-reset-for-job! (tc-context-job-state ctx))
     (set!
       result
-      (match (tc-spmd-expr ctx expr-bases body-env body-spmd-env body)
-        [(Ok _) Ok]
-        [(Err message) (Err message)]))
+      (tc-with-spmd-classification
+        ctx
+        (match (tc-spmd-expr ctx expr-bases body-env body-spmd-env body)
+          [(Ok _) ResultTcUnit.Ok]
+          [(Err message) (ResultTcUnit.Err message)])))
     (tc-spmd-inline-helper-stack-reset-for-job! (tc-context-job-state ctx))
     result))
 
@@ -76504,9 +77417,11 @@
     (tc-spmd-inline-helper-stack-reset-for-job! (tc-context-job-state ctx))
     (set!
       result
-      (match (tc-spmd-expr ctx expr-bases body-env body-spmd-env body)
-        [(Ok _) Ok]
-        [(Err message) (Err message)]))
+      (tc-with-spmd-classification
+        ctx
+        (match (tc-spmd-expr ctx expr-bases body-env body-spmd-env body)
+          [(Ok _) ResultTcUnit.Ok]
+          [(Err message) (ResultTcUnit.Err message)])))
     (tc-spmd-inline-helper-stack-reset-for-job! (tc-context-job-state ctx))
     result))
 
@@ -76606,9 +77521,11 @@
     (tc-spmd-inline-helper-stack-reset-for-job! (tc-context-job-state ctx))
     (set!
       result
-      (match (tc-spmd-expr ctx expr-bases body-env body-spmd-env body)
-        [(Ok _) Ok]
-        [(Err message) (Err message)]))
+      (tc-with-spmd-classification
+        ctx
+        (match (tc-spmd-expr ctx expr-bases body-env body-spmd-env body)
+          [(Ok _) ResultTcUnit.Ok]
+          [(Err message) (ResultTcUnit.Err message)])))
     (tc-spmd-inline-helper-stack-reset-for-job! (tc-context-job-state ctx))
     result))
 
@@ -76856,7 +77773,10 @@
         Local
         ForeachIndex)]
     [_
-      (try (tc-spmd-reduce-class ctx expr-bases value-env value-spmd-env value))]
+      (try
+        (tc-with-spmd-classification
+          ctx
+          (tc-spmd-reduce-class ctx expr-bases value-env value-spmd-env value)))]
     Ok))
 
 (define (tc-spmd-expr
@@ -83669,9 +84589,7 @@
       (let
         [array : ast.AstExpr
           (ast.ast-expr-segment-bases-get expr-bases array-box)]
-        [index : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases index-box)]
-        (match (tc-expr ctx env index)
+        (match (tc-expr-with-expected-or-actual-id ctx env index-box (I64))
           [(ResultTcType.Ok index-ty)
             (if (tc-integer-type? index-ty)
               (match (tc-borrow-place-with-access
@@ -83987,8 +84905,8 @@
     [(ArrayRef array-box index-box)
       (let
         [array : ast.AstExpr (tc-context-expr-get ctx array-box)]
-        [index : ast.AstExpr (tc-context-expr-get ctx index-box)]
-        [index-ty : ast.AstType (try (tc-expr ctx env index))]
+        [index-ty : ast.AstType
+          (try (tc-expr-with-expected-or-actual-id ctx env index-box (I64)))]
         (if (tc-integer-type? index-ty)
           (if (tc-selected-place-form? ctx (tc-context-expr-get ctx array-box))
             (tc-store-place-target ctx env array)
@@ -90124,46 +91042,59 @@
   [op : ast.AstReduceOp]
   [init : ast.AstExpr]
   [value : ast.AstExpr]) : ResultTcType
-  (let
-    [init-ty (try (tc-expr ctx env (tc-global-shared-view init)))]
-    (if (tc-reduce-op-type-ok? op (tc-resolve-type-ref ctx (& init-ty)))
-      (let
-        [_ (try (tc-spmd-value-pure-at expr-bases value false))]
-        (match (tc-semantic-spmd
-          ctx
-          value-env
-          (tc-expr-with-expected-or-actual
+  (match (tc-expr ctx env (tc-global-shared-view init))
+    [(Err message)
+      (if (tc-integer-literal-expr-ref? ctx (& init))
+        (let
+          [_ (try (tc-spmd-value-pure-at expr-bases value false))]
+          (tc-spmd-reduce-type-from-value-or-message
+            ctx
+            env
+            value-env
+            op
+            init
+            value
+            message))
+        (Err message))]
+    [(Ok init-ty)
+      (if (tc-reduce-op-type-ok? op (tc-resolve-type-ref ctx (& init-ty)))
+        (let
+          [_ (try (tc-spmd-value-pure-at expr-bases value false))]
+          (match (tc-semantic-spmd
             ctx
             value-env
-            (tc-global-shared-view value)
-            (tc-global-shared-view init-ty)))
-          [(Ok value-ty)
-            (match (tc-expect
-              (& value-ty)
-              (& init-ty)
-              (tc-kind-message
-                (Spmd)
-                "typecheck: spmd-reduce init and value type mismatch"))
-              [(Ok) (Ok init-ty)]
-              [(Err message)
-                (tc-spmd-reduce-type-from-value-or-message
-                  ctx
-                  env
-                  value-env
-                  op
-                  init
-                  value
-                  message)])]
-          [(Err message)
-            (tc-spmd-reduce-type-from-value-or-message
+            (tc-expr-with-expected-or-actual
               ctx
-              env
               value-env
-              op
-              init
-              value
-              message)]))
-      (Err (tc-reduce-op-type-msg op)))))
+              (tc-global-shared-view value)
+              (tc-global-shared-view init-ty)))
+            [(Ok value-ty)
+              (match (tc-expect
+                (& value-ty)
+                (& init-ty)
+                (tc-kind-message
+                  (Spmd)
+                  "typecheck: spmd-reduce init and value type mismatch"))
+                [(Ok) (Ok init-ty)]
+                [(Err message)
+                  (tc-spmd-reduce-type-from-value-or-message
+                    ctx
+                    env
+                    value-env
+                    op
+                    init
+                    value
+                    message)])]
+            [(Err message)
+              (tc-spmd-reduce-type-from-value-or-message
+                ctx
+                env
+                value-env
+                op
+                init
+                value
+                message)]))
+        (Err (tc-reduce-op-type-msg op)))]))
 
 (define (tc-spmd-scan-init-value-type
   [ctx : TcContext]
@@ -90360,30 +91291,32 @@
             (tc-context-job-state ctx))
           (set!
             result
-            (match (tc-spmd-masked-if-expr
+            (tc-with-spmd-classification
               ctx
-              expr-bases
-              index-env
-              index-spmd-env
-              (tc-global-shared-view keep))
-              [(Ok)
-                (match (tc-spmd-expr
-                  ctx
-                  expr-bases
-                  index-env
-                  index-spmd-env
-                  keep)
-                  [(Ok _)
-                    (match (tc-spmd-expr
-                      ctx
-                      expr-bases
-                      body-env
-                      body-spmd-env
-                      body)
-                      [(Ok _) Ok]
-                      [(Err message) (Err message)])]
-                  [(Err message) (Err message)])]
-              [(Err message) (Err message)]))
+              (match (tc-spmd-masked-if-expr
+                ctx
+                expr-bases
+                index-env
+                index-spmd-env
+                (tc-global-shared-view keep))
+                [(Ok)
+                  (match (tc-spmd-expr
+                    ctx
+                    expr-bases
+                    index-env
+                    index-spmd-env
+                    keep)
+                    [(Ok _)
+                      (match (tc-spmd-expr
+                        ctx
+                        expr-bases
+                        body-env
+                        body-spmd-env
+                        body)
+                        [(Ok _) ResultTcUnit.Ok]
+                        [(Err message) (ResultTcUnit.Err message)])]
+                    [(Err message) (ResultTcUnit.Err message)])]
+                [(Err message) (ResultTcUnit.Err message)])))
           (tc-spmd-inline-helper-stack-reset-for-job!
             (tc-context-job-state ctx))
           result))]
@@ -90499,10 +91432,11 @@
     (let
       [arg-ty
         (try
-          (tc-expr
+          (tc-expr-with-expected-or-actual
             ctx
             env
-            (tc-context-expr-get ctx (ast.ast-expr-list-get args index 0))))]
+            (tc-context-expr-get ctx (ast.ast-expr-list-get args index 0))
+            (I64)))]
       (if (tc-integer-type? arg-ty)
         (tc-syscall-args-at ctx env args (+ index 1))
         (Err "typecheck: syscall operands must be integer")))))

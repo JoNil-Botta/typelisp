@@ -1,4 +1,4 @@
-;# Open one caller-selected OpenSSH Ed25519 credential from armored bytes.
+;# Open one caller-selected OpenSSH Ed25519 or RSA credential from armored bytes.
 ;# Supports clear keys and bcrypt/aes256-ctr. The passphrase callback transfers
 ;# one secret owner per unlock, and is called only for an admitted encrypted key.
 ;# Reuse both the caller's call control and an `Attempts` owner across retries.
@@ -8,11 +8,19 @@
 ;# Clear keys spend no attempts. Bcrypt units and AES blocks poll the caller's
 ;# cancellation and deadline. Use a callback that honors that same deadline.
 ;# CTR provides confidentiality. The key checks validate the decoded contents.
+;# An RSA outer public key must be a 2048 to 8192-bit `crypto_rsa_core` key
+;# before any callback; otherwise unlock reports `Unsupported` unprompted.
+;# `crypto_rsa_private` validates the private components against that outer
+;# `(e,n)`, and one pairwise signature checks the key before it is published.
+;# RSA keys sign only `rsa-sha2-512` and `rsa-sha2-256`, never SHA-1 `ssh-rsa`.
+;# A signing fault poisons the RSA key and retires the provider.
 ;# Keep the unlocked key in scope and register its exclusive context with
 ;# `ssh_credentials.backend`. Use `stdlib.ssh_private_key` as the adapter module,
 ;# `(adapter.Context r)` as its context type, and its `enumerate!`, `sign!`, and
 ;# `close!` hooks. The executable fixture in `stdlib/tests/ssh_private_key_api.tl`
-;# shows the complete registration.
+;# shows the complete registration. An `UnlockedRsa` key registers a second
+;# backend with `(adapter.RsaContext r)`, `rsa-enumerate!`, `rsa-sign!` and
+;# `rsa-close!`, as `tests/integration/c212_ssh_private_key_rsa.tl` shows.
 ;# Call `(provider.open (private_key.context (&mut key)) limits)`, then use the
 ;# normal credential enumeration, signing and close operations. Closing the
 ;# provider retires the key and wipes the signer immediately. Failed registration
@@ -23,6 +31,11 @@
 (import stdlib.crypto_bcrypt_pbkdf as bcrypt)
 (import stdlib.crypto_ed25519 as ed)
 (import stdlib.crypto_operation_poll as operation)
+(import stdlib.crypto_random as random)
+(import stdlib.crypto_rsa_core as rsa-core)
+(import stdlib.crypto_rsa_private as rsa-private)
+(import stdlib.crypto_rsa_sign as rsa-sign)
+(import stdlib.crypto_rsa_verify as rsa-verify)
 (import stdlib.crypto_secret as secret)
 (import stdlib.ssh_credentials as credentials)
 (import stdlib.ssh_key_blob as blob)
@@ -45,18 +58,28 @@
 (define (attempts [count : i64]) : Attempts
   (Attempts count))
 
-;: Exclusive, cleanup-owned signing state and the canonical public identity.
+;: Exclusive, cleanup-owned Ed25519 signing state and its public identity.
 (defstruct Key
   (:cleanup close-key)
   (signer ed.Ed25519Signer (:owned) (:opaque))
   (public buf.ByteBuf (:opaque))
   (active bool (:opaque)))
 
-;: Either the validated key owner or one redacted credential failure.
+;: Exclusive, cleanup-owned RSA CRT signing key and its `ssh-rsa` public
+;: identity. It has its own context and hooks because a provider hook borrows
+;: its key mutably and cannot reach an owned enum payload through that borrow.
+(defstruct RsaKey
+  (:cleanup close-rsa-key)
+  (signer rsa-private.RsaCrtKey (:owned) (:opaque))
+  (public buf.ByteBuf (:opaque))
+  (active bool (:opaque)))
+
+;: A validated Ed25519 or RSA key owner, or one redacted credential failure.
 (defenum UnlockResult
   (:cleanup close-unlock-result)
   (:must-use)
   (Unlocked Key (:owned))
+  (UnlockedRsa RsaKey (:owned))
   (Rejected credentials.Failure))
 
 ;: Use for callers that supply only unencrypted keys.
@@ -120,9 +143,67 @@
                   (ed.close-signer signer)
                   (Rejected Corrupt)]
                 [(Bytes encoded) (Unlocked (Key signer encoded true))]))]))]
-    [_
-      (format.close-key raw)
-      (Rejected Unsupported)]))
+    [(RsaKey n e d iqmp p q) (make-rsa-key n e d iqmp p q inconsistent)]))
+
+;: Sign a fixed probe and check it with the public key alone. The probe and
+;: its signature are public; the signature is still wiped after the check.
+(define (pairwise? [key : (&mut rsa-private.RsaCrtKey)]) : bool
+  (let
+    [probe : String "openssh-key-v1 rsa pairwise check"]
+    (match (rsa-sign.sign! key (RsaSha2With256) (buf.str-as-bytes (& probe)))
+      [(RsaSignErr _) false]
+      [(RsaSigned signature)
+        (let
+          [owned signature]
+          [valid
+            (match (rsa-verify.verify-pkcs1-sha256
+              (rsa-private.crt-key-public key)
+              (buf.str-as-bytes (& probe))
+              (buf.as-bytes (& owned)))
+              [(RsaVerifyOk) true]
+              [_ false])]
+          (random.wipe! (buf.as-mut-bytes (&mut owned)))
+          valid)])))
+
+;: Consume RSA components. The CRT import takes d, iqmp, p and q and wipes
+;: them exactly once on every outcome; only its padded CRT state survives.
+(define (make-rsa-key
+  [n : buf.ByteBuf]
+  [e : buf.ByteBuf]
+  [d : secret.SecretBytes]
+  [iqmp : secret.SecretBytes]
+  [p : secret.SecretBytes]
+  [q : secret.SecretBytes]
+  [inconsistent : credentials.Failure]) : UnlockResult
+  (let
+    [public
+      (match (rsa-core.parse-public-key
+        (buf.as-bytes (& n))
+        (buf.as-bytes (& e)))
+        [(OkRsaPublicKey checked) checked]
+        [(ErrRsaPublicKey _)
+          (secret.close-bytes d)
+          (secret.close-bytes iqmp)
+          (secret.close-bytes p)
+          (secret.close-bytes q)
+          (return (Rejected Unsupported))])]
+    (match (rsa-private.import-crt-key public d iqmp p q)
+      [(ErrRsaCrtKey _) (Rejected inconsistent)]
+      [(OkRsaCrtKey imported)
+        (let
+          [key imported]
+          (unless
+            (pairwise? (&mut key))
+            (rsa-private.close-crt-key key)
+            (return (Rejected inconsistent)))
+          (match (blob.encode-rsa
+            (buf.as-bytes (& e))
+            (buf.as-bytes (& n))
+            (& (wire.default-limits)))
+            [(BlobError _)
+              (rsa-private.close-crt-key key)
+              (Rejected Corrupt)]
+            [(Bytes encoded) (UnlockedRsa (RsaKey key encoded true))]))])))
 
 ;: Decrypt a known encrypted payload while its checked ciphertext pointer lives.
 (define (decrypt
@@ -276,6 +357,20 @@
               [(ErrKey why) (Rejected (format-failure why))]
               [(OkKey raw) (make-key raw Corrupt)])])])))
 
+;: Admit an RSA outer key only when the RSA core accepts its size and exponent.
+;: The container parser already checked the Ed25519 public key length.
+(define (admitted-public? [h : (& format.Header)]) : bool
+  (match h.algorithm
+    [(Ed25519) true]
+    [(Rsa)
+      (match (rsa-core.validate-public-key-input
+        (buf.as-bytes (& h.public))
+        false
+        (buf.as-bytes (& h.exponent))
+        false)
+        [(RsaPublicKeyInputValid _ _ _) true]
+        [(RsaPublicKeyInputInvalid _) false])]))
+
 ;: Read one explicit key file. Charge armor bytes and one key validation unit
 ;: before parsing. A protected key charges ciphertext bytes, the passphrase
 ;: allowance and all bcrypt units before the single callback. No automatic retry.
@@ -296,20 +391,19 @@
       (match (format.parse-envelope armor limits)
         [(ErrEnvelope why) (Rejected (format-failure why))]
         [(OkEnvelope envelope)
-          (match (format.header (& envelope)).algorithm
-            [(Rsa)
-              (format.close-envelope envelope)
-              (Rejected Unsupported)]
-            [(Ed25519)
-              (match (format.header (& envelope)).mode
-                [(Clear)
-                  (match (format.open-clear envelope)
-                    [(ErrKey why) (Rejected (format-failure why))]
-                    [(OkKey raw) (make-key raw Corrupt)])]
-                [(Bcrypt)
-                  (with
-                    ([owned envelope format.close-envelope])
-                    (unlock-encrypted (& owned) ask control attempts))])])])]
+          (unless
+            (admitted-public? (format.header (& envelope)))
+            (format.close-envelope envelope)
+            (return (Rejected Unsupported)))
+          (match (format.header (& envelope)).mode
+            [(Clear)
+              (match (format.open-clear envelope)
+                [(ErrKey why) (Rejected (format-failure why))]
+                [(OkKey raw) (make-key raw Corrupt)])]
+            [(Bcrypt)
+              (with
+                ([owned envelope format.close-envelope])
+                (unlock-encrypted (& owned) ask control attempts))])])]
     (match (& result)
       [(Rejected (or (Canceled) (Deadline) (Unavailable))) (return result)]
       [_ unit])
@@ -318,6 +412,19 @@
       [(Failed why)
         (close-unlock-result result)
         (Rejected why)])))
+
+;: Unlock with the default key limits and a fresh cancellation source, under
+;: the caller's absolute deadline in ms and work budget.
+(define (unlock-within
+  [armor : (& bytes)]
+  [ask : (-> Passphrase)]
+  [attempts : (&mut Attempts)]
+  [deadline-ms : i64]
+  [work : i64]) : UnlockResult
+  (let
+    [cancel (credentials.cancellation)]
+    [control (credentials.call-control (& cancel) deadline-ms work)]
+    (unlock armor (& (format.default-limits)) ask (&mut control) attempts)))
 
 ;: Exclusive registration borrow. The provider close hook retires this key.
 (defstruct Context
@@ -371,7 +478,102 @@
     (ed.retire-signer! (&mut context.key.signer)))
   Done)
 
+;: Exclusive RSA registration borrow. `rsa-close!` retires this key. Register
+;: it with `(adapter.RsaContext r)`, `rsa-enumerate!`, `rsa-sign!` and
+;: `rsa-close!`.
+(defstruct RsaContext
+  (:lifetimes key-life)
+  (key (&mut key-life RsaKey) (:opaque)))
+
+;: Borrow an unlocked RSA key for exactly one live credential provider.
+(define (rsa-context [key : (&mut key-life RsaKey)]) : (RsaContext key-life)
+  (RsaContext key))
+
+;: Offer the RSA identity with `rsa-sha2-512` preferred over `rsa-sha2-256`.
+(define (rsa-enumerate!
+  [context : (&mut (RsaContext key-life))]
+  [sink : (&mut (credentials.IdentitySink ctl cancel-life))]) : credentials.Status
+  (unless context.key.active (return (Failed Stale)))
+  (credentials.admit-identity!
+    sink
+    0
+    (buf.as-bytes (& context.key.public))
+    (Two RsaSha512 RsaSha256)))
+
+;: The RSA-SHA2 scheme for a requested SSH algorithm, or none.
+(defenum RsaScheme
+  (RsaScheme rsa-sign.RsaSignAlgorithm)
+  (NoRsaScheme))
+
+;: Map only `rsa-sha2-256` and `rsa-sha2-512`; SHA-1 has no mapping.
+(define (rsa-scheme [algorithm : (& credentials.SignatureAlgorithm)]) : RsaScheme
+  (match algorithm
+    [(RsaSha256) (RsaScheme (RsaSha2With256))]
+    [(RsaSha512) (RsaScheme (RsaSha2With512))]
+    [(Ed25519) (NoRsaScheme)]))
+
+;: Sign the exact preimage with RSA-SHA2 after reserving modulus-width and
+;: preimage work. Cancellation is checked before the bounded private
+;: operation and again after it; a late stop discards the signature. A fault
+;: poisons the key and retires the provider. The modulus-width signature is
+;: wiped after admission copies it.
+(define (rsa-sign!
+  [context : (&mut (RsaContext key-life))]
+  [source : i64]
+  [algorithm : credentials.SignatureAlgorithm]
+  [preimage : (& bytes)]
+  [sink : (&mut (credentials.SignSink ctl cancel-life))]) : credentials.Status
+  (unless (and context.key.active (= source 0)) (return (Failed Stale)))
+  (let
+    [scheme
+      (match (rsa-scheme (& algorithm))
+        [(RsaScheme selected) selected]
+        [(NoRsaScheme) (return (Failed Unsupported))])]
+    [width
+      (rsa-core.modulus-octet-width
+        (rsa-private.crt-key-public (& context.key.signer)))]
+    (match (credentials.signing-checkpoint!
+      sink
+      (+ width (buf.bytes-length preimage)))
+      [(Failed why) (return (Failed why))]
+      [(Done) unit])
+    (match (rsa-sign.sign! (&mut context.key.signer) scheme preimage)
+      [(RsaSignErr why)
+        (match why
+          [(or (RsaSignFault) (RsaSignKeyUnusable))
+            (credentials.retire-signing! sink)
+            (Failed Corrupt)]
+          [(or (RsaSignRandom) (RsaSignStorage)) (Failed Unavailable)]
+          [_ (Failed Corrupt)])]
+      [(RsaSigned signature)
+        (let
+          [owned signature]
+          [status : credentials.Status
+            (match (credentials.signing-checkpoint! sink 0)
+              [(Failed why) (Failed why)]
+              [(Done)
+                (credentials.admit-signature!
+                  sink
+                  algorithm
+                  (buf.as-bytes (& owned)))])]
+          (random.wipe! (buf.as-mut-bytes (&mut owned)))
+          status)])))
+
+;: Retire the RSA registration and wipe the CRT key in place. The owner's
+;: cleanup later finds every secret already closed.
+(define (rsa-close! [context : (&mut (RsaContext key-life))]) : credentials.Status
+  (when
+    context.key.active
+    (set! context.key.active false)
+    (rsa-private.poison! (&mut context.key.signer)))
+  Done)
+
 (cfg
   test
   (define (signer-retired? [key : (& Key)]) : bool
     (ed.signer-retired? (& key.signer))))
+
+(cfg
+  test
+  (define (rsa-signer-retired? [key : (& RsaKey)]) : bool
+    (not (rsa-private.crt-key-live? (& key.signer)))))

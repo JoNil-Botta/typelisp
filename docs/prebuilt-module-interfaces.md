@@ -232,11 +232,16 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    consumer makes it a callback of its parameter types' arena-store bucket
    as a source reference does). A source check adds every runtime lambda
    body to its parameter types' bucket and to the plain indirect union,
-   whether or not the lambda escapes, so each bucket that a module's lambdas
-   join gets one synthetic row `<lambda <module> <k>>`, a name no source
-   identifier spells, with the never-defined link symbol
-   `__tl_lambda_callback_<module>_<k>`: a never-called `(-> params unit)`
-   function with `ARENA_CALLBACK` and the bucket's arena-store effects,
+   whether or not the lambda escapes, so each bucket and return type that a
+   module's lambdas join gets one synthetic row `<lambda <module> <k>>`, a
+   name no source identifier spells, with the never-defined link symbol
+   `__tl_lambda_callback_<module>_<k>`: a never-called `(-> params ret)`
+   function, where `ret` is the lambdas' declared return type, which a
+   spawned-task check files the row under as it files a source lambda, or
+   the type variable `<lambda return>` for lambdas without one, which it
+   files as a wild candidate that every signature reaches
+   ([#11201](https://github.com/JoNil-Botta/typelisp/issues/11201)), with
+   `ARENA_CALLBACK` and the bucket's arena-store effects,
    call set and global writes (`ARENA_CALLS_ANY` and the whole indirect
    union's writes when the bucket is past the producer's effect tables). A consumer seeds it like an escaping function, so a prebuilt
    lambda reaches what its source body reaches
@@ -258,11 +263,7 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    function value reaches the arena-store bucket of its signature, as a
    source check routes it, rather than every callback of the library; a
    declaration with no body here keeps the whole indirect union
-   ([#11168](https://github.com/JoNil-Botta/typelisp/issues/11168)). A
-   lambda without a declared return type is a wild candidate of a source
-   check, which every bucket reaches, but its callback row joins only its
-   parameter types' bucket: the prebuilt route may accept a call the source
-   route rejects, through a signature that lambda cannot have),
+   ([#11168](https://github.com/JoNil-Botta/typelisp/issues/11168))),
    `i64 call_memory` (`-1` when absent, otherwise packed optimizer call-memory
    bits), `u8 call_clean` (bits 0..3: memory/global/unconditional-global/header
    cleanliness; bits 4..7 reserved `0`), `i64 return_alias` (`0` = none,

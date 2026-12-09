@@ -2958,14 +2958,6 @@
       (cbi.compiler-builtin-ctfe "impl")
       (cbi.compiler-builtin-ctfe "where"))))
 
-(define (compiler-parse-removed-compressed-include-name) : String
-  (str_cat.str-cat "include-str-comptime-" "lzss"))
-
-(define (compiler-parse-removed-compressed-include-message) : String
-  (str_cat.str-cat
-    "parse: include-str-comptime-"
-    "lzss is removed; use include-str-lzss"))
-
 (define (ast-source-span-from-source-span [span : token.SourceSpan]) : ast.AstSourceSpan
   (ast.ast-source-span
     (token.span-start-line span)
@@ -3261,9 +3253,6 @@
   (compiler-parse-tag-decl-include-str "include-str" 410)
   (compiler-parse-tag-decl-include-str-comptime "include-str-comptime" 414)
   (compiler-parse-tag-decl-include-str-lzss "include-str-lzss" 415)
-  (compiler-parse-tag-decl-removed-compressed-include
-    (& (compiler-parse-removed-compressed-include-name))
-    416)
   (compiler-parse-tag-decl-include-bin "include-bin" 413)
   (compiler-parse-tag-decl-defdispatch "defdispatch" 411))
 
@@ -11323,11 +11312,6 @@
                 (parse-ast-include-str-comptime dispatch rest)]
               [(= tag (compiler-parse-tag-decl-include-str-lzss))
                 (parse-ast-include-str-lzss dispatch rest)]
-              [(= tag (compiler-parse-tag-decl-removed-compressed-include))
-                (Err
-                  (parse-kind-message
-                    (RemovedSyntax)
-                    (compiler-parse-removed-compressed-include-message)))]
               [(= tag (compiler-parse-tag-decl-include-bin))
                 (parse-ast-include-bin dispatch rest)]
               [(= tag (compiler-parse-tag-decl-module))

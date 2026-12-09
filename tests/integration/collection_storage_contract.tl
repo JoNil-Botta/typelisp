@@ -12,8 +12,8 @@
     [buf (bytes.with-capacity 2)]
     [builder (core.byte-buf-builder-with-capacity 2)]
     [map (counts.with-capacity 8)]
-    [second-key : i64 240518168577]
-    [replacement-key : i64 584115552257]
+    [second-key : i64 103079215105]
+    [replacement-key : i64 176093659137]
     (unless (= (bytes.len (& buf)) 0) (return 1))
     (set! buf (bytes.append-string buf "ab"))
     (unless (= (bytes.len (& buf)) 2) (return 2))
@@ -43,7 +43,7 @@
     (unless (= (counts.slot-index 9 7) 7) (return 19))
     (unless (= (counts.slot-index second-key 7) 5) (return 20))
     (unless (= (counts.slot-index replacement-key 7) 5) (return 21))
-    (unless (= (counts.slot-index -1 15) 4) (return 22))
+    (unless (= (counts.slot-index -1 15) 9) (return 22))
     (unless (= (counts.slot-index -1 0) 0) (return 23))
     (counts.insert! map 1 11)
     (counts.insert! map second-key 22)

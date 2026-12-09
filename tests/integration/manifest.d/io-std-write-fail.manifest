@@ -1,0 +1,21 @@
+# Standard-stream write failure (#11190): io.print/println/eprint/eprintln exit 134
+# after the exact prefix when the stream is closed or its pipe reader is gone (EPIPE,
+# SIGPIPE ignored; the inherited SIGPIPE action is #11214).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+io_std_write_fail|all|-|tests/integration/io_std_write_fail.tl|134|ab=2|print literal closed|stdlib/io.tl stdlib/string.tl|expected-stderr:witness\n
+io_std_write_fail_print_format_closed|all|-|tests/integration/io_std_write_fail.tl|134|ab=2|print format closed|stdlib/io.tl stdlib/string.tl|expected-stderr:witness\n
+io_std_write_fail_print_literal_epipe|all|-|tests/integration/io_std_write_fail.tl|134|ab=2|print literal epipe|stdlib/io.tl stdlib/string.tl|expected-stderr:witness\n
+io_std_write_fail_print_format_epipe|all|-|tests/integration/io_std_write_fail.tl|134|ab=2|print format epipe|stdlib/io.tl stdlib/string.tl|expected-stderr:witness\n
+io_std_write_fail_println_literal_closed|all|-|tests/integration/io_std_write_fail.tl|134|a\nb=2\n|println literal closed|stdlib/io.tl stdlib/string.tl|expected-stderr:witness\n
+io_std_write_fail_println_format_closed|all|-|tests/integration/io_std_write_fail.tl|134|a\nb=2\n|println format closed|stdlib/io.tl stdlib/string.tl|expected-stderr:witness\n
+io_std_write_fail_println_literal_epipe|all|-|tests/integration/io_std_write_fail.tl|134|a\nb=2\n|println literal epipe|stdlib/io.tl stdlib/string.tl|expected-stderr:witness\n
+io_std_write_fail_println_format_epipe|all|-|tests/integration/io_std_write_fail.tl|134|a\nb=2\n|println format epipe|stdlib/io.tl stdlib/string.tl|expected-stderr:witness\n
+io_std_write_fail_eprint_literal_closed|all|-|tests/integration/io_std_write_fail.tl|134|witness\n|eprint literal closed|stdlib/io.tl stdlib/string.tl|expected-stderr:ab=2
+io_std_write_fail_eprint_format_closed|all|-|tests/integration/io_std_write_fail.tl|134|witness\n|eprint format closed|stdlib/io.tl stdlib/string.tl|expected-stderr:ab=2
+io_std_write_fail_eprint_literal_epipe|all|-|tests/integration/io_std_write_fail.tl|134|witness\n|eprint literal epipe|stdlib/io.tl stdlib/string.tl|expected-stderr:ab=2
+io_std_write_fail_eprint_format_epipe|all|-|tests/integration/io_std_write_fail.tl|134|witness\n|eprint format epipe|stdlib/io.tl stdlib/string.tl|expected-stderr:ab=2
+io_std_write_fail_eprintln_literal_closed|all|-|tests/integration/io_std_write_fail.tl|134|witness\n|eprintln literal closed|stdlib/io.tl stdlib/string.tl|expected-stderr:a\nb=2\n
+io_std_write_fail_eprintln_format_closed|all|-|tests/integration/io_std_write_fail.tl|134|witness\n|eprintln format closed|stdlib/io.tl stdlib/string.tl|expected-stderr:a\nb=2\n
+io_std_write_fail_eprintln_literal_epipe|all|-|tests/integration/io_std_write_fail.tl|134|witness\n|eprintln literal epipe|stdlib/io.tl stdlib/string.tl|expected-stderr:a\nb=2\n
+io_std_write_fail_eprintln_format_epipe|all|-|tests/integration/io_std_write_fail.tl|134|witness\n|eprintln format epipe|stdlib/io.tl stdlib/string.tl|expected-stderr:a\nb=2\n

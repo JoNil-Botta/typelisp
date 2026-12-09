@@ -1,0 +1,13 @@
+/* Stack realignment with alloca makes GCC address the CFA through a DRAP
+   register, which GNU as records as an AMD64 FLEX descriptor. The static
+   linker does not admit the matching DWARF CFA expression, so
+   scripts/verify-sframe-merge.sh assembles this file with
+   `.cfi_sections .sframe`: SFrame only, no .eh_frame. */
+void sink(void *p) { __asm__ volatile("" : : "r"(p) : "memory"); }
+
+__attribute__((noinline)) void realign(int n) {
+    char __attribute__((aligned(64))) buf[64];
+    char *v = __builtin_alloca(n);
+    sink(buf);
+    sink(v);
+}

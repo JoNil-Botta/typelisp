@@ -2,7 +2,9 @@
 ;#
 ;# Atomic buffers are owned domain wrappers over private compatibility storage.
 ;# Public callers create an `AtomicI32Buffer` or `AtomicI64Buffer` and borrow it
-;# for each operation; they never declare an unsized array. Helpers are
+;# for each operation; they never declare an unsized array. The storage is
+;# opaque outside this module, so every element access goes through the atomic
+;# helpers below. Helpers are
 ;# sequentially consistent, bounds checked, and synchronize only the exact
 ;# addressed element. Ordinary array and buffer writes remain non-atomic.
 ;#
@@ -21,11 +23,11 @@
 ;# ```
 ;: Owned zero-initialized storage for sequentially consistent `i64` atomics.
 (defstruct AtomicI64Buffer
-  (slots (__tl_dyn-array i64)))
+  (slots (__tl_dyn-array i64) (:opaque)))
 
 ;: Owned zero-initialized storage for sequentially consistent `i32` atomics.
 (defstruct AtomicI32Buffer
-  (slots (__tl_dyn-array i32)))
+  (slots (__tl_dyn-array i32) (:opaque)))
 
 ;: Allocate `length` zero-initialized atomic `i64` elements.
 (define (i64-buffer [length : i64]) : AtomicI64Buffer

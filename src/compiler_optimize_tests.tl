@@ -99808,15 +99808,18 @@ i0.cont:
               lbl-join
               (opt-test-instrs
                 (ir.CompilerIrInstr.Return (Some (Global g-const))))))]
+        [ret-i64 : ast.AstType (I64)]
         [os-blocks : ir.CompilerIrBlockList
           (opt.opt-const-divisor-rewrite-blocks-for-size
             (& table)
             true
+            (& ret-i64)
             (& blocks))]
         [o2-blocks : ir.CompilerIrBlockList
           (opt.opt-const-divisor-rewrite-blocks-for-size
             (& table)
             false
+            (& ret-i64)
             (& blocks))]
         [os-str : String
           (opt-test-render-func
@@ -99870,3 +99873,216 @@ i0.cont:
               "call cg_ext_callee(@cg_ext_const, @cg_ext_mut)")
             (string.contains (& o2-str) "return @cg_ext_const"))
           "non-size-opt (-O2) leaves Pack/Call/Return globals untouched")))))
+
+(test
+  opt-os-const-global-narrow-cast-normalization
+  ;; opt-const-globals-from-global-seq must gate on integer types and normalize
+  ;; raw Cast-unwrapped I64 initializers to each global's declared width before
+  ;; imm32/power-of-two gating, and Return must also normalize against ret-ty.
+  (let
+    [g-i8 : i64 (opt-test-symbol "cg_norm_i8")]
+    [g-u8 : i64 (opt-test-symbol "cg_norm_u8")]
+    [g-u32-neg : i64 (opt-test-symbol "cg_norm_u32_neg")]
+    [g-u32-wrap : i64 (opt-test-symbol "cg_norm_u32_wrap")]
+    [g-char : i64 (opt-test-symbol "cg_norm_char")]
+    [g-f64 : i64 (opt-test-symbol "cg_norm_f64")]
+    [f-callee : i64 (opt-test-symbol "cg_norm_callee")]
+    [gbuilder : ir.CompilerIrGlobalBuilder
+      (ir.compiler-ir-global-builder-with-capacity 6)]
+    (opt-test-global-builder-push! (&mut gbuilder) g-i8 (I8) (I64 255))
+    (opt-test-global-builder-push! (&mut gbuilder) g-u8 (U8) (I64 256))
+    (opt-test-global-builder-push! (&mut gbuilder) g-u32-neg (U32) (I64 -1))
+    (opt-test-global-builder-push!
+      (&mut gbuilder)
+      g-u32-wrap
+      (U32)
+      (I64 4294967301))
+    (opt-test-global-builder-push! (&mut gbuilder) g-char (Char) (I64 65))
+    (opt-test-global-builder-push!
+      (&mut gbuilder)
+      g-f64
+      (F64)
+      (I64 4607182418800017408))
+    (let
+      [globals : ir.CompilerIrGlobalSeq
+        (ir.compiler-ir-global-builder-to-seq gbuilder)]
+      [table : opt_i64_i64_map.Map
+        (opt-test-const-divisors
+          globals
+          (& (ir.compiler-ir-function-seq-empty)))]
+      (test.assert-true
+        (match (opt_i64_i64_map.get (& table) (ir.compiler-ir-symbol-id g-i8))
+          [(LookupFound n) (= n -1)]
+          [(LookupMissing) false])
+        "i8 global (I64 255) normalizes to -1 in const-divisors")
+      (test.assert-true
+        (match (opt_i64_i64_map.get (& table) (ir.compiler-ir-symbol-id g-u8))
+          [(LookupFound n) (= n 0)]
+          [(LookupMissing) false])
+        "u8 global (I64 256) normalizes to 0 in const-divisors")
+      (test.assert-false
+        (opt_i64_i64_map.contains?
+          (& table)
+          (ir.compiler-ir-symbol-id g-u32-neg))
+        "u32 global (I64 -1 -> 4294967295) is excluded by imm32/pow2 gate")
+      (test.assert-true
+        (match (opt_i64_i64_map.get
+          (& table)
+          (ir.compiler-ir-symbol-id g-u32-wrap))
+          [(LookupFound n) (= n 5)]
+          [(LookupMissing) false])
+        "u32 global (I64 4294967301) normalizes to 5 in const-divisors")
+      (test.assert-false
+        (opt_i64_i64_map.contains? (& table) (ir.compiler-ir-symbol-id g-char))
+        "char global with I64 initializer is excluded from const-divisors")
+      (test.assert-false
+        (opt_i64_i64_map.contains? (& table) (ir.compiler-ir-symbol-id g-f64))
+        "f64 global with I64 initializer is excluded from const-divisors")
+      (let
+        [lbl-entry : i64 (ir.compiler-ir-label "entry")]
+        [lbl-r1 : i64 (ir.compiler-ir-label "r1")]
+        [lbl-r2 : i64 (ir.compiler-ir-label "r2")]
+        [lbl-r3 : i64 (ir.compiler-ir-label "r3")]
+        [call-args : (__tl_dyn-array ir.CompilerIrValue)
+          (__tl_make-array ir.CompilerIrValue 5)]
+        [pack-slots : (__tl_dyn-array ir.CompilerIrValue)
+          (__tl_make-array ir.CompilerIrValue 4)]
+        (set! (array-ref call-args 0) (Global g-i8))
+        (set! (array-ref call-args 1) (Global g-u8))
+        (set! (array-ref call-args 2) (Global g-u32-wrap))
+        (set! (array-ref call-args 3) (Global g-u32-neg))
+        (set! (array-ref call-args 4) (Global g-char))
+        (set! (array-ref pack-slots 0) (Global g-i8))
+        (set! (array-ref pack-slots 1) (Global g-u8))
+        (set! (array-ref pack-slots 2) (Global g-u32-neg))
+        (set! (array-ref pack-slots 3) (Global g-f64))
+        (let
+          [blocks : ir.CompilerIrBlockList
+            (ir.compiler-ir-blocks
+              (ir.CompilerIrBlock.Block
+                lbl-entry
+                (opt-test-instrs
+                  (ir.CompilerIrInstr.Pack
+                    10
+                    (ir.CompilerIrValueSeq pack-slots 4)
+                    (I64))
+                  (ir.CompilerIrInstr.Call 11 f-callee (Array call-args) (I64))
+                  (ir.CompilerIrInstr.TailCall
+                    f-callee
+                    (One (Global g-i8))
+                    (I8))))
+              (ir.CompilerIrBlock.Block
+                lbl-r1
+                (opt-test-instrs
+                  (ir.CompilerIrInstr.Return (Some (Global g-i8)))))
+              (ir.CompilerIrBlock.Block
+                lbl-r2
+                (opt-test-instrs
+                  (ir.CompilerIrInstr.Return (Some (Global g-u8)))))
+              (ir.CompilerIrBlock.Block
+                lbl-r3
+                (opt-test-instrs
+                  (ir.CompilerIrInstr.Return (Some (Global g-u32-neg))))))]
+          [ret-i64 : ast.AstType (I64)]
+          [rewritten : ir.CompilerIrBlockList
+            (opt.opt-const-divisor-rewrite-blocks-for-size
+              (& table)
+              true
+              (& ret-i64)
+              (& blocks))]
+          [rendered : String
+            (opt-test-render-func
+              (&
+                (ir.CompilerIrFunction.Function
+                  (opt-test-symbol "cg_norm_fn")
+                  (ir.compiler-ir-param-seq-empty)
+                  (I64)
+                  16
+                  rewritten
+                  Ordinary
+                  false)))]
+          (test.assert-true
+            (string.contains
+              (& rendered)
+              "pack [-1, 0, @cg_norm_u32_neg, @cg_norm_f64]")
+            "Pack emits normalized narrow values and leaves excluded globals")
+          (test.assert-true
+            (string.contains
+              (& rendered)
+              "call cg_norm_callee(-1, 0, 5, @cg_norm_u32_neg, @cg_norm_char)")
+            "Call emits normalized narrow values and leaves excluded globals")
+          (test.assert-true
+            (string.contains (& rendered) "tailcall cg_norm_callee(-1)")
+            "TailCall emits normalized narrow i8 value")
+          (test.assert-true
+            (string.contains (& rendered) "return -1")
+            "Return emits normalized narrow i8 value")
+          (test.assert-true
+            (string.contains (& rendered) "return 0")
+            "Return emits normalized narrow u8 value")
+          (test.assert-true
+            (string.contains (& rendered) "return @cg_norm_u32_neg")
+            "Return keeps excluded u32 -1 global")))
+      ;; Direct-caller defense-in-depth: Return also normalizes against ret-ty
+      ;; even if a caller passes an unnormalized raw map entry.
+      (let
+        [raw-table : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+        (opt_i64_i64_map.insert-ref!
+          (&mut raw-table)
+          (ir.compiler-ir-symbol-id g-i8)
+          255)
+        (opt_i64_i64_map.insert-ref!
+          (&mut raw-table)
+          (ir.compiler-ir-symbol-id g-u8)
+          256)
+        (let
+          [ret-i8 : ast.AstType (I8)]
+          [ret-u8 : ast.AstType (U8)]
+          [b-i8 : ir.CompilerIrBlockList
+            (ir.compiler-ir-blocks
+              (ir.CompilerIrBlock.Block
+                (ir.compiler-ir-label "entry")
+                (opt-test-instrs
+                  (ir.CompilerIrInstr.Return (Some (Global g-i8))))))]
+          [b-u8 : ir.CompilerIrBlockList
+            (ir.compiler-ir-blocks
+              (ir.CompilerIrBlock.Block
+                (ir.compiler-ir-label "entry")
+                (opt-test-instrs
+                  (ir.CompilerIrInstr.Return (Some (Global g-u8))))))]
+          [out-i8 : String
+            (opt-test-render-func
+              (&
+                (ir.CompilerIrFunction.Function
+                  (opt-test-symbol "cg_direct_i8")
+                  (ir.compiler-ir-param-seq-empty)
+                  (I8)
+                  4
+                  (opt.opt-const-divisor-rewrite-blocks-for-size
+                    (& raw-table)
+                    true
+                    (& ret-i8)
+                    (& b-i8))
+                  Ordinary
+                  false)))]
+          [out-u8 : String
+            (opt-test-render-func
+              (&
+                (ir.CompilerIrFunction.Function
+                  (opt-test-symbol "cg_direct_u8")
+                  (ir.compiler-ir-param-seq-empty)
+                  (U8)
+                  4
+                  (opt.opt-const-divisor-rewrite-blocks-for-size
+                    (& raw-table)
+                    true
+                    (& ret-u8)
+                    (& b-u8))
+                  Ordinary
+                  false)))]
+          (test.assert-true
+            (string.contains (& out-i8) "return -1")
+            "direct Return rewrite normalizes against i8 ret-ty")
+          (test.assert-true
+            (string.contains (& out-u8) "return 0")
+            "direct Return rewrite normalizes against u8 ret-ty"))))))

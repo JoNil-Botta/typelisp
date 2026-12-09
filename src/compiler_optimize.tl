@@ -108687,9 +108687,12 @@
           summaries
           (& (opt-pass-params s))
           (opt-pass-frame s)
-          (opt-const-divisor-rewrite-summary-blocks
-            summaries
-            (opt-pass-blocks s)))
+          (match (& s.func)
+            [(Function _ _ ret-ty _ _ _ _)
+              (opt-const-divisor-rewrite-summary-blocks
+                summaries
+                (& ret-ty)
+                (opt-pass-blocks s))]))
         s)]
     [s
       (opt-stage-effect
@@ -121618,7 +121621,13 @@
                       (not summary.has-bounds?)
                       (not stage-args?)
                       (not summary.has-sret?)
-                      (not summary.has-alloc?))))
+                      (not summary.has-alloc?)
+                      (<=
+                        (+
+                          site-ctx.caller-blocks
+                          (+ site-ctx.added-so-far added-blocks))
+                        128)
+                      (<= merged-vars 192))))
                   (return
                     (SitePlan
                       (OptInlineSitePlan
@@ -126358,26 +126367,30 @@
       (+ index 1)
       disq
       (match (ir.compiler-ir-global-seq-borrow globals index)
-        [(Global name _ value _)
-          (match value
-            [(I64 n)
-              (if (or
-                (not
-                  (or
-                    (opt-const-globals-imm32-fits? n)
-                    (opt-bounds-dom-positive-power-of-two? n)))
-                (opt_i64_i64_map.contains?
-                  (& disq)
-                  (ir.compiler-ir-symbol-id name)))
-                map
+        [(Global name ty value _)
+          (if (not (opt-integer-type? (& ty)))
+            map
+            (match value
+              [(I64 n)
                 (let
-                  [next-map : opt_i64_i64_map.Map map]
-                  (opt_i64_i64_map.insert-ref!
-                    (&mut next-map)
-                    (ir.compiler-ir-symbol-id name)
-                    n)
-                  next-map))]
-            [_ map])]))))
+                  [norm : i64 (opt-normalize-int-to-i64 n (& ty))]
+                  (if (or
+                    (not
+                      (or
+                        (opt-const-globals-imm32-fits? norm)
+                        (opt-bounds-dom-positive-power-of-two? norm)))
+                    (opt_i64_i64_map.contains?
+                      (& disq)
+                      (ir.compiler-ir-symbol-id name)))
+                    map
+                    (let
+                      [next-map : opt_i64_i64_map.Map map]
+                      (opt_i64_i64_map.insert-ref!
+                        (&mut next-map)
+                        (ir.compiler-ir-symbol-id name)
+                        norm)
+                      next-map)))]
+              [_ map]))]))))
 
 ;; --- CL-1: compile-time lengths of never-resized literal-sized array globals --
 ;;
@@ -128507,6 +128520,7 @@
 (define (opt-const-divisor-rewrite-instr-with-size
   [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
   [size-opt? : bool]
+  [ret-ty : (& ast.AstType)]
   [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
   (match instr
     [(BinOp dst op lhs rhs ty)
@@ -128586,96 +128600,106 @@
         (opt-const-global-subst-value const-divisors index)
         (opt-const-global-subst-value const-divisors length)
         label)]
-    [(Pack dst values ty)
-      (if (and
-        size-opt?
-        (opt-const-divisor-value-seq-has-subst? const-divisors (& values)))
-        (let
-          [n : i64 (ir.compiler-ir-value-seq-count (& values))]
-          [slots : (__tl_dyn-array ir.CompilerIrValue)
-            (__tl_make-array ir.CompilerIrValue n)]
-          (for [i (iterator.range 0 n)]
-            (set!
-              (array-ref slots i)
-              (opt-const-global-subst-value
-                const-divisors
-                (ir.compiler-ir-value-seq-borrow (& values) i))))
-          (Pack dst (ir.CompilerIrValueSeq slots n) ty))
-        (Pack dst values ty))]
-    [(Call dst callee args ty)
-      (if (and
-        size-opt?
-        (opt-const-divisor-call-args-has-subst? const-divisors (& args)))
-        (Call
-          dst
-          callee
-          (opt-const-divisor-rewrite-call-args const-divisors (& args))
-          ty)
-        (Call dst callee args ty))]
-    [(TailCall callee args ty)
-      (if (and
-        size-opt?
-        (opt-const-divisor-call-args-has-subst? const-divisors (& args)))
-        (TailCall
-          callee
-          (opt-const-divisor-rewrite-call-args const-divisors (& args))
-          ty)
-        (TailCall callee args ty))]
-    [(Return maybe-val)
-      (match maybe-val
-        [(Some val)
-          (if (and
-            size-opt?
-            (opt-const-global-subst-eligible? const-divisors (& val)))
-            (Return
-              (Some (opt-const-global-subst-value const-divisors (& val))))
-            (Return (Some val)))]
-        [(No) (Return (No))])]
-    [(Select payload)
-      (if (and
-        size-opt?
-        (= (deref payload).lanes 0)
-        (or
-          (opt-const-global-subst-eligible?
-            const-divisors
-            (& (deref payload).on-true))
-          (opt-const-global-subst-eligible?
-            const-divisors
-            (& (deref payload).on-false))))
-        (match payload
-          [(box p)
-            (Select
-              (box
-                (ir.CompilerIrInstrSelectPayload
-                  p.dst
-                  p.mask
-                  (opt-normalize-value-for-type
-                    (opt-const-global-subst-value const-divisors (& p.on-true))
-                    (& p.ty))
-                  (opt-normalize-value-for-type
-                    (opt-const-global-subst-value const-divisors (& p.on-false))
-                    (& p.ty))
-                  p.lanes
-                  p.ty)))])
-        (Select payload))]
-    [(Phi dst inputs ty)
-      (if (and
-        size-opt?
-        (opt-const-divisor-phi-inputs-has-subst? const-divisors (& inputs)))
-        (Phi
-          dst
-          (opt-const-divisor-rewrite-phi-inputs
-            const-divisors
-            (& inputs)
-            (& ty))
-          ty)
-        (Phi dst inputs ty))]
-    [_ instr]))
+    [_
+      (if size-opt?
+        (match instr
+          [(Pack dst values ty)
+            (if (opt-const-divisor-value-seq-has-subst?
+              const-divisors
+              (& values))
+              (let
+                [n : i64 (ir.compiler-ir-value-seq-count (& values))]
+                [slots : (__tl_dyn-array ir.CompilerIrValue)
+                  (__tl_make-array ir.CompilerIrValue n)]
+                (for [i (iterator.range 0 n)]
+                  (set!
+                    (array-ref slots i)
+                    (opt-const-global-subst-value
+                      const-divisors
+                      (ir.compiler-ir-value-seq-borrow (& values) i))))
+                (Pack dst (ir.CompilerIrValueSeq slots n) ty))
+              (Pack dst values ty))]
+          [(Call dst callee args ty)
+            (if (opt-const-divisor-call-args-has-subst? const-divisors (& args))
+              (Call
+                dst
+                callee
+                (opt-const-divisor-rewrite-call-args const-divisors (& args))
+                ty)
+              (Call dst callee args ty))]
+          [(TailCall callee args ty)
+            (if (opt-const-divisor-call-args-has-subst? const-divisors (& args))
+              (TailCall
+                callee
+                (opt-const-divisor-rewrite-call-args const-divisors (& args))
+                ty)
+              (TailCall callee args ty))]
+          [(Return maybe-val)
+            (match maybe-val
+              [(Some val)
+                (if (opt-const-global-subst-eligible? const-divisors (& val))
+                  (Return
+                    (Some
+                      (opt-normalize-value-for-type
+                        (opt-const-global-subst-value const-divisors (& val))
+                        ret-ty)))
+                  (Return (Some val)))]
+              [(No) (Return (No))])]
+          [(Select payload)
+            (if (and
+              (= (deref payload).lanes 0)
+              (or
+                (opt-const-global-subst-eligible?
+                  const-divisors
+                  (& (deref payload).on-true))
+                (opt-const-global-subst-eligible?
+                  const-divisors
+                  (& (deref payload).on-false))))
+              (match payload
+                [(box p)
+                  (Select
+                    (box
+                      (ir.CompilerIrInstrSelectPayload
+                        p.dst
+                        p.mask
+                        (opt-normalize-value-for-type
+                          (opt-const-global-subst-value
+                            const-divisors
+                            (& p.on-true))
+                          (& p.ty))
+                        (opt-normalize-value-for-type
+                          (opt-const-global-subst-value
+                            const-divisors
+                            (& p.on-false))
+                          (& p.ty))
+                        p.lanes
+                        p.ty)))])
+              (Select payload))]
+          [(Phi dst inputs ty)
+            (if (opt-const-divisor-phi-inputs-has-subst?
+              const-divisors
+              (& inputs))
+              (Phi
+                dst
+                (opt-const-divisor-rewrite-phi-inputs
+                  const-divisors
+                  (& inputs)
+                  (& ty))
+                ty)
+              (Phi dst inputs ty))]
+          [_ instr])
+        instr)]))
 
 (define (opt-const-divisor-rewrite-instr
   [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
   [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
-  (opt-const-divisor-rewrite-instr-with-size const-divisors false instr))
+  (let
+    [ret-ty : ast.AstType (I64)]
+    (opt-const-divisor-rewrite-instr-with-size
+      const-divisors
+      false
+      (& ret-ty)
+      instr)))
 
 ;; One rewritten instruction per input instruction, so write straight into a
 ;; sized target sequence. The cons-and-reverse form this replaces allocated two
@@ -128683,6 +128707,7 @@
 (define (opt-const-divisor-rewrite-seq-with-size
   [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
   [size-opt? : bool]
+  [ret-ty : (& ast.AstType)]
   [instrs : (& ir.CompilerIrInstrSeq)]) : ir.CompilerIrInstrSeq
   (let
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
@@ -128694,12 +128719,14 @@
         (opt-const-divisor-rewrite-instr-with-size
           const-divisors
           size-opt?
+          ret-ty
           (ir.compiler-ir-instr-seq-ref instrs index))))
     (ir.CompilerIrInstrSeq slots count)))
 
 (define (opt-const-divisor-rewrite-block-with-size
   [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
   [size-opt? : bool]
+  [ret-ty : (& ast.AstType)]
   [block : ir.CompilerIrBlock]) : ir.CompilerIrBlock
   (match block
     [(Block label instrs)
@@ -128708,28 +128735,38 @@
         (opt-const-divisor-rewrite-seq-with-size
           const-divisors
           size-opt?
+          ret-ty
           (& instrs)))]))
 
 (define (opt-const-divisor-rewrite-blocks-for-size
   [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
   [size-opt? : bool]
+  [ret-ty : (& ast.AstType)]
   [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
   (opt-blocks-map
     blocks
     opt-const-divisor-rewrite-block-with-size
     const-divisors
-    size-opt?))
+    size-opt?
+    ret-ty))
 
 (define (opt-const-divisor-rewrite-blocks
   [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
   [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
-  (opt-const-divisor-rewrite-blocks-for-size const-divisors false blocks))
+  (let
+    [ret-ty : ast.AstType (I64)]
+    (opt-const-divisor-rewrite-blocks-for-size
+      const-divisors
+      false
+      (& ret-ty)
+      blocks)))
 
 ;; Skip the whole pass (returning the blocks untouched) when no constant-global
 ;; divisor exists -- the common case, so the level-2 fixpoint pays only a length
 ;; check per function rather than a block walk.
 (define (opt-const-divisor-rewrite-summary-blocks
   [summaries : (& summaries OptProgramSummaries)]
+  [ret-ty : (& ast.AstType)]
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (let
     [const-divisors (& summaries.const-divisors)]
@@ -128738,6 +128775,7 @@
       (opt-const-divisor-rewrite-blocks-for-size
         const-divisors
         summaries.optimize-for-size
+        ret-ty
         (& blocks)))))
 
 ;; --- function-scope global-cell invariance (opt-global-entry-loads) ----------

@@ -54,7 +54,8 @@
       (match (tlci_core.tlci-aux-pack-rodata
         (& (tlci_core.tlci-empty-bytes))
         sections)
-        [(Ok packed) (set! bound (inspect.tlci-inspect-source-binding packed))]
+        [(Ok packed)
+          (set! bound (inspect.tlci-inspect-source-binding (& packed)))]
         [_ unit])
       (set!
         (array-ref sections 0)
@@ -66,7 +67,7 @@
         (& (tlci_core.tlci-empty-bytes))
         sections)
         [(Ok packed)
-          (set! unsupported (inspect.tlci-inspect-source-binding packed))]
+          (set! unsupported (inspect.tlci-inspect-source-binding (& packed)))]
         [_ unit])
       (set!
         (array-ref sections 0)
@@ -78,11 +79,11 @@
         (& (tlci_core.tlci-empty-bytes))
         sections)
         [(Ok packed)
-          (set! malformed (inspect.tlci-inspect-source-binding packed))]
+          (set! malformed (inspect.tlci-inspect-source-binding (& packed)))]
         [_ unit])
       (let
         [missing : String
-          (inspect.tlci-inspect-source-binding (tlci_core.tlci-empty-bytes))]
+          (inspect.tlci-inspect-source-binding (& (tlci_core.tlci-empty-bytes)))]
         (if (and
           (string.contains (& bound) (& bound-schema))
           (string.contains (& bound) (& bound-digest))

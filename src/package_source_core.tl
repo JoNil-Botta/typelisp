@@ -391,25 +391,19 @@
     checkout-root
     (File)))
 
-;; Compiler staging paths can disappear between listing and inspection.
 (define (package-source-fetched-checkout-audit-error
   [package-name : String]
   [checkout-root : String]
-  [relative : (& str)]
-  [error : io.IoError])
+  [relative : (& str)])
   (:cold) : ResultPackageSourceConfinedPath
-  (if (and
-    (cache_inventory.package-inventory-build-output? relative)
-    (io.error-not-found? error))
-    (Ok checkout-root)
-    (Err
-      (package-source-fetched-boundary-message
-        package-name
-        "checkout path"
-        (if (string.eq relative "")
-          "."
-          (string.copy relative))
-        checkout-root))))
+  (Err
+    (package-source-fetched-boundary-message
+      package-name
+      "checkout path"
+      (if (string.eq relative "")
+        "."
+        (string.copy relative))
+      checkout-root)))
 
 ;; Match every segment to the on-disk spelling verified by the inventory.
 (define (package-source-fetched-directory-spelling?
@@ -445,20 +439,27 @@
   [relative : (& relative str)]
   [name : String])
   (:cold) : ResultPackageSourceConfinedPath
-  ;; The checkout implementation owns the root `.git` directory; it is not a
-  ;; package-controlled input. A nested `.git` remains subject to the audit.
-  (if (and (string.eq relative "") (string.eq name ".git"))
+  ;; The checkout implementation owns the root `.git` directory, and the
+  ;; compiler owns the root `target/` build tree that concurrent builds of this
+  ;; package rewrite while the audit runs. Neither is walked: an entry there is
+  ;; confined on its own, tracked sources are read against their inventory
+  ;; blob IDs, and native search paths may not name `target/`. A nested `.git`
+  ;; or `target` remains subject to the audit.
+  (if (and
+    (string.eq relative "")
+    (or
+      (string.eq name ".git")
+      (cache_inventory.package-inventory-build-output? (& name))))
     (Ok checkout-root)
     (let
       [child-relative : String (package-source-relative-join relative name)]
       [child : String (package-source-root-join checkout-root child-relative)]
       (match (fs.try-file-kind-no-follow (& child))
-        [(ErrFsFileKind error)
+        [(ErrFsFileKind _)
           (package-source-fetched-checkout-audit-error
             package-name
             checkout-root
-            (& child-relative)
-            error)]
+            (& child-relative))]
         [(OkFsFileKind kind)
           (if (fs.file-kind-directory? kind)
             (package-source-fetched-checkout-audit-dir
@@ -500,12 +501,11 @@
   (let
     [dir : String (package-source-root-join checkout-root relative)]
     (match (fs.try-read-dir (& dir))
-      [(ErrIoStringVector error)
+      [(ErrIoStringVector _)
         (package-source-fetched-checkout-audit-error
           package-name
           checkout-root
-          (& relative)
-          error)]
+          (& relative))]
       [(OkIoStringVector entries)
         (package-source-fetched-checkout-audit-entries-from
           package-name

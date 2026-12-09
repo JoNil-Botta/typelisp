@@ -3,6 +3,7 @@
 (import compiler_backend_state as be_state)
 (import stdlib.iterator)
 (import stdlib.io)
+(import stdlib.profile)
 (import stdlib.arena)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
@@ -433,3 +434,66 @@
             (string.eq (roots_vec.get (& names) 0 "") "selected"))
           (io.panic
             "cfg discovery must restore the parent and retain input names"))])))
+
+;; Live bytes one identical discovery job leaves behind, after a warm-up job.
+(define (discovery-test-retained-per-job [count : i64]) : i64
+  (discovery-test-write-wide-fixture! count)
+  (driver.compiler-driver-reset-file-state!)
+  (unless
+    (discovery-test-wide-load-ok?)
+    (io.panic "wide discovery fixture must load"))
+  (let
+    [before : i64 (profile.alloc-live)]
+    (for [index (iterator.range 0 4)]
+      (unless
+        (discovery-test-wide-load-ok?)
+        (io.panic "repeated wide discovery must load")))
+    (/ (- (profile.alloc-live) before) 4)))
+
+;; A discovery job keeps only its copied path list, one entry per run of a
+;; source's declarations, so what it retains does not grow with the number of
+;; declarations it imports (#8529).
+(test
+  package-discovery-retains-flat-memory-per-job
+  (let
+    [narrow : i64 (discovery-test-retained-per-job 10)]
+    [wide : i64 (discovery-test-retained-per-job 4000)]
+    ;; Before #8529 a job retained about 53 KB at 10 items and 1 MB at 4000.
+    (unless
+      (and (< narrow 16384) (< wide 16384) (< (- wide narrow) 1024))
+      (io.panic
+        (str_cat.str-cat
+          "package discovery retained "
+          (string.int->string narrow)
+          " B per job at 10 items and "
+          (string.int->string wide)
+          " B per job at 4000 items")))))
+
+;; The child session's lazily created cache owners retire with it.
+(test
+  package-discovery-destroys-child-cache-owners
+  (discovery-test-write-fixture!)
+  (discovery-test-write-wide-fixture! 10)
+  (driver.compiler-driver-reset-file-state!)
+  (unless
+    (discovery-test-wide-load-ok?)
+    (io.panic "wide discovery fixture must load"))
+  (let
+    [owners : i64 load.compiler-load-test-live-cache-owners]
+    (for [index (iterator.range 0 3)]
+      (match (discovery-test-load
+        "target/exp/package-discovery-lifetime/src/main.tl"
+        (Linux))
+        [(Ok _) unit]
+        [(Err _) (io.panic "discovery fixture must load")])
+      (unless
+        (discovery-test-wide-load-ok?)
+        (io.panic "wide discovery fixture must load")))
+    (unless
+      (= owners load.compiler-load-test-live-cache-owners)
+      (io.panic
+        (str_cat.str-cat
+          "package discovery leaked "
+          (string.int->string
+            (- load.compiler-load-test-live-cache-owners owners))
+          " child cache owners")))))

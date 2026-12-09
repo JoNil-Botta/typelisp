@@ -5384,11 +5384,7 @@
         ;; adjustment rather than the expression's type. Record only
         ;; unadjusted results, as the legacy expected-type path does.
         [fact-state : i64
-          (if (unsafe
-            (deref
-              (tc-checked-let-binding-fact-state-view
-                (tc-job-state-checked-let-binding-facts
-                  (tc-context-job-state ,ctx)))).recording)
+          (if (> tc-checked-expr-type-fact-recording-jobs 0)
             (tc-checked-expr-type-fact-want-state ,ctx ,expr-id (& ,expected))
             (match (& ,expected)
               [(ast.AstMaybeType.No) 1]
@@ -5397,21 +5393,23 @@
         (match ,body
           [(TcSelectedResult.Ok ty occurrence next)
             (when
-              (!= (bit-and fact-state 1) 0)
-              (tc-expr-id-record-type!
-                ,ctx
-                ,expr-id
-                ty
-                (match (& next)
-                  [(TcSelectedSink.Query) true]
-                  [_ false])))
-            (when
-              (>= fact-state 2)
-              (tc-checked-expr-type-fact-record!
-                ,ctx
-                ,expr-id
-                fact-state
-                (& ty)))
+              (!= fact-state 0)
+              (when
+                (!= (bit-and fact-state 1) 0)
+                (tc-expr-id-record-type!
+                  ,ctx
+                  ,expr-id
+                  ty
+                  (match (& next)
+                    [(TcSelectedSink.Query) true]
+                    [_ false])))
+              (when
+                (>= fact-state 2)
+                (tc-checked-expr-type-fact-record!
+                  ,ctx
+                  ,expr-id
+                  fact-state
+                  (& ty))))
             (when
               ,observed?
               (tc-semantic-observe-expression!
@@ -57728,6 +57726,18 @@
     (tc-checked-binary-scalar-type (bit-and fact 15))
     (tc-checked-binary-scalar-type (bit-and (shr fact 4) 15))
     (tc-checked-binary-fact-result fact)))
+
+;; Count of active lowering typecheck jobs recording checked expression-type
+;; facts. Keeps `tc-infer-id-checked` to a single global check when inactive
+;; (e.g. `check`) and avoids `unsafe` in the macro body.
+(define tc-checked-expr-type-fact-recording-jobs : i64
+  0)
+
+(define (tc-checked-expr-type-fact-recording-begin!) : unit
+  (+= tc-checked-expr-type-fact-recording-jobs 1))
+
+(define (tc-checked-expr-type-fact-recording-end!) : unit
+  (-= tc-checked-expr-type-fact-recording-jobs 1))
 
 ;; Lowering queries that typecheck already answered for a source operand reuse
 ;; its retained type instead of re-walking the operand. A fact is intrinsic

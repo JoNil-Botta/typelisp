@@ -4396,7 +4396,7 @@
           0
           (__tl_make-array i64 0)
           -1
-          (__tl_make-array tli.TliGlobalWrite 0)
+          -1
           -1
           (cast 0 : u8)
           0
@@ -4439,7 +4439,7 @@
               0
               (__tl_make-array i64 0)
               -1
-              (__tl_make-array tli.TliGlobalWrite 0)
+              -1
               -1
               (cast 0 : u8)
               0
@@ -4514,7 +4514,7 @@
           0
           (__tl_make-array i64 0)
           -1
-          (__tl_make-array tli.TliGlobalWrite 0)
+          -1
           -1
           (cast 0 : u8)
           0

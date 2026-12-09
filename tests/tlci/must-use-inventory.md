@@ -339,9 +339,13 @@ event, discovery and schema cores, `compiler_diagnostic` and
 `diagnostic_explain_workflows` declare no recoverable Result carrier.
 `cli-command-check-must-use-inventory!` in
 [`src/compiler_object_must_use_tests.tl`](../../src/compiler_object_must_use_tests.tl)
-holds these decisions, and
+holds these decisions.
 [`tests/cli/cli-command-must-use.cases`](../cli/cli-command-must-use.cases)
-lints a discard of each.
+lints a discard of every marked type in `compiler_expand_query` and
+`tli_cli_core` in the `stage2-must-use-metadata-and-abi-codegen` gate. The
+run and expand command cores import the build and loader closure, which
+would more than double that gate's peak memory, so only the inventory checks
+their marks.
 
 | Module | Count | Declarations | Rationale |
 | --- | ---: | --- | --- |

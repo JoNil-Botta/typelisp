@@ -132,7 +132,7 @@ of the owner key. A fallback span can be zero or identify the expansion site.
 | `operation`, `reaches-operation` | owner and a directly observed or transitively reachable `surface:<spelling>` |
 | `scc` | owner and lexicographically first owner in its strongly connected component |
 | `unsafe-declaration-path` | owner and `present` if it is or reaches an unsafe declaration |
-| `unresolved-call`, `blocked-call-closure` | owner and unresolved site or transitive gap |
+| `unresolved-call`, `blocked-call-closure` | owner and `unknown#N`, the unresolved site's ordinal in the owner's check order, or transitive gap |
 | `coverage`, `proof`, `evidence` | owner and `unreviewed`, or the corresponding reviewed shard fields |
 
 The observer consumes final typechecker declaration and expression events.

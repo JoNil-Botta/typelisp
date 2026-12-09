@@ -295,7 +295,7 @@
           (return (Err "unsupported ELF section group")))
         (when
           (and g.explain.enabled (names.contains-borrowed? signatures (& key)))
-          (explain.note!
+          (explain.record!
             (&mut g.explain)
             explain.symbol-group-loser
             (& key)
@@ -303,6 +303,7 @@
             g.sections.len))
         (unless
           (names.insert-if-absent-ref! signatures key 1)
+          (explain.count! (&mut g.explain) explain.symbol-group-loser)
           (for [j (iterator.range 0 group.member-count)]
             (set!
               (array-ref

@@ -100,6 +100,49 @@ scripts/benchmark-linker.sh --workloads synth_release_medium,synth_debug_large \
   --runs 5 --warmup 1 --no-perf --phase-profile --out target/exp/linker-bench-quick
 ```
 
+## Explaining a link
+
+The driver can say why it linked what it did. `--link-explain <file>` writes a
+human explanation and `--link-trace <file>` a machine trace; give either or
+both (also as `--flag=<file>`). They take no `-r` or `--phase-profile`.
+
+```sh
+driver -static -e _tl_start --gc-sections -o out @inputs.rsp \
+  --link-explain out.explain.txt --link-trace out.trace.ndjson
+```
+
+Both are views of one decision ledger (`src/linker_explain.tl`) that the
+resolver, archive search and section GC fill as each decision commits:
+
+- archive members: `loaded`, `already-loaded`, `already-satisfied` (the
+  symbol was defined by then), `not-defined` (the member only declares the
+  common symbol);
+- symbols: `overrides`/`kept` (strong over weak or common),
+  `common-merged`, `duplicate`, `comdat-loser`, `group-loser`, `builtin`,
+  `unresolved`; and `limit/capacity` when a link limit stopped the link;
+- every section's GC outcome (`live`, `retained`, `unreached`, `discarded`,
+  `folded`) with its root, edge or discard reason, and for a live section the
+  section that first reached it.
+
+The trace (`src/linker_explain_trace.tl`) is `link-trace-v1` NDJSON: one
+object per line, each with a dense `seq`. A `header` (schema, target,
+limits) comes first, then `input`, `decision` (commit order) and `section`
+(input order) records, then a `counters` record and a `status` record
+(`success`, or `failed` with the failure class). Subjects are input and
+section indexes, archive basenames and member ordinals, never paths or
+addresses, so repeated links write identical bytes. At most 1,048,576 body
+records and 256 MiB are written; past a limit the rest are counted in a
+`truncated` record (`observed`, `omitted`), the footer is still written, and
+the link fails without publishing its output. The explanation shows at most
+1024 rows per part and reports how many it omitted. Both files are written on
+success and on failure, each through a sibling `.partial` file moved into
+place.
+
+The counters (one per decision kind) are kept on every link, traced or not;
+only the per-decision rows and names are kept just while explaining. Without
+these flags the driver takes its normal path, so benchmark rows are
+unaffected.
+
 ## Outputs
 
 Under `--out` (default `target/exp/linker-bench/`):

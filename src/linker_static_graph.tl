@@ -134,6 +134,7 @@
   reason)
 
 (define (capacity! [g : (&mut Graph)] [reason : String]) : String
+  (explain.note! (&mut g.explain) explain.link-limit (& reason) -1 -1)
   (fail! g (Capacity) reason))
 
 (define (failed [g : (& Graph)] [message : String]) : Failure

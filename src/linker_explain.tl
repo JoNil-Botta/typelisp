@@ -1,8 +1,9 @@
 ;; Decision ledger for static links. Resolver, archive search, and section
-;; selection report each decision here as it commits. A record (and its name
-;; copy) is stored only while explaining; a plain link records nothing per
-;; decision. Inputs are section ranges, kept in both modes so a failure can
-;; name the input that caused it.
+;; selection report each decision here as it commits. Every decision bumps its
+;; code's counter, so a plain link still knows how many of each it made. A
+;; record (and its name copy) is stored only while explaining; a plain link
+;; records nothing per decision. Inputs are section ranges, kept in both modes
+;; so a failure can name the input that caused it.
 (import stdlib.vector)
 (import stdlib.string)
 (import stdlib.fs)
@@ -41,8 +42,34 @@
 (define symbol-unresolved : i64
   11)
 
+;; A link limit stopped the link. The name is the limit's message.
+(define link-limit : i64
+  12)
+(define code-count : i64
+  13)
+
 (define (member-code? [code : i64]) : bool
   (< code symbol-overrides))
+
+(define (symbol-code? [code : i64]) : bool
+  (and (>= code symbol-overrides) (< code link-limit)))
+
+;; The stable machine name of a decision code; counters and traces use it.
+(define (code-name [code : i64]) : String
+  (cond
+    [(= code member-loaded) "archive/loaded"]
+    [(= code member-already-loaded) "archive/already-loaded"]
+    [(= code member-satisfied) "archive/already-satisfied"]
+    [(= code member-not-defined) "archive/not-defined"]
+    [(= code symbol-overrides) "symbol/overrides"]
+    [(= code symbol-kept) "symbol/kept"]
+    [(= code symbol-common-merged) "symbol/common-merged"]
+    [(= code symbol-duplicate) "symbol/duplicate"]
+    [(= code symbol-comdat-loser) "symbol/comdat-loser"]
+    [(= code symbol-group-loser) "symbol/group-loser"]
+    [(= code symbol-builtin) "symbol/builtin"]
+    [(= code symbol-unresolved) "symbol/unresolved"]
+    [else "limit/capacity"]))
 
 (defstruct Record
   (code i64)
@@ -65,10 +92,46 @@
   (records records.Vec)
   (names strings.Vec)
   (files strings.Vec)
-  (inputs inputs.Vec))
+  (inputs inputs.Vec)
+  ;; Decisions made per code, in both modes; `code-count` slots.
+  (counts (Array i64 13)))
 
 (define (new) : Ledger
-  (Ledger false (records.new) (strings.new) (strings.new) (inputs.new)))
+  (Ledger
+    false
+    (records.new)
+    (strings.new)
+    (strings.new)
+    (inputs.new)
+    (make-array i64 13)))
+
+(define (count [l : (& Ledger)] [code : i64]) : i64
+  (array-ref l.counts code))
+
+;; Sum of the counters for codes [first, past).
+(define (count-range [l : (& Ledger)] [first : i64] [past : i64]) : i64
+  (let
+    [total : i64 0]
+    (for [code (iterator.range first past)]
+      (+= total (array-ref l.counts code)))
+    total))
+
+;; Count a decision without recording it.
+(define (count! [l : (&mut Ledger)] [code : i64]) : unit
+  (set! (array-ref l.counts code) (+ (array-ref l.counts code) 1)))
+
+;; Record a decision without counting it, while explaining. A site that
+;; counts elsewhere uses this so the name is copied only when explaining.
+(define (record!
+  [l : (&mut Ledger)]
+  [code : i64]
+  [name : (& str)]
+  [a : i64]
+  [b : i64]) : unit
+  (when
+    l.enabled
+    (strings.push-ref! (&mut l.names) (string.copy name))
+    (records.push-ref! (&mut l.records) (Record code (- l.names.len 1) a b))))
 
 (define (set-enabled! [l : (&mut Ledger)] [enabled : bool]) : unit
   (set! (deref l).enabled enabled))
@@ -79,10 +142,8 @@
   [name : (& str)]
   [a : i64]
   [b : i64]) : unit
-  (when
-    l.enabled
-    (strings.push-ref! (&mut l.names) (string.copy name))
-    (records.push-ref! (&mut l.records) (Record code (- l.names.len 1) a b))))
+  (count! l code)
+  (record! l code name a b))
 
 ;; An archive path or member name; inputs name it by the returned index.
 ;; Archives render only their file name, so the text does not depend on where

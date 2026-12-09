@@ -10,9 +10,11 @@ replay through every destination. Production code for these rows lives in
 
 The [terminal coverage map](#terminal-coverage-map) gives every production
 a status. The checked table at the end of this file holds the rows the gate
-runs. Derived aggregate Debug (#6749), HashMap/Set (#6833), vector (#6897) and
-deque (#6898) Debug remain open, so #6651 stays open. The Debug rows exercise
-the owner builders from #6748 and byte lists from #6899. Each allocation class
+runs. The matrix is terminal and #6651 closed on it: every row is checked by
+the corpus, an adaptation backed by existing fixtures, or a gap or divergence
+owned by one open issue that flips its row to Checked when it lands. The Debug
+rows exercise the owner builders from #6748, byte lists from #6899 and the
+canonical Map/Set order from #6833. Each allocation class
 describes the tested destination and path. The gate compares output and
 diagnostics.
 
@@ -111,8 +113,11 @@ remaining collection integrations or a user-defined Binary selector remain open.
 Every stable Rust 1.98.0 `std::fmt` production, option, selector and macro
 role maps to one status. **Checked** names the feature IDs of the checked
 table. **Adaptation** cites the decision that states the TypeLisp difference.
-**Gap** and **divergence** link the open issue. **Outside the runner** names
-the existing fixtures for behavior that the runner schema cannot express. The
+**Gap** and **divergence** name their one open owner issue first.
+**Outside the runner** names the existing fixtures for behavior that the
+runner schema cannot express. The inventory validator rejects any other
+status, an unknown feature ID in a Checked list, a gap without an owner, a
+missing cited file, and a checked feature that no coverage row names. The
 runner accepts only `portable` rows on the source and embedded routes, with no
 allocation kind and no bootstrap route. The gate itself runs on the Linux and
 Windows CI lanes. The maintainer Rust generator needs a reproduction policy in
@@ -126,6 +131,7 @@ adaptations below stay outside the checked table.
 | Text | unmatched braces | Checked | unmatched-open, unmatched-close |
 | Text | whitespace inside placeholders | Checked, adaptation | whitespace-trailing, whitespace-interior; whitespace-unicode is an approved difference |
 | Text | literal template requirement | Checked | template-nonliteral |
+| Text | seeded valid and malformed templates: parser termination, repeatable diagnostics and source/embedded byte identity | Checked | seeded-templates |
 | Arguments | implicit, indexed (including leading zeroes), named and captured | Checked | argument-implicit, argument-indexed, argument-named, argument-capture |
 | Arguments | independent implicit iterator and use accounting | Checked | argument-cursor, argument-missing-implicit, argument-unused-positional, argument-unused-named |
 | Arguments | index range and overflow | Checked, adaptation | argument-index-range, argument-index-overflow |
@@ -136,13 +142,13 @@ adaptations below stay outside the checked table.
 | Spec | alternate `#` | Checked | alternate, zero-padding-prefix, display-bool-char, debug-pretty-primitive |
 | Spec | sign-aware zero padding | Checked | zero-padding, zero-padding-overrides-align, zero-padding-prefix, rust-doc-sign-zero |
 | Spec | width: literal, `N$` and `name$` | Checked, adaptation | width-literal, width-indexed, width-named, rust-doc-width, width-count-type, width-overflow |
-| Spec | width counts bytes, not Unicode scalars | Adaptation | SPEC 6.1 ("Width counts bytes") and the `FormatOptions` comment in stdlib/format.tl; `{:>5}` pads `é` with three spaces where Rust pads with four |
+| Spec | width counts bytes, not Unicode scalars | Adaptation, outside the runner | SPEC 6.1 ("Width counts bytes"); tests/integration/format_width_bytes.tl: `{:>5}` pads `é` with three spaces where Rust pads with four |
 | Spec | precision: literal, `N$`, `name$` and `*` | Checked, adaptation | precision-literal, precision-indexed, precision-named, precision-star-implicit, precision-star-indexed, precision-star-named, rust-doc-precision |
 | Spec | precision per category | Checked, adaptation | precision-integer-ignored, precision-half-even, precision-debug-float; precision-bytes truncates bytes |
 | Spec | malformed, duplicate and out-of-order options | Checked, adaptation | option-order, option-duplicated, precision-missing, precision-duplicate-dollar, precision-duplicate-star, precision-overflow, precision-negative-literal, precision-star-too-few |
 | Selectors | Display for every primitive category | Checked | display-integer-extremes, display-float, display-bool-char, float-special, rust-doc-primitive-traits |
 | Selectors | Debug `?` | Checked | debug-primitive, debug-float, debug-str-escapes, debug-options |
-| Selectors | str and char Debug above ASCII | Adaptation | SPEC 6.1 names the byte-oriented `\xNN` rule an approved difference from Rust's Unicode Debug; stdlib/tests/format_debug_bytes.tl |
+| Selectors | str and char Debug above ASCII | Adaptation, outside the runner | SPEC 6.1 names the byte-oriented `\xNN` rule an approved difference from Rust's Unicode Debug; stdlib/tests/format_debug_bytes.tl |
 | Selectors | pretty Debug `#?` | Checked | debug-pretty-primitive, debug-owner-builders, replay-pretty |
 | Selectors | hex Debug `x?` and `X?` | Checked | debug-lower-hex, debug-upper-hex, debug-bytes |
 | Selectors | `b`, `o`, `x` and `X` | Checked | selector-binary, selector-octal, selector-lower-hex, selector-upper-hex, selector-radix-widths, selector-radix-type |
@@ -156,7 +162,7 @@ adaptations below stay outside the checked table.
 | Types | derived compact and pretty Debug for language aggregates | Gap | #6749; package-owner covers a derived struct and generated Option |
 | Types | generated vector Debug, including consumed cleanup slots | Gap | #6897 |
 | Types | generated deque Debug | Gap, adaptation | #6898; debug-deque-cleanup-element checks the #6949 rejection |
-| Types | HashMap and Set Debug | Gap | #6833 |
+| Types | HashMap and Set Debug | Checked, adaptation | debug-map, debug-set; Rust leaves HashMap and HashSet order unspecified, TypeLisp orders entries by their rendered bytes in each mode, so `{:?}` of 9 and 10 is `{10, 9}` (stdlib/tests/format_debug_unordered.tl) |
 | Macros | `format!` as `format.format` | Checked | rust-doc-format |
 | Macros | `format_args!` as `format.args` | Checked, adaptation | rust-doc-format-args, replay-named, replay-nested, replay-lifetime-escape |
 | Macros | `write!` and `writeln!` | Checked | rust-doc-writer, rust-doc-writer-empty, replay-writer, writeln-missing-writer |
@@ -164,7 +170,7 @@ adaptations below stay outside the checked table.
 | Macros | `eprint!` and `eprintln!` | Checked | rust-doc-stderr, rust-doc-stderr-empty, replay-stderr |
 | Arguments value | Display and Debug identity, ignored outer options | Checked | replay-display, replay-debug, replay-lower-hex, replay-upper-hex, replay-pretty, replay-outer-options |
 | Sinks | first writer failure stops later writes | Outside the runner | SPEC 6.1; tests/integration/format_debug_failure.tl, tests/integration/format_writer_contracts.tl (a failing writer needs Formatter internals) |
-| Sinks | stdout and stderr exit on write failure | Adaptation, untested | stated in #6651 and #6985; no fixture closes a standard stream |
+| Sinks | stdout and stderr exit on write failure | Gap, adaptation | #11190; TypeLisp exits where Rust panics, and no fixture closes a standard stream yet |
 | Sinks | raw LF bytes on Linux and Windows | Outside the runner | tests/integration/format_stdio_empty_newline_raw.tl |
 | Allocation | String, retained plan, direct sink and fallback paths | Outside the runner | allocation class column; tests/integration/format_writer_sinks.tl |
 | Literals | unsuffixed integer literals outside `i32` | Divergence | #11004: format arguments such as `3000000000` wrap instead of being rejected |
@@ -209,10 +215,12 @@ the tested TypeLisp adaptation there.
 | debug-deque-cleanup-element | [Rust](https://doc.rust-lang.org/1.98.0/std/collections/struct.VecDeque.html#examples) | Generated deques reject cleanup-owning elements at the macro boundary with one diagnostic | #6949 | format-conformance-debug-deque-cleanup-element | none | source+embedded | portable | none | approved-difference | Generated deques reject cleanup-owning element types at the macro boundary (#6949). Rust formats a VecDeque of Drop-owning elements. |
 | debug-float | [Rust](https://doc.rust-lang.org/1.98.0/std/primitive.f64.html#impl-Debug-for-f64) | Float Debug keeps one fractional digit for integral values and switches to exponent form below 1e-4 and from 1e16 | #6747 | format-conformance-debug-float | String | source+embedded | portable | string-materialization | green | - |
 | debug-lower-hex | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#formatting-traits) | `x?` renders integer leaves in lowercase hex and leaves float and str text unchanged | #6747 | format-conformance-debug-lower-hex | String | source+embedded | portable | string-materialization | green | - |
+| debug-map | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/struct.Formatter.html#method.debug_map) | Generated Map Debug renders `{k: v}` in compact, pretty and hexadecimal Debug with derived values nested, ordered by rendered key bytes and independent of insertion and removal history | #6833 | format-conformance-debug-map | String | source+embedded | portable | string-materialization | green | - |
 | debug-options | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#formatting-traits) | Numeric Debug applies width, sign and zero padding while quoted str and char Debug ignore width | #6747 | format-conformance-debug-options | String | source+embedded | portable | string-materialization | green | - |
 | debug-owner-builders | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/struct.Formatter.html#method.debug_struct) | User-defined list, tuple, struct, map and set builders compose in compact, nested pretty and hexadecimal Debug, including a singleton tuple map key, escaped strings and signed i8 leaves | #6748 | format-conformance-debug-owner-builders | String | source+embedded | portable | string-materialization | green | - |
 | debug-pretty-primitive | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#sign0) | `#?` on primitives matches ordinary Debug | #6747 | format-conformance-debug-pretty-primitive | String | source+embedded | portable | string-materialization | green | - |
 | debug-primitive | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#formatting-traits) | `?` renders integers, bool, unit, char and str | #6747 | format-conformance-debug-primitive | String | source+embedded | portable | string-materialization | green | - |
+| debug-set | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/struct.Formatter.html#method.debug_set) | Generated Set Debug renders `{e}` in compact, pretty and hexadecimal Debug, ordered by rendered bytes and independent of insertion and removal history | #6833 | format-conformance-debug-set | String | source+embedded | portable | string-materialization | green | - |
 | debug-str-escapes | [Rust](https://doc.rust-lang.org/1.98.0/std/primitive.str.html#impl-Debug-for-str) | Quoted Debug escapes the active delimiter, backslash, tab, LF and CR | #6747 | format-conformance-debug-str-escapes | String | source+embedded | portable | string-materialization | green | - |
 | debug-upper-hex | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#formatting-traits) | `X?` renders integer leaves in uppercase hex and leaves float and char text unchanged | #6747 | format-conformance-debug-upper-hex | String | source+embedded | portable | string-materialization | green | - |
 | display-bool-char | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#width) | bool and char Display pad and truncate like text and ignore `#` | #6780 | format-conformance-display-bool-char | String | source+embedded | portable | string-materialization | green | - |

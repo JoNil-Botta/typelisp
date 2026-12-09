@@ -8,10 +8,11 @@
 ;# `hash.string-key`/`hash.key-string-eq?` rules. i64 keys hash to themselves
 ;# and use scalar equality; `slot-index` multiplies the bits under the capacity
 ;# mask and folds a multiply of the bits above it into the home slot, so dense
-;# ids stay collision-free and keys that differ only in bits [s, 32 + s)
-;# (s = log2 of the capacity) still spread; keys that differ only in higher
-;# bits share a home slot. Every insert, lookup, removal and rehash path finds
-;# its home slot through that one helper. Other cloneable keys use the `(hash.hash K)`
+;# ids below the capacity stay collision-free and every key bit above the mask
+;# reaches the home slot. That spread is a mix, not a guarantee: the inline
+;# probe-bound tests pin it for the structured key families from #9555 and
+;# #10640. Every insert, lookup, removal and rehash path finds its home slot
+;# through that one helper. Other cloneable keys use the `(hash.hash K)`
 ;# and `(eq.eq K)` adapters through shared borrows; a nominal key (or one that
 ;# holds a nominal) needs its owner's `(eq.gen K)`/`(hash.gen K)` hooks or
 ;# hand-written `eq-<kebab-name>`/`hash-<kebab-name>` hooks, and its fields are
@@ -240,16 +241,31 @@
     ;; are multiplied and folded down: a bare odd multiply never carries high
     ;; key bits into low bucket bits, so keys that differ only there
     ;; (`source * places + target`, #9555) would share one probe chain. The
-    ;; fold's top half only sees key bits [s, 32 + s) (s = log2 of the
-    ;; capacity), so keys that differ only in higher bits still collide.
+    ;; multiply's bits [32, 32 + s) (s = log2 of the capacity) only see its
+    ;; input bits below 32 + s, so the high part first xors its top half onto
+    ;; its bottom half; otherwise keys that differ only above bit 32 + s
+    ;; (`j << 48`, #10640) share a home slot. The top half is multiplied by
+    ;; the odd constant 0x61C88647 first: a bare xor cancels when the top half
+    ;; equals the bottom half above the mask (`(j << 16) * (2^32 + 1)`) and
+    ;; sends that whole family down one probe chain. The constant is below
+    ;; 2^31, so it encodes as a sign-extended imul immediate and takes no
+    ;; register in the probe loop. Below 2^32 the fold is the identity. The low multiply uses the multiplier's low 32 bits: they are
+    ;; the only bits that reach the masked result, and a 32-bit immediate
+    ;; multiplies without first loading a 64-bit constant.
     ;; String and adapter hashes are already reduced modulo a prime.
     [slot-index-body : comptime.Expr
       (if (string.eq key-kind "i64")
-        `(bit-and
-          (bit-xor
-            (* hash 6364136223846793005)
-            (shr (* (bit-and hash (bit-not mask)) 6364136223846793005) 32))
-          mask)
+        `(let
+          [high : i64 (bit-and hash (bit-not mask))]
+          (bit-and
+            (bit-xor
+              (* hash 1284865837)
+              (shr
+                (*
+                  (bit-xor high (* (shr high 32) 1640531527))
+                  6364136223846793005)
+                32))
+            mask))
         `(bit-and hash mask))]
     [key-eq-body : comptime.Expr
       (match key-kind
@@ -1550,51 +1566,110 @@
         12
         "general tombstone value survives growth"))))
 
-;: Insert the #9555 `source * places + target` key family (sources 1..n,
-;: places = 4n, target = 3) and return the linear-probe displacement summed
-;: over every key, replayed through the map's own `slot-index` at its final
-;: capacity. Every key must round-trip through the real map.
+;: Key `j` (0 <= j < n) of a probe-distribution family: 0 is the #9555
+;: `source * places + target` family (places = 4n, target = 3), 1 and 2 are
+;: `j << 40` and `j << 48` (#10640), 3 is dense ids, 4 is `j + (j << 32)`,
+;: 5 is a fixed pseudo-random sequence, and 6 is `(j << 16) * (2^32 + 1)`,
+;: whose top half equals its bottom half above the mask.
 (cfg
   test
-  (define (hashmap-test-structured-key-probes [n : i64]) : i64
+  (define (hashmap-test-family-key [family : i64] [n : i64] [j : i64]) : i64
+    (match family
+      [0 (+ (* (+ j 1) (* n 4)) 3)]
+      [1 (shl j 40)]
+      [2 (shl j 48)]
+      [3 j]
+      [4 (+ j (shl j 32))]
+      [6 (* (shl j 16) 4294967297)]
+      [_
+        (let
+          [x : i64 (* (+ j 1) -7046029254386353131)]
+          (* (bit-xor x (shr x 29)) -4658895280553007687))])))
+
+;: Insert n keys of a `hashmap-test-family-key` family and return the
+;: linear-probe displacement summed over every key, replayed through the map's
+;: own `slot-index` at its final capacity. Every key must round-trip through
+;: the real map.
+(cfg
+  test
+  (define (hashmap-test-family-probes [family : i64] [n : i64]) : i64
     (let
-      [places : i64 (* n 4)]
       [m : hashmap_i64_i64.Map (hashmap_i64_i64.new)]
       [occupied : (Array i64 8192) (make-array i64 8192)]
-      [source : i64 1]
+      [j : i64 0]
       [probes : i64 0]
-      (while (<= source n)
-        (hashmap_i64_i64.insert! m (+ (* source places) 3) source)
-        (set! source (+ source 1)))
-      (set! source 1)
-      (while (<= source n)
+      (while (< j n)
+        (hashmap_i64_i64.insert! m (hashmap-test-family-key family n j) j)
+        (set! j (+ j 1)))
+      (test.assert-i64-eq
+        (hashmap_i64_i64.len (& m))
+        n
+        "family keys are distinct")
+      (set! j 0)
+      (while (< j n)
         (test.assert-i64-eq
-          (hashmap_i64_i64.get-value-or (& m) (+ (* source places) 3) -1)
-          source
-          "structured key round-trips")
-        (set! source (+ source 1)))
+          (hashmap_i64_i64.get-value-or
+            (& m)
+            (hashmap-test-family-key family n j)
+            -1)
+          j
+          "family key round-trips")
+        (set! j (+ j 1)))
       (let
         [mask : i64 (- (hashmap_i64_i64.capacity (& m)) 1)]
-        (set! source 1)
-        (while (<= source n)
+        (test.assert-true (< mask 8192) "family table fits the replay array")
+        (set! j 0)
+        (while (< j n)
           (let
             [cursor : i64
               (hashmap_i64_i64.slot-index
-                (hashmap_i64_i64.hash-key (+ (* source places) 3))
+                (hashmap_i64_i64.hash-key (hashmap-test-family-key family n j))
                 mask)]
             (while (= (array-ref occupied cursor) 1)
               (set! cursor (bit-and (+ cursor 1) mask))
               (set! probes (+ probes 1)))
             (set! (array-ref occupied cursor) 1))
-          (set! source (+ source 1))))
+          (set! j (+ j 1))))
       probes)))
 
+;: The #9555 family keeps its own bound: at most one probe per key.
 (cfg
   test
   (test
     hashmap-i64-structured-keys-spread-across-buckets
     (let
-      [small : i64 (hashmap-test-structured-key-probes 1024)]
-      [large : i64 (hashmap-test-structured-key-probes 4096)]
+      [small : i64 (hashmap-test-family-probes 0 1024)]
+      [large : i64 (hashmap-test-family-probes 0 4096)]
       (test.assert-true (<= small 1024) "N=1024 structured keys probe linearly")
       (test.assert-true (<= large 4096) "N=4096 structured keys probe linearly"))))
+
+;: The tables end at load factor 1/2, where uniform hashing displaces about
+;: n/2 keys in total, so `4 * n` leaves a wide margin; a family that shares
+;: one probe chain costs about n^2 / 2.
+(cfg
+  test
+  (test
+    hashmap-i64-key-families-spread-across-buckets
+    (let
+      [family : i64 1]
+      (while (<= family 6)
+        (let
+          [small : i64 (hashmap-test-family-probes family 2048)]
+          [large : i64 (hashmap-test-family-probes family 4096)]
+          (test.assert-true (<= small 8192) "N=2048 family keys probe linearly")
+          (test.assert-true
+            (<= large 16384)
+            "N=4096 family keys probe linearly"))
+        (set! family (+ family 1))))))
+
+;: Dense ids below the capacity take distinct home slots.
+(cfg
+  test
+  (test
+    hashmap-i64-dense-ids-take-distinct-slots
+    (test.assert-i64-eq
+      (+
+        (hashmap-test-family-probes 3 2048)
+        (hashmap-test-family-probes 3 4096))
+      0
+      "dense ids never probe")))

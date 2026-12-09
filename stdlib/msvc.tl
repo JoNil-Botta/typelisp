@@ -41,6 +41,7 @@
 
 ;: Result type for MSVC tool discovery.
 (defenum ResultMsvcTool
+  (:must-use)
   (OkMsvcTool MsvcTool)
   (ErrMsvcTool MsvcError))
 

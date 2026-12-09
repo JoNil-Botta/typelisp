@@ -24,14 +24,15 @@
 ;; A library whose first member is the `/` linker member. LLVM writes a
 ;; GNU-format archive (first index only) for COFF objects before LLVM 17; a
 ;; Microsoft archive's second `/` member must agree entry for entry with the
-;; first. Every index name is 1..4096 bytes.
+;; first. Every index name is 1..4096 bytes. The scan admits what the import
+;; library writer can produce (`archives.import-library-limits`).
 (define (read
   [path : (& str)]
   [raw : (& input str)]
   [identity : ar.ArchiveIdentity]) : (CoffLibraryRead input)
   (let
     [profile (index.profile (MicrosoftCoff))]
-    (match (ar.scan raw identity (& profile) (archives.default-limits))
+    (match (ar.scan raw identity (& profile) (archives.import-library-limits))
       [(ScanFailed error)
         (Failed (index.error-message path (& (index.container-error error))))]
       [(Scanned directory)

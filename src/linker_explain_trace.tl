@@ -11,7 +11,9 @@
 (import linker_explain as explain)
 (import linker_gc_core as gc)
 (import linker_static_graph as graph)
+(import stdlib.byte_buf)
 (import stdlib.fs)
+(import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.json)
 (import stdlib.string)
@@ -360,3 +362,21 @@
         (explain.count! (&mut g.explain) explain.link-limit)
         (graph.fail! g (graph.FailureKind.Capacity) (string.copy (& message)))
         (Finished (encode g target false limits) message)))))
+
+;; The sibling `path` is staged in by process `pid`. The pid keeps links that
+;; share an output path from sharing a staging file; one process writes each
+;; of its outputs whole before the next.
+(define (staging-path [path : (& str)] [pid : i64]) : String
+  (cat.str-cat (string.copy path) "." (string.int->string pid) ".partial"))
+
+;; Write `contents` to this process's staging sibling and move it over `path`,
+;; so `path` only ever holds a whole file.
+(define (write-whole [path : (& str)] [contents : (& str)]) : graph.Status
+  (let
+    [staged : String (staging-path path (fs.process-id))]
+    (match (io.try-write-file (& staged) (byte_buf.str-as-bytes contents))
+      [(ErrIoUnit error) (return (Err (io.error-message error)))]
+      [(OkIoUnit) unit])
+    (match (fs.try-atomic-replace (& staged) path)
+      [(ErrIoUnit error) (Err (io.error-message error))]
+      [(OkIoUnit) (Ok)])))

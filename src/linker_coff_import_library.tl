@@ -5,9 +5,9 @@
 ;; The finished archive is read back through linker_coff_library_reader before
 ;; its bytes are returned.
 ;; `validate` sizes the archive from the table alone and admits it against the
-;; archive limits the writer is given and the reader's default limits, before
-;; any member is built. Under the default limits the retained budget is what
-;; bounds a table (about 20k code exports), well below the u16 member space.
+;; archive limits the writer is given and the import-library limits the reader
+;; scans with, before any member is built. Under the import-library limits the
+;; u16 member space is what bounds a table: 65532 non-PRIVATE exports.
 (import compiler_archive as archives)
 (import compiler_object_archive as object)
 (import linker_archive_core as ar)
@@ -111,8 +111,9 @@
       symbol-bytes
       body)))
 
-;; The table's archive fits `limits` (the writer's) and the reader's default
-;; limits, and its member payloads fit the member writer's byte budget.
+;; The table's archive fits `limits` (the writer's) and the reader's
+;; import-library limits, and its member payloads fit the member writer's byte
+;; budget.
 (define (fits?
   [dll : (& str)]
   [exports : (& e (__tl_dyn-array CoffExport))]
@@ -136,7 +137,7 @@
               dll-size)))))
     (and
       (archives.admits? (& totals) true limits)
-      (archives.admits? (& totals) true (& (archives.default-limits)))
+      (archives.admits? (& totals) true (& (archives.import-library-limits)))
       (<= payload imports.coff-import-max-payload))))
 
 ;; Ordinals are unique in 1..65535; public and emitted names are unique.
@@ -337,10 +338,10 @@
           (Err "import library member count does not read back")))]))
 
 (define (write [dll : (& str)] [exports : (& e (__tl_dyn-array CoffExport))]) : ResultImportLibrary
-  (write-with-limits dll exports (archives.default-limits)))
+  (write-with-limits dll exports (archives.import-library-limits)))
 
 ;; `limits` bounds the archive layout; the read-back keeps the reader's
-;; defaults, which `validate` also admits the table against.
+;; import-library limits, which `validate` also admits the table against.
 (define (write-with-limits
   [dll : (& str)]
   [exports : (& e (__tl_dyn-array CoffExport))]

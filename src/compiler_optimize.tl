@@ -60939,6 +60939,7 @@
   ;; pipeline instead of the live one (see opt-live-only).
   (priced? bool)
   (optimize-for-size bool)
+  (icache-scale i64)
   ;; Compile-profile ownership follows the already per-program summary bundle.
   ;; The disabled state is a one-word sentinel and allocates no summary storage.
   (profile-state profile_state.CompilerProfileState)
@@ -60982,6 +60983,7 @@
   (OptProgramSummaries
     priced?
     false
+    0
     (profile_state.compiler-profile-state-new)
     (opt_i64_i64_map.with-capacity 8)
     (opt_i64_i64_map.with-capacity 8)
@@ -65742,8 +65744,16 @@
 ;; body does -- the counter add, the bound compare and the latch branch -- so
 ;; unrolling by K leaves 3/K of that and recovers 3 - 3/K. K=16 recovers 2.81
 ;; of the 3; K=2 recovers 1.50, half the total, for ONE extra body copy.
+(define opt-unroll-icache-scale : i64
+  0)
+
+(define (opt-unroll-set-icache-scale! [scale : i64]) : unit
+  (set! opt-unroll-icache-scale scale))
+
 (define (opt-unroll-group-copies) : i64
-  16)
+  (if (>= opt-unroll-icache-scale 4)
+    8
+    16))
 
 ;; The CASCADE factor: a second, smaller group spliced between the class group
 ;; above and the one-at-a-time remainder loop.
@@ -65940,6 +65950,29 @@
               [_ stores]))))))
   (and (> loads 0) (> stores 0)))
 
+;; Count real instructions in `[index, last)`, excluding `Mov` copies and
+;; zero-offset `Gep` aliases left behind before DCE cleans up a freshly
+;; versioned `__bce_fast` clone.
+(define (opt-unroll-body-effective-instr? [instr : (& ir.CompilerIrInstr)]) : bool
+  (not
+    (or
+      (match instr
+        [(Mov _ _ _) true]
+        [_ false])
+      (opt-unroll-word-merge-address-alias? instr))))
+
+(define (opt-unroll-body-effective-instrs
+  [slots : (& (__tl_dyn-array ir.CompilerIrInstr))]
+  [index : i64]
+  [last : i64]) : i64
+  (let
+    [count : i64 0]
+    (for [i (iterator.range index last)]
+      (when
+        (opt-unroll-body-effective-instr? (& (array-ref slots i)))
+        (+= count 1)))
+    count))
+
 ;; Body copies the rewrite emits, or 0 for a body no class admits. The shape
 ;; scan refuses a 0 and the rewrite sizes both its copy loop and its guard's
 ;; `bound - K` from the same answer, so admission and factor can never diverge.
@@ -65950,7 +65983,11 @@
   (if (or
     (opt-unroll-body-ok? slots index last)
     (opt-unroll-body-fill-ok? slots index last))
-    (opt-unroll-group-copies)
+    (if (and
+      (>= opt-unroll-icache-scale 4)
+      (> (opt-unroll-body-effective-instrs slots index last) 9))
+      4
+      (opt-unroll-group-copies))
     (if (opt-unroll-body-load-store-ok? slots index last)
       ;; The word-merge tier is checked INSIDE the load-and-store admission, so
       ;; it can only ever refine a body that class already accepted -- it can
@@ -66797,6 +66834,7 @@
   [ku-ids : (& ku-ids (__tl_dyn-array i64))]
   [copies : i64]) : OptUnrollSumChains
   (if (or
+    (>= opt-unroll-icache-scale 4)
     (< copies (opt-unroll-group-copies))
     (> (- last first) 12)
     (!= (opt-unroll-phi-list-count others) 1))
@@ -70849,6 +70887,11 @@
       (not (opt-used-contains outside cond-var))
       (opt-unroll-const-phi-dsts-outside-free? instrs phi-count outside))))
 
+(define (opt-unroll-const-max-instrs) : i64
+  (if (>= opt-unroll-icache-scale 4)
+    48
+    128))
+
 (define (opt-unroll-const-phi-scan
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [label : i64]
@@ -70899,7 +70942,9 @@
                                   1)]
                               (if (or
                                 (< trips 1)
-                                (> (* (- last phi-count) trips) 128))
+                                (>
+                                  (* (- last phi-count) trips)
+                                  (opt-unroll-const-max-instrs)))
                                 unit
                                 (match (opt-unroll-collect-other-phis
                                   instrs
@@ -72187,22 +72232,24 @@
   [last : i64]
   [loads : i64]
   [stores : i64]) : i64
-  (if (= stores 0)
-    16
-    (let
-      [has-shuffle : bool false]
-      (for [index (iterator.range 0 last)]
-        (match (ir.compiler-ir-instr-seq-borrow instrs index)
-          [(VectorShuffle _) (set! has-shuffle true)]
-          [_ unit]))
-      (if (or has-shuffle (< loads 2) (opt-ssa-blocks-have-phi? blocks))
-        (if (and
-          (not has-shuffle)
-          (<= last 8)
-          (opt-unroll-simd-128bit? instrs last))
-          8
-          4)
-        16))))
+  (if (>= opt-unroll-icache-scale 4)
+    4
+    (if (= stores 0)
+      16
+      (let
+        [has-shuffle : bool false]
+        (for [index (iterator.range 0 last)]
+          (match (ir.compiler-ir-instr-seq-borrow instrs index)
+            [(VectorShuffle _) (set! has-shuffle true)]
+            [_ unit]))
+        (if (or has-shuffle (< loads 2) (opt-ssa-blocks-have-phi? blocks))
+          (if (and
+            (not has-shuffle)
+            (<= last 8)
+            (opt-unroll-simd-128bit? instrs last))
+            8
+            4)
+          16)))))
 
 ;; A self-loop candidate must have exactly one predecessor besides itself.
 (define (opt-unroll-simd-outside-pred [preds : OptLabelSet] [loop-label : i64]) : OptLoopPreheader
@@ -75107,7 +75154,9 @@
   (Some ir.CompilerIrInstrSeq ir.CompilerIrValue OptBceVersionKeep))
 
 (define (opt-bce-version-body-max) : i64
-  48)
+  (if (>= opt-bce-icache-scale 4)
+    24
+    48))
 
 ;; Clonable body kinds: everything the unroll cloner can remap, INCLUDING
 ;; StorePtr (fills and container writes version fine) and BoundsCheck (the
@@ -77514,6 +77563,11 @@
 
 (define opt-bce-in-priced-pipeline? : bool
   false)
+(define opt-bce-icache-scale : i64
+  0)
+
+(define (opt-bce-set-icache-scale! [scale : i64]) : unit
+  (set! opt-bce-icache-scale scale))
 
 ;; Is `lhs <op> rhs` a trivially constant or reflexive compare that folds away
 ;; at zero runtime cost (e.g. `0 >= 0`, `x <= x`)?
@@ -78795,7 +78849,9 @@
 ;; growth by nearly half for exactly this shape. 160 admits that family and
 ;; nothing an order larger.
 (define (opt-bce-mb-instr-max) : i64
-  160)
+  (if (>= opt-bce-icache-scale 4)
+    64
+    160))
 
 ;; Safety bound on the loop's block count. NOT the growth metric (the
 ;; instruction budget above is): this only keeps the per-loop bookkeeping --
@@ -78821,7 +78877,9 @@
 ;; bookkeeping is sized by the same number rather than by a second, unrelated
 ;; one.
 (define (opt-bce-mb-block-max) : i64
-  160)
+  (if (>= opt-bce-icache-scale 4)
+    8
+    160))
 
 ;; A loop NEST (the candidate body contains another loop's header) clones the
 ;; same way -- the inner loop is just more blocks in the group -- but its
@@ -78832,10 +78890,14 @@
 ;; same gate with the tighter constant a nest gets, so a big nest is refused
 ;; on SIZE, never on shape.
 (define (opt-bce-mb-nest-instr-max) : i64
-  96)
+  (if (>= opt-bce-icache-scale 4)
+    64
+    96))
 
 (define (opt-bce-mb-nest-block-max) : i64
-  96)
+  (if (>= opt-bce-icache-scale 4)
+    8
+    96))
 
 ;; A REGION is a nest whose preheader lies outside every loop of the function:
 ;; its guard runs once per CALL, not once per enclosing iteration, so the
@@ -78846,10 +78908,14 @@
 ;; one-per-outer-iteration economics the ordinary nest budget is sized for.
 ;; Both conditions are required; either alone falls back to the nest budget.
 (define (opt-bce-mb-region-instr-max) : i64
-  128)
+  (if (>= opt-bce-icache-scale 4)
+    64
+    128))
 
 (define (opt-bce-mb-region-block-max) : i64
-  128)
+  (if (>= opt-bce-icache-scale 4)
+    8
+    128))
 
 ;; DERIVED CHECKS a call-carrying clone must remove, per duplicated call site.
 ;;
@@ -78919,7 +78985,9 @@
 ;; duplicated call sites. `calls = 0` gives the pass's original floor of one.
 (define (opt-bce-mb-call-clone-min-derived [calls : i64] [body-blocks : i64]) : i64
   (if (< calls 1)
-    1
+    (if (and (>= opt-bce-icache-scale 4) (> body-blocks 4))
+      2
+      1)
     (* calls (opt-bce-mb-call-clone-checks-per-call body-blocks))))
 
 ;; The one call form this pass's fast clone duplicates: a DIRECT `Call`.
@@ -109164,6 +109232,8 @@
         s
         (let
           [_priced-on : unit (set! opt-bce-in-priced-pipeline? s.priced?)]
+          [prev-scale : i64 opt-bce-icache-scale]
+          [_scale-on : unit (set! opt-bce-icache-scale summaries.icache-scale)]
           [res : OptPassState
             (opt-pass-observed
               (opt-pass-ssa-only
@@ -109181,6 +109251,7 @@
                     admitted?
                     func)))
               "bce_version")]
+          (set! opt-bce-icache-scale prev-scale)
           (set! opt-bce-in-priced-pipeline? false)
           res))]
     ;; P-B's late slot: the versioner has had every loop now, so the
@@ -109244,14 +109315,21 @@
     [s
       (if summaries.optimize-for-size
         s
-        (opt-stage-move
-          "unroll"
-          s
-          (opt-unroll-function-with-context-result
-            type-segment-bases
-            ctx
-            verified?
-            func)))]
+        (let
+          [prev-scale : i64 opt-unroll-icache-scale]
+          [_scale-on : unit
+            (set! opt-unroll-icache-scale summaries.icache-scale)]
+          [res : OptPassState
+            (opt-stage-move
+              "unroll"
+              s
+              (opt-unroll-function-with-context-result
+                type-segment-bases
+                ctx
+                verified?
+                func))]
+          (set! opt-unroll-icache-scale prev-scale)
+          res))]
     ;; Byte-compose load combining runs immediately after the unroller: a
     ;; constant-trip loop unrolled THIS iteration exposes its straight-line
     ;; compose here, and the round's DCE below removes the dead byte
@@ -127922,6 +128000,7 @@
     (OptProgramSummaries
       false
       false
+      0
       (profile_state.compiler-profile-state-new)
       (opt-direct-call-clean-map functions call-memory capacity)
       call-memory
@@ -128034,87 +128113,108 @@
 ;; same final function seq -- the post-inline, pruned program every function is
 ;; then optimized from, which is the only seq whose call sites are the ones
 ;; that survive.
+(define (opt-program-seq-icache-scale
+  [functions : (& ir.CompilerIrFunctionSeq)]) : i64
+  (let
+    [total : i64 0]
+    (for [i (iterator.range 0 (opt-function-seq-count functions))]
+      (match (& (array-ref functions.slots i))
+        [(Function _ _ _ _ blocks _ _)
+          (+= total (opt-inline-multiblock-cost-instrs blocks))]))
+    (/ total 65536)))
+
 (define (opt-build-program-summaries
   [type-segment-bases : i64]
   [globals : (& ir.CompilerIrGlobalSeq)]
   [externs : (& ir.CompilerIrExternSeq)]
   [reachable-functions : (& reachable-functions ir.CompilerIrFunctionSeq)]
   [level : i64]) : OptProgramSummaries
-  (if (or
-    (not (opt_level.opt-level-full? level))
-    (not (opt-function-seq-defines? reachable-functions "main")))
+  (if (not (opt_level.opt-level-full? level))
     (opt-program-summaries-empty)
     (let
-      [count : i64 (opt-function-seq-count reachable-functions)]
-      [capacity : i64 (opt-function-index-capacity count)]
-      [facts : OptProgramFacts (opt-program-facts-build reachable-functions)]
-      [_externs : unit (opt-effect-links-install! externs)]
-      [summaries : OptProgramSummaries
-        (if (<= count (opt-program-summary-function-limit))
-          (opt-program-call-summaries
-            type-segment-bases
-            globals
-            reachable-functions
-            facts.index)
-          (opt-program-summaries-empty))]
-      (let
-        [_divisors : unit
-          (set!
-            summaries.const-divisors
-            (opt-const-divisors-build globals facts.disq))]
-        [lengths : OptConstLengths
-          (opt-cl-build-in-scratch
-            type-segment-bases
-            globals
-            reachable-functions
-            facts.disq
-            capacity
-            (& summaries.call-memory))]
-        [cell : OptGlobalCellSummary
-          (opt-global-cell-summary-build-with-call-memory
-            type-segment-bases
-            globals
-            reachable-functions
-            facts
-            (compiler-opt-global-shared-view summaries.call-memory))]
-        ;; IAG-2's storage table and GAP-1's call-site facts both start from
-        ;; the functions no IR call site accounts for; the walk that finds
-        ;; them runs only when one of the two tables is built.
-        [roots : OptArgGlobalScan
-          (if (and
-            (<= count (opt-summary-function-limit))
-            (or
-              (and
-                (= (opt_i64_i64_map.len (& cell.addr-taken)) 0)
-                (> (ir.compiler-ir-global-seq-count globals) 0))
-              (> (opt_i64_i64_map.len (& cell.len-eq)) 0)))
-            (opt-arg-global-roots globals externs reachable-functions capacity)
-            (OptArgGlobalScan
-              (opt_i64_i64_map.with-capacity 1)
-              (opt_i64_i64_map.with-capacity 1)
-              (opt_i64_i64_map.with-capacity 1)))]
-        (set! summaries.const-lengths lengths.lengths)
-        (set! summaries.init-functions lengths.inits)
-        (set!
-          cell.obj-mod-ref
-          (opt-global-obj-build
-            type-segment-bases
-            globals
-            reachable-functions
-            facts.index
-            roots
-            cell.addr-taken
-            capacity))
-        (set!
-          cell.arg-global
-          (opt-arg-global-build
-            type-segment-bases
-            reachable-functions
-            roots
-            cell.len-eq
-            capacity))
-        (set! summaries.global-cell cell))
-      summaries)))
+      [scale : i64 (opt-program-seq-icache-scale reachable-functions)]
+      (if (not (opt-function-seq-defines? reachable-functions "main"))
+        (let
+          [summaries : OptProgramSummaries (opt-program-summaries-empty)]
+          (set! summaries.icache-scale scale)
+          summaries)
+        (let
+          [count : i64 (opt-function-seq-count reachable-functions)]
+          [capacity : i64 (opt-function-index-capacity count)]
+          [facts : OptProgramFacts
+            (opt-program-facts-build reachable-functions)]
+          [_externs : unit (opt-effect-links-install! externs)]
+          [summaries : OptProgramSummaries
+            (if (<= count (opt-program-summary-function-limit))
+              (opt-program-call-summaries
+                type-segment-bases
+                globals
+                reachable-functions
+                facts.index)
+              (opt-program-summaries-empty))]
+          (set! summaries.icache-scale scale)
+          (let
+            [_divisors : unit
+              (set!
+                summaries.const-divisors
+                (opt-const-divisors-build globals facts.disq))]
+            [lengths : OptConstLengths
+              (opt-cl-build-in-scratch
+                type-segment-bases
+                globals
+                reachable-functions
+                facts.disq
+                capacity
+                (& summaries.call-memory))]
+            [cell : OptGlobalCellSummary
+              (opt-global-cell-summary-build-with-call-memory
+                type-segment-bases
+                globals
+                reachable-functions
+                facts
+                (compiler-opt-global-shared-view summaries.call-memory))]
+            ;; IAG-2's storage table and GAP-1's call-site facts both start from
+            ;; the functions no IR call site accounts for; the walk that finds
+            ;; them runs only when one of the two tables is built.
+            [roots : OptArgGlobalScan
+              (if (and
+                (<= count (opt-summary-function-limit))
+                (or
+                  (and
+                    (= (opt_i64_i64_map.len (& cell.addr-taken)) 0)
+                    (> (ir.compiler-ir-global-seq-count globals) 0))
+                  (> (opt_i64_i64_map.len (& cell.len-eq)) 0)))
+                (opt-arg-global-roots
+                  globals
+                  externs
+                  reachable-functions
+                  capacity)
+                (OptArgGlobalScan
+                  (opt_i64_i64_map.with-capacity 1)
+                  (opt_i64_i64_map.with-capacity 1)
+                  (opt_i64_i64_map.with-capacity 1)))]
+            (set! summaries.const-lengths lengths.lengths)
+            (set! summaries.init-functions lengths.inits)
+            (set!
+              cell.obj-mod-ref
+              (opt-global-obj-build
+                type-segment-bases
+                globals
+                reachable-functions
+                facts.index
+                roots
+                cell.addr-taken
+                capacity))
+            (set!
+              cell.arg-global
+              (opt-arg-global-build
+                type-segment-bases
+                reachable-functions
+                roots
+                cell.len-eq
+                capacity))
+            (set! summaries.global-cell cell))
+          summaries)))))
 
 ;; Substitute a proven constant global with its literal value in
 ;; scalar operand positions. For an ordinary operand this lets the backend fold

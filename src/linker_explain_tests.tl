@@ -9,6 +9,8 @@
 (import compiler_assemble_windows_x64 as coff_asm)
 (import compiler_backend_state as target)
 (import compiler_object_archive as summary)
+(import linker_ar_dialect_reader as ar)
+(import linker_elf_object_reader as elf)
 (import linker_elf_static_input as elf_input)
 (import linker_explain as explain)
 (import linker_explain_render as render)
@@ -629,7 +631,120 @@ strong: ret
         "\"symbol/kept\":1,\"symbol/common-merged\":1,\"symbol/duplicate\":0,\"symbol/comdat-loser\":0,\"symbol/group-loser\":0,\"symbol/builtin\":0,\"symbol/unresolved\":0,\"limit/capacity\":1,\"inputs\":2,\"sections/live\":11,\"sections/retained\":0,\"sections/unreached\":0,"
         "GC-disabled counters"))))
 
+;; Limits met while reading an archive keep only the reason and the archive
+;; in the ledger, so neither view names the path as given; the returned
+;; error still does.
+(define (assert-limit-paths) : unit
+  (let
+    [g (graph.new)]
+    [member-path "/tmp-root/build/deep.a"]
+    [whole-path "/tmp-root/build/whole.a"]
+    [error
+      (elf.ElfError
+        (elf.ElfErrorKind.SectionLimit)
+        (elf.ElfIdentity (cast 1 : u64) (cast 0 : u64))
+        -1
+        -1
+        12)]
+    (explain.set-enabled! (&mut g.explain) true)
+    (test.assert-string-eq
+      (&
+        (status-text
+          (elf_input.read-error (&mut g) (& error) member-path 3 100)))
+      "/tmp-root/build/deep.a member 3 at byte 112: ELF object exceeds reader capacity"
+      "the member limit error keeps the path as given")
+    (graph.archive-capacity!
+      (&mut g)
+      whole-path
+      -1
+      "archive exceeds input limit"
+      (ar.diagnostic whole-path -1 -1 0 "archive exceeds input limit"))
+    (let
+      [human (render.render (& g) render.default-max-rows)]
+      [machine (trace-text (& g) (trace.default-limits))]
+      (assert-has
+        (& human)
+        "limits reached: 2\n  deep.a member 3: ELF object exceeds reader capacity\n  whole.a: archive exceeds input limit\n"
+        "limits explained by archive basename")
+      (assert-has
+        (& machine)
+        "\"reason\":\"limit/capacity\",\"message\":\"ELF object exceeds reader capacity\",\"archive\":\"deep.a\",\"member\":3}\n"
+        "member limit traced by archive basename")
+      (assert-has
+        (& machine)
+        "\"reason\":\"limit/capacity\",\"message\":\"archive exceeds input limit\",\"archive\":\"whole.a\"}\n"
+        "archive limit traced by archive basename")
+      (test.assert-true
+        (and
+          (not (string.contains (& human) "tmp-root"))
+          (not (string.contains (& human) "build/"))
+          (not (string.contains (& machine) "tmp-root"))
+          (not (string.contains (& machine) "build/")))
+        "no directory component in either view"))))
+
+;; A trace limit fails an otherwise successful link. Counting the limit adds
+;; no record, so the message and the trace report the same omitted count.
+(define (assert-trace-limit-fails) : unit
+  (let
+    [g (elf-graph true)]
+    [limits (trace.Limits 4 268435456)]
+    [failed (trace.finish! (&mut g) "elf-x86_64" false limits)]
+    [complete (trace.finish! (&mut g) "elf-x86_64" true (trace.default-limits))]
+    [limited (trace.finish! (&mut g) "elf-x86_64" true limits)]
+    (test.assert-string-eq
+      (& failed.failure)
+      ""
+      "an already failed link keeps its own failure")
+    (test.assert-string-eq
+      (& complete.failure)
+      ""
+      "a complete trace does not fail the link")
+    (test.assert-string-eq
+      (& limited.failure)
+      "link trace limit: 29 records omitted"
+      "a truncated trace fails the link")
+    (test.assert-i64-eq limited.trace.omitted 29 "re-encoding omits as many")
+    (assert-has
+      (& limited.trace.text)
+      "{\"seq\":4,\"kind\":\"truncated\",\"observed\":32,\"omitted\":29}\n"
+      "the truncation record reports the message's count")
+    (assert-has
+      (& limited.trace.text)
+      "\"limit/capacity\":1,"
+      "the trace limit is counted")
+    (assert-has
+      (& limited.trace.text)
+      "\"trace/omitted\":29}\n{\"seq\":6,\"kind\":\"status\",\"status\":\"failed\",\"failure\":\"limit\"}\n"
+      "the re-encoded trace ends failed by the limit")))
+
+;; Names that are not valid UTF-8 still give valid JSON: each stray byte is
+;; written as `\u00XX`; valid UTF-8, quotes and controls are escaped as JSON.
+(define (assert-trace-utf8) : unit
+  (let
+    [g (graph.new)]
+    [raw : (__tl_dyn-array u8) (__tl_make-array u8 6)]
+    (set! (array-ref raw 0) (cast 97 : u8))
+    (set! (array-ref raw 1) (cast 255 : u8))
+    (set! (array-ref raw 2) (cast 195 : u8))
+    (set! (array-ref raw 3) (cast 169 : u8))
+    (set! (array-ref raw 4) (cast 34 : u8))
+    (set! (array-ref raw 5) (cast 195 : u8))
+    (explain.set-enabled! (&mut g.explain) true)
+    (explain.note!
+      (&mut g.explain)
+      explain.link-limit
+      (& (buf.to-string (buf.from-array raw)))
+      -1
+      -1)
+    (assert-has
+      (& (trace-text (& g) (trace.default-limits)))
+      "\"message\":\"a\\u00ffé\\\"\\u00c3\"}\n"
+      "invalid UTF-8 bytes are escaped")))
+
 (define (main) : i64
+  (assert-limit-paths)
+  (assert-trace-limit-fails)
+  (assert-trace-utf8)
   (assert-elf)
   (assert-elf-trace)
   (assert-elf-classes)

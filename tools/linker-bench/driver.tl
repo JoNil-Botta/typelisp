@@ -556,6 +556,11 @@
 ;; `--link-explain`/`--link-trace`: link through the graph with the ledger
 ;; on and write what was asked for, on success or failure. The output is
 ;; published only when the trace is complete; a trace limit fails the link.
+(define (status-ok? [status : (& graph.Status)]) : bool
+  (match status
+    [(Ok) true]
+    [(Err _) false]))
+
 (define (link-explained [cfg : (& c LinkConfig)]) : graph.Status
   (let
     [g : graph.Graph (graph.new)]
@@ -563,60 +568,42 @@
     [_ (explain.set-enabled! (&mut g.explain) true)]
     [status : graph.Status (link-graph! (&mut g) cfg (&mut out))]
     [tracing? : bool (not (string.eq (& cfg.trace-path) ""))]
-    [trace : explain_trace.Trace
-      (explain_trace.encode
-        (& g)
-        "elf-x86_64"
-        (match status
-          [(Ok) true]
-          [(Err _) false])
-        (explain_trace.default-limits))]
+    [limits : explain_trace.Limits (explain_trace.default-limits)]
+    [trace-text : String ""]
+    ;; Only a requested trace is encoded; a trace limit fails the link.
     (when
-      (and
-        tracing?
-        (> trace.omitted 0)
-        (match status
-          [(Ok) true]
-          [(Err _) false]))
-      (set!
-        status
-        (Err
-          (graph.capacity!
+      tracing?
+      (let
+        [finished
+          (explain_trace.finish!
             (&mut g)
-            (cat.str-cat
-              "link trace limit: "
-              (string.int->string trace.omitted)
-              " records omitted"))))
-      (set!
-        trace
-        (explain_trace.encode
-          (& g)
-          "elf-x86_64"
-          false
-          (explain_trace.default-limits))))
+            "elf-x86_64"
+            (status-ok? (& status))
+            limits)]
+        (set! trace-text (string.copy (& finished.trace.text)))
+        (unless
+          (string.eq (& finished.failure) "")
+          (set! status (Err (string.copy (& finished.failure)))))))
     (when
-      (match status
-        [(Ok) true]
-        [(Err _) false])
+      (status-ok? (& status))
       (match (linker.publish (& cfg.out-path) (byte_buf.as-bytes (& out)))
         [(Ok) unit]
         [(Err why)
-          (set! g.failure (graph.FailureKind.OutputWrite))
-          (set! status (Err why))
           (set!
-            trace
-            (explain_trace.encode
-              (& g)
-              "elf-x86_64"
-              false
-              (explain_trace.default-limits)))]))
+            status
+            (Err (graph.fail! (&mut g) (graph.FailureKind.OutputWrite) why)))
+          (when
+            tracing?
+            (let
+              [failed (explain_trace.encode (& g) "elf-x86_64" false limits)]
+              (set! trace-text (string.copy (& failed.text)))))]))
     (unless
       (string.eq (& cfg.explain-path) "")
       (try
         (write-whole
           (& cfg.explain-path)
           (& (explain_render.render (& g) explain_render.default-max-rows)))))
-    (when tracing? (try (write-whole (& cfg.trace-path) (& trace.text))))
+    (when tracing? (try (write-whole (& cfg.trace-path) (& trace-text))))
     status))
 
 (define (ticks->ms-text [ticks : i64] [tps : i64]) : String

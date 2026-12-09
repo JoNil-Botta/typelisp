@@ -242,6 +242,13 @@
     [(= code member-satisfied) "skipped: symbol already defined"]
     [else "skipped: member does not define the common symbol"]))
 
+;; The archive (and member) a limit record names, or "" when it names none.
+(define (limit-subject [l : (& Ledger)] [r : (& Record)]) : String
+  (cond
+    [(< r.a 0) ""]
+    [(< r.b 0) (fs.basename (& (array-ref l.files.slots r.a)))]
+    [else (member-label l r.a r.b -1)]))
+
 ;; The note a duplicate-definition failure carries.
 (define (duplicate-note [l : (& Ledger)] [first : i64] [again : i64]) : String
   (cat.str-cat

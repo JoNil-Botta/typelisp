@@ -826,12 +826,21 @@
         "invalid ELF object")]
     [message
       (if (< member 0)
-        (cat.str-cat reason " at byte " (string.int->string error.offset))
-        (ar.diagnostic path member -1 (+ base error.offset) reason))]
+        (cat.str-cat
+          (string.copy (& reason))
+          " at byte "
+          (string.int->string error.offset))
+        (ar.diagnostic
+          path
+          member
+          -1
+          (+ base error.offset)
+          (string.copy (& reason))))]
     (Err
-      (if capacity
-        (graph.capacity! g message)
-        message))))
+      (cond
+        [(not capacity) message]
+        [(< member 0) (graph.capacity! g message)]
+        [else (graph.archive-capacity! g path member (& reason) message)]))))
 
 ;; Make a whole-file read's slots exactly its bytes, so a caller borrows them
 ;; without a copy. Only a short read, which keeps its prefix, copies.
@@ -1064,7 +1073,13 @@
               (SpecialLimit)
               (IndexLimit)
               (WorkLimit)))
-          (Err (graph.capacity! g (ar.error-message path (& error))))]
+          (Err
+            (graph.archive-capacity!
+              g
+              path
+              error.member
+              (& (ar.error-reason (& error)))
+              (ar.error-message path (& error))))]
         [_ (Err (ar.error-message path (& error)))])]
     [(ReadArchive lib)
       (let

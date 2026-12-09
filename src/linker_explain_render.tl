@@ -241,6 +241,10 @@
           (when
             (and (= r.code explain.link-limit) (< shown max-rows))
             (text.append! out "  ")
+            (unless
+              (< r.a 0)
+              (text.append! out (explain.limit-subject l (& r)))
+              (text.append! out ": "))
             (text.append!
               out
               (string.copy (& (array-ref l.names.slots r.name))))

@@ -5,7 +5,8 @@
 ;; outcome in input order, then a footer of counters and the link status.
 ;; Subjects are dense input and section indexes, archive basenames and member
 ;; ordinals; no paths, addresses, or map order, so repeated links write the
-;; same bytes. Body records stop at the event or byte limit; the footer then
+;; same bytes. A byte that is not part of valid UTF-8 is written as `\u00XX`,
+;; so every line is valid JSON. Body records stop at the event or byte limit; the footer then
 ;; says how many were omitted and is always written.
 (import linker_explain as explain)
 (import linker_gc_core as gc)
@@ -14,6 +15,7 @@
 (import stdlib.iterator)
 (import stdlib.json)
 (import stdlib.string)
+(import stdlib.string_utf8 as utf8)
 (import stdlib.text_buf as text)
 (import stdlib.str_cat_runtime as cat)
 
@@ -38,8 +40,49 @@
   (bytes i64)
   (omitted i64))
 
+(define hex-digits : String
+  "0123456789abcdef")
+
+;; `\u00XX` for one byte outside valid UTF-8.
+(define (escaped-byte [value : (& str)] [at : i64]) : String
+  (let
+    [byte : i64 (bit-and (cast (string.char-at value at) : i64) 255)]
+    (cat.str-cat
+      "\\u00"
+      (string.substring (& hex-digits) (shr byte 4) 1)
+      (string.substring (& hex-digits) (bit-and byte 15) 1))))
+
+;; JSON string content: valid UTF-8 runs are escaped as JSON text and each
+;; byte outside them as `\u00XX`.
+(define (json-content [value : (& str)]) : String
+  (match (utf8.validate value)
+    [(Valid) (json.escape-string value)]
+    [(Invalid _)
+      (let
+        [out : text.TextBuf (text.empty)]
+        [length : i64 (string.string-length value)]
+        [start : i64 0]
+        [index : i64 0]
+        (while (< index length)
+          (match (utf8.decode-at value index)
+            [(Scalar _ next) (set! index next)]
+            [(Error _)
+              (text.append!
+                out
+                (json.escape-string
+                  (& (string.substring value start (- index start)))))
+              (text.append! out (escaped-byte value index))
+              (+= index 1)
+              (set! start index)]
+            [(End) (set! index length)]))
+        (text.append!
+          out
+          (json.escape-string
+            (& (string.substring value start (- length start)))))
+        (text.render out))]))
+
 (define (quoted [value : (& str)]) : String
-  (cat.str-cat "\"" (json.escape-string value) "\""))
+  (cat.str-cat "\"" (json-content value) "\""))
 
 (define (text-field [key : (& str)] [value : (& str)]) : String
   (cat.str-cat ",\"" (string.copy key) "\":" (quoted value)))
@@ -147,7 +190,15 @@
                 (& (fs.basename (& (array-ref l.files.slots r.a)))))
               (int-field "member" r.b)
               (section-field "input" input)))]
-        [(= code explain.link-limit) (text-field "message" (& name))]
+        [(= code explain.link-limit)
+          (cat.str-cat
+            (text-field "message" (& name))
+            (if (< r.a 0)
+              ""
+              (text-field
+                "archive"
+                (& (fs.basename (& (array-ref l.files.slots r.a))))))
+            (section-field "member" r.b))]
         [(= code explain.symbol-duplicate)
           (cat.str-cat
             (text-field "symbol" (& name))
@@ -280,3 +331,32 @@
             (text-field "failure" (& (failure-name (& g.failure))))))
         true))
     (Trace (text.render out) b.omitted)))
+
+;; A traced link's trace and, when the trace limits failed an otherwise
+;; successful link, why; "" otherwise.
+(defstruct Finished
+  (trace Trace)
+  (failure String))
+
+;; Trace the link `g`, whose own status is `ok?`. A link whose trace omits
+;; records fails: the limit is counted and the trace re-encoded as failed.
+;; Counting adds no record, so the message and the trace's `truncated` and
+;; `trace/omitted` report the same number.
+(define (finish!
+  [g : (&mut graph.Graph)]
+  [target : (& str)]
+  [ok? : bool]
+  [limits : Limits]) : Finished
+  (let
+    [first : Trace (encode g target ok? limits)]
+    (if (or (not ok?) (= first.omitted 0))
+      (Finished first "")
+      (let
+        [message : String
+          (cat.str-cat
+            "link trace limit: "
+            (string.int->string first.omitted)
+            " records omitted")]
+        (explain.count! (&mut g.explain) explain.link-limit)
+        (graph.fail! g (graph.FailureKind.Capacity) (string.copy (& message)))
+        (Finished (encode g target false limits) message)))))

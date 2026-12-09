@@ -44,6 +44,7 @@
 ;# closes the transport. A completed response with a buffered suffix closes as poisoned;
 ;# the error retains those exact bytes for explicit inspection.
 (import stdlib.byte_buf)
+(import stdlib.crypto_secret as secret)
 (import stdlib.iterator)
 (import stdlib.net)
 (import stdlib.net.http_redirect as redirect)
@@ -1462,6 +1463,53 @@
                   (ExchangeTlsStream secure)
                   limits
                   transport))]))])))
+
+;: One sensitive write result with the moved-back connection.
+(defstruct HttpExchangeConnectionIo
+  (:cleanup close-connection-io)
+  (io HttpExchangeIo)
+  (connection HttpExchangeConnection (:owned)))
+
+;: Write one checked range of a sensitive request head to an idle TCP or TLS
+;: connection with a single bounded transport call. The caller attests that
+;: the connection was opened for the destination the head was framed for.
+;: `secret.bytes-read-pointer` checks the owner's liveness, generation and
+;: range. The view of that range is bound to a local witness and lives only
+;: for this call; the result borrows nothing. TCP hands the bytes to the
+;: kernel, and TLS seals them through a record scratch buffer that it wipes.
+;: A callback transport could read the view, so it receives nothing.
+(unsafe
+  (define (write-secret-once!
+    [connection : HttpExchangeConnection]
+    [frame : (& secret.SecretBytes)]
+    [offset : i64]
+    [count : i64]) : HttpExchangeConnectionIo
+    (when
+      (match (& connection.adapter.stream)
+        [(ExchangeCallbackStream _) true]
+        [_ false])
+      (return
+        (HttpExchangeConnectionIo
+          (HttpExchangeTerminal (body.HttpBodyIoFailure))
+          connection)))
+    (match (unsafe
+      (secret.bytes-read-pointer frame offset count))
+      [(SecretReadOk data)
+        (let
+          [witness : String ""]
+          [step
+            (exchange-write-once!
+              connection.adapter
+              (unsafe
+                (byte_buf.tl_bytes_view_from_str_parts data count (& witness)))
+              false)]
+          (HttpExchangeConnectionIo
+            step.io
+            (HttpExchangeConnection step.adapter)))]
+      [_
+        (HttpExchangeConnectionIo
+          (HttpExchangeTerminal (body.HttpBodyIoFailure))
+          connection)])))
 
 ;: Construct the decoder selected by the checked head and prepare trailer handling for chunked bodies.
 (define (new-exchange-decoder

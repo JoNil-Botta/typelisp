@@ -99893,6 +99893,8 @@ i0.cont:
               [(Some mb)
                 (let
                   [blks : ir.CompilerIrBlockList (opt.opt-function-blocks mb)]
+                  [loops : opt_natural_loop_vec.Vec
+                    (opt.opt-cfg-natural-loops (& blks))]
                   (test.assert-i64-eq
                     (opt-count-direct-call-name-blocks
                       (ir.compiler-ir-block-list-view blks)
@@ -99902,8 +99904,12 @@ i0.cont:
                   (test.assert-i64-eq
                     (opt-test-count-store-ptr-blocks
                       (ir.compiler-ir-block-list-view blks))
-                    1
-                    "-Os make_buf must elide zero-store loop leaving only the guarded len store")
+                    4
+                    "-Os make_buf must elide zero-store loop leaving 3 inlined constructor stores plus the guarded len store")
+                  (test.assert-i64-eq
+                    (array-length (opt_natural_loop_vec.view loops))
+                    0
+                    "-Os make_buf must have zero loops after zero_fill_elide")
                   (test.assert-true
                     (opt.opt-verify-ok? (& (opt.opt-verify-function (& mb))))
                     "-Os make_buf must pass --verify-ir"))]

@@ -2409,29 +2409,30 @@
 (define (compiler-load-session-state-dependency-catalog-release!
   [state : CompilerLoadSessionState]) : ResultCompilerLoadDependencyCatalogUnit
   (let
-    [registry : CompilerLoadDependencyCatalogRegistry
-      (owned_view.compiler-owned-shared-view state.dependency-catalog)]
     [items : CompilerLoadDependencyCatalogList
-      (owned_view.compiler-owned-array-element-shared-view registry.entries 0)]
-    [owner : i64 (array-ref registry.owner-arena 0)]
+      (owned_view.compiler-owned-array-element-shared-view
+        state.dependency-catalog.entries
+        0)]
+    [owner : i64 (array-ref state.dependency-catalog.owner-arena 0)]
     ;; Copy the deferred error out of the owner arena before destroying it.
     [error : String
       (compiler-load-dependency-catalog-release-from!
         items
         0
-        (string.copy (& (array-ref registry.deferred-release-error 0))))]
+        (string.copy
+          (& (array-ref state.dependency-catalog.deferred-release-error 0))))]
     (if (> owner 0)
       (unsafe
         (arena.tl_arena_destroy owner))
       unit)
-    (set! (array-ref registry.owner-arena 0) 0)
-    (set! (array-ref registry.deferred-release-error 0) "")
+    (set! (array-ref state.dependency-catalog.owner-arena 0) 0)
+    (set! (array-ref state.dependency-catalog.deferred-release-error 0) "")
     (set!
-      (array-ref registry.entries 0)
+      (array-ref state.dependency-catalog.entries 0)
       (compiler-load-dependency-catalog-empty-list))
     (set!
-      (array-ref registry.generation 0)
-      (+ (array-ref registry.generation 0) 1))
+      (array-ref state.dependency-catalog.generation 0)
+      (+ (array-ref state.dependency-catalog.generation 0) 1))
     (if (= (string.string-length error) 0)
       Ok
       (Err error))))
@@ -3177,10 +3178,8 @@
     (compiler-load-session-state-try-read-source-text (& state) path)))
 
 (define (compiler-load-session-source-provider-active?) : bool
-  (let
-    [state : CompilerLoadSessionState
-      (compiler-load-active-session-state-shared-view)]
-    (compiler-load-session-state-source-provider-active? state)))
+  (compiler-load-session-state-source-provider-active?
+    (& compiler-load-active-session-state)))
 
 (define (compiler-load-session-try-read-source-text [path : (& str)]) : io.ResultIoString
   (compiler-load-session-state-try-read-source-text
@@ -3207,16 +3206,15 @@
   [result : io.ResultIoString]) : io.ResultIoString
   (let
     [text (try result)]
-    [state : CompilerLoadSessionState
-      (compiler-load-active-session-state-shared-view)]
     [provider : CompilerLoadSourceProvider
-      (compiler-load-session-state-source-provider (& state))]
+      (compiler-load-session-state-source-provider
+        (& compiler-load-active-session-state))]
     (if provider.active
       (let
         [canonical : String
           (compiler-load-source-provider-canonical-path (& provider) path)]
         (compiler-load-session-state-source-note!
-          (& state)
+          (& compiler-load-active-session-state)
           (Disk)
           (& canonical)
           path
@@ -3779,47 +3777,41 @@
   (array-ref state.ast-floor 0))
 
 (define (compiler-load-session-ast-floor-value) : i64
-  (let
-    [state : CompilerLoadSessionState
-      (compiler-load-active-session-state-shared-view)]
-    (compiler-load-session-state-ast-floor-value state)))
+  (compiler-load-session-state-ast-floor-value
+    (& compiler-load-active-session-state)))
 
 (define (compiler-load-session-state-ty-floor-value
   [state : (& state CompilerLoadSessionState)]) : i64
   (array-ref state.ty-floor 0))
 
 (define (compiler-load-session-ty-floor-value) : i64
-  (let
-    [state : CompilerLoadSessionState
-      (compiler-load-active-session-state-shared-view)]
-    (compiler-load-session-state-ty-floor-value state)))
+  (compiler-load-session-state-ty-floor-value
+    (& compiler-load-active-session-state)))
 
 (define (compiler-load-session-state-intern-floor-value
   [state : (& state CompilerLoadSessionState)]) : i64
   (array-ref state.intern-floor 0))
 
 (define (compiler-load-session-intern-floor-value) : i64
-  (let
-    [state : CompilerLoadSessionState
-      (compiler-load-active-session-state-shared-view)]
-    (compiler-load-session-state-intern-floor-value state)))
+  (compiler-load-session-state-intern-floor-value
+    (& compiler-load-active-session-state)))
 
 (define (compiler-load-session-state-floors-set!
-  [state : CompilerLoadSessionState]
+  [state : (& CompilerLoadSessionState)]
   [ast-floor : i64]
   [ty-floor : i64]
   [intern-floor : i64]) : unit
-  (set! (array-ref state.ast-floor 0) ast-floor)
+  (owned_view.compiler-owned-cell-set! state.ast-floor 0 ast-floor)
   (ast.ast-node-protected-floor-set! ast-floor)
-  (set! (array-ref state.ty-floor 0) ty-floor)
-  (set! (array-ref state.intern-floor 0) intern-floor))
+  (owned_view.compiler-owned-cell-set! state.ty-floor 0 ty-floor)
+  (owned_view.compiler-owned-cell-set! state.intern-floor 0 intern-floor))
 
 (define (compiler-load-session-floors-set!
   [ast-floor : i64]
   [ty-floor : i64]
   [intern-floor : i64]) : unit
   (compiler-load-session-state-floors-set!
-    (compiler-load-active-session-state-shared-view)
+    (& compiler-load-active-session-state)
     ast-floor
     ty-floor
     intern-floor))
@@ -3917,10 +3909,8 @@
   (array-ref state.program-cache-enabled 0))
 
 (define (compiler-load-session-program-cache-enabled?) : bool
-  (let
-    [state : CompilerLoadSessionState
-      (compiler-load-active-session-state-shared-view)]
-    (compiler-load-session-state-program-cache-enabled? state)))
+  (compiler-load-session-state-program-cache-enabled?
+    (& compiler-load-active-session-state)))
 
 (define (compiler-load-session-program-cache-enable!) : unit
   (set!
@@ -3981,8 +3971,8 @@
   (array-ref state.cache-enabled 1))
 
 (define (compiler-load-session-state-note-embedded-stdlib-source!
-  [state : CompilerLoadSessionState]) : unit
-  (set! (array-ref state.cache-enabled 1) true))
+  [state : (& CompilerLoadSessionState)]) : unit
+  (owned_view.compiler-owned-cell-set! state.cache-enabled 1 true))
 
 ;; Canonical ids of modules whose source matches the embedded stdlib payload.
 ;; The owning session's intern table gives these ids meaning: embedded source
@@ -4570,7 +4560,7 @@
 
 (define (compiler-load-session-note-embedded-stdlib-source!) : unit
   (compiler-load-session-state-note-embedded-stdlib-source!
-    (compiler-load-active-session-state-shared-view)))
+    (& compiler-load-active-session-state)))
 
 (define (compiler-load-session-reset-pools!) : unit
   (parser.compiler-parse-decl-origin-cache-reset!)
@@ -4778,11 +4768,11 @@
   (CompilerLoadPreludeCacheMiss))
 
 (define (compiler-load-session-state-runtime-prelude-cache-lookup
-  [state : CompilerLoadSessionState]
+  [state : (& CompilerLoadSessionState)]
   [key : (& key CompilerLoadPreludeCacheKey)]) : CompilerLoadPreludeCacheLookup
   (compiler-load-session-state-runtime-prelude-cache-ensure!
-    (owned_view.compiler-owned-shared-view state))
-  (compiler-load-session-state-runtime-prelude-cache-lookup-from (& state) key))
+    (owned_view.compiler-owned-reference-shared-view state))
+  (compiler-load-session-state-runtime-prelude-cache-lookup-from state key))
 
 (define (compiler-load-session-state-runtime-prelude-cache-store-at
   [state : (& state CompilerLoadSessionState)]
@@ -4808,14 +4798,14 @@
   false)
 
 (define (compiler-load-session-state-runtime-prelude-cache-store
-  [state : CompilerLoadSessionState]
+  [state : (& CompilerLoadSessionState)]
   [key : (& CompilerLoadPreludeCacheKey)]
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]
   [modules : (& ast.AstDeclModuleList)]
   [seen : sym_i64_env.SymI64Env]) : unit
   (compiler-load-session-state-runtime-prelude-cache-ensure!
-    (owned_view.compiler-owned-shared-view state))
+    (owned_view.compiler-owned-reference-shared-view state))
   (when
     (compiler-load-session-state-runtime-prelude-cache-store-at
       state
@@ -4824,10 +4814,10 @@
       (owned_view.compiler-owned-reference-shared-view paths)
       (owned_view.compiler-owned-reference-shared-view modules)
       seen)
-    (compiler-load-session-state-note-persistent! (& state))))
+    (compiler-load-session-state-note-persistent! state)))
 
 (define (compiler-load-session-state-runtime-prelude-cache-store-with-pools
-  [state : CompilerLoadSessionState]
+  [state : (& CompilerLoadSessionState)]
   [key : (& CompilerLoadPreludeCacheKey)]
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]
@@ -4835,7 +4825,7 @@
   [seen : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : unit
   (compiler-load-session-state-runtime-prelude-cache-ensure!
-    (owned_view.compiler-owned-shared-view state))
+    (owned_view.compiler-owned-reference-shared-view state))
   (when
     (compiler-load-session-state-runtime-prelude-cache-store-at
       state
@@ -4844,7 +4834,7 @@
       (owned_view.compiler-owned-reference-shared-view paths)
       (owned_view.compiler-owned-reference-shared-view modules)
       seen)
-    (compiler-load-session-state-note-persistent-with-pools! (& state) pools)))
+    (compiler-load-session-state-note-persistent-with-pools! state pools)))
 
 (define (compiler-load-root-cache-ids-from
   [roots : (& roots svec.Vec)]
@@ -7506,7 +7496,7 @@
               (& (string.copy path))
               true)
             (compiler-load-session-state-note-embedded-stdlib-source!
-              (owned_view.compiler-owned-shared-view load-state))
+              (& load-state))
             (compiler-load-stdlib-prelude-source-with-roots-cfg-with-pools
               load-state
               path
@@ -8718,10 +8708,8 @@
   (compiler-load-global-array-element-shared-view state.surface-summaries 0))
 
 (define (compiler-load-surface-summaries) : CompilerLoadSurfaceSummaryList
-  (let
-    [state : CompilerLoadSessionState
-      (compiler-load-active-session-state-shared-view)]
-    (compiler-load-session-state-surface-summaries state)))
+  (compiler-load-session-state-surface-summaries
+    (& compiler-load-active-session-state)))
 
 (define (compiler-load-session-state-lazy-import-skip-count
   [state : (& state CompilerLoadSessionState)]) : i64
@@ -8812,10 +8800,9 @@
 
 (define (compiler-load-record-surface-summary!
   [summary : (& CompilerLoadSurfaceSummary)]) : unit
-  (let
-    [state : CompilerLoadSessionState
-      (compiler-load-active-session-state-shared-view)]
-    (compiler-load-session-state-record-surface-summary! state summary)))
+  (compiler-load-session-state-record-surface-summary!
+    (& compiler-load-active-session-state)
+    summary))
 
 (define (compiler-load-surface-summary-find-source-in
   [summaries : (& CompilerLoadSurfaceSummaryList)]
@@ -8858,10 +8845,9 @@
     module-id))
 
 (define (compiler-load-surface-summary-find-module [module-id : i64]) : CompilerLoadMaybeSurfaceSummary
-  (let
-    [state : CompilerLoadSessionState
-      (compiler-load-active-session-state-shared-view)]
-    (compiler-load-session-state-surface-summary-find-module state module-id)))
+  (compiler-load-session-state-surface-summary-find-module
+    (& compiler-load-active-session-state)
+    module-id))
 
 (define (compiler-load-session-state-surface-summary-seen-expected-module?
   [state : (& state CompilerLoadSessionState)]
@@ -13878,8 +13864,7 @@
   [source : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : parser.ResultAstProgramDiagnostic
-  (compiler-load-session-state-note-embedded-stdlib-source!
-    (owned_view.compiler-owned-reference-shared-view load-state))
+  (compiler-load-session-state-note-embedded-stdlib-source! load-state)
   (compiler-load-session-state-note-embedded-source! load-state (& path) source)
   (if (and
     (compiler-load-session-state-cache-enabled? load-state)
@@ -14099,7 +14084,7 @@
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : ResultCompilerLoadWithPaths
   (compiler-load-file-with-paths-and-roots-expect-cfg-root-cache-current-with-pools
-    load-state
+    (& load-state)
     path
     seen
     stdlib-roots
@@ -14265,7 +14250,7 @@
                 (Err (compiler-load-source-read-diagnostic path))])))))))
 
 (define (compiler-load-file-with-paths-and-roots-expect-cfg-root-cache-current-with-pools
-  [load-state : CompilerLoadSessionState]
+  [load-state : (& CompilerLoadSessionState)]
   [path : (& str)]
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : (& svec.Vec)]
@@ -14277,7 +14262,7 @@
   (let
     [fallback : String (compiler-load-canonical-module-id-from-path path)]
     (compiler-load-file-with-paths-and-roots-expect-cfg-root-cache-current-fallback-with-pools
-      (& load-state)
+      load-state
       (string.copy path)
       (compiler-load-source-path-id path)
       seen
@@ -14606,7 +14591,7 @@
     false))
 
 (define (compiler-load-entry-file-with-paths-and-roots-cfg-with-pools
-  [load-state : CompilerLoadSessionState]
+  [load-state : (& CompilerLoadSessionState)]
   [path : (& path str)]
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : (& svec.Vec)]
@@ -15847,15 +15832,13 @@
                             (if lazy-skip
                               seen
                               import-seen)]
-                          [active-state : CompilerLoadSessionState
-                            (compiler-load-active-session-state-shared-view)]
                           [validated-module : ast.AstMaybeModuleName
                             (cond
                               [(>= dep-tli-mod-id 0) (Some dep-tli-mod-id)]
                               [tli-hit expected-module]
                               [else
                                 (compiler-load-after-import-expected-module
-                                  (& active-state)
+                                  (& compiler-load-active-session-state)
                                   resolved-id
                                   kind
                                   expected-module
@@ -16217,9 +16200,10 @@
   [source-module-fallback : String]
   [source-module-fallback-id : i64]) : ResultCompilerLoadWithPaths
   (let
-    [load-state : CompilerLoadSessionState
-      (compiler-load-active-session-state-shared-view)]
-    [entry-depth : i64 (array-ref load-state.surface-summary-load-depth 0)]
+    [entry-depth : i64
+      (array-ref
+        compiler-load-active-session-state.surface-summary-load-depth
+        0)]
     [_ : unit (compiler-load-surface-summary-load-enter!)]
     [source-path-id : i64 parse-identity.source-path-id]
     [module-fallback : CompilerLoadModuleFallback

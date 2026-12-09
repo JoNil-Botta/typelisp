@@ -1,0 +1,4 @@
+path	required	advisory	reason
+src/rewrite_tx_publish.tl	stage2-native-integration-corpus-opt-levels	@compiler	Rooting caller paths, recover-then-commit and tool diagnostics for rewrite transactions (fmt).
+tests/integration/c230_fmt_rewrite_tx.tl	stage2-native-integration-corpus-opt-levels	@corpus	fmt-style multi-file publish, stale input, rollback and crash recovery.
+tests/integration/manifest.d/c230-fmt-rewrite-tx.manifest	stage2-native-integration-corpus-opt-levels	@corpus	Registers the fmt rewrite transaction suite on Linux at all three optimization levels.

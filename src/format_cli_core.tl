@@ -4,7 +4,6 @@
 ;; the formatter tests can run the `fmt` command without duplicating a `main`.
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
-(import stdlib.byte_buf)
 (import stdlib.clone)
 (import stdlib.io)
 (import stdlib.string)
@@ -31,36 +30,19 @@
   (Ok FmtConfig)
   (Err String))
 
-(defenum ResultFmtWrite
-  (:must-use)
-  (Ok)
-  (Err String))
-
-(define (fmt-write-error-message [path : String] [error : io.IoError])
-  (:cold) : String
-  (str_cat.str-cat "fmt: failed to write " path ": " (io.error-message error)))
-
-(define (fmt-try-write-formatted-file [path : String] [formatted : String])
-  (:cold) : ResultFmtWrite
-  (match (io.try-write-file (& path) (byte_buf.str-as-bytes (& formatted)))
-    [(OkIoUnit) Ok]
-    [(ErrIoUnit error) (Err (fmt-write-error-message path error))]))
-
 (define (fmt-source-error-message
   [path : String]
   [err : tokens.FormatSourceError])
   (:cold) : String
-  (let
-    [span : tokens.FormatSourceSpan (tokens.format-source-error-span err)]
-    (cdiag.compiler-diagnostic-render-tool-source
-      (&
-        (cdiag.compiler-diagnostic-tool
-          (FmtParse)
-          (cdiag.compiler-diagnostic-simple
-            path
-            (tokens.format-source-span-start-line span)
-            (tokens.format-source-span-start-col span)
-            (tokens.format-source-error-message err)))))))
+  (cdiag.compiler-diagnostic-render-tool-source
+    (&
+      (cdiag.compiler-diagnostic-tool
+        (FmtParse)
+        (cdiag.compiler-diagnostic-simple
+          path
+          err.span.start-line
+          err.span.start-col
+          err.message)))))
 
 (define (fmt-config-from [start : i64] [count : i64])
   (:cold) : ResultFmtConfig
@@ -235,7 +217,9 @@
     has-manifest)
     [(Err failure)
       (io.print-error
-        (package_source_core.package-source-render-tool-failure failure))
+        (str_cat.str-cat
+          (package_source_core.package-source-render-tool-failure failure)
+          "\n"))
       1]
     [(Ok source-set)
       (match (target_cfg.compiler-target-cfg-conflict
@@ -246,12 +230,14 @@
         [(None) (fmt-files check source-set.sources 0)]
         [(OpposingAlias alias target required-target)
           (io.print-error
-            (load.compiler-load-render-package-diagnostic
-              (load.compiler-package-target-cfg-diagnostic
-                (& source-set.manifest-path)
-                alias
-                target
-                required-target)))
+            (str_cat.str-cat
+              (load.compiler-load-render-package-diagnostic
+                (load.compiler-package-target-cfg-diagnostic
+                  (& source-set.manifest-path)
+                  alias
+                  target
+                  required-target))
+              "\n"))
           1])]))
 
 ;; Run the `fmt` command over arguments starting at `start` (the index of the

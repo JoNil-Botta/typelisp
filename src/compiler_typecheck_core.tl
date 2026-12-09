@@ -56972,14 +56972,13 @@
       name)
     name))
 
-(define (tc-dispatch-symbol-key-id [ctx : TcContext] [name : i64]) : i64
-  (let
-    [source : i64 (tc-dispatch-name-source-id ctx name)]
-    (if (tc-name-qualified-id? (tc-context-structural-session ctx) source)
-      (csym.compiler-symbol-name-id-key source)
-      (csym.compiler-symbol-module-key-id-by-id
-        (tc-dispatch-name-module-id ctx (tc-context-module-id ctx) name)
-        source))))
+(define (tc-dispatch-symbol-key-id
+  [ctx : TcContext]
+  [module-id : i64]
+  [source : i64]) : i64
+  (if (tc-name-qualified-id? (tc-context-structural-session ctx) source)
+    (csym.compiler-symbol-name-id-key source)
+    (csym.compiler-symbol-module-key-id-by-id module-id source)))
 
 (define (tc-dispatch-variant-non-function-message [name : i64]) : String
   (str_cat.str-cat
@@ -57001,10 +57000,7 @@
         (csym.compiler-symbols-missing-handle))
       (csym.compiler-symbols-lookup-value-in-module-id-or
         (tc-context-symbols ctx)
-        (if (tc-dispatch-name-hygienic? ctx variant-name)
-          (macro-source-module-id
-            (tc-dispatch-name-module-id ctx module-id variant-name))
-          module-id)
+        (tc-dispatch-name-module-id ctx module-id variant-name)
         source
         (csym.compiler-symbols-missing-handle)))))
 
@@ -57030,8 +57026,18 @@
   [dispatch-name : i64]
   [variant-name : i64]) : ResultTcType
   (let
-    [logical-key : i64 (tc-dispatch-symbol-key-id ctx dispatch-name)]
-    [lookup-key : i64 (tc-dispatch-symbol-key-id ctx variant-name)]
+    ;; The dispatch is declared where the form is spliced; only its variant
+    ;; resolves at a macro's definition site.
+    [logical-key : i64
+      (tc-dispatch-symbol-key-id
+        ctx
+        (tc-context-module-id ctx)
+        (tc-dispatch-name-source-id ctx dispatch-name))]
+    [lookup-key : i64
+      (tc-dispatch-symbol-key-id
+        ctx
+        (tc-dispatch-name-module-id ctx (tc-context-module-id ctx) variant-name)
+        (tc-dispatch-name-source-id ctx variant-name))]
     (if (= lookup-key logical-key)
       (Err "typecheck: defdispatch cannot use itself as a variant")
       (let

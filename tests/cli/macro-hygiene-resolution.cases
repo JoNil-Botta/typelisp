@@ -24,3 +24,25 @@ end-file
 run check "{{dir}}/main.tl"
 exit 1
 stderr contains error[E0200]: typecheck: unknown defdispatch variant uv
+
+# A template-introduced dispatch binder binds the template's own same-spelling
+# reference (SPEC 3.7.2), so the variant is the dispatch itself, not mb.dv.
+case generated-defdispatch-template-binder-binds-variant
+file mb.tl
+(define (dv [x : i64]) : i64
+  (* x 5))
+
+(defmacro (gen-self) : Decls
+  `(defdispatch dv (scalar dv)))
+end-file
+file main.tl
+(import mb)
+
+(mb.gen-self)
+
+(define (main) : i64
+  (dv 1))
+end-file
+run check "{{dir}}/main.tl"
+exit 1
+stderr contains error[E0200]: typecheck: defdispatch cannot use itself as a variant

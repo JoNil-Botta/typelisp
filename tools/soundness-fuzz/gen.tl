@@ -1,12 +1,19 @@
 ;; gen - generator primitives shared by every soundness-fuzz family: the
 ;; seeded draw stream, the paired valid/invalid emitters, and the case record
 ;; a family returns.
+;;
+;; Every choice a family makes is one `gen-range!` draw. The state records the
+;; normalized draw sequence (each value is the offset `v` in `lo + v`), and a
+;; state built by `gen-replay` takes its draws from such a sequence instead of
+;; the seeded stream, so the reducer can shrink the sequence and regenerate a
+;; well-formed case. Recording never changes a draw.
 (import stdlib.random)
 (import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.text_buf)
 (import stdlib.vector)
 (import (vector.vector String) as svec)
+(import (vector.vector i64) as ivec)
 
 (defstruct GenState
   (seed i64)
@@ -16,7 +23,11 @@
   (viol-scen i64)
   (viol-block i64)
   (viol-class i64)
-  (viol-wrap i64))
+  (viol-wrap i64)
+  (choices ivec.Vec)
+  (replaying bool)
+  (replay ivec.Vec)
+  (replay-pos i64))
 
 ;; The stdlib generator is linear, so neighbouring seeds would start with
 ;; correlated draws. Xor-shift rounds make the start state nonlinear in `seed`.
@@ -35,20 +46,50 @@
     v))
 
 (define (gen-init [seed : i64]) : GenState
+  (gen-start seed false (ivec.new)))
+
+;; A state that draws from `choices` (one offset per `gen-range!`, reduced
+;; modulo the draw's span) and draws 0 once the sequence is exhausted.
+(define (gen-replay [seed : i64] [choices : ivec.Vec]) : GenState
+  (gen-start seed true choices))
+
+(define (gen-start [seed : i64] [replaying : bool] [replay : ivec.Vec]) : GenState
+  (GenState
+    (stream-start seed)
+    (svec.new)
+    (svec.new)
+    0
+    -1
+    -1
+    0
+    0
+    (ivec.new)
+    replaying
+    replay
+    0))
+
+;; The draw stream state a fresh `gen-init seed` starts from.
+(define (stream-start [seed : i64]) : i64
   (let
     [mixed : i64 (scramble-seed seed)]
     [s0 : random.RandomState (random.seed mixed)]
     [d1 : random.RandomDraw (random.next s0)]
     [d2 : random.RandomDraw (random.next (random.draw-state d1))]
-    (GenState
-      (random.state-seed (random.draw-state d2))
-      (svec.new)
-      (svec.new)
-      0
-      -1
-      -1
-      0
-      0)))
+    (random.state-seed (random.draw-state d2))))
+
+;; Starts a second generation pass on `g` as if from `gen-init seed`: the
+;; output, names and violation are cleared and the seeded stream restarts
+;; from `seed`, while the recorded choices and a replay continue, so a
+;; family built from two passes (family 6) still records one draw sequence.
+(define (gen-reseed! [g : (&mut g GenState)] [seed : i64]) : unit
+  (set! g.seed (stream-start seed))
+  (set! g.good (svec.new))
+  (set! g.bad (svec.new))
+  (set! g.names 0)
+  (set! g.viol-scen -1)
+  (set! g.viol-block -1)
+  (set! g.viol-class 0)
+  (set! g.viol-wrap 0))
 
 (define (gen-next! [g : (&mut g GenState)]) : i64
   (let
@@ -64,7 +105,25 @@
     [span : i64 (- hi lo)]
     (if (<= span 0)
       lo
-      (+ lo (% (gen-next! g) span)))))
+      (let
+        [v : i64
+          (cond
+            [(not g.replaying) (% (gen-next! g) span)]
+            [(< g.replay-pos (ivec.len (& g.replay)))
+              (% (ivec.get (& g.replay) g.replay-pos 0) span)]
+            [else 0])]
+        (+= g.replay-pos 1)
+        (ivec.push-ref! (&mut g.choices) v)
+        (+ lo v)))))
+
+(define (copy-choices [src : (& src ivec.Vec)]) : ivec.Vec
+  (let
+    [out : ivec.Vec (ivec.new)]
+    [i : i64 0]
+    (while (< i (ivec.len src))
+      (ivec.push-ref! (&mut out) (ivec.get src i 0))
+      (+= i 1))
+    out))
 
 (define (fresh-name! [g : (&mut g GenState)] [prefix : (& prefix str)]) : String
   (set! g.names (+ g.names 1))
@@ -101,14 +160,16 @@
 ;; One generated case: the valid program, its invalid twin, the twin's
 ;; violation class, the control-flow wrapper around the violation, the error
 ;; code the twin's first diagnostic must carry, and the valid program's exact
-;; expected stdout (`out=<value> hits=<cleanup-sum>`).
+;; expected stdout (`out=<value> hits=<cleanup-sum>`), and the draw sequence
+;; that generated it.
 (defstruct Case
   (good String)
   (bad String)
   (class String)
   (wrap String)
   (code String)
-  (expect String))
+  (expect String)
+  (choices ivec.Vec))
 
 ;; Seed identity: seed = family * family-span + index. Family 0 is the core
 ;; ownership generator in main.tl; its seeds generate exactly what they did
@@ -129,4 +190,5 @@
     class
     wrap
     code
-    expect))
+    expect
+    (copy-choices (& g.choices))))

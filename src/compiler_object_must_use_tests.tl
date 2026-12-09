@@ -309,3 +309,33 @@
 (test
   compiler-load-must-use-inventory
   (compiler-load-check-must-use-inventory!))
+
+(define (cli-command-check-must-use-inventory!) : unit
+  (let
+    [expected
+      (array
+        (MustUseDecision "run_cli_core" "ResultRunCliConfig" true)
+        (MustUseDecision "expand_cli_core" "ResultSelfhostExpandConfig" true)
+        (MustUseDecision
+          "compiler_expand_query"
+          "CompilerExpandQueryResult"
+          true)
+        (MustUseDecision "compiler_expand_query" "CompilerExpandReport" true)
+        (MustUseDecision "tli_cli_core" "TliSysrootOpenCatalog" true)
+        (MustUseDecision "tli_cli_core" "TliOpenNonStdlibDir" true)
+        (MustUseDecision "tli_cli_core" "ResultTliCatalogOpen" true)
+        (MustUseDecision "tli_cli_core" "TliExtraCatalogOpen" true)
+        (MustUseDecision "tli_cli_core" "ResultTliPackageCatalogOpen" true)
+        (MustUseDecision "tli_cli_core" "ResultTliSpmdCallables" true)
+        (MustUseDecision "tli_cli_core" "ResultTliPackageSourceDigest" true)
+        (MustUseDecision "tli_cli_core" "TliInspectSysroot" true)
+        (MustUseDecision "tli_cli_core" "TliInspectBytes" true)
+        (MustUseDecision "tli_cli_core" "TliSysrootDirectory" true)
+        ;; Exclusions: cached batch replay records and observations.
+        (MustUseDecision "tli_cli_core" "TliBatchCatalogOutcome" false)
+        (MustUseDecision "tli_cli_core" "TliBatchExtraOutcome" false)
+        (MustUseDecision "tli_cli_core" "TliSysroot" false)
+        (MustUseDecision "explain_cli_core" "DiagnosticExplainLookup" false))]
+    (must-use-inventory-check! (& expected))))
+
+(test cli-command-must-use-inventory (cli-command-check-must-use-inventory!))

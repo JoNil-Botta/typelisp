@@ -3,6 +3,14 @@
 (import (vector.vector load.ResolvedCompilerOrigin core) as worker_origins)
 (import package_lock_controls_core as lock_controls)
 (import compiler_check_core)
+(import check_cli_core)
+(import lint_driver_core)
+(import lint_config_core as lint_config)
+(import lint_baseline_cli as lint_baseline)
+(import lint_config_schema as lint_schema)
+(import lint_core)
+(import lint_policy_core as lint_policy)
+(import (vector.vector lint_config.ConfigError core) as lint_config_errors)
 (import package_profile_core as pkg_profile)
 (import package_dep_core)
 (import package_policy_core as pkg_policy)
@@ -98,14 +106,9 @@
 (defenum BuildCliConfig
   (Config
     String
-    bool
+    load.ResolvedCompilerConfig
     String
     bool
-    be_state.CompilerBackendTarget
-    be_state.CompilerBackendMode
-    cli_svec.Vec
-    cli_svec.Vec
-    i64
     build_run_core.SourceToolLinkInputs
     cli_option.CompilerInvocationPaths))
 
@@ -212,7 +215,9 @@
   (artifact String)
   (fingerprint String)
   (tli String)
-  (tlci String))
+  (tlci String)
+  ;; A library's lint stamp, or none for a runtime artifact.
+  (lint String))
 
 (defenum ResultBuildPackageStagePaths
   (:must-use)
@@ -320,12 +325,293 @@
   (resolved load.ResolvedCompilerConfig)
   (graph-options cli_option.CliCompileOptions)
   (manifest load.CompilerPkgManifest)
-  (dependency-context package_dep_core.PackageDepContext))
+  (dependency-context package_dep_core.PackageDepContext)
+  ;; The artifact package's resolved lint value: `--worker-lint` fields and
+  ;; alternating `--worker-lint-rule` ids and levels, empty when it has none.
+  (lint-fields cli_svec.Vec)
+  (lint-rules cli_svec.Vec))
 
 (defenum ResultBuildPackageWorkerConfig
   (:must-use)
   (Ok BuildPackageWorkerConfig)
   (Err String))
+
+;; A package artifact's resolved compiler configuration and, when it publishes
+;; one, its configured lint (#7430). Each artifact package uses its own
+;; resolved lint configuration: the root's carries the root-only CLI controls,
+;; a dependency's does not. The dependency builds `lint`, `check`, `test` and
+;; `run` request publish none.
+(defenum BuildPackageNodeConfig
+  (Unlinted load.ResolvedCompilerConfig)
+  (Linted lint_config.ResolvedLintConfig))
+
+(defenum ResultBuildPackageNodeConfig
+  (:must-use)
+  (Ok BuildPackageNodeConfig)
+  (Err String))
+
+(defstruct BuildPackageNodeParts
+  (resolved load.ResolvedCompilerConfig)
+  (lint check_cli_core.SelfhostCheckLint))
+
+;: Split `node` into the compiler configuration and the lint its check
+;: publishes under the started baseline `run` (or 0).
+(define (build-package-node-parts [node : BuildPackageNodeConfig] [run : i64])
+  (:cold) : BuildPackageNodeParts
+  (match node
+    [(Unlinted resolved)
+      (BuildPackageNodeParts resolved check_cli_core.SelfhostCheckLint.Disabled)]
+    [(Linted config)
+      (BuildPackageNodeParts
+        config.compiler
+        (check_cli_core.SelfhostCheckLint.Enabled config.policy run))]))
+
+(define (build-package-node-compiler [node : (& BuildPackageNodeConfig)])
+  (:cold) : (& load.ResolvedCompilerConfig)
+  (match node
+    [(Unlinted resolved) resolved]
+    [(Linted config) (& config.compiler)]))
+
+;: The lint configuration `typelisp lint` resolves for the package at
+;: `manifest-path`, bound to the invocation directory and path remap.
+(define (build-package-lint-config
+  [manifest : (& load.CompilerPkgManifest)]
+  [manifest-path : (& str)]
+  [compiler : load.ResolvedCompilerConfig]
+  [paths : (& cli_option.CompilerInvocationPaths)]
+  [root : bool])
+  (:cold) : BuildPackageNodeConfig
+  (let
+    [flags : lint_config.LintCompatibility (lint_config.lint-compatibility)]
+    (Linted
+      (lint_config.resolve-lint-config
+        (& manifest.settings)
+        compiler
+        (string.copy (& manifest.name))
+        (string.copy manifest-path)
+        ""
+        (& paths.cwd)
+        (& paths.debug-path-remap)
+        root
+        (& flags)))))
+
+(define (build-package-lint-level-name [level : (& lint_core.LintLevel)])
+  (:cold) : String
+  (match level
+    [(Allow) "allow"]
+    [(Warn) "warn"]
+    [(Deny) "deny"]
+    [(Forbid) "forbid"]))
+
+;: A dependency artifact's configuration: its lint is its own package's,
+;: without the root-only CLI controls, or none for `lint` and `check`. A
+;: fetched checkout's baseline is read-only: `generate` reads the baseline it
+;: holds as `check` does, or none when it holds none.
+(define (build-package-dependency-node
+  [artifact-lint : bool]
+  [manifest : (& load.CompilerPkgManifest)]
+  [manifest-path : (& str)]
+  [compiler : load.ResolvedCompilerConfig]
+  [options : (& cli_option.CliCompileOptions)]
+  [provenance : (& BuildPackageSourceProvenance)])
+  (:cold) : BuildPackageNodeConfig
+  (unless artifact-lint (return (Unlinted compiler)))
+  (match (build-package-lint-config
+    manifest
+    manifest-path
+    compiler
+    (& options.paths)
+    false)
+    [(Linted config)
+      (let
+        [out : lint_config.ResolvedLintConfig config]
+        (match provenance
+          [(Fetched _ _ _)
+            (match out.baseline.mode
+              [(Generate)
+                (set!
+                  out.baseline.mode
+                  (if (build-package-file-regular? (& out.baseline.bound-path))
+                    lint_schema.BaselineMode.Check
+                    lint_schema.BaselineMode.Disabled))]
+              [_ unit])]
+          [(Local) unit])
+        (Linted out))]
+    [(Unlinted compiler) (Unlinted compiler)]))
+
+;: The rule decisions of `config` that differ from the registry defaults.
+(define (build-package-lint-configured-rules
+  [config : (& lint_config.ResolvedLintConfig)])
+  (:cold) : cli_svec.Vec
+  (let
+    [out : cli_svec.Vec (cli_svec.new)]
+    (for [index (iterator.range 0 config.policy.decisions.len)]
+      (match (array-ref config.policy.decisions.slots index).layer
+        [(Builtin) unit]
+        [_
+          (cli_svec.push-ref!
+            (&mut out)
+            (string.copy
+              (& (array-ref config.policy.decisions.slots index).rule-id)))
+          (cli_svec.push-ref!
+            (&mut out)
+            (build-package-lint-level-name
+              (& (array-ref config.policy.decisions.slots index).level)))]))
+    out))
+
+;: The lint inputs a library archive's stored warnings depend on: the rule
+;: levels its check publishes under and its baseline's mode, path and bytes.
+(define (build-package-lint-identity [node : (& BuildPackageNodeConfig)])
+  (:cold) : String
+  (match node
+    [(Unlinted _) ""]
+    [(Linted config)
+      (let
+        [rules : cli_svec.Vec (build-package-lint-configured-rules config)]
+        ;; Machine output emits findings as events, so a stamp's stored
+        ;; rendering belongs to one output mode.
+        [out : String
+          (if (events.machine?)
+            "machine rules"
+            "rules")]
+        (for [index (iterator.range 0 (cli_svec.len (& rules)))]
+          (set! out (str_cat.str-cat out " " (cli_svec.get (& rules) index ""))))
+        (str_cat.str-cat
+          out
+          " baseline "
+          (lint_schema.baseline-mode-name (& config.baseline.mode))
+          " "
+          (string.copy (& config.baseline.bound-path))
+          " "
+          (if (string.eq (& config.baseline.bound-path) "")
+            ""
+            (match (load.compiler-load-try-read-file-text
+              (& config.baseline.bound-path))
+              [(OkIoString text) (lint_baseline.source-stamp (& text))]
+              [(ErrIoString _) "unreadable"]))))]))
+
+;: The worker flags carrying `lint`, the artifact package's resolved value.
+(define (build-package-worker-append-lint
+  [args : process.ProcessStringList]
+  [node : (& BuildPackageNodeConfig)])
+  (:cold) : process.ProcessStringList
+  (match node
+    [(Unlinted _) args]
+    [(Linted config)
+      (let
+        [out : process.ProcessStringList
+          (build_run_core.source-tool-args-append args "--worker-lint")]
+        [fields : cli_svec.Vec (cli_svec.new)]
+        [rules : cli_svec.Vec (build-package-lint-configured-rules config)]
+        (cli_svec.push-ref! (&mut fields) (string.copy (& config.package)))
+        (cli_svec.push-ref! (&mut fields) (string.copy (& config.manifest)))
+        (cli_svec.push-ref! (&mut fields) (string.copy (& config.remap.from)))
+        (cli_svec.push-ref! (&mut fields) (string.copy (& config.remap.to)))
+        (cli_svec.push-ref!
+          (&mut fields)
+          (lint_schema.baseline-mode-name (& config.baseline.mode)))
+        (cli_svec.push-ref!
+          (&mut fields)
+          (string.copy (& config.baseline.logical)))
+        (cli_svec.push-ref!
+          (&mut fields)
+          (string.copy (& config.baseline.bound-path)))
+        (cli_svec.push-ref!
+          (&mut fields)
+          (string.copy (& config.baseline.remapped-path)))
+        (for [index (iterator.range 0 (cli_svec.len (& fields)))]
+          (set!
+            out
+            (build_run_core.source-tool-args-append
+              out
+              (& (cli_svec.get (& fields) index "")))))
+        (for [index (iterator.range 0 (/ (cli_svec.len (& rules)) 2))]
+          (set!
+            out
+            (build_run_core.source-tool-args-append out "--worker-lint-rule"))
+          (set!
+            out
+            (build_run_core.source-tool-args-append
+              out
+              (& (cli_svec.get (& rules) (* index 2) ""))))
+          (set!
+            out
+            (build_run_core.source-tool-args-append
+              out
+              (& (cli_svec.get (& rules) (+ (* index 2) 1) "")))))
+        out)]))
+
+(define (build-package-lint-worker-origin)
+  (:cold) : lint_policy.LintPolicyOrigin
+  (lint_policy.lint-policy-origin "worker" "artifact package lint"))
+
+;: Rebuild the resolved lint value a package worker received: `fields` are
+;: the `--worker-lint` values and `rules` alternate rule ids and levels.
+(define (build-package-worker-node
+  [compiler : load.ResolvedCompilerConfig]
+  [fields : (& cli_svec.Vec)]
+  [rules : (& cli_svec.Vec)])
+  (:cold) : ResultBuildPackageNodeConfig
+  (when (= (cli_svec.len fields) 0) (return (Ok (Unlinted compiler))))
+  (let
+    [count : i64 (/ (cli_svec.len rules) 2)]
+    [assignments : lint_policy.LintPolicyAssignments
+      (lint_policy.LintPolicyAssignments
+        (__tl_make-array lint_policy.LintPolicyAssignment count)
+        0)]
+    [mode-name : String (cli_svec.get fields 4 "")]
+    [mode : lint_schema.BaselineMode
+      (cond
+        [(string.eq (& mode-name) "disabled") lint_schema.BaselineMode.Disabled]
+        [(string.eq (& mode-name) "check") lint_schema.BaselineMode.Check]
+        [(string.eq (& mode-name) "ratchet") lint_schema.BaselineMode.Ratchet]
+        [(string.eq (& mode-name) "generate") lint_schema.BaselineMode.Generate]
+        [else (return (Err "build: invalid worker lint baseline mode"))])]
+    (for [index (iterator.range 0 count)]
+      (let
+        [level-name : String (cli_svec.get rules (+ (* index 2) 1) "")]
+        [level : lint_core.LintLevel
+          (cond
+            [(string.eq (& level-name) "allow") lint_core.LintLevel.Allow]
+            [(string.eq (& level-name) "warn") lint_core.LintLevel.Warn]
+            [(string.eq (& level-name) "deny") lint_core.LintLevel.Deny]
+            [(string.eq (& level-name) "forbid") lint_core.LintLevel.Forbid]
+            [else (return (Err "build: invalid worker lint level"))])]
+        (set!
+          (array-ref assignments.slots index)
+          (lint_policy.LintPolicyAssignment
+            (lint_policy.LintPolicySubject.Rule
+              (cli_svec.get rules (* index 2) ""))
+            level
+            lint_policy.LintPolicyLayer.Project
+            lint_policy.LintPolicyAssignmentMode.Exact
+            true
+            (build-package-lint-worker-origin)))
+        (+= assignments.len 1)))
+    (Ok
+      (Linted
+        (lint_config.ResolvedLintConfig
+          compiler
+          (cli_svec.get fields 0 "")
+          (cli_svec.get fields 1 "")
+          ""
+          (ir.CompilerDebugPathRemap
+            (cli_svec.get fields 2 "")
+            (cli_svec.get fields 3 ""))
+          (build-package-lint-worker-origin)
+          (lint_policy.lint-policy-resolve
+            (lint_policy.lint-policy-groups-empty)
+            assignments)
+          (lint_config.BaselineBinding
+            mode
+            (cli_svec.get fields 5 "")
+            (cli_svec.get fields 6 "")
+            (cli_svec.get fields 7 "")
+            (build-package-lint-worker-origin)
+            (build-package-lint-worker-origin))
+          false
+          (build-package-lint-worker-origin)
+          (lint_config_errors.new))))))
 
 (defstruct BuildPackageGraphWorker
   (:cleanup cleanup-build-package-graph-worker)
@@ -456,20 +742,15 @@
     [(Avx2) "avx2"]
     [(Avx512) "avx512"]))
 
-;; Options a package build accepts.
-(define (build-package-cli-options)
-  (:cold) : String
-  (str_cat.str-cat
-    "--cfg <name> --stdlib-root <dir> --target <target> --opt-level <0|1|2|s> -Os
-     --debug|-g|--backtrace -o <exe> --manifest-path <file> --backend-mode <mode> "
-    (cli_option.cli-package-options)
-    (tli_cli.tli-sysroot-cli-options)))
-
 (define (build-config-from [idx : i64] [count : i64])
   (:cold) : ResultBuildConfig
   (let
     [args : cli_option.CliArgs
-      (cli_option.cli-args "build" (build-package-cli-options) idx count)]
+      (cli_option.cli-args
+        "build"
+        (build_run_core.build-package-cli-options)
+        idx
+        count)]
     [has-source : bool false]
     [has-output : bool false]
     [manifest : String ""]
@@ -545,7 +826,7 @@
             --worker-tools <linker> <cc> <archiver> <cwd> <as-origin> <link-origin> <cc-origin> <ar-origin>
             --worker-tool-env <role> <name> <value> --worker-stdlib-env <root>
             --worker-invocation <cwd> <stdlib> <exe> <remap> <temp> <lazy> <unified> <image> <verify> <force-source> <temp-origin> <lazy-origin> <image-origin> <program-origin> <git> <embedded-source-manifest> <package-policy>
-            --worker-source-inventory <root> <digest> --worker-lock-controls <fault> <pause> <has-release> <release> --worker-extra-tli <file> --worker-entry-boundary <dir> --worker-edit-input <manifest-size> <presence> <lock-size> --worker-manifest-input <path> <kind> <entry> <boundary> <size> --worker-config-origins <directory> <target> <backend> <opt> <debug> <profile> --worker-root-origin <origin> --worker-cfg-origin <origin> --worker-logical-root <root> --graph-cfg <name> --graph-stdlib-root <dir> --graph-debug --worker-sysroot-env <root> "
+            --worker-source-inventory <root> <digest> --worker-lock-controls <fault> <pause> <has-release> <release> --worker-extra-tli <file> --worker-entry-boundary <dir> --worker-edit-input <manifest-size> <presence> <lock-size> --worker-manifest-input <path> <kind> <entry> <boundary> <size> --worker-config-origins <directory> <target> <backend> <opt> <debug> <profile> --worker-root-origin <origin> --worker-cfg-origin <origin> --worker-logical-root <root> --graph-cfg <name> --graph-stdlib-root <dir> --graph-debug --worker-sysroot-env <root> --worker-lint <package> <manifest> <remap-from> <remap-to> <mode> <logical> <bound> <remapped> --worker-lint-rule <rule> <level> "
           (cli_option.cli-package-options)
           (tli_cli.tli-sysroot-cli-options))
         idx
@@ -554,6 +835,8 @@
     [has-manifest : bool false]
     [graph-cfg-names : cli_svec.Vec (cli_svec.new)]
     [graph-roots : cli_svec.Vec (cli_svec.new)]
+    [lint-fields : cli_svec.Vec (cli_svec.new)]
+    [lint-rules : cli_svec.Vec (cli_svec.new)]
     [inputs : load.CompilerPackageManifestInputs
       (load.compiler-package-manifest-inputs-empty)]
     [extra-tli : cli_svec.Vec (cli_svec.new)]
@@ -690,6 +973,18 @@
             (&mut graph-roots)
             (cli_option.cli-args-value (& args)))]
         [(string.eq args.name "--graph-debug") (set! graph-debug true)]
+        [(string.eq args.name "--worker-lint")
+          (for [index (iterator.range 1 9)]
+            (cli_svec.push-ref!
+              (&mut lint-fields)
+              (cli_option.cli-args-value-at (& args) index)))]
+        [(string.eq args.name "--worker-lint-rule")
+          (cli_svec.push-ref!
+            (&mut lint-rules)
+            (cli_option.cli-args-value-at (& args) 1))
+          (cli_svec.push-ref!
+            (&mut lint-rules)
+            (cli_option.cli-args-value-at (& args) 2))]
         [(string.eq args.name "--worker-sysroot-env")
           (set! sysroot.environment-root (cli_option.cli-args-value (& args)))]
         [(string.eq args.name "--manifest-path")
@@ -965,7 +1260,9 @@
                 origins)
               graph-options
               manifest
-              dependency-context)))])))
+              dependency-context
+              lint-fields
+              lint-rules)))])))
 
 (define (build-load-manifest [manifest-path : String])
   (:cold) : ResultBuildManifest
@@ -3796,189 +4093,6 @@
         "compiler-surface-producer")
       cfgs)))
 
-;: Resolve a manifest `search-paths` value against the manifest directory.
-;: Relative paths are joined and normalized so package builds do not depend on
-;: the caller's working directory; absolute paths are left as written.
-(define (build-package-link-resolve-search-path
-  [manifest-dir : (& str)]
-  [value : String])
-  (:cold) : String
-  (if (load.compiler-load-absolute-path? value)
-    value
-    (load.compiler-load-normalize-path
-      (load.compiler-load-join-root-path (string.copy manifest-dir) value))))
-
-;; The declaration of a link input: its package, and the manifest field when
-;; there is one.
-(define (build-package-link-declared-by [owner : (& str)] [field : (& str)])
-  (:cold) : String
-  (if (= (string.string-length field) 0)
-    (string.copy owner)
-    (str_cat.str-cat-scoped owner " field `" field "`")))
-
-;; `package `NAME` (MANIFEST)`, the owner of a manifest's link inputs.
-(define (build-package-link-owner [name : (& str)] [manifest-path : (& str)])
-  (:cold) : String
-  (str_cat.str-cat-scoped "package `" name "` (" manifest-path ")"))
-
-;; Record the origin of every value of one `(link ...)` field.
-(define (build-package-link-add-field-origins
-  [inputs : build_run_core.SourceToolLinkInputs]
-  [kind : String]
-  [manifest-dir : (& str)]
-  [owner : (& str)]
-  [field : String]
-  [vec : (& vec fs.FsStringVector)])
-  (:cold) : build_run_core.SourceToolLinkInputs
-  (let
-    [out : build_run_core.SourceToolLinkInputs inputs]
-    (for [index (iterator.range 0 (fs.string-vector-len vec))]
-      (let
-        [value : String (fs.string-vector-get vec index "")]
-        (set!
-          out
-          (build_run_core.source-tool-link-inputs-add-origin
-            out
-            (& kind)
-            (if (string.eq (& kind) "search-path")
-              (build-package-link-resolve-search-path manifest-dir value)
-              value)
-            (& (build-package-link-declared-by owner (& field)))))))
-    out))
-
-(define (build-package-link-add-set-origins
-  [inputs : build_run_core.SourceToolLinkInputs]
-  [manifest-dir : String]
-  [owner : String]
-  [prefix : String]
-  [set : (& load.CompilerPkgLinkSet)])
-  (:cold) : build_run_core.SourceToolLinkInputs
-  (build-package-link-add-field-origins
-    (build-package-link-add-field-origins
-      (build-package-link-add-field-origins
-        inputs
-        "library"
-        (& manifest-dir)
-        (& owner)
-        (str_cat.str-cat
-          (owned_view.compiler-owned-shared-view prefix)
-          "libraries")
-        (& set.libraries))
-      "search-path"
-      (& manifest-dir)
-      (& owner)
-      (str_cat.str-cat
-        (owned_view.compiler-owned-shared-view prefix)
-        "search-paths")
-      (& set.search-paths))
-    "arg"
-    (& manifest-dir)
-    (& owner)
-    (str_cat.str-cat prefix "args")
-    (& set.args)))
-
-(define (build-package-link-add-libs
-  [inputs : build_run_core.SourceToolLinkInputs]
-  [vec : (& vec fs.FsStringVector)]
-  [idx : i64])
-  (:cold) : build_run_core.SourceToolLinkInputs
-  (if (>= idx (fs.string-vector-len vec))
-    inputs
-    (build-package-link-add-libs
-      (build_run_core.source-tool-link-inputs-add-ast
-        inputs
-        (Lib (fs.string-vector-get vec idx "")))
-      vec
-      (+ idx 1))))
-
-(define (build-package-link-add-search-paths
-  [inputs : build_run_core.SourceToolLinkInputs]
-  [manifest-dir : String]
-  [vec : (& vec fs.FsStringVector)]
-  [idx : i64])
-  (:cold) : build_run_core.SourceToolLinkInputs
-  (if (>= idx (fs.string-vector-len vec))
-    inputs
-    (build-package-link-add-search-paths
-      (build_run_core.source-tool-link-inputs-add-ast
-        inputs
-        (Search
-          (build-package-link-resolve-search-path
-            (& manifest-dir)
-            (fs.string-vector-get vec idx ""))))
-      manifest-dir
-      vec
-      (+ idx 1))))
-
-(define (build-package-link-add-args
-  [inputs : build_run_core.SourceToolLinkInputs]
-  [vec : (& vec fs.FsStringVector)]
-  [idx : i64])
-  (:cold) : build_run_core.SourceToolLinkInputs
-  (if (>= idx (fs.string-vector-len vec))
-    inputs
-    (build-package-link-add-args
-      (build_run_core.source-tool-link-inputs-add-ast
-        inputs
-        (Arg (fs.string-vector-get vec idx "")))
-      vec
-      (+ idx 1))))
-
-(define (build-package-link-add-scope
-  [inputs : build_run_core.SourceToolLinkInputs]
-  [manifest-dir : (& str)]
-  [owner : (& str)]
-  [prefix : String]
-  [set : (& load.CompilerPkgLinkSet)])
-  (:cold) : build_run_core.SourceToolLinkInputs
-  (build-package-link-add-set-origins
-    (build-package-link-add-args
-      (build-package-link-add-search-paths
-        (build-package-link-add-libs inputs (& set.libraries) 0)
-        (string.copy manifest-dir)
-        (& set.search-paths)
-        0)
-      (& set.args)
-      0)
-    (string.copy manifest-dir)
-    (string.copy owner)
-    prefix
-    set))
-
-;: Convert a manifest `(link ...)` section into link inputs for `target`:
-;: all-target inputs first, then the per-target (linux / windows) inputs,
-;: preserving first-seen order and dropping exact duplicates within each class.
-;: `owner` names the declaring package in every input's origin record.
-(define (build-package-manifest-link-inputs
-  [link : (& load.CompilerPkgLink)]
-  [manifest-dir : (& str)]
-  [owner : (& str)]
-  [target : be_state.CompilerBackendTarget])
-  (:cold) : build_run_core.SourceToolLinkInputs
-  (let
-    [inputs : build_run_core.SourceToolLinkInputs
-      (build-package-link-add-scope
-        (build_run_core.source-tool-link-inputs-empty)
-        manifest-dir
-        owner
-        ""
-        (& link.all))]
-    (match target
-      [(Linux)
-        (build-package-link-add-scope
-          inputs
-          manifest-dir
-          owner
-          "linux-"
-          (& link.linux))]
-      [(Windows)
-        (build-package-link-add-scope
-          inputs
-          manifest-dir
-          owner
-          "windows-"
-          (& link.windows))])))
-
 ;; Package lowering names declarations by owned `<package>/...` paths and the
 ;; entry `main` by none. Report the declaring file as `check` does.
 (define (build-package-diagnostic-physical-path
@@ -4153,7 +4267,7 @@
         [node : BuildPackageGraphNode
           (build-package-graph-node-vec-at nodes index)]
         [owner : String
-          (build-package-link-owner
+          (build_run_core.build-package-link-owner
             (& node.manifest.name)
             (& node.manifest-path))]
         [archive : String
@@ -4175,7 +4289,7 @@
             out
             (let
               [manifest-inputs : build_run_core.SourceToolLinkInputs
-                (build-package-manifest-link-inputs
+                (build_run_core.build-package-manifest-link-inputs
                   (& node.manifest.link)
                   (&
                     (load.compiler-load-dirname
@@ -5127,6 +5241,37 @@
 (define (build-package-runtime-fingerprint-path [artifact-path : (& str)])
   (:cold) : String
   (str_cat.str-cat-scoped artifact-path ".runtime-inputs"))
+
+;; A library archive's lint stamp: the lint identity its build published
+;; under, then that check's rendered warnings.
+(define (build-package-lint-stamp-path [artifact-path : (& str)])
+  (:cold) : String
+  (str_cat.str-cat-scoped artifact-path ".lint"))
+
+;: Whether a fresh library archive's stamp holds `header`, the lint its
+;: build publishes under; its stored warnings then print as the check would.
+;: An empty header is a build that publishes no lint and reads no stamp.
+(define (build-package-lint-stamp-replayed!
+  [artifact-path : (& str)]
+  [header : (& str)])
+  (:cold) : bool
+  (let
+    [size : i64 (string.string-length header)]
+    (when (= size 0) (return true))
+    (match (load.compiler-load-try-read-file-text
+      (& (build-package-lint-stamp-path artifact-path)))
+      [(ErrIoString _) false]
+      [(OkIoString text)
+        (let
+          [total : i64 (string.string-length (& text))]
+          (if (and
+            (>= total size)
+            (string.eq (string.substring-view (& text) 0 size) header))
+            (begin
+              (check_cli_core.selfhost-check-print-lint
+                (string.substring (& text) size (- total size)))
+              true)
+            false))])))
 
 (define (build-package-file-regular? [path : (& str)])
   (:cold) : bool
@@ -6164,6 +6309,12 @@
           "")
         (if (> (string.string-length tlci-path) 0)
           (build-package-stage-file (& dir) "t" tlci-path)
+          "")
+        (if (> (string.string-length tli-path) 0)
+          (build-package-stage-file
+            (& dir)
+            "l"
+            (& (build-package-lint-stamp-path artifact-path)))
           "")))))
 
 (define (build-package-report-stage-cleanup [result : io.ResultIoUnit])
@@ -6228,7 +6379,8 @@
           (string.copy (& paths.fingerprint))
           false)
         (build-package-remove-staged-file (string.copy (& paths.tli)) false)
-        (build-package-remove-staged-file (string.copy (& paths.tlci)) false))]
+        (build-package-remove-staged-file (string.copy (& paths.tlci)) false)
+        (build-package-remove-staged-file (string.copy (& paths.lint)) false))]
     (if (= status 0)
       (build-package-report-stage-cleanup
         (fs.try-remove-dir-if-exists (& paths.dir)))
@@ -6284,6 +6436,7 @@
     (build-package-remove-staged-file-after-rollback paths.fingerprint rollback)
     (build-package-remove-staged-file-after-rollback paths.tli rollback)
     (build-package-remove-staged-file-after-rollback paths.tlci rollback)
+    (build-package-remove-staged-file-after-rollback paths.lint rollback)
     (unless
       (build-package-rollback-recovery-required? rollback)
       (let
@@ -7280,7 +7433,9 @@
     [link-inputs : build_run_core.SourceToolLinkInputs]
     [announce : bool]
     [cfgs : sym_i64_env.SymI64Env]
-    [stdlib-roots : (& cli_svec.Vec)])
+    [stdlib-roots : (& cli_svec.Vec)]
+    [session : (&mut BuildPackageLintSession)]
+    [lint : (& check_cli_core.SelfhostCheckLint)])
     (:cold) : i64
     (let
       [cfg-digest : String (build-package-runtime-cfg-digest cfgs)]
@@ -7304,8 +7459,24 @@
             mode
             decls
             owned-paths
-            cfgs
+            ;; The check's parse state follows its macro origins; digests
+            ;; above and below see the plain cfgs.
+            (compiler_check_core.compiler-check-observer-cfgs
+              (& session.state)
+              cfgs)
             opt-level))]
+      ;; A denied lint result of the checked program stops the build before
+      ;; any assembly, object, or fingerprint is written.
+      [_lint : unit
+        (match (& lowered)
+          [(Ok _ _ _ _ _ _ lower-state)
+            (when
+              (build-package-lint-gate! session lint (& entry-path))
+              (compiler_driver_core.compiler-driver-release-lower-arenas-after-emit!
+                lower-state)
+              (build-package-runtime-scope-release! scope)
+              (return 1))]
+          [(Err _ _) unit])]
       ;; Archive members may reference runtime entry points absent from the
       ;; consumer's IR. Preserve the runtime when linking those members.
       [_archive-runtime : unit
@@ -7850,6 +8021,17 @@
             has-tlci
             tlci-dirty)]
         (when request.interface-only (return (Ok plan "" tlci-dirty)))
+        ;; A build that publishes no lint retires the stamp: the warnings it
+        ;; held belong to the replaced archive.
+        (set!
+          plan
+          (build-package-commit-plan-add-file
+            plan
+            (& (build-package-lint-stamp-path (& request.artifact-path)))
+            (if (string.eq (& request.lint-stamp) "")
+              ""
+              (string.copy (& stage.lint)))
+            (& stage.lint)))
         (match (build-package-lib-output-fingerprint
           input-transcript
           (& stage.tli)
@@ -8076,6 +8258,7 @@
   (define (build-package-emit-lib-tli!
     [scope : compiler_driver_core.CompilerDriverPackageRuntimeScope]
     [request : (& BuildPackageEmitRequest)]
+    [session : (&mut BuildPackageLintSession)]
     [input-transcript : String]
     [decls : ast.AstDeclList]
     [raw-paths : ast.AstDeclPathList]
@@ -8133,7 +8316,9 @@
             (ast.AstProgram.Program (box decls))
             owned-paths
             (cli_svec.clone-vec (& request.resolved.stdlib-bindings))
-            cfgs
+            (compiler_check_core.compiler-check-observer-cfgs
+              (& session.state)
+              cfgs)
             (tc_core.tc-prefix-default-cache-scope)
             (ast.ast-node-pool-context-capture-active)
             (ci.intern-compat-state-capture-active)
@@ -8201,6 +8386,38 @@
               (events.report-error message)
               1)]
           [(Ok _ ctx env checked-paths)
+            ;; A denied lint result stops the library before extraction,
+            ;; lowering, or any staged artifact is committed.
+            (when
+              (build-package-lint-gate!
+                session
+                (& request.lint)
+                (& request.entry-path))
+              (tc_core.tc-global-call-effects-finish! job)
+              (tc_core.tc-checked-let-binding-facts-finish! let-facts)
+              (build-package-runtime-scope-release! scope)
+              (build-package-lib-clean-mods-dir! (& mods-dir))
+              (build-package-clean-stage (& stage))
+              (return 1))
+            ;; The archive commits with the warnings it published, so a
+            ;; fresh archive under the same lint replays them.
+            (when
+              (and
+                (not request.interface-only)
+                (> (string.string-length (& request.lint-stamp)) 0))
+              (match (build_run_core.source-tool-write-file
+                (& stage.lint)
+                (& (str_cat.str-cat-scoped request.lint-stamp session.rendered))
+                "build: failed to stage package lint stamp")
+                [(Ok) unit]
+                [(Err message)
+                  (tc_core.tc-global-call-effects-finish! job)
+                  (tc_core.tc-checked-let-binding-facts-finish! let-facts)
+                  (build-package-runtime-scope-release! scope)
+                  (build-package-lib-clean-mods-dir! (& mods-dir))
+                  (build-package-clean-stage (& stage))
+                  (events.report-error message)
+                  (return 1)]))
             (tc_core.tc-checked-let-binding-facts-freeze! let-facts)
             (let
               ;; Capture the expanded program: a `: Decls` or `: Module`
@@ -8518,7 +8735,12 @@
     (invocation cli_option.CompilerInvocationPaths)
     (interface-only bool)
     (validation-deps load.CompilerPkgDeps)
-    (validate-tests bool)))
+    (validate-tests bool)
+    ;; The configured lint this artifact publishes from its production check.
+    (lint check_cli_core.SelfhostCheckLint)
+    ;; A library's lint stamp header, or none when its build publishes no
+    ;; lint; the stamp beside the archive must start with it to be replayed.
+    (lint-stamp String)))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -8731,10 +8953,98 @@
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  ;; One artifact's observed production check: the observer installed on
+  ;; its typecheck job and lint's collector.
+  (defstruct BuildPackageLintSession
+    (state compiler_check_core.CompilerCheckObserverState)
+    (collector lint_driver_core.SelfhostLintMustUseCollector)
+    (source String)
+    ;; The published warnings, rendered, once the gate passed.
+    (rendered String)))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  ;: End the artifact's check and publish its configured lint result:
+  ;: warnings are printed, and true means the policy denies it, so the
+  ;: caller commits nothing.
+  (define (build-package-lint-gate!
+    [session : (&mut BuildPackageLintSession)]
+    [lint : (& check_cli_core.SelfhostCheckLint)]
+    [path : (& str)])
+    (:cold) : bool
+    (compiler_check_core.compiler-check-observer-finish!
+      (replace!
+        session.state
+        compiler_check_core.CompilerCheckObserverState.Idle))
+    (let
+      [report : check_cli_core.SelfhostCheckLintReport
+        (check_cli_core.selfhost-check-lint-report
+          lint
+          (replace!
+            session.collector
+            (lint_driver_core.selfhost-lint-must-use-collector path))
+          path
+          (& session.source))]
+      (check_cli_core.selfhost-check-print-lint
+        (string.copy (& report.rendered)))
+      (set! session.rendered report.rendered)
+      report.denied)))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-emit-one-in-runtime-scope
     [scope : compiler_driver_core.CompilerDriverPackageRuntimeScope]
     [request : (& BuildPackageEmitRequest)]
     [check-closure : bool])
+    (:cold) : ResultBuildPackageEmit
+    (let
+      [source : String
+        (match (load.compiler-load-session-try-read-source-text
+          (& request.entry-path))
+          [(OkIoString text) text]
+          [(ErrIoString _) ""])]
+      [collector : lint_driver_core.SelfhostLintMustUseCollector
+        (check_cli_core.selfhost-check-must-use-collector
+          (& request.lint)
+          (& request.entry-path)
+          (& source))]
+      [facts-arena : arena.Arena (arena.make)]
+      [state : compiler_check_core.CompilerCheckObserverState
+        (compiler_check_core.compiler-check-observer-begin!
+          scope.state.typecheck-state
+          (check_cli_core.selfhost-check-must-use-observer
+            (& request.lint)
+            (& collector)
+            (& request.entry-path)
+            (arena.raw-handle facts-arena)))]
+      [session : BuildPackageLintSession
+        (BuildPackageLintSession state collector source "")]
+      [released : i64
+        (unsafe
+          (cast (ptr->int (__tl_array-data scope.released)) : i64))]
+      [result : ResultBuildPackageEmit
+        (build-package-emit-one-observed
+          scope
+          request
+          check-closure
+          (&mut session))]
+      ;; A check that ended before the gate delivers nothing. A failure path
+      ;; that released the runtime scope released its job with it; the flag
+      ;; outlives the scope, as the caller's own release reads it.
+      (unless
+        (unsafe
+          (ptr-read (int->ptr (cast released : u64) : (Ptr bool))))
+        (compiler_check_core.compiler-check-observer-abandon! session.state))
+      (arena.destroy-safe! facts-arena)
+      result)))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-emit-one-observed
+    [scope : compiler_driver_core.CompilerDriverPackageRuntimeScope]
+    [request : (& BuildPackageEmitRequest)]
+    [check-closure : bool]
+    [session : (&mut BuildPackageLintSession)])
     (:cold) : ResultBuildPackageEmit
     (let
       [cfgs : sym_i64_env.SymI64Env
@@ -8777,7 +9087,9 @@
             (string.copy (& request.manifest-dir))
             (load.clone-compiler-pkg-deps (& request.manifest.deps))
             request.emit-entry
-            cfgs)]
+            (compiler_check_core.compiler-check-observer-cfgs
+              (& session.state)
+              cfgs))]
         [input-transcript : String
           (if capture-inputs
             (let
@@ -8823,8 +9135,10 @@
                   (not verify-lib-deps?)
                   (> (string.string-length (& input-transcript)) 0))
                   (let
+                    ;; A fresh archive also needs the stamp of the lint this
+                    ;; build publishes; another lint rebuilds and gates it.
                     [freshness : BuildPackageArchiveFreshness
-                      (build-package-lib-fresh-archive
+                      (match (build-package-lib-fresh-archive
                         (string.copy (& input-transcript))
                         (& request.tli-path)
                         (& request.asm-path)
@@ -8835,7 +9149,14 @@
                             (& request.artifact-path)))
                         (match (& request.target)
                           [(Windows) true]
-                          [(Linux) false]))]
+                          [(Linux) false]))
+                        [(Fresh digest members)
+                          (if (build-package-lint-stamp-replayed!
+                            (& request.artifact-path)
+                            (& request.lint-stamp))
+                            (Fresh digest members)
+                            (Stale))]
+                        [(Stale) (Stale)])]
                     (events.compiler-cache-lookup!
                       "package-library"
                       (& request.artifact-path)
@@ -8925,6 +9246,7 @@
                   (build-package-emit-lib-tli!
                     scope
                     request
+                    session
                     input-transcript
                     decls
                     paths
@@ -8992,7 +9314,9 @@
                       effective-link-inputs
                       request.announce
                       cfgs
-                      (& request.resolved.stdlib-bindings))))))])))))
+                      (& request.resolved.stdlib-bindings)
+                      session
+                      (& request.lint))))))])))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -9000,7 +9324,7 @@
     [tools : (& native_tools.SourceToolBindings)]
     [manifest-path : String]
     [manifest : load.CompilerPkgManifest]
-    [resolved : load.ResolvedCompilerConfig]
+    [node : BuildPackageNodeConfig]
     [graph-options : (& cli_option.CliCompileOptions)]
     [dep-link-inputs : build_run_core.SourceToolLinkInputs]
     [catalog-deps : load.CompilerPkgDepList]
@@ -9013,19 +9337,20 @@
       (let
         [name : String (string.copy (& manifest.name))]
         [path : String (string.copy (& manifest-path))]
+        [compiler (build-package-node-compiler (& node))]
         [target : String
           (build_run_core.source-tool-target-name
             (build_run_core.source-tool-backend-target
-              (target_cfg.clone-compiler-target-cfg (& resolved.values.target))))]
+              (target_cfg.clone-compiler-target-cfg (& compiler.values.target))))]
         [profile : String
           (pkg_profile.package-profile-name
-            (pkg_profile.clone-package-profile (& resolved.values.profile)))]
+            (pkg_profile.clone-package-profile (& compiler.values.profile)))]
         [status : i64
           (build-package-emit-one-job
             tools
             manifest-path
             manifest
-            resolved
+            node
             graph-options
             dep-link-inputs
             catalog-deps
@@ -9043,7 +9368,7 @@
         tools
         manifest-path
         manifest
-        resolved
+        node
         graph-options
         dep-link-inputs
         catalog-deps
@@ -9058,7 +9383,7 @@
     [tools : (& native_tools.SourceToolBindings)]
     [manifest-path : String]
     [manifest : load.CompilerPkgManifest]
-    [resolved : load.ResolvedCompilerConfig]
+    [node : BuildPackageNodeConfig]
     [graph-options : (& cli_option.CliCompileOptions)]
     [dep-link-inputs : build_run_core.SourceToolLinkInputs]
     [catalog-deps : load.CompilerPkgDepList]
@@ -9068,6 +9393,24 @@
     [validation : BuildPackageValidation])
     (:cold) : i64
     (let
+      ;; The artifact's configured lint: its baseline starts here, and its
+      ;; inputs head the library's lint stamp, never its fingerprint.
+      [lint-identity : String (build-package-lint-identity (& node))]
+      [lint-storage (__tl_make-array lint_baseline.Run 1)]
+      [run : i64
+        (match (& node)
+          [(Unlinted _) 0]
+          [(Linted config)
+            (match (check_cli_core.selfhost-check-start-lint
+              config
+              (& graph-options.paths.cwd)
+              (& (load.compiler-load-dirname (& manifest-path)))
+              (&mut lint-storage))
+              [(Ready value) value]
+              [(Failed status) (return status)])])]
+      [parts : BuildPackageNodeParts (build-package-node-parts node run)]
+      [resolved : load.ResolvedCompilerConfig parts.resolved]
+      [check-lint : check_cli_core.SelfhostCheckLint parts.lint]
       [production-deps : load.CompilerPkgDeps
         (build_run_core.source-tool-package-deps-view
           (& manifest.deps)
@@ -9222,11 +9565,13 @@
               "")]
           (let
             [manifest-link-inputs : build_run_core.SourceToolLinkInputs
-              (build-package-manifest-link-inputs
+              (build_run_core.build-package-manifest-link-inputs
                 (& manifest.link)
                 (& manifest-dir)
                 (&
-                  (build-package-link-owner (& manifest.name) (& manifest-path)))
+                  (build_run_core.build-package-link-owner
+                    (& manifest.name)
+                    (& manifest-path)))
                 target)]
             [emit-entry : bool (build-package-kind-entry? kind)]
             [invocation : cli_option.CompilerInvocationPaths
@@ -9267,7 +9612,11 @@
                   invocation
                   interface-only
                   validation-deps
-                  validate-tests)))))))))
+                  validate-tests
+                  check-lint
+                  (if (string.eq (& lint-identity) "")
+                    ""
+                    (build-package-transcript-field "lint" lint-identity)))))))))))
 
 (cfg
   (not
@@ -9276,7 +9625,7 @@
     [_tools : (& native_tools.SourceToolBindings)]
     [_manifest-path : String]
     [_manifest : load.CompilerPkgManifest]
-    [_resolved : load.ResolvedCompilerConfig]
+    [_node : BuildPackageNodeConfig]
     [_graph-options : (& cli_option.CliCompileOptions)]
     [_dep-link-inputs : build_run_core.SourceToolLinkInputs]
     [_catalog-deps : load.CompilerPkgDepList]
@@ -9480,7 +9829,8 @@
   [manifest : (& load.CompilerPkgManifest)]
   [config : (& load.ResolvedCompilerConfig)]
   [graph-options : (& cli_option.CliCompileOptions)]
-  [provenance : (& BuildPackageSourceProvenance)])
+  [provenance : (& BuildPackageSourceProvenance)]
+  [artifact : (& BuildPackageNodeConfig)])
   (:cold) : process.ProcessCommand
   (let
     [proofs
@@ -9507,6 +9857,7 @@
       [(Fetched _ _ remote)
         (set! args (build-package-worker-append-cache-remote args remote))]
       [(Local) unit])
+    (set! args (build-package-worker-append-lint args artifact))
     (process.command-with-cwd
       (process.command
         (string.copy (& graph-options.paths.executable))
@@ -9624,6 +9975,15 @@
         (let
           [catalog-deps : load.CompilerPkgDepList
             (load.clone-compiler-pkg-dep-list (& config.manifest.deps.ordered))]
+          [node : BuildPackageNodeConfig
+            (match (build-package-worker-node
+              config.resolved
+              (& config.lint-fields)
+              (& config.lint-rules))
+              [(Ok node) node]
+              [(Err message)
+                (events.report-error message)
+                (return 1)])]
           (load.compiler-command-session-finish
             (load.compiler-command-session-enter-with-manifests
               (& config.graph-options.paths)
@@ -9636,7 +9996,7 @@
                 (& config.tools)
                 config.manifest-path
                 config.manifest
-                config.resolved
+                node
                 (& config.graph-options)
                 (build_run_core.source-tool-link-inputs-empty)
                 catalog-deps
@@ -9753,7 +10113,8 @@
 (define (build-package-start-worker
   [tools : (& native_tools.SourceToolBindings)]
   [node : BuildPackageGraphNode]
-  [options : (& cli_option.CliCompileOptions)])
+  [options : (& cli_option.CliCompileOptions)]
+  [artifact-lint : bool])
   (:cold) : ResultBuildPackageGraphWorker
   (let
     [manifest-path : String
@@ -9774,14 +10135,23 @@
         (& node)
         (pkg_profile.clone-package-profile (& resolved.values.profile))
         target)]
+    [artifact : BuildPackageNodeConfig
+      (build-package-dependency-node
+        artifact-lint
+        (& manifest)
+        (& manifest-path)
+        resolved
+        options
+        (& node.provenance))]
     [command : process.ProcessCommand
       (build-package-worker-command
         tools
         manifest-path
         (& manifest)
-        (& resolved)
+        (build-package-node-compiler (& artifact))
         options
-        (& node.provenance))]
+        (& node.provenance)
+        (& artifact))]
     [_ (try (build-package-validate-graph-node-checkout (& node)))]
     (match (process.start
       (build_run_core.source-tool-frame-worker-command
@@ -9808,7 +10178,8 @@
   [workers : BuildPackageGraphWorkerList]
   [index : i64]
   [count : i64]
-  [remaining : i64])
+  [remaining : i64]
+  [artifact-lint : bool])
   (:cold) : ResultBuildPackageSchedulePass
   (if (or (>= index count) (= remaining 0))
     (Ok
@@ -9832,8 +10203,9 @@
           workers
           (+ index 1)
           count
-          remaining)
-        (match (build-package-start-worker tools node options)
+          remaining
+          artifact-lint)
+        (match (build-package-start-worker tools node options artifact-lint)
           [(Err message)
             ;; Reap started children before the caller releases graph guards.
             (cleanup-build-package-graph-worker-list workers)
@@ -9849,14 +10221,16 @@
               (More worker (box workers))
               (+ index 1)
               count
-              (- remaining 1))])))))
+              (- remaining 1)
+              artifact-lint)])))))
 
 (define (build-package-schedule-pass
   [tools : (& native_tools.SourceToolBindings)]
   [nodes : (& BuildPackageGraphNodeVec)]
   [scheduled : build_string_i64_map.Map]
   [built : (& build_string_i64_map.Map)]
-  [options : (& cli_option.CliCompileOptions)])
+  [options : (& cli_option.CliCompileOptions)]
+  [artifact-lint : bool])
   (:cold) : ResultBuildPackageSchedulePass
   (let
     [count : i64 (build-package-graph-node-vec-len nodes)]
@@ -9871,7 +10245,8 @@
       count
       (if (> (user_config.user-config-jobs) 0)
         (user_config.user-config-jobs)
-        -1))))
+        -1)
+      artifact-lint)))
 
 (define (build-package-all-built?
   [nodes : (& BuildPackageGraphNodeVec)]
@@ -10006,12 +10381,19 @@
   [nodes : (& BuildPackageGraphNodeVec)]
   [options : (& cli_option.CliCompileOptions)]
   [announce : bool]
+  [artifact-lint : bool]
   [scheduled : build_string_i64_map.Map]
   [built : build_string_i64_map.Map])
   (:cold) : i64
   (if (build-package-all-built? nodes built)
     0
-    (match (build-package-schedule-pass tools nodes scheduled (& built) options)
+    (match (build-package-schedule-pass
+      tools
+      nodes
+      scheduled
+      (& built)
+      options
+      artifact-lint)
       [(Err failure)
         (build-package-print-failure failure)
         1]
@@ -10033,6 +10415,7 @@
                 nodes
                 options
                 announce
+                artifact-lint
                 pass.scheduled
                 next-built)]))])))
 
@@ -10042,7 +10425,8 @@
   [options : (& cli_option.CliCompileOptions)]
   [producer-identity : String]
   [announce : bool]
-  [interface-only : bool])
+  [interface-only : bool]
+  [artifact-lint : bool])
   (:cold) : i64
   (let
     [index : i64 0]
@@ -10076,12 +10460,20 @@
                         remote.public?))]
                   [(Local) unit])
                 (let
+                  [artifact : BuildPackageNodeConfig
+                    (build-package-dependency-node
+                      artifact-lint
+                      (& manifest)
+                      (& manifest-path)
+                      resolved
+                      options
+                      (& node.provenance))]
                   [result : i64
                     (build-package-emit-one-mode
                       tools
                       manifest-path
                       (owned_view.compiler-owned-shared-view manifest)
-                      resolved
+                      artifact
                       options
                       (build_run_core.source-tool-link-inputs-empty)
                       (load.compiler-pkg-deps-list manifest.deps)
@@ -10124,7 +10516,8 @@
   [nodes : (& BuildPackageGraphNodeVec)]
   [options : (& cli_option.CliCompileOptions)]
   [producer-identity : String]
-  [announce : bool])
+  [announce : bool]
+  [artifact-lint : bool])
   (:cold) : i64
   (if (and
     (!= (user_config.user-config-jobs) 1)
@@ -10134,6 +10527,7 @@
       nodes
       options
       announce
+      artifact-lint
       (build_string_i64_map.with-capacity 32)
       (build_string_i64_map.with-capacity 32))
     (build-package-emit-graph-nodes-serial-mode
@@ -10142,53 +10536,175 @@
       options
       producer-identity
       announce
-      false)))
+      false
+      artifact-lint)))
+
+;; What a source build's lint report reads once its production check ends.
+(defstruct BuildSourceLint
+  (lint check_cli_core.SelfhostCheckLint)
+  (collector lint_driver_core.SelfhostLintMustUseCollector)
+  (path String)
+  (source String))
+
+;: The rendered lint result of the source build whose `BuildSourceLint` is at
+;: `address`, as `Err` when the configured policy denies it.
+(define (build-source-lint-report [address : i64])
+  (:cold) : build_run_core.ResultSourceToolString
+  (let
+    [state : BuildSourceLint
+      (unsafe
+        (ptr-read (int->ptr (cast address : u64) : (Ptr BuildSourceLint))))]
+    [report : check_cli_core.SelfhostCheckLintReport
+      (check_cli_core.selfhost-check-lint-report
+        (& state.lint)
+        state.collector
+        (& state.path)
+        (& state.source))]
+    (if report.denied
+      (build_run_core.ResultSourceToolString.Err report.rendered)
+      (build_run_core.ResultSourceToolString.Ok report.rendered))))
 
 (define (build-doctest-build-source
   [source : String]
   [output : String]
   [has-output : bool]
-  [target : be_state.CompilerBackendTarget]
-  [stdlib-roots : cli_svec.Vec]
-  [cfg-names : cli_svec.Vec]
-  [opt-level : i64]
-  [mode : be_state.CompilerBackendMode]
+  [resolved : load.ResolvedCompilerConfig]
+  [paths : (& cli_option.CompilerInvocationPaths)]
   [link-inputs : build_run_core.SourceToolLinkInputs])
   (:cold) : i64
   (let
+    [target : be_state.CompilerBackendTarget
+      (build_run_core.source-tool-backend-target
+        (target_cfg.clone-compiler-target-cfg (& resolved.values.target)))]
     [doctest-status : i64
       (doc_test.doc-test-report-status
         (doc_test.doc-test-typecheck-file-with-roots-and-cfg
           (owned_view.compiler-owned-shared-view source)
-          (owned_view.compiler-owned-shared-view stdlib-roots)
+          (owned_view.compiler-owned-shared-view resolved.stdlib-bindings)
           (compiler_driver_core.compiler-driver-target-cfgs
             target
-            (target_cfg.compiler-target-user-cfgs (& cfg-names)))))]
+            (target_cfg.compiler-target-user-cfgs (& resolved.values.cfgs)))))]
     (if (= doctest-status 0)
       (let
         [inline-test-status : i64
           (test_cli_core.tltest-inline-typecheck-file-with-cfg
             (owned_view.compiler-owned-shared-view source)
-            (owned_view.compiler-owned-shared-view stdlib-roots)
+            (owned_view.compiler-owned-shared-view resolved.stdlib-bindings)
             (compiler_driver_core.compiler-driver-fresh-inline-test-cfgs
               target
-              (& cfg-names))
+              (& resolved.values.cfgs))
             "typecheck-prefix-inline-build")]
         (if (= inline-test-status 0)
           (begin
             (compiler_driver_core.compiler-driver-reset-file-state!)
-            (build_run_core.source-tool-build-source
+            (build-source-linted
               source
-              output
-              has-output
-              target
-              stdlib-roots
-              cfg-names
-              opt-level
-              mode
-              link-inputs))
+              resolved
+              paths
+              link-inputs
+              (BuildSourceAction.Build output has-output)))
           inline-test-status))
       doctest-status)))
+
+;; What a source build does with its checked program: write it to `output`,
+;; or run it with the program's arguments.
+(defenum BuildSourceAction
+  (Build String bool)
+  (Run process.ProcessStringList))
+
+;: Build or run `source`, publishing the lint `typelisp lint` and `typelisp
+;: check` resolve for it from the build's own production check.
+(define (build-source-linted
+  [source : String]
+  [resolved : load.ResolvedCompilerConfig]
+  [paths : (& cli_option.CompilerInvocationPaths)]
+  [link-inputs : build_run_core.SourceToolLinkInputs]
+  [action : BuildSourceAction])
+  (:cold) : i64
+  (let
+    [config : lint_config.ResolvedLintConfig
+      (lint_config.resolve-lint-config
+        (& (load.compiler-pkg-settings-empty))
+        resolved
+        "sources"
+        ""
+        (string.copy (& source))
+        (& paths.cwd)
+        (& paths.debug-path-remap)
+        true
+        (& (lint_config.lint-compatibility)))]
+    [storage (__tl_make-array lint_baseline.Run 1)]
+    [run : i64
+      (match (check_cli_core.selfhost-check-start-lint
+        (& config)
+        (& paths.cwd)
+        "."
+        (&mut storage))
+        [(Ready value) value]
+        [(Failed status) (return status)])]
+    [lint : check_cli_core.SelfhostCheckLint
+      (check_cli_core.SelfhostCheckLint.Enabled config.policy run)]
+    [compiler : load.ResolvedCompilerConfig config.compiler]
+    [values : load.ResolvedCompilerValues compiler.values]
+    [target : be_state.CompilerBackendTarget
+      (build_run_core.source-tool-backend-target values.target)]
+    [mode : be_state.CompilerBackendMode
+      (build_run_core.source-tool-backend-mode values.backend-mode)]
+    [text : String
+      (match (load.compiler-load-try-read-file-text (& source))
+        [(OkIoString text) text]
+        [(ErrIoString _) ""])]
+    [collector : lint_driver_core.SelfhostLintMustUseCollector
+      (check_cli_core.selfhost-check-must-use-collector
+        (& lint)
+        (& source)
+        (& text))]
+    [facts-arena : arena.Arena (arena.make)]
+    ;; The must-use facts come from the production check; the doctest and
+    ;; inline-test preflights are not observed.
+    [observer : compiler_check_core.CompilerCheckObserver
+      (check_cli_core.selfhost-check-must-use-observer
+        (& lint)
+        (& collector)
+        (& source)
+        (arena.raw-handle facts-arena))]
+    [state : (__tl_dyn-array BuildSourceLint)
+      (__tl_make-array
+        (BuildSourceLint lint collector (string.copy (& source)) text))]
+    [observed : build_run_core.SourceToolLint
+      (build_run_core.SourceToolLint.Observed
+        observer
+        (unsafe
+          (cast (ptr->int (__tl_array-data state)) : i64))
+        build-source-lint-report)]
+    [status : i64
+      (match action
+        [(Build output has-output)
+          (build_run_core.source-tool-build-source
+            source
+            output
+            has-output
+            target
+            compiler.stdlib-bindings
+            values.cfgs
+            values.opt-level
+            mode
+            link-inputs
+            observed)]
+        [(Run runtime-args)
+          (build_run_core.source-tool-run-source-linted
+            source
+            target
+            compiler.stdlib-bindings
+            values.cfgs
+            runtime-args
+            values.opt-level
+            mode
+            link-inputs
+            true
+            observed)])]
+    (arena.destroy-safe! facts-arena)
+    status))
 
 (define (build-package-graph-options
   [manifest : (& load.CompilerPkgManifest)]
@@ -10530,7 +11046,8 @@
         (& nodes)
         graph-options
         (string.copy (& producer-identity))
-        announce)]
+        announce
+        true)]
     (unless (= dep-status 0) (return dep-status))
     (match (build-package-validate-graph-checkouts-from (& nodes))
       [(Err failure)
@@ -10556,11 +11073,20 @@
                   (package_dep_core.PackageDepContext.NormalContext)
                   (target_cfg.clone-compiler-target-cfg
                     (& resolved.values.target)))]
+              ;; The root artifact publishes the root package's configured
+              ;; lint, with the root-only CLI controls.
+              [artifact : BuildPackageNodeConfig
+                (build-package-lint-config
+                  (& resolved-manifest)
+                  (& normalized-path)
+                  resolved
+                  (& graph-options.paths)
+                  true)]
               (build-package-emit-one-mode
                 tools
                 normalized-path
                 (owned_view.compiler-owned-shared-view resolved-manifest)
-                resolved
+                artifact
                 graph-options
                 dep-link-inputs
                 (build-package-graph-catalog-deps
@@ -10645,54 +11171,12 @@
       true
       (build-args-contain-manifest? (+ idx 1) count))))
 
-;; Native link options only source builds accept.
-(define (build-link-cli-options)
-  (:cold) : String
-  "--link-lib <name> --link-search <dir> --link-arg <arg>")
-
-(define (build-link-option!
-  [inputs : (&mut build_run_core.SourceToolLinkInputs)]
-  [args : (& cli_option.CliArgs)]) : bool
-  (when
-    (string.eq (& args.name) "--link-explain")
-    ;; A build that stops before its link must not leave an old explanation.
-    (set! inputs.explain-path (cli_option.cli-args-value args))
-    (match (fs.try-remove-file-if-exists (& inputs.explain-path))
-      [_ unit])
-    (return true))
-  (let
-    [kind : String
-      (cond
-        [(string.eq (& args.name) "--link-lib") "library"]
-        [(string.eq (& args.name) "--link-search") "search-path"]
-        [(string.eq (& args.name) "--link-arg") "arg"]
-        [else (return false)])]
-    [value : String (cli_option.cli-args-value args)]
-    [with-origin : build_run_core.SourceToolLinkInputs
-      (build_run_core.source-tool-link-inputs-add-origin
-        (build_run_core.clone-source-tool-link-inputs inputs)
-        (& kind)
-        (string.copy (& value))
-        (& args.name))]
-    (set!
-      (deref inputs)
-      (cond
-        [(string.eq (& kind) "library")
-          (build_run_core.source-tool-link-inputs-add-lib with-origin value)]
-        [(string.eq (& kind) "search-path")
-          (build_run_core.source-tool-link-inputs-add-search-dir
-            with-origin
-            value)]
-        [else
-          (build_run_core.source-tool-link-inputs-add-raw-arg with-origin value)]))
-    true))
-
 (define (build-message-cli-options)
   (:cold) : String
   (str_cat.str-cat
-    (build-package-cli-options)
+    (build_run_core.build-package-cli-options)
     " "
-    (build-link-cli-options)
+    (build_run_core.build-link-cli-options)
     " --direct --deps-only"))
 
 ;; Whether the arguments name a source file: the first argument that is neither
@@ -10702,9 +11186,9 @@
   (let
     [specs : String
       (str_cat.str-cat
-        (build-package-cli-options)
+        (build_run_core.build-package-cli-options)
         " "
-        (build-link-cli-options)
+        (build_run_core.build-link-cli-options)
         " --link-explain <file>")]
     [i : i64 idx]
     [found : bool false]
@@ -10731,7 +11215,7 @@
            --manifest-path <file> --profile --release --locked --update-lock "
           (tli_cli.tli-sysroot-cli-options)
           " "
-          (build-link-cli-options)
+          (build_run_core.build-link-cli-options)
           " --link-explain <file>")
         idx
         count)]
@@ -10755,7 +11239,7 @@
             (begin
               (set! output (cli_option.cli-args-value (& args)))
               (set! has-output true)))]
-        [(build-link-option! (&mut link-inputs) (& args)) unit]
+        [(build_run_core.build-link-option! (&mut link-inputs) (& args)) unit]
         [(string.eq args.name "--manifest-path")
           (cli_option.cli-args-fail!
             (&mut args)
@@ -10795,21 +11279,9 @@
         (let
           [resolved : load.ResolvedCompilerConfig
             (load.compiler-resolve-source-config (& options))]
-          [values : load.ResolvedCompilerValues resolved.values]
-          (set! options.paths.debug-info values.debug)
+          (set! options.paths.debug-info resolved.values.debug)
           (Ok
-            (Config
-              source
-              has-source
-              output
-              has-output
-              (build_run_core.source-tool-backend-target values.target)
-              (build_run_core.source-tool-backend-mode values.backend-mode)
-              resolved.stdlib-bindings
-              values.cfgs
-              values.opt-level
-              link-inputs
-              options.paths)))]
+            (Config source resolved output has-output link-inputs options.paths)))]
       [has-output (Err "build: -o requires a source file argument")]
       [else (Err "build: expected source path")])))
 
@@ -10821,29 +11293,15 @@
   (match (build-cli-config-from idx count)
     [(Ok config)
       (match config
-        [(Config
-            source
-            _
-            output
-            has-output
-            target
-            mode
-            stdlib-roots
-            cfg-names
-            opt-level
-            link-inputs
-            paths)
+        [(Config source resolved output has-output link-inputs paths)
           (load.compiler-command-session-finish
             (load.compiler-command-session-enter (& paths))
             (build-doctest-build-source
               source
               output
               has-output
-              target
-              stdlib-roots
-              cfg-names
-              opt-level
-              mode
+              resolved
+              (& paths)
               link-inputs))])]
     [(Err message)
       (events.report-error message)
@@ -10976,11 +11434,14 @@
       (let
         [status : i64
           (if (build-package-target-is-host? target)
+            ;; Dependency builds for `lint`, `check`, `test` and `run`
+            ;; publish no artifact lint.
             (build-package-emit-graph-nodes
               tools
               (& nodes)
               graph-options
               producer-identity
+              false
               false)
             (build-package-emit-graph-nodes-serial-mode
               tools
@@ -10988,7 +11449,8 @@
               graph-options
               producer-identity
               false
-              true))]
+              true
+              false))]
         (build-package-graph-release-guards locks status))]))
 
 (define (build-package-deps-worker-run-from

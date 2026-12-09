@@ -3,7 +3,7 @@
 (import compile_cli_core as compile_cli)
 (import doc_cli_core as doc_cli)
 (import run_cli_core as run_cli)
-(import build_cli_core as build_cli)
+(import build_run_core)
 (import cli_schema as schema)
 (import cli_option_core as cli)
 (import stdlib.io)
@@ -183,7 +183,7 @@
     [(or
         (string.eq command "run")
         (and (string.eq command "build") (string.eq mode "package")))
-      (string.replace (build_cli.build-package-cli-options) "-o <exe>" "")]
+      (string.replace (build_run_core.build-package-cli-options) "-o <exe>" "")]
     [else "*"]))
 
 (define (excluded-options [command : (& str)] [arg : (& str)]) : String

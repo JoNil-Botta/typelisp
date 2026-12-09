@@ -73,3 +73,255 @@ run lint "{{dir}}/handled.tl" --check --stdlib-root "{{root}}/src" --stdlib-root
 exit 0
 stderr empty
 stdout contains lint: 0 finding(s)
+
+# Configured lint gates build artifacts (#7429, #7430): a build publishes the
+# must-use result of its own production check, as `lint` and `check` do, and
+# a denied result commits no artifact. Every artifact package uses its own
+# lint configuration; dependency builds for `check` publish none.
+case build-lint-source
+file mu.tl
+(defstruct Marked (:must-use) (number i64))
+(define (make) : Marked (Marked 1))
+(define (main) : i64
+  (make)
+  ;; lint-allow: unused-must-use-value
+  (make)
+  0)
+end-file
+step source-build-warns
+run build "{{dir}}/mu.tl" -o "{{dir}}/mu-bin"
+exit 0
+stderr contains warning[unused-must-use-value]: unused must-use value of type Marked
+stderr contains mu.tl:4:3
+stderr not-contains mu.tl:6:
+stderr count-fixed = 1 warning[unused-must-use-value]
+test -f "{{dir}}/mu-bin"
+step check-agrees
+run check "{{dir}}/mu.tl"
+exit 0
+stderr contains warning[unused-must-use-value]: unused must-use value of type Marked
+stderr contains mu.tl:4:3
+step run-publishes-lint
+run run "{{dir}}/mu.tl"
+exit 0
+stderr contains warning[unused-must-use-value]: unused must-use value of type Marked
+stderr contains mu.tl:4:3
+stderr not-contains mu.tl:6:
+stderr count-fixed = 1 warning[unused-must-use-value]
+
+case build-lint-package-root
+file pkg/typelisp.pkg
+(package (name "mu-root") (version "1") (kind "bin"))
+end-file
+file pkg/src/main.tl
+(defstruct Marked (:must-use) (number i64))
+(define (make) : Marked (Marked 1))
+(define (main) : i64
+  (make)
+  0)
+end-file
+cwd pkg
+step root-warns
+exec "{{compiler}}" build
+exit 0
+stderr contains warning[unused-must-use-value]: unused must-use value of type Marked
+stderr contains main.tl:4:3
+test -f "{{dir}}/pkg/target/dev/mu-root"
+step root-denies
+sh rm -rf "{{dir}}/pkg/target"
+sh printf '(package (name "mu-root") (version "1") (kind "bin")\n  (lint (rule unused-must-use-value deny)))\n' > "{{dir}}/pkg/typelisp.pkg"
+exec "{{compiler}}" build
+exit 1
+stderr contains error[unused-must-use-value]: unused must-use value of type Marked
+stderr contains main.tl:4:3
+test ! -e "{{dir}}/pkg/target/dev/mu-root"
+test ! -e "{{dir}}/pkg/target/dev/mu-root.s"
+step root-macro-argument
+sh printf '(defstruct Marked (:must-use) (number i64))\n(define (make) : Marked (Marked 1))\n(defmacro (discard-argument [x : Expr]) : Expr `(begin ,x unit))\n(define (main) : i64\n  (discard-argument (make))\n  0)\n' > "{{dir}}/pkg/src/main.tl"
+exec "{{compiler}}" check
+exit 1
+stderr contains main.tl:5:21
+exec "{{compiler}}" build
+exit 1
+stderr contains error[unused-must-use-value]: unused must-use value of type Marked
+stderr contains main.tl:5:21
+test ! -e "{{dir}}/pkg/target/dev/mu-root"
+
+# The observer changes no generated code: the root's assembly is identical
+# with the must-use rule observed (default warn) and not observed (allow).
+case build-lint-package-identical-output
+file pkg/typelisp.pkg
+(package (name "mu-same") (version "1") (kind "bin"))
+end-file
+file pkg/src/main.tl
+(defstruct Marked (:must-use) (number i64))
+(define (make) : Marked (Marked 1))
+(define (sum [n : i64]) : i64 (if (= n 0) 0 (+ n (sum (- n 1)))))
+(define (main) : i64
+  (make)
+  (- (sum 4) 10))
+end-file
+cwd pkg
+step observed-o0
+exec "{{compiler}}" build --opt-level 0
+exit 0
+stderr contains warning[unused-must-use-value]
+sh cp "{{dir}}/pkg/target/dev/mu-same.s" "{{dir}}/observed-o0.s"
+step observed-o2
+exec "{{compiler}}" build --opt-level 2
+exit 0
+sh cp "{{dir}}/pkg/target/dev/mu-same.s" "{{dir}}/observed-o2.s"
+step unobserved
+sh printf '(package (name "mu-same") (version "1") (kind "bin")\n  (lint (rule unused-must-use-value allow)))\n' > "{{dir}}/pkg/typelisp.pkg"
+exec "{{compiler}}" build --opt-level 0
+exit 0
+stderr not-contains unused-must-use-value
+sh cmp "{{dir}}/observed-o0.s" "{{dir}}/pkg/target/dev/mu-same.s"
+exec "{{compiler}}" build --opt-level 2
+exit 0
+sh cmp "{{dir}}/observed-o2.s" "{{dir}}/pkg/target/dev/mu-same.s"
+
+# A dependency artifact publishes its own package's lint, from a worker or in
+# process, bound to its own manifest whatever the invocation directory.
+case build-lint-package-dependency
+file pkg/typelisp.pkg
+(package (name "mu-app") (version "1") (kind "bin")
+  (dependencies (dep "../dep")))
+end-file
+file pkg/src/main.tl
+(import dep.src.lib)
+(define (main) : i64 (- (lib.touch) 1))
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(defstruct Marked (:must-use) (number i64))
+(define (make) : Marked (Marked 1))
+(define (touch) : i64
+  (make)
+  1)
+end-file
+file xdg/typelisp/config.json
+{"version":1,"jobs":1}
+end-file
+cwd pkg
+step dependency-warns
+exec "{{compiler}}" build
+exit 0
+stderr contains warning[unused-must-use-value]: unused must-use value of type Marked
+stderr contains lib.tl:4:3
+test -s "{{dir}}/dep/target/dev/dep.tli"
+step check-builds-dependency-without-lint
+sh rm -rf "{{dir}}/dep/target"
+exec "{{compiler}}" check
+exit 0
+stderr not-contains unused-must-use-value
+step root-policy-stays-root
+sh printf '(package (name "mu-app") (version "1") (kind "bin")\n  (lint (rule unused-must-use-value deny))\n  (dependencies (dep "../dep")))\n' > "{{dir}}/pkg/typelisp.pkg"
+exec "{{compiler}}" build
+exit 0
+stderr contains warning[unused-must-use-value]
+stderr not-contains error[unused-must-use-value]
+step dependency-denies
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/pkg/target"
+sh printf '(package (name "dep") (version "1") (kind "lib") (entry "src/lib.tl")\n  (lint (rule unused-must-use-value deny)))\n' > "{{dir}}/dep/typelisp.pkg"
+exec "{{compiler}}" build
+exit 1
+stderr contains error[unused-must-use-value]: unused must-use value of type Marked
+test ! -e "{{dir}}/dep/target/dev/dep.tli"
+test ! -e "{{dir}}/pkg/target/dev/mu-app"
+step dependency-denies-in-process
+exec env XDG_CONFIG_HOME="{{dir}}/xdg" "{{compiler}}" build
+exit 1
+stderr contains error[unused-must-use-value]: unused must-use value of type Marked
+test ! -e "{{dir}}/dep/target/dev/dep.tli"
+step dependency-baseline
+sh printf '(package (name "dep") (version "1") (kind "lib") (entry "src/lib.tl")\n  (lint (rule unused-must-use-value deny) (baseline generate "debt.jsonl")))\n' > "{{dir}}/dep/typelisp.pkg"
+sh cd "{{dir}}/dep" && "{{compiler}}" lint > /dev/null
+sh test -s "{{dir}}/dep/debt.jsonl"
+sh printf '(package (name "dep") (version "1") (kind "lib") (entry "src/lib.tl")\n  (lint (rule unused-must-use-value deny) (baseline check "debt.jsonl")))\n' > "{{dir}}/dep/typelisp.pkg"
+cwd .
+exec "{{compiler}}" build --manifest-path pkg/typelisp.pkg
+exit 0
+stderr not-contains unused-must-use-value
+test -s "{{dir}}/dep/target/dev/dep.tli"
+step dependency-baseline-new-discard
+sh printf '(define (other) : i64\n  (make)\n  2)\n' >> "{{dir}}/dep/src/lib.tl"
+exec "{{compiler}}" build --manifest-path pkg/typelisp.pkg
+exit 1
+stderr contains lib.tl:7:3
+stderr not-contains lib.tl:4:3
+
+# A dependency archive's lint is a stamp beside it, not part of its
+# fingerprint (#7430): `check` and `build` share fresh archives, a fresh
+# archive replays its stored warnings, and a policy change alone regates it.
+case build-lint-package-dependency-stamp
+file pkg/typelisp.pkg
+(package (name "mu-stamp") (version "1") (kind "bin")
+  (dependencies (dep "../dep")))
+end-file
+file pkg/src/main.tl
+(import dep.src.lib)
+(define (main) : i64 (- (lib.touch) 1))
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(defstruct Marked (:must-use) (number i64))
+(define (make) : Marked (Marked 1))
+(define (touch) : i64
+  (make)
+  1)
+end-file
+cwd pkg
+step build-stamps
+exec "{{compiler}}" build
+exit 0
+stderr count-fixed = 1 warning[unused-must-use-value]
+stderr contains lib.tl:4:3
+stdout contains Built ../dep/target/dev/libdep.a
+test -s "{{dir}}/dep/target/dev/libdep.a.lint"
+sh stat -c '%i %Y' "{{dir}}/dep/target/dev/libdep.a" > "{{dir}}/archive.id"
+step fresh-build-replays
+exec "{{compiler}}" build
+exit 0
+stderr count-fixed = 1 warning[unused-must-use-value]
+stderr contains lib.tl:4:3
+stdout contains Fresh ../dep/target/dev/libdep.a
+sh test "$(stat -c '%i %Y' "{{dir}}/dep/target/dev/libdep.a")" = "$(cat "{{dir}}/archive.id")"
+step check-keeps-archive
+exec "{{compiler}}" check
+exit 0
+stderr not-contains unused-must-use-value
+sh test "$(stat -c '%i %Y' "{{dir}}/dep/target/dev/libdep.a")" = "$(cat "{{dir}}/archive.id")"
+test -s "{{dir}}/dep/target/dev/libdep.a.lint"
+exec "{{compiler}}" build
+exit 0
+stderr count-fixed = 1 warning[unused-must-use-value]
+stdout contains Fresh ../dep/target/dev/libdep.a
+sh test "$(stat -c '%i %Y' "{{dir}}/dep/target/dev/libdep.a")" = "$(cat "{{dir}}/archive.id")"
+step policy-alone-denies
+sh cp "{{dir}}/dep/target/dev/libdep.a.lint" "{{dir}}/stamp.before"
+sh stat -c '%i %Y' "{{dir}}/pkg/target/dev/mu-stamp" > "{{dir}}/bin.id"
+sh printf '(package (name "dep") (version "1") (kind "lib") (entry "src/lib.tl")\n  (lint (rule unused-must-use-value deny)))\n' > "{{dir}}/dep/typelisp.pkg"
+exec "{{compiler}}" build
+exit 1
+stderr contains error[unused-must-use-value]: unused must-use value of type Marked
+stderr contains lib.tl:4:3
+stdout not-contains Built
+sh test "$(stat -c '%i %Y' "{{dir}}/pkg/target/dev/mu-stamp")" = "$(cat "{{dir}}/bin.id")"
+sh cmp "{{dir}}/stamp.before" "{{dir}}/dep/target/dev/libdep.a.lint"
+step dependency-only-rebuild-retires-stamp
+sh printf '(package (name "dep") (version "1") (kind "lib") (entry "src/lib.tl"))\n' > "{{dir}}/dep/typelisp.pkg"
+sh printf '(define (other) : i64 2)\n' >> "{{dir}}/dep/src/lib.tl"
+exec "{{compiler}}" check
+exit 0
+stderr not-contains unused-must-use-value
+test ! -e "{{dir}}/dep/target/dev/libdep.a.lint"
+exec "{{compiler}}" build
+exit 0
+stderr count-fixed = 1 warning[unused-must-use-value]
+stdout contains Built ../dep/target/dev/libdep.a
+test -s "{{dir}}/dep/target/dev/libdep.a.lint"

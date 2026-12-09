@@ -55,6 +55,7 @@
 
 ;: Result of adding public input length to a SHA-512 byte count.
 (defenum Sha512LengthResult
+  (:must-use)
   (Sha512LengthOk Sha512Length)
   (Sha512LengthErr Sha512Error))
 
@@ -74,16 +75,19 @@
 
 ;: Result of extending a streaming SHA-512 state.
 (defenum Sha512UpdateResult
+  (:must-use)
   (Sha512UpdateOk)
   (Sha512UpdateErr Sha512Error))
 
 ;: Result of finalizing a SHA-512 state.
 (defenum Sha512FinalizeResult
+  (:must-use)
   (Sha512FinalizeOk Sha512Digest)
   (Sha512FinalizeErr Sha512Error))
 
 ;: Result of consuming a state into caller-owned exact 64-byte storage.
 (defenum Sha512FinalizeIntoResult
+  (:must-use)
   (Sha512FinalizeIntoOk)
   (Sha512FinalizeIntoErr Sha512Error))
 

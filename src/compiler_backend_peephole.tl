@@ -3069,7 +3069,11 @@
     [stop : i64 (- end 1)]
     (when (<= stop start) (return -1))
     (when
-      (and (asm-byte-is? asm-data start 37) (< (+ start 4) end))
+      (and
+        (asm-byte-is? asm-data start 37)
+        (< (+ start 4) end)
+        (not (asm-byte-is? asm-data (+ start 1) 44))
+        (not (asm-byte-is? asm-data (+ start 2) 44)))
       (when (= (asm-u16 asm-data (+ start 3)) 8236) (return (+ start 3)))
       (when
         (and (< (+ start 5) end) (= (asm-u16 asm-data (+ start 4)) 8236))
@@ -5865,6 +5869,49 @@
               compiler-backend-sweep-line-flag-bare-rsp-tail
               compiler-backend-sweep-line-flag-bare-rsp)))))))
 
+;; True when [ms, ms+mlen) is a strictly 2-operand GP/ALU immediate mnemonic
+;; (`mov/add/sub/and/xor/cmp/or/test` with b/w/l/q suffix, or `movabsq`).
+;; Excludes 3-/4-operand immediate forms like `imulq`, `cmpsd`, and `vpcmpuq`.
+(define (compiler-backend-peephole-imm-two-op-mnemonic?
+  [data : (Ptr u8)]
+  [ms : i64]
+  [mlen : i64]) : bool
+  (cond
+    [(= mlen 4)
+      (let
+        [w : i64 (cast (asm-u32 data ms) : i64)]
+        [sfx : i64 (shr w 24)]
+        [p3 : i64 (bit-and w 16777215)]
+        (and
+          (or (= sfx 113) (= sfx 108) (= sfx 119) (= sfx 98))
+          (or
+            (= p3 7761773)
+            (= p3 6579297)
+            (= p3 6452595)
+            (= p3 6581857)
+            (= p3 7499640)
+            (= p3 7368035))))]
+    [(= mlen 3)
+      (and
+        (asm-byte-is? data ms 111)
+        (asm-byte-is? data (+ ms 1) 114)
+        (let
+          [sfx : i64 (asm-byte data (+ ms 2))]
+          (or (= sfx 113) (= sfx 108) (= sfx 119) (= sfx 98))))]
+    [(= mlen 5)
+      (and
+        (= (asm-u32 data ms) 1953719668)
+        (let
+          [sfx : i64 (asm-byte data (+ ms 4))]
+          (or (= sfx 113) (= sfx 108) (= sfx 119) (= sfx 98))))]
+    [(= mlen 7)
+      (and
+        (= (asm-u32 data ms) 1635151725)
+        (asm-byte-is? data (+ ms 4) 98)
+        (asm-byte-is? data (+ ms 5) 115)
+        (asm-byte-is? data (+ ms 6) 113))]
+    [else false]))
+
 (define (compiler-backend-peephole-line-record-write-at!
   [dst : (MutPtr be_state.CompilerBackendPeepholeLineRecord)]
   [line : (& line be_state.CompilerBackendPeepholeLine)]
@@ -6034,6 +6081,12 @@
                 (or
                   (and
                     (= op0 36)
+                    (or
+                      (< (- end te) 12)
+                      (compiler-backend-peephole-imm-two-op-mnemonic?
+                        data
+                        ms
+                        (- te ms)))
                     (not
                       (and
                         (>= last-b 48)
@@ -6833,6 +6886,12 @@
                       (or
                         (and
                           (= op0 36)
+                          (or
+                            (< (- le te) 12)
+                            (compiler-backend-peephole-imm-two-op-mnemonic?
+                              data
+                              ms
+                              mlen))
                           (not
                             (and
                               (>= last-b 48)
@@ -11007,7 +11066,7 @@
         [span : AsmSpan (record-span rec)]
         (when
           (and
-            (>= (- span.end span.start) 9)
+            (>= (- span.end span.start) 8)
             (= (asm-u32 span.data span.start) 538976288))
           (let
             [b4 : i64 (asm-byte span.data (+ span.start 4))]
@@ -11023,10 +11082,14 @@
                     "    # tl_abort_operand_stage rz"))]
               [(and
                   (= b4 99)
+                  (>= (- span.end span.start) 9)
                   (= (asm-u32 span.data (+ span.start 4)) 1819042147)
                   (asm-byte-is? span.data (+ span.start 8) 32))
                 (return false)]
-              [(and (= b4 106) (span-prefix? span "    jmp ")) (return false)]
+              [(and
+                  (= b4 106)
+                  (= (asm-u32 span.data (+ span.start 4)) 544238954))
+                (return false)]
               [else unit]))))
       (-= j 1))
     false))
@@ -17773,7 +17836,7 @@
             (and
               (instruction-record? rec)
               (or
-                (= rec.tokens 0)
+                (!= (bit-and rec.tokens 255) 5)
                 (has-bits? rec.tokens compiler-backend-peephole-token-branch)))
             (let
               [span : AsmSpan (record-span rec)]
@@ -18687,7 +18750,7 @@
               (and
                 (not has-tail-jmp?)
                 (or
-                  (= rec.tokens 0)
+                  (!= (bit-and rec.tokens 255) 5)
                   (has-bits? rec.tokens compiler-backend-peephole-token-branch)))
               (let
                 [ms : i64 (compiler-backend-peephole-record-mnemonic-start rec)]
@@ -27919,6 +27982,51 @@ k:
         true)]
     [add-rsp-rec : be_state.CompilerBackendPeepholeLineRecord
       (compiler-backend-peephole-line-record (& add-rsp-line) false)]
+    [imul-mem-src : String "    imulq $7, 16(%rsp), %rax"]
+    [imul-mem-line : be_state.CompilerBackendPeepholeLine
+      (compiler-backend-peephole-parse-line
+        (be_state.CompilerBackendPeepholeParseContext
+          0
+          0
+          (unsafe
+            (string-data (& imul-mem-src))))
+        (string.copy (& imul-mem-src))
+        0
+        (string.string-length (& imul-mem-src))
+        false
+        true)]
+    [imul-mem-rec : be_state.CompilerBackendPeepholeLineRecord
+      (compiler-backend-peephole-line-record (& imul-mem-line) false)]
+    [imul-rsp-src : String "    imulq $7, %rsp, %rax"]
+    [imul-rsp-line : be_state.CompilerBackendPeepholeLine
+      (compiler-backend-peephole-parse-line
+        (be_state.CompilerBackendPeepholeParseContext
+          0
+          0
+          (unsafe
+            (string-data (& imul-rsp-src))))
+        (string.copy (& imul-rsp-src))
+        0
+        (string.string-length (& imul-rsp-src))
+        false
+        true)]
+    [imul-rsp-rec : be_state.CompilerBackendPeepholeLineRecord
+      (compiler-backend-peephole-line-record (& imul-rsp-line) false)]
+    [vpcmp-src : String "    vpcmpuq $6, 64(%rsp), %zmm1, %k7"]
+    [vpcmp-line : be_state.CompilerBackendPeepholeLine
+      (compiler-backend-peephole-parse-line
+        (be_state.CompilerBackendPeepholeParseContext
+          0
+          0
+          (unsafe
+            (string-data (& vpcmp-src))))
+        (string.copy (& vpcmp-src))
+        0
+        (string.string-length (& vpcmp-src))
+        false
+        true)]
+    [vpcmp-rec : be_state.CompilerBackendPeepholeLineRecord
+      (compiler-backend-peephole-line-record (& vpcmp-line) false)]
     [walk : CompilerBackendPeepholeWalkState
       (CompilerBackendPeepholeWalkState
         0
@@ -27927,8 +28035,8 @@ k:
           (__tl_make-array i64 0)
           (__tl_make-array i64 0)
           (__tl_make-array u8 0))
-        (__tl_make-array be_state.CompilerBackendPeepholeLineRecord 4)
-        (__tl_make-array i64 4)
+        (__tl_make-array be_state.CompilerBackendPeepholeLineRecord 8)
+        (__tl_make-array i64 8)
         0
         (__tl_make-array i64 0)
         0
@@ -27963,7 +28071,189 @@ k:
         (__tl_make-array i64 2))]
     (compiler-backend-peephole-records-push! (&mut walk) (& call-rsp-line))
     (compiler-backend-peephole-records-push! (&mut walk) (& add-rsp-line))
+    (compiler-backend-peephole-records-push! (&mut walk) (& imul-mem-line))
+    (compiler-backend-peephole-records-push! (&mut walk) (& imul-rsp-line))
+    (compiler-backend-peephole-records-push! (&mut walk) (& vpcmp-line))
     (compiler-backend-peephole-carry-note-edge! -1 1 -1 (&mut cs))
+    (let
+      [lbl-src : String ".L1:"]
+      [lbl-line : be_state.CompilerBackendPeepholeLine
+        (compiler-backend-peephole-parse-line
+          (be_state.CompilerBackendPeepholeParseContext
+            0
+            0
+            (unsafe
+              (string-data (& lbl-src))))
+          (string.copy (& lbl-src))
+          0
+          (string.string-length (& lbl-src))
+          false
+          true)]
+      [body-src : String "    addq $1, %rax"]
+      [body-line : be_state.CompilerBackendPeepholeLine
+        (compiler-backend-peephole-parse-line
+          (be_state.CompilerBackendPeepholeParseContext
+            0
+            0
+            (unsafe
+              (string-data (& body-src))))
+          (string.copy (& body-src))
+          0
+          (string.string-length (& body-src))
+          false
+          true)]
+      [jne-src : String "  jne .L1"]
+      [jne-line : be_state.CompilerBackendPeepholeLine
+        (compiler-backend-peephole-parse-line
+          (be_state.CompilerBackendPeepholeParseContext
+            0
+            0
+            (unsafe
+              (string-data (& jne-src))))
+          (string.copy (& jne-src))
+          0
+          (string.string-length (& jne-src))
+          false
+          true)]
+      [loop-lines : (__tl_dyn-array be_state.CompilerBackendPeepholeLineRecord)
+        (__tl_make-array be_state.CompilerBackendPeepholeLineRecord 3)]
+      [loop-live : (__tl_dyn-array i64) (__tl_make-array i64 3)]
+      [z0-src : String "    movq $0, 0(%rdi)"]
+      [z0-line : be_state.CompilerBackendPeepholeLine
+        (compiler-backend-peephole-parse-line
+          (be_state.CompilerBackendPeepholeParseContext
+            0
+            0
+            (unsafe
+              (string-data (& z0-src))))
+          (string.copy (& z0-src))
+          0
+          (string.string-length (& z0-src))
+          false
+          true)]
+      [z1-src : String "    movq $0, 8(%rdi)"]
+      [z1-line : be_state.CompilerBackendPeepholeLine
+        (compiler-backend-peephole-parse-line
+          (be_state.CompilerBackendPeepholeParseContext
+            0
+            0
+            (unsafe
+              (string-data (& z1-src))))
+          (string.copy (& z1-src))
+          0
+          (string.string-length (& z1-src))
+          false
+          true)]
+      [tjmp-src : String "  jmp ext_fn"]
+      [tjmp-line : be_state.CompilerBackendPeepholeLine
+        (compiler-backend-peephole-parse-line
+          (be_state.CompilerBackendPeepholeParseContext
+            0
+            0
+            (unsafe
+              (string-data (& tjmp-src))))
+          (string.copy (& tjmp-src))
+          0
+          (string.string-length (& tjmp-src))
+          false
+          true)]
+      [zero-lines : (__tl_dyn-array be_state.CompilerBackendPeepholeLineRecord)
+        (__tl_make-array be_state.CompilerBackendPeepholeLineRecord 3)]
+      [zero-live : (__tl_dyn-array i64) (__tl_make-array i64 3)]
+      (set!
+        (array-ref loop-lines 0)
+        (compiler-backend-peephole-line-record (& lbl-line) true))
+      (set!
+        (array-ref loop-lines 1)
+        (compiler-backend-peephole-line-record (& body-line) true))
+      (set!
+        (array-ref loop-lines 2)
+        (compiler-backend-peephole-line-record (& jne-line) true))
+      (set! (array-ref loop-live 0) 1)
+      (set! (array-ref loop-live 1) 1)
+      (set! (array-ref loop-live 2) 1)
+      (set!
+        (array-ref zero-lines 0)
+        (compiler-backend-peephole-line-record (& z0-line) true))
+      (set!
+        (array-ref zero-lines 1)
+        (compiler-backend-peephole-line-record (& z1-line) true))
+      (set!
+        (array-ref zero-lines 2)
+        (compiler-backend-peephole-line-record (& tjmp-line) true))
+      (set! (array-ref zero-live 0) 1)
+      (set! (array-ref zero-live 1) 1)
+      (set! (array-ref zero-live 2) 1)
+      (let
+        [v-loop : be_state.CompilerBackendPeepholeLineVec
+          (be_state.CompilerBackendPeepholeLineVec
+            loop-lines
+            loop-live
+            3
+            (__tl_make-array i64 0)
+            0
+            (__tl_make-array i64 0)
+            0
+            (__tl_make-array i64 0)
+            0
+            (__tl_make-array i64 0)
+            0
+            (__tl_make-array i64 0)
+            0
+            (__tl_make-array i64 0)
+            0
+            (__tl_make-array i64 0)
+            (__tl_make-array i64 0)
+            0
+            (__tl_make-array i64 0)
+            (__tl_make-array i64 0)
+            0
+            0)]
+        [v-zero : be_state.CompilerBackendPeepholeLineVec
+          (be_state.CompilerBackendPeepholeLineVec
+            zero-lines
+            zero-live
+            3
+            (__tl_make-array i64 0)
+            0
+            (__tl_make-array i64 0)
+            0
+            (__tl_make-array i64 0)
+            0
+            (__tl_make-array i64 0)
+            0
+            (__tl_make-array i64 0)
+            0
+            (__tl_make-array i64 0)
+            0
+            (__tl_make-array i64 0)
+            (__tl_make-array i64 0)
+            0
+            (__tl_make-array i64 0)
+            (__tl_make-array i64 0)
+            0
+            0)]
+        [loop-mask : (__tl_dyn-array i64)
+          (compiler-backend-compact-build-loop-mask (& v-loop) 0 3)]
+        (compiler-backend-zero-coalesce-function!
+          (&mut v-zero)
+          0
+          3
+          0
+          true
+          false
+          false
+          false
+          (arena.current))
+        (let
+          [zero-out : String
+            (compiler-backend-peephole-records-render-plain v-zero)]
+          (test.assert-true
+            (and
+              (= (array-ref loop-mask 1) 1)
+              (string.contains (& zero-out) "%xmm8")
+              (not (string.contains (& zero-out) "%xmm4")))
+            "non-4-space indented jumps with cache-tokens on preserve loop mask and tail-jmp XMM avoidance"))))
     (test.assert-true
       (and
         r-seg-off.ok
@@ -28004,8 +28294,32 @@ k:
         (not
           (has-bits?
             (array-ref walk.lines 1).meta
+            compiler-backend-peephole-record-sweep-inert-bit))
+        (not
+          (has-bits?
+            imul-mem-rec.meta
+            compiler-backend-peephole-record-sweep-inert-bit))
+        (not
+          (has-bits?
+            imul-rsp-rec.meta
+            compiler-backend-peephole-record-sweep-inert-bit))
+        (not
+          (has-bits?
+            vpcmp-rec.meta
+            compiler-backend-peephole-record-sweep-inert-bit))
+        (not
+          (has-bits?
+            (array-ref walk.lines 2).meta
+            compiler-backend-peephole-record-sweep-inert-bit))
+        (not
+          (has-bits?
+            (array-ref walk.lines 3).meta
+            compiler-backend-peephole-record-sweep-inert-bit))
+        (not
+          (has-bits?
+            (array-ref walk.lines 4).meta
             compiler-backend-peephole-record-sweep-inert-bit)))
-      "double-spaced indirect call and trailing-space %rsp bypass inert fast paths")
+      "multi-operand immediate and indirect-call/rsp instructions bypass inert fast paths")
     (test.assert-true
       (and
         (= (array-ref cs.preds 0) 0)
@@ -28018,17 +28332,24 @@ k:
             0
             5)
           13)
+        (=
+          (compiler-backend-peephole-find-comma-space-range
+            (unsafe
+              (string-data "%x, , "))
+            0
+            6)
+          2)
         (compiler-backend-zero-unsafe-line?
           (unsafe
-            (string-data "\tsyscall"))
+            (string-data "  syscall"))
           0
-          8)
+          9)
         (=
           (compiler-backend-cold-argless-abort-kind
             (AsmSpan
               (unsafe
-                (string-data "\tcall tl_oob_abort"))
+                (string-data "  call tl_oob_abort"))
               0
-              18))
+              19))
           0))
-      "carry-safe bounds, 5-byte sub-reg id, and tab-indented fallback paths")))
+      "carry-safe bounds, 5-byte sub-reg id, malformed comma-space, and non-4-space fallback paths")))

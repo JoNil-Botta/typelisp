@@ -1,4 +1,4 @@
-;; A safe cancellation callback passed to `checkout!` runs inside the
+;; A safe cancellation callback passed to `fetch-checkout!` runs inside the
 ;; checkout's scratch scopes. Growing a global from it would retain scratch
 ;; storage past each reset.
 (import git_acquire_core as acquire)
@@ -18,18 +18,16 @@
 (define (ignore [event : acquire.Event]) : unit
   unit)
 
-(define (publish [source : (& acquire.Verified)]) : i64
+(define (stage [source : acquire.Verified]) : i64
   (with
     ([root (rooted.open-root "." rooted.never-cancelled) rooted.drop-directory])
-    (match (acquire.checkout!
-      source
-      (& root)
-      "stage"
-      (& root)
-      "tree"
+    (match (acquire.fetch-checkout!
+      (Ok source)
+      (acquire.new-report)
       (plan.v1-limits)
-      record-poll!
       (materialize.Options false)
+      (& root)
+      record-poll!
       ignore)
       [(Ok _) 0]
       [(Err _) 1])))

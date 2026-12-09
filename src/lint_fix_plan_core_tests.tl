@@ -50,11 +50,21 @@
   [end : i64]
   [replacement : String]
   [applicability : diag.CompilerDiagnosticApplicability]) : planner.LintFixCandidate
+  (line-candidate id source 1 start end replacement applicability))
+
+(define (line-candidate
+  [id : String]
+  [source : planner.LintFixSnapshot]
+  [line : i64]
+  [start : i64]
+  [end : i64]
+  [replacement : String]
+  [applicability : diag.CompilerDiagnosticApplicability]) : planner.LintFixCandidate
   (let
     [path : String (string.copy (& source.path))]
     [edit : diag.CompilerDiagnosticTextEdit
       (diag.compiler-diagnostic-text-edit-new
-        (diag.CompilerDiagnosticSpan "" 1 start 1 end)
+        (diag.CompilerDiagnosticSpan "" line start line end)
         replacement)]
     [fix : diag.CompilerDiagnosticFix
       (diag.compiler-diagnostic-fix-new
@@ -87,6 +97,33 @@
       (= batch.outcomes.len 1)
       (= batch.edits.len 1)
       (string.eq (array-ref applied.slots 0).source "aZdef\n"))))
+
+;; Edit lines end as the compiler's do: at `\n`, `\r\n` or a lone `\r`.
+(define (line-edit-applies? [text : String] [want : String]) : bool
+  (let
+    [source : planner.LintFixSnapshot (planner.snapshot "lines.tl" text 7 true)]
+    [batch : planner.LintFixPlan
+      (planner.plan
+        (one-snapshot (planner.clone-lint-fix-snapshot (& source)))
+        (one-candidate
+          (line-candidate
+            "line"
+            source
+            2
+            2
+            3
+            "Z"
+            CompilerDiagnosticMachineApplicable))
+        (planner.machine-only))]
+    [applied : planner.LintFixSnapshotSeq
+      (planner.apply (planner.clone-lint-fix-plan (& batch)))]
+    (and batch.publishable (string.eq (array-ref applied.slots 0).source want))))
+
+(define (line-terminators-ok?) : bool
+  (and
+    (line-edit-applies? "a\nbc\nd" "a\nbZ\nd")
+    (line-edit-applies? "a\r\nbc\r\nd" "a\r\nbZ\r\nd")
+    (line-edit-applies? "a\rbc\rd" "a\rbZ\rd")))
 
 (define (stale-and-uncertain-ok?) : bool
   (let
@@ -605,6 +642,10 @@
 (test
   lint-fix-plan-single-edit
   (assert (single-edit-ok?) "lint fix plan single edit"))
+
+(test
+  lint-fix-plan-line-terminators
+  (assert (line-terminators-ok?) "lint fix plan line terminators"))
 
 (test
   lint-fix-plan-stale-and-uncertain

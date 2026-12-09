@@ -1098,6 +1098,15 @@
     (config-emit-document "build" output context verbose)
     0))
 
+;; Errors config show raises itself name the command. Shared option parsers
+;; and validators bring their own prefix or diagnostic code.
+(define (config-show-fail! [args : (&mut cli.CliArgs)] [message : (& str)])
+  (:cold) : unit
+  (cli.cli-args-fail! args (str_cat.str-cat "config show: " message)))
+
+(define (config-show-args-error [args : (& cli.CliArgs)]) : String
+  (str_cat.str-cat args.error "\n"))
+
 (define (config-show-command-error [structured : bool] [message : (& str)]) : i64
   (when structured (events.enable! false))
   (events.report-error message)
@@ -1141,15 +1150,15 @@
   (if (string.eq (& current) "")
     (cli.cli-args-value args)
     (begin
-      (cli.cli-args-fail!
+      (config-show-fail!
         args
-        (str_cat.str-cat option " was provided more than once"))
+        (& (str_cat.str-cat option " was provided more than once")))
       current)))
 
 (define (config-run-from [start : i64] [count : i64]) : i64
   (unless
     (and (< start count) (string.eq (io.arg start) "show"))
-    (events.report-error "config: expected 'show'")
+    (events.report-error "config: expected 'show'\n")
     (return 1))
   (let
     [args : cli.CliArgs
@@ -1184,7 +1193,7 @@
           (set! format (config-set-once format (&mut args) "--format"))
           (unless
             (or (string.eq (& format) "human") (string.eq (& format) "json"))
-            (cli.cli-args-fail! (&mut args) "--format must be human or json"))]
+            (config-show-fail! (&mut args) "--format must be human or json"))]
         [(string.eq (& args.name) "--lint") (set! lint true)]
         [(baseline.option! (&mut baseline-options) (&mut args)) unit]
         [(lint_config.compatibility-option! (&mut flags) (& args.name)) unit]
@@ -1198,15 +1207,15 @@
           (set! out-path (config-set-once out-path (&mut args) "-o"))]
         [(build.build-link-option! (&mut link) (& args)) unit]
         [(cli.cli-flag? (& args.arg))
-          (cli.cli-args-fail! (&mut args) "unknown option")]
+          (config-show-fail! (&mut args) "unknown option")]
         [(string.eq (& source) "") (set! source (string.copy (& args.arg)))]
-        [else (cli.cli-args-fail! (&mut args) "accepts only one source file")]))
+        [else (config-show-fail! (&mut args) "accepts only one source file")]))
     (when
       args.failed
       (return
         (config-show-command-error
           (config-lint-json-requested? (& args) (+ start 1))
-          (& args.error))))
+          (& (config-show-args-error (& args))))))
     (unless
       (string.eq (& source) "")
       (cli.cli-option-validate-target-cfg! (&mut args) (& options) true))
@@ -1222,7 +1231,7 @@
           flags.check
           (not (string.eq (& baseline-options.path) ""))
           (not (string.eq (& baseline-options.ratchet) ""))))
-      (cli.cli-args-fail! (&mut args) "lint options require --lint"))
+      (config-show-fail! (&mut args) "lint options require --lint"))
     (baseline.validate-override! (& baseline-options) (&mut args))
     (set! flags.baseline (baseline.override (& baseline-options)))
     (when
@@ -1230,7 +1239,7 @@
       (return
         (config-show-command-error
           (and lint (string.eq (& format) "json"))
-          (& args.error))))
+          (& (config-show-args-error (& args))))))
     (let
       [structured : bool (string.eq (& format) "json")]
       [explicit-manifest : bool (not (string.eq (& manifest-path) ""))]
@@ -1241,7 +1250,7 @@
           (cli.cli-package-mode-options? (& options)))
           (config-show-command-error
             (and structured lint)
-            "config show: cannot combine a source file with package options")
+            "config show: cannot combine a source file with package options\n")
           (config-show
             (load.compiler-resolve-source-config (& options))
             (& options)
@@ -1262,7 +1271,7 @@
           (> (array-length link.origins.kinds.slots) 0))
           (config-show-command-error
             (and structured lint)
-            "config show: output and native link options require a source file")
+            "config show: output and native link options require a source file\n")
           (match (load.compiler-load-select-manifest-path
             manifest-path
             explicit-manifest)

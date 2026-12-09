@@ -322,20 +322,28 @@ Output:
     "Show the checked expansion of a macro invocation"
     ""
     "Usage:
-    typelisp expand <file.tl> [--at <line>:<column>] [--generated-declarations] [--max-bytes <n>] [--max-depth <n>] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...]
+    typelisp expand <file.tl> [--at <line>:<column>] [--generated-declarations] [--types] [--max-bytes <n>] [--max-depth <n>] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...]
+    typelisp expand [<file.tl>] --manifest-path <typelisp.pkg> [--at <line>:<column>] [--generated-declarations] [--types] [--max-bytes <n>] [--max-depth <n>]
 
 Summary:
     Check a source file and show the checked expansion of the innermost macro
     invocation that covers a position, with every enclosing invocation from
     the outermost inward. Without --at, list every invocation of the file.
+    With --manifest-path, check the package as `typelisp check` does, its
+    dependencies built, and inspect one of its sources, the entry by default.
     The expansion is the production expansion the check used; inspecting it
-    never builds or runs code.
+    never builds the inspected source or runs code. Each invocation reports the route that ran its
+    transformer, native TLCI code, source CTFE, or unknown once more native
+    macros ran than the route journal holds; the route never changes the
+    expansion. Generated declarations list the invocations nested inside them.
 "
     "    --message-format <human|json>\t  Write versioned macro records to stdout in json mode
     --at <line>:<column>\t           1-based position inside the invocation
     --max-bytes <n>\t                Truncate the rendered expansion (default 65536)
     --max-depth <n>\t                Elide forms and skip invocations nested deeper (default 256)
     --generated-declarations\t       List the declarations invocations generated
+    --types\t                        List generated declarations with their resolved types
+    --manifest-path <file>\t         Inspect a source of this package, the entry by default
     --target <target>\t              linux-x86_64 or windows-x86_64
     --cfg <name>\t                   Enable a compile-time cfg predicate name
     --backend-mode <mode>\t          Validate scalar, sse2, avx2, or avx512; no code is emitted

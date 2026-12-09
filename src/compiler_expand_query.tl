@@ -33,16 +33,22 @@
 (import compiler_check_core as check_core)
 (import compiler_typecheck_core as tc)
 (import compiler_typecheck_api as tc_api)
+(import compiler_comptime_diagnostics_core as comptime_diagnostics)
 (import format_rules)
 (import doc_expand)
+(import compiler_semantic_index as semantic)
 
 ;: One macro invocation on the path to the selected one: the macro's name, the
-;: source path that defines it, the invocation's span (1-based, exclusive
-;: end) in the inspected source, and its nesting depth (1 for an invocation
-;: no other invocation encloses).
+;: source path that defines it, the path the invocation is written in and its
+;: span there (1-based, exclusive end), its nesting depth (1 for an invocation
+;: no other invocation encloses), and the route that ran its transformer:
+;: "native-tlci", "source-ctfe", or "unknown" when more native macros ran than
+;: the route journal holds. The route never changes the expansion.
 (defstruct CompilerExpandFrame
   (macro-name String)
   (module-path String)
+  (call-path String)
+  (route String)
   (start-line i64)
   (start-col i64)
   (end-line i64)
@@ -147,13 +153,24 @@
   (:cold) : CompilerExpandFrame
   (let
     [base : i64 (* index compiler-expand-frame-words)]
-    [origin-path-id : i64
-      (tc.macro-expansion-origin-path-id (array-ref frames.slots (+ base 1)))]
+    [name-id : i64 (array-ref frames.slots base)]
+    [provenance : i64 (array-ref frames.slots (+ base 1))]
+    [origin-path-id : i64 (tc.macro-expansion-origin-path-id provenance)]
+    [call-path-id : i64 (tc.macro-expansion-invocation-path-id provenance)]
     (CompilerExpandFrame
-      (ci.intern-str (array-ref frames.slots base))
+      (ci.intern-str name-id)
       (if (< origin-path-id 0)
         ""
         (ci.intern-str origin-path-id))
+      (if (< call-path-id 0)
+        ""
+        (ci.intern-str call-path-id))
+      (cond
+        [(comptime_diagnostics.compiler-comptime-route-native? name-id)
+          "native-tlci"]
+        [comptime_diagnostics.compiler-comptime-native-routes-truncated?
+          "unknown"]
+        [else "source-ctfe"])
       (array-ref frames.slots (+ base 2))
       (array-ref frames.slots (+ base 3))
       (array-ref frames.slots (+ base 4))
@@ -177,18 +194,26 @@
 
 ;; --- finding the invocation ------------------------------------------------
 ;: The declarations macro invocations of the inspected source generated, in
-;: program order: each one's invocation frame, kind and name ("" for the
-;: declarations of a `MacroDecls` import). `defstruct` and `defenum` output
-;: carries no expansion provenance yet and is not listed.
+;: program order: each one's kind, name ("" for the declarations of a
+;: `MacroDecls` import) and, when the request asks for types, its resolved
+;: type in source syntax ("" otherwise), and in `frames` its invocation chain
+;: from the call in the inspected source followed by the invocations inside
+;: the generated code, a depth-1 frame starting each declaration. `truncated`
+;: is set when frames past `compiler-expand-list-limit` or the depth bound are
+;: left out. `defstruct` and `defenum` output carries no expansion provenance
+;: yet and is not listed.
 (defstruct CompilerExpandDecls
   (frames CompilerExpandFrames)
   (kinds svec.Vec)
-  (names svec.Vec))
+  (names svec.Vec)
+  (types svec.Vec)
+  (truncated bool))
 
 ;; `list?` collects every call-site invocation of the inspected source, to
 ;; `max-depth` levels and `compiler-expand-list-limit` entries, instead of
 ;; selecting the one at the position. `declarations?` collects the generated
-;; declarations into `decls` instead of walking expressions.
+;; declarations into `decls` instead of walking expressions, with their types
+;; resolved when `types?` is set.
 (defstruct CompilerExpandWalk
   (expr-bases i64)
   (path-id i64)
@@ -202,7 +227,8 @@
   (listed CompilerExpandFrames)
   (list-truncated bool)
   (declarations? bool)
-  (decls CompilerExpandDecls))
+  (decls CompilerExpandDecls)
+  (types? bool))
 
 ;; The most invocations a listing reports.
 (define compiler-expand-list-limit : i64
@@ -275,36 +301,116 @@
         (set! index (+ index 1))))
     (when pushed? (set! walk.frames.len (- walk.frames.len 1)))))
 
+;; Push the invocations inside expression `id` of a generated declaration,
+;; wherever they are written, `depth` being the depth of the next one. The
+;; listing stops, marked truncated, at the depth bound or once it holds
+;; `compiler-expand-list-limit` frames.
+(define (compiler-expand-decl-chain!
+  [walk : (&mut walk CompilerExpandWalk)]
+  [id : i64]
+  [depth : i64])
+  (:cold) : unit
+  (let
+    [expr : ast.AstExpr (ast.ast-expr-segment-bases-get walk.expr-bases id)]
+    [inner-depth : i64 depth]
+    (match (& expr)
+      [(Spanned inner span)
+        (match (ast.ast-expr-segment-bases-get walk.expr-bases inner)
+          [(MacroExpansion _ provenance macro-id)
+            (when
+              (>= macro-id 0)
+              (when
+                (or
+                  (> depth walk.max-depth)
+                  (>= walk.decls.frames.len compiler-expand-list-limit))
+                (set! walk.decls.truncated true)
+                (return unit))
+              (compiler-expand-frames-push!
+                (&mut walk.decls.frames)
+                macro-id
+                provenance
+                span
+                depth)
+              (set! inner-depth (+ depth 1)))]
+          [_ unit])]
+      [_ unit])
+    (let
+      [children : ast.AstExprList (ast.ast-expr-child-ids expr)]
+      (for [index (iterator.range 0 (ast.ast-expr-list-len (& children)))]
+        (compiler-expand-decl-chain!
+          walk
+          (ast.ast-expr-list-get (& children) index -1)
+          inner-depth)))))
+
+;; Whether the invocation of macro `macro-id` at `span` with `provenance`
+;; belongs to the inspected source and covers the position (any position when
+;; `walk.line` is negative).
+(define (compiler-expand-decl-selected?
+  [walk : (& walk CompilerExpandWalk)]
+  [macro-id : i64]
+  [provenance : i64]
+  [span : ast.AstSourceSpan])
+  (:cold) : bool
+  (and
+    (>= macro-id 0)
+    (= (tc.macro-expansion-invocation-path-id provenance) walk.path-id)
+    (or (< walk.line 0) (compiler-expand-span-covers? span walk.line walk.col))))
+
+;; Whether generated declaration `decl` is one a declarations walk records.
+(define (compiler-expand-decl-listed?
+  [walk : (& walk CompilerExpandWalk)]
+  [decl : ast.AstDecl])
+  (:cold) : bool
+  (let
+    [body : i64
+      (match (& decl)
+        [(or (Def _ _ _ body) (DefFn _ _ _ _ body _) (DefMacro _ _ _ _ body)
+             (Test _ body _ _))
+          body]
+        [_ -1])]
+    (and
+      (>= body 0)
+      (match (ast.ast-expr-segment-bases-get walk.expr-bases body)
+        [(Spanned inner span)
+          (match (ast.ast-expr-segment-bases-get walk.expr-bases inner)
+            [(MacroExpansion _ provenance macro-id)
+              (compiler-expand-decl-selected? walk macro-id provenance span)]
+            [_ false])]
+        [_ false]))))
+
 ;; Record a generated declaration whose `MacroExpansion` frame is `wrapper`,
 ;; when the frame belongs to the inspected source and covers the position
-;; (any position when `walk.line` is negative).
+;; (any position when `walk.line` is negative), with the invocations nested
+;; inside it.
 (define (compiler-expand-decl-push!
   [walk : (&mut walk CompilerExpandWalk)]
   [names : doc_expand.DocExpandContext]
   [wrapper : i64]
   [span : ast.AstSourceSpan]
   [kind : String]
-  [name-id : i64])
+  [name-id : i64]
+  [type-text : String])
   (:cold) : unit
   (let
     [expr : ast.AstExpr
       (ast.ast-expr-segment-bases-get walk.expr-bases wrapper)]
     (match (& expr)
-      [(MacroExpansion _ provenance macro-id)
+      [(MacroExpansion produced provenance macro-id)
         (when
-          (and
-            (>= macro-id 0)
-            (= (tc.macro-expansion-invocation-path-id provenance) walk.path-id)
-            (or
-              (< walk.line 0)
-              (compiler-expand-span-covers? span walk.line walk.col)))
+          (compiler-expand-decl-selected? walk macro-id provenance span)
+          (when
+            (>= walk.decls.frames.len compiler-expand-list-limit)
+            (set! walk.decls.truncated true)
+            (return unit))
           (compiler-expand-frames-push!
             (&mut walk.decls.frames)
             macro-id
             provenance
             span
             1)
+          (compiler-expand-decl-chain! walk produced 2)
           (svec.push-ref! (&mut walk.decls.kinds) kind)
+          (svec.push-ref! (&mut walk.decls.types) type-text)
           (svec.push-ref!
             (&mut walk.decls.names)
             (if (< name-id 0)
@@ -319,19 +425,49 @@
   [names : doc_expand.DocExpandContext]
   [body : i64]
   [kind : String]
-  [name-id : i64])
+  [name-id : i64]
+  [type-text : String])
   (:cold) : unit
   (match (ast.ast-expr-segment-bases-get walk.expr-bases body)
     [(Spanned inner span)
-      (compiler-expand-decl-push! walk names inner span kind name-id)]
+      (compiler-expand-decl-push! walk names inner span kind name-id type-text)]
     [_ unit]))
+
+;; The resolved type of `decl`, when a macro generated it, as `typelisp doc`
+;; and the language server render it; "" otherwise.
+(define (compiler-expand-decl-type
+  [ctx : tc.TcContext]
+  [env : tc.TcTypeEnv]
+  [decl : ast.AstDecl])
+  (:cold) : String
+  (let
+    [generated? : bool
+      (match (ast.ast-decl-generated-meta (& decl))
+        [(No) false]
+        [_ true])]
+    [kind : semantic.CompilerSemanticSymbolKind
+      (match (& decl)
+        [(Def _ _ _ _) semantic.Value]
+        [(DefMacro _ _ _ _ _) semantic.Macro]
+        [_ semantic.Function])]
+    [name-id : i64
+      (match (& decl)
+        [(or (Def _ name _ _) (DefFn _ name _ _ _ _) (DefMacro _ name _ _ _))
+          name]
+        [_ -1])]
+    (if (and generated? (>= name-id 0))
+      (semantic.decl-type ctx env decl kind name-id "")
+      "")))
 
 ;; Walk declaration `decl`: its body's invocations, or in a declarations walk
 ;; the declaration itself when a macro generated it.
 (define (compiler-expand-walk-decl!
   [walk : (&mut walk CompilerExpandWalk)]
   [names : doc_expand.DocExpandContext]
-  [decl : ast.AstDecl])
+  [ctx : tc.TcContext]
+  [env : tc.TcTypeEnv]
+  [decl : ast.AstDecl]
+  [type-text : String])
   (:cold) : unit
   (let
     [generated? : bool
@@ -341,11 +477,14 @@
           [(No) false]
           [_ true]))]
     (match decl
-      [(Unsafe inner) (compiler-expand-walk-decl! walk names (deref inner))]
+      [(Unsafe inner)
+        (compiler-expand-walk-decl! walk names ctx env (deref inner) type-text)]
       [(ModuleBody _ inner)
         (compiler-expand-walk-decls!
           walk
           names
+          ctx
+          env
           (ast.ast-decl-list-box-shared-view inner))]
       [(Import _ (Spec (MacroDecls call _) _ _ _ span))
         (when
@@ -356,40 +495,64 @@
             call
             (deref span)
             "declarations"
-            -1))]
+            -1
+            ""))]
       [(Def _ name _ body)
         (cond
           [generated?
-            (compiler-expand-decl-body! walk names body "define" name)]
+            (compiler-expand-decl-body! walk names body "define" name type-text)]
           [(not walk.declarations?) (compiler-expand-walk! walk body)]
           [else unit])]
       [(DefFn _ name _ _ body _)
         (cond
           [generated?
-            (compiler-expand-decl-body! walk names body "function" name)]
+            (compiler-expand-decl-body!
+              walk
+              names
+              body
+              "function"
+              name
+              type-text)]
           [(not walk.declarations?) (compiler-expand-walk! walk body)]
           [else unit])]
       [(DefMacro _ name _ _ body)
         (when
           generated?
-          (compiler-expand-decl-body! walk names body "macro" name))]
+          (compiler-expand-decl-body! walk names body "macro" name type-text))]
       [(Test name body _ _)
         (cond
-          [generated? (compiler-expand-decl-body! walk names body "test" name)]
+          [generated?
+            (compiler-expand-decl-body! walk names body "test" name type-text)]
           [(not walk.declarations?) (compiler-expand-walk! walk body)]
           [else unit])]
       [_ unit])))
 
+;; `ctx` and `env` are the checked session, resolving types for `walk.types?`
+;; of the generated declarations the walk records, and no others.
 (define (compiler-expand-walk-decls!
   [walk : (&mut walk CompilerExpandWalk)]
   [names : doc_expand.DocExpandContext]
+  [ctx : tc.TcContext]
+  [env : tc.TcTypeEnv]
   [decls : ast.AstDeclList])
   (:cold) : unit
   (for [index (iterator.range 0 (ast.ast-decl-list-len (& decls)))]
     (compiler-expand-walk-decl!
       walk
       names
-      (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback)))))
+      ctx
+      env
+      (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback))
+      (if (and
+        walk.types?
+        (compiler-expand-decl-listed?
+          walk
+          (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback))))
+        (compiler-expand-decl-type
+          ctx
+          env
+          (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback)))
+        ""))))
 
 ;; --- rendering -------------------------------------------------------------
 ;: Byte ranges of the rendered expansion that are argument syntax written at
@@ -975,14 +1138,15 @@
   (GeneratedDeclarations))
 
 ;: `provenance?` asks a selection for its argument segments and generated
-;: names.
+;: names; `types?` asks generated declarations for their resolved types.
 (defstruct CompilerExpandRequest
   (mode CompilerExpandMode)
   (line i64)
   (col i64)
   (max-bytes i64)
   (max-depth i64)
-  (provenance? bool))
+  (provenance? bool)
+  (types? bool))
 
 ;; The default bound on rendered list nesting and listed invocation depth.
 (define compiler-expand-default-max-depth : i64
@@ -1012,6 +1176,7 @@
 
 (define (compiler-expand-answer
   [ctx : tc.TcContext]
+  [env : tc.TcTypeEnv]
   [path : String]
   [request : (& request CompilerExpandRequest)]
   [diagnostics : cdiag.CompilerDiagnosticList])
@@ -1040,10 +1205,18 @@
         (compiler-expand-frames-new)
         false
         declarations?
-        (CompilerExpandDecls (compiler-expand-frames-new) (svec.new) (svec.new)))]
+        (CompilerExpandDecls
+          (compiler-expand-frames-new)
+          (svec.new)
+          (svec.new)
+          (svec.new)
+          false)
+        request.types?)]
     (compiler-expand-walk-decls!
       (&mut walk)
       (compiler-expand-names (& ctx))
+      ctx
+      env
       (match (tc.tc-context-program ctx)
         [(Program decls-box) (deref decls-box)]))
     (cond
@@ -1090,14 +1263,15 @@
         stdlib-roots
         cfgs
         "typecheck-prefix-expand")
-        [(Ok _ ctx _ _)
+        [(Ok _ ctx env _)
           (compiler-expand-answer
             ctx
+            env
             path
             request
             (cdiag.compiler-diagnostic-list-empty))]
-        [(Partial diagnostics ctx _ _)
-          (compiler-expand-answer ctx path request (deref diagnostics))]
+        [(Partial diagnostics ctx env _)
+          (compiler-expand-answer ctx env path request (deref diagnostics))]
         [(Err diagnostics) (QueryFailed (deref diagnostics))])]
     [(Err diag)
       (QueryFailed (cdiag.compiler-diagnostic-list-single (deref diag)))]))
@@ -1112,42 +1286,83 @@
   [request : CompilerExpandRequest])
   (:cold) : CompilerExpandReport
   (check_core.compiler-check-reset-pools!)
-  (match (cload.compiler-load-core-macro-prelude-with-roots-cfg
-    (sym_i64_env.sym-i64-empty)
-    (& stdlib-roots)
-    cfgs)
-    [(Ok prelude-decls prelude-paths prelude-modules prelude-seen)
-      (match (parse_core.parse-ast-source-recovery-diagnostic-with-cfg
-        (owned_view.compiler-owned-shared-view path)
-        (& source)
+  (comptime_diagnostics.compiler-comptime-route-journal-begin!)
+  (let
+    [report : CompilerExpandReport
+      (match (cload.compiler-load-core-macro-prelude-with-roots-cfg
+        (sym_i64_env.sym-i64-empty)
+        (& stdlib-roots)
         cfgs)
-        [(Fatal diagnostics) (QueryFailed (deref diagnostics))]
-        [(Parsed program diagnostics)
-          (if (> (cdiag.compiler-diagnostic-list-count (deref diagnostics)) 0)
-            (QueryFailed (deref diagnostics))
-            (compiler-expand-loaded
-              (owned_view.compiler-owned-shared-view path)
-              prelude-decls
-              (ast.ast-decl-path-list-with-modules
-                prelude-paths
-                prelude-modules)
-              (cload.compiler-load-program-with-paths-and-roots-expect-cfg
-                (& path)
-                program
-                prelude-seen
-                (& stdlib-roots)
-                No
-                cfgs
-                (cload.compiler-load-parse-identity
-                  (& path)
-                  (&
-                    (cload.compiler-load-canonical-module-id-from-path (& path)))
-                  No))
-              stdlib-roots
-              cfgs
-              (& request)))])]
-    [(Err diag)
-      (QueryFailed (cdiag.compiler-diagnostic-list-single (deref diag)))]))
+        [(Ok prelude-decls prelude-paths prelude-modules prelude-seen)
+          (match (parse_core.parse-ast-source-recovery-diagnostic-with-cfg
+            (owned_view.compiler-owned-shared-view path)
+            (& source)
+            cfgs)
+            [(Fatal diagnostics) (QueryFailed (deref diagnostics))]
+            [(Parsed program diagnostics)
+              (if (>
+                (cdiag.compiler-diagnostic-list-count (deref diagnostics))
+                0)
+                (QueryFailed (deref diagnostics))
+                (compiler-expand-loaded
+                  (owned_view.compiler-owned-shared-view path)
+                  prelude-decls
+                  (ast.ast-decl-path-list-with-modules
+                    prelude-paths
+                    prelude-modules)
+                  (cload.compiler-load-program-with-paths-and-roots-expect-cfg
+                    (& path)
+                    program
+                    prelude-seen
+                    (& stdlib-roots)
+                    No
+                    cfgs
+                    (cload.compiler-load-parse-identity
+                      (& path)
+                      (&
+                        (cload.compiler-load-canonical-module-id-from-path
+                          (& path)))
+                      No))
+                  stdlib-roots
+                  cfgs
+                  (& request)))])]
+        [(Err diag)
+          (QueryFailed (cdiag.compiler-diagnostic-list-single (deref diag)))])]
+    (comptime_diagnostics.compiler-comptime-route-journal-end!)
+    report))
+
+;: Answer `request` for package source `path` as `typelisp check` checks the
+;: package: its entry `entry-path` loaded against the open dependencies `deps`,
+;: core macro prelude included.
+(define (compiler-expand-package-query
+  [path : String]
+  [entry-path : (& entry-path str)]
+  [stdlib-roots : svec.Vec]
+  [manifest-dir : (& manifest-dir str)]
+  [deps : (& deps cload.CompilerPkgDeps)]
+  [emit-entry : bool]
+  [cfgs : sym_i64_env.SymI64Env]
+  [request : CompilerExpandRequest])
+  (:cold) : CompilerExpandReport
+  (comptime_diagnostics.compiler-comptime-route-journal-begin!)
+  (let
+    [report : CompilerExpandReport
+      (compiler-expand-loaded
+        path
+        (ast.ast-decl-list-new)
+        (ast.ast-decl-path-list-new)
+        (cload.compiler-load-package-file-with-runtime-cfg
+          entry-path
+          (& stdlib-roots)
+          manifest-dir
+          deps
+          emit-entry
+          cfgs)
+        stdlib-roots
+        cfgs
+        (& request))]
+    (comptime_diagnostics.compiler-comptime-route-journal-end!)
+    report))
 
 ;: The invocation at 1-based `line`:`col`, in the shape the language
 ;: server's `tl/expandMacro` reads: no depth bound, and no segments or
@@ -1173,6 +1388,7 @@
       col
       max-bytes
       9223372036854775807
+      false
       false))
     [(Selection selection diagnostics)
       (Expanded selection.frames selection.text selection.truncated diagnostics)]

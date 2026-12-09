@@ -160,8 +160,11 @@
       (> (fs.file-size-status archive) input.max-input)
       (return
         (Err
-          (graph.capacity!
+          (graph.archive-capacity!
             g
+            archive
+            -1
+            "archive exceeds input limit"
             (ar.diagnostic archive -1 -1 0 "archive exceeds input limit")))))
     (with
       ([scratch (arena.make) arena.destroy-safe!])

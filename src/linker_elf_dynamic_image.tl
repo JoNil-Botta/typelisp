@@ -1,0 +1,1966 @@
+;; The loadable image of a PIE or DSO output (#8298): #8292's binding plan,
+;; #8293's DSO selection and the loader plan become PT_INTERP, PT_DYNAMIC,
+;; .dynsym/.dynstr/.gnu.hash, .gnu.version/.gnu.version_r, .rela.dyn and
+;; .rela.plt, the GOT and a lazy-capable PLT, placed under the loader plan's
+;; program headers with PT_GNU_RELRO over .dynamic and the GOT.
+;;
+;; Every table is encoded by the shared codecs (`linker_elf_dynamic`,
+;; `linker_elf_version_codec`), and input sections are placed through the
+;; static planner's class placement. The emission decisions are returned as
+;; typed data (`DynamicImage`) beside the bytes so an independent image
+;; validator can compare them. Only outputs the loader plan made dynamic reach
+;; this writer: a TypeLisp-only link has a static loader plan and never gets
+;; PT_INTERP or DT_NEEDED.
+;;
+;; Addresses equal file offsets from 0. The image carries no .eh_frame,
+;; PT_GNU_EH_FRAME or PT_TLS yet; inputs that need TLS or TypeLisp's static
+;; tables are rejected.
+(import linker_static_graph as graph)
+(import linker_gc_core as gc)
+(import linker_elf_static_input as input)
+(import linker_elf_static_layout as layout)
+(import linker_elf_dynamic_bind as bind)
+(import linker_elf_dynamic_loader as loader)
+(import linker_elf_dynamic as dynamic)
+(import linker_elf_version_codec as versions)
+(import linker_elf_dso_select as select)
+(import linker_elf_image_validate as validate)
+(import linker_elf_object_reader as elf)
+(import compiler_object_elf as object_elf)
+(import compiler_object_layout as obj)
+(import stdlib.byte_buf_core as buf)
+(import stdlib.byte_le as le)
+(import stdlib.hashmap)
+(import (hashmap.hashmap String i64) as names)
+(import stdlib.vector)
+(import (vector.vector i64) as i64_vec)
+(import (vector.vector versions.VersionAux core) as aux_vec)
+(import (vector.vector versions.VersionRecord core) as record_vec)
+(import stdlib.iterator)
+(import stdlib.string)
+(import stdlib.str_cat_runtime as cat)
+
+(define page : i64
+  4096)
+
+;; Output sections in file order.
+(define interp : i64
+  0)
+(define gnu-hash : i64
+  1)
+(define dynsym : i64
+  2)
+(define dynstr : i64
+  3)
+(define versym : i64
+  4)
+(define verneed : i64
+  5)
+(define rela-dyn : i64
+  6)
+(define rela-plt : i64
+  7)
+(define plt : i64
+  8)
+(define text : i64
+  9)
+(define rodata : i64
+  10)
+(define dynamic-section : i64
+  11)
+(define got : i64
+  12)
+(define got-plt : i64
+  13)
+(define data : i64
+  14)
+(define bss : i64
+  15)
+(define section-kinds : i64
+  16)
+
+;; Relocation types.
+(define r-64 : i64
+  1)
+(define r-copy : i64
+  5)
+(define r-glob-dat : i64
+  6)
+(define r-jump-slot : i64
+  7)
+(define r-relative : i64
+  8)
+
+(define (section-name [kind : i64]) : String
+  (match kind
+    [0 ".interp"]
+    [1 ".gnu.hash"]
+    [2 ".dynsym"]
+    [3 ".dynstr"]
+    [4 ".gnu.version"]
+    [5 ".gnu.version_r"]
+    [6 ".rela.dyn"]
+    [7 ".rela.plt"]
+    [8 ".plt"]
+    [9 ".text"]
+    [10 ".rodata"]
+    [11 ".dynamic"]
+    [12 ".got"]
+    [13 ".got.plt"]
+    [14 ".data"]
+    [_ ".bss"]))
+
+(define (section-type [kind : i64]) : i64
+  (match kind
+    [1 1879048182]
+    [2 11]
+    [3 3]
+    [4 1879048191]
+    [5 1879048190]
+    [6 4]
+    [7 4]
+    [11 6]
+    [15 8]
+    [_ 1]))
+
+;; SHF_WRITE 1, SHF_ALLOC 2, SHF_EXECINSTR 4, SHF_INFO_LINK 64.
+(define (section-flags [kind : i64]) : i64
+  (cond
+    [(= kind rela-plt) 66]
+    [(or (= kind plt) (= kind text)) 6]
+    [(>= kind dynamic-section) 3]
+    [else 2]))
+
+(define (entry-size [kind : i64]) : i64
+  (match kind
+    [2 24]
+    [4 2]
+    [6 24]
+    [7 24]
+    [8 16]
+    [11 16]
+    [12 8]
+    [13 8]
+    [_ 0]))
+
+(defstruct ImageSection
+  (name String)
+  (kind i64)
+  (flags i64)
+  (address i64)
+  (offset i64)
+  (size i64)
+  (link i64)
+  (info i64)
+  (alignment i64)
+  (entry-size i64))
+
+;; `segment` is `(p_type << 3) | p_flags`, as in `loader.LoaderPlan`.
+(defstruct ImageSegment
+  (segment i64)
+  (offset i64)
+  (address i64)
+  (file-size i64)
+  (memory-size i64)
+  (alignment i64))
+
+;; One Elf64_Rela row; `symbol` is the .dynsym index.
+(defstruct DynamicRelocation
+  (offset i64)
+  (kind i64)
+  (symbol i64)
+  (addend i64))
+
+;; One .dynsym row by name, with its version index (.gnu.version).
+(defstruct ImageSymbol
+  (name String)
+  (symbol dynamic.DynamicSymbol)
+  (version i64))
+
+;; What the writer decided, beside the bytes it wrote.
+(defstruct DynamicImage
+  (output bind.Output)
+  (entry i64)
+  (interpreter String)
+  (needed (__tl_dyn-array String))
+  (sections (__tl_dyn-array ImageSection))
+  (segments (__tl_dyn-array ImageSegment))
+  (dynamic (__tl_dyn-array dynamic.DynamicEntry))
+  (symbols (__tl_dyn-array ImageSymbol))
+  (relocations (__tl_dyn-array DynamicRelocation))
+  (plt-relocations (__tl_dyn-array DynamicRelocation))
+  (bytes (__tl_dyn-array u8)))
+
+(defenum ImageResult
+  (Ok DynamicImage)
+  (Err String))
+
+(define (fail [why : String]) : ImageResult
+  (Err (cat.str-cat "dynamic image: " why)))
+
+(define (align [n : i64] [a : i64]) : i64
+  (layout.align n a))
+
+;; Per canonical symbol: its .dynsym row before hashing, GOT slot, PLT slot
+;; and copy offset, each -1 when absent.
+(defstruct Slots
+  (canonical (__tl_dyn-array i64))
+  (row (__tl_dyn-array i64))
+  (got (__tl_dyn-array i64))
+  (plt (__tl_dyn-array i64))
+  (copy (__tl_dyn-array i64))
+  (got-symbols i64_vec.Vec)
+  (plt-symbols i64_vec.Vec)
+  (copy-size i64)
+  (relative i64)
+  (symbolic i64))
+
+(define (got-kind? [kind : i64]) : bool
+  (or (= kind 9) (= kind 41) (= kind 42)))
+
+(define (patched-class? [class : i64]) : bool
+  (or (= class input.code) (= class input.rodata) (= class input.data)))
+
+(define (filled [n : i64] [value : i64]) : (__tl_dyn-array i64)
+  (let
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    (for [i (iterator.range 0 n)]
+      (set! (array-ref out i) value))
+    out))
+
+;; GOT and PLT slots, copy space and dynamic relocation counts from the
+;; plan's edge forms. A GOT-form access keeps its slot even when the plan
+;; binds it locally: the slot then takes an R_X86_64_RELATIVE and the
+;; instruction is never rewritten.
+(define (plan-slots
+  [g : (& r graph.Graph)]
+  [p : (& r bind.Plan)]
+  [providers : (& r (Slice bind.Provider))]) : Slots
+  (let
+    [n : i64 g.symbols.len]
+    [s : Slots
+      (Slots
+        (bind.canonical-symbols g)
+        (filled n -1)
+        (filled n -1)
+        (filled n -1)
+        (filled n -1)
+        (i64_vec.new)
+        (i64_vec.new)
+        0
+        0
+        0)]
+    (for [i (iterator.range 0 (array-length p.dynsym))]
+      (set! (array-ref s.row (array-ref p.dynsym i)) (+ i 1)))
+    (for [i (iterator.range 0 g.sections.len)]
+      (let
+        [section : (& r graph.LinkSection) (& (array-ref g.sections.slots i))]
+        (when
+          (and (graph.section-live? g section) (patched-class? section.class))
+          (let
+            [e : i64 section.first-edge]
+            (while (>= e 0)
+              (let
+                [edge : (& r graph.LinkEdge) (& (array-ref g.edges.slots e))]
+                [target : i64 (array-ref s.canonical edge.symbol)]
+                [form : i64 (bind.edge-form p e)]
+                (cond
+                  [(got-kind? edge.kind)
+                    (when
+                      (< (array-ref s.got target) 0)
+                      (set! (array-ref s.got target) s.got-symbols.len)
+                      (i64_vec.push-ref! (&mut s.got-symbols) target)
+                      (unless
+                        (or
+                          (bind.dynsym? p target)
+                          (=
+                            (array-ref g.symbols.slots target).section
+                            graph.absolute))
+                        (+= s.relative 1)))]
+                  [(= form bind.form-plt)
+                    (when
+                      (< (array-ref s.plt target) 0)
+                      (set! (array-ref s.plt target) s.plt-symbols.len)
+                      (i64_vec.push-ref! (&mut s.plt-symbols) target))]
+                  [(= form bind.form-relative) (+= s.relative 1)]
+                  [(= form bind.form-symbolic) (+= s.symbolic 1)]
+                  [else unit])
+                (set! e edge.next)))))))
+    (for [i (iterator.range 0 (array-length p.dynsym))]
+      (let
+        [symbol : i64 (array-ref p.dynsym i)]
+        (when
+          (bind.copied? p symbol)
+          (let
+            [size : i64 (array-ref providers (bind.provider-of p symbol)).size]
+            [a : i64
+              (if (>= size 16)
+                16
+                8)]
+            (set! s.copy-size (align s.copy-size a))
+            (set! (array-ref s.copy symbol) s.copy-size)
+            (+= s.copy-size size)))))
+    ;; GLOB_DAT rows for dynamic GOT slots.
+    (for [i (iterator.range 0 s.got-symbols.len)]
+      (when
+        (bind.dynsym? p (array-ref s.got-symbols.slots i))
+        (+= s.symbolic 1)))
+    s))
+
+;; The copy relocations: each copied symbol the R_X86_64_COPY names, then
+;; each relocated alias.
+(define (copy-relocations [p : (& r bind.Plan)]) : i64
+  (let
+    [count : i64 0]
+    (for [i (iterator.range 0 (array-length p.dynsym))]
+      (let
+        [symbol : i64 (array-ref p.dynsym i)]
+        (when
+          (and (bind.copied? p symbol) (bind.copy-names-symbol? p symbol))
+          (+= count 1))))
+    (for [i (iterator.range 0 p.aliases.len)]
+      (when (array-ref p.aliases.slots i).relocated (+= count 1)))
+    count))
+
+;; One dynsym row's name and kind before addresses are known.
+(defstruct Row
+  (name String)
+  ;; Graph symbol, or -1 for an alias of a copy.
+  (symbol i64)
+  ;; The copied symbol an alias shares, else -1.
+  (copy-of i64)
+  (defined bool)
+  ;; Bound to a DSO definition: an import or a copy, which takes the
+  ;; definition's version.
+  (bound bool)
+  (info i64)
+  (other i64)
+  (size i64)
+  (version i64))
+
+(define (provider-type [kind : i64]) : i64
+  (cond
+    [(= kind bind.provider-function) 2]
+    [(= kind bind.provider-object) 1]
+    [(= kind bind.provider-tls) 6]
+    [else 0]))
+
+(define (symbol-defined? [s : (& r graph.LinkSymbol)]) : bool
+  (or (>= s.section 0) (= s.section graph.absolute)))
+
+(define (rows-of
+  [g : (& r graph.Graph)]
+  [p : (& r bind.Plan)]
+  [providers : (& r (Slice bind.Provider))]) : (__tl_dyn-array Row)
+  (let
+    [n : i64 (array-length p.dynsym)]
+    [out : (__tl_dyn-array Row) (__tl_make-array Row (+ (+ n p.aliases.len) 1))]
+    (set! (array-ref out 0) (Row "" -1 -1 false false 0 0 0 0))
+    (for [i (iterator.range 0 n)]
+      (let
+        [symbol : i64 (array-ref p.dynsym i)]
+        [s : (& r graph.LinkSymbol) (& (array-ref g.symbols.slots symbol))]
+        [provider : i64 (bind.provider-of p symbol)]
+        [copied : bool (bind.copied? p symbol)]
+        [defined : bool (or copied (symbol-defined? s))]
+        [bind-bits : i64
+          (if (or
+            (and copied (array-ref providers provider).weak)
+            (and (not copied) s.weak))
+            32
+            16)]
+        [type : i64
+          (cond
+            [copied 1]
+            [defined (bit-and s.info 15)]
+            [(>= provider 0)
+              (provider-type (array-ref providers provider).kind)]
+            [else (bit-and s.info 15)])]
+        (set!
+          (array-ref out (+ i 1))
+          (Row
+            (string.copy (& s.name))
+            symbol
+            -1
+            defined
+            (or copied (not defined))
+            (bit-or bind-bits type)
+            (if defined
+              (bit-and s.other 3)
+              0)
+            (cond
+              [copied (array-ref providers provider).size]
+              [defined s.size]
+              [else 0])
+            1))))
+    (for [i (iterator.range 0 p.aliases.len)]
+      (let
+        [a : (& r bind.CopyAlias) (& (array-ref p.aliases.slots i))]
+        [q : (& r bind.Provider) (& (array-ref providers a.provider))]
+        (set!
+          (array-ref out (+ (+ n i) 1))
+          (Row
+            (string.copy (& q.name))
+            -1
+            a.symbol
+            true
+            false
+            (bit-or
+              (if q.weak
+                32
+                16)
+              1)
+            0
+            q.size
+            1))))
+    out))
+
+;; Version requirements: each undefined row bound to a versioned DSO
+;; definition gets that version's .gnu.version_r index, numbered from 2 by
+;; DT_NEEDED order and then the selection's version rows. `names` receives the
+;; version names after the rows' names.
+(defstruct Needs
+  ;; Per needed provider and version row: the assigned index, or 0.
+  (index (__tl_dyn-array (__tl_dyn-array i64)))
+  (count i64))
+
+(define (binding-of [selection : (& r select.DsoSelection)]) : names.Map
+  (let
+    [out : names.Map (names.with-capacity 64)]
+    (for [i (iterator.range 0 selection.bindings.len)]
+      (let
+        [b : (& r select.Binding) (& (array-ref selection.bindings.slots i))]
+        (unless
+          (names.contains-borrowed? (& out) (& b.reference))
+          (names.insert-ref! (&mut out) (string.copy (& b.reference)) i))))
+    out))
+
+;; The (needed provider, version row) key of row `i`'s binding, or -1.
+(define (version-key
+  [rows : (& r (__tl_dyn-array Row))]
+  [i : i64]
+  [by-name : (& names.Map)]
+  [selection : (& r select.DsoSelection)]) : i64
+  (unless (array-ref rows i).bound (return -1))
+  (let
+    [at : i64
+      (names.lookup-value-or
+        (names.get-borrowed by-name (& (array-ref rows i).name))
+        -1)]
+    (when (< at 0) (return -1))
+    (match (array-ref selection.bindings.slots at).target
+      [(select.BoundDso needed _ version)
+        (if (>= version 0)
+          (bit-or (shl needed 32) version)
+          -1)]
+      [_ -1])))
+
+(define (plan-needs!
+  [rows : (&mut r (__tl_dyn-array Row))]
+  [selection : (& r select.DsoSelection)]) : Needs
+  (let
+    [by-name : names.Map (binding-of selection)]
+    [index : (__tl_dyn-array (__tl_dyn-array i64))
+      (__tl_make-array (__tl_dyn-array i64) selection.needed.len)]
+    [count : i64 0]
+    (for [k (iterator.range 0 selection.needed.len)]
+      (set!
+        (array-ref index k)
+        (__tl_make-array i64 (array-ref selection.needed.slots k).versions.len)))
+    (for [i (iterator.range 1 (array-length rows))]
+      (let
+        [key : i64 (version-key rows i (& by-name) selection)]
+        (when
+          (>= key 0)
+          (set!
+            (array-ref (array-ref index (shr key 32)) (bit-and key 4294967295))
+            1))))
+    (for [k (iterator.range 0 (array-length index))]
+      (for [v (iterator.range 0 (array-length (array-ref index k)))]
+        (when
+          (> (array-ref (array-ref index k) v) 0)
+          (set! (array-ref (array-ref index k) v) (+ count 2))
+          (+= count 1))))
+    (for [i (iterator.range 1 (array-length rows))]
+      (let
+        [key : i64 (version-key rows i (& by-name) selection)]
+        (when
+          (>= key 0)
+          (set!
+            (array-ref rows i).version
+            (array-ref (array-ref index (shr key 32)) (bit-and key 4294967295))))))
+    (Needs index count)))
+
+;; .gnu.version_r: one Verneed per needed provider with a used version, its
+;; Vernaux rows in index order. `file` and `name` are .dynstr offsets.
+(define (version-needs
+  [needs : (& r Needs)]
+  [files : (& r (__tl_dyn-array i64))]
+  [version-names : (& r (__tl_dyn-array i64))]) : versions.VersionSection
+  (let
+    [records : record_vec.Vec (record_vec.new)]
+    [at : i64 0]
+    (for [k (iterator.range 0 (array-length needs.index))]
+      (let
+        [aux : aux_vec.Vec (aux_vec.new)]
+        [row : (& r (__tl_dyn-array i64)) (& (array-ref needs.index k))]
+        (for [v (iterator.range 0 (array-length row))]
+          (let
+            [index : i64 (array-ref row v)]
+            (when
+              (> index 0)
+              (aux_vec.push-ref!
+                (&mut aux)
+                (versions.VersionAux
+                  (+ (+ at 16) (* aux.len 16))
+                  (array-ref version-names (- index 2))
+                  0
+                  index)))))
+        (when
+          (> aux.len 0)
+          (let
+            [size : i64 (+ 16 (* aux.len 16))]
+            (record_vec.push-ref!
+              (&mut records)
+              (versions.VersionRecord at 0 0 (array-ref files k) aux))
+            (+= at size)))))
+    (versions.VersionSection (__tl_make-array u8 at) records)))
+
+;; Section ranges in file order: `start` and `end` are offsets, `alignment`
+;; the section alignment, and for .bss `end` is its memory end.
+(defstruct Layout
+  (ranges (Array layout.Range 16))
+  (headers i64)
+  (relro-end i64)
+  (file-end i64)
+  (copy-start i64)
+  (arrays (Array layout.Range 3)))
+
+(define (table!
+  [l : (&mut Layout)]
+  [kind : i64]
+  [cursor : i64]
+  [size : i64]
+  [a : i64]) : i64
+  (let
+    [start : i64
+      (if (> size 0)
+        (align cursor a)
+        cursor)]
+    (set! (array-ref l.ranges kind) (layout.Range start (+ start size) a))
+    (+ start size)))
+
+(define (class-alignment [g : (& r graph.Graph)] [class : i64]) : i64
+  (let
+    [a : i64 1]
+    (for [i (iterator.range 0 g.sections.len)]
+      (let
+        [s : (& r graph.LinkSection) (& (array-ref g.sections.slots i))]
+        (when
+          (and (= s.class class) (graph.section-live? g s) (> s.alignment a))
+          (set! a s.alignment))))
+    a))
+
+(defenum LayoutResult
+  (Ok Layout)
+  (Err String))
+
+(define (class!
+  [g : (&mut r graph.Graph)]
+  [l : (&mut Layout)]
+  [kind : i64]
+  [class : i64]
+  [cursor : i64]) : layout.Placement
+  (let
+    [a : i64 (class-alignment g class)]
+    [start : i64 (align cursor a)]
+    (match (layout.place-class! g class start)
+      [(Ok end)
+        (set! (array-ref l.ranges kind) (layout.Range start end a))
+        (Ok end)]
+      [(Err why) (Err why)])))
+
+;; Read-only tables after the program headers, then text, read-only data and
+;; the writable segment: .dynamic, .got and .got.plt (PT_GNU_RELRO, ending on
+;; a page with RELRO), then .data with the constructor arrays first and .bss
+;; with the copy space last.
+(define (place!
+  [g : (&mut r graph.Graph)]
+  [sizes : (& (Array i64 16))]
+  [headers : i64]
+  [relro : bool]
+  [copy-size : i64]) : LayoutResult
+  (let
+    [l : Layout
+      (Layout
+        (make-array layout.Range 16)
+        headers
+        0
+        0
+        0
+        (make-array layout.Range 3))]
+    [aligns : (Array i64 16) (array 1 8 8 1 2 8 8 8 16 1 1 8 8 8 1 1)]
+    [cursor : i64 (+ 64 (* 56 headers))]
+    (for [kind (iterator.range 0 (+ rela-plt 1))]
+      (set!
+        cursor
+        (table!
+          (&mut l)
+          kind
+          cursor
+          (array-ref sizes kind)
+          (array-ref aligns kind))))
+    (set!
+      cursor
+      (table! (&mut l) plt (align cursor page) (array-ref sizes plt) 16))
+    (set!
+      cursor
+      (match (class! g (&mut l) text input.code cursor)
+        [(Ok end) end]
+        [(Err why) (return (Err why))]))
+    (set!
+      cursor
+      (match (class! g (&mut l) rodata input.rodata (align cursor page))
+        [(Ok end) end]
+        [(Err why) (return (Err why))]))
+    (set! cursor (align cursor page))
+    (for [kind (iterator.range dynamic-section (+ got-plt 1))]
+      (set!
+        cursor
+        (table!
+          (&mut l)
+          kind
+          cursor
+          (array-ref sizes kind)
+          (array-ref aligns kind))))
+    (set!
+      l.relro-end
+      (if relro
+        (align cursor page)
+        cursor))
+    (let
+      [p : layout.Plan
+        (layout.Plan
+          (make-array layout.Range 11)
+          (make-array layout.Range 3)
+          0
+          0
+          (__tl_make-array layout.DebugSection 0))]
+      [a : i64 (class-alignment g input.data)]
+      [start : i64 (align l.relro-end a)]
+      [end : i64
+        (match (layout.place-data! g (&mut p) start)
+          [(Ok end) end]
+          [(Err why) (return (Err why))])]
+      (set! (array-ref l.ranges data) (layout.Range start end a))
+      (set! l.arrays p.arrays)
+      (set! l.file-end end)
+      (set!
+        cursor
+        (match (class! g (&mut l) bss input.bss end)
+          [(Ok end) end]
+          [(Err why) (return (Err why))]))
+      (set! l.copy-start (align cursor 16))
+      (when
+        (> copy-size 0)
+        (set!
+          (array-ref l.ranges bss)
+          (layout.Range
+            (array-ref l.ranges bss).start
+            (+ l.copy-start copy-size)
+            (if (< (array-ref l.ranges bss).alignment 16)
+              16
+              (array-ref l.ranges bss).alignment))))
+      (when
+        (> (array-ref l.ranges bss).end layout.max-image)
+        (return (Err "dynamic image exceeds layout limit")))
+      (Ok l))))
+
+(define (range-size [l : (& Layout)] [kind : i64]) : i64
+  (- (array-ref l.ranges kind).end (array-ref l.ranges kind).start))
+
+;; The address of a graph symbol in the image, or 0 when it is undefined.
+(define (address-of
+  [g : (& r graph.Graph)]
+  [s : (& Slots)]
+  [l : (& Layout)]
+  [symbol : i64]) : i64
+  (let
+    [copy : i64 (array-ref s.copy symbol)]
+    [sym : (& r graph.LinkSymbol) (& (array-ref g.symbols.slots symbol))]
+    (cond
+      [(>= copy 0) (+ l.copy-start copy)]
+      [(>= sym.section 0)
+        (+ (array-ref g.sections.slots sym.section).offset sym.value)]
+      [(= sym.section graph.absolute) sym.value]
+      [else 0])))
+
+(define (got-address [l : (& Layout)] [slot : i64]) : i64
+  (+ (array-ref l.ranges got).start (* slot 8)))
+
+(define (plt-address [l : (& Layout)] [slot : i64]) : i64
+  (+ (array-ref l.ranges plt).start (* (+ slot 1) 16)))
+
+(define (got-plt-address [l : (& Layout)] [slot : i64]) : i64
+  (+ (array-ref l.ranges got-plt).start (* (+ slot 3) 8)))
+
+(import (vector.vector DynamicRelocation core) as reloc_vec)
+
+(define (set-pc32!
+  [out : (&mut (__tl_dyn-array u8))]
+  [place : i64]
+  [value : i64]) : graph.Status
+  (when
+    (or (< value -2147483648) (> value 2147483647))
+    (return (Err "dynamic image: PC-relative relocation out of range")))
+  (le.set-u32! out place (bit-and value 4294967295))
+  (Ok))
+
+;; Apply one edge of a placed section by its planned form.
+(define (patch!
+  [out : (&mut (__tl_dyn-array u8))]
+  [relative : (&mut reloc_vec.Vec)]
+  [symbolic : (&mut reloc_vec.Vec)]
+  [g : (& r graph.Graph)]
+  [p : (& bind.Plan)]
+  [s : (& Slots)]
+  [l : (& Layout)]
+  [dynsym-index : (& (__tl_dyn-array i64))]
+  [section : (& r graph.LinkSection)]
+  [e : i64]) : graph.Status
+  (let
+    [edge : (& r graph.LinkEdge) (& (array-ref g.edges.slots e))]
+    [target : i64 (array-ref s.canonical edge.symbol)]
+    [form : i64 (bind.edge-form p e)]
+    [place : i64 (+ section.offset edge.offset)]
+    [value : i64 (address-of g s l target)]
+    [width : i64
+      (if (or (= edge.kind 1) (= edge.kind 24))
+        8
+        4)]
+    (unless
+      (and (>= edge.offset 0) (<= edge.offset (- section.size width)))
+      (return (Err "dynamic image: relocation field outside its section")))
+    (cond
+      [(= edge.kind 0) (Ok)]
+      [(= edge.kind 1)
+        (cond
+          [(= form bind.form-relative)
+            (reloc_vec.push-ref!
+              relative
+              (DynamicRelocation place r-relative 0 (+ value edge.addend)))
+            (le.set-u64! out place (+ value edge.addend))
+            (Ok)]
+          [(= form bind.form-symbolic)
+            (reloc_vec.push-ref!
+              symbolic
+              (DynamicRelocation
+                place
+                r-64
+                (array-ref dynsym-index (array-ref s.row target))
+                edge.addend))
+            (le.set-u64! out place 0)
+            (Ok)]
+          [else
+            (le.set-u64! out place (+ value edge.addend))
+            (Ok)])]
+      [(or (= edge.kind 2) (= edge.kind 4))
+        (set-pc32!
+          out
+          place
+          (-
+            (+
+              (if (= form bind.form-plt)
+                (plt-address l (array-ref s.plt target))
+                value)
+              edge.addend)
+            place))]
+      [(= edge.kind 24)
+        (le.set-u64! out place (- (+ value edge.addend) place))
+        (Ok)]
+      [(got-kind? edge.kind)
+        (set-pc32!
+          out
+          place
+          (- (+ (got-address l (array-ref s.got target)) edge.addend) place))]
+      [(= edge.kind 26)
+        (set-pc32!
+          out
+          place
+          (-
+            (+
+              (if (> (range-size l got-plt) 0)
+                (array-ref l.ranges got-plt).start
+                (array-ref l.ranges got).start)
+              edge.addend)
+            place))]
+      [(or (= edge.kind 10) (= edge.kind 11))
+        (le.set-u32! out place (bit-and (+ value edge.addend) 4294967295))
+        (Ok)]
+      [else
+        (Err
+          (cat.str-cat
+            "dynamic image: relocation type "
+            (string.int->string edge.kind)
+            " in "
+            (string.copy (& section.name))
+            " is not supported"))])))
+
+(define (phdr!
+  [out : (&mut (__tl_dyn-array u8))]
+  [i : i64]
+  [s : (& ImageSegment)]) : unit
+  (let
+    [at : i64 (+ 64 (* 56 i))]
+    (le.set-u32! out at (loader.segment-type s.segment))
+    (le.set-u32! out (+ at 4) (loader.segment-flags s.segment))
+    (le.set-u64! out (+ at 8) s.offset)
+    (le.set-u64! out (+ at 16) s.address)
+    (le.set-u64! out (+ at 24) s.address)
+    (le.set-u64! out (+ at 32) s.file-size)
+    (le.set-u64! out (+ at 40) s.memory-size)
+    (le.set-u64! out (+ at 48) s.alignment)))
+
+;; The loader plan's program headers over the layout: its four PT_LOADs are
+;; the headers and tables, text, read-only data and the writable segment.
+;; The four PT_LOADs: headers and tables, text, read-only data and the
+;; writable segment.
+(define (load-range [l : (& Layout)] [k : i64]) : layout.Range
+  (match k
+    [0 (layout.Range 0 (array-ref l.ranges rela-plt).end page)]
+    [1
+      (layout.Range
+        (array-ref l.ranges plt).start
+        (array-ref l.ranges text).end
+        page)]
+    [2
+      (layout.Range
+        (array-ref l.ranges rodata).start
+        (array-ref l.ranges rodata).end
+        page)]
+    [_
+      (layout.Range
+        (array-ref l.ranges dynamic-section).start
+        (array-ref l.ranges bss).end
+        page)]))
+
+;; A PT_LOAD with nothing in it (no read-only data, say) is left out, as
+;; GNU ld does.
+(define (segments-of [plan : (& loader.LoaderPlan)] [l : (& Layout)]) : (__tl_dyn-array
+    ImageSegment)
+  (let
+    [all : (__tl_dyn-array ImageSegment) (planned-segments plan l)]
+    [kept : i64 0]
+    (for [i (iterator.range 0 (array-length all))]
+      (unless (empty-load? (& (array-ref all i))) (+= kept 1)))
+    (let
+      [out : (__tl_dyn-array ImageSegment) (__tl_make-array ImageSegment kept)]
+      [at : i64 0]
+      (for [i (iterator.range 0 (array-length all))]
+        (unless
+          (empty-load? (& (array-ref all i)))
+          (set! (array-ref out at) (array-ref all i))
+          (+= at 1)))
+      out)))
+
+(define (empty-load? [s : (& ImageSegment)]) : bool
+  (and (= (loader.segment-type s.segment) loader.pt-load) (= s.memory-size 0)))
+
+(define (planned-segments [plan : (& loader.LoaderPlan)] [l : (& Layout)]) : (__tl_dyn-array
+    ImageSegment)
+  (let
+    [n : i64 (array-length plan.segments)]
+    [out : (__tl_dyn-array ImageSegment) (__tl_make-array ImageSegment n)]
+    [loads : i64 0]
+    [headers : i64 n]
+    (for [k (iterator.range 0 4)]
+      (let
+        [r : layout.Range (load-range l k)]
+        (when (= r.end r.start) (-= headers 1))))
+    (for [i (iterator.range 0 n)]
+      (let
+        [segment : i64 (array-ref plan.segments i)]
+        [kind : i64 (loader.segment-type segment)]
+        [r : layout.Range
+          (cond
+            [(= kind loader.pt-phdr) (layout.Range 64 (+ 64 (* 56 headers)) 8)]
+            [(= kind loader.pt-interp) (array-ref l.ranges interp)]
+            [(= kind loader.pt-dynamic) (array-ref l.ranges dynamic-section)]
+            [(= kind loader.pt-gnu-relro)
+              (layout.Range
+                (array-ref l.ranges dynamic-section).start
+                l.relro-end
+                1)]
+            [(= kind loader.pt-load) (load-range l loads)]
+            [else (layout.Range 0 0 16)])]
+        [memory : i64 (- r.end r.start)]
+        [file : i64
+          (cond
+            [(= kind loader.pt-gnu-stack) 0]
+            [(and (= kind loader.pt-load) (= loads 3)) (- l.file-end r.start)]
+            [else memory])]
+        (set!
+          (array-ref out i)
+          (ImageSegment
+            segment
+            r.start
+            r.start
+            file
+            memory
+            (if (= kind loader.pt-load)
+              page
+              (if (> r.alignment 0)
+                r.alignment
+                1))))
+        (when (= kind loader.pt-load) (+= loads 1))))
+    out))
+
+(define (copy-bytes!
+  [out : (&mut (__tl_dyn-array u8))]
+  [at : i64]
+  [bytes : (& (__tl_dyn-array u8))]) : unit
+  (for [i (iterator.range 0 (array-length bytes))]
+    (set! (array-ref out (+ at i)) (array-ref bytes i))))
+
+(define (rela-bytes [rows : (& r reloc_vec.Vec)]) : (__tl_dyn-array u8)
+  (let
+    [out : (__tl_dyn-array u8) (__tl_make-array u8 (* rows.len 24))]
+    (for [i (iterator.range 0 rows.len)]
+      (let
+        [r : (& r DynamicRelocation) (& (array-ref rows.slots i))]
+        (le.set-u64! (&mut out) (* i 24) r.offset)
+        (le.set-u64!
+          (&mut out)
+          (+ (* i 24) 8)
+          (bit-or (shl r.symbol 32) r.kind))
+        (le.set-u64! (&mut out) (+ (* i 24) 16) r.addend)))
+    out))
+
+(define (rows-array [rows : (& r reloc_vec.Vec)]) : (__tl_dyn-array
+    DynamicRelocation)
+  (let
+    [out : (__tl_dyn-array DynamicRelocation)
+      (__tl_make-array DynamicRelocation rows.len)]
+    (for [i (iterator.range 0 rows.len)]
+      (set! (array-ref out i) (array-ref rows.slots i)))
+    out))
+
+;; PLT0 pushes .got.plt[1] and jumps through .got.plt[2]; entry `i` jumps
+;; through its .got.plt slot, which before binding holds the `push`.
+(define (plt-bytes [l : (& Layout)] [count : i64]) : (__tl_dyn-array u8)
+  (let
+    [base : i64 (array-ref l.ranges plt).start]
+    [table : i64 (array-ref l.ranges got-plt).start]
+    [out : (__tl_dyn-array u8) (__tl_make-array u8 (* (+ count 1) 16))]
+    (set! (array-ref out 0) (cast 255 : u8))
+    (set! (array-ref out 1) (cast 53 : u8))
+    (le.set-u32! (&mut out) 2 (- (+ table 8) (+ base 6)))
+    (set! (array-ref out 6) (cast 255 : u8))
+    (set! (array-ref out 7) (cast 37 : u8))
+    (le.set-u32! (&mut out) 8 (- (+ table 16) (+ base 12)))
+    (le.set-u32! (&mut out) 12 4202255)
+    (for [i (iterator.range 0 count)]
+      (let
+        [at : i64 (* (+ i 1) 16)]
+        (set! (array-ref out at) (cast 255 : u8))
+        (set! (array-ref out (+ at 1)) (cast 37 : u8))
+        (le.set-u32!
+          (&mut out)
+          (+ at 2)
+          (- (got-plt-address l i) (+ base (+ at 6))))
+        (set! (array-ref out (+ at 6)) (cast 104 : u8))
+        (le.set-u32! (&mut out) (+ at 7) i)
+        (set! (array-ref out (+ at 11)) (cast 233 : u8))
+        (le.set-u32!
+          (&mut out)
+          (+ at 12)
+          (bit-and (- base (+ base (+ at 16))) 4294967295))))
+    out))
+
+(defenum EntryResult
+  (Ok i64)
+  (Err String))
+
+(define (entry-of [g : (& r graph.Graph)] [executable : bool] [name : (& str)]) : EntryResult
+  (when
+    (and (not executable) (= (string.string-length name) 0))
+    (return (Ok 0)))
+  (let
+    [symbol : i64 (graph.global g name)]
+    (when
+      (< symbol 0)
+      (return
+        (Err (cat.str-cat "dynamic image: missing entry " (string.copy name)))))
+    (let
+      [s : (& r graph.LinkSymbol) (& (array-ref g.symbols.slots symbol))]
+      (unless
+        (and
+          (>= s.section 0)
+          (= (array-ref g.sections.slots s.section).class input.code))
+        (return (Err "dynamic image: entry outside executable code")))
+      (Ok (+ (array-ref g.sections.slots s.section).offset s.value)))))
+
+(define (dynamic-row
+  [rows : (&mut (__tl_dyn-array dynamic.DynamicEntry))]
+  [count : (&mut i64)]
+  [tag : i64]
+  [value : i64]) : unit
+  (set!
+    (array-ref rows (deref count))
+    (dynamic.DynamicEntry tag (cast value : u64)))
+  (set! (deref count) (+ (deref count) 1)))
+
+(define (output-of [output : (& bind.Output)]) : bind.Output
+  (match output
+    [(bind.Pie) (bind.Pie)]
+    [(bind.DynamicExec) (bind.DynamicExec)]
+    [(bind.Dso) (bind.Dso)]))
+
+;; Root every input section (no section GC) and mark.
+(define (select-all! [g : (&mut r graph.Graph)]) : graph.Status
+  (for [i (iterator.range 0 g.sections.len)]
+    (let
+      [class : i64 (array-ref g.sections.slots i).class]
+      (when
+        (and (> class 0) (< class input.backtrace-map))
+        (graph.root! g i (gc.RetainAll)))))
+  (graph.mark! g))
+
+(define (reject-tables [g : (& r graph.Graph)]) : graph.Status
+  (for [i (iterator.range 0 g.sections.len)]
+    (let
+      [s : (& r graph.LinkSection) (& (array-ref g.sections.slots i))]
+      (when
+        (and
+          (graph.section-live? g s)
+          (or
+            (= s.class input.abort-rows)
+            (= s.class input.tbss)
+            (= s.class input.backtrace-map)
+            (= s.class input.backtrace-strings)
+            (= s.class input.unwind-index)))
+        (return
+          (Err
+            (cat.str-cat
+              "dynamic image: "
+              (string.copy (& s.name))
+              " (TLS or a TypeLisp static table) is not supported in a dynamic image"))))))
+  (Ok))
+
+(define (codec-error [check : (& dynamic.DynamicCheck)]) : String
+  (cat.str-cat
+    "dynamic image: table encoding failed at "
+    (string.copy (& check.error.field))))
+
+;; Link the graph's objects, already added and resolved, against the
+;; selection's DSOs into a PIE or DSO image.
+(define (link!
+  [g : (&mut r graph.Graph)]
+  [policy : (& r bind.Policy)]
+  [providers : (& r (Slice bind.Provider))]
+  [selection : (& r select.DsoSelection)]
+  [plan : (& loader.LoaderPlan)]
+  [entry-name : (& str)]) : ImageResult
+  (unless
+    plan.dynamic
+    (return
+      (fail "the loader plan is static; a static image has no dynamic tables")))
+  (let
+    [executable : bool
+      (match (& plan.output)
+        [(bind.Pie) true]
+        [(bind.Dso) false]
+        [(bind.DynamicExec)
+          (return (fail "dynamic ET_EXEC images are not written"))])]
+    (unless
+      (match (& policy.output)
+        [(bind.Pie) executable]
+        [(bind.Dso) (not executable)]
+        [_ false])
+      (return (fail "binding policy and loader plan disagree on the output")))
+    (match (select-all! g)
+      [(Ok) unit]
+      [(Err why) (return (Err why))])
+    (match (reject-tables g)
+      [(Ok) unit]
+      [(Err why) (return (Err why))])
+    (match (bind.plan g policy providers true)
+      [(Ok p)
+        (match (write! g (& p) providers selection plan executable entry-name)
+          [(Ok written) (validated written plan)]
+          [(Err why) (Err why)])]
+      [(Err why) (Err why)])))
+
+;; The written bytes pass #7447's independent validator under the policy the
+;; loader plan states, or the image is not returned.
+(define (validated [written : DynamicImage] [plan : (& loader.LoaderPlan)]) : ImageResult
+  (let
+    [needed : (__tl_dyn-array String)
+      (__tl_make-array String (array-length written.needed))]
+    (for [k (iterator.range 0 (array-length needed))]
+      (set! (array-ref needed k) (string.copy (& (array-ref written.needed k)))))
+    (let
+      [report : validate.Report
+        (validate.validate
+          (& written.bytes)
+          (&
+            (validate.Policy
+              (match (& written.output)
+                [(bind.Dso) (validate.Shared)]
+                [_ (validate.Pie)])
+              (string.copy (& plan.interpreter))
+              needed
+              (if (= (string.string-length (& plan.runpath)) 0)
+                (validate.NoRunpath)
+                (validate.ExactRunpath (string.copy (& plan.runpath))))
+              plan.relro
+              (or
+                (!= (bit-and plan.flags dynamic.df-bind-now) (cast 0 : u64))
+                (!= (bit-and plan.flags-1 dynamic.df-1-now) (cast 0 : u64))))))]
+      (if (= report.count 0)
+        (Ok written)
+        (let
+          [d : validate.Diagnostic (array-ref report.items 0)]
+          (fail
+            (cat.str-cat
+              "validator rejected the image: "
+              (validate.reason-name (& d.reason))
+              " at "
+              (string.int->string d.index)
+              " (value "
+              (string.int->string d.value)
+              ")")))))))
+
+(define (write!
+  [g : (&mut r graph.Graph)]
+  [p : (& r bind.Plan)]
+  [providers : (& r (Slice bind.Provider))]
+  [selection : (& r select.DsoSelection)]
+  [plan : (& loader.LoaderPlan)]
+  [executable : bool]
+  [entry-name : (& str)]) : ImageResult
+  (let
+    [s : Slots (plan-slots g p providers)]
+    [rows : (__tl_dyn-array Row) (rows-of g p providers)]
+    [needs : Needs (plan-needs! (&mut rows) selection)]
+    [needed : i64 selection.needed.len]
+    [count : i64 (array-length rows)]
+    [undefined : i64 1]
+    (while (and (< undefined count) (not (array-ref rows undefined).defined))
+      (+= undefined 1))
+    (for [i (iterator.range undefined count)]
+      (unless
+        (array-ref rows i).defined
+        (return
+          (fail
+            "binding plan orders an undefined .dynsym row after a definition"))))
+    ;; .dynstr: soname and runpath first, so the loader table's offsets hold,
+    ;; then DT_NEEDED names, symbol names and version names.
+    (let
+      [strings : (__tl_dyn-array String)
+        (__tl_make-array String (+ (+ (+ 2 needed) count) needs.count))]
+      [check : dynamic.DynamicCheck
+        (dynamic.new-check (& (dynamic.default-limits)))]
+      (set! (array-ref strings 0) (string.copy (& plan.soname)))
+      (set! (array-ref strings 1) (string.copy (& plan.runpath)))
+      (for [k (iterator.range 0 needed)]
+        (set!
+          (array-ref strings (+ 2 k))
+          (string.copy (& (array-ref selection.needed.slots k).name))))
+      (for [i (iterator.range 0 count)]
+        (set!
+          (array-ref strings (+ (+ 2 needed) i))
+          (string.copy (& (array-ref rows i).name))))
+      (for [k (iterator.range 0 needed)]
+        (let
+          [vs : (& r select.NeededProvider)
+            (& (array-ref selection.needed.slots k))]
+          (for [v (iterator.range 0 vs.versions.len)]
+            (let
+              [index : i64 (array-ref (array-ref needs.index k) v)]
+              (when
+                (> index 0)
+                (set!
+                  (array-ref strings (+ (+ (+ 2 needed) count) (- index 2)))
+                  (string.copy (& (array-ref vs.versions.slots v).name))))))))
+      (let
+        [table : dynamic.Dynstr
+          (dynamic.encode-dynstr (& strings) (&mut check))]
+        [loader-table : loader.LoaderTable
+          (loader.loader-table plan (&mut check))]
+        (unless check.ok (return (Err (codec-error (& check)))))
+        (unless
+          (and
+            (=
+              (array-ref table.names 0).offset
+              (array-ref loader-table.strings.names 0).offset)
+            (=
+              (array-ref table.names 1).offset
+              (array-ref loader-table.strings.names 1).offset))
+          (return (fail "loader strings moved in .dynstr")))
+        (write-tables!
+          g
+          p
+          (& s)
+          (& rows)
+          (& needs)
+          (& table)
+          (& loader-table)
+          selection
+          plan
+          executable
+          entry-name
+          undefined)))))
+
+(define (write-tables!
+  [g : (&mut r graph.Graph)]
+  [p : (& r bind.Plan)]
+  [s : (& Slots)]
+  [rows : (& r (__tl_dyn-array Row))]
+  [needs : (& r Needs)]
+  [table : (& dynamic.Dynstr)]
+  [loader-table : (& loader.LoaderTable)]
+  [selection : (& r select.DsoSelection)]
+  [plan : (& loader.LoaderPlan)]
+  [executable : bool]
+  [entry-name : (& str)]
+  [undefined : i64]) : ImageResult
+  (let
+    [needed : i64 selection.needed.len]
+    [count : i64 (array-length rows)]
+    [check : dynamic.DynamicCheck
+      (dynamic.new-check (& (dynamic.default-limits)))]
+    [spans : (__tl_dyn-array elf.ElfSpan) (__tl_make-array elf.ElfSpan count)]
+    (for [i (iterator.range 0 count)]
+      (set! (array-ref spans i) (array-ref table.names (+ (+ 2 needed) i))))
+    ;; .gnu.hash orders the definitions by bucket; every later table uses the
+    ;; hashed row order.
+    (let
+      [hashed : i64 (- count undefined)]
+      [buckets : i64
+        (if (< hashed 4)
+          1
+          (/ hashed 4))]
+      [bloom : i64 1]
+      (while (< (* bloom 8) hashed)
+        (set! bloom (* bloom 2)))
+      (let
+        [order : (__tl_dyn-array i64)
+          (dynamic.gnu-hash-order
+            (& table.bytes)
+            (& spans)
+            undefined
+            buckets
+            (&mut check))]
+        [sorted : (__tl_dyn-array elf.ElfSpan)
+          (__tl_make-array elf.ElfSpan count)]
+        [index : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+        (unless check.ok (return (Err (codec-error (& check)))))
+        (for [i (iterator.range 0 count)]
+          (set! (array-ref sorted i) (array-ref spans (array-ref order i)))
+          (set! (array-ref index (array-ref order i)) i))
+        (let
+          [hash : (__tl_dyn-array u8)
+            (dynamic.encode-gnu-hash
+              (& table.bytes)
+              (& sorted)
+              (& (dynamic.GnuHashParams buckets undefined bloom 6))
+              (&mut check))]
+          [version-names : (__tl_dyn-array i64)
+            (__tl_make-array i64 needs.count)]
+          [files : (__tl_dyn-array i64) (__tl_make-array i64 needed)]
+          [versym : (__tl_dyn-array u16) (__tl_make-array u16 count)]
+          (unless check.ok (return (Err (codec-error (& check)))))
+          (for [i (iterator.range 0 needs.count)]
+            (set!
+              (array-ref version-names i)
+              (array-ref table.names (+ (+ (+ 2 needed) count) i)).offset))
+          (for [k (iterator.range 0 needed)]
+            (set! (array-ref files k) (array-ref table.names (+ 2 k)).offset))
+          (for [i (iterator.range 0 count)]
+            (set!
+              (array-ref versym i)
+              (cast (array-ref rows (array-ref order i)).version : u16)))
+          (set! (array-ref versym 0) (cast 0 : u16))
+          (let
+            [vneed : versions.VersionSection
+              (version-needs needs (& files) (& version-names))]
+            [verneed-count : i64 vneed.records.len]
+            [version-bytes : versions.VersionBytes
+              (if (> needs.count 0)
+                (match (versions.encode
+                  (&
+                    (versions.Versions
+                      versym
+                      (versions.VersionSection
+                        (__tl_make-array u8 0)
+                        (record_vec.new))
+                      vneed))
+                  (& table.bytes)
+                  false
+                  (versions.default-limits))
+                  [(Ok bytes) bytes]
+                  [(Err why)
+                    (return
+                      (fail
+                        (cat.str-cat
+                          "version encoding failed at "
+                          (string.copy (& why.field)))))])
+                (versions.VersionBytes
+                  (__tl_make-array u8 0)
+                  (__tl_make-array u8 0)
+                  (__tl_make-array u8 0)))]
+            (emit!
+              g
+              p
+              s
+              rows
+              table
+              loader-table
+              selection
+              plan
+              executable
+              entry-name
+              undefined
+              (& index)
+              (& hash)
+              (& version-bytes)
+              verneed-count)))))))
+
+(define (emit!
+  [g : (&mut r graph.Graph)]
+  [p : (& r bind.Plan)]
+  [s : (& Slots)]
+  [rows : (& r (__tl_dyn-array Row))]
+  [table : (& dynamic.Dynstr)]
+  [loader-table : (& loader.LoaderTable)]
+  [selection : (& r select.DsoSelection)]
+  [plan : (& loader.LoaderPlan)]
+  [executable : bool]
+  [entry-name : (& str)]
+  [undefined : i64]
+  [index : (& (__tl_dyn-array i64))]
+  [hash : (& (__tl_dyn-array u8))]
+  [version-bytes : (& versions.VersionBytes)]
+  [verneed-count : i64]) : ImageResult
+  (let
+    [needed : i64 selection.needed.len]
+    [count : i64 (array-length rows)]
+    [nplt : i64 s.plt-symbols.len]
+    [relocations : i64 (+ (+ s.relative s.symbolic) (copy-relocations p))]
+    ;; DT_NEEDED rows, the loader's rows, the table tags and the three
+    ;; constructor arrays with their sizes, then DT_NULL.
+    [dynamic-rows : i64 (+ (+ needed (array-length loader-table.entries)) 24)]
+    [sizes : (Array i64 16) (make-array i64 16)]
+    (set!
+      (array-ref sizes interp)
+      (if executable
+        (+ (string.string-length (& plan.interpreter)) 1)
+        0))
+    (set! (array-ref sizes gnu-hash) (array-length hash))
+    (set! (array-ref sizes dynsym) (* count 24))
+    (set! (array-ref sizes dynstr) (array-length table.bytes))
+    (set! (array-ref sizes versym) (array-length version-bytes.symbols))
+    (set! (array-ref sizes verneed) (array-length version-bytes.needs))
+    (set! (array-ref sizes rela-dyn) (* relocations 24))
+    (set! (array-ref sizes rela-plt) (* nplt 24))
+    (set!
+      (array-ref sizes plt)
+      (if (> nplt 0)
+        (* (+ nplt 1) 16)
+        0))
+    (set! (array-ref sizes dynamic-section) (* (+ dynamic-rows 1) 16))
+    (set! (array-ref sizes got) (* s.got-symbols.len 8))
+    (set!
+      (array-ref sizes got-plt)
+      (if (> nplt 0)
+        (* (+ nplt 3) 8)
+        0))
+    (let
+      [l : Layout
+        (match (place!
+          g
+          (& sizes)
+          (array-length plan.segments)
+          plan.relro
+          s.copy-size)
+          [(Ok l) l]
+          [(Err why) (return (fail why))])]
+      [entry : i64
+        (match (entry-of g executable entry-name)
+          [(Ok at) at]
+          [(Err why) (return (Err why))])]
+      [present : (__tl_dyn-array i64) (__tl_make-array i64 section-kinds)]
+      [shown : i64 1]
+      (for [kind (iterator.range 0 section-kinds)]
+        (when
+          (> (range-size (& l) kind) 0)
+          (set! (array-ref present kind) shown)
+          (+= shown 1)))
+      (let
+        [dynsym-index : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+        [symbols : (__tl_dyn-array dynamic.DynamicSymbol)
+          (__tl_make-array dynamic.DynamicSymbol count)]
+        [image-symbols : (__tl_dyn-array ImageSymbol)
+          (__tl_make-array ImageSymbol count)]
+        (for [i (iterator.range 0 count)]
+          (set! (array-ref dynsym-index i) (array-ref index i)))
+        (for [i (iterator.range 1 count)]
+          (let
+            [row : (& r Row) (& (array-ref rows i))]
+            [symbol : i64
+              (if (>= row.symbol 0)
+                row.symbol
+                row.copy-of)]
+            [sym : (& r graph.LinkSymbol)
+              (& (array-ref g.symbols.slots symbol))]
+            [copied : bool (>= (array-ref s.copy symbol) 0)]
+            [section : i64
+              (cond
+                [(not row.defined) 0]
+                [copied (array-ref present bss)]
+                [(= sym.section graph.absolute) 65521]
+                [else
+                  (let
+                    [class : i64 (array-ref g.sections.slots sym.section).class]
+                    (array-ref
+                      present
+                      (cond
+                        [(= class input.code) text]
+                        [(= class input.rodata) rodata]
+                        [(= class input.data) data]
+                        [else bss])))])]
+            [value : i64
+              (cond
+                [row.defined (address-of g s (& l) symbol)]
+                [(and
+                    (bind.canonical-plt? p symbol)
+                    (>= (array-ref s.plt symbol) 0))
+                  (plt-address (& l) (array-ref s.plt symbol))]
+                [else 0])]
+            [entry : dynamic.DynamicSymbol
+              (dynamic.DynamicSymbol
+                (array-ref table.names (+ (+ 2 needed) i)).offset
+                row.info
+                row.other
+                section
+                (cast value : u64)
+                (cast row.size : u64))]
+            (set! (array-ref symbols (array-ref index i)) entry)
+            (set!
+              (array-ref image-symbols (array-ref index i))
+              (ImageSymbol (string.copy (& row.name)) entry row.version))))
+        (set!
+          (array-ref symbols 0)
+          (dynamic.DynamicSymbol 0 0 0 0 (cast 0 : u64) (cast 0 : u64)))
+        (set!
+          (array-ref image-symbols 0)
+          (ImageSymbol
+            ""
+            (dynamic.DynamicSymbol 0 0 0 0 (cast 0 : u64) (cast 0 : u64))
+            0))
+        (let
+          [check : dynamic.DynamicCheck
+            (dynamic.new-check (& (dynamic.default-limits)))]
+          [dynsym-bytes : (__tl_dyn-array u8)
+            (dynamic.encode-dynsym (& symbols) (&mut check))]
+          (unless check.ok (return (Err (codec-error (& check)))))
+          (finish!
+            g
+            p
+            s
+            (& l)
+            (& dynsym-index)
+            (& dynsym-bytes)
+            image-symbols
+            table
+            loader-table
+            selection
+            plan
+            executable
+            entry
+            hash
+            version-bytes
+            verneed-count
+            (& present)
+            undefined))))))
+
+(define (by-symbol [s : (& Slots)] [symbol : i64]) : i64
+  (array-ref s.row symbol))
+
+(define (finish!
+  [g : (&mut r graph.Graph)]
+  [p : (& r bind.Plan)]
+  [s : (& Slots)]
+  [l : (& Layout)]
+  [dynsym-index : (& (__tl_dyn-array i64))]
+  [dynsym-bytes : (& (__tl_dyn-array u8))]
+  [image-symbols : (__tl_dyn-array ImageSymbol)]
+  [table : (& dynamic.Dynstr)]
+  [loader-table : (& loader.LoaderTable)]
+  [selection : (& r select.DsoSelection)]
+  [plan : (& loader.LoaderPlan)]
+  [executable : bool]
+  [entry : i64]
+  [hash : (& (__tl_dyn-array u8))]
+  [version-bytes : (& versions.VersionBytes)]
+  [verneed-count : i64]
+  [present : (& (__tl_dyn-array i64))]
+  [undefined : i64]) : ImageResult
+  (let
+    [needed : i64 selection.needed.len]
+    [names-table : buf.ByteBufBuilder (buf.byte-buf-builder-new)]
+    [headers : buf.ByteBufBuilder (buf.byte-buf-builder-new)]
+    [sections : (__tl_dyn-array ImageSection)
+      (__tl_make-array ImageSection section-kinds)]
+    [shown : i64 0]
+    (buf.byte-buf-builder-push (&mut names-table) (cast 0 : u8))
+    (for [kind (iterator.range 0 section-kinds)]
+      (when
+        (> (array-ref present kind) 0)
+        (let
+          [r : layout.Range (array-ref l.ranges kind)]
+          [link : i64
+            (cond
+              [(or
+                  (= kind gnu-hash)
+                  (= kind versym)
+                  (= kind rela-dyn)
+                  (= kind rela-plt))
+                (array-ref present dynsym)]
+              [(or (= kind dynsym) (= kind verneed) (= kind dynamic-section))
+                (array-ref present dynstr)]
+              [else 0])]
+          [info : i64
+            (cond
+              [(= kind dynsym) undefined]
+              [(= kind verneed) verneed-count]
+              [(= kind rela-plt) (array-ref present got-plt)]
+              [else 0])]
+          (set!
+            (array-ref sections shown)
+            (ImageSection
+              (section-name kind)
+              (section-type kind)
+              (section-flags kind)
+              r.start
+              r.start
+              (- r.end r.start)
+              link
+              info
+              (if (> r.alignment 0)
+                r.alignment
+                1)
+              (entry-size kind)))
+          (+= shown 1))))
+    (let
+      [shstrtab : i64 (+ shown 1)]
+      [name-offsets : (__tl_dyn-array i64) (__tl_make-array i64 (+ shown 1))]
+      (for [i (iterator.range 0 shown)]
+        (set! (array-ref name-offsets i) names-table.len)
+        (object_elf.compiler-object-elf-push-shstrtab-name!
+          (&mut names-table)
+          (& (array-ref sections i).name)))
+      (set! (array-ref name-offsets shown) names-table.len)
+      (object_elf.compiler-object-elf-push-shstrtab-name!
+        (&mut names-table)
+        ".shstrtab")
+      (let
+        [names-at : i64 l.file-end]
+        [sh-at : i64 (align (+ l.file-end names-table.len) 8)]
+        [total : i64 (+ sh-at (* (+ shown 2) 64))]
+        [out : (__tl_dyn-array u8) (__tl_make-array u8 total)]
+        [relocations : reloc_vec.Vec (reloc_vec.new)]
+        [symbolic : reloc_vec.Vec (reloc_vec.new)]
+        [plt-rows : reloc_vec.Vec (reloc_vec.new)]
+        [segments : (__tl_dyn-array ImageSegment) (segments-of plan l)]
+        (when
+          (> total layout.max-image)
+          (return (fail "dynamic image exceeds layout limit")))
+        ;; ELF header: ELFCLASS64, little endian, ET_DYN for x86-64.
+        (le.set-u32! (&mut out) 0 1179403647)
+        (set! (array-ref out 4) (cast 2 : u8))
+        (set! (array-ref out 5) (cast 1 : u8))
+        (set! (array-ref out 6) (cast 1 : u8))
+        (le.set-u16! (&mut out) 16 3)
+        (le.set-u16! (&mut out) 18 62)
+        (le.set-u32! (&mut out) 20 1)
+        (le.set-u64! (&mut out) 24 entry)
+        (le.set-u64! (&mut out) 32 64)
+        (le.set-u64! (&mut out) 40 sh-at)
+        (le.set-u16! (&mut out) 52 64)
+        (le.set-u16! (&mut out) 54 56)
+        (le.set-u16! (&mut out) 56 (array-length segments))
+        (le.set-u16! (&mut out) 58 64)
+        (le.set-u16! (&mut out) 60 (+ shown 2))
+        (le.set-u16! (&mut out) 62 shstrtab)
+        (for [i (iterator.range 0 (array-length segments))]
+          (phdr! (&mut out) i (& (array-ref segments i))))
+        (when
+          executable
+          (for [i
+            (iterator.range 0 (string.string-length (& plan.interpreter)))]
+            (set!
+              (array-ref out (+ (array-ref l.ranges interp).start i))
+              (cast (string.char-at (& plan.interpreter) i) : u8))))
+        (copy-bytes! (&mut out) (array-ref l.ranges gnu-hash).start hash)
+        (copy-bytes! (&mut out) (array-ref l.ranges dynsym).start dynsym-bytes)
+        (copy-bytes!
+          (&mut out)
+          (array-ref l.ranges dynstr).start
+          (& table.bytes))
+        (copy-bytes!
+          (&mut out)
+          (array-ref l.ranges versym).start
+          (& version-bytes.symbols))
+        (copy-bytes!
+          (&mut out)
+          (array-ref l.ranges verneed).start
+          (& version-bytes.needs))
+        ;; Input sections and their edges.
+        (for [i (iterator.range 0 g.sections.len)]
+          (let
+            [section : (& r graph.LinkSection)
+              (& (array-ref g.sections.slots i))]
+            (when
+              (and
+                (graph.section-live? g section)
+                (patched-class? section.class))
+              (when
+                (> (array-length section.bytes) 0)
+                (for [j (iterator.range 0 section.size)]
+                  (set!
+                    (array-ref out (+ section.offset j))
+                    (array-ref section.bytes j))))
+              (let
+                [e : i64 section.first-edge]
+                (while (>= e 0)
+                  (match (patch!
+                    (&mut out)
+                    (&mut relocations)
+                    (&mut symbolic)
+                    g
+                    p
+                    s
+                    l
+                    dynsym-index
+                    section
+                    e)
+                    [(Ok) unit]
+                    [(Err why) (return (Err why))])
+                  (set! e (array-ref g.edges.slots e).next))))))
+        ;; GOT slots: GLOB_DAT for dynamic symbols, RELATIVE for local ones and
+        ;; the value itself for absolute ones.
+        (for [i (iterator.range 0 s.got-symbols.len)]
+          (let
+            [target : i64 (array-ref s.got-symbols.slots i)]
+            [at : i64 (got-address l i)]
+            [value : i64 (address-of g s l target)]
+            (cond
+              [(bind.dynsym? p target)
+                (reloc_vec.push-ref!
+                  (&mut symbolic)
+                  (DynamicRelocation
+                    at
+                    r-glob-dat
+                    (array-ref dynsym-index (by-symbol s target))
+                    0))]
+              [(= (array-ref g.symbols.slots target).section graph.absolute)
+                (le.set-u64! (&mut out) at value)]
+              [else
+                (le.set-u64! (&mut out) at value)
+                (reloc_vec.push-ref!
+                  (&mut relocations)
+                  (DynamicRelocation at r-relative 0 value))])))
+        ;; Copy relocations.
+        (for [i (iterator.range 0 (array-length p.dynsym))]
+          (let
+            [symbol : i64 (array-ref p.dynsym i)]
+            (when
+              (and (bind.copied? p symbol) (bind.copy-names-symbol? p symbol))
+              (reloc_vec.push-ref!
+                (&mut symbolic)
+                (DynamicRelocation
+                  (address-of g s l symbol)
+                  r-copy
+                  (array-ref dynsym-index (+ i 1))
+                  0)))))
+        (for [i (iterator.range 0 p.aliases.len)]
+          (let
+            [a : (& r bind.CopyAlias) (& (array-ref p.aliases.slots i))]
+            (when
+              a.relocated
+              (reloc_vec.push-ref!
+                (&mut symbolic)
+                (DynamicRelocation
+                  (address-of g s l a.symbol)
+                  r-copy
+                  (array-ref dynsym-index (+ (+ (array-length p.dynsym) i) 1))
+                  0)))))
+        ;; PLT, .got.plt and JUMP_SLOT rows.
+        (when
+          (> s.plt-symbols.len 0)
+          (copy-bytes!
+            (&mut out)
+            (array-ref l.ranges plt).start
+            (& (plt-bytes l s.plt-symbols.len)))
+          (le.set-u64!
+            (&mut out)
+            (array-ref l.ranges got-plt).start
+            (array-ref l.ranges dynamic-section).start)
+          (for [i (iterator.range 0 s.plt-symbols.len)]
+            (le.set-u64!
+              (&mut out)
+              (got-plt-address l i)
+              (+ (plt-address l i) 6))
+            (reloc_vec.push-ref!
+              (&mut plt-rows)
+              (DynamicRelocation
+                (got-plt-address l i)
+                r-jump-slot
+                (array-ref
+                  dynsym-index
+                  (by-symbol s (array-ref s.plt-symbols.slots i)))
+                0))))
+        (for [i (iterator.range 0 symbolic.len)]
+          (reloc_vec.push-ref! (&mut relocations) (array-ref symbolic.slots i)))
+        (copy-bytes!
+          (&mut out)
+          (array-ref l.ranges rela-dyn).start
+          (& (rela-bytes (& relocations))))
+        (copy-bytes!
+          (&mut out)
+          (array-ref l.ranges rela-plt).start
+          (& (rela-bytes (& plt-rows))))
+        ;; .dynamic: DT_NEEDED, the loader rows, then the tables.
+        (let
+          [limit : i64 (- (/ (range-size l dynamic-section) 16) 1)]
+          [rows : (__tl_dyn-array dynamic.DynamicEntry)
+            (__tl_make-array dynamic.DynamicEntry limit)]
+          [n : i64 0]
+          [check : dynamic.DynamicCheck
+            (dynamic.new-check (& (dynamic.default-limits)))]
+          (for [k (iterator.range 0 needed)]
+            (dynamic-row
+              (&mut rows)
+              (&mut n)
+              dynamic.dt-needed
+              (array-ref table.names (+ 2 k)).offset))
+          (for [i (iterator.range 0 (array-length loader-table.entries))]
+            (set! (array-ref rows n) (array-ref loader-table.entries i))
+            (+= n 1))
+          (for [kind (iterator.range 0 3)]
+            (let
+              [r : layout.Range (array-ref l.arrays kind)]
+              (when
+                (and (> r.end r.start) (or executable (> kind 0)))
+                (dynamic-row
+                  (&mut rows)
+                  (&mut n)
+                  (match kind
+                    [0 dynamic.dt-preinit-array]
+                    [1 dynamic.dt-init-array]
+                    [_ dynamic.dt-fini-array])
+                  r.start)
+                (dynamic-row
+                  (&mut rows)
+                  (&mut n)
+                  (match kind
+                    [0 dynamic.dt-preinit-arraysz]
+                    [1 dynamic.dt-init-arraysz]
+                    [_ dynamic.dt-fini-arraysz])
+                  (- r.end r.start)))))
+          (dynamic-row
+            (&mut rows)
+            (&mut n)
+            dynamic.dt-gnu-hash
+            (array-ref l.ranges gnu-hash).start)
+          (dynamic-row
+            (&mut rows)
+            (&mut n)
+            dynamic.dt-strtab
+            (array-ref l.ranges dynstr).start)
+          (dynamic-row
+            (&mut rows)
+            (&mut n)
+            dynamic.dt-symtab
+            (array-ref l.ranges dynsym).start)
+          (dynamic-row
+            (&mut rows)
+            (&mut n)
+            dynamic.dt-strsz
+            (range-size l dynstr))
+          (dynamic-row (&mut rows) (&mut n) dynamic.dt-syment 24)
+          (when
+            (> s.plt-symbols.len 0)
+            (dynamic-row
+              (&mut rows)
+              (&mut n)
+              dynamic.dt-pltgot
+              (array-ref l.ranges got-plt).start)
+            (dynamic-row
+              (&mut rows)
+              (&mut n)
+              dynamic.dt-pltrelsz
+              (range-size l rela-plt))
+            (dynamic-row (&mut rows) (&mut n) dynamic.dt-pltrel dynamic.dt-rela)
+            (dynamic-row
+              (&mut rows)
+              (&mut n)
+              dynamic.dt-jmprel
+              (array-ref l.ranges rela-plt).start))
+          (when
+            (> relocations.len 0)
+            (dynamic-row
+              (&mut rows)
+              (&mut n)
+              dynamic.dt-rela
+              (array-ref l.ranges rela-dyn).start)
+            (dynamic-row
+              (&mut rows)
+              (&mut n)
+              dynamic.dt-relasz
+              (range-size l rela-dyn))
+            (dynamic-row (&mut rows) (&mut n) dynamic.dt-relaent 24))
+          (when
+            (> verneed-count 0)
+            (dynamic-row
+              (&mut rows)
+              (&mut n)
+              dynamic.dt-verneed
+              (array-ref l.ranges verneed).start)
+            (dynamic-row
+              (&mut rows)
+              (&mut n)
+              dynamic.dt-verneednum
+              verneed-count)
+            (dynamic-row
+              (&mut rows)
+              (&mut n)
+              dynamic.dt-versym
+              (array-ref l.ranges versym).start))
+          (let
+            [entries : (__tl_dyn-array dynamic.DynamicEntry)
+              (__tl_make-array dynamic.DynamicEntry n)]
+            (for [i (iterator.range 0 n)]
+              (set! (array-ref entries i) (array-ref rows i)))
+            (let
+              [dynamic-bytes : (__tl_dyn-array u8)
+                (dynamic.encode-dynamic (& entries) (&mut check))]
+              (unless check.ok (return (Err (codec-error (& check)))))
+              (copy-bytes!
+                (&mut out)
+                (array-ref l.ranges dynamic-section).start
+                (& dynamic-bytes))
+              ;; .shstrtab and the section headers.
+              (obj.compiler-object-layout-copy-bytes!
+                (&mut out)
+                names-at
+                (& names-table.slots)
+                0
+                names-table.len)
+              (obj-headers!
+                (&mut headers)
+                (& sections)
+                shown
+                (& name-offsets)
+                names-at
+                names-table.len)
+              (obj.compiler-object-layout-copy-bytes!
+                (&mut out)
+                sh-at
+                (& headers.slots)
+                0
+                headers.len)
+              (Ok
+                (DynamicImage
+                  (output-of (& plan.output))
+                  entry
+                  (string.copy (& plan.interpreter))
+                  (needed-names selection)
+                  (shown-sections (& sections) shown names-at names-table.len)
+                  segments
+                  entries
+                  image-symbols
+                  (rows-array (& relocations))
+                  (rows-array (& plt-rows))
+                  out)))))))))
+
+(define (needed-names [selection : (& r select.DsoSelection)]) : (__tl_dyn-array
+    String)
+  (let
+    [out : (__tl_dyn-array String)
+      (__tl_make-array String selection.needed.len)]
+    (for [k (iterator.range 0 selection.needed.len)]
+      (set!
+        (array-ref out k)
+        (string.copy (& (array-ref selection.needed.slots k).name))))
+    out))
+
+;; The emitted section table: the null row, the present sections, then
+;; .shstrtab.
+(define (shown-sections
+  [sections : (& r (__tl_dyn-array ImageSection))]
+  [shown : i64]
+  [names-at : i64]
+  [names-size : i64]) : (__tl_dyn-array ImageSection)
+  (let
+    [out : (__tl_dyn-array ImageSection)
+      (__tl_make-array ImageSection (+ shown 2))]
+    (set! (array-ref out 0) (ImageSection "" 0 0 0 0 0 0 0 0 0))
+    (for [i (iterator.range 0 shown)]
+      (let
+        [r : (& r ImageSection) (& (array-ref sections i))]
+        (set!
+          (array-ref out (+ i 1))
+          (ImageSection
+            (string.copy (& r.name))
+            r.kind
+            r.flags
+            r.address
+            r.offset
+            r.size
+            r.link
+            r.info
+            r.alignment
+            r.entry-size))))
+    (set!
+      (array-ref out (+ shown 1))
+      (ImageSection ".shstrtab" 3 0 0 names-at names-size 0 0 1 0))
+    out))
+
+(define (obj-headers!
+  [out : (&mut buf.ByteBufBuilder)]
+  [sections : (& r (__tl_dyn-array ImageSection))]
+  [shown : i64]
+  [names : (& (__tl_dyn-array i64))]
+  [names-at : i64]
+  [names-size : i64]) : unit
+  (object_elf.compiler-object-elf-push-section-header! out 0 0 0 0 0 0 0 0 0 0)
+  (for [i (iterator.range 0 shown)]
+    (let
+      [r : (& r ImageSection) (& (array-ref sections i))]
+      (object_elf.compiler-object-elf-push-section-header!
+        out
+        (array-ref names i)
+        r.kind
+        r.flags
+        r.address
+        r.offset
+        r.size
+        r.link
+        r.info
+        r.alignment
+        r.entry-size)))
+  (object_elf.compiler-object-elf-push-section-header!
+    out
+    (array-ref names shown)
+    3
+    0
+    0
+    names-at
+    names-size
+    0
+    0
+    1
+    0))

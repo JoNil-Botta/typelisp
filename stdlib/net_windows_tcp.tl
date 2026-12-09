@@ -91,9 +91,11 @@
                   (table.last-error))))))
         (match (core.decode name size family)
           [(AddressError e)
-            (unsafe
-              (core.close-socket table socket))
-            (net.Failed e)]
+            (let
+              [_close-after-failure
+                (unsafe
+                  (core.close-socket table socket))]
+              (net.Failed e))]
           [(Address peer)
             (let
               [setup : net.NetRequest req]
@@ -110,9 +112,11 @@
                       calls))]
                 (match prepared
                   [(Err e)
-                    (unsafe
-                      (core.close-socket table socket))
-                    (return (net.Failed e))]
+                    (let
+                      [_close-after-failure
+                        (unsafe
+                          (core.close-socket table socket))]
+                      (return (net.Failed e)))]
                   [_ unit])))
             (set! (deref calls) (+ 1 (deref calls)))
             (when
@@ -123,10 +127,13 @@
               (match (unsafe
                 (core.acquire-in home))
                 [(WinsockAcquireErr e)
-                  (unsafe
-                    (core.close-socket table socket)
-                    (core.retire home))
-                  (core.create-error e)]
+                  (let
+                    [_close-after-failure
+                      (unsafe
+                        (core.close-socket table socket))]
+                    (unsafe
+                      (core.retire home))
+                    (core.create-error e))]
                 [(WinsockAcquired lease)
                   (match (unsafe
                     (core.publish-new

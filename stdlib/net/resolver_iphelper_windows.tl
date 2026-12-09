@@ -13,6 +13,7 @@
 
 ;: Unpublished errors retain only the loader's bounded status.
 (defenum LoadResult
+  (:must-use)
   (Unavailable u32)
   (Loaded Capability))
 

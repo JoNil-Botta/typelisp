@@ -77,6 +77,7 @@
 
 ;: Complete file bytes at EOF or the primary error captured before cleanup.
 (defenum FileRead
+  (:must-use)
   (FileReadOk byte_buf.ByteBuf)
   (FileReadError config.ConfigError))
 

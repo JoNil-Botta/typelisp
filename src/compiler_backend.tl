@@ -12,6 +12,7 @@
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_program_facts as be_facts)
 (import compiler_backend_state as be_state)
+(import compiler_x64_mir_ipra as x64_ipra)
 (import stdlib.iterator)
 (import compiler_lower)
 (import compiler_ir_types)
@@ -27638,14 +27639,6 @@
   (has-caller (__tl_dyn-array bool))
   (has-tail-indirect (__tl_dyn-array bool)))
 
-(defstruct CompilerBackendIpraScanAcc
-  (gp i64)
-  (xmm i64)
-  (fail-closed? bool))
-
-(defstruct CompilerBackendIpraCopyCache
-  (slots (__tl_dyn-array i64)))
-
 (define (compiler-backend-ipra-build-scc
   [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]) : CompilerBackendIpraSccPlan
   (let
@@ -28202,1160 +28195,6 @@
             (bit-and site-gp full-gp)
             (shl (bit-and site-xmm full-xmm) 16)))])))
 
-;; Match `[s, e)` in `data` against any space-separated exact token in `tokens`.
-(define (compiler-backend-ipra-in-list?
-  [data : (Ptr u8)]
-  [s : i64]
-  [e : i64]
-  [tokens : (& str)]) : bool
-  (let
-    [tlen : i64 (- e s)]
-    [slen : i64 (string.string-length tokens)]
-    [sdata : (Ptr u8)
-      (unsafe
-        (string-data tokens))]
-    [i : i64 0]
-    (while (< i slen)
-      (let
-        [sp : i64
-          (be_operand.compiler-backend-peephole-scan-byte-range sdata i slen 32)]
-        (when
-          (and
-            (= (- sp i) tlen)
-            (be_operand.compiler-backend-peephole-ranges-eq?
-              data
-              s
-              e
-              sdata
-              i
-              sp))
-          (return true))
-        (set! i (+ sp 1))))
-    false))
-
-;; Match `[s, e)` in `data` against any space-separated prefix in `prefixes`.
-(define (compiler-backend-ipra-starts-any?
-  [data : (Ptr u8)]
-  [s : i64]
-  [e : i64]
-  [prefixes : (& str)]) : bool
-  (let
-    [tlen : i64 (- e s)]
-    [slen : i64 (string.string-length prefixes)]
-    [sdata : (Ptr u8)
-      (unsafe
-        (string-data prefixes))]
-    [i : i64 0]
-    (while (< i slen)
-      (let
-        [sp : i64
-          (be_operand.compiler-backend-peephole-scan-byte-range sdata i slen 32)]
-        [plen : i64 (- sp i)]
-        (when
-          (and
-            (<= plen tlen)
-            (be_operand.compiler-backend-peephole-ranges-eq?
-              data
-              s
-              (+ s plen)
-              sdata
-              i
-              sp))
-          (return true))
-        (set! i (+ sp 1))))
-    false))
-
-;; Parse an AT&T register token `[s, e)` starting with `%`.
-;; Returns 0..15 for GP regs, 32..47 for xmm0..15/ymm0..15/zmm0..15,
-;; 48 for xmm/ymm/zmm16..31 or k0..k7, or -1 (fail-closed) if unrecognized.
-(define (compiler-backend-ipra-parse-reg [data : (Ptr u8)] [s : i64] [e : i64]) : i64
-  (let
-    [end : i64 e]
-    ;; Strip trailing AVX-512 opmask `{kN}` / `{z}` decorators.
-    (let
-      [brace : i64
-        (be_operand.compiler-backend-peephole-scan-byte-range data s end 123)]
-      (when (< brace end) (set! end brace)))
-    (let
-      [len : i64 (- end s)]
-      (if (or
-        (< len 3)
-        (!= (be_state.compiler-backend-peephole-byte-at data s) 37))
-        -1
-        (let
-          [b1 : i64 (be_state.compiler-backend-peephole-byte-at data (+ s 1))]
-          [b2 : i64 (be_state.compiler-backend-peephole-byte-at data (+ s 2))]
-          (cond
-            ;; %xmmN / %ymmN / %zmmN (bytes: x=120, y=121, z=122, m=109)
-            [(and
-                (>= len 5)
-                (or (= b1 120) (= b1 121) (= b1 122))
-                (= b2 109)
-                (=
-                  (be_state.compiler-backend-peephole-byte-at data (+ s 3))
-                  109))
-              (let
-                [d0 : i64
-                  (be_state.compiler-backend-peephole-byte-at data (+ s 4))]
-                (cond
-                  [(or (< d0 48) (> d0 57)) -1]
-                  [(= len 5) (+ 32 (- d0 48))]
-                  [(= len 6)
-                    (let
-                      [d1 : i64
-                        (be_state.compiler-backend-peephole-byte-at
-                          data
-                          (+ s 5))]
-                      (if (or (< d1 48) (> d1 57))
-                        -1
-                        (let
-                          [num : i64 (+ (* (- d0 48) 10) (- d1 48))]
-                          (cond
-                            [(< num 16) (+ 32 num)]
-                            [(< num 32) 48]
-                            [else -1]))))]
-                  [else -1]))]
-            ;; %k0..%k7 (k=107)
-            [(and (= len 3) (= b1 107) (>= b2 48) (<= b2 55)) 48]
-            ;; %r8..%r15[dwb] (r=114)
-            [(and (= b1 114) (>= b2 49) (<= b2 57))
-              (let
-                [num : i64 (- b2 48)]
-                [pos : i64 (+ s 3)]
-                (when
-                  (and
-                    (= num 1)
-                    (< pos end)
-                    (let
-                      [d1 : i64
-                        (be_state.compiler-backend-peephole-byte-at data pos)]
-                      (and (>= d1 48) (<= d1 53))))
-                  (set!
-                    num
-                    (+
-                      10
-                      (-
-                        (be_state.compiler-backend-peephole-byte-at data pos)
-                        48)))
-                  (+= pos 1))
-                (cond
-                  [(or (< num 8) (> num 15)) -1]
-                  [(= pos end) num]
-                  [(= (+ pos 1) end)
-                    (let
-                      [suf : i64
-                        (be_state.compiler-backend-peephole-byte-at data pos)]
-                      ;; d=100, w=119, b=98
-                      (if (or (= suf 100) (= suf 119) (= suf 98))
-                        num
-                        -1))]
-                  [else -1]))]
-            [else
-              (cond
-                [(compiler-backend-ipra-in-list?
-                    data
-                    s
-                    end
-                    "%rax %eax %ax %al %ah")
-                  0]
-                [(compiler-backend-ipra-in-list?
-                    data
-                    s
-                    end
-                    "%rcx %ecx %cx %cl %ch")
-                  1]
-                [(compiler-backend-ipra-in-list?
-                    data
-                    s
-                    end
-                    "%rdx %edx %dx %dl %dh")
-                  2]
-                [(compiler-backend-ipra-in-list?
-                    data
-                    s
-                    end
-                    "%rbx %ebx %bx %bl %bh")
-                  3]
-                [(compiler-backend-ipra-in-list?
-                    data
-                    s
-                    end
-                    "%rsp %esp %sp %spl")
-                  4]
-                [(compiler-backend-ipra-in-list?
-                    data
-                    s
-                    end
-                    "%rbp %ebp %bp %bpl")
-                  5]
-                [(compiler-backend-ipra-in-list?
-                    data
-                    s
-                    end
-                    "%rsi %esi %si %sil")
-                  6]
-                [(compiler-backend-ipra-in-list?
-                    data
-                    s
-                    end
-                    "%rdi %edi %di %dil")
-                  7]
-                [else -1])]))))))
-
-(define (compiler-backend-ipra-record-dst-operand!
-  [acc : (&mut acc CompilerBackendIpraScanAcc)]
-  [data : (Ptr u8)]
-  [s : i64]
-  [e : i64]) : unit
-  (let
-    [lo : i64 s]
-    [hi : i64 e]
-    (while (and
-      (< lo hi)
-      (= (be_state.compiler-backend-peephole-byte-at data lo) 32))
-      (+= lo 1))
-    (while (and
-      (> hi lo)
-      (= (be_state.compiler-backend-peephole-byte-at data (- hi 1)) 32))
-      (-= hi 1))
-    (if (>= lo hi)
-      (set! acc.fail-closed? true)
-      (let
-        [b0 : i64 (be_state.compiler-backend-peephole-byte-at data lo)]
-        (cond
-          [(= b0 37)
-            ;; Register operand (unless it is segment-prefixed memory like %fs:0).
-            (let
-              [colon : i64
-                (be_operand.compiler-backend-peephole-scan-byte-range
-                  data
-                  lo
-                  hi
-                  58)]
-              (if (< colon hi)
-                unit
-                (let
-                  [rid : i64 (compiler-backend-ipra-parse-reg data lo hi)]
-                  (cond
-                    [(and (>= rid 0) (< rid 16))
-                      (set! acc.gp (bit-or acc.gp (shl 1 rid)))]
-                    [(and (>= rid 32) (< rid 48))
-                      (set! acc.xmm (bit-or acc.xmm (shl 1 (- rid 32))))]
-                    [(= rid 48) unit]
-                    [else (set! acc.fail-closed? true)]))))]
-          [(= b0 36) (set! acc.fail-closed? true)]
-          [else
-            ;; Memory operand: must not contain a bare `%` outside parentheses.
-            (let
-              [depth : i64 0]
-              [saw-paren? : bool false]
-              [bad? : bool false]
-              (for [i (iterator.range lo hi)]
-                (let
-                  [b : i64 (be_state.compiler-backend-peephole-byte-at data i)]
-                  (cond
-                    [(= b 40)
-                      (+= depth 1)
-                      (set! saw-paren? true)]
-                    [(= b 41) (-= depth 1)]
-                    [(and (= b 37) (= depth 0)) (set! bad? true)]
-                    [else unit])))
-              (when (or bad? (not saw-paren?)) (set! acc.fail-closed? true)))])))))
-
-(define (compiler-backend-ipra-last-comma [data : (Ptr u8)] [s : i64] [e : i64]) : i64
-  (let
-    [depth : i64 0]
-    [last : i64 -1]
-    (for [i (iterator.range s e)]
-      (let
-        [b : i64 (be_state.compiler-backend-peephole-byte-at data i)]
-        (cond
-          [(= b 40) (+= depth 1)]
-          [(= b 41) (-= depth 1)]
-          [(and (= b 44) (= depth 0)) (set! last i)]
-          [else unit])))
-    last))
-
-(define (compiler-backend-ipra-first-comma
-  [data : (Ptr u8)]
-  [s : i64]
-  [e : i64]) : i64
-  (let
-    [depth : i64 0]
-    (for [i (iterator.range s e)]
-      (let
-        [b : i64 (be_state.compiler-backend-peephole-byte-at data i)]
-        (cond
-          [(= b 40) (+= depth 1)]
-          [(= b 41) (-= depth 1)]
-          [(and (= b 44) (= depth 0)) (return i)]
-          [else unit])))
-    -1))
-
-(define (compiler-backend-ipra-range-starts-with?
-  [data : (Ptr u8)]
-  [s : i64]
-  [e : i64]
-  [prefix : (& str)]) : bool
-  (let
-    [plen : i64 (string.string-length prefix)]
-    (and
-      (<= (+ s plen) e)
-      (be_operand.compiler-backend-peephole-range-eq? data s (+ s plen) prefix))))
-
-;; True iff `[os, e)` is an intra-function local label target (leading `.`
-;; excluding cross-function `.L_tl_tail_` labels, or leading ASCII digit).
-(define (compiler-backend-ipra-local-target?
-  [data : (Ptr u8)]
-  [os : i64]
-  [e : i64]) : bool
-  (and
-    (< os e)
-    (let
-      [ob0 : i64 (be_state.compiler-backend-peephole-byte-at data os)]
-      (or
-        (and
-          (= ob0 46)
-          (not
-            (compiler-backend-ipra-range-starts-with? data os e ".L_tl_tail_")))
-        (and (>= ob0 48) (<= ob0 57))))))
-
-(define (compiler-backend-ipra-zero-write-mnemonic?
-  [data : (Ptr u8)]
-  [ms : i64]
-  [me : i64]) : bool
-  (or
-    (compiler-backend-ipra-in-list?
-      data
-      ms
-      me
-      "ret retq nop nopl nopw ud2 int3 pause mfence lfence sfence cld std vzeroupper endbr64 leave leaveq pushq pushl pushw cmpb cmpw cmpl cmpq testb testw testl testq bt btw btl btq ucomiss ucomisd comiss comisd vucomiss vucomisd vcomiss vcomisd ptest vptest")
-    (compiler-backend-ipra-range-starts-with? data ms me "prefetch")))
-
-;; Explicit allowlist of AT&T x86-64 mnemonics that write ONLY their last operand.
-;; Anything not recognized here (or in the special handlers) fails closed.
-(define (compiler-backend-ipra-write-last-mnemonic?
-  [data : (Ptr u8)]
-  [ms : i64]
-  [me : i64]) : bool
-  (let
-    [b0 : i64 (be_state.compiler-backend-peephole-byte-at data ms)]
-    (cond
-      ;; a: add*, adc*, and*, aes*
-      [(= b0 97)
-        (compiler-backend-ipra-starts-any? data ms me "add adc and aes")]
-      ;; b: bsf*, bsr*, bswap*, bts*, btr*, btc*, blend*, bls*, bextr*, bzhi*
-      [(= b0 98)
-        (compiler-backend-ipra-starts-any?
-          data
-          ms
-          me
-          "bsf bsr bswap bts btr btc blend bls bextr bzhi")]
-      ;; c: cmov*, cvt*, cmp[sp][sd]
-      [(= b0 99)
-        (or
-          (compiler-backend-ipra-starts-any? data ms me "cmov cvt")
-          (compiler-backend-ipra-in-list? data ms me "cmpss cmpsd cmpps cmppd"))]
-      ;; d: dec*, divss/divsd/divps/divpd (integer div* is handled earlier!)
-      [(= b0 100)
-        (or
-          (compiler-backend-ipra-range-starts-with? data ms me "dec")
-          (compiler-backend-ipra-in-list? data ms me "divss divsd divps divpd"))]
-      ;; e: extractps
-      [(= b0 101)
-        (be_operand.compiler-backend-peephole-range-eq? data ms me "extractps")]
-      ;; i: inc*, insertps (idiv*/imul* are handled earlier!)
-      [(= b0 105)
-        (or
-          (compiler-backend-ipra-range-starts-with? data ms me "inc")
-          (be_operand.compiler-backend-peephole-range-eq? data ms me "insertps"))]
-      ;; k: kmov*, kand*, kor*, kxor*, knot*, kshift*, kadd*
-      [(= b0 107)
-        (compiler-backend-ipra-starts-any?
-          data
-          ms
-          me
-          "kmov kand kor kxor knot kshift kadd")]
-      ;; l: lea*, lzcnt*
-      [(= b0 108) (compiler-backend-ipra-starts-any? data ms me "lea lzcnt")]
-      ;; m: mov* (excluding exact non-rep string moves movsb/movsw/movsl/movsq),
-      ;; min*, max*, mulss/mulsd/mulps/mulpd (integer mul* handled earlier!)
-      [(= b0 109)
-        (and
-          (not
-            (compiler-backend-ipra-in-list?
-              data
-              ms
-              me
-              "movsb movsw movsl movsq"))
-          (or
-            (compiler-backend-ipra-starts-any? data ms me "mov min max")
-            (compiler-backend-ipra-in-list?
-              data
-              ms
-              me
-              "mulss mulsd mulps mulpd")))]
-      ;; n: neg*, not*
-      [(= b0 110) (compiler-backend-ipra-starts-any? data ms me "neg not")]
-      ;; o: or*
-      [(= b0 111) (compiler-backend-ipra-range-starts-with? data ms me "or")]
-      ;; p: pop*, popcnt*, packed SIMD ALU/shuffle/bitmanip
-      [(= b0 112)
-        (or
-          (compiler-backend-ipra-in-list?
-            data
-            ms
-            me
-            "popq popl popw psadbw pclmulqdq")
-          (compiler-backend-ipra-starts-any?
-            data
-            ms
-            me
-            "popcnt pxor pand por padd psub pmul pmin pmax psll psrl psra pshuf punpck pack pinsr pextr pblend pmov pcmpeq pcmpgt pabs psign phadd phsub pmadd pavg pdep pext"))]
-      ;; r: rol*, ror*, round*, rcpss, rsqrtss
-      [(= b0 114)
-        (or
-          (compiler-backend-ipra-starts-any? data ms me "rol ror round")
-          (compiler-backend-ipra-in-list? data ms me "rcpss rsqrtss"))]
-      ;; s: sub*, sbb*, shl*, shr*, sal*, sar*, set*, sqrt*, shuf*, sha*
-      [(= b0 115)
-        (compiler-backend-ipra-starts-any?
-          data
-          ms
-          me
-          "sub sbb shl shr sal sar set sqrt shuf sha")]
-      ;; t: tzcnt*
-      [(= b0 116) (compiler-backend-ipra-range-starts-with? data ms me "tzcnt")]
-      ;; u: unpck*
-      [(= b0 117) (compiler-backend-ipra-range-starts-with? data ms me "unpck")]
-      ;; v: AVX/AVX2/AVX-512 single-dest instructions (explicitly exclude
-      ;; vzeroall, vgather*, vpgather* which modify non-last operands).
-      [(= b0 118)
-        (and
-          (>= (- me ms) 4)
-          (not
-            (be_operand.compiler-backend-peephole-range-eq?
-              data
-              ms
-              me
-              "vzeroall"))
-          (not
-            (compiler-backend-ipra-starts-any? data ms me "vgather vpgather")))]
-      ;; x: xor* (xchg*/xadd*/xgetbv are handled earlier!)
-      [(= b0 120) (compiler-backend-ipra-range-starts-with? data ms me "xor")]
-      [else false])))
-
-(define (compiler-backend-ipra-parse-nonneg-int
-  [data : (Ptr u8)]
-  [s : i64]
-  [e : i64]) : i64
-  (if (>= s e)
-    -1
-    (let
-      [val : i64 0]
-      (for [i (iterator.range s e)]
-        (let
-          [b : i64 (be_state.compiler-backend-peephole-byte-at data i)]
-          (if (or (< b 48) (> b 57))
-            (return -1)
-            (set! val (+ (* val 10) (- b 48))))))
-      val)))
-
-(define (compiler-backend-ipra-scan-call-target!
-  [acc : (&mut acc CompilerBackendIpraScanAcc)]
-  [src : (& str)]
-  [data : (Ptr u8)]
-  [ts : i64]
-  [te : i64]
-  [backend-state : be_state.CompilerBackendState]
-  [sym-to-fn : (& backend_string_i64_map.Map)]
-  [scc-id : (& (__tl_dyn-array i64))]
-  [current-scc : i64]
-  [emitted-known : (& (__tl_dyn-array bool))]
-  [emitted-gp : (& (__tl_dyn-array i64))]
-  [emitted-xmm : (& (__tl_dyn-array i64))]
-  [copy-thunk-cache : (&mut copy-thunk-cache CompilerBackendIpraCopyCache)]) : unit
-  (let
-    [lo : i64 ts]
-    [hi : i64 te]
-    (while (and
-      (< lo hi)
-      (= (be_state.compiler-backend-peephole-byte-at data lo) 32))
-      (+= lo 1))
-    (while (and
-      (> hi lo)
-      (= (be_state.compiler-backend-peephole-byte-at data (- hi 1)) 32))
-      (-= hi 1))
-    (if (>= lo hi)
-      (set! acc.fail-closed? true)
-      (if (compiler-backend-ipra-range-starts-with?
-        data
-        lo
-        hi
-        "tl_copy_chunks_")
-        ;; Scan & cache the exact emitted body of `tl_copy_chunks_<K>`.
-        (let
-          [idx : i64 (compiler-backend-ipra-parse-nonneg-int data (+ lo 15) hi)]
-          [count : i64
-            (be_scalar.compiler-backend-state-copy-thunk-count backend-state)]
-          (if (or (< idx 0) (>= idx count))
-            (set! acc.fail-closed? true)
-            (begin
-              (when
-                (<= (array-length copy-thunk-cache.slots) idx)
-                (let
-                  [old-len : i64 (array-length copy-thunk-cache.slots)]
-                  [new-cap : i64
-                    (let
-                      [doubled : i64 (* old-len 2)]
-                      [need : i64 (+ idx 1)]
-                      (if (> doubled need)
-                        doubled
-                        (if (< need 32)
-                          32
-                          need)))]
-                  [grown : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
-                  (for [ci (iterator.range 0 old-len)]
-                    (set!
-                      (array-ref grown ci)
-                      (array-ref copy-thunk-cache.slots ci)))
-                  (for [ci (iterator.range old-len new-cap)]
-                    (set! (array-ref grown ci) -1))
-                  (set! copy-thunk-cache.slots grown)))
-              (let
-                [cached : i64 (array-ref copy-thunk-cache.slots idx)]
-                (when
-                  (< cached 0)
-                  (let
-                    [bodies : (__tl_dyn-array String)
-                      (be_scalar.compiler-backend-state-copy-thunk-bodies
-                        backend-state)]
-                    [thunk-body (& (array-ref bodies idx))]
-                    [tacc : CompilerBackendIpraScanAcc
-                      (CompilerBackendIpraScanAcc 0 0 false)]
-                    (compiler-backend-ipra-scan-text!
-                      (&mut tacc)
-                      thunk-body
-                      false
-                      backend-state
-                      sym-to-fn
-                      scc-id
-                      -1
-                      emitted-known
-                      emitted-gp
-                      emitted-xmm
-                      copy-thunk-cache)
-                    (set!
-                      cached
-                      (if tacc.fail-closed?
-                        -2
-                        (bit-or
-                          (bit-and tacc.gp 65535)
-                          (shl (bit-and tacc.xmm 65535) 16))))
-                    (set! (array-ref copy-thunk-cache.slots idx) cached)))
-                (if (= cached -2)
-                  (set! acc.fail-closed? true)
-                  (begin
-                    (set! acc.gp (bit-or acc.gp (bit-and cached 65535)))
-                    (set!
-                      acc.xmm
-                      (bit-or acc.xmm (bit-and (shr cached 16) 65535)))))))))
-        ;; Internal symbol lookup (any @PLT / extern / unemitted target fails closed).
-        (match (backend_string_i64_map.get-borrowed
-          sym-to-fn
-          (string.slice-view src lo (- hi lo)))
-          [(LookupFound callee-idx)
-            (cond
-              [(and
-                  (>= current-scc 0)
-                  (= (array-ref scc-id callee-idx) current-scc))
-                ;; Intra-SCC edge: unioned across all members when the SCC completes.
-                unit]
-              [(array-ref emitted-known callee-idx)
-                (set! acc.gp (bit-or acc.gp (array-ref emitted-gp callee-idx)))
-                (set!
-                  acc.xmm
-                  (bit-or acc.xmm (array-ref emitted-xmm callee-idx)))]
-              [else (set! acc.fail-closed? true)])]
-          [(LookupMissing) (set! acc.fail-closed? true)])))))
-
-(define (compiler-backend-ipra-scan-line!
-  [acc : (&mut acc CompilerBackendIpraScanAcc)]
-  [src : (& str)]
-  [data : (Ptr u8)]
-  [line-s : i64]
-  [line-e : i64]
-  [has-tail-indirect? : bool]
-  [backend-state : be_state.CompilerBackendState]
-  [sym-to-fn : (& backend_string_i64_map.Map)]
-  [scc-id : (& (__tl_dyn-array i64))]
-  [current-scc : i64]
-  [emitted-known : (& (__tl_dyn-array bool))]
-  [emitted-gp : (& (__tl_dyn-array i64))]
-  [emitted-xmm : (& (__tl_dyn-array i64))]
-  [copy-thunk-cache : (&mut copy-thunk-cache CompilerBackendIpraCopyCache)]) : unit
-  (when acc.fail-closed? (return unit))
-  (let
-    [e : i64 line-e]
-    (while (and
-      (> e line-s)
-      (let
-        [b : i64 (be_state.compiler-backend-peephole-byte-at data (- e 1))]
-        (or (= b 32) (= b 9) (= b 13))))
-      (-= e 1))
-    (when (<= e line-s) (return unit))
-    (let
-      [b0 : i64 (be_state.compiler-backend-peephole-byte-at data line-s)]
-      ;; Full-line comments starting with `#` at column 0.
-      (when (= b0 35) (return unit))
-      (let
-        [ms : i64 line-s]
-        (while (and
-          (< ms e)
-          (let
-            [b : i64 (be_state.compiler-backend-peephole-byte-at data ms)]
-            (or (= b 32) (= b 9))))
-          (+= ms 1))
-        (when (>= ms e) (return unit))
-        (let
-          [fb : i64 (be_state.compiler-backend-peephole-byte-at data ms)]
-          ;; Indented `#` comment.
-          (when (= fb 35) (return unit))
-          ;; Fail closed on `;` (byte 59) anywhere on a non-comment line
-          ;; (blocks multi-statement lines like `nop; movq $1, %r8`).
-          (when
-            (<
-              (be_operand.compiler-backend-peephole-scan-byte-range
-                data
-                line-s
-                e
-                59)
-              e)
-            (set! acc.fail-closed? true)
-            (return unit))
-          ;; Unindented lines: labels (`foo:`, `.L1:`, `997:`) or directives (`.`).
-          (when
-            (and (!= b0 32) (!= b0 9))
-            (unless
-              (or
-                (= b0 46)
-                (= (be_state.compiler-backend-peephole-byte-at data (- e 1)) 58))
-              (set! acc.fail-closed? true))
-            (return unit))
-          ;; Indented directives (`.globl`, `.cfi_*`, `.seh_*`, `.p2align`, `.quad`, ...).
-          (when (= fb 46) (return unit)))
-        (let
-          [me : i64 ms]
-          (while (and
-            (< me e)
-            (let
-              [b : i64 (be_state.compiler-backend-peephole-byte-at data me)]
-              (and (!= b 32) (!= b 9))))
-            (+= me 1))
-          ;; Strip `lock` prefix.
-          (when
-            (be_operand.compiler-backend-peephole-range-eq? data ms me "lock")
-            (set! ms me)
-            (while (and
-              (< ms e)
-              (let
-                [b : i64 (be_state.compiler-backend-peephole-byte-at data ms)]
-                (or (= b 32) (= b 9))))
-              (+= ms 1))
-            (when (>= ms e) (set! acc.fail-closed? true) (return unit))
-            (set! me ms)
-            (while (and
-              (< me e)
-              (let
-                [b : i64 (be_state.compiler-backend-peephole-byte-at data me)]
-                (and (!= b 32) (!= b 9))))
-              (+= me 1)))
-          (let
-            [os : i64 me]
-            (while (and
-              (< os e)
-              (let
-                [b : i64 (be_state.compiler-backend-peephole-byte-at data os)]
-                (or (= b 32) (= b 9))))
-              (+= os 1))
-            (cond
-              ;; `rep` / `repe` / `repz` / `repne` / `repnz` string ops.
-              [(compiler-backend-ipra-in-list?
-                  data
-                  ms
-                  me
-                  "rep repe repz repne repnz")
-                (cond
-                  [(compiler-backend-ipra-range-starts-with? data os e "movs")
-                    (set! acc.gp (bit-or acc.gp 194))]
-                  [(compiler-backend-ipra-range-starts-with? data os e "stos")
-                    (set! acc.gp (bit-or acc.gp 130))]
-                  [(compiler-backend-ipra-starts-any? data os e "cmps scas")
-                    (set! acc.gp (bit-or acc.gp 194))]
-                  [(be_operand.compiler-backend-peephole-range-eq?
-                      data
-                      os
-                      e
-                      "ret")
-                    unit]
-                  [else (set! acc.fail-closed? true)])]
-              ;; Non-`rep` string moves clobber `%rsi` (bit 6) and `%rdi` (bit 7).
-              [(compiler-backend-ipra-in-list?
-                  data
-                  ms
-                  me
-                  "movsb movsw movsl movsq")
-                (set! acc.gp (bit-or acc.gp 192))]
-              [(compiler-backend-ipra-zero-write-mnemonic? data ms me) unit]
-              ;; `call` / `callq`
-              [(compiler-backend-ipra-in-list? data ms me "call callq")
-                (unless
-                  (be_peephole.compiler-backend-peephole-line-noreturn-abort?
-                    data
-                    line-s
-                    e)
-                  (if (or
-                    (>= os e)
-                    (= (be_state.compiler-backend-peephole-byte-at data os) 42))
-                    (set! acc.fail-closed? true)
-                    (compiler-backend-ipra-scan-call-target!
-                      acc
-                      src
-                      data
-                      os
-                      e
-                      backend-state
-                      sym-to-fn
-                      scc-id
-                      current-scc
-                      emitted-known
-                      emitted-gp
-                      emitted-xmm
-                      copy-thunk-cache)))]
-              ;; `jmp` / `jmpq`
-              [(compiler-backend-ipra-in-list? data ms me "jmp jmpq")
-                (cond
-                  [(compiler-backend-ipra-local-target? data os e) unit]
-                  [(or
-                      (>= os e)
-                      (compiler-backend-ipra-range-starts-with?
-                        data
-                        os
-                        e
-                        ".L_tl_tail_"))
-                    (set! acc.fail-closed? true)]
-                  [(= (be_state.compiler-backend-peephole-byte-at data os) 42)
-                    ;; Indirect `jmp *...`: fail closed if function has
-                    ;; TailCallIndirect, otherwise local switch jump table.
-                    (when has-tail-indirect? (set! acc.fail-closed? true))]
-                  [else
-                    (compiler-backend-ipra-scan-call-target!
-                      acc
-                      src
-                      data
-                      os
-                      e
-                      backend-state
-                      sym-to-fn
-                      scc-id
-                      current-scc
-                      emitted-known
-                      emitted-gp
-                      emitted-xmm
-                      copy-thunk-cache)])]
-              ;; Conditional `j*` jumps: local label target only; non-local
-              ;; targets scan the callee or fail closed.
-              [(and
-                  (= (be_state.compiler-backend-peephole-byte-at data ms) 106)
-                  (>= (- me ms) 2)
-                  (<= (- me ms) 4))
-                (cond
-                  [(compiler-backend-ipra-local-target? data os e) unit]
-                  [(or
-                      (>= os e)
-                      (=
-                        (be_state.compiler-backend-peephole-byte-at data os)
-                        42)
-                      (compiler-backend-ipra-range-starts-with?
-                        data
-                        os
-                        e
-                        ".L_tl_tail_"))
-                    (set! acc.fail-closed? true)]
-                  [else
-                    (compiler-backend-ipra-scan-call-target!
-                      acc
-                      src
-                      data
-                      os
-                      e
-                      backend-state
-                      sym-to-fn
-                      scc-id
-                      current-scc
-                      emitted-known
-                      emitted-gp
-                      emitted-xmm
-                      copy-thunk-cache)])]
-              ;; Implicit-write GP instructions.
-              [(compiler-backend-ipra-in-list?
-                  data
-                  ms
-                  me
-                  "cqto cqo cdq cltd cwd")
-                (set! acc.gp (bit-or acc.gp 4))]
-              [(compiler-backend-ipra-in-list?
-                  data
-                  ms
-                  me
-                  "cltq cdqe cwde cbtw cbw")
-                (set! acc.gp (bit-or acc.gp 1))]
-              [(compiler-backend-ipra-in-list?
-                  data
-                  ms
-                  me
-                  "divb divw divl divq idivb idivw idivl idivq mulb mulw mull mulq")
-                (set! acc.gp (bit-or acc.gp 5))]
-              [(compiler-backend-ipra-in-list?
-                  data
-                  ms
-                  me
-                  "imulb imulw imull imulq")
-                (let
-                  [lc : i64 (compiler-backend-ipra-last-comma data os e)]
-                  (if (< lc 0)
-                    (set! acc.gp (bit-or acc.gp 5))
-                    (compiler-backend-ipra-record-dst-operand!
-                      acc
-                      data
-                      (+ lc 1)
-                      e)))]
-              [(compiler-backend-ipra-in-list?
-                  data
-                  ms
-                  me
-                  "xchgb xchgw xchgl xchgq xaddb xaddw xaddl xaddq")
-                (let
-                  [fc : i64 (compiler-backend-ipra-first-comma data os e)]
-                  (if (< fc 0)
-                    (set! acc.fail-closed? true)
-                    (begin
-                      (compiler-backend-ipra-record-dst-operand! acc data os fc)
-                      (compiler-backend-ipra-record-dst-operand!
-                        acc
-                        data
-                        (+ fc 1)
-                        e))))]
-              [(compiler-backend-ipra-in-list?
-                data
-                ms
-                me
-                "cmpxchgb cmpxchgw cmpxchgl cmpxchgq")
-                (set! acc.gp (bit-or acc.gp 1))
-                (let
-                  [lc : i64 (compiler-backend-ipra-last-comma data os e)]
-                  (if (< lc 0)
-                    (set! acc.fail-closed? true)
-                    (compiler-backend-ipra-record-dst-operand!
-                      acc
-                      data
-                      (+ lc 1)
-                      e)))]
-              [(be_operand.compiler-backend-peephole-range-eq?
-                  data
-                  ms
-                  me
-                  "cmpxchg16b")
-                (set! acc.gp (bit-or acc.gp 5))]
-              [(compiler-backend-ipra-in-list?
-                  data
-                  ms
-                  me
-                  "syscall cpuid xgetbv")
-                (set! acc.fail-closed? true)]
-              [(compiler-backend-ipra-write-last-mnemonic? data ms me)
-                (let
-                  [lc : i64 (compiler-backend-ipra-last-comma data os e)]
-                  (compiler-backend-ipra-record-dst-operand!
-                    acc
-                    data
-                    (if (< lc 0)
-                      os
-                      (+ lc 1))
-                    e))]
-              [else (set! acc.fail-closed? true)])))))))
-
-(define (compiler-backend-ipra-scan-text!
-  [acc : (&mut acc CompilerBackendIpraScanAcc)]
-  [src : (& str)]
-  [has-tail-indirect? : bool]
-  [backend-state : be_state.CompilerBackendState]
-  [sym-to-fn : (& backend_string_i64_map.Map)]
-  [scc-id : (& (__tl_dyn-array i64))]
-  [current-scc : i64]
-  [emitted-known : (& (__tl_dyn-array bool))]
-  [emitted-gp : (& (__tl_dyn-array i64))]
-  [emitted-xmm : (& (__tl_dyn-array i64))]
-  [copy-thunk-cache : (&mut copy-thunk-cache CompilerBackendIpraCopyCache)]) : unit
-  (let
-    [n : i64 (string.string-length src)]
-    [data : (Ptr u8)
-      (unsafe
-        (string-data src))]
-    [i : i64 0]
-    (while (and (< i n) (not acc.fail-closed?))
-      (let
-        [nl : i64
-          (be_operand.compiler-backend-peephole-scan-byte-range data i n 10)]
-        (compiler-backend-ipra-scan-line!
-          acc
-          src
-          data
-          i
-          nl
-          has-tail-indirect?
-          backend-state
-          sym-to-fn
-          scc-id
-          current-scc
-          emitted-known
-          emitted-gp
-          emitted-xmm
-          copy-thunk-cache)
-        (set! i (+ nl 1))))))
-
-(define (compiler-backend-ipra-scan-text-standalone
-  [src : (& str)]
-  [has-tail-indirect? : bool]
-  [backend-state : be_state.CompilerBackendState]) : CompilerBackendIpraScanAcc
-  (let
-    [acc : CompilerBackendIpraScanAcc (CompilerBackendIpraScanAcc 0 0 false)]
-    [empty-syms : backend_string_i64_map.Map
-      (backend_string_i64_map.with-capacity 4)]
-    [empty-i64 : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    [empty-bool : (__tl_dyn-array bool) (__tl_make-array bool 0)]
-    [cache : CompilerBackendIpraCopyCache
-      (CompilerBackendIpraCopyCache (__tl_make-array i64 0))]
-    (compiler-backend-ipra-scan-text!
-      (&mut acc)
-      src
-      has-tail-indirect?
-      backend-state
-      (& empty-syms)
-      (& empty-i64)
-      -1
-      (& empty-bool)
-      (& empty-i64)
-      (& empty-i64)
-      (&mut cache))
-    acc))
-
-;; Scan one flushed assembly chunk containing 1..64 functions from a single
-;; IPRA wave-batch, attributing instructions per `.globl <sym>` function unit
-;; back to each SCC accumulator in `[batch-s-lo, batch-s-hi)`.
-(define (compiler-backend-ipra-scan-flushed-batch-text!
-  [src : (& str)]
-  [batch-s-lo : i64]
-  [batch-s-hi : i64]
-  [scc-needs-scan : (& (__tl_dyn-array bool))]
-  [scc-gp : (&mut scc-gp (__tl_dyn-array i64))]
-  [scc-xmm : (&mut scc-xmm (__tl_dyn-array i64))]
-  [scc-fail : (&mut scc-fail (__tl_dyn-array bool))]
-  [fn-seen : (&mut fn-seen (__tl_dyn-array bool))]
-  [has-tail-indirect : (& (__tl_dyn-array bool))]
-  [backend-state : be_state.CompilerBackendState]
-  [sym-to-fn : (& backend_string_i64_map.Map)]
-  [scc-id : (& (__tl_dyn-array i64))]
-  [emitted-known : (& (__tl_dyn-array bool))]
-  [emitted-gp : (& (__tl_dyn-array i64))]
-  [emitted-xmm : (& (__tl_dyn-array i64))]
-  [copy-thunk-cache : (&mut copy-thunk-cache CompilerBackendIpraCopyCache)]) : unit
-  (let
-    [n : i64 (string.string-length src)]
-    [data : (Ptr u8)
-      (unsafe
-        (string-data src))]
-    [cur-scc : i64 -1]
-    [cur-has-tail? : bool false]
-    [acc : CompilerBackendIpraScanAcc (CompilerBackendIpraScanAcc 0 0 false)]
-    [i : i64 0]
-    (while (< i n)
-      (let
-        [nl : i64
-          (be_operand.compiler-backend-peephole-scan-byte-range data i n 10)]
-        [e : i64 nl]
-        (while (and
-          (> e i)
-          (let
-            [b : i64 (be_state.compiler-backend-peephole-byte-at data (- e 1))]
-            (or (= b 32) (= b 9) (= b 13))))
-          (-= e 1))
-        (let
-          [ms : i64 i]
-          (while (and
-            (< ms e)
-            (let
-              [b : i64 (be_state.compiler-backend-peephole-byte-at data ms)]
-              (or (= b 32) (= b 9))))
-            (+= ms 1))
-          (cond
-            [(and
-              (< ms e)
-              (compiler-backend-ipra-range-starts-with? data ms e ".globl "))
-              (when
-                (>= cur-scc 0)
-                (set! (array-ref scc-gp cur-scc) acc.gp)
-                (set! (array-ref scc-xmm cur-scc) acc.xmm)
-                (set! (array-ref scc-fail cur-scc) acc.fail-closed?))
-              (if (<
-                (be_operand.compiler-backend-peephole-scan-byte-range
-                  data
-                  i
-                  e
-                  59)
-                e)
-                (begin
-                  (when (>= cur-scc 0) (set! (array-ref scc-fail cur-scc) true))
-                  (set! cur-scc -1))
-                (let
-                  [sym-s : i64 (+ ms 7)]
-                  (while (and
-                    (< sym-s e)
-                    (let
-                      [b : i64
-                        (be_state.compiler-backend-peephole-byte-at data sym-s)]
-                      (or (= b 32) (= b 9))))
-                    (+= sym-s 1))
-                  (if (>= sym-s e)
-                    (set! cur-scc -1)
-                    (match (backend_string_i64_map.get-borrowed
-                      sym-to-fn
-                      (string.slice-view src sym-s (- e sym-s)))
-                      [(LookupFound fidx)
-                        (let
-                          [s : i64 (array-ref scc-id fidx)]
-                          (if (and
-                            (>= s batch-s-lo)
-                            (< s batch-s-hi)
-                            (array-ref scc-needs-scan s))
-                            (begin
-                              (set! (array-ref fn-seen fidx) true)
-                              (set! cur-scc s)
-                              (set!
-                                cur-has-tail?
-                                (array-ref has-tail-indirect fidx))
-                              (set! acc.gp (array-ref scc-gp s))
-                              (set! acc.xmm (array-ref scc-xmm s))
-                              (set! acc.fail-closed? (array-ref scc-fail s)))
-                            (set! cur-scc -1)))]
-                      [(LookupMissing) (set! cur-scc -1)]))))]
-            [(and
-                (< i e)
-                (= ms i)
-                (compiler-backend-ipra-starts-any?
-                  data
-                  i
-                  e
-                  "_tl_outline_ _tl_stdlib_outline_"))
-              (when
-                (>= cur-scc 0)
-                (set! (array-ref scc-gp cur-scc) acc.gp)
-                (set! (array-ref scc-xmm cur-scc) acc.xmm)
-                (set! (array-ref scc-fail cur-scc) acc.fail-closed?)
-                (set! cur-scc -1))]
-            [(>= cur-scc 0)
-              (compiler-backend-ipra-scan-line!
-                (&mut acc)
-                src
-                data
-                i
-                nl
-                cur-has-tail?
-                backend-state
-                sym-to-fn
-                scc-id
-                cur-scc
-                emitted-known
-                emitted-gp
-                emitted-xmm
-                copy-thunk-cache)]
-            [else unit]))
-        (set! i (+ nl 1))))
-    (when
-      (>= cur-scc 0)
-      (set! (array-ref scc-gp cur-scc) acc.gp)
-      (set! (array-ref scc-xmm cur-scc) acc.xmm)
-      (set! (array-ref scc-fail cur-scc) acc.fail-closed?))))
-
-(define (compiler-backend-ipra-scan-flushed-batch-chunks!
-  [out : (& out text_buf.TextBuf)]
-  [chunk-start : i64]
-  [chunk-end : i64]
-  [batch-s-lo : i64]
-  [batch-s-hi : i64]
-  [scc-needs-scan : (& (__tl_dyn-array bool))]
-  [scc-gp : (&mut scc-gp (__tl_dyn-array i64))]
-  [scc-xmm : (&mut scc-xmm (__tl_dyn-array i64))]
-  [scc-fail : (&mut scc-fail (__tl_dyn-array bool))]
-  [fn-seen : (&mut fn-seen (__tl_dyn-array bool))]
-  [has-tail-indirect : (& (__tl_dyn-array bool))]
-  [backend-state : be_state.CompilerBackendState]
-  [sym-to-fn : (& backend_string_i64_map.Map)]
-  [scc-id : (& (__tl_dyn-array i64))]
-  [emitted-known : (& (__tl_dyn-array bool))]
-  [emitted-gp : (& (__tl_dyn-array i64))]
-  [emitted-xmm : (& (__tl_dyn-array i64))]
-  [copy-thunk-cache : (&mut copy-thunk-cache CompilerBackendIpraCopyCache)]) : unit
-  (when
-    (< chunk-start chunk-end)
-    (match (& out.chunks)
-      [(text_buf.TextBufChunkNil) unit]
-      [(text_buf.TextBufChunkInline chunk)
-        (when
-          (and (= chunk-start 0) (> chunk-end 0))
-          (compiler-backend-ipra-scan-flushed-batch-text!
-            (& chunk)
-            batch-s-lo
-            batch-s-hi
-            scc-needs-scan
-            scc-gp
-            scc-xmm
-            scc-fail
-            fn-seen
-            has-tail-indirect
-            backend-state
-            sym-to-fn
-            scc-id
-            emitted-known
-            emitted-gp
-            emitted-xmm
-            copy-thunk-cache))]
-      [(text_buf.TextBufChunkDense store _)
-        (let
-          [slots (& (deref store).slots)]
-          [limit : i64
-            (if (< chunk-end (array-length slots))
-              chunk-end
-              (array-length slots))]
-          (for [ci (iterator.range chunk-start limit)]
-            (compiler-backend-ipra-scan-flushed-batch-text!
-              (& (array-ref slots ci))
-              batch-s-lo
-              batch-s-hi
-              scc-needs-scan
-              scc-gp
-              scc-xmm
-              scc-fail
-              fn-seen
-              has-tail-indirect
-              backend-state
-              sym-to-fn
-              scc-id
-              emitted-known
-              emitted-gp
-              emitted-xmm
-              copy-thunk-cache)))])))
-
 (define (compiler-backend-ipra-record-scc!
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
@@ -29459,7 +28298,7 @@
           (__tl_make-array i64 0)
           (__tl_make-array bool 0)
           (__tl_make-array bool 0)))]
-    [sym-to-fn : backend_string_i64_map.Map
+    [sym-to-fn-cell : (__tl_dyn-array backend_string_i64_map.Map)
       (unsafe
         (in-arena
           (arena.from-raw-handle ipra-arena-handle)
@@ -29476,8 +28315,8 @@
                         program-index
                         fname)
                       i)]))
-              m)
-            (backend_string_i64_map.with-capacity 0))))]
+              (__tl_make-array m))
+            (__tl_make-array (backend_string_i64_map.with-capacity 0)))))]
     [eligible : (__tl_dyn-array bool)
       (unsafe
         (in-arena
@@ -29523,11 +28362,6 @@
             (if ipra-enabled?
               fn-count
               0))))]
-    [copy-thunk-cache : CompilerBackendIpraCopyCache
-      (unsafe
-        (in-arena
-          (arena.from-raw-handle ipra-arena-handle)
-          (CompilerBackendIpraCopyCache (__tl_make-array i64 0))))]
     [scc-total : i64
       (if ipra-enabled?
         scc-plan.scc-count
@@ -29592,6 +28426,26 @@
               0))))]
     [batch-limit : i64
       be_state.compiler-backend-assembly-stream-batch-function-limit]
+    [ipra-ctx-addr : i64
+      (if (and ipra-enabled? streaming?)
+        (unsafe
+          (in-arena
+            (arena.from-raw-handle ipra-arena-handle)
+            (x64_ipra.mir-ipra-stream-fold-ctx-new
+              (__tl_array-data scc-needs-scan)
+              (__tl_array-data scc-gp)
+              (__tl_array-data scc-xmm)
+              (__tl_array-data scc-fail)
+              (__tl_array-data fn-seen)
+              (__tl_array-data scc-plan.has-tail-indirect)
+              (__tl_array-data sym-to-fn-cell)
+              (__tl_array-data scc-plan.scc-id)
+              (__tl_array-data emitted-known)
+              (__tl_array-data emitted-gp)
+              (__tl_array-data emitted-xmm)
+              fn-count
+              scc-total)))
+        0)]
     [batch-s-lo : i64 0]
     (when
       ipra-enabled?
@@ -29603,7 +28457,6 @@
       (let
         [batch-s-hi : i64 (+ batch-s-lo 1)]
         [batch-any-needs-scan? : bool false]
-        [batch-chunk-start : i64 0]
         ;; When IPRA + streaming are active, group consecutive mutually
         ;; independent SCCs from the same bottom-up topological wave up to the
         ;; 64-function stream batch limit so peephole/sweep flushes once per
@@ -29634,12 +28487,13 @@
                   (break))))
             (when
               batch-any-needs-scan?
-              (let
-                [out-before : text_buf.TextBuf
-                  (compiler-backend-assembly-stream-output stream)]
-                (set!
-                  batch-chunk-start
-                  (text_buf.chunk-count (& out-before.chunks) 0)))))
+              (x64_ipra.mir-ipra-stream-fold-ctx-set-batch!
+                ipra-ctx-addr
+                batch-s-lo
+                batch-s-hi)
+              (be_state.compiler-backend-stream-set-ipra-fold-ctx!
+                stream
+                ipra-ctx-addr)))
           (when
             ipra-enabled?
             (set! batch-any-needs-scan? (array-ref scc-needs-scan batch-s-lo))))
@@ -29655,8 +28509,8 @@
                 (+ si 1))]
             [scc-needs-scan? : bool
               (and ipra-enabled? (array-ref scc-needs-scan si))]
-            [scc-acc : CompilerBackendIpraScanAcc
-              (CompilerBackendIpraScanAcc 0 0 false)]
+            [scc-acc : x64_ipra.MirIpraClobberAcc
+              (x64_ipra.MirIpraClobberAcc 0 0 false)]
             (for [pos (iterator.range s-lo s-hi)]
               (let
                 [index : i64
@@ -29788,18 +28642,17 @@
                             (unsafe
                               (in-arena
                                 (arena.from-raw-handle ipra-arena-handle)
-                                (compiler-backend-ipra-scan-text!
+                                (x64_ipra.mir-ipra-scan-text!
                                   (&mut scc-acc)
                                   (& head)
                                   (array-ref scc-plan.has-tail-indirect index)
                                   backend-state
-                                  (& sym-to-fn)
-                                  (& scc-plan.scc-id)
+                                  (& (array-ref sym-to-fn-cell 0))
+                                  (__tl_array-data scc-plan.scc-id)
                                   si
-                                  (& emitted-known)
-                                  (& emitted-gp)
-                                  (& emitted-xmm)
-                                  (&mut copy-thunk-cache))))
+                                  (__tl_array-data emitted-known)
+                                  (__tl_array-data emitted-gp)
+                                  (__tl_array-data emitted-xmm))))
                             ;; Non-streaming PIC defers zero-coalesce until after
                             ;; emit-function-seq-into: guard zero-stores on XMM.
                             (when
@@ -29814,6 +28667,9 @@
                     [(Err message)
                       (when
                         streaming?
+                        (be_state.compiler-backend-stream-set-ipra-fold-ctx!
+                          stream
+                          0)
                         (unsafe
                           (arena.set! caller-arena)))
                       (return (Err message))]))))
@@ -29841,33 +28697,7 @@
         (when
           (and ipra-enabled? streaming? batch-any-needs-scan?)
           (compiler-backend-assembly-stream-flush-batch! backend-state stream)
-          (let
-            [out-after : text_buf.TextBuf
-              (compiler-backend-assembly-stream-output stream)]
-            [batch-chunk-end : i64
-              (text_buf.chunk-count (& out-after.chunks) 0)]
-            (unsafe
-              (in-arena
-                (arena.from-raw-handle ipra-arena-handle)
-                (compiler-backend-ipra-scan-flushed-batch-chunks!
-                  (& out-after)
-                  batch-chunk-start
-                  batch-chunk-end
-                  batch-s-lo
-                  batch-s-hi
-                  (& scc-needs-scan)
-                  (&mut scc-gp)
-                  (&mut scc-xmm)
-                  (&mut scc-fail)
-                  (&mut fn-seen)
-                  (& scc-plan.has-tail-indirect)
-                  backend-state
-                  (& sym-to-fn)
-                  (& scc-plan.scc-id)
-                  (& emitted-known)
-                  (& emitted-gp)
-                  (& emitted-xmm)
-                  (&mut copy-thunk-cache)))))
+          (be_state.compiler-backend-stream-set-ipra-fold-ctx! stream 0)
           (for [si (iterator.range batch-s-lo batch-s-hi)]
             (when
               (array-ref scc-needs-scan si)
@@ -31157,6 +29987,19 @@ tl_shared_object_init:
                 (be_peephole.compiler-backend-expand-stack-probes!
                   backend-state
                   (&mut records))]
+              [ipra-ctx : i64
+                (be_state.compiler-backend-stream-ipra-fold-ctx stream)]
+              [ipra-lines : (MutPtr be_state.CompilerBackendPeepholeLineRecord)
+                (unsafe
+                  (__tl_array-data records.lines))]
+              [ipra-live : (MutPtr i64)
+                (unsafe
+                  (__tl_array-data records.live))]
+              [ipra-len : i64 records.len]
+              [ipra-bounds : (MutPtr i64)
+                (unsafe
+                  (__tl_array-data records.sweep-boundaries))]
+              [ipra-bound-len : i64 records.sweep-boundary-len]
               ;; Win64 renders into scratch: the unwind lowering writes the
               ;; group's only home copy. Loop alignment reads the final order,
               ;; so it runs on the render; on Linux it writes the home copy.
@@ -31214,6 +30057,17 @@ tl_shared_object_init:
                       debug?
                       (be_state.compiler-backend-state-emission-target-policy
                         backend-state).windows)])]
+              [_ipra : unit
+                (when
+                  (!= ipra-ctx 0)
+                  (x64_ipra.mir-ipra-fold-live-records-raw!
+                    ipra-ctx
+                    ipra-lines
+                    ipra-live
+                    ipra-len
+                    ipra-bounds
+                    ipra-bound-len
+                    backend-state))]
               (be_state.CompilerBackendPeepholeSweepChunkState
                 (text_buf.append state.out kept)
                 (text_buf.empty)

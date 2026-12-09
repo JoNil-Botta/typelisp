@@ -12,6 +12,7 @@
 (import compiler_object_layout as layout)
 (import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_backend as backend)
+(import compiler_x64_mir_ipra as x64_ipra)
 (import compiler_backend_calls as be_calls)
 (import compiler_backend_scalar as be_scalar)
 (import compiler_backend_peephole as be_peephole)
@@ -53978,93 +53979,87 @@ entry:
     [state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))]
-    [leaf-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [leaf-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "_tl_leaf:\n    .cfi_startproc\n    movl $1, %eax\n    addq %rdi, %r10\n    xorps %xmm2, %xmm2\n    movq %r10, -8(%rsp)\n    ret\n    .cfi_endproc\n"
         false
         state)]
-    [idiv-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [idiv-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    cqto\n    idivq %rcx\n    ret\n"
         false
         state)]
-    [imul2-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [imul2-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    imulq %rdi, %rsi\n    ret\n"
         false
         state)]
-    [imul1-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [imul1-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    imulq %rcx\n    ret\n"
         false
         state)]
-    [abort-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [abort-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    cmpq %rsi, %rdi\n    jb .Lok\n    call .L_tl_abort_tl_oob_abort_at\n.Lok:\n    movq %rdi, %rax\n    ret\n"
         false
         state)]
-    [syscall-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [syscall-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    syscall\n    ret\n"
         false
         state)]
-    [unknown-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [unknown-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    foobarq %rdi, %rax\n    ret\n"
         false
         state)]
-    [vgather-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [vgather-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    vgatherdps %ymm2, (%rdi,%ymm1,4), %ymm0\n    ret\n"
         false
         state)]
-    [switch-ok-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
-        "    jmp *(%r10)\n"
-        false
-        state)]
-    [tail-ind-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
-        "    jmp *%r11\n"
-        true
-        state)]
-    [movsq-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [switch-ok-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone "    jmp *(%r10)\n" false state)]
+    [tail-ind-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone "    jmp *%r11\n" true state)]
+    [movsq-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    movsq\n    ret\n"
         false
         state)]
-    [movsb-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [movsb-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    movsb\n    ret\n"
         false
         state)]
-    [movsbq-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [movsbq-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    movsbq (%rdi), %r8\n    ret\n"
         false
         state)]
-    [semi-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [semi-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    nop; movq $1, %r8\n    ret\n"
         false
         state)]
-    [semi-label-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [semi-label-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "foo: movq $1, %r8; bar:\n    ret\n"
         false
         state)]
-    [jcc-local-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [jcc-local-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    testq %rdi, %rdi\n    je .Ldone\n    jne 1f\n1:\n.Ldone:\n    ret\n"
         false
         state)]
-    [jcc-nonlocal-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [jcc-nonlocal-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    testq %rdi, %rdi\n    je _tl_other\n    ret\n"
         false
         state)]
-    [jcc-tail-merge-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [jcc-tail-merge-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    testq %rdi, %rdi\n    jne .L_tl_tail_1\n    ret\n"
         false
         state)]

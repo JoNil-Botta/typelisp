@@ -436,6 +436,13 @@
         (return true))))
   false)
 
+(define (without-cr [line : String]) : String
+  (let
+    [n : i64 (string.string-length line)]
+    (if (and (> n 0) (= (string.string-ref line (- n 1)) '\r'))
+      (string.substring line 0 (- n 1))
+      line)))
+
 (define (check-dynamic-sites!
   [dynamic : (&mut strings.Vec)]
   [facts : (& strings.Vec)]
@@ -449,11 +456,13 @@
         "\n")]
     [reviewed : strings.Vec (strings.new)]
     (unless
-      (string.eq (strings.get (& lines) 0 "") "site\tcovered_by\treason")
+      (string.eq
+        (without-cr (strings.get (& lines) 0 ""))
+        "site\tcovered_by\treason")
       (io.panic (cat.str-cat path ": invalid header")))
     (for [i (iterator.range 1 (strings.len (& lines)))]
       (let
-        [line : String (strings.get (& lines) i "")]
+        [line : String (without-cr (strings.get (& lines) i ""))]
         (unless
           (string.eq line "")
           (let

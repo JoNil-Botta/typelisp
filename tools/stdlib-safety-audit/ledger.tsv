@@ -358,11 +358,13 @@ coverage	extern:stdlib.process_runtime/win-terminate-job	unreviewed
 coverage	extern:stdlib.process_runtime/win-terminate-process	unreviewed
 coverage	extern:stdlib.process_runtime/win-update-attribute	unreviewed
 coverage	extern:stdlib.process_runtime/win-wait-single	unreviewed
+coverage	extern:stdlib.text_buf_family/text-buf-family-abort	unreviewed
 coverage	function:crypto-success?	unreviewed
 coverage	function:main	unreviewed
 coverage	function:release-value	unreviewed
 coverage	function:stdlib.checked_size/add	unreviewed
 coverage	function:stdlib.checked_size/elements	unreviewed
+coverage	function:stdlib.checked_size/overflow	unreviewed
 coverage	function:stdlib.comptime/borrowed-owner-hook	unreviewed
 coverage	function:stdlib.comptime/box-element-type	unreviewed
 coverage	function:stdlib.comptime/comptime-error	unreviewed
@@ -487,6 +489,9 @@ coverage	function:stdlib.format/debug-layout	unreviewed
 coverage	function:stdlib.format/debug-list-ready?	unreviewed
 coverage	function:stdlib.format/debug-list-state	unreviewed
 coverage	function:stdlib.format/debug-map-state	unreviewed
+coverage	function:stdlib.format/debug-mode-decimal	unreviewed
+coverage	function:stdlib.format/debug-mode-lower-hex	unreviewed
+coverage	function:stdlib.format/debug-mode-upper-hex	unreviewed
 coverage	function:stdlib.format/debug-options	unreviewed
 coverage	function:stdlib.format/debug-set-state	unreviewed
 coverage	function:stdlib.format/debug-struct-state	unreviewed
@@ -629,11 +634,14 @@ coverage	function:stdlib.io/error-system-code-or	unreviewed
 coverage	function:stdlib.io/error-unsupported?	unreviewed
 coverage	function:stdlib.io/file-flush-unsupported-message	unreviewed
 coverage	function:stdlib.io/file-handle-invalid-message	unreviewed
+coverage	function:stdlib.io/file-handle-token-cleanup	unreviewed
+coverage	function:stdlib.io/file-handle-writer-key	unreviewed
 coverage	function:stdlib.io/file-read-bytes	unreviewed
 coverage	function:stdlib.io/file-read-chunk-locked-status	unreviewed
 coverage	function:stdlib.io/file-read-eof?	unreviewed
 coverage	function:stdlib.io/file-read-invalid-count-message	unreviewed
 coverage	function:stdlib.io/file-read-unsupported-message	unreviewed
+coverage	function:stdlib.io/file-write-handle-status	unreviewed
 coverage	function:stdlib.io/file-write-unsupported-message	unreviewed
 coverage	function:stdlib.io/float-bn-append-digit	unreviewed
 coverage	function:stdlib.io/float-bn-bit-length	unreviewed
@@ -658,7 +666,7 @@ coverage	function:stdlib.io/float-round-div-u64	unreviewed
 coverage	function:stdlib.io/float-round-f32-as-f64	unreviewed
 coverage	function:stdlib.io/float-round-scaled-u64	unreviewed
 coverage	function:stdlib.io/flush-stdout	unreviewed
-coverage	function:stdlib.io/format-writer-context-FileHandle	unreviewed
+coverage	function:stdlib.io/format-writer-register-FileHandle	unreviewed
 coverage	function:stdlib.io/ftoa-msb-index	unreviewed
 coverage	function:stdlib.io/io-windows-error-status	unreviewed
 coverage	function:stdlib.io/neg-status	unreviewed
@@ -676,7 +684,6 @@ coverage	function:stdlib.io/result-bytes-error-or	unreviewed
 coverage	function:stdlib.io/result-bytes-ok?	unreviewed
 coverage	function:stdlib.io/result-bytes-value-or	unreviewed
 coverage	function:stdlib.io/result-file-ok?	unreviewed
-coverage	function:stdlib.io/result-file-value-or	unreviewed
 coverage	function:stdlib.io/result-string-error-or	unreviewed
 coverage	function:stdlib.io/result-string-ok?	unreviewed
 coverage	function:stdlib.io/result-string-value-or	unreviewed
@@ -698,8 +705,13 @@ coverage	function:stdlib.io_caller_result/read-file-or-result-owned?	unreviewed
 coverage	function:stdlib.io_caller_result/test-fail	unreviewed
 coverage	function:stdlib.io_caller_result/test-string-eq	unreviewed
 coverage	function:stdlib.io_core/io-file-acquire!	unreviewed
+coverage	function:stdlib.io_core/io-file-generations-ptr	unreviewed
+coverage	function:stdlib.io_core/io-file-publish!	unreviewed
+coverage	function:stdlib.io_core/io-file-release!	unreviewed
 coverage	function:stdlib.io_core/io-file-set-state!	unreviewed
 coverage	function:stdlib.io_core/io-file-table-ready?	unreviewed
+coverage	function:stdlib.io_core/io-file-token-generation	unreviewed
+coverage	function:stdlib.io_core/io-file-token-slot	unreviewed
 coverage	function:stdlib.iterator/into-iterator	unreviewed
 coverage	function:stdlib.iterator/into-next	unreviewed
 coverage	function:stdlib.iterator/range	unreviewed
@@ -1390,6 +1402,11 @@ coverage	function:stdlib.random/weighted-index	unreviewed
 coverage	function:stdlib.random/weighted-index-slice	unreviewed
 coverage	function:stdlib.random/weighted-index-slice-prefix	unreviewed
 coverage	function:stdlib.random/weighted-index-vec	unreviewed
+coverage	function:stdlib.text_buf/text-buf-render-start	unreviewed
+coverage	function:stdlib.text_buf/text-buf-store-committed	unreviewed
+coverage	function:stdlib.text_buf/text-buf-store-same-owner?	unreviewed
+coverage	function:stdlib.text_buf_family/text-buf-family-count-overrun	unreviewed
+coverage	function:stdlib.text_buf_family/text-buf-family-length-mismatch	unreviewed
 coverage	function:stdlib.time/error-message	unreviewed
 coverage	function:stdlib.time/ms-or	unreviewed
 coverage	function:stdlib.time/sleep-unavailable	unreviewed
@@ -1460,6 +1477,7 @@ coverage	macro:stdlib.math/math-bits-word	unreviewed
 coverage	macro:stdlib.math/mul-add	unreviewed
 coverage	macro:stdlib.math/pow	unreviewed
 coverage	macro:stdlib.math/sqrt	unreviewed
+coverage	macro:stdlib.serialize/encoder	unreviewed
 coverage	macro:stdlib.str_cat/str-cat	unreviewed
 coverage	macro:stdlib.str_cat_runtime/str-cat	unreviewed
 coverage	macro:stdlib.str_cat_runtime/str-cat-five	unreviewed
@@ -1801,13 +1819,16 @@ coverage	value:stdlib.io_core/io-file-busy	unreviewed
 coverage	value:stdlib.io_core/io-file-eofs-addr	unreviewed
 coverage	value:stdlib.io_core/io-file-fds-addr	unreviewed
 coverage	value:stdlib.io_core/io-file-free	unreviewed
+coverage	value:stdlib.io_core/io-file-generations-addr	unreviewed
 coverage	value:stdlib.io_core/io-file-handle-cap	unreviewed
 coverage	value:stdlib.io_core/io-file-last-bytes-addr	unreviewed
 coverage	value:stdlib.io_core/io-file-last-ready-addr	unreviewed
+coverage	value:stdlib.io_core/io-file-max-generation	unreviewed
 coverage	value:stdlib.io_core/io-file-modes-addr	unreviewed
 coverage	value:stdlib.io_core/io-file-open	unreviewed
 coverage	value:stdlib.io_core/io-file-publication	unreviewed
 coverage	value:stdlib.io_core/io-file-reserved	unreviewed
+coverage	value:stdlib.io_core/io-file-retired	unreviewed
 coverage	value:stdlib.io_core/io-file-states-addr	unreviewed
 coverage	value:stdlib.io_core/io-file-ticket	unreviewed
 coverage	value:stdlib.json/number-max-significant-digits	unreviewed
@@ -2157,10 +2178,6 @@ evidence	extern:stdlib.fs/fs-win-create-directory	abi-callback	-	-
 evidence	extern:stdlib.fs/fs-win-create-directory	memory-validity	-	-
 evidence	extern:stdlib.fs/fs-win-create-directory	resource-state	-	-
 evidence	extern:stdlib.fs/fs-win-create-directory	untrusted-input	-	-
-evidence	extern:stdlib.fs/fs-win-create-file	abi-callback	-	-
-evidence	extern:stdlib.fs/fs-win-create-file	lifetime-ownership	-	-
-evidence	extern:stdlib.fs/fs-win-create-file	memory-validity	-	-
-evidence	extern:stdlib.fs/fs-win-create-file	resource-state	-	-
 evidence	extern:stdlib.fs/fs-win-delete-file	abi-callback	-	-
 evidence	extern:stdlib.fs/fs-win-delete-file	memory-validity	-	-
 evidence	extern:stdlib.fs/fs-win-delete-file	resource-state	-	-
@@ -4476,7 +4493,7 @@ evidence	function:stdlib.io/io-windows-flush	abi-callback	-	-
 evidence	function:stdlib.io/io-windows-flush	resource-state	-	-
 evidence	function:stdlib.io/io-windows-lseek	abi-callback	-	-
 evidence	function:stdlib.io/io-windows-lseek	memory-validity	-	-
-evidence	function:stdlib.io/io-windows-lseek	resource-state	-	fixture|tests/integration/windows_file_errors.tl|          (io.file-seek reader -1))
+evidence	function:stdlib.io/io-windows-lseek	resource-state	-	fixture|tests/integration/windows_file_errors.tl|          (io.file-seek (& reader) -1))
 evidence	function:stdlib.io/io-windows-open	abi-callback	-	-
 evidence	function:stdlib.io/io-windows-open	memory-validity	-	-
 evidence	function:stdlib.io/io-windows-open	resource-state	-	-
@@ -4529,7 +4546,7 @@ evidence	function:stdlib.io/platform-exit	resource-state	-	-
 evidence	function:stdlib.io/platform-flush	abi-callback	-	-
 evidence	function:stdlib.io/platform-flush	resource-state	inline|stdlib/io.tl|io-file-handle-api|linux-0	-
 evidence	function:stdlib.io/platform-lseek	abi-callback	-	-
-evidence	function:stdlib.io/platform-lseek	resource-state	fixture|tests/integration/stdlib_io.tl|  (unless (binary-round-trip-ok?) (return 9))	fixture|tests/integration/windows_file_errors.tl|          (io.file-seek reader -1))
+evidence	function:stdlib.io/platform-lseek	resource-state	fixture|tests/integration/stdlib_io.tl|  (unless (binary-round-trip-ok?) (return 9))	fixture|tests/integration/windows_file_errors.tl|          (io.file-seek (& reader) -1))
 evidence	function:stdlib.io/platform-open	abi-callback	-	-
 evidence	function:stdlib.io/platform-open	memory-validity	-	-
 evidence	function:stdlib.io/platform-open	resource-state	fixture|tests/integration/fs_io_retained_reader.tl|      (unless (= (io.read-file-status (& after)) 0) (return 24))	fixture|tests/integration/fs_io_retained_reader.tl|      (unless (= (io.read-file-status (& before)) 2) (return 25))
@@ -4599,8 +4616,6 @@ evidence	function:stdlib.io/try-read-file	untrusted-input	fixture|tests/integrat
 evidence	function:stdlib.io/try-write-file	memory-validity	-	-
 evidence	function:stdlib.io/try-write-file	resource-state	fixture|tests/integration/stdlib_io.tl|    (= (read-result-score (test-try-read-file (io-smoke-path))) 1)	-
 evidence	function:stdlib.io/try-write-file	untrusted-input	fixture|tests/integration/stdlib_io.tl|    (= (read-result-score (test-try-read-file (io-smoke-path))) 1)	fixture|tests/integration/stdlib_io.tl|  (unless (= (write-result-score (test-try-write-file "" "bad")) 4) (return 60))
-evidence	function:stdlib.io/valid-handle?	data-race-ordering	-	-
-evidence	function:stdlib.io/valid-handle?	resource-state	-	-
 evidence	function:stdlib.io/write-all-fd-status	abi-callback	-	-
 evidence	function:stdlib.io/write-all-fd-status	lifetime-ownership	-	-
 evidence	function:stdlib.io/write-all-fd-status	memory-validity	fixture|tests/integration/stdlib_io.tl|  (unless (binary-round-trip-ok?) (return 9))	-
@@ -4696,9 +4711,6 @@ evidence	function:stdlib.io_core/io-file-states-ptr	memory-validity	-	-
 evidence	function:stdlib.io_core/io-file-table-init!	data-race-ordering	fixture|tests/integration/io_registry_parallel.tl|        (unless (write-one path payload (= i 0)) (return 1))	-
 evidence	function:stdlib.io_core/io-file-table-init!	lifetime-ownership	-	-
 evidence	function:stdlib.io_core/io-file-table-init!	memory-validity	-	-
-evidence	function:stdlib.io_core/io-file-valid-handle?	data-race-ordering	-	-
-evidence	function:stdlib.io_core/io-file-valid-handle?	memory-validity	-	-
-evidence	function:stdlib.io_core/io-file-valid-handle?	resource-state	-	-
 evidence	function:stdlib.json/char-code	untrusted-input	fixture|tests/integration/format_json_scalar_contract.tl|        (unless (= (json.char-code c) code) (return 1))	fixture|tests/integration/format_json_scalar_contract.tl|    (unless (= (json.char-code (cast 255 : char)) 255) (return 9))
 evidence	function:stdlib.json/char-code-at	memory-validity	-	-
 evidence	function:stdlib.json/char-code-at	untrusted-input	-	-
@@ -7005,7 +7017,7 @@ evidence	function:stdlib.vector.generated.i64/is-empty?	resource-state	-	-
 evidence	function:stdlib.vector.generated.i64/iterator	aliasing	-	fixture|tests/safety/vector_iter_shared_push_live_reject.tl|      (vec.push! values 7)
 evidence	function:stdlib.vector.generated.i64/iterator	lifetime-ownership	fixture|tests/integration/vector_shared_iterator.tl|      (set! first (i64-step-score (i64vec.next (&mut number-iter))))	-
 evidence	function:stdlib.vector.generated.i64/iterator	resource-state	-	-
-evidence	function:stdlib.vector.generated.i64/iterator-mut	aliasing	-	fixture|tests/safety/vector_iter_mut_second_next_live_reject.tl|          (vec.next-mut (&mut iter))
+evidence	function:stdlib.vector.generated.i64/iterator-mut	aliasing	-	fixture|tests/safety/vector_iter_mut_second_iterator_item_live_reject.tl|        [again : (vec.IterMut values) (vec.iterator-mut (&mut values))]
 evidence	function:stdlib.vector.generated.i64/iterator-mut	lifetime-ownership	-	-
 evidence	function:stdlib.vector.generated.i64/iterator-mut	resource-state	-	-
 evidence	function:stdlib.vector.generated.i64/last	memory-validity	-	-
@@ -7030,7 +7042,7 @@ evidence	function:stdlib.vector.generated.i64/new	resource-state	-	-
 evidence	function:stdlib.vector.generated.i64/next	lifetime-ownership	fixture|tests/integration/vector_shared_iterator.tl|      (set! first (i64-step-score (i64vec.next (&mut number-iter))))	-
 evidence	function:stdlib.vector.generated.i64/next	memory-validity	-	-
 evidence	function:stdlib.vector.generated.i64/next	resource-state	-	-
-evidence	function:stdlib.vector.generated.i64/next-mut	aliasing	-	fixture|tests/safety/vector_iter_mut_second_next_live_reject.tl|          (vec.next-mut (&mut iter))
+evidence	function:stdlib.vector.generated.i64/next-mut	aliasing	-	fixture|tests/safety/vector_iter_mut_index_rewind_outside_reject.tl|          (set! iter.index 0)
 evidence	function:stdlib.vector.generated.i64/next-mut	memory-validity	-	-
 evidence	function:stdlib.vector.generated.i64/next-mut	resource-state	-	-
 evidence	function:stdlib.vector.generated.i64/pop-ref!	memory-validity	-	-
@@ -7901,15 +7913,15 @@ proof	enum:stdlib.thread/ThreadTaskJoinResult	safe-wrapper	blocked	A checked val
 proof	enum:stdlib.thread/ThreadTaskSpawnResult	safe-wrapper	blocked	A checked value of this tagged result type.	Success carries a registry token. Error carries a String. Only the resource publisher can establish token validity.	-	JoNil-Botta/typelisp#7470
 proof	enum:stdlib.thread/ThreadWaitResult	safe-wrapper	blocked	Use the matching typed result or resource protocol.	Result returned by the non-consuming `wait-for` completion observer.	-	JoNil-Botta/typelisp#7470
 proof	enum:stdlib.vector.generated.String/IntoNext	safe-wrapper	blocked	Every live bit must correspond to exactly one initialized element. Extraction transfers that element once.	Consuming traversal transfers live elements. Each yielded slot must become unavailable to all subsequent extraction and cleanup.	-	JoNil-Botta/typelisp#7466
-proof	enum:stdlib.vector.generated.String/IterMutNext	safe-wrapper	blocked	Exclusive source access must last through the derived reference. Another step or mutation must respect outstanding item borrows.	The String specialization yields a shared str tied to the iterator item borrow, including during exclusive traversal. It does not expose a writable String.	-	JoNil-Botta/typelisp#7466
+proof	enum:stdlib.vector.generated.String/IterMutNext	safe-wrapper	blocked	Exclusive source access must last through the derived reference. Items borrow the source, not the iterator: each slot is handed out once, so items of one iterator are disjoint, and the source stays exclusively borrowed while any item is live.	The String specialization yields a shared str tied to the source borrow, including during exclusive traversal. It does not expose a writable String.	-	JoNil-Botta/typelisp#7466
 proof	enum:stdlib.vector.generated.String/IterNext	safe-wrapper	blocked	Operations using element storage require an initialized logical prefix within the actual typed backing.	At the end returns Done. A yielded reference must stay within the initialized prefix and retain the borrow required by its variant.	-	JoNil-Botta/typelisp#7466
 proof	enum:stdlib.vector.generated.String/Pop	safe-wrapper	blocked	Operations using element storage require an initialized logical prefix within the actual typed backing.	An empty pop has no element. A successful pop shortens the prefix and returns the previous last value.	-	JoNil-Botta/typelisp#7466
 proof	enum:stdlib.vector.generated.i64/IntoNext	safe-wrapper	blocked	Every live bit must correspond to exactly one initialized element. Extraction transfers that element once.	Consuming traversal transfers live elements. Each yielded slot must become unavailable to all subsequent extraction and cleanup.	-	JoNil-Botta/typelisp#7466
-proof	enum:stdlib.vector.generated.i64/IterMutNext	safe-wrapper	blocked	Exclusive source access must last through the derived reference. Another step or mutation must respect outstanding item borrows.	At the end returns Done. A yielded reference must stay within the initialized prefix and retain the borrow required by its variant.	-	JoNil-Botta/typelisp#7466
+proof	enum:stdlib.vector.generated.i64/IterMutNext	safe-wrapper	blocked	Exclusive source access must last through the derived reference. Items borrow the source, not the iterator: each slot is handed out once, so items of one iterator are disjoint, and the source stays exclusively borrowed while any item is live.	At the end returns Done. A yielded reference must stay within the initialized prefix and retain the borrow required by its variant.	-	JoNil-Botta/typelisp#7466
 proof	enum:stdlib.vector.generated.i64/IterNext	safe-wrapper	blocked	Operations using element storage require an initialized logical prefix within the actual typed backing.	At the end returns Done. A yielded reference must stay within the initialized prefix and retain the borrow required by its variant.	-	JoNil-Botta/typelisp#7466
 proof	enum:stdlib.vector.generated.i64/Pop	safe-wrapper	blocked	Operations using element storage require an initialized logical prefix within the actual typed backing.	An empty pop has no element. A successful pop shortens the prefix and returns the previous last value.	-	JoNil-Botta/typelisp#7466
 proof	enum:stdlib.vector.generated.struct_0_11_LedgerToken/IntoNext	safe-wrapper	blocked	Every live bit must correspond to exactly one initialized element. Extraction transfers that element once. The LedgerToken specialization tracks constructed slots with live bits.	Consuming traversal transfers live elements. Each yielded slot must become unavailable to all subsequent extraction and cleanup.	-	JoNil-Botta/typelisp#7466
-proof	enum:stdlib.vector.generated.struct_0_11_LedgerToken/IterMutNext	safe-wrapper	blocked	Exclusive source access must last through the derived reference. Another step or mutation must respect outstanding item borrows. The LedgerToken specialization tracks constructed slots with live bits.	At the end returns Done. A yielded reference must stay within the initialized prefix and retain the borrow required by its variant.	-	JoNil-Botta/typelisp#7466
+proof	enum:stdlib.vector.generated.struct_0_11_LedgerToken/IterMutNext	safe-wrapper	blocked	Exclusive source access must last through the derived reference. Items borrow the source, not the iterator: each slot is handed out once, so items of one iterator are disjoint, and the source stays exclusively borrowed while any item is live. The LedgerToken specialization tracks constructed slots with live bits.	At the end returns Done. A yielded reference must stay within the initialized prefix and retain the borrow required by its variant.	-	JoNil-Botta/typelisp#7466
 proof	enum:stdlib.vector.generated.struct_0_11_LedgerToken/IterNext	safe-wrapper	blocked	Operations using element storage require an initialized logical prefix within the actual typed backing. The LedgerToken specialization tracks constructed slots with live bits.	At the end returns Done. A yielded reference must stay within the initialized prefix and retain the borrow required by its variant.	-	JoNil-Botta/typelisp#7466
 proof	extern:stdlib.arena/tl_arena_current	safe-wrapper	blocked	Current allocation context.	Returns the active root identity or the default sentinel.	-	JoNil-Botta/typelisp#7465
 proof	extern:stdlib.arena/tl_arena_destroy	unsafe-public-api	blocked	Live reclaimable arena.	Invalidates its chain and all allocations.	Establish exclusive reclamation authority over a live non-default owner. Leave its extent, end all uses and borrows, and quiesce every thread using its allocations before destruction.	JoNil-Botta/typelisp#7465
@@ -7945,7 +7957,6 @@ proof	extern:stdlib.format_writer_core/format-writer-registry-abort	safe-wrapper
 proof	extern:stdlib.fs/fs-win-are-file-apis-ansi	safe-wrapper	blocked	Query the calling process's current file API mode.	Use the result to select the same ANSI or OEM code page for sizing and conversion.	-	JoNil-Botta/typelisp#7468
 proof	extern:stdlib.fs/fs-win-close-handle	unsafe-public-api	blocked	The handle is owned.	Check CloseHandle's BOOL return. Cleanup can fail after the namespace operation succeeded.	Own the specific live handle with no outstanding use after release.	JoNil-Botta/typelisp#7468
 proof	extern:stdlib.fs/fs-win-create-directory	unsafe-public-api	blocked	The parent directory is accessible.	CreateDirectoryW reports BOOL failure. Last error must be sampled before any other Win32 call.	The terminated UTF-16 path from io.windows-extended-path is readable and the security descriptor is null or valid.	JoNil-Botta/typelisp#7468
-proof	extern:stdlib.fs/fs-win-create-file	unsafe-public-api	blocked	Access and disposition match the requested open.	CreateFileA returns INVALID_HANDLE_VALUE on failure. A successful owned handle requires one close.	Pass a terminated A-API path, compatible access and share flags, disposition, attributes and valid optional arguments.	JoNil-Botta/typelisp#7468
 proof	extern:stdlib.fs/fs-win-delete-file	unsafe-public-api	blocked	File deletion by name is intended.	DeleteFileW's BOOL status is per attempt. Retrying by name can observe a different object.	The caller provides a readable, terminated UTF-16 extended-length file path.	JoNil-Botta/typelisp#7468
 proof	extern:stdlib.fs/fs-win-find-close	unsafe-public-api	blocked	The search handle came from the matching FindFirst operation.	Finish the directory search and return the native BOOL. A file handle has a different release API.	Own this enumeration cursor and finish consuming the final record before releasing it.	JoNil-Botta/typelisp#7468
 proof	extern:stdlib.fs/fs-win-find-first-file	unsafe-public-api	blocked	Terminated UTF-16 extended-length search pattern and complete writable WIN32_FIND_DATAW are supplied.	On success, return an enumeration handle and the first record. INVALID_HANDLE_VALUE requires error classification before decoding.	Keep the pattern and output storage valid and pair the search handle with FindClose.	JoNil-Botta/typelisp#7468
@@ -8717,21 +8728,21 @@ proof	function:stdlib.io/error	safe-wrapper	blocked	The diagnostic is live durin
 proof	function:stdlib.io/error-from-label	safe-wrapper	blocked	The integer is the saved operation status. The path or fixed label is live for the copy.	Copy the path before dispatch. Preserve unknown codes in IoSystemCode. Zero selects IoUnknown and expected absence is target-specific.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/error-from-status	safe-wrapper	blocked	The integer is the saved operation status. The path or fixed label is live for the copy.	Copy the path before dispatch. Preserve unknown codes in IoSystemCode. Zero selects IoUnknown and expected absence is target-specific.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/error-message	safe-wrapper	blocked	The error and path bytes are owned for diagnostic construction.	Render the structured failure into a String. The message conveys neither a byte count nor rollback.	-	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/file-close	safe-wrapper	blocked	A FileHandle identifies the slot to close.	For an open slot, attempt host close once and retire the slot even on failure. Report success or the mapped host error. An invalid or vacant slot yields IoUnsupported. Original-owner identity after slot reuse remains open.	-	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/file-close-status	unsafe-public-api	blocked	Raw slot number of the original owned file.	Acquire the open slot or return 38. Capture the host close status, clear its metadata and publish free even on close failure.	Establish original file identity and close authority before acquisition.	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/file-close	safe-wrapper	blocked	Own a FileHandle; the call consumes it.	Poison the handle token, then for the slot holding its exact generation attempt host close once and retire the slot even on failure. Report success or the mapped host error. A stale generation or vacant slot yields IoUnsupported.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/file-close-status	unsafe-public-api	blocked	A file token packing the slot and the generation it issued for the original open.	Acquire the open slot holding that exact generation or return 38. Capture the host close status, clear its metadata and publish free even on close failure.	Establish original file identity and close authority before acquisition.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-exists-status	safe-wrapper	blocked	The encoded path must denote the intended host spelling and remain live through access.	The status concerns a point-in-time probe. The boolean facade maps expected absence and terminates on other errors.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-exists?	safe-wrapper	blocked	The encoded path must denote the intended host spelling and remain live through access.	The status concerns a point-in-time probe. The boolean facade maps expected absence and terminates on other errors.	-	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/file-flush	safe-wrapper	blocked	Supply the designated file handle.	Check write mode and host flush status before reporting success.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/file-flush	safe-wrapper	blocked	Borrow the designated FileHandle.	Check write mode and host flush status before reporting success.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-flush-status	unsafe-public-api	blocked	A registered writable descriptor can be flushed.	Reject invalid and read-only slots, propagate host flush status for the current writable slot.	Exclude concurrent close or reuse until the flush returns.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-nonempty?	safe-wrapper	blocked	Path names a file readable within the active arena budget.	Return true for a successful nonempty read and false for any structured read error.	-	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/file-open	safe-wrapper	blocked	Provide a path view and OpenMode.	Return a managed slot on success and a structured error on invalid path or host failure.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/file-open	safe-wrapper	blocked	Provide a path view and OpenMode.	Return a sealed, move-only FileHandle whose token names the slot and its current generation on success, and a structured error on invalid path or host failure.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-open-status	unsafe-public-api	blocked	An owned path can be terminated and the mode selects the intended access.	Reserve before the native open. Return negative status 38 if reservation fails. On host failure capture the negative status before publishing free. On success install descriptor and mode before publishing open.	Pass a supported mode and keep the returned slot in the same incarnation through use.	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/file-read-chunk	safe-wrapper	blocked	Supply a handle and signed request count.	Reject negative counts, require readable state, and expose only the returned prefix plus EOF.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/file-read-chunk	safe-wrapper	blocked	Borrow a FileHandle and supply a signed request count.	Reject negative counts, require readable state, and expose only the returned prefix plus EOF.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-read-chunk-bytes	unsafe-public-api	blocked	An initialized slot contains a completed cached read.	Return cached bytes when the slot is ready, otherwise return an empty buffer. Cached bytes depend on the arena that owns them.	Read the same slot generation as the completed request before any reuse or arena reset.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-read-chunk-eof?	unsafe-public-api	blocked	A valid slot belongs to the reader whose status was requested.	Return its cached EOF bit, or true for an invalid handle.	Observe EOF only for the same live read and serialize concurrent slot mutation.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-read-chunk-status	unsafe-public-api	blocked	Slot identifies a live reader and count bounds a representable target read.	Cache only the initialized prefix after a successful read. Record sticky EOF on a positive request returning zero.	Keep this reader and its tables live and exclusively accessible while updating the cached buffer, readiness and EOF.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-seek	unsafe-public-api	blocked	A currently open original file and an absolute offset.	On successful seek clear EOF and cached-read readiness. Return an error if the seek fails.	Keep the original slot continuously owned and exclude close, reuse and racing access for the call.	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/file-write	safe-wrapper	blocked	Borrow the input bytes for a write on the designated handle.	Check mode and state, advance across short writes, and report a host error or completion.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/file-write	safe-wrapper	blocked	Borrow the FileHandle and the input bytes.	Check mode and state, advance across short writes, and report a host error or completion.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-write-status	unsafe-public-api	blocked	Slot table is initialized and contents remain borrowed for the entire write.	Reject invalid or read-only slots with status 38, otherwise complete the write on the registered descriptor.	Keep the slot in its original writable incarnation until the write finishes.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/format-stderr-write-piece!	safe-wrapper	blocked	Live exclusive Formatter and live borrowed bytes for the synchronous write.	Forward the formatter and bytes to format-stdio-write-piece! with descriptor 2. The sink preserves prior errors and skips empty pieces. Its call closure and host-write obligations remain open.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/format-stderr-write-raw	safe-wrapper	blocked	Keep standard error writable during the call.	Borrow data for the fd 2 write and return its status, including failure after partial output.	-	JoNil-Botta/typelisp#7468
@@ -8792,7 +8803,6 @@ proof	function:stdlib.io/try-file-exists?	safe-wrapper	blocked	Borrow the suppli
 proof	function:stdlib.io/try-read-fd-to-byte-buf	unsafe-public-api	blocked	Readable seekable descriptor and diagnostic path survive the entire operation.	Seek to end and back, probe before allocating from the length, consume available bytes and propagate seek/read errors. The caller retains close responsibility.	Retain sole control of descriptor position, bound the allocation and keep the original descriptor live until return.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/try-read-file	safe-wrapper	blocked	Borrow the path for the synchronous open.	Reject an empty path and map open/read errors. Return owned bytes and attempt close after a successful open.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/try-write-file	safe-wrapper	blocked	Keep path and byte view live for the call.	Reject an empty path and return the write status as a structured result.	-	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/valid-handle?	safe-wrapper	blocked	Supply a signed slot number.	Report whether the published slot is currently open or busy. A true result supplies neither ownership nor original file identity.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/write-all-fd-status	unsafe-public-api	blocked	Live writable descriptor and initialized source extent.	Advance across positive partial writes and convert zero progress or host failure to an error status.	Keep the source readable and the descriptor stable. Establish nonwrapping offsets and a representable native request for each remaining suffix.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/write-bytes-fd-status	unsafe-public-api	blocked	Writable descriptor and readable view refer to live resources for the transfer.	Forward the view pointer and exact byte length to the complete-write loop.	Retain the descriptor through partial writes and exclude changes to the borrowed storage.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/write-file	safe-wrapper	blocked	Borrow path and bytes through the synchronous write.	Write the payload or panic on error.	-	JoNil-Botta/typelisp#7468
@@ -8827,7 +8837,6 @@ proof	function:stdlib.io_core/io-file-modes-ptr	unsafe-public-api	blocked	Initia
 proof	function:stdlib.io_core/io-file-ptr-addr	unsafe-public-api	blocked	The byte pointer identifies the table allocation that will be retained.	Convert its address to u64 for storage in the global table registry. The integer does not keep the backing allocation alive.	Retain the table allocation independently and reconstruct only a correctly aligned pointer to the original live storage.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io_core/io-file-states-ptr	unsafe-public-api	blocked	Initialization published the persistent slot-state table address.	Reconstitute the i64 pointer to the slot-state words.	Keep the allocation live, prove the index is in range and use the registry's atomic state protocol after publication.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io_core/io-file-table-init!	safe-wrapper	blocked	First use, initialization in progress, or already published tables.	One initializer claims the publication word, allocates persistent tables, restores the active arena and initializes slot metadata before publishing readiness. Other callers wait for publication or observe it on entry.	-	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io_core/io-file-valid-handle?	safe-wrapper	blocked	Supply a signed slot number.	Return false outside the usable range or before table publication. An atomic state read reports true for open or busy. This snapshot supplies no claim on the slot.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.json/char-code	safe-wrapper	submitted	A char value.	Widen the char to i64 without reading storage.	-	-
 proof	function:stdlib.json/char-code-at	safe-wrapper	blocked	Readable byte at the specified index.	Return the indexed byte as a character code.	-	JoNil-Botta/typelisp#7467
 proof	function:stdlib.json/char-code-eq-at	safe-wrapper	blocked	Nonnegative cursor in a readable string or at end.	Test the indexed byte when present, returning false at end.	-	JoNil-Botta/typelisp#7467
@@ -9395,7 +9404,7 @@ proof	function:stdlib.text_buf/text-buf-store-commit-slow	safe-wrapper	blocked	V
 proof	function:stdlib.text_buf/text-buf-store-copy-and-commit	safe-wrapper	blocked	Validate visible-count against committed source slots, capacity against real backing and the prefix byte size against both allocations.	Allocates a new store with room for one more entry, copies visible-count String headers by byte stride, then stores the new entry.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.text_buf/text-buf-store-new	safe-wrapper	blocked	Dense storage requires 0 <= visible-count <= committed len <= slot capacity. The byte total must match visible chunks before rendering.	Allocates the boxed store and records the active arena head and owner root.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.text_buf/text-buf-store-string-stride	safe-wrapper	blocked	Dense storage requires 0 <= visible-count <= committed len <= slot capacity. The byte total must match visible chunks before rendering.	Returns the target String slot stride used to size prefix copies.	-	JoNil-Botta/typelisp#7466
-proof	function:stdlib.text_buf/write-chunks	unsafe-public-api	blocked	Unsafe entry. Raw inputs and derived storage must satisfy the caller obligations.	Write `chunks` in output order without copying the buffer: a chunk at least as large as the batch threshold is written directly, and runs of smaller chunks are coalesced into one reused batch that starts with `capacity` bytes. Allocation stays within the batch, never the buffer's size. The first failed write stops the walk.	Keep the raw file handle open for writing throughout the walk. Supply valid visible chunk extents and a supported batch capacity.	JoNil-Botta/typelisp#7466
+proof	function:stdlib.text_buf/write-chunks	safe-wrapper	blocked	Borrow a FileHandle open for writing. Dense storage requires 0 <= visible-count <= committed len <= slot capacity.	Write `chunks` in output order without copying the buffer: a chunk at least as large as the batch threshold is written directly, and runs of smaller chunks are coalesced into one reused batch that starts with `capacity` bytes. Allocation stays within the batch, never the buffer's size. The first failed write stops the walk.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.text_buf/write-file	safe-wrapper	blocked	Dense storage requires 0 <= visible-count <= committed len <= slot capacity. The byte total must match visible chunks before rendering.	Opens the requested file, writes visible chunks in order and returns an I/O status.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.text_buf_borrowed/append	safe-wrapper	blocked	Each retained slice must remain inside a live source covered by the anchor. Dense prefix and tail lengths must agree with the byte total.	Retains the source lifetime when adding source bytes. The byte range must fit the source and the total must equal the sum of retained byte lengths.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.text_buf_borrowed/append-buffer	safe-wrapper	blocked	Each retained slice must remain inside a live source covered by the anchor. Dense prefix and tail lengths must agree with the byte total.	Joins the lists while preserving order, the shared source lifetime and the combined byte count.	-	JoNil-Botta/typelisp#7466
@@ -9432,7 +9441,7 @@ proof	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	safe-wra
 proof	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-list	safe-wrapper	blocked	Each retained slice must remain inside a live source covered by the anchor. Dense prefix and tail lengths must agree with the byte total.	Renders the visible chunks using their total byte length. Materialized output must no longer depend on borrowed input.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.text_buf_borrowed/text-buf-borrowed-tail-end	safe-wrapper	blocked	Merging requires contiguous subranges within the same live backing and representable address/length arithmetic.	Address one past the last byte of a borrowed tail, for the adjacency test that merges a new slice into the tail.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.text_buf_borrowed/text-buf-borrowed-view	unsafe-public-api	blocked	Unsafe entry. Raw inputs and derived storage must satisfy the caller obligations.	Builds a String header over the selected source bytes. The returned header itself does not carry the lifetime anchor.	Establish source-relative bounds before pointer formation. Preserve the lifetime anchor of all retained bytes and representability of every accumulated length.	JoNil-Botta/typelisp#7466
-proof	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	safe-wrapper	blocked	Zero is accepted. A nonzero integer needs independent provenance as a live readable arena header before the owner-root load.	Resolve an arena handle to the owner-root handle stored in its header, preserving zero for the null handle.	-	JoNil-Botta/typelisp#7466
+proof	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	unsafe-public-api	blocked	Unsafe entry. Zero or a live arena handle.	Resolve an arena handle to the owner-root handle stored in its header, preserving zero for the null handle.	Pass zero or a handle to a live arena whose header stays readable throughout the owner-root load.	JoNil-Botta/typelisp#7466
 proof	function:stdlib.text_buf_family/text-buf-family-string-stride	safe-wrapper	blocked	Compiler layout of String on the selected target.	Return the in-memory byte stride of String slots used by generated stores.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.thread.generated.i64/join	safe-wrapper	blocked	One issued i64 worker handle, consumed on join.	Successful native completion yields the published integer. Failure yields an error.	-	JoNil-Botta/typelisp#7470
 proof	function:stdlib.thread.generated.i64/join-value-or	safe-wrapper	submitted	A matching typed join result and a scalar fallback.	Returns the successful scalar, including zero, or the fallback on the error arm.	-	-
@@ -9557,7 +9566,7 @@ proof	function:stdlib.vector.generated.String/map-build-from	safe-wrapper	blocke
 proof	function:stdlib.vector.generated.String/map-from	safe-wrapper	blocked	The traversal cursor must stay within the initialized prefix and callback invocation must preserve the vector borrow.	Starts an empty destination and invokes map-build-from on the requested suffix.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.vector.generated.String/new	safe-wrapper	blocked	Slot count, capacity growth and count times typed stride must fit before allocation.	Calls with-capacity with a request for four elements.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.vector.generated.String/next	safe-wrapper	blocked	Operations using element storage require an initialized logical prefix within the actual typed backing.	At the end returns Done. A yielded reference must stay within the initialized prefix and retain the borrow required by its variant.	-	JoNil-Botta/typelisp#7466
-proof	function:stdlib.vector.generated.String/next-mut	safe-wrapper	blocked	Exclusive source access must last through the derived reference. Another step or mutation must respect outstanding item borrows.	The String specialization yields a shared str tied to the iterator item borrow, including during exclusive traversal. It does not expose a writable String.	-	JoNil-Botta/typelisp#7466
+proof	function:stdlib.vector.generated.String/next-mut	safe-wrapper	blocked	Exclusive source access must last through the derived reference. Items borrow the source, not the iterator: each slot is handed out once, so items of one iterator are disjoint, and the source stays exclusively borrowed while any item is live.	The String specialization yields a shared str tied to the source borrow, including during exclusive traversal. It does not expose a writable String. An unsafe block gives each element reborrow the source lifetime; its proof is the advancing cursor and the opaque fields.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.vector.generated.String/pop-ref!	safe-wrapper	blocked	Operations using element storage require an initialized logical prefix within the actual typed backing.	An empty pop has no element. A successful pop shortens the prefix and returns the previous last value.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.vector.generated.String/push-ref!	safe-wrapper	blocked	Operations using element storage require an initialized logical prefix within the actual typed backing.	Uses a spare slot or grows at equality through the checked doubling path. Rejects other indices, writes one element, then commits the new length.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.vector.generated.String/reverse-range!	safe-wrapper	blocked	Operations using element storage require an initialized logical prefix within the actual typed backing.	Swaps endpoints while lo < hi and moves both indices inward. Both endpoints must fit the actual array before the first swap.	-	JoNil-Botta/typelisp#7466
@@ -9607,7 +9616,7 @@ proof	function:stdlib.vector.generated.i64/map-build-from	safe-wrapper	blocked	T
 proof	function:stdlib.vector.generated.i64/map-from	safe-wrapper	blocked	The traversal cursor must stay within the initialized prefix and callback invocation must preserve the vector borrow.	Starts an empty destination and invokes map-build-from on the requested suffix.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.vector.generated.i64/new	safe-wrapper	blocked	Slot count, capacity growth and count times typed stride must fit before allocation.	Calls with-capacity with a request for four elements.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.vector.generated.i64/next	safe-wrapper	blocked	Operations using element storage require an initialized logical prefix within the actual typed backing.	At the end returns Done. A yielded reference must stay within the initialized prefix and retain the borrow required by its variant.	-	JoNil-Botta/typelisp#7466
-proof	function:stdlib.vector.generated.i64/next-mut	safe-wrapper	blocked	Exclusive source access must last through the derived reference. Another step or mutation must respect outstanding item borrows.	At the end returns Done. A yielded reference must stay within the initialized prefix and retain the borrow required by its variant.	-	JoNil-Botta/typelisp#7466
+proof	function:stdlib.vector.generated.i64/next-mut	safe-wrapper	blocked	Exclusive source access must last through the derived reference. Items borrow the source, not the iterator: each slot is handed out once, so items of one iterator are disjoint, and the source stays exclusively borrowed while any item is live.	At the end returns Done. A yielded reference must stay within the initialized prefix and retain the borrow required by its variant. An unsafe block gives each element reborrow the source lifetime; its proof is the advancing cursor and the opaque fields.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.vector.generated.i64/pop-ref!	safe-wrapper	blocked	Operations using element storage require an initialized logical prefix within the actual typed backing.	An empty pop has no element. A successful pop shortens the prefix and returns the previous last value.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.vector.generated.i64/push-ref!	safe-wrapper	blocked	Operations using element storage require an initialized logical prefix within the actual typed backing.	Uses a spare slot or grows at equality through the checked doubling path. Rejects other indices, writes one element, then commits the new length.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.vector.generated.i64/reverse-range!	safe-wrapper	blocked	Operations using element storage require an initialized logical prefix within the actual typed backing.	Swaps endpoints while lo < hi and moves both indices inward. Both endpoints must fit the actual array before the first swap.	-	JoNil-Botta/typelisp#7466
@@ -9631,7 +9640,7 @@ proof	function:stdlib.vector.generated.struct_0_11_LedgerToken/iterator-mut	safe
 proof	function:stdlib.vector.generated.struct_0_11_LedgerToken/len	safe-wrapper	blocked	Live borrow of the vector.	Reads the signed logical length field.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.vector.generated.struct_0_11_LedgerToken/new	safe-wrapper	blocked	Slot count, capacity growth and count times typed stride must fit before allocation. The LedgerToken specialization tracks constructed slots with live bits.	Calls with-capacity with a request for four elements.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.vector.generated.struct_0_11_LedgerToken/next	safe-wrapper	blocked	Operations using element storage require an initialized logical prefix within the actual typed backing. The LedgerToken specialization tracks constructed slots with live bits.	At the end returns Done. A yielded reference must stay within the initialized prefix and retain the borrow required by its variant.	-	JoNil-Botta/typelisp#7466
-proof	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-mut	safe-wrapper	blocked	Exclusive source access must last through the derived reference. Another step or mutation must respect outstanding item borrows. The LedgerToken specialization tracks constructed slots with live bits.	At the end returns Done. A yielded reference must stay within the initialized prefix and retain the borrow required by its variant.	-	JoNil-Botta/typelisp#7466
+proof	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-mut	safe-wrapper	blocked	Exclusive source access must last through the derived reference. Items borrow the source, not the iterator: each slot is handed out once, so items of one iterator are disjoint, and the source stays exclusively borrowed while any item is live. The LedgerToken specialization tracks constructed slots with live bits.	At the end returns Done. A yielded reference must stay within the initialized prefix and retain the borrow required by its variant. An unsafe block gives each element reborrow the source lifetime; its proof is the advancing cursor and the opaque fields.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	safe-wrapper	blocked	Operations using element storage require an initialized logical prefix within the actual typed backing. The LedgerToken specialization tracks constructed slots with live bits.	Appends one LedgerToken and one true live bit, adjusts logical capacity when needed, then advances len.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	safe-wrapper	blocked	Operations using element storage require an initialized logical prefix within the actual typed backing. The LedgerToken specialization tracks constructed slots with live bits.	On the growth branch, checks capacity doubling and length advancement before changing capacity. Appends one constructed slot and live bit, then commits the length.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	safe-wrapper	blocked	An exclusive vector place and one owned LedgerToken. Replacement requires an initialized element precisely when the corresponding live bit is set.	Checks len against both storage arrays, takes and cleans an existing live owner, writes the replacement and sets its live bit. An out-of-prefix index cleans the rejected value.	-	JoNil-Botta/typelisp#7466
@@ -9857,17 +9866,17 @@ proof	struct:stdlib.thread/ThreadSemaphore	safe-wrapper	blocked	Use the matching
 proof	struct:stdlib.thread/ThreadString	safe-wrapper	blocked	Use the matching typed result or resource protocol.	Carries the string-result task registry token and a move-only marker.	-	JoNil-Botta/typelisp#7470
 proof	struct:stdlib.vector.generated.String/IntoIter	safe-wrapper	blocked	Every live bit must correspond to exactly one initialized element. Extraction transfers that element once.	Consuming traversal transfers live elements. Each yielded slot must become unavailable to all subsequent extraction and cleanup.	-	JoNil-Botta/typelisp#7466
 proof	struct:stdlib.vector.generated.String/Iter	safe-wrapper	blocked	Operations using element storage require an initialized logical prefix within the actual typed backing.	Carries the source backing borrow, logical end and cursor together. The iterator must exclude structural mutation until its last use.	-	JoNil-Botta/typelisp#7466
-proof	struct:stdlib.vector.generated.String/IterMut	safe-wrapper	blocked	Exclusive source access must last through the derived reference. Another step or mutation must respect outstanding item borrows.	Carries the source backing borrow, logical end and cursor together. The iterator must exclude structural mutation until its last use.	-	JoNil-Botta/typelisp#7466
+proof	struct:stdlib.vector.generated.String/IterMut	safe-wrapper	blocked	Exclusive source access must last through the derived reference. Items borrow the source, not the iterator: each slot is handed out once, so items of one iterator are disjoint, and the source stays exclusively borrowed while any item is live.	Carries the source backing borrow, logical end and cursor together. The iterator must exclude structural mutation until its last use. Its fields are opaque, so only the vector module can construct it, move the cursor or reach the slots.	-	JoNil-Botta/typelisp#7466
 proof	struct:stdlib.vector.generated.String/Vec	safe-wrapper	blocked	Operations using element storage require an initialized logical prefix within the actual typed backing.	Stores logical length separately from backing storage. Only the live prefix is available to element operations.	-	JoNil-Botta/typelisp#7466
 proof	struct:stdlib.vector.generated.core.i64/Vec	safe-wrapper	blocked	Typed i64 backing and signed logical length.	Collection invariant requires 0 <= len <= backing extent with initialized elements in [0,len).	Public construction and field access require each safe operation to establish its own access bounds.	JoNil-Botta/typelisp#7466
 proof	struct:stdlib.vector.generated.i64/IntoIter	safe-wrapper	blocked	Every live bit must correspond to exactly one initialized element. Extraction transfers that element once.	Consuming traversal transfers live elements. Each yielded slot must become unavailable to all subsequent extraction and cleanup.	-	JoNil-Botta/typelisp#7466
 proof	struct:stdlib.vector.generated.i64/Iter	safe-wrapper	blocked	Operations using element storage require an initialized logical prefix within the actual typed backing.	Carries the source backing borrow, logical end and cursor together. The iterator must exclude structural mutation until its last use.	-	JoNil-Botta/typelisp#7466
-proof	struct:stdlib.vector.generated.i64/IterMut	safe-wrapper	blocked	Exclusive source access must last through the derived reference. Another step or mutation must respect outstanding item borrows.	Carries the source backing borrow, logical end and cursor together. The iterator must exclude structural mutation until its last use.	-	JoNil-Botta/typelisp#7466
+proof	struct:stdlib.vector.generated.i64/IterMut	safe-wrapper	blocked	Exclusive source access must last through the derived reference. Items borrow the source, not the iterator: each slot is handed out once, so items of one iterator are disjoint, and the source stays exclusively borrowed while any item is live.	Carries the source backing borrow, logical end and cursor together. The iterator must exclude structural mutation until its last use. Its fields are opaque, so only the vector module can construct it, move the cursor or reach the slots.	-	JoNil-Botta/typelisp#7466
 proof	struct:stdlib.vector.generated.i64/Vec	safe-wrapper	blocked	Operations using element storage require an initialized logical prefix within the actual typed backing.	Stores logical length separately from backing storage. Only the live prefix is available to element operations.	-	JoNil-Botta/typelisp#7466
 proof	struct:stdlib.vector.generated.struct_0_11_LedgerToken/IntoIter	safe-wrapper	blocked	Every live bit must correspond to exactly one initialized element. Extraction transfers that element once. The LedgerToken specialization tracks constructed slots with live bits.	Consuming traversal transfers live elements. Each yielded slot must become unavailable to all subsequent extraction and cleanup.	-	JoNil-Botta/typelisp#7466
 proof	struct:stdlib.vector.generated.struct_0_11_LedgerToken/IntoIterState	safe-wrapper	blocked	Every live bit must correspond to exactly one initialized element. Extraction transfers that element once. The LedgerToken specialization tracks constructed slots with live bits.	Consuming traversal transfers live elements. Each yielded slot must become unavailable to all subsequent extraction and cleanup.	-	JoNil-Botta/typelisp#7466
 proof	struct:stdlib.vector.generated.struct_0_11_LedgerToken/Iter	safe-wrapper	blocked	Operations using element storage require an initialized logical prefix within the actual typed backing. The LedgerToken specialization tracks constructed slots with live bits.	Carries the source backing borrow, logical end and cursor together. The iterator must exclude structural mutation until its last use.	-	JoNil-Botta/typelisp#7466
-proof	struct:stdlib.vector.generated.struct_0_11_LedgerToken/IterMut	safe-wrapper	blocked	Exclusive source access must last through the derived reference. Another step or mutation must respect outstanding item borrows. The LedgerToken specialization tracks constructed slots with live bits.	Carries the source backing borrow, logical end and cursor together. The iterator must exclude structural mutation until its last use.	-	JoNil-Botta/typelisp#7466
+proof	struct:stdlib.vector.generated.struct_0_11_LedgerToken/IterMut	safe-wrapper	blocked	Exclusive source access must last through the derived reference. Items borrow the source, not the iterator: each slot is handed out once, so items of one iterator are disjoint, and the source stays exclusively borrowed while any item is live. The LedgerToken specialization tracks constructed slots with live bits.	Carries the source backing borrow, logical end and cursor together. The iterator must exclude structural mutation until its last use. Its fields are opaque, so only the vector module can construct it, move the cursor or reach the slots.	-	JoNil-Botta/typelisp#7466
 proof	struct:stdlib.vector.generated.struct_0_11_LedgerToken/SlotState	safe-wrapper	blocked	Every live bit must correspond to exactly one initialized element. Extraction transfers that element once. The LedgerToken specialization tracks constructed slots with live bits.	Pairs element storage with a matching bitmap. Only constructed elements may have a set liveness bit.	-	JoNil-Botta/typelisp#7466
 proof	struct:stdlib.vector.generated.struct_0_11_LedgerToken/Vec	safe-wrapper	blocked	Operations using element storage require an initialized logical prefix within the actual typed backing. The LedgerToken specialization tracks constructed slots with live bits.	Stores logical length separately from backing storage. Only the live prefix is available to element operations.	-	JoNil-Botta/typelisp#7466
 proof	value:stdlib.concurrency_registry/concurrency-authority-box-address	safe-wrapper	blocked	Program-lifetime backing allocation with declared table extent.	Initializes registry storage. Backing Box address proving the authority was issued by this registry.	-	JoNil-Botta/typelisp#7470

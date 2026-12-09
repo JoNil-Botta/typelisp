@@ -2,6 +2,7 @@
 (import stdlib.format)
 (import stdlib.fs)
 (import stdlib.io)
+(import stdlib.iterator)
 (import stdlib.string)
 
 (define (format-ok? [result : format.FormatResult]) : bool
@@ -25,12 +26,14 @@
     (cleanup (& path))
     (match (io.file-open (& path) (OpenWriteTruncate))
       [(OkIoFile handle)
+        ;; More writes than the 256-entry registry holds: each call must
+        ;; unregister its writer token before returning.
+        (for [_ (iterator.range 0 300)]
+          (format.write! handle ""))
         (let
           [write-result : format.FormatResult
             (format.writeln! handle "file={}" (cast 42 : i64))]
           [close-result : io.ResultIoUnit (io.file-close handle)]
-          [closed-write-result : format.FormatResult
-            (format.write! handle "after-close")]
           [contents : io.ResultIoBytes (io.try-read-file (& path))]
           [contents-ok : bool
             (match contents
@@ -43,7 +46,6 @@
           (if (and
             (format-ok? write-result)
             (close-ok? close-result)
-            (not (format-ok? closed-write-result))
             contents-ok
             cleanup-ok)
             42

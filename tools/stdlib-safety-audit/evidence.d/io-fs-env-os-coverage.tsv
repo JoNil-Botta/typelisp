@@ -348,7 +348,7 @@ function:stdlib.io/linux-syscall-write	resource-state	fixture|tests/integration/
 function:stdlib.io/platform-flush	abi-callback	-	-
 function:stdlib.io/platform-flush	resource-state	inline|stdlib/io.tl|io-file-handle-api|linux-0	-
 function:stdlib.io/platform-lseek	abi-callback	-	-
-function:stdlib.io/platform-lseek	resource-state	fixture|tests/integration/stdlib_io.tl|  (unless (binary-round-trip-ok?) (return 9))	fixture|tests/integration/windows_file_errors.tl|          (io.file-seek reader -1))
+function:stdlib.io/platform-lseek	resource-state	fixture|tests/integration/stdlib_io.tl|  (unless (binary-round-trip-ok?) (return 9))	fixture|tests/integration/windows_file_errors.tl|          (io.file-seek (& reader) -1))
 function:stdlib.io/platform-open	abi-callback	-	-
 function:stdlib.io/platform-open	memory-validity	-	-
 function:stdlib.io/platform-open	resource-state	fixture|tests/integration/fs_io_retained_reader.tl|      (unless (= (io.read-file-status (& after)) 0) (return 24))	fixture|tests/integration/fs_io_retained_reader.tl|      (unless (= (io.read-file-status (& before)) 2) (return 25))
@@ -360,8 +360,6 @@ function:stdlib.io/read-file-status	resource-state	fixture|tests/integration/fs_
 function:stdlib.io/try-read-fd-to-byte-buf	lifetime-ownership	-	-
 function:stdlib.io/try-read-fd-to-byte-buf	memory-validity	fixture|tests/integration/stdlib_io.tl|  (unless (binary-round-trip-ok?) (return 9))	-
 function:stdlib.io/try-read-fd-to-byte-buf	resource-state	-	-
-function:stdlib.io/valid-handle?	data-race-ordering	-	-
-function:stdlib.io/valid-handle?	resource-state	-	-
 function:stdlib.io/write-bytes-fd-status	lifetime-ownership	-	-
 function:stdlib.io/write-bytes-fd-status	memory-validity	fixture|tests/integration/fs_io_retained_reader.tl|        (unless prefix (return false))	-
 function:stdlib.io/write-bytes-fd-status	resource-state	fixture|tests/integration/fs_io_retained_reader.tl|      (= (io.write-file-status (& before) (byte_buf.str-as-bytes "abc")) 0)	-

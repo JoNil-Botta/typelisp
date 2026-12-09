@@ -6312,7 +6312,7 @@
         (tc-box-type ctx env inner expected)
         109
         (tc-selected-ids1 inner)
-        (tc-selected-ids1 2))]
+        (tc-selected-ids1 6))]
     [(ast.AstExpr.BoxSet box-id value-id)
       (tc-infer-selected-typed-form
         ctx

@@ -672,7 +672,9 @@
 (define (rewrite-guards [dir : (& rooted.Directory)]) : i64
   (with
     ([first (rooted.guard-acquire dir "lock" 255 never) rooted.drop-guard])
-    (unless (status-ok? (rooted.guard-status (& first))) (return 63))
+    (let
+      [held : rooted.Status (rooted.guard-status (& first))]
+      (unless (and (ok? held.operation) (closed? held.close)) (return 63)))
     (with
       ([second (rooted.guard-acquire dir "lock" 255 never) rooted.drop-guard])
       (let

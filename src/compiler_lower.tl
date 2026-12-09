@@ -76811,18 +76811,7 @@
             isa
             variant-name)]
         [handle : i64
-          (if (tc_core.tc-name-qualified-id?
-            (tc_core.tc-context-structural-session ctx)
-            variant-name)
-            (csym.compiler-symbols-lookup-value-id-or
-              (tc_core.tc-context-symbols ctx)
-              variant-name
-              (csym.compiler-symbols-missing-handle))
-            (csym.compiler-symbols-lookup-value-in-module-id-or
-              (tc_core.tc-context-symbols ctx)
-              module-id
-              variant-name
-              (csym.compiler-symbols-missing-handle)))]
+          (tc_core.tc-dispatch-variant-handle ctx module-id variant-name)]
         (if (csym.compiler-symbols-handle-found? handle)
           (match (csym.compiler-symbols-decl-at-index
             (tc_core.tc-context-symbols ctx)

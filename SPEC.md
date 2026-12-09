@@ -1420,7 +1420,9 @@ categories:
   directly; multiple returned declarations are treated as if wrapped in an
   implicit `(begin ...)`. No import binding is created. This form is for
   one-off helper declarations; module-shaped reusable families should prefer
-  `: Module`.
+  `: Module`. Declaration operands such as a `define` or `defmacro` form arrive
+  unexpanded: `comptime.expr-*` inspection sees their source syntax, and macro
+  calls inside them are expanded after the result is spliced.
 
 Expression macros are the expression-position form above: the declared result
 is the produced expression type that the expansion must satisfy after

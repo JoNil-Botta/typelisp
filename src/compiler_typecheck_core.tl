@@ -14717,8 +14717,10 @@
   (Unrepresented))
 
 ;; The enclosing locals the lambda body names, innermost first: each scoped
-;; slot whose name the body uses free (a shadowed slot is skipped) and that a
+;; slot whose binder the body uses free (a shadowed slot is skipped) and that a
 ;; selected binder holds. A captured name without one keeps the legacy route.
+;; Slots match by environment key, so a macro binder never stands in for a
+;; caller binder of the same spelling (#10963).
 (define (tc-selected-lambda-captures
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -14741,10 +14743,9 @@
           (array-length carrier.sidecar.stack.slots))
           carrier.sidecar.stack.slot-count
           (array-length carrier.sidecar.stack.slots))]
-      [bound : TcStringList
-        (tc-param-bound-names
-          (owned_view.compiler-owned-reference-shared-view params))]
-      [seen : TcStringList TcStringList.Nil]
+      [session : cis.InternStructuralSessionHandle
+        (tc-context-structural-session ctx)]
+      [seen : TcNameIdList TcNameIdList.Nil]
       [captures : (__tl_dyn-array TcSelectedCapture)
         (__tl_make-array TcSelectedCapture 0)]
       [index : i64 (- count 1)]
@@ -14756,17 +14757,17 @@
           (when
             (= (bit-and slot.flags tc-type-env-scoped-flag-marker) 0)
             (let
-              [name : String (tc-env-key-name-text slot.name-id)]
+              [key : i64 (tc-env-name-key-id session slot.name-id)]
               (when
                 (and
-                  (not (tc-string-list-contains-ref (& seen) (& name)))
-                  (tc-expr-uses-free-name-ref?
+                  (not (tc-name-id-list-contains seen key))
+                  (tc-expr-uses-free-key?
+                    session
                     (tc-context-expr-bases ctx)
                     (tc-global-shared-view body)
-                    (& name)
-                    (& bound)
-                    false))
-                (set! seen (tc-string-list-add seen name))
+                    key
+                    params))
+                (set! seen (tc-name-id-list-add seen key))
                 (match (if (< index bindings.len)
                   (tc-selected-slot-binder bindings index slot.generation)
                   TcSelectedBinder.Unrepresented)
@@ -56994,32 +56995,72 @@
               [(Scalar) 1]
               [_ 0])))])))
 
-(define (tc-dispatch-symbol-key-id [ctx : TcContext] [name : i64]) : i64
-  (if (tc-name-qualified-id? (tc-context-structural-session ctx) name)
-    (csym.compiler-symbol-name-id-key name)
-    (csym.compiler-symbol-module-key-id-by-id (tc-context-module-id ctx) name)))
+;; A dispatch name a macro template produced carries the template's hygienic
+;; global identity: it names the declaration its spelling resolves to in the
+;; macro's definition module, exactly as a template reference does. Any other
+;; name is looked up in `module-id`.
+(define (tc-dispatch-name-hygienic? [ctx : TcContext] [name : i64]) : bool
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (tc-context-structural-session ctx)]
+    (and
+      (macro-hygiene-global-id? session name)
+      (not (macro-hygiene-global-legacy-id? session name))
+      (>= (macro-hygiene-global-source-name-id-or session name -1) 0))))
+
+(define (tc-dispatch-name-module-id
+  [ctx : TcContext]
+  [module-id : i64]
+  [name : i64]) : i64
+  (if (tc-dispatch-name-hygienic? ctx name)
+    (macro-hygiene-global-module-id (tc-context-structural-session ctx) name)
+    module-id))
+
+(define (tc-dispatch-name-source-id [ctx : TcContext] [name : i64]) : i64
+  (if (tc-dispatch-name-hygienic? ctx name)
+    (macro-hygiene-global-source-name-id-or
+      (tc-context-structural-session ctx)
+      name
+      name)
+    name))
+
+(define (tc-dispatch-symbol-key-id
+  [ctx : TcContext]
+  [module-id : i64]
+  [source : i64]) : i64
+  (if (tc-name-qualified-id? (tc-context-structural-session ctx) source)
+    (csym.compiler-symbol-name-id-key source)
+    (csym.compiler-symbol-module-key-id-by-id module-id source)))
 
 (define (tc-dispatch-variant-non-function-message [name : i64]) : String
   (str_cat.str-cat
     "typecheck: defdispatch variant is not a function "
     (tc-env-key-name-text name)))
 
-(define (tc-dispatch-variant-handle [ctx : TcContext] [variant-name : i64]) : i64
-  (if (tc-name-qualified-id? (tc-context-structural-session ctx) variant-name)
-    (csym.compiler-symbols-lookup-value-id-or
-      (tc-context-symbols ctx)
-      variant-name
-      (csym.compiler-symbols-missing-handle))
-    (csym.compiler-symbols-lookup-value-in-module-id-or
-      (tc-context-symbols ctx)
-      (tc-context-module-id ctx)
-      variant-name
-      (csym.compiler-symbols-missing-handle))))
+;; The symbol handle of a defdispatch variant named in `module-id`. Typecheck
+;; and lowering share it, so both resolve a generated variant identically.
+(define (tc-dispatch-variant-handle
+  [ctx : TcContext]
+  [module-id : i64]
+  [variant-name : i64]) : i64
+  (let
+    [source : i64 (tc-dispatch-name-source-id ctx variant-name)]
+    (if (tc-name-qualified-id? (tc-context-structural-session ctx) source)
+      (csym.compiler-symbols-lookup-value-id-or
+        (tc-context-symbols ctx)
+        source
+        (csym.compiler-symbols-missing-handle))
+      (csym.compiler-symbols-lookup-value-in-module-id-or
+        (tc-context-symbols ctx)
+        (tc-dispatch-name-module-id ctx module-id variant-name)
+        source
+        (csym.compiler-symbols-missing-handle)))))
 
 ;; The declaration index of a defdispatch variant function, or -1.
 (define (tc-dispatch-variant-decl-index [ctx : TcContext] [variant-name : i64]) : i64
   (let
-    [handle : i64 (tc-dispatch-variant-handle ctx variant-name)]
+    [handle : i64
+      (tc-dispatch-variant-handle ctx (tc-context-module-id ctx) variant-name)]
     (if (and
       (csym.compiler-symbols-handle-found? handle)
       (or
@@ -57037,13 +57078,27 @@
   [dispatch-name : i64]
   [variant-name : i64]) : ResultTcType
   (let
-    [logical-key : i64 (tc-dispatch-symbol-key-id ctx dispatch-name)]
-    [lookup-key : i64 (tc-dispatch-symbol-key-id ctx variant-name)]
+    ;; The dispatch is declared where the form is spliced; only its variant
+    ;; resolves at a macro's definition site.
+    [logical-key : i64
+      (tc-dispatch-symbol-key-id
+        ctx
+        (tc-context-module-id ctx)
+        (tc-dispatch-name-source-id ctx dispatch-name))]
+    [lookup-key : i64
+      (tc-dispatch-symbol-key-id
+        ctx
+        (tc-dispatch-name-module-id ctx (tc-context-module-id ctx) variant-name)
+        (tc-dispatch-name-source-id ctx variant-name))]
     (if (= lookup-key logical-key)
       (Err "typecheck: defdispatch cannot use itself as a variant")
       (let
         [symbols-ctx : TcContext ctx]
-        [handle : i64 (tc-dispatch-variant-handle ctx variant-name)]
+        [handle : i64
+          (tc-dispatch-variant-handle
+            ctx
+            (tc-context-module-id ctx)
+            variant-name)]
         (if (csym.compiler-symbols-handle-found? handle)
           (let
             [kind : i64 (csym.compiler-symbol-handle-kind handle)]
@@ -79229,11 +79284,15 @@
 
 (defenum TcFreeVarQuery
   (Names TcStringList bool)
-  (SourceIds cis.InternStructuralSessionHandle i64 i64))
+  (SourceIds cis.InternStructuralSessionHandle i64 i64)
+  ;; One environment key (`tc-env-name-key-id`): a binder is told apart from
+  ;; a same-spelled one by its hygiene identity, as scope lookup does.
+  (Keys cis.InternStructuralSessionHandle i64))
 
 (defenum TcFreeVarBound
   (Names TcStringList)
-  (SourceIds TcNameIdList))
+  (SourceIds TcNameIdList)
+  (Keys TcNameIdList))
 
 (define (tc-free-var-bound-copy [bound : (& bound TcFreeVarBound)]) : TcFreeVarBound
   (match bound
@@ -79243,7 +79302,8 @@
           [(Nil) Nil]
           [(One item) (One (string.copy item))]
           [(Dense address tail len) (Dense address tail len)]))]
-    [(SourceIds items) (SourceIds items)]))
+    [(SourceIds items) (SourceIds items)]
+    [(Keys items) (Keys items)]))
 
 (define (tc-free-var-bound-add
   [query : (& query TcFreeVarQuery)]
@@ -79262,6 +79322,12 @@
             (tc-name-id-list-add
               items
               (tc-env-key-source-id-or-neg session name-id)))]
+        [_ bound])]
+    [(Keys session _)
+      (match bound
+        [(Keys items)
+          (Keys
+            (tc-name-id-list-add items (tc-env-name-key-id session name-id)))]
         [_ bound])]))
 
 (define (tc-free-var-bound-add-ref
@@ -79355,6 +79421,31 @@
         [(SourceIds bound-ids) (not (tc-name-id-list-contains bound-ids sid))]
         [_ true]))))
 
+;; The environment key of the binder `var-name` reads: the name itself, or the
+;; root of a dotted field path (`p.items` reads `p`), in the name's own
+;; hygiene namespace.
+(define (tc-free-var-root-key
+  [session : cis.InternStructuralSessionHandle]
+  [var-name : i64]) : i64
+  (tc-env-name-key-id
+    session
+    (if (>= (tc-dotted-name-first-dot-id session var-name) 0)
+      (tc-dotted-name-with-source-id
+        session
+        var-name
+        (ci.intern-leading-dot-id (tc-dotted-name-source-id session var-name)))
+      var-name)))
+
+(define (tc-free-var-key-matches?
+  [target : i64]
+  [bound : (& bound TcFreeVarBound)]
+  [var-key : i64]) : bool
+  (and
+    (= var-key target)
+    (match bound
+      [(Keys bound-keys) (not (tc-name-id-list-contains bound-keys target))]
+      [_ true])))
+
 (define (tc-free-var-exact-matches?
   [query : (& query TcFreeVarQuery)]
   [bound : (& bound TcFreeVarBound)]
@@ -79370,7 +79461,12 @@
               (not (tc-string-list-contains-ref bound-names (& text)))]
             [_ true])))]
     [(SourceIds session target-1 target-2)
-      (tc-free-var-source-id-matches? session target-1 target-2 bound var-name)]))
+      (tc-free-var-source-id-matches? session target-1 target-2 bound var-name)]
+    [(Keys session target)
+      (tc-free-var-key-matches?
+        target
+        bound
+        (tc-env-name-key-id session var-name))]))
 
 (define (tc-expr-id-uses-free-var-with?
   [expr-bases : i64]
@@ -79582,7 +79678,12 @@
             target-1
             target-2
             bound
-            var-name)])]
+            var-name)]
+        [(Keys session target)
+          (tc-free-var-key-matches?
+            target
+            bound
+            (tc-free-var-root-key session var-name))])]
     [(or (Literal _) (Break) (Continue) (TypeLiteral _) (PtrNull _)
          (BinaryData _) (ProgramArgc) (ProgramArgv) (ProgramEnvp)
          (SpmdProgramIndex) (SpmdProgramCount))
@@ -79711,7 +79812,7 @@
                 [(Some root-id)
                   (tc-free-var-exact-matches? query bound root-id)]
                 [(No) false]))]
-          [(SourceIds _ _ _) false])
+          [_ false])
         (tc-expr-id-uses-free-var-with?
           expr-bases
           query
@@ -79990,6 +80091,21 @@
 ;; two source-name ids matched in a single walk and the bound set is keyed by
 ;; source-name id (the exact id form of the string-keyed set for the dot-free
 ;; target texts the compat prescan uses).
+;; Whether `expr` reads the binder whose environment key is `key` where
+;; `params` does not shadow it. Unlike the spelling walks, a macro's hygienic
+;; binder and a caller's binder of the same spelling stay distinct.
+(define (tc-expr-uses-free-key?
+  [session : cis.InternStructuralSessionHandle]
+  [expr-bases : i64]
+  [expr : ast.AstExpr]
+  [key : i64]
+  [params : (& params ast.AstParamList)]) : bool
+  (let
+    [query : TcFreeVarQuery (Keys session key)]
+    [bound-set : TcFreeVarBound
+      (tc-free-var-bound-add-params (& query) params (Keys TcNameIdList.Nil))]
+    (tc-expr-uses-free-var? expr-bases expr (& query) (& bound-set))))
+
 (define (tc-expr-uses-free-source-id?
   [session : cis.InternStructuralSessionHandle]
   [expr-bases : i64]
@@ -132800,6 +132916,27 @@
       (return true)))
   false)
 
+;; A form headed by a binding declaration keyword (`define`, `defmacro`).
+(define (macro-declaration-head-id?
+  [state : TcMacroState]
+  [expr-bases : i64]
+  [func-box : i64]) : bool
+  (match (ast.ast-expr-unspan-with-segment-bases
+    expr-bases
+    (& (ast.ast-expr-segment-bases-get expr-bases func-box)))
+    [(Var head-id)
+      (let
+        [tag : i64
+          (parser.compiler-parse-default-dispatch-tag-id
+            (tc-hygiene-template-source-id-or
+              (tc-macro-state-structural-session state)
+              head-id
+              head-id))]
+        (or
+          (= tag (parser.compiler-parse-tag-decl-define))
+          (= tag (parser.compiler-parse-tag-decl-defmacro))))]
+    [_ false]))
+
 (define (macro-expr-id-might-fire?
   [state : TcMacroState]
   [expr-bases : i64]
@@ -132824,6 +132961,12 @@
         (let
           [func : ast.AstExpr
             (ast.ast-expr-segment-bases-get expr-bases func-box)]
+          ;; Declaration syntax handed to a macro as an operand (`(define (f
+          ;; [k : i64]) ...)`) is no expression: its binders are invisible
+          ;; here, so it expands once spliced as a declaration, with them bound.
+          (when
+            (macro-declaration-head-id? state expr-bases func-box)
+            (return false))
           (or
             (match (& func)
               [(Spanned inner-box _)

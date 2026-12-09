@@ -127969,7 +127969,7 @@
     (for [i (iterator.range 0 (opt-function-seq-count functions))]
       (match (& (array-ref functions.slots i))
         [(Function _ _ _ _ blocks _ _)
-          (+= total (opt-inline-multiblock-cost-instrs (& blocks)))]))
+          (+= total (opt-inline-multiblock-cost-instrs blocks))]))
     (/ total 65536)))
 
 (define (opt-build-program-summaries

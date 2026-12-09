@@ -1775,7 +1775,7 @@
         [index : i64 0]
         [name-id : i64 -1]
         (while (and (< name-id 0) (< index decls.len))
-          (match (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback))
+          (match (ast.ast-decl-list-get decls index (ast.ast-decl-fallback))
             [(DefStruct _ candidate _ _ _)
               (when
                 (string.eq (tc_core.tc-env-key-name-text candidate) name)
@@ -12076,7 +12076,7 @@
               (set! found true)
               (set!
                 ordinary
-                (ir.compiler-ir-function-abi-ordinary? (& function-abi))))
+                (ir.compiler-ir-function-abi-ordinary? function-abi)))
             unit)]))
     (and found ordinary)))
 

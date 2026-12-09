@@ -15596,6 +15596,8 @@
                           next)]
                       [(TcSelectedMaybePlace.Some place)
                         (tc-selected-try-arms!
+                          ctx
+                          env
                           operand-ty
                           ok-ty
                           err-ty
@@ -15620,6 +15622,8 @@
 
 ;; The two arms and the match over the operand's binder at `place`.
 (define (tc-selected-try-arms!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
   [operand-ty : ast.AstType]
   [ok-ty : ast.AstType]
   [err-ty : ast.AstType]
@@ -15791,11 +15795,17 @@
           [(TcSelectedResult.Err message next)
             (TcSelectedResult.Err message next)]
           [(TcSelectedResult.Ok _ construct next)
-            (match (tc-selected-return
-              construct
+            (match (tc-selected-with-release-checks
+              ctx
+              env
+              (tc-env-atomic-escape-rewound-owners env)
               typed.TypedSyntax.Generated
               (tc-ownership-source-copy (& source))
-              next)
+              (tc-selected-return
+                construct
+                typed.TypedSyntax.Generated
+                (tc-ownership-source-copy (& source))
+                next))
               [(TcSelectedResult.Err message after)
                 (TcSelectedResult.Err message after)]
               [(TcSelectedResult.Ok _ returned after)
@@ -23550,11 +23560,19 @@
                                           ended.args
                                           syntax
                                           (tc-ownership-source-copy (& source))
-                                          (if (!=
-                                            owner-kind
-                                            (tc-arena-owner-kind-none))
-                                            (tc-selected-lender-site published)
-                                            published)))))))])])]))]))]))))
+                                          (tc-selected-after-value-release-checks
+                                            ctx
+                                            env
+                                            ended.brands
+                                            syntax
+                                            (tc-ownership-source-copy
+                                              (& source))
+                                            (if (!=
+                                              owner-kind
+                                              (tc-arena-owner-kind-none))
+                                              (tc-selected-lender-site
+                                                published)
+                                              published))))))))])])]))]))]))))
 
 ;; The referent of the view binder a name read `syntax` reads (of view type
 ;; `actual`), taken.
@@ -85921,23 +85939,26 @@
                             (cdiag.CompilerTypecheckKind.ResourceOwnership)
                             "typecheck: cleanup-required resource would escape with scope")
                           next)
-                        (tc-selected-with-release-checks
+                        (match (tc-selected-after-value-release-checks
                           ctx
                           env
                           (tc-env-atomic-escape-rewound-owners env)
-                          syntax
+                          typed.TypedSyntax.Generated
                           (tc-ownership-source-copy (& source))
-                          (tc-selected-return
+                          (TcSelectedResult.Ok
+                            value-ty
                             child
-                            syntax
-                            source
                             (tc-selected-early-exit-flow
                               ctx
                               env
                               value-id
                               regions
                               "return value"
-                              next))))])))])])]))
+                              next)))
+                          [(TcSelectedResult.Err message after)
+                            (TcSelectedResult.Err message after)]
+                          [(TcSelectedResult.Ok _ checked after)
+                            (tc-selected-return checked syntax source after)]))])))])])]))
 
 (define (tc-variant-owner-name-list
   [decls : ast.AstDeclList]

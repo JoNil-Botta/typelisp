@@ -36,6 +36,40 @@
   (unsafe
     (ptr-read (ptr-cast (ptr-offset data i) : (Ptr i64)))))
 
+;; Inline 8-byte SWAR scan for `byte` (with pre-broadcast 8x word `bc`) in
+;; [start, end), avoiding the double call and len<16 scalar fallback of memchr.
+(define (peephole-scan-byte-swar
+  [data : (Ptr u8)]
+  [start : i64]
+  [end : i64]
+  [byte : i64]
+  [bc : i64]) : i64
+  (let
+    [i : i64 start]
+    [lim : i64 (- end 8)]
+    (while (<= i lim)
+      (let
+        [x : i64 (bit-xor (asm-i64 data i) bc)]
+        [hits : i64
+          (bit-and
+            (bit-and (- x 72340172838076673) (bit-not x))
+            -9187201950435737472)]
+        (when
+          (!= hits 0)
+          (return
+            (+
+              i
+              (shr
+                (*
+                  (bit-and (shr (bit-and hits (- 0 hits)) 7) 144115188075855871)
+                  283686952306183)
+                56)))))
+      (+= i 8))
+    (while (< i end)
+      (when (= (asm-byte data i) byte) (return i))
+      (+= i 1))
+    end))
+
 (define (asm-eq? [data : (Ptr u8)] [s : i64] [e : i64] [lit : (& str)]) : bool
   (be_operand.compiler-backend-peephole-range-eq? data s e lit))
 
@@ -3033,25 +3067,43 @@
   [end : i64]) : i64
   (let
     [stop : i64 (- end 1)]
-    [i : i64 start]
-    [found : i64 -1]
-    [done : bool false]
-    (while (and (not done) (< (+ i 1) end))
-      (let
-        [pos : i64
-          (be_operand.compiler-backend-peephole-scan-byte-range
-            asm-data
-            i
-            stop
-            44)]
-        (if (>= pos stop)
-          (set! done true)
-          (if (asm-byte-is? asm-data (+ pos 1) 32)
-            (begin
-              (set! found pos)
-              (set! done true))
-            (set! i (+ pos 1))))))
-    found))
+    (when (<= stop start) (return -1))
+    (when
+      (and (asm-byte-is? asm-data start 37) (< (+ start 4) end))
+      (when (= (asm-u16 asm-data (+ start 3)) 8236) (return (+ start 3)))
+      (when
+        (and (< (+ start 5) end) (= (asm-u16 asm-data (+ start 4)) 8236))
+        (return (+ start 4)))
+      (when
+        (and (< (+ start 6) end) (= (asm-u16 asm-data (+ start 5)) 8236))
+        (return (+ start 5))))
+    (let
+      [i : i64 start]
+      (if (<= (- stop start) 20)
+        (begin
+          (while (< i stop)
+            (when
+              (and
+                (asm-byte-is? asm-data i 44)
+                (asm-byte-is? asm-data (+ i 1) 32))
+              (return i))
+            (+= i 1))
+          -1)
+        (let
+          [found : i64 -1]
+          [done : bool false]
+          (while (and (not done) (< i stop))
+            (let
+              [pos : i64
+                (peephole-scan-byte-swar asm-data i stop 44 3182967604875373612)]
+              (if (>= pos stop)
+                (set! done true)
+                (if (asm-byte-is? asm-data (+ pos 1) 32)
+                  (begin
+                    (set! found pos)
+                    (set! done true))
+                  (set! i (+ pos 1))))))
+          found)))))
 
 ;; M-G3 stage 1: frame slots are emitted rsp-relative (`N(%rsp)`); rbp forms
 ;; survive in needs-rbp functions and at positive incoming-stack-arg offsets.
@@ -5004,6 +5056,27 @@
                 [mem-is-dst? : bool false]
                 [need-mem? : bool false]
                 [both-nonreg? : bool false]
+                (when
+                  (and (>= src-reg 0) (>= dst-reg 0))
+                  (peephole-write-line!
+                    dst
+                    (unsafe
+                      (string-from-bytes data src-len))
+                    data
+                    span-packed
+                    (bit-or (+ start 4) (shl 4 32))
+                    (+
+                      base-flags
+                      (+
+                        (if (= src-reg dst-reg)
+                          1147428
+                          1114660)
+                        (+ (shl (+ src-reg 1) 24) (shl (+ dst-reg 1) 32))))
+                    (bit-or op-src-start (shl comma 32))
+                    op-dst-start
+                    0
+                    0)
+                  (return unit))
                 (cond
                   [(and src-reg? dst-reg?) unit]
                   [src-reg?
@@ -5135,8 +5208,27 @@
                                               (set!
                                                 mk
                                                 (+ 4 (shl (+ off bias) 2)))))))]))))]
-                          [(and (= hdr2 9512) (= tail4 691024242) (= pe mem-s))
+                          [(and
+                              (= hdr2 9512)
+                              (= tail4 691024242)
+                              (or
+                                (= pe mem-s)
+                                (compiler-backend-compact-signed-int?
+                                  data
+                                  mem-s
+                                  pe)))
                             (set! mf 8)]
+                          [(and
+                              (= hdr2 9512)
+                              (!= tail4 695231090)
+                              (!= tail4 695232882)
+                              (or
+                                (= pe mem-s)
+                                (compiler-backend-compact-signed-int?
+                                  data
+                                  mem-s
+                                  pe)))
+                            (set! mf 0)]
                           [else unit]))
                       (when
                         (or
@@ -5303,7 +5395,59 @@
                                   end))
                                 112
                                 96)))]
+                        [(or
+                            (= w4 1902208364)
+                            (= w4 1902404705)
+                            (= w4 1902278003)
+                            (= w4 1902407265)
+                            (= w4 1903325048)
+                            (= w4 1819701101)
+                            (= w4 1819438968)
+                            (= w4 1903193968))
+                          (let
+                            [last-b : i64 (asm-byte data (- end 1))]
+                            (when
+                              (and
+                                (!= last-b 32)
+                                (!= last-b 9)
+                                (not
+                                  (and
+                                    (>= last-b 48)
+                                    (<= last-b 57)
+                                    (>= (- end (+ q-ms 4)) 6)
+                                    (or
+                                      (asm-byte-is? data (- end 2) 109)
+                                      (asm-byte-is? data (- end 3) 109)))))
+                              (set! q-mlen 4)
+                              (set!
+                                q-flags
+                                (if (= w4 1903193968)
+                                  (bit-or base-flags 32)
+                                  (let
+                                    [lreg : i64
+                                      (if (= last-b 41)
+                                        -1
+                                        (compiler-backend-peephole-last-operand-reg-index
+                                          data
+                                          start
+                                          end))]
+                                    (bit-or
+                                      base-flags
+                                      (bit-or 160 (shl (+ lreg 1) 40))))))))]
                         [else unit]))]
+                  [(and (< (+ q-ms 5) end) (asm-byte-is? data (+ q-ms 5) 32))
+                    (when
+                      (asm-byte-is? data (+ q-ms 4) 113)
+                      (let
+                        [w4 : u32 (asm-u32 data q-ms)]
+                        (cond
+                          [(= w4 1953719668)
+                            (set! q-mlen 5)
+                            (set! q-flags (bit-or base-flags 16384))]
+                          [(= w4 1752397168)
+                            (set! q-mlen 5)
+                            (set! q-flags (bit-or base-flags 2080))]
+                          [else unit])))]
                   [else unit]))))])
       (if (>= q-flags 0)
         (let
@@ -5881,7 +6025,6 @@
           (< (+ te 1) end)
           (not
             (and
-              (< (- end te) 12)
               (!= last-b 41)
               (!= last-b 112)
               (!= last-b 32)
@@ -5889,8 +6032,18 @@
               (let
                 [op0 : i64 (asm-byte data (+ te 1))]
                 (or
-                  (= op0 36)
                   (and
+                    (= op0 36)
+                    (not
+                      (and
+                        (>= last-b 48)
+                        (<= last-b 57)
+                        (>= (- end te) 6)
+                        (or
+                          (asm-byte-is? data (- end 2) 109)
+                          (asm-byte-is? data (- end 3) 109)))))
+                  (and
+                    (< (- end te) 12)
                     (= op0 37)
                     (not
                       (and (< (+ te 3) end) (asm-byte-is? data (+ te 3) 115)))))))))
@@ -6607,99 +6760,151 @@
         (unsafe
           (ptr-offset (__tl_array-data walk.lines) index))]
       [rec-meta : i64 -1]
-      ;; Direct inline write for trivial non-movq lines when token caching is
-      ;; off (-O1): labels, blanks, directives, comments, direct jmp/jcc/call,
-      ;; and ret bypass `line-record-write-at!` completely (~50% of non-movqs).
-      (unless
-        walk.cache-tokens
-        (let
-          [base : i64
+      ;; Direct inline write for trivial non-movq lines (both -O1 and -O2):
+      ;; labels, blanks, directives, comments, direct jmp/jcc/call, ret, and
+      ;; short non-%rsp instructions bypass `line-record-write-at!` completely.
+      (let
+        [base : i64
+          (bit-or
+            2097152
             (bit-or
-              2097152
-              (bit-or
-                (if (has-bits? lflags 1)
-                  32768
-                  0)
-                (if (has-bits? lflags 2)
-                  65536
-                  0)))]
-          [fmeta : i64
-            (cond
-              [(>= ms le) base]
-              [(has-bits? lflags 8) (bit-or base 1)]
-              [(has-bits? lflags 1024) (bit-or base 130)]
-              [(has-bits? lflags 8192) (bit-or base 66)]
-              [(and
-                  (has-bits? lflags 4160)
-                  (let
-                    [te : i64 (+ ms mlen)]
-                    (and
-                      (< (+ te 1) le)
-                      (let
-                        [op0 : i64 (asm-byte data (+ te 1))]
-                        (and
-                          (!= op0 42)
-                          (!= op0 37)
-                          (!= op0 40)
-                          (!= op0 32)
-                          (!= op0 9)))
-                      (not
-                        (and
-                          (has-bits? lflags 4096)
-                          (= mlen 3)
-                          (asm-byte-is? data (+ ms 1) 109)
-                          (asm-byte-is? data (+ ms 2) 112))))))
-                (bit-or base 67108866)]
-              [(asm-byte-is? data ms 35) base]
-              [(asm-byte-is? data ms 46)
-                (bit-or
-                  base
-                  (if (and
-                    (<= (+ ms 6) le)
-                    (or
-                      (and
-                        (= (asm-u32 data (+ ms 1)) 1651469415)
-                        (asm-byte-is? data (+ ms 5) 108))
-                      (and
-                        (asm-byte-is? data (+ ms 1) 105)
-                        (asm-eq? data ms le ".ifdef .L_tl_abort_table"))))
-                    131072
-                    0))]
-              [else
+              (if (has-bits? lflags 1)
+                32768
+                0)
+              (if (has-bits? lflags 2)
+                65536
+                0)))]
+        [fmeta : i64
+          (cond
+            [(>= ms le) base]
+            [(has-bits? lflags 8) (bit-or base 1)]
+            [(has-bits? lflags 1024) (bit-or base 130)]
+            [(has-bits? lflags 8192) (bit-or base 66)]
+            [(and
+                (has-bits? lflags 4160)
                 (let
-                  [b0 : i64 (asm-byte data ms)]
                   [te : i64 (+ ms mlen)]
-                  [last-b : i64 (asm-byte data (- le 1))]
-                  (if (and
-                    (!= b0 112)
-                    (!= b0 108)
-                    (!= b0 106)
-                    (!= b0 114)
-                    (not
-                      (and
-                        (= b0 115)
-                        (< (+ ms 1) le)
-                        (asm-byte-is? data (+ ms 1) 117)))
-                    (!= last-b 41)
-                    (!= last-b 112)
-                    (!= last-b 32)
-                    (!= last-b 9)
+                  (and
                     (< (+ te 1) le)
-                    (< (- le te) 12)
                     (let
                       [op0 : i64 (asm-byte data (+ te 1))]
+                      (and
+                        (!= op0 42)
+                        (!= op0 37)
+                        (!= op0 40)
+                        (!= op0 32)
+                        (!= op0 9)))
+                    (not
+                      (and
+                        (has-bits? lflags 4096)
+                        (= mlen 3)
+                        (asm-byte-is? data (+ ms 1) 109)
+                        (asm-byte-is? data (+ ms 2) 112))))))
+              (bit-or base 67108866)]
+            [(asm-byte-is? data ms 35) base]
+            [(asm-byte-is? data ms 46)
+              (bit-or
+                base
+                (if (and
+                  (<= (+ ms 6) le)
+                  (or
+                    (and
+                      (= (asm-u32 data (+ ms 1)) 1651469415)
+                      (asm-byte-is? data (+ ms 5) 108))
+                    (and
+                      (asm-byte-is? data (+ ms 1) 105)
+                      (asm-eq? data ms le ".ifdef .L_tl_abort_table"))))
+                  131072
+                  0))]
+            [else
+              (let
+                [b0 : i64 (asm-byte data ms)]
+                [te : i64 (+ ms mlen)]
+                [last-b : i64 (asm-byte data (- le 1))]
+                (if (and
+                  (!= last-b 41)
+                  (!= last-b 112)
+                  (!= last-b 32)
+                  (!= last-b 9)
+                  (< (+ te 1) le))
+                  (let
+                    [op0 : i64 (asm-byte data (+ te 1))]
+                    [safe-ops? : bool
                       (or
-                        (= op0 36)
                         (and
+                          (= op0 36)
+                          (not
+                            (and
+                              (>= last-b 48)
+                              (<= last-b 57)
+                              (>= (- le te) 6)
+                              (or
+                                (asm-byte-is? data (- le 2) 109)
+                                (asm-byte-is? data (- le 3) 109)))))
+                        (and
+                          (< (- le te) 12)
                           (= op0 37)
                           (not
                             (and
                               (< (+ te 3) le)
-                              (asm-byte-is? data (+ te 3) 115)))))))
-                    (bit-or base 67108866)
-                    -1))])]
-          (when
-            (>= fmeta 0)
+                              (asm-byte-is? data (+ te 3) 115)))))]
+                    (cond
+                      [(not safe-ops?) -1]
+                      [(and (has-bits? lflags 2048) (= op0 37)) (bit-or base 6)]
+                      [(and
+                          (= b0 112)
+                          (= mlen 4)
+                          (= op0 37)
+                          (= (asm-u32 data ms) 1903193968))
+                        (bit-or base 10)]
+                      [(and
+                          (= b0 115)
+                          (= mlen 4)
+                          (= (asm-u32 data ms) 1902278003))
+                        (bit-or base 258)]
+                      [(and
+                          (!= b0 112)
+                          (!= b0 108)
+                          (!= b0 106)
+                          (!= b0 114)
+                          (not
+                            (and
+                              (= b0 115)
+                              (< (+ ms 1) le)
+                              (asm-byte-is? data (+ ms 1) 117))))
+                        (bit-or base 67108866)]
+                      [else -1]))
+                  -1))])]
+        (when
+          (>= fmeta 0)
+          (let
+            [ftok : i64
+              (if (not walk.cache-tokens)
+                0
+                (let
+                  [indent : i64 (- ms ls)]
+                  (cond
+                    [(has-bits? lflags 1024) 459525]
+                    [(and (= indent 4) (has-bits? lflags 64) (= mlen 4)) 590853]
+                    [(and (= indent 4) (has-bits? lflags 4096))
+                      (if (and
+                        (<= mlen 255)
+                        (or (!= mlen 4) (not (asm-byte-is? data (+ ms 1) 32))))
+                        (bit-or 196613 (shl mlen 8))
+                        196608)]
+                    [(and
+                        (= indent 4)
+                        (has-bits? fmeta 2)
+                        (<= mlen 255)
+                        (or
+                          (!= mlen 4)
+                          (not
+                            (or
+                              (asm-byte-is? data (+ ms 1) 32)
+                              (asm-byte-is? data (+ ms 2) 32)
+                              (asm-byte-is? data (+ ms 3) 32)))))
+                      (bit-or 65541 (shl mlen 8))]
+                    [else compiler-backend-peephole-token-valid])))]
             (peephole-write-line-record!
               rec-ptr
               (unsafe
@@ -6711,7 +6916,7 @@
               compiler-backend-sweep-no-candidate
               compiler-backend-sweep-no-candidate
               0
-              0)
+              ftok)
             (set! rec-meta fmeta))))
       (when
         (< rec-meta 0)
@@ -7614,43 +7819,45 @@
       (unsafe
         (__tl_array-data owners.regs))]
     [is-slot : bool (!= src-key 0)]
-    [dst-owns-exact : bool
-      (if (and
-        is-slot
-        (!= omask 0)
-        (>= dst-reg 0)
-        (has-bits? omask (shl 1 dst-reg)))
-        (let
-          [own : i64
+    [check-owners? : bool (and (!= omask 0) (or is-slot (> dst-key 0)))]
+    [dst-owns-exact : bool false]
+    [src-mirrors-dst : bool false]
+    [ry-id : i64 -1]
+    (when
+      check-owners?
+      (when
+        (and is-slot (>= dst-reg 0) (has-bits? omask (shl 1 dst-reg)))
+        (set!
+          dst-owns-exact
+          (compiler-backend-peephole-owner-key-eq?
             (unsafe
-              (ptr-read (ptr-offset oregs dst-reg)))]
-          (compiler-backend-peephole-owner-key-eq? own src-key))
-        false)]
-    [src-mirrors-dst : bool
-      (if (and
-        (not dst-owns-exact)
-        (!= omask 0)
-        (>= src-reg 0)
-        (> dst-key 0)
-        (has-bits? omask (shl 1 src-reg)))
-        (let
-          [own : i64
+              (ptr-read (ptr-offset oregs dst-reg)))
+            src-key)))
+      (when
+        (and
+          (not dst-owns-exact)
+          (>= src-reg 0)
+          (> dst-key 0)
+          (has-bits? omask (shl 1 src-reg)))
+        (set!
+          src-mirrors-dst
+          (compiler-backend-peephole-owner-key-eq?
             (unsafe
-              (ptr-read (ptr-offset oregs src-reg)))]
-          (compiler-backend-peephole-owner-key-eq? own dst-key))
-        false)]
-    [ry-id : i64
-      (if (and
-        is-slot
-        (not dst-owns-exact)
-        (not src-mirrors-dst)
-        (>= dst-reg 0)
-        (!= (bit-and omask (bit-not (shl 1 dst-reg))) 0))
-        (compiler-backend-peephole-owners-find-reg-id-for-slot-index
-          (& owners)
-          src-key
-          dst-reg)
-        -1)]
+              (ptr-read (ptr-offset oregs src-reg)))
+            dst-key)))
+      (when
+        (and
+          is-slot
+          (not dst-owns-exact)
+          (not src-mirrors-dst)
+          (>= dst-reg 0)
+          (!= (bit-and omask (bit-not (shl 1 dst-reg))) 0))
+        (set!
+          ry-id
+          (compiler-backend-peephole-owners-find-reg-id-for-slot-index
+            (& owners)
+            src-key
+            dst-reg))))
     (cond
       [(or dst-owns-exact src-mirrors-dst) unit]
       [(>= ry-id 0)
@@ -9255,6 +9462,19 @@
 ;; or -1 otherwise.
 (define (compiler-backend-cold-argless-abort-kind [span : AsmSpan]) : i64
   (let
+    [rlen : i64 (- span.end span.start)]
+    (when
+      (and
+        (>= rlen 9)
+        (= (asm-u32 span.data span.start) 538976288)
+        (!= (asm-byte span.data (+ span.start 4)) 32))
+      (unless
+        (and
+          (>= rlen 17)
+          (= (asm-u32 span.data (+ span.start 4)) 1819042147)
+          (asm-byte-is? span.data (+ span.start 8) 32))
+        (return -1))))
+  (let
     [first : i64
       (compiler-backend-cold-line-first span.data span.start span.end)]
     [last : i64 (compiler-backend-cold-line-last span.data first span.end)]
@@ -9265,13 +9485,15 @@
           (if (asm-prefix? span.data first last "call .L_tl_abort_")
             (+ first 17)
             (+ first 5))]
-        (cond
-          [(asm-eq? span.data callee last "tl_oob_abort") 0]
-          [(asm-eq? span.data callee last "tl_shift_abort") 1]
-          [(asm-eq? span.data callee last "tl_div_abort") 2]
-          [(asm-eq? span.data callee last "tl_region_abort") 3]
-          [(asm-eq? span.data callee last "tl_oom_abort") 4]
-          [else -1])))))
+        (if (or (>= callee last) (not (asm-byte-is? span.data callee 116)))
+          -1
+          (cond
+            [(asm-eq? span.data callee last "tl_oob_abort") 0]
+            [(asm-eq? span.data callee last "tl_shift_abort") 1]
+            [(asm-eq? span.data callee last "tl_div_abort") 2]
+            [(asm-eq? span.data callee last "tl_region_abort") 3]
+            [(asm-eq? span.data callee last "tl_oom_abort") 4]
+            [else -1]))))))
 
 ;; The row key starts after its function and return-PC arguments. This
 ;; function's stubs already share the first, and the second names the label
@@ -10511,13 +10733,25 @@
   "tl_abort_thunk.")
 
 ;; One letter per located helper of the abort table trailer, or 0.
+(define (compiler-backend-abort-thunk-kind-letter-range
+  [data : (Ptr u8)]
+  [s : i64]
+  [e : i64]) : i64
+  (let
+    [n : i64 (- e s)]
+    (cond
+      [(and (= n 15) (asm-eq? data s e "tl_oob_abort_at")) 111]
+      [(and (= n 15) (asm-eq? data s e "tl_div_abort_at")) 100]
+      [(and (= n 17) (asm-eq? data s e "tl_shift_abort_at")) 115]
+      [(and (= n 11) (asm-eq? data s e "tl_panic_at")) 112]
+      [else 0])))
+
 (define (compiler-backend-abort-thunk-kind-letter [kind : (& kind str)]) : i64
-  (cond
-    [(string.eq kind "tl_oob_abort_at") 111]
-    [(string.eq kind "tl_div_abort_at") 100]
-    [(string.eq kind "tl_shift_abort_at") 115]
-    [(string.eq kind "tl_panic_at") 112]
-    [else 0]))
+  (compiler-backend-abort-thunk-kind-letter-range
+    (unsafe
+      (string-data kind))
+    0
+    (string.string-length kind)))
 
 (define (compiler-backend-abort-thunk-mnemonic?
   [data : (Ptr u8)]
@@ -10771,23 +11005,29 @@
         [rec : (& v be_state.CompilerBackendPeepholeLineRecord)
           (& (array-ref v.lines j))]
         [span : AsmSpan (record-span rec)]
-        (cond
-          [(span-prefix? span "    # tl_abort_operand_stage")
-            (return
-              (asm-eq?
-                span.data
-                span.start
-                span.end
-                "    # tl_abort_operand_stage rz"))]
-          [(asm-any?
-              asm-prefix?
-              span.data
-              span.start
-              span.end
-              "    call "
-              "    jmp ")
-            (return false)]
-          [else unit]))
+        (when
+          (and
+            (>= (- span.end span.start) 9)
+            (= (asm-u32 span.data span.start) 538976288))
+          (let
+            [b4 : i64 (asm-byte span.data (+ span.start 4))]
+            (cond
+              [(and
+                  (= b4 35)
+                  (span-prefix? span "    # tl_abort_operand_stage"))
+                (return
+                  (asm-eq?
+                    span.data
+                    span.start
+                    span.end
+                    "    # tl_abort_operand_stage rz"))]
+              [(and
+                  (= b4 99)
+                  (= (asm-u32 span.data (+ span.start 4)) 1819042147)
+                  (asm-byte-is? span.data (+ span.start 8) 32))
+                (return false)]
+              [(and (= b4 106) (span-prefix? span "    jmp ")) (return false)]
+              [else unit]))))
       (-= j 1))
     false))
 
@@ -10797,7 +11037,9 @@
   [v : (&mut v be_state.CompilerBackendPeepholeLineVec)]
   [stream : be_state.CompilerBackendStreamState]
   [call : i64]
-  [coff? : bool]) : String
+  [coff? : bool]
+  [run : (&mut run (__tl_dyn-array i64))]
+  [lines : (&mut lines (__tl_dyn-array String))]) : String
   (let
     [rec : (& v be_state.CompilerBackendPeepholeLineRecord)
       (& (array-ref v.lines call))]
@@ -10808,110 +11050,115 @@
         (not (span-prefix? span "    call .L_tl_abort_")))
       (return ""))
     (let
-      [kind : String
-        (string.substring
-          rec.src
+      [letter : i64
+        (compiler-backend-abort-thunk-kind-letter-range
+          span.data
           (+ span.start 21)
-          (- span.end (+ span.start 21)))]
-      [letter : i64 (compiler-backend-abort-thunk-kind-letter (& kind))]
-      [run : (__tl_dyn-array i64)
-        (__tl_make-array i64 compiler-backend-abort-thunk-scan-limit)]
-      [lines : (__tl_dyn-array String)
-        (__tl_make-array String compiler-backend-abort-thunk-scan-limit)]
-      [count : i64 0]
-      [moves : i64 0]
-      [j : i64 (- call 1)]
-      [done? : bool
-        (or (= letter 0) (compiler-backend-cold-abort-red-zone? v call))]
-      (while (and
-        (not done?)
-        (>= j 0)
-        (< count compiler-backend-abort-thunk-scan-limit))
-        (when
-          (= (array-ref v.live j) 1)
-          (let
-            [line : (& v be_state.CompilerBackendPeepholeLineRecord)
-              (& (array-ref v.lines j))]
-            [line-span : AsmSpan (record-span line)]
-            (if (asm-eq?
-              line-span.data
-              line-span.start
-              line-span.end
-              "    # tl_abort_operand_stage")
-              (begin
-                (set! (array-ref lines count) "")
-                (set! (array-ref run count) j)
-                (+= count 1))
-              (let
-                [text : String
-                  (compiler-backend-abort-thunk-line
-                    (& line.src)
-                    line-span.data
-                    line-span.start
-                    line-span.end
-                    coff?)]
-                (if (string.eq (& text) "")
-                  (set! done? true)
-                  (begin
-                    (set! (array-ref lines count) text)
-                    (set! (array-ref run count) j)
-                    (+= count 1)
-                    (+= moves 1)))))))
-        (-= j 1))
-      (when (= moves 0) (return ""))
-      ;; A pop with its push outside the run would leave the stub's stack.
+          span.end)]
+      (when
+        (or (= letter 0) (compiler-backend-cold-abort-red-zone? v call))
+        (return ""))
       (let
-        [depth : i64 0]
-        [body : String ""]
-        (for [k (iterator.range 0 count)]
-          (let
-            [text : (& lines str) (& (array-ref lines (- (- count 1) k)))]
-            ;; A stack read below a staged push sees the thunk's own stack.
-            (when
-              (and
-                (> depth 0)
-                (be_operand.compiler-backend-string-contains? text "(%rsp"))
-              (return ""))
-            (when (string.is-string-prefix-at text "    pushq " 0) (+= depth 1))
-            (when
-              (string.is-string-prefix-at text "    popq " 0)
-              (-= depth 1)
-              (when (< depth 0) (return "")))
-            (when
-              (not (string.eq text ""))
-              (set! body (str_cat.str-cat body (string.copy text) "\n")))))
-        (when (not (= depth 0)) (return ""))
+        [kind : String
+          (string.substring
+            rec.src
+            (+ span.start 21)
+            (- span.end (+ span.start 21)))]
+        [count : i64 0]
+        [moves : i64 0]
+        [j : i64 (- call 1)]
+        [done? : bool false]
+        (while (and
+          (not done?)
+          (>= j 0)
+          (< count compiler-backend-abort-thunk-scan-limit))
+          (when
+            (= (array-ref v.live j) 1)
+            (let
+              [line : (& v be_state.CompilerBackendPeepholeLineRecord)
+                (& (array-ref v.lines j))]
+              [line-span : AsmSpan (record-span line)]
+              (if (asm-eq?
+                line-span.data
+                line-span.start
+                line-span.end
+                "    # tl_abort_operand_stage")
+                (begin
+                  (set! (array-ref lines count) "")
+                  (set! (array-ref run count) j)
+                  (+= count 1))
+                (let
+                  [text : String
+                    (compiler-backend-abort-thunk-line
+                      (& line.src)
+                      line-span.data
+                      line-span.start
+                      line-span.end
+                      coff?)]
+                  (if (string.eq (& text) "")
+                    (set! done? true)
+                    (begin
+                      (set! (array-ref lines count) text)
+                      (set! (array-ref run count) j)
+                      (+= count 1)
+                      (+= moves 1)))))))
+          (-= j 1))
+        (when (= moves 0) (return ""))
+        ;; A pop with its push outside the run would leave the stub's stack.
         (let
-          [name : String (compiler-backend-abort-thunk-name letter (& body))]
+          [depth : i64 0]
+          [body : String ""]
           (for [k (iterator.range 0 count)]
-            (set! (array-ref v.live (array-ref run k)) 0))
-          (compiler-backend-tail-replace!
-            v
-            call
-            (str_cat.str-cat "    call " name))
+            (let
+              [text : (& lines str) (& (array-ref lines (- (- count 1) k)))]
+              ;; A stack read below a staged push sees the thunk's own stack.
+              (when
+                (and
+                  (> depth 0)
+                  (be_operand.compiler-backend-string-contains? text "(%rsp"))
+                (return ""))
+              (when
+                (string.is-string-prefix-at text "    pushq " 0)
+                (+= depth 1))
+              (when
+                (string.is-string-prefix-at text "    popq " 0)
+                (-= depth 1)
+                (when (< depth 0) (return "")))
+              (when
+                (not (string.eq text ""))
+                (set! body (str_cat.str-cat body (string.copy text) "\n")))))
+          (when (!= depth 0) (return ""))
           (let
-            [state : (MutPtr be_state.CompilerBackendStreamStateData)
-              (be_state.compiler-backend-stream-state-ptr stream)]
-            [ids : backend_string_i64_map.Map
-              (unsafe
-                (deref state).abort-thunk-ids)]
-            (match (backend_string_i64_map.get-borrowed (& ids) (& name))
-              [(LookupFound _) ""]
-              [(LookupMissing)
+            [name : String (compiler-backend-abort-thunk-name letter (& body))]
+            (for [k (iterator.range 0 count)]
+              (set! (array-ref v.live (array-ref run k)) 0))
+            (compiler-backend-tail-replace!
+              v
+              call
+              (str_cat.str-cat "    call " name))
+            (let
+              [state : (MutPtr be_state.CompilerBackendStreamStateData)
+                (be_state.compiler-backend-stream-state-ptr stream)]
+              [ids : backend_string_i64_map.Map
                 (unsafe
-                  (in-arena
-                    (arena.from-raw-handle
-                      (arena.raw-handle (deref state).assembly-home-arena))
-                    (backend_string_i64_map.insert-ref!
-                      (&mut ids)
-                      (string.copy (& name))
-                      1))
-                  (set! (deref state).abort-thunk-ids ids))
-                (compiler-backend-abort-thunk-definition
-                  (& name)
-                  (& body)
-                  (& kind)
-                  coff?)])))))))
+                  (deref state).abort-thunk-ids)]
+              (match (backend_string_i64_map.get-borrowed (& ids) (& name))
+                [(LookupFound _) ""]
+                [(LookupMissing)
+                  (unsafe
+                    (in-arena
+                      (arena.from-raw-handle
+                        (arena.raw-handle (deref state).assembly-home-arena))
+                      (backend_string_i64_map.insert-ref!
+                        (&mut ids)
+                        (string.copy (& name))
+                        1))
+                    (set! (deref state).abort-thunk-ids ids))
+                  (compiler-backend-abort-thunk-definition
+                    (& name)
+                    (& body)
+                    (& kind)
+                    coff?)]))))))))
 
 ;; Thunk every located abort call of the group; the definitions this
 ;; emission has not written yet, for the end of the group.
@@ -10922,19 +11169,30 @@
   (let
     [out : String ""]
     (when
-      (not
-        (unsafe
-          (deref (be_state.compiler-backend-stream-state-ptr stream)).assembly-active))
+      (or
+        (= v.abort-cand-len 0)
+        (not
+          (unsafe
+            (deref (be_state.compiler-backend-stream-state-ptr stream)).assembly-active)))
       (return out))
-    (for [k (iterator.range 0 v.abort-cand-len)]
-      (let
-        [def : String
-          (compiler-backend-cold-abort-thunk!
-            v
-            stream
-            (array-ref v.abort-cands k)
-            coff?)]
-        (when (not (string.eq (& def) "")) (set! out (str_cat.str-cat out def)))))
+    (let
+      [run : (__tl_dyn-array i64)
+        (__tl_make-array i64 compiler-backend-abort-thunk-scan-limit)]
+      [lines : (__tl_dyn-array String)
+        (__tl_make-array String compiler-backend-abort-thunk-scan-limit)]
+      (for [k (iterator.range 0 v.abort-cand-len)]
+        (let
+          [def : String
+            (compiler-backend-cold-abort-thunk!
+              v
+              stream
+              (array-ref v.abort-cands k)
+              coff?
+              (&mut run)
+              (&mut lines))]
+          (when
+            (not (string.eq (& def) ""))
+            (set! out (str_cat.str-cat out def))))))
     out))
 
 ;; A lower bound on encoded size, including a possible rel8 jump. MOV
@@ -11529,11 +11787,11 @@
             (& (array-ref v.lines left))]
           (unless
             (and
-              (compiler-backend-tail-z1-eligible-insn? v left hi)
-              (compiler-backend-tail-z1-eligible-insn? v right hi)
               (compiler-backend-tail-lines-eq?
                 rec
-                (& (array-ref v.lines right))))
+                (& (array-ref v.lines right)))
+              (compiler-backend-tail-z1-eligible-insn? v left hi)
+              (compiler-backend-tail-z1-eligible-insn? v right hi))
             (break))
           (+= bytes (compiler-backend-tail-accurate-bytes (record-span rec)))
           (when (>= bytes min-bytes) (set! first left) (set! canonical right)))
@@ -13913,20 +14171,15 @@
     [flow-count : i64 (array-ref counts 1)]
     [branch-bits : i64
       (bit-or compiler-backend-layout-flag-jmp compiler-backend-layout-flag-jcc)]
-    ;; 1 on a label line some later branch targets.
+    ;; 1 on a label ordinal some later branch targets.
     [top : (__tl_dyn-array i64)
-      (__tl_make-array
-        i64
-        (if (and (> label-count 0) (> flow-count 0))
-          lines
-          0))]
-    ;; The first line of each label run that gets the directive, ascending.
-    [sites : (__tl_dyn-array i64)
       (__tl_make-array
         i64
         (if (and (> label-count 0) (> flow-count 0))
           label-count
           0))]
+    ;; The first line of each label run that gets the directive, ascending.
+    [sites : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     [site-count : i64 0]
     (when
       (and (> label-count 0) (> flow-count 0))
@@ -13936,10 +14189,7 @@
         [table-raw : (MutPtr i64)
           (unsafe
             (__tl_array-data table))]
-        [target : (__tl_dyn-array i64) (__tl_make-array i64 lines)]
-        [target-raw : (MutPtr i64)
-          (unsafe
-            (__tl_array-data target))]
+        [has-top? : bool false]
         (compiler-backend-layout-build-table!
           data
           starts-raw
@@ -13947,67 +14197,81 @@
           label-count
           table-raw
           table-cap)
-        (compiler-backend-layout-resolve-targets!
-          data
-          starts-raw
-          flags-raw
-          flow-raw
-          flow-count
-          branch-bits
-          target-raw
-          table-raw
-          table-cap)
         (for [k (iterator.range 0 flow-count)]
           (let
             [i : i64 (layout-at flow-raw k)]
-            (unless
-              (not
-                (has-bits?
-                  (compiler-backend-align-flags-at flags-raw i)
-                  branch-bits))
+            [line-flags : i64 (compiler-backend-align-flags-at flags-raw i)]
+            (when
+              (has-bits? line-flags branch-bits)
               (let
-                [t : i64 (layout-at target-raw i)]
+                [ops : i64
+                  (+
+                    (layout-at starts-raw i)
+                    (shr line-flags compiler-backend-layout-flag-ops-shift))]
+                [ope : i64 (- (layout-at starts-raw (+ i 1)) 1)]
                 (when
-                  (and
-                    (>= t 0)
-                    (< t i)
-                    (not
-                      (compiler-backend-align-cold-edge-jump?
+                  (compiler-backend-layout-local-label? data ops ope)
+                  (let
+                    [t : i64
+                      (compiler-backend-layout-table-lookup
                         data
                         starts-raw
-                        flags-raw
-                        i)))
-                  (set! (array-ref top t) 1))))))
-        (for [k (iterator.range 0 label-count)]
-          (let
-            [l : i64 (layout-at labels-raw k)]
+                        table-raw
+                        table-cap
+                        ops
+                        ope)]
+                    (when
+                      (and
+                        (>= t 0)
+                        (< t i)
+                        (not
+                          (compiler-backend-align-cold-edge-jump?
+                            data
+                            starts-raw
+                            flags-raw
+                            i)))
+                      (set!
+                        (array-ref
+                          top
+                          (shr
+                            (compiler-backend-align-flags-at flags-raw t)
+                            compiler-backend-layout-flag-ops-shift))
+                        1)
+                      (set! has-top? true))))))))
+        (when
+          has-top?
+          (set! sites (__tl_make-array i64 label-count))
+          (for [k (iterator.range 0 label-count)]
             (when
-              (and
-                (= (array-ref top l) 1)
-                (not (compiler-backend-align-block-returns? flags-raw l lines)))
+              (= (array-ref top k) 1)
               (let
-                [run : i64 l]
-                (while (and
-                  (> run 0)
-                  (has-bits?
-                    (compiler-backend-align-flags-at flags-raw (- run 1))
-                    compiler-backend-layout-flag-label))
-                  (-= run 1))
-                (let
-                  [p : i64 (compiler-backend-align-prev-line flags-raw run)]
-                  (when
-                    (and
-                      (>= p 0)
+                [l : i64 (layout-at labels-raw k)]
+                (when
+                  (not
+                    (compiler-backend-align-block-returns? flags-raw l lines))
+                  (let
+                    [run : i64 l]
+                    (while (and
+                      (> run 0)
                       (has-bits?
-                        (compiler-backend-align-flags-at flags-raw p)
-                        (bit-or
-                          compiler-backend-layout-flag-jmp
-                          compiler-backend-layout-flag-ret))
-                      (or
-                        (= site-count 0)
-                        (!= (array-ref sites (- site-count 1)) run)))
-                    (set! (array-ref sites site-count) run)
-                    (+= site-count 1)))))))))
+                        (compiler-backend-align-flags-at flags-raw (- run 1))
+                        compiler-backend-layout-flag-label))
+                      (-= run 1))
+                    (let
+                      [p : i64 (compiler-backend-align-prev-line flags-raw run)]
+                      (when
+                        (and
+                          (>= p 0)
+                          (has-bits?
+                            (compiler-backend-align-flags-at flags-raw p)
+                            (bit-or
+                              compiler-backend-layout-flag-jmp
+                              compiler-backend-layout-flag-ret))
+                          (or
+                            (= site-count 0)
+                            (!= (array-ref sites (- site-count 1)) run)))
+                        (set! (array-ref sites site-count) run)
+                        (+= site-count 1)))))))))))
     (unsafe
       (in-arena
         (arena.from-raw-handle (arena.raw-handle home))
@@ -14209,8 +14473,7 @@
   [start : i64]
   [end : i64]) : i64
   (let
-    [i : i64
-      (be_operand.compiler-backend-peephole-scan-byte-range data start end 37)]
+    [i : i64 (peephole-scan-byte-swar data start end 37 2676586395008836901)]
     [mask : i64 0]
     (while (< i end)
       (let
@@ -14223,12 +14486,13 @@
           (+= j 1))
         (let
           [r : i64 (compiler-backend-peephole-token-reg-index-range data i j)]
-          [h : i64 (compiler-backend-peephole-rmw-high-byte-reg-index data i j)]
-          (when (>= r 0) (set! mask (bit-or mask (shl 1 r))))
-          (when (>= h 0) (set! mask (bit-or mask (shl 1 h)))))
-        (set!
-          i
-          (be_operand.compiler-backend-peephole-scan-byte-range data j end 37))))
+          (if (>= r 0)
+            (set! mask (bit-or mask (shl 1 r)))
+            (let
+              [h : i64
+                (compiler-backend-peephole-rmw-high-byte-reg-index data i j)]
+              (when (>= h 0) (set! mask (bit-or mask (shl 1 h)))))))
+        (set! i (peephole-scan-byte-swar data j end 37 2676586395008836901))))
     mask))
 
 ;; True iff [start,end) is exactly one of the two foldable memory shapes: a
@@ -14271,57 +14535,94 @@
   [ms : i64]
   [me : i64]) : bool
   (let
-    [first : i64 (asm-byte data ms)]
-    [suffix : i64
-      (if (> me ms)
-        (asm-byte data (- me 1))
-        0)]
-    [stem-end : i64 (- me 1)]
-    [ql? : bool (or (= suffix 113) (= suffix 108))]
-    [qlbw? : bool (compiler-backend-peephole-size-suffix-byte? suffix)]
-    (cond
-      [(= first 109)
-        (or
-          (and qlbw? (asm-eq? data ms stem-end "mov"))
-          (and
-            ql?
-            (asm-any? asm-eq? data ms stem-end "movzb" "movzw" "movsb" "movsw"))
-          (asm-any?
-            asm-eq?
-            data
-            ms
-            me
-            "movabsq"
-            "movslq"
-            "movups"
-            "movaps"
-            "movsd"
-            "movss"
-            "movdqu"
-            "movdqa"))]
-      [(= first 97) (and qlbw? (asm-any? asm-eq? data ms stem-end "add" "and"))]
-      [(= first 115)
-        (or
-          (and ql? (asm-any? asm-eq? data ms stem-end "sub" "shl" "shr" "sar"))
-          (and (>= (- me ms) 4) (asm-eq? data ms (+ ms 3) "set")))]
-      [(= first 111) (and qlbw? (asm-eq? data ms stem-end "or"))]
-      [(= first 120) (and qlbw? (asm-eq? data ms stem-end "xor"))]
-      [(= first 99)
-        (or
-          (and qlbw? (asm-eq? data ms stem-end "cmp"))
-          (and (>= (- me ms) 5) (asm-eq? data ms (+ ms 4) "cmov")))]
-      [(= first 116) (and qlbw? (asm-eq? data ms stem-end "test"))]
-      [(= first 105) (and ql? (asm-any? asm-eq? data ms stem-end "imul" "inc"))]
-      [(= first 108) (and ql? (asm-eq? data ms stem-end "lea"))]
-      [(= first 110)
-        (or
-          (and ql? (asm-any? asm-eq? data ms stem-end "neg" "not"))
-          (asm-any? asm-eq? data ms me "nop" "nopl" "nopw"))]
-      [(= first 100) (and ql? (asm-eq? data ms stem-end "dec"))]
-      [(= first 112) (asm-any? asm-eq? data ms me "pushq" "popq")]
-      [(= first 98) (asm-any? asm-eq? data ms me "btq" "btsq" "btrq")]
-      [(= first 118) (not (asm-eq? data ms me "vmaskmovdqu"))]
-      [else false])))
+    [mlen : i64 (- me ms)]
+    (when
+      (= mlen 4)
+      (let
+        [w4 : u32 (asm-u32 data ms)]
+        (when
+          (or
+            (= w4 1903587181)
+            (= w4 1902208364)
+            (= w4 1902404705)
+            (= w4 1902278003)
+            (= w4 1902407265)
+            (= w4 1903325048)
+            (= w4 1903193443)
+            (= w4 1819701101)
+            (= w4 1819438968)
+            (= w4 1902341737)
+            (= w4 1902339428)
+            (= w4 1903193968)
+            (= w4 1818322284)
+            (= w4 1819307886)
+            (= w4 2003857262))
+          (return true))
+        (when (= w4 1819042147) (return false))))
+    (let
+      [first : i64 (asm-byte data ms)]
+      [suffix : i64
+        (if (> mlen 0)
+          (asm-byte data (- me 1))
+          0)]
+      [stem-end : i64 (- me 1)]
+      [ql? : bool (or (= suffix 113) (= suffix 108))]
+      [qlbw? : bool (compiler-backend-peephole-size-suffix-byte? suffix)]
+      (cond
+        [(= first 109)
+          (or
+            (and qlbw? (asm-eq? data ms stem-end "mov"))
+            (and
+              ql?
+              (asm-any?
+                asm-eq?
+                data
+                ms
+                stem-end
+                "movzb"
+                "movzw"
+                "movsb"
+                "movsw"))
+            (asm-any?
+              asm-eq?
+              data
+              ms
+              me
+              "movabsq"
+              "movslq"
+              "movups"
+              "movaps"
+              "movsd"
+              "movss"
+              "movdqu"
+              "movdqa"))]
+        [(= first 97)
+          (and qlbw? (asm-any? asm-eq? data ms stem-end "add" "and"))]
+        [(= first 115)
+          (or
+            (and
+              ql?
+              (asm-any? asm-eq? data ms stem-end "sub" "shl" "shr" "sar"))
+            (and (>= mlen 4) (asm-eq? data ms (+ ms 3) "set")))]
+        [(= first 111) (and qlbw? (asm-eq? data ms stem-end "or"))]
+        [(= first 120) (and qlbw? (asm-eq? data ms stem-end "xor"))]
+        [(= first 99)
+          (or
+            (and qlbw? (asm-eq? data ms stem-end "cmp"))
+            (and (>= mlen 5) (asm-eq? data ms (+ ms 4) "cmov")))]
+        [(= first 116) (and qlbw? (asm-eq? data ms stem-end "test"))]
+        [(= first 105)
+          (and ql? (asm-any? asm-eq? data ms stem-end "imul" "inc"))]
+        [(= first 108) (and ql? (asm-eq? data ms stem-end "lea"))]
+        [(= first 110)
+          (or
+            (and ql? (asm-any? asm-eq? data ms stem-end "neg" "not"))
+            (asm-any? asm-eq? data ms me "nop" "nopl" "nopw"))]
+        [(= first 100) (and ql? (asm-eq? data ms stem-end "dec"))]
+        [(= first 112) (asm-any? asm-eq? data ms me "pushq" "popq")]
+        [(= first 98) (asm-any? asm-eq? data ms me "btq" "btsq" "btrq")]
+        [(= first 118) (not (asm-eq? data ms me "vmaskmovdqu"))]
+        [else false]))))
 
 (define (compiler-backend-leaq-full-load?
   [data : (Ptr u8)]
@@ -14410,10 +14711,7 @@
   [lo : i64]
   [hi : i64]) : (__tl_dyn-array i64)
   (let
-    [label-ids : (__tl_dyn-array i64) (__tl_make-array i64 (- hi lo))]
-    [label-ids-ptr : (MutPtr i64)
-      (unsafe
-        (__tl_array-data label-ids))]
+    [label-ids : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     [count : i64 0]
     (for [i (iterator.range lo hi)]
       (when
@@ -14434,8 +14732,8 @@
               (deref (ptr-offset recs-ptr i)).span)]
           (when
             (> (bit-and (shr span 32) 4294967295) (bit-and span 4294967295))
-            (unsafe
-              (ptr-write! (ptr-offset label-ids-ptr count) i))
+            (set! label-ids (compiler-backend-cold-grow-i64 label-ids count))
+            (set! (array-ref label-ids count) i)
             (+= count 1)))))
     (if (= count 0)
       (__tl_make-array i64 0)
@@ -14444,14 +14742,14 @@
         (while (< cap (* count 2))
           (set! cap (shl cap 1)))
         (let
+          [label-ids-ptr : (MutPtr i64)
+            (unsafe
+              (__tl_array-data label-ids))]
           [table : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
           [table-ptr : (MutPtr i64)
             (unsafe
               (__tl_array-data table))]
           [mask : i64 (- cap 1)]
-          (for [k (iterator.range 0 cap)]
-            (unsafe
-              (ptr-write! (ptr-offset table-ptr k) -1)))
           (for [k (iterator.range 0 count)]
             (let
               [idx : i64
@@ -14470,13 +14768,13 @@
                     s
                     (- e 1))
                   mask)]
-              (while (>=
+              (while (>
                 (unsafe
                   (ptr-read (ptr-offset table-ptr slot)))
                 0)
                 (set! slot (bit-and (+ slot 1) mask)))
               (unsafe
-                (ptr-write! (ptr-offset table-ptr slot) idx))))
+                (ptr-write! (ptr-offset table-ptr slot) (+ idx 1)))))
           table)))))
 
 (define (compiler-backend-peephole-rmw-lookup-label
@@ -14494,9 +14792,9 @@
         [mask : i64 (- cap 1)]
         [slot : i64
           (bit-and (compiler-backend-peephole-rmw-label-hash data ts te) mask)]
-        (while (>= (array-ref label-table slot) 0)
+        (while (> (array-ref label-table slot) 0)
           (let
-            [idx : i64 (array-ref label-table slot)]
+            [idx : i64 (- (array-ref label-table slot) 1)]
             (when
               (= (array-ref live idx) 1)
               (let
@@ -14716,11 +15014,11 @@
                           rend
                           reg)
                         (return false)]
-                      [(asm-eq? data ms me "ret")
+                      [(and (= b0 114) (asm-eq? data ms me "ret"))
                         (if (compiler-backend-peephole-rmw-return-reg? reg)
                           (return false)
                           (set! walking false))]
-                      [(asm-eq? data ms me "call")
+                      [(and (= b0 99) (asm-eq? data ms me "call"))
                         (cond
                           [(and
                               opt2-ext?
@@ -14832,7 +15130,8 @@
                             me)
                           ;; 1-operand `imulq`/`imull` implicitly reads %rax and writes %rdx:%rax.
                           (or
-                            (not (asm-prefix? data ms me "imul"))
+                            (not
+                              (and (= b0 105) (asm-prefix? data ms me "imul")))
                             (>
                               (compiler-backend-peephole-find-comma-space-range
                                 data
@@ -15280,8 +15579,10 @@
     [r : i64 (compiler-backend-peephole-reg-index-range data s e)]
     (cond
       [(>= r 0) r]
-      [(asm-eq? data s e "%rsp") 14]
-      [(asm-eq? data s e "%rbp") 15]
+      [(and (= (- e s) 4) (asm-byte-is? data s 37))
+        (let
+          [w : u32 (asm-u32 data s)]
+          (cond [(= w 1886614053) 14] [(= w 1885499941) 15] [else -1]))]
       [else -1])))
 
 (define (compiler-backend-compact-gp64-name [id : i64]) : String
@@ -15517,16 +15818,15 @@
     [overwrite : i64
       (shr rec.tokens compiler-backend-peephole-token-overwrite-shift)]
     (when
-      (and
-        (has-bits? rec.tokens compiler-backend-peephole-token-reg-mask-known)
-        (> overwrite 0))
-      (return (not (has-bits? addr-mask (shl 1 (- overwrite 1)))))))
+      (has-bits? rec.tokens compiler-backend-peephole-token-reg-mask-known)
+      (return
+        (or (= overwrite 0) (not (has-bits? addr-mask (shl 1 (- overwrite 1))))))))
   (let
     [flags : i64 (compiler-backend-peephole-record-flags rec)]
     [data : (Ptr u8) (compiler-backend-peephole-record-data rec)]
     [rend : i64 (compiler-backend-peephole-record-end rec)]
     [ms : i64 (compiler-backend-peephole-record-mnemonic-start rec)]
-    [me : i64 (compiler-backend-peephole-rmw-mnemonic-end data ms rend)]
+    [me : i64 (compiler-backend-peephole-record-mnemonic-end rec data ms rend)]
     [b0 : i64 (asm-byte data ms)]
     (when
       (or
@@ -15560,13 +15860,18 @@
             (and (= b0 116) (asm-prefix? data ms me "test")))
           (return true))
         (cond
-          [(<
-              (be_operand.compiler-backend-peephole-scan-byte-range
-                data
-                ds
-                rend
-                40)
-              rend)
+          [(and
+              (not
+                (and
+                  (asm-byte-is? data ds 37)
+                  (!= (asm-byte data (- rend 1)) 41)))
+              (<
+                (be_operand.compiler-backend-peephole-scan-byte-range
+                  data
+                  ds
+                  rend
+                  40)
+                rend))
             true]
           [(and
               (>= (- rend ds) 5)
@@ -15587,10 +15892,13 @@
                   tr)]
               (cond
                 [(>= hr 0) (not (has-bits? addr-mask (shl 1 hr)))]
-                [(asm-eq? data ds rend "%rsp")
-                  (not (has-bits? addr-mask 16384))]
-                [(asm-eq? data ds rend "%rbp")
-                  (not (has-bits? addr-mask 32768))]
+                [(and (= (- rend ds) 4) (asm-byte-is? data ds 37))
+                  (let
+                    [dw : u32 (asm-u32 data ds)]
+                    (cond
+                      [(= dw 1886614053) (not (has-bits? addr-mask 16384))]
+                      [(= dw 1885499941) (not (has-bits? addr-mask 32768))]
+                      [else false]))]
                 [else false]))])))))
 
 (define (compiler-backend-leaq-new-extra
@@ -15635,15 +15943,44 @@
   [me : i64]) : i64
   ;; Returns 1 for `movq`, 2 for `cmpq`, 3 for `addq`/`subq`/`andq`/`orq`/`xorq`,
   ;; 4 for `testq`, 5 for `imulq`, 6 for `movzbl`, 7 for `movzwl`, 0 otherwise.
-  (cond
-    [(asm-eq? data ms me "movq") 1]
-    [(asm-eq? data ms me "cmpq") 2]
-    [(asm-any? asm-eq? data ms me "addq" "subq" "andq" "orq" "xorq") 3]
-    [(asm-eq? data ms me "testq") 4]
-    [(asm-eq? data ms me "imulq") 5]
-    [(asm-eq? data ms me "movzbl") 6]
-    [(asm-eq? data ms me "movzwl") 7]
-    [else 0]))
+  (let
+    [mlen : i64 (- me ms)]
+    (cond
+      [(= mlen 4)
+        (let
+          [w4 : u32 (asm-u32 data ms)]
+          (cond
+            [(= w4 1903587181) 1]
+            [(= w4 1903193443) 2]
+            [(or
+                (= w4 1902404705)
+                (= w4 1902278003)
+                (= w4 1902407265)
+                (= w4 1903325048))
+              3]
+            [else 0]))]
+      [(= mlen 3)
+        (if (and
+          (asm-byte-is? data ms 111)
+          (asm-byte-is? data (+ ms 1) 114)
+          (asm-byte-is? data (+ ms 2) 113))
+          3
+          0)]
+      [(= mlen 5)
+        (let
+          [w4 : u32 (asm-u32 data ms)]
+          (if (asm-byte-is? data (+ ms 4) 113)
+            (cond [(= w4 1953719668) 4] [(= w4 1819635049) 5] [else 0])
+            0))]
+      [(= mlen 6)
+        (if (and
+          (= (asm-u32 data ms) 2054582125)
+          (asm-byte-is? data (+ ms 5) 108))
+          (let
+            [b4 : i64 (asm-byte data (+ ms 4))]
+            (cond [(= b4 98) 6] [(= b4 119) 7] [else 0]))
+          0)]
+      [else 0])))
 
 (define (compiler-backend-compact-imm32-range?
   [data : (Ptr u8)]
@@ -15740,10 +16077,31 @@
       [crec : (& v be_state.CompilerBackendPeepholeLineRecord)
         (& (array-ref v.lines ci))]
       (when (not (instruction-record? crec)) (return unit))
+      (when
+        (and
+          (has-bits? crec.tokens compiler-backend-peephole-token-reg-mask-known)
+          (not
+            (has-bits?
+              crec.tokens
+              (shl 1 (+ compiler-backend-peephole-token-reg-mask-shift dst-reg)))))
+        (return unit))
       (let
         [crec-span (record-span crec)]
+        [clen : i64 (- crec-span.end crec-span.start)]
+        [four-sp? : bool
+          (and
+            (>= clen 9)
+            (= (asm-u32 crec-span.data crec-span.start) 538976288))]
+        [w4 : u32
+          (if four-sp?
+            (asm-u32 crec-span.data (+ crec-span.start 4))
+            0)]
+        [b8 : i64
+          (if four-sp?
+            (asm-byte crec-span.data (+ crec-span.start 8))
+            0)]
         (cond
-          [(and (not byte-load?) (span-prefix? crec-span "    movq "))
+          [(and (not byte-load?) four-sp? (= w4 1903587181) (= b8 32))
             (let
               [cc : i64
                 (compiler-backend-peephole-find-comma-space-range
@@ -15770,13 +16128,18 @@
                     (and (>= dr2 0) (!= dr2 dst-reg))
                     (set! m3-kind 1)
                     (set! m3-reg dr2)))))]
-          [(span-prefix? crec-span "    testq ")
+          [(and
+              four-sp?
+              (= w4 1953719668)
+              (= b8 113)
+              (>= clen 10)
+              (asm-byte-is? crec-span.data (+ crec-span.start 9) 32))
             (when
               (and
                 (testq-same-reg? crec-span dst-reg)
                 (or (not byte-load?) (zero-test-branch? v ci hi)))
               (set! m3-kind 2))]
-          [(and (not byte-load?) (span-prefix? crec-span "    cmpq "))
+          [(and (not byte-load?) four-sp? (= w4 1903193443) (= b8 32))
             (let
               [cc : i64
                 (compiler-backend-peephole-find-comma-space-range
@@ -15814,11 +16177,24 @@
                       (set! m3-kind 5)
                       (set! m3-reg r2c)]
                     [else unit]))))]
-          [(not byte-load?)
+          [(and
+              (not byte-load?)
+              (or
+                (not four-sp?)
+                (let
+                  [b4 : i64 (asm-byte crec-span.data (+ crec-span.start 4))]
+                  (or
+                    (= b4 97)
+                    (= b4 115)
+                    (= b4 111)
+                    (= b4 120)
+                    (= b4 105)
+                    (= b4 32)))))
             (let
               [cms : i64 (compiler-backend-peephole-record-mnemonic-start crec)]
               [cme : i64
-                (compiler-backend-peephole-rmw-mnemonic-end
+                (compiler-backend-peephole-record-mnemonic-end
+                  crec
                   crec-span.data
                   cms
                   crec-span.end)]
@@ -15953,6 +16329,16 @@
                 (not (asm-prefix? d3 ms3 e3 "set"))
                 (not (asm-prefix? d3 ms3 e3 "cmov"))))))))))
 
+(define (reg-mask-single-bit [m : i64]) : i64
+  (let
+    [r : i64 0]
+    [v : i64 m]
+    (when (>= v 256) (set! v (shr v 8)) (+= r 8))
+    (when (>= v 16) (set! v (shr v 4)) (+= r 4))
+    (when (>= v 4) (set! v (shr v 2)) (+= r 2))
+    (when (>= v 2) (+= r 1))
+    r))
+
 (define (compiler-backend-leaq-fold-function!
   [v : (&mut v be_state.CompilerBackendPeepholeLineVec)]
   [lo : i64]
@@ -15966,9 +16352,15 @@
     [buf : (__tl_dyn-array i64) (__tl_make-array i64 30)]
     [liveness : FoldLiveness
       (FoldLiveness (__tl_make-array i64 0) (__tl_make-array i64 0) false 0)]
+    [live-ptr : (MutPtr i64)
+      (unsafe
+        (__tl_array-data v.live))]
     (for [i (iterator.range body-lo (- hi 1))]
       (when
-        (= (array-ref v.live i) 1)
+        (=
+          (unsafe
+            (ptr-read (ptr-offset live-ptr i)))
+          1)
         (let
           [mode : i64 0]
           ;; mode: 0=none, 1=leaq, 2=movq reg->reg, 3=movq mem->reg,
@@ -15981,195 +16373,228 @@
             [rec : (& v be_state.CompilerBackendPeepholeLineRecord)
               (& (array-ref v.lines i))]
             (when
-              (instruction-record? rec)
-              (let
-                [span : AsmSpan (record-span rec)]
-                [rlen : i64 (- span.end span.start)]
-                [b4 : i64
-                  (if (and
-                    (>= rlen 9)
-                    (=
-                      (unsafe
-                        (ptr-read
-                          (ptr-cast
-                            (ptr-offset span.data span.start)
-                            : (Ptr u32))))
-                      538976288))
-                    (asm-byte span.data (+ span.start 4))
-                    0)]
-                (cond
-                  [(and
-                      (= b4 109)
+              (and
+                (instruction-record? rec)
+                (not
+                  (has-bits?
+                    rec.tokens
+                    (bit-or
+                      compiler-backend-peephole-token-branch
+                      compiler-backend-peephole-token-call))))
+              (if (has-bits?
+                rec.tokens
+                compiler-backend-peephole-token-reg-mask-known)
+                (let
+                  [ow : i64
+                    (shr
+                      rec.tokens
+                      compiler-backend-peephole-token-overwrite-shift)]
+                  (if (= ow 0)
+                    (begin
+                      (set! mode 2)
+                      (set! dst-reg 0)
+                      (set! src-reg 0))
+                    (let
+                      [r : i64 (- ow 1)]
+                      [rmask : i64
+                        (bit-and
+                          (shr
+                            rec.tokens
+                            compiler-backend-peephole-token-reg-mask-shift)
+                          16383)]
+                      [smask : i64 (bit-xor rmask (shl 1 r))]
+                      [sr : i64 (reg-mask-single-bit smask)]
+                      (set! mode 2)
+                      (set! dst-reg r)
+                      (set! src-reg sr)
+                      (set! (array-ref buf 0) 2)
+                      (set! (array-ref buf 1) 0)
+                      (set! (array-ref buf 2) smask)
+                      (set! (array-ref buf 3) 0)
+                      (set! (array-ref buf 4) 0))))
+                (let
+                  [span : AsmSpan (record-span rec)]
+                  [rlen : i64 (- span.end span.start)]
+                  [b4 : i64
+                    (if (and
+                      (>= rlen 9)
                       (=
                         (unsafe
                           (ptr-read
                             (ptr-cast
-                              (ptr-offset span.data (+ span.start 4))
+                              (ptr-offset span.data span.start)
                               : (Ptr u32))))
-                        1903587181)
-                      (asm-byte-is? span.data (+ span.start 8) 32))
-                    (let
-                      [ops : i64 (+ span.start 9)]
-                      [comma : i64
-                        (compiler-backend-peephole-find-comma-space-range
-                          span.data
-                          ops
-                          span.end)]
-                      (when
-                        (and (> comma ops) (< (+ comma 2) span.end))
-                        (let
-                          [r : i64
-                            (compiler-backend-peephole-reg-index-range
-                              span.data
-                              (+ comma 2)
-                              span.end)]
-                          [sr : i64
-                            (compiler-backend-compact-gp64-id
-                              span.data
-                              ops
-                              comma)]
-                          (cond
-                            [(and (>= r 0) (>= sr 0))
-                              (set! mode 2)
-                              (set! dst-reg r)
-                              (set! src-reg sr)
-                              (set! addr-start ops)
-                              (set! addr-end comma)
-                              (set! (array-ref buf 0) 2)
-                              (set! (array-ref buf 1) 0)
-                              (set! (array-ref buf 2) (shl 1 sr))
-                              (set! (array-ref buf 3) 0)
-                              (set! (array-ref buf 4) 0)
-                              (set! (array-ref buf 5) ops)]
-                            [(and
-                              (>= r 0)
-                              (<
-                                (be_operand.compiler-backend-peephole-scan-byte-range
-                                  span.data
-                                  ops
-                                  comma
-                                  40)
-                                comma)
-                              (=
-                                (be_operand.compiler-backend-peephole-scan-byte-range
-                                  span.data
-                                  ops
-                                  comma
-                                  58)
-                                comma))
-                              (set! mode 3)
-                              (set! dst-reg r)
-                              (set! addr-start ops)
-                              (set! addr-end comma)]
-                            [(and
-                              (>= r 0)
-                              (compiler-backend-compact-imm32-range?
-                                span.data
-                                ops
-                                comma))
-                              (set! mode 6)
-                              (set! dst-reg r)
-                              (set! addr-start ops)
-                              (set! addr-end comma)]
-                            [(and
-                              (>= sr 0)
-                              (compiler-backend-compact-parse-base-mem!
+                        538976288))
+                      (asm-byte span.data (+ span.start 4))
+                      0)]
+                  (cond
+                    [(and
+                        (= b4 109)
+                        (=
+                          (unsafe
+                            (ptr-read
+                              (ptr-cast
+                                (ptr-offset span.data (+ span.start 4))
+                                : (Ptr u32))))
+                          1903587181)
+                        (asm-byte-is? span.data (+ span.start 8) 32))
+                      (let
+                        [ops : i64 (+ span.start 9)]
+                        [comma : i64
+                          (compiler-backend-peephole-find-comma-space-range
+                            span.data
+                            ops
+                            span.end)]
+                        (when
+                          (and (> comma ops) (< (+ comma 2) span.end))
+                          (let
+                            [r : i64
+                              (compiler-backend-peephole-reg-index-range
                                 span.data
                                 (+ comma 2)
-                                span.end
-                                (&mut buf)
-                                6))
-                              (set! mode 5)
-                              (set! src-reg sr)
-                              (set! addr-start (+ comma 2))
-                              (set! addr-end span.end)]
-                            [else unit]))))]
-                  [(and
-                      (= b4 108)
-                      (=
-                        (unsafe
-                          (ptr-read
-                            (ptr-cast
-                              (ptr-offset span.data (+ span.start 4))
-                              : (Ptr u32))))
-                        1902208364)
-                      (asm-byte-is? span.data (+ span.start 8) 32))
-                    (let
-                      [ops : i64 (+ span.start 9)]
-                      [comma : i64
-                        (compiler-backend-peephole-find-comma-space-range
-                          span.data
-                          ops
-                          span.end)]
-                      (when
-                        (and (> comma ops) (< (+ comma 2) span.end))
-                        (let
-                          [r : i64
-                            (compiler-backend-peephole-reg-index-range
-                              span.data
-                              (+ comma 2)
-                              span.end)]
-                          (when
-                            (and
-                              (>= r 0)
-                              (compiler-backend-compact-parse-lea-addr!
+                                span.end)]
+                            [sr : i64
+                              (compiler-backend-compact-gp64-id
+                                span.data
+                                ops
+                                comma)]
+                            (cond
+                              [(and (>= r 0) (>= sr 0))
+                                (set! mode 2)
+                                (set! dst-reg r)
+                                (set! src-reg sr)
+                                (set! addr-start ops)
+                                (set! addr-end comma)
+                                (set! (array-ref buf 0) 2)
+                                (set! (array-ref buf 1) 0)
+                                (set! (array-ref buf 2) (shl 1 sr))
+                                (set! (array-ref buf 3) 0)
+                                (set! (array-ref buf 4) 0)
+                                (set! (array-ref buf 5) ops)]
+                              [(and
+                                (>= r 0)
+                                (<
+                                  (be_operand.compiler-backend-peephole-scan-byte-range
+                                    span.data
+                                    ops
+                                    comma
+                                    40)
+                                  comma)
+                                (=
+                                  (be_operand.compiler-backend-peephole-scan-byte-range
+                                    span.data
+                                    ops
+                                    comma
+                                    58)
+                                  comma))
+                                (set! mode 3)
+                                (set! dst-reg r)
+                                (set! addr-start ops)
+                                (set! addr-end comma)]
+                              [(and
+                                (>= r 0)
+                                (compiler-backend-compact-imm32-range?
+                                  span.data
+                                  ops
+                                  comma))
+                                (set! mode 6)
+                                (set! dst-reg r)
+                                (set! addr-start ops)
+                                (set! addr-end comma)]
+                              [(and
+                                (>= sr 0)
+                                (asm-byte-is? span.data (- span.end 1) 41))
+                                (set! mode 5)
+                                (set! src-reg sr)
+                                (set! addr-start (+ comma 2))
+                                (set! addr-end span.end)]
+                              [else unit]))))]
+                    [(and
+                        (= b4 108)
+                        (=
+                          (unsafe
+                            (ptr-read
+                              (ptr-cast
+                                (ptr-offset span.data (+ span.start 4))
+                                : (Ptr u32))))
+                          1902208364)
+                        (asm-byte-is? span.data (+ span.start 8) 32))
+                      (let
+                        [ops : i64 (+ span.start 9)]
+                        [comma : i64
+                          (compiler-backend-peephole-find-comma-space-range
+                            span.data
+                            ops
+                            span.end)]
+                        (when
+                          (and (> comma ops) (< (+ comma 2) span.end))
+                          (let
+                            [r : i64
+                              (compiler-backend-peephole-reg-index-range
+                                span.data
+                                (+ comma 2)
+                                span.end)]
+                            (when
+                              (and
+                                (>= r 0)
+                                (compiler-backend-compact-parse-lea-addr!
+                                  span.data
+                                  ops
+                                  comma
+                                  (&mut buf)))
+                              (set! mode 1)
+                              (set! dst-reg r)
+                              (set! addr-start ops)
+                              (set! addr-end comma)
+                              (when
+                                (and
+                                  (= (array-ref buf 0) 2)
+                                  (= (array-ref buf 1) 0))
+                                (set!
+                                  src-reg
+                                  (compiler-backend-compact-gp64-id
+                                    span.data
+                                    (+ (array-ref buf 5) 1)
+                                    (- comma 1))))))))]
+                    [(and (= b4 109) (span-prefix? span "    movzbl "))
+                      (let
+                        [ops : i64 (+ span.start 11)]
+                        [comma : i64
+                          (compiler-backend-peephole-find-comma-space-range
+                            span.data
+                            ops
+                            span.end)]
+                        (when
+                          (and
+                            (> comma ops)
+                            (< (+ comma 2) span.end)
+                            (<
+                              (be_operand.compiler-backend-peephole-scan-byte-range
                                 span.data
                                 ops
                                 comma
-                                (&mut buf)))
-                            (set! mode 1)
-                            (set! dst-reg r)
-                            (set! addr-start ops)
-                            (set! addr-end comma)
+                                40)
+                              comma)
+                            (=
+                              (be_operand.compiler-backend-peephole-scan-byte-range
+                                span.data
+                                ops
+                                comma
+                                58)
+                              comma))
+                          (let
+                            [r : i64
+                              (compiler-backend-peephole-token-reg-index-range
+                                span.data
+                                (+ comma 2)
+                                span.end)]
                             (when
-                              (and
-                                (= (array-ref buf 0) 2)
-                                (= (array-ref buf 1) 0))
-                              (set!
-                                src-reg
-                                (compiler-backend-compact-gp64-id
-                                  span.data
-                                  (+ (array-ref buf 5) 1)
-                                  (- comma 1))))))))]
-                  [(and (= b4 109) (span-prefix? span "    movzbl "))
-                    (let
-                      [ops : i64 (+ span.start 11)]
-                      [comma : i64
-                        (compiler-backend-peephole-find-comma-space-range
-                          span.data
-                          ops
-                          span.end)]
-                      (when
-                        (and
-                          (> comma ops)
-                          (< (+ comma 2) span.end)
-                          (<
-                            (be_operand.compiler-backend-peephole-scan-byte-range
-                              span.data
-                              ops
-                              comma
-                              40)
-                            comma)
-                          (=
-                            (be_operand.compiler-backend-peephole-scan-byte-range
-                              span.data
-                              ops
-                              comma
-                              58)
-                            comma))
-                        (let
-                          [r : i64
-                            (compiler-backend-peephole-token-reg-index-range
-                              span.data
-                              (+ comma 2)
-                              span.end)]
-                          (when
-                            (>= r 0)
-                            (set! mode 4)
-                            (set! dst-reg r)
-                            (set! addr-start ops)
-                            (set! addr-end comma)))))]
-                  [else unit]))))
+                              (>= r 0)
+                              (set! mode 4)
+                              (set! dst-reg r)
+                              (set! addr-start ops)
+                              (set! addr-end comma)))))]
+                    [else unit])))))
           (cond
             [(and (or (= mode 1) (= mode 2)) (= src-reg dst-reg) (>= src-reg 0))
               ;; `leaq (%R), %R` or `movq %R, %R` is a pure no-op.
@@ -16192,7 +16617,15 @@
                       (let
                         [crec-span : AsmSpan (record-span crec)]
                         (when
-                          (span-prefix? crec-span "    movq ")
+                          (and
+                            (>= (- crec-span.end crec-span.start) 11)
+                            (=
+                              (asm-i64 crec-span.data crec-span.start)
+                              8175844688018808864)
+                            (asm-byte-is?
+                              crec-span.data
+                              (+ crec-span.start 8)
+                              32))
                           (let
                             [cc : i64
                               (compiler-backend-peephole-find-comma-space-range
@@ -16216,7 +16649,17 @@
                                     crec-span.data
                                     (+ cc 2)
                                     crec-span.end)]
-                                (when (>= dr2 0) (set! r2 dr2))))))))))
+                                (when
+                                  (and
+                                    (>= dr2 0)
+                                    (compiler-backend-compact-parse-base-mem!
+                                      (compiler-backend-peephole-record-data
+                                        lrec)
+                                      addr-start
+                                      addr-end
+                                      (&mut buf)
+                                      6))
+                                  (set! r2 dr2))))))))))
                 (when
                   (>= r2 0)
                   (if (= r2 src-reg)
@@ -16446,7 +16889,8 @@
                             (set! done true))
                           (let
                             [cme : i64
-                              (compiler-backend-peephole-rmw-mnemonic-end
+                              (compiler-backend-peephole-record-mnemonic-end
+                                crec
                                 cdata
                                 cms
                                 ce)]
@@ -16467,6 +16911,7 @@
                               (let
                                 [m1? : bool
                                   (and
+                                    (asm-byte-is? cdata (- ccomma 1) 41)
                                     (compiler-backend-compact-parse-base-mem!
                                       cdata
                                       cops
@@ -16476,6 +16921,7 @@
                                     (= (array-ref buf 6) dst-reg))]
                                 [m2? : bool
                                   (and
+                                    (asm-byte-is? cdata (- ce 1) 41)
                                     (compiler-backend-compact-parse-base-mem!
                                       cdata
                                       (+ ccomma 2)
@@ -16976,25 +17422,32 @@
   [s : i64]
   [e : i64]) : i64
   (let
-    [tr : i64 (compiler-backend-peephole-token-reg-index-range data s e)]
-    (cond
-      [(>= tr 0) tr]
-      [(asm-any? asm-eq? data s e "%rsp" "%esp" "%sp" "%spl") 14]
-      [(asm-any? asm-eq? data s e "%rbp" "%ebp" "%bp" "%bpl") 15]
-      [else (compiler-backend-peephole-rmw-high-byte-reg-index data s e)])))
+    [n : i64 (- e s)]
+    (if (or (< n 3) (> n 5) (not (asm-byte-is? data s 37)))
+      -1
+      (let
+        [tr : i64 (compiler-backend-peephole-token-reg-index-range data s e)]
+        (cond
+          [(>= tr 0) tr]
+          [(and (= n 4) (= (asm-u32 data s) 1886614053)) 14]
+          [(and (= n 4) (= (asm-u32 data s) 1885499941)) 15]
+          [(asm-any? asm-eq? data s e "%esp" "%sp" "%spl") 14]
+          [(asm-any? asm-eq? data s e "%ebp" "%bp" "%bpl") 15]
+          [else (compiler-backend-peephole-rmw-high-byte-reg-index data s e)])))))
 
 ;; True iff [s,e) is a memory operand or an XMM/YMM/ZMM register (never writes a GP reg).
 (define (compiler-backend-redundant-movq-non-gp-dst?
   [data : (Ptr u8)]
   [s : i64]
   [e : i64]) : bool
-  (or
-    (< (be_operand.compiler-backend-peephole-scan-byte-range data s e 40) e)
-    (and
-      (>= (- e s) 5)
-      (asm-byte-is? data s 37)
-      (asm-byte-is? data (+ s 2) 109)
-      (asm-byte-is? data (+ s 3) 109))))
+  (cond
+    [(and (< s e) (asm-byte-is? data s 37) (not (asm-byte-is? data (- e 1) 41)))
+      (and
+        (>= (- e s) 5)
+        (asm-byte-is? data (+ s 2) 109)
+        (asm-byte-is? data (+ s 3) 109))]
+    [else
+      (< (be_operand.compiler-backend-peephole-scan-byte-range data s e 40) e)]))
 
 ;; Classify how a non-`movq %rS, %rD` instruction affects GP registers:
 ;;   -2 = no GP register written
@@ -17006,7 +17459,7 @@
     [data : (Ptr u8) (compiler-backend-peephole-record-data rec)]
     [rend : i64 (compiler-backend-peephole-record-end rec)]
     [ms : i64 (compiler-backend-peephole-record-mnemonic-start rec)]
-    [me : i64 (compiler-backend-peephole-rmw-mnemonic-end data ms rend)]
+    [me : i64 (compiler-backend-peephole-record-mnemonic-end rec data ms rend)]
     [b0 : i64 (asm-byte data ms)]
     (when
       (or
@@ -17015,7 +17468,9 @@
         (= b0 112)
         (not (compiler-backend-peephole-rmw-transparent-mnemonic? data ms me)))
       (return -1))
-    (when (asm-any? asm-eq? data ms me "nop" "nopl" "nopw") (return -2))
+    (when
+      (and (= b0 110) (asm-any? asm-eq? data ms me "nop" "nopl" "nopw"))
+      (return -2))
     (let
       [ops : i64
         (if (< (+ me 1) rend)
@@ -17099,10 +17554,16 @@
   (let
     [copy-src : (__tl_dyn-array i64) (__tl_make-array i64 16)]
     [active-mask : i64 0]
+    [live-ptr : (MutPtr i64)
+      (unsafe
+        (__tl_array-data v.live))]
     (compiler-backend-redundant-movq-clear-all! (&mut copy-src))
     (for [i (iterator.range body-lo hi)]
       (when
-        (= (array-ref v.live i) 1)
+        (=
+          (unsafe
+            (ptr-read (ptr-offset live-ptr i)))
+          1)
         (let
           [rec : (& v be_state.CompilerBackendPeepholeLineRecord)
             (& (array-ref v.lines i))]
@@ -17112,59 +17573,32 @@
               (compiler-backend-redundant-movq-clear-all! (&mut copy-src))
               (set! active-mask 0))
             (let
-              [span : AsmSpan (record-span rec)]
-              [rlen : i64 (- span.end span.start)]
-              [is-movq? : bool
-                (and
-                  (>= rlen 17)
-                  (=
-                    (unsafe
-                      (ptr-read
-                        (ptr-cast (ptr-offset span.data span.start) : (Ptr u32))))
-                    538976288)
-                  (=
-                    (unsafe
-                      (ptr-read
-                        (ptr-cast
-                          (ptr-offset span.data (+ span.start 4))
-                          : (Ptr u32))))
-                    1903587181)
-                  (asm-byte-is? span.data (+ span.start 8) 32))]
-              [handled-movq? : bool false]
-              (when
-                is-movq?
-                (let
-                  [ops : i64 (+ span.start 9)]
-                  [comma : i64
-                    (compiler-backend-peephole-find-comma-space-range
-                      span.data
-                      ops
-                      span.end)]
-                  (when
-                    (and (> comma ops) (< (+ comma 2) span.end))
-                    (let
-                      [sr : i64
-                        (compiler-backend-compact-gp64-id span.data ops comma)]
-                      [dr : i64
-                        (compiler-backend-compact-gp64-id
-                          span.data
-                          (+ comma 2)
-                          span.end)]
-                      (when
-                        (and (>= sr 0) (>= dr 0))
-                        (set! handled-movq? true)
-                        (cond
-                          [(= sr dr) (set! (array-ref v.live i) 0)]
-                          [(or
-                              (= (array-ref copy-src dr) sr)
-                              (= (array-ref copy-src sr) dr)
-                              (and
-                                (>= (array-ref copy-src dr) 0)
-                                (=
-                                  (array-ref copy-src dr)
-                                  (array-ref copy-src sr))))
-                            (set! (array-ref v.live i) 0)]
-                          [else
+              [tok : i64 rec.tokens]
+              (cond
+                [(has-bits? tok compiler-backend-peephole-token-reg-mask-known)
+                  (let
+                    [ow : i64
+                      (shr tok compiler-backend-peephole-token-overwrite-shift)]
+                    (if (= ow 0)
+                      (set! (array-ref v.live i) 0)
+                      (let
+                        [dr : i64 (- ow 1)]
+                        [rmask : i64
+                          (bit-and
+                            (shr
+                              tok
+                              compiler-backend-peephole-token-reg-mask-shift)
+                            16383)]
+                        [sr : i64
+                          (reg-mask-single-bit (bit-xor rmask (shl 1 dr)))]
+                        (if (or
+                          (= (array-ref copy-src dr) sr)
+                          (= (array-ref copy-src sr) dr)
+                          (and
+                            (>= (array-ref copy-src dr) 0)
+                            (= (array-ref copy-src dr) (array-ref copy-src sr))))
+                          (set! (array-ref v.live i) 0)
+                          (begin
                             (when
                               (!= active-mask 0)
                               (set!
@@ -17174,24 +17608,108 @@
                                   active-mask
                                   dr)))
                             (set! (array-ref copy-src dr) sr)
-                            (set! active-mask (bit-or active-mask (shl 1 dr)))]))))))
-              (when
-                (and (not handled-movq?) (!= active-mask 0))
-                (let
-                  [wgp : i64 (compiler-backend-redundant-movq-written-gp rec)]
-                  (cond
-                    [(= wgp -2) unit]
-                    [(>= wgp 0)
-                      (set!
-                        active-mask
-                        (compiler-backend-redundant-movq-kill-reg!
-                          (&mut copy-src)
-                          active-mask
-                          wgp))]
-                    [else
-                      (compiler-backend-redundant-movq-clear-all!
-                        (&mut copy-src))
-                      (set! active-mask 0)]))))))))))
+                            (set! active-mask (bit-or active-mask (shl 1 dr))))))))]
+                [(and
+                    (= active-mask 0)
+                    (!= tok 0)
+                    (or
+                      (has-bits?
+                        tok
+                        (bit-or
+                          compiler-backend-peephole-token-branch
+                          compiler-backend-peephole-token-call))
+                      (and (has-bits? tok 255) (!= (bit-and (shr tok 8) 255) 4))))
+                  unit]
+                [else
+                  (let
+                    [span : AsmSpan (record-span rec)]
+                    [rlen : i64 (- span.end span.start)]
+                    [is-movq? : bool
+                      (and
+                        (>= rlen 17)
+                        (=
+                          (unsafe
+                            (ptr-read
+                              (ptr-cast
+                                (ptr-offset span.data span.start)
+                                : (Ptr u32))))
+                          538976288)
+                        (=
+                          (unsafe
+                            (ptr-read
+                              (ptr-cast
+                                (ptr-offset span.data (+ span.start 4))
+                                : (Ptr u32))))
+                          1903587181)
+                        (asm-byte-is? span.data (+ span.start 8) 32))]
+                    [handled-movq? : bool false]
+                    (when
+                      is-movq?
+                      (let
+                        [ops : i64 (+ span.start 9)]
+                        [comma : i64
+                          (compiler-backend-peephole-find-comma-space-range
+                            span.data
+                            ops
+                            span.end)]
+                        (when
+                          (and (> comma ops) (< (+ comma 2) span.end))
+                          (let
+                            [sr : i64
+                              (compiler-backend-compact-gp64-id
+                                span.data
+                                ops
+                                comma)]
+                            [dr : i64
+                              (compiler-backend-compact-gp64-id
+                                span.data
+                                (+ comma 2)
+                                span.end)]
+                            (when
+                              (and (>= sr 0) (>= dr 0))
+                              (set! handled-movq? true)
+                              (cond
+                                [(= sr dr) (set! (array-ref v.live i) 0)]
+                                [(or
+                                    (= (array-ref copy-src dr) sr)
+                                    (= (array-ref copy-src sr) dr)
+                                    (and
+                                      (>= (array-ref copy-src dr) 0)
+                                      (=
+                                        (array-ref copy-src dr)
+                                        (array-ref copy-src sr))))
+                                  (set! (array-ref v.live i) 0)]
+                                [else
+                                  (when
+                                    (!= active-mask 0)
+                                    (set!
+                                      active-mask
+                                      (compiler-backend-redundant-movq-kill-reg!
+                                        (&mut copy-src)
+                                        active-mask
+                                        dr)))
+                                  (set! (array-ref copy-src dr) sr)
+                                  (set!
+                                    active-mask
+                                    (bit-or active-mask (shl 1 dr)))]))))))
+                    (when
+                      (and (not handled-movq?) (!= active-mask 0))
+                      (let
+                        [wgp : i64
+                          (compiler-backend-redundant-movq-written-gp rec)]
+                        (cond
+                          [(= wgp -2) unit]
+                          [(>= wgp 0)
+                            (set!
+                              active-mask
+                              (compiler-backend-redundant-movq-kill-reg!
+                                (&mut copy-src)
+                                active-mask
+                                wgp))]
+                          [else
+                            (compiler-backend-redundant-movq-clear-all!
+                              (&mut copy-src))
+                            (set! active-mask 0)]))))]))))))))
 
 (define (compiler-backend-compact-crypto-fn?
   [v : (& v be_state.CompilerBackendPeepholeLineVec)]
@@ -17236,6 +17754,15 @@
   (let
     [n : i64 (- hi lo)]
     [mask : (__tl_dyn-array i64) (__tl_make-array i64 (+ n 1))]
+    [label-table : (__tl_dyn-array i64)
+      (compiler-backend-peephole-rmw-build-label-table
+        (unsafe
+          (__tl_array-data v.lines))
+        (unsafe
+          (__tl_array-data v.live))
+        lo
+        hi)]
+    (when (= (array-length label-table) 0) (return mask))
     (for [k (iterator.range lo hi)]
       (when
         (= (array-ref v.live k) 1)
@@ -17243,7 +17770,11 @@
           [rec : (& v be_state.CompilerBackendPeepholeLineRecord)
             (& (array-ref v.lines k))]
           (when
-            (instruction-record? rec)
+            (and
+              (instruction-record? rec)
+              (or
+                (= rec.tokens 0)
+                (has-bits? rec.tokens compiler-backend-peephole-token-branch)))
             (let
               [span : AsmSpan (record-span rec)]
               [ms : i64 (compiler-backend-peephole-record-mnemonic-start rec)]
@@ -17251,7 +17782,8 @@
                 (and (< ms span.end) (asm-byte-is? span.data ms 106))
                 (let
                   [me : i64
-                    (compiler-backend-peephole-rmw-mnemonic-end
+                    (compiler-backend-peephole-record-mnemonic-end
+                      rec
                       span.data
                       ms
                       span.end)]
@@ -17266,18 +17798,21 @@
                           span.end)]
                       [target : i64
                         (if (> te ops)
-                          (compiler-backend-peephole-rmw-find-label
+                          (compiler-backend-peephole-rmw-lookup-label
                             (& v.lines)
                             (& v.live)
-                            lo
-                            hi
-                            k
+                            (& label-table)
                             span.data
                             ops
                             te)
                           -1)]
                       (when
-                        (and (>= target lo) (<= target k))
+                        (and
+                          (>= target lo)
+                          (<= target k)
+                          (>=
+                            target
+                            (- k compiler-backend-peephole-rmw-label-window)))
                         (set!
                           (array-ref mask (- target lo))
                           (+ (array-ref mask (- target lo)) 1))
@@ -17517,30 +18052,29 @@
                 (when
                   (and
                     (> (- span.end span.start) 14)
-                    (asm-byte-is? span.data (+ span.start 9) 36)
-                    (asm-eq?
-                      span.data
-                      (+ span.start 9)
-                      (+ span.start 13)
-                      "$1, "))
-                  (cond
-                    [(asm-prefix? span.data span.start span.end "    addq ")
-                      (set!
-                        reg
-                        (compiler-backend-peephole-reg-index-range
-                          span.data
-                          (+ span.start 13)
-                          span.end))
-                      (when (>= reg 0) (set! kind 1))]
-                    [(asm-prefix? span.data span.start span.end "    subq ")
-                      (set!
-                        reg
-                        (compiler-backend-peephole-reg-index-range
-                          span.data
-                          (+ span.start 13)
-                          span.end))
-                      (when (>= reg 0) (set! kind 2))]
-                    [else unit])))))
+                    (= (asm-u32 span.data (+ span.start 9)) 539767076)
+                    (= (asm-u32 span.data span.start) 538976288)
+                    (asm-byte-is? span.data (+ span.start 8) 32))
+                  (let
+                    [w4 : u32 (asm-u32 span.data (+ span.start 4))]
+                    (cond
+                      [(= w4 1902404705)
+                        (set!
+                          reg
+                          (compiler-backend-peephole-reg-index-range
+                            span.data
+                            (+ span.start 13)
+                            span.end))
+                        (when (>= reg 0) (set! kind 1))]
+                      [(= w4 1902278003)
+                        (set!
+                          reg
+                          (compiler-backend-peephole-reg-index-range
+                            span.data
+                            (+ span.start 13)
+                            span.end))
+                        (when (>= reg 0) (set! kind 2))]
+                      [else unit]))))))
           (when
             (and (> kind 0) (>= reg 0))
             (let
@@ -17800,7 +18334,7 @@
   [e : i64]) : i64
   (let
     [mask : i64 0]
-    [i : i64 (be_operand.compiler-backend-peephole-scan-byte-range data s e 37)]
+    [i : i64 (peephole-scan-byte-swar data s e 37 2676586395008836901)]
     (while (< (+ i 4) e)
       (let
         [b1 : i64 (asm-byte data (+ i 1))]
@@ -17824,9 +18358,7 @@
                       (and (>= d1 48) (<= d1 57))
                       (set! num (+ (* num 10) (- d1 48))))))
                 (when (< num 32) (set! mask (bit-or mask (shl 1 num)))))))))
-      (set!
-        i
-        (be_operand.compiler-backend-peephole-scan-byte-range data (+ i 1) e 37)))
+      (set! i (peephole-scan-byte-swar data (+ i 1) e 37 2676586395008836901)))
     mask))
 
 (define (compiler-backend-zero-pick-xmm
@@ -17894,7 +18426,13 @@
   [s : i64]
   [e : i64]) : bool
   (let
-    [first : i64 (compiler-backend-cold-line-first data s e)]
+    [first : i64
+      (if (and
+        (>= (- e s) 5)
+        (= (asm-u32 data s) 538976288)
+        (!= (asm-byte data (+ s 4)) 32))
+        (+ s 4)
+        (compiler-backend-cold-line-first data s e))]
     (and
       (< first e)
       (let
@@ -18061,78 +18599,118 @@
     [zero-count : i64 0]
     [imm-count : i64 0]
     [has-src? : bool false]
+    [live-ptr : (MutPtr i64)
+      (unsafe
+        (__tl_array-data v.live))]
     (for [i (iterator.range lo hi)]
       (when
-        (= (array-ref v.live i) 1)
+        (=
+          (unsafe
+            (ptr-read (ptr-offset live-ptr i)))
+          1)
         (let
           [rec : (& v be_state.CompilerBackendPeepholeLineRecord)
             (& (array-ref v.lines i))]
           [span : AsmSpan (record-span rec)]
+          [rlen : i64 (- span.end span.start)]
+          [four-sp? : bool
+            (and (>= rlen 5) (= (asm-u32 span.data span.start) 538976288))]
+          [b4 : i64
+            (if four-sp?
+              (asm-byte span.data (+ span.start 4))
+              0)]
           (when
-            (compiler-backend-zero-unsafe-line? span.data span.start span.end)
+            (and
+              (not has-unsafe?)
+              (not
+                (has-bits?
+                  rec.tokens
+                  compiler-backend-peephole-token-reg-mask-known))
+              (or
+                (not four-sp?)
+                (= b4 35)
+                (= b4 46)
+                (= b4 115)
+                (= b4 105)
+                (= b4 99)
+                (= b4 120)
+                (= b4 102)
+                (= b4 118)
+                (= b4 32))
+              (compiler-backend-zero-unsafe-line? span.data span.start span.end))
             (set! has-unsafe? true))
           (when
             (instruction-record? rec)
             ;; Every census shape below spells `    movX $` or `    xorl `.
             (when
-              (and
-                (>= i body-lo)
-                (> (- span.end span.start) 9)
-                (let
-                  [b4 : i64 (asm-byte span.data (+ span.start 4))]
-                  (or
-                    (and
-                      (= b4 109)
-                      (asm-byte-is? span.data (+ span.start 9) 36))
-                    (= b4 120))))
-              (let
-                [ie : i64
-                  (compiler-backend-zero-imm-mov-end
-                    span.data
-                    span.start
-                    span.end)]
-                (cond
-                  [(>
-                      (compiler-backend-zero-store-width
+              (and (>= i body-lo) (> rlen 9) four-sp?)
+              (cond
+                [(and (= b4 109) (asm-byte-is? span.data (+ span.start 9) 36))
+                  (let
+                    [ie : i64
+                      (compiler-backend-zero-imm-mov-end
                         span.data
                         span.start
-                        span.end)
-                      0)
-                    (+= zero-count 1)]
-                  [(>=
-                      (compiler-backend-zero-imm-mov-reg span.data ie span.end)
-                      0)
-                    (set! has-src? true)]
-                  [(>= ie 0) (+= imm-count 1)]
-                  [(>=
+                        span.end)]
+                    (cond
+                      [(and
+                          (> rlen 14)
+                          (asm-byte-is? span.data (+ span.start 10) 48)
+                          (>
+                            (compiler-backend-zero-store-width
+                              span.data
+                              span.start
+                              span.end)
+                            0))
+                        (+= zero-count 1)]
+                      [(>=
+                          (compiler-backend-zero-imm-mov-reg
+                            span.data
+                            ie
+                            span.end)
+                          0)
+                        (set! has-src? true)]
+                      [(>= ie 0) (+= imm-count 1)]
+                      [else unit]))]
+                [(and
+                    (= b4 120)
+                    (not has-src?)
+                    (>=
                       (compiler-backend-zero-xorl-reg
                         span.data
                         span.start
                         span.end)
-                      0)
-                    (set! has-src? true)]
-                  [else unit])))
-            (let
-              [ms : i64 (compiler-backend-peephole-record-mnemonic-start rec)]
-              (when
-                (and (< ms span.end) (asm-byte-is? span.data ms 106))
-                (let
-                  [ops : i64
-                    (+
-                      (compiler-backend-peephole-rmw-mnemonic-end
-                        span.data
-                        ms
-                        span.end)
-                      1)]
-                  (when
-                    (or
-                      (>= ops span.end)
-                      (not
-                        (compiler-backend-layout-local-label?
+                      0))
+                  (set! has-src? true)]
+                [else unit]))
+            (when
+              (and
+                (not has-tail-jmp?)
+                (or
+                  (= rec.tokens 0)
+                  (has-bits? rec.tokens compiler-backend-peephole-token-branch)))
+              (let
+                [ms : i64 (compiler-backend-peephole-record-mnemonic-start rec)]
+                (when
+                  (and (< ms span.end) (asm-byte-is? span.data ms 106))
+                  (let
+                    [ops : i64
+                      (+
+                        (compiler-backend-peephole-record-mnemonic-end
+                          rec
                           span.data
-                          ops
-                          span.end)))
-                    (set! has-tail-jmp? true)))))))))
+                          ms
+                          span.end)
+                        1)]
+                    (when
+                      (or
+                        (>= ops span.end)
+                        (not
+                          (compiler-backend-layout-local-label?
+                            span.data
+                            ops
+                            span.end)))
+                      (set! has-tail-jmp? true))))))))))
     (when (or has-unsafe? (= (+ zero-count imm-count) 0)) (return unit))
     ;; Only a run of two or more zero stores borrows an XMM register, so
     ;; only then does the function's XMM usage matter.
@@ -18142,15 +18720,24 @@
         (when
           (= (array-ref v.live i) 1)
           (let
-            [span : AsmSpan (record-span (& (array-ref v.lines i)))]
-            (set!
-              used-xmm
-              (bit-or
-                used-xmm
-                (compiler-backend-zero-scan-xmm-mask
-                  span.data
-                  span.start
-                  span.end)))))))
+            [rec : (& v be_state.CompilerBackendPeepholeLineRecord)
+              (& (array-ref v.lines i))]
+            (unless
+              (or
+                (label-record? rec)
+                (has-bits?
+                  rec.tokens
+                  compiler-backend-peephole-token-reg-mask-known))
+              (let
+                [span : AsmSpan (record-span rec)]
+                (set!
+                  used-xmm
+                  (bit-or
+                    used-xmm
+                    (compiler-backend-zero-scan-xmm-mask
+                      span.data
+                      span.start
+                      span.end)))))))))
     (let
       [xmm-id : i64
         (if (>= zero-count 2)
@@ -18227,12 +18814,18 @@
                           (asm-prefix? span.data ms span.end "ret")))
                         (set! is-ctrl? true)
                         (begin
-                          (set!
-                            store-w
-                            (compiler-backend-zero-store-width
-                              span.data
-                              span.start
-                              span.end))
+                          (when
+                            (and
+                              (= b0 109)
+                              (> (- span.end span.start) 14)
+                              (asm-byte-is? span.data (+ span.start 9) 36)
+                              (asm-byte-is? span.data (+ span.start 10) 48))
+                            (set!
+                              store-w
+                              (compiler-backend-zero-store-width
+                                span.data
+                                span.start
+                                span.end)))
                           (cond
                             [(> store-w 0)
                               (when
@@ -18253,20 +18846,29 @@
                             [else
                               (let
                                 [xr : i64
-                                  (compiler-backend-zero-xorl-reg
-                                    span.data
-                                    span.start
-                                    span.end)]
+                                  (if (= b0 120)
+                                    (compiler-backend-zero-xorl-reg
+                                      span.data
+                                      span.start
+                                      span.end)
+                                    -1)]
                                 [ie : i64
-                                  (compiler-backend-zero-imm-mov-end
-                                    span.data
-                                    span.start
-                                    span.end)]
+                                  (if (and
+                                    (= b0 109)
+                                    (> (- span.end span.start) 13)
+                                    (asm-byte-is? span.data (+ span.start 9) 36))
+                                    (compiler-backend-zero-imm-mov-end
+                                      span.data
+                                      span.start
+                                      span.end)
+                                    -1)]
                                 [dst : i64
-                                  (compiler-backend-zero-imm-mov-reg
-                                    span.data
-                                    ie
-                                    span.end)]
+                                  (if (>= ie 0)
+                                    (compiler-backend-zero-imm-mov-reg
+                                      span.data
+                                      ie
+                                      span.end)
+                                    -1)]
                                 (cond
                                   [(>= dst 0)
                                     (set! src-reg dst)
@@ -18302,35 +18904,53 @@
                                     (set! imm-ops (+ ie 2))]
                                   [(and (>= xr 0) (< xr 14)) (set! src-reg xr)]
                                   [(!= known-mask 0)
-                                    (let
-                                      [me : i64
-                                        (compiler-backend-peephole-rmw-mnemonic-end
-                                          span.data
-                                          ms
-                                          span.end)]
+                                    (if (has-bits?
+                                      rec.tokens
+                                      compiler-backend-peephole-token-reg-mask-known)
                                       (set!
                                         kill-mask
-                                        (if (or
-                                          (not
-                                            (compiler-backend-peephole-rmw-transparent-mnemonic?
-                                              span.data
-                                              ms
-                                              me))
-                                          (and
-                                            (asm-prefix? span.data ms me "imul")
-                                            (<=
-                                              (compiler-backend-peephole-find-comma-space-range
-                                                span.data
-                                                (if (< (+ me 1) span.end)
-                                                  (+ me 1)
-                                                  span.end)
-                                                span.end)
-                                              me)))
-                                          -1
-                                          (compiler-backend-peephole-rmw-reg-mask
+                                        (bit-and
+                                          (shr
+                                            rec.tokens
+                                            compiler-backend-peephole-token-reg-mask-shift)
+                                          16383))
+                                      (let
+                                        [me : i64
+                                          (compiler-backend-peephole-record-mnemonic-end
+                                            rec
                                             span.data
                                             ms
-                                            span.end))))]
+                                            span.end)]
+                                        (set!
+                                          kill-mask
+                                          (if (or
+                                            (not
+                                              (compiler-backend-peephole-rmw-transparent-mnemonic?
+                                                span.data
+                                                ms
+                                                me))
+                                            (and
+                                              (= b0 105)
+                                              (asm-prefix?
+                                                span.data
+                                                ms
+                                                me
+                                                "imul")
+                                              (<=
+                                                (compiler-backend-peephole-find-comma-space-range
+                                                  span.data
+                                                  (if (< (+ me 1) span.end)
+                                                    (+ me 1)
+                                                    span.end)
+                                                  span.end)
+                                                me)))
+                                            -1
+                                            (compiler-backend-peephole-rmw-reg-mask
+                                              span.data
+                                              (if (< (+ me 1) span.end)
+                                                (+ me 1)
+                                                span.end)
+                                              span.end)))))]
                                   [else unit]))]))))))
                 (cond
                   [(or
@@ -18950,6 +19570,9 @@
     [total-aborts : i64 0]
     [jmp-count : i64 0]
     [lbl-count : i64 0]
+    [dedup-lbls : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [dedup-lbl-count : i64 0]
+    [abort-recs : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     (for [k (iterator.range 5 10)]
       (set! (array-ref meta k) -1))
     (for [i (iterator.range lo hi)]
@@ -18961,7 +19584,15 @@
           [kind : i64 (compiler-backend-peephole-record-kind rec)]
           [span : AsmSpan (record-span rec)]
           (cond
-            [(= kind compiler-backend-sweep-line-kind-label) (+= lbl-count 1)]
+            [(= kind compiler-backend-sweep-line-kind-label)
+              (+= lbl-count 1)
+              (when
+                (compiler-backend-branch-local-dedup-label? span)
+                (set!
+                  dedup-lbls
+                  (compiler-backend-cold-grow-i64 dedup-lbls dedup-lbl-count))
+                (set! (array-ref dedup-lbls dedup-lbl-count) i)
+                (+= dedup-lbl-count 1))]
             [(= kind compiler-backend-sweep-line-kind-skip)
               (let
                 [first : i64 (span-first span)]
@@ -19006,6 +19637,12 @@
                         (>= ak 0)
                         (not (compiler-backend-tail-abort-site-follows? v i hi)))
                       (set! (array-ref meta ak) (+ (array-ref meta ak) 1))
+                      (set!
+                        abort-recs
+                        (compiler-backend-cold-grow-i64 abort-recs total-aborts))
+                      (set!
+                        (array-ref abort-recs total-aborts)
+                        (+ (shl i 4) ak))
                       (+= total-aborts 1)))))]
             [else unit]))))
     (when
@@ -19015,6 +19652,42 @@
         (= lbl-count 0)
         (and (< total-aborts 2) (= jmp-count 0)))
       (return unit))
+    ;; When there are fewer than 2 aborts, only jump-to-jump trampolines can
+    ;; fire. Check whether any dedup label is actually followed by a local jmp
+    ;; before allocating buckets/info and scanning every instruction for `.`.
+    (when
+      (< total-aborts 2)
+      (let
+        [has-tramp-cand? : bool false]
+        (for [k (iterator.range 0 dedup-lbl-count)]
+          (let
+            [li : i64 (array-ref dedup-lbls k)]
+            (when
+              (and (not has-tramp-cand?) (>= li body-lo))
+              (let
+                [nxt : i64 (compiler-backend-compact-step-live v li hi 1)]
+                (when
+                  (>= nxt 0)
+                  (let
+                    [nrec : (& v be_state.CompilerBackendPeepholeLineRecord)
+                      (& (array-ref v.lines nxt))]
+                    (when
+                      (and
+                        (instruction-record? nrec)
+                        (or
+                          (= nrec.tokens 0)
+                          (has-bits?
+                            nrec.tokens
+                            compiler-backend-peephole-token-jmp)))
+                      (let
+                        [ns : AsmSpan (record-span nrec)]
+                        (when
+                          (compiler-backend-branch-local-jmp?
+                            ns.data
+                            ns.start
+                            ns.end)
+                          (set! has-tramp-cand? true))))))))))
+        (when (not has-tramp-cand?) (return unit))))
     ;; One flat per-record array of size `span * 4`:
     ;;   [slot*4 + 0]: (ref-count << 1) | pinned-bit
     ;;   [slot*4 + 1]: tramp-next (target + 1, or 0)
@@ -19024,7 +19697,7 @@
       [span : i64 (- hi lo)]
       [bcap : i64 16]
       [_grow : unit
-        (while (< bcap (* lbl-count 2))
+        (while (< bcap (* dedup-lbl-count 2))
           (set! bcap (* bcap 2)))]
       [bmask : i64 (- bcap 1)]
       [buckets : (__tl_dyn-array i64) (__tl_make-array i64 bcap)]
@@ -19032,29 +19705,22 @@
       [any-redirect? : bool false]
       (for [b (iterator.range 0 bcap)]
         (set! (array-ref buckets b) -1))
-      (for [i (iterator.range lo hi)]
-        (when
-          (= (array-ref v.live i) 1)
-          (let
-            [rec : (& v be_state.CompilerBackendPeepholeLineRecord)
-              (& (array-ref v.lines i))]
-            (when
-              (label-record? rec)
-              (let
-                [span : AsmSpan (record-span rec)]
-                (when
-                  (compiler-backend-branch-local-dedup-label? span)
-                  (let
-                    [b : i64
-                      (bit-and
-                        (compiler-backend-compact-label-hash
-                          span.data
-                          span.start
-                          (- span.end 1))
-                        bmask)]
-                    [prev-head : i64 (array-ref buckets b)]
-                    (set! (array-ref info (+ (* (- i lo) 4) 3)) (+ prev-head 1))
-                    (set! (array-ref buckets b) i))))))))
+      (for [k (iterator.range 0 dedup-lbl-count)]
+        (let
+          [i : i64 (array-ref dedup-lbls k)]
+          [rec : (& v be_state.CompilerBackendPeepholeLineRecord)
+            (& (array-ref v.lines i))]
+          [lspan : AsmSpan (record-span rec)]
+          [b : i64
+            (bit-and
+              (compiler-backend-compact-label-hash
+                lspan.data
+                lspan.start
+                (- lspan.end 1))
+              bmask)]
+          [prev-head : i64 (array-ref buckets b)]
+          (set! (array-ref info (+ (* (- i lo) 4) 3)) (+ prev-head 1))
+          (set! (array-ref buckets b) i)))
       (for [i (iterator.range lo hi)]
         (when
           (= (array-ref v.live i) 1)
@@ -19072,12 +19738,26 @@
                   compiler-backend-peephole-token-reg-mask-known))
               (let
                 [span : AsmSpan (record-span rec)]
+                [scan-start : i64
+                  (if (and
+                    (= kind compiler-backend-sweep-line-kind-instruction)
+                    (has-bits? rec.tokens 255))
+                    (let
+                      [ops : i64
+                        (+
+                          (+ span.start (- (bit-and rec.tokens 255) 1))
+                          (+ (bit-and (shr rec.tokens 8) 255) 1))]
+                      (if (< ops span.end)
+                        ops
+                        span.end))
+                    span.start)]
                 [dot : i64
-                  (be_operand.compiler-backend-peephole-scan-byte-range
+                  (peephole-scan-byte-swar
                     span.data
-                    span.start
+                    scan-start
                     span.end
-                    46)]
+                    46
+                    3327647950551526958)]
                 (while (< (+ dot 2) span.end)
                   (when
                     (compiler-backend-layout-local-label?
@@ -19134,353 +19814,308 @@
                       (set! dot (- end 1))))
                   (set!
                     dot
-                    (be_operand.compiler-backend-peephole-scan-byte-range
+                    (peephole-scan-byte-swar
                       span.data
                       (+ dot 1)
                       span.end
-                      46))))))))
+                      46
+                      3327647950551526958))))))))
       ;; Step 1: Thread jump-to-jump trampolines (`.L1: jmp .L2`) and drop
       ;; unreachable trampolines preceded by an unconditional transfer.
       (when
         (> jmp-count 0)
         (let
           [any-tramp? : bool false]
-          (for [i (iterator.range body-lo hi)]
-            (when
-              (and
-                (= (array-ref v.live i) 1)
-                (not (has-bits? (array-ref info (* (- i lo) 4)) 1)))
-              (let
-                [lrec : (& v be_state.CompilerBackendPeepholeLineRecord)
-                  (& (array-ref v.lines i))]
-                (when
-                  (and
-                    (label-record? lrec)
-                    (compiler-backend-branch-local-dedup-label?
-                      (record-span lrec)))
-                  (let
-                    [nxt : i64 (compiler-backend-compact-step-live v i hi 1)]
-                    (when
-                      (>= nxt 0)
-                      (let
-                        [nrec : (& v be_state.CompilerBackendPeepholeLineRecord)
-                          (& (array-ref v.lines nxt))]
-                        [nrec-span : AsmSpan (record-span nrec)]
-                        (when
-                          (and
-                            (instruction-record? nrec)
-                            (compiler-backend-branch-local-jmp?
+          (for [k (iterator.range 0 dedup-lbl-count)]
+            (let
+              [i : i64 (array-ref dedup-lbls k)]
+              (when
+                (and
+                  (>= i body-lo)
+                  (= (array-ref v.live i) 1)
+                  (not (has-bits? (array-ref info (* (- i lo) 4)) 1)))
+                (let
+                  [nxt : i64 (compiler-backend-compact-step-live v i hi 1)]
+                  (when
+                    (>= nxt 0)
+                    (let
+                      [nrec : (& v be_state.CompilerBackendPeepholeLineRecord)
+                        (& (array-ref v.lines nxt))]
+                      [nrec-span : AsmSpan (record-span nrec)]
+                      (when
+                        (and
+                          (instruction-record? nrec)
+                          (compiler-backend-branch-local-jmp?
+                            nrec-span.data
+                            nrec-span.start
+                            nrec-span.end))
+                        (let
+                          [tgt : i64
+                            (compiler-backend-compact-lookup-label
+                              v
+                              lo
+                              (& buckets)
+                              bmask
+                              (& info)
                               nrec-span.data
-                              nrec-span.start
-                              nrec-span.end))
-                          (let
-                            [tgt : i64
-                              (compiler-backend-compact-lookup-label
-                                v
-                                lo
-                                (& buckets)
-                                bmask
-                                (& info)
-                                nrec-span.data
-                                (+ nrec-span.start 8)
-                                nrec-span.end)]
-                            (when
-                              (and
-                                (>= tgt lo)
-                                (!= tgt i)
-                                ;; Leave `.Lok: jmp ...` after an abort stub intact so
-                                ;; COLD-1 can hoist the preceding inline abort out of line.
-                                (let
-                                  [p : i64
-                                    (compiler-backend-compact-step-live
+                              (+ nrec-span.start 8)
+                              nrec-span.end)]
+                          (when
+                            (and
+                              (>= tgt lo)
+                              (!= tgt i)
+                              ;; Leave `.Lok: jmp ...` after an abort stub intact so
+                              ;; COLD-1 can hoist the preceding inline abort out of line.
+                              (let
+                                [p : i64
+                                  (compiler-backend-compact-step-live v i lo -1)]
+                                (or
+                                  (< p lo)
+                                  (let
+                                    [prec : (&
                                       v
-                                      i
-                                      lo
-                                      -1)]
-                                  (or
-                                    (< p lo)
-                                    (let
-                                      [prec : (&
-                                        v
-                                        be_state.CompilerBackendPeepholeLineRecord)
-                                        (& (array-ref v.lines p))]
-                                      [prec-span : AsmSpan (record-span prec)]
-                                      [pf : i64 (span-first prec-span)]
-                                      (and
-                                        (not
-                                          (compiler-backend-peephole-line-noreturn-abort?
-                                            prec-span.data
-                                            prec-span.start
-                                            prec-span.end))
-                                        (not
-                                          (asm-prefix?
-                                            prec-span.data
-                                            pf
-                                            prec-span.end
-                                            ".tl_abort_row"))
-                                        (not
-                                          (span-prefix?
-                                            prec-span
-                                            ".L_tl_abort_site_")))))))
-                              (set!
-                                (array-ref info (+ (* (- i lo) 4) 1))
-                                (+ tgt 1))
-                              (set! any-tramp? true)))))))))))
+                                      be_state.CompilerBackendPeepholeLineRecord)
+                                      (& (array-ref v.lines p))]
+                                    [prec-span : AsmSpan (record-span prec)]
+                                    [pf : i64 (span-first prec-span)]
+                                    (and
+                                      (not
+                                        (compiler-backend-peephole-line-noreturn-abort?
+                                          prec-span.data
+                                          prec-span.start
+                                          prec-span.end))
+                                      (not
+                                        (asm-prefix?
+                                          prec-span.data
+                                          pf
+                                          prec-span.end
+                                          ".tl_abort_row"))
+                                      (not
+                                        (span-prefix?
+                                          prec-span
+                                          ".L_tl_abort_site_")))))))
+                            (set!
+                              (array-ref info (+ (* (- i lo) 4) 1))
+                              (+ tgt 1))
+                            (set! any-tramp? true))))))))))
           (when
             any-tramp?
-            (for [i (iterator.range body-lo hi)]
+            (for [k (iterator.range 0 dedup-lbl-count)]
               (let
-                [t : i64 (array-ref info (+ (* (- i lo) 4) 1))]
+                [i : i64 (array-ref dedup-lbls k)]
                 (when
-                  (> t 0)
+                  (>= i body-lo)
                   (let
-                    [cur : i64 (- t 1)]
-                    [steps : i64 0]
-                    (while (and
-                      (< steps 8)
-                      (> (array-ref info (+ (* (- cur lo) 4) 1)) 0)
-                      (!= (- (array-ref info (+ (* (- cur lo) 4) 1)) 1) i))
-                      (set! cur (- (array-ref info (+ (* (- cur lo) 4) 1)) 1))
-                      (+= steps 1))
+                    [t : i64 (array-ref info (+ (* (- i lo) 4) 1))]
                     (when
-                      (and
-                        (!= cur i)
-                        (= (array-ref info (+ (* (- cur lo) 4) 1)) 0))
-                      (set! (array-ref info (+ (* (- i lo) 4) 2)) (+ cur 1))
-                      (set! any-redirect? true)
+                      (> t 0)
                       (let
-                        [prev : i64
-                          (compiler-backend-compact-step-live v i lo -1)]
+                        [cur : i64 (- t 1)]
+                        [steps : i64 0]
+                        (while (and
+                          (< steps 8)
+                          (> (array-ref info (+ (* (- cur lo) 4) 1)) 0)
+                          (!= (- (array-ref info (+ (* (- cur lo) 4) 1)) 1) i))
+                          (set!
+                            cur
+                            (- (array-ref info (+ (* (- cur lo) 4) 1)) 1))
+                          (+= steps 1))
                         (when
                           (and
-                            (>= prev lo)
-                            (compiler-backend-compact-uncond-transfer?
-                              (& (array-ref v.lines prev))))
+                            (!= cur i)
+                            (= (array-ref info (+ (* (- cur lo) 4) 1)) 0))
+                          (set! (array-ref info (+ (* (- i lo) 4) 2)) (+ cur 1))
+                          (set! any-redirect? true)
                           (let
-                            [nxt : i64
-                              (compiler-backend-compact-step-live v i hi 1)]
-                            (set! (array-ref v.live i) 0)
-                            (when (>= nxt 0) (set! (array-ref v.live nxt) 0)))))))))))))
+                            [prev : i64
+                              (compiler-backend-compact-step-live v i lo -1)]
+                            (when
+                              (and
+                                (>= prev lo)
+                                (compiler-backend-compact-uncond-transfer?
+                                  (& (array-ref v.lines prev))))
+                              (let
+                                [nxt : i64
+                                  (compiler-backend-compact-step-live v i hi 1)]
+                                (set! (array-ref v.live i) 0)
+                                (when
+                                  (>= nxt 0)
+                                  (set! (array-ref v.live nxt) 0)))))))))))))))
       ;; Step 2: Unified per-function argless cold abort-stub dedup.
       (when
         (>= total-aborts 2)
-        (for [i (iterator.range body-lo hi)]
-          (when
-            (= (array-ref v.live i) 1)
-            (let
-              [rec : (& v be_state.CompilerBackendPeepholeLineRecord)
-                (& (array-ref v.lines i))]
-              (when
-                (instruction-record? rec)
-                (let
-                  [ak : i64
-                    (compiler-backend-cold-argless-abort-kind (record-span rec))]
-                  (when
-                    (and
-                      (>= ak 0)
-                      (>= (array-ref meta ak) 2)
-                      (not (compiler-backend-tail-abort-site-follows? v i hi)))
-                    (let
-                      [lbl : i64
-                        (compiler-backend-compact-step-live v i body-lo -1)]
-                      (when
-                        (and
-                          (>= lbl body-lo)
-                          (not (has-bits? (array-ref info (* (- lbl lo) 4)) 1)))
-                        (let
-                          [lrec : (&
-                            v
-                            be_state.CompilerBackendPeepholeLineRecord)
-                            (& (array-ref v.lines lbl))]
-                          (when
-                            (and
-                              (label-record? lrec)
-                              (compiler-backend-branch-local-dedup-label?
-                                (record-span lrec)))
-                            (let
-                              [p2 : i64
-                                (compiler-backend-compact-step-live v lbl lo -1)]
-                              [cur : i64 (array-ref meta (+ 5 ak))]
-                              (cond
-                                [(and
-                                    (>= p2 lo)
-                                    (compiler-backend-compact-uncond-transfer?
-                                      (& (array-ref v.lines p2))))
-                                  (when
-                                    (< cur 0)
-                                    (set! (array-ref meta (+ 5 ak)) lbl))]
-                                [(and
-                                    (< cur 0)
-                                    (>
-                                      (shr (array-ref info (* (- lbl lo) 4)) 1)
-                                      0))
-                                  (set! (array-ref meta (+ 5 ak)) lbl)]
-                                [else unit]))))))))))))
-        ;; Rewrite every duplicate standalone or inline stub to canon-lbl[ak],
-        ;; or strip unreferenced `.Lfail:`.
-        (for [i (iterator.range body-lo hi)]
-          (when
-            (= (array-ref v.live i) 1)
-            (let
-              [ak : i64 -1]
+        (for [a (iterator.range 0 total-aborts)]
+          (let
+            [packed : i64 (array-ref abort-recs a)]
+            [i : i64 (shr packed 4)]
+            [ak : i64 (bit-and packed 15)]
+            (when
+              (and (= (array-ref v.live i) 1) (>= (array-ref meta ak) 2))
               (let
-                [rec : (& v be_state.CompilerBackendPeepholeLineRecord)
-                  (& (array-ref v.lines i))]
+                [lbl : i64 (compiler-backend-compact-step-live v i body-lo -1)]
                 (when
-                  (instruction-record? rec)
+                  (and
+                    (>= lbl body-lo)
+                    (not (has-bits? (array-ref info (* (- lbl lo) 4)) 1)))
                   (let
-                    [k : i64
-                      (compiler-backend-cold-argless-abort-kind
-                        (record-span rec))]
+                    [lrec : (& v be_state.CompilerBackendPeepholeLineRecord)
+                      (& (array-ref v.lines lbl))]
                     (when
                       (and
-                        (>= k 0)
-                        (>= (array-ref meta k) 2)
-                        (not (compiler-backend-tail-abort-site-follows? v i hi)))
-                      (set! ak k)))))
-              (when
-                (>= ak 0)
-                (let
-                  [prev1 : i64
-                    (compiler-backend-compact-step-live v i body-lo -1)]
-                  [nxt : i64 (compiler-backend-compact-step-live v i hi 1)]
-                  [canon : i64 (array-ref meta (+ 5 ak))]
-                  (when
-                    (>= prev1 body-lo)
-                    (let
-                      [p1-kind : i64
-                        (compiler-backend-peephole-record-kind
-                          (& (array-ref v.lines prev1)))]
-                      (cond
-                        ;; Unlabeled inline `jcc .Lok; call <abort>; .Lok:`
-                        [(and
-                            (>= canon 0)
-                            (>= nxt 0)
-                            (=
-                              p1-kind
-                              compiler-backend-sweep-line-kind-instruction))
-                          (let
-                            [inv : String
-                              (compiler-backend-compact-match-inline-abort-jcc
-                                v
-                                prev1
-                                nxt)]
+                        (label-record? lrec)
+                        (compiler-backend-branch-local-dedup-label?
+                          (record-span lrec)))
+                      (let
+                        [p2 : i64
+                          (compiler-backend-compact-step-live v lbl lo -1)]
+                        [cur : i64 (array-ref meta (+ 5 ak))]
+                        (cond
+                          [(and
+                              (>= p2 lo)
+                              (compiler-backend-compact-uncond-transfer?
+                                (& (array-ref v.lines p2))))
                             (when
-                              (> (string.string-length (& inv)) 0)
-                              (redirect-inverted-branch!
-                                v
-                                prev1
-                                (& inv)
-                                canon
-                                home)
-                              (set! (array-ref v.live i) 0)))]
-                        ;; Labeled `.Lfail:; call <abort>` (skip canonical itself)
-                        [(and
-                            (!= prev1 canon)
-                            (= p1-kind compiler-backend-sweep-line-kind-label)
-                            (not
-                              (has-bits? (array-ref info (* (- prev1 lo) 4)) 1))
-                            (compiler-backend-branch-local-dedup-label?
-                              (record-span (& (array-ref v.lines prev1)))))
-                          (let
-                            [prev2 : i64
-                              (compiler-backend-compact-step-live v prev1 lo -1)]
-                            [standalone? : bool
-                              (and
-                                (>= prev2 lo)
-                                (compiler-backend-compact-uncond-transfer?
-                                  (& (array-ref v.lines prev2))))]
-                            (if standalone?
-                              (when
-                                (>= canon 0)
-                                (set!
-                                  (array-ref info (+ (* (- prev1 lo) 4) 2))
-                                  (+ canon 1))
-                                (set! any-redirect? true)
-                                (set! (array-ref v.live prev1) 0)
-                                (set! (array-ref v.live i) 0))
-                              (when
-                                (and (>= prev2 body-lo) (>= nxt 0))
-                                (let
-                                  [inv : String
-                                    (compiler-backend-compact-match-inline-abort-jcc
-                                      v
-                                      prev2
-                                      nxt)]
-                                  (when
-                                    (> (string.string-length (& inv)) 0)
-                                    (cond
-                                      [(>= canon 0)
-                                        (redirect-inverted-branch!
-                                          v
-                                          prev2
-                                          (& inv)
-                                          canon
-                                          home)
-                                        (when
-                                          (>
-                                            (shr
-                                              (array-ref
-                                                info
-                                                (* (- prev1 lo) 4))
-                                              1)
-                                            0)
-                                          (set!
-                                            (array-ref
-                                              info
-                                              (+ (* (- prev1 lo) 4) 2))
-                                            (+ canon 1))
-                                          (set! any-redirect? true))
-                                        (set! (array-ref v.live prev1) 0)
-                                        (set! (array-ref v.live i) 0)]
-                                      [(=
+                              (< cur 0)
+                              (set! (array-ref meta (+ 5 ak)) lbl))]
+                          [(and
+                              (< cur 0)
+                              (> (shr (array-ref info (* (- lbl lo) 4)) 1) 0))
+                            (set! (array-ref meta (+ 5 ak)) lbl)]
+                          [else unit])))))))))
+        ;; Rewrite every duplicate standalone or inline stub to canon-lbl[ak],
+        ;; or strip unreferenced `.Lfail:`.
+        (for [a (iterator.range 0 total-aborts)]
+          (let
+            [packed : i64 (array-ref abort-recs a)]
+            [i : i64 (shr packed 4)]
+            [ak : i64 (bit-and packed 15)]
+            (when
+              (and (= (array-ref v.live i) 1) (>= (array-ref meta ak) 2))
+              (let
+                [prev1 : i64
+                  (compiler-backend-compact-step-live v i body-lo -1)]
+                [nxt : i64 (compiler-backend-compact-step-live v i hi 1)]
+                [canon : i64 (array-ref meta (+ 5 ak))]
+                (when
+                  (>= prev1 body-lo)
+                  (let
+                    [p1-kind : i64
+                      (compiler-backend-peephole-record-kind
+                        (& (array-ref v.lines prev1)))]
+                    (cond
+                      ;; Unlabeled inline `jcc .Lok; call <abort>; .Lok:`
+                      [(and
+                          (>= canon 0)
+                          (>= nxt 0)
+                          (=
+                            p1-kind
+                            compiler-backend-sweep-line-kind-instruction))
+                        (let
+                          [inv : String
+                            (compiler-backend-compact-match-inline-abort-jcc
+                              v
+                              prev1
+                              nxt)]
+                          (when
+                            (> (string.string-length (& inv)) 0)
+                            (redirect-inverted-branch!
+                              v
+                              prev1
+                              (& inv)
+                              canon
+                              home)
+                            (set! (array-ref v.live i) 0)))]
+                      ;; Labeled `.Lfail:; call <abort>` (skip canonical itself)
+                      [(and
+                          (!= prev1 canon)
+                          (= p1-kind compiler-backend-sweep-line-kind-label)
+                          (not
+                            (has-bits? (array-ref info (* (- prev1 lo) 4)) 1))
+                          (compiler-backend-branch-local-dedup-label?
+                            (record-span (& (array-ref v.lines prev1)))))
+                        (let
+                          [prev2 : i64
+                            (compiler-backend-compact-step-live v prev1 lo -1)]
+                          [standalone? : bool
+                            (and
+                              (>= prev2 lo)
+                              (compiler-backend-compact-uncond-transfer?
+                                (& (array-ref v.lines prev2))))]
+                          (if standalone?
+                            (when
+                              (>= canon 0)
+                              (set!
+                                (array-ref info (+ (* (- prev1 lo) 4) 2))
+                                (+ canon 1))
+                              (set! any-redirect? true)
+                              (set! (array-ref v.live prev1) 0)
+                              (set! (array-ref v.live i) 0))
+                            (when
+                              (and (>= prev2 body-lo) (>= nxt 0))
+                              (let
+                                [inv : String
+                                  (compiler-backend-compact-match-inline-abort-jcc
+                                    v
+                                    prev2
+                                    nxt)]
+                                (when
+                                  (> (string.string-length (& inv)) 0)
+                                  (cond
+                                    [(>= canon 0)
+                                      (redirect-inverted-branch!
+                                        v
+                                        prev2
+                                        (& inv)
+                                        canon
+                                        home)
+                                      (when
+                                        (>
                                           (shr
                                             (array-ref info (* (- prev1 lo) 4))
                                             1)
                                           0)
-                                        (set! (array-ref v.live prev1) 0)]
-                                      [else unit]))))))]
-                        [else unit]))))))))
+                                        (set!
+                                          (array-ref
+                                            info
+                                            (+ (* (- prev1 lo) 4) 2))
+                                          (+ canon 1))
+                                        (set! any-redirect? true))
+                                      (set! (array-ref v.live prev1) 0)
+                                      (set! (array-ref v.live i) 0)]
+                                    [(=
+                                        (shr
+                                          (array-ref info (* (- prev1 lo) 4))
+                                          1)
+                                        0)
+                                      (set! (array-ref v.live prev1) 0)]
+                                    [else unit]))))))]
+                      [else unit])))))))
         ;; After dedup completes, drop any surviving `call <abort>` that falls
         ;; straight through (across labels only) into an identical surviving
         ;; `call <abort>`.
-        (for [i (iterator.range body-lo hi)]
-          (when
-            (= (array-ref v.live i) 1)
-            (let
-              [rec : (& v be_state.CompilerBackendPeepholeLineRecord)
-                (& (array-ref v.lines i))]
-              (when
-                (instruction-record? rec)
-                (let
-                  [ak : i64
-                    (compiler-backend-cold-argless-abort-kind (record-span rec))]
-                  (when
-                    (and
-                      (>= ak 0)
-                      (not (compiler-backend-tail-abort-site-follows? v i hi)))
-                    (let
-                      [scan : i64 (compiler-backend-compact-step-live v i hi 1)]
-                      (while (and
-                        (>= scan 0)
-                        (label-record? (& (array-ref v.lines scan))))
-                        (set!
-                          scan
-                          (compiler-backend-compact-step-live v scan hi 1)))
-                      (when
-                        (and
-                          (>= scan 0)
-                          (instruction-record? (& (array-ref v.lines scan)))
-                          (=
-                            (compiler-backend-cold-argless-abort-kind
-                              (record-span (& (array-ref v.lines scan))))
-                            ak)
-                          (not
-                            (compiler-backend-tail-abort-site-follows?
-                              v
-                              scan
-                              hi)))
-                        (set! (array-ref v.live i) 0))))))))))
+        (for [a (iterator.range 0 total-aborts)]
+          (let
+            [packed : i64 (array-ref abort-recs a)]
+            [i : i64 (shr packed 4)]
+            [ak : i64 (bit-and packed 15)]
+            (when
+              (= (array-ref v.live i) 1)
+              (let
+                [scan : i64 (compiler-backend-compact-step-live v i hi 1)]
+                (while (and
+                  (>= scan 0)
+                  (label-record? (& (array-ref v.lines scan))))
+                  (set! scan (compiler-backend-compact-step-live v scan hi 1)))
+                (when
+                  (and
+                    (>= scan 0)
+                    (instruction-record? (& (array-ref v.lines scan)))
+                    (=
+                      (compiler-backend-cold-argless-abort-kind
+                        (record-span (& (array-ref v.lines scan))))
+                      ak)
+                    (not (compiler-backend-tail-abort-site-follows? v scan hi)))
+                  (set! (array-ref v.live i) 0)))))))
       ;; Apply all recorded branch redirects (trampolines + deduplicated aborts).
       (when
         any-redirect?
@@ -19494,11 +20129,20 @@
                 [rec : (& v be_state.CompilerBackendPeepholeLineRecord)
                   (& (array-ref v.lines i))]
                 (when
-                  (instruction-record? rec)
+                  (and
+                    (instruction-record? rec)
+                    (or
+                      (= rec.tokens 0)
+                      (has-bits?
+                        rec.tokens
+                        compiler-backend-peephole-token-branch)))
                   (let
                     [span : AsmSpan (record-span rec)]
                     (when
-                      (span-prefix? span "    j")
+                      (and
+                        (>= (- span.end span.start) 5)
+                        (= (asm-u32 span.data span.start) 538976288)
+                        (asm-byte-is? span.data (+ span.start 4) 106))
                       (let
                         [me : i64
                           (compiler-backend-cold-token-end
@@ -19580,6 +20224,12 @@
   (let
     [home : arena.Arena (arena.current)]
     [count : i64 v.len]
+    [live-ptr : (MutPtr i64)
+      (unsafe
+        (__tl_array-data v.live))]
+    [lines-ptr : (MutPtr be_state.CompilerBackendPeepholeLineRecord)
+      (unsafe
+        (__tl_array-data v.lines))]
     [stub : i64 0]
     [stub-jcc : i64
       (if (< 0 cold.stubs)
@@ -19605,10 +20255,15 @@
       (when
         (and
           (< i stub-jcc)
-          (= (array-ref v.live i) 1)
+          (=
+            (unsafe
+              (ptr-read (ptr-offset live-ptr i)))
+            1)
           ;; Cached tokens without the branch bit rule out both arms below.
           (let
-            [tokens : i64 (array-ref v.lines i).tokens]
+            [tokens : i64
+              (unsafe
+                (deref (ptr-offset lines-ptr i)).tokens)]
             (or
               (= tokens 0)
               (has-bits? tokens compiler-backend-peephole-token-branch))))
@@ -20536,33 +21191,35 @@
   [e : i64]
   [kind : i64]) : i64
   (let
-    [b1 : i64
-      (if (< (+ t 1) e)
-        (asm-byte data (+ t 1))
-        0)]
-    [b2 : i64
-      (if (< (+ t 2) e)
-        (asm-byte data (+ t 2))
-        0)]
-    [b3 : i64
-      (if (< (+ t 3) e)
-        (asm-byte data (+ t 3))
-        0)]
+    [rem : i64 (- e t)]
     (cond
-      [(= kind 50)
-        (if (and (= b1 101) (= b2 116) (or (= (+ t 3) e) (= b3 32) (= b3 113)))
-          compiler-backend-layout-flag-ret
-          0)]
       [(= kind 51)
-        (if (and (= b1 97) (= b2 108) (= b3 108))
+        (if (and (>= rem 4) (= (asm-u32 data t) 1819042147))
           compiler-backend-layout-flag-call
           0)]
       [(= kind 52)
-        (if (and (or (= b1 117) (= b1 111)) (not (= b2 32)))
+        (if (and
+          (>= rem 2)
+          (let
+            [b1 : i64 (asm-byte data (+ t 1))]
+            (or (= b1 117) (= b1 111)))
+          (or (< rem 3) (!= (asm-byte data (+ t 2)) 32)))
           compiler-backend-layout-flag-stack
           0)]
+      [(= kind 50)
+        (if (and
+          (>= rem 3)
+          (asm-byte-is? data (+ t 1) 101)
+          (asm-byte-is? data (+ t 2) 116)
+          (or
+            (= rem 3)
+            (let
+              [b3 : i64 (asm-byte data (+ t 3))]
+              (or (= b3 32) (= b3 113)))))
+          compiler-backend-layout-flag-ret
+          0)]
       [else
-        (if (and (= b1 101) (= b2 97) (= b3 118))
+        (if (and (>= rem 4) (= (asm-u32 data t) 1986094444))
           compiler-backend-layout-flag-stack
           0)])))
 
@@ -23021,63 +23678,105 @@
     [end : i64 (string.string-length asm)]
     [inside-function : bool false]
     [start : i64 0]
+    [pos : i64 0]
+    [lim : i64 (- end 8)]
     (while (< start end)
       (let
-        [stop : i64
-          (be_operand.compiler-backend-peephole-scan-byte-range
-            data
-            start
-            end
-            10)]
-        (cond
-          [(and inside-function (asm-prefix? data start stop "    call "))
-            (match (backend_string_i64_map.get-borrowed
-              symbols
-              (string.slice-view (& asm) (+ start 9) (- stop (+ start 9))))
-              [(LookupFound callee)
-                (compiler-backend-arg-entry-collect-call!
-                  data
-                  start
-                  (+ stop 1)
-                  callee
-                  counts
-                  best
-                  events)]
-              [(LookupMissing) unit])]
-          [(asm-prefix? data start stop "    .type ")
-            (set! inside-function false)
-            (let
-              [name-start : i64 (+ start 10)]
-              [name-end : i64 (- stop 10)]
-              [label : i64 (+ stop 1)]
-              [label-end : i64 (+ label (- name-end name-start))]
-              (when
-                (and
-                  (> name-end name-start)
-                  (< (+ label-end 1) end)
-                  (asm-eq? data name-end stop ",@function")
-                  (asm-byte-is? data label-end 58)
-                  (asm-byte-is? data (+ label-end 1) 10)
-                  (be_operand.compiler-backend-peephole-ranges-eq?
-                    data
-                    name-start
-                    name-end
-                    data
-                    label
-                    label-end))
+        [stop : i64 end]
+        [found-nl? : bool false]
+        (set! pos start)
+        (while (and (not found-nl?) (<= pos lim))
+          (let
+            [x : i64 (bit-xor (asm-i64 data pos) 723401728380766730)]
+            [hits : i64
+              (bit-and
+                (bit-and (- x 72340172838076673) (bit-not x))
+                -9187201950435737472)]
+            (if (!= hits 0)
+              (begin
+                (set!
+                  stop
+                  (+
+                    pos
+                    (shr
+                      (*
+                        (bit-and
+                          (shr (bit-and hits (- 0 hits)) 7)
+                          144115188075855871)
+                        283686952306183)
+                      56)))
+                (set! found-nl? true))
+              (+= pos 8))))
+        (when
+          (not found-nl?)
+          (while (and (< pos end) (not (asm-byte-is? data pos 10)))
+            (+= pos 1))
+          (set! stop pos))
+        (when
+          (>= (- stop start) 9)
+          (let
+            [w : i64 (asm-i64 data start)]
+            (cond
+              [(and
+                  inside-function
+                  (= w 7812726531949600800)
+                  (asm-byte-is? data (+ start 8) 32))
                 (match (backend_string_i64_map.get-borrowed
                   symbols
-                  (string.slice-view (& asm) name-start (- name-end name-start)))
-                  [(LookupFound slot)
-                    (set! inside-function true)
-                    (set! (array-ref defined slot) true)
-                    (arg_entry_events.push-ref!
-                      events
-                      (CompilerBackendArgEntryEvent slot -1 label 0 0 0))]
-                  [(LookupMissing) unit])))]
-          [(asm-prefix? data start stop "    .size ")
-            (set! inside-function false)]
-          [else unit])
+                  (string.slice-view (& asm) (+ start 9) (- stop (+ start 9))))
+                  [(LookupFound callee)
+                    (compiler-backend-arg-entry-collect-call!
+                      data
+                      start
+                      (+ stop 1)
+                      callee
+                      counts
+                      best
+                      events)]
+                  [(LookupMissing) unit])]
+              [(and
+                (= w 8104636745886212128)
+                (>= (- stop start) 10)
+                (= (asm-u16 data (+ start 8)) 8293))
+                (set! inside-function false)
+                (let
+                  [name-start : i64 (+ start 10)]
+                  [name-end : i64 (- stop 10)]
+                  [label : i64 (+ stop 1)]
+                  [label-end : i64 (+ label (- name-end name-start))]
+                  (when
+                    (and
+                      (> name-end name-start)
+                      (< (+ label-end 1) end)
+                      (asm-eq? data name-end stop ",@function")
+                      (asm-byte-is? data label-end 58)
+                      (asm-byte-is? data (+ label-end 1) 10)
+                      (be_operand.compiler-backend-peephole-ranges-eq?
+                        data
+                        name-start
+                        name-end
+                        data
+                        label
+                        label-end))
+                    (match (backend_string_i64_map.get-borrowed
+                      symbols
+                      (string.slice-view
+                        (& asm)
+                        name-start
+                        (- name-end name-start)))
+                      [(LookupFound slot)
+                        (set! inside-function true)
+                        (set! (array-ref defined slot) true)
+                        (arg_entry_events.push-ref!
+                          events
+                          (CompilerBackendArgEntryEvent slot -1 label 0 0 0))]
+                      [(LookupMissing) unit])))]
+              [(and
+                  (= w 8820707987126493216)
+                  (>= (- stop start) 10)
+                  (= (asm-u16 data (+ start 8)) 8293))
+                (set! inside-function false)]
+              [else unit])))
         (set! start (+ stop 1))))))
 
 (define (compiler-backend-arg-entry-optimize-with-ranges
@@ -27311,5 +28010,25 @@ k:
       (and
         (= (array-ref cs.preds 0) 0)
         (= (array-ref cs.preds 1) 0)
-        (= (array-ref cs.reaches-next 1) 0))
-      "malformed none target on last block does not OOB carry-safe scan")))
+        (= (array-ref cs.reaches-next 1) 0)
+        (=
+          (compiler-backend-redundant-movq-dst-gp-id
+            (unsafe
+              (string-data "%r15d"))
+            0
+            5)
+          13)
+        (compiler-backend-zero-unsafe-line?
+          (unsafe
+            (string-data "\tsyscall"))
+          0
+          8)
+        (=
+          (compiler-backend-cold-argless-abort-kind
+            (AsmSpan
+              (unsafe
+                (string-data "\tcall tl_oob_abort"))
+              0
+              18))
+          0))
+      "carry-safe bounds, 5-byte sub-reg id, and tab-indented fallback paths")))

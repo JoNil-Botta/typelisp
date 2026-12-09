@@ -818,6 +818,18 @@
           [(elf.GotPc32) true]
           [_ false])
         (Ok form-direct)]
+      ;; S + A - GOT holds only for an address fixed relative to the image.
+      [(match kind
+          [(elf.GotOff64) true]
+          [_ false])
+        (if (and (not dynamic) defined (!= s.section graph.absolute))
+          (Ok local)
+          (Err
+            (fail-at
+              b
+              edge.symbol
+              section
+              "GOT-relative offset of a symbol not bound within the output")))]
       [else
         (Err
           (fail-at
@@ -844,7 +856,14 @@
                     (set!
                       (array-ref b.rows target)
                       (bit-or (array-ref b.rows target) (shl 1 (+ 16 form)))))]
-                [(Err why) (return (Err why))])
+                [(Err why)
+                  (return
+                    (Err
+                      (cat.str-cat
+                        why
+                        " (offset "
+                        (string.int->string e.offset)
+                        ")")))])
               (try (scan-edge! b i e)))
             (set! edge e.next))))))
   (Ok))

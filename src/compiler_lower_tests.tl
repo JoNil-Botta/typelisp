@@ -22278,3 +22278,52 @@
       (not
         (lower-test-source-mode-ok? fallback-src (lower.CompilerLowerMode.Avx2)))
       "unsupported let plan rejects direct-map SIMD lowering cleanly")))
+
+(test
+  lower-with-arena-library-and-export-isolate
+  (let
+    [lib-src : String
+      "(module sample_lib)
+(define (string.int->string [value : i64]) : String
+  \"41\")
+(define (run [n : i64]) : i64
+  (with-arena r
+    (let [s : String (string.int->string n)]
+      (__tl_string_length s))))"]
+    [export-src : String
+      "(define (string.int->string [value : i64]) : String
+  \"41\")
+(define (helper [n : i64]) (:export-symbol \"helper\") : i64
+  (with-arena r
+    (let [s : String (string.int->string n)]
+      (__tl_string_length s))))
+(define (main) : i64
+  (helper 41))"]
+    [closed-src : String (compiler-lower-region-source)]
+    (match (lower-test-functions (lower.lower-compiler-source lib-src))
+      [(Some functions)
+        (test.assert-true
+          (and
+            (> (lower-test-functions-call-count functions "tl_arena_make") 0)
+            (> (lower-test-functions-call-count functions "tl_arena_destroy") 0)
+            (= (lower-test-functions-call-count functions "tl_region_mark") 0))
+          "library without main must isolate with-arena")]
+      [_ (test.assert-true false "library with-arena fixture should lower")])
+    (match (lower-test-functions (lower.lower-compiler-source export-src))
+      [(Some functions)
+        (test.assert-true
+          (and
+            (> (lower-test-functions-call-count functions "tl_arena_make") 0)
+            (> (lower-test-functions-call-count functions "tl_arena_destroy") 0)
+            (= (lower-test-functions-call-count functions "tl_region_mark") 0))
+          "exported function must isolate with-arena")]
+      [_ (test.assert-true false "exported with-arena fixture should lower")])
+    (match (lower-test-functions (lower.lower-compiler-source closed-src))
+      [(Some functions)
+        (test.assert-true
+          (and
+            (> (lower-test-functions-call-count functions "tl_region_mark") 0)
+            (> (lower-test-functions-call-count functions "tl_region_reset") 0)
+            (= (lower-test-functions-call-count functions "tl_arena_make") 0))
+          "closed main-only program without in-arena keeps region mark fast path")]
+      [_ (test.assert-true false "closed with-arena fixture should lower")])))

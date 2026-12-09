@@ -134,6 +134,28 @@ exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" co
 exit 1
 stderr empty
 sh jq -e -s '. == [{"schema_version":1,"kind":"command-error","message":"config show: unknown option\n"},{"schema_version":1,"kind":"command-status","command":"config","exit_code":1}]' "{{dir}}/actual" > /dev/null
+step target-cfg-conflict-human
+exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show src/main.tl --target linux-x86_64 --cfg windows 2> "{{dir}}/error"
+exit 1
+stdout empty
+sh printf '%s\n' "error[E0601]: cfg alias 'windows' contradicts selected target linux-x86_64; remove the cfg override or select --target windows-x86_64" > "{{dir}}/expected-error"
+sh tr -d '\r' < "{{dir}}/error" | cmp - "{{dir}}/expected-error"
+step target-cfg-conflict-lint-json
+exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show src/main.tl --target linux-x86_64 --cfg windows --lint --format json > "{{dir}}/actual"
+exit 1
+stderr empty
+sh jq -e -s --arg message "error[E0601]: cfg alias 'windows' contradicts selected target linux-x86_64; remove the cfg override or select --target windows-x86_64" '. == [{"schema_version":1,"kind":"command-error","message":($message + "\n")},{"schema_version":1,"kind":"command-status","command":"config","exit_code":1}]' "{{dir}}/actual" > /dev/null
+step baseline-mode-conflict-human
+exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show --lint --baseline a --generate-baseline b 2> "{{dir}}/error"
+exit 1
+stdout empty
+sh printf 'lint: specify one baseline mode\n' > "{{dir}}/expected-error"
+sh tr -d '\r' < "{{dir}}/error" | cmp - "{{dir}}/expected-error"
+step baseline-mode-conflict-lint-json
+exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show --lint --baseline a --generate-baseline b --format json > "{{dir}}/actual"
+exit 1
+stderr empty
+sh jq -e -s '. == [{"schema_version":1,"kind":"command-error","message":"lint: specify one baseline mode\n"},{"schema_version":1,"kind":"command-status","command":"config","exit_code":1}]' "{{dir}}/actual" > /dev/null
 cwd minimal/src
 step discovered-from-subdirectory
 exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show --format json > "{{dir}}/actual"

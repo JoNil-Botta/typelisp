@@ -1098,9 +1098,14 @@
     (config-emit-document "build" output context verbose)
     0))
 
-;; Option errors name the command, like the messages it reports itself.
+;; Errors config show raises itself name the command. Shared option parsers
+;; and validators bring their own prefix or diagnostic code.
+(define (config-show-fail! [args : (&mut cli.CliArgs)] [message : (& str)])
+  (:cold) : unit
+  (cli.cli-args-fail! args (str_cat.str-cat "config show: " message)))
+
 (define (config-show-args-error [args : (& cli.CliArgs)]) : String
-  (str_cat.str-cat "config show: " args.error "\n"))
+  (str_cat.str-cat args.error "\n"))
 
 (define (config-show-command-error [structured : bool] [message : (& str)]) : i64
   (when structured (events.enable! false))
@@ -1145,9 +1150,9 @@
   (if (string.eq (& current) "")
     (cli.cli-args-value args)
     (begin
-      (cli.cli-args-fail!
+      (config-show-fail!
         args
-        (str_cat.str-cat option " was provided more than once"))
+        (& (str_cat.str-cat option " was provided more than once")))
       current)))
 
 (define (config-run-from [start : i64] [count : i64]) : i64
@@ -1188,7 +1193,7 @@
           (set! format (config-set-once format (&mut args) "--format"))
           (unless
             (or (string.eq (& format) "human") (string.eq (& format) "json"))
-            (cli.cli-args-fail! (&mut args) "--format must be human or json"))]
+            (config-show-fail! (&mut args) "--format must be human or json"))]
         [(string.eq (& args.name) "--lint") (set! lint true)]
         [(baseline.option! (&mut baseline-options) (&mut args)) unit]
         [(lint_config.compatibility-option! (&mut flags) (& args.name)) unit]
@@ -1202,9 +1207,9 @@
           (set! out-path (config-set-once out-path (&mut args) "-o"))]
         [(build.build-link-option! (&mut link) (& args)) unit]
         [(cli.cli-flag? (& args.arg))
-          (cli.cli-args-fail! (&mut args) "unknown option")]
+          (config-show-fail! (&mut args) "unknown option")]
         [(string.eq (& source) "") (set! source (string.copy (& args.arg)))]
-        [else (cli.cli-args-fail! (&mut args) "accepts only one source file")]))
+        [else (config-show-fail! (&mut args) "accepts only one source file")]))
     (when
       args.failed
       (return
@@ -1226,7 +1231,7 @@
           flags.check
           (not (string.eq (& baseline-options.path) ""))
           (not (string.eq (& baseline-options.ratchet) ""))))
-      (cli.cli-args-fail! (&mut args) "lint options require --lint"))
+      (config-show-fail! (&mut args) "lint options require --lint"))
     (baseline.validate-override! (& baseline-options) (&mut args))
     (set! flags.baseline (baseline.override (& baseline-options)))
     (when

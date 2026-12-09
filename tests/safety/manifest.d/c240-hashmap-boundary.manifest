@@ -1,5 +1,7 @@
-# Safety corpus cases: hashmap/set unsafe paths do not trust forged public fields (#10946). A zero-capacity map grows before its first insert; forged len, growth-limit, deleted and slots give wrong-but-defined results, never an out-of-bounds access or an endless loop.
+# Safety corpus cases: hashmap/set unsafe paths do not trust forged public fields (#10946). A zero-capacity map grows before its first insert; a set probe past its slot table or a capacity above 2^62 traps; forged len, growth-limit, deleted and slots give wrong-but-defined results, never an out-of-bounds access or an endless loop.
 # Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
 
 c240_hashmap_boundary_repro|run-exit|tests/safety/c240_hashmap_boundary_repro.tl|42|-
 c240_hashmap_boundary_matrix|run-exit|tests/safety/c240_hashmap_boundary_matrix.tl|42|-
+c240_set_probe_index_trap|run-trap|tests/safety/c240_set_probe_index_trap.tl|134|array index out of bounds
+c240_set_capacity_overflow_trap|run-trap|tests/safety/c240_set_capacity_overflow_trap.tl|134|size: arithmetic overflow

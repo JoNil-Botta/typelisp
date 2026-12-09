@@ -4,10 +4,10 @@ Windows integration manifest.
 
 The request file is a NUL-delimited UTF-8 field stream:
 
-  tlwinq4<NUL>
+  tlwinq5<NUL>
   label<NUL>exe<NUL>stdout<NUL>stderr<NUL>exit-file<NUL>timeout-seconds<NUL>
   expected-exit<NUL>expected-stdout<NUL>expected-stderr<NUL>lock-group<NUL>
-  argument-count<NUL>argument...<NUL>
+  start-weight<NUL>argument-count<NUL>argument...<NUL>
 
 NUL cannot occur in a Windows path or process argument, so Git Bash can append
 each already-split value with its `printf` builtin (or awk) without launching
@@ -15,8 +15,10 @@ base64/tr helpers or depending on shell quoting, whitespace, path punctuation,
 or newlines. `expected-exit` is `-` for a request that should only be captured.
 
 `lock-group` controls concurrency isolation:
-- empty or `-`: unconstrained parallel execution up to `-Jobs` (launched in LPT
-  order by descending executable size so heavy `src/tests/*` cases start first).
+- empty or `-`: unconstrained parallel execution up to `-Jobs`, launched in LPT
+  order: descending `start-weight` (expected run milliseconds from
+  scripts/windows-runner-weights.d, 0 when unknown), then descending executable
+  size, then request order. The weight only orders starts; every request runs.
 - `serial`: runs exclusively after parallel work drains (used for runner
   self-tests such as the 1 s deadline check).
 - any other token (for example `typelisp-fs`): at most one request carrying
@@ -334,7 +336,7 @@ Ensure-ParentDirectory $AssertionPath
 Ensure-ParentDirectory $SummaryPath
 
 $requestFields = @(Read-NullDelimitedUtf8Fields $RequestPath)
-if ($requestFields.Count -eq 0 -or $requestFields[0] -ne "tlwinq4") {
+if ($requestFields.Count -eq 0 -or $requestFields[0] -ne "tlwinq5") {
     throw "invalid Windows integration request header"
 }
 
@@ -347,7 +349,7 @@ $outputPaths = New-Object 'System.Collections.Generic.HashSet[string]' (
 )
 $cursor = 1
 while ($cursor -lt $requestFields.Count) {
-    if (($requestFields.Count - $cursor) -lt 11) {
+    if (($requestFields.Count - $cursor) -lt 12) {
         throw "truncated Windows integration runner request at field $cursor"
     }
 
@@ -361,8 +363,9 @@ while ($cursor -lt $requestFields.Count) {
     $expectedStdout = $requestFields[$cursor + 7]
     $expectedStderr = $requestFields[$cursor + 8]
     $lockGroupRaw = $requestFields[$cursor + 9]
-    $argumentCountText = $requestFields[$cursor + 10]
-    $cursor += 11
+    $startWeightText = $requestFields[$cursor + 10]
+    $argumentCountText = $requestFields[$cursor + 11]
+    $cursor += 12
 
     if ($label -notmatch '^[A-Za-z0-9_]+$') {
         throw "invalid Windows integration runner label: $label"
@@ -382,6 +385,17 @@ while ($cursor -lt $requestFields.Count) {
         $timeoutSeconds -gt 86400
     ) {
         throw "invalid timeout for Windows integration request '$label'"
+    }
+    $startWeight = [long]0
+    if (
+        -not [long]::TryParse(
+            $startWeightText,
+            [System.Globalization.NumberStyles]::None,
+            [System.Globalization.CultureInfo]::InvariantCulture,
+            [ref]$startWeight
+        )
+    ) {
+        throw "invalid start weight for Windows integration request '$label'"
     }
     $argumentCount = 0
     if (
@@ -438,6 +452,7 @@ while ($cursor -lt $requestFields.Count) {
         ExpectedStdout = $expectedStdout
         ExpectedStderr = $expectedStderr
         LockGroup = $lockGroup
+        StartWeight = $startWeight
         ExeBytes = $exeBytes
         Arguments = $arguments.ToArray()
     })
@@ -458,6 +473,7 @@ $pending = New-Object System.Collections.Generic.List[object]
 if ($parallelRequests.Count -gt 0) {
     $orderedParallel = @(
         $parallelRequests | Sort-Object -Property `
+            @{ Expression = { $_.StartWeight }; Descending = $true }, `
             @{ Expression = { $_.ExeBytes }; Descending = $true }, `
             @{ Expression = { $_.Index }; Ascending = $true }
     )

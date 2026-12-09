@@ -112,8 +112,8 @@
     [(OkIoFile handle)
       (let
         [prefix : bool
-          (read-chunk-is? (io.file-read-chunk handle 8) "abcde" false)]
-        [end : bool (read-chunk-is? (io.file-read-chunk handle 8) "" true)]
+          (read-chunk-is? (io.file-read-chunk (& handle) 8) "abcde" false)]
+        [end : bool (read-chunk-is? (io.file-read-chunk (& handle) 8) "" true)]
         [closed : bool (io.result-unit-ok? (io.file-close handle))]
         (unless prefix (return false))
         (unless end (return false))

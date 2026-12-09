@@ -269,9 +269,9 @@ step unknown-flag
 run expand plain.tl --at 2:4 --max-depth 2 --max-depth 3
 exit 1
 stderr contains expand: --max-depth was provided more than once
-run expand plain.tl --at 2:4 --types
+run expand plain.tl --at 2:4 --reflect
 exit 1
-stderr contains expand: unknown flag --types
+stderr contains expand: unknown flag --reflect
 step second-source
 run expand plain.tl other.tl --at 2:4
 exit 1
@@ -734,3 +734,80 @@ run expand "{{dir}}/when.tl" --at 4:6
 stderr empty
 stdout contains invoked at: when.tl:4:5-5:32
 stdout not-contains {{dir}}
+# --types lists the generated declarations with their resolved types in
+# public source syntax, as `typelisp doc` renders them.
+case expand-types
+file decls.tl
+(import stdlib.clone as clone_gen)
+(defstruct Point
+  (x i64)
+  (y i64))
+(clone_gen.gen-clone Point)
+(defmacro (gen-limit) : Decls
+  `(define limit : i64 7))
+(gen-limit)
+(defmacro (gen-scale) : Decls
+  `(define (scale [p : Point] [k : i64]) : i64 (* k k)))
+(gen-scale)
+(define (main) : i64 (+ limit (scale (Point 1 2) 3)))
+end-file
+cwd {{dir}}
+run expand decls.tl --types
+stderr empty
+stdout after ^  function clone-point from stdlib.clone/gen-clone-named at decls.tl:5:1-5:28 [(]native-tlci[)]$
+next-line ^    type: [(]-> [(]& value Point[)] Point[)]$
+stdout after ^  define limit from gen-limit at decls.tl:8:1-8:12 [(]source-ctfe[)]$
+next-line ^    type: i64$
+stdout after ^  function scale from gen-scale at decls.tl:11:1-11:12 [(]source-ctfe[)]$
+next-line ^    type: [(]-> Point i64 i64[)]$
+run expand decls.tl --types --at 8:2 --message-format json
+stderr empty
+sh jq -e -s 'map(.kind) == ["macro-declarations","command-status"] and (.[0].declarations | map([.kind, .name, .type])) == [["define","limit","i64"]]' "{{stdout}}" >/dev/null
+# Without --types the records carry no type.
+run expand decls.tl --generated-declarations --message-format json
+stderr empty
+sh jq -e -s '.[0].declarations | length == 3 and all(has("type") | not)' "{{stdout}}" >/dev/null
+
+# --manifest-path inspects a package source as `typelisp check` checks it,
+# dependencies built and their macros imported; the entry by default.
+# The dependency's macro runs from its built TLCI image, and the records do
+# not depend on how the manifest and source are spelled.
+case expand-package
+file producer/typelisp.pkg
+(package (name "producer") (version "1.0.0") (kind "lib"))
+end-file
+file producer/src/lib.tl
+(defmacro (twice [e : Expr]) : Expr
+  `(+ ,e ,e))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (producer "../producer")))
+end-file
+file app/src/main.tl
+(import producer.src.lib as producer)
+(define (main) : i64
+  (let
+    [total : i64 0]
+    (when (> total -1)
+      (set! total (producer.twice 21)))
+    total))
+end-file
+cwd {{dir}}/app
+run expand --manifest-path typelisp.pkg --at 6:20
+stderr empty
+stdout contains macro: producer.src.lib/twice
+stdout contains defined in: ../producer/src/lib.tl
+stdout contains invoked at: src/main.tl:6:19-6:38
+stdout contains   1. stdlib.core_macros/when at src/main.tl:5:5-6:40
+stdout after ^expansion:$
+next-line ^[(][+] 21 21[)]$
+run expand --manifest-path typelisp.pkg src/main.tl
+stderr empty
+stdout contains     producer.src.lib/twice at src/main.tl:6:19-6:38
+exec "{{compiler}}" expand --manifest-path typelisp.pkg --at 6:20 --message-format json > "{{dir}}/relative.ndjson"
+exec "{{compiler}}" expand --manifest-path "{{dir}}/app/typelisp.pkg" "{{dir}}/app/src/main.tl" --at 6:20 --message-format json > "{{dir}}/absolute.ndjson"
+sh cd "{{dir}}" && for f in relative absolute; do jq -c 'select(.kind == "macro-expansion")' $f.ndjson > $f.cmp; done && test -s relative.cmp && cmp relative.cmp absolute.cmp
+sh jq -e -s 'map(select(.kind == "macro-expansion"))[0] | .query.path == "src/main.tl" and .defined_in == "../producer/src/lib.tl" and .expansion == "(+ 21 21)" and .route == "native-tlci" and (.frames | map([.macro, .route])) == [["stdlib.core_macros/when","native-tlci"],["producer.src.lib/twice","native-tlci"]]' "{{dir}}/relative.ndjson" >/dev/null
+run expand --manifest-path missing.pkg
+exit 1

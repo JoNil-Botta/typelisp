@@ -2157,16 +2157,12 @@
         (opt-test-addr-of-bound (ir.compiler-ir-block-list-view own))
         (& own))]
     [hs (opt.opt-load-header-set-empty)]
-    [dead-kinds (opt.opt-load-kinds-empty)]
-    [load-kinds (opt.opt-load-kinds-empty)]
     [tables : opt.OptBlockExprTables (opt.opt-block-expr-tables-new)]
     (opt.optimize-block-hs-with-kinds
       profile-state
       pools
       type-segment-bases
       hs
-      dead-kinds
-      (& load-kinds)
       (__tl_make-array i64 0)
       (&mut tables)
       block)))

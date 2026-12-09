@@ -10229,33 +10229,6 @@
          (Function _) (RuntimeGlobal _) (StaticArray _))
       false]))
 
-(define (opt-copy-add-pack-word
-  [env : OptCopyEnv]
-  [group : i64]
-  [index : i64]
-  [value : ir.CompilerIrValue]) : OptCopyEnv
-  (if (and (opt-copy-safe-source? value) (not (opt-value-is-var? value group)))
-    (opt-copy-env-push env (OptCopyEntry.PackWord group index value))
-    env))
-
-(define (opt-copy-add-pack-words-from
-  [env : OptCopyEnv]
-  [group : i64]
-  [index : i64]
-  [words : (& ir.CompilerIrValueSeq)]) : OptCopyEnv
-  (if (>= index words.len)
-    env
-    (opt-copy-add-pack-words-from
-      (opt-copy-add-pack-word
-        env
-        group
-        index
-        (ir.compiler-ir-clone-value
-          (ir.compiler-ir-value-seq-borrow words index)))
-      group
-      (+ index 1)
-      words)))
-
 (define (opt-copy-mask-source?
   [value : (& value ir.CompilerIrValue)]
   [dst : i64]) : bool
@@ -10375,73 +10348,8 @@
     (owned_view.compiler-owned-reference-shared-view instr)
     -1))
 
-;; Rewrite the value-use operands of an instruction through the copy env.
-;; Vector and mask values are private aggregates: only var-to-var identities
-;; propagate into them, since scalar literals recorded by the general copy
-;; environment are not valid SIMD constants, and the boxed vector memory forms
-;; keep their scalar and address operands. The raw var id of `AddrOf` is no
-;; use; phi inputs belong to predecessor edges and are not block-local copies;
-;; VectorLoad, GatherLoad, VectorShuffle and TailMask keep every operand.
-(define (opt-copy-subst-instr
-  [rw : (&mut rw ir.CompilerIrInstrRewrite)]
-  [env : (& OptCopyEnv)]
-  [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
-  (let
-    [vector-only? : bool
-      (match (& instr)
-        [(or (VectorPrefix _) (VectorStore _) (PredicatedStore _)
-             (PredicatedLoad _))
-          true]
-        [_ false])]
-    (match (& instr)
-      [(or (VectorLoad _ _ _ _ _) (GatherLoad _) (VectorShuffle _)
-           (TailMask _ _ _ _) (Phi _ _ _))
-        instr]
-      [_
-        ;; An empty env substitutes nothing.
-        (when (= env.len 0) (return instr))
-        (ir.compiler-ir-instr-rewrite-begin! rw (& instr))
-        (for [index (iterator.range 0 rw.uses.len)]
-          (let
-            [use : ir.CompilerIrUse
-              (ir.compiler-ir-instr-rewrite-use-at rw index)]
-            [value : ir.CompilerIrValue (ir.compiler-ir-use-value (& use))]
-            (cond
-              [(opt-vector-role? use.role)
-                (ir.compiler-ir-instr-rewrite-use!
-                  rw
-                  index
-                  (opt-copy-resolve-mask env value))]
-              [(not vector-only?)
-                (ir.compiler-ir-instr-rewrite-use!
-                  rw
-                  index
-                  (opt-copy-resolve-value env value true))]
-              [else unit])))
-        (opt-normalize-narrow-instr-literal
-          (opt-copy-subst-word
-            env
-            (ir.compiler-ir-instr-rewrite-finish rw instr)))])))
-
 ;; Register-group words: a Word of a group whose packed words the env knows
 ;; becomes a Mov of that word.
-(define (opt-copy-subst-word
-  [env : (& OptCopyEnv)]
-  [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
-  (let
-    [word : ir.CompilerIrMaybeValue
-      (match (& instr)
-        [(Word _ (Var group) index _)
-          (opt-copy-pack-word-lookup env group index)]
-        [_ (No)])]
-    (match word
-      [(Some packed)
-        (match instr
-          [(Word dst _ _ ty)
-            (Mov dst (opt-copy-resolve-value env packed true) ty)]
-          [_ instr])]
-      [(No) instr])))
-
 (define (opt-copy-subst-word!
   [env : (& OptCopyEnv)]
   [instr : (&mut ir.CompilerIrInstr)]) : unit
@@ -10465,6 +10373,13 @@
           (Mov dst (opt-copy-resolve-value env found true) ty))]
       [(No) unit])))
 
+;; Rewrite the value-use operands of an instruction through the copy env.
+;; Vector and mask values are private aggregates: only var-to-var identities
+;; propagate into them, since scalar literals recorded by the general copy
+;; environment are not valid SIMD constants, and the boxed vector memory forms
+;; keep their scalar and address operands. The raw var id of `AddrOf` is no
+;; use; phi inputs belong to predecessor edges and are not block-local copies;
+;; VectorLoad, GatherLoad, VectorShuffle and TailMask keep every operand.
 (define (opt-copy-subst-instr!
   [rw : (&mut rw ir.CompilerIrInstrRewrite)]
   [env : (& OptCopyEnv)]
@@ -10513,6 +10428,13 @@
         (deref instr)
         (opt-normalize-narrow-instr-literal
           (replace! (deref instr) (Jump (ir.compiler-ir-label-none))))))))
+
+(define (opt-copy-subst-instr
+  [rw : (&mut rw ir.CompilerIrInstrRewrite)]
+  [env : (& OptCopyEnv)]
+  [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
+  (opt-copy-subst-instr! rw env (&mut instr))
+  instr)
 
 ;; Update the copy env after an instruction. A `Mov dst src` (with `src` already
 ;; substituted) records a copy when `src` is a safe, non-self source. Every other
@@ -10588,12 +10510,6 @@
         (match (opt-instr-def-var instr)
           [(Some dst) (opt-copy-invalidate-var! env dst)]
           [(None) unit]))]))
-
-(define (opt-copy-update-env
-  [env : OptCopyEnv]
-  [instr : (& instr ir.CompilerIrInstr)]) : OptCopyEnv
-  (opt-copy-update-env! (&mut env) instr)
-  env)
 
 (define (opt-copy-instr!
   [rw : (&mut rw ir.CompilerIrInstrRewrite)]
@@ -54373,11 +54289,9 @@
                   [(Some earlier)
                     (match (& (deref instr))
                       [(Gep _ _ _ _)
-                        (set!
-                          (deref addrs)
-                          (opt-copy-env-push
-                            (replace! (deref addrs) (opt-copy-env-empty))
-                            (OptCopyEntry.Copy dst earlier)))]
+                        (opt-copy-env-push!
+                          addrs
+                          (OptCopyEntry.Copy dst earlier))]
                       [_
                         (set!
                           replacement
@@ -54732,13 +54646,10 @@
                     (opt-gvn-stable-var? load.sources dst)
                     (opt-gvn-value-stable? load.sources src)
                     (not (opt-value-is-var? src dst)))
-                  (set!
-                    (deref env)
-                    (opt-copy-env-push
-                      (replace! (deref env) (opt-copy-env-empty))
-                      (OptCopyEntry.Copy
-                        dst
-                        (opt-licm-guard-copy-resolve-ref env src)))))]
+                  (let
+                    [resolved : ir.CompilerIrValue
+                      (opt-licm-guard-copy-resolve-ref (& (deref env)) src)]
+                    (opt-copy-env-push! env (OptCopyEntry.Copy dst resolved))))]
               [_ unit]))))
       (when
         (opt-inline-instr-call? (ir.compiler-ir-instr-seq-borrow instrs at))
@@ -62947,11 +62858,11 @@
 
 (define (optimize-block-hs-full
   [options : OptBlockRewriteOptions]
-  [profile-state : (& profile_state.CompilerProfileMetrics)]
   [hs : (& OptLoadHeaderSet)]
-  [dead-kinds : OptLoadPtrKinds]
-  [load-kinds : (& OptLoadPtrKinds)]
-  [load-facts : OptAliasFacts]
+  [block-generation : i64]
+  [entry-label : i64]
+  [seed-facts : (&mut OptAliasFacts)]
+  [load-state : (&mut OptLoadCseState)]
   [tables : (&mut tables OptBlockExprTables)]
   [block : (& ir.CompilerIrBlock)]) : ir.CompilerIrBlock
   (match block
@@ -62980,117 +62891,15 @@
             (opt-block-store-count (& work)))]
         (when
           (>= store-capacity 2)
+          (if load-state.kinds.dense?
+            (begin
+              (set! load-state.kinds.generation block-generation)
+              (set! load-state.kinds.len 0)
+              (set! load-state.kinds.cap opt-load-cse-kinds-cap-floor))
+            (set! load-state.kinds (opt-load-kinds-empty)))
           (opt-dead-store-instr-seq-known-with-kinds!
             (& opt-function-addr-taken.marks)
-            profile-state
-            options.type-segment-bases
-            hs
-            store-capacity
-            (&mut dead-kinds)
-            (&mut work)))
-        (if (opt-block-load-cse-may-fire? options.mask (& work))
-          (let
-            [load-state : OptLoadCseState
-              (opt-load-cse-empty-state-for-size-with-kinds
-                (owned_view.compiler-owned-reference-shared-view profile-state)
-                (ir.compiler-ir-instr-seq-count (& work))
-                load-kinds
-                load-facts)]
-            (opt-load-copy-rewrite!
-              options.type-segment-bases
-              hs
-              true
-              (&mut load-state)
-              (&mut tables.words)
-              (&mut work)))
-          (opt-copy-slice-word-rewrite!
-            options.type-segment-bases
-            hs
-            (&mut tables.words)
-            (&mut work)))
-        (when
-          (opt-block-bounds-may-fire? options.mask)
-          (opt-bounds-instr-seq-rewrite! options.type-segment-bases (&mut work)))
-        (Block label work))]))
-
-(define (optimize-block-entry-facts
-  [block : (& block ir.CompilerIrBlock)]
-  [entry-label : i64]
-  [seed-facts : (&mut OptAliasFacts)]) : OptAliasFacts
-  (match block
-    [(Block label _)
-      (if (= label entry-label)
-        (replace! (deref seed-facts) (opt-alias-empty))
-        (opt-alias-empty))]))
-
-(define (optimize-block-hs-with-kinds
-  [profile-state : profile_state.CompilerProfileMetrics]
-  [_pools : ast.AstNodePoolContext]
-  [type-segment-bases : i64]
-  [hs : (& hs OptLoadHeaderSet)]
-  [dead-kinds : OptLoadPtrKinds]
-  [load-kinds : (& OptLoadPtrKinds)]
-  [scan-work : (__tl_dyn-array i64)]
-  [tables : (&mut tables OptBlockExprTables)]
-  [block : ir.CompilerIrBlock]) : ir.CompilerIrBlock
-  (let
-    [mask
-      (opt-block-scan-mask
-        (&mut scan-work)
-        (&mut (ir.compiler-ir-id-list-new))
-        (& block))]
-    (if (= mask 0)
-      block
-      (optimize-block-hs-full
-        (OptBlockRewriteOptions type-segment-bases mask)
-        (& profile-state)
-        hs
-        dead-kinds
-        load-kinds
-        (opt-alias-empty)
-        tables
-        (& block)))))
-
-;; The blocks of a pass share ONE dense workspace, so the walker takes the
-;; workspace and the generation its first block should use instead of
-;; allocating either. Block `i` of a walk that starts at `base` consumes the
-;; generation pair `(base + 2i, base + 2i + 1)`; `base` starts at 1 because a
-;; freshly allocated stamp array reads as generation 0.
-(define (opt-load-kinds-dense-block-generation [base : i64] [index : i64]) : i64
-  (+ base (* index 2)))
-
-(define (optimize-block-hs-dense-full
-  [options : OptBlockRewriteOptions]
-  [profile-state : (& profile_state.CompilerProfileMetrics)]
-  [hs : (& OptLoadHeaderSet)]
-  [block-generation : i64]
-  [entry-label : i64]
-  [seed-facts : (&mut OptAliasFacts)]
-  [load-state : (&mut OptLoadCseState)]
-  [tables : (&mut tables OptBlockExprTables)]
-  [block : (& ir.CompilerIrBlock)]) : ir.CompilerIrBlock
-  (match block
-    [(Block label instrs)
-      (let
-        [work : ir.CompilerIrInstrSeq
-          (ir.CompilerIrInstrSeq (opt-copy-instr-slots instrs) instrs.len)]
-        [store-capacity : i64
-          (if (opt-block-fold-cse-may-fire? options.mask)
-            (opt-fold-strength-cse-rewrite!
-              options.type-segment-bases
-              (&mut tables.exprs)
-              (&mut tables.fold)
-              (&mut tables.strength)
-              (&mut work))
-            (opt-block-store-count (& work)))]
-        (when
-          (>= store-capacity 2)
-          (set! load-state.kinds.generation block-generation)
-          (set! load-state.kinds.len 0)
-          (set! load-state.kinds.cap opt-load-cse-kinds-cap-floor)
-          (opt-dead-store-instr-seq-known-with-kinds!
-            (& opt-function-addr-taken.marks)
-            profile-state
+            (& load-state.profile-state)
             options.type-segment-bases
             hs
             store-capacity
@@ -63099,18 +62908,25 @@
         (if (opt-block-load-cse-may-fire? options.mask (& work))
           (let
             [instr-count : i64 (ir.compiler-ir-instr-seq-count (& work))]
-            (set! load-state.kinds.generation (+ block-generation 1))
-            (set! load-state.kinds.len 0)
-            (set!
-              load-state.kinds.cap
-              (opt-load-cse-kinds-cap-for-size instr-count))
+            (if load-state.kinds.dense?
+              (begin
+                (set! load-state.kinds.generation (+ block-generation 1))
+                (set! load-state.kinds.len 0)
+                (set!
+                  load-state.kinds.cap
+                  (opt-load-cse-kinds-cap-for-size instr-count)))
+              (set!
+                load-state.kinds
+                (opt-load-kinds-empty-with-cap
+                  (& load-state.profile-state)
+                  (opt-load-cse-kinds-cap-for-size instr-count))))
             (set!
               load-state.table-cap
               (opt-load-cse-table-cap-for-size instr-count))
             (set! load-state.epoch 0)
             (opt-load-table-clear! (&mut load-state.table))
             (opt-load-global-bases-clear! (&mut load-state.bases))
-            (if (= label entry-label)
+            (if (and (>= entry-label 0) (= label entry-label))
               (set!
                 load-state.facts
                 (replace! (deref seed-facts) (opt-alias-empty)))
@@ -63133,6 +62949,48 @@
           (opt-block-bounds-may-fire? options.mask)
           (opt-bounds-instr-seq-rewrite! options.type-segment-bases (&mut work)))
         (Block label work))]))
+
+(define (optimize-block-hs-with-kinds
+  [profile-state : profile_state.CompilerProfileMetrics]
+  [_pools : ast.AstNodePoolContext]
+  [type-segment-bases : i64]
+  [hs : (& hs OptLoadHeaderSet)]
+  [scan-work : (__tl_dyn-array i64)]
+  [tables : (&mut tables OptBlockExprTables)]
+  [block : ir.CompilerIrBlock]) : ir.CompilerIrBlock
+  (let
+    [mask
+      (opt-block-scan-mask
+        (&mut scan-work)
+        (&mut (ir.compiler-ir-id-list-new))
+        (& block))]
+    (if (= mask 0)
+      block
+      (let
+        [seed-facts : OptAliasFacts (opt-alias-empty)]
+        [load-state : OptLoadCseState
+          (opt-load-cse-state-with-caps-and-facts
+            profile-state
+            opt-load-cse-table-cap-floor
+            opt-load-cse-kinds-cap-floor
+            (opt-alias-empty))]
+        (optimize-block-hs-full
+          (OptBlockRewriteOptions type-segment-bases mask)
+          hs
+          0
+          (- 0 1)
+          (&mut seed-facts)
+          (&mut load-state)
+          tables
+          (& block))))))
+
+;; The blocks of a pass share ONE dense workspace, so the walker takes the
+;; workspace and the generation its first block should use instead of
+;; allocating either. Block `i` of a walk that starts at `base` consumes the
+;; generation pair `(base + 2i, base + 2i + 1)`; `base` starts at 1 because a
+;; freshly allocated stamp array reads as generation 0.
+(define (opt-load-kinds-dense-block-generation [base : i64] [index : i64]) : i64
+  (+ base (* index 2)))
 
 (define (optimize-block-seq-hs-dense-from
   [settings : (OptBlockWalkSettings profile headers)]
@@ -63169,9 +63027,8 @@
             (let
               [block-generation : i64
                 (opt-load-kinds-dense-block-generation generation index)]
-              (optimize-block-hs-dense-full
+              (optimize-block-hs-full
                 (OptBlockRewriteOptions settings.type-segment-bases mask)
-                settings.profile-state
                 settings.hs
                 block-generation
                 settings.entry-label
@@ -139971,10 +139828,6 @@
     (set! out.cap cap)
     out))
 
-(define (opt-load-kinds-set-cap [kinds : OptLoadPtrKinds] [cap : i64]) : OptLoadPtrKinds
-  (set! kinds.cap cap)
-  kinds)
-
 (define (opt-load-kinds-clone
   [_profile-state : (& profile_state.CompilerProfileMetrics)]
   [kinds : (& OptLoadPtrKinds)]) : OptLoadPtrKinds
@@ -144613,24 +144466,6 @@
     state.epoch
     (opt-load-global-bases-clone-ref (& state.bases))
     (owned_view.compiler-owned-reference-shared-view (& state.profile-state))))
-
-(define (opt-load-cse-empty-state-for-size-with-kinds
-  [profile-state : profile_state.CompilerProfileMetrics]
-  [instr-count : i64]
-  [kinds : (& OptLoadPtrKinds)]
-  [facts : OptAliasFacts]) : OptLoadCseState
-  (let
-    [table-cap : i64 (opt-load-cse-table-cap-for-size instr-count)]
-    (OptLoadCseState
-      facts
-      (opt-load-table-empty)
-      (opt-load-kinds-set-cap
-        (owned_view.compiler-owned-reference-shared-view kinds)
-        (opt-load-cse-kinds-cap-for-size instr-count))
-      table-cap
-      0
-      (opt-load-global-bases-empty)
-      profile-state)))
 
 (cfg
   test

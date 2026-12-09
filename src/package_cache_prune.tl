@@ -167,8 +167,8 @@
               "write prune record: "
               (io.error-message error)))])]
     [written : io.ResultIoUnit
-      (match (io.file-write handle (byte_buf.str-as-bytes (& text)))
-        [(OkIoUnit) (io.file-flush handle)]
+      (match (io.file-write (& handle) (byte_buf.str-as-bytes (& text)))
+        [(OkIoUnit) (io.file-flush (& handle))]
         [(ErrIoUnit error) (ErrIoUnit error)])]
     [closed : io.ResultIoUnit (io.file-close handle)]
     (for [result (array written closed)]

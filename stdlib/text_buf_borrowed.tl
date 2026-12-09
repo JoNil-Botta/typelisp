@@ -22,12 +22,12 @@
 ;; lint-allow: unused-import
 ;; lint-allow: unused-import
 (import stdlib.arena)
+(import stdlib.checked_size)
 (import stdlib.string)
 
 ;; lint-allow: unused-import
 (import stdlib.io)
 (import stdlib.text_buf)
-(import stdlib.text_buf_family)
 (cfg test (import stdlib.test))
 
 ;: Emit the complete borrowed TextBuf family.
@@ -129,22 +129,7 @@
             _old-tail-borrowed?)
           (let
             [next-prefix : text_buf.TextBufChunkList
-              (match prefix
-                [(text_buf.TextBufChunkDense store visible-count)
-                  (text_buf.TextBufChunkDense
-                    (text_buf_family.text-buf-owned-store-commit!
-                      store
-                      visible-count
-                      old-tail-text
-                      text_buf.text-buf-store-capacity
-                      text_buf.text-buf-store-commit-slow)
-                    (+ visible-count 1))]
-                [(text_buf.TextBufChunkInline prefix-chunk)
-                  (text_buf.chunk-cons
-                    old-tail-text
-                    (text_buf.TextBufChunkInline prefix-chunk))]
-                [(text_buf.TextBufChunkNil)
-                  (text_buf.chunk-cons old-tail-text (text_buf.TextBufChunkNil))])]
+              (text_buf.chunk-cons old-tail-text prefix)]
             (TextBufBorrowedChunkDense
               anchor
               next-prefix
@@ -222,24 +207,7 @@
                   true)
                 (let
                   [next-prefix : text_buf.TextBufChunkList
-                    (match prefix
-                      [(text_buf.TextBufChunkDense store visible-count)
-                        (text_buf.TextBufChunkDense
-                          (text_buf_family.text-buf-owned-store-commit!
-                            store
-                            visible-count
-                            old-tail
-                            text_buf.text-buf-store-capacity
-                            text_buf.text-buf-store-commit-slow)
-                          (+ visible-count 1))]
-                      [(text_buf.TextBufChunkInline prefix-chunk)
-                        (text_buf.chunk-cons
-                          old-tail
-                          (text_buf.TextBufChunkInline prefix-chunk))]
-                      [(text_buf.TextBufChunkNil)
-                        (text_buf.chunk-cons
-                          old-tail
-                          (text_buf.TextBufChunkNil))])]
+                    (text_buf.chunk-cons old-tail prefix)]
                   (TextBufBorrowedChunkDense
                     anchor
                     next-prefix
@@ -260,14 +228,20 @@
         [len : i64]) : (TextBufBorrowed text)
         (match buf
           [(TextBufBorrowed chunks total-len)
-            (TextBufBorrowed
-              (unsafe
-                (stdlib.text_buf_borrowed.append-slice-chunks
-                  chunks
-                  text
-                  start
-                  len))
-              (+ total-len len))])))
+            (let
+              [next-len : i64 (+ total-len len)]
+              ;; Non-negative lengths: an overflow wraps negative before any
+              ;; chunk is committed to the shared store.
+              (if (< next-len 0)
+                (stdlib.checked_size.overflow)
+                (TextBufBorrowed
+                  (unsafe
+                    (stdlib.text_buf_borrowed.append-slice-chunks
+                      chunks
+                      text
+                      start
+                      len))
+                  next-len)))])))
     (define (append-slice
       [buf : (TextBufBorrowed text)]
       [text : (& text str)]
@@ -305,12 +279,16 @@
           buf)
         (match buf
           [(TextBufBorrowed chunks len)
-            (TextBufBorrowed
-              (stdlib.text_buf_borrowed.text-buf-borrowed-append-tail
-                chunks
-                (text_buf.char-string c)
-                false)
-              (+ len 1))])))
+            (let
+              [next-len : i64 (+ len 1)]
+              (if (< next-len 0)
+                (stdlib.checked_size.overflow)
+                (TextBufBorrowed
+                  (stdlib.text_buf_borrowed.text-buf-borrowed-append-tail
+                    chunks
+                    (text_buf.char-string c)
+                    false)
+                  next-len)))])))
     (define (append-owned [buf : (TextBufBorrowed text)] [chunk : String]) : (TextBufBorrowed
         text)
       (let
@@ -318,6 +296,12 @@
         (match buf
           [(TextBufBorrowed chunks len)
             (let
+              [next-len : i64 (+ len chunk-len)]
+              ;; Check the sum before the shared store is written.
+              [_
+                (if (< next-len 0)
+                  (stdlib.checked_size.overflow)
+                  unit)]
               [next-chunks : (TextBufBorrowedChunkList text)
                 (match chunks
                   [(TextBufBorrowedChunkNil anchor)
@@ -342,31 +326,14 @@
                       _old-tail-borrowed?)
                     (let
                       [next-prefix : text_buf.TextBufChunkList
-                        (match prefix
-                          [(text_buf.TextBufChunkDense store visible-count)
-                            (text_buf.TextBufChunkDense
-                              (text_buf_family.text-buf-owned-store-commit!
-                                store
-                                visible-count
-                                old-tail
-                                text_buf.text-buf-store-capacity
-                                text_buf.text-buf-store-commit-slow)
-                              (+ visible-count 1))]
-                          [(text_buf.TextBufChunkInline prefix-chunk)
-                            (text_buf.chunk-cons
-                              old-tail
-                              (text_buf.TextBufChunkInline prefix-chunk))]
-                          [(text_buf.TextBufChunkNil)
-                            (text_buf.chunk-cons
-                              old-tail
-                              (text_buf.TextBufChunkNil))])]
+                        (text_buf.chunk-cons old-tail prefix)]
                       (TextBufBorrowedChunkDense
                         anchor
                         next-prefix
                         (+ prefix-count 1)
                         chunk
                         false))])]
-              (TextBufBorrowed next-chunks (+ len chunk-len)))])))
+              (TextBufBorrowed next-chunks next-len))])))
     (define (append-copy [buf : (TextBufBorrowed text)] [chunk : (& chunk str)]) : (TextBufBorrowed
         text)
       (append-owned buf (string.substring chunk 0 (string-length chunk))))
@@ -406,6 +373,12 @@
           (match right
             [(TextBufBorrowed right-chunks right-len)
               (let
+                [next-len : i64 (+ left-len right-len)]
+                ;; Check the sum before the shared store is written.
+                [_
+                  (if (< next-len 0)
+                    (stdlib.checked_size.overflow)
+                    unit)]
                 [next-chunks : (TextBufBorrowedChunkList text)
                   (match right-chunks
                     [(TextBufBorrowedChunkNil _) left-chunks]
@@ -425,7 +398,7 @@
                         right-prefix
                         right-tail
                         right-borrowed?)])]
-                (TextBufBorrowed next-chunks (+ left-len right-len)))])]))
+                (TextBufBorrowed next-chunks next-len))])]))
     (define (chunk-string [chunk : (TextBufBorrowedChunk text)]) : String
       (match chunk
         [(TextBufBorrowedChunkBorrowed text)

@@ -1612,6 +1612,10 @@
       (be_state.compiler-backend-function-state-bool?
         function-state
         be_state.compiler-backend-function-bool-emit-assignment-index-active)]
+    [old-assignment-address : i64
+      (be_state.compiler-backend-function-state-i64
+        function-state
+        be_state.compiler-backend-function-i64-emit-assignment-address)]
     [acc : String ""]
     [bare-acc : String ""]
     [index : i64 0]
@@ -1620,10 +1624,15 @@
       be_state.compiler-backend-function-string-shrinkwrap-bare-label
       (be_state.compiler-backend-string-shared-view bare-prefix))
     (if incoming?
-      (be_state.compiler-backend-function-state-set-bool!
-        function-state
-        be_state.compiler-backend-function-bool-emit-assignment-index-active
-        false)
+      (begin
+        (be_state.compiler-backend-function-state-set-bool!
+          function-state
+          be_state.compiler-backend-function-bool-emit-assignment-index-active
+          false)
+        (be_state.compiler-backend-function-state-set-i64!
+          function-state
+          be_state.compiler-backend-function-i64-emit-assignment-address
+          0))
       unit)
     (while (and ready (< index prefix-count))
       (match (compiler_ir_types.compiler-ir-block-seq-borrow seq index)
@@ -1754,6 +1763,10 @@
       function-state
       be_state.compiler-backend-function-bool-emit-assignment-index-active
       old-assignment-index-active)
+    (be_state.compiler-backend-function-state-set-i64!
+      function-state
+      be_state.compiler-backend-function-i64-emit-assignment-address
+      old-assignment-address)
     (if ready
       (tuple acc bare-acc)
       (tuple "" ""))))
@@ -3138,23 +3151,67 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [vars : i64]
   [backend-state : be_state.CompilerBackendState]) : String
-  (str_cat.str-cat
-    (compiler-backend-emit-restore-callee-regs assignments vars backend-state)
-    "    leave\n    ret\n"))
+  (let
+    [fs : be_state.CompilerBackendFunctionState
+      (be_state.compiler-backend-state-function-state backend-state)]
+    (if (be_state.compiler-backend-function-state-bool?
+      fs
+      be_state.compiler-backend-function-bool-direct-rsp-active)
+      (let
+        [sub-s : i64
+          (be_state.compiler-backend-function-state-i64
+            fs
+            be_state.compiler-backend-function-i64-direct-rsp-sub-s)]
+        (if (= sub-s 0)
+          "    ret\n"
+          (str_cat.str-cat
+            "    addq $"
+            (string.int->string sub-s)
+            ", %rsp\n    ret\n")))
+      (str_cat.str-cat
+        (compiler-backend-emit-restore-callee-regs
+          assignments
+          vars
+          backend-state)
+        "    leave\n    ret\n"))))
 
 (define (compiler-backend-tail-jump-tail
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [vars : i64]
   [target : String]
   [backend-state : be_state.CompilerBackendState]) : String
-  (str_cat.str-cat
-    (compiler-backend-vzeroupper-for
-      backend-state
-      be_state.compiler-backend-function-bool-vzeroupper-calls)
-    (compiler-backend-emit-restore-callee-regs assignments vars backend-state)
-    "    leave\n    jmp "
-    target
-    "\n"))
+  (let
+    [fs : be_state.CompilerBackendFunctionState
+      (be_state.compiler-backend-state-function-state backend-state)]
+    (if (be_state.compiler-backend-function-state-bool?
+      fs
+      be_state.compiler-backend-function-bool-direct-rsp-active)
+      (let
+        [sub-s : i64
+          (be_state.compiler-backend-function-state-i64
+            fs
+            be_state.compiler-backend-function-i64-direct-rsp-sub-s)]
+        (str_cat.str-cat
+          (compiler-backend-vzeroupper-for
+            backend-state
+            be_state.compiler-backend-function-bool-vzeroupper-calls)
+          (if (= sub-s 0)
+            ""
+            (str_cat.str-cat "    addq $" (string.int->string sub-s) ", %rsp\n"))
+          "    jmp "
+          target
+          "\n"))
+      (str_cat.str-cat
+        (compiler-backend-vzeroupper-for
+          backend-state
+          be_state.compiler-backend-function-bool-vzeroupper-calls)
+        (compiler-backend-emit-restore-callee-regs
+          assignments
+          vars
+          backend-state)
+        "    leave\n    jmp "
+        target
+        "\n"))))
 
 ;; Integer register moves and imm32 moves are typed machine records (#7055):
 ;; both routes build `compiler_machine_x64` records, which spell and encode
@@ -4345,6 +4402,49 @@
               (compiler-backend-abort-operand-move (& src-first) first)
               (compiler-backend-abort-operand-move (& scratch) second)))]))))
 
+(define (compiler-backend-direct-rsp-bump-push
+  [save : String]
+  [backend-state : be_state.CompilerBackendState]) : String
+  (let
+    [n : i64 (string.string-length (& save))]
+    (if (and
+      (> n 17)
+      (string.is-string-prefix-at (& save) "    pushq " 0)
+      (string.is-string-prefix-at (& save) "(%rsp)\n" (- n 7)))
+      (let
+        [end : i64 (- n 7)]
+        [pos : i64 10]
+        [neg? : bool (= (string.string-ref (& save) pos) '-')]
+        [val : i64 0]
+        [digits : i64 0]
+        [ok : bool true]
+        (when neg? (+= pos 1))
+        (while (and ok (< pos end))
+          (let
+            [c : i64 (cast (string.string-ref (& save) pos) : i64)]
+            (if (and (>= c 48) (<= c 57))
+              (begin
+                (set! val (+ (* val 10) (- c 48)))
+                (+= digits 1))
+              (set! ok false)))
+          (+= pos 1))
+        (if (and ok (> digits 0))
+          (let
+            [k : i64
+              (if neg?
+                (- 0 val)
+                val)]
+            (str_cat.str-cat
+              "    pushq "
+              (string.int->string (+ k 8))
+              "(%rsp)\n"))
+          (begin
+            (be_state.compiler-backend-direct-rsp-taint! backend-state)
+            save)))
+      (begin
+        (be_state.compiler-backend-direct-rsp-taint! backend-state)
+        save))))
+
 ;; SAVE-SECOND runs before SAVE-FIRST. Keep the original stack depth for
 ;; any memory operand in SAVE-FIRST. A bare register push has no such
 ;; dependency (the operand emitters never use %rsp as a value register).
@@ -4353,19 +4453,39 @@
   [save-first : String]
   [backend-state : be_state.CompilerBackendState]) : String
   (let
+    [fs : be_state.CompilerBackendFunctionState
+      (be_state.compiler-backend-state-function-state backend-state)]
+    [direct-rsp? : bool
+      (be_state.compiler-backend-function-state-bool?
+        fs
+        be_state.compiler-backend-function-bool-direct-rsp-active)]
     [first : String (compiler-backend-abort-arg-reg backend-state 1)]
     [second : String (compiler-backend-abort-arg-reg backend-state 2)]
+    [coff? : bool
+      (be_state.compiler-backend-target-coff?
+        (be_state.compiler-backend-function-state-abort-target fs))]
     [win64 : String
-      (if (be_state.compiler-backend-target-coff?
-        (be_state.compiler-backend-function-state-abort-target
-          (be_state.compiler-backend-state-function-state backend-state)))
-        (compiler-backend-abort-win64-stage-two
-          (& save-second)
-          (& save-first)
-          (& first)
-          (& second))
+      (if coff?
+        (if (and
+          direct-rsp?
+          (or
+            (be_operand.compiler-backend-string-contains? (& save-first) "%rsp")
+            (be_operand.compiler-backend-string-contains?
+              (& save-second)
+              "%rsp")))
+          (begin
+            (be_state.compiler-backend-direct-rsp-taint! backend-state)
+            "")
+          (compiler-backend-abort-win64-stage-two
+            (& save-second)
+            (& save-first)
+            (& first)
+            (& second)))
         "")]
     (when (not (string.eq win64 "")) (return win64))
+    (when
+      (and direct-rsp? coff?)
+      (be_state.compiler-backend-direct-rsp-taint! backend-state))
     (let
       [keep-first? : bool
         (not (compiler-backend-abort-pushes-register? (& save-first) (& first)))]
@@ -4376,14 +4496,30 @@
           (and
             keep-first?
             (not (string.is-string-prefix-at (& save-first) "    pushq %" 0))))]
+      [emitted-first : String
+        (if (and
+          direct-rsp?
+          keep-second?
+          keep-first?
+          (be_operand.compiler-backend-string-contains? (& save-first) "(%rsp)"))
+          (compiler-backend-direct-rsp-bump-push save-first backend-state)
+          save-first)]
+      [stage-marker : String
+        (if (and
+          direct-rsp?
+          (be_state.compiler-backend-function-state-bool?
+            fs
+            be_state.compiler-backend-function-bool-direct-rsp-red-zone))
+          "    # tl_abort_operand_stage rz\n"
+          "    # tl_abort_operand_stage\n")]
       (str_cat.str-cat
         (if keep-second?
           save-second
           "")
         (if keep-first?
-          save-first
+          emitted-first
           "")
-        "    # tl_abort_operand_stage\n"
+        stage-marker
         (if keep-first?
           (str_cat.str-cat "    popq " first "\n")
           "")
@@ -4398,6 +4534,9 @@
   [save-first : String]
   [call-space : i64]
   [backend-state : be_state.CompilerBackendState]) : String
+  (be_state.compiler-backend-direct-rsp-taint-if-nonzero!
+    backend-state
+    call-space)
   (let
     [label : String
       (compiler-backend-abort-site-next-label backend-state suffix)]
@@ -4422,6 +4561,9 @@
   [unsigned-count? : bool]
   [call-space : i64]
   [backend-state : be_state.CompilerBackendState]) : String
+  (be_state.compiler-backend-direct-rsp-taint-if-nonzero!
+    backend-state
+    call-space)
   (let
     [label : String
       (compiler-backend-abort-site-next-label backend-state suffix)]
@@ -16213,17 +16355,21 @@
         program-index.backend-state)
       ok-symbol
       ":\n")
-    (str_cat.str-cat
-      (be_operand.compiler-backend-emit-call-space-sub call-space)
-      "    call "
-      (be_operand.compiler-backend-call-symbol-index
-        cbi.compiler-builtin-id-tl-oob-abort
-        plan
-        program-index)
-      "\n"
-      (be_operand.compiler-backend-emit-call-space-add call-space)
-      ok-symbol
-      ":\n")))
+    (begin
+      (be_state.compiler-backend-direct-rsp-taint-if-nonzero!
+        program-index.backend-state
+        call-space)
+      (str_cat.str-cat
+        (be_operand.compiler-backend-emit-call-space-sub call-space)
+        "    call "
+        (be_operand.compiler-backend-call-symbol-index
+          cbi.compiler-builtin-id-tl-oob-abort
+          plan
+          program-index)
+        "\n"
+        (be_operand.compiler-backend-emit-call-space-add call-space)
+        ok-symbol
+        ":\n"))))
 
 (define (compiler-backend-bounds-check-asm
   [index-asm : String]

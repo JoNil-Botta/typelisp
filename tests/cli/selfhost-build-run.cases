@@ -786,6 +786,14 @@ exec "{{dir}}/root/target/dev/gc_root{{exe}}"
 exit 47
 stdout empty
 stderr empty
+# The dependency's root target/ is the compiler's own build tree, which a
+# concurrent build rewrites (#10915); the checkout audit never walks it.
+sh mkdir -p "{{dir}}/target-outside" && cc_dir_link "{{entry}}/target/outside-link" "{{dir}}/target-outside"
+step selfhost-cli-package-graph-github-cache-derived-target-unaudited
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
+stderr empty
+stdout contains Fresh {{native-dir}}/root/target/dev/gc_root{{exe}}
+sh cc_dir_unlink "{{entry}}/target/outside-link"
 
 # typelisp.lock: --locked needs an entry, the first build writes it, an
 # equivalent build keeps it byte- and mtime-identical, --locked replays it

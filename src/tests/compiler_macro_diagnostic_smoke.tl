@@ -278,11 +278,6 @@
         (string.copy (& dir))
         "native_entry.tl")]
     [roots : svec.Vec (svec.new)]
-    [native-roots : svec.Vec
-      (let
-        [items : svec.Vec (svec.new)]
-        (svec.push-ref! (&mut items) "stdlib")
-        items)]
     (load.compiler-load-test-mkdir (& dir))
     (macro-diagnostic-write-text
       provider
@@ -360,11 +355,11 @@
           (let
             [native-ok
               : bool
-              ;; The repo's stdlib, named as a root: the cwd `stdlib/` is
-              ;; no longer a lookup ahead of the embedded stdlib (#10843).
+              ;; No root: the embedded stdlib, ahead of the cwd `stdlib/`
+              ;; (#10843), with the core-macro prelude it needs (#11171).
               (macro-diagnostic-loaded-shape?
                 native-entry
-                native-roots
+                roots
                 native-entry
                 3
                 44

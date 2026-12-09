@@ -860,6 +860,22 @@
     [(IoSystemCode code _) (or (= code 32) (= code 33))]
     [_ false]))
 
+;; A release file deleted while another handle still holds it is
+;; delete-pending; Windows probes it as access denied (5).
+(cfg
+  windows
+  (define (package-lock-release-delete-pending? [error : (& io.IoError)])
+    (:cold) : bool
+    (match error
+      [(IoSystemCode code _) (= code 5)]
+      [_ false])))
+
+(cfg
+  (not windows)
+  (define (package-lock-release-delete-pending? [_error : (& io.IoError)])
+    (:cold) : bool
+    false))
+
 (define (package-lock-transaction-wait-release [path : (& str)])
   (:cold) : ResultPackageLockString
   (let
@@ -869,7 +885,9 @@
     (while (and (not done) (< attempt 6000))
       (match (io.try-file-exists? path)
         [(ErrIoBool error)
-          (set! error-message (io.error-message error))
+          (when
+            (not (package-lock-release-delete-pending? (& error)))
+            (set! error-message (io.error-message error)))
           (set! done true)]
         [(OkIoBool exists)
           (if exists

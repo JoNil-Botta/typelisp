@@ -1,0 +1,57 @@
+name: Stdlib Proof Ledger Freshness
+
+# PR CI runs the stdlib-proof-ledger gate only when a change selects it, so it
+# never runs on the squash-merge result, and a merge can land proof-ledger
+# rows that are stale on main (cross-module closure rows). This workflow runs
+# that gate (scripts/check-stdlib-proof-ledger-main.sh) on every main commit,
+# so a merge that leaves the committed proof ledger stale fails on main, not on
+# a later unrelated PR. It bootstraps on its own and shares nothing with the
+# self-compile reference, so it never waits for or delays a measurement.
+on:
+  push:
+    branches: [main]
+  # Dry run of the same command when the workflow or its script changes.
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/stdlib-proof-ledger-main.yml'
+      - 'scripts/check-stdlib-proof-ledger-main.sh'
+
+permissions:
+  contents: read
+
+# One running and at most one pending run per ref: a newer push replaces a
+# pending run for an older commit. Ledger staleness is a property of the tree,
+# so the newest main commit's run covers every commit it replaced.
+concurrency:
+  group: stdlib-proof-ledger-main-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ledger-freshness:
+    name: Stdlib proof ledger freshness
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable Linux kernel memory limits
+        shell: bash
+        run: |
+          bounded_uid=$(id -u)
+          sudo systemctl start "user@${bounded_uid}.service"
+          export XDG_RUNTIME_DIR="/run/user/${bounded_uid}"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
+          printf 'XDG_RUNTIME_DIR=%s\nDBUS_SESSION_BUS_ADDRESS=%s\n' \
+            "$XDG_RUNTIME_DIR" "$DBUS_SESSION_BUS_ADDRESS" >> "$GITHUB_ENV"
+          . scripts/lib-linux-memory-limit.sh
+          linux_memory_limit_systemd_available || {
+            echo 'Kernel-enforced, swap-disabled backend memory limits are unavailable' >&2
+            exit 1
+          }
+
+      - name: Verify the committed stdlib proof ledger
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }} # Authenticates the stage0 release lookup.
+        run: scripts/check-stdlib-proof-ledger-main.sh

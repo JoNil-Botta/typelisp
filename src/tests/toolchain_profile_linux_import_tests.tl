@@ -542,10 +542,7 @@
                 (same-identity? again.sha256 identity.sha256)
                 "codec profile identity matches the import fingerprint")]
             [_ (test.assert-true false "profile identity failed")])
-          (match (reader.decode
-            bytes
-            (binary.ProfileDocument)
-            (& limits.wire))
+          (match (reader.decode bytes (binary.ProfileDocument) (& limits.wire))
             [(reader.Decoded decoded-tree)
               (match (profile_schema.decode (ann decoded-tree : wire.Value))
                 [(profile_schema.Ok decoded)

@@ -34,6 +34,7 @@
 (import compiler_ir_types as ir)
 (import compiler_load as load)
 (import package_dep_core)
+(import package_policy_core as pkg_policy)
 (import compiler_runtime_bindings as runtime_bindings)
 (import stdlib.byte_buf)
 (import stdlib.json)
@@ -3221,7 +3222,7 @@
   [args : process.ProcessStringList]
   [paths : (& paths cli_option.CompilerInvocationPaths)]) : process.ProcessStringList
   (let
-    [values : (Array String 16)
+    [values : (Array String 17)
       (array
         (string.copy (& paths.cwd))
         (string.copy (& paths.stdlib-fallback))
@@ -3246,7 +3247,8 @@
         (string.copy (& paths.origins.image-path))
         (string.copy (& paths.origins.program))
         (string.copy (& paths.native-tools.git))
-        (string.copy (& paths.embedded-stdlib-source-manifest)))]
+        (string.copy (& paths.embedded-stdlib-source-manifest))
+        (pkg_policy.package-policy-name (& paths.package-policy)))]
     [out : process.ProcessStringList
       (source-tool-args-append args "--worker-invocation")]
     (for [index (iterator.range 0 (array-length values))]
@@ -3716,6 +3718,31 @@
         (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))])
   1)
 
+;; Whether a package consumer needs its dependency worker: to build active
+;; dependencies, or, under `--locked`, `--frozen`, or `--update-lock`, to check
+;; or maintain the lock when the package declares a remote dependency or has a
+;; lock. A local-only package without a lock starts no worker.
+(define (source-tool-deps-worker-needed?
+  [active-count : i64]
+  [force-source : bool]
+  [policy : (& pkg_policy.PackagePolicy)]
+  [declares-remote : bool]
+  [has-lock : bool]) : bool
+  (or
+    (and (> active-count 0) (not force-source))
+    (and
+      (pkg_policy.package-policy-lock-given? policy)
+      (or declares-remote has-lock))))
+
+(define (source-tool-declares-remote? [deps : (& load.CompilerPkgDepList)]) : bool
+  (for [index (iterator.range 0 (load.compiler-pkg-dep-list-count deps))]
+    (let
+      [dep : load.CompilerPkgDep (load.compiler-pkg-dep-list-at deps index)]
+      (when
+        (load.compiler-load-github-dependency-path? (& dep.path))
+        (return true))))
+  false)
+
 (define (source-tool-build-package-deps-only!
   [manifest-path : (& str)]
   [target : target_cfg.CompilerTargetCfg]
@@ -3723,17 +3750,20 @@
   [options : (& cli_option.CliCompileOptions)]
   [manifest : (& load.CompilerPkgManifest)])
   (:cold) : ResultSourceToolDependencyWorker
-  (when
-    (or
-      (=
-        (load.compiler-pkg-deps-count
-          (&
-            (source-tool-package-deps-view
-              (& manifest.deps)
-              (package_dep_core.clone-package-dep-context (& context))
-              (target_cfg.clone-compiler-target-cfg (& target)))))
-        0)
-      options.paths.force-dependency-source)
+  (unless
+    (source-tool-deps-worker-needed?
+      (load.compiler-pkg-deps-count
+        (&
+          (source-tool-package-deps-view
+            (& manifest.deps)
+            (package_dep_core.clone-package-dep-context (& context))
+            (target_cfg.clone-compiler-target-cfg (& target)))))
+      options.paths.force-dependency-source
+      (& options.paths.package-policy)
+      (source-tool-declares-remote? (& manifest.deps.ordered))
+      (match (& manifest.lock-input)
+        [(Ok file) file.existed]
+        [(Err _) true]))
     (return (Ok)))
   (let
     [exe : String (string.copy (& options.paths.sysroot.image-path))]

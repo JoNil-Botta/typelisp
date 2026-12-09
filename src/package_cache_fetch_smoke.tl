@@ -3,6 +3,7 @@
 (import package_cache_core as cache)
 (import package_cache_inventory as inventory)
 (import package_cache_transaction as tx)
+(import package_policy_core as policy)
 (import stdlib.byte_buf_core as buffer)
 (import stdlib.fs)
 (import stdlib.io)
@@ -122,10 +123,11 @@
         "tree e833cba2b4c03063ff8c0a363260651868bf4fbf\nauthor Fixture <fixture@example.invalid> 100 +0000\ncommitter Fixture <fixture@example.invalid> 100 +0000\n\nfixture\n"
         (buffer.byte-buf-builder-finish-string (& listing))))))
 
-(define (fixture-fetch
+(define (fixture-fetch-with
   [root : (& str)]
   [mode : String]
-  [cancel : (-> tx.Checkpoint bool)]) : build.ResultBuildCachedGitCheckout
+  [cancel : (-> tx.Checkpoint bool)]
+  [flag : (& str)]) : build.ResultBuildCachedGitCheckout
   (let
     [sources : cache.PackageSourceInputs (cache.package-source-inputs-empty)]
     [dep : build.BuildGitDependency
@@ -133,8 +135,17 @@
         (string.copy (& fixture-remote))
         mode
         (string.copy (& fixture-commit)))]
+    [fetch-policy : policy.PackagePolicy (policy.package-policy-default)]
+    [_applied : String
+      (if (string.eq flag "")
+        ""
+        (policy.package-policy-option! (&mut fetch-policy) flag))]
     [fetch : build.BuildPackageCacheFetch
-      (build.BuildPackageCacheFetch cancel fixture-populate fixture-read-proof)]
+      (build.BuildPackageCacheFetch
+        fetch-policy
+        cancel
+        fixture-populate
+        fixture-read-proof)]
     (build.build-fetch-github-dependency-cached
       (&mut sources)
       root
@@ -142,6 +153,12 @@
       (& dep)
       (& fixture-commit)
       (& fetch))))
+
+(define (fixture-fetch
+  [root : (& str)]
+  [mode : String]
+  [cancel : (-> tx.Checkpoint bool)]) : build.ResultBuildCachedGitCheckout
+  (fixture-fetch-with root mode cancel ""))
 
 (define (fixture-abrupt-exit [root : (& str)]) : i64
   (match (fixture-fetch root "abrupt-exit" tx.never-cancelled)
@@ -210,6 +227,83 @@
       [_ (io.panic "retry failed to publish a reusable entry")])
     (expect-empty-stage (& (cache.package-cache-staging-root (& cache-root))))))
 
+(define (expect-policy-failure
+  [root : (& str)]
+  [flag : (& str)]
+  [expected : (& str)]) : unit
+  (match (fixture-fetch-with root "rev" tx.never-cancelled flag)
+    [(Err failure)
+      (let
+        [message : String (build.build-package-render-failure failure)]
+        (unless
+          (and
+            (string.contains (& message) expected)
+            (string.contains (& message) (& fixture-commit))
+            (string.contains (& message) "`fixture`")
+            (not (string.contains (& message) (& fixture-remote))))
+          (io.panic (& message))))]
+    [(Ok _) (io.panic "policy fetch fixture: fetch succeeded")]))
+
+;; `--offline` neither fetches a missing entry nor repairs a corrupt one, and
+;; names alias, commit, and entry without the remote. `--frozen` creates no
+;; cache root or entry, and replays a complete entry with its existing guard
+;; and lease without changing the listing.
+(define (fixture-policy-suite [base : (& str)]) : unit
+  (let
+    [root : String (fs.path-join base "policy")]
+    [cache-root : String (cache.package-cache-default-root (& root))]
+    [key : cache.PackageCacheKey
+      (cache.PackageCacheKey
+        (string.copy (& fixture-remote))
+        (string.copy (& fixture-commit)))]
+    [entry : String (cache.package-cache-entry-path (& cache-root) (& key))]
+    (expect-io (fs.try-mkdir (& root)))
+    (expect-policy-failure (& root) "--frozen" "is missing; --frozen")
+    (require
+      (not (io.file-exists? (string.copy (& cache-root))))
+      "frozen fetch created the cache root")
+    (expect-policy-failure (& root) "--offline" "is missing; --offline")
+    (require
+      (not (io.file-exists? (string.copy (& entry))))
+      "offline fetch populated the cache")
+    (match (fixture-fetch (& root) "rev" tx.never-cancelled)
+      [(Err failure)
+        (io.panic (& (build.build-package-render-failure failure)))]
+      [(Ok _) unit])
+    (let
+      [parent : String (fs.dirname (& entry))]
+      [before : String (fixture-listing (& parent))]
+      (match (fixture-fetch-with (& root) "rev" tx.never-cancelled "--frozen")
+        [(Err failure)
+          (io.panic (& (build.build-package-render-failure failure)))]
+        [(Ok checkout)
+          (require
+            (string.eq (& checkout.commit) (& fixture-commit))
+            "frozen fetch observed the wrong commit")])
+      (require
+        (string.eq (& before) (& (fixture-listing (& parent))))
+        "frozen fetch changed the cache listing"))
+    (expect-io (fs.try-remove-file (& (fs.path-join (& entry) "src/lib.tl"))))
+    (expect-policy-failure (& root) "--offline" "is corrupt")
+    (require
+      (io.file-exists? (string.copy (& entry)))
+      "offline fetch moved a corrupt entry")))
+
+(define (fixture-listing [path : (& str)]) : String
+  (match (fs.try-read-dir path)
+    [(OkIoStringVector names)
+      (let
+        [out : String ""]
+        (for [index (iterator.range 0 (fs.string-vector-len (& names)))]
+          (set!
+            out
+            (string.concat3-borrowed
+              (& out)
+              (& (fs.string-vector-get (& names) index ""))
+              "\n")))
+        out)]
+    [(ErrIoStringVector error) (io.panic (& (io.error-message error)))]))
+
 (define (fixture-suite) : i64
   (let
     [root : String
@@ -270,6 +364,7 @@
       "marker-error"
       tx.never-cancelled
       "write cache proof")
+    (fixture-policy-suite (& root))
     42))
 
 (define (main) : i64

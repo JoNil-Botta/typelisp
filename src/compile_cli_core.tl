@@ -388,6 +388,11 @@
             (compiler_load.compiler-resolve-source-config (& options))]
           [values : compiler_load.ResolvedCompilerValues resolved.values]
           (unless args.failed (set! request.paths.debug-info values.debug))
+          ;; The session retains each root's CLI spelling for the sources it
+          ;; finds there (compiler-load-root-source-path).
+          (set!
+            request.paths.stdlib-root-spellings
+            (cli_svec.clone-vec (& options.paths.stdlib-root-spellings)))
           (cond
             [args.failed (Err args.error)]
             [(and emit-tli emit-ir)
@@ -512,6 +517,11 @@
           (compiler_load.compiler-resolve-source-config (& options))]
         [values : compiler_load.ResolvedCompilerValues resolved.values]
         (unless args.failed (set! request.paths.debug-info values.debug))
+        ;; The session retains each root's CLI spelling for the sources it
+        ;; finds there (compiler-load-root-source-path).
+        (set!
+          request.paths.stdlib-root-spellings
+          (cli_svec.clone-vec (& options.paths.stdlib-root-spellings)))
         (cond
           [args.failed (Err args.error)]
           [(and request.no-entry emit-ir)

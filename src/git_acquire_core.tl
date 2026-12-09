@@ -1,7 +1,10 @@
-;; One fresh upload-pack exchange checked against the capabilities the
-;; session negotiated, then an optional checkout staged and published through
-;; one retained directory owner. The caller owns the transport, the arena and
-;; the rooted parent and destination. Events carry no names, IDs or text.
+;; The native acquisition coordinator (#7081): one fresh upload-pack session,
+;; over any transport that feeds the session sink below, resolves a pin to one
+;; verified commit in a verified object store, and only that commit's tree is
+;; materialized into a stage the caller's cache transaction owns and publishes.
+;; The caller owns the transport, the arena and the stage. Events, reports and
+;; errors carry no names, IDs, paths, credentials or peer text.
+(import git_checkout_inventory_core as inv)
 (import git_checkout_materialize_core as checkout)
 (import git_checkout_plan_core as plan)
 (import git_object_core as git)
@@ -62,6 +65,17 @@
   (Unbounded)
   (At git.GitObjectId))
 
+;; Why a transport stopped, as a closed reason without peer bytes.
+(defenum Fault
+  (Io)
+  (Refused)
+  (HttpStatus)
+  (Redirect)
+  (Authentication)
+  (Framing)
+  (TimedOut)
+  (ExitStatus))
+
 (defenum Error
   (InvalidLimits)
   (Capability CapabilityError)
@@ -74,15 +88,14 @@
   (ObjectVerification)
   (Protocol pkt.GitProtocolError)
   (Pack pack.GitPackError)
-  (Transport)
+  (Transport Fault)
   (Remote)
   (WireLimit)
   (RequestLimit)
   (Cancelled)
   (Plan plan.Error)
-  (Stage rooted.Status)
   (Materialize checkout.Error)
-  (Publish rooted.Mutation))
+  (Inventory))
 
 ;; Binds the object format when the caller already knows it, such as from a
 ;; lock. An exact ID pin always binds it through its length.
@@ -109,8 +122,38 @@
   (Negotiate proto.GitProtocolVersion git.GitObjectFormat bool)
   (PackReceived i64)
   (PackVerified i64)
-  (CheckoutStaged i64)
-  (Published))
+  (CheckoutStaged i64))
+
+;; Where a coordinated acquisition is, or where it stopped. A phase begins only
+;; after every earlier one finished.
+(defenum Phase
+  (Resolving)
+  (Negotiating)
+  (Fetching)
+  (Verifying)
+  (Planning)
+  (Materializing)
+  (Indexing)
+  (Done))
+
+;; The phase reached and bounded counters of one acquisition.
+(defstruct Report
+  (phase Phase)
+  (refs i64)
+  (pack-bytes i64)
+  (objects i64)
+  (entries i64)
+  (inventory-bytes i64))
+
+(define (new-report) : Report
+  (Report (Resolving) 0 0 0 0 0))
+
+;; What one session resolves and fetches. `expect` binds the object format
+;; when the caller already knows it, such as from a lock.
+(defstruct Request
+  (pin git.GitRevSelector)
+  (expect Expect)
+  (limits Limits))
 
 (defstruct Selection
   (want git.GitObjectId (:opaque))
@@ -235,31 +278,6 @@
       [_ unit])
     (Ok)))
 
-;; The session's planned fetch must use the advertised version and format and
-;; ask for exactly the selected want.
-(define (negotiated
-  [session : (& session proto.GitSession)]
-  [selected : (& Selection)]) : ResultNegotiated
-  (let
-    [facts (proto.git-session-facts session)]
-    [advert : (& session proto.GitAdvertisement) (& session.advert)]
-    (unless
-      (= (version-code (& facts.version)) (version-code (& advert.version)))
-      (return (Err (Capability (VersionMismatch)))))
-    (unless
-      (and
-        (same-format? (& facts.format) (& advert.format))
-        (same-format? (& facts.format) (& selected.want.format)))
-      (return (Err (Capability (FormatMismatch)))))
-    (unless (= facts.want-count 1) (return (Err (Capability (WantCount)))))
-    (Ok
-      (Negotiated
-        facts.version
-        facts.format
-        facts.deepen
-        facts.ofs-delta
-        facts.no-progress))))
-
 (define (ls-options [pin : (& git.GitRevSelector)] [max-bytes : i64]) : proto.GitLsRefsOptions
   (let
     [prefixes : (__tl_dyn-array String) (__tl_make-array String 0)]
@@ -375,38 +393,6 @@
                           (git.Present (git.git-object-id-copy format id))])
                       allow-tag))))]))
         (Err (Unadvertised))])))
-
-(define (read!
-  [session : (&mut proto.GitSession)]
-  [wire : (& Wire)]
-  [limits : (& Limits)]
-  [received : (&mut i64)]
-  [terminal : bool]) : Status
-  (match (wire.read limits.max-chunk-bytes)
-    [(ReadFailed) (Err (Transport))]
-    [(End)
-      (proto.git-session-end-of-input! session)
-      (Ok)]
-    [(Chunk chunk)
-      (let
-        [size (string.string-length (& chunk))]
-        (when terminal (return (Err (Protocol (TrailingBytes)))))
-        (when
-          (or
-            (<= size 0)
-            (> size limits.max-chunk-bytes)
-            (> size (- limits.max-wire-bytes (deref received))))
-          (return (Err (WireLimit))))
-        (set! (deref received) (+ (deref received) size))
-        (proto.git-session-feed! session (& chunk))
-        (Ok))]))
-
-(define (send [wire : (& Wire)] [request : (& str)] [limits : (& Limits)]) : Status
-  (cond
-    [(> (string.string-length request) limits.max-request-bytes)
-      (Err (RequestLimit))]
-    [(wire.write request) (Ok)]
-    [else (Err (Transport))]))
 
 (define (bounded-record
   [store : (& store pack.GitPackStore)]
@@ -533,72 +519,6 @@
           (observe (PackVerified (pack.object-count (& source.store))))
           (Ok source)])]))
 
-(define (receive-pack
-  [session : (&mut proto.GitSession)]
-  [selected : (& selected Selection)]
-  [reader : pack.GitPackReader]
-  [wire : (& Wire)]
-  [limits : (& Limits)]
-  [received : (&mut i64)]
-  [observe : (-> Event unit)]) : ResultVerified
-  (let
-    [pack-bytes : i64 0]
-    [boundary : Boundary (Unbounded)]
-    (while (wire.keep-going)
-      (match (proto.git-session-step! session)
-        [(NeedInput) (try (read! session wire limits received false))]
-        [(Send request)
-          ;; The only request after the wants is the planned fetch: check what
-          ;; it negotiated before any byte of it reaches the server.
-          (let
-            [facts (try (negotiated session selected))]
-            (observe
-              (Negotiate
-                (version-copy (& facts.version))
-                (proto.git-protocol-format-copy (& facts.format))
-                facts.deepen)))
-          (try (send wire (& request) limits))]
-        [(PackBytes chunk)
-          (+= pack-bytes (string.string-length (& chunk)))
-          (let
-            [step
-              (pack.feed-exact!
-                (&mut reader)
-                (bytes.str-as-bytes (& chunk))
-                wire.keep-going)]
-            (match step.progress
-              [(Error error) (return (Err (Pack error)))]
-              [_ unit]))]
-        [(Complete _)
-          (unless session.eof (try (read! session wire limits received true)))
-          (let
-            [facts (try (negotiated session selected))]
-            (observe (PackReceived pack-bytes))
-            (return
-              (finish-pack
-                reader
-                selected
-                facts
-                (& boundary)
-                (& limits.objects)
-                wire.keep-going
-                observe)))]
-        [(Progress _) unit]
-        [(Shallow id)
-          ;; Hold at most one boundary: a second one fails on arrival.
-          (unless
-            (and
-              (proto.git-session-facts session).deepen
-              (match (& boundary)
-                [(Unbounded) true]
-                [(At _) false]))
-            (return (Err (Capability (UnexpectedShallow)))))
-          (set! boundary (At id))]
-        [(Failed error) (return (Err (Protocol error)))]
-        [(RemoteFailed _) (return (Err (Remote)))]
-        [_ (return (Err (Protocol (UnexpectedPacket))))]))
-    (Err (Cancelled))))
-
 (define (limits-valid? [limits : (& Limits)]) : bool
   (and
     (git.git-object-limits-valid? (& limits.objects))
@@ -615,56 +535,312 @@
     (<= limits.max-chunk-bytes pkt.git-pkt-max-length)
     (> limits.max-request-bytes 0)))
 
-;; The lock planner can pass an ExactId for a previously selected commit.
-;; Callers perform cache admission for that key before constructing the wire.
-(define (acquire
-  [pin : (& git.GitRevSelector)]
-  [expect : (& Expect)]
-  [wire : (& Wire)]
-  [limits : Limits]
-  [observe : (-> Event unit)]) : ResultVerified
-  (unless (limits-valid? (& limits)) (return (Err (InvalidLimits))))
-  (unless (valid-pin? pin) (return (Err (InvalidPin))))
+;; --- transport-independent session sink -------------------------------------
+;; Every transport drives one session from `new-session` and hands its events
+;; here: the listed refs to `open`, the planned fetch to `planned!` (before the
+;; request leaves where the transport exposes it, otherwise before its first
+;; response event), pack bytes to `pack!`, shallow boundaries to `shallow!`
+;; and completion to `complete`. The transport owns sockets, credentials and
+;; framing; the sink sees only typed session events.
+(defstruct Fetch
+  (selected Selection (:opaque))
+  (reader pack.GitPackReader (:opaque))
+  (version proto.GitProtocolVersion (:opaque))
+  (format git.GitObjectFormat (:opaque))
+  (planned bool (:opaque))
+  (deepen bool (:opaque))
+  (boundary Boundary (:opaque)))
+
+(defenum ResultFetch
+  (:must-use)
+  (Ok Fetch)
+  (Err Error))
+
+(defenum ResultSession
+  (:must-use)
+  (Ok proto.GitSession)
+  (Err Error))
+
+;; The ls-refs session every transport runs for `request`.
+(define (new-session [request : (& Request)]) : ResultSession
+  (unless (limits-valid? (& request.limits)) (return (Err (InvalidLimits))))
+  (unless (valid-pin? (& request.pin)) (return (Err (InvalidPin))))
+  (Ok
+    (proto.git-session-new-ls-refs
+      (ls-options (& request.pin) request.limits.max-list-bytes)
+      (fetch-options)
+      (proto.GitProtocolLimits
+        request.limits.protocol.max-refs
+        request.limits.protocol.max-capabilities
+        request.limits.protocol.max-text-bytes
+        request.limits.protocol.max-progress-bytes))))
+
+;; Select the pin from the session's validated listing and prepare the pack
+;; reader. Fails before any want when the advertisement cannot serve it.
+(define (open
+  [request : (& Request)]
+  [pack-limits : pack.GitPackLimits]
+  [advert : (& proto.GitAdvertisement)]
+  [refs : (& refs (__tl_dyn-array proto.GitLsRef))]
+  [report : (&mut Report)]
+  [observe : (-> Event unit)]) : ResultFetch
+  (try (check-advert (& request.pin) (& request.expect) advert))
   (let
-    [received : i64 0]
-    [session
-      (proto.git-session-new-ls-refs
-        (ls-options pin limits.max-list-bytes)
-        (fetch-options)
-        limits.protocol)]
+    [selected
+      (try (select (& request.pin) advert refs (& request.limits.objects)))]
+    (set! report.refs (array-length refs))
+    (observe (Resolve (ref-kind (& request.pin))))
+    (match (start-pack (& selected) pack-limits)
+      [(Err error) (Err (Pack error))]
+      [(Ok reader)
+        (set! report.phase (Negotiating))
+        (Ok
+          (Fetch
+            selected
+            reader
+            (version-copy (& advert.version))
+            (proto.git-protocol-format-copy (& advert.format))
+            false
+            false
+            (Unbounded)))])))
+
+;; The one want of an opened fetch.
+(define (fetch-wants [fetch : (& Fetch)]) : (__tl_dyn-array String)
+  (wants (& fetch.selected)))
+
+;; The planned fetch must use the advertised version and format and ask for
+;; exactly the selected want.
+(define (check-facts [fetch : (& Fetch)] [facts : (& proto.GitFetchFacts)]) : ResultNegotiated
+  (unless
+    (= (version-code (& facts.version)) (version-code (& fetch.version)))
+    (return (Err (Capability (VersionMismatch)))))
+  (unless
+    (and
+      (same-format? (& facts.format) (& fetch.format))
+      (same-format? (& facts.format) (& fetch.selected.want.format)))
+    (return (Err (Capability (FormatMismatch)))))
+  (unless (= facts.want-count 1) (return (Err (Capability (WantCount)))))
+  (Ok
+    (Negotiated
+      (version-copy (& facts.version))
+      (proto.git-protocol-format-copy (& facts.format))
+      facts.deepen
+      facts.ofs-delta
+      facts.no-progress)))
+
+;; Check the planned fetch once.
+(define (planned!
+  [fetch : (&mut Fetch)]
+  [facts : (& proto.GitFetchFacts)]
+  [report : (&mut Report)]
+  [observe : (-> Event unit)]) : Status
+  (when fetch.planned (return (Ok)))
+  (let
+    [checked (try (check-facts fetch facts))]
+    (set! fetch.planned true)
+    (set! fetch.deepen checked.deepen)
+    (set! report.phase (Fetching))
+    (observe
+      (Negotiate
+        (version-copy (& checked.version))
+        (proto.git-protocol-format-copy (& checked.format))
+        checked.deepen))
+    (Ok)))
+
+(define (pack!
+  [fetch : (&mut Fetch)]
+  [chunk : (& str)]
+  [keep-going : (-> bool)]
+  [report : (&mut Report)]) : Status
+  (+= report.pack-bytes (string.string-length chunk))
+  (let
+    [step
+      (pack.feed-exact!
+        (&mut fetch.reader)
+        (bytes.str-as-bytes chunk)
+        keep-going)]
+    (match step.progress
+      [(Error error) (Err (Pack error))]
+      [_ (Ok)])))
+
+;; Hold at most one boundary, of a negotiated deepen: a second one fails on
+;; arrival.
+(define (shallow! [fetch : (&mut Fetch)] [id : git.GitObjectId]) : Status
+  (unless
+    (and
+      fetch.deepen
+      (match (& fetch.boundary)
+        [(Unbounded) true]
+        [(At _) false]))
+    (return (Err (Capability (UnexpectedShallow)))))
+  (set! fetch.boundary (At id))
+  (Ok))
+
+;; Call only after the transport and its session both confirm completion.
+(define (complete
+  [fetch : Fetch]
+  [facts : (& proto.GitFetchFacts)]
+  [limits : (& Limits)]
+  [keep-going : (-> bool)]
+  [report : (&mut Report)]
+  [observe : (-> Event unit)]) : ResultVerified
+  (let
+    [open : Fetch fetch]
+    [_ (try (planned! (&mut open) facts report observe))]
+    [checked (try (check-facts (& open) facts))]
+    (set! report.phase (Verifying))
+    (observe (PackReceived report.pack-bytes))
+    (match (finish-pack
+      open.reader
+      (& open.selected)
+      checked
+      (& open.boundary)
+      (& limits.objects)
+      keep-going
+      observe)
+      [(Err error) (Err error)]
+      [(Ok source)
+        (set! report.objects (pack.object-count (& source.store)))
+        (set! report.phase (Planning))
+        (Ok source)])))
+
+;; --- pkt-line session --------------------------------------------------------
+(define (read!
+  [session : (&mut proto.GitSession)]
+  [wire : (& Wire)]
+  [limits : (& Limits)]
+  [received : (&mut i64)]
+  [terminal : bool]) : Status
+  (match (wire.read limits.max-chunk-bytes)
+    [(ReadFailed) (Err (Transport (Io)))]
+    [(End)
+      (proto.git-session-end-of-input! session)
+      (Ok)]
+    [(Chunk chunk)
+      (let
+        [size (string.string-length (& chunk))]
+        (when terminal (return (Err (Protocol (TrailingBytes)))))
+        (when
+          (or
+            (<= size 0)
+            (> size limits.max-chunk-bytes)
+            (> size (- limits.max-wire-bytes (deref received))))
+          (return (Err (WireLimit))))
+        (set! (deref received) (+ (deref received) size))
+        (proto.git-session-feed! session (& chunk))
+        (Ok))]))
+
+(define (send [wire : (& Wire)] [request : (& str)] [limits : (& Limits)]) : Status
+  (cond
+    [(> (string.string-length request) limits.max-request-bytes)
+      (Err (RequestLimit))]
+    [(wire.write request) (Ok)]
+    [else (Err (Transport (Io)))]))
+
+(define (receive-pack
+  [session : (&mut proto.GitSession)]
+  [fetch : Fetch]
+  [wire : (& Wire)]
+  [limits : (& Limits)]
+  [received : (&mut i64)]
+  [report : (&mut Report)]
+  [observe : (-> Event unit)]) : ResultVerified
+  (let
+    [open : Fetch fetch]
     (while (wire.keep-going)
-      (match (proto.git-session-step! (&mut session))
-        [(NeedInput)
-          (try (read! (&mut session) wire (& limits) (&mut received) false))]
-        [(Send request) (try (send wire (& request) (& limits)))]
-        [(Refs refs)
-          (try (check-advert pin expect (& session.advert)))
-          (let
-            [selected
-              (try (select pin (& session.advert) (& refs) (& limits.objects)))]
-            (observe (Resolve (ref-kind pin)))
-            (proto.git-session-want! (&mut session) (wants (& selected)))
-            (match (start-pack (& selected) limits.pack)
-              [(Err error) (return (Err (Pack error)))]
-              [(Ok reader)
-                (return
-                  (receive-pack
-                    (&mut session)
-                    (& selected)
-                    reader
-                    wire
-                    (& limits)
-                    (&mut received)
-                    observe))]))]
+      (match (proto.git-session-step! session)
+        [(NeedInput) (try (read! session wire limits received false))]
+        [(Send request)
+          ;; The only request after the wants is the planned fetch: check what
+          ;; it negotiated before any byte of it reaches the server.
+          (try
+            (planned!
+              (&mut open)
+              (& (proto.git-session-facts session))
+              report
+              observe))
+          (try (send wire (& request) limits))]
+        [(PackBytes chunk)
+          (try (pack! (&mut open) (& chunk) wire.keep-going report))]
+        [(Complete _)
+          (unless session.eof (try (read! session wire limits received true)))
+          (return
+            (complete
+              open
+              (& (proto.git-session-facts session))
+              limits
+              wire.keep-going
+              report
+              observe))]
+        [(Progress _) unit]
+        [(Shallow id) (try (shallow! (&mut open) id))]
         [(Failed error) (return (Err (Protocol error)))]
         [(RemoteFailed _) (return (Err (Remote)))]
         [_ (return (Err (Protocol (UnexpectedPacket))))]))
     (Err (Cancelled))))
 
-;; --- checkout and publication ------------------------------------------------
-(defenum ResultCheckout
+;; One fresh upload-pack exchange over a single pkt-line byte stream.
+(define (acquire
+  [request : Request]
+  [wire : (& Wire)]
+  [report : (&mut Report)]
+  [observe : (-> Event unit)]) : ResultVerified
+  (let
+    [received : i64 0]
+    [session (try (new-session (& request)))]
+    (while (wire.keep-going)
+      (match (proto.git-session-step! (&mut session))
+        [(NeedInput)
+          (try
+            (read! (&mut session) wire (& request.limits) (&mut received) false))]
+        [(Send bytes) (try (send wire (& bytes) (& request.limits)))]
+        [(Refs refs)
+          (let
+            [fetch
+              (try
+                (open
+                  (& request)
+                  request.limits.pack
+                  (& session.advert)
+                  (& refs)
+                  report
+                  observe))]
+            (proto.git-session-want! (&mut session) (fetch-wants (& fetch)))
+            (return
+              (receive-pack
+                (&mut session)
+                fetch
+                wire
+                (& request.limits)
+                (&mut received)
+                report
+                observe)))]
+        [(Failed error) (return (Err (Protocol error)))]
+        [(RemoteFailed _) (return (Err (Remote)))]
+        [_ (return (Err (Protocol (UnexpectedPacket))))]))
+    (Err (Cancelled))))
+
+;; --- checkout into the caller's stage ----------------------------------------
+(defstruct Acquired
+  (commit git.GitObjectId)
+  ;; The verified commit object's content, which binds the inventory root.
+  (raw String)
+  (inventory inv.GitCheckoutInventory)
+  (negotiated Negotiated)
+  (report Report))
+
+(defstruct Failure
+  (error Error)
+  (report Report))
+
+(defenum ResultAcquired
   (:must-use)
-  (Ok String)
+  (Ok Acquired)
+  (Err Failure))
+
+(defenum ResultInventory
+  (:must-use)
+  (Ok inv.GitCheckoutInventory)
   (Err Error))
 
 (define (source-lookup
@@ -689,87 +865,16 @@
                   (string.copy (& row.content)))
                 size)))])]))
 
-(define (synced? [result : (& rooted.Mutation)]) : bool
-  (and
-    (match (& result.flush)
-      [(or (Ok) (Closed)) true]
-      [_ false])
-    (match (& result.close)
-      [(or (Ok) (Closed)) true]
-      [_ false])))
-
-;; Exclusively create the stage, write the plan through that one owner and
-;; publish the same owner. Linux publication first reopens parent/name and
-;; compares it with the owner; Windows renames through the owner itself. The
-;; caller excludes other mutators of the stage name until this returns. A
-;; failed stage is removed through the owner, best effort; a renamed one never
-;; is.
-(define (stage-and-publish
-  [checked : (& checked plan.Plan)]
-  [parent : (& rooted.Directory)]
-  [stage-name : (& str)]
-  [destination : (& rooted.Directory)]
-  [target : (& str)]
-  [lookup : (-> String i64 plan.SourceResult)]
-  [cancel : (-> bool)]
-  [options : checkout.Options]
-  [observe : (-> Event unit)]) : ResultCheckout
-  (with
-    ([stage
-        (rooted.create-directory parent stage-name cancel)
-        rooted.drop-directory])
-    (let
-      [status (rooted.directory-status (& stage))]
-      (unless (rooted.ok? status.operation) (return (Err (Stage status))))
-      (let
-        [failure : Error
-          (match (checkout.materialize-into
-            checked
-            (& stage)
-            lookup
-            cancel
-            options)
-            [(Err error) (Materialize error)]
-            [(Ok inventory)
-              (observe (CheckoutStaged (plan.plan-usage checked).entries))
-              (if (cancel)
-                (Cancelled)
-                (let
-                  [result
-                    (rooted.publish-directory!
-                      parent
-                      stage-name
-                      (&mut stage)
-                      destination
-                      target
-                      cancel)]
-                  ;; After the rename the retained owner may be the published
-                  ;; `target` itself (Windows renames through it), so a
-                  ;; committed publication is never cleaned up: a flush or
-                  ;; close failure is reported alone.
-                  (when
-                    (rooted.ok? result.operation)
-                    (unless
-                      (synced? (& result))
-                      (return (Err (Publish result))))
-                    (observe (Published))
-                    (return (Ok (string.copy inventory))))
-                  (Publish result)))])]
-        (rooted.remove-owned-tree! parent stage-name (&mut stage))
-        (Err failure)))))
-
-;; Plan the verified commit's tree from its own pack and publish it as
-;; `target` under `destination` through a stage named `stage-name` in `parent`.
-(define (checkout!
+;; Plan the verified commit's tree from its own pack and write it through the
+;; one `stage` owner. The stage is never published or removed here.
+(define (materialize!
   [source : (& source Verified)]
-  [parent : (& rooted.Directory)]
-  [stage-name : (& str)]
-  [destination : (& rooted.Directory)]
-  [target : (& str)]
+  [stage : (& rooted.Directory)]
   [limits : plan.Limits]
-  [cancel : (-> bool)]
   [options : checkout.Options]
-  [observe : (-> Event unit)]) : ResultCheckout
+  [cancel : (-> bool)]
+  [report : (&mut Report)]
+  [observe : (-> Event unit)]) : ResultInventory
   (when (cancel) (return (Err (Cancelled))))
   (let
     [store : (& source pack.GitPackStore) (& source.store)]
@@ -804,13 +909,60 @@
           (Err (Cancelled))
           (Err (Plan error)))]
       [(Ok checked)
-        (stage-and-publish
-          (& checked)
-          parent
-          stage-name
-          destination
-          target
-          read
-          cancel
-          options
-          observe)])))
+        (set! report.phase (Materializing))
+        (match (checkout.materialize-into (& checked) stage read cancel options)
+          [(Err error) (Err (Materialize error))]
+          [(Ok encoded)
+            (let
+              [entries (plan.plan-usage (& checked)).entries]
+              (set! report.entries entries)
+              (set! report.inventory-bytes (string.string-length encoded))
+              (observe (CheckoutStaged entries))
+              (when (cancel) (return (Err (Cancelled))))
+              (set! report.phase (Indexing))
+              (match (inv.git-inventory-decode encoded)
+                [(Ok inventory) (Ok inventory)]
+                [(Err _) (Err (Inventory))]))])])))
+
+;; One coordinated acquisition. A transport driver runs one session from
+;; `new-session` through the sink above and counts into `report`: `acquire`
+;; for one pkt-line stream, `git_acquire_http_core.fetch` for smart HTTP(S) and
+;; `git_acquire_ssh_core.fetch` for an SSH exec channel. `fetched` is its
+;; verified store of the one selected commit. Only that commit's tree is then
+;; planned and materialized into `stage`, which belongs to the caller's cache
+;; transaction: it alone admits and publishes the stage, or discards it after a
+;; failure. Results and failures carry the phase reached and bounded counters,
+;; never a remote, credential, path or peer text.
+(define (fetch-checkout!
+  [fetched : ResultVerified]
+  [report : Report]
+  [plan-limits : plan.Limits]
+  [options : checkout.Options]
+  [stage : (& rooted.Directory)]
+  [cancel : (-> bool)]
+  [observe : (-> Event unit)]) : ResultAcquired
+  (let
+    [counted : Report report]
+    [source : Verified
+      (match fetched
+        [(Ok source) source]
+        [(Err error) (return (Err (Failure error counted)))])]
+    [inventory : inv.GitCheckoutInventory
+      (match (materialize!
+        (& source)
+        stage
+        plan-limits
+        options
+        cancel
+        (&mut counted)
+        observe)
+        [(Ok inventory) inventory]
+        [(Err error) (return (Err (Failure error counted)))])]
+    [id (git.git-verified-commit-id (& source.commit))]
+    [commit (git.git-object-id-copy (plan.object-format id) id)]
+    [raw : String
+      (match (pack.lookup-id (& source.store) id)
+        [(Found row) (string.copy (& row.content))]
+        [(Missing) (return (Err (Failure (ObjectVerification) counted)))])]
+    (set! counted.phase (Done))
+    (Ok (Acquired commit raw inventory source.negotiated counted))))

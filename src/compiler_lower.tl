@@ -28130,6 +28130,74 @@
           checked))
       checked)))
 
+;; A source operand's inner node id, the key of its retained type fact, or -1.
+(define (lower-checked-type-key-id [ctx : tc_core.TcContext] [expr-id : i64]) : i64
+  (let
+    [current : i64 expr-id]
+    [done : bool false]
+    (while (and (not done) (>= current 0))
+      (let
+        [node : ast.AstExpr (lower-context-expr-get ctx current)]
+        (match (& node)
+          [(Spanned inner _) (set! current inner)]
+          [(MacroExpansion inner _ _) (set! current inner)]
+          [_ (set! done true)])))
+    current))
+
+(define (lower-checked-type-key
+  [ctx : tc_core.TcContext]
+  [expr : (& ast.AstExpr)]) : i64
+  (match expr
+    [(Spanned inner _) (lower-checked-type-key-id ctx inner)]
+    [(MacroExpansion inner _ _) (lower-checked-type-key-id ctx inner)]
+    [_ -1]))
+
+;; Typecheck's type for source operand `expr-id` under `expected`, or the
+;; result of `query` when none was retained.
+(defmacro (lower-checked-type-or-query
+  [ctx : Expr]
+  [expr-id : Expr]
+  [expected : Expr]
+  [lifetime-free : Expr]
+  [query : Expr]) : Expr
+  `(let
+    [fact-expected : ast.AstMaybeType ,expected]
+    (match (tc_core.tc-checked-expr-type-fact
+      ,ctx
+      ,expr-id
+      (& fact-expected)
+      ,lifetime-free)
+      [(Hit fact-ty) (tc_core.ResultTcType.Ok fact-ty)]
+      [(Miss) ,query])))
+
+(define (lower-binop-types-from-facts
+  [ctx : tc_core.TcContext]
+  [left-id : i64]
+  [right-id : i64]
+  [op : ast.AstBinOp]) : tc_core.ResultTcBinOpTypes
+  (let
+    [no-expected : ast.AstMaybeType ast.AstMaybeType.No]
+    (match (tc_core.tc-checked-expr-type-fact
+      ctx
+      (lower-checked-type-key-id ctx left-id)
+      (& no-expected)
+      true)
+      [(Hit left-ty)
+        (match (tc_core.tc-checked-expr-type-fact
+          ctx
+          (lower-checked-type-key-id ctx right-id)
+          (& no-expected)
+          true)
+          [(Hit right-ty)
+            (match (tc_core.tc-binop-type
+              op
+              (ast.clone-ast-type (& left-ty))
+              (ast.clone-ast-type (& right-ty)))
+              [(Ok result-ty) (Ok (TcBinOpTypes left-ty right-ty result-ty))]
+              [(Err message) (Err message)])]
+          [(Miss) (Err "lower: missing right binary expr type fact")])]
+      [(Miss) (Err "lower: missing left binary expr type fact")])))
+
 (define (lower-binary-result-type-fast
   [ctx : tc_core.TcContext]
   [type-env : tc_core.TcTypeEnv]
@@ -28139,6 +28207,13 @@
   (let
     [fact (tc_core.tc-checked-binary-fact-lookup ctx left-id right-id (& op) 0)]
     (when (> fact 0) (return (Ok (tc_core.tc-checked-binary-fact-result fact)))))
+  (match (lower-binop-types-from-facts ctx left-id right-id op)
+    [(Ok (TcBinOpTypes _ _ result-ty))
+      (return
+        (Ok
+          (tc_core.tc-type-without-regions
+            (tc_core.tc-resolve-type ctx result-ty))))]
+    [(Err _) unit])
   (match (try
     (lower-query-with-visible-lifetimes
       type-env
@@ -28187,34 +28262,47 @@
         (lower-resolve-type-borrowed ctx (& expr-ty)))]
     (match (tc_core.tc-binop-contextual-operand-type op operand-expected)
       [(No)
-        (lower-query-with-visible-lifetimes
-          type-env
-          (tc_core.tc-binop-expr-types
-            ctx
-            type-env
-            op
-            (lower-global-shared-view left)
-            (lower-global-shared-view right)))]
+        (match (lower-binop-types-from-facts ctx left-id right-id op)
+          [(Ok types) (Ok types)]
+          [(Err _)
+            (lower-query-with-visible-lifetimes
+              type-env
+              (tc_core.tc-binop-expr-types
+                ctx
+                type-env
+                op
+                (lower-global-shared-view left)
+                (lower-global-shared-view right)))])]
       [(Some operand-ty)
         (let
           [left-ty
             (try
-              (lower-query-with-visible-lifetimes
-                type-env
-                (tc_core.tc-expr-with-expected-or-actual
-                  ctx
+              (lower-checked-type-or-query
+                ctx
+                (lower-checked-type-key-id ctx left-id)
+                (ast.AstMaybeType.Some (ast.clone-ast-type (& operand-ty)))
+                true
+                (lower-query-with-visible-lifetimes
                   type-env
-                  (lower-global-shared-view left)
-                  (lower-global-shared-view operand-ty))))]
+                  (tc_core.tc-expr-with-expected-or-actual
+                    ctx
+                    type-env
+                    (lower-global-shared-view left)
+                    (lower-global-shared-view operand-ty)))))]
           [right-ty
             (try
-              (lower-query-with-visible-lifetimes
-                type-env
-                (tc_core.tc-expr-with-expected-or-actual
-                  ctx
+              (lower-checked-type-or-query
+                ctx
+                (lower-checked-type-key-id ctx right-id)
+                (ast.AstMaybeType.Some (ast.clone-ast-type (& operand-ty)))
+                true
+                (lower-query-with-visible-lifetimes
                   type-env
-                  (lower-global-shared-view right)
-                  (lower-global-shared-view operand-ty))))]
+                  (tc_core.tc-expr-with-expected-or-actual
+                    ctx
+                    type-env
+                    (lower-global-shared-view right)
+                    (lower-global-shared-view operand-ty)))))]
           (match (tc_core.tc-binop-type
             op
             (lower-global-shared-view left-ty)
@@ -28245,12 +28333,16 @@
                   (lower-global-shared-view right)))]))])))
 
 (define (lower-unop-type-with-result
-  [ctx : tc_core.TcContext]
-  [type-env : tc_core.TcTypeEnv]
+  [scope : LowerExprScope]
+  [state : LowerState]
   [op : ast.AstUnOp]
+  [inner-id : i64]
   [inner : ast.AstExpr]
   [expr-ty : ast.AstType]) : tc_core.ResultTcType
   (let
+    [ctx : tc_core.TcContext scope.ctx]
+    [type-env : tc_core.TcTypeEnv scope.type-env]
+    [inner-key : i64 (lower-checked-type-key-id ctx inner-id)]
     [operand-expected : ast.AstType
       (tc_core.tc-type-without-regions
         (lower-resolve-type-borrowed ctx (& expr-ty)))]
@@ -28259,21 +28351,49 @@
         (let
           [inner-ty : ast.AstType
             (try
-              (lower-query-with-visible-lifetimes
-                type-env
-                (tc_core.tc-expr ctx type-env (lower-global-shared-view inner))))]
+              (lower-checked-type-or-query
+                ctx
+                inner-key
+                ast.AstMaybeType.No
+                true
+                (lower-query-with-visible-lifetimes
+                  type-env
+                  (tc_core.tc-expr
+                    ctx
+                    type-env
+                    (lower-global-shared-view inner)))))]
           (tc_core.tc-unop-type op inner-ty))]
       [(Some operand-ty)
         (let
+          [fast-ok? : bool
+            (and
+              (match (ast.ast-expr-unspan (& inner))
+                [(Literal _) false]
+                [_ true])
+              (match (lower-expr-result-type-fast
+                scope
+                (& (lower-state-type-cache state))
+                (lower-state-function-state state)
+                (& inner))
+                [(Ok fast-ty)
+                  (lower-type-eq-borrowed (& fast-ty) (& operand-ty))]
+                [(Err _) false]))]
           [inner-ty
-            (try
-              (lower-query-with-visible-lifetimes
-                type-env
-                (tc_core.tc-expr-with-expected-or-actual
+            (if fast-ok?
+              (ast.clone-ast-type (& operand-ty))
+              (try
+                (lower-checked-type-or-query
                   ctx
-                  type-env
-                  (lower-global-shared-view inner)
-                  (lower-global-shared-view operand-ty))))]
+                  inner-key
+                  (ast.AstMaybeType.Some (ast.clone-ast-type (& operand-ty)))
+                  true
+                  (lower-query-with-visible-lifetimes
+                    type-env
+                    (tc_core.tc-expr-with-expected-or-actual
+                      ctx
+                      type-env
+                      (lower-global-shared-view inner)
+                      (lower-global-shared-view operand-ty))))))]
           (match (tc_core.tc-unop-type op (lower-global-shared-view inner-ty))
             [(Ok result-ty)
               (if (lower-type-compatible-borrowed? (& expr-ty) (& result-ty))
@@ -28283,12 +28403,17 @@
               (let
                 [actual-ty : ast.AstType
                   (try
-                    (lower-query-with-visible-lifetimes
-                      type-env
-                      (tc_core.tc-expr
-                        ctx
+                    (lower-checked-type-or-query
+                      ctx
+                      inner-key
+                      ast.AstMaybeType.No
+                      true
+                      (lower-query-with-visible-lifetimes
                         type-env
-                        (lower-global-shared-view inner))))]
+                        (tc_core.tc-expr
+                          ctx
+                          type-env
+                          (lower-global-shared-view inner)))))]
                 (tc_core.tc-unop-type op actual-ty))]))])))
 
 (define (lower-if-result-type-fast
@@ -29193,9 +29318,14 @@
   (match (lower-expr-result-type-fast scope type-cache function-state expr)
     [(Ok expr-ty) (Ok expr-ty)]
     [(Err _)
-      (lower-query-with-visible-lifetimes
-        scope.type-env
-        (tc_core.tc-expr scope.ctx scope.type-env (lower-clone-ast-expr expr)))]))
+      (lower-checked-type-or-query
+        scope.ctx
+        (lower-checked-type-key scope.ctx expr)
+        ast.AstMaybeType.No
+        true
+        (lower-query-with-visible-lifetimes
+          scope.type-env
+          (tc_core.tc-expr scope.ctx scope.type-env (lower-clone-ast-expr expr))))]))
 
 (define (lower-expr-result-type-or-check
   [scope : LowerExprScope]
@@ -29221,13 +29351,18 @@
       (let
         [index-ty : ast.AstType
           (try
-            (lower-query-with-visible-lifetimes
-              scope.type-env
-              (tc_core.tc-expr-with-expected-or-actual
-                scope.ctx
+            (lower-checked-type-or-query
+              scope.ctx
+              (lower-checked-type-key scope.ctx index)
+              (ast.AstMaybeType.Some (I64))
+              true
+              (lower-query-with-visible-lifetimes
                 scope.type-env
-                (lower-clone-ast-expr index)
-                (I64))))]
+                (tc_core.tc-expr-with-expected-or-actual
+                  scope.ctx
+                  scope.type-env
+                  (lower-clone-ast-expr index)
+                  (I64)))))]
         (if (lower-integer-type? (& index-ty))
           (Ok
             (tc_core.tc-type-without-regions
@@ -29289,13 +29424,18 @@
   [expr : ast.AstExpr]
   [expected-ty : (& ast.AstType)]
   [non-integer-message : String]) : ResultLowerExpr
-  (match (lower-query-with-visible-lifetimes
-    scope.type-env
-    (tc_core.tc-expr-with-expected-or-actual
-      scope.ctx
+  (match (lower-checked-type-or-query
+    scope.ctx
+    (lower-checked-type-key scope.ctx (& expr))
+    (ast.AstMaybeType.Some (ast.clone-ast-type expected-ty))
+    false
+    (lower-query-with-visible-lifetimes
       scope.type-env
-      (lower-global-shared-view expr)
-      (ast.clone-ast-type expected-ty)))
+      (tc_core.tc-expr-with-expected-or-actual
+        scope.ctx
+        scope.type-env
+        (lower-global-shared-view expr)
+        (ast.clone-ast-type expected-ty))))
     [(Ok expr-ty)
       (let
         [resolved-ty : ast.AstType
@@ -29883,10 +30023,16 @@
   [scope : LowerExprScope]
   [state : LowerState]
   [expr : ast.AstExpr]
+  [expr-id : i64]
   [origin : ast.AstExpr]) : ResultLowerExpr
-  (match (lower-query-with-visible-lifetimes
-    scope.type-env
-    (tc_core.tc-expr scope.ctx scope.type-env (lower-global-shared-view expr)))
+  (match (lower-checked-type-or-query
+    scope.ctx
+    expr-id
+    ast.AstMaybeType.No
+    false
+    (lower-query-with-visible-lifetimes
+      scope.type-env
+      (tc_core.tc-expr scope.ctx scope.type-env (lower-global-shared-view expr))))
     [(Ok expr-ty)
       (lower-expr-with-type
         scope
@@ -29913,21 +30059,31 @@
   [state : LowerState]
   [expr : ast.AstExpr]
   [origin : ast.AstExpr]) : ResultLowerExpr
+  (lower-expr-origin-at scope state expr -1 origin))
+
+(define (lower-expr-origin-at
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [expr : ast.AstExpr]
+  [expr-id : i64]
+  [origin : ast.AstExpr]) : ResultLowerExpr
   (match (lower-global-shared-view expr)
     [(Spanned inner-box _)
-      (lower-expr-origin
+      (lower-expr-origin-at
         scope
         state
         (lower-expr-enter-wrapper scope.ctx state scope.env inner-box)
+        inner-box
         origin)]
     [(MacroExpansion inner-box provenance _)
       (lower-with-expression-source
         state
         (lower-macro-origin-path-or provenance -1)
-        (lower-expr-origin
+        (lower-expr-origin-at
           scope
           state
           (tc_core.tc-context-expr-get scope.ctx inner-box)
+          inner-box
           origin))]
     [(Var name)
       (if (tc_core.tc-dotted-local-field-name-id? scope.ctx scope.type-env name)
@@ -29936,10 +30092,11 @@
           scope.type-env
           name)
           [(Ok virtual-id)
-            (lower-expr-origin
+            (lower-expr-origin-at
               scope
               state
               (lower-context-expr-get scope.ctx virtual-id)
+              -1
               origin)]
           [(Err message) (Err (lower-err-at scope.ctx origin message))])
         (match (lower-scope-lookup-type-id scope state name)
@@ -29971,7 +30128,7 @@
           func
           args)
           [(Ok expr-ty) (lower-expr-with-type scope state expr origin expr-ty)]
-          [(Err _) (lower-expr-typechecked scope state expr origin)]))]
+          [(Err _) (lower-expr-typechecked scope state expr expr-id origin)]))]
     [(Let let-box)
       (match (__tl-box-place let-box)
         [(Let bindings body-box)
@@ -30013,7 +30170,7 @@
         (lower-state-function-state state)
         (& expr))
         [(Ok expr-ty) (lower-expr-with-type scope state expr origin expr-ty)]
-        [(Err _) (lower-expr-typechecked scope state expr origin)])]))
+        [(Err _) (lower-expr-typechecked scope state expr expr-id origin)])]))
 
 (define (lower-expr
   [scope : LowerExprScope]
@@ -30095,9 +30252,10 @@
   (let
     [inner : ast.AstExpr (tc_core.tc-context-expr-get scope.ctx inner-box)]
     (match (lower-unop-type-with-result
-      scope.ctx
-      scope.type-env
+      scope
+      state
       op
+      inner-box
       (lower-global-shared-view inner)
       expr-ty)
       [(Ok tagged-result)
@@ -31846,35 +32004,132 @@
               expected-ty)])
         (Ok (lower-coerce-value next-state value actual-ty expected-ty)))]))
 
+;; Whether `actual` and `expected` (both resolved and region-stripped) agree
+;; for lowering coercion: 0 no, 1 yes (use `expected`, differing only in
+;; lifetime names), 2 yes (use `actual`, preserving `&mut T -> & T` or
+;; `String -> & str` coercion).
+(define (lower-type-coercion-fast-mode
+  [ctx : tc_core.TcContext]
+  [actual : (& ast.AstType)]
+  [expected : (& ast.AstType)]) : i64
+  (cond
+    [(lower-type-eq-borrowed actual expected) 1]
+    [(match actual
+        [(Ref _ a-i)
+          (match expected
+            [(Ref _ b-i)
+              (or
+                (= a-i b-i)
+                (=
+                  (lower-type-coercion-fast-mode
+                    ctx
+                    (& (tc_core.tc-context-type-get ctx a-i))
+                    (& (tc_core.tc-context-type-get ctx b-i)))
+                  1))]
+            [_ false])]
+        [(MutRef _ a-i)
+          (match expected
+            [(MutRef _ b-i)
+              (or
+                (= a-i b-i)
+                (=
+                  (lower-type-coercion-fast-mode
+                    ctx
+                    (& (tc_core.tc-context-type-get ctx a-i))
+                    (& (tc_core.tc-context-type-get ctx b-i)))
+                  1))]
+            [_ false])]
+        [(StructArgs a-name _)
+          (match expected
+            [(StructArgs b-name _) (= a-name b-name)]
+            [_ false])]
+        [(EnumArgs a-name _)
+          (match expected
+            [(EnumArgs b-name _) (= a-name b-name)]
+            [_ false])]
+        [_ false])
+      1]
+    [(match actual
+        [(MutRef _ a-i)
+          (match expected
+            [(Ref _ b-i)
+              (or
+                (= a-i b-i)
+                (=
+                  (lower-type-coercion-fast-mode
+                    ctx
+                    (& (tc_core.tc-context-type-get ctx a-i))
+                    (& (tc_core.tc-context-type-get ctx b-i)))
+                  1))]
+            [_ false])]
+        [(ast.AstType.String) (lower-str-ref-type? ctx expected)]
+        [_ false])
+      2]
+    [else 0]))
+
 (define (lower-expr-and-coerce
   [scope : LowerExprScope]
   [state : LowerState]
   [expr : ast.AstExpr]
+  [expr-id : i64]
   [expected-ty : (& ast.AstType)]) : ResultLowerExpr
-  ;; When the syntactic result type already is the expected type, the
-  ;; contextual query would return that same type; skip re-checking.
+  ;; When the syntactic result type already matches `expected` up to lifetimes
+  ;; and known value coercions (`&mut T -> & T`, `String -> & str`), reuse it
+  ;; instead of re-checking.
   (let
     [expected : ast.AstType
       (tc_core.tc-type-without-regions
         (tc_core.tc-resolve-type scope.ctx (ast.clone-ast-type expected-ty)))]
-    [fast? : bool
+    [fast-checked : tc_core.ResultTcType
       (match (lower-expr-result-type-fast
         scope
         (& (lower-state-type-cache state))
         (lower-state-function-state state)
         (& expr))
-        [(Ok fast-ty) (lower-type-eq-borrowed (& fast-ty) (& expected))]
+        [(Ok fast-ty)
+          (if (or
+            (lower-type-eq-borrowed (& fast-ty) (& expected))
+            (and
+              (match (& expr)
+                [(Var _) true]
+                [_ false])
+              (>
+                (lower-type-coercion-fast-mode
+                  scope.ctx
+                  (& fast-ty)
+                  (& expected))
+                0)))
+            (Ok fast-ty)
+            (Err ""))]
+        [(Err message) (Err message)])]
+    [fast? : bool
+      (match (& fast-checked)
+        [(Ok _) true]
         [(Err _) false])]
+    [fact-expected : ast.AstMaybeType
+      (if fast?
+        ast.AstMaybeType.No
+        (ast.AstMaybeType.Some (ast.clone-ast-type (& expected))))]
     [checked : tc_core.ResultTcType
       (if fast?
-        (Ok expected)
-        (lower-query-with-visible-lifetimes
-          scope.type-env
-          (tc_core.tc-expr-with-expected-or-actual
-            scope.ctx
-            scope.type-env
-            (lower-global-shared-view expr)
-            (ast.clone-ast-type expected-ty))))]
+        fast-checked
+        (match (tc_core.tc-checked-expr-type-fact
+          scope.ctx
+          expr-id
+          (& fact-expected)
+          false)
+          [(Hit fact-ty)
+            (Ok
+              (tc_core.tc-type-without-regions
+                (tc_core.tc-resolve-type scope.ctx fact-ty)))]
+          [(Miss)
+            (lower-query-with-visible-lifetimes
+              scope.type-env
+              (tc_core.tc-expr-with-expected-or-actual
+                scope.ctx
+                scope.type-env
+                (lower-global-shared-view expr)
+                (ast.clone-ast-type expected-ty)))]))]
     (match checked
       [(Ok actual-ty)
         (lower-expr-with-type-and-coerce
@@ -31932,22 +32187,33 @@
   [expr : (& ast.AstExpr)]
   [expected-ty : (& ast.AstType)]
   [origin : (& ast.AstExpr)]) : ResultLowerExpr
+  (lower-expr-expected-at scope state expr -1 expected-ty origin))
+
+(define (lower-expr-expected-at
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [expr : (& ast.AstExpr)]
+  [expr-id : i64]
+  [expected-ty : (& ast.AstType)]
+  [origin : (& ast.AstExpr)]) : ResultLowerExpr
   (match expr
     [(Spanned inner-box _)
-      (lower-expr-expected
+      (lower-expr-expected-at
         scope
         state
         (& (lower-expr-enter-wrapper scope.ctx state scope.env inner-box))
+        inner-box
         expected-ty
         origin)]
     [(MacroExpansion inner-box provenance _)
       (lower-with-expression-source
         state
         (lower-macro-origin-path-or provenance -1)
-        (lower-expr-expected
+        (lower-expr-expected-at
           scope
           state
           (& (tc_core.tc-context-expr-get scope.ctx inner-box))
+          inner-box
           expected-ty
           origin))]
     [(Literal lit)
@@ -31994,12 +32260,14 @@
               scope
               state
               (lower-clone-ast-expr expr)
+              expr-id
               expected-ty)]))]
     [_
       (lower-expr-and-coerce
         scope
         state
         (lower-clone-ast-expr expr)
+        expr-id
         expected-ty)]))
 
 (define (lower-struct-get-named
@@ -45238,7 +45506,37 @@
     [(match (ast.ast-expr-unspan (& (lower-context-expr-get ctx scrutinee-id)))
         [(ast.AstExpr.Call _ _) true]
         [(ast.AstExpr.Literal _) true]
+        [(ast.AstExpr.Borrow _ _ _) true]
         [_ false])
+      0]
+    [(let
+        [unspanned : ast.AstExpr
+          (ast.ast-expr-unspan (& (lower-context-expr-get ctx scrutinee-id)))]
+        (match (& unspanned)
+          [(ast.AstExpr.Var name)
+            (if (tc_core.tc-dotted-local-field-name-id? ctx type-env name)
+              false
+              (match (tc_core.tc-lookup-id type-env name)
+                [(Ok ty)
+                  (return
+                    (if (lower-view-binder-type?
+                      ctx
+                      type-env
+                      (& (tc_core.tc-selected-strip-arena-tags ctx type-env ty)))
+                      1
+                      0))]
+                [(Err _) false]))]
+          [_ false]))
+      0]
+    [(let
+        [no-expected : ast.AstMaybeType ast.AstMaybeType.No]
+        (match (tc_core.tc-checked-expr-type-fact
+          ctx
+          (lower-checked-type-key-id ctx scrutinee-id)
+          (& no-expected)
+          true)
+          [(Hit _) true]
+          [(Miss) false]))
       0]
     [(match (lower-query-with-visible-lifetimes
         type-env

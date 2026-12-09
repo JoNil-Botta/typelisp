@@ -4064,6 +4064,13 @@
 
 (define (compiler-load-session-state-embedded-provenance-reset!
   [state : (& state CompilerLoadSessionState)]) : unit
+  (compiler-load-session-state-embedded-provenance-clear! state)
+  (compiler-load-session-state-load-resolution-end! state))
+
+;; Reset STATE's embedded provenance and destroy its owner arena, touching no
+;; other session.
+(define (compiler-load-session-state-embedded-provenance-clear!
+  [state : (& state CompilerLoadSessionState)]) : unit
   (owned_view.compiler-owned-cell-set!
     state.embedded-stdlib-provenance.module-ids
     0
@@ -4088,7 +4095,7 @@
     state.embedded-stdlib-provenance.roots
     0
     (compiler-load-no-stdlib-roots))
-  (compiler-load-session-state-load-resolution-end! state)
+  (compiler-load-session-state-load-resolution-reset! state)
   (owned_view.compiler-owned-cell-set!
     state.embedded-stdlib-provenance.tli-stdlib-provenance-ids
     0
@@ -4110,6 +4117,15 @@
     (if (> owner 0)
       (compiler-load-cache-arena-destroy! owner)
       unit)))
+
+;; Retire the cache owners a package child session creates lazily, its
+;; dotted-path cache and embedded provenance owners, with the session; nothing
+;; else releases them once the child is dropped (#8529). Only the child's own
+;; state changes: its parent may still be in a load.
+(define (compiler-load-session-state-retire-child-cache-owners!
+  [state : CompilerLoadSessionState]) : unit
+  (compiler-load-session-state-embedded-provenance-clear! (& state))
+  (compiler-load-session-state-dotted-path-cache-reset! state))
 
 (define compiler-load-stdlib-origin-trusted : i64
   1)

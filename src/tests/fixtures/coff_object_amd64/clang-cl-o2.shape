@@ -1,0 +1,226 @@
+ok
+S	.text	1613758496	0	0	0
+S	.data	3224371264	0	0	0
+S	.bss	3224371328	0	0	0
+S	.text	1615859744	6	0	0
+S	.text	1615859744	8	1	0
+R	2	40	4
+S	.rdata	1078988864	16	0	0
+S	.rdata	1078988864	16	0	0
+S	.rdata	1078988864	16	0	0
+S	.rdata	1078988864	16	0	0
+S	.text	1615859744	225	14	0
+R	12	67	4
+R	46	15	4
+R	64	18	4
+R	82	21	4
+R	94	24	4
+R	120	68	4
+R	128	69	4
+R	147	32	11
+R	153	35	4
+R	159	70	4
+R	166	40	4
+R	171	8	4
+R	186	67	4
+R	220	71	4
+S	.tls$	3224375360	4	0	0
+S	.data	3224375360	4	0	0
+S	.CRT$XCU	1077936192	8	1	0
+R	0	12	1
+S	.bss	3224375424	1	0	0
+S	.drectve	1051136	48	0	0
+S	.debug$S	1110442048	400	4	0
+R	188	32	11
+R	192	32	10
+R	216	72	11
+R	220	72	10
+S	.debug$T	1110442048	1688	0	0
+S	.gfids$y	1076887616	4	0	0
+S	.giats$y	1074790464	0	0	0
+S	.gljmp$y	1074790464	0	0	0
+S	.llvm_addrsig	1050624	2	0	0
+S	.xdata	1076891712	12	0	0
+S	.debug$S	1110446144	140	4	0
+R	44	8	11
+R	48	8	10
+R	108	8	11
+R	112	8	10
+S	.debug$S	1110446144	140	4	0
+R	44	12	11
+R	48	12	10
+R	108	12	11
+R	112	12	10
+S	.debug$S	1110446144	348	14	0
+R	44	27	11
+R	48	27	10
+R	156	25	11
+R	160	25	10
+R	172	25	11
+R	176	25	10
+R	204	25	11
+R	208	25	10
+R	240	25	11
+R	244	25	10
+R	264	25	11
+R	268	25	10
+R	300	27	11
+R	304	27	10
+S	.debug$S	1110446144	44	2	0
+R	20	35	11
+R	24	35	10
+S	.pdata	1076891712	12	3	0
+R	0	25	3
+R	4	25	3
+R	8	28	3
+Y	.text	0	0	1	0	3	1
+A	section	0	0	0	0	1	0
+Y	.data	2	0	2	0	3	1
+A	section	0	0	0	0	2	0
+Y	.bss	4	0	3	0	3	1
+A	section	0	0	0	0	3	0
+Y	.text	6	0	4	0	3	1
+A	section	6	0	0	3381930914	4	1
+Y	weak_hook	8	0	0	0	105	1
+A	weak	66	3
+Y	.text	10	0	5	0	3	1
+A	section	8	1	0	3149569280	5	1
+Y	construct	12	0	5	32	3	0
+Y	.rdata	13	0	6	0	3	1
+A	section	16	0	0	578136541	6	2
+Y	__xmm@0f0e0d0c0b0a09080706050403020100	15	0	6	0	2	0
+Y	.rdata	16	0	7	0	3	1
+A	section	16	0	0	404534834	7	2
+Y	__xmm@1f1e1d1c1b1a19181716151413121110	18	0	7	0	2	0
+Y	.rdata	19	0	8	0	3	1
+A	section	16	0	0	1453823491	8	2
+Y	__xmm@2f2e2d2c2b2a29282726252423222120	21	0	8	0	2	0
+Y	.rdata	22	0	9	0	3	1
+A	section	16	0	0	1825475052	9	2
+Y	__xmm@3f3e3d3c3b3a39383736353433323130	24	0	9	0	2	0
+Y	.text	25	0	10	0	3	1
+A	section	225	14	0	3558701626	10	1
+Y	a_function_with_a_rather_long_external_name	27	0	10	32	2	0
+Y	.xdata	28	0	22	0	3	1
+A	section	12	0	0	1102796683	10	5
+Y	.tls$	30	0	11	0	3	1
+A	section	4	0	0	2648127673	11	1
+Y	tls_counter	32	0	11	0	2	0
+Y	.data	33	0	12	0	3	1
+A	section	4	0	0	313896942	12	2
+Y	selectany_value	35	0	12	0	2	0
+Y	.CRT$XCU	36	0	13	0	3	1
+A	section	8	1	0	0	13	0
+Y	.bss	38	0	14	0	3	1
+A	section	1	0	0	0	14	1
+Y	constructed	40	0	14	0	3	0
+Y	.drectve	41	0	15	0	3	1
+A	section	48	0	0	149686238	15	0
+Y	.debug$S	43	0	16	0	3	1
+A	section	400	4	0	3996628514	16	0
+Y	.debug$S	45	0	23	0	3	1
+A	section	140	4	0	2428437397	4	5
+Y	.debug$S	47	0	24	0	3	1
+A	section	140	4	0	1256096841	5	5
+Y	.debug$S	49	0	25	0	3	1
+A	section	348	14	0	3111583175	10	5
+Y	.debug$S	51	0	26	0	3	1
+A	section	44	2	0	1152594207	12	5
+Y	.debug$T	53	0	17	0	3	1
+A	section	1688	0	0	3597118291	17	0
+Y	.gfids$y	55	0	18	0	3	1
+A	section	4	0	0	1255587768	18	0
+Y	.giats$y	57	0	19	0	3	1
+A	section	0	0	0	0	19	0
+Y	.gljmp$y	59	0	20	0	3	1
+A	section	0	0	0	0	20	0
+Y	.pdata	61	0	27	0	3	1
+A	section	12	3	0	1333405183	10	5
+Y	.llvm_addrsig	63	0	21	0	3	1
+A	section	2	0	0	3708078725	21	0
+Y	@feat.00	65	2048	-1	0	3	0
+Y	.weak.weak_hook.default.fixture_constructor	66	0	4	32	2	0
+Y	__security_cookie	67	0	0	0	2	0
+Y	__guard_dispatch_icall_fptr	68	0	0	0	2	0
+Y	_tls_index	69	0	0	0	2	0
+Y	external_value	70	0	0	0	2	0
+Y	__security_check_cookie	71	0	0	0	2	0
+Y	fixture_constructor	72	0	13	0	2	0
+Y	.file	73	0	-2	0	103	1
+A	file
+M	0	0
+M	1	-1
+M	2	1
+M	3	-1
+M	4	2
+M	5	-1
+M	6	3
+M	7	-1
+M	8	4
+M	9	-1
+M	10	5
+M	11	-1
+M	12	6
+M	13	7
+M	14	-1
+M	15	8
+M	16	9
+M	17	-1
+M	18	10
+M	19	11
+M	20	-1
+M	21	12
+M	22	13
+M	23	-1
+M	24	14
+M	25	15
+M	26	-1
+M	27	16
+M	28	17
+M	29	-1
+M	30	18
+M	31	-1
+M	32	19
+M	33	20
+M	34	-1
+M	35	21
+M	36	22
+M	37	-1
+M	38	23
+M	39	-1
+M	40	24
+M	41	25
+M	42	-1
+M	43	26
+M	44	-1
+M	45	27
+M	46	-1
+M	47	28
+M	48	-1
+M	49	29
+M	50	-1
+M	51	30
+M	52	-1
+M	53	31
+M	54	-1
+M	55	32
+M	56	-1
+M	57	33
+M	58	-1
+M	59	34
+M	60	-1
+M	61	35
+M	62	-1
+M	63	36
+M	64	-1
+M	65	37
+M	66	38
+M	67	39
+M	68	40
+M	69	41
+M	70	42
+M	71	43
+M	72	44
+M	73	45
+M	74	-1
+F	2048	37

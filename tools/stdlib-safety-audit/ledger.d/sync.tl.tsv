@@ -732,7 +732,7 @@ scc	value:stdlib.sync/mutex-cell-holder-slot	value:stdlib.sync/mutex-cell-holder
 scc	value:stdlib.sync/mutex-cell-payload-slot	value:stdlib.sync/mutex-cell-payload-slot
 scc	value:stdlib.sync/mutex-raw-field-count	value:stdlib.sync/mutex-raw-field-count
 scc	value:stdlib.sync/mutex-registry-field-count	value:stdlib.sync/mutex-registry-field-count
-unresolved-call	function:stdlib.sync/mutex-register	unknown@640:20
+unresolved-call	function:stdlib.sync/mutex-register	unknown#1
 unsafe-declaration-path	extern:stdlib.sync/atomic-i64-add-ptr!	present
 unsafe-declaration-path	extern:stdlib.sync/atomic-i64-cas-ptr!	present
 unsafe-declaration-path	extern:stdlib.sync/atomic-i64-fetch-add-ptr!	present
@@ -1468,7 +1468,7 @@ scc	value:stdlib.sync/mutex-cell-holder-slot	value:stdlib.sync/mutex-cell-holder
 scc	value:stdlib.sync/mutex-cell-payload-slot	value:stdlib.sync/mutex-cell-payload-slot
 scc	value:stdlib.sync/mutex-raw-field-count	value:stdlib.sync/mutex-raw-field-count
 scc	value:stdlib.sync/mutex-registry-field-count	value:stdlib.sync/mutex-registry-field-count
-unresolved-call	function:stdlib.sync/mutex-register	unknown@640:20
+unresolved-call	function:stdlib.sync/mutex-register	unknown#1
 unsafe-declaration-path	extern:stdlib.sync/atomic-i64-add-ptr!	present
 unsafe-declaration-path	extern:stdlib.sync/atomic-i64-cas-ptr!	present
 unsafe-declaration-path	extern:stdlib.sync/atomic-i64-fetch-add-ptr!	present

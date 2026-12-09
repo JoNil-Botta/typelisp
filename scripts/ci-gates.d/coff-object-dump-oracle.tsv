@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+coff-object-dump-oracle	1181	linux	COFF object reader dump vs llvm-readobj	bootstrap-compiler	stage2	1024	-	scripts/verify-coff-object-dump.sh	linux-2	-	compiler,stdlib,corpus	Builds the PE oracle with the staged compiler and compares reader records with LLVM.

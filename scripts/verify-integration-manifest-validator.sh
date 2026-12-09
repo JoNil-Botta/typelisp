@@ -107,6 +107,27 @@ awk -v root="$ROOT" -v catalog="$CATALOG" -v known_out="$KNOWN" \
     -f "$VALIDATOR" "$CATALOG" "$MANIFEST"
 grep -Fx good "$KNOWN" >/dev/null
 
+# Literal locations in production source, directly or in a staged copy named
+# by a dependency or $SRC, must be @loc{} anchors; fixture locations stay exact.
+expect_failure production-src-pin 'pins a literal production source location for pin_src: src/tests/compiler_symbols_smoke.tl' \
+    'pin_src|tests/integration/good.tl|1|-|-|-|expected-stderr:tl: src/tests/compiler_symbols_smoke.tl:3:4: boom\n'
+expect_failure production-stdlib-stdout-pin 'pins a literal production source location for pin_stdlib: stdlib/string.tl' \
+    'pin_stdlib|tests/integration/good.tl|1|tl: stdlib/string.tl:1:2: boom\n|-|-'
+expect_failure staged-dependency-pin 'pins a literal production source location for pin_dep: src/tests/compiler_symbols_smoke.tl' \
+    'pin_dep|tests/integration/good.tl|1|-|-|compiler_symbols_smoke.tl|expected-stderr:tl: target/integration-verify/linux/pin_dep/compiler_symbols_smoke.tl:5:6: boom\n'
+expect_failure staged-source-pin 'pins a literal production source location for pin_copy: src/tests/compiler_symbols_smoke.tl' \
+    'pin_copy|src/tests/compiler_symbols_smoke.tl|42|-|-|-|opt-level:0+expected-stderr:tl: target/integration-verify/windows-2/pin_copy/pin_copy.tl:1:1: boom\n'
+printf '%s\n' \
+    'fixture_pin|tests/integration/good.tl|1|tl: tests/integration/good.tl:1:2: x\n|-|helper.tl|expected-stderr:tl: target/integration-verify/linux/fixture_pin/helper.tl:3:4: boom\n' \
+    'anchored_pin|tests/integration/good.tl|1|-|-|stdlib/string.tl|stage-stdlib+expected-stderr:tl: @loc{stdlib/string.tl;3;;; see stdlib/string.tl:1:2}: boom\n' > "$MANIFEST"
+awk -v root="$ROOT" -v catalog="$CATALOG" -v known_out="$KNOWN" \
+    -f "$VALIDATOR" "$CATALOG" "$MANIFEST"
+
+# The generic @loc{} resolver self-test runs here once per host instead of in
+# every native-integration and safety-corpus entry point.
+. "$ROOT/scripts/lib-source-location.sh"
+source_location_self_test "$WORKDIR/source-location-self-test"
+
 # Exercise scripts/lib-manifest.sh fragment concatenation, LC_ALL=C ordering,
 # CRLF stripping, stray/empty rejection, and cross-fragment uniqueness checks.
 . "$ROOT/scripts/lib-manifest.sh"

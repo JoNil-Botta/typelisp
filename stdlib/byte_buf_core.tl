@@ -58,6 +58,7 @@
   (byte-buf-builder-with-capacity 16))
 
 ;: Copy `count` bytes from `src[src-start..]` into `dst[dst-start..]`.
+;: Either range outside its array traps before any byte is written.
 (define (byte-buf-builder-copy-array-range-into
   [dst : (&mut dst (__tl_dyn-array u8))]
   [dst-start : i64]
@@ -66,14 +67,14 @@
   [count : i64]) : unit
   (byte-buf-builder-check-range (array-length dst) dst-start count)
   (byte-buf-builder-check-range (array-length src) src-start count)
-  (let
-    [index : i64 0]
-    (while (< index count)
-      (set!
-        (array-ref dst (+ dst-start index))
-        (array-ref src (+ src-start index)))
-      (set! index (+ index 1)))
-    unit))
+  ;; Both ranges are checked above, and the exclusive `dst` borrow cannot
+  ;; alias the shared `src` borrow, so one disjoint bulk move is in bounds.
+  (unsafe
+    (string.str-copy-bytes-into
+      (ptr-offset (ptr-cast (__tl_array-data (deref src)) : (Ptr u8)) src-start)
+      (ptr-cast (__tl_array-data (deref dst)) : (MutPtr u8))
+      dst-start
+      count)))
 
 ;: Ensure the backing array can hold at least `min-capacity` bytes.
 (define (byte-buf-builder-grow-to

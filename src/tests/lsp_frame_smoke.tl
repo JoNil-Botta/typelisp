@@ -1154,15 +1154,15 @@
               (lsp.lsp-offset-at-position source 1 16))]
           [wrap-results : lsp.LspDocumentHighlightResults
             (lsp.lsp-document-highlights-at
-              (& doc)
+              doc
               (lsp.lsp-offset-at-position source 12 23))]
           [comment-results : lsp.LspDocumentHighlightResults
             (lsp.lsp-document-highlights-at
-              (& doc)
+              doc
               (lsp.lsp-offset-at-position source 8 3))]
           [string-results : lsp.LspDocumentHighlightResults
             (lsp.lsp-document-highlights-at
-              (& doc)
+              doc
               (lsp.lsp-offset-at-position source 9 24))]
           [record-count : i64
             (semantic_index.compiler-semantic-source-index-len

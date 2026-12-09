@@ -67,15 +67,15 @@
     [data : String "seed"]
     [writer : io.FileHandle
       (expect-file (io.file-open (& path) OpenWriteCreateNew))]
-    (expect-ok (io.file-write writer (byte_buf.str-as-bytes (& data))))
-    (expect-ok (io.file-flush writer))
+    (expect-ok (io.file-write (& writer) (byte_buf.str-as-bytes (& data))))
+    (expect-ok (io.file-flush (& writer)))
     (let
       [reader : io.FileHandle (expect-file (io.file-open (& path) OpenRead))]
       (check-open-errors (& root) (& path))
       (expect-missing (& missing))
       (expect-system-error
         (unsafe
-          (io.file-seek reader -1))
+          (io.file-seek (& reader) -1))
         131
         "negative seek")
       (expect-ok (io.file-close reader))

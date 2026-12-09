@@ -1,0 +1,4 @@
+format_stdio_scoped_debug|all|-|tests/integration/format_stdio_scoped_debug.tl|0|1 2\nff;FF;"42"\ntrue 1.5 "q" tail\n    7;"42";\n|-|stdlib/io.tl|stage-stdlib+expected-stderr:-3 42\n
+format_stdio_scoped_debug_embedded|all|0,1,2|tests/integration/format_stdio_scoped_debug.tl|0|1 2\nff;FF;"42"\ntrue 1.5 "q" tail\n    7;"42";\n|-|-|expected-stderr:-3 42\n
+format_stdio_scoped_hook|all|-|tests/integration/format_stdio_scoped_hook.tl|0|1<[>][5][ ][2][ ][42][\n]|-|stdlib/io.tl|stage-stdlib
+format_stdio_scoped_hook_embedded|all|0,1,2|tests/integration/format_stdio_scoped_hook.tl|0|1<[>][5][ ][2][ ][42][\n]|-|-|-

@@ -359,7 +359,7 @@ PERFORMANCE OF THIS SOFTWARE.
       [handle
         (cfg
           windows
-          (fs.fs-win-create-file
+          (io.windows-create-file
             (io.array-const-ptr bytes)
             (cast win.root-access : i64)
             3

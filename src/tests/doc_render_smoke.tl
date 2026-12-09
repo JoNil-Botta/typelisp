@@ -3,6 +3,9 @@
 (import stdlib.io)
 (import doc_extract)
 (import stdlib.string)
+(import stdlib.iterator)
+(import stdlib.str_cat_runtime as str_cat)
+(import stdlib.text_buf)
 (import stdlib.vector)
 (import (vector.vector doc_render.DocModule core) as doc_module_vec)
 (import (vector.vector doc_extract.DocItem core) as doc_item_vec)
@@ -139,6 +142,215 @@ _No documented declarations._
       (string.contains rendered "<a id=\"tl-ready_3f\"></a>")
       (string.contains rendered "<a id=\"tl-ready-63\"></a>"))))
 
+(define (doc-render-test-item
+  [kind : doc_extract.DocItemKind]
+  [name : (& name str)]
+  [doc-text : (& doc-text str)]
+  [signature : (& signature str)]) : doc_extract.DocItem
+  (doc_extract.DocItem.Item
+    kind
+    (string.copy name)
+    (string.copy doc-text)
+    (string.copy signature)
+    0))
+
+(define (doc-render-test-module
+  [path : (& path str)]
+  [items : doc_item_vec.Vec]) : doc_render.DocModule
+  (doc_render.DocModule.Module
+    (string.copy path)
+    (doc_extract.Extraction "Generated module API." items)))
+
+;; `path{kind:name:signature|docs;...}` per module, in graph order.
+(define (doc-render-graph-shape [modules : (& modules doc_module_vec.Vec)]) : String
+  (let
+    [out : text_buf.TextBuf (text_buf.empty)]
+    (for [module (doc_module_vec.view modules)]
+      (match module
+        [(Module path docs)
+          (match docs
+            [(Extraction _ items)
+              (text_buf.append! out (string.copy path))
+              (text_buf.append! out "{")
+              (for [item (doc_item_vec.view items)]
+                (match item
+                  [(Item kind name doc-text signature _)
+                    (text_buf.append!
+                      out
+                      (str_cat.str-cat
+                        (doc_extract.doc-kind-name kind)
+                        ":"
+                        (string.copy name)
+                        ":"
+                        (string.copy signature)
+                        "|"
+                        (string.copy doc-text)
+                        ";"))]))
+              (text_buf.append! out "}")])]))
+    (text_buf.render out)))
+
+;; Generated contributions to one module path merge into one section: first-seen
+;; module and item order, import records ahead of declarations, equal identities
+;; deduplicated, empty docs enriched, distinct paths kept apart.
+(define (doc-render-consolidate-ok?) : bool
+  (let
+    [first : doc_item_vec.Vec (doc_item_vec.new)]
+    [second : doc_item_vec.Vec (doc_item_vec.new)]
+    [other : doc_item_vec.Vec (doc_item_vec.new)]
+    [modules : doc_module_vec.Vec (doc_module_vec.new)]
+    (doc_item_vec.push-ref!
+      (&mut first)
+      (doc-render-test-item (GeneratedImport) "import" "" "(import a)"))
+    (doc_item_vec.push-ref!
+      (&mut first)
+      (doc-render-test-item (Function) "push!" "" "(define (push! ...))"))
+    (doc_item_vec.push-ref!
+      (&mut other)
+      (doc-render-test-item (Function) "push!" "" "(define (push! ...))"))
+    (doc_item_vec.push-ref!
+      (&mut second)
+      (doc-render-test-item (GeneratedImport) "import" "" "(import a)"))
+    (doc_item_vec.push-ref!
+      (&mut second)
+      (doc-render-test-item (GeneratedImport) "import" "" "(import b)"))
+    (doc_item_vec.push-ref!
+      (&mut second)
+      (doc-render-test-item (Function) "sort!" "" "(define (sort! ...))"))
+    (doc_item_vec.push-ref!
+      (&mut second)
+      (doc-render-test-item (Function) "push!" "Pushes." "(define (push! ...))"))
+    (doc_module_vec.push-ref!
+      (&mut modules)
+      (doc-render-test-module "g.i64" first))
+    (doc_module_vec.push-ref!
+      (&mut modules)
+      (doc-render-test-module "g.u8" other))
+    (doc_module_vec.push-ref!
+      (&mut modules)
+      (doc-render-test-module "g.i64" second))
+    (match (doc_render.doc-module-list-consolidate (& modules))
+      [(Ok merged)
+        (and
+          (string.eq
+            (doc-render-graph-shape (& merged))
+            "g.i64{generated-module-import:import:(import a)|;generated-module-import:import:(import b)|;define-function:push!:(define (push! ...))|Pushes.;define-function:sort!:(define (sort! ...))|;}g.u8{define-function:push!:(define (push! ...))|;}")
+          (string.eq
+            (doc_render.doc-render-module-graph-markdown merged)
+            (match (doc_render.doc-module-list-consolidate (& modules))
+              [(Ok again) (doc_render.doc-render-module-graph-markdown again)]
+              [(Err _) ""])))]
+      [(Err _) false])))
+
+;; One `len` declaration of the generated module `g.i64`.
+(define (doc-render-len-module
+  [doc-text : (& doc-text str)]
+  [result : (& result str)]) : doc_render.DocModule
+  (let
+    [items : doc_item_vec.Vec (doc_item_vec.new)]
+    (doc_item_vec.push-ref!
+      (&mut items)
+      (doc-render-test-item
+        (Function)
+        "len"
+        doc-text
+        (&
+          (str_cat.str-cat
+            "(define (len [v : Vec]) : "
+            (string.copy result)
+            ")"))))
+    (doc-render-test-module "g.i64" items)))
+
+;; One documented `len` of `g.i64` at source line `line`.
+(define (doc-render-len-module-at-line [line : i64]) : doc_render.DocModule
+  (let
+    [items : doc_item_vec.Vec (doc_item_vec.new)]
+    (doc_item_vec.push-ref!
+      (&mut items)
+      (doc_extract.DocItem.Item
+        (Function)
+        "len"
+        "Length."
+        "(define (len [v : Vec]) : i64)"
+        line))
+    (doc-render-test-module "g.i64" items)))
+
+;; Conflicting non-empty docs, signatures or source lines of one identity are
+;; an error that names the module and the item; an empty graph stays empty.
+(define (doc-render-consolidate-conflict-ok?) : bool
+  (let
+    [signatures : doc_module_vec.Vec (doc_module_vec.new)]
+    [docs : doc_module_vec.Vec (doc_module_vec.new)]
+    [lines : doc_module_vec.Vec (doc_module_vec.new)]
+    [empty : doc_module_vec.Vec (doc_module_vec.new)]
+    (doc_module_vec.push-ref!
+      (&mut signatures)
+      (doc-render-len-module "Length." "i64"))
+    (doc_module_vec.push-ref!
+      (&mut signatures)
+      (doc-render-len-module "" "u64"))
+    (doc_module_vec.push-ref!
+      (&mut docs)
+      (doc-render-len-module "Length." "i64"))
+    (doc_module_vec.push-ref! (&mut docs) (doc-render-len-module "Size." "i64"))
+    (doc_module_vec.push-ref! (&mut lines) (doc-render-len-module-at-line 3))
+    (doc_module_vec.push-ref! (&mut lines) (doc-render-len-module-at-line 5))
+    (and
+      (match (doc_render.doc-module-list-consolidate (& signatures))
+        [(Ok _) false]
+        [(Err message)
+          (string.eq
+            message
+            "doc: module `g.i64` has conflicting signatures for define-function `len`\n")])
+      (match (doc_render.doc-module-list-consolidate (& docs))
+        [(Ok _) false]
+        [(Err message)
+          (string.eq
+            message
+            "doc: module `g.i64` has conflicting docs for define-function `len`\n")])
+      (match (doc_render.doc-module-list-consolidate (& lines))
+        [(Ok _) false]
+        [(Err message)
+          (string.eq
+            message
+            "doc: module `g.i64` has conflicting source lines for define-function `len`\n")])
+      (match (doc_render.doc-module-list-consolidate (& empty))
+        [(Ok merged) (= (doc_module_vec.len (& merged)) 0)]
+        [(Err _) false]))))
+
+;; Many overlapping contributions keep every unique item past the initial
+;; identity-map capacity.
+(define (doc-render-consolidate-growth-ok?) : bool
+  (let
+    [first : doc_item_vec.Vec (doc_item_vec.new)]
+    [second : doc_item_vec.Vec (doc_item_vec.new)]
+    [modules : doc_module_vec.Vec (doc_module_vec.new)]
+    (for [i (iterator.range 0 200)]
+      (doc_item_vec.push-ref!
+        (&mut first)
+        (doc-render-test-item (Function) (& (string.int->string i)) "" "s")))
+    (for [i (iterator.range 100 300)]
+      (doc_item_vec.push-ref!
+        (&mut second)
+        (doc-render-test-item (Function) (& (string.int->string i)) "" "s")))
+    (doc_module_vec.push-ref! (&mut modules) (doc-render-test-module "g" first))
+    (doc_module_vec.push-ref!
+      (&mut modules)
+      (doc-render-test-module "g" second))
+    (match (doc_render.doc-module-list-consolidate (& modules))
+      [(Ok merged)
+        (and
+          (= (doc_module_vec.len (& merged)) 1)
+          (match (doc_render.doc-module-docs
+            (doc_render.doc-module-list-ref (& merged) 0))
+            [(Extraction _ items)
+              (and
+                (= (doc_item_vec.len (& items)) 300)
+                (string.eq
+                  (doc_extract.doc-item-name
+                    (doc_extract.doc-item-list-ref (& items) 299))
+                  "299"))]))]
+      [(Err _) false])))
+
 (define (doc-render-smoke) : i64
   (let
     [rendered : String
@@ -177,4 +389,10 @@ _No documented declarations._
         (io.panic "doc-render: anchor encoding table mismatch")]
       [(not (doc-render-distinct-names-ok?))
         (io.panic "doc-render: escape-looking names share an anchor")]
+      [(not (doc-render-consolidate-ok?))
+        (io.panic "doc-render: generated module contributions did not merge")]
+      [(not (doc-render-consolidate-conflict-ok?))
+        (io.panic "doc-render: conflicting identities were not rejected")]
+      [(not (doc-render-consolidate-growth-ok?))
+        (io.panic "doc-render: consolidation lost items past map growth")]
       [else 42])))

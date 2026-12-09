@@ -1,20 +1,51 @@
-;; rewrite_tx_linux.tl - Rooted effects for rewrite_tx_core on Linux.
+;; rewrite_tx_linux.tl - Linux rooted effects of the rewrite transaction.
+;;
+;; rewrite_tx_driver owns the transaction state machine and reaches the file
+;; system only through the effects below; a platform module implements each
+;; one with the same name and signature. Directories are named by their
+;; root-relative path ("" is the root) and must have been opened with
+;; `open-dir!` in the same session; entry names are plain components.
+;;
+;;   Session                  owned (`cleanup-session`), built by
+;;                            (new-session fault cancel deadline-ms); the
+;;                            driver reads its `fault`, `cancel`,
+;;                            `deadline-ms` and `paths` fields.
+;;   (open-dir! s root path) : core.Step
+;;       Open `path` below `root`, refusing any link or escape, and record
+;;       it in `paths`; the driver opens each path once per session.
+;;   (try-guard! s path) : core.GuardTry
+;;       One nonblocking attempt at `path`'s exclusive guard; the driver
+;;       owns the deadline, retry and stale-guard policy.
+;;   (release! s)             Remove, then release, every guard taken.
+;;   (read-entry s path name limit) : core.Read
+;;       One regular entry of at most `limit` bytes; links fail.
+;;   (read-entry-unguarded dir name limit) : core.Read
+;;       The same in directory `dir` opened as given, outside any session;
+;;       a directory that does not open reads as Missing.
+;;   (write-entry s path name data) : core.Effect
+;;       Exclusively create, write, flush and close, then flush `path`.
+;;   (write-stage s path name data p) : core.Effect
+;;       `write-entry` carrying admitted destination `p`'s permissions.
+;;   (unlink-entry s path name) : bool   Absent counts as removed.
+;;   (flush-dir s path) : core.Effect     Make `path`'s entries durable.
+;;   (rename-entry s path from to replace) : core.Effect
+;;       Atomically rename within `path`, replacing `to` only with `replace`;
+;;       the caller flushes.
+;;   (admit! s path parent name) : core.Step
+;;       Admit the next destination: an unaliased regular single-link file the
+;;       user owns with plain permissions; `path` names it in diagnostics.
+;;   (same-admitted? s p parent name) : bool
+;;       Whether `name` is still the file admitted as destination `p`.
 ;;
 ;; Every descendant step goes through retained rooted directories
-;; (stdlib.fs_rooted_linux); a session names each directory by its
-;; root-relative path.
+;; (stdlib.fs_rooted_linux).
 (import rewrite_tx_core as core)
 (import stdlib.byte_buf)
-(import stdlib.crypto_random as random)
 (import stdlib.fs_rooted_linux as lx)
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
-(import stdlib.time)
 (import stdlib.vector)
-(import (vector.vector core.Candidate core) as candidate_vec)
-(import (vector.vector core.Dest) as dest_vec)
-(import (vector.vector core.Entry core) as entry_vec)
 (import (vector.vector String) as string_vec)
 (import (vector.vector lx.FsLinuxRootedDirectory core) as directory_vec)
 (import (vector.vector lx.FsLinuxRootedGuard core) as guard_vec)
@@ -28,13 +59,8 @@
   (paths string_vec.Vec)
   (dirs directory_vec.Vec (:owned))
   (guard-paths string_vec.Vec)
-  (guards guard_vec.Vec (:owned)))
-
-;; Return a refusal from an Outcome-returning entry point.
-(defmacro (settle [step : Expr]) : Expr
-  `(match ,step
-    [(Err outcome) (return outcome)]
-    [(Ok) unit]))
+  (guards guard_vec.Vec (:owned))
+  (admitted snapshot_vec.Vec))
 
 (define (ok? [result : lx.FsLinuxRootedResult]) : bool
   (lx.linux-rooted-result-ok? result))
@@ -54,6 +80,25 @@
 
 (define (failure [path : (& str)] [result : lx.FsLinuxRootedResult]) : String
   (str_cat.str-cat path ": " (result-name result)))
+
+(define (effect [result : lx.FsLinuxRootedResult]) : core.Effect
+  (if (ok? result)
+    Done
+    (Failure (result-name result))))
+
+(define (new-session
+  [fault : (-> i64 i64 core.Fault)]
+  [cancel : (-> bool)]
+  [deadline-ms : i64]) : Session
+  (Session
+    fault
+    cancel
+    deadline-ms
+    (string_vec.new)
+    (directory_vec.new)
+    (string_vec.new)
+    (guard_vec.new)
+    (snapshot_vec.new)))
 
 ;; Open the directory named by `path` from `start` below `parent`.
 (define (walk
@@ -85,13 +130,11 @@
     [dirs (directory_vec.view (& session.dirs))]
     (& (array-ref dirs (core.dir-index (& session.paths) path)))))
 
-;; Open `path` below `root` once per session; with `guard`, also lock it.
+;; Open `path` below `root` and keep it in the session.
 (define (open-dir!
   [session : (&mut session-l Session)]
   [root : (& str)]
-  [path : (& str)]
-  [guard : bool]) : core.Step
-  (when (>= (core.dir-index (& session.paths) path) 0) (return (Ok)))
+  [path : (& str)]) : core.Step
   (let
     [dir : lx.FsLinuxRootedDirectory
       (if (= (string.string-length path) 0)
@@ -107,11 +150,9 @@
     [result : lx.FsLinuxRootedResult (lx.linux-rooted-directory-result (& dir))]
     (string_vec.push-ref! (&mut session.paths) (string.copy path))
     (directory_vec.push-ref! (&mut session.dirs) dir)
-    (cond
-      [(not (ok? result))
-        (Err (Invalid (failure (& (core.shown path)) result)))]
-      [guard (acquire session path)]
-      [else (Ok)])))
+    (if (ok? result)
+      (Ok)
+      (Err (Invalid (failure (& (core.shown path)) result))))))
 
 ;; Release a guard's lock now. Its close releases the lock even when the
 ;; unlock fails, so neither outcome changes what follows.
@@ -121,72 +162,44 @@
       (lx.linux-rooted-guard-release! guard)]
     unit))
 
-;; One nonblocking attempt per slice until the absolute monotonic deadline.
-;; Holders unlink the guard before they release it, so a lock taken on a file
-;; that no longer has the guard's name serializes nothing: drop it and retry.
-(define (acquire [session : (&mut session-l Session)] [path : (& str)]) : core.Step
-  (while true
-    (let
-      [guard : lx.FsLinuxRootedGuard
-        (lx.linux-rooted-guard-acquire
-          (s-dir session path)
-          (& core.guard-name)
-          session.cancel)]
-      [locked : bool (ok? (lx.linux-rooted-guard-result (& guard)))]
-      [result : lx.FsLinuxRootedResult
+;; One nonblocking attempt at `path`'s guard. Holders unlink the guard before
+;; they release it, so a lock taken on a file that no longer has the guard's
+;; name serializes nothing: it is Stale, and released now, not at cleanup.
+(define (try-guard! [session : (&mut session-l Session)] [path : (& str)]) : core.GuardTry
+  (let
+    [guard : lx.FsLinuxRootedGuard
+      (lx.linux-rooted-guard-acquire
+        (s-dir session path)
+        (& core.guard-name)
+        session.cancel)]
+    [locked : bool (ok? (lx.linux-rooted-guard-result (& guard)))]
+    [result : lx.FsLinuxRootedResult
+      (if locked
+        (lx.linux-rooted-finish-operation
+          (lx.linux-rooted-guard-revalidate
+            (s-dir session path)
+            (& core.guard-name)
+            (& guard)
+            session.cancel))
+        (lx.linux-rooted-guard-result (& guard)))]
+    (unless (ok? result) (unlock! (&mut guard)))
+    (guard_vec.push-ref! (&mut session.guards) guard)
+    (when
+      (ok? result)
+      (string_vec.push-ref! (&mut session.guard-paths) (string.copy path))
+      (return Held))
+    (match result
+      [(LinuxRootedNotFound)
         (if locked
-          (lx.linux-rooted-finish-operation
-            (lx.linux-rooted-guard-revalidate
-              (s-dir session path)
-              (& core.guard-name)
-              (& guard)
-              session.cancel))
-          (lx.linux-rooted-guard-result (& guard)))]
-      [now : i64
-        (match (time.monotonic-ms)
-          [(OkTimeMs ms) ms]
-          [(ErrTimeMs _) session.deadline-ms])]
-      ;; A lock that does not serialize is released now, not at cleanup.
-      (unless (ok? result) (unlock! (&mut guard)))
-      (guard_vec.push-ref! (&mut session.guards) guard)
-      (when
-        (ok? result)
-        (string_vec.push-ref! (&mut session.guard-paths) (string.copy path))
-        (return (Ok)))
-      (let
-        [stale : bool
-          (and
-            locked
-            (match result
-              [(LinuxRootedNotFound) true]
-              [(LinuxRootedIdentityChanged) true]
-              [_ false]))]
-        [busy : bool
-          (match result
-            [(LinuxRootedLockConflict) true]
-            [_ false])]
-        (unless
-          (and
-            (or stale busy)
-            (< now session.deadline-ms)
-            (not (session.cancel)))
-          (return
-            (Err
-              (cond
-                [(or stale busy)
-                  (Conflict (failure (& (core.shown path)) result))]
-                [else
-                  (match result
-                    [(LinuxRootedCancelled)
-                      (Conflict (failure (& (core.shown path)) result))]
-                    [_ (Invalid (failure (& (core.shown path)) result))])])))))
-      (match result
-        [(LinuxRootedLockConflict)
-          (match (time.sleep-ms (core.min 10 (- session.deadline-ms now)))
-            [(OkTimeUnit) unit]
-            [(ErrTimeUnit _) unit])]
-        [_ unit])))
-  (Ok))
+          (Stale (result-name result))
+          (Failed (result-name result)))]
+      [(LinuxRootedIdentityChanged)
+        (if locked
+          (Stale (result-name result))
+          (Failed (result-name result)))]
+      [(LinuxRootedLockConflict) (Busy (result-name result))]
+      [(LinuxRootedCancelled) (Cancelled (result-name result))]
+      [_ (Failed (result-name result))])))
 
 ;; Unlink every guard while all are still held, then release them, so no
 ;; guard file outlives its session. A failed unlink leaves a guard file that
@@ -195,22 +208,17 @@
   (let
     [paths (string_vec.view (& session.guard-paths))]
     (for [i (iterator.range 0 (length paths))]
-      (s-unlink session (& (array-ref paths i)) (& core.guard-name))))
+      (unlink-entry session (& (array-ref paths i)) (& core.guard-name))))
   (let
     [guards (guard_vec.view-mut (&mut session.guards))]
     (for [i (iterator.range 0 (length guards))]
       (unlock! (&mut (array-ref guards i))))))
 
 ;; Read one regular entry with a byte bound; symlinks and specials fail.
-(defenum Read
-  (Found String)
-  (Missing)
-  (Failed lx.FsLinuxRootedResult))
-
-(define (read-entry
+(define (read-file
   [dir : (& lx.FsLinuxRootedDirectory)]
   [name : (& str)]
-  [limit : i64]) : Read
+  [limit : i64]) : core.Read
   (with
     ([file
         (lx.linux-rooted-reopen-file dir name core.never-cancelled)
@@ -222,7 +230,7 @@
       (match result
         [(LinuxRootedOk) unit]
         [(LinuxRootedNotFound) (return Missing)]
-        [_ (return (Failed result))])
+        [_ (return Unreadable)])
       (while true
         (let
           [chunk
@@ -230,19 +238,17 @@
               (&mut file)
               65536
               core.never-cancelled)]
-          (unless (ok? chunk.operation) (return (Failed chunk.operation)))
+          (unless (ok? chunk.operation) (return Unreadable))
           (set!
             buf
             (byte_buf.append-bytes buf (byte_buf.as-bytes (& chunk.bytes))))
-          (when
-            (> (byte_buf.len (& buf)) limit)
-            (return (Failed LinuxRootedLengthMismatch)))
+          (when (> (byte_buf.len (& buf)) limit) (return Unreadable))
           (when chunk.eof (break))))
       (Found (byte_buf.to-string buf)))))
 
 ;; Exclusively create, write, flush and close one entry, then flush its
 ;; directory. With `admitted`, the stage copies the source's permissions.
-(define (write-entry
+(define (write-file
   [dir : (& lx.FsLinuxRootedDirectory)]
   [name : (& str)]
   [data : (& data-l str)]
@@ -278,16 +284,49 @@
           [(not (ok? finish.close)) finish.close]
           [else (lx.linux-rooted-directory-flush dir core.never-cancelled)])))))
 
-(define (s-digest
+(define (read-entry
   [session : (& session-l Session)]
   [path : (& str)]
-  [name : (& str)]) : String
-  (match (read-entry (s-dir session path) name core.max-record-bytes)
-    [(Found text) (core.hex-digest (byte_buf.str-as-bytes (& text)))]
-    [(Missing) "missing"]
-    [(Failed _) "unreadable"]))
+  [name : (& str)]
+  [limit : i64]) : core.Read
+  (read-file (s-dir session path) name limit))
 
-(define (s-unlink
+(define (read-entry-unguarded [dir : (& str)] [name : (& str)] [limit : i64]) : core.Read
+  (with
+    ([held
+        (lx.linux-rooted-open-root dir core.never-cancelled)
+        lx.cleanup-linux-rooted-directory])
+    (if (ok? (lx.linux-rooted-directory-result (& held)))
+      (read-file (& held) name limit)
+      Missing)))
+
+(define (write-entry
+  [session : (& session-l Session)]
+  [path : (& str)]
+  [name : (& str)]
+  [data : (& str)]) : core.Effect
+  (let
+    [none : lx.FsLinuxRootedSourceSnapshot
+      (lx.linux-rooted-failed-source-snapshot LinuxRootedClosed)]
+    (effect (write-file (s-dir session path) name data (& none) false))))
+
+(define (write-stage
+  [session : (& session-l Session)]
+  [path : (& str)]
+  [name : (& str)]
+  [data : (& str)]
+  [p : i64]) : core.Effect
+  (let
+    [admitted (snapshot_vec.view (& session.admitted))]
+    (effect
+      (write-file
+        (s-dir session path)
+        name
+        data
+        (& (array-ref admitted p))
+        true))))
+
+(define (unlink-entry
   [session : (& session-l Session)]
   [path : (& str)]
   [name : (& str)]) : bool
@@ -299,23 +338,22 @@
     [(LinuxRootedNotFound) true]
     [_ false]))
 
-(define (s-flush [session : (& session-l Session)] [path : (& str)]) : bool
-  (ok?
+(define (flush-dir [session : (& session-l Session)] [path : (& str)]) : core.Effect
+  (effect
     (lx.linux-rooted-directory-flush (s-dir session path) core.never-cancelled)))
 
-;; Replace `to` with `from` within one directory, then flush it.
-(define (s-rename
+(define (rename-entry
   [session : (& session-l Session)]
   [path : (& str)]
   [from : (& str)]
-  [to : (& str)]) : lx.FsLinuxRootedResult
+  [to : (& str)]
+  [replace : bool]) : core.Effect
   (let
     [dir (s-dir session path)]
-    [result : lx.FsLinuxRootedResult
-      (lx.linux-rooted-rename-replace dir from dir to core.never-cancelled)]
-    (if (ok? result)
-      (lx.linux-rooted-directory-flush dir core.never-cancelled)
-      result)))
+    (effect
+      (if replace
+        (lx.linux-rooted-rename-replace dir from dir to core.never-cancelled)
+        (lx.linux-rooted-rename-no-replace dir from dir to core.never-cancelled)))))
 
 (define (s-snapshot
   [session : (& session-l Session)]
@@ -327,630 +365,49 @@
         lx.cleanup-linux-rooted-read-file])
     (lx.linux-rooted-read-file-source-snapshot (& file) session.cancel)))
 
-;; Write a record as `.next` and rename it into place. The caller flushes the
-;; directory: a rename that happened must not be reported as one that did not.
-(define (publish-record
-  [session : (& session-l Session)]
-  [path : (& str)]
-  [text : (& str)]
-  [replace : bool]) : bool
-  (let
-    [dir (s-dir session path)]
-    [none : lx.FsLinuxRootedSourceSnapshot
-      (lx.linux-rooted-failed-source-snapshot LinuxRootedClosed)]
-    (and
-      (s-unlink session path (& core.journal-next-name))
-      (ok? (write-entry dir (& core.journal-next-name) text (& none) false))
-      (ok?
-        (if replace
-          (lx.linux-rooted-rename-replace
-            dir
-            (& core.journal-next-name)
-            dir
-            (& core.journal-name)
-            core.never-cancelled)
-          (lx.linux-rooted-rename-no-replace
-            dir
-            (& core.journal-next-name)
-            dir
-            (& core.journal-name)
-            core.never-cancelled))))))
-
-;; Rooted admission: regular, single-link, owned, plain-mode, unaliased and
-;; byte-identical to the caller's original.
-(define (admit
-  [session : (& session-l Session)]
-  [checked : (& checked-l core.Plan)]
-  [candidates : (& candidates-l candidate_vec.Vec)]
-  [snapshots : (&mut snapshots-l snapshot_vec.Vec)]) : core.Step
-  (let
-    [dests (dest_vec.view (& checked.dests))]
-    [inputs (candidate_vec.view candidates)]
-    (for [p (iterator.range 0 (length dests))]
-      (let
-        [d (& (array-ref dests p))]
-        [path : String (core.dest-path d)]
-        [snapshot : lx.FsLinuxRootedSourceSnapshot
-          (s-snapshot session (& d.parent) (& d.name))]
-        [result : lx.FsLinuxRootedResult
-          (lx.linux-rooted-source-result (& snapshot))]
-        (cond
-          [(not (ok? result))
-            (return (Err (Invalid (failure (& path) result))))]
-          [(or
-              (!= (lx.linux-rooted-source-links (& snapshot)) (cast 1 : u64))
-              (!= snapshot.owner (lx.linux-rooted-effective-user))
-              (!=
-                (bit-and
-                  (lx.linux-rooted-source-permissions (& snapshot))
-                  (bit-not 511))
-                0))
-            (return
-              (Err
-                (Unsupported
-                  (str_cat.str-cat (& path) ": unsupported metadata"))))]
-          [else unit])
-        (let
-          [prior (snapshot_vec.view snapshots)]
-          (for [q (iterator.range 0 (length prior))]
-            (when
-              (lx.linux-rooted-source-same-file?
-                (& (array-ref prior q))
-                (& snapshot))
-              (return
-                (Err
-                  (Invalid
-                    (str_cat.str-cat (& path) ": aliases another destination")))))))
-        (unless
-          (string.eq
-            (& (s-digest session (& d.parent) (& d.name)))
-            (&
-              (core.hex-digest
-                (byte_buf.str-as-bytes
-                  (& (array-ref inputs d.candidate).original)))))
-          (return (Err (Stale path))))
-        (snapshot_vec.push-ref! snapshots snapshot))))
-  (Ok))
-
-(define (new-tx) : String
-  (let
-    [buf : byte_buf.ByteBuf
-      (byte_buf.append-bytes
-        (byte_buf.new)
-        (byte_buf.str-as-bytes "0123456789abcdef"))]
-    (match (random.fill-random! (byte_buf.as-mut-bytes (&mut buf)))
-      [(OkFillRandom)
-        (let
-          [hex : String (core.hex-digest (byte_buf.as-bytes (& buf)))]
-          (string.copy (string.substring-view (& hex) 0 32)))]
-      [(ErrFillRandom _) ""])))
-
-;; Open (and with `guard`, lock) every planned directory.
-(define (open-plan!
+;; Rooted admission: regular, single-link, owned, plain-mode and unaliased.
+(define (admit!
   [session : (&mut session-l Session)]
-  [root : (& str)]
-  [checked : (& checked-l core.Plan)]
-  [guard : bool]) : core.Step
+  [path : (& str)]
+  [parent : (& str)]
+  [name : (& str)]) : core.Step
   (let
-    [dirs (string_vec.view (& checked.dirs))]
-    (for [i (iterator.range 0 (length dirs))]
-      (try (open-dir! session root (& (array-ref dirs i)) guard))))
-  (Ok))
-
-(define (fault! [session : (& session-l Session)] [step : i64] [index : i64]) : core.Step
-  (match (session.fault step index)
-    [(Continue) (Ok)]
-    [(Fail) (Err (RolledBack "injected failure"))]
-    [(Crash) (Err Interrupted)]))
-
-;; Restore each of the first `count` destinations holding its new bytes from
-;; its verified backup. Idempotent, so commit rollback and recovery share it.
-(define (restore-all
-  [session : (& session-l Session)]
-  [checked : (& checked-l core.Plan)]
-  [journal : (& journal-l core.Record)]
-  [count : i64]) : core.Step
-  (let
-    [dests (dest_vec.view (& checked.dests))]
-    [entries (entry_vec.view (& journal.entries))]
-    (for [p (iterator.range 0 count)]
-      (let
-        [d (& (array-ref dests p))]
-        [e (& (array-ref entries p))]
-        [backup : String (core.owned-name (& journal.tx) p ".old")]
-        [current : String (s-digest session (& d.parent) (& d.name))]
-        (try (fault! session core.step-restore p))
-        (unless
-          (or
-            (string.eq (& current) (& e.old))
-            (and
-              (string.eq (& current) (& e.new))
-              (string.eq
-                (& (s-digest session (& d.parent) (& backup)))
-                (& e.old))
-              (ok? (s-rename session (& d.parent) (& backup) (& d.name)))
-              (string.eq
-                (& (s-digest session (& d.parent) (& d.name)))
-                (& e.old))))
-          (return (Err (RecoveryRequired (core.dest-path d))))))))
-  (Ok))
-
-;; Remove the journal first, then every owned entry and pointer.
-(define (finish
-  [session : (& session-l Session)]
-  [checked : (& checked-l core.Plan)]
-  [tx : (& str)]
-  [done : core.Outcome]) : core.Outcome
-  (let
-    [coord : String (core.coordinator checked)]
-    [clean : bool
-      (and
-        (s-unlink session (& coord) (& core.journal-name))
-        (s-unlink session (& coord) (& core.journal-next-name))
-        (s-flush session (& coord)))]
-    [dests (dest_vec.view (& checked.dests))]
-    [dirs (string_vec.view (& checked.dirs))]
-    (match (session.fault core.step-cleanup 0)
-      [(Continue) unit]
-      [(Fail) (set! clean false)]
-      [(Crash) (return Interrupted)])
-    (for [p (iterator.range 0 (length dests))]
-      (let
-        [d (& (array-ref dests p))]
-        (set!
-          clean
-          (and
-            clean
-            (s-unlink session (& d.parent) (& (core.owned-name tx p ".new")))
-            (s-unlink session (& d.parent) (& (core.owned-name tx p ".old")))))))
-    (for [i (iterator.range 0 (length dirs))]
-      (set!
-        clean
-        (and
-          clean
-          (s-unlink session (& (array-ref dirs i)) (& core.pointer-name))
-          (s-flush session (& (array-ref dirs i))))))
-    (if clean
-      done
-      (CleanupFailed (core.shown (& coord))))))
-
-(define (staged
-  [session : (& session-l Session)]
-  [d : (& core.Dest)]
-  [name : (& str)]
-  [data : (& str)]
-  [digest : (& str)]
-  [snapshot : (& lx.FsLinuxRootedSourceSnapshot)]) : core.Step
-  (let
+    [snapshot : lx.FsLinuxRootedSourceSnapshot (s-snapshot session parent name)]
     [result : lx.FsLinuxRootedResult
-      (write-entry (s-dir session (& d.parent)) name data snapshot true)]
+      (lx.linux-rooted-source-result (& snapshot))]
     (cond
-      [(not (ok? result))
-        (Err (RolledBack (failure (& (core.dest-path d)) result)))]
-      [(not (string.eq (& (s-digest session (& d.parent) name)) digest))
-        (Err
-          (RolledBack (failure (& (core.dest-path d)) LinuxRootedSourceChanged)))]
-      [else (Ok)])))
-
-;; Pointers, then verified stages and backups, then the restore-old journal.
-(define (prepare
-  [session : (& session-l Session)]
-  [checked : (& checked-l core.Plan)]
-  [candidates : (& candidates-l candidate_vec.Vec)]
-  [snapshots : (& snapshots-l snapshot_vec.Vec)]
-  [journal : (& journal-l core.Record)]) : core.Step
-  (let
-    [dirs (string_vec.view (& checked.dirs))]
-    [dests (dest_vec.view (& checked.dests))]
-    [inputs (candidate_vec.view candidates)]
-    [snaps (snapshot_vec.view snapshots)]
-    [entries (entry_vec.view (& journal.entries))]
-    [coord : String (core.coordinator checked)]
-    [none : lx.FsLinuxRootedSourceSnapshot
-      (lx.linux-rooted-failed-source-snapshot LinuxRootedClosed)]
-    (for [i (iterator.range 0 (length dirs))]
-      (let
-        [path (& (array-ref dirs i))]
-        [pointer : core.Record
-          (core.Record (string.copy (& journal.tx)) 0 (entry_vec.new))]
-        (for [p (iterator.range 0 (length dests))]
-          (when
-            (string.eq (& (array-ref dests p).parent) path)
-            (entry_vec.push-ref! (&mut pointer.entries) (core.Entry p "" "" ""))))
-        (try (fault! session core.step-pointer i))
-        (let
-          [result : lx.FsLinuxRootedResult
-            (write-entry
-              (s-dir session path)
-              (& core.pointer-name)
-              (&
-                (core.encode
-                  (& core.pointer-header)
-                  (& pointer)
-                  (- (core.depth path) (core.depth (& coord)))))
-              (& none)
-              false)]
-          (unless
-            (ok? result)
-            (return (Err (RolledBack (failure (& (core.shown path)) result))))))))
-    (for [p (iterator.range 0 (length dests))]
-      (let
-        [d (& (array-ref dests p))]
-        [c (& (array-ref inputs d.candidate))]
-        [e (& (array-ref entries p))]
-        [snapshot (& (array-ref snaps p))]
-        (try (fault! session core.step-stage p))
-        (try
-          (staged
-            session
-            d
-            (& (core.owned-name (& journal.tx) p ".new"))
-            (& c.replacement)
-            (& e.new)
-            snapshot))
-        (try (fault! session core.step-backup p))
-        (try
-          (staged
-            session
-            d
-            (& (core.owned-name (& journal.tx) p ".old"))
-            (& c.original)
-            (& e.old)
-            snapshot))))
-    (try (fault! session core.step-journal 0))
-    (if (and
-      (publish-record
-        session
-        (& coord)
-        (& (core.encode (& core.journal-header) journal 0))
-        false)
-      (s-flush session (& coord)))
-      (Ok)
-      (Err (RolledBack (core.shown (& coord)))))))
-
-;; Re-check one destination against its admitted file and original bytes
-;; immediately before replacing it, then verify the new bytes.
-(define (replace-one
-  [session : (& session-l Session)]
-  [d : (& core.Dest)]
-  [e : (& core.Entry)]
-  [admitted : (& lx.FsLinuxRootedSourceSnapshot)]
-  [tx : (& str)]
-  [p : i64]) : core.Step
-  (try (fault! session core.step-replace p))
-  (unless
-    (and
-      (lx.linux-rooted-source-same-file?
-        admitted
-        (& (s-snapshot session (& d.parent) (& d.name))))
-      (string.eq (& (s-digest session (& d.parent) (& d.name))) (& e.old)))
-    (return (Err (Stale (core.dest-path d)))))
-  (let
-    [result : lx.FsLinuxRootedResult
-      (s-rename
-        session
-        (& d.parent)
-        (& (core.owned-name tx p ".new"))
-        (& d.name))]
-    (unless
-      (ok? result)
-      (return (Err (RolledBack (failure (& (core.dest-path d)) result))))))
-  (try (fault! session core.step-replaced p))
-  (if (string.eq (& (s-digest session (& d.parent) (& d.name))) (& e.new))
-    (Ok)
-    (Err (RolledBack (core.dest-path d)))))
-
-;; Undo the first `count` replacements and clean up, or leave the record for
-;; recovery when interrupted.
-(define (abort
-  [session : (& session-l Session)]
-  [checked : (& checked-l core.Plan)]
-  [journal : (& journal-l core.Record)]
-  [count : i64]
-  [outcome : core.Outcome]) : core.Outcome
-  (match outcome
-    [(Interrupted) Interrupted]
-    [_
-      (match (restore-all session checked journal count)
-        [(Err failed) failed]
-        [(Ok) (finish session checked (& journal.tx) outcome)])]))
-
-;; Replace every destination in order, then decide keep-new. Once keep-new is
-;; renamed into place the transaction is committed: a later failure keeps it.
-(define (cutover
-  [session : (& session-l Session)]
-  [checked : (& checked-l core.Plan)]
-  [snapshots : (& snapshots-l snapshot_vec.Vec)]
-  [journal : (& journal-l core.Record)]) : core.Outcome
-  (let
-    [dests (dest_vec.view (& checked.dests))]
-    [entries (entry_vec.view (& journal.entries))]
-    [snaps (snapshot_vec.view snapshots)]
-    [coord : String (core.coordinator checked)]
-    (for [p (iterator.range 0 (length dests))]
-      (match (replace-one
-        session
-        (& (array-ref dests p))
-        (& (array-ref entries p))
-        (& (array-ref snaps p))
-        (& journal.tx)
-        p)
-        [(Ok) unit]
-        [(Err (Stale path))
-          (return (abort session checked journal p (Stale path)))]
-        [(Err outcome) (return (abort session checked journal (+ p 1) outcome))]))
-    (match (fault! session core.step-decision 0)
-      [(Ok) unit]
-      [(Err outcome)
-        (return (abort session checked journal (length dests) outcome))])
-    (unless
-      (publish-record
-        session
-        (& coord)
-        (& (core.encode (& core.journal-header) journal 1))
-        true)
-      (return
-        (abort
-          session
-          checked
-          journal
-          (length dests)
-          (RolledBack (core.shown (& coord))))))
-    (match (session.fault core.step-decided 0)
-      [(Crash) Interrupted]
-      [(Fail) (CleanupFailed (core.shown (& coord)))]
-      [(Continue)
-        (if (s-flush session (& coord))
-          (finish session checked (& journal.tx) Committed)
-          (CleanupFailed (core.shown (& coord))))])))
-
-(define (build-journal
-  [checked : (& checked-l core.Plan)]
-  [candidates : (& candidates-l candidate_vec.Vec)]
-  [tx : String]) : core.Record
-  (let
-    [journal : core.Record (core.Record tx 0 (entry_vec.new))]
-    [dests (dest_vec.view (& checked.dests))]
-    [inputs (candidate_vec.view candidates)]
-    [coord : String (core.coordinator checked)]
-    (for [p (iterator.range 0 (length dests))]
-      (let
-        [d (& (array-ref dests p))]
-        [c (& (array-ref inputs d.candidate))]
-        (entry_vec.push-ref!
-          (&mut journal.entries)
-          (core.Entry
-            p
-            (core.hex-digest (byte_buf.str-as-bytes (& c.original)))
-            (core.hex-digest (byte_buf.str-as-bytes (& c.replacement)))
-            (core.relative (& (core.dest-path d)) (& coord))))))
-    journal))
-
-(define (check-idle
-  [session : (& session-l Session)]
-  [checked : (& checked-l core.Plan)]) : core.Step
-  (let
-    [dirs (string_vec.view (& checked.dirs))]
-    (for [i (iterator.range 0 (length dirs))]
-      (match (read-entry
-        (s-dir session (& (array-ref dirs i)))
-        (& core.pointer-name)
-        0)
-        [(Missing) unit]
-        [_
-          (return (Err (RecoveryRequired (core.shown (& (array-ref dirs i))))))])))
+      [(not (ok? result)) (return (Err (Invalid (failure path result))))]
+      [(or
+          (!= (lx.linux-rooted-source-links (& snapshot)) (cast 1 : u64))
+          (!= snapshot.owner (lx.linux-rooted-effective-user))
+          (!=
+            (bit-and
+              (lx.linux-rooted-source-permissions (& snapshot))
+              (bit-not 511))
+            0))
+        (return
+          (Err (Unsupported (str_cat.str-cat path ": unsupported metadata"))))]
+      [else unit])
+    (let
+      [prior (snapshot_vec.view (& session.admitted))]
+      (for [q (iterator.range 0 (length prior))]
+        (when
+          (lx.linux-rooted-source-same-file?
+            (& (array-ref prior q))
+            (& snapshot))
+          (return
+            (Err
+              (Invalid (str_cat.str-cat path ": aliases another destination")))))))
+    (snapshot_vec.push-ref! (&mut session.admitted) snapshot))
   (Ok))
 
-(define (new-session
-  [fault : (-> i64 i64 core.Fault)]
-  [cancel : (-> bool)]
-  [deadline-ms : i64]) : Session
-  (Session
-    fault
-    cancel
-    deadline-ms
-    (string_vec.new)
-    (directory_vec.new)
-    (string_vec.new)
-    (guard_vec.new)))
-
-(define (preflight
-  [root : (& str)]
-  [checked : (& checked-l core.Plan)]
-  [candidates : (& candidates-l candidate_vec.Vec)]) : core.Outcome
-  (with
-    ([session
-        (new-session core.no-faults core.never-cancelled 0)
-        cleanup-session])
-    (settle (open-plan! (&mut session) root checked false))
-    (let
-      [snapshots : snapshot_vec.Vec (snapshot_vec.new)]
-      (match (admit (& session) checked candidates (&mut snapshots))
-        [(Err outcome) outcome]
-        [(Ok) Ready]))))
-
-(define (commit
-  [root : (& str)]
-  [checked : (& checked-l core.Plan)]
-  [candidates : (& candidates-l candidate_vec.Vec)]
-  [fault : (-> i64 i64 core.Fault)]
-  [cancel : (-> bool)]
-  [deadline-ms : i64]) : core.Outcome
-  (with
-    ([held (new-session fault cancel deadline-ms) cleanup-session])
-    (let
-      [done : core.Outcome (commit-held (&mut held) root checked candidates)]
-      (release! (&mut held))
-      done)))
-
-(define (commit-held
-  [session : (&mut session-l Session)]
-  [root : (& str)]
-  [checked : (& checked-l core.Plan)]
-  [candidates : (& candidates-l candidate_vec.Vec)]) : core.Outcome
-  (let
-    [snapshots : snapshot_vec.Vec (snapshot_vec.new)]
-    [tx : String (new-tx)]
-    (settle (open-plan! session root checked true))
-    (settle (check-idle session checked))
-    (settle (admit session checked candidates (&mut snapshots)))
-    (when
-      (= (string.string-length (& tx)) 0)
-      (return (RolledBack "transaction id unavailable")))
-    (let
-      [journal : core.Record (build-journal checked candidates tx)]
-      (match (prepare session checked candidates (& snapshots) (& journal))
-        [(Err (Interrupted)) Interrupted]
-        [(Err outcome) (finish session checked (& journal.tx) outcome)]
-        [(Ok) (cutover session checked (& snapshots) (& journal))]))))
-
-;; Without a journal, drop the orphans of `pointer` (in `path`) and of the
-;; same transaction in its coordinator, which may name no destination of the
-;; caller; other directories' orphans resolve when they are recovered.
-(define (clean-orphans
+(define (same-admitted?
   [session : (& session-l Session)]
-  [path : (& str)]
-  [coord : (& str)]
-  [pointer : (& pointer-l core.Record)]) : core.Outcome
+  [p : i64]
+  [parent : (& str)]
+  [name : (& str)]) : bool
   (let
-    [done : core.Outcome (clean-orphan session path pointer)]
-    (match done
-      [(Recovered)
-        (if (string.eq path coord)
-          done
-          (match (read-pointer session coord)
-            [(Ok other)
-              (if (string.eq (& other.tx) (& pointer.tx))
-                (clean-orphan session coord (& other))
-                done)]
-            [(Err _) done]))]
-      [_ done])))
-
-;; Without a journal no destination changed: drop the pointer's owned entries.
-(define (clean-orphan
-  [session : (& session-l Session)]
-  [path : (& str)]
-  [pointer : (& pointer-l core.Record)]) : core.Outcome
-  (let
-    [owned (entry_vec.view (& pointer.entries))]
-    (for [i (iterator.range 0 (length owned))]
-      (let
-        [p : i64 (array-ref owned i).index]
-        (unless
-          (and
-            (s-unlink
-              session
-              path
-              (& (core.owned-name (& pointer.tx) p ".new")))
-            (s-unlink
-              session
-              path
-              (& (core.owned-name (& pointer.tx) p ".old"))))
-          (return (CleanupFailed (core.shown path))))))
-    (if (and
-      (s-unlink session path (& core.pointer-name))
-      (s-flush session path))
-      Recovered
-      (CleanupFailed (core.shown path)))))
-
-(define (read-pointer [session : (& session-l Session)] [path : (& str)]) : core.RecordResult
-  (match (read-entry
-    (s-dir session path)
-    (& core.pointer-name)
-    core.max-record-bytes)
-    [(Found text) (core.decode (& text) (& core.pointer-header))]
-    [(Missing) (Err "")]
-    [(Failed _) (Err "pointer")]))
-
-;; Levels from directory `dir` (opened as given) up to the coordinator its
-;; pointer names; -1 without a pointer or an openable directory, 0 when the
-;; pointer is unreadable so that `recover` reports it. Unguarded: it only
-;; locates the root that `recover` then resolves under the guards.
-(define (pending-levels [dir : (& str)]) : i64
-  (with
-    ([held
-        (lx.linux-rooted-open-root dir core.never-cancelled)
-        lx.cleanup-linux-rooted-directory])
-    (if (ok? (lx.linux-rooted-directory-result (& held)))
-      (match (read-entry (& held) (& core.pointer-name) core.max-record-bytes)
-        [(Found text)
-          (match (core.decode (& text) (& core.pointer-header))
-            [(Ok pointer) pointer.value]
-            [(Err _) 0])]
-        [(Missing) -1]
-        [(Failed _) 0])
-      -1)))
-
-(define (recover
-  [root : (& str)]
-  [path : (& str)]
-  [fault : (-> i64 i64 core.Fault)]
-  [cancel : (-> bool)]
-  [deadline-ms : i64]) : core.Outcome
-  (with
-    ([held (new-session fault cancel deadline-ms) cleanup-session])
-    (let
-      [done : core.Outcome (recover-held (&mut held) root path)]
-      (release! (&mut held))
-      done)))
-
-(define (recover-held
-  [session : (&mut session-l Session)]
-  [root : (& str)]
-  [path : (& str)]) : core.Outcome
-  (let
-    [required : core.Outcome (RecoveryRequired (core.shown path))]
-    (settle (open-dir! session root path true))
-    (let
-      [pointer : core.Record
-        (match (read-pointer session path)
-          [(Ok pointer) pointer]
-          [(Err message)
-            (return
-              (if (= (string.string-length (& message)) 0)
-                Unchanged
-                required))])]
-      [coord : String (core.ancestor path pointer.value)]
-      (when (string.eq (& coord) "?") (return required))
-      (settle (open-dir! session root (& coord) true))
-      (unless
-        (s-unlink session (& coord) (& core.journal-next-name))
-        (return required))
-      (let
-        [journal : core.Record
-          (match (read-entry
-            (s-dir session (& coord))
-            (& core.journal-name)
-            core.max-record-bytes)
-            [(Missing)
-              (return (clean-orphans session path (& coord) (& pointer)))]
-            [(Failed _) (return required)]
-            [(Found text)
-              (match (core.decode (& text) (& core.journal-header))
-                [(Ok journal) journal]
-                [(Err _) (return required)])])]
-        [checked : core.Plan
-          (match (core.journal-plan (& journal) (& coord))
-            [(Ok checked) checked]
-            [(Err outcome) (return outcome)])]
-        [dirs (string_vec.view (& checked.dirs))]
-        [dests (dest_vec.view (& checked.dests))]
-        [entries (entry_vec.view (& journal.entries))]
-        (unless (string.eq (& journal.tx) (& pointer.tx)) (return required))
-        (settle (open-plan! session root (& checked) true))
-        (for [i (iterator.range 0 (length dirs))]
-          (match (read-pointer session (& (array-ref dirs i)))
-            [(Ok other)
-              (unless (string.eq (& other.tx) (& journal.tx)) (return required))]
-            [(Err _) (return required)]))
-        (if (= journal.value 1)
-          (for [p (iterator.range 0 (length dests))]
-            (let
-              [d (& (array-ref dests p))]
-              (unless
-                (string.eq
-                  (& (s-digest session (& d.parent) (& d.name)))
-                  (& (array-ref entries p).new))
-                (return (RecoveryRequired (core.dest-path d))))))
-          (settle (restore-all session (& checked) (& journal) (length dests))))
-        (finish session (& checked) (& journal.tx) Recovered)))))
+    [admitted (snapshot_vec.view (& session.admitted))]
+    (lx.linux-rooted-source-same-file?
+      (& (array-ref admitted p))
+      (& (s-snapshot session parent name)))))

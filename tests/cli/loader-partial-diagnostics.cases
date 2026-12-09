@@ -1,0 +1,127 @@
+# A load reports every independent failure in one pass (#7906): a malformed
+# import is recovered and reported, a missing import is diagnosed at its
+# `(import ...)` form in the importer, and the walk goes on to the next import.
+# check, build and run report all load diagnostics in import order, fail, and
+# write no artifact. A module reached twice reports once, and a cycle through
+# an incomplete module terminates. The fixtures use what they import so lazy
+# imports load every module.
+do none
+opt -
+target linux-x86_64 windows-x86_64
+
+case partial-load-reports-malformed-and-missing-imports
+file entry.tl
+(import bad)
+(import absent)
+(import other)
+(define (main) : i64 missing-entry)
+end-file
+file bad.tl
+(define)
+end-file
+file other.tl
+(define (other) : i64 missing-imported)
+end-file
+step check
+run check "{{dir}}/entry.tl" --target {{target}} --stdlib-root "{{dir}}"
+exit 1
+stdout empty
+stderr order error[E0103]: parse: malformed define || bad.tl:1:1 || error[E0301]: compiler-load: cannot read import || entry.tl:2:1
+stderr contains absent.tl
+stderr count-fixed = 2 error[
+stderr not-contains absent.tl:1:1
+stderr not-contains missing-entry
+stderr not-contains missing-imported
+step build
+run build "{{dir}}/entry.tl" --target {{target}} --stdlib-root "{{dir}}" -o "{{dir}}/app"
+exit 1
+stderr order error[E0103]: parse: malformed define || bad.tl:1:1 || error[E0301]: compiler-load: cannot read import || entry.tl:2:1
+stderr contains absent.tl
+stderr count-fixed = 2 error[
+stderr not-contains absent.tl:1:1
+test ! -e "{{dir}}/app"
+test ! -e "{{dir}}/app.exe"
+
+case partial-load-run-fails-without-artifact
+hosts linux
+target linux-x86_64
+file entry.tl
+(import bad)
+(import absent)
+(import other)
+(define (main) : i64 0)
+end-file
+file bad.tl
+(define)
+end-file
+file other.tl
+(define (other) : i64 1)
+end-file
+step run
+run run "{{dir}}/entry.tl" --stdlib-root "{{dir}}"
+exit 1
+stdout empty
+stderr order error[E0103]: parse: malformed define || bad.tl:1:1 || error[E0301]: compiler-load: cannot read import || entry.tl:2:1
+stderr count-fixed = 2 error[
+
+case partial-load-missing-import-at-import-form
+file entry.tl
+(define (helper) : i64 1)
+
+  (import absent)
+(define (main) : i64 (helper))
+end-file
+step check
+run check "{{dir}}/entry.tl" --target {{target}} --stdlib-root "{{dir}}"
+exit 1
+stderr contains error[E0301]: compiler-load: cannot read import
+stderr contains entry.tl:3:3
+stderr not-contains absent.tl:1:1
+stderr not-contains imported here
+
+case partial-load-diamond-reports-malformed-leg-once
+file entry.tl
+(import left)
+(import right)
+(define (main) : i64 (+ (left.left-value) (right.right-value)))
+end-file
+file left.tl
+(import shared)
+(define (left-value) : i64 1)
+end-file
+file right.tl
+(import shared)
+(define (right-value) : i64 2)
+end-file
+file shared.tl
+(define)
+(define (shared-value) : i64 3)
+end-file
+step check
+run check "{{dir}}/entry.tl" --target {{target}} --stdlib-root "{{dir}}"
+exit 1
+stderr count-fixed = 1 error[
+stderr contains error[E0103]: parse: malformed define
+stderr contains shared.tl:1:1
+
+case partial-load-cycle-through-incomplete-module-terminates
+file entry.tl
+(import first)
+(define (main) : i64 (first.first-value))
+end-file
+file first.tl
+(import second)
+(define)
+(define (first-value) : i64 (second.second-value))
+end-file
+file second.tl
+(import first)
+(define (second-value) : i64 2)
+(define (loop-value) : i64 (first.first-value))
+(import absent)
+end-file
+step check
+run check "{{dir}}/entry.tl" --target {{target}} --stdlib-root "{{dir}}"
+exit 1
+stderr order error[E0103]: parse: malformed define || first.tl:2:1 || error[E0301]: compiler-load: cannot read import || second.tl:4:1
+stderr count-fixed = 2 error[

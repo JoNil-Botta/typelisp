@@ -764,6 +764,8 @@
     [line-number : i64 1]
     [module-lines : doc_line_vec.Vec (doc_line_vec.new)]
     [pending-lines : doc_line_vec.Vec (doc_line_vec.new)]
+    [published : doc_extract.DocPublishedDecls
+      (doc_extract.doc-published-decls)]
     [state : DocTestScanState
       (State (doc-test-example-list-empty) (doc-test-error-list-empty) 1)]
     (while (< pos n)
@@ -788,8 +790,15 @@
           [(Form start end)
             (match (doc_extract.doc-decl-info
               (& (string.substring src start (- end start))))
-              [(DocDeclInfo _ _)
-                (set! state (doc-test-scan-doc-block pending-lines state))]
+              [(DocDeclInfo kind name)
+                (when
+                  (and
+                    (> (doc_line_vec.len (& pending-lines)) 0)
+                    (doc_extract.doc-publish-decl!
+                      (&mut published)
+                      (& kind)
+                      (& name)))
+                  (set! state (doc-test-scan-doc-block pending-lines state)))]
               [(No) unit])
             (set! pending-lines (doc_line_vec.new))]
           [_ (set! pending-lines (doc_line_vec.new))])

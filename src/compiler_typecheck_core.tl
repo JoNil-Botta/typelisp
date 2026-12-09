@@ -281,6 +281,14 @@
   (symbol-revision csym.CompilerSymbolMapRevision)
   (field-revision csym.CompilerSymbolMapRevision))
 
+;; A source operand's inferred type (`tc-checked-expr-type-fact-record!`).
+(defstruct TcCheckedExprTypeFact
+  ;; tc-checked-expr-type-fact-key-of; zero marks an empty slot.
+  (key i64)
+  (result ast.AstType)
+  ;; tc-checked-expr-type-fact-conflicted and -lifetime-free bits.
+  (flags i64))
+
 (defstruct TcCheckedLetBindingFactStateData
   (enabled bool)
   (complete-required bool)
@@ -303,6 +311,13 @@
   (nominal-fact-arena i64)
   (nominal-session-owner i64)
   (nominal-generation i64)
+  (expr-type-facts (__tl_dyn-array TcCheckedExprTypeFact))
+  (expr-type-fact-count i64)
+  (expr-type-fact-arena i64)
+  ;; The facts' AstType payloads, kept across rehashes of the slot table.
+  (expr-type-payload-arena i64)
+  (expr-type-pool-cell i64)
+  (expr-type-expr-limit i64)
   ;; Facts can contain aggregate AstType payloads. Keep the whole generation in
   ;; a separately resettable arena rather than leaking boxes into the job arena.
   (payload-arena i64)
@@ -902,6 +917,12 @@
         0
         0
         -1
+        (__tl_make-array TcCheckedExprTypeFact 0)
+        0
+        0
+        0
+        0
+        0
         0
         0
         (arena.tl_arena_current)))
@@ -2760,7 +2781,10 @@
               (__tl_make-array TcCheckedBinaryFact 0))
             (set!
               (deref data).nominal-facts
-              (__tl_make-array TcCheckedNominalFact 0)))
+              (__tl_make-array TcCheckedNominalFact 0))
+            (set!
+              (deref data).expr-type-facts
+              (__tl_make-array TcCheckedExprTypeFact 0)))
           (set! (deref data).binary-pool-cell 0)
           (set! (deref data).binary-fact-count 0)
           (when
@@ -2775,6 +2799,17 @@
             (arena.tl_arena_destroy (deref data).nominal-fact-arena)
             (set! (deref data).nominal-fact-arena 0))
           (set! (deref data).nominal-generation -1)
+          (set! (deref data).expr-type-fact-count 0)
+          (set! (deref data).expr-type-pool-cell 0)
+          (set! (deref data).expr-type-expr-limit 0)
+          (when
+            (!= (deref data).expr-type-fact-arena 0)
+            (arena.tl_arena_destroy (deref data).expr-type-fact-arena)
+            (set! (deref data).expr-type-fact-arena 0))
+          (when
+            (!= (deref data).expr-type-payload-arena 0)
+            (arena.tl_arena_destroy (deref data).expr-type-payload-arena)
+            (set! (deref data).expr-type-payload-arena 0))
           (set! (deref data).enabled false)
           (set! (deref data).complete-required false)
           (set! (deref data).recording false)
@@ -2896,6 +2931,12 @@
                 data.nominal-fact-arena
                 data.nominal-session-owner
                 data.nominal-generation
+                data.expr-type-facts
+                data.expr-type-fact-count
+                data.expr-type-fact-arena
+                data.expr-type-payload-arena
+                data.expr-type-pool-cell
+                data.expr-type-expr-limit
                 fresh
                 data.return-arena
                 data.owner-arena)))]
@@ -5373,22 +5414,33 @@
         ;; its arm's type, a literal adopting its annotation), which is an
         ;; adjustment rather than the expression's type. Record only
         ;; unadjusted results, as the legacy expected-type path does.
-        [intrinsic? : bool
-          (match (& ,expected)
-            [(ast.AstMaybeType.No) true]
-            [(ast.AstMaybeType.Some _) false])]
+        [fact-state : i64
+          (if (> tc-checked-expr-type-fact-recording-jobs 0)
+            (tc-checked-expr-type-fact-want-state ,ctx ,expr-id (& ,expected))
+            (match (& ,expected)
+              [(ast.AstMaybeType.No) 1]
+              [(ast.AstMaybeType.Some _) 0]))]
         (when ,observed? (tc-semantic-observe-enter! ,ctx ,env ,expr-id))
         (match ,body
           [(TcSelectedResult.Ok ty occurrence next)
             (when
-              intrinsic?
-              (tc-expr-id-record-type!
-                ,ctx
-                ,expr-id
-                ty
-                (match (& next)
-                  [(TcSelectedSink.Query) true]
-                  [_ false])))
+              (!= fact-state 0)
+              (when
+                (!= (bit-and fact-state 1) 0)
+                (tc-expr-id-record-type!
+                  ,ctx
+                  ,expr-id
+                  ty
+                  (match (& next)
+                    [(TcSelectedSink.Query) true]
+                    [_ false])))
+              (when
+                (>= fact-state 2)
+                (tc-checked-expr-type-fact-record!
+                  ,ctx
+                  ,expr-id
+                  fact-state
+                  (& ty))))
             (when
               ,observed?
               (tc-semantic-observe-expression!
@@ -59783,6 +59835,550 @@
     (tc-checked-binary-scalar-type (bit-and fact 15))
     (tc-checked-binary-scalar-type (bit-and (shr fact 4) 15))
     (tc-checked-binary-fact-result fact)))
+
+;; Count of active lowering typecheck jobs recording checked expression-type
+;; facts. Keeps `tc-infer-id-checked` to a single global check when inactive
+;; (e.g. `check`) and avoids `unsafe` in the macro body.
+(define tc-checked-expr-type-fact-recording-jobs : i64
+  0)
+
+(define (tc-checked-expr-type-fact-recording-begin!) : unit
+  (+= tc-checked-expr-type-fact-recording-jobs 1))
+
+(define (tc-checked-expr-type-fact-recording-end!) : unit
+  (-= tc-checked-expr-type-fact-recording-jobs 1))
+
+;; Lowering queries that typecheck already answered for a source operand reuse
+;; its retained type instead of re-walking the operand. A fact is intrinsic
+;; (inferred without an expected type) or contextual (inferred under an
+;; expected type equal to the result with regions erased); lowering's query
+;; under expected type E reuses a fact whose result with regions erased is E.
+;; Two different observations under one key conflict, and a conflicted fact is
+;; never reused.
+(define (tc-checked-expr-type-fact-recorded-kind? [expr : (& ast.AstExpr)]) : bool
+  (match expr
+    [(or (Spanned _ _) (MacroExpansion _ _ _) (Literal _) (Var _) (Call _ _)
+         (Unary _ _) (Binary _ _ _) (Borrow _ _ _) (Return _) (Set _ _)
+         (StructSet _ _ _) (BoxSet _ _) (While _ _) (ArraySet _ _ _)
+         (ArrayPush _ _) (PtrWrite _ _) (Break) (Continue) (BinaryData _)
+         (StringData _) (MakeArray _ _) (SpmdProgramIndex) (SpmdProgramCount)
+         (PtrNullCheck _) (PtrToInt _) (Ann _ _) (Cast _ _) (PtrNull _)
+         (PtrCast _ _) (IntToPtr _ _))
+      false]
+    [_ true]))
+
+;; Bit 0 of a key marks a contextual fact; the expression id and declaration
+;; ordinal plus one fill the bits above, so zero marks an empty slot.
+(define (tc-checked-expr-type-fact-key-of
+  [ordinal : i64]
+  [expr-id : i64]
+  [contextual? : bool]) : i64
+  (+
+    (shl (+ ordinal 1) 33)
+    (shl expr-id 1)
+    (if contextual?
+      1
+      0)))
+
+(define (tc-checked-expr-type-fact-slot
+  [facts : (& facts (__tl_dyn-array TcCheckedExprTypeFact))]
+  [key : i64]) : i64
+  (let
+    [mask (- (array-length facts) 1)]
+    [index (bit-and (bit-xor key (shr key 17)) mask)]
+    (while (let
+      [stored (array-ref facts index).key]
+      (and (!= stored 0) (!= stored key)))
+      (set! index (bit-and (+ index 1) mask)))
+    index))
+
+(define (tc-checked-expr-type-facts-grow!
+  [data : (MutPtr TcCheckedLetBindingFactStateData)]) : unit
+  (unsafe
+    (let
+      [old-arena (deref data).expr-type-fact-arena]
+      [fresh (arena.tl_arena_make)]
+      [old (deref data).expr-type-facts]
+      [old-len (array-length old)]
+      [old-slots (ptr-cast (__tl_array-data old) : (Ptr TcCheckedExprTypeFact))]
+      [capacity (* 2 old-len)]
+      (in-arena
+        (arena.from-raw-handle fresh)
+        (let
+          [next (__tl_make-array TcCheckedExprTypeFact capacity)]
+          [next-slots
+            (ptr-cast (__tl_array-data next) : (MutPtr TcCheckedExprTypeFact))]
+          (for [index (iterator.range 0 old-len)]
+            (let
+              [src (ptr-offset old-slots index)]
+              [key (deref src).key]
+              (when
+                (!= key 0)
+                (ptr-write!
+                  (ptr-offset
+                    next-slots
+                    (tc-checked-expr-type-fact-slot (& next) key))
+                  (ptr-read src)))))
+          (set! (deref data).expr-type-facts next)))
+      (set! (deref data).expr-type-fact-arena fresh)
+      (arena.tl_arena_destroy old-arena))))
+
+;; DAG-memoized `tc-type-contains-any-region` (or non-Region lifetimes when
+;; `include-region?` is false). Fails closed (returns true) after the 64-visit
+;; budget when no type-walk table is bound so deep DAGs never walk exponentially.
+(define (tc-checked-expr-type-fact-has-region-list?
+  [types : (& types ast.AstTypeList)]
+  [include-region? : bool]) : bool
+  (for [index (iterator.range 0 (ast.ast-type-list-len types))]
+    (let
+      [id : i64 (ast.ast-type-list-get types index (ast.ast-type-id-fallback))]
+      (when
+        (tc-walk-fan
+          tc-walk-visits-0
+          tc-walk-serial-0
+          0
+          0
+          (tc-checked-expr-type-fact-has-region?
+            (& (ast.ty-node-get id))
+            include-region?)
+          (tc-checked-expr-type-fact-has-region-id? id include-region?))
+        (return true))))
+  false)
+
+(define (tc-checked-expr-type-fact-has-region?
+  [ty : (& ty ast.AstType)]
+  [include-region? : bool]) : bool
+  (match ty
+    [(Func args ret)
+      (if (tc-checked-expr-type-fact-has-region-list? args include-region?)
+        true
+        (tc-walk-fan
+          tc-walk-visits-0
+          tc-walk-serial-0
+          0
+          0
+          (tc-checked-expr-type-fact-has-region?
+            (& (ast.ty-node-get ret))
+            include-region?)
+          (tc-checked-expr-type-fact-has-region-id? ret include-region?)))]
+    [(Tuple elems)
+      (tc-checked-expr-type-fact-has-region-list? elems include-region?)]
+    [(or (Array elem _) (DynArray elem) (Slice elem) (Box elem) (Ptr elem)
+         (MutPtr elem))
+      (tc-checked-expr-type-fact-has-region?
+        (& (ast.ty-node-get elem))
+        include-region?)]
+    [(Region _ inner)
+      (if include-region?
+        true
+        (tc-checked-expr-type-fact-has-region?
+          (& (ast.ty-node-get inner))
+          false))]
+    [(or (Ref _ _) (MutRef _ _) (Invalidate _ _)) true]
+    [(or (EnumArgs _ lifetimes) (StructArgs _ lifetimes) (VarArgs _ lifetimes))
+      (> (tc-lifetime-list-count lifetimes) 0)]
+    [_ false]))
+
+(define (tc-checked-expr-type-fact-has-region-id?
+  [id : i64]
+  [include-region? : bool]) : bool
+  (if (<= tc-walk-serial-0 0)
+    true
+    (let
+      [code : i64 (tc-walk-probe-table! 0 tc-walk-serial-0 id)]
+      (if (= code 2)
+        (= tc-walk-hit 1)
+        (let
+          [answer : bool
+            (tc-checked-expr-type-fact-has-region?
+              (& (ast.ty-node-get id))
+              include-region?)]
+          (when
+            (= code 1)
+            (tc-walk-store!
+              tc-walk-serial-0
+              id
+              (if answer
+                1
+                0)))
+          answer)))))
+
+;; Compact non-negative encoding of a lifetime-free erased type for single-word
+;; contextual matching, or -2 for types that carry lifetimes or composite lists.
+(define (tc-checked-expr-type-fact-encode-type
+  [ctx : TcContext]
+  [ty : (& ast.AstType)]) : i64
+  (let
+    [resolved : ast.AstType (tc-resolve-type-ref ctx ty)]
+    [stripped : ast.AstType (tc-type-strip-region-ref (& resolved))]
+    (match (& stripped)
+      [(Struct name-id) (bit-or (shl name-id 4) 1)]
+      [(Enum name-id) (bit-or (shl name-id 4) 2)]
+      [(StructArgs name-id _) (bit-or (shl name-id 4) 9)]
+      [(EnumArgs name-id _) (bit-or (shl name-id 4) 10)]
+      [(or (Tuple _) (Func _ _) (Array _ _) (Slice _) (CFunc _ _)) -2]
+      [(or (DynArray elem-id) (Ptr elem-id) (MutPtr elem-id) (Box elem-id))
+        (if (tc-checked-expr-type-fact-has-region?
+          (& (ast.ty-node-get elem-id))
+          false)
+          -2
+          (let
+            [erased : ast.AstType (tc-type-without-regions resolved)]
+            (match (& erased)
+              [(DynArray e) (bit-or (shl e 4) 3)]
+              [(Ptr e) (bit-or (shl e 4) 4)]
+              [(MutPtr e) (bit-or (shl e 4) 5)]
+              [(Box e) (bit-or (shl e 4) 6)]
+              [_ -2])))]
+      [(or (Ref _ elem-id) (MutRef _ elem-id))
+        (match (tc-type-strip-region-ref (& (ast.ty-node-get elem-id)))
+          [(or (Tuple _) (Func _ _)) -2]
+          [_
+            (let
+              [erased : ast.AstType (tc-type-without-regions resolved)]
+              (match (& erased)
+                [(Ref _ e) (bit-or (shl e 4) 7)]
+                [(MutRef _ e) (bit-or (shl e 4) 8)]
+                [_ -2]))])]
+      [_
+        (let
+          [tag : i64 (ast.ast-type-tag (& stripped))]
+          (if (and (>= tag 1) (<= tag 17))
+            (shl tag 4)
+            -2))])))
+
+;; How operand `expr-id` records its result under `expected` while packing
+;; `intrinsic?` in bit 0: 0/1 skip, 3 record intrinsic, >= 4 contextual with
+;; encoded expected type `(shr state 2)`.
+(define (tc-checked-expr-type-fact-want-state
+  [ctx : TcContext]
+  [expr-id : i64]
+  [expected : (& ast.AstMaybeType)]) : i64
+  (let
+    [intrinsic-bit : i64
+      (match expected
+        [(ast.AstMaybeType.No) 1]
+        [(ast.AstMaybeType.Some _) 0])]
+    [state (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx))]
+    [data (tc-checked-let-binding-fact-state-ptr state)]
+    (unsafe
+      (if (and
+        (deref data).recording
+        (not (deref data).complete-required)
+        (>= (deref data).current-declaration-ordinal 0)
+        (< (deref data).current-declaration-ordinal 536870912)
+        (>= expr-id 0)
+        (< expr-id 2147483648)
+        (tc-checked-expr-type-fact-recorded-kind?
+          (& (tc-context-expr-get ctx expr-id))))
+        (let
+          [pools (tc-context-pools ctx)]
+          [pool-cell (ast.ast-node-pool-context-expr-cell-address pools)]
+          (when
+            (= (deref data).expr-type-pool-cell 0)
+            (set! (deref data).expr-type-fact-arena (arena.tl_arena_make))
+            (set! (deref data).expr-type-payload-arena (arena.tl_arena_make))
+            (in-arena
+              (arena.from-raw-handle (deref data).expr-type-fact-arena)
+              (set!
+                (deref data).expr-type-facts
+                (__tl_make-array TcCheckedExprTypeFact 4096)))
+            (set! (deref data).expr-type-pool-cell pool-cell)
+            (set!
+              (deref data).expr-type-expr-limit
+              (ast.ast-node-pool-context-expr-len pools)))
+          (if (and
+            (= pool-cell (deref data).expr-type-pool-cell)
+            (< expr-id (deref data).expr-type-expr-limit))
+            (match expected
+              [(ast.AstMaybeType.No) 3]
+              [(ast.AstMaybeType.Some want)
+                (let
+                  [encoded : i64
+                    (tc-checked-expr-type-fact-encode-type ctx want)]
+                  (if (>= encoded 0)
+                    (+ (shl encoded 2) 4)
+                    0))])
+            intrinsic-bit))
+        intrinsic-bit))))
+
+;; Bits of a fact's flags.
+(define (tc-checked-expr-type-fact-conflicted) : i64
+  1)
+
+(define (tc-checked-expr-type-fact-lifetime-free) : i64
+  2)
+
+;; Record `result`. A contextual result is retained only when its expected
+;; type is the result with regions erased, and no result whose regions-erased
+;; form still names a lifetime is retained, since none is reused.
+(define (tc-checked-expr-type-fact-record!
+  [ctx : TcContext]
+  [expr-id : i64]
+  [fact-state : i64]
+  [result : (& ast.AstType)]) : unit
+  (if (= fact-state 3)
+    (let
+      [encoded : i64 (tc-checked-expr-type-fact-encode-type ctx result)]
+      (if (>= encoded 0)
+        (tc-checked-expr-type-fact-store! ctx expr-id false result)
+        (let
+          [resolved : ast.AstType (tc-resolve-type-ref ctx result)]
+          (unless
+            (tc-checked-expr-type-fact-has-region? (& resolved) true)
+            (tc-checked-expr-type-fact-store! ctx expr-id false result)))))
+    (when
+      (and
+        (>= fact-state 4)
+        (=
+          (tc-checked-expr-type-fact-encode-type ctx result)
+          (shr (- fact-state 4) 2)))
+      (tc-checked-expr-type-fact-store! ctx expr-id true result))))
+
+(define (tc-checked-expr-type-fact-store!
+  [ctx : TcContext]
+  [expr-id : i64]
+  [contextual? : bool]
+  [result : (& ast.AstType)]) : unit
+  (let
+    [state (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx))]
+    [data (tc-checked-let-binding-fact-state-ptr state)]
+    (unsafe
+      (let
+        [facts (deref data).expr-type-facts]
+        (when
+          (and (deref data).recording (> (array-length facts) 0))
+          (let
+            [key
+              (tc-checked-expr-type-fact-key-of
+                (deref data).current-declaration-ordinal
+                expr-id
+                contextual?)]
+            [index (tc-checked-expr-type-fact-slot (& facts) key)]
+            [poison? : bool
+              (match result
+                [(Var id) (= id tc-poison-type-name-id)]
+                [_ false])]
+            (if (= (array-ref facts index).key 0)
+              (begin
+                (in-arena
+                  (arena.from-raw-handle (deref data).expr-type-payload-arena)
+                  (set!
+                    (array-ref facts index)
+                    (TcCheckedExprTypeFact
+                      key
+                      (ast.ty-node-persist result)
+                      (if poison?
+                        (tc-checked-expr-type-fact-conflicted)
+                        (if (tc-checked-expr-type-fact-has-region? result true)
+                          0
+                          (tc-checked-expr-type-fact-lifetime-free))))))
+                (let
+                  [count (+ (deref data).expr-type-fact-count 1)]
+                  (set! (deref data).expr-type-fact-count count)
+                  (when
+                    (> (* count 4) (* (array-length facts) 3))
+                    (tc-checked-expr-type-facts-grow! data))))
+              (when
+                (=
+                  (bit-and
+                    (array-ref facts index).flags
+                    (tc-checked-expr-type-fact-conflicted))
+                  0)
+                (unless
+                  (and
+                    (not poison?)
+                    (ast.ast-type-eq-with-pools?
+                      (tc-context-pools ctx)
+                      (& (array-ref facts index).result)
+                      result))
+                  (set!
+                    (array-ref facts index).flags
+                    (bit-or
+                      (array-ref facts index).flags
+                      (tc-checked-expr-type-fact-conflicted))))))))))))
+
+;; The type typecheck inferred for source operand `expr-id` of the declaration
+;; being lowered under `expected`, or Miss. `lifetime-free?` asks for a type
+;; naming no lifetime, for a site that reads the type as it is.
+(define (tc-checked-expr-type-fact-inner
+  [ctx : TcContext]
+  [expr-id : i64]
+  [expected : (& ast.AstMaybeType)]
+  [lifetime-free? : bool]
+  [erase-regions? : bool]) : TcBodyTypeFact
+  (let
+    [state (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx))]
+    [data (tc-checked-let-binding-fact-state-view state)]
+    (unsafe
+      (let
+        [ordinal (deref data).current-declaration-ordinal]
+        [facts (deref data).expr-type-facts]
+        (if (and
+          (>= ordinal 0)
+          (>= expr-id 0)
+          (not (deref data).recording)
+          (> (array-length facts) 0)
+          (< expr-id (deref data).expr-type-expr-limit)
+          (=
+            (deref data).expr-type-pool-cell
+            (ast.ast-node-pool-context-expr-cell-address (tc-context-pools ctx))))
+          (match expected
+            [(ast.AstMaybeType.No)
+              (let
+                [no-expected : ast.AstMaybeType ast.AstMaybeType.No]
+                (tc-checked-expr-type-fact-use
+                  ctx
+                  (&
+                    (array-ref
+                      facts
+                      (tc-checked-expr-type-fact-slot
+                        (& facts)
+                        (tc-checked-expr-type-fact-key-of ordinal expr-id false))))
+                  (& no-expected)
+                  lifetime-free?
+                  erase-regions?))]
+            [(ast.AstMaybeType.Some want)
+              (let
+                [want-code : i64
+                  (tc-checked-expr-type-fact-encode-type ctx want)]
+                (if (>= want-code 0)
+                  (match (tc-checked-expr-type-fact-use-code
+                    ctx
+                    (&
+                      (array-ref
+                        facts
+                        (tc-checked-expr-type-fact-slot
+                          (& facts)
+                          (tc-checked-expr-type-fact-key-of
+                            ordinal
+                            expr-id
+                            true))))
+                    want-code
+                    lifetime-free?
+                    erase-regions?)
+                    [(TcBodyTypeFact.Hit ty) (TcBodyTypeFact.Hit ty)]
+                    [(TcBodyTypeFact.Miss)
+                      (tc-checked-expr-type-fact-use-code
+                        ctx
+                        (&
+                          (array-ref
+                            facts
+                            (tc-checked-expr-type-fact-slot
+                              (& facts)
+                              (tc-checked-expr-type-fact-key-of
+                                ordinal
+                                expr-id
+                                false))))
+                        want-code
+                        lifetime-free?
+                        erase-regions?)])
+                  (let
+                    [resolved-want : ast.AstType (tc-resolve-type-ref ctx want)]
+                    (if (tc-checked-expr-type-fact-has-region?
+                      (& resolved-want)
+                      false)
+                      TcBodyTypeFact.Miss
+                      (let
+                        [want-erased : ast.AstMaybeType
+                          (ast.AstMaybeType.Some
+                            (tc-type-without-regions resolved-want))]
+                        (match (tc-checked-expr-type-fact-use
+                          ctx
+                          (&
+                            (array-ref
+                              facts
+                              (tc-checked-expr-type-fact-slot
+                                (& facts)
+                                (tc-checked-expr-type-fact-key-of
+                                  ordinal
+                                  expr-id
+                                  true))))
+                          (& want-erased)
+                          lifetime-free?
+                          erase-regions?)
+                          [(TcBodyTypeFact.Hit ty) (TcBodyTypeFact.Hit ty)]
+                          [(TcBodyTypeFact.Miss)
+                            (tc-checked-expr-type-fact-use
+                              ctx
+                              (&
+                                (array-ref
+                                  facts
+                                  (tc-checked-expr-type-fact-slot
+                                    (& facts)
+                                    (tc-checked-expr-type-fact-key-of
+                                      ordinal
+                                      expr-id
+                                      false))))
+                              (& want-erased)
+                              lifetime-free?
+                              erase-regions?)]))))))])
+          TcBodyTypeFact.Miss)))))
+
+(define (tc-checked-expr-type-fact
+  [ctx : TcContext]
+  [expr-id : i64]
+  [expected : (& ast.AstMaybeType)]
+  [lifetime-free? : bool]) : TcBodyTypeFact
+  (tc-checked-expr-type-fact-inner ctx expr-id expected lifetime-free? false))
+
+(define (tc-checked-expr-type-fact-erased
+  [ctx : TcContext]
+  [expr-id : i64]
+  [expected : (& ast.AstMaybeType)]
+  [lifetime-free? : bool]) : TcBodyTypeFact
+  (tc-checked-expr-type-fact-inner ctx expr-id expected lifetime-free? true))
+
+(define (tc-checked-expr-type-fact-hit-type
+  [ctx : TcContext]
+  [fact : (& TcCheckedExprTypeFact)]
+  [erase-regions? : bool]) : ast.AstType
+  (if erase-regions?
+    (let
+      [resolved : ast.AstType (tc-resolve-type-ref ctx (& fact.result))]
+      (if (!= (bit-and fact.flags (tc-checked-expr-type-fact-lifetime-free)) 0)
+        resolved
+        (tc-type-without-regions resolved)))
+    (ast.clone-ast-type (& fact.result))))
+
+(define (tc-checked-expr-type-fact-use-code
+  [ctx : TcContext]
+  [fact : (& TcCheckedExprTypeFact)]
+  [want-code : i64]
+  [lifetime-free? : bool]
+  [erase-regions? : bool]) : TcBodyTypeFact
+  (if (and
+    (!= fact.key 0)
+    (= (bit-and fact.flags (tc-checked-expr-type-fact-conflicted)) 0)
+    (or
+      (not lifetime-free?)
+      (!= (bit-and fact.flags (tc-checked-expr-type-fact-lifetime-free)) 0))
+    (= (tc-checked-expr-type-fact-encode-type ctx (& fact.result)) want-code))
+    (TcBodyTypeFact.Hit
+      (tc-checked-expr-type-fact-hit-type ctx fact erase-regions?))
+    TcBodyTypeFact.Miss))
+
+;; Reuse `fact` when it exists, agreed, and its result with regions erased is
+;; `erased` when given.
+(define (tc-checked-expr-type-fact-use
+  [ctx : TcContext]
+  [fact : (& TcCheckedExprTypeFact)]
+  [erased : (& ast.AstMaybeType)]
+  [lifetime-free? : bool]
+  [erase-regions? : bool]) : TcBodyTypeFact
+  (if (and
+    (!= fact.key 0)
+    (= (bit-and fact.flags (tc-checked-expr-type-fact-conflicted)) 0)
+    (or
+      (not lifetime-free?)
+      (!= (bit-and fact.flags (tc-checked-expr-type-fact-lifetime-free)) 0))
+    (match erased
+      [(ast.AstMaybeType.No) true]
+      [(ast.AstMaybeType.Some want)
+        (tc-type-eq-ref (& (tc-resolve-type-ref ctx (& fact.result))) want)]))
+    (TcBodyTypeFact.Hit
+      (tc-checked-expr-type-fact-hit-type ctx fact erase-regions?))
+    TcBodyTypeFact.Miss))
 
 (define (tc-infer-selected-binary-plain
   [ctx : TcContext]

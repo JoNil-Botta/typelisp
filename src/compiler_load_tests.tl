@@ -1318,37 +1318,239 @@
               "compiler-load: cannot read import "
               (string.copy (& root))
               "/missing_9007.tl"))]
+        ;; A duplicate module is fatal; a missing import is buffered and
+        ;; diagnosed at the import form in the importer.
+        [buffered? : bool (= index 4)]
         (compiler-load-write-file-text
           (string.copy entry)
           (string.copy (& (array-ref sources index))))
-        (match (load.compiler-load-file-with-paths-and-roots
-          (& entry)
-          (sym_i64_env.sym-i64-empty)
-          (& (svec.new)))
-          [(Err ordinary-diag)
-            (let
-              [ordinary : cdiag.CompilerDiagnostic (deref ordinary-diag)]
-              (match (compiler-load-package-file-with-paths-and-roots
-                entry
-                (sym_i64_env.sym-i64-empty)
-                (svec.new)
-                (string.copy root)
-                (load.compiler-pkg-deps-empty))
-                [(Err package-diag)
-                  (unless
-                    (and
-                      (compiler-load-error-code? (& ordinary) code)
-                      (string.eq
-                        (cdiag.compiler-diagnostic-message (& ordinary))
-                        message)
-                      (= (cdiag.compiler-diagnostic-line (& ordinary)) 1)
-                      (= (cdiag.compiler-diagnostic-col (& ordinary)) 1)
-                      (compiler-load-diagnostics-eq?
-                        ordinary
-                        (deref package-diag)))
-                    (return false))]
-                [(Ok _ _ _ _) (return false)]))]
-          [(Ok _ _ _ _) (return false)])))
+        (let
+          [ordinary-result : load.ResultCompilerLoadWithPaths
+            (load.compiler-load-file-with-paths-and-roots
+              (& entry)
+              (sym_i64_env.sym-i64-empty)
+              (& (svec.new)))]
+          [ordinary-buffered : i64 (compiler-load-kept-diagnostic-count)]
+          [ordinary-failures : cdiag.CompilerDiagnosticList
+            (compiler-load-result-failures (& ordinary-result))]
+          [package-result : load.ResultCompilerLoadWithPaths
+            (compiler-load-package-file-with-paths-and-roots
+              (string.copy entry)
+              (sym_i64_env.sym-i64-empty)
+              (svec.new)
+              (string.copy root)
+              (load.compiler-pkg-deps-empty))]
+          [package-buffered : i64 (compiler-load-kept-diagnostic-count)]
+          [package-failures : cdiag.CompilerDiagnosticList
+            (compiler-load-result-failures (& package-result))]
+          [expected-buffered : i64
+            (if buffered?
+              1
+              0)]
+          (unless
+            (and
+              (= ordinary-buffered expected-buffered)
+              (= package-buffered expected-buffered)
+              (= ordinary-failures.len 1)
+              (= package-failures.len 1))
+            (return false))
+          (let
+            [ordinary : cdiag.CompilerDiagnostic
+              (cdiag.compiler-diagnostic-list-get (& ordinary-failures) 0)]
+            (unless
+              (and
+                (compiler-load-error-code? (& ordinary) code)
+                (string.eq
+                  (cdiag.compiler-diagnostic-message (& ordinary))
+                  message)
+                (= (cdiag.compiler-diagnostic-line (& ordinary)) 1)
+                (= (cdiag.compiler-diagnostic-col (& ordinary)) 1)
+                (or
+                  (not buffered?)
+                  (string.eq
+                    (cdiag.compiler-diagnostic-path (& ordinary))
+                    entry))
+                (compiler-load-diagnostics-eq?
+                  ordinary
+                  (cdiag.compiler-diagnostic-list-get (& package-failures) 0)))
+              (return false))))))
+    true))
+
+;; How many diagnostics the session keeps from its last partial load, before
+;; any consumer takes them; zero after a complete or plainly fatal load.
+(define (compiler-load-kept-diagnostic-count) : i64
+  (cdiag.compiler-diagnostic-list-count
+    (&
+      (owned_view.compiler-owned-element-view
+        load.compiler-load-active-session-state.load-diagnostics
+        0))))
+
+;; The failures a load reported, as a consumer takes them right after it: none
+;; when complete, every kept diagnostic, or the one fatal diagnostic.
+(define (compiler-load-result-failures
+  [result : (& load.ResultCompilerLoadWithPaths)]) : cdiag.CompilerDiagnosticList
+  (match result
+    [(Ok _ _ _ _) (cdiag.compiler-diagnostic-list-empty)]
+    [(Err diag)
+      (load.compiler-load-session-take-load-diagnostics
+        (& load.compiler-load-active-session-state)
+        diag)]))
+
+(define (compiler-load-partial-diagnostic-at?
+  [diagnostics : (& cdiag.CompilerDiagnosticList)]
+  [index : i64]
+  [path : (& str)]
+  [line : i64]
+  [category : (& str)]) : bool
+  (let
+    [diag : cdiag.CompilerDiagnostic
+      (cdiag.compiler-diagnostic-list-get diagnostics index)]
+    (and
+      (string.eq (cdiag.compiler-diagnostic-path (& diag)) path)
+      (= (cdiag.compiler-diagnostic-line (& diag)) line)
+      (match (cdiag.compiler-diagnostic-category (& diag))
+        [(CompilerDiagnosticSomeString name) (string.eq name category)]
+        [CompilerDiagnosticNoString false]))))
+
+;; #7906: a malformed import and a missing import are both reported, in import
+;; order, from one load by either walker. The malformed module sits on a cycle
+;; and on both legs of a diamond (entry and other import it) and reports once.
+;; The load fails with the last diagnostic and the session keeps both for the
+;; consumer, and a reload of the fixed files in the same warm session succeeds.
+(define (compiler-load-partial-load-ok?) : bool
+  (let
+    [root : String "target/exp/compiler-load-partial"]
+    [entry : String (str_cat.str-cat (string.copy (& root)) "/entry.tl")]
+    [bad : String (str_cat.str-cat (string.copy (& root)) "/bad.tl")]
+    [other : String (str_cat.str-cat (string.copy (& root)) "/other.tl")]
+    [absent : String (str_cat.str-cat (string.copy (& root)) "/absent.tl")]
+    (load.compiler-load-test-mkdir "target/exp")
+    (load.compiler-load-test-mkdir (& root))
+    (compiler-load-write-file-text
+      (string.copy (& entry))
+      "(import bad)
+(import absent)
+(import other)
+(define (main) : i64 0)")
+    (compiler-load-write-file-text
+      (string.copy (& bad))
+      "(import other)
+(define)
+(define kept : i64 1)")
+    (compiler-load-write-file-text
+      (string.copy (& other))
+      "(import bad)
+(define (other-value) : i64 2)")
+    (for [walker (iterator.range 0 2)]
+      (let
+        [result : load.ResultCompilerLoadWithPaths
+          (if (= walker 0)
+            (load.compiler-load-file-with-paths-and-roots
+              (& entry)
+              (sym_i64_env.sym-i64-empty)
+              (& (svec.new)))
+            (compiler-load-package-file-with-paths-and-roots
+              (string.copy (& entry))
+              (sym_i64_env.sym-i64-empty)
+              (svec.new)
+              (string.copy (& root))
+              (load.compiler-pkg-deps-empty)))]
+        [diagnostics : cdiag.CompilerDiagnosticList
+          (compiler-load-result-failures (& result))]
+        (unless
+          (and
+            (= diagnostics.len 2)
+            (match result
+              [(Err last)
+                (compiler-load-diagnostics-eq?
+                  (deref last)
+                  (cdiag.compiler-diagnostic-list-get (& diagnostics) 1))]
+              [_ false])
+            (compiler-load-partial-diagnostic-at?
+              (& diagnostics)
+              0
+              (& bad)
+              2
+              "parse")
+            (compiler-load-partial-diagnostic-at?
+              (& diagnostics)
+              1
+              (& entry)
+              2
+              "load")
+            (string.eq
+              (cdiag.compiler-diagnostic-message
+                (& (cdiag.compiler-diagnostic-list-get (& diagnostics) 1)))
+              (str_cat.str-cat
+                "compiler-load: cannot read import "
+                (string.copy (& absent)))))
+          (return false))))
+    (compiler-load-write-file-text
+      (string.copy (& entry))
+      "(import bad)
+(import other)
+(define (main) : i64 0)")
+    (compiler-load-write-file-text
+      (string.copy (& bad))
+      "(import other)
+(define kept : i64 1)")
+    (match (load.compiler-load-file-with-paths-and-roots
+      (& entry)
+      (sym_i64_env.sym-i64-empty)
+      (& (svec.new)))
+      [(Ok _ _ _ _) true]
+      [_ false])))
+
+;; The diagnostics kept from a failed load never reach a later failure in the
+;; same session, even untaken: a load whose entry does not exist, and a
+;; source-text load whose entry does not parse, each report only their own.
+(define (compiler-load-partial-buffer-not-stale-ok?) : bool
+  (let
+    [root : String "target/exp/compiler-load-partial-stale"]
+    [entry : String (str_cat.str-cat (string.copy (& root)) "/entry.tl")]
+    [absent-entry : String
+      (str_cat.str-cat (string.copy (& root)) "/absent_entry.tl")]
+    [text-entry : String (str_cat.str-cat (string.copy (& root)) "/text.tl")]
+    (load.compiler-load-test-mkdir "target/exp")
+    (load.compiler-load-test-mkdir (& root))
+    (compiler-load-write-file-text
+      (string.copy (& entry))
+      "(import absent)
+(define (main) : i64 0)")
+    (for [round (iterator.range 0 2)]
+      (match (load.compiler-load-file-with-paths-and-roots
+        (& entry)
+        (sym_i64_env.sym-i64-empty)
+        (& (svec.new)))
+        [(Err _) unit]
+        [(Ok _ _ _ _) (return false)])
+      (unless (= (compiler-load-kept-diagnostic-count) 1) (return false))
+      (let
+        [result : load.ResultCompilerLoadWithPaths
+          (if (= round 0)
+            (load.compiler-load-file-with-paths-and-roots
+              (& absent-entry)
+              (sym_i64_env.sym-i64-empty)
+              (& (svec.new)))
+            (load.compiler-load-source-with-paths-and-roots-cfg
+              (& text-entry)
+              "(define broken : i64 )"
+              (sym_i64_env.sym-i64-empty)
+              (& (svec.new))
+              (parser.compiler-cfg-empty)))]
+        [failures : cdiag.CompilerDiagnosticList
+          (compiler-load-result-failures (& result))]
+        (unless
+          (and
+            (= failures.len 1)
+            (string.eq
+              (cdiag.compiler-diagnostic-path
+                (& (cdiag.compiler-diagnostic-list-get (& failures) 0)))
+              (if (= round 0)
+                (string.copy (& absent-entry))
+                (string.copy (& text-entry))))
+            (= (compiler-load-kept-diagnostic-count) 0))
+          (return false))))
     true))
 
 (define (compiler-load-seen-module-ok?) : bool
@@ -2059,32 +2261,44 @@
                     (compiler-load-diagnostics-eq? ordinary-value package-value)))]
               [(Ok _ _ _ _) false]))]
         [(Ok _ _ _ _) false])
-      (match (load.compiler-load-file-with-paths-and-roots
-        "target/cl_import_suffix_invalid.tl"
-        (sym_i64_env.sym-i64-empty)
-        (& roots))
-        [(Err ordinary-diag)
+      ;; An unresolvable import is buffered and diagnosed at the import form
+      ;; (#7906).
+      (let
+        [ordinary-result : load.ResultCompilerLoadWithPaths
+          (load.compiler-load-file-with-paths-and-roots
+            "target/cl_import_suffix_invalid.tl"
+            (sym_i64_env.sym-i64-empty)
+            (& roots))]
+        [ordinary-buffered : i64 (compiler-load-kept-diagnostic-count)]
+        [ordinary-failures : cdiag.CompilerDiagnosticList
+          (compiler-load-result-failures (& ordinary-result))]
+        [package-result : load.ResultCompilerLoadWithPaths
+          (compiler-load-package-file-with-paths-and-roots
+            "target/cl_import_suffix_invalid.tl"
+            (sym_i64_env.sym-i64-empty)
+            (svec.clone-vec (& roots))
+            (string.copy (& root))
+            (load.compiler-pkg-deps-empty))]
+        [package-buffered : i64 (compiler-load-kept-diagnostic-count)]
+        [package-failures : cdiag.CompilerDiagnosticList
+          (compiler-load-result-failures (& package-result))]
+        (and
+          (= ordinary-buffered 1)
+          (= package-buffered 1)
+          (= ordinary-failures.len 1)
+          (= package-failures.len 1)
           (let
-            [ordinary-value : cdiag.CompilerDiagnostic (deref ordinary-diag)]
-            (match (compiler-load-package-file-with-paths-and-roots
-              "target/cl_import_suffix_invalid.tl"
-              (sym_i64_env.sym-i64-empty)
-              (svec.clone-vec (& roots))
-              (string.copy (& root))
-              (load.compiler-pkg-deps-empty))
-              [(Err package-diag)
-                (let
-                  [package-value : cdiag.CompilerDiagnostic
-                    (deref package-diag)]
-                  (and
-                    (compiler-load-error-code? (& ordinary-value) "E0303")
-                    (string.eq
-                      (cdiag.compiler-diagnostic-message ordinary-value)
-                      "compiler-load: import 'pkg.shared.absent.extra' leaves more than one segment after loadable module 'pkg.shared'; only one selected item is supported")
-                    (> (cdiag.compiler-diagnostic-line ordinary-value) 0)
-                    (compiler-load-diagnostics-eq? ordinary-value package-value)))]
-              [(Ok _ _ _ _) false]))]
-        [(Ok _ _ _ _) false])
+            [ordinary-value : cdiag.CompilerDiagnostic
+              (cdiag.compiler-diagnostic-list-get (& ordinary-failures) 0)]
+            (and
+              (compiler-load-error-code? (& ordinary-value) "E0303")
+              (string.eq
+                (cdiag.compiler-diagnostic-message (& ordinary-value))
+                "compiler-load: import 'pkg.shared.absent.extra' leaves more than one segment after loadable module 'pkg.shared'; only one selected item is supported")
+              (= (cdiag.compiler-diagnostic-line (& ordinary-value)) 2)
+              (compiler-load-diagnostics-eq?
+                ordinary-value
+                (cdiag.compiler-diagnostic-list-get (& package-failures) 0))))))
       (match (load.compiler-load-file-with-paths-and-roots
         "target/cl_import_suffix_collision.tl"
         (sym_i64_env.sym-i64-empty)
@@ -3350,6 +3564,7 @@
     (sym_i64_env.sym-i64-empty))
     [(Err diag)
       (and
+        (= (compiler-load-kept-diagnostic-count) 1)
         (string.eq
           (cdiag.compiler-diagnostic-path (__tl-box-place diag))
           "target/cl_ipe_dep.tl")
@@ -3535,9 +3750,11 @@
     (sym_i64_env.sym-i64-empty)
     (& (compiler-load-string-vec-one "target")))
     [(Err diag)
-      (string.eq
-        (cdiag.compiler-diagnostic-message (__tl-box-place diag))
-        "compiler-load: cannot read import stdlib/cl_sur_missing.tl")]
+      (and
+        (= (compiler-load-kept-diagnostic-count) 1)
+        (string.eq
+          (cdiag.compiler-diagnostic-message (__tl-box-place diag))
+          "compiler-load: cannot read import stdlib/cl_sur_missing.tl"))]
     [(Ok _ _ _ _) false]))
 
 ;: Parse a manifest source string into a structured manifest. This compatibility
@@ -6626,6 +6843,12 @@
   (unless
     (compiler-load-package-diagnostic-parity-ok?)
     (return (io.panic "compiler-load: package diagnostic parity mismatch")))
+  (unless
+    (compiler-load-partial-load-ok?)
+    (return (io.panic "compiler-load: partial load mismatch")))
+  (unless
+    (compiler-load-partial-buffer-not-stale-ok?)
+    (return (io.panic "compiler-load: stale partial buffer")))
   (unless
     (compiler-load-seen-module-ok?)
     (return (io.panic "compiler-load: seen module smoke mismatch")))

@@ -131868,6 +131868,20 @@
     decl-path
     replaying))
 
+;; `call-id` under all its `MacroExpansion` wrappers, and the innermost one's
+;; origin path id (the file that wrote the call), else `origin-id`.
+(define (macro-expansion-bare-call
+  [ctx : TcContext]
+  [call-id : i64]
+  [origin-id : i64]) : (Tuple i64 i64)
+  (match (tc-context-expr-get ctx call-id)
+    [(MacroExpansion inner provenance _)
+      (macro-expansion-bare-call
+        ctx
+        inner
+        (macro-expansion-origin-path-id provenance))]
+    [_ (tuple call-id origin-id)]))
+
 (define (macro-expand-decls-splice
   [ctx : TcContext]
   [top-env : TcTypeEnv]
@@ -131899,11 +131913,7 @@
       (return
         (Err (box (cdiag.compiler-diagnostic-with-path (& diag) (& decl-path)))))))
   (let
-    [site : (Tuple i64 i64)
-      (match (tc-context-expr-get ctx call-id)
-        [(MacroExpansion inner-id provenance-id _)
-          (tuple inner-id (macro-expansion-origin-path-id provenance-id))]
-        [_ (tuple call-id -1)])]
+    [site : (Tuple i64 i64) (macro-expansion-bare-call ctx call-id -1)]
     (match (macro-expand-decls-splice-at-call
       ctx
       top-env

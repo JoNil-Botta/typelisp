@@ -6537,10 +6537,21 @@
   (match outcome
     [(Committed) true]
     [(CommittedWarning message)
-      (unless
-        (events.machine?)
-        (io.print-error
-          (str_cat.str-cat "compile: warning: wrote " path " but " message "\n")))
+      (let
+        [text : String (str_cat.str-cat "compile: wrote " path " but " message)]
+        (if (events.machine?)
+          (compiler_diagnostic.compiler-diagnostic-emit!
+            (&
+              (compiler_diagnostic.compiler-diagnostic-with-level
+                (&
+                  (compiler_diagnostic.compiler-diagnostic-simple
+                    (string.copy path)
+                    0
+                    0
+                    text))
+                CompilerDiagnosticWarning))
+            "")
+          (io.print-error (str_cat.str-cat "warning: " text "\n"))))
       true]
     [(NotCommitted message)
       (events.report-error

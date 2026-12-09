@@ -204,7 +204,9 @@
       [string-key-eq : comptime.ExprList
         (if string-key?
           (comptime.expr-list-cons
-            `(define (key-eq-borrowed? [left : (& left str)] [right : (& right str)]) : bool
+            `(define (key-eq-borrowed?
+              [left : (& left str)]
+              [right : (& right str)]) : bool
               (let
                 [left-len : i64 (key-length left)]
                 [right-len : i64 (key-length right)]

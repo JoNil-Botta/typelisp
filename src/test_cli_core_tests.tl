@@ -2683,6 +2683,19 @@
                   target))]
             [exact-status : i64
               (tltest.tltest-entry-finish exact-entry exact-result)]
+            [exact-load-message : String
+              (match (tltest.tltest-combined-load
+                (& exact-dup)
+                (& dir)
+                (& roots)
+                (&
+                  (tltest.tltest-combined-target-map
+                    (& exact-dup)
+                    (& dir)
+                    (& roots)))
+                (tltest.tltest-cfgs target (& (tltest.tltest-invocation))))
+                [(CombinedLoadErr message) message]
+                [(CombinedLoaded _ _) ""])]
             [ok : bool
               (and
                 (tltest.tltest-combined-has-duplicate-paths? (& paths) (& dir))
@@ -2694,7 +2707,8 @@
                     (& distinct)
                     (& dir)))
                 (= alias-status 1)
-                (= exact-status 1))]
+                (= exact-status 1)
+                (string.eq exact-load-message "duplicate batch path"))]
             (tltest-clean-temp-files! files)
             (driver.compiler-driver-reset-file-state!)
             ok))])

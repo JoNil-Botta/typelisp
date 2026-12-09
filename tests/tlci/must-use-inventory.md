@@ -276,7 +276,7 @@ Exclusions:
 
 ## Compiler driver and command frontends (#7457, partial)
 
-Mark 23 declarations in the driver, compile, clean, option and test cores.
+Mark 24 declarations in the driver, compile, clean, option and test cores.
 Each carries a driver diagnostic, a command configuration error or a test
 outcome, so a discard would drop a diagnostic or run an incomplete command. Every existing consumer
 already matches, binds, returns or passes its value, so no call site changes,
@@ -294,7 +294,7 @@ holds these decisions and shares the object gate's checks.
 | `compile_cli_core` | 6 | `ResultCompileCliBatchEntryList`, `ResultCompileCliWindowsBatchEntryList`, `ResultCompileCliWindowsBatchEntry`, `ResultCompileCliConfig`, `ResultCompileCliBatchConfig`, `CompileCliAction` | Preserve batch-plan decoding statuses and argument errors. `CompileCliAction` carries the parsed command or its `Error`. |
 | `clean_cli_core` | 1 | `ResultCleanConfig` | Preserve argument errors. |
 | `cli_option_core` | 1 | `ResultCliBackendMode` | Preserve an invalid `--backend` value. |
-| `test_cli_core` | 8 | `ResultTestConfig`, `ResultTestBatchPaths`, `ResultTestSeed`, `ResultTestPackageTotals`, `ResultTestFileCheck`, `ResultTlTestPackageLinkInputs`, `ResultTlTestInlineCheck`, `TlTestChildOutcome` | Preserve argument, `--batch` list and `--seed` errors, a failed link-input provider and inline typecheck diagnostics. The mixed `ResultTestPackageTotals` and `ResultTestFileCheck` are marked: their `Failed`/`Err` states set the aggregate counts and the command exit status. `TlTestChildOutcome` is marked because its `InfrastructureFailed` carries the harness launch diagnostic. |
+| `test_cli_core` | 9 | `ResultTestConfig`, `ResultTestBatchPaths`, `ResultTestSeed`, `ResultTestPackageTotals`, `ResultTestFileCheck`, `ResultTlTestPackageLinkInputs`, `ResultTlTestInlineCheck`, `TlTestChildOutcome`, `InlineCombinedLoad` | Preserve argument, `--batch` list and `--seed` errors, a failed link-input provider, inline typecheck diagnostics and the `--combined` load error, which is now reported before the single-file fallback. The mixed `ResultTestPackageTotals` and `ResultTestFileCheck` are marked: their `Failed`/`Err` states set the aggregate counts and the command exit status. `TlTestChildOutcome` is marked because its `InfrastructureFailed` carries the harness launch diagnostic. |
 | `repl_cli_core` | 3 | `ReplLineResult`, `ResultReplString`, `ResultReplDeclList` | Marked earlier; listed so the gate covers the module. |
 
 Exclusions:

@@ -241,6 +241,7 @@
         (MustUseDecision "test_cli_core" "ResultTlTestPackageLinkInputs" true)
         (MustUseDecision "test_cli_core" "ResultTlTestInlineCheck" true)
         (MustUseDecision "test_cli_core" "TlTestChildOutcome" true)
+        (MustUseDecision "test_cli_core" "InlineCombinedLoad" true)
         ;; Exclusions: observations and option matches, not failures.
         (MustUseDecision "cache_cli_core" "CacheDirectory" false)
         (MustUseDecision "cli_option_core" "CliOptionMatch" false))]

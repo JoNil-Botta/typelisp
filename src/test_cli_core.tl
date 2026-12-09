@@ -7527,6 +7527,7 @@
       fatal-status)))
 
 (defenum InlineCombinedLoad
+  (:must-use)
   (CombinedLoaded ast.AstDeclList ast.AstDeclPathList)
   (CombinedLoadErr String))
 
@@ -8386,7 +8387,13 @@
               (& effective-roots)
               (& target-map)
               cfgs)
-              [(CombinedLoadErr _) 1]
+              [(CombinedLoadErr message)
+                (io.print-error
+                  (str_cat.str-cat
+                    "test: --combined load failed: "
+                    message
+                    "\n"))
+                1]
               [(CombinedLoaded loaded-decls loaded-paths)
                 (match (tltest-collect-targets
                   ""

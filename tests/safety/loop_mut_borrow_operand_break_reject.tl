@@ -8,7 +8,7 @@
 ;: stored before it, so the element stays borrowed after the loop (#8671).
 (define (bad
   [run : bool]
-  [items : (__tl_dyn-array i64)]
+  [items : (&mut items (__tl_dyn-array i64))]
   [refs : (__tl_dyn-array (&mut items i64))]) : i64
   (begin
     (while run

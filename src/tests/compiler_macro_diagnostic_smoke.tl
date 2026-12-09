@@ -10,6 +10,7 @@
 (import compiler_load as load)
 (import compiler_parse_core as parser)
 (import compiler_typecheck_api as tc_api)
+(import compiler_typecheck_core as tc_core)
 (import sym_i64_env)
 
 (define (macro-diagnostic-write-text [path : (& path str)] [contents : String]) : unit
@@ -210,9 +211,13 @@
     roots
     (parser.compiler-cfg-empty))
     [(Ok decls paths _ _)
-      (match (tc_api.typecheck-compiler-program-with-paths
+      ;; Macro-generated imports resolve with the load's roots.
+      (match (tc_api.typecheck-compiler-program-with-paths-cache
         (ast.ast-program decls)
-        paths)
+        paths
+        (svec.clone-vec roots)
+        (tc_api.typecheck-compiler-source-language-cfgs)
+        (tc_core.tc-prefix-default-cache-scope))
         [(Err diagnostics)
           (let
             [diag : diagnostic.CompilerDiagnostic
@@ -273,6 +278,11 @@
         (string.copy (& dir))
         "native_entry.tl")]
     [roots : svec.Vec (svec.new)]
+    [native-roots : svec.Vec
+      (let
+        [items : svec.Vec (svec.new)]
+        (svec.push-ref! (&mut items) "stdlib")
+        items)]
     (load.compiler-load-test-mkdir (& dir))
     (macro-diagnostic-write-text
       provider
@@ -348,10 +358,13 @@
               "typecheck: imported binding-clause macro frame smoke failed"))
           (tc_api.compiler-typecheck-reset-load-session!)
           (let
-            [native-ok : bool
+            [native-ok
+              : bool
+              ;; The repo's stdlib, named as a root: the cwd `stdlib/` is
+              ;; no longer a lookup ahead of the embedded stdlib (#10843).
               (macro-diagnostic-loaded-shape?
                 native-entry
-                roots
+                native-roots
                 native-entry
                 3
                 44

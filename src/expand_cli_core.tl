@@ -19,8 +19,16 @@
 (import compiler_load)
 (import compiler_diagnostic as cdiag)
 (import compiler_expand_query as expand)
+(import compiler_check_core)
+(import compiler_typecheck_core as tc)
+(import package_source_core)
+(import build_run_core)
+(import package_dep_core)
+(import sym_i64_env)
 
-;; `line` and `col` are -1 without `--at`.
+;; `line` and `col` are -1 without `--at`. `manifest-path` is "" for a source
+;; file; with it, `input-path` is "" for the package entry. `options` resolves
+;; `compile` for a source file.
 (defstruct SelfhostExpandConfig
   (input-path String)
   (line i64)
@@ -28,6 +36,9 @@
   (max-bytes i64)
   (max-depth i64)
   (declarations? bool)
+  (types? bool)
+  (manifest-path String)
+  (compile cli_option.CliCompileOptions)
   (options compiler_load.ResolvedCompilerConfig)
   (paths cli_option.CompilerInvocationPaths))
 
@@ -83,7 +94,7 @@
 ;; The option table, shared with the dispatcher's `--message-format` scan.
 (define (selfhost-expand-cli-options)
   (:cold) : String
-  "--at <line:column> --max-bytes <n> --max-depth <n> --generated-declarations --stdlib-root <dir> --cfg <name> --target <target> --backend-mode <mode> --opt-level <0|1|2|s> -Os --debug|-g|--backtrace")
+  "--at <line:column> --max-bytes <n> --max-depth <n> --generated-declarations --types --manifest-path <file> --stdlib-root <dir> --cfg <name> --target <target> --backend-mode <mode> --opt-level <0|1|2|s> -Os --debug|-g|--backtrace")
 
 ;; Parse the `expand` config from arguments starting at `start`. `count` is
 ;; `(arg-count)`.
@@ -101,6 +112,9 @@
     [max-depth : i64 expand.compiler-expand-default-max-depth]
     [has-max-depth : bool false]
     [declarations? : bool false]
+    [types? : bool false]
+    [manifest-path : String ""]
+    [has-manifest : bool false]
     [options : cli_option.CliCompileOptions (cli_option.cli-compile-options)]
     (while (cli_option.cli-args-next! (&mut args))
       (cond
@@ -157,6 +171,17 @@
                   "expand: --max-depth expects a positive nesting depth"))])]
         [(string.eq args.name "--generated-declarations")
           (set! declarations? true)]
+        [(string.eq args.name "--manifest-path")
+          (if has-manifest
+            (cli_option.cli-args-fail!
+              (&mut args)
+              "expand: --manifest-path was provided more than once")
+            (begin
+              (set! manifest-path (cli_option.cli-args-value (& args)))
+              (set! has-manifest true)))]
+        [(string.eq args.name "--types")
+          (set! declarations? true)
+          (set! types? true)]
         [(cli_option.cli-flag? args.arg)
           (cli_option.cli-args-fail-arg! (&mut args) "expand: unknown flag ")]
         [has-input
@@ -169,11 +194,14 @@
     (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true)
     (cond
       [args.failed (Err args.error)]
-      [(not has-input) (Err "expand: expected a source file")]
+      [(and (not has-input) (not has-manifest))
+        (Err "expand: expected a source file or --manifest-path")]
       [else
         (let
           [resolved : compiler_load.ResolvedCompilerConfig
             (compiler_load.compiler-resolve-source-config (& options))]
+          [paths : cli_option.CompilerInvocationPaths
+            (cli_option.clone-compiler-invocation-paths (& options.paths))]
           (Ok
             (SelfhostExpandConfig
               input-path
@@ -186,8 +214,11 @@
               max-bytes
               max-depth
               declarations?
+              types?
+              manifest-path
+              options
               resolved
-              options.paths)))])))
+              paths)))])))
 
 (define (selfhost-expand-report-diagnostics
   [diagnostics : cdiag.CompilerDiagnosticList])
@@ -205,6 +236,17 @@
             (&mut sources)
             (cdiag.compiler-diagnostic-list-get diagnostics index)))
         (set! index (+ index 1))))))
+
+;; `path` relative to the invocation directory or the import root that holds
+;; it, with `/` separators, so reports do not depend on how inputs are spelled.
+(define (selfhost-expand-portable
+  [config : (& config SelfhostExpandConfig)]
+  [path : (& path str)])
+  (:cold) : String
+  (cli_option.cli-portable-path
+    path
+    (& config.paths.cwd)
+    (& config.options.stdlib-bindings)))
 
 ;; --- machine output ----------------------------------------------------------
 (define (selfhost-expand-json-position
@@ -237,11 +279,12 @@
   (selfhost-expand-json-position out source end-line end-col)
   (events.append out "}"))
 
-;; An invocation: its macro, the path that defines it, and its call-site span.
+;; An invocation: its macro, the path that defines it, its call-site span,
+;; and the route that ran its transformer. A call site outside the inspected
+;; source carries no byte offsets.
 (define (selfhost-expand-json-frame
   [out : (&mut out events.EventRecord)]
   [config : (& config SelfhostExpandConfig)]
-  [path : (& path str)]
   [source : (& source cdiag.CompilerDiagnosticSource)]
   [frame : (& frame expand.CompilerExpandFrame)])
   (:cold) : unit
@@ -252,39 +295,43 @@
     (&
       (if (string.eq (& frame.module-path) "")
         ""
-        (cli_option.cli-portable-path
-          (& frame.module-path)
-          (& config.paths.cwd)
-          (& config.options.stdlib-bindings)))))
+        (selfhost-expand-portable config (& frame.module-path)))))
   (events.field out "call_site")
-  (selfhost-expand-json-span
-    out
-    path
-    source
-    frame.start-line
-    frame.start-col
-    frame.end-line
-    frame.end-col))
+  (let
+    [elsewhere : cdiag.CompilerDiagnosticSource
+      (cdiag.compiler-diagnostic-source-unavailable)]
+    (selfhost-expand-json-span
+      out
+      (& (selfhost-expand-portable config (& frame.call-path)))
+      (if (string.eq (& frame.call-path) (& config.input-path))
+        source
+        (& elsewhere))
+      frame.start-line
+      frame.start-col
+      frame.end-line
+      frame.end-col))
+  (events.string-field out "route" (& frame.route)))
 
 ;; `frames` as an array under `key`, each with its depth.
 (define (selfhost-expand-json-frames
   [out : (&mut out events.EventRecord)]
   [config : (& config SelfhostExpandConfig)]
-  [path : (& path str)]
   [source : (& source cdiag.CompilerDiagnosticSource)]
   [key : (& key str)]
-  [frames : (& frames expand.CompilerExpandFrames)])
+  [frames : (& frames expand.CompilerExpandFrames)]
+  [start : i64]
+  [end : i64])
   (:cold) : unit
   (events.field out key)
   (events.append out "[")
-  (for [index (iterator.range 0 frames.len)]
+  (for [index (iterator.range start end)]
     (let
       [frame : expand.CompilerExpandFrame
         (expand.compiler-expand-frame-ref frames index)]
-      (when (> index 0) (events.append out ","))
+      (when (> index start) (events.append out ","))
       (events.append out "{\"depth\":")
       (events.append out (string.int->string frame.depth))
-      (selfhost-expand-json-frame out config path source (& frame))
+      (selfhost-expand-json-frame out config source (& frame))
       (events.append out "}")))
   (events.append out "]"))
 
@@ -393,27 +440,23 @@
   [selection : (& selection expand.CompilerExpandSelection)])
   (:cold) : events.EventRecord
   (let
-    [path : String
-      (cli_option.cli-portable-path
-        (& config.input-path)
-        (& config.paths.cwd)
-        (& config.options.stdlib-bindings))]
+    [path : String (selfhost-expand-portable config (& config.input-path))]
     [out : events.EventRecord
       (selfhost-expand-json-begin "macro-expansion" config (& path))]
     [frames : (& selection expand.CompilerExpandFrames) (& selection.frames)]
     (selfhost-expand-json-frame
       (&mut out)
       config
-      (& path)
       source
       (& (expand.compiler-expand-frame-ref frames (- frames.len 1))))
     (selfhost-expand-json-frames
       (&mut out)
       config
-      (& path)
       source
       "frames"
-      frames)
+      frames
+      0
+      frames.len)
     (events.string-field (&mut out) "expansion" (& selection.text))
     (selfhost-expand-json-segments
       (&mut out)
@@ -453,24 +496,39 @@
   [truncated : bool])
   (:cold) : events.EventRecord
   (let
-    [path : String
-      (cli_option.cli-portable-path
-        (& config.input-path)
-        (& config.paths.cwd)
-        (& config.options.stdlib-bindings))]
+    [path : String (selfhost-expand-portable config (& config.input-path))]
     [out : events.EventRecord
       (selfhost-expand-json-begin "macro-invocations" config (& path))]
     (selfhost-expand-json-frames
       (&mut out)
       config
-      (& path)
       source
       "invocations"
-      frames)
+      frames
+      0
+      frames.len)
     (selfhost-expand-json-bool (&mut out) "truncated" truncated)
     (events.int-field (&mut out) "max_depth" config.max-depth)
     (events.int-field (&mut out) "limit" expand.compiler-expand-list-limit)
     out))
+
+;; The row after the invocation chain of the declaration that starts at row
+;; `start` of `frames`: the next depth-1 row, or the end.
+(define (selfhost-expand-chain-end
+  [frames : (& frames expand.CompilerExpandFrames)]
+  [start : i64])
+  (:cold) : i64
+  (let
+    [end : i64 (+ start 1)]
+    [more : bool true]
+    (while (and more (< end frames.len))
+      (let
+        [frame : expand.CompilerExpandFrame
+          (expand.compiler-expand-frame-ref frames end)]
+        (if (> frame.depth 1)
+          (set! end (+ end 1))
+          (set! more false))))
+    end))
 
 (define (selfhost-expand-declarations-note)
   (:cold) : String
@@ -484,31 +542,47 @@
   [decls : (& decls expand.CompilerExpandDecls)])
   (:cold) : events.EventRecord
   (let
-    [path : String
-      (cli_option.cli-portable-path
-        (& config.input-path)
-        (& config.paths.cwd)
-        (& config.options.stdlib-bindings))]
+    [path : String (selfhost-expand-portable config (& config.input-path))]
     [out : events.EventRecord
       (selfhost-expand-json-begin "macro-declarations" config (& path))]
+    [row : i64 0]
     (events.field (&mut out) "declarations")
     (events.append (&mut out) "[")
-    (for [index (iterator.range 0 decls.frames.len)]
-      (when (> index 0) (events.append (&mut out) ","))
-      (events.append (&mut out) "{\"kind\":")
-      (events.json-quote (&mut out) (& (svec.get (& decls.kinds) index "")))
-      (events.nullable-string-field
-        (&mut out)
-        "name"
-        (& (svec.get (& decls.names) index "")))
-      (selfhost-expand-json-frame
-        (&mut out)
-        config
-        (& path)
-        source
-        (& (expand.compiler-expand-frame-ref (& decls.frames) index)))
-      (events.append (&mut out) "}"))
+    (for [index (iterator.range 0 (svec.len (& decls.kinds)))]
+      (let
+        [end : i64 (selfhost-expand-chain-end (& decls.frames) row)]
+        (when (> index 0) (events.append (&mut out) ","))
+        (events.append (&mut out) "{\"kind\":")
+        (events.json-quote (&mut out) (& (svec.get (& decls.kinds) index "")))
+        (events.nullable-string-field
+          (&mut out)
+          "name"
+          (& (svec.get (& decls.names) index "")))
+        (when
+          config.types?
+          (events.nullable-string-field
+            (&mut out)
+            "type"
+            (& (svec.get (& decls.types) index ""))))
+        (selfhost-expand-json-frame
+          (&mut out)
+          config
+          source
+          (& (expand.compiler-expand-frame-ref (& decls.frames) row)))
+        (selfhost-expand-json-frames
+          (&mut out)
+          config
+          source
+          "frames"
+          (& decls.frames)
+          row
+          end)
+        (events.append (&mut out) "}")
+        (set! row end)))
     (events.append (&mut out) "]")
+    (selfhost-expand-json-bool (&mut out) "truncated" decls.truncated)
+    (events.int-field (&mut out) "max_depth" config.max-depth)
+    (events.int-field (&mut out) "limit" expand.compiler-expand-list-limit)
     (events.string-field
       (&mut out)
       "note"
@@ -529,7 +603,9 @@
             (text_buf.append
               (text_buf.append-int
                 (text_buf.append
-                  (text_buf.append buf (string.copy (& config.input-path)))
+                  (text_buf.append
+                    buf
+                    (selfhost-expand-portable config (& frame.call-path)))
                   ":")
                 frame.start-line)
               ":")
@@ -538,6 +614,25 @@
         frame.end-line)
       ":")
     frame.end-col))
+
+;; `buf` followed by `macro at span (route)` and a newline.
+(define (selfhost-expand-frame-line
+  [buf : text_buf.TextBuf]
+  [config : (& config SelfhostExpandConfig)]
+  [frame : (& frame expand.CompilerExpandFrame)])
+  (:cold) : text_buf.TextBuf
+  (let
+    [out : text_buf.TextBuf
+      (selfhost-expand-frame-span
+        (text_buf.append
+          (text_buf.append buf (string.copy (& frame.macro-name)))
+          " at ")
+        config
+        frame)]
+    (text_buf.append! out " (")
+    (text_buf.append! out (string.copy (& frame.route)))
+    (text_buf.append! out ")\n")
+    out))
 
 ;: The readable report: the selected invocation, its frames from the outermost
 ;: invocation inward, the names the macro introduced, and the checked
@@ -557,9 +652,13 @@
     (text_buf.append! out "macro: ")
     (text_buf.append! out (string.copy (& selected.macro-name)))
     (text_buf.append! out "\ndefined in: ")
-    (text_buf.append! out (string.copy (& selected.module-path)))
+    (text_buf.append!
+      out
+      (selfhost-expand-portable config (& selected.module-path)))
     (text_buf.append! out "\ninvoked at: ")
     (set! out (selfhost-expand-frame-span out config (& selected)))
+    (text_buf.append! out "\nroute: ")
+    (text_buf.append! out (string.copy (& selected.route)))
     (text_buf.append! out "\nframes:\n")
     (for [index (iterator.range 0 frames.len)]
       (let
@@ -568,10 +667,7 @@
         (text_buf.append! out "  ")
         (text_buf.append-int! out frame.depth)
         (text_buf.append! out ". ")
-        (text_buf.append! out (string.copy (& frame.macro-name)))
-        (text_buf.append! out " at ")
-        (set! out (selfhost-expand-frame-span out config (& frame)))
-        (text_buf.append! out "\n")))
+        (set! out (selfhost-expand-frame-line out config (& frame)))))
     (when
       (> names 0)
       (text_buf.append! out "generated names:\n")
@@ -617,10 +713,7 @@
           (expand.compiler-expand-frame-ref frames index)]
         (for [_ (iterator.range 0 frame.depth)]
           (text_buf.append! out "  "))
-        (text_buf.append! out (string.copy (& frame.macro-name)))
-        (text_buf.append! out " at ")
-        (set! out (selfhost-expand-frame-span out config (& frame)))
-        (text_buf.append! out "\n")))
+        (set! out (selfhost-expand-frame-line out config (& frame)))))
     (when
       truncated
       (text_buf.append! out "; truncated: more than ")
@@ -630,32 +723,57 @@
       (text_buf.append! out " levels\n"))
     (text_buf.render out)))
 
-;; The generated declarations and their invocations.
+;; The generated declarations, each with its invocation and the invocations
+;; nested inside it.
 (define (selfhost-expand-declarations-report
   [config : (& config SelfhostExpandConfig)]
   [decls : (& decls expand.CompilerExpandDecls)])
   (:cold) : String
   (let
+    [count : i64 (svec.len (& decls.kinds))]
     [out : text_buf.TextBuf
       (text_buf.append
         (text_buf.empty)
-        (if (= decls.frames.len 0)
+        (if (= count 0)
           "generated declarations: none\n"
           "generated declarations:\n"))]
-    (for [index (iterator.range 0 decls.frames.len)]
+    [row : i64 0]
+    (for [index (iterator.range 0 count)]
       (let
-        [frame : expand.CompilerExpandFrame
-          (expand.compiler-expand-frame-ref (& decls.frames) index)]
+        [end : i64 (selfhost-expand-chain-end (& decls.frames) row)]
         [name : String (svec.get (& decls.names) index "")]
         (text_buf.append! out "  ")
         (text_buf.append! out (svec.get (& decls.kinds) index ""))
         (unless (string.eq (& name) "") (text_buf.append! out " "))
         (text_buf.append! out name)
         (text_buf.append! out " from ")
-        (text_buf.append! out (string.copy (& frame.macro-name)))
-        (text_buf.append! out " at ")
-        (set! out (selfhost-expand-frame-span out config (& frame)))
-        (text_buf.append! out "\n")))
+        (set!
+          out
+          (selfhost-expand-frame-line
+            out
+            config
+            (& (expand.compiler-expand-frame-ref (& decls.frames) row))))
+        (when
+          config.types?
+          (text_buf.append! out "    type: ")
+          (text_buf.append! out (svec.get (& decls.types) index ""))
+          (text_buf.append! out "\n"))
+        (for [nested (iterator.range (+ row 1) end)]
+          (let
+            [frame : expand.CompilerExpandFrame
+              (expand.compiler-expand-frame-ref (& decls.frames) nested)]
+            (text_buf.append! out "    ")
+            (text_buf.append-int! out frame.depth)
+            (text_buf.append! out ". ")
+            (set! out (selfhost-expand-frame-line out config (& frame)))))
+        (set! row end)))
+    (when
+      decls.truncated
+      (text_buf.append! out "; truncated: more than ")
+      (text_buf.append-int! out expand.compiler-expand-list-limit)
+      (text_buf.append! out " declarations, or invocations nested deeper than ")
+      (text_buf.append-int! out config.max-depth)
+      (text_buf.append! out " levels\n"))
     (text_buf.append! out "; ")
     (text_buf.append! out (selfhost-expand-declarations-note))
     (text_buf.append! out "\n")
@@ -701,72 +819,235 @@
             (selfhost-expand-declarations-report config decls)))]
       [_ unit])))
 
-(define (selfhost-expand-run [config : SelfhostExpandConfig])
+(define (selfhost-expand-request [config : (& config SelfhostExpandConfig)])
+  (:cold) : expand.CompilerExpandRequest
+  (expand.CompilerExpandRequest
+    (cond
+      [config.declarations? expand.GeneratedDeclarations]
+      [(< config.line 0) expand.ListAll]
+      [else expand.SelectAt])
+    config.line
+    config.col
+    config.max-bytes
+    config.max-depth
+    true
+    config.types?))
+
+;; Report `answer` for the inspected source `text`; the exit status.
+(define (selfhost-expand-conclude
+  [config : (& config SelfhostExpandConfig)]
+  [text : String]
+  [answer : expand.CompilerExpandReport])
   (:cold) : i64
+  (let
+    [source : cdiag.CompilerDiagnosticSource
+      (if (events.machine?)
+        (cdiag.compiler-diagnostic-source-index text)
+        (cdiag.compiler-diagnostic-source-unavailable))]
+    (selfhost-expand-answer! config (& source) (& answer))
+    (match answer
+      [(or (Selection _ diagnostics) (Invocations _ _ diagnostics)
+           (Declarations _ diagnostics))
+        (if (> (cdiag.compiler-diagnostic-list-count diagnostics) 0)
+          (begin
+            (selfhost-expand-report-diagnostics diagnostics)
+            1)
+          0)]
+      [(NoInvocation diagnostics)
+        (selfhost-expand-report-diagnostics diagnostics)
+        (events.report-error
+          (&
+            (str_cat.str-cat
+              "expand: no macro invocation at "
+              (selfhost-expand-portable config (& config.input-path))
+              ":"
+              (string.int->string config.line)
+              ":"
+              (string.int->string config.col)
+              "\n")))
+        1]
+      [(QueryFailed diagnostics)
+        (selfhost-expand-report-diagnostics diagnostics)
+        1])))
+
+(define (selfhost-expand-report-unreadable
+  [config : (& config SelfhostExpandConfig)]
+  [error : io.IoError])
+  (:cold) : unit
+  (events.report-error
+    (&
+      (str_cat.str-cat
+        "expand: cannot read '"
+        (selfhost-expand-portable config (& config.input-path))
+        "': "
+        (io.error-message error)
+        "\n"))))
+
+;; The text of the inspected source, or "" after reporting why it is unreadable.
+(define (selfhost-expand-read [config : (& config SelfhostExpandConfig)])
+  (:cold) : String
   (match (io.try-read-file (& config.input-path))
     [(ErrIoBytes error)
-      (events.report-error
+      (selfhost-expand-report-unreadable config error)
+      ""]
+    [(OkIoBytes contents) (byte_buf.to-string contents)]))
+
+(define (selfhost-expand-run [config : SelfhostExpandConfig])
+  (:cold) : i64
+  (if (string.eq (& config.manifest-path) "")
+    (match (io.try-read-file (& config.input-path))
+      [(ErrIoBytes error)
+        (selfhost-expand-report-unreadable (& config) error)
+        1]
+      [(OkIoBytes contents)
+        (let
+          [text : String (byte_buf.to-string contents)]
+          [answer : expand.CompilerExpandReport
+            (expand.compiler-expand-source-query
+              (string.copy (& config.input-path))
+              (string.copy (& text))
+              (svec.clone-vec (& config.options.stdlib-bindings))
+              (target_cfg.compiler-target-cfgs-with-names
+                (target_cfg.clone-compiler-target-cfg
+                  (& config.options.values.target))
+                (svec.clone-vec (& config.options.values.cfgs)))
+              (selfhost-expand-request (& config)))]
+          (selfhost-expand-conclude (& config) text answer))])
+    (match (package_source_core.package-source-resolve-manifest
+      "expand"
+      (string.copy (& config.manifest-path))
+      true)
+      [(Err failure)
+        (build_run_core.source-tool-report-package-source-failure failure false)
+        1]
+      [(Ok source-set)
+        (compiler_load.compiler-command-session-finish
+          (compiler_load.compiler-command-session-enter-with-manifests
+            (& config.compile.paths)
+            (compiler_load.compiler-package-acquire-local-manifests
+              (& source-set.manifest-path)
+              (& source-set.manifest)))
+          (selfhost-expand-package config source-set))])))
+
+;; Check the package as `typelisp check` does, its dependencies built and
+;; their interfaces open, and inspect the given source of it or its entry.
+(define (selfhost-expand-package
+  [config : SelfhostExpandConfig]
+  [source-set : package_source_core.PackageSourceSet])
+  (:cold) : i64
+  (let
+    [manifest : compiler_load.CompilerPkgManifest source-set.manifest]
+    ;; Both the manifest directory and the inspected source are absolute, so
+    ;; they name one file however the two are spelled.
+    [manifest-dir : String
+      (cli_option.compiler-invocation-path
+        (& source-set.manifest-dir)
+        (& config.paths.cwd))]
+    [entry-path : String
+      (compiler_load.compiler-load-normalize-path
         (&
-          (str_cat.str-cat
-            "expand: cannot read '"
-            config.input-path
-            "': "
-            (io.error-message error)
-            "\n")))
-      1]
-    [(OkIoBytes contents)
-      (let
-        [text : String (byte_buf.to-string contents)]
-        [source : cdiag.CompilerDiagnosticSource
-          (if (events.machine?)
-            (cdiag.compiler-diagnostic-source-index (string.copy (& text)))
-            (cdiag.compiler-diagnostic-source-unavailable))]
-        [request : expand.CompilerExpandRequest
-          (expand.CompilerExpandRequest
-            (cond
-              [config.declarations? expand.GeneratedDeclarations]
-              [(< config.line 0) expand.ListAll]
-              [else expand.SelectAt])
-            config.line
-            config.col
-            config.max-bytes
-            config.max-depth
-            true)]
-        [answer : expand.CompilerExpandReport
-          (expand.compiler-expand-source-query
-            (string.copy (& config.input-path))
-            text
-            (svec.clone-vec (& config.options.stdlib-bindings))
-            (target_cfg.compiler-target-cfgs-with-names
-              (target_cfg.clone-compiler-target-cfg
-                (& config.options.values.target))
-              (svec.clone-vec (& config.options.values.cfgs)))
-            request)]
-        (selfhost-expand-answer! (& config) (& source) (& answer))
-        (match answer
-          [(or (Selection _ diagnostics) (Invocations _ _ diagnostics)
-               (Declarations _ diagnostics))
-            (if (> (cdiag.compiler-diagnostic-list-count diagnostics) 0)
-              (begin
-                (selfhost-expand-report-diagnostics diagnostics)
-                1)
-              0)]
-          [(NoInvocation diagnostics)
-            (selfhost-expand-report-diagnostics diagnostics)
-            (events.report-error
-              (&
-                (str_cat.str-cat
-                  "expand: no macro invocation at "
-                  config.input-path
-                  ":"
-                  (string.int->string config.line)
-                  ":"
-                  (string.int->string config.col)
-                  "\n")))
-            1]
-          [(QueryFailed diagnostics)
-            (selfhost-expand-report-diagnostics diagnostics)
-            1]))]))
+          (compiler_load.compiler-load-join-root-path
+            (string.copy (& manifest-dir))
+            (string.copy (& manifest.entry)))))]
+    [options : compiler_load.ResolvedCompilerConfig
+      (compiler_load.compiler-pkg-resolve-root-config
+        (& manifest.settings)
+        (& manifest-dir)
+        (& config.compile))]
+    [deps : compiler_load.CompilerPkgDeps
+      (build_run_core.source-tool-package-deps-view
+        (& manifest.deps)
+        (package_dep_core.PackageDepContext.NormalContext)
+        (target_cfg.clone-compiler-target-cfg (& options.values.target)))]
+    (unless
+      (build_run_core.source-tool-validate-package-target-cfg
+        (& source-set.manifest-path)
+        (& options.values))
+      (return 1))
+    (match (build_run_core.source-tool-build-package-deps-only!
+      (& source-set.manifest-path)
+      (target_cfg.clone-compiler-target-cfg (& options.values.target))
+      (package_dep_core.PackageDepContext.NormalContext)
+      (& config.compile)
+      (& manifest))
+      [(Ok) unit]
+      [(Err failure)
+        (match failure
+          [(ManifestFailure manifest)
+            (build_run_core.source-tool-report-worker-manifest-failure manifest)]
+          [(or (Reported message) (InvocationFailure message))
+            (events.report-error message)])
+        (return 1)])
+    (compiler_driver_core.compiler-driver-reset-file-state!)
+    (let
+      [cfgs : sym_i64_env.SymI64Env
+        (compiler_load.compiler-pkg-graph-cfgs
+          (target_cfg.clone-compiler-target-cfg (& options.values.target))
+          (& options.values.cfgs)
+          options.values.debug)]
+      [graph-cfgs : sym_i64_env.SymI64Env
+        (compiler_load.compiler-pkg-graph-cfgs
+          (target_cfg.clone-compiler-target-cfg (& options.values.target))
+          (& config.compile.cfgs)
+          config.compile.debug)]
+      [target : target_cfg.CompilerTargetCfg
+        (target_cfg.clone-compiler-target-cfg (& options.values.target))]
+      [bindings : svec.Vec (svec.clone-vec (& options.stdlib-bindings))]
+      [profile options.values.profile]
+      [inspected : SelfhostExpandConfig
+        (SelfhostExpandConfig
+          (if (string.eq (& config.input-path) "")
+            (string.copy (& entry-path))
+            (cli_option.compiler-invocation-path
+              (& config.input-path)
+              (& config.paths.cwd)))
+          config.line
+          config.col
+          config.max-bytes
+          config.max-depth
+          config.declarations?
+          config.types?
+          (string.copy (& config.manifest-path))
+          (cli_option.clone-cli-compile-options (& config.compile))
+          options
+          (cli_option.clone-compiler-invocation-paths (& config.paths)))]
+      (compiler_load.compiler-load-session-set-package-profile!
+        (compiler_load.compiler-load-serial-test-session-state)
+        profile)
+      (compiler_check_core.compiler-check-package-begin!
+        (tc.tc-serial-job-state))
+      (match (compiler_check_core.compiler-check-package-open-tli-and-deps!
+        (& entry-path)
+        target
+        (& bindings)
+        (& manifest-dir)
+        (& deps)
+        cfgs
+        graph-cfgs
+        (& config.compile.stdlib-roots))
+        [(Err diag)
+          (compiler_check_core.compiler-check-package-finish-tli-and-deps!)
+          (build_run_core.source-tool-report-package-diagnostic (deref diag))
+          1]
+        [(Ok)
+          (let
+            [answer : expand.CompilerExpandReport
+              (expand.compiler-expand-package-query
+                (string.copy (& inspected.input-path))
+                (& entry-path)
+                (svec.clone-vec (& bindings))
+                (& manifest-dir)
+                (& deps)
+                (match manifest.kind
+                  [(CompilerPkgKindBin) true]
+                  [(CompilerPkgKindLib) false])
+                cfgs
+                (selfhost-expand-request (& inspected)))]
+            (compiler_check_core.compiler-check-package-finish-tli-and-deps!)
+            (selfhost-expand-conclude
+              (& inspected)
+              (selfhost-expand-read (& inspected))
+              answer))]))))
 
 (define (selfhost-expand-run-from [start : i64] [count : i64])
   (:cold) : i64

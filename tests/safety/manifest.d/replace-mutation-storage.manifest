@@ -9,13 +9,13 @@ storage_dead_param_push_reject|check-fail|tests/safety/storage_dead_param_push_r
 storage_dead_param_store_box_reject|check-fail|tests/safety/storage_dead_param_store_box_reject.tl|-|`a` does not live long enough
 storage_dead_param_store_nested_reject|check-fail|tests/safety/storage_dead_param_store_nested_reject.tl|-|`a` does not live long enough
 storage_dead_overwrite_param_reject|check-fail|tests/safety/storage_dead_overwrite_param_reject.tl|-|`a` does not live long enough
-storage_dead_by_value_param_return_reject|check-fail|tests/safety/storage_dead_by_value_param_return_reject.tl|-|cannot return a reference to parameter `a`
-storage_dead_return_direct_reject|check-fail|tests/safety/storage_dead_return_direct_reject.tl|-|reference value would escape lexical scope
-storage_dead_return_tuple_reject|check-fail|tests/safety/storage_dead_return_tuple_reject.tl|-|reference value would escape lexical scope
-storage_dead_return_struct_reject|check-fail|tests/safety/storage_dead_return_struct_reject.tl|-|reference value would escape lexical scope
-storage_dead_inner_scope_used_reject|check-fail|tests/safety/storage_dead_inner_scope_used_reject.tl|-|cannot store reference into longer-lived binding
-storage_dead_inner_scope_unused_reject|check-fail|tests/safety/storage_dead_inner_scope_unused_reject.tl|-|cannot store reference into longer-lived binding
-storage_dead_loop_binding_reject|check-fail|tests/safety/storage_dead_loop_binding_reject.tl|-|cannot store reference into longer-lived binding
+storage_dead_by_value_param_return_reject|check-fail|tests/safety/storage_dead_by_value_param_return_reject.tl|-|local `a` does not live long enough; the enclosing lifetime `a` is shadowed by a binding of that name
+storage_dead_return_direct_reject|check-fail|tests/safety/storage_dead_return_direct_reject.tl|-|local `a` does not live long enough; the enclosing lifetime `a` is shadowed by a binding of that name
+storage_dead_return_tuple_reject|check-fail|tests/safety/storage_dead_return_tuple_reject.tl|-|local `a` does not live long enough; the enclosing lifetime `a` is shadowed by a binding of that name
+storage_dead_return_struct_reject|check-fail|tests/safety/storage_dead_return_struct_reject.tl|-|local `a` does not live long enough; the enclosing lifetime `a` is shadowed by a binding of that name
+storage_dead_inner_scope_used_reject|check-fail|tests/safety/storage_dead_inner_scope_used_reject.tl|-|local `x` does not live long enough; the enclosing lifetime `x` is shadowed by a binding of that name
+storage_dead_inner_scope_unused_reject|check-fail|tests/safety/storage_dead_inner_scope_unused_reject.tl|-|local `x` does not live long enough; the enclosing lifetime `x` is shadowed by a binding of that name
+storage_dead_loop_binding_reject|check-fail|tests/safety/storage_dead_loop_binding_reject.tl|-|local `x` does not live long enough; the enclosing lifetime `x` is shadowed by a binding of that name
 storage_dead_caller_places_ok|run-exit|tests/safety/storage_dead_caller_places_ok.tl|42|-
 storage_dead_view_binder_return_ok|run-exit|tests/safety/storage_dead_view_binder_return_ok.tl|42|-
 storage_dead_copy_view_binder_return_reject|check-fail|tests/safety/storage_dead_copy_view_binder_return_reject.tl|-|cannot return a reference to local `v`

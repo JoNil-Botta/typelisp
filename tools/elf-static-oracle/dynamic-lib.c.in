@@ -1,0 +1,11 @@
+/* Dynamic binding oracle DSO: preemptible, protected and hidden definitions,
+   a weak undefined reference and imports from the provider. */
+extern int prov_func(void);
+extern int prov_data;
+extern int lib_opt(void) __attribute__((weak));
+int lib_data = 5;
+int *lib_ptr = &lib_data;
+__attribute__((visibility("protected"))) int lib_prot(void) { return 1; }
+__attribute__((visibility("hidden"))) int lib_hidden(void) { return 2; }
+int lib_api(void) { return lib_prot() + lib_hidden() + lib_data + prov_func() + prov_data; }
+int lib_entry(void) { int r = lib_api(); if (lib_opt) r += lib_opt(); return r; }

@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/loader-stdlib-embedded-provenance.cases	stage2-loader-stdlib-embedded-provenance	@corpus	Loader stdlib embedded provenance cases.

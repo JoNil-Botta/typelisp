@@ -24830,154 +24830,63 @@
               (&
                 (be_state.compiler-backend-program-index-representations
                   program-index))))]
-        [reg-plan : compiler_regalloc.CompilerRegPlan
-          (if scalar-pipeline?
-            (if scalar-registers-enabled
-              (compiler_regalloc.compiler-reg-plan-function-scalar-cold-with-type-segment-bases-for-abi-with-types-and-advisory-sink
-                type-segment-bases
-                fn-abi
-                (& walk-func)
-                cold-call-temp-start
-                walk-types
-                (be_state.compiler-backend-state-advisory-sink
-                  program-index.backend-state))
-              (compiler_regalloc.compiler-reg-plan-function-stack-only-with-representations-and-metrics-and-advisory-sink
-                (& walk-func)
-                (&
-                  (be_state.compiler-backend-program-index-representations
-                    program-index))
-                (be_state.compiler-backend-state-metrics
-                  program-index.backend-state)
-                (be_state.compiler-backend-state-advisory-sink
-                  program-index.backend-state)))
-            (if (or
-              (be_state.compiler-backend-mode-avx2? mode)
-              (be_state.compiler-backend-mode-sse2? mode))
-              (compiler_regalloc.compiler-reg-plan-function-avx2-with-type-segment-bases-for-abi-and-representations-and-metrics-and-advisory-sink
-                type-segment-bases
-                fn-abi
-                (& walk-func)
-                (&
-                  (be_state.compiler-backend-program-index-representations
-                    program-index))
-                (be_state.compiler-backend-state-metrics
-                  program-index.backend-state)
-                (be_state.compiler-backend-state-advisory-sink
-                  program-index.backend-state))
-              (compiler_regalloc.compiler-reg-plan-function-with-type-segment-bases-for-abi-and-representations-and-metrics-and-advisory-sink
-                type-segment-bases
-                fn-abi
-                (& walk-func)
-                (&
-                  (be_state.compiler-backend-program-index-representations
-                    program-index))
-                (be_state.compiler-backend-state-metrics
-                  program-index.backend-state)
-                (be_state.compiler-backend-state-advisory-sink
-                  program-index.backend-state))))]
-        ;; Did the cold-call rewrite fire? That is the claim that this
-        ;; function's ONLY kind-0 clobber was carried away, which is what lets a
-        ;; replan below tell the param ABI-pin gate to ignore the clobber set.
-        ;; The call-hole round below also mints forced-to-memory carriers, but it
-        ;; leaves every call in place, so the two must not be conflated.
-        [cold-call-split? : bool (>= cold-call-temp-start 0)]
-        ;; P3: a GP value whose interval spans a call is callee-saved-only in the
-        ;; greedy and, once those six are taken, is spilled for its WHOLE
-        ;; interval -- every use, including the ones in the hot loop, becomes
-        ;; frame traffic. Split such a value's range AROUND each call it is live
-        ;; through (store to a stack-only carrier before, reload after) and
-        ;; REPLAN, so the pieces are ordinary caller-saved candidates. The round
-        ;; declines unless the replan actually registerises the selections and
-        ;; the replanned function's estimated cost is strictly lower, so it can
-        ;; only ever remove frame traffic.
-        [call-hole-split : compiler_regalloc.CompilerRegCallHoleSplit
+        ;; Combined scalar opt2 planning + call-hole + loop-park + loop-split
+        ;; handoff so edge-precise liveness, base ineligibility, and loop-nest
+        ;; analysis are reused across the rewrite rounds. Non-scalar and
+        ;; stack-only pipelines keep their original single-plan path.
+        [loop-split : compiler_regalloc.CompilerRegCallHoleSplit
           (if scalar-plan?
-            (compiler_regalloc.compiler-reg-call-hole-split-rewrite-function
+            (compiler_regalloc.compiler-reg-plan-and-split-scalar
               type-segment-bases
               fn-abi
               (& walk-func)
+              cold-call-temp-start
               walk-types
-              (& reg-plan)
-              cold-call-temp-start)
-            (compiler_regalloc.compiler-reg-call-hole-split-none
-              walk-func
-              walk-vars
-              reg-plan
-              walk-types
-              cold-call-temp-start))]
-        ;; The P3 view. P3c below consumes it and produces the FURTHER split
-        ;; view everything downstream reads; when P3c declines, the two are the
-        ;; same values.
-        [hole-func : compiler_ir_types.CompilerIrFunction
-          (compiler_regalloc.compiler-reg-call-hole-split-function
-            (be_state.compiler-backend-global-shared-view call-hole-split))]
-        [hole-vars : i64
-          (compiler_regalloc.compiler-reg-call-hole-split-vars
-            (& call-hole-split))]
-        [hole-types : compiler_regalloc.CompilerRegVarTypes
-          (compiler_regalloc.compiler-reg-call-hole-split-types
-            (& call-hole-split))]
-        [hole-reg-plan : compiler_regalloc.CompilerRegPlan
-          (compiler_regalloc.compiler-reg-call-hole-split-plan
-            (be_state.compiler-backend-global-shared-view call-hole-split))]
-        ;; One forced-spill threshold over EVERY carrier family: the cold-call
-        ;; carriers occupy [cold-call-temp-start, walk-vars), the call-hole
-        ;; carriers [walk-vars, hole-vars) and the loop-parking carriers
-        ;; [hole-vars, split-vars), contiguously.
-        [hole-temp-start : i64
-          (compiler_regalloc.compiler-reg-call-hole-split-temp-start
-            (& call-hole-split))]
-        ;; P3c: the greedy homes a value for its WHOLE interval, so a value that
-        ;; is live ACROSS a hot inner loop but never referenced in it keeps its
-        ;; register through that loop while the loop's own residents spill or
-        ;; scavenge. Park such a value at the loop boundary -- store to a
-        ;; stack-only carrier in the preheader, reload on the exits -- so its
-        ;; range has a hole over the loop, and REPLAN. Like P3 the round keeps
-        ;; the rewrite only when the replanned function's estimated cost is
-        ;; strictly lower, so it can only ever remove frame traffic.
-        ;;
-        ;; `cold-call-split?` is passed through rather than pinned false: the
-        ;; rewrite adds and removes no call, so the claim the plan it improves on
-        ;; was already made with still holds, and the replan stays consistent
-        ;; with the plan it is compared against.
-        [loop-park-split : compiler_regalloc.CompilerRegCallHoleSplit
-          (if scalar-plan?
-            (compiler_regalloc.compiler-reg-loop-park-rewrite-function
-              type-segment-bases
-              fn-abi
-              (& hole-func)
-              hole-types
-              (& hole-reg-plan)
-              hole-temp-start
-              cold-call-split?
-              false)
-            (compiler_regalloc.compiler-reg-call-hole-split-none
-              hole-func
-              hole-vars
-              hole-reg-plan
-              hole-types
-              hole-temp-start))]
-        ;; S3: the P3c round again, in SPLIT mode. Where a hot loop's spilled
-        ;; resident loses its register to a sprawling value that the loop
-        ;; barely reads, split that value around the loop (copy in at the
-        ;; preheader, write back on the exits) so it keeps its register
-        ;; outside the loop and competes inside it only on its in-loop
-        ;; references, and REPLAN. Kept only when the replanned function's
-        ;; estimated cost, split copies included, is strictly lower.
-        [loop-split : compiler_regalloc.CompilerRegCallHoleSplit
-          (if scalar-plan?
-            (match loop-park-split
-              [(Split park-func _ park-plan park-types park-threshold)
-                (compiler_regalloc.compiler-reg-loop-park-rewrite-function
-                  type-segment-bases
-                  fn-abi
-                  (& park-func)
-                  park-types
-                  (& park-plan)
-                  park-threshold
-                  cold-call-split?
-                  true)])
-            loop-park-split)]
+              (be_state.compiler-backend-state-advisory-sink
+                program-index.backend-state))
+            (let
+              [reg-plan : compiler_regalloc.CompilerRegPlan
+                (if scalar-pipeline?
+                  (compiler_regalloc.compiler-reg-plan-function-stack-only-with-representations-and-metrics-and-advisory-sink
+                    (& walk-func)
+                    (&
+                      (be_state.compiler-backend-program-index-representations
+                        program-index))
+                    (be_state.compiler-backend-state-metrics
+                      program-index.backend-state)
+                    (be_state.compiler-backend-state-advisory-sink
+                      program-index.backend-state))
+                  (if (or
+                    (be_state.compiler-backend-mode-avx2? mode)
+                    (be_state.compiler-backend-mode-sse2? mode))
+                    (compiler_regalloc.compiler-reg-plan-function-avx2-with-type-segment-bases-for-abi-and-representations-and-metrics-and-advisory-sink
+                      type-segment-bases
+                      fn-abi
+                      (& walk-func)
+                      (&
+                        (be_state.compiler-backend-program-index-representations
+                          program-index))
+                      (be_state.compiler-backend-state-metrics
+                        program-index.backend-state)
+                      (be_state.compiler-backend-state-advisory-sink
+                        program-index.backend-state))
+                    (compiler_regalloc.compiler-reg-plan-function-with-type-segment-bases-for-abi-and-representations-and-metrics-and-advisory-sink
+                      type-segment-bases
+                      fn-abi
+                      (& walk-func)
+                      (&
+                        (be_state.compiler-backend-program-index-representations
+                          program-index))
+                      (be_state.compiler-backend-state-metrics
+                        program-index.backend-state)
+                      (be_state.compiler-backend-state-advisory-sink
+                        program-index.backend-state))))]
+              (compiler_regalloc.compiler-reg-call-hole-split-none
+                walk-func
+                walk-vars
+                reg-plan
+                walk-types
+                cold-call-temp-start)))]
         ;; Everything downstream of the initial plan consumes the SPLIT view:
         ;; the caller-save rewrite, storage coloring and emission. When every
         ;; round declines, these are the pre-split values unchanged.

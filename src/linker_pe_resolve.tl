@@ -1,10 +1,9 @@
 ;; Archive physical identities are independent of their spelling. Index exactly
 ;; once, then extract members only as selected sections demand a definition.
 (import compiler_runtime_bindings as runtime)
-(import compiler_archive as archives)
 (import linker_archive_core as ar)
 (import linker_ar_dialect_reader as index)
-(import linker_coff_import_reader as coff)
+(import linker_coff_library_reader as mslib)
 (import linker_coff_object_reader as cor)
 (import linker_pe_input as input)
 (import linker_pe_imports as imp)
@@ -118,104 +117,38 @@
 (define (index! [libs : (&mut Libraries)] [path : (& str)] [raw : (& raw str)]) : graph.Status
   (let
     [file libs.files.len]
-    [limits (archives.default-limits)]
     [identity (ar.ArchiveIdentity (cast file : u64) (cast 0 : u64))]
-    [profile (index.profile (MicrosoftCoff))]
-    (match (ar.scan raw identity (& profile) limits)
-      [(ScanFailed error)
-        (Err (index.error-message path (& (index.container-error error))))]
-      [(Scanned directory)
+    (match (mslib.read path raw identity)
+      [(Failed why) (Err why)]
+      [(Library library)
         (let
-          [count (array-length directory.members)]
+          [count (array-length library.directory.members)]
           [base libs.members.len]
-          ;; GNU-format COFF libraries have just the first linker member.
-          [dialect : index.ArDialect
-            (if (and
-              (> count 1)
-              (string.is-string-prefix-at
-                raw
-                (& archives.directory-name)
-                (array-ref directory.members 1).id.header-offset))
-              (MicrosoftCoff)
-              (GnuSystemV))]
-          (unless
-            (and
-              (> count 0)
-              (string.is-string-prefix-at raw (& archives.directory-name) 8))
-            (return
-              (Err
-                (index.diagnostic
-                  path
-                  -1
-                  -1
-                  8
-                  "COFF archive lacks a first linker member"))))
-          (match (index.resolve directory dialect)
-            [(ReadFailed error) (Err (index.error-message path (& error)))]
-            [(ReadArchive library)
-              (when
-                (>= library.second-index-member 0)
-                (let
-                  [check
-                    (index.ArCheck
-                      true
-                      (index.ArError (IndexSize) identity 1 -1 0 (cast 0 : u64))
-                      library.session.work-left
-                      library.retained-left)]
-                  [prefix : i64
-                    (if (>= library.long-table-member 0)
-                      3
-                      2)]
-                  (archives.strict-index!
-                    (&mut check)
-                    (& library.directory)
-                    (& library.hints)
-                    prefix
-                    true
-                    2
-                    false)
-                  (unless
-                    check.ok
-                    (return (Err (index.error-message path (& check.error)))))))
-              (for [i (iterator.range 0 (array-length library.hints))]
-                (let
-                  [hint (& (array-ref library.hints i))]
-                  (when
-                    (or (= hint.name-size 0) (> hint.name-size 4096))
-                    (return
-                      (Err
-                        (index.diagnostic
-                          path
-                          library.index-member
-                          i
-                          hint.name-offset
-                          "invalid COFF archive index symbol length"))))))
-              (for [i (iterator.range 0 count)]
-                (let
-                  [member (& (array-ref library.directory.members i))]
-                  (members.push-ref!
-                    (&mut libs.members)
-                    (Member
-                      file
-                      (ar.clone-archive-member-id (& member.id))
-                      member.payload-offset
-                      member.payload-size
-                      false))))
-              (for [i (iterator.range 0 (array-length library.hints))]
-                (let
-                  [hint (& (array-ref library.hints i))]
-                  [name
-                    (string.substring-view raw hint.name-offset hint.name-size)]
-                  (unless
-                    (hints.contains-borrowed? (& libs.index) name)
-                    (hints.insert-ref!
-                      (&mut libs.index)
-                      (string.copy name)
-                      (SymbolHint
-                        (+ base hint.target.ordinal)
-                        (cast i : u32)
-                        (cast hint.name-offset : u32))))))
-              (Ok)]))])))
+          (for [i (iterator.range 0 count)]
+            (let
+              [member (& (array-ref library.directory.members i))]
+              (members.push-ref!
+                (&mut libs.members)
+                (Member
+                  file
+                  (ar.clone-archive-member-id (& member.id))
+                  member.payload-offset
+                  member.payload-size
+                  false))))
+          (for [i (iterator.range 0 (array-length library.hints))]
+            (let
+              [hint (& (array-ref library.hints i))]
+              [name (string.substring-view raw hint.name-offset hint.name-size)]
+              (unless
+                (hints.contains-borrowed? (& libs.index) name)
+                (hints.insert-ref!
+                  (&mut libs.index)
+                  (string.copy name)
+                  (SymbolHint
+                    (+ base hint.target.ordinal)
+                    (cast i : u32)
+                    (cast hint.name-offset : u32))))))
+          (Ok))])))
 
 (define (open! [libs : (&mut Libraries)] [path : (& str)]) : graph.Status
   (paths.push-ref! (&mut libs.paths) (string.copy path))
@@ -259,33 +192,11 @@
     [raw
       (buf.to-array
         (buf.from-bytes-range (buf.str-as-bytes (& file.bytes)) m.offset m.size))]
-    ;; The full signature decides the shape; short imports have their own
-    ;; reader.
-    (match (cor.read (& raw) (& (cor.default-limits)))
-      [(ShortImport)
-        (match (coff.read
-          (& raw)
-          (ar.clone-archive-member-id (& m.id))
-          (& (coff.default-limits)))
-          [(ShortImport r) (try (imp.add! g s (& r.dll-key) (& r.plan)))]
-          [(ReadFailed error)
-            (return
-              (Err
-                (index.diagnostic
-                  path
-                  m.id.ordinal
-                  -1
-                  (+ m.offset error.offset)
-                  error.field)))])]
-      [(Failed error)
+    (match (mslib.classify (& raw) (ar.clone-archive-member-id (& m.id)))
+      [(ShortImport r) (try (imp.add! g s (& r.dll-key) (& r.plan)))]
+      [(Rejected reason at)
         (return
-          (Err
-            (index.diagnostic
-              path
-              m.id.ordinal
-              -1
-              (+ m.offset error.offset)
-              (cor.describe (& error)))))]
+          (Err (index.diagnostic path m.id.ordinal -1 (+ m.offset at) reason)))]
       [(Object o)
         (match (admit-object!
           g
@@ -298,7 +209,34 @@
           [(Ok) unit]
           [(Err reason)
             (return
-              (Err (index.diagnostic path m.id.ordinal -1 m.offset reason)))])])
+              (Err (index.diagnostic path m.id.ordinal -1 m.offset reason)))])]
+      [(ImportDescriptor dll)
+        (return
+          (Err
+            (index.diagnostic
+              path
+              m.id.ordinal
+              -1
+              m.offset
+              (mslib.long-import-reason "import descriptor member" (& dll)))))]
+      [(NullImportDescriptor)
+        (return
+          (Err
+            (index.diagnostic
+              path
+              m.id.ordinal
+              -1
+              m.offset
+              (mslib.long-import-reason "null import descriptor member" ""))))]
+      [(NullThunk stem)
+        (return
+          (Err
+            (index.diagnostic
+              path
+              m.id.ordinal
+              -1
+              m.offset
+              (mslib.long-import-reason "null thunk member" (& stem)))))])
     (set! (array-ref libs.members.slots id).loaded true)
     (Ok)))
 

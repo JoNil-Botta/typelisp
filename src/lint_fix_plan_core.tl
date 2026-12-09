@@ -9,6 +9,7 @@
 (import stdlib.hash)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
+(import source_text_core as source_text)
 
 (defstruct LintFixSnapshot
   (path String)
@@ -270,9 +271,8 @@
           (set! found true)
           (if (= offset length)
             (set! offset (+ length 1))
-            (let
-              [byte : char (string.string-ref source offset)]
-              (if (= byte '\n')
+            (begin
+              (if (source_text.source-text-line-break-end? source offset length)
                 (begin
                   (+= line 1)
                   (set! col 1))

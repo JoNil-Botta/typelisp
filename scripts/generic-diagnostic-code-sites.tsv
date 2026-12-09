@@ -13,4 +13,3 @@ src/explain_cli_core.tl	diagnostic-explain-lookup	E0100	Explain lookup of the pu
 src/explain_cli_core.tl	diagnostic-explain-lookup	E0200	Explain lookup of the published code; constructs no diagnostic (#6953).
 src/compiler_parse_core.tl	parse-ast-canonical-diagnostic	E0100	Parser owner: unreachable fallback for a parse message without a kind tag; every public parser raise site is tagged (#6953).
 src/compiler_typecheck_core.tl	tc-canonical-diagnostic	E0200	Typecheck owner: fallback for an untagged typecheck message, e.g. tc-unresolved-dotted-name-message (#6953).
-src/lsp_frame_core.tl	lsp-analyze-validation-error	E0100	LSP owner: validation errors are published with the parse fallback code (#6953).

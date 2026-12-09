@@ -172,6 +172,49 @@
     representations
     ir.CompilerIrRepresentationIndex))
 
+(define (compiler-reg-var-types-extend-carriers
+  [base : CompilerRegVarTypes]
+  [old-vars : i64]
+  [selected : (& (__tl_dyn-array i64))]
+  [selected-count : i64]) : CompilerRegVarTypes
+  (let
+    [new-vars : i64 (+ old-vars selected-count)]
+    [old-present : (__tl_dyn-array i64) (compiler-reg-var-types-present base)]
+    [old-items : (__tl_dyn-array ast.AstType)
+      (compiler-reg-var-types-items base)]
+    [old-len : i64 (array-length old-present)]
+    [copy-len : i64
+      (if (< old-len old-vars)
+        old-len
+        old-vars)]
+    [present : (__tl_dyn-array i64) (__tl_make-array i64 new-vars)]
+    [items : (__tl_dyn-array ast.AstType)
+      (__tl_make-array ast.AstType new-vars)]
+    (for [i (iterator.range 0 copy-len)]
+      (let
+        [p : i64 (array-ref old-present i)]
+        (set! (array-ref present i) p)
+        (when
+          (!= p 0)
+          (set!
+            (array-ref items i)
+            (ast.clone-ast-type (& (array-ref old-items i)))))))
+    (for [j (iterator.range 0 selected-count)]
+      (let
+        [v : i64 (array-ref selected j)]
+        [c : i64 (+ old-vars j)]
+        (when
+          (and (>= v 0) (< v old-len) (!= (array-ref old-present v) 0))
+          (set! (array-ref present c) 1)
+          (set!
+            (array-ref items c)
+            (ast.clone-ast-type (& (array-ref old-items v)))))))
+    (compiler-reg-var-types-new
+      present
+      items
+      (compiler-reg-var-types-representations base)
+      (compiler-reg-var-types-metrics base))))
+
 (defenum CompilerRegMaybeType
   (No)
   (Some ast.AstType))
@@ -2951,61 +2994,72 @@
         id-count
         point))))
 
-(define (compiler-reg-live-intervals-instr-seq
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [live-afters : (& live-afters live.CompilerLiveInstrSetVec)]
-  [point : i64]
-  [starts : (&mut starts (__tl_dyn-array i64))]
-  [ends : (&mut ends (__tl_dyn-array i64))]) : i64
-  (let
-    [slots (& instrs.slots)]
-    [count : i64 instrs.len]
-    [after-items (& live-afters.items)]
-    [out-point : i64 point]
-    (for [index (iterator.range 0 count)]
-      (let
-        [live-after : live.CompilerLiveI64Set
-          (if (< index (array-length after-items))
-            (owned_view.compiler-owned-element-view after-items index)
-            (live.compiler-live-set-empty))]
-        [instr (& (array-ref slots index))]
-        [is-phi? : bool
-          (match instr
-            [(Phi _ _ _) true]
-            [_ false])]
-        (if is-phi?
-          (begin
-            ;; All parallel phis at a block header execute simultaneously at
-            ;; block entry `point`, spanning at least `[point, point + 1]` so
-            ;; dead/earlier phis interfere with live phis under the half-open
-            ;; interval rule.
-            (compiler-reg-extend-instr-mentions!
-              starts
-              ends
-              point
-              instr
-              (live.compiler-live-instr-use-ids! instr))
-            (compiler-reg-extend-interval
-              starts
-              ends
-              (ir.compiler-ir-instr-dst instr)
-              (+ point 1))
-            (compiler-reg-extend-set-words
+;; Legacy dense-after interval helpers (zero production callers; gated to
+;; test builds for differential fixtures).
+(cfg
+  test
+  (define (compiler-reg-live-intervals-instr-seq
+    [instrs : (& instrs ir.CompilerIrInstrSeq)]
+    [live-afters : (& live-afters live.CompilerLiveInstrSetVec)]
+    [point : i64]
+    [starts : (&mut starts (__tl_dyn-array i64))]
+    [ends : (&mut ends (__tl_dyn-array i64))]) : i64
+    (let
+      [slots (& instrs.slots)]
+      [count : i64 instrs.len]
+      [after-items (& live-afters.items)]
+      [out-point : i64 point]
+      (for [index (iterator.range 0 count)]
+        (let
+          [live-after : live.CompilerLiveI64Set
+            (if (< index (array-length after-items))
+              (owned_view.compiler-owned-element-view after-items index)
+              (live.compiler-live-set-empty))]
+          [instr (& (array-ref slots index))]
+          [is-phi? : bool
+            (match instr
+              [(Phi _ _ _) true]
+              [_ false])]
+          (if is-phi?
+            (begin
+              ;; All parallel phis at a block header execute simultaneously at
+              ;; block entry `point`, spanning at least `[point, point + 1]` so
+              ;; dead/earlier phis interfere with live phis under the half-open
+              ;; interval rule.
+              (compiler-reg-extend-instr-mentions!
+                starts
+                ends
+                point
+                instr
+                (live.compiler-live-instr-use-ids! instr))
+              (compiler-reg-extend-interval
+                starts
+                ends
+                (ir.compiler-ir-instr-dst instr)
+                (+ point 1))
+              (compiler-reg-extend-set-words
+                starts
+                ends
+                (& live-after)
+                0
+                (+ out-point 1)))
+            (compiler-reg-extend-instr
               starts
               ends
               (& live-after)
-              0
-              (+ out-point 1)))
-          (compiler-reg-extend-instr starts ends (& live-after) out-point instr))
-        (+= out-point 2)))
-    out-point))
+              out-point
+              instr))
+          (+= out-point 2)))
+      out-point)))
 
-(define (compiler-reg-live-intervals-find-afters
-  [liveness : (& live.CompilerFunctionLiveness)]
-  [label : i64]) : live.CompilerLiveInstrSetVec
-  (match (live.compiler-live-function-find-block liveness label)
-    [(Some live-block) (live.compiler-live-block-instr-after live-block)]
-    [(No) (live.compiler-live-instr-set-vec-empty)]))
+(cfg
+  test
+  (define (compiler-reg-live-intervals-find-afters
+    [liveness : (& live.CompilerFunctionLiveness)]
+    [label : i64]) : live.CompilerLiveInstrSetVec
+    (match (live.compiler-live-function-find-block liveness label)
+      [(Some live-block) (live.compiler-live-block-instr-after live-block)]
+      [(No) (live.compiler-live-instr-set-vec-empty)])))
 
 ;; Block-entry point for the live-in bridge: instruction points step by two, so
 ;; the odd point just below a block's first instruction is a slot no instruction
@@ -3030,32 +3084,34 @@
     (- point 1)
     0))
 
-(define (compiler-reg-live-intervals-blocks-with-live
-  [blocks : (& ir.CompilerIrBlockList)]
-  [liveness : (& live.CompilerFunctionLiveness)]
-  [point : i64]
-  [starts : (&mut starts (__tl_dyn-array i64))]
-  [ends : (&mut ends (__tl_dyn-array i64))]) : i64
-  (match blocks
-    [(Array seq)
-      (let
-        [count : i64 (ir.compiler-ir-block-seq-count seq)]
-        [out-point : i64 point]
-        (for [i (iterator.range 0 count)]
-          (match (ir.compiler-ir-block-seq-borrow seq i)
-            [(Block label instrs)
-              (let
-                [live-afters : live.CompilerLiveInstrSetVec
-                  (compiler-reg-live-intervals-find-afters liveness label)]
-                (set!
-                  out-point
-                  (compiler-reg-live-intervals-instr-seq
-                    (& instrs)
-                    (& live-afters)
+(cfg
+  test
+  (define (compiler-reg-live-intervals-blocks-with-live
+    [blocks : (& ir.CompilerIrBlockList)]
+    [liveness : (& live.CompilerFunctionLiveness)]
+    [point : i64]
+    [starts : (&mut starts (__tl_dyn-array i64))]
+    [ends : (&mut ends (__tl_dyn-array i64))]) : i64
+    (match blocks
+      [(Array seq)
+        (let
+          [count : i64 (ir.compiler-ir-block-seq-count seq)]
+          [out-point : i64 point]
+          (for [i (iterator.range 0 count)]
+            (match (ir.compiler-ir-block-seq-borrow seq i)
+              [(Block label instrs)
+                (let
+                  [live-afters : live.CompilerLiveInstrSetVec
+                    (compiler-reg-live-intervals-find-afters liveness label)]
+                  (set!
                     out-point
-                    starts
-                    ends)))]))
-        out-point)]))
+                    (compiler-reg-live-intervals-instr-seq
+                      (& instrs)
+                      (& live-afters)
+                      out-point
+                      starts
+                      ends)))]))
+          out-point)])))
 
 (define (compiler-reg-interval-arrays-to-seq
   [starts : (& starts (__tl_dyn-array i64))]
@@ -3083,27 +3139,29 @@
         (+= out-len 1)))
     (CompilerRegIntervalSeq slots out-len)))
 
-(define (compiler-reg-live-intervals
-  [func : (& ir.CompilerIrFunction)]
-  [liveness : (& live.CompilerFunctionLiveness)]) : CompilerRegIntervalSeq
-  (match func
-    [(Function _ _ _ vars blocks _ _)
-      (let
-        [starts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-        [ends : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-        (compiler-reg-fill-i64-array (&mut starts) -1)
-        (compiler-reg-fill-i64-array (&mut ends) -1)
-        (compiler-reg-live-intervals-blocks-with-live
-          (& blocks)
-          liveness
-          0
-          (&mut starts)
-          (&mut ends))
-        (compiler-reg-interval-arrays-to-seq
-          starts
-          ends
-          (- vars 1)
-          (& (compiler-reg-interval-seq-empty))))]))
+(cfg
+  test
+  (define (compiler-reg-live-intervals
+    [func : (& ir.CompilerIrFunction)]
+    [liveness : (& live.CompilerFunctionLiveness)]) : CompilerRegIntervalSeq
+    (match func
+      [(Function _ _ _ vars blocks _ _)
+        (let
+          [starts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+          [ends : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+          (compiler-reg-fill-i64-array (&mut starts) -1)
+          (compiler-reg-fill-i64-array (&mut ends) -1)
+          (compiler-reg-live-intervals-blocks-with-live
+            (& blocks)
+            liveness
+            0
+            (&mut starts)
+            (&mut ends))
+          (compiler-reg-interval-arrays-to-seq
+            starts
+            ends
+            (- vars 1)
+            (& (compiler-reg-interval-seq-empty))))])))
 
 (define (compiler-reg-segment-var-selected?
   [build : (& CompilerRegSegmentBuild)]
@@ -3990,11 +4048,8 @@
                                           instr-p)))))
                                 (let
                                   [id-count : i64
-                                    (if build.edge-precise?
-                                      (if is-phi?
-                                        0
-                                        (live.compiler-live-instr-use-ids!
-                                          instr))
+                                    (if (and build.edge-precise? is-phi?)
+                                      0
                                       (live.compiler-live-instr-use-ids! instr))]
                                   (if (< id-count 0)
                                     (let
@@ -5032,7 +5087,7 @@
   [live-out : (& live.CompilerLiveI64Set)]
   [self-loop : bool]
   [block-label : i64]
-  [mask : (__tl_dyn-array i64)]) : unit
+  [mask : (&mut mask (__tl_dyn-array i64))]) : unit
   (let
     [slots (& instrs.slots)]
     [count : i64 instrs.len]
@@ -5053,8 +5108,8 @@
                     live-out
                     instrs
                     block-label))))
-            (compiler-reg-mark-phi-def! (&mut mask) dst)
-            (compiler-reg-phi-touched-add-inputs! inputs (&mut mask)))]
+            (compiler-reg-mark-phi-def! mask dst)
+            (compiler-reg-phi-touched-add-inputs! inputs mask))]
         [_ unit]))
     unit))
 
@@ -5062,7 +5117,7 @@
   [blocks : (& ir.CompilerIrBlockList)]
   [liveness : (& live.CompilerFunctionLiveness)]
   [allow-exit-live-self-loop : bool]
-  [mask : (& (__tl_dyn-array i64))]) : unit
+  [mask : (&mut mask (__tl_dyn-array i64))]) : unit
   (match blocks
     [(Array seq)
       (let
@@ -5081,7 +5136,7 @@
                         (ir.compiler-ir-block-seq-borrow seq i)))
                     label))
                 label
-                (owned_view.compiler-owned-reference-shared-view mask))])))]))
+                mask)])))]))
 
 (define (compiler-reg-function-phi-touched-safe-mode
   [func : (& ir.CompilerIrFunction)]
@@ -5095,18 +5150,20 @@
           (& blocks)
           liveness
           allow-exit-live-self-loop
-          (& mask))
+          (&mut mask))
         mask)]))
 
 ;; Hybrid segments: EP segments for phi-touched vars, conservative otherwise.
 (define (compiler-reg-hybrid-coalesce-index
-  [cons-index : CompilerRegIntervalIndex]
-  [ep-segs : (__tl_dyn-array CompilerRegIntervalSeq)]
+  [cons-index : (& cons-index CompilerRegIntervalIndex)]
+  [ep-segs : (& ep-segs (__tl_dyn-array CompilerRegIntervalSeq))]
   [mask : (& mask (__tl_dyn-array i64))]) : CompilerRegIntervalIndex
   (let
-    [cons-starts : (__tl_dyn-array i64) cons-index.starts]
-    [cons-ends : (__tl_dyn-array i64) cons-index.ends]
-    [cons-segs : (__tl_dyn-array CompilerRegIntervalSeq) cons-index.segments]
+    [cons-starts : (__tl_dyn-array i64)
+      (clone-compiler-reg-i64-array (& cons-index.starts))]
+    [cons-ends : (__tl_dyn-array i64)
+      (clone-compiler-reg-i64-array (& cons-index.ends))]
+    [cons-segs (& cons-index.segments)]
     [n : i64 (array-length cons-starts)]
     [hybrid-segs : (__tl_dyn-array CompilerRegIntervalSeq)
       (__tl_make-array CompilerRegIntervalSeq n)]
@@ -5338,22 +5395,16 @@
             (-= index 1))))
       (CompilerRegCsr starts items))))
 
-;; Index of the lowest set bit of a nonzero word. The low half of the word is
-;; tested before each shift, so an arithmetic `shr` of bit 63 is harmless.
+;; Index of the lowest set bit of a nonzero 64-bit word (including bit 63).
 (define (compiler-reg-lowest-bit-index [word : i64]) : i64
   (let
-    [rest : i64 word]
-    [index : i64 0]
-    (when
-      (= (bit-and rest 4294967295) 0)
-      (set! rest (shr rest 32))
-      (+= index 32))
-    (when (= (bit-and rest 65535) 0) (set! rest (shr rest 16)) (+= index 16))
-    (when (= (bit-and rest 255) 0) (set! rest (shr rest 8)) (+= index 8))
-    (when (= (bit-and rest 15) 0) (set! rest (shr rest 4)) (+= index 4))
-    (when (= (bit-and rest 3) 0) (set! rest (shr rest 2)) (+= index 2))
-    (when (= (bit-and rest 1) 0) (+= index 1))
-    index))
+    [lo : i64 (bit-and word 4294967295)]
+    (if (!= lo 0)
+      (compiler-reg-low-bit-index32-nonzero lo)
+      (+
+        32
+        (compiler-reg-low-bit-index32-nonzero
+          (bit-and (shr word 32) 4294967295))))))
 
 ;; Stores `block` in marks[i] for every set bit i of `bits`.
 (define (compiler-reg-mark-bits!
@@ -5363,10 +5414,8 @@
   (let
     [rest : i64 bits]
     (while (!= rest 0)
-      (let
-        [bit : i64 (compiler-reg-lowest-bit-index rest)]
-        (set! (array-ref marks bit) block)
-        (set! rest (bit-and rest (bit-not (shl 1 bit))))))
+      (set! (array-ref marks (compiler-reg-lowest-bit-index rest)) block)
+      (set! rest (bit-and rest (- rest 1))))
     unit))
 
 ;; Extends every var's hull over the block boundaries where it is live:
@@ -5383,7 +5432,7 @@
   [vars : i64]
   [use-blocks : (& CompilerRegCsr)]
   [def-blocks : CompilerRegCsr]
-  [preds : (& (__tl_dyn-array live.CompilerLiveIndexVec))]
+  [preds : (& CompilerRegCsr)]
   [bounds : (& (__tl_dyn-array i64))]
   [starts : (&mut starts (__tl_dyn-array i64))]
   [ends : (&mut ends (__tl_dyn-array i64))]) : unit
@@ -5472,9 +5521,11 @@
             (-= top 1)
             (set! (array-ref pending block) 0)
             (for [index
-              (iterator.range 0 (array-length (array-ref preds block).items))]
+              (iterator.range
+                (array-ref preds.starts block)
+                (array-ref preds.starts (+ block 1)))]
               (let
-                [pred : i64 (array-ref (array-ref preds block).items index)]
+                [pred : i64 (array-ref preds.items index)]
                 [gained : i64
                   (bit-and
                     fresh
@@ -5624,6 +5675,43 @@
       (- vars 1)
       (& (compiler-reg-interval-seq-empty)))))
 
+(define (compiler-reg-block-intervals-push-succ!
+  [idmap : (& idmap reg_label_i64_map.Map)]
+  [label : i64]
+  [succ-ids : (&mut succ-ids reg_ids.Vec)]) : unit
+  (let
+    [slot : i64 (reg_label_i64_map.get-value-or idmap label -1)]
+    (when (>= slot 0) (reg_ids.push-ref! succ-ids slot))))
+
+(define (compiler-reg-push-terminator-succs!
+  [idmap : (& idmap reg_label_i64_map.Map)]
+  [instr : (& ir.CompilerIrInstr)]
+  [succ-ids : (&mut succ-ids reg_ids.Vec)]) : unit
+  (match instr
+    [(Jump target)
+      (compiler-reg-block-intervals-push-succ! idmap target succ-ids)]
+    [(or (Branch _ tl fl) (TotalEnumBranch _ tl fl))
+      (compiler-reg-block-intervals-push-succ! idmap tl succ-ids)
+      (when
+        (!= tl fl)
+        (compiler-reg-block-intervals-push-succ! idmap fl succ-ids))]
+    [(Switch _ _ cases default-label)
+      (compiler-reg-block-intervals-push-succ! idmap default-label succ-ids)
+      (for [ci (iterator.range 0 cases.len)]
+        (match (array-ref cases.slots ci)
+          [(Case _ clabel)
+            (compiler-reg-block-intervals-push-succ! idmap clabel succ-ids)]))]
+    [(TotalEnumSwitch _ _ cases default-label trap-label)
+      (compiler-reg-block-intervals-push-succ! idmap default-label succ-ids)
+      (when
+        (!= trap-label (ir.compiler-ir-label-none))
+        (compiler-reg-block-intervals-push-succ! idmap trap-label succ-ids))
+      (for [ci (iterator.range 0 cases.len)]
+        (match (array-ref cases.slots ci)
+          [(Case _ clabel)
+            (compiler-reg-block-intervals-push-succ! idmap clabel succ-ids)]))]
+    [_ unit]))
+
 (define (compiler-reg-block-intervals-full
   [vars : i64]
   [blocks : (& ir.CompilerIrBlockList)]) : CompilerRegIntervalSeq
@@ -5641,9 +5729,10 @@
     [use-ends : (__tl_dyn-array i64) (__tl_make-array i64 count)]
     [def-ids : reg_ids.Vec (reg_ids.new)]
     [def-ends : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    ;; Successor block indices; a label with no block has none.
-    [succs : (__tl_dyn-array live.CompilerLiveIndexVec)
-      (__tl_make-array live.CompilerLiveIndexVec count)]
+    ;; Flat successor CSR edges inverted once into `preds : CompilerRegCsr`.
+    [succ-ids : reg_ids.Vec (reg_ids.new)]
+    [succ-ends : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [ids : (__tl_dyn-array i64) (live.compiler-live-instr-ids)]
     ;; Program points, two per instruction: block b is entered at bounds[b]
     ;; and left at bounds[b + 1], the next block's entry.
     [bounds : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
@@ -5658,76 +5747,149 @@
         [(Block label _)
           (reg_label_i64_map.insert-ref! (&mut idmap) label block)]))
     (for [block (iterator.range 0 count)]
-      (let
-        [ir-block (ir.compiler-ir-block-seq-ref seq block)]
-        (match (compiler-reg-global-shared-view ir-block)
-          [(Block _ instrs)
-            ;; One walk feeds both the instruction mention hulls
-            ;; (compiler-reg-bits-mentions-instr-seq) and the block's use/def
-            ;; ids, extracting each instruction's operand ids once.
-            (let
-              [phi-end : i64
-                (live.compiler-live-leading-phi-count
-                  (compiler-reg-global-shared-view instrs))]
-              [block-start : i64 (array-ref bounds block)]
-              [point : i64 block-start]
-              (for [index (iterator.range 0 instrs.len)]
-                (let
-                  [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
-                  [id-count : i64 (live.compiler-live-instr-use-ids! instr)]
-                  (if (< index phi-end)
-                    (begin
-                      (compiler-reg-extend-instr-mentions!
-                        (&mut starts)
-                        (&mut ends)
-                        block-start
-                        instr
-                        id-count)
-                      (compiler-reg-extend-interval
-                        (&mut starts)
-                        (&mut ends)
-                        (ir.compiler-ir-instr-dst instr)
-                        (+ block-start 1)))
-                    (compiler-reg-extend-instr-mentions!
-                      (&mut starts)
-                      (&mut ends)
-                      point
-                      instr
-                      id-count))
-                  (live.compiler-live-instr-use-def-ids!
-                    (& instrs)
-                    index
-                    phi-end
-                    id-count
-                    block
-                    (&mut use-at)
-                    (&mut def-at)
-                    (&mut use-ids)
-                    (&mut def-ids))
-                  (+= point 2)))
-              (set! (array-ref bounds (+ block 1)) point))
+      (match (ir.compiler-ir-block-seq-borrow seq block)
+        [(Block _ instrs)
+          (let
+            [m : i64 instrs.len]
+            [phi-end : i64 0]
+            [block-start : i64 (array-ref bounds block)]
+            [point : i64 block-start]
+            (while (and
+              (< phi-end m)
+              (match (ir.compiler-ir-instr-seq-borrow instrs phi-end)
+                [(Phi _ _ _) true]
+                [_ false]))
+              (+= phi-end 1))
+            ;; Single fused pass: extends mention hulls AND records upward-exposed
+            ;; uses / defs from the same `ids` extraction.
+            (for [index (iterator.range 0 m)]
+              (let
+                [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
+                [id-count : i64 (live.compiler-live-instr-use-ids! instr)]
+                [is-leading-phi? : bool (< index phi-end)]
+                [mention-pt : i64
+                  (if is-leading-phi?
+                    block-start
+                    point)]
+                [dst : i64 (ir.compiler-ir-instr-dst instr)]
+                (if (< id-count 0)
+                  (let
+                    [uses : live.CompilerLiveI64Set
+                      (live.compiler-live-instr-uses instr)]
+                    [uwc : i64 (live.compiler-live-set-word-count (& uses))]
+                    (for [uw (iterator.range 0 uwc)]
+                      (let
+                        [ubits : i64
+                          (live.compiler-live-set-word-at-bounded (& uses) uw)]
+                        [ubase : i64 (shl uw 5)]
+                        (while (!= ubits 0)
+                          (let
+                            [u : i64
+                              (+
+                                ubase
+                                (compiler-reg-low-bit-index32-nonzero ubits))]
+                            (when
+                              (< u vars)
+                              (let
+                                [os : i64 (array-ref starts u)]
+                                (when
+                                  (or (< os 0) (< mention-pt os))
+                                  (set! (array-ref starts u) mention-pt)))
+                              (when
+                                (> mention-pt (array-ref ends u))
+                                (set! (array-ref ends u) mention-pt))
+                              (when
+                                (and
+                                  (!= (array-ref def-at u) block)
+                                  (!= (array-ref use-at u) block))
+                                (set! (array-ref use-at u) block)
+                                (reg_ids.push-ref! (&mut use-ids) u))))
+                          (set! ubits (bit-and ubits (- ubits 1)))))))
+                  (for [ui (iterator.range 0 id-count)]
+                    (let
+                      [u : i64 (array-ref ids ui)]
+                      (when
+                        (and (>= u 0) (< u vars))
+                        (let
+                          [os : i64 (array-ref starts u)]
+                          (when
+                            (or (< os 0) (< mention-pt os))
+                            (set! (array-ref starts u) mention-pt)))
+                        (when
+                          (> mention-pt (array-ref ends u))
+                          (set! (array-ref ends u) mention-pt))
+                        (when
+                          (and
+                            (!= (array-ref def-at u) block)
+                            (!= (array-ref use-at u) block))
+                          (set! (array-ref use-at u) block)
+                          (reg_ids.push-ref! (&mut use-ids) u))))))
+                (when
+                  (and (>= dst 0) (< dst vars))
+                  (let
+                    [os : i64 (array-ref starts dst)]
+                    (when
+                      (or (< os 0) (< mention-pt os))
+                      (set! (array-ref starts dst) mention-pt)))
+                  (let
+                    [de : i64
+                      (if is-leading-phi?
+                        (+ block-start 1)
+                        mention-pt)]
+                    (when
+                      (> de (array-ref ends dst))
+                      (set! (array-ref ends dst) de))))
+                (cond
+                  [(< (+ index 1) phi-end) unit]
+                  [(= (+ index 1) phi-end)
+                    (for [phi (iterator.range 0 phi-end)]
+                      (let
+                        [pd : i64
+                          (ir.compiler-ir-instr-dst
+                            (ir.compiler-ir-instr-seq-borrow instrs phi))]
+                        (when
+                          (and
+                            (>= pd 0)
+                            (< pd vars)
+                            (!= (array-ref def-at pd) block))
+                          (set! (array-ref def-at pd) block)
+                          (reg_ids.push-ref! (&mut def-ids) pd))))]
+                  [else
+                    (when
+                      (and
+                        (>= dst 0)
+                        (< dst vars)
+                        (!= (array-ref def-at dst) block))
+                      (set! (array-ref def-at dst) block)
+                      (reg_ids.push-ref! (&mut def-ids) dst))])
+                (+= point 2)))
+            (set! (array-ref bounds (+ block 1)) point)
             (set! (array-ref use-ends block) (reg_ids.len (& use-ids)))
             (set! (array-ref def-ends block) (reg_ids.len (& def-ids)))
-            (set!
-              (array-ref succs block)
-              (live.compiler-live-label-set-to-index-vec
-                (& (live.compiler-live-block-successors (& ir-block)))
-                (& idmap)))])))
-    (let
-      [use-blocks : CompilerRegCsr
-        (compiler-reg-csr-invert vars (& use-ids) (& use-ends))]
-      [def-blocks : CompilerRegCsr
-        (compiler-reg-csr-invert vars (& def-ids) (& def-ends))]
-      [preds : (__tl_dyn-array live.CompilerLiveIndexVec)
-        (live.compiler-live-predecessors-build (& succs))]
-      (compiler-reg-sparse-live-extend!
-        vars
-        (& use-blocks)
-        def-blocks
-        (& preds)
-        (& bounds)
-        (&mut starts)
-        (&mut ends)))
+            (when
+              (> m 0)
+              (compiler-reg-push-terminator-succs!
+                (& idmap)
+                (ir.compiler-ir-instr-seq-borrow instrs (- m 1))
+                (&mut succ-ids)))
+            (set! (array-ref succ-ends block) (reg_ids.len (& succ-ids))))]))
+    (when
+      (> (reg_ids.len (& use-ids)) 0)
+      (let
+        [use-blocks : CompilerRegCsr
+          (compiler-reg-csr-invert vars (& use-ids) (& use-ends))]
+        [def-blocks : CompilerRegCsr
+          (compiler-reg-csr-invert vars (& def-ids) (& def-ends))]
+        [preds : CompilerRegCsr
+          (compiler-reg-csr-invert count (& succ-ids) (& succ-ends))]
+        (compiler-reg-sparse-live-extend!
+          vars
+          (& use-blocks)
+          def-blocks
+          (& preds)
+          (& bounds)
+          (&mut starts)
+          (&mut ends))))
     (compiler-reg-interval-arrays-to-seq
       starts
       ends
@@ -6870,8 +7032,11 @@
   [interval-index : (& CompilerRegIntervalIndex)]
   [base-ineligible : (& live.CompilerLiveI64Set)]
   [vars : i64]
-  [ignore-single-cold-call? : bool]
-  [call-clobbers : (& CompilerRegCallClobbers)]) : CompilerRegParamAssignPlan
+  [_ignore-single-cold-call? : bool]
+  [clobber-points : (& live.CompilerLiveI64Set)]
+  [call-clobbers : (& CompilerRegCallClobbers)]
+  [div-points : (& live.CompilerLiveI64Set)]
+  [shift-points : (& live.CompilerLiveI64Set)]) : CompilerRegParamAssignPlan
   (match func
     [(Function _ params _ _ blocks _ _)
       (let
@@ -6926,15 +7091,10 @@
           0
           true
           true
-          (&
-            (if ignore-single-cold-call?
-              (live.compiler-live-set-empty)
-              ;; Kind 6 excludes tail calls: control never returns, and the
-              ;; marshalling arm reads an incoming pin before overwriting it.
-              (compiler-reg-clobber-kind-points type-segment-bases func 6)))
+          clobber-points
           call-clobbers
-          (& (compiler-reg-clobber-kind-points type-segment-bases func 1))
-          (& (compiler-reg-clobber-kind-points type-segment-bases func 2))))]))
+          div-points
+          shift-points))]))
 
 (define (compiler-reg-ineligible-memory
   [blocks : (& ir.CompilerIrBlockList)]
@@ -7636,15 +7796,20 @@
 ;; Count 32-bit-set words per instruction conservatively and compare by division
 ;; so the estimate cannot overflow. This selects ownership only, never analysis
 ;; precision, optimizer work, or register-allocation policy.
-(define (compiler-reg-analysis-needs-scratch?
+(define (compiler-reg-analysis-needs-scratch-ref?
   [vars : i64]
-  [blocks : ir.CompilerIrBlockList]) : bool
+  [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
   (let
     [words : i64
       (if (> vars 0)
         (+ (/ vars 32) 1)
         1)]
-    (> (ir.compiler-ir-block-list-instruction-count (& blocks)) (/ 32768 words))))
+    (> (ir.compiler-ir-block-list-instruction-count blocks) (/ 32768 words))))
+
+(define (compiler-reg-analysis-needs-scratch?
+  [vars : i64]
+  [blocks : ir.CompilerIrBlockList]) : bool
+  (compiler-reg-analysis-needs-scratch-ref? vars (& blocks)))
 
 (defmacro (compiler-reg-with-analysis-scratch
   [vars : Expr]
@@ -7661,22 +7826,32 @@
   [target-abi : cabi.CompilerRegTargetAbi]) : live.CompilerLiveI64Set
   (match (owned_view.compiler-owned-reference-shared-view func)
     [(Function _ _ _ vars blocks _ _)
-      (compiler-reg-with-analysis-scratch
-        vars
-        (compiler-reg-global-shared-view blocks)
+      (if (compiler-reg-analysis-needs-scratch-ref? vars (& blocks))
+        (with-scratch
+          (compiler-reg-ineligible-memory
+            (& blocks)
+            (unsafe
+              ;; unsafe: interned keys live in the persistent intern arena, not this one
+              (compiler-reg-call-arg-vars-blocks-scalar
+                type-segment-bases
+                (& blocks)
+                (compiler-reg-ineligible-non-scalars
+                  types
+                  (live.compiler-live-set-empty)
+                  true)
+                types
+                target-abi))))
         (compiler-reg-ineligible-memory
           (& blocks)
-          (unsafe
-            ;; unsafe: interned keys live in the persistent intern arena, not this one
-            (compiler-reg-call-arg-vars-blocks-scalar
-              type-segment-bases
-              (& blocks)
-              (compiler-reg-ineligible-non-scalars
-                types
-                (live.compiler-live-set-empty)
-                true)
+          (compiler-reg-call-arg-vars-blocks-scalar
+            type-segment-bases
+            (& blocks)
+            (compiler-reg-ineligible-non-scalars
               types
-              target-abi))))]))
+              (live.compiler-live-set-empty)
+              true)
+            types
+            target-abi)))]))
 
 ;; SIMD/AVX register planning shares the integer GP allocation quality of the
 ;; scalar path: a value live across a call is NOT force-spilled. The SIMD integer
@@ -7736,7 +7911,7 @@
     (CompilerRegIntervalSeq items count)))
 
 (define (compiler-reg-candidates-unsorted
-  [intervals : CompilerRegIntervalSeq]
+  [intervals : (& intervals CompilerRegIntervalSeq)]
   [types : CompilerRegVarTypes]
   [ineligible : (& ineligible live.CompilerLiveI64Set)]
   [want-float : bool]) : CompilerRegIntervalSeq
@@ -8052,7 +8227,7 @@
             (& seeded.defs))))]))
 
 (define (compiler-reg-special-candidates
-  [intervals : CompilerRegIntervalSeq]
+  [intervals : (& intervals CompilerRegIntervalSeq)]
   [vars : (& vars live.CompilerLiveI64Set)]
   [blocked : (& blocked live.CompilerLiveI64Set)]) : CompilerRegIntervalSeq
   (let
@@ -8077,7 +8252,7 @@
 ;; provisional assignment.
 (define (compiler-reg-unassign-special-candidates!
   [assignments : CompilerRegAssignmentTable]
-  [candidates : CompilerRegIntervalSeq]) : unit
+  [candidates : (& candidates CompilerRegIntervalSeq)]) : unit
   (for [index (iterator.range 0 (compiler-reg-interval-seq-count candidates))]
     (compiler-reg-assignment-table-unassign
       assignments
@@ -9267,18 +9442,22 @@
   [type-info : CompilerRegVarTypes]
   [interval-index : CompilerRegIntervalIndex]) : (__tl_dyn-array i64)
   (match func
-    [(Function _ _ _ vars blocks _ _)
+    [(Function _ params _ vars blocks _ _)
       (let
-        [counts : (__tl_dyn-array i64) (compiler-reg-function-def-counts func)]
+        [bucket : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+        [_count-blocks : unit
+          (compiler-reg-count-block-defs! blocks (&mut bucket))]
+        [counts : (__tl_dyn-array i64)
+          (clone-compiler-reg-i64-array (& bucket))]
+        [_count-params : unit
+          (compiler-reg-param-count-defs! params (&mut counts))]
         [phi-defs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [parents : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [class-multi : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [int-ok : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-        [bucket : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [def-off : (__tl_dyn-array i64) (__tl_make-array i64 (+ vars 1))]
         [index : i64 0]
-        (compiler-reg-mark-phi-defs-blocks! (& blocks) (&mut phi-defs))
-        (compiler-reg-count-block-defs! (& blocks) (&mut bucket))
+        (compiler-reg-mark-phi-defs-blocks! blocks (&mut phi-defs))
         (set! (array-ref def-off 0) 0)
         (while (< index vars)
           (set!
@@ -9317,12 +9496,12 @@
           (let
             [_fill : i64
               (compiler-reg-sv-def-points-fill-blocks
-                (& blocks)
+                blocks
                 0
                 cursor
                 (&mut def-pts))]
             (compiler-reg-sv-multi-blocks!
-              (& blocks)
+              blocks
               (&
                 (CompilerRegSvMultiCtx
                   (compiler-reg-global-shared-view parents)
@@ -14302,10 +14481,17 @@
           0)
         counts)]))
 
-(define (compiler-reg-function-spill-weights-combined
-  [func : (& ir.CompilerIrFunction)]
-  [coalesce : (& coalesce CompilerRegCoalesceMap)]
-  [vars : i64]) : CompilerRegSpillWeights
+(defstruct CompilerRegSpillWeightsRaw
+  (raw (__tl_dyn-array i64))
+  (def-status (__tl_dyn-array i64))
+  (rebates (__tl_dyn-array i64))
+  (raw-in-loop (__tl_dyn-array bool))
+  (weights (__tl_dyn-array i64))
+  (depths (__tl_dyn-array i64))
+  (has-loop? bool))
+
+(define (compiler-reg-function-spill-weights-raw
+  [func : (& ir.CompilerIrFunction)]) : CompilerRegSpillWeightsRaw
   (match func
     [(Function _ _ _ fn-vars blocks _ _)
       (let
@@ -14313,7 +14499,7 @@
         [def-status : (__tl_dyn-array i64) (__tl_make-array i64 fn-vars)]
         [rebates : (__tl_dyn-array i64) (__tl_make-array i64 fn-vars)]
         [bw : CompilerRegBlockWeights
-          (compiler-reg-function-block-weights-with-loop (& blocks))]
+          (compiler-reg-function-block-weights-with-loop blocks)]
         [weights : (__tl_dyn-array i64) bw.weights]
         [depths : (__tl_dyn-array i64) bw.depths]
         [has-loop? : bool bw.has-loop?]
@@ -14328,29 +14514,54 @@
           (&mut def-status)
           (&mut rebates)
           (&mut raw-in-loop)
-          (& blocks)
+          blocks
           (& weights)
           (& depths)
           0
           allow-invariant-loads)
-        (let
-          [in-loop : (__tl_dyn-array bool)
-            (if has-loop?
-              (compiler-reg-project-in-loop coalesce (& raw-in-loop) vars)
-              (__tl_make-array bool 0))]
-          [discounted : (__tl_dyn-array i64) (__tl_make-array i64 fn-vars)]
-          (compiler-reg-copy-i64-array! (&mut discounted) raw 0)
-          (compiler-reg-apply-foldable-rebates! (&mut discounted) (& rebates))
-          (compiler-reg-remat-discount-single-def-spill-weights!
-            (&mut discounted)
-            (& def-status)
-            coalesce)
-          (CompilerRegSpillWeights
-            (compiler-reg-greedy-combine-spill-weights
-              (& (compiler-reg-merge-ref-counts coalesce (& discounted) vars))
-              (& (compiler-reg-merge-ref-counts coalesce (& raw) vars)))
-            in-loop
-            has-loop?)))]))
+        (CompilerRegSpillWeightsRaw
+          raw
+          def-status
+          rebates
+          raw-in-loop
+          weights
+          depths
+          has-loop?))]))
+
+(define (compiler-reg-spill-weights-from-raw
+  [raw-info : (& CompilerRegSpillWeightsRaw)]
+  [coalesce : (& coalesce CompilerRegCoalesceMap)]
+  [vars : i64]) : CompilerRegSpillWeights
+  (let
+    [fn-vars : i64 (array-length raw-info.raw)]
+    [in-loop : (__tl_dyn-array bool)
+      (if raw-info.has-loop?
+        (compiler-reg-project-in-loop coalesce (& raw-info.raw-in-loop) vars)
+        (__tl_make-array bool 0))]
+    [discounted : (__tl_dyn-array i64) (__tl_make-array i64 fn-vars)]
+    (compiler-reg-copy-i64-array! (&mut discounted) (& raw-info.raw) 0)
+    (compiler-reg-apply-foldable-rebates!
+      (&mut discounted)
+      (& raw-info.rebates))
+    (compiler-reg-remat-discount-single-def-spill-weights!
+      (&mut discounted)
+      (& raw-info.def-status)
+      coalesce)
+    (CompilerRegSpillWeights
+      (compiler-reg-greedy-combine-spill-weights
+        (& (compiler-reg-merge-ref-counts coalesce (& discounted) vars))
+        (& (compiler-reg-merge-ref-counts coalesce (& raw-info.raw) vars)))
+      in-loop
+      raw-info.has-loop?)))
+
+(define (compiler-reg-function-spill-weights-combined
+  [func : (& ir.CompilerIrFunction)]
+  [coalesce : (& coalesce CompilerRegCoalesceMap)]
+  [vars : i64]) : CompilerRegSpillWeights
+  (let
+    [raw-info : CompilerRegSpillWeightsRaw
+      (compiler-reg-function-spill-weights-raw func)]
+    (compiler-reg-spill-weights-from-raw (& raw-info) coalesce vars)))
 
 (define (compiler-reg-interval-index-var-has-segments?
   [index : (& index CompilerRegIntervalIndex)]
@@ -17382,43 +17593,92 @@
     0
     (- (shl 1 selected-count) 1)))
 
-;; The mask bit `var` occupies in the selection, or zero when it is not selected.
-;; The selection is at most `compiler-reg-call-hole-max-selected` wide, so this
-;; scan is bounded by a constant.
-(define (compiler-reg-call-hole-selected-bit
-  [selected : (& selected (__tl_dyn-array i64))]
-  [selected-count : i64]
-  [var : i64]) : i64
-  (if (< var 0)
-    0
-    (let
-      [index : i64 0]
-      [bit : i64 0]
-      (while (and (< index selected-count) (= bit 0))
-        (if (= (array-ref selected index) var)
-          (set! bit (shl 1 index))
-          unit)
-        (+= index 1))
-      bit)))
+(defstruct CompilerRegCallHoleFlowCfg
+  (cfg CompilerRegCallHoleCfg)
+  (pred-offsets (__tl_dyn-array i64))
+  (pred-sources (__tl_dyn-array i64)))
 
-;; The selected values this crossing carries: live AFTER it and not defined BY
-;; it. Exactly the set `compiler-reg-call-hole-rewrite-block` stores and
-;; reloads.
-(define (compiler-reg-call-hole-flow-carried-mask
-  [live-after : (& live.CompilerLiveI64Set)]
-  [selected : (& selected (__tl_dyn-array i64))]
+(define (compiler-reg-call-hole-flow-cfg-build
+  [seq : (& seq ir.CompilerIrBlockSeq)]) : CompilerRegCallHoleFlowCfg
+  (let
+    [count : i64 (ir.compiler-ir-block-seq-count seq)]
+    [cfg : CompilerRegCallHoleCfg (compiler-reg-call-hole-cfg-build seq)]
+    [edges : i64 (array-ref cfg.succ-offsets count)]
+    [pred-offsets : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
+    [pred-sources : (__tl_dyn-array i64) (__tl_make-array i64 (+ edges 1))]
+    [cursor : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    (compiler-reg-loop-nest-fill-pred!
+      count
+      (& cfg.succ-offsets)
+      (& cfg.succ-targets)
+      (&mut pred-offsets)
+      (&mut pred-sources)
+      cursor)
+    (CompilerRegCallHoleFlowCfg cfg pred-offsets pred-sources)))
+
+(define (compiler-reg-call-hole-var-to-bit
+  [selected : (& (__tl_dyn-array i64))]
+  [selected-count : i64]) : (__tl_dyn-array i64)
+  (let
+    [max-var : i64 -1]
+    (for [j (iterator.range 0 selected-count)]
+      (let
+        [v : i64 (array-ref selected j)]
+        (when (> v max-var) (set! max-var v))))
+    (if (< max-var 0)
+      (__tl_make-array i64 0)
+      (let
+        [table : (__tl_dyn-array i64) (__tl_make-array i64 (+ max-var 1))]
+        (for [j (iterator.range 0 selected-count)]
+          (let
+            [v : i64 (array-ref selected j)]
+            (when (>= v 0) (set! (array-ref table v) (shl 1 j)))))
+        table))))
+
+(define (compiler-reg-call-hole-bit-for
+  [var-to-bit : (& (__tl_dyn-array i64))]
+  [var : i64]) : i64
+  (if (and (>= var 0) (< var (array-length var-to-bit)))
+    (array-ref var-to-bit var)
+    0))
+
+(define (compiler-reg-call-hole-instr-use-mask
+  [instr : (& ir.CompilerIrInstr)]
+  [var-to-bit : (& (__tl_dyn-array i64))]
+  [selected : (& (__tl_dyn-array i64))]
   [selected-count : i64]
-  [full : i64]
-  [def-bit : i64]) : i64
+  [ids : (& (__tl_dyn-array i64))]) : i64
+  (let
+    [id-count : i64 (live.compiler-live-instr-use-ids! instr)]
+    [mask : i64 0]
+    (if (>= id-count 0)
+      (for [i (iterator.range 0 id-count)]
+        (set!
+          mask
+          (bit-or
+            mask
+            (compiler-reg-call-hole-bit-for var-to-bit (array-ref ids i)))))
+      (let
+        [instr-uses (live.compiler-live-instr-uses instr)]
+        (for [j (iterator.range 0 selected-count)]
+          (when
+            (live.compiler-live-set-contains?
+              (& instr-uses)
+              (array-ref selected j))
+            (set! mask (bit-or mask (shl 1 j)))))))
+    mask))
+
+(define (compiler-reg-call-hole-live-out-mask
+  [live-out : (& live.CompilerLiveI64Set)]
+  [selected : (& (__tl_dyn-array i64))]
+  [selected-count : i64]) : i64
   (let
     [mask : i64 0]
-    (for [index (iterator.range 0 selected-count)]
-      (if (live.compiler-live-set-contains?
-        live-after
-        (array-ref selected index))
-        (set! mask (bit-or mask (shl 1 index)))
-        unit))
-    (bit-and mask (bit-xor full def-bit))))
+    (for [j (iterator.range 0 selected-count)]
+      (when
+        (live.compiler-live-set-contains? live-out (array-ref selected j))
+        (set! mask (bit-or mask (shl 1 j)))))
+    mask))
 
 ;; `store-in` all zero and `reload-out` all one: no carrier is available on
 ;; entry to any block and every value may be read after every crossing. This is
@@ -17451,99 +17711,6 @@
     (bit-and (array-ref flow.reload-out block) full)
     full))
 
-;; One block's transfer for the carrier-availability dataflow: exactly the
-;; bookkeeping `compiler-reg-call-hole-rewrite-block` performs, run on a mask
-;; instead of on the emitted movs. A crossing stores (and so makes available)
-;; every selected value live through it; every instruction's def invalidates its
-;; own carrier. The rewrite's own reloads are not defs here for the same reason
-;; they are not there: a reload writes exactly what the carrier holds.
-(define (compiler-reg-call-hole-flow-store-transfer
-  [type-segment-bases : i64]
-  [slots : (& slots (__tl_dyn-array ir.CompilerIrInstr))]
-  [count : i64]
-  [after : (& live.CompilerLiveInstrSetVec)]
-  [selected : (& selected (__tl_dyn-array i64))]
-  [selected-count : i64]
-  [full : i64]
-  [entry : i64]) : i64
-  (let
-    [last : i64 (- count 1)]
-    [valid : i64 entry]
-    (for [index (iterator.range 0 count)]
-      (let
-        [instr (& (array-ref slots index))]
-        [def-var : i64 (ir.compiler-ir-instr-dst instr)]
-        (if (and
-          (< index last)
-          (compiler-reg-clobber-instr-kind? type-segment-bases (& instr) 0))
-          (let
-            [live-after : live.CompilerLiveI64Set
-              (live.compiler-live-instr-set-vec-nth after index)]
-            (for [j (iterator.range 0 selected-count)]
-              (let
-                [var : i64 (array-ref selected j)]
-                (if (and
-                  (not (= var def-var))
-                  (live.compiler-live-set-contains? live-after var))
-                  (set! valid (bit-or valid (shl 1 j)))
-                  unit))))
-          unit)
-        (set!
-          valid
-          (bit-and
-            valid
-            (bit-xor
-              full
-              (compiler-reg-call-hole-selected-bit
-                selected
-                selected-count
-                def-var))))))
-    valid))
-
-(define (compiler-reg-call-hole-seq-has-clobber?
-  [type-segment-bases : i64]
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]) : bool
-  (let
-    [last : i64 (- instrs.len 1)]
-    [i : i64 0]
-    (while (< i last)
-      (when
-        (compiler-reg-clobber-instr-kind?
-          type-segment-bases
-          (ir.compiler-ir-instr-seq-borrow instrs i)
-          0)
-        (return true))
-      (+= i 1))
-    false))
-
-;; The rewrite leaves a block whose liveness handle is missing exactly as it
-;; found it, so it emits no store there -- but the block's defs are real. Report
-;; nothing available on the way out.
-(define (compiler-reg-call-hole-flow-store-block
-  [type-segment-bases : i64]
-  [seq : (& seq ir.CompilerIrBlockSeq)]
-  [block-has-live : (& block-has-live (__tl_dyn-array bool))]
-  [block-afters
-    : (& block-afters (__tl_dyn-array live.CompilerLiveInstrSetVec))]
-  [selected : (& selected (__tl_dyn-array i64))]
-  [selected-count : i64]
-  [full : i64]
-  [block : i64]
-  [entry : i64]) : i64
-  (if (not (array-ref block-has-live block))
-    0
-    (match (ir.compiler-ir-block-seq-borrow seq block)
-      [(Block _ instrs)
-        (compiler-reg-call-hole-flow-store-transfer
-          type-segment-bases
-          (& instrs.slots)
-          instrs.len
-          (& (array-ref block-afters block))
-          selected
-          selected-count
-          full
-          entry)])))
-
 ;; `in[b]`: the intersection of every predecessor's `out`. The entry block, and
 ;; any block with no predecessor at all, start from NOTHING -- an intersection
 ;; over an empty set is the lattice top, and taking it here would claim a slot
@@ -17571,147 +17738,6 @@
         acc
         0))))
 
-;; One round-robin pass of the forward fixpoint, in block order. Reports whether
-;; any block's `out` moved.
-(define (compiler-reg-call-hole-flow-store-pass!
-  [type-segment-bases : i64]
-  [seq : (& seq ir.CompilerIrBlockSeq)]
-  [block-has-live : (& block-has-live (__tl_dyn-array bool))]
-  [block-afters
-    : (& block-afters (__tl_dyn-array live.CompilerLiveInstrSetVec))]
-  [selected : (& selected (__tl_dyn-array i64))]
-  [selected-count : i64]
-  [count : i64]
-  [full : i64]
-  [pred-offsets : (& pred-offsets (__tl_dyn-array i64))]
-  [pred-sources : (& pred-sources (__tl_dyn-array i64))]
-  [store-in : (&mut store-in (__tl_dyn-array i64))]
-  [store-out : (&mut store-out (__tl_dyn-array i64))]) : bool
-  (let
-    [changed : bool false]
-    (for [block (iterator.range 0 count)]
-      (let
-        [entry : i64
-          (compiler-reg-call-hole-flow-meet-preds
-            block
-            pred-offsets
-            pred-sources
-            store-out)]
-        [out : i64
-          (compiler-reg-call-hole-flow-store-block
-            type-segment-bases
-            seq
-            block-has-live
-            block-afters
-            selected
-            selected-count
-            full
-            block
-            entry)]
-        (set! (array-ref store-in block) entry)
-        (unless
-          (= out (array-ref store-out block))
-          (set! (array-ref store-out block) out)
-          (set! changed true))))
-    changed))
-
-;; What must be in `selected[j]`'s REGISTER at the start of this block, on some
-;; path out of it. Two things read that register, and both are counted:
-;;
-;;   * an ordinary use of the value;
-;;   * the CARRIER STORE the rewrite emits at a crossing -- `Mov S_V <- V` reads
-;;     V, so a crossing whose store is NOT elided needs the register just as much
-;;     as a use does. Missing this is a MISCOMPILE and not a missed elision: the
-;;     store would spill whatever the register happened to hold. It is the whole
-;;     reason this transfer tracks availability as well as reads.
-;;
-;; A crossing whose store IS elided kills the value instead: either it reloads,
-;; refreshing the register, or nothing downstream reads the value at all.
-;;
-;; Until the first crossing, every def clears both its pending read and its
-;; carrier availability. For the bits still pending at the crossing, the
-;; converged entry availability therefore remains valid. The crossing decides
-;; every remaining bit, so nothing after it can read the incoming register.
-;;
-;; A branch condition and a tail call's arguments are reads too. If this scan
-;; reaches the terminator with pending bits, it inherits the successors' needs.
-(define (compiler-reg-call-hole-flow-reload-transfer
-  [type-segment-bases : i64]
-  [slots : (& slots (__tl_dyn-array ir.CompilerIrInstr))]
-  [count : i64]
-  [after : (& live.CompilerLiveInstrSetVec)]
-  [selected : (& selected (__tl_dyn-array i64))]
-  [selected-count : i64]
-  [full : i64]
-  [avail : i64]
-  [exit : i64]) : i64
-  (let
-    [last : i64 (- count 1)]
-    [pending : i64 full]
-    [read : i64 0]
-    [ids : (__tl_dyn-array i64) (live.compiler-live-instr-ids)]
-    [index : i64 0]
-    (while (and (< index count) (not (= pending 0)))
-      (let
-        [instr (& (array-ref slots index))]
-        [id-count : i64 (live.compiler-live-instr-use-ids! (& instr))]
-        [uses : i64 0]
-        (if (>= id-count 0)
-          (for [i (iterator.range 0 id-count)]
-            (set!
-              uses
-              (bit-or
-                uses
-                (compiler-reg-call-hole-selected-bit
-                  selected
-                  selected-count
-                  (array-ref ids i)))))
-          (let
-            [instr-uses (live.compiler-live-instr-uses (& instr))]
-            [bits : i64 pending]
-            (while (not (= bits 0))
-              (let
-                [j : i64 (compiler-reg-low-bit-index32-nonzero bits)]
-                (when
-                  (live.compiler-live-set-contains?
-                    instr-uses
-                    (array-ref selected j))
-                  (set! uses (bit-or uses (shl 1 j)))))
-              (set! bits (bit-and bits (- bits 1))))))
-        (set! read (bit-or read (bit-and pending uses)))
-        (set! pending (bit-and pending (bit-not uses)))
-        (when
-          (not (= pending 0))
-          (let
-            [def-bit : i64
-              (compiler-reg-call-hole-selected-bit
-                selected
-                selected-count
-                (ir.compiler-ir-instr-dst instr))]
-            (set! pending (bit-and pending (bit-not def-bit)))
-            (when
-              (and
-                (not (= pending 0))
-                (< index last)
-                (compiler-reg-clobber-instr-kind?
-                  type-segment-bases
-                  (& instr)
-                  0))
-              (let
-                [carried : i64
-                  (compiler-reg-call-hole-flow-carried-mask
-                    (& (live.compiler-live-instr-set-vec-nth after index))
-                    selected
-                    selected-count
-                    full
-                    def-bit)]
-                (return
-                  (bit-or
-                    read
-                    (bit-and pending (bit-and carried (bit-not avail))))))))))
-      (+= index 1))
-    (bit-or read (bit-and pending exit))))
-
 ;; `out[b]`: the union of every successor's `in`. A successor this function
 ;; cannot resolve -- a jump to a label it does not define -- contributes EVERY
 ;; value, so every reload survives on that edge. A block with no successor at
@@ -17734,180 +17760,162 @@
           (set! acc (bit-or acc (array-ref need-in target))))))
     acc))
 
-(define (compiler-reg-call-hole-flow-reload-block
-  [type-segment-bases : i64]
-  [seq : (& seq ir.CompilerIrBlockSeq)]
-  [block-has-live : (& block-has-live (__tl_dyn-array bool))]
-  [block-afters
-    : (& block-afters (__tl_dyn-array live.CompilerLiveInstrSetVec))]
-  [selected : (& selected (__tl_dyn-array i64))]
-  [selected-count : i64]
-  [full : i64]
-  [avail : i64]
-  [block : i64]
-  [exit : i64]) : i64
-  (if (not (array-ref block-has-live block))
-    full
-    (match (ir.compiler-ir-block-seq-borrow seq block)
-      [(Block _ instrs)
-        (compiler-reg-call-hole-flow-reload-transfer
-          type-segment-bases
-          (& instrs.slots)
-          instrs.len
-          (& (array-ref block-afters block))
-          selected
-          selected-count
-          full
-          avail
-          exit)])))
-
-;; One round-robin pass of the backward fixpoint, in reverse block order.
-(define (compiler-reg-call-hole-flow-reload-pass!
-  [type-segment-bases : i64]
-  [seq : (& seq ir.CompilerIrBlockSeq)]
-  [block-has-live : (& block-has-live (__tl_dyn-array bool))]
-  [block-afters
-    : (& block-afters (__tl_dyn-array live.CompilerLiveInstrSetVec))]
-  [cfg : (& cfg CompilerRegCallHoleCfg)]
-  [selected : (& selected (__tl_dyn-array i64))]
-  [selected-count : i64]
-  [count : i64]
-  [full : i64]
-  [store-in : (& store-in (__tl_dyn-array i64))]
-  [need-in : (&mut need-in (__tl_dyn-array i64))]) : bool
-  (let
-    [block : i64 (- count 1)]
-    [changed : bool false]
-    (while (>= block 0)
-      (let
-        [value : i64
-          (compiler-reg-call-hole-flow-reload-block
-            type-segment-bases
-            seq
-            block-has-live
-            block-afters
-            selected
-            selected-count
-            full
-            (array-ref store-in block)
-            block
-            (compiler-reg-call-hole-flow-join-succs block cfg need-in full))]
-        (unless
-          (= value (array-ref need-in block))
-          (set! (array-ref need-in block) value)
-          (set! changed true)))
-      (-= block 1))
-    changed))
-
-;; The reload after the crossing at `from`, asked over the whole CFG. The walk
-;; inside the block is the same one `compiler-reg-call-hole-reload-needed?`
-;; performs, extended by the two facts the per-block version could not have: the
-;; terminator IS scanned, and a run that reaches the end of the block asks the
-;; backward dataflow instead of assuming a read.
-(define (compiler-reg-call-hole-reload-needed-flow?
-  [type-segment-bases : i64]
-  [slots : (& slots (__tl_dyn-array ir.CompilerIrInstr))]
-  [last : i64]
-  [from : i64]
-  [var : i64]
-  [exit? : bool]) : bool
-  (let
-    [index : i64 (+ from 1)]
-    [needed : bool false]
-    [stopped : bool false]
-    (while (and (<= index last) (not needed) (not stopped))
-      (let
-        [instr (& (array-ref slots index))]
-        (cond
-          [(compiler-reg-call-hole-instr-uses? (& instr) var)
-            (set! needed true)]
-          ;; A crossing restores what it is asked to restore, so a reload
-          ;; before it is overwritten before anything reads it.
-          [(and
-              (< index last)
-              (compiler-reg-clobber-instr-kind? type-segment-bases (& instr) 0))
-            (set! stopped true)]
-          ;; A redefinition makes the reloaded value dead too.
-          [(= (ir.compiler-ir-instr-dst instr) var) (set! stopped true)]
-          [else unit]))
-      (+= index 1))
-    (cond [needed true] [stopped false] [else exit?])))
-
-(define (compiler-reg-call-hole-flow-build
+(define (compiler-reg-call-hole-flow-build-with-cfg
   [type-segment-bases : i64]
   [seq : (& seq ir.CompilerIrBlockSeq)]
   [liveness : (& live.CompilerFunctionLiveness)]
   [selected : (& selected (__tl_dyn-array i64))]
-  [selected-count : i64]) : CompilerRegCallHoleFlow
+  [selected-count : i64]
+  [flow-cfg : (& CompilerRegCallHoleFlowCfg)]) : CompilerRegCallHoleFlow
   (let
     [count : i64 (ir.compiler-ir-block-seq-count seq)]
     [full : i64 (compiler-reg-call-hole-flow-full selected-count)]
     (if (or (< count 1) (= full 0))
       (compiler-reg-call-hole-flow-degenerate count)
       (let
-        [cfg : CompilerRegCallHoleCfg (compiler-reg-call-hole-cfg-build seq)]
-        [edges : i64 (array-ref cfg.succ-offsets count)]
-        [pred-offsets : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
-        [pred-sources : (__tl_dyn-array i64) (__tl_make-array i64 (+ edges 1))]
-        [cursor : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+        [var-to-bit : (__tl_dyn-array i64)
+          (compiler-reg-call-hole-var-to-bit selected selected-count)]
+        [ids : (__tl_dyn-array i64) (live.compiler-live-instr-ids)]
+        [store-keep : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+        [store-gen : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+        [rel-read : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+        [rel-clob : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+        [rel-thru : (__tl_dyn-array i64) (__tl_make-array i64 count)]
         [store-in : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
         [store-out : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
         [need-in : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
         [reload-out : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
-        [block-has-live : (__tl_dyn-array bool) (__tl_make-array bool count)]
-        [block-afters : (__tl_dyn-array live.CompilerLiveInstrSetVec)
-          (__tl_make-array live.CompilerLiveInstrSetVec count)]
         [pass : i64 0]
         [changed : bool true]
-        ;; Precompute per-block `instr-after` ONCE (and ONLY for blocks that
-        ;; actually contain a kind-0 clobber) instead of rematerializing on
-        ;; every fixpoint iteration.
+        ;; Summarize each block in ONE backward pass using a 64-bit mask of the
+        ;; <=32 selected vars. Neither dense per-instruction live-after rows nor
+        ;; per-pass instruction rescans are needed.
         (for [b (iterator.range 0 count)]
           (match (ir.compiler-ir-block-seq-borrow seq b)
             [(Block label instrs)
-              (match (live.compiler-live-function-find-block liveness label)
-                [(No) (set! (array-ref block-has-live b) false)]
-                [(Some live-block)
-                  (set! (array-ref block-has-live b) true)
-                  (when
-                    (compiler-reg-call-hole-seq-has-clobber?
-                      type-segment-bases
-                      (& instrs))
-                    (set!
-                      (array-ref block-afters b)
-                      (live.compiler-live-block-instr-after live-block)))])]))
-        (compiler-reg-loop-nest-fill-pred!
-          count
-          cfg.succ-offsets
-          cfg.succ-targets
-          (&mut pred-offsets)
-          (&mut pred-sources)
-          cursor)
+              (let
+                [slot : i64
+                  (live.compiler-live-function-block-index-at liveness b label)]
+                (if (< slot 0)
+                  (begin
+                    (set! (array-ref store-keep b) 0)
+                    (set! (array-ref store-gen b) 0)
+                    (set! (array-ref rel-read b) full)
+                    (set! (array-ref rel-clob b) 0)
+                    (set! (array-ref rel-thru b) 0))
+                  (let
+                    [n : i64 instrs.len]
+                    [last : i64 (- n 1)]
+                    [s-keep : i64 full]
+                    [s-gen : i64 0]
+                    [r-read : i64 0]
+                    [r-clob : i64 0]
+                    [r-thru : i64 full]
+                    [edge-precise? : bool
+                      (live.compiler-live-function-block-edge-precise?
+                        liveness
+                        slot)]
+                    [live-mask : i64
+                      (if (> n 0)
+                        (compiler-reg-call-hole-live-out-mask
+                          (live.compiler-live-function-block-live-out-borrow
+                            liveness
+                            slot)
+                          selected
+                          selected-count)
+                        0)]
+                    [index : i64 last]
+                    (while (>= index 0)
+                      (let
+                        [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
+                        [def-bit : i64
+                          (compiler-reg-call-hole-bit-for
+                            (& var-to-bit)
+                            (ir.compiler-ir-instr-dst instr))]
+                        [nd : i64 (bit-xor full def-bit)]
+                        [clobber? : bool
+                          (and
+                            (< index last)
+                            (compiler-reg-clobber-instr-kind?
+                              type-segment-bases
+                              instr
+                              0))]
+                        [carried : i64
+                          (if clobber?
+                            (bit-and live-mask nd)
+                            0)]
+                        [use-mask : i64
+                          (compiler-reg-call-hole-instr-use-mask
+                            instr
+                            (& var-to-bit)
+                            selected
+                            selected-count
+                            (& ids))]
+                        (when
+                          clobber?
+                          (set! s-gen (bit-or s-gen (bit-and carried s-keep)))
+                          (set! r-read 0)
+                          (set! r-clob carried)
+                          (set! r-thru 0))
+                        (when
+                          (!= def-bit 0)
+                          (set! s-keep (bit-and s-keep nd))
+                          (set! r-read (bit-and r-read nd))
+                          (set! r-clob (bit-and r-clob nd))
+                          (set! r-thru (bit-and r-thru nd)))
+                        (when
+                          (!= use-mask 0)
+                          (let
+                            [nu : i64 (bit-xor full use-mask)]
+                            (set! r-read (bit-or r-read use-mask))
+                            (set! r-clob (bit-and r-clob nu))
+                            (set! r-thru (bit-and r-thru nu))))
+                        (when
+                          (> index 0)
+                          (let
+                            [is-phi? : bool
+                              (match instr
+                                [(Phi _ _ _) true]
+                                [_ false])]
+                            (set!
+                              live-mask
+                              (bit-or
+                                (bit-and live-mask nd)
+                                (if (and edge-precise? is-phi?)
+                                  0
+                                  use-mask))))))
+                      (-= index 1))
+                    (set! (array-ref store-keep b) s-keep)
+                    (set! (array-ref store-gen b) s-gen)
+                    (set! (array-ref rel-read b) r-read)
+                    (set! (array-ref rel-clob b) r-clob)
+                    (set! (array-ref rel-thru b) r-thru))))]))
         ;; A forward MUST analysis starts at the lattice top and only ever
         ;; retracts, so every intermediate state is an OVER-estimate and only
         ;; the fixpoint may be used.
         (for [index (iterator.range 0 count)]
           (set! (array-ref store-out index) full))
         (while (and changed (< pass (compiler-reg-call-hole-flow-max-passes)))
-          (set!
-            changed
-            (compiler-reg-call-hole-flow-store-pass!
-              type-segment-bases
-              seq
-              (& block-has-live)
-              (& block-afters)
-              selected
-              selected-count
-              count
-              full
-              pred-offsets
-              pred-sources
-              (&mut store-in)
-              (&mut store-out)))
+          (set! changed false)
+          (for [b (iterator.range 0 count)]
+            (let
+              [entry : i64
+                (compiler-reg-call-hole-flow-meet-preds
+                  b
+                  (& flow-cfg.pred-offsets)
+                  (& flow-cfg.pred-sources)
+                  (& store-out))]
+              [out : i64
+                (bit-or
+                  (bit-and entry (array-ref store-keep b))
+                  (array-ref store-gen b))]
+              (set! (array-ref store-in b) entry)
+              (unless
+                (= out (array-ref store-out b))
+                (set! (array-ref store-out b) out)
+                (set! changed true))))
           (+= pass 1))
-        (if changed
-          (compiler-reg-fill-i64-array (&mut store-in) 0)
-          unit)
+        (when changed (compiler-reg-fill-i64-array (&mut store-in) 0))
         ;; A backward MAY analysis starts at the lattice bottom and only ever
         ;; grows, so an unconverged run UNDER-reports the reads -- the one
         ;; direction that would drop a live reload. Discard it for the
@@ -17915,153 +17923,289 @@
         (set! pass 0)
         (set! changed true)
         (while (and changed (< pass (compiler-reg-call-hole-flow-max-passes)))
-          (set!
-            changed
-            (compiler-reg-call-hole-flow-reload-pass!
-              type-segment-bases
-              seq
-              (& block-has-live)
-              (& block-afters)
-              cfg
-              selected
-              selected-count
-              count
-              full
-              store-in
-              (&mut need-in)))
+          (set! changed false)
+          (let
+            [b : i64 (- count 1)]
+            (while (>= b 0)
+              (let
+                [exit : i64
+                  (compiler-reg-call-hole-flow-join-succs
+                    b
+                    (& flow-cfg.cfg)
+                    (& need-in)
+                    full)]
+                [avail : i64 (array-ref store-in b)]
+                [val : i64
+                  (bit-or
+                    (array-ref rel-read b)
+                    (bit-or
+                      (bit-and (array-ref rel-clob b) (bit-xor full avail))
+                      (bit-and (array-ref rel-thru b) exit)))]
+                (unless
+                  (= val (array-ref need-in b))
+                  (set! (array-ref need-in b) val)
+                  (set! changed true)))
+              (-= b 1)))
           (+= pass 1))
         (for [index (iterator.range 0 count)]
           (set!
             (array-ref reload-out index)
             (if changed
               (- 0 1)
-              (compiler-reg-call-hole-flow-join-succs index cfg need-in full))))
+              (compiler-reg-call-hole-flow-join-succs
+                index
+                (& flow-cfg.cfg)
+                (& need-in)
+                full))))
         (CompilerRegCallHoleFlow count store-in reload-out)))))
 
-;; Seed the rewrite's per-var validity flags from the block's dataflow answer.
-(define (compiler-reg-call-hole-seed-valid!
-  [selected : (& selected (__tl_dyn-array i64))]
-  [selected-count : i64]
-  [entry : i64]
-  [valid : (&mut valid (__tl_dyn-array bool))]) : unit
-  (for [index (iterator.range 0 selected-count)]
-    (set!
-      (array-ref valid (array-ref selected index))
-      (not (= 0 (bit-and entry (shl 1 index)))))))
-
-;; A def of V invalidates the claim that S_V still holds V. The reload
-;; `Mov V <- S_V` this pass emits is a def of V too, but it writes exactly what
-;; S_V holds, so the emitter below deliberately does not run this on its own
-;; reloads.
-(define (compiler-reg-call-hole-invalidate!
-  [def-var : i64]
-  [carrier : (& carrier (__tl_dyn-array i64))]
-  [valid : (&mut valid (__tl_dyn-array bool))]) : unit
-  (if (and
-    (>= def-var 0)
-    (< def-var (array-length carrier))
-    (>= (array-ref carrier def-var) 0))
-    (set! (array-ref valid def-var) false)
-    unit))
+(cfg
+  test
+  (define (compiler-reg-call-hole-flow-build
+    [type-segment-bases : i64]
+    [seq : (& seq ir.CompilerIrBlockSeq)]
+    [liveness : (& live.CompilerFunctionLiveness)]
+    [selected : (& selected (__tl_dyn-array i64))]
+    [selected-count : i64]) : CompilerRegCallHoleFlow
+    (let
+      [count : i64 (ir.compiler-ir-block-seq-count seq)]
+      [full : i64 (compiler-reg-call-hole-flow-full selected-count)]
+      (if (or (< count 1) (= full 0))
+        (compiler-reg-call-hole-flow-degenerate count)
+        (let
+          [flow-cfg : CompilerRegCallHoleFlowCfg
+            (compiler-reg-call-hole-flow-cfg-build seq)]
+          (compiler-reg-call-hole-flow-build-with-cfg
+            type-segment-bases
+            seq
+            liveness
+            selected
+            selected-count
+            (& flow-cfg)))))))
 
 (define (compiler-reg-call-hole-rewrite-block
   [type-segment-bases : i64]
+  [block-index : i64]
   [block : ir.CompilerIrBlock]
   [liveness : (& live.CompilerFunctionLiveness)]
   [type-info : CompilerRegVarTypes]
   [carrier : (& carrier (__tl_dyn-array i64))]
   [selected : (& selected (__tl_dyn-array i64))]
   [selected-count : i64]
+  [var-to-bit : (& (__tl_dyn-array i64))]
+  [full : i64]
   [entry-valid : i64]
   [exit-read : i64]
-  [valid : (&mut valid (__tl_dyn-array bool))]) : ir.CompilerIrBlock
-  (match (& block)
-    [(Block label instrs)
-      (match (live.compiler-live-function-find-block liveness label)
-        [(No) block]
-        [(Some live-block)
-          (let
-            [after : live.CompilerLiveInstrSetVec
-              (if (compiler-reg-call-hole-seq-has-clobber?
-                type-segment-bases
-                (& instrs))
-                (live.compiler-live-block-instr-after live-block)
-                (live.compiler-live-instr-set-vec-empty))]
-            [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
-            [count : i64 instrs.len]
-            [last : i64 (- count 1)]
-            [builder : ir.CompilerIrInstrBuilder
-              (ir.compiler-ir-instr-builder-with-capacity count)]
-            ;; "S_V valid" on entry is the forward MUST dataflow's answer for
-            ;; this block: every path into it already stored the carrier. The
-            ;; degenerate flow makes this all-false, which is the per-block
-            ;; claim this generalises.
-            (compiler-reg-call-hole-seed-valid!
-              selected
-              selected-count
-              entry-valid
-              valid)
-            (for [index (iterator.range 0 count)]
-              (let
-                [instr : ir.CompilerIrInstr
-                  (owned_view.compiler-owned-element-view slots index)]
-                [def-var : i64 (ir.compiler-ir-instr-dst instr)]
-                (if (and
-                  (< index last)
+  [ids : (& (__tl_dyn-array i64))]) : ir.CompilerIrBlock
+  (if (= full 0)
+    block
+    (match (& block)
+      [(Block label instrs)
+        (let
+          [slot : i64
+            (live.compiler-live-function-block-index-at
+              liveness
+              block-index
+              label)]
+          (if (< slot 0)
+            block
+            (let
+              [count : i64 instrs.len]
+              [last : i64 (- count 1)]
+              [clobber-count : i64 0]
+              (for [i (iterator.range 0 last)]
+                (when
                   (compiler-reg-clobber-instr-kind?
                     type-segment-bases
-                    (& instr)
-                    0))
-                  (let
-                    [live-after : live.CompilerLiveI64Set
-                      (live.compiler-live-instr-set-vec-nth after index)]
-                    (for [j (iterator.range 0 selected-count)]
-                      (let
-                        [var : i64 (array-ref selected j)]
-                        (if (and
-                          (not (= var def-var))
-                          (not (array-ref valid var))
-                          (live.compiler-live-set-contains? live-after var))
-                          (match (compiler-reg-var-types-lookup type-info var)
-                            [(No) unit]
-                            [(Some ty)
-                              (ir.compiler-ir-instr-builder-push!
-                                (&mut builder)
-                                (compiler-reg-carrier-store-mov
-                                  (array-ref carrier var)
-                                  var
-                                  ty))
-                              (set! (array-ref valid var) true)])
-                          unit)))
-                    (ir.compiler-ir-instr-builder-push! (&mut builder) instr)
-                    (compiler-reg-call-hole-invalidate! def-var carrier valid)
-                    (for [j (iterator.range 0 selected-count)]
-                      (let
-                        [var : i64 (array-ref selected j)]
-                        (if (and
-                          (not (= var def-var))
-                          (live.compiler-live-set-contains? live-after var)
-                          (compiler-reg-call-hole-reload-needed-flow?
+                    (ir.compiler-ir-instr-seq-borrow instrs i)
+                    0)
+                  (+= clobber-count 1)))
+              (if (= clobber-count 0)
+                block
+                (let
+                  [clob-pos : (__tl_dyn-array i64)
+                    (__tl_make-array i64 clobber-count)]
+                  [clob-carried : (__tl_dyn-array i64)
+                    (__tl_make-array i64 clobber-count)]
+                  [clob-rel-local : (__tl_dyn-array i64)
+                    (__tl_make-array i64 clobber-count)]
+                  [clob-rel-exit : (__tl_dyn-array i64)
+                    (__tl_make-array i64 clobber-count)]
+                  [edge-precise? : bool
+                    (live.compiler-live-function-block-edge-precise?
+                      liveness
+                      slot)]
+                  [live-mask : i64
+                    (compiler-reg-call-hole-live-out-mask
+                      (live.compiler-live-function-block-live-out-borrow
+                        liveness
+                        slot)
+                      selected
+                      selected-count)]
+                  [need-local : i64 0]
+                  [reaches-exit : i64 full]
+                  [ci : i64 (- clobber-count 1)]
+                  [index : i64 last]
+                  (while (>= index 0)
+                    (let
+                      [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
+                      [def-bit : i64
+                        (compiler-reg-call-hole-bit-for
+                          var-to-bit
+                          (ir.compiler-ir-instr-dst instr))]
+                      [nd : i64 (bit-xor full def-bit)]
+                      [clobber? : bool
+                        (and
+                          (< index last)
+                          (compiler-reg-clobber-instr-kind?
                             type-segment-bases
-                            (& slots)
-                            last
-                            index
-                            var
-                            (not (= 0 (bit-and exit-read (shl 1 j))))))
-                          (match (compiler-reg-var-types-lookup type-info var)
-                            [(No) unit]
-                            [(Some ty)
-                              (ir.compiler-ir-instr-builder-push!
-                                (&mut builder)
-                                (compiler-reg-carrier-reload-mov
-                                  var
-                                  (array-ref carrier var)
-                                  ty))])
-                          unit))))
-                  (begin
-                    (ir.compiler-ir-instr-builder-push! (&mut builder) instr)
-                    (compiler-reg-call-hole-invalidate! def-var carrier valid)))))
-            (Block label (ir.compiler-ir-instr-builder-to-seq builder)))])]))
+                            instr
+                            0))]
+                      (when
+                        clobber?
+                        (set! (array-ref clob-pos ci) index)
+                        (set!
+                          (array-ref clob-carried ci)
+                          (bit-and live-mask nd))
+                        (set! (array-ref clob-rel-local ci) need-local)
+                        (set! (array-ref clob-rel-exit ci) reaches-exit)
+                        (-= ci 1))
+                      (let
+                        [use-mask : i64
+                          (compiler-reg-call-hole-instr-use-mask
+                            instr
+                            var-to-bit
+                            selected
+                            selected-count
+                            ids)]
+                        (when
+                          (!= def-bit 0)
+                          (set! need-local (bit-and need-local nd))
+                          (set! reaches-exit (bit-and reaches-exit nd)))
+                        (when
+                          clobber?
+                          (set! need-local 0)
+                          (set! reaches-exit 0))
+                        (when
+                          (!= use-mask 0)
+                          (let
+                            [nu : i64 (bit-xor full use-mask)]
+                            (set! need-local (bit-or need-local use-mask))
+                            (set! reaches-exit (bit-and reaches-exit nu))))
+                        (when
+                          (> index 0)
+                          (let
+                            [is-phi? : bool
+                              (match instr
+                                [(Phi _ _ _) true]
+                                [_ false])]
+                            (set!
+                              live-mask
+                              (bit-or
+                                (bit-and live-mask nd)
+                                (if (and edge-precise? is-phi?)
+                                  0
+                                  use-mask)))))))
+                    (-= index 1))
+                  ;; Check if any clobber carries a selected var; if not, skip
+                  ;; rewriting this block entirely.
+                  (let
+                    [any-carried : i64 0]
+                    (for [k (iterator.range 0 clobber-count)]
+                      (set!
+                        any-carried
+                        (bit-or any-carried (array-ref clob-carried k))))
+                    (if (= any-carried 0)
+                      block
+                      (let
+                        [slots : (__tl_dyn-array ir.CompilerIrInstr)
+                          instrs.slots]
+                        [builder : ir.CompilerIrInstrBuilder
+                          (ir.compiler-ir-instr-builder-with-capacity count)]
+                        [valid-mask : i64 (bit-and entry-valid full)]
+                        [next-ci : i64 0]
+                        (for [i (iterator.range 0 count)]
+                          (let
+                            [instr : ir.CompilerIrInstr
+                              (owned_view.compiler-owned-element-view slots i)]
+                            [def-bit : i64
+                              (compiler-reg-call-hole-bit-for
+                                var-to-bit
+                                (ir.compiler-ir-instr-dst (& instr)))]
+                            (if (and
+                              (< next-ci clobber-count)
+                              (= i (array-ref clob-pos next-ci)))
+                              (let
+                                [carried : i64 (array-ref clob-carried next-ci)]
+                                [store-bits : i64
+                                  (bit-and carried (bit-xor full valid-mask))]
+                                [bits : i64 store-bits]
+                                (while (!= bits 0)
+                                  (let
+                                    [j : i64
+                                      (compiler-reg-low-bit-index32-nonzero
+                                        bits)]
+                                    [var : i64 (array-ref selected j)]
+                                    (match (compiler-reg-var-types-lookup
+                                      type-info
+                                      var)
+                                      [(No) unit]
+                                      [(Some ty)
+                                        (ir.compiler-ir-instr-builder-push!
+                                          (&mut builder)
+                                          (compiler-reg-carrier-store-mov
+                                            (array-ref carrier var)
+                                            var
+                                            ty))
+                                        (set!
+                                          valid-mask
+                                          (bit-or valid-mask (shl 1 j)))]))
+                                  (set! bits (bit-and bits (- bits 1))))
+                                (ir.compiler-ir-instr-builder-push!
+                                  (&mut builder)
+                                  instr)
+                                (set!
+                                  valid-mask
+                                  (bit-and valid-mask (bit-xor full def-bit)))
+                                (let
+                                  [reload-bits : i64
+                                    (bit-and
+                                      carried
+                                      (bit-or
+                                        (array-ref clob-rel-local next-ci)
+                                        (bit-and
+                                          (array-ref clob-rel-exit next-ci)
+                                          exit-read)))]
+                                  [rbits : i64 reload-bits]
+                                  (while (!= rbits 0)
+                                    (let
+                                      [j : i64
+                                        (compiler-reg-low-bit-index32-nonzero
+                                          rbits)]
+                                      [var : i64 (array-ref selected j)]
+                                      (match (compiler-reg-var-types-lookup
+                                        type-info
+                                        var)
+                                        [(No) unit]
+                                        [(Some ty)
+                                          (ir.compiler-ir-instr-builder-push!
+                                            (&mut builder)
+                                            (compiler-reg-carrier-reload-mov
+                                              var
+                                              (array-ref carrier var)
+                                              ty))]))
+                                    (set! rbits (bit-and rbits (- rbits 1)))))
+                                (+= next-ci 1))
+                              (begin
+                                (ir.compiler-ir-instr-builder-push!
+                                  (&mut builder)
+                                  instr)
+                                (set!
+                                  valid-mask
+                                  (bit-and valid-mask (bit-xor full def-bit)))))))
+                        (Block
+                          label
+                          (ir.compiler-ir-instr-builder-to-seq builder))))))))))])))
 
 (define (compiler-reg-call-hole-rewrite-blocks
   [type-segment-bases : i64]
@@ -18073,25 +18217,31 @@
   [selected-count : i64]
   [flow : (& CompilerRegCallHoleFlow)]
   [full : i64]
-  [valid : (&mut valid (__tl_dyn-array bool))]) : ir.CompilerIrBlockList
+  [_valid : (&mut _valid (__tl_dyn-array bool))]) : ir.CompilerIrBlockList
   (let
     [count : i64 (ir.compiler-ir-block-seq-count seq)]
     [out : (__tl_dyn-array ir.CompilerIrBlock)
       (__tl_make-array ir.CompilerIrBlock count)]
+    [var-to-bit : (__tl_dyn-array i64)
+      (compiler-reg-call-hole-var-to-bit selected selected-count)]
+    [ids : (__tl_dyn-array i64) (live.compiler-live-instr-ids)]
     (for [index (iterator.range 0 count)]
       (set!
         (array-ref out index)
         (compiler-reg-call-hole-rewrite-block
           type-segment-bases
+          index
           (ir.compiler-ir-block-seq-ref seq index)
           liveness
           type-info
           carrier
           selected
           selected-count
+          (& var-to-bit)
+          full
           (compiler-reg-call-hole-flow-store-in flow index)
           (compiler-reg-call-hole-flow-reload-out flow index full)
-          valid)))
+          (& ids))))
     (Array (ir.CompilerIrBlockSeq out count))))
 
 (define (compiler-reg-call-hole-register-homed?
@@ -18270,20 +18420,18 @@
 ;;     `sub`/`add rsp` is deliberately not modelled -- it stays as long as
 ;;     anything at all lives on the stack, which the carriers guarantee, so it
 ;;     is common to both sides of every comparison this makes.
-(define (compiler-reg-call-hole-plan-cost
+(define (compiler-reg-call-hole-plan-cost-from-refs
   [type-segment-bases : i64]
   [target-abi : cabi.CompilerRegTargetAbi]
   [params : (& ir.CompilerIrParamSeq)]
   [representations : (& ir.CompilerIrRepresentationIndex)]
-  [seq : (& ir.CompilerIrBlockSeq)]
-  [weights : (& (__tl_dyn-array i64))]
+  [refs : (& (__tl_dyn-array i64))]
+  [entry : i64]
   [vars : i64]
   [plan : (& CompilerRegPlan)]) : i64
   (let
-    [refs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
     [assignments : CompilerRegAssignmentTable
       (compiler-reg-plan-assignments plan)]
-    [entry : i64 (compiler-reg-call-hole-entry-weight weights)]
     [total : i64
       (+
         (*
@@ -18301,12 +18449,33 @@
             true
             0)
           entry))]
-    (compiler-reg-call-hole-ref-weights! (&mut refs) seq weights)
     (for [var (iterator.range 0 vars)]
       (if (compiler-reg-call-hole-register-homed? assignments var)
         unit
         (+= total (array-ref refs var))))
     total))
+
+(define (compiler-reg-call-hole-plan-cost
+  [type-segment-bases : i64]
+  [target-abi : cabi.CompilerRegTargetAbi]
+  [params : (& ir.CompilerIrParamSeq)]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
+  [seq : (& ir.CompilerIrBlockSeq)]
+  [weights : (& (__tl_dyn-array i64))]
+  [vars : i64]
+  [plan : (& CompilerRegPlan)]) : i64
+  (let
+    [refs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    (compiler-reg-call-hole-ref-weights! (&mut refs) seq weights)
+    (compiler-reg-call-hole-plan-cost-from-refs
+      type-segment-bases
+      target-abi
+      params
+      representations
+      (& refs)
+      (compiler-reg-call-hole-entry-weight weights)
+      vars
+      plan)))
 
 (define (compiler-reg-function-params [func : ir.CompilerIrFunction]) : ir.CompilerIrParamSeq
   (match func
@@ -18326,7 +18495,7 @@
   (target-abi cabi.CompilerRegTargetAbi)
   (func ir.CompilerIrFunction)
   (seq ir.CompilerIrBlockSeq)
-  (liveness live.CompilerFunctionLiveness)
+  (flow-cfg CompilerRegCallHoleFlowCfg)
   (type-info CompilerRegVarTypes)
   (plan CompilerRegPlan)
   (vars i64)
@@ -18403,6 +18572,8 @@
 
 (define (compiler-reg-call-hole-split-round
   [ctx : CompilerRegCallHoleContext]
+  [liveness : (& live.CompilerFunctionLiveness)]
+  [base : (& CompilerRegScalarBase)]
   [picked : (__tl_dyn-array bool)]
   [carrier : (__tl_dyn-array i64)]
   [valid : (__tl_dyn-array bool)]
@@ -18437,17 +18608,18 @@
                     selected-count
                     ctx.vars)]
                 [flow : CompilerRegCallHoleFlow
-                  (compiler-reg-call-hole-flow-build
+                  (compiler-reg-call-hole-flow-build-with-cfg
                     ctx.type-segment-bases
                     ctx.seq
-                    (& ctx.liveness)
+                    liveness
                     selected
-                    selected-count)]
+                    selected-count
+                    (& ctx.flow-cfg))]
                 [split-blocks : ir.CompilerIrBlockList
                   (compiler-reg-call-hole-rewrite-blocks
                     ctx.type-segment-bases
                     ctx.seq
-                    (& ctx.liveness)
+                    liveness
                     ctx.type-info
                     carrier
                     selected
@@ -18455,6 +18627,8 @@
                     (& flow)
                     (compiler-reg-call-hole-flow-full selected-count)
                     (&mut valid))]
+                [split-seq : ir.CompilerIrBlockSeq
+                  (live.compiler-live-ir-block-list-to-seq (& split-blocks))]
                 [split-vars : i64 (+ ctx.vars selected-count)]
                 [split-func : ir.CompilerIrFunction
                   (Function
@@ -18466,10 +18640,30 @@
                     function-abi
                     cold?)]
                 [split-types : CompilerRegVarTypes
-                  (compiler-reg-function-var-types-with-representations-and-metrics
-                    (& split-func)
-                    (& (compiler-reg-var-types-representations ctx.type-info))
-                    (compiler-reg-var-types-metrics ctx.type-info))]
+                  (compiler-reg-var-types-extend-carriers
+                    ctx.type-info
+                    ctx.vars
+                    (& selected)
+                    selected-count)]
+                [early-reject : CompilerRegCallHoleEarlyReject
+                  (CompilerRegCallHoleEarlyReject
+                    true
+                    selected
+                    selected-count
+                    ctx.scores.csr)]
+                [empty-i64 : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+                [delta : CompilerRegIncrDelta
+                  (if base.valid?
+                    (compiler-reg-incr-build-delta
+                      (& ctx.seq)
+                      (& split-seq)
+                      ctx.vars
+                      split-vars
+                      (& early-reject.selected)
+                      selected-count
+                      false
+                      (& empty-i64))
+                    (compiler-reg-incr-delta-fail))]
                 [split-plan
                   : CompilerRegPlan
                   ;; `cold-split?` is FALSE and never observed: cycle 20's
@@ -18482,54 +18676,98 @@
                   ;; the one to pass -- the claim it relaxes (no clobber
                   ;; constrains the param ABI pins) is one this round, which
                   ;; leaves every call in place, could not make on its own.
-                  (compiler-reg-plan-function-scalar-forced-spill-with-types
+                  (compiler-reg-plan-incremental-replan
                     ctx.type-segment-bases
                     ctx.target-abi
+                    (& ctx.seq)
+                    liveness
                     (& split-func)
+                    (& split-seq)
                     ctx.threshold
                     (- 0 1)
                     false
                     split-types
-                    (compiler-reg-assignment-table-empty))]
+                    base
+                    (& delta)
+                    (& early-reject))]
                 [unimproved : i64
                   (compiler-reg-call-hole-drop-unimproved!
                     ctx.target-abi
                     (& split-plan)
-                    ctx.scores.csr
-                    selected
+                    (& early-reject.csr)
+                    (& early-reject.selected)
                     selected-count
                     (&mut ctx.scores.dropped))]
                 (if (> unimproved 0)
                   (compiler-reg-call-hole-split-round
-                    ctx
+                    (CompilerRegCallHoleContext
+                      ctx.type-segment-bases
+                      ctx.target-abi
+                      ctx.func
+                      ctx.seq
+                      ctx.flow-cfg
+                      ctx.type-info
+                      ctx.plan
+                      ctx.vars
+                      ctx.temp-start
+                      ctx.threshold
+                      ctx.base-cost
+                      ctx.weights
+                      (CompilerRegCallHoleScores
+                        ctx.scores.flags
+                        early-reject.csr
+                        ctx.scores.dropped
+                        ctx.scores.benefit
+                        ctx.scores.cost
+                        ctx.scores.max-ref
+                        ctx.scores.max-clobber
+                        ctx.scores.max-clobber-hot
+                        ctx.scores.csr-cost))
+                    liveness
+                    base
                     picked
                     carrier
                     valid
-                    selected
+                    early-reject.selected
                     (+ round 1))
                   ;; The rewrite preserves the CFG exactly (only straight-line
                   ;; movs are inserted), so the block weights are the same array.
                   (if (and
                     (compiler-reg-call-hole-csr-bought-back?
                       (compiler-reg-global-shared-view ctx)
-                      (& ctx.scores.csr)
-                      (& selected)
+                      (& early-reject.csr)
+                      (& early-reject.selected)
                       selected-count
                       split-vars
                       (& split-plan))
                     (<
-                      (compiler-reg-call-hole-plan-cost
-                        ctx.type-segment-bases
-                        ctx.target-abi
-                        (& params)
-                        (&
-                          (compiler-reg-var-types-representations ctx.type-info))
-                        (&
-                          (live.compiler-live-ir-block-list-to-seq
-                            (& split-blocks)))
-                        (& ctx.weights)
-                        split-vars
-                        (& split-plan))
+                      (if delta.ok?
+                        (compiler-reg-call-hole-plan-cost-from-refs
+                          ctx.type-segment-bases
+                          ctx.target-abi
+                          (& params)
+                          (&
+                            (compiler-reg-var-types-representations
+                              ctx.type-info))
+                          (&
+                            (compiler-reg-incr-refs-with-movs
+                              (& ctx.scores.benefit)
+                              (& delta)
+                              (& ctx.weights)))
+                          (compiler-reg-call-hole-entry-weight (& ctx.weights))
+                          split-vars
+                          (& split-plan))
+                        (compiler-reg-call-hole-plan-cost
+                          ctx.type-segment-bases
+                          ctx.target-abi
+                          (& params)
+                          (&
+                            (compiler-reg-var-types-representations
+                              ctx.type-info))
+                          (& split-seq)
+                          (& ctx.weights)
+                          split-vars
+                          (& split-plan)))
                       ctx.base-cost))
                     (Split
                       split-func
@@ -18595,13 +18833,106 @@
               weight))]))
     (compiler-reg-call-hole-apply-rebates! refs (& rebates))))
 
-(define (compiler-reg-call-hole-split-rewrite-function
+(define (compiler-reg-call-hole-split-rewrite-with-live
+  [type-segment-bases : i64]
+  [target-abi : cabi.CompilerRegTargetAbi]
+  [func : (& ir.CompilerIrFunction)]
+  [seq : (& ir.CompilerIrBlockSeq)]
+  [liveness : (& live.CompilerFunctionLiveness)]
+  [base : (& CompilerRegScalarBase)]
+  [type-info : CompilerRegVarTypes]
+  [plan : (& CompilerRegPlan)]
+  [temp-start : i64]
+  [threshold : i64]
+  [weights : (& (__tl_dyn-array i64))]
+  [cold : (& (__tl_dyn-array bool))]
+  [flags : (__tl_dyn-array bool)]
+  [csr : (__tl_dyn-array bool)]
+  [none : CompilerRegCallHoleSplit]) : CompilerRegCallHoleSplit
+  (match func
+    [(Function _ params _ vars _ _ _)
+      (let
+        [cost : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+        [max-clobber : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+        [max-clobber-hot : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+        [spans : i64
+          (compiler-reg-call-hole-scan-spans!
+            type-segment-bases
+            seq
+            liveness
+            weights
+            cold
+            (& csr)
+            (& flags)
+            (&mut cost)
+            (&mut max-clobber)
+            (&mut max-clobber-hot)
+            (__tl_make-array bool vars))]
+        (if (= spans 0)
+          none
+          (let
+            [benefit : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+            [max-ref : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+            (compiler-reg-call-hole-ref-and-max-weights!
+              (&mut benefit)
+              (&mut max-ref)
+              seq
+              weights)
+            (let
+              [base-cost : i64
+                (compiler-reg-call-hole-plan-cost-from-refs
+                  type-segment-bases
+                  target-abi
+                  params
+                  (& (compiler-reg-var-types-representations type-info))
+                  (& benefit)
+                  (compiler-reg-call-hole-entry-weight weights)
+                  vars
+                  plan)]
+              (compiler-reg-call-hole-split-round
+                (CompilerRegCallHoleContext
+                  type-segment-bases
+                  target-abi
+                  (owned_view.compiler-owned-reference-shared-view func)
+                  (owned_view.compiler-owned-reference-shared-view seq)
+                  (compiler-reg-call-hole-flow-cfg-build seq)
+                  type-info
+                  (owned_view.compiler-owned-reference-shared-view plan)
+                  vars
+                  temp-start
+                  threshold
+                  base-cost
+                  (clone-compiler-reg-i64-array weights)
+                  (CompilerRegCallHoleScores
+                    flags
+                    csr
+                    (__tl_make-array bool vars)
+                    benefit
+                    cost
+                    max-ref
+                    max-clobber
+                    max-clobber-hot
+                    (* 2 (compiler-reg-call-hole-entry-weight weights))))
+                liveness
+                base
+                (__tl_make-array bool vars)
+                (__tl_make-array i64 vars)
+                (__tl_make-array bool vars)
+                (__tl_make-array i64 (compiler-reg-call-hole-max-selected))
+                0)))))]))
+
+(define (compiler-reg-call-hole-split-rewrite-core
   [type-segment-bases : i64]
   [target-abi : cabi.CompilerRegTargetAbi]
   [func : (& ir.CompilerIrFunction)]
   [type-info : CompilerRegVarTypes]
   [plan : (& CompilerRegPlan)]
-  [temp-start : i64]) : CompilerRegCallHoleSplit
+  [temp-start : i64]
+  [has-cached-liveness? : bool]
+  [cached-liveness : (& live.CompilerFunctionLiveness)]
+  [has-cached-ineligible? : bool]
+  [cached-ineligible : (& live.CompilerLiveI64Set)]
+  [base : (& CompilerRegScalarBase)]) : CompilerRegCallHoleSplit
   (match func
     [(Function self-name _ _ vars blocks _ _)
       (let
@@ -18624,7 +18955,7 @@
           none
           (let
             [seq : ir.CompilerIrBlockSeq
-              (live.compiler-live-ir-block-list-to-seq (& blocks))]
+              (live.compiler-live-ir-block-list-to-seq blocks)]
             ;; Qualification requires either a discounted cold arm or a strict
             ;; block-weight spread (`max-clobber < max-ref`), neither of which
             ;; can exist in a < 2-block function.
@@ -18656,109 +18987,88 @@
                   (let
                     [flags : (__tl_dyn-array bool) (__tl_make-array bool vars)]
                     [csr : (__tl_dyn-array bool) (__tl_make-array bool vars)]
+                    [inelig : live.CompilerLiveI64Set
+                      (if has-cached-ineligible?
+                        (live.clone-compiler-live-i64-set cached-ineligible)
+                        (compiler-reg-ineligible-vars-non-params
+                          type-segment-bases
+                          func
+                          type-info
+                          target-abi))]
                     [eligible : i64
                       (compiler-reg-call-hole-mark-candidates!
                         type-segment-bases
                         target-abi
                         type-info
                         (compiler-reg-plan-assignments plan)
-                        (&
-                          (compiler-reg-ineligible-vars-non-params
-                            type-segment-bases
-                            func
-                            type-info
-                            target-abi))
+                        (& inelig)
                         threshold
                         (&mut flags)
                         (&mut csr))]
                     (if (= eligible 0)
                       none
-                      (let
-                        [cost : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-                        [max-clobber : (__tl_dyn-array i64)
-                          (__tl_make-array i64 vars)]
-                        [max-clobber-hot : (__tl_dyn-array i64)
-                          (__tl_make-array i64 vars)]
-                        ;; Edge-precise liveness: a phi's inputs belong to their own
-                        ;; predecessor edges, so a loop's back-edge input is not
-                        ;; reported live across a preheader call it never reaches.
-                        [liveness : live.CompilerFunctionLiveness
-                          (live.compiler-live-analyze-function-edge-precise
-                            func)]
-                        [spans : i64
-                          (compiler-reg-call-hole-scan-spans!
+                      (if has-cached-liveness?
+                        (compiler-reg-call-hole-split-rewrite-with-live
+                          type-segment-bases
+                          target-abi
+                          func
+                          (& seq)
+                          cached-liveness
+                          base
+                          type-info
+                          plan
+                          temp-start
+                          threshold
+                          (& weights)
+                          (& cold-arms.cold)
+                          flags
+                          csr
+                          none)
+                        (let
+                          [liveness : live.CompilerFunctionLiveness
+                            (live.compiler-live-analyze-function-edge-precise
+                              func)]
+                          (compiler-reg-call-hole-split-rewrite-with-live
                             type-segment-bases
-                            seq
+                            target-abi
+                            func
+                            (& seq)
                             (& liveness)
-                            weights
+                            base
+                            type-info
+                            plan
+                            temp-start
+                            threshold
+                            (& weights)
                             (& cold-arms.cold)
-                            csr
                             flags
-                            (&mut cost)
-                            (&mut max-clobber)
-                            (&mut max-clobber-hot)
-                            (__tl_make-array bool vars))]
-                        (if (= spans 0)
-                          none
-                          (let
-                            [benefit : (__tl_dyn-array i64)
-                              (__tl_make-array i64 vars)]
-                            [max-ref : (__tl_dyn-array i64)
-                              (__tl_make-array i64 vars)]
-                            (compiler-reg-call-hole-ref-and-max-weights!
-                              (&mut benefit)
-                              (&mut max-ref)
-                              (& seq)
-                              (& weights))
-                            (compiler-reg-call-hole-split-round
-                              (CompilerRegCallHoleContext
-                                type-segment-bases
-                                target-abi
-                                (owned_view.compiler-owned-reference-shared-view
-                                  func)
-                                (compiler-reg-global-shared-view seq)
-                                liveness
-                                type-info
-                                (owned_view.compiler-owned-reference-shared-view
-                                  plan)
-                                vars
-                                temp-start
-                                threshold
-                                (compiler-reg-call-hole-plan-cost
-                                  type-segment-bases
-                                  target-abi
-                                  (&
-                                    (compiler-reg-function-params
-                                      (owned_view.compiler-owned-reference-shared-view
-                                        func)))
-                                  (&
-                                    (compiler-reg-var-types-representations
-                                      type-info))
-                                  (& seq)
-                                  (& weights)
-                                  vars
-                                  plan)
-                                (compiler-reg-global-shared-view weights)
-                                (CompilerRegCallHoleScores
-                                  flags
-                                  csr
-                                  (__tl_make-array bool vars)
-                                  benefit
-                                  cost
-                                  max-ref
-                                  max-clobber
-                                  max-clobber-hot
-                                  (*
-                                    2
-                                    (compiler-reg-call-hole-entry-weight
-                                      weights))))
-                              (__tl_make-array bool vars)
-                              (__tl_make-array i64 vars)
-                              (__tl_make-array bool vars)
-                              (__tl_make-array
-                                i64
-                                (compiler-reg-call-hole-max-selected))
-                              0))))))))))))]))
+                            csr
+                            none)))))))))))]))
+
+(define (compiler-reg-call-hole-split-rewrite-function
+  [type-segment-bases : i64]
+  [target-abi : cabi.CompilerRegTargetAbi]
+  [func : (& ir.CompilerIrFunction)]
+  [type-info : CompilerRegVarTypes]
+  [plan : (& CompilerRegPlan)]
+  [temp-start : i64]) : CompilerRegCallHoleSplit
+  (let
+    [empty-live : live.CompilerFunctionLiveness
+      (live.compiler-live-function-empty)]
+    [empty-inelig : live.CompilerLiveI64Set (live.compiler-live-set-empty)]
+    [no-base : CompilerRegScalarBase (compiler-reg-scalar-base-none)]
+    (compiler-reg-call-hole-split-rewrite-core
+      type-segment-bases
+      target-abi
+      func
+      type-info
+      plan
+      temp-start
+      false
+      (& empty-live)
+      false
+      (& empty-inelig)
+      (& no-base))))
 
 ;; ---------------------------------------------------------------------------
 ;; P3c -- loop-boundary parking: a region split for the values a hot loop never
@@ -21498,6 +21808,45 @@
 
 ;; Re-rewrite, replan, and re-verify `park-cost` after pruning unused P3c
 ;; parked carriers. Falls back to the unpruned split if replanning regresses.
+(define (compiler-reg-incr-trial-plan-cost
+  [type-segment-bases : i64]
+  [target-abi : cabi.CompilerRegTargetAbi]
+  [params : (& ir.CompilerIrParamSeq)]
+  [type-info : CompilerRegVarTypes]
+  [base-benefit : (& (__tl_dyn-array i64))]
+  [base-weights : (& (__tl_dyn-array i64))]
+  [new-blocks : (& ir.CompilerIrBlockList)]
+  [new-seq : (& ir.CompilerIrBlockSeq)]
+  [new-vars : i64]
+  [new-plan : (& CompilerRegPlan)]
+  [delta : (& CompilerRegIncrDelta)]
+  [is-s3? : bool]) : i64
+  (let
+    [reps (compiler-reg-var-types-representations type-info)]
+    (if (and delta.ok? (not is-s3?))
+      (compiler-reg-call-hole-plan-cost-from-refs
+        type-segment-bases
+        target-abi
+        params
+        (& reps)
+        (& (compiler-reg-incr-refs-with-movs base-benefit delta base-weights))
+        (compiler-reg-call-hole-entry-weight base-weights)
+        new-vars
+        new-plan)
+      (compiler-reg-call-hole-plan-cost
+        type-segment-bases
+        target-abi
+        params
+        (& reps)
+        new-seq
+        (&
+          (if delta.ok?
+            (clone-compiler-reg-i64-array base-weights)
+            (compiler-reg-loop-park-block-weights
+              (& (compiler-reg-function-loop-depths new-blocks)))))
+        new-vars
+        new-plan))))
+
 (define (compiler-reg-loop-park-prune-and-verify
   [type-segment-bases : i64]
   [target-abi : cabi.CompilerRegTargetAbi]
@@ -21507,6 +21856,7 @@
   [cold-split : bool]
   [base-cost : i64]
   [ctx : CompilerRegLoopParkContext]
+  [base : (& CompilerRegScalarBase)]
   [pk : (&mut pk CompilerRegLoopParkPlan)]
   [none : CompilerRegCallHoleSplit]
   [best-split : CompilerRegCallHoleSplit]
@@ -21546,6 +21896,9 @@
                         (& ctx.seq)
                         type-info
                         0)]
+                    [pruned-seq : ir.CompilerIrBlockSeq
+                      (live.compiler-live-ir-block-list-to-seq
+                        (& pruned-blocks))]
                     [pruned-vars : i64 (+ vars kept)]
                     [pruned-func : ir.CompilerIrFunction
                       (Function
@@ -21557,39 +21910,57 @@
                         (ir.clone-compiler-ir-function-abi (& function-abi))
                         cold?)]
                     [pruned-types : CompilerRegVarTypes
-                      (compiler-reg-function-var-types-with-representations-and-metrics
-                        (& pruned-func)
-                        (& (compiler-reg-var-types-representations type-info))
-                        (compiler-reg-var-types-metrics type-info))]
+                      (compiler-reg-var-types-extend-carriers
+                        type-info
+                        vars
+                        (& pk.park-var)
+                        kept)]
+                    [empty-i64 : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+                    [delta : CompilerRegIncrDelta
+                      (if base.valid?
+                        (compiler-reg-incr-build-delta
+                          (& ctx.seq)
+                          (& pruned-seq)
+                          vars
+                          pruned-vars
+                          (& pk.park-var)
+                          kept
+                          false
+                          (& empty-i64))
+                        (compiler-reg-incr-delta-fail))]
+                    [no-early : CompilerRegCallHoleEarlyReject
+                      (compiler-reg-call-hole-early-reject-none)]
                     [pruned-plan : CompilerRegPlan
-                      (compiler-reg-plan-function-scalar-forced-spill-with-types
+                      (compiler-reg-plan-incremental-replan
                         type-segment-bases
                         target-abi
+                        (& ctx.seq)
+                        (& ctx.liveness)
                         (& pruned-func)
+                        (& pruned-seq)
                         threshold
                         (- 0 1)
                         cold-split
                         pruned-types
-                        (compiler-reg-assignment-table-empty))]
+                        base
+                        (& delta)
+                        (& no-early))]
                     [pruned-cost : i64
                       (match (& pruned-func)
                         [(Function _ pparams _ _ pblocks _ _)
-                          (compiler-reg-call-hole-plan-cost
+                          (compiler-reg-incr-trial-plan-cost
                             type-segment-bases
                             target-abi
                             (& pparams)
-                            (&
-                              (compiler-reg-var-types-representations type-info))
-                            (&
-                              (live.compiler-live-ir-block-list-to-seq
-                                (& pblocks)))
-                            (&
-                              (compiler-reg-loop-park-block-weights
-                                (&
-                                  (compiler-reg-function-loop-depths
-                                    (& pblocks)))))
+                            type-info
+                            (& ctx.benefit)
+                            (& ctx.weights)
+                            (& pblocks)
+                            (& pruned-seq)
                             pruned-vars
-                            (& pruned-plan))])]
+                            (& pruned-plan)
+                            (& delta)
+                            false)])]
                     (if (and
                       (< pruned-cost base-cost)
                       (<= pruned-cost best-cost))
@@ -21607,6 +21978,7 @@
                           cold-split
                           base-cost
                           ctx
+                          base
                           pk
                           none
                           (Split
@@ -21637,6 +22009,7 @@
 (define (compiler-reg-loop-park-round
   [rd : CompilerRegLoopParkRound]
   [ctx : CompilerRegLoopParkContext]
+  [base : (& CompilerRegScalarBase)]
   [sc : CompilerRegLoopParkScratch]
   [pk : CompilerRegLoopParkPlan]
   [order : (& (__tl_dyn-array i64))]
@@ -21679,6 +22052,8 @@
                     (if ctx.split
                       rd.vars
                       0))]
+                [park-seq : ir.CompilerIrBlockSeq
+                  (live.compiler-live-ir-block-list-to-seq (& park-blocks))]
                 [park-vars : i64 (+ rd.vars parked)]
                 [park-func : ir.CompilerIrFunction
                   (Function
@@ -21690,39 +22065,60 @@
                     function-abi
                     cold?)]
                 [park-types : CompilerRegVarTypes
-                  (compiler-reg-function-var-types-with-representations-and-metrics
-                    (& park-func)
-                    (& (compiler-reg-var-types-representations rd.type-info))
-                    (compiler-reg-var-types-metrics rd.type-info))]
+                  (compiler-reg-var-types-extend-carriers
+                    rd.type-info
+                    rd.vars
+                    (& pk.park-var)
+                    parked)]
+                [delta : CompilerRegIncrDelta
+                  (if base.valid?
+                    (compiler-reg-incr-build-delta
+                      (& ctx.seq)
+                      (& park-seq)
+                      rd.vars
+                      park-vars
+                      (& pk.park-var)
+                      parked
+                      ctx.split
+                      (& pk.rename-mask))
+                    (compiler-reg-incr-delta-fail))]
+                [no-early : CompilerRegCallHoleEarlyReject
+                  (compiler-reg-call-hole-early-reject-none)]
                 [park-plan : CompilerRegPlan
-                  (compiler-reg-plan-function-scalar-forced-spill-with-types
+                  (compiler-reg-plan-incremental-replan
                     rd.type-segment-bases
                     rd.target-abi
+                    (& ctx.seq)
+                    (& ctx.liveness)
                     (& park-func)
+                    (& park-seq)
                     rd.threshold
                     (if ctx.split
                       rd.vars
                       (- 0 1))
                     rd.cold-split
                     park-types
-                    (compiler-reg-assignment-table-empty))]
+                    base
+                    (& delta)
+                    (& no-early))]
                 ;; The rewrite adds blocks, so the parked function gets its own
                 ;; weights; they agree with the input on every original block,
                 ;; because splicing a block onto an edge moves no loop
                 ;; membership.
                 [park-cost : i64
-                  (compiler-reg-call-hole-plan-cost
+                  (compiler-reg-incr-trial-plan-cost
                     rd.type-segment-bases
                     rd.target-abi
                     (& (compiler-reg-function-params rd.func))
-                    (& (compiler-reg-var-types-representations rd.type-info))
-                    (&
-                      (live.compiler-live-ir-block-list-to-seq (& park-blocks)))
-                    (&
-                      (compiler-reg-loop-park-block-weights
-                        (& (compiler-reg-function-loop-depths (& park-blocks)))))
+                    rd.type-info
+                    (& ctx.benefit)
+                    (& ctx.weights)
+                    (& park-blocks)
+                    (& park-seq)
                     park-vars
-                    (& park-plan))]
+                    (& park-plan)
+                    (& delta)
+                    ctx.split)]
                 [copy-cost : i64
                   (if ctx.split
                     (compiler-reg-loop-split-copy-cost
@@ -21756,6 +22152,7 @@
                         rd.cold-split
                         rd.base-cost
                         ctx
+                        base
                         (&mut pk)
                         none
                         accepted
@@ -21789,6 +22186,7 @@
                       (compiler-reg-loop-park-round
                         (compiler-reg-global-shared-view rd)
                         ctx
+                        base
                         sc
                         pk
                         order
@@ -21797,10 +22195,10 @@
                         (+ round 1))
                       none))))]))))))
 
-;; The whole round: loop structure and the current plan in, a further split view
-;; out. Declines to its input -- same function, same watermark, same plan, same
-;; threshold -- whenever it cannot prove the rewrite is downhill.
-(define (compiler-reg-loop-park-rewrite-function
+;; Unified P3c/S3 loop-park driver: when `pair?` is true, runs P3c then S3
+;; back-to-back, reusing loop-nest, depths, weights, order, ineligible, spilled,
+;; liveness, base-cost, and `base` directly when P3c declines (the common case).
+(define (compiler-reg-loop-park-rewrite-core
   [type-segment-bases : i64]
   [target-abi : cabi.CompilerRegTargetAbi]
   [func : (& ir.CompilerIrFunction)]
@@ -21808,9 +22206,14 @@
   [plan : (& CompilerRegPlan)]
   [temp-start : i64]
   [cold-split : bool]
-  [split? : bool]) : CompilerRegCallHoleSplit
+  [pair? : bool]
+  [split? : bool]
+  [has-cached? : bool]
+  [cached-liveness : live.CompilerFunctionLiveness]
+  [cached-ineligible : live.CompilerLiveI64Set]
+  [base : (& CompilerRegScalarBase)]) : CompilerRegCallHoleSplit
   (match func
-    [(Function _ _ _ vars blocks _ _)
+    [(Function _ params _ vars blocks _ _)
       (let
         [none : CompilerRegCallHoleSplit
           (compiler-reg-call-hole-split-none
@@ -21832,19 +22235,19 @@
           none
           (let
             [seq : ir.CompilerIrBlockSeq
-              (live.compiler-live-ir-block-list-to-seq (& blocks))]
-            [count : i64 (ir.compiler-ir-block-seq-count seq)]
+              (live.compiler-live-ir-block-list-to-seq blocks)]
+            [count : i64 (ir.compiler-ir-block-seq-count (& seq))]
             (if (< count 2)
               none
               (let
                 [nest : CompilerRegLoopNest
-                  (compiler-reg-loop-nest-build-seq seq)]
-                (if (= (compiler-reg-loop-nest-header-count nest) 0)
+                  (compiler-reg-loop-nest-build-seq (& seq))]
+                (if (= (compiler-reg-loop-nest-header-count (& nest)) 0)
                   none
                   (let
                     [depths : (__tl_dyn-array i64) (__tl_make-array i64 count)]
                     [_depths : unit
-                      (compiler-reg-loop-nest-depths! nest (&mut depths))]
+                      (compiler-reg-loop-nest-depths! (& nest) (&mut depths))]
                     [weights : (__tl_dyn-array i64)
                       (compiler-reg-loop-park-block-weights (& depths))]
                     [order : (__tl_dyn-array i64)
@@ -21853,7 +22256,7 @@
                       (__tl_make-array bool nest.header-count)]
                     [order-count : i64
                       (compiler-reg-loop-park-order-headers!
-                        nest
+                        (& nest)
                         (& depths)
                         (&mut order)
                         used)]
@@ -21861,11 +22264,13 @@
                       none
                       (let
                         [ineligible : live.CompilerLiveI64Set
-                          (compiler-reg-ineligible-vars-non-params
-                            type-segment-bases
-                            func
-                            type-info
-                            target-abi)]
+                          (if has-cached?
+                            cached-ineligible
+                            (compiler-reg-ineligible-vars-non-params
+                              type-segment-bases
+                              func
+                              type-info
+                              target-abi))]
                         [spilled : (__tl_dyn-array bool)
                           (__tl_make-array bool vars)]
                         [spilled-count : i64
@@ -21873,7 +22278,7 @@
                             type-segment-bases
                             type-info
                             (compiler-reg-plan-assignments plan)
-                            ineligible
+                            (& ineligible)
                             threshold
                             (&mut spilled))]
                         (if (= spilled-count 0)
@@ -21881,45 +22286,56 @@
                           (let
                             [benefit : (__tl_dyn-array i64)
                               (__tl_make-array i64 vars)]
-                            ;; Only P3c's through-value pick reads it.
                             [_benefit : unit
-                              (unless
-                                split?
-                                (compiler-reg-call-hole-ref-weights!
-                                  (&mut benefit)
-                                  seq
-                                  weights))]
-                            [homed : (__tl_dyn-array bool)
-                              (compiler-reg-loop-split-homed
+                              (compiler-reg-call-hole-ref-weights!
+                                (&mut benefit)
+                                (& seq)
+                                (& weights))]
+                            [base-cost : i64
+                              (compiler-reg-call-hole-plan-cost-from-refs
                                 type-segment-bases
-                                type-info
-                                (compiler-reg-plan-assignments plan)
-                                (& ineligible)
-                                (if split?
-                                  threshold
-                                  0))]
+                                target-abi
+                                params
+                                (&
+                                  (compiler-reg-var-types-representations
+                                    type-info))
+                                (& benefit)
+                                (compiler-reg-call-hole-entry-weight
+                                  (& weights))
+                                vars
+                                plan)]
+                            [liveness : live.CompilerFunctionLiveness
+                              (if has-cached?
+                                cached-liveness
+                                (live.compiler-live-analyze-function-edge-precise
+                                  func))]
+                            [first-split? : bool (and (not pair?) split?)]
+                            [homed : (__tl_dyn-array bool)
+                              (if first-split?
+                                (compiler-reg-loop-split-homed
+                                  type-segment-bases
+                                  type-info
+                                  (compiler-reg-plan-assignments plan)
+                                  (& ineligible)
+                                  threshold)
+                                (__tl_make-array bool 0))]
                             [ctx : CompilerRegLoopParkContext
                               (CompilerRegLoopParkContext
                                 type-segment-bases
-                                (compiler-reg-global-shared-view seq)
-                                (compiler-reg-global-shared-view nest)
-                                ;; Edge-precise: a phi input belongs to its own
-                                ;; predecessor edge, which is what makes "live-in at
-                                ;; the header" and "live on this exit edge" mean the
-                                ;; SSA facts the placement rests on.
-                                (live.compiler-live-analyze-function-edge-precise
-                                  func)
+                                seq
+                                nest
+                                liveness
                                 type-info
                                 (compiler-reg-plan-assignments plan)
                                 ineligible
-                                (compiler-reg-global-shared-view weights)
+                                weights
                                 benefit
                                 spilled
                                 vars
                                 threshold
-                                split?
+                                first-split?
                                 homed)]
-                            (compiler-reg-loop-park-round
+                            [rd : CompilerRegLoopParkRound
                               (CompilerRegLoopParkRound
                                 type-segment-bases
                                 target-abi
@@ -21931,29 +22347,119 @@
                                 temp-start
                                 threshold
                                 cold-split
-                                (compiler-reg-call-hole-plan-cost
-                                  type-segment-bases
-                                  target-abi
-                                  (&
-                                    (compiler-reg-function-params
-                                      (owned_view.compiler-owned-reference-shared-view
-                                        func)))
-                                  (&
-                                    (compiler-reg-var-types-representations
-                                      type-info))
-                                  (& seq)
-                                  (& weights)
-                                  vars
-                                  plan)
+                                base-cost
                                 vars
-                                nest.header-count)
-                              ctx
-                              (compiler-reg-loop-park-scratch-make vars)
-                              (compiler-reg-loop-park-plan-make count vars)
-                              (& order)
-                              order-count
-                              (__tl_make-array bool count)
-                              0))))))))))))]))
+                                ctx.nest.header-count)]
+                            (if (not pair?)
+                              (compiler-reg-loop-park-round
+                                rd
+                                ctx
+                                base
+                                (compiler-reg-loop-park-scratch-make vars)
+                                (compiler-reg-loop-park-plan-make count vars)
+                                (& order)
+                                order-count
+                                (__tl_make-array bool count)
+                                0)
+                              (let
+                                [p3c-result : CompilerRegCallHoleSplit
+                                  (compiler-reg-loop-park-round
+                                    (compiler-reg-global-shared-view rd)
+                                    (compiler-reg-global-shared-view ctx)
+                                    base
+                                    (compiler-reg-loop-park-scratch-make vars)
+                                    (compiler-reg-loop-park-plan-make
+                                      count
+                                      vars)
+                                    (& order)
+                                    order-count
+                                    (__tl_make-array bool count)
+                                    0)]
+                                (match (& p3c-result)
+                                  [(Split
+                                      park-func
+                                      park-vars
+                                      park-plan
+                                      park-types
+                                      park-threshold)
+                                    (if (= park-vars vars)
+                                      (let
+                                        [_reset-stamp : unit
+                                          (compiler-reg-fill-i64-array
+                                            (&mut ctx.nest.stamp)
+                                            0)]
+                                        [s3-homed : (__tl_dyn-array bool)
+                                          (compiler-reg-loop-split-homed
+                                            type-segment-bases
+                                            type-info
+                                            (compiler-reg-plan-assignments plan)
+                                            (& ctx.ineligible)
+                                            threshold)]
+                                        [s3-ctx : CompilerRegLoopParkContext
+                                          (CompilerRegLoopParkContext
+                                            ctx.type-segment-bases
+                                            ctx.seq
+                                            ctx.nest
+                                            ctx.liveness
+                                            ctx.type-info
+                                            ctx.assignments
+                                            ctx.ineligible
+                                            ctx.weights
+                                            ctx.benefit
+                                            ctx.spilled
+                                            ctx.vars
+                                            ctx.threshold
+                                            true
+                                            s3-homed)]
+                                        (compiler-reg-loop-park-round
+                                          rd
+                                          s3-ctx
+                                          base
+                                          (compiler-reg-loop-park-scratch-make
+                                            vars)
+                                          (compiler-reg-loop-park-plan-make
+                                            count
+                                            vars)
+                                          (& order)
+                                          order-count
+                                          (__tl_make-array bool count)
+                                          0))
+                                      (compiler-reg-loop-park-rewrite-function
+                                        type-segment-bases
+                                        target-abi
+                                        park-func
+                                        park-types
+                                        park-plan
+                                        park-threshold
+                                        cold-split
+                                        true))]))))))))))))))]))
+
+;; Single-round P3c or S3 entry point (used by tests and post-P3c S3 pass).
+(define (compiler-reg-loop-park-rewrite-function
+  [type-segment-bases : i64]
+  [target-abi : cabi.CompilerRegTargetAbi]
+  [func : (& ir.CompilerIrFunction)]
+  [type-info : CompilerRegVarTypes]
+  [plan : (& CompilerRegPlan)]
+  [temp-start : i64]
+  [cold-split : bool]
+  [split? : bool]) : CompilerRegCallHoleSplit
+  (let
+    [no-base : CompilerRegScalarBase (compiler-reg-scalar-base-none)]
+    (compiler-reg-loop-park-rewrite-core
+      type-segment-bases
+      target-abi
+      func
+      type-info
+      plan
+      temp-start
+      cold-split
+      false
+      split?
+      false
+      (live.compiler-live-function-empty)
+      (live.compiler-live-set-empty)
+      (& no-base))))
 
 (define (compiler-reg-call-region-root
   [parents : (& parents (__tl_dyn-array i64))]
@@ -23878,7 +24384,7 @@
 ;; root's regions in one caller-saved shadow register. The assignment table
 ;; is returned UNCHANGED (shadow roots stay spilled; the region table drives
 ;; the backend rewrite).
-(define (compiler-reg-assign-caller-saved-call-spanning
+(define (compiler-reg-assign-caller-saved-call-spanning-cached
   [type-segment-bases : i64]
   [target-abi : cabi.CompilerRegTargetAbi]
   [func : (& ir.CompilerIrFunction)]
@@ -23888,9 +24394,8 @@
   [type-info : CompilerRegVarTypes]
   [group-vars : (& group-vars live.CompilerLiveI64Set)]
   [parents : (& parents (__tl_dyn-array i64))]
-  ;; the greedy's coalesced spill weights, which order eviction victims
-  ;; coldest-first; empty is tolerated (every victim then scores 0)
-  [weights : (& weights (__tl_dyn-array i64))]) : CompilerRegCallSaveAssignState
+  [weights : (& weights (__tl_dyn-array i64))]
+  [lazy : (&mut CompilerRegPlanLazyCache)]) : CompilerRegCallSaveAssignState
   (let
     [starts : (__tl_dyn-array i64) interval-index.starts]
     [ends : (__tl_dyn-array i64) interval-index.ends]
@@ -23931,524 +24436,562 @@
                 (__tl-project-field (array-ref candidates.slots ci) end)))))))
     (if (= spilled.len 0)
       (State assignments (compiler-reg-call-split-empty))
-      (let
-        [an : i64
-          (if (< n 1)
-            1
-            n)]
-        [kind0 : live.CompilerLiveI64Set
-          (compiler-reg-clobber-kind-points type-segment-bases func 0)]
-        [remat-table : CompilerRegRematTable
-          (compiler-reg-remat-table-build func type-info)]
-        [remat-cands : (__tl_dyn-array i64) remat-table.candidates]
-        [root-has-remat : (__tl_dyn-array i64) (__tl_make-array i64 an)]
-        [cand : (__tl_dyn-array i64) (__tl_make-array i64 an)]
-        [order : (__tl_dyn-array i64) (__tl_make-array i64 an)]
-        [v : i64 0]
-        (while (< v (array-length remat-cands))
-          (if (= (array-ref remat-cands v) 1)
-            (let
-              [rr : i64 (compiler-reg-call-region-root parents n v)]
-              (if (and (>= rr 0) (< rr n))
-                (set! (array-ref root-has-remat rr) 1)
-                unit))
-            unit)
-          (+= v 1))
+      (begin
+        (when
+          (not lazy.kind0-ready?)
+          (set!
+            lazy.kind0-clobbers
+            (compiler-reg-clobber-kind-points type-segment-bases func 0))
+          (set! lazy.kind0-ready? true))
+        (when
+          (not lazy.remat-ready?)
+          (set!
+            lazy.remat-table
+            (compiler-reg-remat-table-build func type-info))
+          (set! lazy.remat-ready? true))
         (let
-          [root-count : i64
-            (compiler-reg-call-region-mark-candidates
-              (compiler-reg-candidate-sort spilled)
-              assignments
-              type-info
-              group-vars
-              (& kind0)
-              (& root-has-remat)
-              n
-              (&mut cand)
-              (&mut order)
-              0)]
-          [cand-count : i64 root-count]
-          ;; Per-var live-after horizon: the var's coalesce ROOT's merged hull
-          ;; end (members have no eff-index entry of their own); unknown ->
-          ;; conservative far end (an unneeded exit store is safe, a missing
-          ;; one is a miscompile).
-          [vend : (__tl_dyn-array i64) (__tl_make-array i64 an)]
-          ;; extend candidacy to coalesce-class MEMBERS of accepted roots:
-          ;; their refs are attributed per-var (see note-set!), so each member
-          ;; needs its own candidacy bit, type gate included.
-          (for [v (iterator.range 0 n)]
-            (when
-              (and
-                (> root-count 0)
-                (= (array-ref cand v) 0)
-                (let
-                  [rr : i64 (compiler-reg-call-region-root parents n v)]
-                  (and (not (= rr v)) (> (array-ref cand rr) 0)))
-                (match (compiler-reg-loop-split-type-ok? type-info group-vars v)
-                  [(Some _) true]
-                  [(No) false]))
-              ;; a member inherits its root's GRADE, so a loop-only class
-              ;; stays out of the block walk exactly as its root does
-              (set!
-                (array-ref cand v)
-                (array-ref cand (compiler-reg-call-region-root parents n v)))
-              (set! (array-ref order cand-count) v)
-              (+= cand-count 1)))
-          (for [v (iterator.range 0 n)]
-            (let
-              [rr : i64 (compiler-reg-call-region-root parents n v)]
-              (set!
-                (array-ref vend v)
-                (if (and
-                  (>= rr 0)
-                  (< rr (array-length ends))
-                  (>= (array-ref ends rr) 0))
-                  (array-ref ends rr)
-                  1073741824))))
-          (if (= cand-count 0)
-            (State assignments (compiler-reg-call-split-empty))
-            (match func
-              [(Function _ _ _ _ blocks _ _)
-                (let
-                  [depths : (__tl_dyn-array i64)
-                    (compiler-reg-function-loop-depths (& blocks))]
-                  [buckets : (__tl_dyn-array CompilerRegCallRegionStatSeq)
-                    (__tl_make-array CompilerRegCallRegionStatSeq an)]
-                  [present : (__tl_dyn-array i64)
-                    (compiler-reg-assignment-table-present assignments)]
-                  [items : (__tl_dyn-array CompilerRegLocation)
-                    (compiler-reg-assignment-table-items assignments)]
-                  [base-pool : (__tl_dyn-array i64)
-                    (compiler-reg-call-region-pool target-abi)]
-                  [base-pool-count : i64 (array-length base-pool)]
-                  [pool : (__tl_dyn-array i64)
-                    (compiler-reg-call-region-pool-with-loop-tail
-                      (& base-pool)
-                      target-abi
-                      present
-                      items
-                      n)]
-                  [pool-count : i64 (array-length pool)]
-                  ;; occupants of the pool registers (var id + pool index); a
-                  ;; register PAIR can contribute two entries and every accepted
-                  ;; shadow root appends one, so size 3n bounds it.
-                  [occ-var : (__tl_dyn-array i64)
-                    (__tl_make-array i64 (+ (* 3 an) 1))]
-                  [occ-reg : (__tl_dyn-array i64)
-                    (__tl_make-array i64 (+ (* 3 an) 1))]
-                  ;; scalar / pair-half / accepted-shadow, so the eviction
-                  ;; search can tell a lendable home from one it must not touch
-                  [occ-kind : (__tl_dyn-array i64)
-                    (__tl_make-array i64 (+ (* 3 an) 1))]
-                  [occ-n : i64 0]
-                  ;; one lend per victim per function (the greedy's single-
-                  ;; evictee discipline): the second root wanting the same
-                  ;; parked value refuses rather than nesting two save/reload
-                  ;; protocols over the same register
-                  [evicted : (__tl_dyn-array i64) (__tl_make-array i64 an)]
-                  [evictions : CompilerRegCallEvictSeq
-                    (compiler-reg-call-evict-seq-empty)]
-                  [evict-budget : i64 (compiler-reg-call-region-evict-cap)]
-                  [evict-attempts : i64
-                    (compiler-reg-call-region-evict-attempt-cap)]
-                  [evict-points : (__tl_dyn-array i64)
-                    (__tl_make-array
-                      i64
-                      (+ (compiler-reg-call-region-evict-exit-cap) 1))]
-                  [evict-saves : (__tl_dyn-array i64)
-                    (__tl_make-array
-                      i64
-                      (+ (compiler-reg-call-region-evict-def-cap) 1))]
-                  [shadows : live.CompilerLiveI64Set
-                    (live.compiler-live-set-empty)]
-                  [shadow-regs : (__tl_dyn-array i64) (__tl_make-array i64 an)]
-                  [regions : CompilerRegCallRegionSeq
-                    (compiler-reg-call-region-seq-empty)]
-                  [budget : i64 (compiler-reg-call-region-function-cap)]
-                  [root-cap : i64 (compiler-reg-call-region-root-cap)]
-                  [picked-lo : (__tl_dyn-array i64) (__tl_make-array i64 4)]
-                  [picked-hi : (__tl_dyn-array i64) (__tl_make-array i64 4)]
-                  [picked-entry : (__tl_dyn-array i64) (__tl_make-array i64 4)]
-                  [picked-exit : (__tl_dyn-array i64) (__tl_make-array i64 4)]
-                  [ci : i64 0]
-                  (compiler-reg-fill-i64-array
-                    (&mut shadow-regs)
-                    cabi.compiler-reg-id-invalid)
-                  (for [bi (iterator.range 0 an)]
-                    (set!
-                      (array-ref buckets bi)
-                      (compiler-reg-call-region-stat-seq-empty)))
-                  (compiler-reg-call-region-collect!
-                    type-segment-bases
-                    (& blocks)
-                    depths
-                    cand
-                    n
-                    (&mut buckets))
-                  ;; P11b: the same buckets also take the loop-scoped rows,
-                  ;; whose preheader anchor is the only way a once-per-
-                  ;; iteration invariant reload can leave its loop.
-                  (compiler-reg-call-region-loop-rows!
-                    type-segment-bases
-                    (& blocks)
-                    depths
-                    (& cand)
-                    (& order)
-                    cand-count
-                    n
-                    (compiler-reg-global-shared-view buckets))
-                  ;; index the pool-register occupants once
-                  (for [idx (iterator.range 0 n)]
-                    (if (= (array-ref present idx) 1)
-                      (match (owned_view.compiler-owned-element-view items idx)
-                        [(Register r)
-                          (let
-                            [pi : i64
-                              (compiler-reg-call-region-pool-index-of pool r)]
-                            (when
-                              (>= pi 0)
-                              (set! (array-ref occ-var occ-n) idx)
-                              (set! (array-ref occ-reg occ-n) pi)
-                              (set!
-                                (array-ref occ-kind occ-n)
-                                (compiler-reg-call-region-occ-kind-scalar))
-                              (+= occ-n 1)))]
-                        [(RegisterPair r0 r1)
-                          (let
-                            [pi : i64
-                              (compiler-reg-call-region-pool-index-of pool r0)]
-                            (when
-                              (>= pi 0)
-                              (set! (array-ref occ-var occ-n) idx)
-                              (set! (array-ref occ-reg occ-n) pi)
-                              (set!
-                                (array-ref occ-kind occ-n)
-                                (compiler-reg-call-region-occ-kind-pair))
-                              (+= occ-n 1)))
-                          (let
-                            [pi : i64
-                              (compiler-reg-call-region-pool-index-of pool r1)]
-                            (when
-                              (>= pi 0)
-                              (set! (array-ref occ-var occ-n) idx)
-                              (set! (array-ref occ-reg occ-n) pi)
-                              (set!
-                                (array-ref occ-kind occ-n)
-                                (compiler-reg-call-region-occ-kind-pair))
-                              (+= occ-n 1)))]
-                        [_ unit])
-                      unit))
-                  ;; place candidates in walk order until the budget runs out
-                  (while (and (< ci cand-count) (> budget 0))
-                    (let
-                      [root : i64 (array-ref order ci)]
-                      [rows : CompilerRegCallRegionStatSeq
-                        (owned_view.compiler-owned-element-view buckets root)]
-                      [k : i64 0]
-                      [cap : i64
-                        (if (< budget root-cap)
-                          budget
-                          root-cap)]
-                      [more : bool true]
-                      ;; Does this root's picked set include a loop row? Only
-                      ;; then may the register search reach the callee-saved
-                      ;; tail, so a block-only root's choice is unchanged.
-                      [wants-loop-pool : bool false]
-                      (compiler-reg-fill-i64-array (&mut picked-lo) (- 0 1))
-                      (compiler-reg-fill-i64-array (&mut picked-hi) (- 0 1))
-                      ;; pick up to `cap` best non-overlapping rows by score
-                      (while (and more (< k cap))
-                        (match (compiler-reg-call-region-best-from
-                          (& rows)
-                          (& vend)
-                          (& picked-lo)
-                          (& picked-hi)
-                          k
-                          (- 0 1)
-                          (CompilerRegCallRegionNoStat))
-                          [(CompilerRegCallRegionNoStat) (set! more false)]
-                          [(CompilerRegCallRegionSomeStat stat)
-                            (match stat
-                              [(CompilerRegCallRegionStat _ lo hi _ _ _ _ kind)
-                                (set! (array-ref picked-lo k) lo)
-                                (set! (array-ref picked-hi k) hi)
-                                (when
-                                  (= kind (compiler-reg-call-region-kind-loop))
-                                  (set! wants-loop-pool true))
-                                (set!
-                                  (array-ref picked-entry k)
-                                  (compiler-reg-call-region-stat-entry stat))
-                                (set!
-                                  (array-ref picked-exit k)
-                                  (compiler-reg-call-region-stat-exit stat vend))
-                                (+= k 1)])]))
-                      (if (> k 0)
-                        ;; first pool register free over ALL picked regions
-                        (let
-                          [pix : i64 0]
-                          [chosen : i64 (- 0 1)]
-                          [search-count : i64
-                            (if wants-loop-pool
-                              pool-count
-                              base-pool-count)]
-                          (while (and (< pix search-count) (< chosen 0))
+          [an : i64
+            (if (< n 1)
+              1
+              n)]
+          [root-has-remat : (__tl_dyn-array i64) (__tl_make-array i64 an)]
+          [cand : (__tl_dyn-array i64) (__tl_make-array i64 an)]
+          [order : (__tl_dyn-array i64) (__tl_make-array i64 an)]
+          [v : i64 0]
+          (while (< v (array-length (& lazy.remat-table.candidates)))
+            (if (= (array-ref lazy.remat-table.candidates v) 1)
+              (let
+                [rr : i64 (compiler-reg-call-region-root parents n v)]
+                (if (and (>= rr 0) (< rr n))
+                  (set! (array-ref root-has-remat rr) 1)
+                  unit))
+              unit)
+            (+= v 1))
+          (let
+            [root-count : i64
+              (compiler-reg-call-region-mark-candidates
+                (compiler-reg-candidate-sort spilled)
+                assignments
+                type-info
+                group-vars
+                (& lazy.kind0-clobbers)
+                (& root-has-remat)
+                n
+                (&mut cand)
+                (&mut order)
+                0)]
+            [cand-count : i64 root-count]
+            ;; Per-var live-after horizon: the var's coalesce ROOT's merged hull
+            ;; end (members have no eff-index entry of their own); unknown ->
+            ;; conservative far end (an unneeded exit store is safe, a missing
+            ;; one is a miscompile).
+            [vend : (__tl_dyn-array i64) (__tl_make-array i64 an)]
+            ;; extend candidacy to coalesce-class MEMBERS of accepted roots:
+            ;; their refs are attributed per-var (see note-set!), so each member
+            ;; needs its own candidacy bit, type gate included.
+            (for [v (iterator.range 0 n)]
+              (when
+                (and
+                  (> root-count 0)
+                  (= (array-ref cand v) 0)
+                  (let
+                    [rr : i64 (compiler-reg-call-region-root parents n v)]
+                    (and (!= rr v) (> (array-ref cand rr) 0)))
+                  (match (compiler-reg-loop-split-type-ok?
+                    type-info
+                    group-vars
+                    v)
+                    [(Some _) true]
+                    [(No) false]))
+                ;; a member inherits its root's GRADE, so a loop-only class
+                ;; stays out of the block walk exactly as its root does
+                (set!
+                  (array-ref cand v)
+                  (array-ref cand (compiler-reg-call-region-root parents n v)))
+                (set! (array-ref order cand-count) v)
+                (+= cand-count 1)))
+            (for [v (iterator.range 0 n)]
+              (let
+                [rr : i64 (compiler-reg-call-region-root parents n v)]
+                (set!
+                  (array-ref vend v)
+                  (if (and
+                    (>= rr 0)
+                    (< rr (array-length ends))
+                    (>= (array-ref ends rr) 0))
+                    (array-ref ends rr)
+                    1073741824))))
+            (if (= cand-count 0)
+              (State assignments (compiler-reg-call-split-empty))
+              (match func
+                [(Function _ _ _ _ blocks _ _)
+                  (let
+                    [depths : (__tl_dyn-array i64)
+                      (compiler-reg-function-loop-depths blocks)]
+                    [buckets : (__tl_dyn-array CompilerRegCallRegionStatSeq)
+                      (__tl_make-array CompilerRegCallRegionStatSeq an)]
+                    [present : (__tl_dyn-array i64)
+                      (compiler-reg-assignment-table-present assignments)]
+                    [items : (__tl_dyn-array CompilerRegLocation)
+                      (compiler-reg-assignment-table-items assignments)]
+                    [base-pool : (__tl_dyn-array i64)
+                      (compiler-reg-call-region-pool target-abi)]
+                    [base-pool-count : i64 (array-length base-pool)]
+                    [pool : (__tl_dyn-array i64)
+                      (compiler-reg-call-region-pool-with-loop-tail
+                        (& base-pool)
+                        target-abi
+                        present
+                        items
+                        n)]
+                    [pool-count : i64 (array-length pool)]
+                    ;; occupants of the pool registers (var id + pool index); a
+                    ;; register PAIR can contribute two entries and every accepted
+                    ;; shadow root appends one, so size 3n bounds it.
+                    [occ-var : (__tl_dyn-array i64)
+                      (__tl_make-array i64 (+ (* 3 an) 1))]
+                    [occ-reg : (__tl_dyn-array i64)
+                      (__tl_make-array i64 (+ (* 3 an) 1))]
+                    ;; scalar / pair-half / accepted-shadow, so the eviction
+                    ;; search can tell a lendable home from one it must not touch
+                    [occ-kind : (__tl_dyn-array i64)
+                      (__tl_make-array i64 (+ (* 3 an) 1))]
+                    [occ-n : i64 0]
+                    ;; one lend per victim per function (the greedy's single-
+                    ;; evictee discipline): the second root wanting the same
+                    ;; parked value refuses rather than nesting two save/reload
+                    ;; protocols over the same register
+                    [evicted : (__tl_dyn-array i64) (__tl_make-array i64 an)]
+                    [evictions : CompilerRegCallEvictSeq
+                      (compiler-reg-call-evict-seq-empty)]
+                    [evict-budget : i64 (compiler-reg-call-region-evict-cap)]
+                    [evict-attempts : i64
+                      (compiler-reg-call-region-evict-attempt-cap)]
+                    [evict-points : (__tl_dyn-array i64)
+                      (__tl_make-array
+                        i64
+                        (+ (compiler-reg-call-region-evict-exit-cap) 1))]
+                    [evict-saves : (__tl_dyn-array i64)
+                      (__tl_make-array
+                        i64
+                        (+ (compiler-reg-call-region-evict-def-cap) 1))]
+                    [shadows : live.CompilerLiveI64Set
+                      (live.compiler-live-set-empty)]
+                    [shadow-regs : (__tl_dyn-array i64)
+                      (__tl_make-array i64 an)]
+                    [regions : CompilerRegCallRegionSeq
+                      (compiler-reg-call-region-seq-empty)]
+                    [budget : i64 (compiler-reg-call-region-function-cap)]
+                    [root-cap : i64 (compiler-reg-call-region-root-cap)]
+                    [picked-lo : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+                    [picked-hi : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+                    [picked-entry : (__tl_dyn-array i64)
+                      (__tl_make-array i64 4)]
+                    [picked-exit : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+                    [ci : i64 0]
+                    (compiler-reg-fill-i64-array
+                      (&mut shadow-regs)
+                      cabi.compiler-reg-id-invalid)
+                    (for [bi (iterator.range 0 an)]
+                      (set!
+                        (array-ref buckets bi)
+                        (compiler-reg-call-region-stat-seq-empty)))
+                    (compiler-reg-call-region-collect!
+                      type-segment-bases
+                      blocks
+                      depths
+                      cand
+                      n
+                      (&mut buckets))
+                    ;; P11b: the same buckets also take the loop-scoped rows,
+                    ;; whose preheader anchor is the only way a once-per-
+                    ;; iteration invariant reload can leave its loop.
+                    (compiler-reg-call-region-loop-rows!
+                      type-segment-bases
+                      blocks
+                      depths
+                      (& cand)
+                      (& order)
+                      cand-count
+                      n
+                      (compiler-reg-global-shared-view buckets))
+                    ;; index the pool-register occupants once
+                    (for [idx (iterator.range 0 n)]
+                      (if (= (array-ref present idx) 1)
+                        (match (owned_view.compiler-owned-element-view
+                          items
+                          idx)
+                          [(Register r)
                             (let
-                              [j : i64 0]
-                              [free : bool true]
-                              (while (and (< j k) free)
-                                (if (compiler-reg-call-region-reg-conflicts?
-                                  occ-var
-                                  occ-reg
-                                  occ-n
-                                  interval-index
-                                  pix
-                                  (array-ref picked-lo j)
-                                  (array-ref picked-hi j))
-                                  (set! free false)
+                              [pi : i64
+                                (compiler-reg-call-region-pool-index-of pool r)]
+                              (when
+                                (>= pi 0)
+                                (set! (array-ref occ-var occ-n) idx)
+                                (set! (array-ref occ-reg occ-n) pi)
+                                (set!
+                                  (array-ref occ-kind occ-n)
+                                  (compiler-reg-call-region-occ-kind-scalar))
+                                (+= occ-n 1)))]
+                          [(RegisterPair r0 r1)
+                            (let
+                              [pi : i64
+                                (compiler-reg-call-region-pool-index-of pool r0)]
+                              (when
+                                (>= pi 0)
+                                (set! (array-ref occ-var occ-n) idx)
+                                (set! (array-ref occ-reg occ-n) pi)
+                                (set!
+                                  (array-ref occ-kind occ-n)
+                                  (compiler-reg-call-region-occ-kind-pair))
+                                (+= occ-n 1)))
+                            (let
+                              [pi : i64
+                                (compiler-reg-call-region-pool-index-of pool r1)]
+                              (when
+                                (>= pi 0)
+                                (set! (array-ref occ-var occ-n) idx)
+                                (set! (array-ref occ-reg occ-n) pi)
+                                (set!
+                                  (array-ref occ-kind occ-n)
+                                  (compiler-reg-call-region-occ-kind-pair))
+                                (+= occ-n 1)))]
+                          [_ unit])
+                        unit))
+                    ;; place candidates in walk order until the budget runs out
+                    (while (and (< ci cand-count) (> budget 0))
+                      (let
+                        [root : i64 (array-ref order ci)]
+                        [rows : CompilerRegCallRegionStatSeq
+                          (owned_view.compiler-owned-element-view buckets root)]
+                        [k : i64 0]
+                        [cap : i64
+                          (if (< budget root-cap)
+                            budget
+                            root-cap)]
+                        [more : bool true]
+                        ;; Does this root's picked set include a loop row? Only
+                        ;; then may the register search reach the callee-saved
+                        ;; tail, so a block-only root's choice is unchanged.
+                        [wants-loop-pool : bool false]
+                        (compiler-reg-fill-i64-array (&mut picked-lo) (- 0 1))
+                        (compiler-reg-fill-i64-array (&mut picked-hi) (- 0 1))
+                        ;; pick up to `cap` best non-overlapping rows by score
+                        (while (and more (< k cap))
+                          (match (compiler-reg-call-region-best-from
+                            (& rows)
+                            (& vend)
+                            (& picked-lo)
+                            (& picked-hi)
+                            k
+                            (- 0 1)
+                            (CompilerRegCallRegionNoStat))
+                            [(CompilerRegCallRegionNoStat) (set! more false)]
+                            [(CompilerRegCallRegionSomeStat stat)
+                              (match stat
+                                [(CompilerRegCallRegionStat
+                                  _
+                                  lo
+                                  hi
+                                  _
+                                  _
+                                  _
+                                  _
+                                  kind)
+                                  (set! (array-ref picked-lo k) lo)
+                                  (set! (array-ref picked-hi k) hi)
+                                  (when
+                                    (=
+                                      kind
+                                      (compiler-reg-call-region-kind-loop))
+                                    (set! wants-loop-pool true))
+                                  (set!
+                                    (array-ref picked-entry k)
+                                    (compiler-reg-call-region-stat-entry stat))
+                                  (set!
+                                    (array-ref picked-exit k)
+                                    (compiler-reg-call-region-stat-exit
+                                      stat
+                                      vend))
+                                  (+= k 1)])]))
+                        (if (> k 0)
+                          ;; first pool register free over ALL picked regions
+                          (let
+                            [pix : i64 0]
+                            [chosen : i64 (- 0 1)]
+                            [search-count : i64
+                              (if wants-loop-pool
+                                pool-count
+                                base-pool-count)]
+                            (while (and (< pix search-count) (< chosen 0))
+                              (let
+                                [j : i64 0]
+                                [free : bool true]
+                                (while (and (< j k) free)
+                                  (if (compiler-reg-call-region-reg-conflicts?
+                                    occ-var
+                                    occ-reg
+                                    occ-n
+                                    interval-index
+                                    pix
+                                    (array-ref picked-lo j)
+                                    (array-ref picked-hi j))
+                                    (set! free false)
+                                    unit)
+                                  (+= j 1))
+                                (if free
+                                  (set! chosen pix)
                                   unit)
-                                (+= j 1))
-                              (if free
-                                (set! chosen pix)
-                                unit)
-                              (+= pix 1)))
-                          ;; FALLBACK. The joint search demands one
-                          ;; register free over every picked range at
-                          ;; once, which a wide outer-loop row makes
-                          ;; nearly impossible -- and its failure would
-                          ;; otherwise discard the tight inner-loop row
-                          ;; behind it, which is the profitable one. So
-                          ;; on failure retry LOOP rows one at a time,
-                          ;; widest first, and take the first that fits.
-                          ;; Block-row outcomes are untouched: this runs
-                          ;; only after `chosen` came back negative, and
-                          ;; only loop rows are offered.
-                          (when
-                            (< chosen 0)
-                            (let
-                              [tries : i64 0]
-                              [tmore : bool true]
-                              [acc-lo : i64 (- 0 1)]
-                              [acc-hi : i64 (- 0 1)]
-                              (compiler-reg-fill-i64-array
-                                (&mut picked-lo)
-                                (- 0 1))
-                              (compiler-reg-fill-i64-array
-                                (&mut picked-hi)
-                                (- 0 1))
-                              (while (and tmore (< tries root-cap) (< chosen 0))
-                                (match (compiler-reg-call-region-best-loop-from
-                                  (& rows)
-                                  (& vend)
-                                  picked-lo
-                                  picked-hi
-                                  tries)
-                                  [(CompilerRegCallRegionNoStat)
-                                    (set! tmore false)]
-                                  [(CompilerRegCallRegionSomeStat stat)
-                                    (match stat
-                                      [(CompilerRegCallRegionStat
+                                (+= pix 1)))
+                            ;; FALLBACK. The joint search demands one
+                            ;; register free over every picked range at
+                            ;; once, which a wide outer-loop row makes
+                            ;; nearly impossible -- and its failure would
+                            ;; otherwise discard the tight inner-loop row
+                            ;; behind it, which is the profitable one. So
+                            ;; on failure retry LOOP rows one at a time,
+                            ;; widest first, and take the first that fits.
+                            ;; Block-row outcomes are untouched: this runs
+                            ;; only after `chosen` came back negative, and
+                            ;; only loop rows are offered.
+                            (when
+                              (< chosen 0)
+                              (let
+                                [tries : i64 0]
+                                [tmore : bool true]
+                                [acc-lo : i64 (- 0 1)]
+                                [acc-hi : i64 (- 0 1)]
+                                (compiler-reg-fill-i64-array
+                                  (&mut picked-lo)
+                                  (- 0 1))
+                                (compiler-reg-fill-i64-array
+                                  (&mut picked-hi)
+                                  (- 0 1))
+                                (while (and
+                                  tmore
+                                  (< tries root-cap)
+                                  (< chosen 0))
+                                  (match (compiler-reg-call-region-best-loop-from
+                                    (& rows)
+                                    (& vend)
+                                    picked-lo
+                                    picked-hi
+                                    tries)
+                                    [(CompilerRegCallRegionNoStat)
+                                      (set! tmore false)]
+                                    [(CompilerRegCallRegionSomeStat stat)
+                                      (match stat
+                                        [(CompilerRegCallRegionStat
+                                            _
+                                            lo
+                                            hi
+                                            _
+                                            _
+                                            _
+                                            _
+                                            _)
+                                          (let
+                                            [pix : i64 0]
+                                            (while (and
+                                              (< pix pool-count)
+                                              (< chosen 0))
+                                              (unless
+                                                (compiler-reg-call-region-reg-conflicts?
+                                                  occ-var
+                                                  occ-reg
+                                                  occ-n
+                                                  interval-index
+                                                  pix
+                                                  lo
+                                                  hi)
+                                                (set! chosen pix))
+                                              (+= pix 1))
+                                            (when
+                                              (>= chosen 0)
+                                              (set! acc-lo lo)
+                                              (set! acc-hi hi))
+                                            (set!
+                                              (array-ref picked-lo tries)
+                                              lo)
+                                            (set!
+                                              (array-ref picked-hi tries)
+                                              hi)
+                                            (+= tries 1))])]))
+                                (when
+                                  (>= chosen 0)
+                                  (set! (array-ref picked-lo 0) acc-lo)
+                                  (set! (array-ref picked-hi 0) acc-hi)
+                                  (set! (array-ref picked-entry 0) 1)
+                                  (set! (array-ref picked-exit 0) 0)
+                                  (set! k 1))))
+                            ;; LAST RESORT: EVICTION. Every pool register is
+                            ;; occupied over the region -- the state the
+                            ;; flagship is permanently in. Retry the loop
+                            ;; rows, best score first, asking whether some
+                            ;; occupant is merely PARKED across the region
+                            ;; and can lend its register for the region's
+                            ;; extent. Nothing here runs unless the two
+                            ;; free-register searches above both failed, so
+                            ;; no already-homed root changes register.
+                            (when
+                              (and
+                                (< chosen 0)
+                                (> evict-budget 0)
+                                (> evict-attempts 0))
+                              (let
+                                [tries : i64 0]
+                                [tmore : bool true]
+                                [acc-lo : i64 (- 0 1)]
+                                [acc-hi : i64 (- 0 1)]
+                                [acc-victim : i64 (- 0 1)]
+                                [acc-exits : i64 0]
+                                [acc-saves : i64 0]
+                                (compiler-reg-fill-i64-array
+                                  (&mut picked-lo)
+                                  (- 0 1))
+                                (compiler-reg-fill-i64-array
+                                  (&mut picked-hi)
+                                  (- 0 1))
+                                (while (and
+                                  tmore
+                                  (< tries root-cap)
+                                  (< chosen 0)
+                                  (> evict-attempts 0))
+                                  (match (compiler-reg-call-region-best-loop-from
+                                    (& rows)
+                                    (& vend)
+                                    picked-lo
+                                    picked-hi
+                                    tries)
+                                    [(CompilerRegCallRegionNoStat)
+                                      (set! tmore false)]
+                                    [(CompilerRegCallRegionSomeStat stat)
+                                      (match stat
+                                        [(CompilerRegCallRegionStat
                                           _
                                           lo
                                           hi
-                                          _
+                                          uses
                                           _
                                           _
                                           _
                                           _)
-                                        (let
-                                          [pix : i64 0]
-                                          (while (and
-                                            (< pix pool-count)
-                                            (< chosen 0))
-                                            (unless
-                                              (compiler-reg-call-region-reg-conflicts?
-                                                occ-var
-                                                occ-reg
-                                                occ-n
-                                                interval-index
-                                                pix
-                                                lo
-                                                hi)
-                                              (set! chosen pix))
-                                            (+= pix 1))
-                                          (when
-                                            (>= chosen 0)
-                                            (set! acc-lo lo)
-                                            (set! acc-hi hi))
+                                          (-= evict-attempts 1)
+                                          (match (compiler-reg-call-region-evict-try
+                                            blocks
+                                            depths
+                                            weights
+                                            interval-index
+                                            parents
+                                            assignments
+                                            pool
+                                            pool-count
+                                            occ-var
+                                            occ-reg
+                                            occ-kind
+                                            occ-n
+                                            evicted
+                                            root
+                                            uses
+                                            lo
+                                            hi
+                                            n
+                                            (&mut evict-points)
+                                            (&mut evict-saves))
+                                            [(CompilerRegCallEvictNoPick) unit]
+                                            [(CompilerRegCallEvictSomePick
+                                              pix
+                                              victim
+                                              exits
+                                              save)
+                                              (set! chosen pix)
+                                              (set! acc-lo lo)
+                                              (set! acc-hi hi)
+                                              (set! acc-victim victim)
+                                              (set! acc-exits exits)
+                                              (set! acc-saves save)])
                                           (set! (array-ref picked-lo tries) lo)
                                           (set! (array-ref picked-hi tries) hi)
-                                          (+= tries 1))])]))
-                              (when
-                                (>= chosen 0)
-                                (set! (array-ref picked-lo 0) acc-lo)
-                                (set! (array-ref picked-hi 0) acc-hi)
-                                (set! (array-ref picked-entry 0) 1)
-                                (set! (array-ref picked-exit 0) 0)
-                                (set! k 1))))
-                          ;; LAST RESORT: EVICTION. Every pool register is
-                          ;; occupied over the region -- the state the
-                          ;; flagship is permanently in. Retry the loop
-                          ;; rows, best score first, asking whether some
-                          ;; occupant is merely PARKED across the region
-                          ;; and can lend its register for the region's
-                          ;; extent. Nothing here runs unless the two
-                          ;; free-register searches above both failed, so
-                          ;; no already-homed root changes register.
-                          (when
-                            (and
-                              (< chosen 0)
-                              (> evict-budget 0)
-                              (> evict-attempts 0))
-                            (let
-                              [tries : i64 0]
-                              [tmore : bool true]
-                              [acc-lo : i64 (- 0 1)]
-                              [acc-hi : i64 (- 0 1)]
-                              [acc-victim : i64 (- 0 1)]
-                              [acc-exits : i64 0]
-                              [acc-saves : i64 0]
-                              (compiler-reg-fill-i64-array
-                                (&mut picked-lo)
-                                (- 0 1))
-                              (compiler-reg-fill-i64-array
-                                (&mut picked-hi)
-                                (- 0 1))
-                              (while (and
-                                tmore
-                                (< tries root-cap)
-                                (< chosen 0)
-                                (> evict-attempts 0))
-                                (match (compiler-reg-call-region-best-loop-from
-                                  (& rows)
-                                  (& vend)
-                                  picked-lo
-                                  picked-hi
-                                  tries)
-                                  [(CompilerRegCallRegionNoStat)
-                                    (set! tmore false)]
-                                  [(CompilerRegCallRegionSomeStat stat)
-                                    (match stat
-                                      [(CompilerRegCallRegionStat
-                                        _
-                                        lo
-                                        hi
-                                        uses
-                                        _
-                                        _
-                                        _
-                                        _)
-                                        (-= evict-attempts 1)
-                                        (match (compiler-reg-call-region-evict-try
-                                          (& blocks)
-                                          depths
-                                          weights
-                                          interval-index
-                                          parents
-                                          assignments
-                                          pool
-                                          pool-count
-                                          occ-var
-                                          occ-reg
-                                          occ-kind
-                                          occ-n
-                                          evicted
-                                          root
-                                          uses
-                                          lo
-                                          hi
-                                          n
-                                          (&mut evict-points)
-                                          (&mut evict-saves))
-                                          [(CompilerRegCallEvictNoPick) unit]
-                                          [(CompilerRegCallEvictSomePick
-                                            pix
-                                            victim
-                                            exits
-                                            save)
-                                            (set! chosen pix)
-                                            (set! acc-lo lo)
-                                            (set! acc-hi hi)
-                                            (set! acc-victim victim)
-                                            (set! acc-exits exits)
-                                            (set! acc-saves save)])
-                                        (set! (array-ref picked-lo tries) lo)
-                                        (set! (array-ref picked-hi tries) hi)
-                                        (+= tries 1)])]))
-                              (when
-                                (>= chosen 0)
-                                (set! (array-ref picked-lo 0) acc-lo)
-                                (set! (array-ref picked-hi 0) acc-hi)
-                                (set! (array-ref picked-entry 0) 1)
-                                (set! (array-ref picked-exit 0) 0)
-                                (set! k 1)
-                                (set! (array-ref evicted acc-victim) 1)
-                                (-= evict-budget 1)
-                                ;; No live exit means the victim does
-                                ;; not outlive the region at all: the
-                                ;; register was free in fact and only
-                                ;; the conservative hull overlap hid
-                                ;; it, so there is nothing to preserve
-                                ;; and no save is emitted either.
+                                          (+= tries 1)])]))
                                 (when
-                                  (> acc-exits 0)
-                                  (for [i (iterator.range 0 acc-saves)]
+                                  (>= chosen 0)
+                                  (set! (array-ref picked-lo 0) acc-lo)
+                                  (set! (array-ref picked-hi 0) acc-hi)
+                                  (set! (array-ref picked-entry 0) 1)
+                                  (set! (array-ref picked-exit 0) 0)
+                                  (set! k 1)
+                                  (set! (array-ref evicted acc-victim) 1)
+                                  (-= evict-budget 1)
+                                  ;; No live exit means the victim does
+                                  ;; not outlive the region at all: the
+                                  ;; register was free in fact and only
+                                  ;; the conservative hull overlap hid
+                                  ;; it, so there is nothing to preserve
+                                  ;; and no save is emitted either.
+                                  (when
+                                    (> acc-exits 0)
+                                    (for [i (iterator.range 0 acc-saves)]
+                                      (set!
+                                        evictions
+                                        (compiler-reg-call-evict-seq-push
+                                          evictions
+                                          (CompilerRegCallEvict
+                                            acc-victim
+                                            (array-ref evict-saves i)
+                                            (compiler-reg-call-evict-kind-save))))))
+                                  (for [i (iterator.range 0 acc-exits)]
                                     (set!
                                       evictions
                                       (compiler-reg-call-evict-seq-push
                                         evictions
                                         (CompilerRegCallEvict
                                           acc-victim
-                                          (array-ref evict-saves i)
-                                          (compiler-reg-call-evict-kind-save))))))
-                                (for [i (iterator.range 0 acc-exits)]
-                                  (set!
-                                    evictions
-                                    (compiler-reg-call-evict-seq-push
-                                      evictions
-                                      (CompilerRegCallEvict
-                                        acc-victim
-                                        (array-ref evict-points i)
-                                        (compiler-reg-call-evict-kind-restore)))))
-                                unit)))
-                          (if (>= chosen 0)
-                            (begin
-                              (set!
-                                shadows
-                                (live.compiler-live-set-insert shadows root))
-                              (set!
-                                (array-ref shadow-regs root)
-                                (array-ref pool chosen))
-                              (for [j (iterator.range 0 k)]
+                                          (array-ref evict-points i)
+                                          (compiler-reg-call-evict-kind-restore)))))
+                                  unit)))
+                            (if (>= chosen 0)
+                              (begin
                                 (set!
-                                  regions
-                                  (compiler-reg-call-region-seq-push
+                                  shadows
+                                  (live.compiler-live-set-insert shadows root))
+                                (set!
+                                  (array-ref shadow-regs root)
+                                  (array-ref pool chosen))
+                                (for [j (iterator.range 0 k)]
+                                  (set!
                                     regions
-                                    (CompilerRegCallRegion
-                                      root
-                                      (array-ref picked-lo j)
-                                      (array-ref picked-hi j)
-                                      (array-ref picked-entry j)
-                                      (array-ref picked-exit j)))))
-                              ;; occupancy is recorded on the coalesce
-                              ;; ROOT: members carry no eff-index
-                              ;; segments of their own, and the root's
-                              ;; merged segments conservatively cover
-                              ;; every sibling.
-                              (set!
-                                (array-ref occ-var occ-n)
-                                (compiler-reg-call-region-root parents n root))
-                              (set! (array-ref occ-reg occ-n) chosen)
-                              (set!
-                                (array-ref occ-kind occ-n)
-                                (compiler-reg-call-region-occ-kind-shadow))
-                              (+= occ-n 1)
-                              (-= budget k))
-                            unit))
-                        unit)
-                      (+= ci 1)))
-                  (State
-                    assignments
-                    (CompilerRegCallSplit shadows shadow-regs regions evictions)))])))))))
+                                    (compiler-reg-call-region-seq-push
+                                      regions
+                                      (CompilerRegCallRegion
+                                        root
+                                        (array-ref picked-lo j)
+                                        (array-ref picked-hi j)
+                                        (array-ref picked-entry j)
+                                        (array-ref picked-exit j)))))
+                                ;; occupancy is recorded on the coalesce
+                                ;; ROOT: members carry no eff-index
+                                ;; segments of their own, and the root's
+                                ;; merged segments conservatively cover
+                                ;; every sibling.
+                                (set!
+                                  (array-ref occ-var occ-n)
+                                  (compiler-reg-call-region-root parents n root))
+                                (set! (array-ref occ-reg occ-n) chosen)
+                                (set!
+                                  (array-ref occ-kind occ-n)
+                                  (compiler-reg-call-region-occ-kind-shadow))
+                                (+= occ-n 1)
+                                (-= budget k))
+                              unit))
+                          unit)
+                        (+= ci 1)))
+                    (State
+                      assignments
+                      (CompilerRegCallSplit
+                        shadows
+                        shadow-regs
+                        regions
+                        evictions)))]))))))))
 
 ;; Mark every var that is a member of `member-set` AND whose live interval
 ;; spans a call point as ineligible. Used by the SIMD planner to keep
@@ -26084,17 +26627,17 @@
 
 (define (compiler-reg-coalesce-root-set-from-vars
   [coalesce : (& coalesce CompilerRegCoalesceMap)]
-  [source : live.CompilerLiveI64Set]) : live.CompilerLiveI64Set
+  [source : (& source live.CompilerLiveI64Set)]) : live.CompilerLiveI64Set
   (let
     [parents : (__tl_dyn-array i64) coalesce.parents]
     [n : i64 (array-length parents)]
-    [wc : i64 (live.compiler-live-set-word-count (& source))]
+    [wc : i64 (live.compiler-live-set-word-count source)]
     (if (or (= n 0) (= wc 0))
-      source
+      (live.clone-compiler-live-i64-set source)
       (let
         [cap-words : i64 (live.compiler-live-var-word-count n)]
         [builder : CompilerRegBitBuilder (compiler-reg-bit-builder-new)]
-        [data : (MutPtr i64) (live.compiler-live-set-word-data (& source))]
+        [data : (MutPtr i64) (live.compiler-live-set-word-data source)]
         (for [w (iterator.range 0 wc)]
           (let
             [bits : i64 (live.compiler-live-set-word-at-data data w)]
@@ -30823,7 +31366,103 @@
             1))))
     out))
 
-(define (compiler-reg-assign-group-pairs
+(defstruct CompilerRegGroupPairStatic
+  (ready? bool)
+  (vars i64)
+  (param-vars live.CompilerLiveI64Set)
+  (excluded live.CompilerLiveI64Set)
+  (caller-unsafe live.CompilerLiveI64Set)
+  (def-counts (__tl_dyn-array i64))
+  (poisoned (__tl_dyn-array bool))
+  (heads (__tl_dyn-array i64))
+  (next (__tl_dyn-array i64)))
+
+(define (compiler-reg-group-pair-static-empty) : CompilerRegGroupPairStatic
+  (CompilerRegGroupPairStatic
+    false
+    0
+    (live.compiler-live-set-empty)
+    (live.compiler-live-set-empty)
+    (live.compiler-live-set-empty)
+    (__tl_make-array i64 0)
+    (__tl_make-array bool 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)))
+
+(define (compiler-reg-group-pair-static-build
+  [type-segment-bases : i64]
+  [func : (& ir.CompilerIrFunction)]
+  [type-info : CompilerRegVarTypes]
+  [group-vars : (& live.CompilerLiveI64Set)]
+  [starts : (& (__tl_dyn-array i64))]) : CompilerRegGroupPairStatic
+  (if (= (live.compiler-live-set-word-count group-vars) 0)
+    (compiler-reg-group-pair-static-empty)
+    (match func
+      [(Function _ params _ _ blocks _ _)
+        (let
+          [vars : i64 (array-length starts)]
+          [param-vars : live.CompilerLiveI64Set
+            (compiler-reg-ineligible-params
+              params
+              (& (live.compiler-live-set-empty)))]
+          [addr-groups : live.CompilerLiveI64Set
+            (compiler-reg-addressable-group-vars group-vars blocks)]
+          [const-pack-vars : live.CompilerLiveI64Set
+            (compiler-reg-const-pack-vars
+              type-segment-bases
+              params
+              blocks
+              type-info
+              group-vars
+              (& addr-groups)
+              vars)]
+          [excluded : live.CompilerLiveI64Set
+            (live.compiler-live-set-union
+              const-pack-vars
+              (compiler-reg-group-pair-excluded-blocks
+                (compiler-reg-ineligible-memory
+                  blocks
+                  (live.compiler-live-set-empty))
+                blocks
+                group-vars))]
+          [caller-unsafe : live.CompilerLiveI64Set
+            (compiler-reg-group-pair-caller-unsafe-blocks
+              (live.compiler-live-set-empty)
+              blocks)]
+          [def-counts : (__tl_dyn-array i64)
+            (compiler-reg-function-def-counts func)]
+          [parents : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+          [poisoned : (__tl_dyn-array bool) (__tl_make-array bool vars)]
+          [heads : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+          [next : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+          (for [v (iterator.range 0 vars)]
+            (set! (array-ref parents v) v)
+            (set! (array-ref poisoned v) false))
+          (compiler-reg-group-pair-mov-edges-blocks
+            blocks
+            group-vars
+            (& excluded)
+            starts
+            (& def-counts)
+            (&mut parents)
+            (&mut poisoned))
+          (compiler-reg-group-pair-link-members!
+            group-vars
+            (&mut parents)
+            (&mut heads)
+            (&mut next))
+          (CompilerRegGroupPairStatic
+            true
+            vars
+            param-vars
+            excluded
+            caller-unsafe
+            def-counts
+            poisoned
+            heads
+            next))])))
+
+(define (compiler-reg-assign-group-pairs-with-static
   [type-segment-bases : i64]
   [target-abi : cabi.CompilerRegTargetAbi]
   [func : (& ir.CompilerIrFunction)]
@@ -30836,188 +31475,139 @@
   [call-clobbers : (& CompilerRegCallClobbers)]
   [split : (& CompilerRegCallSplit)]
   [coalesce-parents : (& coalesce-parents (__tl_dyn-array i64))]
-  [moves : (& moves CompilerRegMoveSeq)]) : CompilerRegAssignmentTable
+  [moves : (& moves CompilerRegMoveSeq)]
+  [static-info : (& CompilerRegGroupPairStatic)]) : CompilerRegAssignmentTable
   ;; A function with NO group values can never place a pair: every component
   ;; below is gated on `compiler-reg-group-pair-member-ok?`, whose first
   ;; conjunct is `group-vars` membership, so no component is entered and the
   ;; incoming table is returned untouched.
-  (if (= (live.compiler-live-set-word-count group-vars) 0)
+  (if (or
+    (= (live.compiler-live-set-word-count group-vars) 0)
+    (not static-info.ready?))
     assignments
     (match func
-      [(Function _ params _ _ blocks _ _)
+      [(Function _ _ _ _ blocks _ _)
         (let
           [starts (& interval-index.starts)]
           [vars : i64 (array-length starts)]
-          [param-vars : live.CompilerLiveI64Set
-            (compiler-reg-ineligible-params
-              (& params)
-              (& (live.compiler-live-set-empty)))]
-          [addr-groups : live.CompilerLiveI64Set
-            (compiler-reg-addressable-group-vars group-vars (& blocks))]
-          [const-pack-vars : live.CompilerLiveI64Set
-            (compiler-reg-const-pack-vars
-              type-segment-bases
-              (& params)
-              (& blocks)
-              type-info
-              group-vars
-              (& addr-groups)
-              vars)]
-          [excluded : live.CompilerLiveI64Set
-            (live.compiler-live-set-union
-              const-pack-vars
-              (compiler-reg-group-pair-excluded-blocks
-                (compiler-reg-ineligible-memory
-                  (& blocks)
-                  (live.compiler-live-set-empty))
-                (& blocks)
-                group-vars))]
-          [caller-unsafe : live.CompilerLiveI64Set
-            (compiler-reg-group-pair-caller-unsafe-blocks
-              (live.compiler-live-set-empty)
-              (& blocks))]
-          [def-counts : (__tl_dyn-array i64)
-            (compiler-reg-function-def-counts func)]
-          [parents : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-          [poisoned : (__tl_dyn-array bool) (__tl_make-array bool vars)]
+          [static-vars : i64 static-info.vars]
           [members : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-          (for [v (iterator.range 0 vars)]
-            (set! (array-ref parents v) v)
-            (set! (array-ref poisoned v) false))
-          (compiler-reg-group-pair-mov-edges-blocks
-            (& blocks)
-            group-vars
-            excluded
-            starts
-            (& def-counts)
-            (&mut parents)
-            (&mut poisoned))
-          (let
-            [heads : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-            [next : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-            [index : CompilerRegGroupPairIndex
-              (compiler-reg-group-pair-index
-                interval-index
-                group-vars
-                assignments)]
-            [conflicts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-            [component : (__tl_dyn-array bool) (__tl_make-array bool vars)]
-            [one : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-            ;; Built on the first pair placed: most functions place none.
-            [rehome-ready : bool false]
-            [pack-words : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-            [class-sizes : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-            [copy-shared : (__tl_dyn-array bool) (__tl_make-array bool 0)]
-            (compiler-reg-group-pair-link-members!
+          [index : CompilerRegGroupPairIndex
+            (compiler-reg-group-pair-index
+              interval-index
               group-vars
-              (&mut parents)
-              (&mut heads)
-              (&mut next))
-            (for [v (iterator.range 0 vars)]
-              (if (and
-                (>= (array-ref heads v) 0)
-                (compiler-reg-group-pair-member-ok?
+              assignments)]
+          [conflicts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+          [component : (__tl_dyn-array bool) (__tl_make-array bool vars)]
+          [one : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+          ;; Built on the first pair placed: most functions place none.
+          [rehome-ready : bool false]
+          [pack-words : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+          [class-sizes : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+          [copy-shared : (__tl_dyn-array bool) (__tl_make-array bool 0)]
+          (for [v (iterator.range 0 static-vars)]
+            (if (and
+              (>= (array-ref static-info.heads v) 0)
+              (compiler-reg-group-pair-member-ok?
+                type-segment-bases
+                v
+                type-info
+                group-vars
+                (& static-info.excluded)
+                starts
+                (& static-info.poisoned)
+                assignments))
+              (begin
+                (compiler-reg-assign-group-pair-component
                   type-segment-bases
-                  v
+                  target-abi
+                  (array-ref static-info.heads v)
                   type-info
                   group-vars
-                  excluded
+                  (& static-info.param-vars)
+                  (& static-info.excluded)
+                  (& static-info.caller-unsafe)
                   starts
-                  poisoned
-                  assignments))
-                (begin
-                  (compiler-reg-assign-group-pair-component
-                    type-segment-bases
-                    target-abi
-                    (array-ref heads v)
-                    type-info
-                    group-vars
-                    (& param-vars)
-                    excluded
-                    caller-unsafe
-                    starts
-                    poisoned
-                    (& next)
-                    (&mut members)
-                    (& index)
-                    (&mut conflicts)
-                    interval-index
-                    assignments
-                    weights
-                    call-points
-                    split)
-                  (let
-                    [w : i64 (array-ref heads v)]
-                    (while (>= w 0)
-                      (set! (array-ref component w) true)
-                      (set! w (array-ref next w)))
-                    (set! w (array-ref heads v))
-                    (while (>= w 0)
-                      (match (compiler-reg-assignment-table-lookup
-                        assignments
-                        w)
-                        [(Some location)
-                          (match location
-                            [(RegisterPair r0 r1)
-                              ;; A redefined pack destination (O0/O1 IR movs
-                              ;; into group vars) can hold another value in
-                              ;; the pair while the word is still live.
-                              (when
-                                (and
-                                  (= (array-ref def-counts w) 1)
-                                  (not rehome-ready))
-                                (set!
-                                  pack-words
-                                  (compiler-reg-group-pair-pack-words
-                                    (& blocks)
-                                    group-vars
-                                    vars))
-                                (set!
-                                  class-sizes
-                                  (compiler-reg-coalesce-class-sizes
-                                    coalesce-parents
-                                    vars))
-                                (set!
-                                  copy-shared
-                                  (compiler-reg-copy-endpoints-sharing-register
-                                    moves
-                                    (& blocks)
-                                    assignments
-                                    vars))
-                                (set! rehome-ready true))
-                              (for [k
-                                (iterator.range
-                                  0
-                                  (if (= (array-ref def-counts w) 1)
-                                    2
-                                    0))]
-                                (compiler-reg-group-pair-pack-word-rehome!
-                                  assignments
-                                  (& index)
-                                  interval-index
-                                  call-points
-                                  call-clobbers
-                                  split
-                                  (& param-vars)
+                  (& static-info.poisoned)
+                  (& static-info.next)
+                  (&mut members)
+                  (& index)
+                  (&mut conflicts)
+                  interval-index
+                  assignments
+                  weights
+                  call-points
+                  split)
+                (let
+                  [w : i64 (array-ref static-info.heads v)]
+                  (while (>= w 0)
+                    (set! (array-ref component w) true)
+                    (set! w (array-ref static-info.next w)))
+                  (set! w (array-ref static-info.heads v))
+                  (while (>= w 0)
+                    (match (compiler-reg-assignment-table-lookup assignments w)
+                      [(Some location)
+                        (match location
+                          [(RegisterPair r0 r1)
+                            ;; A redefined pack destination (O0/O1 IR movs
+                            ;; into group vars) can hold another value in
+                            ;; the pair while the word is still live.
+                            (when
+                              (and
+                                (= (array-ref static-info.def-counts w) 1)
+                                (not rehome-ready))
+                              (set!
+                                pack-words
+                                (compiler-reg-group-pair-pack-words
+                                  blocks
                                   group-vars
-                                  (& def-counts)
-                                  (& class-sizes)
-                                  (& copy-shared)
-                                  (& component)
-                                  (&mut one)
-                                  (&mut conflicts)
-                                  (array-ref pack-words (+ (* 2 w) k))
-                                  (if (= k 0)
-                                    r0
-                                    r1)))]
-                            [_ unit])]
-                        [(No) unit])
-                      (set! w (array-ref next w)))
-                    (set! w (array-ref heads v))
-                    (while (>= w 0)
-                      (set! (array-ref component w) false)
-                      (set! w (array-ref next w)))))
-                unit)))
+                                  vars))
+                              (set!
+                                class-sizes
+                                (compiler-reg-coalesce-class-sizes
+                                  coalesce-parents
+                                  vars))
+                              (set!
+                                copy-shared
+                                (compiler-reg-copy-endpoints-sharing-register
+                                  moves
+                                  blocks
+                                  assignments
+                                  vars))
+                              (set! rehome-ready true))
+                            (for [k
+                              (iterator.range
+                                0
+                                (if (= (array-ref static-info.def-counts w) 1)
+                                  2
+                                  0))]
+                              (compiler-reg-group-pair-pack-word-rehome!
+                                assignments
+                                (& index)
+                                interval-index
+                                call-points
+                                call-clobbers
+                                split
+                                (& static-info.param-vars)
+                                group-vars
+                                (& static-info.def-counts)
+                                (& class-sizes)
+                                (& copy-shared)
+                                (& component)
+                                (&mut one)
+                                (&mut conflicts)
+                                (array-ref pack-words (+ (* 2 w) k))
+                                (if (= k 0)
+                                  r0
+                                  r1)))]
+                          [_ unit])]
+                      [(No) unit])
+                    (set! w (array-ref static-info.next w)))
+                  (set! w (array-ref static-info.heads v))
+                  (while (>= w 0)
+                    (set! (array-ref component w) false)
+                    (set! w (array-ref static-info.next w)))))
+              unit))
           assignments)])))
 
 (define (compiler-reg-group-pair-used-reg-mask
@@ -32079,101 +32669,126 @@
         (return true)))
     false))
 
-(define (compiler-reg-plan-from
-  [type-segment-bases : i64]
-  [func : (& ir.CompilerIrFunction)]
-  [liveness-handle : (& CompilerRegLivenessHandle)]
-  [type-info : CompilerRegVarTypes]
-  [intervals : CompilerRegIntervalSeq]
-  [interval-index : (& CompilerRegIntervalIndex)]
-  [assignment-table : CompilerRegAssignmentTable]
-  [ineligible : live.CompilerLiveI64Set]
-  [blocked : (& live.CompilerLiveI64Set)]
-  [allow-call-save-split : bool]
-  [mask-vars-use-vector-registers : bool]
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [ignore-single-cold-call? : bool]
-  [forced-spill-from : i64]
-  [split-from : i64]
-  [scan : CompilerRegPlanScan]) : CompilerRegPlan
-  (let
-    [empty-guard : CompilerRegCoalesceCrossingGuard
-      (compiler-reg-coalesce-crossing-guard-empty)]
-    (compiler-reg-plan-from-with-guard
-      type-segment-bases
-      func
-      liveness-handle
-      type-info
-      intervals
-      interval-index
-      assignment-table
-      ineligible
-      blocked
-      allow-call-save-split
-      mask-vars-use-vector-registers
-      target-abi
-      ignore-single-cold-call?
-      forced-spill-from
-      split-from
-      scan
-      (&mut empty-guard)
-      true)))
+(defstruct CompilerRegCallHoleEarlyReject
+  (enabled? bool)
+  (selected (__tl_dyn-array i64))
+  (selected-count i64)
+  (csr (__tl_dyn-array bool)))
 
-(define (compiler-reg-plan-from-with-guard
-  [type-segment-bases : i64]
-  [func : (& ir.CompilerIrFunction)]
-  [liveness-handle : (& CompilerRegLivenessHandle)]
-  [type-info : CompilerRegVarTypes]
-  [intervals : CompilerRegIntervalSeq]
-  [interval-index : (& CompilerRegIntervalIndex)]
-  [assignment-table : CompilerRegAssignmentTable]
-  [ineligible : live.CompilerLiveI64Set]
-  [blocked : (& live.CompilerLiveI64Set)]
-  [allow-call-save-split : bool]
-  [mask-vars-use-vector-registers : bool]
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [ignore-single-cold-call? : bool]
-  [forced-spill-from : i64]
-  [split-from : i64]
-  [scan : CompilerRegPlanScan]
-  [crossing-guard : (&mut crossing-guard CompilerRegCoalesceCrossingGuard)]
-  [allow-crossing-retry? : bool]) : CompilerRegPlan
+(define (compiler-reg-call-hole-early-reject-none) : CompilerRegCallHoleEarlyReject
+  (CompilerRegCallHoleEarlyReject
+    false
+    (__tl_make-array i64 0)
+    0
+    (__tl_make-array bool 0)))
+
+(define (compiler-reg-interval-index-empty) : CompilerRegIntervalIndex
+  (CompilerRegIntervalIndex
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array CompilerRegIntervalSeq 0)))
+
+;; True only when `compiler-reg-assign-group-pairs-with-static` cannot change
+;; the drop-unimproved verdict of any `selected` var: at least one `selected`
+;; var is spilled (unassigned) AND no `selected` var is CSR-flagged (since
+;; `compiler-reg-group-pair-pack-word-rehome!` can rehome a single-def
+;; register-homed CSR-flagged var to/from caller-saved `r8`/`r9`).
+(define (compiler-reg-call-hole-early-reject-safe?
+  [assignments : CompilerRegAssignmentTable]
+  [csr : (& csr (__tl_dyn-array bool))]
+  [selected : (& selected (__tl_dyn-array i64))]
+  [selected-count : i64]) : bool
   (let
-    ;; RG-1: one reason slot per var of THIS function. A no-op (and no
-    ;; allocation) whenever the tracer is off.
-    [_trace-reset : unit
-      (compiler-reg-trace-reasons-reset!
-        (match func
-          [(Function _ _ _ fn-vars _ _ _) fn-vars]))]
-    [storage-identity-vars : live.CompilerLiveI64Set
-      (if (>= forced-spill-from 0)
-        (match func
-          [(Function _ _ _ fn-vars _ _ _)
-            (compiler-reg-live-set-insert-range
-              scan.storage-identity
-              forced-spill-from
-              (compiler-reg-forced-spill-end split-from fn-vars))])
-        scan.storage-identity)]
-    [clobber-points : live.CompilerLiveI64Set scan.clobber-points]
-    [call-clobbers : CompilerRegCallClobbers scan.call-clobbers]
-    [div-points : live.CompilerLiveI64Set scan.div-points]
-    [shift-points : live.CompilerLiveI64Set scan.shift-points]
-    [xmm-call-points : live.CompilerLiveI64Set scan.xmm-call-points]
-    [destructive-fixed-points : live.CompilerLiveI64Set
-      (live.compiler-live-set-union
-        (compiler-reg-global-shared-view div-points)
-        (compiler-reg-global-shared-view shift-points))]
+    [any-spilled? : bool false]
+    (for [index (iterator.range 0 selected-count)]
+      (let
+        [var : i64 (array-ref selected index)]
+        (when (array-ref csr var) (return false))
+        (unless
+          (compiler-reg-call-hole-register-homed? assignments var)
+          (set! any-spilled? true))))
+    any-spilled?))
+
+(defstruct CompilerRegPlanLazyCache
+  (cells-clean-ready? bool)
+  (cells-clean bool)
+  (group-pair-ready? bool)
+  (group-pair-static CompilerRegGroupPairStatic)
+  (kind0-ready? bool)
+  (kind0-clobbers live.CompilerLiveI64Set)
+  (remat-ready? bool)
+  (remat-table CompilerRegRematTable))
+
+(define (compiler-reg-plan-lazy-cache-empty) : CompilerRegPlanLazyCache
+  (CompilerRegPlanLazyCache
+    false
+    false
+    false
+    (compiler-reg-group-pair-static-empty)
+    false
+    (live.compiler-live-set-empty)
+    false
+    (CompilerRegRematTable (__tl_make-array i64 0))))
+
+(defstruct CompilerRegPlanPrepared
+  (storage-identity-vars live.CompilerLiveI64Set)
+  (clobber-points live.CompilerLiveI64Set)
+  (call-clobbers CompilerRegCallClobbers)
+  (div-points live.CompilerLiveI64Set)
+  (shift-points live.CompilerLiveI64Set)
+  (xmm-call-points live.CompilerLiveI64Set)
+  (destructive-fixed-points live.CompilerLiveI64Set)
+  (alu-prefer-rhs (__tl_dyn-array i64))
+  (moves CompilerRegMoveSeq)
+  (moves-empty? bool)
+  (group-vars live.CompilerLiveI64Set)
+  (vector-vars live.CompilerLiveI64Set)
+  (mask-vars live.CompilerLiveI64Set)
+  (vector-mask-empty? bool)
+  (vector-and-mask-vars live.CompilerLiveI64Set)
+  (non-coalesce-vars live.CompilerLiveI64Set)
+  (sv-parents (__tl_dyn-array i64))
+  (has-phi? bool)
+  (ep-phi-touched (__tl_dyn-array i64))
+  (ep-any-touched? bool)
+  (ep-coalesce-segs (__tl_dyn-array CompilerRegIntervalSeq))
+  (ep-alloc-segs (__tl_dyn-array CompilerRegIntervalSeq))
+  (cons-index-valid? bool)
+  (cons-index CompilerRegIntervalIndex)
+  (coalesce-index CompilerRegIntervalIndex)
+  (alloc-index CompilerRegIntervalIndex)
+  (has-float-var? bool)
+  (spill-raw CompilerRegSpillWeightsRaw)
+  (param-vars live.CompilerLiveI64Set)
+  (scan-storage-identity live.CompilerLiveI64Set)
+  (scan-group-seed live.CompilerLiveI64Set)
+  (scan-has-vector-mask? bool)
+  (scan-has-binop? bool))
+
+(defstruct CompilerRegPlanMoves
+  (alu-prefer-rhs (__tl_dyn-array i64))
+  (moves CompilerRegMoveSeq)
+  (moves-empty? bool))
+
+(define (compiler-reg-plan-build-moves
+  [func : (& ir.CompilerIrFunction)]
+  [interval-index : (& CompilerRegIntervalIndex)]
+  [clobber-points : (& live.CompilerLiveI64Set)]
+  [destructive-fixed-points : (& live.CompilerLiveI64Set)]
+  [storage-identity-vars : (& live.CompilerLiveI64Set)]
+  [scan-has-binop? : bool]) : CompilerRegPlanMoves
+  (let
     [destructive-clobber-points : live.CompilerLiveI64Set
       (live.compiler-live-set-union
-        (compiler-reg-global-shared-view clobber-points)
-        (compiler-reg-global-shared-view destructive-fixed-points))]
+        (live.clone-compiler-live-i64-set clobber-points)
+        (live.clone-compiler-live-i64-set destructive-fixed-points))]
     [destructive-eligible : (__tl_dyn-array i64)
       (compiler-reg-same-value-eligible-vars-excluding
         interval-index
-        destructive-clobber-points
+        (& destructive-clobber-points)
         storage-identity-vars)]
     [alu-prefer-rhs : (__tl_dyn-array i64)
-      (if scan.has-binop?
+      (if scan-has-binop?
         (compiler-reg-function-alu-prefer-rhs func)
         (__tl_make-array i64 0))]
     [raw-moves : CompilerRegMoveSeq
@@ -32186,25 +32801,151 @@
       (compiler-reg-move-list-filter-storage-identity
         (& raw-moves)
         storage-identity-vars)]
-    [moves-empty? : bool (compiler-reg-move-list-empty? moves)]
+    [moves-empty? : bool (compiler-reg-move-list-empty? (& moves))]
+    (CompilerRegPlanMoves alu-prefer-rhs moves moves-empty?)))
+
+(define (compiler-reg-plan-finish-prepared!
+  [func : (& ir.CompilerIrFunction)]
+  [type-info : CompilerRegVarTypes]
+  [interval-index : (& CompilerRegIntervalIndex)]
+  [ineligible : (& live.CompilerLiveI64Set)]
+  [split-from : i64]
+  [p : (&mut CompilerRegPlanPrepared)]) : unit
+  (let
+    [moves-empty? : bool p.moves-empty?]
+    [eff-ep-any? : bool (and (not moves-empty?) p.ep-any-touched?)]
+    [fn-vars : i64
+      (match func
+        [(Function _ _ _ vars _ _ _) vars])]
+    (set! p.ep-any-touched? eff-ep-any?)
+    (set!
+      p.non-coalesce-vars
+      (if moves-empty?
+        (live.compiler-live-set-empty)
+        (compiler-reg-split-range-insert
+          (live.compiler-live-set-union
+            (live.clone-compiler-live-i64-set ineligible)
+            (if p.vector-mask-empty?
+              (live.clone-compiler-live-i64-set (& p.group-vars))
+              (live.compiler-live-set-union
+                (live.clone-compiler-live-i64-set (& p.group-vars))
+                (live.clone-compiler-live-i64-set (& p.vector-and-mask-vars)))))
+          split-from
+          fn-vars)))
+    (set!
+      p.sv-parents
+      (if moves-empty?
+        (__tl_make-array i64 0)
+        (compiler-reg-function-same-value-parents-multi
+          func
+          (compiler-reg-same-value-eligible-vars-excluding
+            interval-index
+            (& p.clobber-points)
+            (& p.storage-identity-vars))
+          (let
+            [set-empty (live.compiler-live-set-empty)]
+            (compiler-reg-same-value-eligible-vars-excluding
+              interval-index
+              (& set-empty)
+              (& p.storage-identity-vars)))
+          type-info
+          (owned_view.compiler-owned-reference-shared-view interval-index))))
+    (set!
+      p.coalesce-index
+      (cond
+        [(or moves-empty? (not p.has-phi?))
+          (owned_view.compiler-owned-reference-shared-view interval-index)]
+        [(and eff-ep-any? p.cons-index-valid?)
+          (compiler-reg-hybrid-coalesce-index
+            (& p.cons-index)
+            (& p.ep-coalesce-segs)
+            (& p.ep-phi-touched))]
+        [eff-ep-any?
+          (compiler-reg-hybrid-coalesce-index
+            interval-index
+            (& p.ep-coalesce-segs)
+            (& p.ep-phi-touched))]
+        [p.cons-index-valid?
+          (CompilerRegIntervalIndex
+            (clone-compiler-reg-i64-array (& p.cons-index.starts))
+            (clone-compiler-reg-i64-array (& p.cons-index.ends))
+            (let
+              [n : i64 (array-length p.cons-index.segments)]
+              [out : (__tl_dyn-array CompilerRegIntervalSeq)
+                (__tl_make-array CompilerRegIntervalSeq n)]
+              (for [i (iterator.range 0 n)]
+                (set!
+                  (array-ref out i)
+                  (owned_view.compiler-owned-element-view
+                    p.cons-index.segments
+                    i)))
+              out))]
+        [else (owned_view.compiler-owned-reference-shared-view interval-index)]))
+    (set!
+      p.alloc-index
+      (if (and eff-ep-any? (> (compiler-reg-ep-alloc-mode) 0))
+        (compiler-reg-ep-alloc-index
+          interval-index
+          (& p.ep-alloc-segs)
+          (& p.ep-phi-touched)
+          (> (compiler-reg-ep-alloc-mode) 1))
+        (owned_view.compiler-owned-reference-shared-view interval-index)))))
+
+(define (compiler-reg-plan-prepare
+  [type-segment-bases : i64]
+  [func : (& ir.CompilerIrFunction)]
+  [liveness-handle : (& CompilerRegLivenessHandle)]
+  [type-info : CompilerRegVarTypes]
+  [interval-index : (& CompilerRegIntervalIndex)]
+  [ineligible : (& live.CompilerLiveI64Set)]
+  [ignore-single-cold-call? : bool]
+  [forced-spill-from : i64]
+  [split-from : i64]
+  [scan : CompilerRegPlanScan]) : CompilerRegPlanPrepared
+  (let
+    [scan-storage-identity : live.CompilerLiveI64Set scan.storage-identity]
+    [scan-group-seed : live.CompilerLiveI64Set scan.group-seed]
+    [scan-has-vector-mask? : bool scan.has-vector-mask?]
+    [scan-has-binop? : bool scan.has-binop?]
+    [storage-identity-vars : live.CompilerLiveI64Set
+      (if (>= forced-spill-from 0)
+        (match func
+          [(Function _ _ _ fn-vars _ _ _)
+            (compiler-reg-live-set-insert-range
+              (live.clone-compiler-live-i64-set (& scan-storage-identity))
+              forced-spill-from
+              (compiler-reg-forced-spill-end split-from fn-vars))])
+        (live.clone-compiler-live-i64-set (& scan-storage-identity)))]
+    [clobber-points : live.CompilerLiveI64Set scan.clobber-points]
+    [div-points : live.CompilerLiveI64Set scan.div-points]
+    [shift-points : live.CompilerLiveI64Set scan.shift-points]
+    [destructive-fixed-points : live.CompilerLiveI64Set
+      (live.compiler-live-set-union
+        (live.clone-compiler-live-i64-set (& div-points))
+        (live.clone-compiler-live-i64-set (& shift-points)))]
+    [plan-moves : CompilerRegPlanMoves
+      (compiler-reg-plan-build-moves
+        func
+        interval-index
+        (& clobber-points)
+        (& destructive-fixed-points)
+        (& storage-identity-vars)
+        scan-has-binop?)]
+    [moves-empty? : bool plan-moves.moves-empty?]
     [group-vars : live.CompilerLiveI64Set
       (compiler-reg-function-group-vars-with-seed
         type-segment-bases
         func
         type-info
-        scan.group-seed)]
+        (live.clone-compiler-live-i64-set (& scan-group-seed)))]
     [vector-mask-defs : live.CompilerLiveUseDef
-      (if scan.has-vector-mask?
+      (if scan-has-vector-mask?
         (compiler-reg-function-vector-mask-defs func)
         (live.CompilerLiveUseDef
           (live.compiler-live-set-empty)
           (live.compiler-live-set-empty)))]
     [vector-vars : live.CompilerLiveI64Set vector-mask-defs.uses]
     [mask-vars : live.CompilerLiveI64Set vector-mask-defs.defs]
-    ;; Scalar-only functions (no vector or mask IR values) have no special
-    ;; candidates at all: keep vector/mask variables out of scalar coalescing
-    ;; and scalar candidate pools when present so they never displace GP/XMM
-    ;; loop values or merge into scalar coalesce classes.
     [vector-mask-empty? : bool
       (and
         (= (live.compiler-live-set-word-count (& vector-vars)) 0)
@@ -32215,42 +32956,6 @@
         (live.compiler-live-set-union
           (live.clone-compiler-live-i64-set (& vector-vars))
           (live.clone-compiler-live-i64-set (& mask-vars))))]
-    ;; S3 split pieces stay singleton classes: each one is copy-related to the
-    ;; value it was split from and no longer interferes with it, so the move
-    ;; coalescer would otherwise merge the two halves back into one interval.
-    ;; A memory-rule value stays singleton too: its class could only live in
-    ;; memory, so merging its copy source would send that source to the stack.
-    [non-coalesce-vars : live.CompilerLiveI64Set
-      (if moves-empty?
-        (live.compiler-live-set-empty)
-        (compiler-reg-split-range-insert
-          (live.compiler-live-set-union
-            (live.clone-compiler-live-i64-set (& ineligible))
-            (if vector-mask-empty?
-              (live.clone-compiler-live-i64-set (& group-vars))
-              (live.compiler-live-set-union
-                (live.clone-compiler-live-i64-set (& group-vars))
-                (live.clone-compiler-live-i64-set (& vector-and-mask-vars)))))
-          split-from
-          (match func
-            [(Function _ _ _ fn-vars _ _ _) fn-vars])))]
-    [sv-parents : (__tl_dyn-array i64)
-      (if moves-empty?
-        (__tl_make-array i64 0)
-        (compiler-reg-function-same-value-parents-multi
-          func
-          (compiler-reg-same-value-eligible-vars-excluding
-            interval-index
-            clobber-points
-            storage-identity-vars)
-          (let
-            [set-empty (live.compiler-live-set-empty)]
-            (compiler-reg-same-value-eligible-vars-excluding
-              interval-index
-              set-empty
-              storage-identity-vars))
-          type-info
-          (owned_view.compiler-owned-reference-shared-view interval-index)))]
     [has-phi? : bool liveness-handle.has-phi?]
     [ep-relax? : bool (and (not moves-empty?) has-phi?)]
     [ep-phi-touched : (__tl_dyn-array i64)
@@ -32258,7 +32963,7 @@
         (compiler-reg-function-phi-touched-safe-mode
           func
           (& (compiler-reg-liveness-handle-edge-precise liveness-handle))
-          (= (live.compiler-live-set-word-count destructive-fixed-points) 0))
+          (= (live.compiler-live-set-word-count (& destructive-fixed-points)) 0))
         (__tl_make-array i64 0))]
     [ep-any-touched? : bool
       (and ep-relax? (compiler-reg-i64-array-has-one? (& ep-phi-touched)))]
@@ -32279,48 +32984,105 @@
         (CompilerRegEpSegsPair
           (__tl_make-array CompilerRegIntervalSeq 0)
           (__tl_make-array CompilerRegIntervalSeq 0)))]
-    [ep-coalesce-segs : (__tl_dyn-array CompilerRegIntervalSeq)
-      ep-segs-pair.coalesce]
-    [ep-alloc-segs : (__tl_dyn-array CompilerRegIntervalSeq) ep-segs-pair.alloc]
-    [coalesce-index : CompilerRegIntervalIndex
-      (if (or moves-empty? (not has-phi?))
-        (owned_view.compiler-owned-reference-shared-view interval-index)
-        (let
-          [cons-index : CompilerRegIntervalIndex
-            (if ignore-single-cold-call?
-              (owned_view.compiler-owned-reference-shared-view interval-index)
-              (match (compiler-reg-live-interval-selection
-                func
-                (& liveness-handle.baseline))
-                [(Selection _ cons-idx)
-                  (match func
-                    [(Function _ params _ _ _ _ _)
-                      (compiler-reg-param-intervals-extend-entry!
-                        (& params)
-                        cons-idx)])
-                  cons-idx]))]
-          (if ep-any-touched?
-            (compiler-reg-hybrid-coalesce-index
-              cons-index
-              ep-coalesce-segs
-              ep-phi-touched)
-            cons-index)))]
-    [alloc-index : CompilerRegIntervalIndex
-      (if (and ep-any-touched? (> (compiler-reg-ep-alloc-mode) 0))
-        (compiler-reg-ep-alloc-index
-          interval-index
-          (& ep-alloc-segs)
-          (& ep-phi-touched)
-          (> (compiler-reg-ep-alloc-mode) 1))
-        (owned_view.compiler-owned-reference-shared-view interval-index))]
-    [has-float-var? : bool (compiler-reg-var-types-has-float? type-info)]
+    [need-cons? : bool
+      (and (not moves-empty?) has-phi? (not ignore-single-cold-call?))]
+    [cons-index : CompilerRegIntervalIndex
+      (if need-cons?
+        (match (compiler-reg-live-interval-selection
+          func
+          (& liveness-handle.baseline))
+          [(Selection _ cons-idx)
+            (match func
+              [(Function _ params _ _ _ _ _)
+                (compiler-reg-param-intervals-extend-entry! params (& cons-idx))])
+            cons-idx])
+        (compiler-reg-interval-index-empty))]
+    [param-vars : live.CompilerLiveI64Set
+      (match func
+        [(Function _ params _ _ _ _ _)
+          (compiler-reg-ineligible-params
+            params
+            (& (live.compiler-live-set-empty)))])]
+    [prepared : CompilerRegPlanPrepared
+      (CompilerRegPlanPrepared
+        storage-identity-vars
+        clobber-points
+        scan.call-clobbers
+        div-points
+        shift-points
+        scan.xmm-call-points
+        destructive-fixed-points
+        plan-moves.alu-prefer-rhs
+        plan-moves.moves
+        moves-empty?
+        group-vars
+        vector-vars
+        mask-vars
+        vector-mask-empty?
+        vector-and-mask-vars
+        (live.compiler-live-set-empty)
+        (__tl_make-array i64 0)
+        has-phi?
+        ep-phi-touched
+        ep-any-touched?
+        ep-segs-pair.coalesce
+        ep-segs-pair.alloc
+        need-cons?
+        cons-index
+        (compiler-reg-interval-index-empty)
+        (compiler-reg-interval-index-empty)
+        (compiler-reg-var-types-has-float? type-info)
+        (compiler-reg-function-spill-weights-raw func)
+        param-vars
+        scan-storage-identity
+        scan-group-seed
+        scan-has-vector-mask?
+        scan-has-binop?)]
+    (compiler-reg-plan-finish-prepared!
+      func
+      type-info
+      interval-index
+      ineligible
+      split-from
+      (&mut prepared))
+    prepared))
+
+(define (compiler-reg-plan-solve-with-guard
+  [type-segment-bases : i64]
+  [func : (& ir.CompilerIrFunction)]
+  [type-info : CompilerRegVarTypes]
+  [intervals : CompilerRegIntervalSeq]
+  [interval-index : (& CompilerRegIntervalIndex)]
+  [assignment-table : CompilerRegAssignmentTable]
+  [ineligible : live.CompilerLiveI64Set]
+  [blocked : (& live.CompilerLiveI64Set)]
+  [allow-call-save-split : bool]
+  [mask-vars-use-vector-registers : bool]
+  [target-abi : cabi.CompilerRegTargetAbi]
+  [forced-spill-from : i64]
+  [split-from : i64]
+  [prepared : (& CompilerRegPlanPrepared)]
+  [lazy : (&mut CompilerRegPlanLazyCache)]
+  [crossing-guard : (&mut crossing-guard CompilerRegCoalesceCrossingGuard)]
+  [allow-crossing-retry? : bool]
+  [early-reject : (& CompilerRegCallHoleEarlyReject)]) : CompilerRegPlan
+  (let
+    ;; RG-1: one reason slot per var of THIS function. A no-op (and no
+    ;; allocation) whenever the tracer is off.
+    [_trace-reset : unit
+      (compiler-reg-trace-reasons-reset!
+        (match func
+          [(Function _ _ _ fn-vars _ _ _) fn-vars]))]
+    [moves-empty? : bool prepared.moves-empty?]
+    [vector-mask-empty? : bool prepared.vector-mask-empty?]
+    [has-float-var? : bool prepared.has-float-var?]
     [integer-registers : CompilerRegIdSeq
       (compiler-reg-callee-saved-integer-registers-for-abi target-abi)]
     [saved-assignment-table : CompilerRegAssignmentTable
       (if (and
         allow-crossing-retry?
         (not moves-empty?)
-        (> (live.compiler-live-set-word-count (& clobber-points)) 0))
+        (> (live.compiler-live-set-word-count (& prepared.clobber-points)) 0))
         (compiler-reg-assignment-table-copy-with-capacity
           assignment-table
           (array-length
@@ -32328,25 +33090,23 @@
         (compiler-reg-assignment-table-empty))]
     [coalesce : CompilerRegCoalesceMap
       (compiler-reg-coalesce-map-build
-        moves
-        coalesce-index
+        (& prepared.moves)
+        (& prepared.coalesce-index)
         type-info
-        (& non-coalesce-vars)
-        (array-length coalesce-index.starts)
-        (& sv-parents)
+        (& prepared.non-coalesce-vars)
+        (array-length (& prepared.coalesce-index.starts))
+        (& prepared.sv-parents)
         crossing-guard)]
     [eff-index : CompilerRegIntervalIndex
-      (compiler-reg-merged-root-index coalesce (& alloc-index))]
+      (compiler-reg-merged-root-index (& coalesce) (& prepared.alloc-index))]
     [eff-blocked : live.CompilerLiveI64Set
-      (compiler-reg-coalesce-root-set-from-vars
-        coalesce
-        (owned_view.compiler-owned-reference-shared-view blocked))]
+      (compiler-reg-coalesce-root-set-from-vars (& coalesce) blocked)]
     [scalar-eff-blocked : live.CompilerLiveI64Set
       (if vector-mask-empty?
         (live.clone-compiler-live-i64-set (& eff-blocked))
         (live.compiler-live-set-union
           (live.clone-compiler-live-i64-set (& eff-blocked))
-          (live.clone-compiler-live-i64-set (& vector-and-mask-vars))))]
+          (live.clone-compiler-live-i64-set (& prepared.vector-and-mask-vars))))]
     [eff-intervals : CompilerRegIntervalSeq
       (compiler-reg-interval-arrays-to-seq
         eff-index.starts
@@ -32355,14 +33115,14 @@
         (& (compiler-reg-interval-seq-empty)))]
     [integer-candidates : CompilerRegIntervalSeq
       (compiler-reg-candidates-unsorted
-        (compiler-reg-global-shared-view eff-intervals)
+        (& eff-intervals)
         type-info
         (& scalar-eff-blocked)
         false)]
     [base-eviction-spill-weights : CompilerRegSpillWeights
-      (compiler-reg-function-spill-weights-combined
-        func
-        coalesce
+      (compiler-reg-spill-weights-from-raw
+        (& prepared.spill-raw)
+        (& coalesce)
         (array-length interval-index.starts))]
     [fn-has-loop? : bool base-eviction-spill-weights.has-loop?]
     [fn-in-loop : (__tl_dyn-array bool) base-eviction-spill-weights.in-loop]
@@ -32377,13 +33137,13 @@
         target-abi
         func
         assignment-table
-        coalesce
+        (& coalesce)
         (& eff-index)
         (& eff-blocked)
-        clobber-points
-        (& call-clobbers)
-        div-points
-        shift-points
+        (& prepared.clobber-points)
+        (& prepared.call-clobbers)
+        (& prepared.div-points)
+        (& prepared.shift-points)
         demote-gp-ipra-pins?
         (& fn-in-loop))]
     [early-scratch-model : CompilerRegEarlyScratchModel
@@ -32408,18 +33168,18 @@
           (& (compiler-reg-interval-seq-empty))))]
     [copy-hints : (__tl_dyn-array i64)
       (compiler-reg-function-copy-hints
-        (& moves)
-        coalesce
+        (& prepared.moves)
+        (& coalesce)
         (array-length interval-index.starts)
         func
-        (& alu-prefer-rhs))]
+        (& prepared.alu-prefer-rhs))]
     [arg-prefs : (__tl_dyn-array i64)
       (compiler-reg-function-arg-prefs
         target-abi
         type-segment-bases
         type-info
         func
-        coalesce
+        (& coalesce)
         (array-length interval-index.starts))]
     [float-arg-prefs : (__tl_dyn-array i64)
       (if has-float-var?
@@ -32427,17 +33187,13 @@
           target-abi
           func
           type-info
-          coalesce
+          (& coalesce)
           (array-length interval-index.starts))
         (__tl_make-array i64 0))]
     [param-roots : live.CompilerLiveI64Set
       (compiler-reg-coalesce-root-set-from-vars
-        coalesce
-        (match func
-          [(Function _ params _ _ _ _ _)
-            (compiler-reg-ineligible-params
-              (& params)
-              (& (live.compiler-live-set-empty)))]))]
+        (& coalesce)
+        (& prepared.param-vars))]
     [param-entry-forbidden : (__tl_dyn-array CompilerRegIdSeq)
       (match func
         [(Function _ params _ _ _ _ _)
@@ -32445,7 +33201,7 @@
             type-segment-bases
             (& (compiler-reg-var-types-representations type-info))
             target-abi
-            (& params)
+            params
             coalesce.parents
             (array-length interval-index.starts))])]
     [scratch-candidates : CompilerRegIntervalSeq
@@ -32459,46 +33215,44 @@
           [(Function _ _ _ _ blocks _ _)
             (compiler-reg-priority-keys!
               (&mut weights)
-              (& blocks)
-              eff-index
+              blocks
+              (& eff-index)
               (& coalesce.parents))])
         weights)]
     [base-eviction-raw-counts : (__tl_dyn-array i64)
       (if (> early-scratch-count 0)
         (compiler-reg-merge-ref-counts
-          coalesce
+          (& coalesce)
           (& (compiler-reg-function-spill-weights func))
           (array-length interval-index.starts))
         (__tl_make-array i64 0))]
     [eviction-ref-counts : (__tl_dyn-array i64)
-      (compiler-reg-early-scratch-extend-weights
-        (compiler-reg-global-shared-view base-eviction-ref-counts)
-        (& base-eviction-raw-counts)
-        (array-length allocation-index.starts)
-        early-scratch-base
-        early-scratch-count
-        (& early-scratch-weights))]
-    [call-points : live.CompilerLiveI64Set clobber-points]
+      (if (= early-scratch-count 0)
+        (__tl_make-array i64 0)
+        (compiler-reg-early-scratch-extend-weights
+          (clone-compiler-reg-i64-array (& base-eviction-ref-counts))
+          (& base-eviction-raw-counts)
+          (array-length allocation-index.starts)
+          early-scratch-base
+          early-scratch-count
+          early-scratch-weights))]
     [prepass-assignments : CompilerRegAssignmentTable assignment-table]
-    ;; Unified per-vreg Greedy integer allocation over the full ABI pool
-    ;; (volatile prefix + nonvolatile suffix) with coalescing and loop-depth
-    ;; spill weights for both scalar and SIMD/AVX functions.
     [integer-state : CompilerRegAssignState
       (compiler-reg-greedy-state
         (& integer-candidates)
         (& (compiler-reg-greedy-integer-pool-for-abi target-abi))
         prepass-assignments
         (& eff-index)
-        group-vars
-        param-roots
+        (& prepared.group-vars)
+        (& param-roots)
         (& param-entry-forbidden)
         (& base-eviction-ref-counts)
-        copy-hints
+        (& copy-hints)
         (& arg-prefs)
-        (& call-points)
-        (& call-clobbers)
-        div-points
-        shift-points
+        (& prepared.clobber-points)
+        (& prepared.call-clobbers)
+        (& prepared.div-points)
+        (& prepared.shift-points)
         (& integer-registers)
         (compiler-reg-greedy-caller-saved-count-for-abi target-abi)
         -1
@@ -32533,16 +33287,16 @@
           (compiler-reg-greedy-integer-pool-for-abi target-abi)
           scratch-input-assignments
           (& allocation-index)
-          group-vars
-          param-roots
-          param-entry-forbidden
+          (& prepared.group-vars)
+          (& param-roots)
+          (& param-entry-forbidden)
           (& eviction-ref-counts)
-          copy-hints
+          (& copy-hints)
           (& arg-prefs)
-          (& call-points)
-          (& call-clobbers)
-          div-points
-          shift-points
+          (& prepared.clobber-points)
+          (& prepared.call-clobbers)
+          (& prepared.div-points)
+          (& prepared.shift-points)
           (& integer-registers)
           (compiler-reg-greedy-caller-saved-count-for-abi target-abi)
           early-scratch-base
@@ -32567,17 +33321,18 @@
       (if (and
         allow-call-save-split
         (compiler-reg-assignment-table-has-spill? integer-assignments))
-        (compiler-reg-assign-caller-saved-call-spanning
+        (compiler-reg-assign-caller-saved-call-spanning-cached
           type-segment-bases
           target-abi
           func
           (& integer-candidates)
           integer-assignments
-          eff-index
+          (& eff-index)
           type-info
-          group-vars
-          coalesce.parents
-          base-eviction-ref-counts)
+          (& prepared.group-vars)
+          (& coalesce.parents)
+          (& base-eviction-ref-counts)
+          lazy)
         (State integer-assignments (compiler-reg-call-split-empty)))]
     [integer-call-assignments : CompilerRegAssignmentTable
       (match (& integer-with-call-save-state)
@@ -32586,30 +33341,31 @@
       (match integer-with-call-save-state
         [(State _ split) split])]
     [call-save-shadows : live.CompilerLiveI64Set
-      (compiler-reg-call-split-shadows
-        (compiler-reg-global-shared-view call-save-split))]
+      (match (& call-save-split)
+        [(CompilerRegCallSplit shadows _ _ _)
+          (live.clone-compiler-live-i64-set shadows)])]
     [scalar-state : CompilerRegAssignState
       (if has-float-var?
         (compiler-reg-greedy-state
           (&
             (compiler-reg-candidates-unsorted
-              eff-intervals
+              (& eff-intervals)
               type-info
               (& scalar-eff-blocked)
               true))
           (& (compiler-reg-xmm-registers-for-abi target-abi))
           integer-call-assignments
           (& eff-index)
-          group-vars
-          param-roots
+          (& prepared.group-vars)
+          (& param-roots)
           (& param-entry-forbidden)
           (& base-eviction-ref-counts)
-          copy-hints
+          (& copy-hints)
           (& float-arg-prefs)
-          (& xmm-call-points)
-          (& call-clobbers)
-          div-points
-          shift-points
+          (& prepared.xmm-call-points)
+          (& prepared.call-clobbers)
+          (& prepared.div-points)
+          (& prepared.shift-points)
           (& (compiler-reg-xmm-callee-registers-for-abi target-abi))
           (compiler-reg-xmm-caller-register-count-for-abi target-abi)
           -1
@@ -32624,23 +33380,23 @@
           target-abi
           func
           type-info
-          coalesce
+          (& coalesce)
           scalar-assignments)
         unit)]
     [vector-candidate-vars : live.CompilerLiveI64Set
       (if vector-mask-empty?
-        vector-vars
+        (live.compiler-live-set-empty)
         (if mask-vars-use-vector-registers
           (live.compiler-live-set-union
-            vector-vars
-            (compiler-reg-global-shared-view mask-vars))
-          vector-vars))]
+            (live.clone-compiler-live-i64-set (& prepared.vector-vars))
+            (live.clone-compiler-live-i64-set (& prepared.mask-vars)))
+          (live.clone-compiler-live-i64-set (& prepared.vector-vars))))]
     [mask-candidate-vars : live.CompilerLiveI64Set
       (if vector-mask-empty?
-        mask-vars
+        (live.compiler-live-set-empty)
         (if mask-vars-use-vector-registers
           (live.compiler-live-set-empty)
-          mask-vars))]
+          (live.clone-compiler-live-i64-set (& prepared.mask-vars))))]
     [vector-preferences : (__tl_dyn-array i64)
       (if vector-mask-empty?
         (__tl_make-array i64 0)
@@ -32651,40 +33407,36 @@
       (if vector-mask-empty?
         (compiler-reg-interval-seq-empty)
         (compiler-reg-special-candidates
-          (compiler-reg-global-shared-view intervals)
-          vector-candidate-vars
+          (& intervals)
+          (& vector-candidate-vars)
           blocked))]
     [_vector-class-reset : unit
       (if vector-mask-empty?
         unit
         (compiler-reg-unassign-special-candidates!
           scalar-assignments
-          (compiler-reg-global-shared-view vector-candidates)))]
+          (& vector-candidates)))]
     [vector-state : CompilerRegAssignState
       (if vector-mask-empty?
         (State (compiler-reg-active-seq-empty) scalar-assignments)
         (let
-          [group-vars (live.compiler-live-set-empty)]
-          [param-roots (live.compiler-live-set-empty)]
+          [empty-group (live.compiler-live-set-empty)]
+          [empty-params (live.compiler-live-set-empty)]
           (compiler-reg-greedy-state
             (& vector-candidates)
             (& (compiler-reg-vector-registers-for-abi target-abi))
             scalar-assignments
-            ;; `scalar-assignments` is keyed by coalesce root before class
-            ;; expansion, so vector allocation must check occupancy against
-            ;; `eff-index` to see coalesced scalar XMM ranges (e.g. a Win64
-            ;; `%xmm2` float parameter coalesced with a loop accumulator phi).
             (& eff-index)
-            group-vars
-            param-roots
+            (& empty-group)
+            (& empty-params)
             (& (__tl_make-array CompilerRegIdSeq 0))
             (& (__tl_make-array i64 0))
-            vector-preferences
+            (& vector-preferences)
             (& (__tl_make-array i64 0))
-            (& xmm-call-points)
+            (& prepared.xmm-call-points)
             (& (compiler-reg-call-clobbers-empty))
-            div-points
-            shift-points
+            (& prepared.div-points)
+            (& prepared.shift-points)
             (& (compiler-reg-vector-callee-registers-for-abi target-abi))
             (compiler-reg-vector-caller-register-count-for-abi target-abi)
             -1
@@ -32697,18 +33449,19 @@
         unit
         (compiler-reg-unassign-special-candidates!
           vector-assignments
-          (compiler-reg-special-candidates
-            (compiler-reg-global-shared-view intervals)
-            mask-candidate-vars
-            blocked)))]
+          (&
+            (compiler-reg-special-candidates
+              (& intervals)
+              (& mask-candidate-vars)
+              blocked))))]
     [mask-state : CompilerRegAssignState
       (if vector-mask-empty?
         (State (compiler-reg-active-seq-empty) vector-assignments)
         (compiler-reg-assign-fixed-candidates
           (&
             (compiler-reg-special-candidates
-              (compiler-reg-global-shared-view intervals)
-              mask-candidate-vars
+              (& intervals)
+              (& mask-candidate-vars)
               blocked))
           (& (compiler-reg-mask-registers))
           (compiler-reg-active-seq-empty)
@@ -32721,74 +33474,113 @@
     [expanded-assignments : CompilerRegAssignmentTable
       (compiler-reg-expand-class-assignments
         assignments
-        coalesce
-        (& storage-identity-vars)
+        (& coalesce)
+        (& prepared.storage-identity-vars)
         interval-index.starts
         (array-length interval-index.starts))]
     [final-assignments : CompilerRegAssignmentTable
       (if (compiler-reg-assignment-table-has-spill? expanded-assignments)
-        (compiler-reg-rewrite-remat-assignments
-          expanded-assignments
-          func
-          coalesce
-          (& call-save-shadows)
-          (compiler-reg-invariant-facts-build func type-info).cells-clean
-          (array-length interval-index.starts))
+        (begin
+          (when
+            (not lazy.cells-clean-ready?)
+            (set!
+              lazy.cells-clean
+              (compiler-reg-invariant-facts-build func type-info).cells-clean)
+            (set! lazy.cells-clean-ready? true))
+          (compiler-reg-rewrite-remat-assignments
+            expanded-assignments
+            func
+            (& coalesce)
+            (& call-save-shadows)
+            lazy.cells-clean
+            (array-length interval-index.starts)))
         expanded-assignments)]
-    [pair-assignments : CompilerRegAssignmentTable
-      (if (= (live.compiler-live-set-word-count (& group-vars)) 0)
-        final-assignments
-        (compiler-reg-assign-group-pairs
-          type-segment-bases
-          target-abi
-          func
-          type-info
-          (& group-vars)
-          interval-index
-          final-assignments
-          base-eviction-ref-counts
-          call-points
-          (& call-clobbers)
-          (& call-save-split)
-          (& coalesce.parents)
-          (& moves)))]
     [retry-guard : CompilerRegCoalesceCrossingGuard
       (if (and
         allow-crossing-retry?
         (not moves-empty?)
-        (> (live.compiler-live-set-word-count (& call-points)) 0)
+        (> (live.compiler-live-set-word-count (& prepared.clobber-points)) 0)
         (compiler-reg-assignment-table-has-spill? final-assignments))
         (compiler-reg-coalesce-crossing-guard-build-from-spills
           func
-          (& alloc-index)
+          (& prepared.alloc-index)
           type-info
-          (& call-points)
+          (& prepared.clobber-points)
           blocked
-          (& vector-and-mask-vars)
-          (& group-vars)
+          (& prepared.vector-and-mask-vars)
+          (& prepared.group-vars)
           (& coalesce.parents)
           final-assignments
-          (array-length coalesce-index.starts))
+          (array-length (& prepared.coalesce-index.starts)))
         (compiler-reg-coalesce-crossing-guard-empty))]
-    (if (> (array-length retry-guard.spans-call) 0)
+    ;; When call-hole-split-round will deterministically drop an unimproved
+    ;; spilled selection and retry (no crossing-guard retry and no CSR-flagged
+    ;; selected var whose home `pack-word-rehome!` could flip), skip the
+    ;; expensive group-pair allocator completely.
+    [early-rejected? : bool
+      (and
+        early-reject.enabled?
+        (= (array-length retry-guard.spans-call) 0)
+        (compiler-reg-call-hole-early-reject-safe?
+          final-assignments
+          (& early-reject.csr)
+          (& early-reject.selected)
+          early-reject.selected-count))]
+    [pair-assignments : CompilerRegAssignmentTable
+      (if (or
+        early-rejected?
+        (= (live.compiler-live-set-word-count (& prepared.group-vars)) 0))
+        final-assignments
+        (begin
+          (when
+            (not lazy.group-pair-ready?)
+            (set!
+              lazy.group-pair-static
+              (compiler-reg-group-pair-static-build
+                type-segment-bases
+                func
+                type-info
+                (& prepared.group-vars)
+                (& interval-index.starts)))
+            (set! lazy.group-pair-ready? true))
+          (compiler-reg-assign-group-pairs-with-static
+            type-segment-bases
+            target-abi
+            func
+            type-info
+            (& prepared.group-vars)
+            interval-index
+            final-assignments
+            (& base-eviction-ref-counts)
+            (& prepared.clobber-points)
+            (& prepared.call-clobbers)
+            (& call-save-split)
+            (& coalesce.parents)
+            (& prepared.moves)
+            (& lazy.group-pair-static))))]
+    [base-plan : CompilerRegPlan
+      (Plan pair-assignments ineligible intervals type-info call-save-split)]
+    (when
+      (> (array-length retry-guard.spans-call) 0)
       (let
         [retry-ineligible : live.CompilerLiveI64Set
-          (live.clone-compiler-live-i64-set (& ineligible))]
+          (match (& base-plan)
+            [(Plan _ base-inelig _ _ _)
+              (live.clone-compiler-live-i64-set base-inelig)])]
         [retry-intervals : CompilerRegIntervalSeq
           (compiler-reg-interval-arrays-to-seq
             interval-index.starts
             interval-index.ends
             (- (array-length interval-index.starts) 1)
             (& (compiler-reg-interval-seq-empty)))]
-        [base-plan : CompilerRegPlan
-          (Plan pair-assignments ineligible intervals type-info call-save-split)]
         [prev-suppressed? : bool compiler-reg-trace-suppressed?]
         [_suppress : unit (compiler-reg-trace-set-suppressed! true)]
+        [no-early : CompilerRegCallHoleEarlyReject
+          (compiler-reg-call-hole-early-reject-none)]
         [retry-plan : CompilerRegPlan
-          (compiler-reg-plan-from-with-guard
+          (compiler-reg-plan-solve-with-guard
             type-segment-bases
             func
-            liveness-handle
             type-info
             retry-intervals
             interval-index
@@ -32798,16 +33590,13 @@
             allow-call-save-split
             mask-vars-use-vector-registers
             target-abi
-            ignore-single-cold-call?
             forced-spill-from
             split-from
-            (compiler-reg-plan-scan-function
-              type-segment-bases
-              target-abi
-              func
-              ignore-single-cold-call?)
+            prepared
+            lazy
             (&mut retry-guard)
-            false)]
+            false
+            (& no-early))]
         [_restore-trace : unit
           (compiler-reg-trace-set-suppressed! prev-suppressed?)]
         [better? : bool
@@ -32815,71 +33604,108 @@
             [(Function _ params _ fn-vars blocks _ _)
               (let
                 [seq : ir.CompilerIrBlockSeq
-                  (live.compiler-live-ir-block-list-to-seq (& blocks))]
+                  (live.compiler-live-ir-block-list-to-seq blocks)]
                 [weights : (__tl_dyn-array i64)
                   (compiler-reg-loop-park-block-weights
-                    (& (compiler-reg-function-loop-depths (& blocks))))]
-                [base-cost : i64
-                  (compiler-reg-call-hole-plan-cost
+                    (& prepared.spill-raw.depths))]
+                [refs : (__tl_dyn-array i64) (__tl_make-array i64 fn-vars)]
+                [entry : i64 (compiler-reg-call-hole-entry-weight (& weights))]
+                (compiler-reg-call-hole-ref-weights!
+                  (&mut refs)
+                  (& seq)
+                  (& weights))
+                (<
+                  (compiler-reg-call-hole-plan-cost-from-refs
                     type-segment-bases
                     target-abi
-                    (& params)
+                    params
                     (& (compiler-reg-var-types-representations type-info))
-                    (& seq)
-                    (& weights)
+                    (& refs)
+                    entry
                     fn-vars
-                    (& base-plan))]
-                [retry-cost : i64
-                  (compiler-reg-call-hole-plan-cost
+                    (& retry-plan))
+                  (compiler-reg-call-hole-plan-cost-from-refs
                     type-segment-bases
                     target-abi
-                    (& params)
+                    params
                     (& (compiler-reg-var-types-representations type-info))
-                    (& seq)
-                    (& weights)
+                    (& refs)
+                    entry
                     fn-vars
-                    (& retry-plan))]
-                (< retry-cost base-cost))])]
-        (if better?
-          retry-plan
-          (begin
-            (when
-              (and
-                compiler-reg-debug-trace-homes
-                (not compiler-reg-trace-suppressed?))
-              (match (& base-plan)
-                [(Plan base-assign base-inelig _ _ base-split)
-                  (compiler-reg-trace-plan-homes!
-                    func
-                    base-assign
-                    (& eff-index)
-                    (& base-eviction-ref-counts)
-                    (& coalesce.parents)
-                    (& base-inelig)
-                    blocked
-                    (& call-points)
-                    (& base-split)
-                    forced-spill-from
-                    split-from)]))
-            base-plan)))
-      (begin
-        (when
-          (and
-            compiler-reg-debug-trace-homes
-            (not compiler-reg-trace-suppressed?))
+                    (& base-plan))))])]
+        (when better? (return retry-plan))))
+    (when
+      (and compiler-reg-debug-trace-homes (not compiler-reg-trace-suppressed?))
+      (match (& base-plan)
+        [(Plan base-assign base-inelig _ _ base-split)
           (compiler-reg-trace-plan-homes!
             func
-            pair-assignments
+            base-assign
             (& eff-index)
             (& base-eviction-ref-counts)
             (& coalesce.parents)
-            (& ineligible)
+            base-inelig
             blocked
-            (& call-points)
-            (& call-save-split)
+            (& prepared.clobber-points)
+            base-split
             forced-spill-from
-            split-from))
-        (Plan pair-assignments ineligible intervals type-info call-save-split)))))
+            split-from)]))
+    base-plan))
+
+(define (compiler-reg-plan-from
+  [type-segment-bases : i64]
+  [func : (& ir.CompilerIrFunction)]
+  [liveness-handle : (& CompilerRegLivenessHandle)]
+  [type-info : CompilerRegVarTypes]
+  [intervals : CompilerRegIntervalSeq]
+  [interval-index : (& CompilerRegIntervalIndex)]
+  [assignment-table : CompilerRegAssignmentTable]
+  [ineligible : live.CompilerLiveI64Set]
+  [blocked : (& live.CompilerLiveI64Set)]
+  [allow-call-save-split : bool]
+  [mask-vars-use-vector-registers : bool]
+  [target-abi : cabi.CompilerRegTargetAbi]
+  [ignore-single-cold-call? : bool]
+  [forced-spill-from : i64]
+  [split-from : i64]
+  [scan : CompilerRegPlanScan]) : CompilerRegPlan
+  (let
+    [prepared : CompilerRegPlanPrepared
+      (compiler-reg-plan-prepare
+        type-segment-bases
+        func
+        liveness-handle
+        type-info
+        interval-index
+        (& ineligible)
+        ignore-single-cold-call?
+        forced-spill-from
+        split-from
+        scan)]
+    [lazy : CompilerRegPlanLazyCache (compiler-reg-plan-lazy-cache-empty)]
+    [empty-guard : CompilerRegCoalesceCrossingGuard
+      (compiler-reg-coalesce-crossing-guard-empty)]
+    [no-early : CompilerRegCallHoleEarlyReject
+      (compiler-reg-call-hole-early-reject-none)]
+    (compiler-reg-plan-solve-with-guard
+      type-segment-bases
+      func
+      type-info
+      intervals
+      interval-index
+      assignment-table
+      ineligible
+      blocked
+      allow-call-save-split
+      mask-vars-use-vector-registers
+      target-abi
+      forced-spill-from
+      split-from
+      (& prepared)
+      (&mut lazy)
+      (&mut empty-guard)
+      true
+      (& no-early))))
 
 ;; Unified SIMD/AVX register plan: uses EP liveness, full ABI GP pool,
 ;; coalescing, loop-depth spill weights, and scalar/handle parameter allocation
@@ -33005,7 +33831,10 @@
                   (& base-ineligible)
                   vars
                   false
-                  (& scan.call-clobbers))]
+                  (& scan.clobber-points)
+                  (& scan.call-clobbers)
+                  (& scan.div-points)
+                  (& scan.shift-points))]
               (match param-plan
                 [(Plan preassignments ineligible blocked)
                   (compiler-reg-plan-from
@@ -33368,6 +34197,65 @@
           types
           (compiler-reg-owned-copy-call-split (& calls))))]))
 
+(define (compiler-reg-plan-function-scalar-forced-spill-with-early-reject
+  [type-segment-bases : i64]
+  [target-abi : cabi.CompilerRegTargetAbi]
+  [func : (& ir.CompilerIrFunction)]
+  [forced-spill-from : i64]
+  [split-from : i64]
+  [cold-split? : bool]
+  [type-info : CompilerRegVarTypes]
+  [forced-assignments : CompilerRegAssignmentTable]
+  [early-reject : (& CompilerRegCallHoleEarlyReject)]) : CompilerRegPlan
+  (match func
+    [(Function _ _ _ vars blocks _ _)
+      (if (compiler-reg-analysis-needs-scratch-ref? vars blocks)
+        (let
+          [scratch : arena.Arena
+            (unsafe
+              (arena.from-raw-handle (arena.tl_arena_make_small)))]
+          [raw : CompilerRegPlan
+            (in-arena
+              scratch
+              (compiler-reg-plan-scalar-core
+                type-segment-bases
+                target-abi
+                func
+                forced-spill-from
+                split-from
+                cold-split?
+                type-info
+                forced-assignments
+                early-reject
+                false).plan)]
+          [result : CompilerRegPlan
+            (compiler-reg-owned-copy-plan (& raw) type-info)]
+          (when
+            compiler-reg-debug-trace-homes
+            (set!
+              compiler-reg-trace-reasons
+              (compiler-reg-owned-copy-words
+                ;; This is a global place, so take the direct place view.
+                compiler-reg-trace-reasons)))
+          (unsafe
+            ;; The retained plan payloads and trace journal have been copied into
+            ;; the caller above. The caller's type/profile owner was never moved.
+            ;; No scratch-backed handle is used after this audited escape boundary.
+            ;; lint-allow: raw-arena-op
+            (arena.tl_arena_destroy (arena.raw-handle scratch)))
+          result)
+        (compiler-reg-plan-scalar-core
+          type-segment-bases
+          target-abi
+          func
+          forced-spill-from
+          split-from
+          cold-split?
+          type-info
+          forced-assignments
+          early-reject
+          false).plan)]))
+
 (define (compiler-reg-plan-function-scalar-forced-spill-with-types
   [type-segment-bases : i64]
   [target-abi : cabi.CompilerRegTargetAbi]
@@ -33377,29 +34265,109 @@
   [cold-split? : bool]
   [type-info : CompilerRegVarTypes]
   [forced-assignments : CompilerRegAssignmentTable]) : CompilerRegPlan
-  (match (owned_view.compiler-owned-reference-shared-view func)
-    [(Function _ _ _ vars blocks _ _)
-      (if (compiler-reg-analysis-needs-scratch? vars blocks)
-        (compiler-reg-plan-function-scalar-forced-spill-with-types-in-scratch
-          type-segment-bases
-          target-abi
-          func
-          forced-spill-from
-          split-from
-          cold-split?
-          type-info
-          forced-assignments)
-        (compiler-reg-plan-function-scalar-forced-spill-with-types-in-current-arena
-          type-segment-bases
-          target-abi
-          func
-          forced-spill-from
-          split-from
-          cold-split?
-          type-info
-          forced-assignments))]))
+  (let
+    [no-early : CompilerRegCallHoleEarlyReject
+      (compiler-reg-call-hole-early-reject-none)]
+    (compiler-reg-plan-function-scalar-forced-spill-with-early-reject
+      type-segment-bases
+      target-abi
+      func
+      forced-spill-from
+      split-from
+      cold-split?
+      type-info
+      forced-assignments
+      (& no-early))))
 
-(define (compiler-reg-plan-function-scalar-forced-spill-with-types-in-scratch
+;; ---------------------------------------------------------------------------
+;; Incremental / remapped scalar trial replanning (shared by P3 call-hole,
+;; P3c loop-park, S3 loop-split, and P3c prune-and-verify).
+;;
+;; All four trial rewrites preserve every existing instruction and only insert
+;; carrier `Mov`s (plus optional appended edge-splice blocks in loop-park, and
+;; optional in-loop variable renames in S3). Non-touched variables' live
+;; segments, clobber/div/shift/xmm/kind0 point sets, group/vector/mask sets,
+;; remat tables, and static group-pair facts are remapped directly via a dense
+;; point map `pt-map[0..orig-points]`, while the <= 62 touched variables get
+;; exact 1-word (64-bit) liveness and segment selection. Any rare edge case
+;; fails closed to the full `compiler-reg-plan-function-scalar-forced-spill-*`
+;; entry point.
+;; ---------------------------------------------------------------------------
+(defstruct CompilerRegScalarBase
+  (valid? bool)
+  (cold-split? bool)
+  (orig-vars i64)
+  (orig-blocks i64)
+  (orig-points i64)
+  (baseline-live live.CompilerFunctionLiveness)
+  (interval-index CompilerRegIntervalIndex)
+  (non-param-ineligible live.CompilerLiveI64Set)
+  (prepared CompilerRegPlanPrepared)
+  (lazy CompilerRegPlanLazyCache))
+
+(defstruct CompilerRegScalarInitial
+  (plan CompilerRegPlan)
+  (base CompilerRegScalarBase)
+  (ep-live live.CompilerFunctionLiveness)
+  (non-param-ineligible live.CompilerLiveI64Set))
+
+(define (compiler-reg-plan-prepared-empty) : CompilerRegPlanPrepared
+  (CompilerRegPlanPrepared
+    (live.compiler-live-set-empty)
+    (live.compiler-live-set-empty)
+    (compiler-reg-call-clobbers-empty)
+    (live.compiler-live-set-empty)
+    (live.compiler-live-set-empty)
+    (live.compiler-live-set-empty)
+    (live.compiler-live-set-empty)
+    (__tl_make-array i64 0)
+    (compiler-reg-move-seq-empty)
+    true
+    (live.compiler-live-set-empty)
+    (live.compiler-live-set-empty)
+    (live.compiler-live-set-empty)
+    true
+    (live.compiler-live-set-empty)
+    (live.compiler-live-set-empty)
+    (__tl_make-array i64 0)
+    false
+    (__tl_make-array i64 0)
+    false
+    (__tl_make-array CompilerRegIntervalSeq 0)
+    (__tl_make-array CompilerRegIntervalSeq 0)
+    false
+    (compiler-reg-interval-index-empty)
+    (compiler-reg-interval-index-empty)
+    (compiler-reg-interval-index-empty)
+    false
+    (CompilerRegSpillWeightsRaw
+      (__tl_make-array i64 0)
+      (__tl_make-array i64 0)
+      (__tl_make-array i64 0)
+      (__tl_make-array bool 0)
+      (__tl_make-array i64 0)
+      (__tl_make-array i64 0)
+      false)
+    (live.compiler-live-set-empty)
+    (live.compiler-live-set-empty)
+    (live.compiler-live-set-empty)
+    false
+    false))
+
+(define (compiler-reg-scalar-base-none) : CompilerRegScalarBase
+  (CompilerRegScalarBase
+    false
+    false
+    0
+    0
+    0
+    (live.compiler-live-function-empty)
+    (compiler-reg-interval-index-empty)
+    (live.compiler-live-set-empty)
+    (compiler-reg-plan-prepared-empty)
+    (compiler-reg-plan-lazy-cache-empty)))
+
+(define (compiler-reg-plan-scalar-core
   [type-segment-bases : i64]
   [target-abi : cabi.CompilerRegTargetAbi]
   [func : (& ir.CompilerIrFunction)]
@@ -33407,77 +34375,21 @@
   [split-from : i64]
   [cold-split? : bool]
   [type-info : CompilerRegVarTypes]
-  [forced-assignments : CompilerRegAssignmentTable]) : CompilerRegPlan
+  [forced-assignments : CompilerRegAssignmentTable]
+  [early-reject : (& CompilerRegCallHoleEarlyReject)]
+  [capture-base? : bool]) : CompilerRegScalarInitial
   (let
-    [scratch : arena.Arena
-      (unsafe
-        (arena.from-raw-handle (arena.tl_arena_make_small)))]
-    [raw : CompilerRegPlan
-      (in-arena
-        scratch
-        (compiler-reg-plan-function-scalar-forced-spill-with-types-in-current-arena
-          type-segment-bases
-          target-abi
-          func
-          forced-spill-from
-          split-from
-          cold-split?
-          type-info
-          forced-assignments))]
-    [result : CompilerRegPlan (compiler-reg-owned-copy-plan (& raw) type-info)]
-    (when
-      compiler-reg-debug-trace-homes
-      (set!
-        compiler-reg-trace-reasons
-        (compiler-reg-owned-copy-words
-          ;; This is a global place, so take the direct place view.
-          compiler-reg-trace-reasons)))
-    (unsafe
-      ;; The retained plan payloads and trace journal have been copied into
-      ;; the caller above. The caller's type/profile owner was never moved.
-      ;; No scratch-backed handle is used after this audited escape boundary.
-      ;; lint-allow: raw-arena-op
-      (arena.tl_arena_destroy (arena.raw-handle scratch)))
-    result))
-
-(define (compiler-reg-plan-function-scalar-forced-spill-with-types-in-current-arena
-  [type-segment-bases : i64]
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [func : (& ir.CompilerIrFunction)]
-  [forced-spill-from : i64]
-  [split-from : i64]
-  [cold-split? : bool]
-  [type-info : CompilerRegVarTypes]
-  [forced-assignments : CompilerRegAssignmentTable]) : CompilerRegPlan
-  (let
+    [vars : i64
+      (match func
+        [(Function _ _ _ function-vars _ _ _) function-vars])]
+    [full-intervals? : bool (compiler-reg-scalar-full-intervals? func)]
     [liveness-handle : CompilerRegLivenessHandle
       (compiler-reg-liveness-handle-make
         func
         true
         (compiler-reg-var-types-metrics type-info))]
-    [vars : i64
-      (match func
-        [(Function _ _ _ function-vars _ _ _) function-vars])]
     [interval-selection : CompilerRegIntervalSelection
-      (if (compiler-reg-scalar-full-intervals? func)
-        ;; ALLOCATION RUNS ON EDGE-PRECISE LIVENESS. The baseline treats a
-        ;; phi's inputs as uses AT the phi block, so a loop's back-edge def
-        ;; appears live-in at the header from EVERY predecessor and leaks
-        ;; backward through the versioning guard chain to function entry:
-        ;; in a multi-loop function the coalesced loop-carry class then spans
-        ;; [entry, loop-end] and the greedy sees one giant cross-function web
-        ;; -- hot loop-carried counters lose first-free against every sibling
-        ;; loop's residents and spill whole, fragmenting into per-iteration
-        ;; mem-to-mem copies. The EP
-        ;; analysis (compiler-live-analyze-function-edge-precise) attributes
-        ;; each phi input to its own predecessor edge -- the exact SSA
-        ;; interference, identical to the baseline for every var that is not
-        ;; a phi input -- so allocation interference, call-span tests, and
-        ;; same-value eligibility all get exact inputs and stay sound. The
-        ;; coalescing hybrid alone keeps a conservative index (computed on
-        ;; its own branch in compiler-reg-plan-from): the live-out-input phi
-        ;; exclusion is specified against conservative segments. The
-        ;; cold-split caller uses EP for this selection too.
+      (if full-intervals?
         (compiler-reg-live-interval-selection
           func
           (& (compiler-reg-liveness-handle-edge-precise liveness-handle)))
@@ -33490,37 +34402,31 @@
     (match interval-selection
       [(Selection _ interval-index)
         (let
-          ;; M-A (RC1): reserve every used param's interval from function entry
-          ;; (mutates the index arrays), then rebuild the interval sequence from
-          ;; the mutated arrays so both views agree. Content-identical to the
-          ;; builder's sequence when no param moved.
           [_param-extend : unit
             (match func
               [(Function _ params _ _ _ _ _)
                 (compiler-reg-param-intervals-extend-entry!
-                  (& params)
-                  interval-index)])]
+                  params
+                  (& interval-index))])]
           [intervals : CompilerRegIntervalSeq
             (compiler-reg-interval-arrays-to-seq
               interval-index.starts
               interval-index.ends
               (- vars 1)
               (& (compiler-reg-interval-seq-empty)))]
-          [forced-spill? : bool (>= forced-spill-from 0)]
+          [non-param-ineligible : live.CompilerLiveI64Set
+            (compiler-reg-ineligible-vars-non-params
+              type-segment-bases
+              func
+              type-info
+              target-abi)]
           [base-ineligible : live.CompilerLiveI64Set
-            (let
-              [base : live.CompilerLiveI64Set
-                (compiler-reg-ineligible-vars-non-params
-                  type-segment-bases
-                  func
-                  type-info
-                  target-abi)]
-              (if forced-spill?
-                (compiler-reg-live-set-insert-range
-                  base
-                  forced-spill-from
-                  (compiler-reg-forced-spill-end split-from vars))
-                base))]
+            (if (>= forced-spill-from 0)
+              (compiler-reg-live-set-insert-range
+                (live.clone-compiler-live-i64-set (& non-param-ineligible))
+                forced-spill-from
+                (compiler-reg-forced-spill-end split-from vars))
+              (live.clone-compiler-live-i64-set (& non-param-ineligible)))]
           [scan : CompilerRegPlanScan
             (compiler-reg-plan-scan-function
               type-segment-bases
@@ -33537,7 +34443,10 @@
               (& base-ineligible)
               vars
               cold-split?
-              (& scan.call-clobbers))]
+              (& scan.clobber-points)
+              (& scan.call-clobbers)
+              (& scan.div-points)
+              (& scan.shift-points))]
           (match param-plan
             [(Plan preassignments ineligible blocked)
               (let
@@ -33545,23 +34454,1843 @@
                   (compiler-reg-assignment-table-overlay!
                     preassignments
                     forced-assignments)]
-                (compiler-reg-plan-from
-                  type-segment-bases
-                  func
-                  (& liveness-handle)
-                  type-info
-                  intervals
-                  (& interval-index)
-                  preassignments
-                  ineligible
-                  (& blocked)
-                  true
-                  false
-                  target-abi
-                  cold-split?
+                [prepared : CompilerRegPlanPrepared
+                  (compiler-reg-plan-prepare
+                    type-segment-bases
+                    func
+                    (& liveness-handle)
+                    type-info
+                    (& interval-index)
+                    (& ineligible)
+                    cold-split?
+                    forced-spill-from
+                    split-from
+                    scan)]
+                [lazy : CompilerRegPlanLazyCache
+                  (compiler-reg-plan-lazy-cache-empty)]
+                [empty-guard : CompilerRegCoalesceCrossingGuard
+                  (compiler-reg-coalesce-crossing-guard-empty)]
+                [reg-plan : CompilerRegPlan
+                  (compiler-reg-plan-solve-with-guard
+                    type-segment-bases
+                    func
+                    type-info
+                    intervals
+                    (& interval-index)
+                    preassignments
+                    ineligible
+                    (& blocked)
+                    true
+                    false
+                    target-abi
+                    forced-spill-from
+                    split-from
+                    (& prepared)
+                    (&mut lazy)
+                    (&mut empty-guard)
+                    true
+                    early-reject)]
+                (if (not capture-base?)
+                  (CompilerRegScalarInitial
+                    reg-plan
+                    (compiler-reg-scalar-base-none)
+                    (live.compiler-live-function-empty)
+                    (live.compiler-live-set-empty))
+                  (let
+                    [orig-blocks : i64
+                      (match func
+                        [(Function _ _ _ _ blocks _ _)
+                          (match (& blocks)
+                            [(Array seq) (ir.compiler-ir-block-seq-count seq)])])]
+                    [orig-points : i64
+                      (match func
+                        [(Function _ _ _ _ blocks _ _)
+                          (match (& blocks)
+                            [(Array seq)
+                              (let
+                                [acc : i64 0]
+                                (for [bi (iterator.range 0 orig-blocks)]
+                                  (match (ir.compiler-ir-block-seq-borrow
+                                    seq
+                                    bi)
+                                    [(Block _ instrs) (+= acc (* 2 instrs.len))]))
+                                acc)])])]
+                    [ep-live : live.CompilerFunctionLiveness
+                      (match liveness-handle.edge-precise
+                        [(Some lv) lv]
+                        [(No)
+                          (io.panic "regalloc: missing edge-precise liveness")])]
+                    (CompilerRegScalarInitial
+                      reg-plan
+                      (CompilerRegScalarBase
+                        (and full-intervals? (> vars 0))
+                        cold-split?
+                        vars
+                        orig-blocks
+                        orig-points
+                        liveness-handle.baseline
+                        interval-index
+                        (live.clone-compiler-live-i64-set
+                          (& non-param-ineligible))
+                        prepared
+                        lazy)
+                      ep-live
+                      non-param-ineligible))))]))])))
+
+(define (compiler-reg-incr-refs-with-movs
+  [base-refs : (& base-refs (__tl_dyn-array i64))]
+  [delta : (& delta CompilerRegIncrDelta)]
+  [block-weights : (& block-weights (__tl_dyn-array i64))]) : (__tl_dyn-array
+    i64)
+  (let
+    [orig-vars : i64 delta.orig-vars]
+    [new-vars : i64 delta.new-vars]
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 new-vars)]
+    (for [v (iterator.range 0 orig-vars)]
+      (set! (array-ref out v) (array-ref base-refs v)))
+    (for [mi (iterator.range 0 delta.mov-count)]
+      (let
+        [bi : i64 (array-ref delta.mov-block mi)]
+        [dst : i64 (array-ref delta.mov-dst mi)]
+        [src : i64 (array-ref delta.mov-src mi)]
+        [w : i64 (array-ref block-weights bi)]
+        (when (and (>= dst 0) (< dst new-vars)) (+= (array-ref out dst) w))
+        (when (and (>= src 0) (< src new-vars)) (+= (array-ref out src) w))))
+    out))
+
+(define (compiler-reg-remap-live-set
+  [set : (& set live.CompilerLiveI64Set)]
+  [pt-map : (& pt-map (__tl_dyn-array i64))]
+  [new-total-points : i64]) : live.CompilerLiveI64Set
+  (let
+    [wc : i64 (live.compiler-live-set-word-count set)]
+    (if (= wc 0)
+      (live.compiler-live-set-empty)
+      (let
+        [cap-words : i64
+          (let
+            [w : i64 (shr (+ new-total-points 31) 5)]
+            (if (< w 1)
+              1
+              w))]
+        [buf : CompilerRegBitBuilder (compiler-reg-bit-builder-new)]
+        [pt-len : i64 (array-length pt-map)]
+        (for [wi (iterator.range 0 wc)]
+          (let
+            [bits : i64 (live.compiler-live-set-word-at-bounded set wi)]
+            [base : i64 (shl wi 5)]
+            (while (!= bits 0)
+              (let
+                [p : i64 (+ base (compiler-reg-low-bit-index32-nonzero bits))]
+                (when
+                  (< p pt-len)
+                  (compiler-reg-bit-builder-set!
+                    (&mut buf)
+                    cap-words
+                    (array-ref pt-map p))))
+              (set! bits (bit-and bits (- bits 1))))))
+        (compiler-reg-bit-builder-freeze (& buf))))))
+
+(define (compiler-reg-remap-call-clobbers
+  [cc : (& cc CompilerRegCallClobbers)]
+  [pt-map : (& pt-map (__tl_dyn-array i64))]) : CompilerRegCallClobbers
+  (let
+    [n : i64 cc.len]
+    (if (= n 0)
+      (compiler-reg-call-clobbers-empty)
+      (let
+        [pts : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+        [gps : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+        [xmms : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+        [pt-len : i64 (array-length pt-map)]
+        (for [i (iterator.range 0 n)]
+          (let
+            [p : i64 (array-ref cc.points i)]
+            (set!
+              (array-ref pts i)
+              (if (and (>= p 0) (< p pt-len))
+                (array-ref pt-map p)
+                p))
+            (set! (array-ref gps i) (array-ref cc.gp-masks i))
+            (set! (array-ref xmms i) (array-ref cc.xmm-masks i))))
+        (CompilerRegCallClobbers pts gps xmms n cc.has-exact?)))))
+
+(defstruct CompilerRegIncrDelta
+  (ok? bool)
+  (orig-vars i64)
+  (new-vars i64)
+  (orig-blocks i64)
+  (new-total-points i64)
+  (pt-map (__tl_dyn-array i64))
+  (any-head-insert? bool)
+  (head-block-by-old-pt (__tl_dyn-array i64))
+  (new-block-starts (__tl_dyn-array i64))
+  (touched-vars (__tl_dyn-array i64))
+  (touched-count i64)
+  (var-to-bit (__tl_dyn-array i64))
+  (mov-count i64)
+  (mov-block (__tl_dyn-array i64))
+  (mov-dst (__tl_dyn-array i64))
+  (mov-src (__tl_dyn-array i64)))
+
+(define (compiler-reg-incr-delta-fail) : CompilerRegIncrDelta
+  (CompilerRegIncrDelta
+    false
+    0
+    0
+    0
+    0
+    (__tl_make-array i64 0)
+    false
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    0
+    (__tl_make-array i64 0)
+    0
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)))
+
+(define (compiler-reg-incr-touch-var!
+  [var-to-bit : (&mut var-to-bit (__tl_dyn-array i64))]
+  [touched-vars : (&mut touched-vars (__tl_dyn-array i64))]
+  [touched-count : i64]
+  [v : i64]
+  [limit : i64]) : i64
+  (if (and (>= v 0) (< v limit) (< (array-ref var-to-bit v) 0))
+    (if (>= touched-count 62)
+      -1
+      (begin
+        (set! (array-ref var-to-bit v) touched-count)
+        (set! (array-ref touched-vars touched-count) v)
+        (+ touched-count 1)))
+    touched-count))
+
+(define (compiler-reg-incr-build-delta
+  [orig-seq : (& orig-seq ir.CompilerIrBlockSeq)]
+  [new-seq : (& new-seq ir.CompilerIrBlockSeq)]
+  [orig-vars : i64]
+  [new-vars : i64]
+  [seed-vars : (& seed-vars (__tl_dyn-array i64))]
+  [seed-count : i64]
+  [is-s3? : bool]
+  [s3-rename-mask : (& s3-rename-mask (__tl_dyn-array i64))]) : CompilerRegIncrDelta
+  (let
+    [orig-blocks : i64 (ir.compiler-ir-block-seq-count orig-seq)]
+    [new-blocks : i64 (ir.compiler-ir-block-seq-count new-seq)]
+    (if (or
+      (< orig-blocks 1)
+      (!= new-blocks orig-blocks)
+      (< new-vars orig-vars))
+      (compiler-reg-incr-delta-fail)
+      (let
+        [touched-vars : (__tl_dyn-array i64) (__tl_make-array i64 62)]
+        [var-to-bit : (__tl_dyn-array i64) (__tl_make-array i64 new-vars)]
+        [touched-count : i64 0]
+        [_init-vtb : unit (compiler-reg-fill-i64-array (&mut var-to-bit) -1)]
+        (for [i (iterator.range 0 seed-count)]
+          (set!
+            touched-count
+            (compiler-reg-incr-touch-var!
+              (&mut var-to-bit)
+              (&mut touched-vars)
+              touched-count
+              (array-ref seed-vars i)
+              new-vars))
+          (when (< touched-count 0) (return (compiler-reg-incr-delta-fail))))
+        (for [c (iterator.range orig-vars new-vars)]
+          (set!
+            touched-count
+            (compiler-reg-incr-touch-var!
+              (&mut var-to-bit)
+              (&mut touched-vars)
+              touched-count
+              c
+              new-vars))
+          (when (< touched-count 0) (return (compiler-reg-incr-delta-fail))))
+        (let
+          [orig-points : i64 0]
+          [new-total-points : i64 0]
+          [new-block-starts : (__tl_dyn-array i64)
+            (__tl_make-array i64 orig-blocks)]
+          [mov-cap : i64 0]
+          (for [bi (iterator.range 0 orig-blocks)]
+            (let
+              [m-old : i64
+                (match (ir.compiler-ir-block-seq-borrow orig-seq bi)
+                  [(Block _ instrs) instrs.len])]
+              [m-new : i64
+                (match (ir.compiler-ir-block-seq-borrow new-seq bi)
+                  [(Block _ instrs) instrs.len])]
+              (when (< m-new m-old) (return (compiler-reg-incr-delta-fail)))
+              (set! (array-ref new-block-starts bi) new-total-points)
+              (+= orig-points (* 2 m-old))
+              (+= new-total-points (* 2 m-new))
+              (+= mov-cap (- m-new m-old))))
+          (let
+            [pt-map : (__tl_dyn-array i64)
+              (__tl_make-array i64 (+ orig-points 1))]
+            [any-head-insert? : bool false]
+            [head-block-by-old-pt : (__tl_dyn-array i64)
+              (__tl_make-array i64 0)]
+            [mov-alloc : i64
+              (if (< mov-cap 1)
+                1
+                mov-cap)]
+            [mov-block : (__tl_dyn-array i64) (__tl_make-array i64 mov-alloc)]
+            [mov-dst : (__tl_dyn-array i64) (__tl_make-array i64 mov-alloc)]
+            [mov-src : (__tl_dyn-array i64) (__tl_make-array i64 mov-alloc)]
+            [mov-count : i64 0]
+            [p-old-cur : i64 0]
+            (for [bi (iterator.range 0 orig-blocks)]
+              (match (ir.compiler-ir-block-seq-borrow orig-seq bi)
+                [(Block _ orig-instrs)
+                  (match (ir.compiler-ir-block-seq-borrow new-seq bi)
+                    [(Block _ new-instrs)
+                      (let
+                        [m-old : i64 orig-instrs.len]
+                        [m-new : i64 new-instrs.len]
+                        [p-old-block : i64 p-old-cur]
+                        [p-new-block : i64 (array-ref new-block-starts bi)]
+                        (if (= m-old m-new)
+                          (for [j (iterator.range 0 m-old)]
+                            (let
+                              [po : i64 (+ p-old-block (* 2 j))]
+                              [pn : i64 (+ p-new-block (* 2 j))]
+                              (set! (array-ref pt-map po) pn)
+                              (set! (array-ref pt-map (+ po 1)) (+ pn 1))))
+                          (begin
+                            (when
+                              (= m-old 0)
+                              (return (compiler-reg-incr-delta-fail)))
+                            (when
+                              (and
+                                is-s3?
+                                (< bi (array-length s3-rename-mask))
+                                (!= (array-ref s3-rename-mask bi) 0))
+                              (return (compiler-reg-incr-delta-fail)))
+                            (let
+                              [j-old : i64 0]
+                              [j-new : i64 0]
+                              [prev-ins? : bool false]
+                              (while (< j-new m-new)
+                                (let
+                                  [ni
+                                    (ir.compiler-ir-instr-seq-borrow
+                                      new-instrs
+                                      j-new)]
+                                  [is-ins? : bool
+                                    (match ni
+                                      [(Mov dst (Var src) _)
+                                        (or
+                                          (>= dst orig-vars)
+                                          (>= src orig-vars))]
+                                      [_ false])]
+                                  (if is-ins?
+                                    (begin
+                                      ;; A dead leading `Phi` at `j_old = 0`
+                                      ;; spans `[p_block, p_block + 1]` which
+                                      ;; merges with a redef at `j_old = 1`;
+                                      ;; inserting a `Mov` right after a Phi
+                                      ;; opens a hole, so recompute its dest.
+                                      (when
+                                        (and (not prev-ins?) (> j-old 0))
+                                        (let
+                                          [pk : i64 (- j-old 1)]
+                                          (while (>= pk 0)
+                                            (match (ir.compiler-ir-instr-seq-borrow
+                                              orig-instrs
+                                              pk)
+                                              [(Phi pdst _ _)
+                                                (set!
+                                                  touched-count
+                                                  (compiler-reg-incr-touch-var!
+                                                    (&mut var-to-bit)
+                                                    (&mut touched-vars)
+                                                    touched-count
+                                                    pdst
+                                                    orig-vars))
+                                                (when
+                                                  (< touched-count 0)
+                                                  (return
+                                                    (compiler-reg-incr-delta-fail)))
+                                                (-= pk 1)]
+                                              [_ (break)]))))
+                                      (set! prev-ins? true)
+                                      (match ni
+                                        [(Mov dst (Var src) _)
+                                          (set!
+                                            (array-ref mov-block mov-count)
+                                            bi)
+                                          (set!
+                                            (array-ref mov-dst mov-count)
+                                            dst)
+                                          (set!
+                                            (array-ref mov-src mov-count)
+                                            src)
+                                          (+= mov-count 1)]
+                                        [_ unit])
+                                      (+= j-new 1))
+                                    (begin
+                                      (set! prev-ins? false)
+                                      (when
+                                        (>= j-old m-old)
+                                        (return (compiler-reg-incr-delta-fail)))
+                                      (let
+                                        [po : i64 (+ p-old-block (* 2 j-old))]
+                                        [pn : i64 (+ p-new-block (* 2 j-new))]
+                                        (set! (array-ref pt-map po) pn)
+                                        (set!
+                                          (array-ref pt-map (+ po 1))
+                                          (+ pn 1)))
+                                      (+= j-old 1)
+                                      (+= j-new 1)))))
+                              (when
+                                (!= j-old m-old)
+                                (return (compiler-reg-incr-delta-fail)))
+                              (when
+                                (> m-old 0)
+                                (set!
+                                  (array-ref
+                                    pt-map
+                                    (+ p-old-block (- (* 2 m-old) 1)))
+                                  (+ p-new-block (- (* 2 m-new) 1)))
+                                (when
+                                  (> (array-ref pt-map p-old-block) p-new-block)
+                                  (when
+                                    (not any-head-insert?)
+                                    (set! any-head-insert? true)
+                                    (set!
+                                      head-block-by-old-pt
+                                      (__tl_make-array i64 (+ orig-points 1)))
+                                    (compiler-reg-fill-i64-array
+                                      (&mut head-block-by-old-pt)
+                                      -1))
+                                  (set!
+                                    (array-ref head-block-by-old-pt p-old-block)
+                                    bi)
+                                  (when
+                                    (> bi 0)
+                                    (set!
+                                      touched-count
+                                      (compiler-reg-incr-touch-var!
+                                        (&mut var-to-bit)
+                                        (&mut touched-vars)
+                                        touched-count
+                                        (ir.compiler-ir-instr-dst
+                                          (ir.compiler-ir-instr-seq-borrow
+                                            orig-instrs
+                                            0))
+                                        orig-vars))
+                                    (when
+                                      (< touched-count 0)
+                                      (return (compiler-reg-incr-delta-fail)))))))))
+                        (+= p-old-cur (* 2 m-old)))])]))
+            (set! (array-ref pt-map orig-points) new-total-points)
+            (CompilerRegIncrDelta
+              true
+              orig-vars
+              new-vars
+              orig-blocks
+              new-total-points
+              pt-map
+              any-head-insert?
+              head-block-by-old-pt
+              new-block-starts
+              touched-vars
+              touched-count
+              var-to-bit
+              mov-count
+              mov-block
+              mov-dst
+              mov-src)))))))
+
+(defstruct CompilerRegSubwordLiveness
+  (ep-in (__tl_dyn-array i64))
+  (ep-out (__tl_dyn-array i64))
+  (cons-in (__tl_dyn-array i64))
+  (cons-out (__tl_dyn-array i64))
+  (blk-has-touched? (__tl_dyn-array bool))
+  (phi-block? (__tl_dyn-array bool)))
+
+;; 64-bit mask of touched vars used by `instr` (shared by subword liveness
+;; analysis and the 1-word backward segment walker).
+(define (compiler-reg-subword-instr-use-mask
+  [instr : (& ir.CompilerIrInstr)]
+  [var-to-bit : (& var-to-bit (__tl_dyn-array i64))]
+  [new-vars : i64]
+  [ids : (& ids (__tl_dyn-array i64))]) : i64
+  (let
+    [id-count : i64 (live.compiler-live-instr-use-ids! instr)]
+    [mask : i64 0]
+    (if (< id-count 0)
+      (let
+        [uses : live.CompilerLiveI64Set (live.compiler-live-instr-uses instr)]
+        [uwc : i64 (live.compiler-live-set-word-count (& uses))]
+        (for [uw (iterator.range 0 uwc)]
+          (let
+            [ubits : i64 (live.compiler-live-set-word-at-bounded (& uses) uw)]
+            [ubase : i64 (shl uw 5)]
+            (while (!= ubits 0)
+              (let
+                [u : i64 (+ ubase (compiler-reg-low-bit-index32-nonzero ubits))]
+                (when
+                  (and (>= u 0) (< u new-vars))
+                  (let
+                    [b : i64 (array-ref var-to-bit u)]
+                    (when (>= b 0) (set! mask (bit-or mask (shl 1 b)))))))
+              (set! ubits (bit-and ubits (- ubits 1)))))))
+      (for [ui (iterator.range 0 id-count)]
+        (let
+          [u : i64 (array-ref ids ui)]
+          (when
+            (and (>= u 0) (< u new-vars))
+            (let
+              [b : i64 (array-ref var-to-bit u)]
+              (when (>= b 0) (set! mask (bit-or mask (shl 1 b)))))))))
+    mask))
+
+(define (compiler-reg-incr-subword-phi-inputs!
+  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
+  [var-to-bit : (& var-to-bit (__tl_dyn-array i64))]
+  [new-vars : i64]
+  [label-to-block : (& label-to-block reg_label_i64_map.Map)]
+  [phi-out-ep : (&mut phi-out-ep (__tl_dyn-array i64))]) : i64
+  (let
+    [mask : i64 0]
+    (for [ki (iterator.range 0 inputs.len)]
+      (let
+        [pidx : i64 (+ inputs.start ki)]
+        (match (& (array-ref inputs.slots pidx).value)
+          [(Var v)
+            (when
+              (and (>= v 0) (< v new-vars))
+              (let
+                [b : i64 (array-ref var-to-bit v)]
+                (when
+                  (>= b 0)
+                  (let
+                    [bm : i64 (shl 1 b)]
+                    [pred-bi : i64
+                      (reg_label_i64_map.get-value-or
+                        label-to-block
+                        (array-ref inputs.slots pidx).label
+                        -1)]
+                    (set! mask (bit-or mask bm))
+                    (when
+                      (>= pred-bi 0)
+                      (set!
+                        (array-ref phi-out-ep pred-bi)
+                        (bit-or (array-ref phi-out-ep pred-bi) bm)))))))]
+          [_ unit])))
+    mask))
+
+(define (compiler-reg-incr-subword-analyze
+  [new-seq : (& new-seq ir.CompilerIrBlockSeq)]
+  [delta : (& delta CompilerRegIncrDelta)]
+  [need-cons? : bool]) : CompilerRegSubwordLiveness
+  (let
+    [bcount : i64 delta.orig-blocks]
+    [new-vars : i64 delta.new-vars]
+    [label-to-block : reg_label_i64_map.Map
+      (reg_label_i64_map.with-capacity (* bcount 2))]
+    [succ-off : (__tl_dyn-array i64) (__tl_make-array i64 (+ bcount 1))]
+    [succ-vec : reg_ids.Vec (reg_ids.new)]
+    [use-ep : (__tl_dyn-array i64) (__tl_make-array i64 bcount)]
+    [use-cons : (__tl_dyn-array i64)
+      (if need-cons?
+        (__tl_make-array i64 bcount)
+        (__tl_make-array i64 0))]
+    [def-all : (__tl_dyn-array i64) (__tl_make-array i64 bcount)]
+    [phi-out-ep : (__tl_dyn-array i64) (__tl_make-array i64 bcount)]
+    [blk-has-touched? : (__tl_dyn-array bool) (__tl_make-array bool bcount)]
+    [phi-block? : (__tl_dyn-array bool) (__tl_make-array bool bcount)]
+    [ids : (__tl_dyn-array i64) (live.compiler-live-instr-ids)]
+    (for [bi (iterator.range 0 bcount)]
+      (match (ir.compiler-ir-block-seq-borrow new-seq bi)
+        [(Block label _)
+          (reg_label_i64_map.insert-ref! (&mut label-to-block) label bi)]))
+    (for [bi (iterator.range 0 bcount)]
+      (set! (array-ref succ-off bi) (reg_ids.len (& succ-vec)))
+      (match (ir.compiler-ir-block-seq-borrow new-seq bi)
+        [(Block _ instrs)
+          (let
+            [m : i64 instrs.len]
+            (when
+              (> m 0)
+              (compiler-reg-push-terminator-succs!
+                (& label-to-block)
+                (ir.compiler-ir-instr-seq-borrow instrs (- m 1))
+                (&mut succ-vec))
+              (let
+                [phi-end : i64 0]
+                [ue : i64 0]
+                [uc : i64 0]
+                [da : i64 0]
+                [ht? : bool false]
+                (while (and
+                  (< phi-end m)
+                  (match (ir.compiler-ir-instr-seq-borrow instrs phi-end)
+                    [(Phi _ _ _) true]
+                    [_ false]))
+                  (+= phi-end 1))
+                (when
+                  (> phi-end 0)
+                  (set! (array-ref phi-block? bi) true)
+                  ;; Leading phis: all phi uses before any leading phi def.
+                  (for [pi (iterator.range 0 phi-end)]
+                    (match (ir.compiler-ir-instr-seq-borrow instrs pi)
+                      [(Phi dst inputs _)
+                        (when
+                          (and
+                            (>= dst 0)
+                            (< dst new-vars)
+                            (>= (array-ref delta.var-to-bit dst) 0))
+                          (set! ht? true))
+                        (let
+                          [pm : i64
+                            (compiler-reg-incr-subword-phi-inputs!
+                              inputs
+                              (& delta.var-to-bit)
+                              new-vars
+                              (& label-to-block)
+                              (&mut phi-out-ep))]
+                          (when
+                            (!= pm 0)
+                            (set! ht? true)
+                            (when need-cons? (set! uc (bit-or uc pm)))))]
+                      [_ unit]))
+                  (for [pi (iterator.range 0 phi-end)]
+                    (let
+                      [dst : i64
+                        (ir.compiler-ir-instr-dst
+                          (ir.compiler-ir-instr-seq-borrow instrs pi))]
+                      (when
+                        (and (>= dst 0) (< dst new-vars))
+                        (let
+                          [b : i64 (array-ref delta.var-to-bit dst)]
+                          (when (>= b 0) (set! da (bit-or da (shl 1 b)))))))))
+                (for [ii (iterator.range phi-end m)]
+                  (let
+                    [instr (ir.compiler-ir-instr-seq-borrow instrs ii)]
+                    (match instr
+                      [(Phi dst inputs _)
+                        (set! (array-ref phi-block? bi) true)
+                        (let
+                          [pm : i64
+                            (compiler-reg-incr-subword-phi-inputs!
+                              inputs
+                              (& delta.var-to-bit)
+                              new-vars
+                              (& label-to-block)
+                              (&mut phi-out-ep))]
+                          (when
+                            (!= pm 0)
+                            (set! ht? true)
+                            (when
+                              need-cons?
+                              (set! uc (bit-or uc (bit-and pm (bit-not da)))))))
+                        (when
+                          (and (>= dst 0) (< dst new-vars))
+                          (let
+                            [b : i64 (array-ref delta.var-to-bit dst)]
+                            (when
+                              (>= b 0)
+                              (set! ht? true)
+                              (set! da (bit-or da (shl 1 b))))))]
+                      [_
+                        (let
+                          [um : i64
+                            (compiler-reg-subword-instr-use-mask
+                              instr
+                              (& delta.var-to-bit)
+                              new-vars
+                              (& ids))]
+                          (when
+                            (!= um 0)
+                            (set! ht? true)
+                            (let
+                              [unseen : i64 (bit-and um (bit-not da))]
+                              (set! ue (bit-or ue unseen))
+                              (when need-cons? (set! uc (bit-or uc unseen))))))
+                        (let
+                          [def-var : i64 (ir.compiler-ir-instr-dst instr)]
+                          (when
+                            (and (>= def-var 0) (< def-var new-vars))
+                            (let
+                              [b : i64 (array-ref delta.var-to-bit def-var)]
+                              (when
+                                (>= b 0)
+                                (set! ht? true)
+                                (set! da (bit-or da (shl 1 b)))))))])))
+                (set! (array-ref use-ep bi) ue)
+                (when need-cons? (set! (array-ref use-cons bi) uc))
+                (set! (array-ref def-all bi) da)
+                (set! (array-ref blk-has-touched? bi) ht?))))]))
+    (set! (array-ref succ-off bcount) (reg_ids.len (& succ-vec)))
+    (let
+      [ep-in : (__tl_dyn-array i64) (__tl_make-array i64 bcount)]
+      [ep-out : (__tl_dyn-array i64) (__tl_make-array i64 bcount)]
+      [cons-in : (__tl_dyn-array i64)
+        (if need-cons?
+          (__tl_make-array i64 bcount)
+          (__tl_make-array i64 0))]
+      [cons-out : (__tl_dyn-array i64)
+        (if need-cons?
+          (__tl_make-array i64 bcount)
+          (__tl_make-array i64 0))]
+      [changed : bool true]
+      (while changed
+        (set! changed false)
+        (let
+          [bi : i64 (- bcount 1)]
+          (while (>= bi 0)
+            (let
+              [lo : i64 (array-ref succ-off bi)]
+              [hi : i64 (array-ref succ-off (+ bi 1))]
+              [eo : i64 (array-ref phi-out-ep bi)]
+              [co : i64 0]
+              (for [si (iterator.range lo hi)]
+                (let
+                  [sb : i64 (array-ref succ-vec.slots si)]
+                  (set! eo (bit-or eo (array-ref ep-in sb)))
+                  (when need-cons? (set! co (bit-or co (array-ref cons-in sb))))))
+              (let
+                [da : i64 (array-ref def-all bi)]
+                [ei : i64
+                  (bit-or (array-ref use-ep bi) (bit-and eo (bit-not da)))]
+                (when
+                  (or
+                    (!= eo (array-ref ep-out bi))
+                    (!= ei (array-ref ep-in bi)))
+                  (set! (array-ref ep-out bi) eo)
+                  (set! (array-ref ep-in bi) ei)
+                  (set! changed true))
+                (when
+                  need-cons?
+                  (let
+                    [ci : i64
+                      (bit-or (array-ref use-cons bi) (bit-and co (bit-not da)))]
+                    (when
+                      (or
+                        (!= co (array-ref cons-out bi))
+                        (!= ci (array-ref cons-in bi)))
+                      (set! (array-ref cons-out bi) co)
+                      (set! (array-ref cons-in bi) ci)
+                      (set! changed true))))))
+            (-= bi 1))))
+      (CompilerRegSubwordLiveness
+        ep-in
+        ep-out
+        cons-in
+        cons-out
+        blk-has-touched?
+        phi-block?))))
+
+;; Compute exact `ep-phi-touched` on `new-seq` by patching the <= 62 touched
+;; bits into `orig-ep-live`'s block live-out and delegating to the standard
+;; `compiler-reg-phi-touched-safe-seq!`. Returns false if any non-touched var's
+;; `ep-phi-touched` status changed vs `base-mask`.
+(define (compiler-reg-incr-compute-ep-phi-touched!
+  [new-seq : (& new-seq ir.CompilerIrBlockSeq)]
+  [orig-ep-live : (& orig-ep-live live.CompilerFunctionLiveness)]
+  [delta : (& delta CompilerRegIncrDelta)]
+  [sub : (& sub CompilerRegSubwordLiveness)]
+  [allow-self-loop? : bool]
+  [base-mask : (& base-mask (__tl_dyn-array i64))]
+  [out-mask : (&mut out-mask (__tl_dyn-array i64))]) : bool
+  (let
+    [bcount : i64 delta.orig-blocks]
+    [new-vars : i64 delta.new-vars]
+    [orig-vars : i64 delta.orig-vars]
+    [need-wc : i64 (shr (+ new-vars 31) 5)]
+    (for [bi (iterator.range 0 bcount)]
+      (when
+        (array-ref sub.phi-block? bi)
+        (match (ir.compiler-ir-block-seq-borrow new-seq bi)
+          [(Block label instrs)
+            (let
+              [slot : i64
+                (live.compiler-live-function-block-index-at
+                  orig-ep-live
+                  bi
+                  label)]
+              [orig-out : live.CompilerLiveI64Set
+                (if (>= slot 0)
+                  (live.clone-compiler-live-i64-set
+                    (live.compiler-live-function-block-live-out-borrow
+                      orig-ep-live
+                      slot))
+                  (live.compiler-live-set-empty))]
+              [orig-wc : i64 (live.compiler-live-set-word-count (& orig-out))]
+              [wc : i64
+                (if (> orig-wc need-wc)
+                  orig-wc
+                  need-wc)]
+              [words : (__tl_dyn-array i64)
+                (live.compiler-live-set-copy-with-capacity orig-out wc)]
+              [sub-out : i64 (array-ref sub.ep-out bi)]
+              (for [b (iterator.range 0 delta.touched-count)]
+                (let
+                  [v : i64 (array-ref delta.touched-vars b)]
+                  [wi : i64 (shr v 5)]
+                  [bit : i64 (shl 1 (bit-and v 31))]
+                  [cur : i64 (array-ref words wi)]
+                  (set!
+                    (array-ref words wi)
+                    (if (!= (bit-and sub-out (shl 1 b)) 0)
+                      (bit-or cur bit)
+                      (bit-and cur (bit-xor bit -1))))))
+              (let
+                [hybrid-out : live.CompilerLiveI64Set
+                  (live.compiler-live-set-from-words-trimmed words wc)]
+                [self-loop? : bool
+                  (and
+                    allow-self-loop?
+                    (live.compiler-live-label-set-contains?
+                      (&
+                        (live.compiler-live-block-successors
+                          (ir.compiler-ir-block-seq-borrow new-seq bi)))
+                      label))]
+                (compiler-reg-phi-touched-safe-seq!
+                  instrs
+                  (& hybrid-out)
+                  self-loop?
+                  label
+                  out-mask)))])))
+    (let
+      [base-len : i64 (array-length base-mask)]
+      (for [v (iterator.range 0 orig-vars)]
+        (when
+          (< (array-ref delta.var-to-bit v) 0)
+          (let
+            [old-val : i64
+              (if (< v base-len)
+                (array-ref base-mask v)
+                0)]
+            (when (!= (array-ref out-mask v) old-val) (return false))))))
+    true))
+
+;; Remap a start point via `pt-map` (with optional block-head live-in
+;; adjustment for `ep-coalesce-segs` or block 0).
+(define (compiler-reg-remap-start-pt
+  [s0 : i64]
+  [v : i64]
+  [delta : (& delta CompilerRegIncrDelta)]
+  [seed-live-in? : bool]
+  [orig-live : (& orig-live live.CompilerFunctionLiveness)]
+  [orig-seq : (& orig-seq ir.CompilerIrBlockSeq)]) : i64
+  (let
+    [pt-len : i64 (array-length delta.pt-map)]
+    (if (or (< s0 0) (>= s0 pt-len))
+      s0
+      (if delta.any-head-insert?
+        (let
+          [hbi : i64 (array-ref delta.head-block-by-old-pt s0)]
+          (if (and (>= hbi 0) (or (not seed-live-in?) (= hbi 0)))
+            (let
+              [hslot : i64
+                (match (ir.compiler-ir-block-seq-borrow orig-seq hbi)
+                  [(Block label _)
+                    (live.compiler-live-function-block-index-at
+                      orig-live
+                      hbi
+                      label)])]
+              (if (and
+                (>= hslot 0)
+                (live.compiler-live-set-contains?
+                  (live.compiler-live-function-block-live-in-borrow
+                    orig-live
+                    hslot)
+                  v))
+                (array-ref delta.new-block-starts hbi)
+                (array-ref delta.pt-map s0)))
+            (array-ref delta.pt-map s0)))
+        (array-ref delta.pt-map s0)))))
+
+(define (compiler-reg-remap-interval-seq-exact
+  [old-segs : (& old-segs CompilerRegIntervalSeq)]
+  [v : i64]
+  [delta : (& delta CompilerRegIncrDelta)]
+  [seed-live-in? : bool]
+  [orig-live : (& orig-live live.CompilerFunctionLiveness)]
+  [orig-seq : (& orig-seq ir.CompilerIrBlockSeq)]) : CompilerRegIntervalSeq
+  (let
+    [n : i64 old-segs.len]
+    (if (= n 0)
+      (compiler-reg-interval-seq-empty)
+      (let
+        [slots : (__tl_dyn-array CompilerRegInterval)
+          (__tl_make-array CompilerRegInterval n)]
+        [pt-len : i64 (array-length delta.pt-map)]
+        (for [i (iterator.range 0 n)]
+          (let
+            [iv : CompilerRegInterval (array-ref old-segs.slots i)]
+            [ns : i64
+              (compiler-reg-remap-start-pt
+                iv.start
+                v
+                delta
+                seed-live-in?
+                orig-live
+                orig-seq)]
+            [e0 : i64 iv.end]
+            [ne : i64
+              (if (and (>= e0 0) (< e0 pt-len))
+                (array-ref delta.pt-map e0)
+                e0)]
+            (set! (array-ref slots i) (CompilerRegInterval v ns ne))))
+        (CompilerRegIntervalSeq slots n)))))
+
+;; 64-bit subword segment merge (descending order) for a touched var bit `b`.
+(define (compiler-reg-subword-merge-desc!
+  [seg-starts : (&mut seg-starts (__tl_dyn-array i64))]
+  [seg-ends : (&mut seg-ends (__tl_dyn-array i64))]
+  [segments : (&mut segments (__tl_dyn-array CompilerRegIntervalSeq))]
+  [hull-starts : (&mut hull-starts (__tl_dyn-array i64))]
+  [hull-ends : (&mut hull-ends (__tl_dyn-array i64))]
+  [update-hull? : bool]
+  [b : i64]
+  [v : i64]
+  [a : i64]
+  [end-p : i64]
+  [hull-a : i64]) : unit
+  (when
+    update-hull?
+    (let
+      [os : i64 (array-ref hull-starts v)]
+      (when (or (< os 0) (< hull-a os)) (set! (array-ref hull-starts v) hull-a))
+      (when
+        (> end-p (array-ref hull-ends v))
+        (set! (array-ref hull-ends v) end-p))))
+  (let
+    [s : i64 (array-ref seg-starts b)]
+    (if (< s 0)
+      (begin
+        (set! (array-ref seg-starts b) a)
+        (set! (array-ref seg-ends b) end-p))
+      (if (>= (+ end-p 1) s)
+        (begin
+          (when (< a s) (set! (array-ref seg-starts b) a))
+          (when
+            (> end-p (array-ref seg-ends b))
+            (set! (array-ref seg-ends b) end-p)))
+        (begin
+          (let
+            [next-seq : CompilerRegIntervalSeq
+              (compiler-reg-interval-seq-append
+                (& (array-ref segments v))
+                (CompilerRegInterval v s (array-ref seg-ends b)))]
+            (set! (array-ref segments v) next-seq))
+          (set! (array-ref seg-starts b) a)
+          (set! (array-ref seg-ends b) end-p))))))
+
+(defstruct CompilerRegSubwordScratch
+  (ep-pair? bool)
+  (al-s (__tl_dyn-array i64))
+  (al-e (__tl_dyn-array i64))
+  (co-s (__tl_dyn-array i64))
+  (co-e (__tl_dyn-array i64)))
+
+(define (compiler-reg-subword-emit-pair!
+  [st : (&mut st CompilerRegSubwordScratch)]
+  [al-segs : (&mut al-segs (__tl_dyn-array CompilerRegIntervalSeq))]
+  [co-segs : (&mut co-segs (__tl_dyn-array CompilerRegIntervalSeq))]
+  [hull-starts : (&mut hull-starts (__tl_dyn-array i64))]
+  [hull-ends : (&mut hull-ends (__tl_dyn-array i64))]
+  [b : i64]
+  [v : i64]
+  [a : i64]
+  [end-p : i64]
+  [hull-a : i64]) : unit
+  (compiler-reg-subword-merge-desc!
+    (&mut st.al-s)
+    (&mut st.al-e)
+    al-segs
+    hull-starts
+    hull-ends
+    (not st.ep-pair?)
+    b
+    v
+    a
+    end-p
+    hull-a)
+  (when
+    st.ep-pair?
+    (compiler-reg-subword-merge-desc!
+      (&mut st.co-s)
+      (&mut st.co-e)
+      co-segs
+      hull-starts
+      hull-ends
+      false
+      b
+      v
+      a
+      end-p
+      a)))
+
+(define (compiler-reg-subword-flush-tail!
+  [delta : (& delta CompilerRegIncrDelta)]
+  [sel-mask : i64]
+  [seg-starts : (& seg-starts (__tl_dyn-array i64))]
+  [seg-ends : (& seg-ends (__tl_dyn-array i64))]
+  [segments : (&mut segments (__tl_dyn-array CompilerRegIntervalSeq))]) : unit
+  (for [b (iterator.range 0 delta.touched-count)]
+    (when
+      (!= (bit-and sel-mask (shl 1 b)) 0)
+      (let
+        [v : i64 (array-ref delta.touched-vars b)]
+        [s : i64 (array-ref seg-starts b)]
+        (when
+          (>= s 0)
+          (let
+            [next-seq : CompilerRegIntervalSeq
+              (compiler-reg-interval-seq-append
+                (& (array-ref segments v))
+                (CompilerRegInterval v s (array-ref seg-ends b)))]
+            (set! (array-ref segments v) next-seq)))
+        (compiler-reg-segment-reverse-seq! segments v)))))
+
+;; Unified 1-word backward segment walker for <= 62 touched vars:
+;; - `ep-pair? = false`: fills `al-segs` + `hull-starts`/`hull-ends` (with
+;;   live-in bridges and phi uses, for EP `interval-index` or `cons-index`).
+;; - `ep-pair? = true`: fills both `co-segs` (no live-in bridges) and `al-segs`
+;;   (with live-in bridges), skipping phi uses (`ep-coalesce-segs`/`ep-alloc-segs`).
+(define (compiler-reg-subword-fill!
+  [new-seq : (& new-seq ir.CompilerIrBlockSeq)]
+  [delta : (& delta CompilerRegIncrDelta)]
+  [blk-has-touched? : (& blk-has-touched? (__tl_dyn-array bool))]
+  [live-in : (& live-in (__tl_dyn-array i64))]
+  [live-out : (& live-out (__tl_dyn-array i64))]
+  [sel-mask : i64]
+  [ep-pair? : bool]
+  [hull-starts : (&mut hull-starts (__tl_dyn-array i64))]
+  [hull-ends : (&mut hull-ends (__tl_dyn-array i64))]
+  [al-segs : (&mut al-segs (__tl_dyn-array CompilerRegIntervalSeq))]
+  [co-segs : (&mut co-segs (__tl_dyn-array CompilerRegIntervalSeq))]) : unit
+  (when (= sel-mask 0) (return unit))
+  (let
+    [tc : i64 delta.touched-count]
+    [bcount : i64 delta.orig-blocks]
+    [new-vars : i64 delta.new-vars]
+    [st : CompilerRegSubwordScratch
+      (CompilerRegSubwordScratch
+        ep-pair?
+        (__tl_make-array i64 tc)
+        (__tl_make-array i64 tc)
+        (if ep-pair?
+          (__tl_make-array i64 tc)
+          (__tl_make-array i64 0))
+        (if ep-pair?
+          (__tl_make-array i64 tc)
+          (__tl_make-array i64 0)))]
+    [run-end : (__tl_dyn-array i64) (__tl_make-array i64 tc)]
+    [ids : (__tl_dyn-array i64) (live.compiler-live-instr-ids)]
+    (compiler-reg-fill-i64-array (&mut st.al-s) -1)
+    (compiler-reg-fill-i64-array (&mut st.al-e) -1)
+    (when
+      ep-pair?
+      (compiler-reg-fill-i64-array (&mut st.co-s) -1)
+      (compiler-reg-fill-i64-array (&mut st.co-e) -1))
+    (let
+      [bi : i64 (- bcount 1)]
+      (while (>= bi 0)
+        (let
+          [p-block : i64 (array-ref delta.new-block-starts bi)]
+          [p-in : i64 (compiler-reg-live-in-block-point p-block)]
+          [lin : i64 (bit-and (array-ref live-in bi) sel-mask)]
+          [lout : i64 (bit-and (array-ref live-out bi) sel-mask)]
+          (match (ir.compiler-ir-block-seq-borrow new-seq bi)
+            [(Block _ instrs)
+              (let
+                [m : i64 instrs.len]
+                (when
+                  (> m 0)
+                  (let
+                    [last-p : i64 (+ p-block (* 2 (- m 1)))]
+                    [out-end : i64 (+ last-p 1)]
+                    (if (not (array-ref blk-has-touched? bi))
+                      (let
+                        [bits : i64 lout]
+                        (while (!= bits 0)
+                          (let
+                            [b : i64 (compiler-reg-lowest-bit-index bits)]
+                            (compiler-reg-subword-emit-pair!
+                              (&mut st)
+                              al-segs
+                              co-segs
+                              hull-starts
+                              hull-ends
+                              b
+                              (array-ref delta.touched-vars b)
+                              p-block
+                              out-end
+                              (+ p-block 1)))
+                          (set! bits (bit-and bits (- bits 1)))))
+                      (let
+                        [live-mask : i64 lout]
+                        [load-b : i64 lout]
+                        (while (!= load-b 0)
+                          (set!
+                            (array-ref
+                              run-end
+                              (compiler-reg-lowest-bit-index load-b))
+                            out-end)
+                          (set! load-b (bit-and load-b (- load-b 1))))
+                        (let
+                          [j : i64 (- m 1)]
+                          [p : i64 last-p]
+                          (while (>= j 0)
+                            (let
+                              [instr (ir.compiler-ir-instr-seq-borrow instrs j)]
+                              [def-var : i64 (ir.compiler-ir-instr-dst instr)]
+                              [is-phi? : bool
+                                (match instr
+                                  [(Phi _ _ _) true]
+                                  [_ false])]
+                              [instr-p : i64
+                                (if is-phi?
+                                  p-block
+                                  p)]
+                              [use-j : i64
+                                (if is-phi?
+                                  0
+                                  j)]
+                              [add-uses-to-live? : bool
+                                (and (> j 0) (not is-phi?))]
+                              (when
+                                (and (>= def-var 0) (< def-var new-vars))
+                                (let
+                                  [b : i64 (array-ref delta.var-to-bit def-var)]
+                                  (when
+                                    (and
+                                      (>= b 0)
+                                      (!= (bit-and sel-mask (shl 1 b)) 0))
+                                    (let
+                                      [bm : i64 (shl 1 b)]
+                                      [def-end : i64
+                                        (if (!= (bit-and live-mask bm) 0)
+                                          (let
+                                            [re : i64 (array-ref run-end b)]
+                                            (set!
+                                              live-mask
+                                              (bit-and live-mask (bit-not bm)))
+                                            (if (and is-phi? (<= re p-block))
+                                              (+ p-block 1)
+                                              re))
+                                          (if is-phi?
+                                            (+ p-block 1)
+                                            p))]
+                                      (compiler-reg-subword-emit-pair!
+                                        (&mut st)
+                                        al-segs
+                                        co-segs
+                                        hull-starts
+                                        hull-ends
+                                        b
+                                        def-var
+                                        instr-p
+                                        def-end
+                                        instr-p)))))
+                              (unless
+                                (and ep-pair? is-phi?)
+                                (let
+                                  [um : i64
+                                    (bit-and
+                                      sel-mask
+                                      (compiler-reg-subword-instr-use-mask
+                                        instr
+                                        (& delta.var-to-bit)
+                                        new-vars
+                                        (& ids)))]
+                                  (when
+                                    (!= um 0)
+                                    (when
+                                      (and (not ep-pair?) (= use-j 0))
+                                      (let
+                                        [already : i64 (bit-and um live-mask)]
+                                        (while (!= already 0)
+                                          (let
+                                            [b : i64
+                                              (compiler-reg-lowest-bit-index
+                                                already)]
+                                            (compiler-reg-extend-interval
+                                              hull-starts
+                                              hull-ends
+                                              (array-ref delta.touched-vars b)
+                                              instr-p))
+                                          (set!
+                                            already
+                                            (bit-and already (- already 1))))))
+                                    (let
+                                      [new-u : i64
+                                        (bit-and um (bit-not live-mask))]
+                                      (if add-uses-to-live?
+                                        (begin
+                                          (set!
+                                            live-mask
+                                            (bit-or live-mask new-u))
+                                          (while (!= new-u 0)
+                                            (set!
+                                              (array-ref
+                                                run-end
+                                                (compiler-reg-lowest-bit-index
+                                                  new-u))
+                                              instr-p)
+                                            (set!
+                                              new-u
+                                              (bit-and new-u (- new-u 1)))))
+                                        (while (!= new-u 0)
+                                          (let
+                                            [b : i64
+                                              (compiler-reg-lowest-bit-index
+                                                new-u)]
+                                            (compiler-reg-subword-emit-pair!
+                                              (&mut st)
+                                              al-segs
+                                              co-segs
+                                              hull-starts
+                                              hull-ends
+                                              b
+                                              (array-ref delta.touched-vars b)
+                                              instr-p
+                                              instr-p
+                                              instr-p))
+                                          (set!
+                                            new-u
+                                            (bit-and new-u (- new-u 1))))))))))
+                            (-= j 1)
+                            (-= p 2)))
+                        (while (!= live-mask 0)
+                          (let
+                            [b : i64 (compiler-reg-lowest-bit-index live-mask)]
+                            (compiler-reg-subword-emit-pair!
+                              (&mut st)
+                              al-segs
+                              co-segs
+                              hull-starts
+                              hull-ends
+                              b
+                              (array-ref delta.touched-vars b)
+                              p-block
+                              (array-ref run-end b)
+                              (+ p-block 1)))
+                          (set! live-mask (bit-and live-mask (- live-mask 1))))))))
+                (let
+                  [ibits : i64 lin]
+                  (while (!= ibits 0)
+                    (let
+                      [b : i64 (compiler-reg-lowest-bit-index ibits)]
+                      (compiler-reg-subword-merge-desc!
+                        (&mut st.al-s)
+                        (&mut st.al-e)
+                        al-segs
+                        hull-starts
+                        hull-ends
+                        (not ep-pair?)
+                        b
+                        (array-ref delta.touched-vars b)
+                        p-in
+                        p-in
+                        p-in))
+                    (set! ibits (bit-and ibits (- ibits 1))))))]))
+        (-= bi 1)))
+    (compiler-reg-subword-flush-tail!
+      delta
+      sel-mask
+      (& st.al-s)
+      (& st.al-e)
+      al-segs)
+    (when
+      ep-pair?
+      (compiler-reg-subword-flush-tail!
+        delta
+        sel-mask
+        (& st.co-s)
+        (& st.co-e)
+        co-segs))))
+
+;; Exact `spill-raw` delta for Call-Hole and non-spliced P3c (CFG unchanged,
+;; only `Mov dst <- (Var src)` inserted).
+(define (compiler-reg-incr-spill-raw-delta
+  [base-raw : (& base-raw CompilerRegSpillWeightsRaw)]
+  [delta : (& delta CompilerRegIncrDelta)]) : CompilerRegSpillWeightsRaw
+  (let
+    [orig-vars : i64 delta.orig-vars]
+    [new-vars : i64 delta.new-vars]
+    [raw : (__tl_dyn-array i64) (__tl_make-array i64 new-vars)]
+    [def-status : (__tl_dyn-array i64) (__tl_make-array i64 new-vars)]
+    [rebates : (__tl_dyn-array i64) (__tl_make-array i64 new-vars)]
+    [has-loop? : bool base-raw.has-loop?]
+    [raw-in-loop : (__tl_dyn-array bool)
+      (if has-loop?
+        (__tl_make-array bool new-vars)
+        (__tl_make-array bool 0))]
+    (for [v (iterator.range 0 orig-vars)]
+      (set! (array-ref raw v) (array-ref base-raw.raw v))
+      (set! (array-ref def-status v) (array-ref base-raw.def-status v))
+      (set! (array-ref rebates v) (array-ref base-raw.rebates v))
+      (when
+        has-loop?
+        (set! (array-ref raw-in-loop v) (array-ref base-raw.raw-in-loop v))))
+    (for [mi (iterator.range 0 delta.mov-count)]
+      (let
+        [bi : i64 (array-ref delta.mov-block mi)]
+        [dst : i64 (array-ref delta.mov-dst mi)]
+        [src : i64 (array-ref delta.mov-src mi)]
+        [w : i64 (array-ref base-raw.weights bi)]
+        [in-loop? : bool
+          (and
+            has-loop?
+            (< bi (array-length base-raw.depths))
+            (> (array-ref base-raw.depths bi) 0))]
+        (when
+          (and (>= src 0) (< src new-vars))
+          (+= (array-ref raw src) w)
+          (when in-loop? (set! (array-ref raw-in-loop src) true)))
+        (when
+          (and (>= dst 0) (< dst new-vars))
+          (+= (array-ref raw dst) w)
+          (+= (array-ref def-status dst) 2)
+          (when in-loop? (set! (array-ref raw-in-loop dst) true)))))
+    (CompilerRegSpillWeightsRaw
+      raw
+      def-status
+      rebates
+      raw-in-loop
+      (clone-compiler-reg-i64-array (& base-raw.weights))
+      (clone-compiler-reg-i64-array (& base-raw.depths))
+      has-loop?)))
+
+(define (compiler-reg-incr-clone-lazy
+  [base-lazy : (& base-lazy CompilerRegPlanLazyCache)]
+  [delta : (& delta CompilerRegIncrDelta)]
+  [is-s3? : bool]) : CompilerRegPlanLazyCache
+  (let
+    [k0-ready? : bool base-lazy.kind0-ready?]
+    [k0 : live.CompilerLiveI64Set
+      (if k0-ready?
+        (compiler-reg-remap-live-set
+          (& base-lazy.kind0-clobbers)
+          (& delta.pt-map)
+          delta.new-total-points)
+        (live.compiler-live-set-empty))]
+    ;; `remat-table` depends on `stable-bases` (which checks def-counts of base
+    ;; pointers that a reload may increment), so rebuild lazily on demand.
+    [remat-ready? : bool false]
+    [remat : CompilerRegRematTable
+      (CompilerRegRematTable (__tl_make-array i64 0))]
+    [gp-ready? : bool (and (not is-s3?) base-lazy.group-pair-ready?)]
+    [gp : CompilerRegGroupPairStatic
+      (if gp-ready?
+        (let
+          [dc : (__tl_dyn-array i64)
+            (clone-compiler-reg-i64-array
+              (& base-lazy.group-pair-static.def-counts))]
+          [dc-len : i64 (array-length dc)]
+          (for [mi (iterator.range 0 delta.mov-count)]
+            (let
+              [dst : i64 (array-ref delta.mov-dst mi)]
+              (when (and (>= dst 0) (< dst dc-len)) (+= (array-ref dc dst) 1))))
+          (CompilerRegGroupPairStatic
+            base-lazy.group-pair-static.ready?
+            base-lazy.group-pair-static.vars
+            (live.clone-compiler-live-i64-set
+              (& base-lazy.group-pair-static.param-vars))
+            (live.clone-compiler-live-i64-set
+              (& base-lazy.group-pair-static.excluded))
+            (live.clone-compiler-live-i64-set
+              (& base-lazy.group-pair-static.caller-unsafe))
+            dc
+            (let
+              [plen : i64 (array-length base-lazy.group-pair-static.poisoned)]
+              [pcopy : (__tl_dyn-array bool) (__tl_make-array bool plen)]
+              (for [i (iterator.range 0 plen)]
+                (set!
+                  (array-ref pcopy i)
+                  (array-ref base-lazy.group-pair-static.poisoned i)))
+              pcopy)
+            (clone-compiler-reg-i64-array (& base-lazy.group-pair-static.heads))
+            (clone-compiler-reg-i64-array (& base-lazy.group-pair-static.next))))
+        (compiler-reg-group-pair-static-empty))]
+    (CompilerRegPlanLazyCache
+      base-lazy.cells-clean-ready?
+      base-lazy.cells-clean
+      gp-ready?
+      gp
+      k0-ready?
+      k0
+      remat-ready?
+      remat)))
+
+;; Remap non-touched vars from `old-index` and run 1-word subword fill for
+;; touched vars (shared between EP `interval-index` and baseline `cons-index`).
+(define (compiler-reg-incr-remap-index
+  [old-index : (& old-index CompilerRegIntervalIndex)]
+  [orig-live : (& orig-live live.CompilerFunctionLiveness)]
+  [orig-seq : (& orig-seq ir.CompilerIrBlockSeq)]
+  [new-seq : (& new-seq ir.CompilerIrBlockSeq)]
+  [delta : (& delta CompilerRegIncrDelta)]
+  [blk-has-touched? : (& blk-has-touched? (__tl_dyn-array bool))]
+  [live-in : (& live-in (__tl_dyn-array i64))]
+  [live-out : (& live-out (__tl_dyn-array i64))]) : CompilerRegIntervalIndex
+  (let
+    [orig-vars : i64 delta.orig-vars]
+    [new-vars : i64 delta.new-vars]
+    [starts : (__tl_dyn-array i64) (__tl_make-array i64 new-vars)]
+    [ends : (__tl_dyn-array i64) (__tl_make-array i64 new-vars)]
+    [segs : (__tl_dyn-array CompilerRegIntervalSeq)
+      (__tl_make-array CompilerRegIntervalSeq new-vars)]
+    [dummy-co : (__tl_dyn-array CompilerRegIntervalSeq)
+      (__tl_make-array CompilerRegIntervalSeq 0)]
+    [all-mask : i64 (- (shl 1 delta.touched-count) 1)]
+    (compiler-reg-fill-i64-array (&mut starts) -1)
+    (compiler-reg-fill-i64-array (&mut ends) -1)
+    (for [v (iterator.range 0 orig-vars)]
+      (when
+        (< (array-ref delta.var-to-bit v) 0)
+        (let
+          [os : i64 (array-ref old-index.starts v)]
+          (when
+            (>= os 0)
+            (set!
+              (array-ref starts v)
+              (compiler-reg-remap-start-pt os v delta true orig-live orig-seq))
+            (set!
+              (array-ref ends v)
+              (array-ref delta.pt-map (array-ref old-index.ends v)))
+            (set!
+              (array-ref segs v)
+              (compiler-reg-remap-interval-seq-exact
+                (& (array-ref old-index.segments v))
+                v
+                delta
+                true
+                orig-live
+                orig-seq))))))
+    (compiler-reg-subword-fill!
+      new-seq
+      delta
+      blk-has-touched?
+      live-in
+      live-out
+      all-mask
+      false
+      (&mut starts)
+      (&mut ends)
+      (&mut segs)
+      (&mut dummy-co))
+    (CompilerRegIntervalIndex starts ends segs)))
+
+;; Incremental trial replan using `base` + `delta`. Falls back cleanly to
+;; `compiler-reg-plan-function-scalar-forced-spill-with-early-reject` on any
+;; ineligible or non-trivial structural change.
+(define (compiler-reg-plan-incremental-replan
+  [type-segment-bases : i64]
+  [target-abi : cabi.CompilerRegTargetAbi]
+  [orig-seq : (& orig-seq ir.CompilerIrBlockSeq)]
+  [orig-ep-live : (& orig-ep-live live.CompilerFunctionLiveness)]
+  [new-func : (& new-func ir.CompilerIrFunction)]
+  [new-seq : (& new-seq ir.CompilerIrBlockSeq)]
+  [forced-spill-from : i64]
+  [split-from : i64]
+  [cold-split? : bool]
+  [new-type-info : CompilerRegVarTypes]
+  [base : (& base CompilerRegScalarBase)]
+  [delta : (& delta CompilerRegIncrDelta)]
+  [early-reject : (& early-reject CompilerRegCallHoleEarlyReject)]) : CompilerRegPlan
+  (let
+    [can-incr? : bool
+      (and
+        base.valid?
+        delta.ok?
+        (= cold-split? base.cold-split?)
+        (= delta.orig-vars base.orig-vars)
+        (= delta.orig-blocks base.orig-blocks))]
+    (when
+      can-incr?
+      (match new-func
+        [(Function _ params _ new-vars _ _ _)
+          (let
+            [orig-vars : i64 base.orig-vars]
+            [is-s3? : bool (>= split-from 0)]
+            [has-phi? : bool base.prepared.has-phi?]
+            [need-cons? : bool
+              (and has-phi? (not cold-split?) base.prepared.cons-index-valid?)]
+            [sub : CompilerRegSubwordLiveness
+              (compiler-reg-incr-subword-analyze new-seq delta need-cons?)]
+            [interval-index : CompilerRegIntervalIndex
+              (compiler-reg-incr-remap-index
+                (& base.interval-index)
+                orig-ep-live
+                orig-seq
+                new-seq
+                delta
+                (& sub.blk-has-touched?)
+                (& sub.ep-in)
+                (& sub.ep-out))]
+            [clobber-points : live.CompilerLiveI64Set
+              (compiler-reg-remap-live-set
+                (& base.prepared.clobber-points)
+                (& delta.pt-map)
+                delta.new-total-points)]
+            [call-clobbers : CompilerRegCallClobbers
+              (compiler-reg-remap-call-clobbers
+                (& base.prepared.call-clobbers)
+                (& delta.pt-map))]
+            [div-points : live.CompilerLiveI64Set
+              (compiler-reg-remap-live-set
+                (& base.prepared.div-points)
+                (& delta.pt-map)
+                delta.new-total-points)]
+            [shift-points : live.CompilerLiveI64Set
+              (compiler-reg-remap-live-set
+                (& base.prepared.shift-points)
+                (& delta.pt-map)
+                delta.new-total-points)]
+            [xmm-call-points : live.CompilerLiveI64Set
+              (compiler-reg-remap-live-set
+                (& base.prepared.xmm-call-points)
+                (& delta.pt-map)
+                delta.new-total-points)]
+            [destructive-fixed-points : live.CompilerLiveI64Set
+              (compiler-reg-remap-live-set
+                (& base.prepared.destructive-fixed-points)
+                (& delta.pt-map)
+                delta.new-total-points)]
+            [storage-identity-vars : live.CompilerLiveI64Set
+              (if (>= forced-spill-from 0)
+                (compiler-reg-live-set-insert-range
+                  (live.clone-compiler-live-i64-set
+                    (& base.prepared.scan-storage-identity))
                   forced-spill-from
-                  split-from
-                  scan))]))])))
+                  (compiler-reg-forced-spill-end split-from new-vars))
+                (live.clone-compiler-live-i64-set
+                  (& base.prepared.scan-storage-identity)))]
+            [base-ineligible : live.CompilerLiveI64Set
+              (if (>= forced-spill-from 0)
+                (compiler-reg-live-set-insert-range
+                  (live.clone-compiler-live-i64-set
+                    (& base.non-param-ineligible))
+                  forced-spill-from
+                  (compiler-reg-forced-spill-end split-from new-vars))
+                (live.clone-compiler-live-i64-set (& base.non-param-ineligible)))]
+            [cons-index : CompilerRegIntervalIndex
+              (if need-cons?
+                (compiler-reg-incr-remap-index
+                  (& base.prepared.cons-index)
+                  (& base.baseline-live)
+                  orig-seq
+                  new-seq
+                  delta
+                  (& sub.blk-has-touched?)
+                  (& sub.cons-in)
+                  (& sub.cons-out))
+                (compiler-reg-interval-index-empty))]
+            [ep-phi-touched : (__tl_dyn-array i64)
+              (if has-phi?
+                (__tl_make-array i64 new-vars)
+                (__tl_make-array i64 0))]
+            [ep-phi-ok? : bool
+              (if (and has-phi? (not base.prepared.moves-empty?))
+                (compiler-reg-incr-compute-ep-phi-touched!
+                  new-seq
+                  orig-ep-live
+                  delta
+                  (& sub)
+                  (=
+                    (live.compiler-live-set-word-count
+                      (& destructive-fixed-points))
+                    0)
+                  (& base.prepared.ep-phi-touched)
+                  (&mut ep-phi-touched))
+                true)]
+            (when
+              ep-phi-ok?
+              (let
+                [ep-any-touched? : bool
+                  (and
+                    has-phi?
+                    (not base.prepared.moves-empty?)
+                    (compiler-reg-i64-array-has-one? (& ep-phi-touched)))]
+                [has-ep-pair? : bool
+                  (and ep-any-touched? (> (compiler-reg-ep-alloc-mode) 0))]
+                [ep-co-segs : (__tl_dyn-array CompilerRegIntervalSeq)
+                  (if ep-any-touched?
+                    (__tl_make-array CompilerRegIntervalSeq new-vars)
+                    (__tl_make-array CompilerRegIntervalSeq 0))]
+                [ep-al-segs : (__tl_dyn-array CompilerRegIntervalSeq)
+                  (if ep-any-touched?
+                    (__tl_make-array CompilerRegIntervalSeq new-vars)
+                    (__tl_make-array CompilerRegIntervalSeq 0))]
+                (when
+                  ep-any-touched?
+                  (let
+                    [base-co-len : i64
+                      (array-length base.prepared.ep-coalesce-segs)]
+                    [base-al-len : i64
+                      (array-length base.prepared.ep-alloc-segs)]
+                    [ep-phi-mask : i64 0]
+                    [dummy-s : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+                    [dummy-e : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+                    (for [v (iterator.range 0 orig-vars)]
+                      (when
+                        (and
+                          (< (array-ref delta.var-to-bit v) 0)
+                          (= (array-ref ep-phi-touched v) 1))
+                        (when
+                          (< v base-co-len)
+                          (set!
+                            (array-ref ep-co-segs v)
+                            (compiler-reg-remap-interval-seq-exact
+                              (& (array-ref base.prepared.ep-coalesce-segs v))
+                              v
+                              delta
+                              false
+                              orig-ep-live
+                              orig-seq)))
+                        (when
+                          (and has-ep-pair? (< v base-al-len))
+                          (set!
+                            (array-ref ep-al-segs v)
+                            (compiler-reg-remap-interval-seq-exact
+                              (& (array-ref base.prepared.ep-alloc-segs v))
+                              v
+                              delta
+                              true
+                              orig-ep-live
+                              orig-seq)))))
+                    (for [b (iterator.range 0 delta.touched-count)]
+                      (let
+                        [v : i64 (array-ref delta.touched-vars b)]
+                        (when
+                          (= (array-ref ep-phi-touched v) 1)
+                          (set! ep-phi-mask (bit-or ep-phi-mask (shl 1 b))))))
+                    (when
+                      (!= ep-phi-mask 0)
+                      (compiler-reg-subword-fill!
+                        new-seq
+                        delta
+                        (& sub.blk-has-touched?)
+                        (& sub.ep-in)
+                        (& sub.ep-out)
+                        ep-phi-mask
+                        true
+                        (&mut dummy-s)
+                        (&mut dummy-e)
+                        (&mut ep-al-segs)
+                        (&mut ep-co-segs)))))
+                (compiler-reg-param-intervals-extend-entry!
+                  params
+                  (& interval-index))
+                (when
+                  need-cons?
+                  (compiler-reg-param-intervals-extend-entry!
+                    params
+                    (& cons-index)))
+                (let
+                  [plan-moves : CompilerRegPlanMoves
+                    (compiler-reg-plan-build-moves
+                      new-func
+                      (& interval-index)
+                      (& clobber-points)
+                      (& destructive-fixed-points)
+                      (& storage-identity-vars)
+                      base.prepared.scan-has-binop?)]
+                  ;; If `moves-empty?` flipped from true -> false on a phi
+                  ;; function, base did not compute cons-index / ep-phi-touched:
+                  ;; fail closed.
+                  (unless
+                    (and
+                      has-phi?
+                      base.prepared.moves-empty?
+                      (not plan-moves.moves-empty?))
+                    (let
+                      [intervals : CompilerRegIntervalSeq
+                        (compiler-reg-interval-arrays-to-seq
+                          interval-index.starts
+                          interval-index.ends
+                          (- new-vars 1)
+                          (& (compiler-reg-interval-seq-empty)))]
+                      [param-plan : CompilerRegParamAssignPlan
+                        (compiler-reg-param-assign-plan
+                          type-segment-bases
+                          (&
+                            (compiler-reg-var-types-representations
+                              new-type-info))
+                          target-abi
+                          new-func
+                          (& interval-index)
+                          (& base-ineligible)
+                          new-vars
+                          cold-split?
+                          (& clobber-points)
+                          (& call-clobbers)
+                          (& div-points)
+                          (& shift-points))]
+                      (match param-plan
+                        [(Plan preassignments ineligible blocked)
+                          (let
+                            [spill-raw : CompilerRegSpillWeightsRaw
+                              (if (not is-s3?)
+                                (compiler-reg-incr-spill-raw-delta
+                                  (& base.prepared.spill-raw)
+                                  delta)
+                                (compiler-reg-function-spill-weights-raw
+                                  new-func))]
+                            [prepared : CompilerRegPlanPrepared
+                              (CompilerRegPlanPrepared
+                                storage-identity-vars
+                                clobber-points
+                                call-clobbers
+                                div-points
+                                shift-points
+                                xmm-call-points
+                                destructive-fixed-points
+                                plan-moves.alu-prefer-rhs
+                                plan-moves.moves
+                                plan-moves.moves-empty?
+                                (live.clone-compiler-live-i64-set
+                                  (& base.prepared.group-vars))
+                                (live.clone-compiler-live-i64-set
+                                  (& base.prepared.vector-vars))
+                                (live.clone-compiler-live-i64-set
+                                  (& base.prepared.mask-vars))
+                                base.prepared.vector-mask-empty?
+                                (live.clone-compiler-live-i64-set
+                                  (& base.prepared.vector-and-mask-vars))
+                                (live.compiler-live-set-empty)
+                                (__tl_make-array i64 0)
+                                has-phi?
+                                ep-phi-touched
+                                ep-any-touched?
+                                ep-co-segs
+                                ep-al-segs
+                                need-cons?
+                                cons-index
+                                (compiler-reg-interval-index-empty)
+                                (compiler-reg-interval-index-empty)
+                                base.prepared.has-float-var?
+                                spill-raw
+                                (live.clone-compiler-live-i64-set
+                                  (& base.prepared.param-vars))
+                                (live.clone-compiler-live-i64-set
+                                  (& base.prepared.scan-storage-identity))
+                                (live.clone-compiler-live-i64-set
+                                  (& base.prepared.scan-group-seed))
+                                base.prepared.scan-has-vector-mask?
+                                base.prepared.scan-has-binop?)]
+                            [lazy : CompilerRegPlanLazyCache
+                              (compiler-reg-incr-clone-lazy
+                                (& base.lazy)
+                                delta
+                                is-s3?)]
+                            [empty-guard : CompilerRegCoalesceCrossingGuard
+                              (compiler-reg-coalesce-crossing-guard-empty)]
+                            (compiler-reg-plan-finish-prepared!
+                              new-func
+                              new-type-info
+                              (& interval-index)
+                              (& ineligible)
+                              split-from
+                              (&mut prepared))
+                            (return
+                              (compiler-reg-plan-solve-with-guard
+                                type-segment-bases
+                                new-func
+                                new-type-info
+                                intervals
+                                (& interval-index)
+                                preassignments
+                                ineligible
+                                (& blocked)
+                                true
+                                false
+                                target-abi
+                                forced-spill-from
+                                split-from
+                                (& prepared)
+                                (&mut lazy)
+                                (&mut empty-guard)
+                                true
+                                early-reject)))])))))))]))
+    (compiler-reg-plan-function-scalar-forced-spill-with-early-reject
+      type-segment-bases
+      target-abi
+      new-func
+      forced-spill-from
+      split-from
+      cold-split?
+      new-type-info
+      (compiler-reg-assignment-table-empty)
+      early-reject)))
+
+;; Combined scalar opt2 entry point: runs the initial register plan, then P3
+;; call-hole splitting, P3c loop-boundary parking, and S3 loop splitting while
+;; reusing the initial plan's edge-precise liveness, prepared facts, and lazy
+;; caches directly across trial replans.
+(define (compiler-reg-plan-and-split-scalar
+  [type-segment-bases : i64]
+  [target-abi : cabi.CompilerRegTargetAbi]
+  [func : (& ir.CompilerIrFunction)]
+  [cold-call-temp-start : i64]
+  [type-info : CompilerRegVarTypes]
+  [_advisory-sink : cdiag.CompilerAdvisorySink]) : CompilerRegCallHoleSplit
+  (let
+    [cold-split? : bool (>= cold-call-temp-start 0)]
+    [vars : i64
+      (match func
+        [(Function _ _ _ function-vars _ _ _) function-vars])]
+    [no-early : CompilerRegCallHoleEarlyReject
+      (compiler-reg-call-hole-early-reject-none)]
+    [init : CompilerRegScalarInitial
+      (compiler-reg-plan-scalar-core
+        type-segment-bases
+        target-abi
+        func
+        cold-call-temp-start
+        (- 0 1)
+        cold-split?
+        type-info
+        (compiler-reg-assignment-table-empty)
+        (& no-early)
+        true)]
+    [call-hole-split : CompilerRegCallHoleSplit
+      (compiler-reg-call-hole-split-rewrite-core
+        type-segment-bases
+        target-abi
+        func
+        type-info
+        (& init.plan)
+        cold-call-temp-start
+        true
+        (& init.ep-live)
+        true
+        (& init.non-param-ineligible)
+        (& init.base))]
+    (match call-hole-split
+      [(Split hole-func hole-vars hole-plan hole-types hole-threshold)
+        (let
+          [same? : bool (= hole-vars vars)]
+          [no-base : CompilerRegScalarBase (compiler-reg-scalar-base-none)]
+          (compiler-reg-loop-park-rewrite-core
+            type-segment-bases
+            target-abi
+            (& hole-func)
+            hole-types
+            (& hole-plan)
+            hole-threshold
+            cold-split?
+            true
+            false
+            same?
+            init.ep-live
+            init.non-param-ineligible
+            (if same?
+              (& init.base)
+              (& no-base))))])))
 
 (define (compiler-reg-plan-function-scalar-cold-with-type-segment-bases-for-abi-with-types
   [type-segment-bases : i64]
@@ -37789,24 +40518,36 @@
   [expanded-params? : bool]
   [stack-only? : bool]
   [share-slots? : bool]) : CompilerRegColoring
-  (compiler-reg-with-analysis-scratch
-    vars
-    (owned_view.compiler-owned-reference-shared-view blocks)
-    (unsafe
-      ;; unsafe: grows the global liveness id buffer here; reset before this arena ends
-      (compiler-reg-color-stack-slots-with-stack-only-in-current-arena
-        type-segment-bases
-        plan
-        group-vars
-        params
-        blocks
-        vars
-        slot-candidate-vars
-        identity-pinned
-        direct-stack-params
-        expanded-params?
-        stack-only?
-        share-slots?))))
+  (if (compiler-reg-analysis-needs-scratch-ref? vars blocks)
+    (with-scratch
+      (unsafe
+        ;; unsafe: grows the global liveness id buffer here; reset before this arena ends
+        (compiler-reg-color-stack-slots-with-stack-only-in-current-arena
+          type-segment-bases
+          plan
+          group-vars
+          params
+          blocks
+          vars
+          slot-candidate-vars
+          identity-pinned
+          direct-stack-params
+          expanded-params?
+          stack-only?
+          share-slots?)))
+    (compiler-reg-color-stack-slots-with-stack-only-in-current-arena
+      type-segment-bases
+      plan
+      group-vars
+      params
+      blocks
+      vars
+      slot-candidate-vars
+      identity-pinned
+      direct-stack-params
+      expanded-params?
+      stack-only?
+      share-slots?)))
 
 ;; Allocate contiguous 16-byte pairs ONLY for addressable group vars, extending
 ;; each addressable group's lifetime through all derived pointers (AddrOf/Gep/

@@ -7,6 +7,9 @@
 (import format_cli_core as fcli)
 (import format_cst as cst)
 (import format_rules as rules)
+(import rewrite_tx_core as rewrite_tx)
+(import stdlib.vector)
+(import (vector.vector rewrite_tx.Candidate core) as candidate_vec)
 
 (test
   fmt-write-failure-diagnostic-includes-path-and-reason
@@ -16,6 +19,15 @@
       (if (string.eq message "fmt: failed to write : io: invalid path: ")
         unit
         (io.panic (string.copy message)))]))
+
+;; With no changed file fmt publishes nothing and creates no transaction.
+(test
+  fmt-publish-without-changes-succeeds
+  (let
+    [changes : candidate_vec.Vec (candidate_vec.new)]
+    (unless
+      (= (fcli.fmt-publish (&mut changes) rewrite_tx.no-faults) 0)
+      (io.panic "fmt publish of no changes failed"))))
 
 (define (fmt-assert-source-diagnostic [source : String] [expected : (& str)]) : unit
   (match (rules.format-rules-render-source-width-result source 80)

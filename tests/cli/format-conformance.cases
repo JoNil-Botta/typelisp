@@ -197,6 +197,13 @@ exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{
 exit 0
 stderr empty
 
+case format-conformance-debug-map
+source tests/format_conformance/runtime/debug-map.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/debug-map.tl" "{{root}}/tests/format_conformance/runtime/debug-map.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
 case format-conformance-debug-options
 source tests/format_conformance/runtime/debug-options.tl
 each source embedded
@@ -222,6 +229,13 @@ case format-conformance-debug-primitive
 source tests/format_conformance/runtime/debug-primitive.tl
 each source embedded
 exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/debug-primitive.tl" "{{root}}/tests/format_conformance/runtime/debug-primitive.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-debug-set
+source tests/format_conformance/runtime/debug-set.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/debug-set.tl" "{{root}}/tests/format_conformance/runtime/debug-set.expected" runtime-success String "{{each}}"
 exit 0
 stderr empty
 

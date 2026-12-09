@@ -1,0 +1,55 @@
+ok
+S	.drectve	1051136	3	0	0
+S	.debug$S	1108344896	636	0	0
+S	.text$mn	1613762592	55	1	0
+R	51	11	4
+S	.debug$S	1108348992	412	12	0
+R	44	12	11
+R	48	12	10
+R	101	12	11
+R	105	12	10
+R	117	12	11
+R	121	12	10
+R	150	12	11
+R	154	12	10
+R	183	12	11
+R	187	12	10
+R	316	12	11
+R	320	12	10
+S	.debug$T	1108344896	5368	0	0
+S	.chks64	2560	48	0	0
+Y	@comp.id	0	17074582	-1	0	3	0
+Y	@feat.00	1	2147568016	-1	0	3	0
+Y	@vol.md	2	3	-1	0	3	0
+Y	.drectve	3	0	1	0	3	1
+A	section	3	0	0	0	0	0
+Y	.debug$S	5	0	2	0	3	1
+A	section	636	0	0	0	0	0
+Y	.text$mn	7	0	3	0	3	1
+A	section	55	1	0	945634924	0	1
+Y	.debug$S	9	0	4	0	3	1
+A	section	412	12	0	0	3	5
+Y	RtlpCopyDeviceMemory	11	0	0	32	2	0
+Y	RtlCopyDeviceMemory	12	0	3	32	2	0
+Y	.debug$T	13	0	5	0	3	1
+A	section	5368	0	0	0	0	0
+Y	.chks64	15	0	6	0	3	1
+A	section	48	0	0	0	0	0
+M	0	0
+M	1	1
+M	2	2
+M	3	3
+M	4	-1
+M	5	4
+M	6	-1
+M	7	5
+M	8	-1
+M	9	6
+M	10	-1
+M	11	7
+M	12	8
+M	13	9
+M	14	-1
+M	15	10
+M	16	-1
+F	2147568016	1

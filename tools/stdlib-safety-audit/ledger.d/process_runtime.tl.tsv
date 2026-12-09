@@ -5693,7 +5693,7 @@ unresolved-call	function:stdlib.process_runtime/env-cstring	function:stdlib.stri
 unresolved-call	function:stdlib.process_runtime/env-cstring	function:stdlib.string/string-ref
 unresolved-call	function:stdlib.process_runtime/env-name-fold-compare	function:stdlib.string/string-length
 unresolved-call	function:stdlib.process_runtime/env-name-fold-compare	function:stdlib.string/string-ref
-unresolved-call	function:stdlib.process_runtime/result-child-info	unknown@1004:10
+unresolved-call	function:stdlib.process_runtime/result-child-info	unknown#1
 unresolved-call	function:stdlib.process_runtime/windows-append-arg	function:stdlib.string/string-length
 unresolved-call	function:stdlib.process_runtime/windows-append-arg	function:stdlib.string/string-ref
 unresolved-call	function:stdlib.process_runtime/windows-arg-encoded-size	function:stdlib.string/string-length
@@ -11665,7 +11665,7 @@ unresolved-call	function:stdlib.process_runtime/env-cstring	function:stdlib.stri
 unresolved-call	function:stdlib.process_runtime/env-cstring	function:stdlib.string/string-ref
 unresolved-call	function:stdlib.process_runtime/env-name-fold-compare	function:stdlib.string/string-length
 unresolved-call	function:stdlib.process_runtime/env-name-fold-compare	function:stdlib.string/string-ref
-unresolved-call	function:stdlib.process_runtime/result-child-info	unknown@1004:10
+unresolved-call	function:stdlib.process_runtime/result-child-info	unknown#1
 unresolved-call	function:stdlib.process_runtime/windows-append-arg	function:stdlib.string/string-length
 unresolved-call	function:stdlib.process_runtime/windows-append-arg	function:stdlib.string/string-ref
 unresolved-call	function:stdlib.process_runtime/windows-arg-encoded-size	function:stdlib.string/string-length

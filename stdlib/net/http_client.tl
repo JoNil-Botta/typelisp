@@ -18,15 +18,65 @@
 ;# work in progress.
 ;#
 ;# A 401 is the final response unless the configuration's `auth` is
-;# `ClientAuthProvider`. Then the client parses the challenges, closes the
-;# challenged connection and asks the provider for one credential scoped to
-;# that origin and realm. The credential is written once, on a fresh
-;# connection, straight from wiped secret storage; it is never part of the
-;# request fields, so no redirect or other origin sees it. Repeated
-;# challenges, declined or failed providers and exhausted attempts end with
-;# an `auth-*` reason. Only a request without a body is retried. A proxy
-;# challenge (407 or `Proxy-Authenticate`) is refused, and a caller's
-;# `Authorization` or `Proxy-Authorization` field is rejected.
+;# `ClientAuthProvider`, which pairs an `oauth.CredentialProvider` with
+;# `oauth.DriverLimits`: at most 16 credential attempts per logical request,
+;# a shared step budget and a credential size cap. On a 401 the client parses
+;# the challenges and closes that connection before the provider runs. The
+;# provider sees only the challenged origin, method, target and parsed
+;# challenges, and answers `oauth.Supply` with a `wire.credential` for one
+;# challenge, `oauth.Decline` or `oauth.ProviderFailed`. The credential must
+;# name the challenged origin and realm. It is written once, on a fresh
+;# connection, straight from wiped secret storage, and is never part of the
+;# request fields: a redirect after authentication, to the same or another
+;# origin, never carries it, and another origin's challenge cannot use it
+;# (`auth-scope-mismatch`). A body is sent again only as a fresh producer of
+;# its `HttpBodyFactory`. A one-shot body cannot be sent twice, so its 401
+;# ends with `auth-body-replay-required` before the provider is asked.
+;# Repeated challenges, a declined or failed provider and exhausted attempts
+;# end with their `auth-*` reason. A proxy challenge (407 or
+;# `Proxy-Authenticate`) is refused, and a caller's `Authorization` or
+;# `Proxy-Authorization` field is rejected.
+;#
+;# ```typelisp
+;# (import stdlib.byte_buf)
+;# (import stdlib.crypto_secret as secret)
+;# (import stdlib.net.http_auth_wire as wire)
+;# (import stdlib.net.http_client as client)
+;# (import stdlib.net.http_origin_auth as oauth)
+;# (import stdlib.net.url)
+;# (import stdlib.string)
+;#
+;# ;; Answer only the origin this credential belongs to, for its first
+;# ;; challenge without a realm; decline every other origin.
+;# (define (provide [request : (& request (oauth.ProviderRequest r c))]) : oauth.ProviderResult
+;#   (let
+;#     [text : String "Bearer example-token"]
+;#     (match (url.parse-http-url "https://api.example.test/" (url.default-url-limits))
+;#       [(HttpUrlOk mine)
+;#         (let
+;#           [origin : url.HttpOrigin (url.http-url-origin (& mine))]
+;#           (if (string.eq (url.http-origin-key request.origin) (url.http-origin-key (& origin)))
+;#             (match (secret.bytes-from-bytes
+;#               (byte_buf.str-as-bytes (& text))
+;#               (string-length text))
+;#               [(SecretBytesOk value)
+;#                 (oauth.Supply (wire.credential origin 0 false (byte_buf.new) value))]
+;#               [(SecretBytesErr _) (oauth.ProviderFailed)])
+;#             (oauth.Decline)))]
+;#       [(HttpUrlErr _) (oauth.ProviderFailed)])))
+;#
+;# (define (main) : i64
+;#   (let
+;#     [config : client.HttpClientConfig (client.default-client-config)]
+;#     [limits : oauth.DriverLimits (oauth.default-driver-limits)]
+;#     (set! limits.attempts 2)
+;#     (set!
+;#       config.auth
+;#       (client.ClientAuthProvider (oauth.CredentialProvider provide) limits))
+;#     (match (client.client-new config)
+;#       [(HttpClientReady http) (client.client-close http) 0]
+;#       [(HttpClientRejected _) 1])))
+;# ```
 ;#
 ;# `https` URLs use a default-verifying TLS 1.3 connection: the default
 ;# configuration trusts the platform store, and `connector.tls-profile-pem`

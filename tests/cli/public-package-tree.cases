@@ -225,6 +225,13 @@ end-file
 file bad/typelisp.pkg
 (package (name "bad")
 end-file
+file pin/typelisp.pkg
+(package (name "pin") (version "1") (kind bin)
+  (dependencies (odd "https://github.com/a/b.git#bogus=1")))
+end-file
+file pin/src/main.tl
+(define (main) : i64 0)
+end-file
 run tree --manifest-path "{{dir}}/typelisp.pkg" --invert
 exit 1
 stderr contains --invert
@@ -253,6 +260,12 @@ run tree --manifest-path "{{dir}}/bad/typelisp.pkg"
 exit 1
 stdout empty
 stderr contains error
+# A source that fails to parse stays selectable by its alias.
+run tree --manifest-path "{{dir}}/pin/typelisp.pkg" --invert odd
+exit 1
+stdout contains ? (git
+stdout contains   <- pin via odd  unresolved: invalid dependency source
+stderr contains GitHub dependency `odd` has invalid pin kind
 run tree --help
 stderr contains typelisp tree [--manifest-path <typelisp.pkg>]
 stderr contains --duplicates

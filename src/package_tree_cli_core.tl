@@ -125,38 +125,6 @@
         (Err "tree: --invert and --duplicates cannot be combined")]
       [else (Ok config)])))
 
-;; Why an inactive declaration is omitted. Activation itself is
-;; `package-dep-active?`; this only names the failed condition(s).
-(define (tree-omission
-  [activation : (& package_dep_core.PackageDepActivation)]
-  [context : (& package_dep_core.PackageDepContext)]
-  [target : (& str)]) : String
-  (let
-    [test-only : bool
-      (and
-        activation.test-only
-        (match context
-          [(NormalContext) true]
-          [(TestContext) false]))]
-    [wrong-target : bool
-      (not
-        (package_dep_core.package-dep-targets-include?
-          (& activation.targets)
-          target))]
-    [target-reason : String
-      (str_cat.str-cat
-        "targets "
-        (package_dep_core.package-dep-targets-name (& activation.targets))
-        ", inactive for "
-        (string.copy target))]
-    (cond
-      [(and test-only wrong-target)
-        (str_cat.str-cat
-          "omitted: test-only, inactive in dependency context normal; "
-          target-reason)]
-      [test-only "omitted: test-only, inactive in dependency context normal"]
-      [else (str_cat.str-cat "omitted: " target-reason)])))
-
 (define (tree-edge
   [alias : (& str)]
   [source : String]
@@ -259,7 +227,8 @@
         (& dep.alias)
         (str_cat.str-cat "(git " (events.quoted-text (& dep.path)) ")")
         ""
-        ""
+        ;; No physical identity; the alias keeps it selectable and unique.
+        (str_cat.str-cat "invalid:" (string.copy (& dep.alias)))
         ""
         "unresolved: invalid dependency source")]
     [(Ok git)
@@ -335,13 +304,15 @@
     (while (< index (load.compiler-pkg-dep-list-count deps))
       (let
         [dep : load.CompilerPkgDep (load.compiler-pkg-dep-list-at deps index)]
-        [omission : String
-          (if (package_dep_core.package-dep-active?
+        [reason : String
+          (package_dep_core.package-dep-inactive-reason
             (& dep.activation)
-            (package_dep_core.clone-package-dep-context context)
-            target)
+            context
+            target)]
+        [omission : String
+          (if (string.eq (& reason) "")
             ""
-            (tree-omission (& dep.activation) context target))]
+            (str_cat.str-cat "omitted: " reason))]
         (tree_edges.push-ref!
           (&mut out)
           (if (load.compiler-load-github-dependency-path? (& dep.path))

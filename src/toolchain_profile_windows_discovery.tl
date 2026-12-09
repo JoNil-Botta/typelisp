@@ -9,6 +9,7 @@
 ;# both require the setup-only probe authority; normal builds never call here.
 (import native_link_manifest_types as n)
 (import toolchain_profile_probe as probe)
+(import toolchain_profile_host as host)
 (import toolchain_profile_windows_import_types as t)
 (import toolchain_profile_windows_import_core as wi)
 (import toolchain_profile_windows_vswhere as vswhere)
@@ -19,6 +20,7 @@
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.iterator)
+(import stdlib.sort)
 (import stdlib.string)
 (import stdlib.str_cat)
 (import stdlib.text_buf)
@@ -47,9 +49,10 @@
   (OkLayout WindowsLayout)
   (ErrLayout String))
 
-;: A pinned host file and the observation it produced.
+;: A pinned host file, the root it must stay under and its observation.
 (defstruct Pin
   (host String)
+  (root String)
   (facts probe.ImageFacts))
 
 ;: The lowered request with its operational binding and import outcome.
@@ -66,20 +69,10 @@
   (OkEvidence t.WindowsDirectiveEvidence)
   (ErrEvidence String))
 
+;: Probe rows with the compiler identity pinned across the whole probe.
 (defenum ResultEvidenceRows
-  (OkEvidenceRows (__tl_dyn-array t.WindowsDirectiveEvidence))
+  (OkEvidenceRows (__tl_dyn-array t.WindowsDirectiveEvidence) probe.ImageFacts)
   (ErrEvidenceRows String))
-
-(define (kind-of [path : (& str)]) : i64
-  (match (fs.try-file-metadata path)
-    [(OkFsMetadata metadata)
-      (let
-        [kind : fs.FsFileKind (fs.metadata-kind metadata)]
-        (cond
-          [(fs.file-kind-regular? kind) 1]
-          [(fs.file-kind-directory? kind) 2]
-          [else 0]))]
-    [(ErrFsMetadata _) -1]))
 
 ;; Bounded names of `dir`, or an error text in the first slot.
 (define (list-dir [dir : (& str)] [names : (&mut v svec.Vec)]) : String
@@ -108,17 +101,24 @@
             (set! start (+ i 1))))
         "")]))
 
-;; The one entry of `dir` whose name folds to `leaf`; Windows names are case
-;; insensitive, so a case-sensitive host needs the listing.
+;; The one file of `dir` whose name folds to `leaf`; Windows names are case
+;; insensitive, so a case-sensitive host needs the listing. Several names are
+;; admitted only as aliases of one file identity (xwin links case variants);
+;; the exact name, else the least name, is chosen.
 (defenum LeafResult
   (LeafFound String)
   (LeafMissing)
   (LeafError String))
 
+(define (same-identity? [left : (& str)] [right : (& str)]) : bool
+  (match (fs.file-identity left)
+    [(ErrFsFileIdentity _) false]
+    [(OkFsFileIdentity a)
+      (match (fs.file-identity right)
+        [(ErrFsFileIdentity _) false]
+        [(OkFsFileIdentity b) (and (= a.device b.device) (= a.file b.file))])]))
+
 (define (find-leaf [dir : (& str)] [leaf : (& str)]) : LeafResult
-  (when
-    (= (kind-of (& (fs.path-join dir leaf))) 1)
-    (return (LeafFound (string.copy leaf))))
   (let
     [names : svec.Vec (svec.new)]
     [found : String ""]
@@ -129,19 +129,82 @@
         [name : String (svec.get (& names) i "")]
         (when
           (string.eq (& (wi.lower (& name))) leaf)
-          (when
-            (> (string.string-length (& found)) 0)
-            (return
-              (LeafError
-                (str_cat.str-cat
-                  "ambiguous case-folded file "
-                  (string.copy leaf)
-                  " in "
-                  (string.copy dir)))))
-          (set! found name))))
+          (cond
+            [(= (string.string-length (& found)) 0) (set! found name)]
+            [(not
+                (same-identity?
+                  (& (fs.path-join dir (& found)))
+                  (& (fs.path-join dir (& name)))))
+              (return
+                (LeafError
+                  (str_cat.str-cat
+                    "ambiguous case-folded file "
+                    (string.copy leaf)
+                    " in "
+                    (string.copy dir))))]
+            [(and
+                (not (string.eq (& found) leaf))
+                (or
+                  (string.eq (& name) leaf)
+                  (sort.string-less-borrowed? (& name) (& found))))
+              (set! found name)]
+            [else unit]))))
     (if (> (string.string-length (& found)) 0)
       (LeafFound found)
       (LeafMissing))))
+
+;; "" when the pinned identity `device`/`file` of `path` is a non-link entry
+;; under `root`: `path` itself, or the target of a link inside the root (xwin
+;; trees link case variants). A bounded no-follow walk; a link that escapes,
+;; or one not confirmed within the entry cap, is an error.
+(define (containment-error
+  [root : (& str)]
+  [path : (& str)]
+  [device : u64]
+  [file : u64]) : String
+  (when
+    (match (fs.try-file-kind-no-follow path)
+      [(OkFsFileKind kind) (fs.file-kind-regular? kind)]
+      [(ErrFsFileKind _) false])
+    (return ""))
+  (let
+    [dirs : svec.Vec (svec.new)]
+    [next : i64 0]
+    [seen : i64 0]
+    (svec.push-ref! (&mut dirs) (string.copy root))
+    (while (< next (svec.len (& dirs)))
+      (let
+        [dir : String (svec.get (& dirs) next "")]
+        [names : svec.Vec (svec.new)]
+        [problem : String (list-dir (& dir) (&mut names))]
+        (set! next (+ next 1))
+        (when (> (string.string-length (& problem)) 0) (return problem))
+        (set! seen (+ seen (svec.len (& names))))
+        (when
+          (> seen max-dir-entries)
+          (return
+            (str_cat.str-cat
+              "link target is not confirmed inside its root within the entry cap: "
+              (string.copy path))))
+        (for [i (iterator.range 0 (svec.len (& names)))]
+          (let
+            [entry : String
+              (fs.path-join (& dir) (& (svec.get (& names) i "")))]
+            (match (fs.try-file-kind-no-follow (& entry))
+              [(OkFsFileKind kind)
+                (cond
+                  [(fs.file-kind-directory? kind)
+                    (svec.push-ref! (&mut dirs) entry)]
+                  [(fs.file-kind-regular? kind)
+                    (match (fs.file-identity (& entry))
+                      [(OkFsFileIdentity id)
+                        (when
+                          (and (= id.device device) (= id.file file))
+                          (return ""))]
+                      [(ErrFsFileIdentity _) unit])]
+                  [else unit])]
+              [(ErrFsFileKind _) unit])))))
+    (str_cat.str-cat "file escapes its root: " (string.copy path))))
 
 (define (hex-value [c : i64]) : i64
   (cond
@@ -208,12 +271,15 @@
   (ErrImport text))
 
 ;: Pin and import `layout` for the selected CRT `modes`. Every file is pinned
-;: (regular, size, SHA-256, identity) before import and re-measured after it;
-;: any change is an error. Host paths stay in the binding only.
+;: (regular, size, SHA-256, identity, contained in its root) before import
+;: and re-measured after it; any change is an error. When `probed` holds the
+;: compiler pin of the CRT probe that produced `evidence`, the compiler pin
+;: must equal it. Host paths stay in the binding only.
 (define (import-layout
   [layout : (& l WindowsLayout)]
   [modes : (& m (Array bool 4))]
   [evidence : (__tl_dyn-array t.WindowsDirectiveEvidence)]
+  [probed : (& p probe.ImageFacts)]
   [profile-id : (& str)]
   [hardening : (__tl_dyn-array n.HardeningRow)]) : ResultImport
   (let
@@ -234,11 +300,16 @@
     [pins : (__tl_dyn-array Pin) (__tl_make-array Pin 17)]
     [root-count : i64 0]
     [file-count : i64 0]
+    (when
+      (and
+        probed.ok
+        (= (string.string-length (& (array-ref layout.tools 0))) 0))
+      (return (fail-import "CRT probe evidence needs the probed compiler")))
     (for [k (iterator.range 0 3)]
       (when
         (or
           (not (fs.path-absolute? (& (array-ref dirs k))))
-          (!= (kind-of (& (array-ref dirs k))) 2))
+          (not (host.directory? (& (array-ref dirs k)))))
         (return
           (fail-import
             (str_cat.str-cat
@@ -286,6 +357,7 @@
             (array-ref pins file-count)
             (Pin
               (fs.path-join (& (array-ref dirs root)) (& leaf))
+              (string.copy (& (array-ref dirs root)))
               (probe.image-failure "")))
           (set! file-count (+ file-count 1)))))
     (for [k (iterator.range 0 4)]
@@ -321,7 +393,7 @@
                 (leaf-of path)))
             (set!
               (array-ref pins file-count)
-              (Pin (string.copy path) (probe.image-failure "")))
+              (Pin (string.copy path) (parent-of path) (probe.image-failure "")))
             (set! file-count (+ file-count 1))))))
     (let
       [observations : (__tl_dyn-array t.WindowsFileObservation)
@@ -361,6 +433,30 @@
               true
               (cast facts.size : u64)
               (content-of (& facts.digest))))
+          (let
+            [escape : String
+              (containment-error
+                (& (array-ref pins i).root)
+                (& (array-ref pins i).host)
+                facts.device
+                facts.file)]
+            (when
+              (> (string.string-length (& escape)) 0)
+              (return (fail-import escape))))
+          (when
+            (and
+              probed.ok
+              (string.eq (& (array-ref files i).root-id) "tool-compiler")
+              (or
+                (!= facts.size probed.size)
+                (!= facts.device probed.device)
+                (!= facts.file probed.file)
+                (not (string.eq (& facts.digest) (& probed.digest)))))
+            (return
+              (fail-import
+                (str_cat.str-cat
+                  "compiler changed between the CRT probe and import: "
+                  (string.copy (& (array-ref pins i).host))))))
           (set! (array-ref pins i).facts facts)
           (set! (array-ref selected-files i) (clone.deep (array-ref files i)))))
       (for [m (iterator.range 0 4)]
@@ -473,8 +569,8 @@
     (or
       (not (fs.path-absolute? vs-root))
       (not (fs.path-absolute? sdk-root))
-      (!= (kind-of vs-root) 2)
-      (!= (kind-of sdk-root) 2))
+      (not (host.directory? vs-root))
+      (not (host.directory? sdk-root)))
     (return
       (ErrLayout "--vs-root and --sdk-root must name absolute directories")))
   (let
@@ -519,27 +615,21 @@
             (when
               (and
                 (= (wi.parse-version (& name) (&mut fields)) 4)
-                (=
-                  (kind-of
-                    (&
-                      (join-all
-                        sdk-root
-                        (& (array "Lib" (string.copy (& name)) "ucrt" "x64")))))
-                  2)
-                (=
-                  (kind-of
-                    (&
-                      (join-all
-                        sdk-root
-                        (& (array "Lib" (string.copy (& name)) "um" "x64")))))
-                  2)
-                (=
-                  (kind-of
-                    (&
-                      (join-all
-                        sdk-root
-                        (& (array "Include" (string.copy (& name)))))))
-                  2))
+                (host.directory?
+                  (&
+                    (join-all
+                      sdk-root
+                      (& (array "Lib" (string.copy (& name)) "ucrt" "x64")))))
+                (host.directory?
+                  (&
+                    (join-all
+                      sdk-root
+                      (& (array "Lib" (string.copy (& name)) "um" "x64")))))
+                (host.directory?
+                  (&
+                    (join-all
+                      sdk-root
+                      (& (array "Include" (string.copy (& name))))))))
               (set! count (+ count 1))
               (set! sdk-version name))))
         (when
@@ -567,7 +657,7 @@
           (join-all (& vc) (& (array "bin" "Hostx64" "x64"))))]
       [tools : (Array String 4) (array "" "" "" "")]
       (when
-        (!= (kind-of (& vc)) 2)
+        (not (host.directory? (& vc)))
         (return
           (ErrLayout (str_cat.str-cat "toolset directory is missing: " vc))))
       (for [k (iterator.range 0 4)]
@@ -576,7 +666,7 @@
             (fs.path-join
               (& bin)
               (& (str_cat.str-cat (wi.tool-stem (+ k 13) llvm) ".exe")))]
-          (when (= (kind-of (& path)) 1) (set! (array-ref tools k) path))))
+          (when (host.regular-file? (& path)) (set! (array-ref tools k) path))))
       (OkLayout
         (WindowsLayout
           family
@@ -632,13 +722,6 @@
                     [(ErrVsInstances text) (vswhere.ErrVsInstance text)]
                     [(OkVsInstances instances)
                       (vswhere.select-instance (& instances) wanted)])])]))])))
-
-(define (to-array [values : (& svec.Vec)]) : (__tl_dyn-array String)
-  (let
-    [out : (__tl_dyn-array String) (__tl_make-array String (svec.len values))]
-    (for [i (iterator.range 0 (svec.len values))]
-      (set! (array-ref out i) (svec.get values i "")))
-    out))
 
 ;: Typed `.drectve` evidence of one compile-only probe object: exactly one
 ;: checked AMD64 object with exactly one `.drectve`, holding only
@@ -701,8 +784,8 @@
                 (OkEvidence
                   (t.WindowsDirectiveEvidence
                     (wi.mode-of mode)
-                    (to-array (& libs))
-                    (to-array (& mismatches)))))])))]
+                    (host.to-array (& libs))
+                    (host.to-array (& mismatches)))))])))]
     [(ShortImport)
       (ErrEvidence "probe output is an import member, not an object")]
     [(Failed error) (ErrEvidence (cor.describe (& error)))]))
@@ -712,19 +795,6 @@
 
 (define (mode-switch [mode : i64]) : String
   (cond [(= mode 0) "/MD"] [(= mode 1) "/MDd"] [(= mode 2) "/MT"] [else "/MTd"]))
-
-(define (write-new [path : (& str)] [text : (& str)]) : bool
-  (match (io.file-open path (OpenWriteCreateNew))
-    [(ErrIoFile _) false]
-    [(OkIoFile handle)
-      (let
-        [written : bool
-          (match (io.file-write (& handle) (byte_buf.str-as-bytes text))
-            [(OkIoUnit) true]
-            [(ErrIoUnit _) false])]
-        (match (io.file-close handle)
-          [(OkIoUnit) written]
-          [(ErrIoUnit _) false]))]))
 
 (define (probe-mode
   [session : (&mut probe.ProbeSession)]
@@ -762,6 +832,8 @@
 
 ;: Run the fixed four-mode compile-only CRT probe matrix with the pinned
 ;: compiler in a private directory under `scratch`, removed on every path.
+;: The rows come with the compiler pin the session held from acquisition to
+;: its final revalidation; `import-layout` requires its own pin to equal it.
 (define (probe-crt
   [authority : probe.ProbeAuthority]
   [compiler : (& str)]
@@ -781,8 +853,9 @@
         [rows : (__tl_dyn-array t.WindowsDirectiveEvidence)
           (__tl_make-array t.WindowsDirectiveEvidence 0)]
         [error : String ""]
+        [compiler-facts : probe.ImageFacts (probe.image-failure "")]
         (set! limits.probe-count 4)
-        (if (not (write-new (& source) (& probe-source)))
+        (if (not (host.write-new (& source) (& probe-source)))
           (set! error "the probe source could not be created")
           (match (probe.open-session
             authority
@@ -815,7 +888,16 @@
                     (when
                       (= (string.string-length (& error)) 0)
                       (set! error (probe.failure-message (& failure))))]
-                  [(OkProbeProvenance _) unit]))]))
+                  [(OkProbeProvenance _)
+                    (set!
+                      compiler-facts
+                      (probe.ImageFacts
+                        true
+                        ""
+                        session.pinned.size
+                        (string.copy (& session.pinned.digest))
+                        session.pinned.device
+                        session.pinned.file))]))]))
         (let
           [cleaned : bool
             (and
@@ -830,7 +912,7 @@
             [(not cleaned)
               (ErrEvidenceRows
                 "the private probe directory could not be removed")]
-            [else (OkEvidenceRows rows)])))]))
+            [else (OkEvidenceRows rows compiler-facts)])))]))
 
 (define (hex [content : (& c n.ContentIdentity)]) : String
   (let
@@ -844,9 +926,6 @@
           out
           (string.substring (& digits) (- b (* 16 (/ b 16))) 1))))
     (text_buf.render out)))
-
-(define (quoted [text : (& str)]) : String
-  (str_cat.str-cat "\"" (string.copy text) "\""))
 
 (define (reason-key [reason : (& r n.CapabilityReason)]) : String
   (match reason
@@ -889,7 +968,7 @@
             " "
             (string.copy (& file.root-id))
             " "
-            (quoted (& file.relative))
+            (host.quoted (& file.relative))
             " size "
             (string.int->string (cast seen.size : i64))
             " sha256 "
@@ -942,7 +1021,7 @@
             "root "
             (string.copy (& row.root-id))
             " "
-            (quoted (& row.host-path))
+            (host.quoted (& row.host-path))
             "\n"))))
     (text_buf.render out)))
 

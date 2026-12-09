@@ -10,10 +10,12 @@
 (import toolchain_profile_windows_import_core as wi)
 (import stdlib.iterator)
 (import stdlib.json)
+(import stdlib.sort)
 (import stdlib.string)
 (import stdlib.str_cat)
 (import stdlib.vector)
 (import (vector.vector String) as svec)
+(import (sort.vec String) as id_sort)
 
 (define max-document-bytes : i64
   8388608)
@@ -240,7 +242,7 @@
           (> packages.len max-packages)
           (return "packages exceed their cap"))
         (let
-          [ids : (__tl_dyn-array String) (__tl_make-array String packages.len)]
+          [ids : svec.Vec (svec.new)]
           (for [i (iterator.range 0 packages.len)]
             (match (& (array-ref packages.slots i))
               [(json.JsonObject package)
@@ -252,16 +254,22 @@
                   (when
                     (= (string.string-length (& id)) 0)
                     (return "package lacks a string id"))
-                  (for [j (iterator.range 0 i)]
-                    (when
-                      (string.eq (& (array-ref ids j)) (& id))
-                      (return (str_cat.str-cat "duplicate package id " id))))
                   (for [k (iterator.range 0 2)]
                     (when
                       (string.eq (& id) (& (array-ref required k)))
                       (set! (array-ref (deref found) k) true)))
-                  (set! (array-ref ids i) id))]
+                  (svec.push-ref! (&mut ids) id))]
               [_ (return "package is not an object")]))
+          (id_sort.sort! (&mut ids) sort.string-less?)
+          (for [i (iterator.range 1 (svec.len (& ids)))]
+            (when
+              (string.eq
+                (& (svec.get (& ids) (- i 1) ""))
+                (& (svec.get (& ids) i "")))
+              (return
+                (str_cat.str-cat
+                  "duplicate package id "
+                  (svec.get (& ids) i "")))))
           "")]
       [_ "packages is not an array"])))
 

@@ -194,6 +194,12 @@
       (return (WindowsErr "toolchain: --vs-root and --vswhere are exclusive")))
     (when
       (and
+        (> (string.string-length (& (array-ref values 12))) 0)
+        (or prerelease (> (string.string-length (& (array-ref values 15))) 0)))
+      (return
+        (WindowsErr "toolchain: --instance and --prerelease need --vswhere")))
+    (when
+      (and
         discover
         (or (> (string.string-length (& (array-ref values 14))) 0) probe-crt)
         (= (string.string-length (& (array-ref values 16))) 0))
@@ -271,6 +277,7 @@
             "windows-msvc")]
         [evidence : (__tl_dyn-array wt.WindowsDirectiveEvidence)
           (__tl_make-array wt.WindowsDirectiveEvidence 0)]
+        [probed : probe.ImageFacts (probe.image-failure "")]
         (when
           (not (family-of (& (array-ref values 7)) (&mut family)))
           (return (fail-windows "--family must be msvc or llvm")))
@@ -328,11 +335,14 @@
               (& (array-ref values 16))
               (& modes))
               [(ErrEvidenceRows message) (return (fail-windows message))]
-              [(OkEvidenceRows rows) (set! evidence rows)]))
+              [(OkEvidenceRows rows compiler)
+                (set! evidence rows)
+                (set! probed compiler)]))
           (match (windows.import-layout
             (& layout)
             (& modes)
             evidence
+            (& probed)
             (& profile-id)
             (clone.deep
               (profiles.freestanding-profile (n.WindowsX86_64)).hardening))

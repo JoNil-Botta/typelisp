@@ -99,3 +99,30 @@ stderr contains missing library libvcruntimed.lib
 run toolchain discover-windows --vs-root "{{dir}}/vs" --sdk-root "{{root}}/tests/toolchain/windows/sdk10" --crt-modes md,mdd,mt
 exit 0
 stdout contains profile mtd.console unsupported not-implemented
+
+case import-windows-links-and-case-aliases
+hosts linux
+sh cp -R "{{root}}/tests/toolchain/windows/xwin" "{{dir}}/x"
+sh CCV_vc="{{dir}}/x/crt/lib/x86_64"
+sh mv "{{vc}}/msvcrt.lib" "{{vc}}/real-msvcrt.lib" && ln -s real-msvcrt.lib "{{vc}}/msvcrt.lib" && ln -s msvcrt.lib "{{vc}}/MSVCRT.lib"
+run toolchain import-windows --vc-lib "{{vc}}" --ucrt-lib "{{dir}}/x/sdk/lib/ucrt/x86_64" --um-lib "{{dir}}/x/sdk/lib/um/x86_64" --linker "{{root}}/tests/toolchain/windows/xwin-tools/lld-link" --archiver "{{root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md,mt
+exit 0
+stderr empty
+stdout contains file msvcrt vc-lib "msvcrt.lib" size 27 sha256
+sh rm "{{vc}}/msvcrt.lib" "{{vc}}/MSVCRT.lib" && cp "{{vc}}/real-msvcrt.lib" "{{dir}}/outside.lib" && ln -s "{{dir}}/outside.lib" "{{vc}}/msvcrt.lib"
+run toolchain import-windows --vc-lib "{{vc}}" --ucrt-lib "{{dir}}/x/sdk/lib/ucrt/x86_64" --um-lib "{{dir}}/x/sdk/lib/um/x86_64" --linker "{{root}}/tests/toolchain/windows/xwin-tools/lld-link" --archiver "{{root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md,mt
+exit nonzero
+stderr contains file escapes its root: {{vc}}/msvcrt.lib
+sh rm "{{vc}}/msvcrt.lib" && cp "{{vc}}/real-msvcrt.lib" "{{vc}}/msvcrt.lib" && printf 'another msvcrt\n' > "{{vc}}/MSVCRT.lib"
+run toolchain import-windows --vc-lib "{{vc}}" --ucrt-lib "{{dir}}/x/sdk/lib/ucrt/x86_64" --um-lib "{{dir}}/x/sdk/lib/um/x86_64" --linker "{{root}}/tests/toolchain/windows/xwin-tools/lld-link" --archiver "{{root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md,mt
+exit nonzero
+stderr contains ambiguous case-folded file msvcrt.lib
+
+case discover-windows-instance-needs-vswhere
+hosts linux
+run toolchain discover-windows --vs-root "{{root}}/tests/toolchain/windows/vs2022" --sdk-root "{{root}}/tests/toolchain/windows/sdk10" --instance a1b2c3d4
+exit nonzero
+stderr contains --instance and --prerelease need --vswhere
+run toolchain discover-windows --vs-root "{{root}}/tests/toolchain/windows/vs2022" --sdk-root "{{root}}/tests/toolchain/windows/sdk10" --prerelease
+exit nonzero
+stderr contains --instance and --prerelease need --vswhere

@@ -1,6 +1,13 @@
+(import native_link_manifest_types as n)
+(import native_link_manifest_profiles as profiles)
+(import toolchain_profile_host as host)
+(import toolchain_profile_probe as probe)
 (import toolchain_profile_windows_import_types as t)
 (import toolchain_profile_windows_vswhere as vswhere)
 (import toolchain_profile_windows_discovery as discovery)
+(import stdlib.clone)
+(import stdlib.fs)
+(import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.str_cat)
@@ -297,3 +304,107 @@
     (test.assert-true
       (not (string.is-string-prefix-at (& (evidence cut)) "ok" 0))
       "truncated object rejected")))
+
+;; A one-mode (/MD) explicit layout under a fresh directory of target/exp:
+;; the four libraries and an msvc compiler, each a small distinct file.
+(define layout-files : (Array String 5)
+  (array
+    "vc/msvcrt.lib"
+    "vc/vcruntime.lib"
+    "ucrt/ucrt.lib"
+    "um/kernel32.lib"
+    "bin/cl.exe"))
+(define layout-dirs : (Array String 4)
+  (array "vc" "ucrt" "um" "bin"))
+
+(define (must [ok : bool] [what : String]) : unit
+  (when (not ok) (io.panic what)))
+
+(define (fixture-root) : String
+  (must
+    (match (fs.try-mkdir-if-missing "target/exp")
+      [(OkIoUnit) true]
+      [(ErrIoUnit _) false])
+    "mkdir target/exp")
+  (let
+    [root : String
+      (match (fs.try-create-temp-dir-in "target/exp" "windows-probe-pin")
+        [(OkIoString path) (fs.path-join (& (fs.current-dir)) (& path))]
+        [(ErrIoString error) (io.panic (io.error-message error))])]
+    (for [k (iterator.range 0 4)]
+      (must
+        (match (fs.try-mkdir
+          (& (fs.path-join (& root) (& (array-ref layout-dirs k)))))
+          [(OkIoUnit) true]
+          [(ErrIoUnit _) false])
+        "mkdir fixture"))
+    (for [k (iterator.range 0 5)]
+      (must
+        (host.write-new
+          (& (fs.path-join (& root) (& (array-ref layout-files k))))
+          (& (array-ref layout-files k)))
+        "write fixture"))
+    root))
+
+(define (remove-fixture [root : (& str)]) : unit
+  (for [k (iterator.range 0 5)]
+    (must
+      (match (fs.try-remove-file-if-exists
+        (& (fs.path-join root (& (array-ref layout-files k)))))
+        [(OkIoUnit) true]
+        [(ErrIoUnit _) false])
+      "remove fixture file"))
+  (for [k (iterator.range 0 4)]
+    (must
+      (match (fs.try-remove-dir
+        (& (fs.path-join root (& (array-ref layout-dirs k)))))
+        [(OkIoUnit) true]
+        [(ErrIoUnit _) false])
+      "remove fixture dir"))
+  (must
+    (match (fs.try-remove-dir root)
+      [(OkIoUnit) true]
+      [(ErrIoUnit _) false])
+    "remove fixture root"))
+
+(define (import-with [root : (& str)] [probed : (& p probe.ImageFacts)]) : String
+  (match (discovery.import-layout
+    (&
+      (discovery.WindowsLayout
+        (t.FamilyMsvc)
+        "14.44.35207"
+        "10.0.26100.0"
+        (fs.path-join root "vc")
+        (fs.path-join root "ucrt")
+        (fs.path-join root "um")
+        (array (fs.path-join root "bin/cl.exe") "" "" "")))
+    (& (array true false false false))
+    (__tl_make-array t.WindowsDirectiveEvidence 0)
+    probed
+    "pin"
+    (clone.deep (profiles.freestanding-profile (n.WindowsX86_64)).hardening))
+    [(ErrImport message) message]
+    [(OkImport _) "imported"]))
+
+(test
+  windows-import-requires-the-probed-compiler
+  (let
+    [root : String (fixture-root)]
+    [compiler : String (fs.path-join (& root) "bin/cl.exe")]
+    [probed : probe.ImageFacts (probe.measure-file (& compiler) 1048576)]
+    (must probed.ok "measure compiler")
+    (expect (import-with (& root) (& (probe.image-failure ""))) "imported")
+    (expect (import-with (& root) (& probed)) "imported")
+    ;; The compiler is replaced after the probe released it.
+    (must
+      (match (fs.try-remove-file (& compiler))
+        [(OkIoUnit) true]
+        [(ErrIoUnit _) false])
+      "remove compiler")
+    (must (host.write-new (& compiler) "another compiler") "rewrite compiler")
+    (expect
+      (import-with (& root) (& probed))
+      (str_cat.str-cat
+        "compiler changed between the CRT probe and import: "
+        compiler))
+    (remove-fixture (& root))))

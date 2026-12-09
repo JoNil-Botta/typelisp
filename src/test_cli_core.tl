@@ -3161,8 +3161,11 @@
   (:cold) : sym_i64_env.SymI64Env
   (cfg_core.compiler-cfg-remove-id cfgs (ci.intern "test")))
 
-;; Auto-disable prebuilt stdlib when testing files inside `stdlib/` so stdlib
-;; `(cfg test ...)` items and inline tests always compile from source.
+;; Auto-disable prebuilt stdlib when testing files inside `stdlib/`, or files
+;; whose local stdlib tree (#2623) has a `stdlib/` of its own, so stdlib
+;; `(cfg test ...)` items and inline tests always compile from source. A local
+;; stdlib source loaded with `--cfg test` may call test-only items of a module
+;; the catalog would otherwise serve without them.
 (define (tltest-stdlib-source-path? [path : (& path str)])
   (:cold) : bool
   (let
@@ -3170,7 +3173,24 @@
     (or
       (compiler_load.compiler-load-stdlib-import? (& norm))
       (string.contains (& norm) "/stdlib/")
-      (string.contains (& norm) "\\stdlib\\"))))
+      (string.contains (& norm) "\\stdlib\\")
+      (tltest-local-stdlib-tree? (& norm)))))
+
+(define (tltest-local-stdlib-tree? [path : (& path str)])
+  (:cold) : bool
+  (let
+    [tree : String
+      (compiler_load.compiler-load-local-stdlib-tree
+        (& (compiler_load.compiler-load-dirname path)))]
+    [probe : fs.FsFileMetadataProbe
+      (fs.file-metadata-probe
+        (&
+          (compiler_load.compiler-load-join-root-path
+            tree
+            (string.copy "stdlib"))))]
+    (and
+      (= probe.status io.io-status-ok)
+      (= probe.kind fs.fs-file-kind-directory-code))))
 
 (define (tltest-any-stdlib-source-path? [paths : (& cli_svec.Vec)])
   (:cold) : bool

@@ -128,4 +128,59 @@ LD_LIBRARY_PATH="$WORK" "$WORK/user" "$WORK/libdyn.so.1" || status=$?
 # A second link writes the same bytes.
 "$WORK/oracle" --dynamic-link pie "$WORK/run.again" _start "$WORK/run.o" "$LIBC" "$LDSO"
 cmp -s "$WORK/run" "$WORK/run.again" || fail "PIE bytes differ between identical links"
+
+# GOTPCRELX relaxation (#8294) and .rela.dyn order (#8295): a clang -fPIE -O2
+# -fno-plt object reaches its own `counter`, `bump` and `tail` through the GOT
+# and libc's `stdout`, `fwrite`, `fflush` and `exit` too. The local accesses
+# relax to lea, addr32 call and jmp; nop, the imports keep GLOB_DAT slots, and
+# the two local data words are the RELATIVE rows DT_RELACOUNT counts. The same
+# object also links as a lazy PIE, and the libc PIE above as a lazy PIE whose
+# PLT ld.so resolves on first call.
+CLANG=$(command -v clang || true)
+[ -n "$CLANG" ] || CLANG=/usr/lib/llvm-18/bin/clang
+[ -x "$CLANG" ] || fail "clang is not installed"
+command -v objdump >/dev/null 2>&1 || fail "objdump is not installed"
+"$CLANG" -fPIE -O2 -fno-plt -fno-asynchronous-unwind-tables -c -x c \
+    "$SRC/dynamic-gotpcrelx.c.in" -o "$WORK/gotpcrelx.o"
+"$CLANG" -fPIE -O2 -fno-asynchronous-unwind-tables -c -x c \
+    "$SRC/dynamic-gotpcrelx-defs.c.in" -o "$WORK/gotpcrelx-defs.o"
+objdump -dr "$WORK/gotpcrelx.o" > "$WORK/gotpcrelx.o.dis"
+for want in 'GOTPCRELX[[:space:]]+tail' 'REX_GOTPCRELX[[:space:]]+counter' \
+    'GOTPCRELX[[:space:]]+bump' 'REX_GOTPCRELX[[:space:]]+stdout' \
+    'GOTPCRELX[[:space:]]+exit'; do
+    expect "$WORK/gotpcrelx.o.dis" "R_X86_64_$want"
+done
+for mode in pie pie-lazy; do
+    "$WORK/oracle" --dynamic-link "$mode" "$WORK/gotpcrelx-$mode" _start \
+        "$WORK/gotpcrelx.o" "$WORK/gotpcrelx-defs.o" "$LIBC" "$LDSO"
+    status=0
+    "$WORK/gotpcrelx-$mode" > "$WORK/gotpcrelx-$mode.out" || status=$?
+    [ "$status" -eq 42 ] || fail "GOTPCRELX $mode exited with $status, expected 42"
+    printf 'gotpcrelx: local relaxed, imports through the GOT\n' \
+        | cmp -s - "$WORK/gotpcrelx-$mode.out" || fail "GOTPCRELX $mode output differs"
+    objdump -d "$WORK/gotpcrelx-$mode" > "$WORK/gotpcrelx-$mode.dis"
+    # jmp *tail, mov counter and call *bump relaxed; call *fwrite kept.
+    expect "$WORK/gotpcrelx-$mode.dis" 'e9( [0-9a-f]{2}){4}[[:space:]]+jmp[[:space:]]'
+    expect "$WORK/gotpcrelx-$mode.dis" '48 8d 05( [0-9a-f]{2}){4}[[:space:]]+lea[[:space:]]'
+    expect "$WORK/gotpcrelx-$mode.dis" '67 e8( [0-9a-f]{2}){4}[[:space:]]+addr32 call[[:space:]]'
+    expect "$WORK/gotpcrelx-$mode.dis" 'ff 15( [0-9a-f]{2}){4}[[:space:]]+call[[:space:]]+\*'
+    readelf -lW -d -r "$WORK/gotpcrelx-$mode" > "$WORK/gotpcrelx-$mode.readelf"
+    expect "$WORK/gotpcrelx-$mode.readelf" '\(RELACOUNT\) +2$'
+    expect "$WORK/gotpcrelx-$mode.readelf" 'contains 6 entries'
+    awk '/R_X86_64_/ { print $3 }' "$WORK/gotpcrelx-$mode.readelf" | tr '\n' ' ' \
+        > "$WORK/gotpcrelx-$mode.kinds"
+    expect "$WORK/gotpcrelx-$mode.kinds" '^R_X86_64_RELATIVE R_X86_64_RELATIVE( R_X86_64_GLOB_DAT){4} $'
+    expect "$WORK/gotpcrelx-$mode.readelf" 'R_X86_64_GLOB_DAT .* stdout@GLIBC_2\.2\.5'
+    expect "$WORK/gotpcrelx-$mode.readelf" 'R_X86_64_GLOB_DAT .* exit@GLIBC_2\.2\.5'
+done
+reject "$WORK/gotpcrelx-pie-lazy.readelf" 'GNU_RELRO|BIND_NOW|Flags: NOW'
+"$WORK/oracle" --dynamic-link pie-lazy "$WORK/lazy" _start "$WORK/run.o" "$LIBC" "$LDSO"
+status=0
+"$WORK/lazy" > "$WORK/lazy.out" || status=$?
+[ "$status" -eq 42 ] || fail "lazy PIE exited with $status, expected 42"
+cmp -s "$WORK/run.out" "$WORK/lazy.out" || fail "lazy PIE output differs"
+readelf -lW -d -r "$WORK/lazy" > "$WORK/lazy.readelf"
+expect "$WORK/lazy.readelf" 'R_X86_64_JUMP_SLOT +0+ puts@GLIBC_2\.2\.5'
+expect "$WORK/lazy.readelf" '\(PLTGOT\)'
+reject "$WORK/lazy.readelf" 'GNU_RELRO|BIND_NOW|Flags: NOW'
 echo "ELF dynamic image oracle: PIE and DSO images load and run."

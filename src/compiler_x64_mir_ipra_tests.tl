@@ -1,4 +1,4 @@
-;; compiler_x64_mir_ipra_tests.tl - Unit tests for structured live-record & typed-MIR IPRA.
+;; compiler_x64_mir_ipra_tests.tl - Unit tests for structured live-record IPRA.
 (import compiler_x64_mir_ipra as x64_ipra)
 (import compiler_backend_state as be_state)
 (import compiler_backend_scalar as be_scalar)
@@ -9,6 +9,82 @@
 (import stdlib.string)
 (import stdlib.text_buf)
 (import stdlib.test)
+
+(define (mir-ipra-test-fold-single-fn-fails? [body-asm : String]) : bool
+  (let
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [_tm : unit
+      (be_state.compiler-backend-state-set-tail-merging-enabled! state true)]
+    [stream : be_state.CompilerBackendStreamState
+      (be_state.compiler-backend-state-stream-state state)]
+    [tb : text_buf.TextBuf
+      (text_buf.append
+        (text_buf.append
+          (text_buf.append (text_buf.empty) "    .globl _tl_fn\n_tl_fn:\n")
+          body-asm)
+        "    ret\n")]
+    [chunks : be_state.CompilerBackendPeepholeChunkArray
+      (be_peephole.compiler-backend-peephole-chunk-array tb)]
+    [records : be_state.CompilerBackendPeepholeLineVec
+      (be_peephole.compiler-backend-peephole-asm-once-records-chunks
+        state
+        stream
+        chunks
+        true)]
+    [sym-map : backend_string_i64_map.Map
+      (backend_string_i64_map.with-capacity 2)]
+    [_ins : unit (backend_string_i64_map.insert-ref! (&mut sym-map) "_tl_fn" 0)]
+    [sym-cell : (__tl_dyn-array backend_string_i64_map.Map)
+      (__tl_make-array sym-map)]
+    [scc-id : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+    [scc-needs : (__tl_dyn-array bool) (__tl_make-array bool 1)]
+    [scc-gp : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+    [scc-xmm : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+    [scc-fail : (__tl_dyn-array bool) (__tl_make-array bool 1)]
+    [fn-seen : (__tl_dyn-array bool) (__tl_make-array bool 1)]
+    [has-tail : (__tl_dyn-array bool) (__tl_make-array bool 1)]
+    [emitted-known : (__tl_dyn-array bool) (__tl_make-array bool 1)]
+    [emitted-gp : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+    [emitted-xmm : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+    (set! (array-ref scc-id 0) 0)
+    (set! (array-ref scc-needs 0) true)
+    (let
+      [ctx : i64
+        (x64_ipra.mir-ipra-stream-fold-ctx-new
+          (unsafe
+            (__tl_array-data scc-needs))
+          (unsafe
+            (__tl_array-data scc-gp))
+          (unsafe
+            (__tl_array-data scc-xmm))
+          (unsafe
+            (__tl_array-data scc-fail))
+          (unsafe
+            (__tl_array-data fn-seen))
+          (unsafe
+            (__tl_array-data has-tail))
+          (unsafe
+            (__tl_array-data sym-cell))
+          (unsafe
+            (__tl_array-data scc-id))
+          (unsafe
+            (__tl_array-data emitted-known))
+          (unsafe
+            (__tl_array-data emitted-gp))
+          (unsafe
+            (__tl_array-data emitted-xmm)))]
+      (x64_ipra.mir-ipra-stream-fold-ctx-set-batch! ctx 0 1)
+      (x64_ipra.mir-ipra-fold-live-records! ctx (& records) state)
+      (and
+        (> records.len 2)
+        (!=
+          (unsafe
+            (deref (ptr-offset (__tl_array-data records.lines) 2)).tokens)
+          0)
+        (array-ref fn-seen 0)
+        (array-ref scc-fail 0)))))
 
 (test
   mir-ipra-register-and-mnemonic-edge-cases
@@ -144,15 +220,17 @@
       "unknown copy-thunk index fails closed")))
 
 (test
-  mir-ipra-fold-live-records-and-direct-summary
+  mir-ipra-fold-live-records-waves
   (let
     [state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))]
+    [_tm : unit
+      (be_state.compiler-backend-state-set-tail-merging-enabled! state true)]
     [stream : be_state.CompilerBackendStreamState
       (be_state.compiler-backend-state-stream-state state)]
     [asm : String
-      "    .globl _tl_leaf_a\n_tl_leaf_a:\n    .cfi_startproc\n    movl $7, %eax\n    movq %r9, -8(%rsp)\n    xorps %xmm3, %xmm3\n    ret\n    .cfi_endproc\n    .globl _tl_caller_b\n_tl_caller_b:\n    pushq %rbx\n    call _tl_leaf_a\n    addq %rdi, %r10\n    popq %rbx\n    ret\n"]
+      "    .globl _tl_leaf_a\n_tl_leaf_a:\n    .cfi_startproc\n    # comment; ignored\n    movl $7, %eax\n    movq %r9, -8(%rsp)\n    xorps %xmm3, %xmm3\n    ret\n    .cfi_endproc\n    .globl _tl_caller_b\n_tl_caller_b:\n    pushq %rbx\n    call _tl_leaf_a\n    addq %rdi, %r10\n    popq %rbx\n    ret\n"]
     [chunks : be_state.CompilerBackendPeepholeChunkArray
       (be_peephole.compiler-backend-peephole-chunk-array
         (text_buf.append (text_buf.empty) asm))]
@@ -168,26 +246,22 @@
       (backend_string_i64_map.insert-ref! (&mut sym-map) "_tl_leaf_a" 0)]
     [_ins1 : unit
       (backend_string_i64_map.insert-ref! (&mut sym-map) "_tl_caller_b" 1)]
-    [_ins2 : unit
-      (backend_string_i64_map.insert-ref! (&mut sym-map) "_tl_mir_c" 2)]
     [sym-cell : (__tl_dyn-array backend_string_i64_map.Map)
       (__tl_make-array sym-map)]
-    [scc-id : (__tl_dyn-array i64) (__tl_make-array i64 3)]
-    [scc-needs : (__tl_dyn-array bool) (__tl_make-array bool 3)]
-    [scc-gp : (__tl_dyn-array i64) (__tl_make-array i64 3)]
-    [scc-xmm : (__tl_dyn-array i64) (__tl_make-array i64 3)]
-    [scc-fail : (__tl_dyn-array bool) (__tl_make-array bool 3)]
-    [fn-seen : (__tl_dyn-array bool) (__tl_make-array bool 3)]
-    [has-tail : (__tl_dyn-array bool) (__tl_make-array bool 3)]
-    [emitted-known : (__tl_dyn-array bool) (__tl_make-array bool 3)]
-    [emitted-gp : (__tl_dyn-array i64) (__tl_make-array i64 3)]
-    [emitted-xmm : (__tl_dyn-array i64) (__tl_make-array i64 3)]
+    [scc-id : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+    [scc-needs : (__tl_dyn-array bool) (__tl_make-array bool 2)]
+    [scc-gp : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+    [scc-xmm : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+    [scc-fail : (__tl_dyn-array bool) (__tl_make-array bool 2)]
+    [fn-seen : (__tl_dyn-array bool) (__tl_make-array bool 2)]
+    [has-tail : (__tl_dyn-array bool) (__tl_make-array bool 2)]
+    [emitted-known : (__tl_dyn-array bool) (__tl_make-array bool 2)]
+    [emitted-gp : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+    [emitted-xmm : (__tl_dyn-array i64) (__tl_make-array i64 2)]
     (set! (array-ref scc-id 0) 0)
     (set! (array-ref scc-id 1) 1)
-    (set! (array-ref scc-id 2) 2)
     (set! (array-ref scc-needs 0) true)
     (set! (array-ref scc-needs 1) true)
-    (set! (array-ref scc-needs 2) true)
     (let
       [ctx : i64
         (x64_ipra.mir-ipra-stream-fold-ctx-new
@@ -212,9 +286,7 @@
           (unsafe
             (__tl_array-data emitted-gp))
           (unsafe
-            (__tl_array-data emitted-xmm))
-          3
-          3)]
+            (__tl_array-data emitted-xmm)))]
       ;; Wave 0: fold `_tl_leaf_a` from live peephole records.
       (x64_ipra.mir-ipra-stream-fold-ctx-set-batch! ctx 0 1)
       (x64_ipra.mir-ipra-fold-live-records! ctx (& records) state)
@@ -238,14 +310,24 @@
           (not (array-ref scc-fail 1))
           (= (array-ref scc-gp 1) (bit-or 1 (bit-or (shl 1 3) (shl 1 10))))
           (= (array-ref scc-xmm 1) 8))
-        "live-record fold unions callee clobbers + caller writes across waves")
-      ;; Direct typed-MIR summary entrypoint feeds wave 2 (`_tl_mir_c`) without text/records.
-      (x64_ipra.mir-ipra-stream-fold-ctx-set-batch! ctx 2 3)
-      (x64_ipra.mir-ipra-record-function-summary! ctx 2 257 16 false)
-      (test.assert-true
-        (and
-          (array-ref fn-seen 2)
-          (not (array-ref scc-fail 2))
-          (= (array-ref scc-gp 2) 257)
-          (= (array-ref scc-xmm 2) 16))
-        "direct typed-MIR summary entrypoint populates active IPRA batch state"))))
+        "live-record fold unions callee clobbers + caller writes across waves"))))
+
+(test
+  mir-ipra-fold-live-records-soundness-fail-closed
+  (test.assert-true
+    (mir-ipra-test-fold-single-fn-fails?
+      "    je .Lok; movq $1, %r8\n    movq %rdi, %rax\n.Lok:\n")
+    "streaming fold fails closed on multi-statement branch line")
+  (test.assert-true
+    (mir-ipra-test-fold-single-fn-fails? "    pushq %rbx; movq $1, %r8\n")
+    "streaming fold fails closed on multi-statement push line")
+  (test.assert-true
+    (mir-ipra-test-fold-single-fn-fails? "    movq $1, %rax; movq $2, %r8\n")
+    "streaming fold fails closed on multi-statement mov line")
+  (test.assert-true
+    (mir-ipra-test-fold-single-fn-fails? "foo: movq $1, %r8; bar:\n")
+    "streaming fold fails closed on multi-statement label line")
+  (test.assert-true
+    (mir-ipra-test-fold-single-fn-fails?
+      "    jfoo .Lok\n    movq %rdi, %rax\n.Lok:\n")
+    "streaming fold fails closed on unknown j* mnemonic"))

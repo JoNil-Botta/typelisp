@@ -68,6 +68,7 @@
       (set! (deref data).rsp-offset-cache-epochs (__tl_make-array i64 0))
       (set! (deref data).copy-thunks (backend_string_i64_map.with-capacity 1))
       (set! (deref data).copy-thunk-bodies (__tl_make-array String 0))
+      (set! (deref data).copy-thunk-xmm-masks (__tl_make-array i64 0))
       (set! (deref data).copy-thunk-count 0)
       (set! (deref data).copy-thunk-size-counts (__tl_make-array i64 0))
       (set! (deref data).copy-thunk-arena 0)
@@ -715,12 +716,14 @@
           [fresh : backend_string_i64_map.Map
             (backend_string_i64_map.with-capacity 1)]
           [bodies : (__tl_dyn-array String) (__tl_make-array String 0)]
+          [xmm-masks : (__tl_dyn-array i64) (__tl_make-array i64 0)]
           [counts : (__tl_dyn-array i64)
             (__tl_make-array
               i64
               (+ be_scalar.compiler-backend-copy-thunk-size-bucket-max 1))]
           (set! (deref data).copy-thunks fresh)
           (set! (deref data).copy-thunk-bodies bodies)
+          (set! (deref data).copy-thunk-xmm-masks xmm-masks)
           (set! (deref data).copy-thunk-size-counts counts)
           unit))
       (set! (deref data).copy-thunk-count 0))))
@@ -28442,9 +28445,7 @@
               (__tl_array-data scc-plan.scc-id)
               (__tl_array-data emitted-known)
               (__tl_array-data emitted-gp)
-              (__tl_array-data emitted-xmm)
-              fn-count
-              scc-total)))
+              (__tl_array-data emitted-xmm))))
         0)]
     [batch-s-lo : i64 0]
     (when

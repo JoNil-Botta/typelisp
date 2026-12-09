@@ -17959,10 +17959,7 @@
           [xmm-mask : i64
             (compiler-backend-copy-thunk-key-xmm-mask (& key) (& body))]
           [masks : (__tl_dyn-array i64)
-            (if (= index 0)
-              (__tl_make-array i64 0)
-              (be_state.compiler-backend-state-copy-thunk-xmm-masks
-                backend-state))]
+            (be_state.compiler-backend-state-copy-thunk-xmm-masks backend-state)]
           (if (< index (array-length bodies))
             (set! (array-ref bodies index) body)
             (begin

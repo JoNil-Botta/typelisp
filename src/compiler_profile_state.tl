@@ -48,16 +48,17 @@
     (summary-exact-keys (__tl_dyn-array i64))
     (summary-exact-elapsed (__tl_dyn-array i64))
     (summary-exact-calls (__tl_dyn-array i64))
-    (summary-exact-top (__tl_dyn-array i64))))
+    (summary-exact-top (__tl_dyn-array i64))
+    ;; The `--profile-allocations` session word this job reports to. It lives
+    ;; in the storage cell so the handle below stays one word in every build.
+    (allocation-profile i64)))
 
 (cfg
   (any compile-profile compile-profile-summary test)
   (defstruct CompilerProfileState
     ;; Address of the job's single storage cell. A plain word keeps the
     ;; handle Copy, so holders pass it by value without a shallow view.
-    (storage u64)
-    ;; The `--profile-allocations` session word this job reports to.
-    (allocation-profile i64)))
+    (storage u64)))
 
 ;; Hot instrumentation passes this one-word view instead of repeatedly copying
 ;; the wide profile storage record out of its job-owned array.
@@ -138,16 +139,29 @@
             compiler-profile-state-summary-exact-row-capacity)
           (__tl_make-array
             i64
-            compiler-profile-state-summary-exact-top-capacity)))
+            compiler-profile-state-summary-exact-top-capacity)
+          allocation-profile.word))
       (CompilerProfileState
         (unsafe
-          (ptr->int (__tl_array-data storage)))
-        allocation-profile.word))
+          (ptr->int (__tl_array-data storage)))))
     (CompilerProfileState allocation-profile.word)))
 
 (define (compiler-profile-state-allocation-profile
-  [state : CompilerProfileState]) : allocation_profile.CompilerAllocationProfile
-  (allocation_profile.CompilerAllocationProfile state.allocation-profile))
+  [state : (& CompilerProfileState)]) : allocation_profile.CompilerAllocationProfile
+  (cfg
+    (any compile-profile compile-profile-summary test)
+    (allocation_profile.CompilerAllocationProfile
+      (unsafe
+        (ptr-read
+          (ptr-cast
+            (ptr-offset
+              (int->ptr state.storage : (Ptr u8))
+              (comptime
+                (offset-of
+                  (type CompilerProfileStateStorage)
+                  allocation-profile)))
+            : (Ptr i64)))))
+    (allocation_profile.CompilerAllocationProfile state.allocation-profile)))
 
 (cfg
   (any compile-profile compile-profile-summary test)
@@ -584,11 +598,11 @@
             right-entry))]
       [idle : CompilerProfileState (compiler-profile-state-new)]
       [left-profile : allocation_profile.CompilerAllocationProfile
-        (compiler-profile-state-allocation-profile left)]
+        (compiler-profile-state-allocation-profile (& left))]
       [right-profile : allocation_profile.CompilerAllocationProfile
-        (compiler-profile-state-allocation-profile right)]
+        (compiler-profile-state-allocation-profile (& right))]
       [idle-profile : allocation_profile.CompilerAllocationProfile
-        (compiler-profile-state-allocation-profile idle)]
+        (compiler-profile-state-allocation-profile (& idle))]
       (test.assert-true
         (not (= left-entry right-entry))
         "the two sessions enter distinct arenas")
@@ -641,7 +655,7 @@
         "inactive snapshot is a no-op")
       (test.assert-i64-eq
         (allocation_profile.compiler-allocation-profile-entry-arena-handle
-          (compiler-profile-state-allocation-profile left))
+          (compiler-profile-state-allocation-profile (& left)))
         left-entry
         "right and idle activity leave left's entry arena intact")
       ;; A session entered with no current arena is still active.

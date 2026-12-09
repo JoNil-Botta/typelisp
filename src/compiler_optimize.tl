@@ -112612,8 +112612,8 @@
           input
           avail-externs)]
       (allocation_profile.compiler-allocation-profile-control!
-        (allocation_profile.CompilerAllocationProfile
-          summaries.profile-state.allocation-profile)
+        (profile_state.compiler-profile-state-allocation-profile
+          (& summaries.profile-state))
         2
         "optimize"
         "optimizer-scratch"
@@ -112714,8 +112714,8 @@
           (set!
             release-cursor
             (opt-optimizer-input-release-passed!
-              (allocation_profile.CompilerAllocationProfile
-                summaries.profile-state.allocation-profile)
+              (profile_state.compiler-profile-state-allocation-profile
+                (& summaries.profile-state))
               (&mut input.release)
               index
               release-cursor))
@@ -112753,8 +112753,8 @@
             (set!
               release-cursor
               (opt-optimizer-input-release-passed!
-                (allocation_profile.CompilerAllocationProfile
-                  summaries.profile-state.allocation-profile)
+                (profile_state.compiler-profile-state-allocation-profile
+                  (& summaries.profile-state))
                 (&mut input.release)
                 index
                 release-cursor))))))
@@ -135653,7 +135653,7 @@
                     [optimizer-functions : ir.CompilerIrFunctionSeq
                       (match (opt-optimizer-input-carry
                         (profile_state.compiler-profile-state-allocation-profile
-                          profile-state)
+                          (& profile-state))
                         pools
                         (&mut optimizer-input)
                         pruned-functions
@@ -135670,7 +135670,7 @@
                         unit
                         (opt-release-optimizer-input-arena
                           (profile_state.compiler-profile-state-allocation-profile
-                            profile-state)
+                            (& profile-state))
                           "optimize-inline"
                           inline-arena))]
                     [summaries : OptProgramSummaries
@@ -135706,7 +135706,7 @@
                         (not (= carrier 0))
                         (opt-optimizer-input-release-all!
                           (profile_state.compiler-profile-state-allocation-profile
-                            profile-state)
+                            (& profile-state))
                           (&mut optimizer-input)))]
                     (begin
                       (cfg
@@ -135787,7 +135787,7 @@
                         [late-functions : ir.CompilerIrFunctionSeq
                           (opt-late-function-seq-with-level
                             (profile_state.compiler-profile-state-allocation-profile
-                              profile-state)
+                              (& profile-state))
                             pools
                             post-pack-bases
                             packed-functions
@@ -135818,7 +135818,7 @@
                             (= carrier 0)
                             (opt-release-optimizer-input-arena
                               (profile_state.compiler-profile-state-allocation-profile
-                                profile-state)
+                                (& profile-state))
                               "optimize-inline"
                               inline-arena))]
                         [_clear-ext : unit (opt-external-summaries-clear!)]

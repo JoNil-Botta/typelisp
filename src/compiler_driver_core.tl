@@ -522,7 +522,7 @@
 (define (compiler-driver-state-allocation-profile
   [state : (& state CompilerDriverState)]) : allocation_profile.CompilerAllocationProfile
   (profile_state.compiler-profile-state-allocation-profile
-    (compiler-driver-state-profile state)))
+    (& state.profile-state)))
 
 (define (compiler-driver-state-backend [state : (& state CompilerDriverState)]) : be_state.CompilerBackendState
   (let
@@ -3337,7 +3337,7 @@
                 lower-state)
               (compiler-driver-allocation-profile-backend-output-snapshot!
                 (profile_state.compiler-profile-state-allocation-profile
-                  profile-state)
+                  (& profile-state))
                 backend-state)]
             [_ unit])
           (let

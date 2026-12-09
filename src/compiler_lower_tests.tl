@@ -21714,3 +21714,186 @@
         (lower.LowerModeAbi.Windows)
         (lower.LowerModeSimd.Scalar)))
     "Win64 C-export wrappers capture emitted-function pointer-proof metadata"))
+
+(test
+  compiler-lower-reach-plan-scratch
+  (let
+    [_builtins : unit (cbi.compiler-builtin-initialize-for-parse!)]
+    [pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 4 4)]
+    [owner : i64 (ci.intern "reach-plan-owner")]
+    [provenance : i64 (ci.intern "reach-plan-provenance")]
+    [counts : (Array i64 3) (array 0 3 80)]
+    (for [case-index (iterator.range 0 (array-length counts))]
+      (let
+        [count : i64 (array-ref counts case-index)]
+        [paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
+        [scratch : i64 (arena.tl_arena_make)]
+        (for [index (iterator.range 0 count)]
+          (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+            (&mut paths)
+            (str_cat.str-cat "decl-" (string.int->string index))
+            owner
+            provenance))
+        (let
+          [escaped : lower.LowerDeclKeepPlan
+            (in-arena
+              (unsafe
+                (arena.from-raw-handle scratch))
+              (let
+                [keep : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+                (for [index (iterator.range 0 count)]
+                  (set! (array-ref keep index) (- 1 (bit-and index 1))))
+                (lower.lower-decl-keep-plan-copy-into-pools
+                  (lower.LowerDeclKeepPlan keep count)
+                  (& pools))))]
+          [_released : unit
+            (unsafe
+              (arena.tl_arena_destroy scratch))]
+          [selected : ast.AstDeclPathList
+            (lower.lower-decl-keep-plan-apply-paths escaped paths)]
+          [ordinal : i64 0]
+          (test.assert-true
+            (= (ast.ast-decl-path-list-len (& selected)) (/ (+ count 1) 2))
+            "the escaped plan keeps exactly the selected declarations")
+          (for [index (iterator.range 0 count)]
+            (when
+              (= (bit-and index 1) 0)
+              (test.assert-true
+                (and
+                  (string.eq
+                    (ast.ast-decl-path-list-get (& selected) ordinal "")
+                    (str_cat.str-cat "decl-" (string.int->string index)))
+                  (=
+                    (ast.ast-decl-path-list-owner-id (& selected) ordinal -1)
+                    owner)
+                  (=
+                    (ast.ast-decl-path-list-provenance-id
+                      (& selected)
+                      ordinal
+                      -1)
+                    provenance))
+                "selection, owner and provenance survive the source arena")
+              (+= ordinal 1))))))
+    ;; Exercise the plan-only walk in a temporary outer scratch arena, copying
+    ;; the keep plan into the pool owner and resetting lower reach-cache
+    ;; descriptors in the enclosing owner before destroying the outer scratch.
+    (let
+      [src : String
+        "(define (used) : i64 42)\n(define (dead) : i64 99)\n(define (main) : i64 (used))\n"]
+      [parse-pools : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-new-with-capacities 16 16)]
+      [saved : ast.AstPoolSelection (ast.ast-pool-selection-save)]
+      (unsafe
+        (ast.ast-node-pool-context-install! parse-pools))
+      (let
+        [parsed-ok : bool
+          (match (parser.parse-ast-source (& src))
+            [(Ok program)
+              (match (parser.parse-ast-source (& src))
+                [(Ok program-apply)
+                  (match (parser.parse-ast-source (& src))
+                    [(Ok program-second)
+                      (match (parser.parse-ast-source (& src))
+                        [(Ok program-second-apply)
+                          (let
+                            [decls-count : i64
+                              (match (& program)
+                                [(Program decls) (ast.ast-decl-list-len decls)])]
+                            [paths : ast.AstDeclPathList
+                              (ast.ast-decl-path-list-new)]
+                            [paths-second : ast.AstDeclPathList
+                              (ast.ast-decl-path-list-new)]
+                            (for [_index (iterator.range 0 decls-count)]
+                              (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+                                (&mut paths)
+                                "reach_scratch.tl"
+                                cbi.compiler-builtin-id-fix-empty
+                                cbi.compiler-builtin-id-fix-empty)
+                              (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+                                (&mut paths-second)
+                                "reach_scratch.tl"
+                                cbi.compiler-builtin-id-fix-empty
+                                cbi.compiler-builtin-id-fix-empty))
+                            (let
+                              [lower-state : lower.CompilerLowerState
+                                (lower.compiler-lower-state-new)]
+                              [names : lower.LowerNameEnv
+                                (match (& program)
+                                  [(Program decls)
+                                    (lower.lower-name-env-from-decls-with-state
+                                      lower-state
+                                      decls
+                                      (& paths)
+                                      "reach_scratch.tl"
+                                      (lower.LowerNameEnv.Nil))])]
+                              [names-second : lower.LowerNameEnv
+                                (match (& program-second)
+                                  [(Program decls)
+                                    (lower.lower-name-env-from-decls-with-state
+                                      lower-state
+                                      decls
+                                      (& paths-second)
+                                      "reach_scratch.tl"
+                                      (lower.LowerNameEnv.Nil))])]
+                              [outer-scratch : i64 (arena.tl_arena_make)]
+                              [plan-scratch : lower.LowerDeclKeepPlan
+                                (in-arena
+                                  (unsafe
+                                    (arena.from-raw-handle outer-scratch))
+                                  (lower.lower-prune-unreachable-functions-keep-plan
+                                    lower-state
+                                    parse-pools
+                                    "reach_scratch.tl"
+                                    program
+                                    paths
+                                    names))]
+                              [plan-escaped : lower.LowerDeclKeepPlan
+                                (lower.lower-decl-keep-plan-copy-into-pools
+                                  plan-scratch
+                                  (& parse-pools))]
+                              [_retire : unit
+                                (lower.lower-reach-scratch-state-reset!
+                                  lower-state)]
+                              [_destroy : unit
+                                (unsafe
+                                  (arena.tl_arena_destroy outer-scratch))]
+                              [applied : ast.AstProgram
+                                (lower.lower-decl-keep-plan-apply
+                                  (& plan-escaped)
+                                  program-apply)]
+                              [kept-count : i64
+                                (match (& applied)
+                                  [(Program decls)
+                                    (ast.ast-decl-list-len decls)])]
+                              ;; Confirm reset reach caches remain valid after
+                              ;; outer scratch destruction by running another
+                              ;; reachability walk on the same lower-state.
+                              [second-plan : lower.LowerDeclKeepPlan
+                                (lower.lower-prune-unreachable-functions-keep-plan
+                                  lower-state
+                                  parse-pools
+                                  "reach_scratch.tl"
+                                  program-second
+                                  paths-second
+                                  names-second)]
+                              [second-applied : ast.AstProgram
+                                (lower.lower-decl-keep-plan-apply
+                                  (& second-plan)
+                                  program-second-apply)]
+                              [second-count : i64
+                                (match (& second-applied)
+                                  [(Program decls)
+                                    (ast.ast-decl-list-len decls)])]
+                              (lower.compiler-lower-state-release-arenas!
+                                lower-state)
+                              (and (= kept-count 2) (= second-count 2))))]
+                        [(Err _) false])]
+                    [(Err _) false])]
+                [(Err _) false])]
+            [(Err _) false])]
+        (unsafe
+          (ast.ast-pool-selection-restore! saved))
+        (test.assert-true
+          parsed-ok
+          "plan-only reachability walk survives outer scratch destruction and state reset")))))

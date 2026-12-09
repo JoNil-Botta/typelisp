@@ -2,6 +2,7 @@
 ;; The C profiles stand in for #7510 imports: one profile per output mode,
 ;; startup/end files under explicit logical roots, no discovery.
 (import native_link_manifest_types as n)
+(import compiler_abort as abort)
 (import native_link_manifest_profiles as profiles)
 (import native_link_manifest_builder as builder)
 (import native_link_manifest_core as core)
@@ -97,7 +98,9 @@
       (& limits))
       [(builder.BuiltManifest manifest)
         (n.NativeLinkSemanticInput manifest profile)]
-      [(builder.BuildRejected _) (stdlib.string.tl_oob_abort)])))
+      [(builder.BuildRejected _)
+        (abort.compiler-abort
+          "external_link_plan_test_support.finish: fixture manifest rejected by the builder\n")])))
 
 ;: `main.o`, then one dependency group holding `dep.a`, `util.a` and `dep.a`
 ;: again; the duplicate must survive in place.

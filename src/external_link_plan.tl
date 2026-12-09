@@ -424,13 +424,11 @@
     [(n.ContentBuildId) (option! step "--build-id=sha1")]
     [(n.ExplicitBuildId hex)
       (when
-        (or
-          (= (string.string-length (& hex)) 0)
-          (> (string.string-length (& hex)) 64))
+        (or (= (string.string-length hex) 0) (> (string.string-length hex) 64))
         (return (reject (UnsupportedEvent) ordinal "explicit build ID length")))
-      (for [i (iterator.range 0 (string.string-length (& hex)))]
+      (for [i (iterator.range 0 (string.string-length hex))]
         (when
-          (not (hex-digit? (cast (string.string-ref (& hex) i) : i64)))
+          (not (hex-digit? (cast (string.string-ref hex i) : i64)))
           (return
             (reject
               (UnsupportedEvent)
@@ -516,7 +514,7 @@
         (match policy
           [(n.NoEntry) (ExternalFine)]
           [(or (n.CompilerEntry name) (n.RuntimeEntry name) (n.NamedEntry name))
-            (option-value! step "-e" (& name) ordinal)])]
+            (option-value! step "-e" name ordinal)])]
       [(n.StartupControl policy)
         (match policy
           [(or (n.NoStartup) (n.CompilerStartup _)) (ExternalFine)]
@@ -574,7 +572,7 @@
                   "export-all needs a shared output")])])]
       [(n.SonameControl name)
         (match output
-          [(n.ElfSharedObject) (option-value! step "-soname" (& name) ordinal)]
+          [(n.ElfSharedObject) (option-value! step "-soname" name ordinal)]
           [_ (reject (UnsupportedEvent) ordinal "soname needs a shared output")])]
       [(n.InterpreterControl policy)
         (let
@@ -787,11 +785,10 @@
                     "-Bstatic"
                     "-Bdynamic"))
                 (ExternalFine))]
-            [(n.ForcedUndefined name)
-              (option-value! step "-u" (& name) ordinal)]
+            [(n.ForcedUndefined name) (option-value! step "-u" name ordinal)]
             [(n.RetainedRoot kind name)
               (match kind
-                [(n.RetainSymbol) (option-value! step "-u" (& name) ordinal)]
+                [(n.RetainSymbol) (option-value! step "-u" name ordinal)]
                 [(n.RetainSection)
                   (reject
                     (UnsupportedEvent)

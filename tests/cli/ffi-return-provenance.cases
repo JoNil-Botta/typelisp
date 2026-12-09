@@ -1,0 +1,46 @@
+# `typelisp header` admits a raw-pointer C export result only when its
+# post-return provenance is proven (#7690): a caller pointer parameter, static
+# storage or null. Stack, integer-derived and other origins are rejected at the
+# export's declaration with one witness.
+do none
+target -
+opt -
+
+case ffi-return-provenance-header
+file exports.tl
+(defstruct Node
+  (:repr c)
+  (value i64))
+
+(define (step [p : (Ptr Node)]) : (Ptr Node)
+  (unsafe (ptr-offset p 1)))
+
+(define (next [p : (Ptr Node)])
+  (:export-symbol "node_next") : (Ptr Node)
+  (step p))
+
+(define (local-address)
+  (:export-symbol "node_stack") : (MutPtr i64)
+  (let
+    [x : i64 7]
+    (unsafe (ptr-addr-of x))))
+
+(define (round-trip [p : (Ptr Node)])
+  (:export-symbol "node_int") : (Ptr Node)
+  (unsafe (int->ptr (ptr->int p) : (Ptr Node))))
+end-file
+cwd {{dir}}
+run header exports.tl --export node_next
+stderr empty
+stdout contains const Node *node_next(const Node *);
+run header exports.tl --export node_next --target windows-x86_64
+stderr empty
+stdout contains const Node *node_next(const Node *);
+run header exports.tl --export node_next --export node_stack --export node_int
+exit 1
+stdout empty
+stderr contains C export `node_stack`: raw-pointer result is not post-return safe: result may be the address of entry-local stack storage; witness: `ptr-addr-of` at exports.tl:16:13 (call chain: local-address)
+stderr contains --> exports.tl:12:1
+stderr contains C export `node_int`: raw-pointer result is not post-return safe: result may be a pointer made from an integer; witness: `int->ptr` at exports.tl:20:11 (call chain: round-trip)
+stderr contains --> exports.tl:18:1
+stderr not-contains node_next

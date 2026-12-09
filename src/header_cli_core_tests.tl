@@ -42,6 +42,7 @@
     "fixture.tl"
     source
     (svec.new)
+    (svec.new)
     (check_core.compiler-check-language-cfgs)
     target
     (& (header-test-names exports)))
@@ -483,3 +484,93 @@ end
     "(define (c [x : i64])\n  (:export-symbol \"g_c\") : i64\n  x)\n(define (d [x : i64])\n  (:export-symbol \"g_c\") : i64\n  x)"
     "g_c"
     "!4: C export: more than one function"))
+
+;; --- raw-pointer result provenance (#7690) ---------------------------------
+;; Caller-derived (cast, offset, through calls, recursion, loops and the
+;; argument-capture case of #8433), static, global-cell and null results.
+(define (header-test-provenance-accepted) : String
+  "(defstruct Node\n  (:repr c)\n  (value i64))\n\n(define (keep [p : (Ptr Node)])\n  (:export-symbol \"prov_keep\") : (Ptr Node)\n  p)\n\n(define (second [a : (Ptr Node)] [b : (MutPtr Node)])\n  (:export-symbol \"prov_second\") : (Ptr Node)\n  (unsafe (ptr-offset (ptr-cast b : (Ptr Node)) 1)))\n\n(define (maybe [p : (Ptr Node)] [b : bool])\n  (:export-symbol \"prov_maybe\") : (Ptr Node)\n  (if b p (ptr-null : (Ptr Node))))\n\n(define (pass [p : (Ptr Node)]) : (Ptr Node)\n  p)\n\n(define (walk [p : (Ptr Node)] [n : i64]) : (Ptr Node)\n  (if (> n 0)\n    (walk p (- n 1))\n    (pass p)))\n\n(define (walked [n : i64] [p : (Ptr Node)])\n  (:export-symbol \"prov_walk\") : (Ptr Node)\n  (walk p n))\n\n(define (even-step [p : (Ptr Node)] [n : i64]) : (Ptr Node)\n  (if (= n 0) p (odd-step p (- n 1))))\n\n(define (odd-step [p : (Ptr Node)] [n : i64]) : (Ptr Node)\n  (if (= n 0) p (even-step p (- n 1))))\n\n(define (parity [p : (Ptr Node)] [n : i64])\n  (:export-symbol \"prov_parity\") : (Ptr Node)\n  (even-step p n))\n\n(define (advance [p : (Ptr Node)] [n : i64])\n  (:export-symbol \"prov_advance\") : (Ptr Node)\n  (let\n    [q : (Ptr Node) p]\n    [i : i64 0]\n    (while (< i n)\n      (set! q (unsafe (ptr-offset q 1)))\n      (set! i (+ i 1)))\n    q))\n\n(define (early [p : (Ptr Node)] [n : i64])\n  (:export-symbol \"prov_early\") : (Ptr Node)\n  (begin\n    (when (< n 0) (return (ptr-null : (Ptr Node))))\n    p))\n\n(define (greeting)\n  (:export-symbol \"prov_greeting\") : (Ptr u8)\n  (unsafe (string-data \"hello\")))\n\n(define (first-pointer [p : (Ptr Node)] [n : i64]) : (Ptr Node)\n  p)\n\n(define (captured [q : (Ptr Node)])\n  (:export-symbol \"prov_captured\") : (Ptr Node)\n  (first-pointer q (begin (set! q (ptr-null : (Ptr Node))) 0)))\n\n(define cell : i64 0)\n\n(define (global-cell)\n  (:export-symbol \"prov_global\") : (MutPtr i64)\n  (unsafe (ptr-addr-of cell)))\n\n(define (label [c : bool])\n  (:export-symbol \"prov_label\") : (Ptr u8)\n  (let\n    [s : String (if c \"yes\" \"no\")]\n    (unsafe (string-data s))))\n")
+
+;; One rejection per origin class, each with a witness and call chain.
+(define (header-test-provenance-rejected) : String
+  "(defstruct Node\n  (:repr c)\n  (value i64))\n\n(extern (foreign-node) : (Ptr Node) (:symbol \"foreign_node\"))\n\n(define (local-address)\n  (:export-symbol \"prov_stack\") : (MutPtr i64)\n  (let\n    [x : i64 7]\n    (unsafe (ptr-addr-of x))))\n\n(define (round-trip [p : (Ptr Node)])\n  (:export-symbol \"prov_int\") : (Ptr Node)\n  (unsafe (int->ptr (ptr->int p) : (Ptr Node))))\n\n(define (loaded [pp : (Ptr (Ptr Node))])\n  (:export-symbol \"prov_load\") : (Ptr Node)\n  (unsafe (ptr-read pp)))\n\n(define (either [a : (Ptr Node)] [b : (Ptr Node)] [c : bool])\n  (:export-symbol \"prov_mixed\") : (Ptr Node)\n  (if c a b))\n\n(define (foreign)\n  (:export-symbol \"prov_foreign\") : (Ptr Node)\n  (unsafe (foreign-node)))\n\n(define (leak) : (MutPtr i64)\n  (let\n    [y : i64 1]\n    (unsafe (ptr-addr-of y))))\n\n(define (helper-leak [p : (Ptr Node)])\n  (:export-symbol \"prov_helper\") : (MutPtr i64)\n  (leak))\n\n(define (bytes-of [s : String]) : (Ptr u8)\n  (unsafe (string-data s)))\n\n(define (scratch)\n  (:export-symbol \"prov_scratch\") : (Ptr u8)\n  (bytes-of \"x\"))\n\n(define (apply-fn [g : (-> (Ptr Node) (Ptr Node))] [p : (Ptr Node)]) : (Ptr Node)\n  (g p))\n\n(define (same [p : (Ptr Node)]) : (Ptr Node)\n  p)\n\n(define (indirect [p : (Ptr Node)])\n  (:export-symbol \"prov_indirect\") : (Ptr Node)\n  (apply-fn same p))\n\n(define (alpha) : (MutPtr i64)\n  (let\n    [a : i64 1]\n    (unsafe (ptr-addr-of a))))\n\n(define (omega) : (MutPtr i64)\n  (let\n    [z : i64 2]\n    (unsafe (ptr-addr-of z))))\n\n(define (pick [c : bool])\n  (:export-symbol \"prov_pick\") : (MutPtr i64)\n  (if c (omega) (alpha)))\n")
+
+;; The rejected source with `alpha` and `omega` declared in swapped order.
+(define (header-test-provenance-rejected-permuted) : String
+  "(defstruct Node\n  (:repr c)\n  (value i64))\n\n(extern (foreign-node) : (Ptr Node) (:symbol \"foreign_node\"))\n\n(define (local-address)\n  (:export-symbol \"prov_stack\") : (MutPtr i64)\n  (let\n    [x : i64 7]\n    (unsafe (ptr-addr-of x))))\n\n(define (round-trip [p : (Ptr Node)])\n  (:export-symbol \"prov_int\") : (Ptr Node)\n  (unsafe (int->ptr (ptr->int p) : (Ptr Node))))\n\n(define (loaded [pp : (Ptr (Ptr Node))])\n  (:export-symbol \"prov_load\") : (Ptr Node)\n  (unsafe (ptr-read pp)))\n\n(define (either [a : (Ptr Node)] [b : (Ptr Node)] [c : bool])\n  (:export-symbol \"prov_mixed\") : (Ptr Node)\n  (if c a b))\n\n(define (foreign)\n  (:export-symbol \"prov_foreign\") : (Ptr Node)\n  (unsafe (foreign-node)))\n\n(define (leak) : (MutPtr i64)\n  (let\n    [y : i64 1]\n    (unsafe (ptr-addr-of y))))\n\n(define (helper-leak [p : (Ptr Node)])\n  (:export-symbol \"prov_helper\") : (MutPtr i64)\n  (leak))\n\n(define (bytes-of [s : String]) : (Ptr u8)\n  (unsafe (string-data s)))\n\n(define (scratch)\n  (:export-symbol \"prov_scratch\") : (Ptr u8)\n  (bytes-of \"x\"))\n\n(define (apply-fn [g : (-> (Ptr Node) (Ptr Node))] [p : (Ptr Node)]) : (Ptr Node)\n  (g p))\n\n(define (same [p : (Ptr Node)]) : (Ptr Node)\n  p)\n\n(define (indirect [p : (Ptr Node)])\n  (:export-symbol \"prov_indirect\") : (Ptr Node)\n  (apply-fn same p))\n\n(define (omega) : (MutPtr i64)\n  (let\n    [z : i64 2]\n    (unsafe (ptr-addr-of z))))\n\n(define (alpha) : (MutPtr i64)\n  (let\n    [a : i64 1]\n    (unsafe (ptr-addr-of a))))\n\n(define (pick [c : bool])\n  (:export-symbol \"prov_pick\") : (MutPtr i64)\n  (if c (omega) (alpha)))\n")
+
+(define (header-test-provenance-rejected-exports) : String
+  "prov_stack prov_int prov_load prov_mixed prov_foreign prov_helper prov_scratch prov_indirect prov_pick")
+
+(define (header-test-provenance-accepted-on
+  [target : compiler_abi.CompilerRegTargetAbi]) : unit
+  (let
+    [out : String
+      (header-test-output
+        (header-test-provenance-accepted)
+        "prov_keep prov_second prov_maybe prov_walk prov_parity prov_advance prov_early prov_greeting prov_captured prov_global prov_label"
+        target
+        true)]
+    (test.assert-true (= (string.index-of-byte (& out) 0 33) -1) out)))
+
+(test
+  header-provenance-admits-caller-static-and-null-results
+  (header-test-provenance-accepted-on compiler_abi.CompilerRegTargetAbi.Linux)
+  (header-test-provenance-accepted-on compiler_abi.CompilerRegTargetAbi.Windows))
+
+(define (header-test-provenance-rejections) : String
+  "!25: C export `prov_foreign`: raw-pointer result is not post-return safe: result may be a foreign, indirect or host-provided pointer; witness: call to `foreign-node` at fixture.tl:27:11 (call chain: foreign)
+!34: C export `prov_helper`: raw-pointer result is not post-return safe: result may be the address of entry-local stack storage; witness: `ptr-addr-of` at fixture.tl:32:13 (call chain: helper-leak -> leak)
+!51: C export `prov_indirect`: raw-pointer result is not post-return safe: result may be a foreign, indirect or host-provided pointer; witness: indirect call at fixture.tl:46:3 (call chain: indirect -> apply-fn)
+!13: C export `prov_int`: raw-pointer result is not post-return safe: result may be a pointer made from an integer; witness: `int->ptr` at fixture.tl:15:11 (call chain: round-trip)
+!17: C export `prov_load`: raw-pointer result is not post-return safe: result may be a pointer loaded from memory or an aggregate; witness: `ptr-read` at fixture.tl:19:11 (call chain: loaded)
+!21: C export `prov_mixed`: raw-pointer result is not post-return safe: result may be alternatives with different origins; witness: branch join at fixture.tl:23:3 (call chain: __tl_c_export_either__prov_mixed -> either)
+!65: C export `prov_pick`: raw-pointer result is not post-return safe: result may be the address of entry-local stack storage; witness: `ptr-addr-of` at fixture.tl:63:13 (call chain: __tl_c_export_pick__prov_pick -> pick -> omega)
+!41: C export `prov_scratch`: raw-pointer result is not post-return safe: result may be scratch or runtime-allocated storage with no persistent owner; witness: `string-data` at fixture.tl:39:11 (call chain: scratch -> bytes-of)
+!7: C export `prov_stack`: raw-pointer result is not post-return safe: result may be the address of entry-local stack storage; witness: `ptr-addr-of` at fixture.tl:11:13 (call chain: local-address)
+")
+
+(test
+  header-provenance-rejects-each-origin-with-a-witness
+  (header-test-eq
+    (header-test-output
+      (header-test-provenance-rejected)
+      (& (header-test-provenance-rejected-exports))
+      compiler_abi.CompilerRegTargetAbi.Linux
+      true)
+    (header-test-provenance-rejections)
+    "linux rejections")
+  (header-test-eq
+    (header-test-output
+      (header-test-provenance-rejected)
+      (& (header-test-provenance-rejected-exports))
+      compiler_abi.CompilerRegTargetAbi.Windows
+      true)
+    (header-test-provenance-rejections)
+    "windows rejections"))
+
+;; Swapping the declarations of the two leaking helpers keeps the witness:
+;; it is chosen by origin, function identity and source order in the root.
+(test
+  header-provenance-witness-ignores-declaration-order
+  (header-test-eq
+    (header-test-output
+      (header-test-provenance-rejected-permuted)
+      "prov_pick"
+      compiler_abi.CompilerRegTargetAbi.Linux
+      true)
+    "!65: C export `prov_pick`: raw-pointer result is not post-return safe: result may be the address of entry-local stack storage; witness: `ptr-addr-of` at fixture.tl:58:13 (call chain: __tl_c_export_pick__prov_pick -> pick -> omega)\n"
+    "permuted witness"))
+
+;; Evidence capture fails closed on forms it does not model (here `match`),
+;; anywhere in the lowered program, so no pointer result can be proven.
+(test
+  header-provenance-fails-closed-without-evidence
+  (header-test-eq
+    (header-test-output
+      "(define (f [p : (Ptr i64)] [b : bool])\n  (:export-symbol \"f\") : (Ptr i64)\n  (match b\n    [true p]\n    [false (ptr-null : (Ptr i64))]))"
+      "f"
+      compiler_abi.CompilerRegTargetAbi.Linux
+      true)
+    "!1: C export `f`: raw-pointer result is not post-return safe: result may be an unknown origin (no semantic evidence: pointer proof: unsupported semantic pointer operation)\n!3: pointer proof: unsupported semantic pointer operation\n"
+    "unproven evidence"))

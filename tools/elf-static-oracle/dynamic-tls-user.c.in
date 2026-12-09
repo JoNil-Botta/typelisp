@@ -1,0 +1,40 @@
+/* Uses the TLS DSO this linker wrote (#11280), linked with the system
+   linker: reads its exported __thread variable by initial-exec access from
+   the executable (through the DSO's STT_TLS .dynsym value), checks that a
+   second thread starts from the DSO's TLS template, and walks frames through
+   the DSO's and its own unwind tables. Exits 53 when every check holds. */
+#include <pthread.h>
+
+extern __thread int lib_tls;
+int lib_get(void);
+void lib_set(int v);
+int lib_walk(void);
+
+static void *thread_main(void *arg) {
+    (void)arg;
+    if (lib_tls != 11 || lib_get() != 11 + 4 + 0 + 5 + 3 + 1)
+        return (void *)1;
+    lib_set(2);
+    return lib_get() == 2 * 5 + 1 ? NULL : (void *)2;
+}
+
+int main(void) {
+    pthread_t thread;
+    void *result = (void *)3;
+    if (lib_get() != 24)
+        return 1;
+    lib_set(7);
+    if (lib_tls != 7 || lib_get() != 7 * 5 + 1)
+        return 2;
+    lib_tls = 8;
+    if (lib_get() != 8 + 7 * 4 + 1)
+        return 3;
+    if (pthread_create(&thread, NULL, thread_main, NULL) != 0 || pthread_join(thread, &result) != 0
+        || result != NULL)
+        return 4;
+    if (lib_get() != 8 + 7 * 4 + 1)
+        return 5;
+    if (lib_walk() < 4)
+        return 6;
+    return 53;
+}

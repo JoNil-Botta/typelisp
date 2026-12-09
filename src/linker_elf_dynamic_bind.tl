@@ -129,6 +129,25 @@
 (define form-symbolic : i64
   6)
 
+;; TLS access forms (x86-64 psABI TLS models). `tls-le` writes the
+;; thread-pointer offset in place; an executable relaxes every
+;; general-dynamic, local-dynamic and initial-exec sequence of a locally bound
+;; symbol to it. `tls-ie` reads that offset from a GOT slot
+;; (R_X86_64_TPOFF64); an executable relaxes general-dynamic access to an
+;; imported symbol to it. `tls-gd` is a GOT pair (DTPMOD64, DTPOFF64) for
+;; `__tls_get_addr`, `tls-ld` the module's one shared pair, and `tls-dtpoff`
+;; an offset in the module's TLS block.
+(define form-tls-le : i64
+  7)
+(define form-tls-ie : i64
+  8)
+(define form-tls-gd : i64
+  9)
+(define form-tls-ld : i64
+  10)
+(define form-tls-dtpoff : i64
+  11)
+
 ;; Row bits: class (0-3), .dynsym (4), exported definition (5), copy
 ;; relocation (6), canonical PLT address (7), referenced (8), a copy shared
 ;; with another symbol at the same DSO address (9), the union of edge forms
@@ -205,7 +224,12 @@
     [3 "plt"]
     [4 "copy"]
     [5 "relative"]
-    [_ "symbolic"]))
+    [6 "symbolic"]
+    [7 "tls-le"]
+    [8 "tls-ie"]
+    [9 "tls-gd"]
+    [10 "tls-ld"]
+    [_ "tls-dtpoff"]))
 
 ;; A provider's st_type as a provider kind; GNU IFUNCs bind like functions.
 (define (symbol-provider-kind [kind : (& elf.ElfSymbolType)]) : i64
@@ -338,10 +362,14 @@
     [_ true]))
 
 (define (selected-class? [class : i64]) : bool
-  (and (> class 0) (<= class input.unwind-index)))
+  (or (and (> class 0) (<= class input.unwind-index)) (= class input.tdata)))
 
 (define (writable-class? [class : i64]) : bool
-  (or (= class input.data) (= class input.bss) (= class input.tbss)))
+  (or
+    (= class input.data)
+    (= class input.bss)
+    (= class input.tbss)
+    (= class input.tdata)))
 
 (defstruct Builder
   (:lifetimes g)
@@ -654,6 +682,8 @@
     [target : i64 (canonical b edge.symbol)]
     [row : i64 (array-ref b.rows target)]
     [kind : elf.ElfRelocationKind (elf.relocation-kind edge.kind)]
+    ;; A relaxed sequence's `__tls_get_addr` call is overwritten.
+    (when (tls-call-relaxed? b section edge) (return (Ok)))
     (set! (array-ref b.rows target) (bit-or row bit-referenced))
     (when
       (and
@@ -706,6 +736,123 @@
   (Ok i64)
   (Err String))
 
+;; A thread-local target: an STT_TLS symbol, or a section symbol of a TLS
+;; template section.
+(define (tls-symbol? [g : (& graph.Graph)] [s : (& graph.LinkSymbol)]) : bool
+  (or
+    s.tls
+    (and
+      (>= s.section 0)
+      (let
+        [class : i64 (array-ref g.sections.slots s.section).class]
+        (or (= class input.tbss) (= class input.tdata))))))
+
+;; The `__tls_get_addr` call of a general- or local-dynamic sequence an
+;; executable relaxes: in the same section, 8 bytes after a TLSGD field
+;; (`call` or `call *GOT`), or 5 (`call`) or 6 (`call *GOT`) after a TLSLD
+;; field. The image checks the instruction bytes before it rewrites them.
+(define (tls-call-relaxed?
+  [b : (& (Builder g))]
+  [section : i64]
+  [edge : (& graph.LinkEdge)]) : bool
+  (unless (executable? (& b.policy.output)) (return false))
+  (unless
+    (or (= edge.kind 4) (= edge.kind 9) (= edge.kind 41) (= edge.kind 42))
+    (return false))
+  (unless
+    (string.eq
+      (& (array-ref b.g.symbols.slots edge.symbol).name)
+      "__tls_get_addr")
+    (return false))
+  (let
+    [e : i64 (array-ref b.g.sections.slots section).first-edge]
+    (while (>= e 0)
+      (let
+        [other : (& g graph.LinkEdge) (& (array-ref b.g.edges.slots e))]
+        [gap : i64 (- edge.offset other.offset)]
+        (when
+          (or
+            (and (= other.kind 19) (= gap 8))
+            (and (= other.kind 20) (or (= gap 5) (= gap 6))))
+          (return true))
+        (set! e other.next))))
+  false)
+
+;; The TLS model of one access. An executable relaxes toward local-exec; a
+;; shared object keeps the dynamic models and needs PIC code.
+(define (tls-form-of
+  [b : (& (Builder g))]
+  [section : i64]
+  [edge : (& graph.LinkEdge)]
+  [row : i64]
+  [s : (& g graph.LinkSymbol)]) : FormResult
+  (let
+    [executable : bool (executable? (& b.policy.output))]
+    [local : bool (and (not (dynamic-class? row)) (defined-symbol? s))]
+    [kind : i64 edge.kind]
+    (when
+      (and (not local) (not (dynamic-class? row)))
+      (return
+        (Err
+          (fail-at
+            b
+            edge.symbol
+            section
+            "TLS access to an undefined weak or unresolved symbol"))))
+    (cond
+      ;; TPOFF32, TPOFF64: local-exec.
+      [(or (= kind 23) (= kind 18))
+        (if (and executable local)
+          (Ok form-tls-le)
+          (Err
+            (fail-at
+              b
+              edge.symbol
+              section
+              (if executable
+                "local-exec TLS access to a symbol defined in a shared object"
+                "local-exec TLS access in a shared object; recompile with -fPIC"))))]
+      ;; GOTTPOFF: initial-exec.
+      [(= kind 22)
+        (Ok
+          (if (and executable local)
+            form-tls-le
+            form-tls-ie))]
+      ;; TLSGD: general-dynamic.
+      [(= kind 19)
+        (Ok
+          (cond
+            [(and executable local) form-tls-le]
+            [executable form-tls-ie]
+            [else form-tls-gd]))]
+      ;; TLSLD, DTPOFF32, DTPOFF64: local-dynamic, own module only.
+      [(or (= kind 20) (= kind 21) (= kind 17))
+        (cond
+          [(not local)
+            (Err
+              (fail-at
+                b
+                edge.symbol
+                section
+                "local-dynamic TLS access to a preemptible or imported symbol"))]
+          [(and executable (!= kind 17)) (Ok form-tls-le)]
+          [(= kind 20) (Ok form-tls-ld)]
+          [else (Ok form-tls-dtpoff)])]
+      [(or (= kind 34) (= kind 35) (= kind 36))
+        (Err
+          (fail-at
+            b
+            edge.symbol
+            section
+            "TLS descriptors (-mtls-dialect=gnu2) are not supported"))]
+      [else
+        (Err
+          (fail-at
+            b
+            edge.symbol
+            section
+            "TLS relocation kind not planned for dynamic output"))])))
+
 ;; Pass B: the access form of one edge, with copy and canonical PLT decided.
 (define (edge-form-of
   [b : (& (Builder g))]
@@ -755,11 +902,10 @@
             edge.symbol
             section
             "PC-relative relocation against an absolute symbol is disallowed in position-independent output"))]
-      [(tls-kind? (& kind))
-        (if (and (executable? output) (defined-symbol? s))
-          (Ok form-direct)
-          (Err
-            (fail-at b edge.symbol section "dynamic TLS access is not planned")))]
+      [(tls-call-relaxed? b section edge) (Ok form-none)]
+      [(!= (tls-kind? (& kind)) (tls-symbol? b.g s))
+        (Err (fail-at b edge.symbol section "TLS relocation type mismatch"))]
+      [(tls-kind? (& kind)) (tls-form-of b section edge row s)]
       [(match kind
           [(elf.Plt32) true]
           [_ false])

@@ -743,6 +743,7 @@
           (irt.instr "%4 = mov %3 : i64")
           (irt.instr "%5 = add %4, %1 : i64")
           (irt.instr "return %5"))]
+      [all-pos : (__tl_dyn-array i64) (__tl_make-array i64 7)]
       [full : (__tl_dyn-array live.CompilerLiveI64Set)
         (__tl_make-array live.CompilerLiveI64Set 7)]
       [words-full : (__tl_dyn-array i64) (__tl_make-array i64 2)]
@@ -751,21 +752,26 @@
       [sparse : (__tl_dyn-array live.CompilerLiveI64Set)
         (__tl_make-array live.CompilerLiveI64Set 3)]
       [live-out : live.CompilerLiveI64Set (live.compiler-live-set-empty)]
+      [expect-1 : live.CompilerLiveI64Set
+        (live.compiler-live-set-insert
+          (live.compiler-live-set-insert (live.compiler-live-set-empty) 0)
+          1)]
+      [expect-4 : live.CompilerLiveI64Set
+        (live.compiler-live-set-insert
+          (live.compiler-live-set-insert (live.compiler-live-set-empty) 1)
+          4)]
+      (for [i (iterator.range 0 7)]
+        (set! (array-ref all-pos i) i))
       (set! (array-ref pos 0) 1)
       (set! (array-ref pos 1) 4)
       (set! (array-ref pos 2) 6)
-      (live.compiler-live-instr-seq-fill-after!
-        (compiler-live-instr-seq7
-          (irt.instr "%0 = mov 1 : i64")
-          (irt.instr "%1 = mov 2 : i64")
-          (irt.instr "%2 = add %0, %1 : i64")
-          (irt.instr "%3 = add %2, %0 : i64")
-          (irt.instr "%4 = mov %3 : i64")
-          (irt.instr "%5 = add %4, %1 : i64")
-          (irt.instr "return %5"))
-        (live.compiler-live-set-empty)
+      (live.compiler-live-instr-seq-fill-after-at!
+        (& instrs)
+        (& live-out)
+        (& all-pos)
+        7
         (&mut full)
-        words-full
+        (&mut words-full)
         false)
       (live.compiler-live-instr-seq-fill-after-at!
         (& instrs)
@@ -777,6 +783,15 @@
         false)
       (and
         ep-ok
+        (live.compiler-live-set-eq?
+          (live.clone-compiler-live-i64-set (& (array-ref sparse 0)))
+          expect-1)
+        (live.compiler-live-set-eq?
+          (live.clone-compiler-live-i64-set (& (array-ref sparse 1)))
+          expect-4)
+        (live.compiler-live-set-eq?
+          (live.clone-compiler-live-i64-set (& (array-ref sparse 2)))
+          (live.compiler-live-set-empty))
         (live.compiler-live-set-eq?
           (live.clone-compiler-live-i64-set (& (array-ref full 1)))
           (live.clone-compiler-live-i64-set (& (array-ref sparse 0))))

@@ -2172,3 +2172,106 @@ end
         0)
       11]
     [else 42]))
+
+;; `\n`, `\r\n` and a lone `\r` each end one line (#11031): dead-code and the
+;; syntax lints report the same positions, and `lint-allow` reads the line
+;; above, whatever the file's line endings.
+(define (selfhost-lint-line-terminator-source [eol : (& eol str)]) : String
+  (str_cat.str-cat
+    "(define (main) : i64 0)"
+    eol
+    "(define (unused-eol-helper [x : i64]) : bool"
+    eol
+    "  (not (= x 1)))"
+    eol))
+
+(define (selfhost-lint-dead-span-is?
+  [decls : (& decls lint_driver.SelfhostLintDeadDecls)]
+  [name : (& name str)]
+  [line : i64]
+  [col : i64]) : bool
+  (let
+    [found : bool false]
+    (for [index
+      (iterator.range 0 (lint_driver.selfhost-lint-dead-decls-count decls))]
+      (let
+        [decl : lint_driver.SelfhostLintDeadDecl
+          (lint_driver.selfhost-lint-dead-decls-ref decls index)]
+        (when
+          (and
+            (string.eq (& decl.name) name)
+            (= (ast.ast-source-span-start-line decl.span) line)
+            (= (ast.ast-source-span-start-col decl.span) col))
+          (set! found true))))
+    found))
+
+(define (selfhost-lint-finding-span-is?
+  [findings : (& findings lint_core.LintFindings)]
+  [rule-id : String]
+  [line : i64]
+  [col : i64]) : bool
+  (let
+    [found : bool false]
+    (for [index (iterator.range 0 findings.len)]
+      (let
+        [finding : lint_core.LintFinding
+          (lint_core.lint-findings-ref findings index)]
+        (when
+          (and
+            (string.eq (& finding.rule-id) (& rule-id))
+            (= (ast.ast-source-span-start-line finding.span) line)
+            (= (ast.ast-source-span-start-col finding.span) col))
+          (set! found true))))
+    found))
+
+(define (selfhost-lint-line-terminator-positions-ok? [eol : (& eol str)]) : bool
+  (let
+    [source : String (selfhost-lint-line-terminator-source eol)]
+    [decls : lint_driver.SelfhostLintDeadDecls
+      (selfhost-lint-package-dead-code-fixture-decls
+        (string.copy (& source))
+        (selfhost-lint-clean-source)
+        (& compiler_load.CompilerPkgKind.CompilerPkgKindBin))]
+    [findings : lint_core.LintFindings
+      (selfhost-lint-source-with-roots
+        "lint_driver_self_test.tl"
+        source
+        (lint_svec.new))]
+    (and
+      (selfhost-lint-dead-span-is? (& decls) "unused-eol-helper" 2 1)
+      (selfhost-lint-finding-span-is?
+        (& findings)
+        (lint_core.lint-rule-noncanonical-boolean-expression-id)
+        3
+        3))))
+
+;; Dead-code findings left after `lint-allow` in `source`, as `pkg/a.tl`.
+(define (selfhost-lint-line-terminator-dead-count [source : String]) : i64
+  (selfhost-lint-package-dead-count-for-source
+    "pkg/a.tl"
+    (string.copy (& source))
+    (&
+      (selfhost-lint-package-dead-code-fixture-decls
+        source
+        (selfhost-lint-clean-source)
+        (& compiler_load.CompilerPkgKind.CompilerPkgKindBin)))))
+
+(define (selfhost-lint-line-terminator-self-test) : i64
+  (cond
+    [(not (selfhost-lint-line-terminator-positions-ok? "\n")) 1]
+    [(not (selfhost-lint-line-terminator-positions-ok? "\r\n")) 2]
+    [(not (selfhost-lint-line-terminator-positions-ok? "\r")) 3]
+    ;; A `;` comment runs to its `\n`; the lone `\r` before it ends line 1.
+    [(!=
+        (selfhost-lint-line-terminator-dead-count
+          "(define (main) : i64 0)\r;; lint-allow: dead-code\n(define (allowed-helper) : i64 1)\n")
+        0)
+      4]
+    ;; The line above `late-helper` ends at its `\r`, so the `lint-allow` on
+    ;; `late-helper`'s own line suppresses neither finding.
+    [(!=
+        (selfhost-lint-line-terminator-dead-count
+          "(define (main) : i64 0)\n(define (early-helper) : i64 1)\r(define (late-helper) : i64 2) ;; lint-allow: dead-code\n")
+        2)
+      5]
+    [else 42]))

@@ -80,16 +80,12 @@
     (load.CompilerLoadLazyQualifiedObserverStack slots (+ len 1))))
 
 (define (compiler-load-program-cache-hit-count-value) : i64
-  (let
-    [state : load.CompilerLoadSessionState
-      (load.compiler-load-active-session-state-shared-view)]
-    (load.compiler-load-session-state-program-cache-hit-count-value state)))
+  (load.compiler-load-session-state-program-cache-hit-count-value
+    (& load.compiler-load-active-session-state)))
 
 (define (compiler-load-program-cache-store-count-value) : i64
-  (let
-    [state : load.CompilerLoadSessionState
-      (load.compiler-load-active-session-state-shared-view)]
-    (load.compiler-load-session-state-program-cache-store-count-value state)))
+  (load.compiler-load-session-state-program-cache-store-count-value
+    (& load.compiler-load-active-session-state)))
 
 (define (compiler-load-embedded-provenance-noted?) : bool
   (load.compiler-load-session-state-embedded-provenance-noted?
@@ -1048,6 +1044,44 @@
     (load.compiler-load-prelude-importer? "stdlib\\runtime.tl")
     (load.compiler-load-prelude-importer? "stdlib/./core_macros.tl")
     (not (load.compiler-load-prelude-importer? "stdlib/clone.tl"))))
+
+;; The local stdlib tree of a load root (#2623, #10843): the root itself, or
+;; the parent of the innermost `stdlib` component, in either separator and
+;; with relative, absolute and drive-letter spellings.
+(define (compiler-load-local-stdlib-tree-ok?) : bool
+  (and
+    (string.eq (load.compiler-load-local-stdlib-tree "") "")
+    (string.eq (load.compiler-load-local-stdlib-tree "../entry/") "../entry/")
+    (string.eq (load.compiler-load-local-stdlib-tree "stdlib/") "")
+    (string.eq (load.compiler-load-local-stdlib-tree "stdlib") "")
+    (string.eq
+      (load.compiler-load-local-stdlib-tree "../w/stdlib/pkg/")
+      "../w/")
+    (string.eq
+      (load.compiler-load-local-stdlib-tree "a/stdlib/b/stdlib/c/")
+      "a/stdlib/b/")
+    (string.eq
+      (load.compiler-load-local-stdlib-tree "/abs/mystdlib/")
+      "/abs/mystdlib/")
+    (string.eq
+      (load.compiler-load-local-stdlib-tree "/abs/stdlibx/")
+      "/abs/stdlibx/")
+    (string.eq
+      (load.compiler-load-local-stdlib-tree "..\\w\\stdlib\\pkg\\")
+      "..\\w\\")
+    (string.eq (load.compiler-load-local-stdlib-tree "stdlib\\pkg\\") "")
+    (string.eq
+      (load.compiler-load-local-stdlib-tree "C:\\work\\w\\stdlib\\pkg\\")
+      "C:\\work\\w\\")
+    (string.eq (load.compiler-load-local-stdlib-tree "C:\\proj\\") "C:\\proj\\")
+    (string.eq
+      (load.compiler-load-local-stdlib-tree "C:/proj/stdlib")
+      "C:/proj/")
+    (load.compiler-load-cwd-directory? "")
+    (load.compiler-load-cwd-directory? ".")
+    (load.compiler-load-cwd-directory? "./")
+    (not (load.compiler-load-cwd-directory? "../entry/"))
+    (not (load.compiler-load-cwd-directory? "C:\\proj\\"))))
 
 (define (compiler-load-canonical-module-id-ok?) : bool
   (and
@@ -4400,7 +4434,7 @@
           0
           (__tl_make-array i64 0)
           -1
-          (__tl_make-array tli.TliGlobalWrite 0)
+          -1
           -1
           (cast 0 : u8)
           0
@@ -4443,7 +4477,7 @@
               0
               (__tl_make-array i64 0)
               -1
-              (__tl_make-array tli.TliGlobalWrite 0)
+              -1
               -1
               (cast 0 : u8)
               0
@@ -4518,7 +4552,7 @@
           0
           (__tl_make-array i64 0)
           -1
-          (__tl_make-array tli.TliGlobalWrite 0)
+          -1
           -1
           (cast 0 : u8)
           0
@@ -4659,7 +4693,7 @@
         cfgs)]
     [_store-prelude : unit
       (load.compiler-load-session-state-runtime-prelude-cache-store
-        (owned_view.compiler-owned-shared-view state-a)
+        (& state-a)
         (& prelude-key)
         (& (ast.ast-decl-list-new))
         (& (ast.ast-decl-path-list-new))
@@ -4689,7 +4723,7 @@
           (& state-a)
           program-key)
         (match (load.compiler-load-session-state-runtime-prelude-cache-lookup
-          state-a
+          (& state-a)
           prelude-key)
           [(CompilerLoadPreludeCacheHit _ _ _ _) true]
           [_ false])
@@ -6541,6 +6575,9 @@
   (unless
     (compiler-load-normalize-ok?)
     (return (io.panic "compiler-load: normalize smoke mismatch")))
+  (unless
+    (compiler-load-local-stdlib-tree-ok?)
+    (return (io.panic "compiler-load: local stdlib tree smoke mismatch")))
   (unless
     (compiler-load-canonical-module-id-ok?)
     (return (io.panic "compiler-load: canonical module id smoke mismatch")))

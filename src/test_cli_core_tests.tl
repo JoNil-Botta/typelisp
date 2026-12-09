@@ -1240,15 +1240,17 @@
     (io.panic "test CLI inline harness dropped macro quasiquote dependency")))
 
 (define (tltest-nested-module-macro-vector-typecheck-ok?
-  [program : ast.AstProgram]
-  [harness-paths : ast.AstDeclPathList]
+  [program : (& ast.AstProgram)]
+  [harness-paths : (& ast.AstDeclPathList)]
   [roots : (& cli_svec.Vec)]
   [target : be_state.CompilerBackendTarget]) : bool
   (let
     [legacy-roots : cli_svec.Vec (cli_svec.clone-vec roots)]
     (match (compiler_typecheck_api.typecheck-compiler-program-with-paths-cache
       (tltest.tltest-program-with-print-runtime program target)
-      (tltest.tltest-paths-with-print-runtime target harness-paths)
+      (tltest.tltest-paths-with-print-runtime
+        target
+        (ast.clone-ast-decl-path-list harness-paths))
       (cli_svec.clone-vec roots)
       (tltest.tltest-cfgs target (& (tltest.tltest-invocation)))
       (compiler_typecheck_api.compiler-typecheck-prefix-cache-scope
@@ -1289,7 +1291,7 @@
     [legacy-roots : cli_svec.Vec (cli_svec.clone-vec roots)]
     (match (lower.lower-compiler-program-with-decl-paths-mode-cache
       source
-      (tltest.tltest-program-with-print-runtime program target)
+      (tltest.tltest-program-with-print-runtime (& program) target)
       (tltest.tltest-paths-with-print-runtime target harness-paths)
       (Scalar)
       (cli_svec.clone-vec roots)
@@ -1322,8 +1324,8 @@
       (unless (= count 3) (return false))
       (unless
         (tltest-nested-module-macro-vector-typecheck-ok?
-          (owned_view.compiler-owned-shared-view program)
-          (owned_view.compiler-owned-shared-view harness-paths)
+          (& program)
+          (& harness-paths)
           roots
           target)
         (begin
@@ -2681,6 +2683,19 @@
                   target))]
             [exact-status : i64
               (tltest.tltest-entry-finish exact-entry exact-result)]
+            [exact-load-message : String
+              (match (tltest.tltest-combined-load
+                (& exact-dup)
+                (& dir)
+                (& roots)
+                (&
+                  (tltest.tltest-combined-target-map
+                    (& exact-dup)
+                    (& dir)
+                    (& roots)))
+                (tltest.tltest-cfgs target (& (tltest.tltest-invocation))))
+                [(CombinedLoadErr message) message]
+                [(CombinedLoaded _ _) ""])]
             [ok : bool
               (and
                 (tltest.tltest-combined-has-duplicate-paths? (& paths) (& dir))
@@ -2692,7 +2707,8 @@
                     (& distinct)
                     (& dir)))
                 (= alias-status 1)
-                (= exact-status 1))]
+                (= exact-status 1)
+                (string.eq exact-load-message "duplicate batch path"))]
             (tltest-clean-temp-files! files)
             (driver.compiler-driver-reset-file-state!)
             ok))])

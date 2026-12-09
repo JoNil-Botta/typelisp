@@ -26,8 +26,8 @@ self_named_local_shadow_samewindow_ok|check-ok|tests/safety/self_named_local_sha
 self_named_local_shadow_samewindow_reject|check-fail|tests/safety/self_named_local_shadow_samewindow_reject.tl|-|reference value would escape lexical scope
 self_named_local_shadow_crosswindow_ok|check-ok|tests/safety/self_named_local_shadow_crosswindow_ok.tl|-|-
 self_named_local_shadow_crosswindow_reject|check-fail|tests/safety/self_named_local_shadow_crosswindow_reject.tl|-|reference value would escape lexical scope
-self_named_nominal_slot_return_reject|check-fail|tests/safety/self_named_nominal_slot_return_reject.tl|-|cannot return a reference to parameter `p`
-self_named_nominal_slot_call_return_reject|check-fail|tests/safety/self_named_nominal_slot_call_return_reject.tl|-|cannot return a reference to parameter `p`
+self_named_nominal_slot_return_reject|check-fail|tests/safety/self_named_nominal_slot_return_reject.tl|-|local `p` does not live long enough; the enclosing lifetime `p` is shadowed by a binding of that name
+self_named_nominal_slot_call_return_reject|check-fail|tests/safety/self_named_nominal_slot_call_return_reject.tl|-|local `p` does not live long enough; the enclosing lifetime `p` is shadowed by a binding of that name
 self_named_nominal_slot_store_reject|check-fail|tests/safety/self_named_nominal_slot_store_reject.tl|-|`s` does not live long enough
 arena_brand_storage_spelled_store_reject|check-fail|tests/safety/arena_brand_storage_spelled_store_reject.tl|tests/safety/arena_brand_storage_spelled_store_reject.tl:16:3|struct field assignment type mismatch: expected (& r i64), found (& a i64)
 arena_brand_tuple_self_named_store_reject|check-fail|tests/safety/arena_brand_tuple_self_named_store_reject.tl|tests/safety/arena_brand_tuple_self_named_store_reject.tl:14:3|struct field assignment type mismatch: expected (& r i64), found (& n i64)

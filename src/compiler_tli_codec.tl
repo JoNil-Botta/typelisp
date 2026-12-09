@@ -510,20 +510,11 @@
   (tli-write-name! ctx (& row.symbol))
   (tli-write-u8! ctx (cast row.flags : i64)))
 
-(define (tli-write-summary!
+(define (tli-write-global-writes!
   [ctx : (&mut ctx TliWriteContext)]
-  [module-name : (& str)]
-  [fn-name : (& str)]
-  [link-symbol : (& str)]
-  [row : (& row tli.TliFnSummary)]) : unit
-  (tli-write-u32! ctx row.effect-flags)
-  (tli-write-u64! ctx row.arena-arg-store-mask)
-  (tli-write-u32! ctx (array-length row.arena-arg-store-extra))
-  (for [index (iterator.range 0 (array-length row.arena-arg-store-extra))]
-    (tli-write-u32! ctx (array-ref row.arena-arg-store-extra index)))
-  (tli-write-u32! ctx (+ row.arena-call-set 1))
+  [rows : (& rows (__tl_dyn-array tli.TliGlobalWrite))]) : unit
   (let
-    [count : i64 (array-length row.global-writes)]
+    [count : i64 (array-length (deref rows))]
     [order : keys.Vec
       (keys.with-capacity
         (if ctx.collecting?
@@ -538,11 +529,11 @@
     (tli-write-u32! ctx count)
     (if ctx.collecting?
       (for [index (iterator.range 0 count)]
-        (tli-write-global-write! ctx (& (array-ref row.global-writes index))))
+        (tli-write-global-write! ctx (& (array-ref (deref rows) index))))
       (begin
         (for [index (iterator.range 0 count)]
           (let
-            [item (& (array-ref row.global-writes index))]
+            [item (& (array-ref (deref rows) index))]
             (keys.push-ref!
               (&mut order)
               (tli-order-key ctx (& item.symbol) 0 "" index))))
@@ -555,9 +546,23 @@
               (set! (array-ref starts slot) ctx.out.len)
               (tli-write-global-write!
                 ctx
-                (& (array-ref row.global-writes key.index)))))
+                (& (array-ref (deref rows) key.index)))))
           (set! (array-ref starts count) ctx.out.len)
-          (tli-sort-tied-rows! (&mut ctx.out) slots (& starts) count)))))
+          (tli-sort-tied-rows! (&mut ctx.out) slots (& starts) count))))))
+
+(define (tli-write-summary!
+  [ctx : (&mut ctx TliWriteContext)]
+  [module-name : (& str)]
+  [fn-name : (& str)]
+  [link-symbol : (& str)]
+  [row : (& row tli.TliFnSummary)]) : unit
+  (tli-write-u32! ctx row.effect-flags)
+  (tli-write-u64! ctx row.arena-arg-store-mask)
+  (tli-write-u32! ctx (array-length row.arena-arg-store-extra))
+  (for [index (iterator.range 0 (array-length row.arena-arg-store-extra))]
+    (tli-write-u32! ctx (array-ref row.arena-arg-store-extra index)))
+  (tli-write-u32! ctx (+ row.arena-call-set 1))
+  (tli-write-u32! ctx (+ row.global-write-set 1))
   (tli-write-u64! ctx row.call-memory)
   (tli-write-u8! ctx (cast row.call-clean : i64))
   (tli-write-u64! ctx row.return-alias)
@@ -922,6 +927,9 @@
       (tli-write-u32! ctx (array-length (deref set)))
       (for [k (iterator.range 0 (array-length (deref set)))]
         (tli-write-u32! ctx (array-ref (deref set) k)))))
+  (tli-write-u32! ctx (array-length row.global-write-sets))
+  (for [index (iterator.range 0 (array-length row.global-write-sets))]
+    (tli-write-global-writes! ctx (& (array-ref row.global-write-sets index))))
   (when
     (!= (bit-and row.flags tli.tli-module-has-templates) 0)
     (tli-write-blob! ctx (& row.templates.identity))
@@ -2494,8 +2502,7 @@
     [mask : i64 (cursor.read-u64! (&mut rd.cursor))]
     [extra : (__tl_dyn-array i64) (tli-read-arena-extras! rd)]
     [call-set : i64 (- (tli-read-u32! rd) 1)]
-    [writes : (__tl_dyn-array tli.TliGlobalWrite)
-      (tli-read-global-writes! rd pool)]
+    [write-set : i64 (- (tli-read-u32! rd) 1)]
     [call-memory : i64 (cursor.read-u64! (&mut rd.cursor))]
     [call-clean-raw : i64 (cursor.read-u8! (&mut rd.cursor))]
     [return-alias : i64 (cursor.read-u64! (&mut rd.cursor))]
@@ -2511,7 +2518,7 @@
     (when
       (and
         (!= (bit-and effect-flags tli.tli-fn-spmd-lane-safe) 0)
-        (> (array-length writes) 0))
+        (>= write-set 0))
       (tli-fail! rd tli-error-flags "TLI lane-safe function writes a global"))
     (when
       (not (= call-clean-raw (bit-and call-clean-raw 15)))
@@ -2543,7 +2550,7 @@
       mask
       extra
       call-set
-      writes
+      write-set
       call-memory
       (cast call-clean-raw : u8)
       return-alias
@@ -3514,9 +3521,48 @@
             (__tl_dyn-array i64)
             4
             (tli-read-arena-call-set! rd))
+          (read-counted!
+            rd
+            (__tl_dyn-array tli.TliGlobalWrite)
+            9
+            (tli-read-global-write-set! rd pool))
           (tli-read-template-payload! rd flags directory.flags))]
       (tli-check-arena-call-sets! rd (& record))
+      (tli-check-global-write-sets! rd (& record))
       record)))
+
+(define (tli-read-global-write-set!
+  [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
+  [pool : (& pool TliPool)]) : (__tl_dyn-array tli.TliGlobalWrite)
+  (let
+    [row : (__tl_dyn-array tli.TliGlobalWrite)
+      (tli-read-global-writes! rd pool)]
+    (when
+      (= (array-length row) 0)
+      (tli-fail! rd tli-error-tag "TLI global write set is empty"))
+    row))
+
+;; Every summary with a write set names a row of its record.
+(define (tli-check-global-write-sets!
+  [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
+  [record : (& record tli.TliModuleRecord)]) : unit
+  (let
+    [sets : i64 (array-length record.global-write-sets)]
+    [bad : bool false]
+    (for [index (iterator.range 0 (array-length record.functions))]
+      (when
+        (>= (array-ref record.functions index).summary.global-write-set sets)
+        (set! bad true)))
+    (for [index (iterator.range 0 (array-length record.dispatches))]
+      (when
+        (>= (array-ref record.dispatches index).summary.global-write-set sets)
+        (set! bad true)))
+    (when
+      bad
+      (tli-fail!
+        rd
+        tli-error-offset
+        "TLI global write set names a row its record does not have"))))
 
 (define (tli-read-arena-call-set!
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]) : (__tl_dyn-array

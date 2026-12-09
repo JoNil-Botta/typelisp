@@ -100,7 +100,7 @@
       (when (not (string.eq (pb.env-value-ref (& more) 0) "two")) (return 24))
       (when (not (string.eq (pb.env-value-ref (& more) 1) "one")) (return 25))
       (when (not (string.eq (pb.env-name-ref (& more) 2) "NAME")) (return 26))
-      ;; Command builders consume and extend in place; accessors return copies.
+      ;; Command builders consume and extend in place; accessors borrow storage.
       (let
         [cmd : (pb.ProcessBorrowedCommand exe pack exe pack exe)
           (pb.command-with-env
@@ -111,16 +111,15 @@
               more)
             name
             one)]
-        [argv-copy : (pb.ProcessBorrowedStringList pack)
+        [argv-ref : (& cmd (pb.ProcessBorrowedStringList pack))
           (pb.command-argv (& cmd))]
-        [env-copy : (pb.ProcessBorrowedEnvList pack) (pb.command-env (& cmd))]
+        [env-ref : (& cmd (pb.ProcessBorrowedEnvList pack))
+          (pb.command-env (& cmd))]
         [owned : process.ProcessCommand (pb.command-owned (& cmd))]
         [owned-env : process.ProcessEnvList (process.command-env (& owned))]
-        (when (!= (pb.args-count (& argv-copy)) 2) (return 27))
-        (when (!= (pb.env-count (& env-copy)) 4) (return 28))
-        (when
-          (not (string.eq (pb.env-value-ref (& env-copy) 0) "one"))
-          (return 29))
+        (when (!= (pb.args-count argv-ref) 2) (return 27))
+        (when (!= (pb.env-count env-ref) 4) (return 28))
+        (when (not (string.eq (pb.env-value-ref env-ref 0) "one")) (return 29))
         (when
           (!= (process.args-count (& (process.command-argv (& owned)))) 2)
           (return 30))

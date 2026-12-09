@@ -1516,6 +1516,8 @@
 ;; `ctfe-representation-unchecked`; its source's provider; and the provider of
 ;; each module's (:opaque) aggregates. Providers are the loader's
 ;; (`compiler-load-provider-id-for-path`); an unknown one, -1, matches none.
+;; A source without a provider is keyed by its own source instead: see
+;; `tc-opaque-provider-key` (#9293).
 (defstruct CtfeRepresentation
   (module i64)
   (provider i64)

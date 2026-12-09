@@ -14548,6 +14548,7 @@
           out)])))
 
 (defenum ResultCompilerLoadVerifiedParse
+  (:must-use)
   (OkVerified ast.AstProgram bool)
   (Err (Box cdiag.CompilerDiagnostic)))
 

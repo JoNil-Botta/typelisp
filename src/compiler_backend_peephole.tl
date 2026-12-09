@@ -18424,84 +18424,6 @@
       (set! i (peephole-scan-byte-swar data (+ i 1) e 37 2676586395008836901)))
     mask))
 
-;; Return the previous live record index in [lo, idx), or -1.
-(define (compiler-backend-zero-prev-live
-  [v : (& v be_state.CompilerBackendPeepholeLineVec)]
-  [lo : i64]
-  [idx : i64]) : i64
-  (let
-    [k : i64 (- idx 1)]
-    (while (>= k lo)
-      (when (= (array-ref v.live k) 1) (return k))
-      (-= k 1))
-    -1))
-
-;; True iff span ends its local symbol before `(` with `suffix`
-;; (e.g. `_switch_table` or `_switch_base`).
-(define (compiler-backend-zero-label-before-lparen-suffix?
-  [span : AsmSpan]
-  [suffix : (& str)]) : bool
-  (let
-    [lp : i64
-      (be_operand.compiler-backend-peephole-scan-byte-range
-        span.data
-        span.start
-        span.end
-        40)]
-    [slen : i64 (string.string-length suffix)]
-    (and
-      (< lp span.end)
-      (>= (- lp span.start) slen)
-      (asm-eq? span.data (- lp slen) lp suffix))))
-
-;; Sound switch-table recognition for indirect `jmp *...` in the zero-store
-;; census. Matches only the exact emitted switch-table lookup shapes (abs32
-;; `movl .L*_switch_table`, compact RIP-rel `leaq .L*_switch_base(%rip) + addq`,
-;; or 32-bit RIP-rel `leaq .L*_switch_table(%rip) + movslq + addq`), so every
-;; `TailCallIndirect` stays conservatively classified as a tail jump.
-(define (compiler-backend-zero-switch-indirect-jmp?
-  [v : (& v be_state.CompilerBackendPeepholeLineVec)]
-  [lo : i64]
-  [idx : i64]) : bool
-  (let
-    [p1 : i64 (compiler-backend-zero-prev-live v lo idx)]
-    (when (< p1 lo) (return false))
-    (let
-      [s1 : AsmSpan (record-span (& (array-ref v.lines p1)))]
-      (cond
-        [(and
-            (asm-prefix? s1.data s1.start s1.end "    movl .L")
-            (compiler-backend-zero-label-before-lparen-suffix?
-              s1
-              "_switch_table"))
-          true]
-        [(asm-prefix? s1.data s1.start s1.end "    addq ")
-          (let
-            [p2 : i64 (compiler-backend-zero-prev-live v lo p1)]
-            (when (< p2 lo) (return false))
-            (let
-              [s2 : AsmSpan (record-span (& (array-ref v.lines p2)))]
-              (cond
-                [(and
-                    (asm-prefix? s2.data s2.start s2.end "    leaq .L")
-                    (compiler-backend-zero-label-before-lparen-suffix?
-                      s2
-                      "_switch_base"))
-                  true]
-                [(asm-prefix? s2.data s2.start s2.end "    movslq (")
-                  (let
-                    [p3 : i64 (compiler-backend-zero-prev-live v lo p2)]
-                    (when (< p3 lo) (return false))
-                    (let
-                      [s3 : AsmSpan (record-span (& (array-ref v.lines p3)))]
-                      (and
-                        (asm-prefix? s3.data s3.start s3.end "    leaq .L")
-                        (compiler-backend-zero-label-before-lparen-suffix?
-                          s3
-                          "_switch_table"))))]
-                [else false])))]
-        [else false]))))
-
 (define (compiler-backend-zero-pick-xmm
   [used-mask : i64]
   [linux? : bool]
@@ -18846,25 +18768,11 @@
                     (when
                       (or
                         (>= ops span.end)
-                        (and
-                          (not
-                            (compiler-backend-layout-local-label?
-                              span.data
-                              ops
-                              span.end))
-                          (not
-                            (asm-prefix?
-                              span.data
-                              ops
-                              span.end
-                              "tl_abort_thunk."))
-                          (not
-                            (and
-                              (asm-byte-is? span.data ops 42)
-                              (compiler-backend-zero-switch-indirect-jmp?
-                                v
-                                lo
-                                i)))))
+                        (not
+                          (compiler-backend-layout-local-label?
+                            span.data
+                            ops
+                            span.end)))
                       (set! has-tail-jmp? true))))))))))
     (when (or has-unsafe? (= (+ zero-count imm-count) 0)) (return unit))
     ;; Only a run of two or more zero stores borrows an XMM register, so
@@ -23537,10 +23445,11 @@
 
 (define (compiler-backend-arg-entry-enabled?
   [backend-state : be_state.CompilerBackendState]
-  [_target : be_state.CompilerBackendTarget]
+  [target : be_state.CompilerBackendTarget]
   [emit-entry : bool]) : bool
   (and
     emit-entry
+    (be_state.compiler-backend-target-elf? target)
     (be_state.compiler-backend-state-scalar-registers-enabled? backend-state)
     (not
       (be_state.compiler-backend-state-shared-object-code-model? backend-state))
@@ -23575,8 +23484,7 @@
                 slot)]))
         (let
           [metadata : (Box be_state.CompilerBackendArgEntries)
-            (box
-              (be_state.CompilerBackendArgEntries symbols functions.len target))]
+            (box (be_state.CompilerBackendArgEntries symbols functions.len))]
           ;; This box and its map live in the program emission arena. The
           ;; finalizer clears the handle before that arena is released.
           (unsafe
@@ -23717,14 +23625,11 @@
                     (compiler-backend-swb-reg-mask-range data src-start comma)))
                 (set! end (- start 1))))))))))
 
-;; On ELF, a quoted local name contains ':' which cannot occur in backend
-;; identifiers, keeping a 3-byte symbol range before the public body. On COFF,
-;; emit a `.L`-prefixed local label right before the public body (leaf move
-;; outside `.pdata`, zero extra COFF symbols, direct rel32 call within `.text`).
-(define (compiler-backend-arg-entry-symbol [elf? : bool] [callee : i64]) : String
-  (if elf?
-    (str_cat.str-cat "\"__tl_arg_entry:" (string.int->string callee) "\"")
-    (str_cat.str-cat ".L_tl_arg_entry_" (string.int->string callee))))
+;; A quoted ELF-local name contains ':' which cannot occur in the backend's
+;; assembler identifiers. Keep it in the symbol table with a three-byte range
+;; so the public entry's address and size still describe only the original body.
+(define (compiler-backend-arg-entry-symbol [callee : i64]) : String
+  (str_cat.str-cat "\"__tl_arg_entry:" (string.int->string callee) "\""))
 
 ;; The assembly chunks and their replacement buffer share the same home
 ;; arena. The String header can therefore point directly into the immutable
@@ -23743,7 +23648,6 @@
 
 (define (compiler-backend-arg-entry-splice
   [out : text_buf.TextBuf]
-  [target : be_state.CompilerBackendTarget]
   [asm : String]
   [counts : (& counts (__tl_dyn-array u16))]
   [best : (& best (__tl_dyn-array i64))]
@@ -23751,7 +23655,6 @@
   [events : (& events (Slice CompilerBackendArgEntryEvent))]) : text_buf.TextBuf
   (let
     [result : text_buf.TextBuf out]
-    [elf? : bool (be_state.compiler-backend-target-elf? target)]
     [data : (Ptr u8)
       (unsafe
         (string-data (& asm)))]
@@ -23765,8 +23668,7 @@
             (>= (array-ref counts (+ (* event.callee 30) pair)) 2)
             (or (< event.pair 0) (= event.pair pair)))
           (let
-            [entry : String
-              (compiler-backend-arg-entry-symbol elf? event.callee)]
+            [entry : String (compiler-backend-arg-entry-symbol event.callee)]
             (set!
               result
               (compiler-backend-arg-entry-append-range
@@ -23778,8 +23680,15 @@
               (let
                 [src : i64 (/ pair 6)]
                 [dst : i64 (% pair 6)]
-                [mov-text : String
+                (text_buf.append!
+                  result
                   (str_cat.str-cat
+                    "    .local "
+                    entry
+                    "\n"
+                    (be_operand.compiler-backend-emit-function-type-directive
+                      (Linux)
+                      entry)
                     entry
                     ":\n    movq "
                     (compiler_abi.compiler-abi-register-spelling
@@ -23793,22 +23702,10 @@
                         (if (< dst 2)
                           1
                           4)))
-                    "\n")]
-                (text_buf.append!
-                  result
-                  (if elf?
-                    (str_cat.str-cat
-                      "    .local "
-                      entry
-                      "\n"
-                      (be_operand.compiler-backend-emit-function-type-directive
-                        target
-                        entry)
-                      mov-text
-                      (be_operand.compiler-backend-emit-function-size-directive
-                        target
-                        entry))
-                    mov-text))
+                    "\n"
+                    (be_operand.compiler-backend-emit-function-size-directive
+                      (Linux)
+                      entry)))
                 (set! copied event.move-start))
               (begin
                 (set!
@@ -23831,7 +23728,6 @@
         (string.string-length asm)))))
 
 (define (compiler-backend-arg-entry-scan-chunk!
-  [elf? : bool]
   [asm : String]
   [symbols : (& symbols backend_string_i64_map.Map)]
   [counts : (&mut counts (__tl_dyn-array u16))]
@@ -23844,7 +23740,6 @@
         (string-data (& asm)))]
     [end : i64 (string.string-length asm)]
     [inside-function : bool false]
-    [push-depth : i64 0]
     [start : i64 0]
     [pos : i64 0]
     [lim : i64 (- end 8)]
@@ -23880,113 +23775,71 @@
           (while (and (< pos end) (not (asm-byte-is? data pos 10)))
             (+= pos 1))
           (set! stop pos))
-        (let
-          [len : i64 (- stop start)]
-          (cond
-            [(and
-              (not elf?)
-              (>= len 17)
-              (asm-prefix? data start stop "    .pushsection "))
-              (+= push-depth 1)
-              (set! inside-function false)]
-            [(and
-              (not elf?)
-              (>= len 15)
-              (asm-prefix? data start stop "    .popsection"))
-              (when (> push-depth 0) (-= push-depth 1))
-              (set! inside-function false)]
-            [(and (not elf?) (> push-depth 0)) unit]
-            [(and
-                inside-function
-                (>= len 9)
-                (= (asm-i64 data start) 7812726531949600800)
-                (asm-byte-is? data (+ start 8) 32))
-              (match (backend_string_i64_map.get-borrowed
-                symbols
-                (string.slice-view (& asm) (+ start 9) (- stop (+ start 9))))
-                [(LookupFound callee)
-                  (compiler-backend-arg-entry-collect-call!
-                    data
-                    start
-                    (+ stop 1)
-                    callee
-                    counts
-                    best
-                    events)]
-                [(LookupMissing) unit])]
-            [(or
-              (and
-                elf?
-                (>= len 10)
-                (= (asm-i64 data start) 8104636745886212128)
-                (= (asm-u16 data (+ start 8)) 8293))
-              (and
-                (not elf?)
-                (>= len 8)
-                (asm-prefix? data start stop ".globl ")))
-              (set! inside-function false)
-              (let
-                [name-start : i64
-                  (if elf?
-                    (+ start 10)
-                    (+ start 7))]
-                [name-end : i64
-                  (if elf?
-                    (- stop 10)
-                    stop)]
-                [label : i64 (+ stop 1)]
-                [label-end : i64 (+ label (- name-end name-start))]
-                (when
-                  (and
-                    (> name-end name-start)
-                    (< (+ label-end 1) end)
-                    (or (not elf?) (asm-eq? data name-end stop ",@function"))
-                    (asm-byte-is? data label-end 58)
-                    (asm-byte-is? data (+ label-end 1) 10)
-                    (be_operand.compiler-backend-peephole-ranges-eq?
+        (when
+          (>= (- stop start) 9)
+          (let
+            [w : i64 (asm-i64 data start)]
+            (cond
+              [(and
+                  inside-function
+                  (= w 7812726531949600800)
+                  (asm-byte-is? data (+ start 8) 32))
+                (match (backend_string_i64_map.get-borrowed
+                  symbols
+                  (string.slice-view (& asm) (+ start 9) (- stop (+ start 9))))
+                  [(LookupFound callee)
+                    (compiler-backend-arg-entry-collect-call!
                       data
-                      name-start
-                      name-end
-                      data
-                      label
-                      label-end))
-                  (match (backend_string_i64_map.get-borrowed
-                    symbols
-                    (string.slice-view
-                      (& asm)
-                      name-start
-                      (- name-end name-start)))
-                    [(LookupFound slot)
-                      (set! inside-function true)
-                      (set! (array-ref defined slot) true)
-                      (arg_entry_events.push-ref!
-                        events
-                        (CompilerBackendArgEntryEvent slot -1 label 0 0 0))]
-                    [(LookupMissing) unit])))]
-            [(and
-                elf?
-                (>= len 10)
-                (= (asm-i64 data start) 8820707987126493216)
+                      start
+                      (+ stop 1)
+                      callee
+                      counts
+                      best
+                      events)]
+                  [(LookupMissing) unit])]
+              [(and
+                (= w 8104636745886212128)
+                (>= (- stop start) 10)
                 (= (asm-u16 data (+ start 8)) 8293))
-              (set! inside-function false)]
-            [(and
-                (not elf?)
-                (>= len 5)
-                (asm-any?
-                  asm-prefix?
-                  data
-                  start
-                  stop
-                  ".section "
-                  "    .section "
-                  ".data"
-                  "    .data"
-                  ".rodata"
-                  "    .rodata"
-                  ".bss"
-                  "    .bss"))
-              (set! inside-function false)]
-            [else unit]))
+                (set! inside-function false)
+                (let
+                  [name-start : i64 (+ start 10)]
+                  [name-end : i64 (- stop 10)]
+                  [label : i64 (+ stop 1)]
+                  [label-end : i64 (+ label (- name-end name-start))]
+                  (when
+                    (and
+                      (> name-end name-start)
+                      (< (+ label-end 1) end)
+                      (asm-eq? data name-end stop ",@function")
+                      (asm-byte-is? data label-end 58)
+                      (asm-byte-is? data (+ label-end 1) 10)
+                      (be_operand.compiler-backend-peephole-ranges-eq?
+                        data
+                        name-start
+                        name-end
+                        data
+                        label
+                        label-end))
+                    (match (backend_string_i64_map.get-borrowed
+                      symbols
+                      (string.slice-view
+                        (& asm)
+                        name-start
+                        (- name-end name-start)))
+                      [(LookupFound slot)
+                        (set! inside-function true)
+                        (set! (array-ref defined slot) true)
+                        (arg_entry_events.push-ref!
+                          events
+                          (CompilerBackendArgEntryEvent slot -1 label 0 0 0))]
+                      [(LookupMissing) unit])))]
+              [(and
+                  (= w 8820707987126493216)
+                  (>= (- stop start) 10)
+                  (= (asm-u16 data (+ start 8)) 8293))
+                (set! inside-function false)]
+              [else unit])))
         (set! start (+ stop 1))))))
 
 (define (compiler-backend-arg-entry-optimize-with-ranges
@@ -24011,12 +23864,10 @@
     [best : (__tl_dyn-array i64) (__tl_make-array i64 function-count)]
     [counts : (__tl_dyn-array u16) (__tl_make-array u16 (* function-count 30))]
     [defined : (__tl_dyn-array bool) (__tl_make-array bool function-count)]
-    [elf? : bool (be_state.compiler-backend-target-elf? metadata.target)]
     [events : arg_entry_events.Vec (arg_entry_events.new)]
     ;; The stream flushes whole function groups into individual chunks.
     (for [i (iterator.range 0 chunk-count)]
       (compiler-backend-arg-entry-scan-chunk!
-        elf?
         (be_state.compiler-backend-global-array-element-shared-view items i)
         (& metadata.symbols)
         (&mut counts)
@@ -24043,7 +23894,6 @@
                 out
                 (compiler-backend-arg-entry-splice
                   out
-                  metadata.target
                   (be_state.compiler-backend-global-array-element-shared-view
                     items
                     i)

@@ -126,10 +126,7 @@ verify_shape() {
 
     # Extract all audited function bodies and validate private argument-copy
     # entry stubs. CR normalization makes the same target host-independent.
-    awk -v output="$v_work" -v family="$v_family" -v target="$v_target" '
-    BEGIN {
-        is_win = (target == "windows-x86_64")
-    }
+    awk -v output="$v_work" -v family="$v_family" '
     function selected(name) {
         if (family == "gcm") {
             return name ~ /^_tl_stdlib_crypto_(aes_core|aes128_gcm|ghash_core|stack_scrub)_/ \
@@ -149,20 +146,12 @@ verify_shape() {
     }
     { sub(/\r$/, "") }
     /^[[:space:]]*\.globl[[:space:]]+/ {
-        if (entry != "") {
-            print "unterminated arg entry stub: " entry > "/dev/stderr"
-            exit 1
-        }
         name = $2
         pending = selected(name) ? name : ""
         active = 0
         next
     }
-    !is_win && /^"__tl_arg_entry:[0-9]+":$/ {
-        if (entry != "") {
-            print "unterminated arg entry stub: " entry > "/dev/stderr"
-            exit 1
-        }
+    /^"__tl_arg_entry:[0-9]+":$/ {
         entry = substr($0, 2, length($0) - 3)
         if (entry in entry_body) {
             print "duplicate arg entry stub: " entry > "/dev/stderr"
@@ -170,42 +159,18 @@ verify_shape() {
         }
         entry_body[entry] = $0
         entry_bad[entry] = ""
-        entry_token[entry] = "\"" entry "\""
-        next
-    }
-    is_win && /^\.L_tl_arg_entry_[0-9]+:$/ {
-        if (entry != "") {
-            print "unterminated arg entry stub: " entry > "/dev/stderr"
-            exit 1
-        }
-        entry = substr($0, 1, length($0) - 1)
-        if (entry in entry_body) {
-            print "duplicate arg entry stub: " entry > "/dev/stderr"
-            exit 1
-        }
-        entry_body[entry] = $0
-        entry_bad[entry] = ""
-        entry_token[entry] = entry
         next
     }
     entry != "" && !entry_target {
-        if (!is_win && $0 == "    .size \"" entry "\", . - \"" entry "\"") {
+        if ($0 == "    .size \"" entry "\", . - \"" entry "\"") {
             entry_target = 1
             next
         }
-        if (is_win && $0 ~ /^[A-Za-z0-9_$]+:$/) {
-            callee = substr($0, 1, length($0) - 1)
-            entry_body[entry] = entry_body[entry] "\n" $0
-            entry_callee[entry] = callee
-            if (selected(callee)) entry_needed[entry] = 1
-            entry = ""
-        } else {
-            if (!valid_stub_insn($0) && entry_bad[entry] == "") {
-                entry_bad[entry] = $0
-            }
-            entry_body[entry] = entry_body[entry] "\n" $0
-            next
+        if (!valid_stub_insn($0) && entry_bad[entry] == "") {
+            entry_bad[entry] = $0
         }
+        entry_body[entry] = entry_body[entry] "\n" $0
+        next
     }
     entry_target {
         if ($0 !~ /^[A-Za-z0-9_.$]+:$/) {
@@ -230,20 +195,12 @@ verify_shape() {
         pending = ""
         active = 1
     }
-    /^[[:space:]]*\.(size|section)[[:space:]]/ {
-        if (entry != "") {
-            print "unterminated arg entry stub: " entry > "/dev/stderr"
-            exit 1
-        }
-        active = 0; next
-    }
+    /^[[:space:]]*\.(size|section)[[:space:]]/ { active = 0; next }
     active {
         if ($0 ~ /^[[:space:]]*\./ && $0 !~ /^[^[:space:]]+:$/) next
         if ($0 ~ /^[[:space:]]*(#|;|$)/) next
-        if (!is_win && $0 ~ /^[[:space:]]*(callq?|jmpq?)[[:space:]]+"__tl_arg_entry:[0-9]+"$/) {
+        if ($0 ~ /^[[:space:]]*(callq?|jmpq?)[[:space:]]+"__tl_arg_entry:[0-9]+"$/) {
             entry_needed[substr($2, 2, length($2) - 2)] = 1
-        } else if (is_win && $0 ~ /^[[:space:]]*(callq?|jmpq?)[[:space:]]+\.L_tl_arg_entry_[0-9]+$/) {
-            entry_needed[$2] = 1
         }
         print > file
     }
@@ -261,7 +218,7 @@ verify_shape() {
                 print "disallowed instruction in arg entry stub " key ": " entry_bad[key] > "/dev/stderr"
                 exit 1
             }
-            print entry_token[key], entry_callee[key] > (output "/arg-entries")
+            print "\"" key "\"", entry_callee[key] > (output "/arg-entries")
         }
     }
     ' "$v_assembly" || return 1
@@ -1609,30 +1566,9 @@ EOF
     awk '/^_tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_cipher_bang:$/ { print; print "    je .L_b1"; print "    je .L_b2"; print "    je .L_b3"; print ".L_b1:"; print ".L_b2:"; print ".L_b3:"; next } { print }' "$work/aes.s" > "$work/m-jcc-overflow.s"
     expect_reject branch-bound-exceeded aes "$work/m-jcc-overflow.s" "cipher_bang: conditional branches 5 exceed contract bound 4"
 
-    # 20. Tampered __tl_arg_entry stub (ELF and Win64 COFF)
+    # 20. Tampered __tl_arg_entry stub
     awk '/^"__tl_arg_entry:36":$/ { print; print "    je .L_bad_stub"; next } { print }' "$work/aes.s" > "$work/m-bad-stub.s"
     expect_reject tampered-arg-entry-stub aes "$work/m-bad-stub.s" "disallowed instruction in arg entry stub __tl_arg_entry:36"
-
-    # 20b. COFF .L_tl_arg_entry_N stub must be rejected on ELF, and tampered/unterminated COFF stubs rejected on Win64
-    awk '
-        /\.size "__tl_arg_entry:36"/ { next }
-        { gsub(/"__tl_arg_entry:36"/, ".L_tl_arg_entry_36"); print }
-    ' "$work/aes.s" > "$work/m-coff-stub-on-elf.s"
-    expect_reject coff-arg-entry-on-elf aes "$work/m-coff-stub-on-elf.s" "unauthorized call target .L_tl_arg_entry_36"
-    awk '/^\.L_tl_arg_entry_36:$/ { print; print "    je .L_bad_stub"; next } { print }' "$work/m-coff-stub-on-elf.s" > "$work/m-bad-coff-stub.s"
-    if ( verify_shape "$work/m-bad-coff-stub.s" "$work/neg-bad-coff-stub" windows-x86_64 2 aes ) > "$work/neg-bad-coff-stub.out" 2> "$work/neg-bad-coff-stub.err"; then
-        fail_st "planted violation accepted: tampered-coff-arg-entry-stub"
-    fi
-    if ! grep -Fq -- "disallowed instruction in arg entry stub .L_tl_arg_entry_36" "$work/neg-bad-coff-stub.err"; then
-        fail_st "planted violation tampered-coff-arg-entry-stub rejected with unexpected stderr: $(cat "$work/neg-bad-coff-stub.err")"
-    fi
-    awk '/^_tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_sub_bytes_bang:$/ { print "    .globl _tl_rogue_interrupter"; next } { print }' "$work/m-coff-stub-on-elf.s" > "$work/m-unterm-coff-stub.s"
-    if ( verify_shape "$work/m-unterm-coff-stub.s" "$work/neg-unterm-coff-stub" windows-x86_64 2 aes ) > "$work/neg-unterm-coff-stub.out" 2> "$work/neg-unterm-coff-stub.err"; then
-        fail_st "planted violation accepted: unterminated-coff-arg-entry-stub"
-    fi
-    if ! grep -Fq -- "unterminated arg entry stub: .L_tl_arg_entry_36" "$work/neg-unterm-coff-stub.err"; then
-        fail_st "planted violation unterminated-coff-arg-entry-stub rejected with unexpected stderr: $(cat "$work/neg-unterm-coff-stub.err")"
-    fi
 
     # 21. Removed volatile zero store in wipe_words_bang
     awk '/^_tl_stdlib_crypto_secret_stdlib_crypto_secret_wipe_words_bang:$/ { in_fn=1 } /\.size _tl_stdlib_crypto_secret_stdlib_crypto_secret_wipe_words_bang,/ { in_fn=0 } in_fn && /movq %rsi, \(%rdi\)/ { next } { print }' "$work/gcm.s" > "$work/m-no-vol-store.s"
@@ -1769,7 +1705,7 @@ EOF
     expect_reject generation-spill-overlaps-storage gcm "$work/m-gen-spill-overlap.s" "construct_key_operation: generation ticket does not reach storage and the retained handle"
 
     rm -rf -- "${work:?}"
-    echo 'crypto-shape self-test passed (5 positive/benign controls + 51 fail-closed mutations)'
+    echo 'crypto-shape self-test passed (5 positive/benign controls + 48 fail-closed mutations)'
 }
 
 if [ "$#" -eq 1 ] && [ "$1" = --self-test ]; then

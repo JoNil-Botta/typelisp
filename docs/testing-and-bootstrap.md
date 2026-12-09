@@ -112,6 +112,12 @@ The default `covered-match-arm` rule reports a match arm that the earlier
 arms together already cover (such as `_` after every variant), reading each scrutinee's
 enum and its declared variants from the checked typecheck; an arm the
 checker's exhaustiveness rule still needs is not reported;
+the default `redundant-reborrow` rule reports a call argument `(& r)` or
+`(&mut r)` whose name `r` the checked typecheck already types as a `&` (for
+`(& r)`) or `&mut` reference, where the call reborrows a bare `r`, and offers
+to pass `r`; `let` initializers, builtins and top-level forms that hold a
+`cfg` form are not
+reported;
 `--prefer-dotted-field` is a deprecated no-op because dotted projection is now
 the only public field syntax. `--name-case` enforces those naming conventions.
 The default `noncanonical-boolean-expression` rule reports exactly `(not (= a b))`,

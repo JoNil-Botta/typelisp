@@ -504,7 +504,6 @@ function:stdlib.io/try-file-exists?	ordinary	original	linux-0 via function:stdli
 function:stdlib.io/try-read-fd-to-byte-buf	unsafe	addendum	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	-
 function:stdlib.io/try-read-file	ordinary	original	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	linux,windows
 function:stdlib.io/try-write-file	ordinary	original	linux-0 via function:stdlib.io/write-file-status => function:stdlib.io/write-path-status surface:__tl_array-data	windows-0 via function:stdlib.io/write-file-status => function:stdlib.io/write-path-status surface:__tl_array-data	-	linux,windows
-function:stdlib.io/valid-handle?	ordinary	addendum	linux-0 via function:stdlib.io_core/io-file-valid-handle? => function:stdlib.io_core/io-file-valid-handle? surface:atomic-load	windows-0 via function:stdlib.io_core/io-file-valid-handle? => function:stdlib.io_core/io-file-valid-handle? surface:atomic-load	-	-
 function:stdlib.io/windows-create-file	unsafe	unreviewed	-	windows-0 unsafe declaration	-	-
 function:stdlib.io/windows-extended-path	unsafe	unreviewed	-	windows-0 unsafe declaration	-	-
 function:stdlib.io/windows-extended-path-error	ordinary	unreviewed	-	windows-0 via extern:stdlib.io/io-win-set-last-error => extern:stdlib.io/io-win-set-last-error ABI SetLastError	-	-
@@ -542,7 +541,6 @@ function:stdlib.io_core/io-file-set-state!	unsafe	unreviewed	linux-0 surface:ato
 function:stdlib.io_core/io-file-states-ptr	unsafe	addendum	linux-0 surface:int->ptr	windows-0 surface:int->ptr	-	-
 function:stdlib.io_core/io-file-table-init!	ordinary	original	linux-0 surface:ptr-cast	windows-0 surface:ptr-cast	-	-
 function:stdlib.io_core/io-file-table-ready?	ordinary	unreviewed	linux-0 surface:atomic-load	windows-0 surface:atomic-load	-	-
-function:stdlib.io_core/io-file-valid-handle?	ordinary	original	linux-0 surface:atomic-load	windows-0 surface:atomic-load	-	-
 function:stdlib.msvc/auto-result	ordinary	unreviewed	linux-0 via function:stdlib.msvc/path-list-prepend-owned => function:stdlib.string/concat3 surface:ptr-cast	windows-0 via function:stdlib.msvc/path-list-prepend-owned => function:stdlib.string/concat3 surface:ptr-cast	-	linux,windows
 function:stdlib.msvc/configured-result	ordinary	addendum	linux-0 via function:stdlib.env/get => function:stdlib.env/getenv-ptr unsafe declaration	windows-0 via function:stdlib.env/get => function:stdlib.env/getenv-ptr unsafe declaration	-	linux,windows
 function:stdlib.msvc/digit-value	ordinary	unreviewed	present	present	installation version selection	-

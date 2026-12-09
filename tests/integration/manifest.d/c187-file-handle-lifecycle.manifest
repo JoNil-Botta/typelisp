@@ -1,0 +1,2 @@
+# FileHandle lifecycle: with-binding, early return, nested owners, no descriptor leak (#7609).
+c187_file_handle_lifecycle|all|0,2|tests/integration/c187_file_handle_lifecycle.tl|42|-|-|stdlib/io_core.tl stdlib/io.tl stdlib/fs.tl stdlib/byte_buf.tl|-

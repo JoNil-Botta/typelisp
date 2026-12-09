@@ -11243,104 +11243,92 @@
                   (set! row (+ row 1))))))))
       out)))
 
-(defenum NormalizeMaybeShapes
-  (:lifetimes a)
-  (Some (& a NormalizeShapes))
-  (No))
-
 ;; Whether redirecting a projected read `from` of reassigned root `place` to
 ;; reaching definition `source` (with root `root`) preserves every lifetime
 ;; position: `place`'s shape and `source`'s shape must match positionally
 ;; (same length and same lifetime name at every index), and every lifetime name
 ;; in `from`'s shape must exist in `root`'s shape (#11144).
 (define (normalize-projected-redirect-ok?
-  [maybe-shapes : (& maybe-shapes (NormalizeMaybeShapes a))]
+  [shapes : (& shapes NormalizeShapes)]
   [place : i64]
   [from : i64]
   [source : i64]
   [root : i64]) : bool
-  (match maybe-shapes
-    [(NormalizeMaybeShapes.No) true]
-    [(NormalizeMaybeShapes.Some shapes)
+  (let
+    [place-shape : i64 (array-ref shapes.place-shapes place)]
+    [from-shape : i64 (array-ref shapes.place-shapes from)]
+    [source-shape : i64 (array-ref shapes.place-shapes source)]
+    [root-shape : i64 (array-ref shapes.place-shapes root)]
+    (if (or
+      (< place-shape 0)
+      (< from-shape 0)
+      (< source-shape 0)
+      (< root-shape 0))
+      false
       (let
-        [place-shape : i64 (array-ref shapes.place-shapes place)]
-        [from-shape : i64 (array-ref shapes.place-shapes from)]
-        [source-shape : i64 (array-ref shapes.place-shapes source)]
-        [root-shape : i64 (array-ref shapes.place-shapes root)]
-        (if (or
-          (< place-shape 0)
-          (< from-shape 0)
-          (< source-shape 0)
-          (< root-shape 0))
+        [place-len : i64 (array-ref shapes.lens.items place-shape)]
+        [source-len : i64 (array-ref shapes.lens.items source-shape)]
+        [same-pos? : bool
+          (cond
+            [(!= place-len source-len) false]
+            [(or (= place-shape source-shape) (= place-len 0)) true]
+            [(and
+                (normalize-shape-flat? shapes place-shape)
+                (normalize-shape-flat? shapes source-shape))
+              (let
+                [place-first : i64
+                  (array-ref shapes.flat-first.items place-shape)]
+                [source-first : i64
+                  (array-ref shapes.flat-first.items source-shape)]
+                [k : i64 0]
+                [ok : bool true]
+                (while (and ok (< k place-len))
+                  (when
+                    (!=
+                      (array-ref shapes.flat-names.items (+ place-first k))
+                      (array-ref shapes.flat-names.items (+ source-first k)))
+                    (set! ok false))
+                  (set! k (+ k 1)))
+                ok)]
+            [(and
+                (not (normalize-shape-flat? shapes place-shape))
+                (not (normalize-shape-flat? shapes source-shape)))
+              (let
+                [place-root : i64 (normalize-shape-root shapes place-shape)]
+                [source-root : i64 (normalize-shape-root shapes source-shape)]
+                (and
+                  (>= place-root 0)
+                  (>= source-root 0)
+                  (=
+                    (array-ref shapes.node-canon.items place-root)
+                    (array-ref shapes.node-canon.items source-root))))]
+            [else false])]
+        (if (not same-pos?)
           false
           (let
-            [place-len : i64 (array-ref shapes.lens.items place-shape)]
-            [source-len : i64 (array-ref shapes.lens.items source-shape)]
-            [same-pos? : bool
-              (cond
-                [(!= place-len source-len) false]
-                [(or (= place-shape source-shape) (= place-len 0)) true]
-                [(and
-                    (normalize-shape-flat? shapes place-shape)
-                    (normalize-shape-flat? shapes source-shape))
-                  (let
-                    [place-first : i64
-                      (array-ref shapes.flat-first.items place-shape)]
-                    [source-first : i64
-                      (array-ref shapes.flat-first.items source-shape)]
-                    [k : i64 0]
-                    [ok : bool true]
-                    (while (and ok (< k place-len))
-                      (when
-                        (!=
-                          (array-ref shapes.flat-names.items (+ place-first k))
-                          (array-ref shapes.flat-names.items (+ source-first k)))
-                        (set! ok false))
-                      (set! k (+ k 1)))
-                    ok)]
-                [(and
-                    (not (normalize-shape-flat? shapes place-shape))
-                    (not (normalize-shape-flat? shapes source-shape)))
-                  (let
-                    [place-root : i64 (normalize-shape-root shapes place-shape)]
-                    [source-root : i64
-                      (normalize-shape-root shapes source-shape)]
-                    (and
-                      (>= place-root 0)
-                      (>= source-root 0)
-                      (=
-                        (array-ref shapes.node-canon.items place-root)
-                        (array-ref shapes.node-canon.items source-root))))]
-                [else false])]
-            (if (not same-pos?)
-              false
+            [from-count : i64
+              (normalize-shape-name-count shapes from-shape false)]
+            [root-count : i64
+              (normalize-shape-name-count shapes root-shape false)]
+            [i : i64 0]
+            (while (< i from-count)
               (let
-                [from-count : i64
-                  (normalize-shape-name-count shapes from-shape false)]
-                [root-count : i64
-                  (normalize-shape-name-count shapes root-shape false)]
-                [i : i64 0]
-                (while (< i from-count)
-                  (let
-                    [name : i64
-                      (normalize-shape-name-at shapes from-shape false i)]
-                    [found : bool false]
-                    [j : i64 0]
-                    (while (and (not found) (< j root-count))
-                      (when
-                        (=
-                          (normalize-shape-name-at shapes root-shape false j)
-                          name)
-                        (set! found true))
-                      (set! j (+ j 1)))
-                    (unless found (return false)))
-                  (set! i (+ i 1)))
-                true)))))]))
+                [name : i64 (normalize-shape-name-at shapes from-shape false i)]
+                [found : bool false]
+                [j : i64 0]
+                (while (and (not found) (< j root-count))
+                  (when
+                    (= (normalize-shape-name-at shapes root-shape false j) name)
+                    (set! found true))
+                  (set! j (+ j 1)))
+                (unless found (return false)))
+              (set! i (+ i 1)))
+            true))))))
 
 ;; `keep` names the places to split (the lender lane's); empty splits all.
 (define (normalize-split-reassigned!
   [state : (&mut state NormalizeState)]
-  [shapes : (& shapes (NormalizeMaybeShapes a))]
+  [shapes : (& shapes NormalizeShapes)]
   [keep : (& keep (__tl_dyn-array bool))]
   [alt-start : (&mut alt-start (__tl_dyn-array i64))]
   [alt-count : (&mut alt-count (__tl_dyn-array i64))]
@@ -11517,7 +11505,7 @@
 ;; definitions' values.
 (define (normalize-split-place!
   [state : (&mut state NormalizeState)]
-  [shapes : (& shapes (NormalizeMaybeShapes a))]
+  [shapes : (& shapes NormalizeShapes)]
   [place : i64]
   [transfers : (& transfers NormalizeTransfers)]
   [def-place : (& def-place (__tl_dyn-array i64))]
@@ -15920,7 +15908,7 @@
       (try
         (normalize-split-reassigned!
           state
-          (& (NormalizeMaybeShapes.Some shapes))
+          shapes
           (& (normalize-no-bools))
           (&mut alt-start)
           (&mut alt-count)
@@ -18964,14 +18952,33 @@
       [one : (__tl_dyn-array i64) (__tl_make-array i64 words)]
       [keep : (__tl_dyn-array bool) (__tl_make-array bool w.state.place-count)]
       [split? : bool false]
+      [shapes : NormalizeShapes
+        (try (normalize-compute-shapes! w return-type true))]
+      [_charged : unit (try (normalize-shapes-charge! w.state (& shapes)))]
+      ;; C3: an arena allocation's Region head is no view in the lane.
+      [_c3 : unit
+        (let
+          [at : i64 0]
+          (while (< at w.state.place-count)
+            (let
+              [shape : i64 (array-ref shapes.place-shapes at)]
+              [record : i64 (array-ref w.state.place-typed at)]
+              (when
+                (and
+                  (>= shape 0)
+                  (>= record 0)
+                  (< record (array-length input.heads))
+                  (>= (array-ref input.heads record) 0))
+                (set! (array-ref shapes.views.items shape) false)))
+            (set! at (+ at 1))))]
       (try
         (normalize-lender-rows!
           w
           (& input)
+          (& shapes)
           (& seeds)
           (& seeded)
           (& allocations)
-          return-type
           uses
           words
           (&mut rows)
@@ -19028,7 +19035,7 @@
           (try
             (normalize-split-reassigned!
               w.state
-              (& NormalizeMaybeShapes.No)
+              (& shapes)
               (& keep)
               (&mut alt-start)
               (&mut alt-count)
@@ -19038,10 +19045,10 @@
           (normalize-lender-rows!
             w
             (& input)
+            (& shapes)
             (& seeds)
             (& seeded)
             (& allocations)
-            return-type
             uses
             words
             (&mut rows)
@@ -19726,10 +19733,10 @@
 (define (normalize-lender-rows!
   [w : (&mut w (NormalizeWalk s st l i))]
   [input : (& input OwnershipNormalizeArena)]
+  [shapes : (& shapes NormalizeShapes)]
   [seeds : (& seeds (__tl_dyn-array i64))]
   [seeded : (& seeded (__tl_dyn-array i64))]
   [allocations : (& allocations NormalizeI64s)]
-  [return-type : i64]
   [uses : i64]
   [words : i64]
   [rows : (&mut rows (__tl_dyn-array i64))]
@@ -19738,50 +19745,31 @@
   [passed-lender : (&mut passed-lender i64)]) : NormalizeUnit
   (let
     [index : i64 0]
-    [shapes : NormalizeShapes
-      (try (normalize-compute-shapes! w return-type true))]
-    [_charged : unit (try (normalize-shapes-charge! w.state (& shapes)))]
-    [nodes : NormalizeNodes (normalize-build-nodes (& w.state) (& shapes) true)]
-    ;; C3: an arena allocation's Region head is no view in the lane. C4: a
-    ;; bare arena owner (no lifetime position) has a nameless node.
-    [_c3c4 : unit
+    [nodes : NormalizeNodes (normalize-build-nodes (& w.state) shapes true)]
+    ;; C4: a bare arena owner (no lifetime position) has a nameless node.
+    [_c4 : unit
       (while (< index w.state.place-count)
-        (let
-          [shape : i64 (array-ref shapes.place-shapes index)]
-          [record : i64 (array-ref w.state.place-typed index)]
-          (when
-            (and
-              (>= shape 0)
-              (>= record 0)
-              (< record (array-length input.heads))
-              (>= (array-ref input.heads record) 0))
-            (set! (array-ref shapes.views.items shape) false))
-          (when
-            (and
-              (<
-                (own.ownership-parent (& (array-ref w.state.body.places index)))
-                0)
-              (< (array-ref w.state.region-roots index) 0)
-              (= (array-ref nodes.place-count index) 0)
-              (> (bit-and (normalize-lender-flag (& w.state) input index) 4) 0))
-            (set! (array-ref nodes.place-first index) nodes.keys.len)
-            (set! (array-ref nodes.place-count index) 1)
-            (normalize-node-add! (&mut nodes) index -1)))
+        (when
+          (and
+            (<
+              (own.ownership-parent (& (array-ref w.state.body.places index)))
+              0)
+            (< (array-ref w.state.region-roots index) 0)
+            (= (array-ref nodes.place-count index) 0)
+            (> (bit-and (normalize-lender-flag (& w.state) input index) 4) 0))
+          (set! (array-ref nodes.place-first index) nodes.keys.len)
+          (set! (array-ref nodes.place-count index) 1)
+          (normalize-node-add! (&mut nodes) index -1))
         (set! index (+ index 1)))]
     [edges : NormalizeRegionEdges
       (normalize-region-edges
         (& w.state)
-        (& shapes)
+        shapes
         (& nodes)
         (- w.state.limits.work w.state.work)
         (- w.state.limits.records w.state.records))]
     [_extra : unit
-      (normalize-lender-edges!
-        (& w.state)
-        input
-        (& shapes)
-        (& nodes)
-        (&mut edges))]
+      (normalize-lender-edges! (& w.state) input shapes (& nodes) (&mut edges))]
     ;; Selecting an arena lends its storage to the allocation. The
     ;; allocation never lends its contents back to the selecting handle.
     [_allocated : unit
@@ -19792,13 +19780,13 @@
             [owner : (__tl_dyn-array i64)
               (normalize-outer-nodes
                 (& w.state)
-                (& shapes)
+                shapes
                 (& nodes)
                 (array-ref allocations.items index))]
             [result : (__tl_dyn-array i64)
               (normalize-outer-nodes
                 (& w.state)
-                (& shapes)
+                shapes
                 (& nodes)
                 (array-ref allocations.items (+ index 1)))]
             [from : i64 0]
@@ -19841,20 +19829,9 @@
         true
         (normalize-clone-i64-array seeded))]
     [bits : NormalizeWords
-      (normalize-region-loans!
-        w.state
-        (& shapes)
-        (& nodes)
-        (& edges)
-        words
-        true)]
+      (normalize-region-loans! w.state shapes (& nodes) (& edges) words true)]
     [own-bits : NormalizeWords
-      (normalize-lender-own-bits!
-        w.state
-        (& shapes)
-        (& nodes)
-        (&mut edges)
-        words)]
+      (normalize-lender-own-bits! w.state shapes (& nodes) (&mut edges) words)]
     (set! w.state.origin-places places)
     (set! w.state.origin-loans loans)
     (match bits
@@ -19873,7 +19850,7 @@
           (while (< index w.state.place-count)
             (normalize-place-rows-or!
               (& w.state)
-              (& shapes)
+              shapes
               (& nodes)
               (& bits)
               (& nodes)
@@ -19888,7 +19865,7 @@
             (try
               (normalize-lender-passed!
                 w.state
-                (& shapes)
+                shapes
                 (& nodes)
                 (& edges)
                 (& bits)

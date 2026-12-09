@@ -18,3 +18,4 @@ arena_store_ptr_write_borrow_array_ref_reject|check-fail|tests/safety/arena_stor
 while_if_join_borrow_struct_ok|run-exit|tests/safety/while_if_join_borrow_struct_ok.tl|42|-
 while_if_join_borrow_escape_outer_reject|check-fail|tests/safety/while_if_join_borrow_escape_outer_reject.tl|-|source lifetime `cb` does not outlive required lifetime `seed`
 while_if_join_pair_swapped_lifetimes_reject|check-fail|tests/safety/while_if_join_pair_swapped_lifetimes_reject.tl|-|error[E0207]: typecheck: cannot move borrowed place `ca`
+while_if_join_arena_lender_pair_swapped_reject|check-fail|tests/safety/while_if_join_arena_lender_pair_swapped_reject.tl|-|error[E0205]: typecheck: arena `a1` ends here while a value allocated in it is used later

@@ -233,6 +233,15 @@
         (MustUseDecision "repl_cli_core" "ReplLineResult" true)
         (MustUseDecision "repl_cli_core" "ResultReplString" true)
         (MustUseDecision "repl_cli_core" "ResultReplDeclList" true)
+        (MustUseDecision "test_cli_core" "ResultTestConfig" true)
+        (MustUseDecision "test_cli_core" "ResultTestBatchPaths" true)
+        (MustUseDecision "test_cli_core" "ResultTestSeed" true)
+        (MustUseDecision "test_cli_core" "ResultTestPackageTotals" true)
+        (MustUseDecision "test_cli_core" "ResultTestFileCheck" true)
+        (MustUseDecision "test_cli_core" "ResultTlTestPackageLinkInputs" true)
+        (MustUseDecision "test_cli_core" "ResultTlTestInlineCheck" true)
+        (MustUseDecision "test_cli_core" "TlTestChildOutcome" true)
+        (MustUseDecision "test_cli_core" "InlineCombinedLoad" true)
         ;; Exclusions: observations and option matches, not failures.
         (MustUseDecision "cache_cli_core" "CacheDirectory" false)
         (MustUseDecision "cli_option_core" "CliOptionMatch" false))]

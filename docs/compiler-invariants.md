@@ -869,6 +869,12 @@ rewinding retires the store's address-keyed memos and diagnostic snapshot throug
 the same helper used by function typechecking; no local environment reaches a
 later function.
 
+The up-front reachability walk runs plan-only inside a temporary outer scratch
+arena without materializing the unused pruned declaration and path lists. Its
+keep plan is copied into the existing pool owner before that temporary arena is
+destroyed, and the walk's empty cached descriptors are reset in the enclosing
+owner first so no lower-state cache retains retired scratch storage.
+
 Lower scratch ends after lowering. At levels 2 and s, `OptimizeRequest` carries
 optional synchronous retirement authority: the exact lower owner's stable address and a
 driver callback. Once the surviving bodies reach the optimizer-input carrier,

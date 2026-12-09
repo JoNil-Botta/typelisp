@@ -158,30 +158,33 @@
   [algorithm : (& credentials.SignatureAlgorithm)]
   [preimage : (& bytes)]
   [signature : (& bytes)]) : bool
-  (with-arena
-    scratch
-    (match algorithm
-      [(Ed25519)
-        (match public
-          [(EdKey pk)
-            (match (ed.verify (deref pk) preimage signature)
-              [(Ed25519Valid) true]
-              [_ false])]
-          [_ false])]
-      [(RsaSha256)
+  (match algorithm
+    ;; Ed25519 verifies outside the scratch arena: #11241.
+    [(Ed25519)
+      (match public
+        [(EdKey pk)
+          (match (ed.verify (deref pk) preimage signature)
+            [(Ed25519Valid) true]
+            [_ false])]
+        [_ false])]
+    [(RsaSha256)
+      (with-arena
+        scratch
         (match public
           [(RsaKey pk)
             (match (rsav.verify-pkcs1-sha256 (& (deref pk)) preimage signature)
               [(RsaVerifyOk) true]
               [_ false])]
-          [_ false])]
-      [(RsaSha512)
+          [_ false]))]
+    [(RsaSha512)
+      (with-arena
+        scratch
         (match public
           [(RsaKey pk)
             (match (rsav.verify-pkcs1-sha512 (& (deref pk)) preimage signature)
               [(RsaVerifyOk) true]
               [_ false])]
-          [_ false])])))
+          [_ false]))]))
 
 ;: The exact canonical key and signature width for a backend identity slot.
 (defstruct AgentKey

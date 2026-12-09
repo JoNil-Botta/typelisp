@@ -18,6 +18,7 @@
 ;; `out=<value> hits=<cleanup-sum>`, both computed by the generator's model.
 (import arena)
 (import stdlib.byte_buf)
+(import cleanup)
 (import gen)
 (import stdlib.io)
 (import stdlib.str_cat)
@@ -1431,18 +1432,27 @@
       (violation-code g.viol-class)
       expect)))
 
-;; Seeds at or above family-count * family-span name no family.
-(define family-count : i64
-  5)
+;; Families with a generator. Seeds of any other family are refused, so a
+;; seed never silently names a different program once its family lands.
+(define (family-known? [family : i64]) : bool
+  (or (= family 0) (= family 3) (= family 4)))
 
-;; Every seed in [first, first + count) names a family.
+;; Every seed in [first, first + count) lies in one known family.
 (define (seeds-known? [first : i64] [count : i64]) : bool
-  (<= (+ first count) (* family-count gen.family-span)))
+  (let
+    [family : i64 (/ first gen.family-span)]
+    (and
+      (> count 0)
+      (= family (/ (+ first (- count 1)) gen.family-span))
+      (family-known? family))))
 
 (define (generate-case [seed : i64]) : gen.Case
   (let
     [family : i64 (/ seed gen.family-span)]
-    (cond [(= family 4) (arena.generate seed)] [else (core-case seed)])))
+    (cond
+      [(= family 3) (cleanup.generate seed)]
+      [(= family 4) (arena.generate seed)]
+      [else (core-case seed)])))
 
 ;; ---------------------------------------------------------------------------
 ;; CLI

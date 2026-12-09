@@ -55,6 +55,40 @@ The use-after-closure-capture class never uses the `while` wrapper: a closure
 captures its whole root by value, so a capture inside a loop is a second
 (loop-carried move, E0211) violation.
 
+## Family 3: cleanup
+
+Seeds 3000000..3999999 (`cleanup.tl`, #7860) exercise cleanup-owning
+aggregates and `with` scopes across every exit edge.
+
+- **Grammar.** Owners `Leaf` (`(:cleanup note)` id), `Mid` (`tag`, two
+  `(:owned)` `Leaf`s), `Top` (`(:cleanup note)` id, `(:owned)` `Mid` and
+  `Leaf`) and the enum `Slot` (`One Leaf` | `Pair Mid i64 Leaf`), bound by
+  one to three bindings of a `with`. Bodies read owner fields (direct paths,
+  `&` borrows, a borrowed `match`), close and reinitialize an owned field on
+  one line, nest `with` up to three deep and counted loops two deep, and
+  leave through fallthrough, `return`, `try` propagation, `break` and
+  `continue`. An initializer may fail through `try`, only in its first
+  operand (before any cleanup-owning temporary exists).
+- **Model.** `note` folds each cleaned leaf id into a positional hash and a
+  counter; the valid program prints `out=<results mixed with the hash>
+  hits=<cleanup calls>`. An owner cleans its leaf ids in reverse flattened
+  declaration order (SPEC 4.7.1: reverse field and payload order, nested
+  owners first); a `with` cleans its completed bindings in reverse on every
+  exit of its body, and a binding whose initializer propagated a failure is
+  not cleaned and stops the later ones (SPEC 5.19). A missing, doubled or
+  misordered cleanup is a wrong result. A loop body is generated once: its
+  draws are taped on the first walk and replayed per model iteration.
+- **Invalid twins** name the innermost `with`'s owner: moving it or an owned
+  field (only at the body's end, since a later read would report E0208
+  first), moving it in an arm that leaves by `return`/`try`/`break`/
+  `continue`, a `with` result escaping, lambda capture, storing it in a
+  tuple, an ordinary `let` that never discharges (#6947), a `let` taking the
+  owner, and a use after its cleanup (E0208). All others carry E0211.
+  Storing in a tuple and a `let` taking the owner report at the enclosing
+  `let`, so they count as `reject-wrong-span`.
+- **Bounds.** One to three scenario functions, each with two top-level item
+  lists and a closing `with`; at most 24 nested items per scenario.
+
 ## Family 4: arena
 
 Seeds `4000000..4999999` come from `arena.tl` (#7861): arena lifetimes,

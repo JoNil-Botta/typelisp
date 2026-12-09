@@ -23,6 +23,7 @@
 (import gen)
 (import place_cf)
 (import borrow)
+(import metamorphic)
 (import stdlib.io)
 (import stdlib.str_cat)
 (import stdlib.string)
@@ -1438,7 +1439,7 @@
 ;; Families with a generator. Seeds of any other family are refused, so a
 ;; seed never silently names a different program once its family lands.
 (define (family-known? [family : i64]) : bool
-  (and (>= family 0) (<= family 5)))
+  (and (>= family 0) (<= family 6)))
 
 ;; Every seed in [first, first + count) lies in one known family.
 (define (seeds-known? [first : i64] [count : i64]) : bool
@@ -1458,6 +1459,7 @@
       [(= family 3) (cleanup.generate seed)]
       [(= family 4) (arena.generate seed)]
       [(= family 5) (conc.generate seed)]
+      [(= family 6) (metamorphic.generate (core-case (% seed gen.family-span)) seed)]
       [else (core-case seed)])))
 
 ;; ---------------------------------------------------------------------------

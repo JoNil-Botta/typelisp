@@ -171,3 +171,34 @@ second call of a closure with a non-Copy capture (the call consumes it), and
 cleanup owners captured by a valid closure (E0211). The E0217 spawn-capture
 classes report `reject-wrong-span`: the diagnostic points at the enclosing
 statement of the function body rather than the spawn.
+
+## Family 6: metamorphic macro
+
+Seed `6000000 + n` (`metamorphic.tl`) is core seed `n` re-emitted: the same
+model program, expectation, violation class and code, but written through an
+emission strategy drawn from a separate stream seeded by the family seed, so
+the core draws and core bytes are untouched. The wrap column records
+`<strategy>+<core wrap>`:
+
+- `macro-expr`: one-line statements wrapped in an `Expr` macro and
+  `take`/`peek`/`bump` operands passed through macros, each used once.
+- `macro-twice`: statements and `mix` operands used several times (in both
+  arms of an `if`).
+- `macro-shadow`: statements and operands under macro binders named like the
+  caller's `acc`, `o`, `k`, `e` and `i`; hygiene keeps the result unchanged.
+- `macro-seq`: runs of scenario statements through a variadic macro.
+- `macro-body`: a whole scenario body through a typed or `Expr` macro.
+- `for-loop`: the core `while` loops (and the twin's loop wrapper) as `for`
+  over `iterator.range` / `range-inclusive`.
+- `comptime-decl`: one-line prelude declarations spliced by a `: Decls`
+  macro. Scenario functions are not: an expression macro inside a
+  `: Decls`-spliced function body cannot see the function's parameters.
+- `macro-mix`: all of the above together.
+
+The expectation of the generated form is the core one by definition, so any
+failure of a family-6 seed whose core seed passes is a `metamorphic-mismatch`;
+`soundness-fuzz <n> valid` and `soundness-fuzz <6000000+n> valid` print both
+sources. The rewrite is line-based on the core invalid twin and sends the
+injected line's output to the twin only, so the twin is still the valid
+program plus one line, and a statement-level wrap of that line keeps it on
+that line.

@@ -66,6 +66,28 @@ function dependency_source(dep, source_dir, candidate) {
     return ""
 }
 
+# Production source moves, so a diagnostic location in src/ or stdlib/ (or in a
+# staged copy of one, named by a dependency) must be an exact @loc{} anchor
+# (scripts/lib-source-location.sh). Fixture-owned literal locations stay valid.
+function reject_production_pins(spec,    rest, path, i) {
+    rest = spec
+    gsub(/@loc\{[^}]*\}/, "", rest)
+    while (match(rest, /[A-Za-z0-9_.\/$-]+\.tl:[0-9]+:[0-9]+/)) {
+        path = substr(rest, RSTART, RLENGTH)
+        rest = substr(rest, RSTART + RLENGTH)
+        sub(/:[0-9]+:[0-9]+$/, "", path)
+        # $CASEDIR and $SRC arrive expanded to the case's staging directory.
+        sub(/^target\/integration-verify\/[^\/]+\/[^\/]+\//, "", path)
+        if (path == name ".tl" || path == base_name(source) ".tl") path = source
+        for (i = 1; i <= dep_count; i++) {
+            if (path == dependency[i] || path == base_name(dependency[i]) ".tl") path = resolved_dependency[i]
+        }
+        if (path ~ /^(src|stdlib)\//) {
+            fail("manifest line " FNR " pins a literal production source location for " name ": " path " (use @loc{})")
+        }
+    }
+}
+
 FILENAME == catalog {
     sub(/^\.\//, "")
     sub(/\r$/, "")
@@ -184,6 +206,7 @@ FILENAME == catalog {
 
     if (integration_source(source)) known[integration_name(source)] = 1
     source_dir = directory_name(source)
+    dep_count = 0
     if (deps != "" && deps != "-") {
         dep_count = split(deps, dependency, /[[:space:]]+/)
         for (i = 1; i <= dep_count; i++) {
@@ -195,9 +218,11 @@ FILENAME == catalog {
             if (resolved == "") {
                 fail("manifest line " FNR " names missing dependency for " name ": " dep)
             }
+            resolved_dependency[i] = resolved
             if (integration_source(resolved)) known[integration_name(resolved)] = 1
         }
     }
+    reject_production_pins(field[4] "|" extra)
 }
 
 END {

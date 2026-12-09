@@ -1,5 +1,5 @@
 path	required	advisory	reason
 docs/diagnostic-codes.md	stage2-public-tool-cli-transcripts-4	@docs	The worked-example transcript compares the public registry with the documented code table.
 src/explain_cli_core.tl	stage2-public-tool-cli-transcripts-4	@compiler	The worked-example transcript executes the text printed by the public explain command.
-scripts/verify-safety-corpus.sh	stage2-safety-corpus	@corpus	Checks the expected diagnostic and generic-code allowances for each safety rejection.
+scripts/verify-safety-corpus.sh	stage2-safety-corpus,integration-manifest-validator-self-tests	@corpus	Checks the expected diagnostic and generic-code allowances for each safety rejection; its @loc{} anchors share the resolver self-test the manifest validator gate owns.
 src/diagnostic_explain_workflows.tl	stage2-public-tool-cli-transcripts-4	@compiler	The worked-example transcript executes the public package and tool explanations.

@@ -76,6 +76,8 @@
       (compiler_driver_smoke_tests.compiler-driver-reader-context-smoke-main 2)]
     [(string.eq name "driver-generated-cfg")
       (compiler_driver_smoke_tests.compiler-driver-generated-cfg-smoke-main)]
+    [(string.eq name "driver-debug-recursive-nominal")
+      (compiler_driver_smoke_tests.compiler-driver-debug-recursive-nominal-smoke-main)]
     [(string.eq name "driver-opt0-caller-arena")
       (compiler_driver_smoke_tests.compiler-driver-opt0-caller-arena-smoke-main)]
     [(string.eq name "driver-typecheck-cache-owner")
@@ -141,6 +143,9 @@
       (compiler-smoke-suite-require-child
         "driver-generated-cfg"
         "compiler smoke suite: generated cfg isolation failed")
+      (compiler-smoke-suite-require-child
+        "driver-debug-recursive-nominal"
+        "compiler smoke suite: debug recursive nominal reuse failed")
       (compiler-smoke-suite-require-child
         "driver-opt0-caller-arena"
         "compiler smoke suite: driver opt0 caller arena failed")

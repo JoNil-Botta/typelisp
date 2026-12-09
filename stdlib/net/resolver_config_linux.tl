@@ -36,8 +36,8 @@
 ;: step itself is built from those scalars after the arena ends.
 (define (read-step!
   [out : (&mut out byte_buf.ByteBuf)]
-  [handle : io.FileHandle]
-  [read : (-> io.FileHandle i64 io.ResultIoRead)]) : ConfigReadStep
+  [handle : (& handle io.FileHandle)]
+  [read : (-> (& io.FileHandle) i64 io.ResultIoRead)]) : ConfigReadStep
   (let
     [remaining : i64 (- 1048577 (byte_buf.len out))]
     [requested : i64
@@ -79,7 +79,7 @@
 (define (read-open-source
   [source : config.ConfigSource]
   [handle : io.FileHandle]
-  [read : (-> io.FileHandle i64 io.ResultIoRead)]
+  [read : (-> (& io.FileHandle) i64 io.ResultIoRead)]
   [close : (-> io.FileHandle io.ResultIoUnit)]) : ConfigBytesResult
   (let
     [out : byte_buf.ByteBuf (byte_buf.with-capacity 1048577)]
@@ -87,7 +87,7 @@
     [failed : bool false]
     [failure : config.ConfigError (unavailable source 0)]
     (while (not done)
-      (match (read-step! (&mut out) handle read)
+      (match (read-step! (&mut out) (& handle) read)
         [(ConfigReadFailure code)
           (set! failure (unavailable source code))
           (set! failed true)

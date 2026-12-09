@@ -257,17 +257,17 @@ decl	function:example/owner	function	owner.tl	1	1	ordinary	-	-	-
 decl	function:example/forward	function	owner.tl	3	12	ordinary	-	-	-
 call	function:example/forward	function:example/owner
 operation	function:example/owner	surface:+
-unresolved-call	function:example/owner	unknown@2:6
-unresolved-call	function:example/owner	unknown@2:13
-unresolved-call	function:example/owner	unknown@2:17
+unresolved-call	function:example/owner	unknown#1
+unresolved-call	function:example/owner	unknown#2
+unresolved-call	function:example/owner	unknown#3
 blocked-call-closure	function:example/owner	unknown
 blocked-call-closure	function:example/forward	unknown
 shared	windows
 decl	function:example/owner	function	owner.tl	1	1	ordinary	-	-	-
 operation	function:example/owner	surface:+
-unresolved-call	function:example/owner	unknown@2:6
-unresolved-call	function:example/owner	unknown@2:13
-unresolved-call	function:example/owner	unknown@2:17
+unresolved-call	function:example/owner	unknown#1
+unresolved-call	function:example/owner	unknown#2
+unresolved-call	function:example/owner	unknown#3
 blocked-call-closure	function:example/owner	unknown
 profile	linux-0	linux
 decl	function:example/leaf	function	owner.tl	4	12	ordinary	-	-	-

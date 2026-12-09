@@ -191,19 +191,13 @@
   [max-rows : i64]) : String
   (let
     [out : text.TextBuf (text.empty)]
-    [loaded : i64 0]
-    [members : i64 0]
-    [symbols : i64 0]
+    ;; Totals come from the counters, so they match a plain link's.
+    [loaded : i64 (explain.count l explain.member-loaded)]
+    [members : i64 (explain.count-range l 0 explain.symbol-overrides)]
+    [symbols : i64
+      (explain.count-range l explain.symbol-overrides explain.link-limit)]
+    [limits : i64 (explain.count l explain.link-limit)]
     [shown : i64 0]
-    (for [i (iterator.range 0 l.records.len)]
-      (let
-        [code : i64 (array-ref l.records.slots i).code]
-        (cond
-          [(= code explain.member-loaded)
-            (+= loaded 1)
-            (+= members 1)]
-          [(explain.member-code? code) (+= members 1)]
-          [else (+= symbols 1)])))
     (text.append! out "link explanation v1\n")
     (text.append! out "archive members: considered ")
     (text.append! out (string.int->string members))
@@ -229,12 +223,35 @@
       (let
         [r : explain.Record (array-ref l.records.slots i)]
         (when
-          (and (not (explain.member-code? r.code)) (< shown max-rows))
+          (and (explain.symbol-code? r.code) (< shown max-rows))
           (text.append! out (symbol-row g l (& r)))
           (text.append! out "\n")
           (+= shown 1))))
     (text.append! out (omitted symbols shown))
     (set! shown 0)
+    ;; Only a link a limit stopped has this part.
+    (when
+      (> limits 0)
+      (text.append! out "limits reached: ")
+      (text.append! out (string.int->string limits))
+      (text.append! out "\n")
+      (for [i (iterator.range 0 l.records.len)]
+        (let
+          [r : explain.Record (array-ref l.records.slots i)]
+          (when
+            (and (= r.code explain.link-limit) (< shown max-rows))
+            (text.append! out "  ")
+            (unless
+              (< r.a 0)
+              (text.append! out (explain.limit-subject l (& r)))
+              (text.append! out ": "))
+            (text.append!
+              out
+              (string.copy (& (array-ref l.names.slots r.name))))
+            (text.append! out "\n")
+            (+= shown 1))))
+      (text.append! out (omitted limits shown))
+      (set! shown 0))
     (let
       [counts : (Array i64 5) (make-array i64 5)]
       [unallocated : i64 0]

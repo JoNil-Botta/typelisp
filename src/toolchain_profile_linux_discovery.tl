@@ -624,13 +624,13 @@
     [(ToolResolved file)
       (str_cat.str-cat "tool " role " " (file-text file) "\n")]
     [(ToolUnsupported reason)
-      (str_cat.str-cat "tool " role " unsupported " (quoted (& reason)) "\n")]))
+      (str_cat.str-cat "tool " role " unsupported " (quoted reason) "\n")]))
 
 (define (runtime-text [runtime : (& d.LinuxRuntimeFamily)]) : String
   (match runtime
     [(RuntimeGlibc) "glibc"]
     [(RuntimeMusl) "musl"]
-    [(RuntimeUnknown reason) (str_cat.str-cat "unknown " (quoted (& reason)))]))
+    [(RuntimeUnknown reason) (str_cat.str-cat "unknown " (quoted reason))]))
 
 ;: Canonical text of one plan.
 (define (plan-text [plan : (& d.DiscoveredLinkPlan)]) : String

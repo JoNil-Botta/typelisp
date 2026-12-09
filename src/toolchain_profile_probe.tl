@@ -897,13 +897,13 @@
 ;: paths or environment values.
 (define (failure-message [failure : (& ProbeFailure)]) : String
   (match failure
-    [(ProbeInvalidPolicy message) (string.copy (& message))]
+    [(ProbeInvalidPolicy message) (string.copy message)]
     [(ProbeNotAuthorized)
       "probe: discovery is not authorized for this operation"]
-    [(ProbeUnsupportedExecutable message) (string.copy (& message))]
-    [(ProbeIdentityChanged message) (string.copy (& message))]
-    [(ProbeBudgetExhausted message) (string.copy (& message))]
-    [(ProbeSpawnFailed message) (string.copy (& message))]
+    [(ProbeUnsupportedExecutable message) (string.copy message)]
+    [(ProbeIdentityChanged message) (string.copy message)]
+    [(ProbeBudgetExhausted message) (string.copy message)]
+    [(ProbeSpawnFailed message) (string.copy message)]
     [(ProbeTimedOut t)
       (str_cat.str-cat
         "probe: timed out after "
@@ -920,8 +920,8 @@
       (str_cat.str-cat
         "probe: exited with status "
         (string.int->string t.status))]
-    [(ProbeReadbackFailed message) (string.copy (& message))]
-    [(ProbeTerminationFailed message) (string.copy (& message))]
+    [(ProbeReadbackFailed message) (string.copy message)]
+    [(ProbeTerminationFailed message) (string.copy message)]
     [(ProbeSessionPoisoned)
       "probe: session identity changed earlier; no further probes"]))
 

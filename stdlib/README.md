@@ -149,7 +149,7 @@ so this section only maps the modules by area. Import a module with
   `net/resolver_config_windows`, `net/resolver_hosts_windows`,
   `net/resolver_config/adapters_windows`, `net/resolver_iphelper_windows`,
   `net/connect`, `net/resolver`, `net/resolver_linux`, `net/resolver_windows`, `net/resolver_policy`, `net/resolver_query`, `net/resolver_cache`,
-  `net/tls_transcript`, `tls_schedule`, `tls_record`, `net/tls_client`,
+  `net/tls_transcript`, `tls_schedule`, `tls_record`, `net/tls_client`, `net/tls_stream`,
   `net/url`, `net_windows` (Windows x64 TCP/UDP adapter), `net_windows_tcp`
   (stream operations), `net_windows_udp` (UDP entry point),
   `net_windows_socket` (sockaddr and readiness), `net_windows_winsock`, `ssh_known_hosts_parse`,
@@ -178,7 +178,8 @@ so this section only maps the modules by area. Import a module with
   system bundle discovery) and `x509_trust_windows` (registry Root store union,
   Disallowed filtering, ProtectedRoots policy and the serialized-element parser,
   over an injected registry) with `x509_trust_windows_host` (the live
-  read-only registry adapter through six named ntdll imports).
+  read-only registry adapter through six named ntdll imports), and
+  `x509_trust_system` (the current target's system anchors in one call).
   See [certificate parsing](../docs/x509.md) for limits, the supported profile
   and trust-anchor sources.
   `x509_path` builds and validates bounded RFC 5280 paths for TLS server
@@ -939,11 +940,39 @@ successor from each consuming operation, for example
 After `authenticated?`, `write` queues one bounded application fragment and
 `consumed-input` reports accepted application bytes. Zero means retry after
 draining pending output. `negotiated-alpn` returns the selected protocol.
+`certificate-rejection` reports why the verifier refused the chain.
 Call `close-write` until `local-closed?` and then drain the close alert.
 `transport-status` accepts would-block, interruption, cancellation, timeout,
 I/O failure and EOF. Would-block and interruption preserve the cursors.
 EOF before peer close_notify reports truncation. Explicit cancellation and
 timeout terminate once. Release the owner on every exit.
+
+### TLS stream
+
+`stdlib.net.tls_stream` is the default-verifying TLS 1.3 client over an owned
+`net.TcpStream`. Build a `TlsConfig` with `config-from-pem`,
+`config-with-anchors` or `config-from-store` with a store load such as
+`x509_trust_system.system-anchors` (the first Linux CA bundle, or the Windows
+Root registry stores). An empty set is `NoTrustAnchors`; an
+unavailable, denied or malformed store is `TrustStoreFailed` with its
+`x509_trust.LoadError`. `config-with-alpn` offers one protocol and
+`config-with-validation-time` fixes the validity instant. Path, validity,
+key usage and the server name are always checked, only TLS 1.3 is offered,
+and revocation is not checked.
+
+`connect` takes the configuration, a DNS name or IP literal, a connected
+stream and `net.NetLimits` with the handshake deadline; `connect` and `close`
+retry only interruption, so an exhausted work budget is a `TransportFailure`. A DNS name is also
+sent as SNI. `read` and `write` move the stream in and return a
+`TlsStreamIo`, whose `TlsIo` is positive `TlsProgress`, `TlsWouldBlock`,
+`TlsEnd` after the peer's close_notify, or a terminal `TlsFailed`. An empty
+view returns `TlsProgress 0` without I/O. `close`
+sends and drains close_notify, then shuts down the TCP write half. Every
+failure wipes the session, closes the socket once and repeats on later calls.
+EOF before close_notify is `Truncated`; protocol_version from either side is
+`VersionRefused`. A rejected chain is `CertificateRejected` with the
+verifier's `tls_client_verify.Rejection` (untrusted chain, identity mismatch
+or an `x509_path` category such as validity); the wire alert is unchanged. Dropping a stream (`abort`) closes it without an alert.
 
 ### TLS 1.3 protected records
 

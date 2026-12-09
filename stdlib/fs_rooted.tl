@@ -146,7 +146,13 @@
       [(NotAttempted) IoFailure]
       [(CrossVolume) IoFailure]
       [(NotEmpty) IoFailure]
-      [(DispositionMarked) IoFailure])))
+      [(DispositionMarked) IoFailure]
+      ;; These belong to the native source-rewrite guard and snapshot API.
+      [(IdentityChanged) IoFailure]
+      [(SourceChanged) IoFailure]
+      [(AttributesUnsupported) IoFailure]
+      [(AttributeMismatch) IoFailure]
+      [(LockConflict) IoFailure])))
 
 ;: Translate the independent Windows operation and close results.
 (cfg

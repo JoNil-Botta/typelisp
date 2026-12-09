@@ -1,0 +1,17 @@
+# Safety corpus cases for #8806, #11146, #11145, #11147, and #11155.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+c254_region_store_owner_escape_reject|check-fail|tests/safety/c254_region_store_owner_escape_reject.tl|tests/safety/c254_region_store_owner_escape_reject.tl:10:19|error[E0205]: typecheck: cannot store region-tagged value into assignment; region value would escape
+c254_region_store_owner_compat_ok|check-ok|tests/safety/c254_region_store_owner_compat_ok.tl|-|-
+c254_tied_int_literal_ok|run-exit|tests/safety/c254_tied_int_literal_ok.tl|4|-
+c254_tied_int_literal_escape_reject|check-fail|tests/safety/c254_tied_int_literal_escape_reject.tl|tests/safety/c254_tied_int_literal_escape_reject.tl:7:3|error[E0205]: typecheck: cannot store region-tagged value into return value; region value would escape
+c254_replace_owned_field_with_ok|run-exit|tests/safety/c254_replace_owned_field_with_ok.tl|13|-
+c254_replace_owned_field_let_ok|run-exit|tests/safety/c254_replace_owned_field_let_ok.tl|13|-
+c254_replace_owned_field_discard_reject|check-fail|tests/safety/c254_replace_owned_field_discard_reject.tl|tests/safety/c254_replace_owned_field_discard_reject.tl:21:7|error[E0211]: typecheck: cleanup obligation of this discarded expression is not discharged; bind it with `let` and discharge it
+c254_replace_with_owner_root_reject|check-fail|tests/safety/c254_replace_with_owner_root_reject.tl|tests/safety/c254_replace_with_owner_root_reject.tl:18:16|error[E0211]: typecheck: replace! cannot replace an active cleanup owner
+c254_replace_owned_field_cleanup_sub_reject|check-fail|tests/safety/c254_replace_owned_field_cleanup_sub_reject.tl|tests/safety/c254_replace_owned_field_cleanup_sub_reject.tl:17:51|error[E0211]: typecheck: replace! cannot replace an active cleanup owner
+c254_opaque_ctor_span_reject|check-fail|tests/safety/c254_opaque_ctor_span_reject.tl|tests/safety/c254_opaque_ctor_span_reject.tl:9:33|error[E0221]: typecheck: cannot construct stdlib.arena/Arena with an opaque field outside its module family
+c254_cleanup_owner_tuple_span_reject|check-fail|tests/safety/c254_cleanup_owner_tuple_span_reject.tl|tests/safety/c254_cleanup_owner_tuple_span_reject.tl:18:13|error[E0211]: typecheck: cannot store cleanup-required resource in ordinary aggregate
+c254_cleanup_owner_array_span_reject|check-fail|tests/safety/c254_cleanup_owner_array_span_reject.tl|tests/safety/c254_cleanup_owner_array_span_reject.tl:18:13|error[E0211]: typecheck: cannot store cleanup-required resource in ordinary aggregate
+c254_cleanup_owner_let_span_reject|check-fail|tests/safety/c254_cleanup_owner_let_span_reject.tl|tests/safety/c254_cleanup_owner_let_span_reject.tl:17:7|error[E0211]: typecheck: ordinary let cannot own cleanup-required resource; use with
+c254_with_owner_moved_reinit_span_reject|check-fail|tests/safety/c254_with_owner_moved_reinit_span_reject.tl|tests/safety/c254_with_owner_moved_reinit_span_reject.tl:27:32|error[E0211]: typecheck: cleanup owner `x` moved before with scope exit
+c254_spawn_capture_span_reject|check-fail|tests/safety/c254_spawn_capture_span_reject.tl|tests/safety/c254_spawn_capture_span_reject.tl:13:14|error[E0217]: typecheck: ti.spawn cannot capture `bad` of type String; owned heap storage needs a static/program or spanning atomic owner proof

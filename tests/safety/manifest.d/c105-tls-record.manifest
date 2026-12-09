@@ -6,4 +6,4 @@ c105_tls_record_forge_reject|check-fail|tests/safety/c105_tls_record_forge_rejec
 c105_tls_record_format_reject|check-fail|tests/safety/c105_tls_record_format_reject.tl|-|format: unsupported nominal type struct_19_stdlibZ2etls_record13_TlsWriteEpoch
 c105_tls_record_handoff_reject|check-fail|tests/safety/c105_tls_record_handoff_reject.tl|-|expected stdlib.tls_schedule/TlsHandshakeRecordKeys, found stdlib.tls_schedule/TlsTrafficKeys
 c105_tls_record_pending_reject|check-fail|tests/safety/c105_tls_record_pending_reject.tl|-|use of moved value `state`
-c105_tls_record_serialize_reject|check-fail|tests/safety/c105_tls_record_serialize_reject.tl|stdlib/serialize.tl:1358:18|cannot reflect an opaque field outside its module family
+c105_tls_record_serialize_reject|check-fail|tests/safety/c105_tls_record_serialize_reject.tl|stdlib/serialize.tl:1380:18|cannot reflect an opaque field outside its module family

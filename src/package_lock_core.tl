@@ -994,12 +994,12 @@
     (begin
       (io.file-close handle)
       (package-lock-stage-failed path "during-stage" "injected test failure"))
-    (match (io.file-write handle (byte_buf.str-as-bytes source))
+    (match (io.file-write (& handle) (byte_buf.str-as-bytes source))
       [(ErrIoUnit error)
         (io.file-close handle)
         (package-lock-stage-failed path "stage-write" (io.error-message error))]
       [(OkIoUnit)
-        (match (io.file-flush handle)
+        (match (io.file-flush (& handle))
           [(ErrIoUnit error)
             (io.file-close handle)
             (package-lock-stage-failed

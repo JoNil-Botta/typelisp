@@ -40,6 +40,7 @@
 (import compiler_ctfe as ctfe)
 (import lint_manual_result)
 (import lint_match_coverage)
+(import lint_reborrow)
 (import lint_string_escape)
 (import lint_config_core as lint_config)
 (import config_cli_core as config_cli)
@@ -851,10 +852,7 @@
   [stdlib-roots : (& lint_svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [policy : (& lint_policy.LintPolicyResolution)]) : lint_core.LintFindings
-  (match (selfhost-lint-program-with-selected-items
-    path
-    (& stdlib-roots)
-    parsed)
+  (match (selfhost-lint-program-with-selected-items path stdlib-roots parsed)
     [(Program decls-box)
       (let
         [decls : ast.AstDeclList (ast.ast-decl-list-box-shared-view decls-box)]
@@ -1280,10 +1278,10 @@
   (match import-edge.kind
     [(CompilerLoadSurfaceImportModule)
       (compiler_load.compiler-load-resolve-module-import-with-roots
-        (& path)
+        path
         (compiler_load.compiler-load-dirname path)
         (& import-edge.import-path)
-        (& stdlib-roots))]
+        stdlib-roots)]
     [_ (Err "lint: macro import surface is not static")]))
 
 (define (selfhost-lint-unsafe-surface-prepare-imports!
@@ -1322,7 +1320,7 @@
   (selfhost-lint-unsafe-surface-cache-ensure!)
   (lint_core.lint-unused-unsafe-classifier-reset!)
   (match (compiler_load.compiler-load-surface-summary-build
-    (& path)
+    path
     0
     ""
     program
@@ -1434,7 +1432,8 @@
   (findings lint_core.LintFindings)
   (baseline-file i64)
   (propagation lint_manual_result.ManualResultScan)
-  (coverage lint_match_coverage.CoverageScan))
+  (coverage lint_match_coverage.CoverageScan)
+  (reborrow lint_reborrow.ReborrowScan))
 
 (define (selfhost-lint-collect-must-use!
   [address : i64]
@@ -1497,7 +1496,12 @@
           (lint_match_coverage.coverage-collect
             facts
             (& state.coverage)
-            findings))))
+            findings)))
+      (when
+        state.reborrow.enabled
+        (set!
+          findings
+          (lint_reborrow.reborrow-collect facts (& state.reborrow) findings))))
     (unsafe
       (set! (deref batch).findings findings))))
 
@@ -1564,7 +1568,8 @@
     0
     false
     (lint_manual_result.manual-result-scan-disabled)
-    (lint_match_coverage.coverage-scan-disabled)))
+    (lint_match_coverage.coverage-scan-disabled)
+    (lint_reborrow.reborrow-scan-disabled)))
 
 ;; Must-use findings of a check another surface runs (`check`, LSP), collected
 ;; with lint's own recorder and conversion. Findings land in the arena that is
@@ -1582,7 +1587,8 @@
     (lint_core.lint-findings-empty)
     0
     (lint_manual_result.manual-result-scan-disabled)
-    (lint_match_coverage.coverage-scan-disabled)))
+    (lint_match_coverage.coverage-scan-disabled)
+    (lint_reborrow.reborrow-scan-disabled)))
 
 (define (selfhost-lint-must-use-collector [path : (& str)]) : SelfhostLintMustUseCollector
   (selfhost-lint-must-use-baseline-collector path 0 ""))
@@ -1620,6 +1626,7 @@
         (arena.from-raw-handle facts-arena))
       (baseline.generated? (array-ref collector.batch 0).baseline-file)
       (= collector.baseline 0)
+      (& none)
       (& none)
       (& none)
       (unsafe
@@ -1740,13 +1747,16 @@
   [baseline-file : i64]
   [identities? : bool]
   [propagation : lint_manual_result.ManualResultScan]
-  [coverage : lint_match_coverage.CoverageScan]) : lint_core.LintFindings
+  [coverage : lint_match_coverage.CoverageScan]
+  [reborrow : lint_reborrow.ReborrowScan]) : lint_core.LintFindings
   (let
     [job-state : tc.TcJobState (tc.tc-job-state-new)]
     [propagation-ranges : (__tl_dyn-array i64)
       (lint_manual_result.manual-result-ranges (& propagation))]
     [coverage-positions : (__tl_dyn-array i64)
       (lint_match_coverage.coverage-positions (& coverage))]
+    [reborrow-positions : (__tl_dyn-array i64)
+      (lint_reborrow.reborrow-positions (& reborrow))]
     [unused-unsafe : tc.TcUnusedUnsafeState
       (tc.tc-job-state-unused-unsafe job-state)]
     (set! selfhost-lint-typed-error "")
@@ -1765,7 +1775,8 @@
               baseline-file
               0)
             propagation
-            coverage))]
+            coverage
+            reborrow))]
       [checked : compiler_check_core.ResultCompilerCheck
         (if track-must-use?
           (let
@@ -1801,6 +1812,7 @@
                   (not identities?)
                   propagation-ranges
                   coverage-positions
+                  reborrow-positions
                   (unsafe
                     (cast (ptr->int (__tl_array-data batch)) : i64))
                   selfhost-lint-collect-must-use!))]
@@ -1926,7 +1938,8 @@
   (or
     (lint_policy.lint-policy-rule-enabled? policy "unused-must-use-value")
     (lint_policy.lint-policy-rule-enabled? policy "manual-result-propagation")
-    (lint_policy.lint-policy-rule-enabled? policy "covered-match-arm")))
+    (lint_policy.lint-policy-rule-enabled? policy "covered-match-arm")
+    (lint_policy.lint-policy-rule-enabled? policy "redundant-reborrow")))
 
 ;; Sources whose one check reparsed the text (`test` cfg selection can change
 ;; a parse made with the lint cfgs); every other check reuses lint's parse.
@@ -1975,6 +1988,11 @@
       (if covered-match-arm?
         (lint_match_coverage.coverage-scan-program (& program))
         (lint_match_coverage.coverage-scan-disabled))]
+    ;; The same contract as `propagation`: empty when the rule is off.
+    [reborrow : lint_reborrow.ReborrowScan
+      (if (lint_policy.lint-policy-rule-enabled? policy "redundant-reborrow")
+        (lint_reborrow.reborrow-scan-program (& source) (& program))
+        (lint_reborrow.reborrow-scan-disabled))]
     [ordinary : lint_core.LintFindings
       (selfhost-lint-program-findings-with-policy
         path
@@ -2019,7 +2037,8 @@
                 baseline-file
                 false
                 propagation
-                coverage)]
+                coverage
+                reborrow)]
             ;; Whole-file facts are large; record them in a second check of
             ;; the text only when an active baseline has a must-use finding to
             ;; key. Its interns restart from the session floor.
@@ -2052,7 +2071,8 @@
                       baseline-file
                       true
                       (lint_manual_result.manual-result-scan-disabled)
-                      (lint_match_coverage.coverage-scan-disabled))]
+                      (lint_match_coverage.coverage-scan-disabled)
+                      (lint_reborrow.reborrow-scan-disabled))]
                   unit)))
             findings))
         (lint_core.lint-findings-empty))]
@@ -2191,7 +2211,8 @@
                       0
                       false
                       (lint_manual_result.manual-result-scan-disabled)
-                      (lint_match_coverage.coverage-scan-disabled))))
+                      (lint_match_coverage.coverage-scan-disabled)
+                      (lint_reborrow.reborrow-scan-disabled))))
                 ordinary)
               ordinary))]
         [(Err _) (lint_core.lint-findings-empty)])]
@@ -2422,7 +2443,7 @@
 (define (selfhost-lint-dead-root-add!
   [roots : (&mut roots lint_svec.Vec)]
   [name : String]) : unit
-  (if (lint_svec.contains? (& roots) (& name))
+  (if (lint_svec.contains? roots (& name))
     unit
     (lint_svec.push-ref! roots name)))
 
@@ -2544,7 +2565,7 @@
   [refs : (& refs lint_svec.Vec)]
   [index : i64]
   [out : lint_svec.Vec]) : lint_svec.Vec
-  (if (>= index (lint_svec.len (& refs)))
+  (if (>= index (lint_svec.len refs))
     out
     (selfhost-lint-dead-localize-refs-from
       module
@@ -2552,7 +2573,7 @@
       (+ index 1)
       (selfhost-lint-dead-ref-add-raw
         out
-        (selfhost-lint-dead-local-ref module (lint_svec.get (& refs) index ""))))))
+        (selfhost-lint-dead-local-ref module (lint_svec.get refs index ""))))))
 
 (define (selfhost-lint-dead-localize-refs
   [module : (& str)]
@@ -3074,7 +3095,7 @@
       (with-scratch
         (let
           [scratch-scan : ResultSelfhostLintDeadScan
-            (match (selfhost-lint-read-source (& path))
+            (match (selfhost-lint-read-source path)
               [(Err diag) (Err diag)]
               [(Ok source)
                 (Ok
@@ -3354,11 +3375,11 @@
 (define (selfhost-lint-package-source-list-contains-from
   [sources : (& sources lint_svec.Vec)]
   [path : (& path str)]) : bool
-  (for [index (iterator.range 0 (lint_svec.len (& sources)))]
+  (for [index (iterator.range 0 (lint_svec.len sources))]
     (when
       (string.eq
         (compiler_load.compiler-load-normalize-path
-          (lint_svec.get (& sources) index ""))
+          (lint_svec.get sources index ""))
         (compiler_load.compiler-load-normalize-path path))
       (return true)))
   false)
@@ -3381,7 +3402,7 @@
         normalized
         (compiler_load.compiler-load-stdlib-owned-path-from-roots
           normalized
-          (& stdlib-roots)))]
+          stdlib-roots))]
     (compiler_load.compiler-load-stdlib-import? stdlib-path)))
 
 (define (selfhost-lint-package-dead-source-path?
@@ -3662,7 +3683,7 @@
                 kind
                 (string.copy (& import-path))
                 expected-module
-                (& stdlib-roots)))
+                stdlib-roots))
               [(ManifestError diag) (Err diag)]
               [(Err message)
                 (Err
@@ -3688,7 +3709,7 @@
                     (and
                       (not package-externs)
                       (compiler_load.compiler-load-lazy-import-preload-candidate?
-                        (& importer-path)
+                        importer-path
                         kind
                         alias))]
                   [preload-demand : compiler_load.CompilerLoadLazyAliasDemand
@@ -3706,7 +3727,7 @@
                       (compiler_load.compiler-load-lazy-import-preload-summary-with-pools
                         (& resolved)
                         resolved-id
-                        (& stdlib-roots)
+                        stdlib-roots
                         expected-module
                         (& source-set.manifest-dir)
                         (selfhost-lint-package-dead-cfgs invocation)
@@ -3716,7 +3737,7 @@
                     (and
                       preload-summary-needed
                       (compiler_load.compiler-load-lazy-import-skip?
-                        (& importer-path)
+                        importer-path
                         kind
                         (& resolved)
                         resolved-id
@@ -3725,7 +3746,7 @@
                         importer-scan-decls
                         pools
                         preload-demand
-                        (& stdlib-roots)))]
+                        stdlib-roots))]
                   [next : lint_svec.Vec
                     (if (or
                       preload-skip
@@ -3819,7 +3840,7 @@
       (with-scratch
         (let
           [scratch-result : ResultSelfhostLintDeadImportList
-            (match (selfhost-lint-read-source (& path))
+            (match (selfhost-lint-read-source path)
               [(Err diag) (Err diag)]
               [(Ok source)
                 (match (unsafe
@@ -3989,13 +4010,13 @@
   [items : lint_svec.Vec]
   [index : i64]
   [invocation : (& SelfhostLintInvocation)]) : ResultSelfhostLintDeadSourceList
-  (if (>= index (lint_svec.len (& root-sources)))
+  (if (>= index (lint_svec.len root-sources))
     (Ok items)
     (let
       [next-sources
         (try
           (selfhost-lint-package-dead-root-file-closure-sources
-            (lint_svec.get (& root-sources) index "")
+            (lint_svec.get root-sources index "")
             source-set
             root-sources
             stdlib-roots
@@ -4230,12 +4251,11 @@
   [invocation : (& SelfhostLintInvocation)]) : i64
   (let
     [source : String
-      (match (selfhost-lint-read-source (& input-path))
+      (match (selfhost-lint-read-source input-path)
         [(Ok contents) contents]
         [(Err diag)
           (return (selfhost-lint-report-source-error (& (deref diag))))])]
-    [files
-      (baseline.file-storage invocation.baseline (& input-path) (& source))]
+    [files (baseline.file-storage invocation.baseline input-path (& source))]
     [file
       (if (= invocation.baseline 0)
         0
@@ -4272,7 +4292,7 @@
           (if (string.eq selfhost-lint-typed-error "")
             (begin
               (selfhost-lint-report-result
-                (& input-path)
+                input-path
                 (& indexed)
                 (& result)
                 true
@@ -4286,7 +4306,7 @@
             (begin
               (cdiag.compiler-diagnostic-report-tool-error
                 (LintAnalysis)
-                (& input-path)
+                input-path
                 (str_cat.str-cat-scoped selfhost-lint-typed-error "\n"))
               1)))]
       [(Err diag)
@@ -4305,12 +4325,11 @@
   [invocation : (& SelfhostLintInvocation)]) : i64
   (let
     [source : String
-      (match (selfhost-lint-read-source (& input-path))
+      (match (selfhost-lint-read-source input-path)
         [(Ok contents) contents]
         [(Err diag)
           (return (selfhost-lint-report-source-error (& (deref diag))))])]
-    [files
-      (baseline.file-storage invocation.baseline (& input-path) (& source))]
+    [files (baseline.file-storage invocation.baseline input-path (& source))]
     [file
       (if (= invocation.baseline 0)
         0
@@ -4348,14 +4367,14 @@
             (let
               [ordinary-count : i64
                 (selfhost-lint-report-result
-                  (& input-path)
+                  input-path
                   (& indexed)
                   (& result)
                   true
                   invocation)]
               [dead : lint_result.LintResult
                 (selfhost-lint-package-dead-print-for-source
-                  (& input-path)
+                  input-path
                   (& indexed)
                   dead-decls
                   invocation
@@ -4372,7 +4391,7 @@
             (begin
               (cdiag.compiler-diagnostic-report-tool-error
                 (LintAnalysis)
-                (& input-path)
+                input-path
                 (str_cat.str-cat-scoped selfhost-lint-typed-error "\n"))
               1)))]
       [(Err diag)
@@ -4389,9 +4408,9 @@
   [print-headers : bool]
   [status : i64]
   [invocation : (& SelfhostLintInvocation)]) : i64
-  (for [index (iterator.range 0 (lint_svec.len (& input-paths)))]
+  (for [index (iterator.range 0 (lint_svec.len input-paths))]
     (let
-      [input-path : String (lint_svec.get (& input-paths) index "")]
+      [input-path : String (lint_svec.get input-paths index "")]
       [file-status : i64
         (begin
           (if print-headers
@@ -4440,9 +4459,9 @@
   [print-headers : bool]
   [status : i64]
   [invocation : (& SelfhostLintInvocation)]) : i64
-  (for [index (iterator.range 0 (lint_svec.len (& input-paths)))]
+  (for [index (iterator.range 0 (lint_svec.len input-paths))]
     (let
-      [input-path : String (lint_svec.get (& input-paths) index "")]
+      [input-path : String (lint_svec.get input-paths index "")]
       [file-status : i64
         (begin
           (if print-headers

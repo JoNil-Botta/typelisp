@@ -1,11 +1,17 @@
 shared	linux
+call	function:stdlib.text_buf_family/text-buf-family-count-overrun	extern:stdlib.text_buf_family/text-buf-family-abort
+call	function:stdlib.text_buf_family/text-buf-family-length-mismatch	extern:stdlib.text_buf_family/text-buf-family-abort
 call	macro:stdlib.text_buf_family/text-buf-owned-store-write!	function:stdlib.comptime/expr-let-scope
-decl	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	extern	stdlib/text_buf_family.tl	13	3	unsafe	-	-	-
-decl	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	function	stdlib/text_buf_family.tl	20	1	ordinary	-	-	-
-decl	function:stdlib.text_buf_family/text-buf-family-string-stride	function	stdlib/text_buf_family.tl	32	1	ordinary	-	-	-
-decl	macro:stdlib.text_buf_family/owned	macro	stdlib/text_buf_family.tl	111	1	ordinary	-	-	-
-decl	macro:stdlib.text_buf_family/text-buf-owned-store-commit!	macro	stdlib/text_buf_family.tl	70	1	ordinary	-	-	-
-decl	macro:stdlib.text_buf_family/text-buf-owned-store-write!	macro	stdlib/text_buf_family.tl	41	1	ordinary	-	-	-
+decl	extern:stdlib.text_buf_family/text-buf-family-abort	extern	stdlib/text_buf_family.tl	40	1	ordinary	-	-	-
+decl	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	extern	stdlib/text_buf_family.tl	14	3	unsafe	-	-	-
+decl	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	function	stdlib/text_buf_family.tl	23	3	unsafe	-	-	-
+decl	function:stdlib.text_buf_family/text-buf-family-count-overrun	function	stdlib/text_buf_family.tl	44	1	ordinary	-	-	-
+decl	function:stdlib.text_buf_family/text-buf-family-length-mismatch	function	stdlib/text_buf_family.tl	50	1	ordinary	-	-	-
+decl	function:stdlib.text_buf_family/text-buf-family-string-stride	function	stdlib/text_buf_family.tl	35	1	ordinary	-	-	-
+decl	macro:stdlib.text_buf_family/owned	macro	stdlib/text_buf_family.tl	124	1	ordinary	-	-	-
+decl	macro:stdlib.text_buf_family/text-buf-owned-store-commit!	macro	stdlib/text_buf_family.tl	89	1	ordinary	-	-	-
+decl	macro:stdlib.text_buf_family/text-buf-owned-store-write!	macro	stdlib/text_buf_family.tl	60	1	ordinary	-	-	-
+extern-link	extern:stdlib.text_buf_family/text-buf-family-abort	tl_abort_string
 extern-link	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	tl_memcpy
 operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:=
 operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:if
@@ -27,21 +33,31 @@ reaches-operation	function:stdlib.text_buf_family/text-buf-family-string-stride	
 reaches-operation	macro:stdlib.text_buf_family/owned	surface:quasiquote
 reaches-operation	macro:stdlib.text_buf_family/text-buf-owned-store-commit!	surface:quasiquote
 reaches-operation	macro:stdlib.text_buf_family/text-buf-owned-store-write!	surface:quasiquote
+scc	extern:stdlib.text_buf_family/text-buf-family-abort	extern:stdlib.text_buf_family/text-buf-family-abort
 scc	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!
 scc	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	function:stdlib.text_buf_family/text-buf-family-arena-owner-root
+scc	function:stdlib.text_buf_family/text-buf-family-count-overrun	function:stdlib.text_buf_family/text-buf-family-count-overrun
+scc	function:stdlib.text_buf_family/text-buf-family-length-mismatch	function:stdlib.text_buf_family/text-buf-family-length-mismatch
 scc	function:stdlib.text_buf_family/text-buf-family-string-stride	function:stdlib.text_buf_family/text-buf-family-string-stride
 scc	macro:stdlib.text_buf_family/owned	macro:stdlib.text_buf_family/owned
 scc	macro:stdlib.text_buf_family/text-buf-owned-store-commit!	macro:stdlib.text_buf_family/text-buf-owned-store-commit!
 scc	macro:stdlib.text_buf_family/text-buf-owned-store-write!	macro:stdlib.text_buf_family/text-buf-owned-store-write!
 unsafe-declaration-path	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	present
+unsafe-declaration-path	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	present
 shared	windows
+call	function:stdlib.text_buf_family/text-buf-family-count-overrun	extern:stdlib.text_buf_family/text-buf-family-abort
+call	function:stdlib.text_buf_family/text-buf-family-length-mismatch	extern:stdlib.text_buf_family/text-buf-family-abort
 call	macro:stdlib.text_buf_family/text-buf-owned-store-write!	function:stdlib.comptime/expr-let-scope
-decl	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	extern	stdlib/text_buf_family.tl	13	3	unsafe	-	-	-
-decl	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	function	stdlib/text_buf_family.tl	20	1	ordinary	-	-	-
-decl	function:stdlib.text_buf_family/text-buf-family-string-stride	function	stdlib/text_buf_family.tl	32	1	ordinary	-	-	-
-decl	macro:stdlib.text_buf_family/owned	macro	stdlib/text_buf_family.tl	111	1	ordinary	-	-	-
-decl	macro:stdlib.text_buf_family/text-buf-owned-store-commit!	macro	stdlib/text_buf_family.tl	70	1	ordinary	-	-	-
-decl	macro:stdlib.text_buf_family/text-buf-owned-store-write!	macro	stdlib/text_buf_family.tl	41	1	ordinary	-	-	-
+decl	extern:stdlib.text_buf_family/text-buf-family-abort	extern	stdlib/text_buf_family.tl	40	1	ordinary	-	-	-
+decl	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	extern	stdlib/text_buf_family.tl	14	3	unsafe	-	-	-
+decl	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	function	stdlib/text_buf_family.tl	23	3	unsafe	-	-	-
+decl	function:stdlib.text_buf_family/text-buf-family-count-overrun	function	stdlib/text_buf_family.tl	44	1	ordinary	-	-	-
+decl	function:stdlib.text_buf_family/text-buf-family-length-mismatch	function	stdlib/text_buf_family.tl	50	1	ordinary	-	-	-
+decl	function:stdlib.text_buf_family/text-buf-family-string-stride	function	stdlib/text_buf_family.tl	35	1	ordinary	-	-	-
+decl	macro:stdlib.text_buf_family/owned	macro	stdlib/text_buf_family.tl	124	1	ordinary	-	-	-
+decl	macro:stdlib.text_buf_family/text-buf-owned-store-commit!	macro	stdlib/text_buf_family.tl	89	1	ordinary	-	-	-
+decl	macro:stdlib.text_buf_family/text-buf-owned-store-write!	macro	stdlib/text_buf_family.tl	60	1	ordinary	-	-	-
+extern-link	extern:stdlib.text_buf_family/text-buf-family-abort	tl_abort_string
 extern-link	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	tl_memcpy
 operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:=
 operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:if
@@ -63,10 +79,14 @@ reaches-operation	function:stdlib.text_buf_family/text-buf-family-string-stride	
 reaches-operation	macro:stdlib.text_buf_family/owned	surface:quasiquote
 reaches-operation	macro:stdlib.text_buf_family/text-buf-owned-store-commit!	surface:quasiquote
 reaches-operation	macro:stdlib.text_buf_family/text-buf-owned-store-write!	surface:quasiquote
+scc	extern:stdlib.text_buf_family/text-buf-family-abort	extern:stdlib.text_buf_family/text-buf-family-abort
 scc	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!
 scc	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	function:stdlib.text_buf_family/text-buf-family-arena-owner-root
+scc	function:stdlib.text_buf_family/text-buf-family-count-overrun	function:stdlib.text_buf_family/text-buf-family-count-overrun
+scc	function:stdlib.text_buf_family/text-buf-family-length-mismatch	function:stdlib.text_buf_family/text-buf-family-length-mismatch
 scc	function:stdlib.text_buf_family/text-buf-family-string-stride	function:stdlib.text_buf_family/text-buf-family-string-stride
 scc	macro:stdlib.text_buf_family/owned	macro:stdlib.text_buf_family/owned
 scc	macro:stdlib.text_buf_family/text-buf-owned-store-commit!	macro:stdlib.text_buf_family/text-buf-owned-store-commit!
 scc	macro:stdlib.text_buf_family/text-buf-owned-store-write!	macro:stdlib.text_buf_family/text-buf-owned-store-write!
 unsafe-declaration-path	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	present
+unsafe-declaration-path	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	present

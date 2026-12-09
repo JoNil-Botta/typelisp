@@ -527,17 +527,11 @@
                             (if (= i inputs.len)
                               found
                               (StorageRange.Unknown))))]
-                      [(ir.CompilerIrInstr.Select boxed)
-                        (let
-                          [left
-                            (ir.compiler-ir-box-field-shared-view boxed on-true)]
-                          [right
-                            (ir.compiler-ir-box-field-shared-view
-                              boxed
-                              on-false)]
-                          (range-join
-                            (range-with-globals facts globals left budget)
-                            (range-with-globals facts globals right budget)))]
+                      [(ir.CompilerIrInstr.Select
+                          (box (fields on-true on-false)))
+                        (range-join
+                          (range-with-globals facts globals on-true budget)
+                          (range-with-globals facts globals on-false budget))]
                       [_ (StorageRange.Unknown)])]))))]
         ;; When program globals are in scope, a `GlobalAddr` proves storage
         ;; only if it names an `Inline` global cell whose size and alignment
@@ -567,8 +561,6 @@
   [result : ast.AstType]
   [declaration : (Box ir.CompilerIrReturnStorageAbi)]) : ReturnStorageProof
   (let
-    [args : ir.CompilerIrCallArgs
-      (owned_view.compiler-owned-reference-shared-view args)]
     [abi : ir.CompilerIrReturnStorageAbi
       (ir.compiler-ir-box-shared-view declaration)]
     (match args

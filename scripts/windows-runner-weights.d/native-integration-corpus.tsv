@@ -1,0 +1,15 @@
+# Windows integration runner start weights (case<TAB>ms). Weights change only the order cases START in (heaviest first); every queued case still runs and is asserted, and unlisted cases weigh 0 and start in descending executable-size order. Refresh from the `run` rows of a green run's ci-timing-Windows artifact (`gh run download <run> -n ci-timing-Windows`); list a manifest base name so its _optN rows inherit the weight. A name that is not a manifest case fails verify-integration.sh.
+git_checkout_materialize_races	117000
+git_checkout_unicode_key	101000
+compiler_ownership_normalize_smoke	29000
+compiler_codegen_smoke_suite	28000
+compiler_frontend_smoke_suite	26000
+compiler_typecheck_smoke	17000
+test_cli_entry_memory	15000
+test_cli_entry_state	15000
+compiler_lower_smoke	9000
+net_windows_resolver	8500
+lsp_frame_smoke	6500
+windows_tcp_loopback	6300
+lint_driver_smoke	5800
+c212_ssh_client_api	5500

@@ -476,6 +476,10 @@
       "unsupported-executable")
     "a missing executable is rejected"))
 
+;; Append the live handle count after one check to the diagnostic trail.
+(define (mark [trail : String] [label : (& str)]) : String
+  (str_cat.str-cat trail " " label "=" (string.int->string (handle-count))))
+
 (define (run-checks) : i64
   (let
     [exe : String (self-path)]
@@ -490,10 +494,14 @@
     (check-budget (& exe))
     (let
       [handles : i64 (handle-count)]
+      [trail : String
+        (str_cat.str-cat "baseline=" (string.int->string handles))]
       (let
         [session : probe.ProbeSession (open (& exe) (probe.default-limits))]
         (check-echo (&mut session) (& exe))
+        (set! trail (mark trail "echo"))
         (check-binary-and-status (&mut session))
+        (set! trail (mark trail "binary-status"))
         (match (probe.finish (& session))
           [(OkProbeProvenance provenance)
             (test.assert-true (= provenance.probes 3) "provenance probe count")
@@ -505,18 +513,28 @@
               "sha256")]
           [(ErrProbeProvenance failure)
             (io.panic (& (probe.failure-message (& failure))))]))
+      (set! trail (mark trail "session"))
       (check-timeout (& exe))
+      (set! trail (mark trail "timeout"))
       (check-flood (& exe) "flood-stdout")
+      (set! trail (mark trail "flood-stdout"))
       (check-flood (& exe) "flood-stderr")
+      (set! trail (mark trail "flood-stderr"))
       (check-exact-cap (& exe))
+      (set! trail (mark trail "exact-cap"))
       (check-budget (& exe))
+      (set! trail (mark trail "budget"))
       (check-mutation-before-spawn)
+      (set! trail (mark trail "mutation"))
       (check-replacement-before-spawn)
+      (set! trail (mark trail "replacement"))
       (check-replacement-in-flight)
+      (set! trail (mark trail "in-flight"))
       (check-admission)
+      (set! trail (mark trail "admission"))
       (test.assert-true
         (= (handle-count) handles)
-        "every probe handle is released"))
+        (str_cat.str-cat "every probe handle is released: " trail)))
     (fs.remove-dir-status (& scratch))
     42))
 

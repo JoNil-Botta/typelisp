@@ -1654,7 +1654,7 @@
   (events.report-error
     (cdiag.compiler-diagnostic-tool-message
       (ToolUsage)
-      "doc: expected input and output paths"))
+      "doc: expected input and output paths\n"))
   1)
 
 (define (doc-invalid-load-args)
@@ -1662,7 +1662,7 @@
   (events.report-error
     (cdiag.compiler-diagnostic-tool-message
       (ToolUsage)
-      "doc: expected --load input and output paths"))
+      "doc: expected --load input and output paths\n"))
   1)
 
 (define (doc-invalid-html-args)
@@ -1670,7 +1670,7 @@
   (events.report-error
     (cdiag.compiler-diagnostic-tool-message
       (ToolUsage)
-      "doc: expected --html input and output paths"))
+      "doc: expected --html input and output paths\n"))
   1)
 
 (define (doc-run-explicit-default
@@ -1785,11 +1785,15 @@
           (doc-test-package manifest-path has-manifest options)])]
     [(Err message)
       (events.report-error
-        (cdiag.compiler-diagnostic-tool-message (ToolUsage) message))
+        (cdiag.compiler-diagnostic-tool-message
+          (ToolUsage)
+          (str_cat.str-cat message "\n")))
       1]
     [(ReadError message)
       (events.report-error
-        (cdiag.compiler-diagnostic-tool-message (ToolRead) message))
+        (cdiag.compiler-diagnostic-tool-message
+          (ToolRead)
+          (str_cat.str-cat message "\n")))
       1]))
 
 (define (doc-main-html [base : i64] [count : i64])
@@ -1822,7 +1826,9 @@
       (if args.failed
         (begin
           (events.report-error
-            (cdiag.compiler-diagnostic-tool-message (ToolUsage) args.error))
+            (cdiag.compiler-diagnostic-tool-message
+              (ToolUsage)
+              (str_cat.str-cat args.error "\n")))
           1)
         (let
           [resolved : compiler_load.ResolvedCompilerConfig
@@ -1858,7 +1864,9 @@
               no-deps?))])]
     [(Err message)
       (events.report-error
-        (cdiag.compiler-diagnostic-tool-message (ToolUsage) message))
+        (cdiag.compiler-diagnostic-tool-message
+          (ToolUsage)
+          (str_cat.str-cat message "\n")))
       1]))
 
 (define (doc-main-dispatch [kind : i64] [base : i64] [count : i64])

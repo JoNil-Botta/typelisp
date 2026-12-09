@@ -655,6 +655,10 @@
   9)
 (define slot-runpath : i64
   10)
+(define slot-symtab : i64
+  11)
+(define slot-syment : i64
+  12)
 
 (define (slot-of [tag : i64]) : i64
   (cond
@@ -669,10 +673,13 @@
     [(= tag 30) slot-flags]
     [(= tag 1879048187) slot-flags-1]
     [(= tag 29) slot-runpath]
+    [(= tag 6) slot-symtab]
+    [(= tag 11) slot-syment]
     [else -1]))
 
 ;; Bytes written by a supported x86-64 dynamic relocation type; 0 for
-;; R_X86_64_NONE, -1 when unsupported.
+;; R_X86_64_NONE, -1 when unsupported. R_X86_64_COPY is sized by its symbol
+;; (`check-copy!`).
 (define (relocation-width [kind : i64]) : i64
   (cond
     [(= kind 0) 0]
@@ -695,7 +702,44 @@
   ;; 1: every JUMP_SLOT inside [lo, hi) (NOW); 2: every JUMP_SLOT outside
   ;; it, since lazy binding writes slots after RELRO is protected; 0: none.
   (slots i64)
-  (budget i64))
+  (budget i64)
+  ;; DT_SYMTAB's address (-1 when absent), DT_SYMENT, and the largest
+  ;; R_X86_64_COPY size accepted.
+  (symtab i64)
+  (syment i64)
+  (copy-limit i64)
+  ;; R_X86_64_COPY is an executable-only relocation: false for Shared.
+  (copy-allowed bool))
+
+;; R_X86_64_COPY writes its .dynsym symbol's st_size bytes. The symbol must
+;; exist with a bounded nonzero size, and the copy must land in writable,
+;; non-executable load memory outside the RELRO interval [lo, hi).
+(define (check-copy!
+  [image : (& (__tl_dyn-array u8))]
+  [segs : (& (__tl_dyn-array Segment))]
+  [scope : (& RelocationScope)]
+  [k : i64]
+  [row : i64]
+  [out : (&mut Report)]) : unit
+  (let
+    [target : i64 (le.read-u64 image row)]
+    [symbol : i64 (bit-and (shr (le.read-u64 image (+ row 8)) 32) 4294967295)]
+    [at : i64
+      (if (and (>= scope.symtab 0) (= scope.syment 24) (> symbol 0))
+        (file-offset segs (+ scope.symtab (* symbol 24)) 24)
+        -1)]
+    (when (< at 0) (fail! out (RelocTableMalformed) k symbol) (return unit))
+    (let
+      [size : i64 (le.read-u64 image (+ at 16))]
+      (cond
+        [(or (<= size 0) (> size scope.copy-limit))
+          (fail! out (RelocTableMalformed) k size)]
+        [(not (writable-target? segs target size))
+          (fail! out (RelocTargetNotWritable) k target)]
+        [(and (< target scope.hi) (> (+ target size) scope.lo))
+          (fail! out (RelocTargetNotWritable) k target)]
+        [else unit])))
+  unit)
 
 (define (check-relocations!
   [image : (& (__tl_dyn-array u8))]
@@ -723,6 +767,9 @@
         [kind : i64 (bit-and (le.read-u64 image (+ row 8)) 4294967295)]
         [width : i64 (relocation-width kind)]
         (cond
+          [(and (= kind 5) (not scope.copy-allowed))
+            (fail! out (RelocTableMalformed) k kind)]
+          [(= kind 5) (check-copy! image segs scope k row out)]
           [(< width 0) (fail! out (RelocTableMalformed) k kind)]
           [(= width 0) unit]
           [(not (writable-target? segs target width))
@@ -780,7 +827,7 @@
         (return unit))
       (let
         [rows : i64 (/ s.filesz 16)]
-        [values : (Array i64 11) (make-array i64 11)]
+        [values : (Array i64 13) (make-array i64 13)]
         [seen : i64 0]
         [needed : (__tl_dyn-array i64) (__tl_make-array i64 rows)]
         [needed-count : i64 0]
@@ -912,7 +959,15 @@
                   [(and (not now) (< (tuple-ref relro 0) (tuple-ref relro 1)))
                     2]
                   [else 0])
-                limits.relocations)]
+                limits.relocations
+                (if (bit? seen slot-symtab)
+                  (array-ref values slot-symtab)
+                  -1)
+                (array-ref values slot-syment)
+                limits.image
+                (match policy.kind
+                  [(Shared) false]
+                  [_ true]))]
             (when
               (or
                 (bit? seen slot-rela)

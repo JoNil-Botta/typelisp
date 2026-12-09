@@ -51,6 +51,7 @@
 
 ;: Result type for directory-listing APIs.
 (defenum ResultIoStringVector
+  (:must-use)
   (OkIoStringVector FsStringVector)
   (ErrIoStringVector io.IoError))
 
@@ -482,6 +483,7 @@
 ;: Stable, portable outcomes from the narrow native-create boundary. NTSTATUS
 ;: values are classified once inside this module and never enter diagnostics.
 (defenum FsWindowsNtCreateResult
+  (:must-use)
   (OkWindowsNtCreate i64)
   (WindowsNtCreateAlreadyExists)
   (WindowsNtCreateReparsePoint)
@@ -1696,6 +1698,7 @@
 
 ;: Private result tuple for a filesystem metadata probe.
 (defstruct FsFileMetadataProbe
+  (:must-use)
   (status i64)
   (kind i64)
   (size i64)
@@ -2031,6 +2034,7 @@
 
 ;: Filesystem identity on success or the host error for the requested path.
 (defenum ResultFsFileIdentity
+  (:must-use)
   (OkFsFileIdentity FsFileIdentity)
   (ErrFsFileIdentity io.IoError))
 
@@ -2271,16 +2275,19 @@
 
 ;: Result of acquiring an advisory file lock.
 (defenum ResultFsFileLock
+  (:must-use)
   (OkFsFileLock FsFileLock)
   (ErrFsFileLock io.IoError))
 
 ;: Result type for file-kind probes.
 (defenum ResultFsFileKind
+  (:must-use)
   (OkFsFileKind FsFileKind)
   (ErrFsFileKind io.IoError))
 
 ;: Result type for filesystem metadata probes.
 (defenum ResultFsMetadata
+  (:must-use)
   (OkFsMetadata FsMetadata)
   (ErrFsMetadata io.IoError))
 
@@ -2863,6 +2870,7 @@
 
 ;: Result of a non-blocking exclusive lock attempt.
 (defenum ResultFsFileTryLock
+  (:must-use)
   (LockedFsFileTryLock FsFileLock)
   (BusyFsFileTryLock)
   (ErrFsFileTryLock io.IoError))

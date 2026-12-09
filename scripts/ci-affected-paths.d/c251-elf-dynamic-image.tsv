@@ -1,0 +1,9 @@
+path	required	advisory	reason
+src/linker_elf_dynamic_image*.tl	stage2-elf-dynamic-image-oracle	-	The dynamic image writer and its inline tests.
+src/linker_elf_dynamic_bind.tl	stage2-elf-dynamic-image-oracle	-	The binding plan the dynamic image writer emits.
+src/linker_elf_dynamic_loader.tl	stage2-elf-dynamic-image-oracle	-	The loader plan the dynamic image writer emits.
+src/linker_elf_dynamic.tl	stage2-elf-dynamic-image-oracle	-	Encodes the dynamic image's .dynamic, .dynsym, .dynstr and .gnu.hash.
+src/linker_elf_dso_select.tl	stage2-elf-dynamic-image-oracle	-	DSO selection feeds DT_NEEDED and version requirements of the dynamic image.
+src/linker_elf_version_codec.tl	stage2-elf-dynamic-image-oracle	-	Encodes the dynamic image's .gnu.version tables.
+tools/elf-static-oracle/dynamic*	stage2-elf-dynamic-image-oracle	-	The oracle driver and C fixtures of the dynamic image oracle.
+scripts/verify-elf-dynamic-image.sh	stage2-elf-dynamic-image-oracle	-	The dynamic image load-and-run oracle script.

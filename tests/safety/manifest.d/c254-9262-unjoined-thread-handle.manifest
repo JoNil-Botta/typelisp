@@ -20,6 +20,7 @@ c254_9262_loop_break_early_exit_reject|check-fail|tests/safety/c254_9262_loop_br
 c254_9262_rewind_unjoined_reject|check-fail|tests/safety/c254_9262_rewind_unjoined_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
 c254_9262_invalidate_unjoined_reject|check-fail|tests/safety/c254_9262_invalidate_unjoined_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
 c254_9262_with_escape_unjoined_reject|check-fail|tests/safety/c254_9262_with_escape_unjoined_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_with_escape_phase_reject|check-fail|tests/safety/c254_9262_with_escape_phase_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
 c254_9262_with_escape_early_return_unjoined_reject|check-fail|tests/safety/c254_9262_with_escape_early_return_unjoined_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
 c254_9262_closure_capture_unjoined_reject|check-fail|tests/safety/c254_9262_closure_capture_unjoined_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
 c254_9262_match_shadow_join_reject|check-fail|tests/safety/c254_9262_match_shadow_join_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it

@@ -12145,27 +12145,38 @@
                 "typecheck: with-escape arena must be Arena")
               next)))
         (let
+          [escape-targets : TcNameIdList
+            (if (>= scratch-id 0)
+              (tc-in-arena-target-regions
+                ctx
+                env
+                (tc-context-expr-get ctx scratch-id)
+                (& scratch-ty))
+              Nil)]
           [atomic-escape-targets : TcNameIdList
             (if (and
               (>= scratch-id 0)
               (tc-env-has-marker-id? env (tc-atomic-arena-owner-marker-id)))
               (let
-                [raw-targets : TcNameIdList
-                  (tc-in-arena-target-regions
-                    ctx
-                    env
-                    (tc-context-expr-get ctx scratch-id)
-                    (& scratch-ty))]
-                [cursor : TcNameIdList raw-targets]
+                [cursor : TcNameIdList
+                  (tc-clone-name-id-list (& escape-targets))]
                 [atomic-out : TcNameIdList Nil]
                 (while (not (tc-name-id-list-empty? cursor))
                   (let
-                    [target-id : i64 (tc-name-id-list-head cursor)]
+                    [owner-id : i64
+                      (tc-arena-region-owner-id
+                        env
+                        (tc-name-id-list-head cursor))]
                     (when
-                      (tc-atomic-arena-owner-active-id? env target-id)
+                      (and
+                        (tc-atomic-arena-owner-any-active-id? env owner-id)
+                        (not
+                          (tc-name-id-list-contains
+                            (tc-clone-name-id-list (& atomic-out))
+                            owner-id)))
                       (set!
                         atomic-out
-                        (tc-name-id-list-add atomic-out target-id))))
+                        (tc-name-id-list-add atomic-out owner-id))))
                   (set! cursor (tc-name-id-list-rest cursor)))
                 atomic-out)
               Nil)]
@@ -12173,14 +12184,6 @@
             [source : ownership.OwnershipSource
               (tc-ownership-source-copy (& source))]
             [sink : (TcSelectedSink store lease intern bind) next]
-            [escape-targets : TcNameIdList
-              (if (>= scratch-id 0)
-                (tc-in-arena-target-regions
-                  ctx
-                  env
-                  (tc-context-expr-get ctx scratch-id)
-                  (& scratch-ty))
-                Nil)]
             (tc-infer-selected-with-region-body
               ctx
               env
@@ -76784,7 +76787,7 @@
           (tc-err-env
             (ResourceOwnership)
             "typecheck: cleanup-required resource already has a cleanup owner")))]
-    ;; Arena ends validate the branded operand at the scope exit.
+    ;; Arena ends validate the branded operand at binding time and at scope exit.
     (when
       (= end-kind (tc-arena-safe-call-kind-none))
       (let

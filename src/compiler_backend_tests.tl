@@ -26473,8 +26473,9 @@ entry:
               [loop (compiler-backend-asm-function-body asm "_tl_loop")]
               (and
                 (asm-has? join "movq $1," "movq $3,")
-                ;; One address formation and the final integer addition.
-                (= (backend.compiler-backend-string-count join "    leaq ") 2)
+                ;; One address formation and a 2-addr final integer addition.
+                (= (backend.compiler-backend-string-count join "    leaq ") 1)
+                (asm-has? join "    addq ")
                 (asm-has? loop "movq $41," "movq $1,")
                 ;; The entry and backedge each materialize their own address.
                 (= (backend.compiler-backend-string-count loop "    leaq ") 2)))]

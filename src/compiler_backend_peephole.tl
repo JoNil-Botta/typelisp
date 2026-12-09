@@ -7454,6 +7454,33 @@
 ;; pre-split for these mnemonics -- only the move/zext rules consume the split --
 ;; so both operands are located here, and the `%` test keeps the destination a
 ;; register rather than a memory location.
+(define (redundant-sext-pair?
+  [p : (& p be_state.CompilerBackendPeepholeLine)]
+  [n : (& n be_state.CompilerBackendPeepholeLine)]) : bool
+  (let
+    [pm (compiler-backend-peephole-desc-mnemonic-start p)]
+    [nm (compiler-backend-peephole-desc-mnemonic-start n)]
+    [r (compiler-backend-peephole-desc-last-reg p)]
+    [ne (compiler-backend-peephole-desc-end n)]
+    (and
+      (>= r 0)
+      (= (compiler-backend-peephole-desc-last-reg n) r)
+      (= (compiler-backend-peephole-desc-mnemonic-len p) 6)
+      (= (compiler-backend-peephole-desc-mnemonic-len n) 6)
+      (asm-eq? p.data pm (+ pm 6) "movslq")
+      (asm-eq? n.data nm (+ nm 6) "movslq")
+      (let
+        [nc
+          (compiler-backend-peephole-find-comma-space-range n.data (+ nm 7) ne)]
+        (and
+          (> nc (+ nm 7))
+          (=
+            (compiler-backend-peephole-reg32-token-index-range
+              n.data
+              (+ nm 7)
+              nc)
+            r))))))
+
 (define (compiler-backend-peephole-dead-test-after-and-desc?
   [pending : (& pending be_state.CompilerBackendPeepholeLine)]
   [next : (& next be_state.CompilerBackendPeepholeLine)]) : bool
@@ -7653,7 +7680,9 @@
       (compiler-backend-peephole-redundant-zext-pair-desc? pending next))
     (and
       (has-bits? pending.flags compiler-backend-peephole-desc-flag-single-dest)
-      (compiler-backend-peephole-dead-test-after-and-desc? pending next)))
+      (or
+        (compiler-backend-peephole-dead-test-after-and-desc? pending next)
+        (redundant-sext-pair? pending next))))
     2
     (if (and
       (>= walk.flags-reg 0)
@@ -15109,14 +15138,23 @@
                               (= reg 0)
                               (asm-prefix? data (+ me 1) rend "_tl_"))
                             (set! walking false)]
-                          ;; Under bottom-up IPRA, a direct `_tl_` callee that
-                          ;; leaves %r11 untouched preserves it across the call,
-                          ;; so treat the call as transparent rather than a kill
-                          ;; and keep walking to catch post-call reads (%r11 is
-                          ;; never a `_tl_` argument register).
                           [(and
                               opt2-ext?
-                              (= reg 9)
+                              (or (= reg 8) (= reg 9))
+                              (asm-prefix? data (+ me 1) rend "tl_"))
+                            (set! walking false)]
+                          [(and
+                              opt2-ext?
+                              (or
+                                (= reg 9)
+                                (and
+                                  (= reg 8)
+                                  (not
+                                    (compiler-backend-peephole-range-contains-substr?
+                                      data
+                                      (+ me 1)
+                                      rend
+                                      "spmd"))))
                               (asm-prefix? data (+ me 1) rend "_tl_"))
                             (+= pc 1)]
                           [(compiler-backend-peephole-rmw-callee-saved-reg? reg)
@@ -16118,6 +16156,68 @@
           span.end)
         reg))))
 
+(define (dead-cmpq-zero-after-rmw?
+  [v : (& v be_state.CompilerBackendPeepholeLineVec)]
+  [body-lo : i64]
+  [i : i64]
+  [hi : i64]) : bool
+  (let
+    [sp (record-span (& (array-ref v.lines i)))]
+    [pi (compiler-backend-compact-step-live v i body-lo -1)]
+    (when
+      (or (< pi 0) (not (asm-byte-is? sp.data (- sp.end 1) 41)))
+      (return false))
+    (let
+      [p (record-span (& (array-ref v.lines pi)))]
+      [log?
+        (or
+          (span-prefix? p "    andq ")
+          (span-prefix? p "    orq ")
+          (span-prefix? p "    xorq "))]
+      [pc
+        (if (or log? (span-prefix? p "    addq ") (span-prefix? p "    subq "))
+          (compiler-backend-peephole-find-comma-space-range
+            p.data
+            (+ p.start 8)
+            p.end)
+          -1)]
+      (and
+        (> pc (+ p.start 8))
+        (< (+ pc 2) p.end)
+        (be_operand.compiler-backend-peephole-ranges-eq?
+          p.data
+          (+ pc 2)
+          p.end
+          sp.data
+          (+ sp.start 13)
+          sp.end)
+        (or log? (zero-test-branch? v i hi))))))
+
+(define (movzbl-cross-dst-start [sp : AsmSpan] [r : i64]) : i64
+  (let
+    [ops (+ sp.start 11)]
+    [cc
+      (if (or (span-prefix? sp "    movzbl ") (span-prefix? sp "    movzbq "))
+        (compiler-backend-peephole-find-comma-space-range sp.data ops sp.end)
+        -1)]
+    (if (and
+      (> cc ops)
+      (< (+ cc 2) sp.end)
+      (asm-byte-is? sp.data ops 37)
+      (or
+        (asm-byte-is? sp.data (- cc 1) 108)
+        (asm-byte-is? sp.data (- cc 1) 98))
+      (= (compiler-backend-peephole-token-reg-index-range sp.data ops cc) r)
+      (let
+        [d
+          (compiler-backend-peephole-token-reg-index-range
+            sp.data
+            (+ cc 2)
+            sp.end)]
+        (and (>= d 0) (!= d r))))
+      (+ cc 2)
+      -1)))
+
 (define (fold-memory-load!
   [v : (&mut v be_state.CompilerBackendPeepholeLineVec)]
   [lo : i64]
@@ -16191,6 +16291,11 @@
                     (and (>= dr2 0) (!= dr2 dst-reg))
                     (set! m3-kind 1)
                     (set! m3-reg dr2)))))]
+          [(and byte-load? (>= (movzbl-cross-dst-start crec-span dst-reg) 0))
+            (set! m3-kind 7)
+            (set! m3-is crec-span.start)
+            (set! m3-ie (movzbl-cross-dst-start crec-span dst-reg))
+            (set! m3-reg crec-span.end)]
           [(and
               four-sp?
               (= w4 1953719668)
@@ -16347,6 +16452,14 @@
                 mem
                 ", "
                 (compiler-backend-compact-gp64-name m3-reg))]
+            [(= m3-kind 7)
+              (let
+                [s (& (array-ref v.lines ci).src)]
+                (str_cat.str-cat
+                  (string.substring s m3-is 11)
+                  mem
+                  ", "
+                  (string.substring s m3-ie (- m3-reg m3-ie))))]
             [else
               (str_cat.str-cat
                 "    cmpq "
@@ -16407,6 +16520,7 @@
   [lo : i64]
   [hi : i64]
   [body-lo : i64]
+  [extra : i64]
   [home : arena.Arena]) : unit
   (when (or (< body-lo 0) (>= (+ body-lo 1) hi)) (return unit))
   ;; One scratch buffer holds parsed LEA/MOV fields [0..5], base-mem scratch [6..11],
@@ -16657,6 +16771,10 @@
                               (set! dst-reg r)
                               (set! addr-start ops)
                               (set! addr-end comma)))))]
+                    [(and (= b4 99) (span-prefix? span "    cmpq $0, "))
+                      (when
+                        (dead-cmpq-zero-after-rmw? v body-lo i hi)
+                        (set! (array-ref v.live i) 0))]
                     [else unit])))))
           (cond
             [(and (or (= mode 1) (= mode 2)) (= src-reg dst-reg) (>= src-reg 0))
@@ -17078,9 +17196,9 @@
                                                 dst-reg))]
                                           (when
                                             (and
-                                              (<
+                                              (<=
                                                 (+ total-delta delta)
-                                                lea-bytes)
+                                                (+ lea-bytes extra))
                                               (or
                                                 (not is-leaq-c?)
                                                 (>=
@@ -20652,7 +20770,15 @@
                   (let
                     [body-lo : i64
                       (compiler-backend-compact-body-start v lo hi)]
-                    (compiler-backend-leaq-fold-function! v lo hi body-lo home)
+                    (compiler-backend-leaq-fold-function!
+                      v
+                      lo
+                      hi
+                      body-lo
+                      (if (or size? cold-fn?)
+                        0
+                        2)
+                      home)
                     (compiler-backend-zero-coalesce-function!
                       v
                       lo
@@ -23187,9 +23313,18 @@
                             (has-bits?
                               p-flags
                               compiler-backend-peephole-desc-flag-single-dest)
-                            (has-bits?
-                              c-flags
-                              compiler-backend-peephole-desc-flag-testq))
+                            (or
+                              (has-bits?
+                                c-flags
+                                compiler-backend-peephole-desc-flag-testq)
+                              (and
+                                (has-bits?
+                                  c-flags
+                                  compiler-backend-peephole-desc-flag-single-dest)
+                                (=
+                                  (compiler-backend-peephole-desc-mnemonic-len
+                                    c-line)
+                                  6))))
                           (and
                             (>= walk.flags-reg 0)
                             (has-bits?

@@ -6793,6 +6793,39 @@
       (string.int->string test-count)
       " test(s)\n")))
 
+(define (tltest-run-batch-run-path-ref
+  [source : String]
+  [target : (& str)]
+  [roots : (& cli_svec.Vec)]
+  [opt-level : i64]
+  [backend-mode : be_state.CompilerBackendMode]
+  [backend-target : be_state.CompilerBackendTarget]
+  [checking? : bool]
+  [invocation : (&mut TestInvocation)])
+  (:cold) : i64
+  ;; Keep every entry's loader pools, harness AST, lowered IR, backend scratch,
+  ;; and captured child output inside one destroyable arena. Only the scalar
+  ;; test count crosses the boundary.
+  (let
+    [entry : TlTestEntry (tltest-entry-new)]
+    [entry-result : i64
+      (in-arena
+        entry.owner
+        (match (tltest-run-file-source
+          source
+          target
+          roots
+          opt-level
+          backend-mode
+          backend-target
+          checking?
+          true
+          invocation)
+          [(Err status) (- 0 status)]
+          [(Failed count) (- 0 (+ tltest-failed-count-offset count))]
+          [(Ok count) count]))]
+    (tltest-entry-finish entry entry-result)))
+
 (define (tltest-run-batch-run-paths
   [paths : cli_svec.Vec]
   [target : String]
@@ -6813,27 +6846,16 @@
     (while (and (= fatal-status 0) (< cursor count))
       (let
         [source : String (cli_svec.get (& paths) cursor "")]
-        ;; Keep every entry's loader pools, harness AST, lowered IR, backend
-        ;; scratch, and captured child output inside one destroyable arena.
-        ;; Only the scalar test count crosses the boundary.
-        [entry : TlTestEntry (tltest-entry-new)]
-        [result : i64
-          (in-arena
-            entry.owner
-            (match (tltest-run-file-source
-              (string.copy (& source))
-              (& target)
-              (& roots)
-              opt-level
-              backend-mode
-              backend-target
-              checking?
-              true
-              invocation)
-              [(Err status) (- 0 status)]
-              [(Failed count) (- 0 (+ tltest-failed-count-offset count))]
-              [(Ok count) count]))]
-        [entry-result : i64 (tltest-entry-finish entry result)]
+        [entry-result : i64
+          (tltest-run-batch-run-path-ref
+            (string.copy (& source))
+            (& target)
+            (& roots)
+            opt-level
+            backend-mode
+            backend-target
+            checking?
+            invocation)]
         (if (<= entry-result (- 0 tltest-failed-count-offset))
           (begin
             (+= files 1)

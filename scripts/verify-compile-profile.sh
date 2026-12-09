@@ -1564,8 +1564,9 @@ awk 'BEGIN { for (i = 0; i < 60; i++) printf "(define (f%d [v : i64]) : i64\n  (
     > "$budget_dir/t60.tl"
 cp "$budget_dir/t60.tl" "$budget_dir/pkg/src/main.tl"
 printf '(package (name "budget") (version "0.1.0") (kind "bin") (entry "src/main.tl"))\n' > "$budget_dir/pkg/typelisp.pkg"
-printf '%s|%s\n' "$budget_dir/t60.tl" "$budget_dir/b1.s" "$budget_dir/t60.tl" "$budget_dir/b2.s" > "$budget_dir/compile-batch.txt"
-printf '%s\n' "$budget_dir/t60.tl" "$budget_dir/t60.tl" > "$budget_dir/test-batch.txt"
+budget_src="$(batch_path "$budget_dir/t60.tl")"
+printf '%s|%s\n' "$budget_src" "$(batch_path "$budget_dir/b1.s")" "$budget_src" "$(batch_path "$budget_dir/b2.s")" > "$budget_dir/compile-batch.txt"
+printf '%s\n' "$budget_src" "$budget_src" > "$budget_dir/test-batch.txt"
 {
     printf ';# Example.\n;#\n;# ```typelisp\n'
     awk 'BEGIN { for (i = 0; i < 60; i++) printf ";# (define (f%d [v : i64]) : i64 (+ v missing_%d))\n", i, i }'

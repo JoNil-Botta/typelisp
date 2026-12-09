@@ -114977,8 +114977,11 @@
 (define (opt-inline-shape-terminator) : i64
   9)
 
-(define (opt-inline-shape-other-base) : i64
+(define (opt-inline-shape-sret-param-def) : i64
   10)
+
+(define (opt-inline-shape-other-base) : i64
+  11)
 
 ;; The kinds an `other-instr:` refusal can name. Only instructions the
 ;; multiblock whitelist does not admit can reach this, so the arms are the
@@ -115029,6 +115032,7 @@
     [(= reason (opt-inline-shape-blocks)) "blocks"]
     [(= reason (opt-inline-shape-body-size)) "body-size"]
     [(= reason (opt-inline-shape-terminator)) "terminator"]
+    [(= reason (opt-inline-shape-sret-param-def)) "sret-param-def"]
     [else
       (str_cat.str-cat
         "other-instr:"
@@ -115378,6 +115382,16 @@
     [(Some var) (< var np)]
     [(None) false]))
 
+;; Caller-owned result-place invariant (#7144): a callee that redefines its
+;; hidden `sret` parameter slot cannot remap writes through that parameter
+;; directly to the caller's result storage.
+(define (opt-inline-sret-param-def-instr?
+  [sret-index : i64]
+  [instr : ir.CompilerIrInstr]) : bool
+  (match (opt-instr-def-var (& instr))
+    [(Some var) (= var sret-index)]
+    [(None) false]))
+
 (define (opt-inline-return-count-instr
   [count : i64]
   [instr : ir.CompilerIrInstr]) : i64
@@ -115519,7 +115533,7 @@
 ;; instruction scan -- so the code a refusal reports is the clause that would
 ;; have refused it before this function returned a reason at all.
 (define (opt-inline-multiblock-callee-shape-reason
-  [sret? : bool]
+  [sret-index : i64]
   [cparams : (& ir.CompilerIrParamSeq)]
   [ret : (& ast.AstType)]
   [cvars : i64]
@@ -115529,7 +115543,7 @@
     (cond
       [(opt-inline-params-have-private-memory? cparams)
         (opt-inline-shape-private-memory-param)]
-      [(not (opt-inline-multiblock-return-type-ok? sret? ret))
+      [(not (opt-inline-multiblock-return-type-ok? (>= sret-index 0) ret))
         (opt-inline-shape-return-type)]
       [(not (opt-inline-params-sequential? cparams 0))
         (opt-inline-shape-params-not-sequential)]
@@ -115552,20 +115566,36 @@
       [(not (opt-inline-structure-ok-reclaiming? cblocks))
         (opt-inline-shape-structure)]
       [else
-        (opt-blocks-fold
-          cblocks
-          (opt-inline-shape-ok)
-          opt-inline-multiblock-first-reason
-          np)])))
+        (let
+          [reason : i64
+            (opt-blocks-fold
+              cblocks
+              (opt-inline-shape-ok)
+              opt-inline-multiblock-first-reason
+              np)]
+          (if (and
+            (= reason (opt-inline-shape-ok))
+            (>= sret-index 0)
+            (opt-blocks-any?
+              cblocks
+              opt-inline-sret-param-def-instr?
+              sret-index))
+            (opt-inline-shape-sret-param-def)
+            reason))])))
 
 (define (opt-inline-multiblock-callee-body-ok?
-  [sret? : bool]
+  [sret-index : i64]
   [cparams : (& ir.CompilerIrParamSeq)]
   [ret : (& ast.AstType)]
   [cvars : i64]
   [cblocks : (& ir.CompilerIrBlockList)]) : bool
   (=
-    (opt-inline-multiblock-callee-shape-reason sret? cparams ret cvars cblocks)
+    (opt-inline-multiblock-callee-shape-reason
+      sret-index
+      cparams
+      ret
+      cvars
+      cblocks)
     (opt-inline-shape-ok)))
 
 ;; Per-callee memo for the multiblock admission verdict, keyed by dense index
@@ -115761,7 +115791,7 @@
             (array-length
               compiler-opt-owned-state.inline-state.multiblock-ok-memo)))
           (opt-inline-multiblock-callee-body-ok?
-            (>= (opt-exclusive-sret-index callee) 0)
+            (opt-exclusive-sret-index callee)
             (& cparams)
             (& ret)
             cvars
@@ -115776,7 +115806,7 @@
               (let
                 [reason : i64
                   (opt-inline-multiblock-callee-shape-reason
-                    (>= (opt-exclusive-sret-index callee) 0)
+                    (opt-exclusive-sret-index callee)
                     (& cparams)
                     (& ret)
                     cvars
@@ -116360,8 +116390,10 @@
         all?
         sret-index
         (__tl_make-array bool 0)
-        (if (or all? (>= sret-index 0))
-          np
+        (if (and (opt-inline-arity-ok? args np) (or all? (>= sret-index 0)))
+          (if (and (>= sret-index 0) (< sret-index np))
+            (- np 1)
+            np)
           0))
       (let
         [first : i64 0]
@@ -116390,15 +116422,74 @@
     (Staging (opt-inline-arg-staging params args blocks false -1))
     (Unstaged)))
 
+;; Caller-owned result-place invariant (#7144): never stage the hidden `sret`
+;; parameter into a local copy. Every use of `sret-index` remaps directly to
+;; the caller's result storage pointer, even when `staging.all?` stages every
+;; other parameter (e.g. because the callee mutates a non-sret parameter).
 (define (opt-inline-stage-arg?
   [staging : (& staging OptInlineArgStaging)]
   [index : i64]) : bool
-  (or
-    staging.all?
-    (and (>= staging.sret-index 0) (not (= staging.sret-index index)))
-    (and
-      (< index (array-length staging.globals))
-      (array-ref staging.globals index))))
+  (and
+    (or (< staging.sret-index 0) (!= staging.sret-index index))
+    (or
+      staging.all?
+      (>= staging.sret-index 0)
+      (and
+        (< index (array-length staging.globals))
+        (array-ref staging.globals index)))))
+
+(define (opt-inline-sret-arg-conflicts?
+  [sret-arg : (& ir.CompilerIrValue)]
+  [other : (& ir.CompilerIrValue)]) : bool
+  (match sret-arg
+    [(Var sv)
+      (match other
+        [(Var ov) (= sv ov)]
+        [_ false])]
+    [(GlobalAddr sg)
+      (match other
+        [(or (GlobalAddr og) (Global og)) (ir.compiler-ir-symbol-eq? sg og)]
+        [_ false])]
+    [_ false]))
+
+(define (opt-inline-sret-array-alias-hazard?
+  [arr : (& (__tl_dyn-array ir.CompilerIrValue))]
+  [sret-index : i64]) : bool
+  (let
+    [count : i64 (array-length arr)]
+    (when (>= sret-index count) (return true))
+    (for [index (iterator.range 0 count)]
+      (when
+        (and
+          (!= index sret-index)
+          (opt-inline-sret-arg-conflicts?
+            (& (array-ref arr sret-index))
+            (& (array-ref arr index))))
+        (return true)))
+    false))
+
+;; Caller-owned result-place alias guard (#7144): refuse inlining an `sret`
+;; call when the call site's `Sret` slot disagrees with the callee's hidden
+;; result slot or when another argument directly names the same storage var or
+;; global cell as the hidden result slot.
+(define (opt-inline-sret-arg-alias-hazard?
+  [args : (& ir.CompilerIrCallArgs)]
+  [sret-index : i64]) : bool
+  (when (< sret-index 0) (return false))
+  (match args
+    [(Nil) true]
+    [(One _) (!= sret-index 0)]
+    [(Two pair)
+      (if (>= sret-index 2)
+        true
+        (if (= sret-index 0)
+          (opt-inline-sret-arg-conflicts? (& pair.first) (& pair.second))
+          (opt-inline-sret-arg-conflicts? (& pair.second) (& pair.first))))]
+    [(Array arr) (opt-inline-sret-array-alias-hazard? arr sret-index)]
+    [(Sret arr call-sret-index)
+      (or
+        (!= call-sret-index sret-index)
+        (opt-inline-sret-array-alias-hazard? arr sret-index))]))
 
 (define (opt-inline-staged-arg
   [args : (& args ir.CompilerIrCallArgs)]
@@ -118183,17 +118274,19 @@
 ;; function; the clauses shared with the band below live in
 ;; opt-inline-single-site-absorb-ok?.
 ;; Safe argument staging for `-Os` sole-site absorption: keep param-mutating
-;; bodies and call-carrying sret bodies fail-closed (see the reproducer below),
-;; while permitting global-only staging and call-free sret bodies.
+;; bodies fail-closed while permitting global-only staging and `sret` bodies
+;; (the hidden `sret` parameter is never staged, and `sret-param-def` +
+;; `opt-inline-sret-arg-alias-hazard?` enforce the caller-owned result-place
+;; invariant #7144).
 ;; Size-mode sole-site absorption retires the standalone function body.
-;; Keep loops out of line: merging their frame into the caller can widen
-;; displacements and increase spills even when there is only one call site.
 ;; Charge body cost and frame growth even when the callee will disappear:
 ;; moving a large frame into the caller can widen its stack displacements.
+;; Small cyclic sole-call bodies are admitted under tight block/var/caller caps
+;; when their standalone body retires.
 (define (opt-inline-size-absorption-cost-ok?
   [body-cost : i64]
   [frame-growth : i64]) : bool
-  (<= (+ body-cost frame-growth) 96))
+  (<= (+ body-cost frame-growth) 160))
 
 (define (opt-inline-size-sole-call-absorb-ok?
   [absorb-class : i64]
@@ -118207,19 +118300,24 @@
   [body-cost : i64]) : bool
   (and
     (= absorb-class 1)
-    (<= body-cost 32)
-    (opt-inline-size-absorption-cost-ok? body-cost frame-growth)
-    (opt-inline-tiny-predicate-acyclic-reclaiming? blocks)
     (not staging.all?)
-    (or (< staging.sret-index 0) (opt-inline-blocks-call-free? blocks))
-    (let
-      [merged-blocks : i64 (+ caller-blocks (+ added-so-far added-blocks))]
-      (or
-        (and (<= merged-blocks 128) (<= merged-vars 192))
-        (and
-          (<= merged-blocks (opt-inline-heavy-gate-block-limit))
-          (<= merged-vars 224)
-          (opt-inline-sole-call-pressure-ok? blocks))))))
+    (opt-inline-size-absorption-cost-ok? body-cost frame-growth)
+    (or
+      (and
+        (<= body-cost 64)
+        (opt-inline-tiny-predicate-acyclic-reclaiming? blocks)
+        (let
+          [merged-blocks : i64 (+ caller-blocks (+ added-so-far added-blocks))]
+          (or
+            (and (<= merged-blocks 128) (<= merged-vars 192))
+            (and
+              (<= merged-blocks (opt-inline-heavy-gate-block-limit))
+              (<= merged-vars 224)
+              (opt-inline-sole-call-pressure-ok? blocks)))))
+      (and
+        (<= (+ caller-blocks added-so-far) 64)
+        (<= merged-vars 192)
+        (opt-inline-within-size-cap? blocks body-cost 48 8)))))
 
 ;; Non-loop cyclic sole-site absorption for `-O2`: when the caller itself has
 ;; no loops, is not a single-site callee (avoiding cascade loss of the caller's
@@ -118259,38 +118357,16 @@
     (opt-inline-caller-loop-free?)
     (opt-inline-bounds-cascade-ok? ctx.has-bounds?)))
 
-;; --- why the staged-argument clause above is FAIL-CLOSED, not a cost rule ---
-;;
-;; `stage-args?` is true when the callee writes its own parameter slots
-;; (opt-inline-param-mutating-blocks?) or returns through an sret pointer
-;; (opt-exclusive-sret-index). Both make the clone stage the arguments into
-;; fresh slots before the body runs. Every band above reaches that path only at
-;; shapes it has separately bounded; this tier, admitting at any size and any
-;; arity, is the first thing in the file that reaches it for a CALL-CARRYING
-;; body at a STRAIGHT-LINE site, and that combination produces WRONG CODE.
-;;
-;; The reproducer, recorded here because the defect is not in this file and
-;; outlives this tier. Build a compiler with this tier and no staged-argument
-;; clause, have it compile src/main.tl at --opt-level 2, assemble and link that
-;; assembly, and ask the result to compile ANY program at --opt-level 2: it
-;; aborts with "tl: array index out of bounds", raised from
-;; opt-gep-split-seed-params! indexing `defs[var]` past the `frame` the caller
-;; sized from the function's var count. Bisecting the tier by the callee's
-;; block count puts the boundary at exactly 15 blocks (a cap of 14 passes, 15
-;; fails), and excluding one leaf by name isolates it completely:
-;; `opt-bce-version-function-with-context-result` -- 15 blocks, acyclic,
-;; call-carrying, and returning the two-field `OptFunctionCtxResult` through an
-;; sret pointer -- absorbed into its sole caller
-;; `optimize-function-once-with-summaries`, whose result the caller then reads
-;; through two separate shared views. Excluding either of the other two 15-block
-;; leaves absorbed at the same cap changes nothing.
-;;
-;; So the clause is not "staged arguments do not pay". It is "the clone's staged
-;; path is not proven at this tier's shapes, so this tier does not go there".
-;; It costs the corpus nothing measurable, because the bodies this tier profits
-;; from return scalars and leave their parameters alone. Removing it must wait
-;; for the underlying defect to be found and fixed, and re-measuring it is a
-;; one-line change plus the reproducer above.
+;; Caller-owned result-place invariant (#7144): `sret` sole-call callees are
+;; admitted here because `opt-inline-stage-arg?` never stages the hidden `sret`
+;; parameter (every write remaps directly to the caller's result storage),
+;; `opt-inline-shape-sret-param-def` refuses callees that redefine their `sret`
+;; parameter, and `opt-inline-sret-arg-alias-hazard?` refuses any call site
+;; where another argument aliases the hidden result slot. Parameter-mutating
+;; bodies (`staging.all?`) stay fail-closed in this band, and audited stdlib
+;; crypto callees (`::stdlib.crypto_`, via
+;; `opt-inline-checked-fixed-work-caller?`) keep their `sret` call boundaries
+;; so fixed-work/stack-scrub contracts remain intact.
 (define (opt-inline-single-site-absorb-ok?
   [index : (& OptFunctionIndex)]
   [ctx : (& OptInlineAdmitCtx)]
@@ -118306,7 +118382,9 @@
     (or
       (and
         (not staging.all?)
-        (< staging.sret-index 0)
+        (or
+          (< staging.sret-index 0)
+          (not (opt-inline-checked-fixed-work-caller? ctx.callee-name)))
         (<= ctx.merged-vars 1024)
         (opt-inline-sole-call-pressure-ok? blocks))
       (opt-inline-sole-call-cyclic-absorb-ok? index ctx staging blocks)
@@ -121949,6 +122027,11 @@
             (let
               [np : i64 (opt-inline-param-count params)]
               (unless (opt-inline-arity-ok? args np) (return false))
+              (when
+                (opt-inline-sret-arg-alias-hazard?
+                  args
+                  (opt-exclusive-sret-index callee))
+                (return false))
               (let
                 [staging : OptInlineMaybeArgStaging
                   (opt-inline-call-staging params args blocks)]
@@ -122326,15 +122409,21 @@
               (if (and (not tail-site?) summary.has-tail-call?)
                 (- added-blocks 1)
                 0)]
+            [sret-index : i64
+              (if summary.has-sret?
+                (opt-exclusive-sret-index callee)
+                -1)]
+            [_sret-alias : unit
+              (when
+                (opt-inline-sret-arg-alias-hazard? cargs sret-index)
+                (return (NoSitePlan)))]
             [staging : OptInlineArgStaging
               (opt-inline-arg-staging
                 cparams
                 cargs
                 cblocks
                 summary.mutates-param?
-                (if summary.has-sret?
-                  (opt-exclusive-sret-index callee)
-                  -1))]
+                sret-index)]
             [stage-args? : bool (> staging.count 0)]
             [merged-vars : i64
               (+
@@ -122349,7 +122438,11 @@
               (when
                 (or census.optimize-for-size (opt-inline-current-site-cold?))
                 (if (and
+                  (not tail-site?)
                   (not (opt-inline-cold-site-retained? index callee-name))
+                  (or
+                    (< staging.sret-index 0)
+                    (not (opt-inline-checked-fixed-work-caller? callee-name)))
                   (opt-inline-size-sole-call-absorb-ok?
                     absorb-class
                     (& staging)
@@ -124205,7 +124298,12 @@
         [(Some slot)
           (match (& (array-ref index.values slot))
             [(Function _ cparams _ _ _ _ _)
-              (opt-inline-arity-ok? cargs (opt-inline-param-count cparams))])]
+              (and
+                (opt-inline-arity-ok? cargs (opt-inline-param-count cparams))
+                (not
+                  (opt-inline-sret-arg-alias-hazard?
+                    cargs
+                    (opt-exclusive-sret-index (& (array-ref index.values slot))))))])]
         [(None) false])]
     [_ false]))
 
@@ -124230,7 +124328,13 @@
               (let
                 [np : i64 (opt-inline-param-count cparams)]
                 (when
-                  (opt-inline-arity-ok? cargs np)
+                  (and
+                    (opt-inline-arity-ok? cargs np)
+                    (not
+                      (opt-inline-sret-arg-alias-hazard?
+                        cargs
+                        (opt-exclusive-sret-index
+                          (& (array-ref index.values slot))))))
                   (let
                     [staging : OptInlineMaybeArgStaging
                       (opt-inline-call-staging cparams cargs cblocks)]

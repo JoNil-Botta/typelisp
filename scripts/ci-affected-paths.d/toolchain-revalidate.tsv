@@ -1,4 +1,4 @@
 path	required	advisory	reason
 src/toolchain_profile_revalidate.tl	stage2-native-integration-corpus	@compiler	Rooted use-time revalidation of sealed toolchain files; exercised by the Linux integration row and external link plans.
-tests/toolchain/*.tl	stage2-native-integration-corpus	@corpus	Fake-root revalidation fixtures run as integration rows.
+tests/integration/toolchain_revalidate.tl	stage2-native-integration-corpus	@corpus	Fake-root revalidation fixture run as an integration row.
 tests/integration/manifest.d/toolchain-revalidate.manifest	stage2-native-integration-corpus	@corpus	Selects the revalidation fixture.

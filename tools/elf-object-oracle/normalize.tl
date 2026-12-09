@@ -33,6 +33,36 @@
             [_ (io.panic "LLVM oracle: expected 64-bit integer\n")])])]
     [_ (io.panic "LLVM oracle: expected number\n")]))
 
+;; LLVM 19 and later list note sections under NoteSections, each with a
+;; Notes array. LLVM 18 names the list Notes and repeats a Note member in the
+;; section object once per note, in file order.
+(define (note-sections [file : json.Json]) : json.JsonSeq
+  (match (json.object-get-owned (json.clone-json (& file)) "NoteSections")
+    [(JsonFound sections) (seq sections)]
+    [_ (seq (get file "Notes"))]))
+
+(define (section-notes [section : json.Json]) : json.JsonSeq
+  (match (json.object-get-owned (json.clone-json (& section)) "Notes")
+    [(JsonFound notes) (seq notes)]
+    [_
+      (match section
+        [(JsonObject boxed)
+          (let
+            [members : json.JsonMemberSeq (deref boxed)]
+            [notes : json.JsonSeq (json.list-empty)]
+            [i : i64 members.len]
+            (while (> i 0)
+              (set! i (- i 1))
+              (when
+                (string.eq (& (array-ref members.slots i).key) "Note")
+                (set!
+                  notes
+                  (json.list-cons
+                    (json.clone-json (& (array-ref members.slots i).value))
+                    notes))))
+            notes)]
+        [_ (io.panic "LLVM oracle: expected note section object\n")])]))
+
 (define (num [value : json.Json]) : i64
   (cast (word value) : i64))
 
@@ -236,8 +266,7 @@
                       (+ table (* member 64)))))))))]
       [_ (io.panic "LLVM oracle: expected groups object\n")])
     (let
-      [notes : json.JsonSeq
-        (seq (get (json.clone-json (& file)) "NoteSections"))]
+      [notes : json.JsonSeq (note-sections (json.clone-json (& file)))]
       (for [i (iterator.range 0 notes.len)]
         (let
           [n : json.Json
@@ -246,7 +275,7 @@
           [at : i64 start]
           [index : i64 -1]
           [alignment : i64 4]
-          [entries : json.JsonSeq (seq (get (json.clone-json (& n)) "Notes"))]
+          [entries : json.JsonSeq (section-notes (json.clone-json (& n)))]
           (for [j (iterator.range 0 sections.len)]
             (let
               [s : json.Json

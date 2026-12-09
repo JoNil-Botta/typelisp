@@ -47,6 +47,7 @@
 (import (vector.vector tli.TliGlobalWrite core) as writes)
 (import (vector.vector tli.TliCompactBodyEntry core) as compact_bodies)
 (import (vector.vector i64) as indices)
+(import (vector.vector i64 core) as effect_words)
 (import (vector.vector tli.TliType core) as call_types)
 (import (vector.vector (__tl_dyn-array i64) core) as call_sets)
 (import (vector.vector (__tl_dyn-array tli.TliGlobalWrite) core) as write_sets)
@@ -755,20 +756,24 @@
       [arena-graph : effects.Graph
         (unsafe
           (deref state).arena-graph)]
-      ;; Declarations, then the indirect union of lambda callback rows.
+      [routed : effects.Graph
+        (tli-extract-routed-graph ctx state count (& graph) (& arena-graph))]
+      ;; Declarations, the indirect union, then the arena-store union nodes
+      ;; of lambda callback rows.
+      [write-nodes : i64 (array-length routed.callers)]
       [global-writes : (__tl_dyn-array writes.Vec)
-        (__tl_make-array writes.Vec (+ count 1))]
-      (for [index (iterator.range 0 (+ count 1))]
+        (__tl_make-array writes.Vec write-nodes)]
+      (for [index (iterator.range 0 write-nodes)]
         (set! (array-ref global-writes index) (writes.new)))
       (for [index (iterator.range 0 count)]
         (when
-          (effects.written? (& graph) index)
+          (effects.written? (& routed) index)
           (let
             [symbol : String
               (tli-extract-symbol-at ctx sources root-origins index)]
             [summary : (__tl_dyn-array i64)
-              (effects.summary! (&mut graph) index)]
-            (for [node (iterator.range 0 (+ count 1))]
+              (effects.summary! (&mut routed) index)]
+            (for [node (iterator.range 0 write-nodes)]
               (let
                 [witness : i64 (array-ref summary node)]
                 (when
@@ -870,6 +875,140 @@
             parent
             bucket-of
             calls))))))
+
+;; The call graph whose global writes a row records. A source check routes a
+;; call through a function value to the arena-store bucket of its signature,
+;; so a row does not take every write of the library's indirect union: the
+;; plain graph without its edges into the union, plus the arena-store graph,
+;; whose calls reach the buckets. A caller with no body here keeps its plain
+;; edge into the union (#11168).
+(define (tli-extract-routed-graph
+  [ctx : tc.TcContext]
+  [state : (MutPtr tc.TcGlobalCallEffects)]
+  [count : i64]
+  [graph : (& graph effects.Graph)]
+  [arena-graph : (& arena-graph effects.Graph)])
+  (:cold) : effects.Graph
+  (let
+    [size : i64
+      (math.i64-max
+        (array-length graph.callers)
+        (array-length arena-graph.callers))]
+    [routed : effects.Graph (effects.new-with-extra count (- size (+ count 1)))]
+    [union-count : i64
+      (unsafe
+        (deref state).union-count)]
+    [cursor : i64 (array-ref graph.callers count)]
+    (effects.append-except! (&mut routed) graph count)
+    (effects.append! (&mut routed) arena-graph)
+    (while (!= cursor 0)
+      (let
+        [edge : effects.Edge (effects.link-at (& graph.links) (- cursor 1))]
+        (when
+          (and (< edge.node count) (< (tli-extract-body ctx edge.node) 0))
+          (effects.add-call! (&mut routed) edge.node count))
+        (set! cursor edge.next)))
+    ;; The arena-store scan drops a call inside an explicit `in-arena` whose
+    ;; arguments bring no outside value. Only a body the union scan found
+    ;; contributing holds a call inside an arena scope: scan each one holding
+    ;; `in-arena` again with no arena operand tagged, which keeps that call.
+    (for [k
+      (iterator.range
+        0
+        (if (< union-count 0)
+          count
+          union-count))]
+      (let
+        [index : i64
+          (if (< union-count 0)
+            k
+            (unsafe
+              (array-ref (deref state).union-declarations.slots k)))]
+        [body : i64 (tli-extract-body ctx index)]
+        (when
+          (and (>= body 0) (with-scratch (tli-extract-in-arena-body? ctx body)))
+          (tli-extract-untagged-scan! ctx state count index (&mut routed)))))
+    routed))
+
+;; The body of runtime declaration `index`, else -1.
+(define (tli-extract-body [ctx : tc.TcContext] [index : i64])
+  (:cold) : i64
+  (match (symbols.compiler-symbols-decl-at-index
+    (tc.tc-context-symbols (& ctx))
+    index)
+    [(Ok decl)
+      (match (ast.ast-decl-unwrapped (& decl))
+        [(or (DefFn _ _ _ _ body _) (Def _ _ _ body)) body]
+        [_ -1])]
+    [(Err _) -1]))
+
+;; Whether body `root` holds an `in-arena` form outside quoted code.
+(define (tli-extract-in-arena-body? [ctx : tc.TcContext] [root : i64])
+  (:cold) : bool
+  (let
+    [pending : indices.Vec (indices.new)]
+    [cursor : i64 0]
+    (indices.push-ref! (&mut pending) root)
+    (while (< cursor (indices.len (& pending)))
+      (let
+        [id : i64 (indices.get (& pending) cursor -1)]
+        (+= cursor 1)
+        (match (tc.tc-context-expr-get ctx id)
+          [(or (Quote _) (Quasiquote _) (Comptime _) (TypeLiteral _)) unit]
+          [(InArena _ _) (return true)]
+          [_
+            (let
+              [children : ast.AstExprChildList
+                (ast.ast-expr-children (tc.tc-context-expr-get ctx id))]
+              (for [k (iterator.range 0 children.len)]
+                (match (array-ref children.slots k)
+                  [(Expr child) (indices.push-ref! (&mut pending) child)]
+                  [_ unit])))])))
+    false))
+
+;; Add to `routed` an arena-store scan of declaration `index` with no arena
+;; operand tagged: its calls reach their buckets, and every call inside an
+;; explicit `in-arena` stays (see `tc-arena-store-direct-mask`).
+(define (tli-extract-untagged-scan!
+  [ctx : tc.TcContext]
+  [state : (MutPtr tc.TcGlobalCallEffects)]
+  [count : i64]
+  [index : i64]
+  [routed : (&mut routed effects.Graph)])
+  (:cold) : unit
+  (let
+    [collector : tc.TcGlobalEffectCollector
+      (tc.TcGlobalEffectCollector
+        (effects.new-with-extra count (tc.tc-arena-store-union-nodes state))
+        (i64_map.with-capacity 0)
+        (unsafe
+          (deref state).typed-temporaries)
+        (__tl_make-array i64 (+ count 1))
+        (effect_words.new)
+        false
+        false
+        (ast.ast-let-binding-list-new)
+        -1
+        count
+        0
+        0
+        true
+        (i64_map.with-capacity 0)
+        -1
+        false
+        false
+        false
+        false
+        (effect_words.new)
+        (effect_words.new)
+        0)]
+    (tc.tc-global-effect-scan-declaration! ctx (&mut collector) index)
+    (let
+      [needed : i64 (array-length collector.graph.callers)]
+      (when
+        (> needed (array-length routed.callers))
+        (effects.reserve-node! routed (- needed 1))))
+    (effects.append! routed (& collector.graph))))
 
 ;; The distinct call signatures recorded for each arena-store bucket, in one
 ;; pass over the recorded calls.
@@ -1070,8 +1209,8 @@
 ;; its parameter types and to the plain indirect union, whether or not the
 ;; lambda escapes. A prebuilt record has no bodies, so each bucket a module's
 ;; lambdas join gets one never-called ARENA_CALLBACK row with that bucket's
-;; arena-store effects and the indirect union's global writes, which a
-;; consumer seeds as it seeds an escaping function (#11068).
+;; arena-store effects and global writes, which a consumer seeds as it seeds
+;; an escaping function (#11068). An unknown bucket takes the whole union's.
 (define (tli-extract-lambda-summary
   [out : (&mut TliExtractModule)]
   [ctx : tc.TcContext]
@@ -1101,7 +1240,14 @@
       (if known
         (tli-extract-fn-call-set! out ctx roots facts node)
         -1)
-      (tli-extract-write-set! out (& (array-ref facts.globals indirect)))
+      (tli-extract-write-set!
+        out
+        (&
+          (array-ref
+            facts.globals
+            (if (and known (< node (array-length facts.globals)))
+              node
+              indirect))))
       -1
       (cast 0 : u8)
       0

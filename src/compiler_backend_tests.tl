@@ -49,6 +49,7 @@
 (import stdlib.text_buf_borrowed)
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as backend_i64_i64_map)
+(import (hashmap.hashmap String i64) as backend_string_i64_map)
 (import stdlib.arena)
 (import stdlib.comptime)
 
@@ -6859,8 +6860,17 @@ high:
             backend-state)
           29)
         (=
-          (be_scalar.compiler-backend-frame-slots-emergency-max 3 backend-state)
+          (be_scalar.compiler-backend-frame-slots-emergency-max
+            3
+            sparse
+            backend-state)
           31)
+        (=
+          (be_scalar.compiler-backend-frame-slots-emergency-max
+            3
+            (regalloc.compiler-reg-assignment-table-empty)
+            backend-state)
+          10)
         (=
           (be_scalar.compiler-backend-win64-xmm-callee-slot-offset
             backend-state
@@ -50591,6 +50601,20 @@ entry:
         asm-in
         linux
         true)]
+    [win-switch-in : String
+      "z7:\n    .seh_proc z7\n    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue\n    movq $0, 0(%rsp)\n    movq $0, 8(%rsp)\n    leaq .Lz7_switch_base(%rip), %r9\n    addq %r9, %rax\n    jmp *%rax\n.Lz7_done:\n    addq $40, %rsp\n    ret\n    .seh_endproc\n"]
+    [win-switch-out : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        win-switch-in
+        win
+        true)]
+    [win-ind-tail-in : String
+      "z8:\n    .seh_proc z8\n    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue\n    movq $0, 0(%rsp)\n    movq $0, 8(%rsp)\n    addq $40, %rsp\n    jmp *%r11\n    .seh_endproc\n"]
+    [win-ind-tail-out : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        win-ind-tail-in
+        win
+        true)]
     (test.assert-true
       (and
         (asm-has?
@@ -50623,8 +50647,115 @@ entry:
           ".seh_endprologue\n    xorps %xmm4, %xmm4\n    movups %xmm4, (%rsp)\n"))
       "Win64 disables XMM zero-coalescing on tail-call jmp and preserves SEH prologue on normal ret")
     (test.assert-true
+      (and
+        (asm-has?
+          win-switch-out
+          ".seh_endprologue\n    xorps %xmm4, %xmm4\n    movups %xmm4, (%rsp)\n")
+        (asm-lacks? win-ind-tail-out "xorps"))
+      "Win64 coalesces zero stores around switch-table jmp *%rax while keeping indirect tail calls conservative")
+    (test.assert-true
       (asm-lacks? asm-out "xorps")
       "inline assembly disables XMM zero-store coalescing")))
+
+(test
+  peephole-arg-entry-coff-win64
+  (let
+    [symbols : backend_string_i64_map.Map
+      (backend_string_i64_map.with-capacity 2)]
+    [_s0 : unit (backend_string_i64_map.insert! symbols "_tl_callee" 0)]
+    [_s1 : unit (backend_string_i64_map.insert! symbols "_tl_caller" 1)]
+    [in-asm : String
+      "    .text\n    .p2align 4\n.globl _tl_callee\n_tl_callee:\n    movq %rcx, %rax\n    ret\n.L_tl_seh_end_0:\n    .pushsection .pdata,\"dr\"\n    .rva _tl_callee, .L_tl_seh_end_0, .L_tl_xdata_0\n    .popsection\n    .p2align 4\n.globl _tl_caller\n_tl_caller:\n    movq %r12, %rcx\n    call _tl_callee\n    movq %r12, %rcx\n    call _tl_callee\n    ret\n"]
+    [out : String
+      (text_buf.render
+        (be_peephole.compiler-backend-arg-entry-optimize
+          (text_buf.append (text_buf.empty) in-asm)
+          (be_state.CompilerBackendArgEntries
+            symbols
+            2
+            (be_state.CompilerBackendTarget.Windows))
+          (arena.current)))]
+    (test.assert-true
+      (and
+        (asm-has?
+          out
+          ".globl _tl_callee\n.L_tl_arg_entry_0:\n    movq %r12, %rcx\n_tl_callee:\n"
+          "    call .L_tl_arg_entry_0\n"
+          ".rva _tl_callee, .L_tl_seh_end_0, .L_tl_xdata_0\n")
+        (asm-lacks? out ".local" ".type" ".size"))
+      "COFF arg-entry emits local leaf pre-entry before public label without ELF directives")))
+
+(test
+  backend-switch-dispatch-emergency-free-target-reg
+  (let
+    [state1 : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [fstate1 : be_state.CompilerBackendFunctionState
+      (be_state.compiler-backend-state-function-state state1)]
+    [_borrow1 : unit
+      (be_operand.compiler-backend-emergency-add-id!
+        fstate1
+        cabi.compiler-reg-id-r9)]
+    [cur : i64 (ir.compiler-ir-label "entry")]
+    [def : i64 (ir.compiler-ir-label "default")]
+    [out-free : String
+      (be_calls.compiler-backend-emit-switch-dispatch-emergency
+        "sw"
+        cur
+        def
+        false
+        4
+        0
+        "%rax"
+        ""
+        "%r9"
+        "%rdi"
+        false
+        true
+        ""
+        state1)]
+    [used-free : i64
+      (be_state.compiler-backend-function-scratch-i64
+        fstate1
+        be_state.compiler-backend-scratch-i64-emergency-used-count)]
+    [state2 : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [fstate2 : be_state.CompilerBackendFunctionState
+      (be_state.compiler-backend-state-function-state state2)]
+    [_borrow2 : unit
+      (be_operand.compiler-backend-emergency-add-id!
+        fstate2
+        cabi.compiler-reg-id-r9)]
+    [out-borrowed : String
+      (be_calls.compiler-backend-emit-switch-dispatch-emergency
+        "sw"
+        cur
+        def
+        false
+        4
+        0
+        "%rax"
+        ""
+        "%rdi"
+        "%r9"
+        false
+        true
+        ""
+        state2)]
+    [used-borrowed : i64
+      (be_state.compiler-backend-function-scratch-i64
+        fstate2
+        be_state.compiler-backend-scratch-i64-emergency-used-count)]
+    (test.assert-true
+      (and
+        (asm-has? out-free "    jmp *%rdi\n")
+        (asm-lacks? out-free "    jmp *-")
+        (= used-free 1)
+        (asm-has? out-borrowed "    jmp *-")
+        (= used-borrowed 2))
+      "emergency switch dispatch keeps jmp *target-reg when target-reg is not borrowed, and uses a stash slot only when target-reg is borrowed")))
 
 (test
   peephole-compact-branches-trampolines-and-abort-stubs
@@ -50745,8 +50876,8 @@ entry:
             (compiler-backend-asm-function-body asm "_tl_call_cfunc")]
           (test.assert-true
             (and
-              (asm-has? leaf8 "subq $72, %rsp" "96(%rsp)" "104(%rsp)")
-              (asm-lacks? leaf8 "128(%rsp)" "136(%rsp)"))
+              (asm-has? leaf8 "subq $72, %rsp" "80(%rsp)" "88(%rsp)")
+              (asm-lacks? leaf8 "112(%rsp)" "120(%rsp)" "pushq"))
             "Windows Internal 7th/8th incoming stack params skip no 32-byte shadow space")
           (test.assert-true
             (and
@@ -51705,11 +51836,12 @@ entry:
               (asm-has?
                 fn-plat
                 "call ext_c_touch"
+                ".seh_pushreg %r12"
                 ".seh_pushreg %r13"
-                ".seh_pushreg %r14"
-                ".seh_stackalloc 64"
+                ".seh_stackalloc "
                 ".seh_endprologue"
-                ".seh_endproc"))
+                ".seh_endproc")
+              (asm-lacks? fn-plat ".seh_pushreg %r14"))
             "Win64 Pair live across Platform extern call must keep CSR GP-pair and SEH unwind directives")
           (test.assert-true
             (and

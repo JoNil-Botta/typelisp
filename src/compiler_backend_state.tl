@@ -487,7 +487,8 @@
 ;; Opt2 argument-entry symbols, indexed by ordinary function slot.
 (defstruct CompilerBackendArgEntries
   (symbols backend_string_i64_map.Map)
-  (function-count i64))
+  (function-count i64)
+  (target CompilerBackendTarget))
 
 ;; All mutable state that belongs to one assembly emission stream.  The opaque
 ;; one-word carrier below is passed explicitly through assembly, peephole and

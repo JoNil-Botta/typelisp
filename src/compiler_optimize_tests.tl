@@ -91124,10 +91124,51 @@ exit:
           (match verdict
             [(Refused) true]
             [_ false])
-          "unreachable block causes multi-def SSA construction to refuse upfront")
+          "unreachable block with invalid renamed use causes multi-def SSA construction to roll back")
         (test.assert-true
           (opt.opt-function-eq bases (& out) (& multi-unreach))
           "refused unreachable multi-def function returns unchanged")])))
+
+(test
+  ssa-construct-accepts-empty-unreachable-block
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [reps : ir.CompilerIrRepresentationIndex
+      (ir.compiler-ir-representation-index-empty)]
+    [multi-unreach : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "ssa_unreach_empty")
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        1
+        (irt.blocks
+          "entry:
+             %0 = mov 1 : i64
+             %0 = mov 2 : i64
+             return %0
+           dead:")
+        Ordinary
+        false)]
+    [ctx : opt.OptCfgContext
+      (opt.opt-cfg-context-build (opt.opt-function-blocks (& multi-unreach)))]
+    (match (opt.opt-ssa-construct-function-from-context-and-representations-result
+      bases
+      (& reps)
+      (ir.clone-compiler-ir-function (& multi-unreach))
+      (& ctx)
+      true)
+      [(Result out _ verdict)
+        (test.assert-true
+          (match verdict
+            [(Accepted) true]
+            [_ false])
+          "empty unreachable block still allows multi-def SSA construction to commit")
+        (test.assert-true
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
+          "committed SSA function with empty unreachable block verifies")
+        (test.assert-true
+          (not (opt.opt-function-eq bases (& out) (& multi-unreach)))
+          "multi-def vars in reachable blocks are renamed to SSA")])))
 
 (test
   global-addr-sret-prod-matches-verify-ir

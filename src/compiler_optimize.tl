@@ -12951,9 +12951,12 @@
       (opt-cfg-index-refresh-blocks!
         (& context.index)
         (& (opt-function-blocks (& next))))]
-    (if (opt-verify-diagnostics-active?)
-      (match (opt-verify-post-at
-        pass
+    [diagnostics? : bool (opt-verify-diagnostics-active?)]
+    (if (or diagnostics? (not (opt-cfg-context-all-blocks-reachable? context)))
+      (match (if diagnostics?
+        (opt-verify-post-at
+          pass
+          (opt-verify-function-with-context (& next) context))
         (opt-verify-function-with-context (& next) context))
         [(Ok) (Result next true)]
         [(Err reason)
@@ -12962,6 +12965,7 @@
             (& (opt-function-blocks fallback)))
           (when
             (and
+              diagnostics?
               strict?
               (opt-verify-ok?
                 (&
@@ -18174,8 +18178,6 @@
                     (OptSsaVerdict.Accepted)]
                   [else (OptSsaVerdict.Refused)])]
               (OptSsaConstructResult.Result func context verdict))]
-          [(not (opt-cfg-context-all-blocks-reachable? (& context)))
-            (OptSsaConstructResult.Result func context (OptSsaVerdict.Refused))]
           [else
             (let
               [facts : OptSsaFacts

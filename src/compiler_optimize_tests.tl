@@ -100821,6 +100821,608 @@ i0.cont:
               (opt.opt-verify-ok? (& (opt.opt-verify-function (& os-after))))
               "-Os merged IR must pass IR verification")])])))
 
+(define (opt-test-render-named-func-at-level
+  [src : (& str)]
+  [target : (& str)]
+  [level : i64]) : String
+  (let
+    [prog : ir.CompilerIrProgram (irt.program (string.copy src))]
+    (match (opt.optimize-program-with-spans-and-level
+      (& prog)
+      (ir.compiler-source-spans-empty)
+      level)
+      [(opt.CompilerOptimizedProgram.Program opt-prog _)
+        (match (& opt-prog)
+          [(Program _ fns _ _)
+            (let
+              [count : i64 (ir.compiler-ir-function-seq-count fns)]
+              (for [i (iterator.range 0 count)]
+                (match (& (array-ref fns.slots i))
+                  [(Function fname _ _ _ _ _ _)
+                    (when
+                      (string.eq (ir.compiler-ir-symbol-text fname) target)
+                      (return
+                        (opt-test-render-func (& (array-ref fns.slots i)))))]))
+              "")])])))
+
+(test
+  opt-os-bounds-group-gated-to-speed
+  ;; bounds_group splits consecutive literal-bound checks at -O2 (level 2),
+  ;; but is gated off at -Os (level 3) while keeping every BoundsCheck verbatim.
+  (let
+    [src : String
+      "function @main(i=%0:i64, arr=%1:(MutPtr i64)) -> i64 vars 12 {
+       entry:
+         %2 = add %0, 1 : i64
+         bounds_check %0, 16 message \"oob0\"
+         %3 = gep %1, %0 : i64
+         %4 = load %3 : i64
+         bounds_check %2, 16 message \"oob1\"
+         %5 = gep %1, %2 : i64
+         %6 = load %5 : i64
+         %7 = add %4, %6 : i64
+         return %7
+       }"]
+    [o2-ir : String (opt-test-render-named-func-at-level (& src) "main" 2)]
+    [os-ir : String (opt-test-render-named-func-at-level (& src) "main" 3)]
+    (test.assert-true
+      (string.contains (& o2-ir) "branch ")
+      "-O2 runs bounds_group and emits the fast/slow branch split")
+    (test.assert-false
+      (string.contains (& os-ir) "branch ")
+      "-Os skips bounds_group split")
+    (test.assert-true
+      (and
+        (string.contains (& os-ir) "bounds_check %0, 16")
+        (string.contains (& os-ir) "bounds_check %2, 16"))
+      "-Os preserves both bounds_check instructions verbatim")))
+
+(test
+  opt-os-inline-pure-all-const-and-tiny-wrapper
+  ;; Under -Os:
+  ;; (a) a pure single-block leaf (13..24 instrs) called with all-const
+  ;;     Mov-materialized args inlines and folds to literals, while a call
+  ;;     with a non-constant arg stays out-of-line;
+  ;; (b) a tiny 1-call forwarding wrapper (<= 3 instrs, no bounds/sret/staging)
+  ;;     inlines at multiple call sites.
+  (let
+    [src : String
+      "extern @ext_sink symbol \"ext_sink\" : (-> i64 i64 i64) abi c
+       function @pure_enc(a=%0:u32, b=%1:u32, c=%2:u32, d=%3:u32) -> u32 vars 20 {
+       entry:
+         %4 = mov 24 : u32
+         %5 = shl %0, %4 : u32
+         %6 = mov 15 : u32
+         %7 = bit_and %1, %6 : u32
+         %8 = mov 20 : u32
+         %9 = shl %7, %8 : u32
+         %10 = mov 15 : u32
+         %11 = bit_and %2, %10 : u32
+         %12 = mov 16 : u32
+         %13 = shl %11, %12 : u32
+         %14 = mov 65535 : u32
+         %15 = bit_and %3, %14 : u32
+         %16 = bit_or %13, %15 : u32
+         %17 = bit_or %9, %16 : u32
+         %18 = bit_or %5, %17 : u32
+         return %18
+       }
+       function @fwd_wrap(x=%0:i64) -> i64 vars 4 {
+       entry:
+         %1 = mov 7 : i64
+         %2 = call ext_sink(%0, %1) : i64
+         return %2
+       }
+       function @main(v=%0:u32) -> i64 vars 24 {
+       entry:
+         %1 = mov 1 : u32
+         %2 = mov 2 : u32
+         %3 = mov 3 : u32
+         %4 = mov 4 : u32
+         %5 = call pure_enc(%1, %2, %3, %4) : u32
+         %6 = mov 5 : u32
+         %7 = mov 6 : u32
+         %8 = mov 7 : u32
+         %9 = mov 8 : u32
+         %10 = call pure_enc(%6, %7, %8, %9) : u32
+         %11 = call pure_enc(%0, %2, %3, %4) : u32
+         %12 = add %5, %10 : u32
+         %13 = add %12, %11 : u32
+         %14 = cast %13 : u32 to i64
+         %15 = call fwd_wrap(%14) : i64
+         %16 = call fwd_wrap(%15) : i64
+         return %16
+       }"]
+    [os-main : String (opt-test-render-named-func-at-level (& src) "main" 3)]
+    (test.assert-true
+      (string.contains (& os-main) "call pure_enc(%0,")
+      "-Os keeps non-constant call to pure_enc out-of-line")
+    (test.assert-false
+      (string.contains (& os-main) "call pure_enc(1,")
+      "-Os inlines all-constant call #1 to pure_enc")
+    (test.assert-false
+      (string.contains (& os-main) "call pure_enc(5,")
+      "-Os inlines all-constant call #2 to pure_enc")
+    (test.assert-false
+      (string.contains (& os-main) "call fwd_wrap")
+      "-Os inlines tiny 1-call forwarding wrapper fwd_wrap")
+    (test.assert-true
+      (string.contains (& os-main) "call ext_sink")
+      "-Os forwards inlined wrapper directly to ext_sink")))
+
+(test
+  opt-os-inline-tiny-multiblock-select-leaf
+  ;; Under -Os, a tiny 1-2 param acyclic multi-block select leaf (<= 4 blocks,
+  ;; <= 6 instrs, call-free, no bounds/sret/alloc) called at multiple sites is
+  ;; inlined and collapses via join_select, while a 3-param multi-block branch
+  ;; stays out-of-line across multiple call sites.
+  (let
+    [src : String
+      "function @tiny_min(a=%0:i64, b=%1:i64) -> i64 vars 4 {
+       entry:
+         %2 = lt %0, %1 : i64
+         branch %2, yes, no
+       yes:
+         return %0
+       no:
+         return %1
+       }
+       function @zero_sel(x=%0:i64, a=%1:i64, b=%2:i64) -> i64 vars 5 {
+       entry:
+         %3 = mov 0 : i64
+         %4 = lt %0, %3 : i64
+         branch %4, yes, no
+       yes:
+         return %1
+       no:
+         return %2
+       }
+       function @main(x=%0:i64, y=%1:i64, z=%2:i64) -> i64 vars 12 {
+       entry:
+         %3 = call tiny_min(%0, %1) : i64
+         %4 = call tiny_min(%3, %2) : i64
+         %5 = call zero_sel(%4, %0, %1) : i64
+         %6 = call zero_sel(%5, %1, %2) : i64
+         return %6
+       }"]
+    [os-main : String (opt-test-render-named-func-at-level (& src) "main" 3)]
+    (test.assert-false
+      (string.contains (& os-main) "call tiny_min")
+      "-Os inlines 2-param tiny multi-block select leaf at multiple sites")
+    (test.assert-true
+      (string.contains (& os-main) "select ")
+      "-Os inlined select leaf folds via join_select")
+    (test.assert-true
+      (string.contains (& os-main) "call zero_sel")
+      "-Os keeps 3-param multi-block callee out-of-line at multiple sites")))
+
+(test
+  opt-os-inline-pre-cleanup-small-program
+  ;; At -Os (level 3), opt-inline-pre-cleanup-program! runs on small programs
+  ;; (no 262144-instr floor) for <= 2-block callees, while skipping > 2-block
+  ;; callees; at -O2 (level 2), small programs stay untouched.
+  (let
+    [small-alloc : ir.CompilerIrFunction
+      (irt.func
+        "function @pc_small_alloc(x=%0:i64) -> i64 vars 6 {
+         entry:
+           %1 = alloc i64
+           %2 = addr_of %1 storage 1
+           store_ptr %2, %0 : i64
+           %3 = load %2 : i64
+           return %3
+         }")]
+    [three-b : ir.CompilerIrFunction
+      (irt.func
+        "function @pc_three_blk() -> i64 vars 4 {
+         entry:
+           branch true, yes, no
+         yes:
+           %0 = mov 1 : i64
+           return %0
+         no:
+           %1 = mov 2 : i64
+           return %1
+         }")]
+    [caller : ir.CompilerIrFunction
+      (irt.func
+        "function @main(v=%0:i64) -> i64 vars 4 {
+         entry:
+           %1 = call pc_small_alloc(%0) : i64
+           %2 = call pc_three_blk() : i64
+           %3 = add %1, %2 : i64
+           return %3
+         }")]
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [os-seq : ir.CompilerIrFunctionSeq
+      (ir.compiler-ir-function-seq-prepend
+        (& caller)
+        (&
+          (ir.compiler-ir-function-seq-prepend
+            (& small-alloc)
+            (&
+              (ir.compiler-ir-function-seq-prepend
+                (& three-b)
+                (& (ir.compiler-ir-function-seq-empty)))))))]
+    [o2-seq : ir.CompilerIrFunctionSeq
+      (ir.compiler-ir-function-seq-prepend
+        (& caller)
+        (&
+          (ir.compiler-ir-function-seq-prepend
+            (& small-alloc)
+            (&
+              (ir.compiler-ir-function-seq-prepend
+                (& three-b)
+                (& (ir.compiler-ir-function-seq-empty)))))))]
+    [os-out : ir.CompilerIrFunctionSeq
+      (opt.opt-inline-pre-cleanup-program! pools bases os-seq 3)]
+    [o2-out : ir.CompilerIrFunctionSeq
+      (opt.opt-inline-pre-cleanup-program! pools bases o2-seq 2)]
+    [os-small-ir : String (opt-test-render-func (& (array-ref os-out.slots 1)))]
+    [o2-small-ir : String (opt-test-render-func (& (array-ref o2-out.slots 1)))]
+    (test.assert-false
+      (string.contains (& os-small-ir) "alloc ")
+      "-Os pre-cleanup eliminates dead alloc in <= 2-block callee on small program")
+    (match (& (array-ref os-out.slots 2))
+      [(Function _ _ _ _ blocks _ _)
+        (test.assert-i64-eq
+          (ir.compiler-ir-block-list-count blocks)
+          3
+          "-Os pre-cleanup skips > 2-block callee")])
+    (test.assert-true
+      (string.contains (& o2-small-ir) "alloc ")
+      "-O2 pre-cleanup keeps 262144-instr program floor")))
+
+(test
+  opt-os-const-global-subst-extended-instrs
+  ;; Extended const-global substitution (Pack, Call, TailCall, Return, Select,
+  ;; Phi) fires under size-opt? = true with narrow-type normalization and leaves
+  ;; size-opt? = false (-O2) untouched.
+  (let
+    [g-const : i64 (opt-test-symbol "cg_ext_const")]
+    [g-narrow : i64 (opt-test-symbol "cg_ext_narrow")]
+    [g-mut : i64 (opt-test-symbol "cg_ext_mut")]
+    [f-callee : i64 (opt-test-symbol "cg_ext_callee")]
+    [table : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 8)]
+    (opt_i64_i64_map.insert-ref!
+      (&mut table)
+      (ir.compiler-ir-symbol-id g-const)
+      42)
+    (opt_i64_i64_map.insert-ref!
+      (&mut table)
+      (ir.compiler-ir-symbol-id g-narrow)
+      255)
+    (let
+      [lbl-entry : i64 (ir.compiler-ir-label "entry")]
+      [lbl-join : i64 (ir.compiler-ir-label "join")]
+      [pack-slots : (__tl_dyn-array ir.CompilerIrValue)
+        (__tl_make-array ir.CompilerIrValue 2)]
+      [phi-slots : (__tl_dyn-array ir.CompilerIrPhiInput)
+        (__tl_make-array ir.CompilerIrPhiInput 2)]
+      (set! (array-ref pack-slots 0) (Global g-const))
+      (set! (array-ref pack-slots 1) (Global g-mut))
+      (set!
+        (array-ref phi-slots 0)
+        (ir.CompilerIrPhiInput (Global g-narrow) lbl-entry))
+      (set!
+        (array-ref phi-slots 1)
+        (ir.CompilerIrPhiInput (Global g-mut) lbl-join))
+      (let
+        [blocks : ir.CompilerIrBlockList
+          (ir.compiler-ir-blocks
+            (ir.CompilerIrBlock.Block
+              lbl-entry
+              (opt-test-instrs
+                (ir.CompilerIrInstr.Pack
+                  10
+                  (ir.CompilerIrValueSeq pack-slots 2)
+                  (I64))
+                (ir.CompilerIrInstr.Call
+                  11
+                  f-callee
+                  (ir.compiler-ir-call-args-two (Global g-const) (Global g-mut))
+                  (I64))
+                (ir.CompilerIrInstr.Select
+                  (box
+                    (ir.CompilerIrInstrSelectPayload
+                      12
+                      (Bool true)
+                      (Global g-narrow)
+                      (Global g-mut)
+                      0
+                      (I8))))
+                (ir.CompilerIrInstr.Phi
+                  13
+                  (ir.CompilerIrPhiInputSeq phi-slots 0 2)
+                  (I8))
+                (ir.CompilerIrInstr.TailCall
+                  f-callee
+                  (One (Global g-const))
+                  (I64))))
+            (ir.CompilerIrBlock.Block
+              lbl-join
+              (opt-test-instrs
+                (ir.CompilerIrInstr.Return (Some (Global g-const))))))]
+        [ret-i64 : ast.AstType (I64)]
+        [os-blocks : ir.CompilerIrBlockList
+          (opt.opt-const-divisor-rewrite-blocks-for-size
+            (& table)
+            true
+            (& ret-i64)
+            (& blocks))]
+        [o2-blocks : ir.CompilerIrBlockList
+          (opt.opt-const-divisor-rewrite-blocks-for-size
+            (& table)
+            false
+            (& ret-i64)
+            (& blocks))]
+        [os-str : String
+          (opt-test-render-func
+            (&
+              (ir.CompilerIrFunction.Function
+                (opt-test-symbol "cg_ext_os")
+                (ir.compiler-ir-param-seq-empty)
+                (I64)
+                16
+                os-blocks
+                Ordinary
+                false)))]
+        [o2-str : String
+          (opt-test-render-func
+            (&
+              (ir.CompilerIrFunction.Function
+                (opt-test-symbol "cg_ext_o2")
+                (ir.compiler-ir-param-seq-empty)
+                (I64)
+                16
+                o2-blocks
+                Ordinary
+                false)))]
+        (test.assert-true
+          (string.contains (& os-str) "pack [42, @cg_ext_mut]")
+          "size-opt substitutes const global in Pack and keeps mutable global")
+        (test.assert-true
+          (string.contains (& os-str) "call cg_ext_callee(42, @cg_ext_mut)")
+          "size-opt substitutes const global in Call args")
+        (test.assert-true
+          (string.contains
+            (& os-str)
+            "select true, -1, @cg_ext_mut lanes 0 : i8")
+          "size-opt substitutes and normalizes const global in narrow Select")
+        (test.assert-true
+          (string.contains
+            (& os-str)
+            "phi [-1, entry], [@cg_ext_mut, join] : i8")
+          "size-opt substitutes and normalizes const global in narrow Phi")
+        (test.assert-true
+          (string.contains (& os-str) "tailcall cg_ext_callee(42)")
+          "size-opt substitutes const global in TailCall args")
+        (test.assert-true
+          (string.contains (& os-str) "return 42")
+          "size-opt substitutes const global in Return")
+        (test.assert-true
+          (and
+            (string.contains (& o2-str) "pack [@cg_ext_const, @cg_ext_mut]")
+            (string.contains
+              (& o2-str)
+              "call cg_ext_callee(@cg_ext_const, @cg_ext_mut)")
+            (string.contains (& o2-str) "return @cg_ext_const"))
+          "non-size-opt (-O2) leaves Pack/Call/Return globals untouched")))))
+
+(test
+  opt-os-const-global-narrow-cast-normalization
+  ;; opt-const-globals-from-global-seq must gate on integer types and normalize
+  ;; raw Cast-unwrapped I64 initializers to each global's declared width before
+  ;; imm32/power-of-two gating, and Return must also normalize against ret-ty.
+  (let
+    [g-i8 : i64 (opt-test-symbol "cg_norm_i8")]
+    [g-u8 : i64 (opt-test-symbol "cg_norm_u8")]
+    [g-u32-neg : i64 (opt-test-symbol "cg_norm_u32_neg")]
+    [g-u32-wrap : i64 (opt-test-symbol "cg_norm_u32_wrap")]
+    [g-char : i64 (opt-test-symbol "cg_norm_char")]
+    [g-f64 : i64 (opt-test-symbol "cg_norm_f64")]
+    [f-callee : i64 (opt-test-symbol "cg_norm_callee")]
+    [gbuilder : ir.CompilerIrGlobalBuilder
+      (ir.compiler-ir-global-builder-with-capacity 6)]
+    (opt-test-global-builder-push! (&mut gbuilder) g-i8 (I8) (I64 255))
+    (opt-test-global-builder-push! (&mut gbuilder) g-u8 (U8) (I64 256))
+    (opt-test-global-builder-push! (&mut gbuilder) g-u32-neg (U32) (I64 -1))
+    (opt-test-global-builder-push!
+      (&mut gbuilder)
+      g-u32-wrap
+      (U32)
+      (I64 4294967301))
+    (opt-test-global-builder-push! (&mut gbuilder) g-char (Char) (I64 65))
+    (opt-test-global-builder-push!
+      (&mut gbuilder)
+      g-f64
+      (F64)
+      (I64 4607182418800017408))
+    (let
+      [globals : ir.CompilerIrGlobalSeq
+        (ir.compiler-ir-global-builder-to-seq gbuilder)]
+      [table : opt_i64_i64_map.Map
+        (opt-test-const-divisors
+          globals
+          (& (ir.compiler-ir-function-seq-empty)))]
+      (test.assert-true
+        (match (opt_i64_i64_map.get (& table) (ir.compiler-ir-symbol-id g-i8))
+          [(LookupFound n) (= n -1)]
+          [(LookupMissing) false])
+        "i8 global (I64 255) normalizes to -1 in const-divisors")
+      (test.assert-true
+        (match (opt_i64_i64_map.get (& table) (ir.compiler-ir-symbol-id g-u8))
+          [(LookupFound n) (= n 0)]
+          [(LookupMissing) false])
+        "u8 global (I64 256) normalizes to 0 in const-divisors")
+      (test.assert-false
+        (opt_i64_i64_map.contains?
+          (& table)
+          (ir.compiler-ir-symbol-id g-u32-neg))
+        "u32 global (I64 -1 -> 4294967295) is excluded by imm32/pow2 gate")
+      (test.assert-true
+        (match (opt_i64_i64_map.get
+          (& table)
+          (ir.compiler-ir-symbol-id g-u32-wrap))
+          [(LookupFound n) (= n 5)]
+          [(LookupMissing) false])
+        "u32 global (I64 4294967301) normalizes to 5 in const-divisors")
+      (test.assert-false
+        (opt_i64_i64_map.contains? (& table) (ir.compiler-ir-symbol-id g-char))
+        "char global with I64 initializer is excluded from const-divisors")
+      (test.assert-false
+        (opt_i64_i64_map.contains? (& table) (ir.compiler-ir-symbol-id g-f64))
+        "f64 global with I64 initializer is excluded from const-divisors")
+      (let
+        [lbl-entry : i64 (ir.compiler-ir-label "entry")]
+        [lbl-r1 : i64 (ir.compiler-ir-label "r1")]
+        [lbl-r2 : i64 (ir.compiler-ir-label "r2")]
+        [lbl-r3 : i64 (ir.compiler-ir-label "r3")]
+        [call-args : (__tl_dyn-array ir.CompilerIrValue)
+          (__tl_make-array ir.CompilerIrValue 5)]
+        [pack-slots : (__tl_dyn-array ir.CompilerIrValue)
+          (__tl_make-array ir.CompilerIrValue 4)]
+        (set! (array-ref call-args 0) (Global g-i8))
+        (set! (array-ref call-args 1) (Global g-u8))
+        (set! (array-ref call-args 2) (Global g-u32-wrap))
+        (set! (array-ref call-args 3) (Global g-u32-neg))
+        (set! (array-ref call-args 4) (Global g-char))
+        (set! (array-ref pack-slots 0) (Global g-i8))
+        (set! (array-ref pack-slots 1) (Global g-u8))
+        (set! (array-ref pack-slots 2) (Global g-u32-neg))
+        (set! (array-ref pack-slots 3) (Global g-f64))
+        (let
+          [blocks : ir.CompilerIrBlockList
+            (ir.compiler-ir-blocks
+              (ir.CompilerIrBlock.Block
+                lbl-entry
+                (opt-test-instrs
+                  (ir.CompilerIrInstr.Pack
+                    10
+                    (ir.CompilerIrValueSeq pack-slots 4)
+                    (I64))
+                  (ir.CompilerIrInstr.Call 11 f-callee (Array call-args) (I64))
+                  (ir.CompilerIrInstr.TailCall
+                    f-callee
+                    (One (Global g-i8))
+                    (I8))))
+              (ir.CompilerIrBlock.Block
+                lbl-r1
+                (opt-test-instrs
+                  (ir.CompilerIrInstr.Return (Some (Global g-i8)))))
+              (ir.CompilerIrBlock.Block
+                lbl-r2
+                (opt-test-instrs
+                  (ir.CompilerIrInstr.Return (Some (Global g-u8)))))
+              (ir.CompilerIrBlock.Block
+                lbl-r3
+                (opt-test-instrs
+                  (ir.CompilerIrInstr.Return (Some (Global g-u32-neg))))))]
+          [ret-i64 : ast.AstType (I64)]
+          [rewritten : ir.CompilerIrBlockList
+            (opt.opt-const-divisor-rewrite-blocks-for-size
+              (& table)
+              true
+              (& ret-i64)
+              (& blocks))]
+          [rendered : String
+            (opt-test-render-func
+              (&
+                (ir.CompilerIrFunction.Function
+                  (opt-test-symbol "cg_norm_fn")
+                  (ir.compiler-ir-param-seq-empty)
+                  (I64)
+                  16
+                  rewritten
+                  Ordinary
+                  false)))]
+          (test.assert-true
+            (string.contains
+              (& rendered)
+              "pack [-1, 0, @cg_norm_u32_neg, @cg_norm_f64]")
+            "Pack emits normalized narrow values and leaves excluded globals")
+          (test.assert-true
+            (string.contains
+              (& rendered)
+              "call cg_norm_callee(-1, 0, 5, @cg_norm_u32_neg, @cg_norm_char)")
+            "Call emits normalized narrow values and leaves excluded globals")
+          (test.assert-true
+            (string.contains (& rendered) "tailcall cg_norm_callee(-1)")
+            "TailCall emits normalized narrow i8 value")
+          (test.assert-true
+            (string.contains (& rendered) "return -1")
+            "Return emits normalized narrow i8 value")
+          (test.assert-true
+            (string.contains (& rendered) "return 0")
+            "Return emits normalized narrow u8 value")
+          (test.assert-true
+            (string.contains (& rendered) "return @cg_norm_u32_neg")
+            "Return keeps excluded u32 -1 global")))
+      ;; Direct-caller defense-in-depth: Return also normalizes against ret-ty
+      ;; even if a caller passes an unnormalized raw map entry.
+      (let
+        [raw-table : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+        (opt_i64_i64_map.insert-ref!
+          (&mut raw-table)
+          (ir.compiler-ir-symbol-id g-i8)
+          255)
+        (opt_i64_i64_map.insert-ref!
+          (&mut raw-table)
+          (ir.compiler-ir-symbol-id g-u8)
+          256)
+        (let
+          [ret-i8 : ast.AstType (I8)]
+          [ret-u8 : ast.AstType (U8)]
+          [b-i8 : ir.CompilerIrBlockList
+            (ir.compiler-ir-blocks
+              (ir.CompilerIrBlock.Block
+                (ir.compiler-ir-label "entry")
+                (opt-test-instrs
+                  (ir.CompilerIrInstr.Return (Some (Global g-i8))))))]
+          [b-u8 : ir.CompilerIrBlockList
+            (ir.compiler-ir-blocks
+              (ir.CompilerIrBlock.Block
+                (ir.compiler-ir-label "entry")
+                (opt-test-instrs
+                  (ir.CompilerIrInstr.Return (Some (Global g-u8))))))]
+          [out-i8 : String
+            (opt-test-render-func
+              (&
+                (ir.CompilerIrFunction.Function
+                  (opt-test-symbol "cg_direct_i8")
+                  (ir.compiler-ir-param-seq-empty)
+                  (I8)
+                  4
+                  (opt.opt-const-divisor-rewrite-blocks-for-size
+                    (& raw-table)
+                    true
+                    (& ret-i8)
+                    (& b-i8))
+                  Ordinary
+                  false)))]
+          [out-u8 : String
+            (opt-test-render-func
+              (&
+                (ir.CompilerIrFunction.Function
+                  (opt-test-symbol "cg_direct_u8")
+                  (ir.compiler-ir-param-seq-empty)
+                  (U8)
+                  4
+                  (opt.opt-const-divisor-rewrite-blocks-for-size
+                    (& raw-table)
+                    true
+                    (& ret-u8)
+                    (& b-u8))
+                  Ordinary
+                  false)))]
+          (test.assert-true
+            (string.contains (& out-i8) "return -1")
+            "direct Return rewrite normalizes against i8 ret-ty")
+          (test.assert-true
+            (string.contains (& out-u8) "return 0")
+            "direct Return rewrite normalizes against u8 ret-ty"))))))
+
 ;; --- #7144 caller-owned sret result-place invariant & -Os sole-call relaxation ---
 (define (opt-inline-run-pass-level-size
   [globals : (& ir.CompilerIrGlobalSeq)]

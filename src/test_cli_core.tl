@@ -470,6 +470,10 @@
   -1)
 (define tltest-runtime-import-alias-id-cache : i64
   -1)
+(define tltest-expr-var-id-cache : i64
+  -1)
+(define tltest-expr-set-var-id-cache : i64
+  -1)
 
 (define (tltest-synthetic-ids-current?)
   (:cold) : bool
@@ -500,6 +504,8 @@
     (set!
       tltest-runtime-import-alias-id-cache
       (ci.intern-generated-name "__tl_test_runtime"))
+    (set! tltest-expr-var-id-cache (ci.intern "expr-var"))
+    (set! tltest-expr-set-var-id-cache (ci.intern "expr-set-var"))
     (set! tltest-synthetic-id-generation (ci.intern-generation))
     (set! tltest-synthetic-id-table-id (ci.intern-active-table-id))))
 
@@ -2284,6 +2290,65 @@
     (ast.ast-expr-child-ids (ast.ast-node-get node-id))
     names))
 
+;; A String literal names a declaration like a source name: mark it with its
+;; first and last dot components, the possible owner and the bare leaf runtime
+;; declarations use (`"lib.helper"`, `"alias.helper"`).
+(define (tltest-reach-mark-literal-name
+  [session : cis.InternStructuralSessionHandle]
+  [names : tltest_name_map.Map]
+  [string-id : i64])
+  (:cold) : tltest_name_map.Map
+  (let
+    [text : String (ci.intern-str string-id)]
+    [dot : u8 (cast '.' : u8)]
+    [first-dot : i64 (string.index-of-byte (& text) 0 dot)]
+    [last-dot : i64 first-dot]
+    [next-dot : i64 first-dot]
+    [marked : tltest_name_map.Map
+      (tltest-reach-mark-source-name session names string-id)]
+    (if (< first-dot 0)
+      marked
+      (begin
+        (while (>= next-dot 0)
+          (set! last-dot next-dot)
+          (set! next-dot (string.index-of-byte (& text) (+ last-dot 1) dot)))
+        (tltest-reach-mark-name-id
+          (tltest-reach-mark-name-id
+            marked
+            (ci.intern (string.substring (& text) 0 first-dot)))
+          (ci.intern
+            (string.substring
+              (& text)
+              (+ last-dot 1)
+              (- (string.string-length (& text)) (+ last-dot 1)))))))))
+
+;; Macro expansion runs after harness pruning, so a declaration a macro names
+;; through `(comptime.expr-var "name")` or `expr-set-var` is marked here like a
+;; reference. A computed name is not known before expansion (#11196).
+(define (tltest-reach-mark-expr-var-literal
+  [session : cis.InternStructuralSessionHandle]
+  [func : i64]
+  [args : (& args ast.AstExprList)]
+  [names : tltest_name_map.Map])
+  (:cold) : tltest_name_map.Map
+  (if (> (ast.ast-expr-list-len args) 0)
+    (match (ast.ast-expr-unspan
+      (& (ast.ast-node-get (ast.ast-expr-list-get args 0 -1))))
+      [(Literal (String string-id))
+        (match (ast.ast-expr-unspan (& (ast.ast-node-get func)))
+          [(Var name)
+            (let
+              [leaf : i64 (tltest-reach-name-dot-leaf-id session name)]
+              (tltest-synthetic-ids-refresh!)
+              (if (or
+                (= leaf tltest-expr-var-id-cache)
+                (= leaf tltest-expr-set-var-id-cache))
+                (tltest-reach-mark-literal-name session names string-id)
+                names))]
+          [_ names])]
+      [_ names])
+    names))
+
 (define (tltest-reach-mark-expr
   [session : cis.InternStructuralSessionHandle]
   [node-id : i64]
@@ -2297,7 +2362,10 @@
     [(Call func args)
       (let
         [called-names : tltest_name_map.Map
-          (tltest-reach-mark-expr session func names)]
+          (tltest-reach-mark-expr
+            session
+            func
+            (tltest-reach-mark-expr-var-literal session func (& args) names))]
         [runtime-names : tltest_name_map.Map
           (match (ast.ast-expr-unspan (& (ast.ast-node-get func)))
             [(Var name)

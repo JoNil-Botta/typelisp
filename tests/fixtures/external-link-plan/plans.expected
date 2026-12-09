@@ -1,0 +1,341 @@
+tool gnu-ld /usr/bin/ld sha256:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20
+env TZ=UTC
+arg -static
+arg -nostdlib
+arg /private/work/main.o
+arg --start-group
+arg /private/work/dep.a
+arg /private/work/util.a
+arg /private/work/dep.a
+arg --end-group
+arg -e
+arg _tl_start
+arg --gc-sections
+arg -z
+arg start-stop-gc
+arg --build-id=sha1
+arg -o
+arg /private/work/app
+check elf /private/work main.o sha256:090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728
+check archive /private/work dep.a sha256:090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728
+check archive /private/work util.a sha256:090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728
+check archive /private/work dep.a sha256:090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728
+output /private/work/app
+---
+tool lld /usr/bin/ld.lld sha256:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20
+env TZ=UTC
+arg -static
+arg -nostdlib
+arg /private/work/main.o
+arg --start-group
+arg /private/work/dep.a
+arg /private/work/util.a
+arg /private/work/dep.a
+arg --end-group
+arg -e
+arg _tl_start
+arg --gc-sections
+arg -z
+arg start-stop-gc
+arg --build-id=sha1
+arg -o
+arg /private/work/app
+check elf /private/work main.o sha256:090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728
+check archive /private/work dep.a sha256:090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728
+check archive /private/work util.a sha256:090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728
+check archive /private/work dep.a sha256:090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728
+output /private/work/app
+---
+tool gnu-ar /usr/bin/ar sha256:02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021
+arg rcsD
+arg /private/work/libdep.a
+arg /private/work/answer.o
+arg /private/work/helper.o
+check elf /private/work answer.o unspecified
+check elf /private/work helper.o unspecified
+output /private/work/libdep.a
+---
+tool llvm-ar /usr/bin/llvm-ar sha256:02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021
+arg rcsD
+arg /private/work/libdep.a
+arg /private/work/answer.o
+arg /private/work/helper.o
+check elf /private/work answer.o unspecified
+check elf /private/work helper.o unspecified
+output /private/work/libdep.a
+---
+tool gnu-as /usr/bin/as sha256:030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122
+arg --64
+arg -o
+arg /private/work/start.o
+arg /private/work/start.s
+check file /private/work start.s unspecified
+output /private/work/start.o
+---
+tool llvm-mc /usr/bin/llvm-mc sha256:030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122
+arg -triple=x86_64-unknown-linux-gnu
+arg -filetype=obj
+arg -o
+arg /private/work/start.o
+arg /private/work/start.s
+check file /private/work start.s unspecified
+output /private/work/start.o
+---
+tool gnu-ld /usr/bin/ld sha256:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20
+arg -m
+arg elf_x86_64
+arg -nostdlib
+arg -static
+arg --eh-frame-hdr
+arg /sysroot/lib/crt1.o
+arg /sysroot/lib/crti.o
+arg /sysroot/gcc/crtbeginT.o
+arg /private/work/main.o
+arg -L/private/work
+arg --start-group
+arg /private/work/libping.a
+arg /private/work/libpong.a
+arg -lm
+arg --end-group
+arg -L/sysroot/gcc
+arg -L/sysroot/lib
+arg --start-group
+arg -lgcc
+arg -lgcc_eh
+arg -lc
+arg --end-group
+arg /sysroot/gcc/crtend.o
+arg /sysroot/lib/crtn.o
+arg -e
+arg _start
+arg --no-gc-sections
+arg --build-id=sha1
+arg -o
+arg /private/work/app
+check elf /sysroot/lib crt1.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/lib crti.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/gcc crtbeginT.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /private/work main.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check archive /private/work libping.a sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check archive /private/work libpong.a sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/gcc crtend.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/lib crtn.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+output /private/work/app
+---
+tool gcc /usr/bin/gcc sha256:0405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223
+helper gnu-ld /usr/bin/ld sha256:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20
+arg -B/usr/bin/
+arg -nostdlib
+arg -no-pie
+arg -static
+arg -Wl,--eh-frame-hdr
+arg /sysroot/lib/crt1.o
+arg /sysroot/lib/crti.o
+arg /sysroot/gcc/crtbeginT.o
+arg /private/work/main.o
+arg -L/private/work
+arg -Wl,--start-group
+arg /private/work/libping.a
+arg /private/work/libpong.a
+arg -lm
+arg -Wl,--end-group
+arg -L/sysroot/gcc
+arg -L/sysroot/lib
+arg -Wl,--start-group
+arg -lgcc
+arg -lgcc_eh
+arg -lc
+arg -Wl,--end-group
+arg /sysroot/gcc/crtend.o
+arg /sysroot/lib/crtn.o
+arg -Wl,-e,_start
+arg -Wl,--no-gc-sections
+arg -Wl,--build-id=sha1
+arg -o
+arg /private/work/app
+check elf /sysroot/lib crt1.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/lib crti.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/gcc crtbeginT.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /private/work main.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check archive /private/work libping.a sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check archive /private/work libpong.a sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/gcc crtend.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/lib crtn.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+output /private/work/app
+---
+tool lld /usr/bin/ld.lld sha256:060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425
+arg -m
+arg elf_x86_64
+arg -nostdlib
+arg -static
+arg -pie
+arg -z
+arg text
+arg --eh-frame-hdr
+arg /sysroot/lib/rcrt1.o
+arg /sysroot/lib/crti.o
+arg /sysroot/gcc/crtbeginS.o
+arg /private/work/main.o
+arg -L/sysroot/gcc
+arg -L/sysroot/lib
+arg --start-group
+arg -lgcc
+arg -lgcc_eh
+arg -lc
+arg --end-group
+arg /sysroot/gcc/crtendS.o
+arg /sysroot/lib/crtn.o
+arg -e
+arg _start
+arg --no-gc-sections
+arg --build-id=sha1
+arg --no-dynamic-linker
+arg -o
+arg /private/work/app
+check elf /sysroot/lib rcrt1.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/lib crti.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/gcc crtbeginS.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /private/work main.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/gcc crtendS.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/lib crtn.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+output /private/work/app
+---
+tool clang /usr/bin/clang sha256:0708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526
+helper lld /usr/bin/ld.lld sha256:060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425
+arg --ld-path=/usr/bin/ld.lld
+arg -nostdlib
+arg -pie
+arg -Wl,--eh-frame-hdr
+arg /sysroot/lib/Scrt1.o
+arg /sysroot/lib/crti.o
+arg /sysroot/gcc/crtbeginS.o
+arg /private/work/main.o
+arg -L/private/work
+arg -Wl,--start-group
+arg /private/work/libping.a
+arg /private/work/libpong.a
+arg -lm
+arg -Wl,--end-group
+arg -L/sysroot/gcc
+arg -L/sysroot/lib
+arg -lgcc
+arg -lc
+arg /sysroot/gcc/crtendS.o
+arg /sysroot/lib/crtn.o
+arg -Wl,-e,_start
+arg -Wl,--no-gc-sections
+arg -Wl,--build-id=sha1
+arg -Wl,-dynamic-linker,/lib64/ld-linux-x86-64.so.2
+arg -o
+arg /private/work/app
+check elf /sysroot/lib Scrt1.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/lib crti.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/gcc crtbeginS.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /private/work main.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check archive /private/work libping.a sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check archive /private/work libpong.a sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/gcc crtendS.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/lib crtn.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+output /private/work/app
+---
+tool gnu-ld /usr/bin/ld sha256:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20
+arg -m
+arg elf_x86_64
+arg -nostdlib
+arg -shared
+arg --eh-frame-hdr
+arg /sysroot/lib/crti.o
+arg /sysroot/gcc/crtbeginS.o
+arg /private/work/main.o
+arg -L/sysroot/gcc
+arg -L/sysroot/lib
+arg -lgcc
+arg -lc
+arg /sysroot/gcc/crtendS.o
+arg /sysroot/lib/crtn.o
+arg -soname
+arg libping.so.1
+arg -z
+arg defs
+arg --no-gc-sections
+arg --build-id=sha1
+arg -o
+arg /private/work/app
+check elf /sysroot/lib crti.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/gcc crtbeginS.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /private/work main.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/gcc crtendS.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/lib crtn.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+output /private/work/app
+---
+tool gnu-ld /usr/bin/ld sha256:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20
+arg -m
+arg elf_x86_64
+arg -nostdlib
+arg -static
+arg --eh-frame-hdr
+arg /sysroot/lib/crt1.o
+arg /sysroot/lib/crti.o
+arg /sysroot/gcc/crtbeginT.o
+arg /private/work/main.o
+arg -L/private/work
+arg --start-group
+arg /private/work/libping.a
+arg /private/work/libpong.a
+arg -lm
+arg --end-group
+arg -L/sysroot/gcc
+arg -L/sysroot/lib
+arg --start-group
+arg -lgcc
+arg -lgcc_eh
+arg -lc
+arg --end-group
+arg /sysroot/gcc/crtend.o
+arg /sysroot/lib/crtn.o
+arg -e
+arg _start
+arg --no-gc-sections
+arg --build-id=sha1
+arg -o
+arg /private/work/app
+check elf /sysroot/lib crt1.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/lib crti.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/gcc crtbeginT.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /private/work main.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check archive /private/work libping.a sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check archive /private/work libpong.a sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/gcc crtend.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/lib crtn.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+output /private/work/app
+---
+tool gcc /usr/bin/gcc sha256:0405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223
+helper gnu-ld /usr/bin/ld sha256:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20
+arg -B/usr/bin/
+arg -nostdlib
+arg -pie
+arg -Wl,--eh-frame-hdr
+arg /sysroot/lib/Scrt1.o
+arg /sysroot/lib/crti.o
+arg /sysroot/gcc/crtbeginS.o
+arg /private/work/main.o
+arg -L/sysroot/gcc
+arg -L/sysroot/lib
+arg -lgcc
+arg -lc
+arg /sysroot/gcc/crtendS.o
+arg /sysroot/lib/crtn.o
+arg -Wl,-e,_start
+arg -Wl,--no-gc-sections
+arg -Wl,--build-id=sha1
+arg -Wl,-dynamic-linker,/lib64/ld-musl-x86_64.so.1
+arg -o
+arg /private/work/app
+check elf /sysroot/lib Scrt1.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/lib crti.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/gcc crtbeginS.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /private/work main.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/gcc crtendS.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/lib crtn.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+output /private/work/app
+---

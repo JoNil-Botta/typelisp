@@ -185,16 +185,6 @@
     [(Sret values _) (& (array-ref values index))]
     [(Nil) (io.panic "ipa-pack: call arg index on empty call args")]))
 
-(define (ipa-pack-value-eq?
-  [a : (& ir.CompilerIrValue)]
-  [b : (& ir.CompilerIrValue)]) : bool
-  (match a
-    [(Var va)
-      (match b
-        [(Var vb) (= va vb)]
-        [_ false])]
-    [_ false]))
-
 ;; Bitmask of packable params: kind in {1, 2}, distinct var IDs, never redefined
 ;; or addr-taken in `blocks`.
 (define (ipa-pack-compute-packable-mask
@@ -2579,27 +2569,13 @@
                 [kind : i64 (ipa-pack-param-kind bases pty)]
                 (cond
                   [(and (= kind 1) (>= s0 0))
-                    (let
-                      [val : ir.CompilerIrValue
-                        (match arg
-                          [(Var v) (ir.CompilerIrValue.Var v)]
-                          [_
-                            (let
-                              [tmp : i64 (ipa-next-var! nv)]
-                              (ir.compiler-ir-instr-builder-push!
-                                out
-                                (ir.CompilerIrInstr.Mov
-                                  tmp
-                                  (ir.compiler-ir-clone-value arg)
-                                  (ast.ty-node-persist pty)))
-                              (ir.CompilerIrValue.Var tmp))])]
-                      (ipa-emit-store-slot!
-                        out
-                        nv
-                        ctx-addr
-                        s0
-                        val
-                        (ast.ty-node-persist pty)))]
+                    (ipa-emit-store-slot!
+                      out
+                      nv
+                      ctx-addr
+                      s0
+                      (ir.compiler-ir-clone-value arg)
+                      (ast.ty-node-persist pty))]
                   [(= kind 2)
                     (ipa-emit-fat-word-store! out nv ctx-addr s0 arg 0)
                     (ipa-emit-fat-word-store! out nv ctx-addr s1 arg 1)]
@@ -2723,10 +2699,12 @@
             (when
               (and
                 (ipa-mask-has? mask p)
-                (not
-                  (ipa-pack-value-eq?
-                    (ipa-pack-call-arg-borrow rep-args p)
-                    (ipa-pack-call-arg-borrow args p))))
+                (match (ipa-pack-call-arg-borrow rep-args p)
+                  [(Var rv)
+                    (match (ipa-pack-call-arg-borrow args p)
+                      [(Var av) (!= rv av)]
+                      [_ true])]
+                  [_ true]))
               (return false)))
           true]
         [_ false])]))

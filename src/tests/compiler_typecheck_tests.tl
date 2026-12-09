@@ -474,13 +474,13 @@
       3
       1)
     (compiler-typecheck-error-shape-ok?
-      "(define (main [n : i64]) : i64
+      "(define (main [r : (& program i64)]) : i64
   (let
-    [slot : (& n i64) (& n)]
-    (let [n : i64 1] (set! slot (& n)))))"
+    [slot : (& program i64) r]
+    (let [program : i64 1] (set! slot (& program program)))))"
       "typecheck: cannot store reference into longer-lived binding; reference value would escape lexical scope"
       4
-      22
+      28
       2)
     (compiler-typecheck-error-shape-ok?
       (compiler-typecheck-escape-with-arena-diagnostic-source)
@@ -12363,7 +12363,7 @@
     ;; The break edge of each operand position reaches the write after the
     ;; loop.
     (compiler-typecheck-borrow-operand-loop-error-ok?
-      "(define (call-arg [run : bool] [items : (__tl_dyn-array i64)] [refs : (__tl_dyn-array (&mut items i64))]) : i64
+      "(define (call-arg [run : bool] [items : (&mut items (__tl_dyn-array i64))] [refs : (__tl_dyn-array (&mut items i64))]) : i64
   (begin
     (while run
       (keep (pick (if run (begin (__tl_array-push! refs (&mut (array-ref items 0))) (break)) 1)))
@@ -12371,7 +12371,7 @@
     (set! (array-ref items 0) 4)
     (read-refs refs)))")
     (compiler-typecheck-borrow-operand-loop-error-ok?
-      "(define (binary-operand [run : bool] [items : (__tl_dyn-array i64)] [refs : (__tl_dyn-array (&mut items i64))]) : i64
+      "(define (binary-operand [run : bool] [items : (&mut items (__tl_dyn-array i64))] [refs : (__tl_dyn-array (&mut items i64))]) : i64
   (let [acc : i64 0]
     (while run
       (set! acc (+ (if run (begin (__tl_array-push! refs (&mut (array-ref items 0))) (break)) 1) acc))
@@ -12379,7 +12379,7 @@
     (set! (array-ref items 0) 4)
     (+ acc (read-refs refs))))")
     (compiler-typecheck-borrow-operand-loop-error-ok?
-      "(define (constructor-binding [run : bool] [items : (__tl_dyn-array i64)] [refs : (__tl_dyn-array (&mut items i64))]) : i64
+      "(define (constructor-binding [run : bool] [items : (&mut items (__tl_dyn-array i64))] [refs : (__tl_dyn-array (&mut items i64))]) : i64
   (let [acc : i64 0]
     (while run
       (let [p (Pair (if run (begin (__tl_array-push! refs (&mut (array-ref items 0))) (break)) 1) 2)] (set! acc p.a))
@@ -12387,7 +12387,7 @@
     (set! (array-ref items 0) 4)
     (+ acc (read-refs refs))))")
     (compiler-typecheck-borrow-operand-loop-error-ok?
-      "(define (if-condition [run : bool] [items : (__tl_dyn-array i64)] [refs : (__tl_dyn-array (&mut items i64))]) : i64
+      "(define (if-condition [run : bool] [items : (&mut items (__tl_dyn-array i64))] [refs : (__tl_dyn-array (&mut items i64))]) : i64
   (let [acc : i64 0]
     (while run
       (if (< (pick (if run (begin (__tl_array-push! refs (&mut (array-ref items 0))) (break)) 1)) 3) (set! acc 1) (set! acc 2))
@@ -12395,14 +12395,14 @@
     (set! (array-ref items 0) 4)
     (+ acc (read-refs refs))))")
     (compiler-typecheck-borrow-operand-loop-error-ok?
-      "(define (return-operand [run : bool] [items : (__tl_dyn-array i64)] [refs : (__tl_dyn-array (&mut items i64))]) : i64
+      "(define (return-operand [run : bool] [items : (&mut items (__tl_dyn-array i64))] [refs : (__tl_dyn-array (&mut items i64))]) : i64
   (begin
     (while run
       (return (pick (if run (begin (__tl_array-push! refs (&mut (array-ref items 0))) (break)) 1))))
     (set! (array-ref items 0) 4)
     (read-refs refs)))")
     (compiler-typecheck-borrow-operand-loop-error-ok?
-      "(define (match-scrutinee [run : bool] [items : (__tl_dyn-array i64)] [refs : (__tl_dyn-array (&mut items i64))]) : i64
+      "(define (match-scrutinee [run : bool] [items : (&mut items (__tl_dyn-array i64))] [refs : (__tl_dyn-array (&mut items i64))]) : i64
   (let [acc : i64 0]
     (while run
       (match (pick (if run (begin (__tl_array-push! refs (&mut (array-ref items 0))) (break)) 1)) [0 (set! acc 1)] [_ (set! acc 2)])
@@ -12412,7 +12412,7 @@
     ;; An inner loop's body keeps its own breaks; one nested in an operand
     ;; still reaches the outer loop's exit through the inner loop's.
     (compiler-typecheck-borrow-operand-loop-error-ok?
-      "(define (inner-body [run : bool] [items : (__tl_dyn-array i64)] [refs : (__tl_dyn-array (&mut items i64))]) : i64
+      "(define (inner-body [run : bool] [items : (&mut items (__tl_dyn-array i64))] [refs : (__tl_dyn-array (&mut items i64))]) : i64
   (begin
     (while run
       (while run (keep (if run (begin (__tl_array-push! refs (&mut (array-ref items 0))) (break)) 1)))
@@ -12424,7 +12424,7 @@
     ;; `refs` holds it (Rust's E0499), before the write after the loop.
     (compiler-typecheck-error-ok?
       (compiler-typecheck-borrow-operand-loop-source
-        "(define (continue-operand [run : bool] [items : (__tl_dyn-array i64)] [refs : (__tl_dyn-array (&mut items i64))]) : i64
+        "(define (continue-operand [run : bool] [items : (&mut items (__tl_dyn-array i64))] [refs : (__tl_dyn-array (&mut items i64))]) : i64
   (begin
     (while run
       (keep (pick (if run (begin (__tl_array-push! refs (&mut (array-ref items 0))) (continue)) 1)))

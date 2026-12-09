@@ -39,10 +39,10 @@ mutable_reference_wrong_scalar_reject|check-fail|tests/safety/mutable_reference_
 mutable_reference_lifetime_field_store_ok|run-exit|tests/safety/mutable_reference_lifetime_field_store_ok.tl|42|-
 mutable_reference_lifetime_field_store_shorter_reject|check-fail|tests/safety/mutable_reference_lifetime_field_store_shorter_reject.tl|-|struct field assignment type mismatch: expected (& a i64), found (& m i64)
 mutable_reference_lifetime_field_store_local_reject|check-fail|tests/safety/mutable_reference_lifetime_field_store_local_reject.tl|-|struct field assignment type mismatch: expected (& a i64), found (& x i64)
-mutable_reference_lifetime_field_store_shadow_reject|check-fail|tests/safety/mutable_reference_lifetime_field_store_shadow_reject.tl|-|cannot store reference into longer-lived struct field
-mutable_reference_lifetime_field_store_shadow_deref_reject|check-fail|tests/safety/mutable_reference_lifetime_field_store_shadow_deref_reject.tl|-|cannot store reference into longer-lived struct field
-mutable_reference_lifetime_field_store_shadow_whole_reject|check-fail|tests/safety/mutable_reference_lifetime_field_store_shadow_whole_reject.tl|-|cannot store reference into longer-lived &mut referent
-mutable_reference_lifetime_field_store_param_reject|check-fail|tests/safety/mutable_reference_lifetime_field_store_param_reject.tl|-|cannot store reference into longer-lived struct field
+mutable_reference_lifetime_field_store_shadow_reject|check-fail|tests/safety/mutable_reference_lifetime_field_store_shadow_reject.tl|-|local `a` does not live long enough; the enclosing lifetime `a` is shadowed by a binding of that name
+mutable_reference_lifetime_field_store_shadow_deref_reject|check-fail|tests/safety/mutable_reference_lifetime_field_store_shadow_deref_reject.tl|-|local `a` does not live long enough; the enclosing lifetime `a` is shadowed by a binding of that name
+mutable_reference_lifetime_field_store_shadow_whole_reject|check-fail|tests/safety/mutable_reference_lifetime_field_store_shadow_whole_reject.tl|-|local `a` does not live long enough; the enclosing lifetime `a` is shadowed by a binding of that name
+mutable_reference_lifetime_field_store_param_reject|check-fail|tests/safety/mutable_reference_lifetime_field_store_param_reject.tl|-|local `a` does not live long enough; the enclosing lifetime `a` is shadowed by a binding of that name
 mutable_view_match_value_form_write_ok|run-exit|tests/safety/mutable_view_match_value_form_write_ok.tl|42|-
 auto_borrow_temporary_reject|check-fail|tests/safety/auto_borrow_temporary_reject.tl|-|typecheck: borrow requires a local, parameter, or aggregate place
 borrow_temporary_call_arg_ok|run-exit|tests/safety/borrow_temporary_call_arg_ok.tl|42|-

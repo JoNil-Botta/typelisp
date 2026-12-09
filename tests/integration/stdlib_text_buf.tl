@@ -307,14 +307,9 @@
         (text_buf_borrowed.clone-text-buf-borrowed (& same-base))
         same-base)]
     [owned-rendered : String
-      (match (text_buf_borrowed.clone-text-buf-borrowed (& joined))
-        [(text_buf_borrowed.TextBufBorrowed joined-chunks joined-len)
-          (let
-            [owned : text_buf.TextBuf
-              (text_buf.TextBuf
-                (text_buf_borrowed.chunks-to-owned joined-chunks)
-                joined-len)]
-            (text_buf.render owned))])]
+      (text_buf.render
+        (text_buf_borrowed.to-owned
+          (text_buf_borrowed.clone-text-buf-borrowed (& joined))))]
     (and
       (= (text_buf_borrowed.chunk-count joined) 4)
       (string.eq

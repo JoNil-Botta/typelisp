@@ -684,12 +684,14 @@ sh : > "{{dir}}/held.go" && wait "{{holder}}"
 step killed-parent-child-keeps-lease
 # Each sh row runs in its own shell, and a plain background command keeps a
 # shell between `$!` and the probe. `exec` makes `$!` the probe itself (on
-# MSYS, its Cygwin process, whose SIGKILL terminates the native probe), so the
-# kill reaches the lease holder. `wait` cannot reap across rows; poll until
-# the parent is gone or a zombie.
+# MSYS, the Cygwin stub naming the native probe's winpid), so the kill reaches
+# the lease holder. package_lock_kill_writer terminates that winpid with
+# taskkill on MSYS instead of a Cygwin SIGKILL, which once ended the lane's
+# own bash with status 2304 (#11161). `wait` cannot reap across rows; poll
+# until the parent is gone or a zombie.
 sh exec "{{dir}}/bin/probe{{exe}}" parent "{{lease}}" "$(cc_native_path "{{dir}}/orphan")" "$(cc_native_path "{{dir}}/orphan.go")" > "{{dir}}/parent.out" 2> "{{dir}}/parent.err" & CCV_parent=$!
 sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/orphan" ready "{{parent}}" parent
-sh kill -9 "{{parent}}"; attempt=0; while kill -0 "{{parent}}" 2>/dev/null && ! grep -q ') Z ' "/proc/{{parent}}/stat" 2>/dev/null; do attempt=$((attempt + 1)); [ "$attempt" -lt 100 ] || exit 1; sleep 0.1; done
+sh package_lock_kill_writer "{{parent}}" || exit 1; attempt=0; while kill -0 "{{parent}}" 2>/dev/null && ! grep -q ') Z ' "/proc/{{parent}}/stat" 2>/dev/null; do attempt=$((attempt + 1)); [ "$attempt" -lt 100 ] || exit 1; sleep 0.1; done
 # Linux children inherit the lease, so it outlives the killed parent. Windows
 # children do not inherit it, so the entry is pruned there while the child is
 # still unreleased; the next step restores it. Windows frees a dead process's

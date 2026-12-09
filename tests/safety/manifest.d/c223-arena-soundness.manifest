@@ -16,13 +16,13 @@ c223_escape_rewind_own_target_reject|check-fail|tests/safety/c223_escape_rewind_
 c223_escape_nested_rewind_outer_target_reject|check-fail|tests/safety/c223_escape_nested_rewind_outer_target_reject.tl|-|arena.rewind-safe! cannot run inside the arena it rewinds
 c223_escape_phase_current_rewind_reject|check-fail|tests/safety/c223_escape_phase_current_rewind_reject.tl|-|arena.phase requires a direct arena owner
 c223_escape_rewind_other_arena_ok|run-exit|tests/safety/c223_escape_rewind_other_arena_ok.tl|42|-
-c223_escape_in_arena_same_store_binding_reject|check-fail|tests/safety/c223_escape_in_arena_same_store_binding_reject.tl|-|assignment type mismatch
+c223_escape_in_arena_same_store_binding_reject|check-fail|tests/safety/c223_escape_in_arena_same_store_binding_reject.tl|tests/safety/c223_escape_in_arena_same_store_binding_reject.tl:12:20|error[E0205]: typecheck: cannot store region-tagged value into assignment; region value would escape
 c223_escape_in_arena_same_store_field_reject|check-fail|tests/safety/c223_escape_in_arena_same_store_field_reject.tl|-|cannot store region-tagged value into struct field; region
 c223_escape_in_arena_same_store_box_reject|check-fail|tests/safety/c223_escape_in_arena_same_store_box_reject.tl|-|cannot store region-tagged value into box; region
 c223_escape_in_arena_same_store_vec_reject|check-fail|tests/safety/c223_escape_in_arena_same_store_vec_reject.tl|-|cannot call `push-ref!` here: it allocates in the active
-c223_escape_in_arena_current_store_binding_reject|check-fail|tests/safety/c223_escape_in_arena_current_store_binding_reject.tl|-|assignment type mismatch
-c223_escape_nested_in_arena_outer_store_reject|check-fail|tests/safety/c223_escape_nested_in_arena_outer_store_reject.tl|-|assignment type mismatch
-c223_escape_nested_same_in_arena_store_reject|check-fail|tests/safety/c223_escape_nested_same_in_arena_store_reject.tl|-|assignment type mismatch
+c223_escape_in_arena_current_store_binding_reject|check-fail|tests/safety/c223_escape_in_arena_current_store_binding_reject.tl|tests/safety/c223_escape_in_arena_current_store_binding_reject.tl:13:9|error[E0205]: typecheck: cannot store region-tagged value into assignment; region value would escape
+c223_escape_nested_in_arena_outer_store_reject|check-fail|tests/safety/c223_escape_nested_in_arena_outer_store_reject.tl|tests/safety/c223_escape_nested_in_arena_outer_store_reject.tl:12:22|error[E0205]: typecheck: cannot store region-tagged value into assignment; region value would escape
+c223_escape_nested_same_in_arena_store_reject|check-fail|tests/safety/c223_escape_nested_same_in_arena_store_reject.tl|tests/safety/c223_escape_nested_same_in_arena_store_reject.tl:14:11|error[E0205]: typecheck: cannot store region-tagged value into assignment; region value would escape
 c223_escape_same_arena_in_arena_ok|run-exit|tests/safety/c223_escape_same_arena_in_arena_ok.tl|42|-
 c223_escape_same_arena_current_ok|run-exit|tests/safety/c223_escape_same_arena_current_ok.tl|42|-
 c223_escape_same_arena_callee_ok|run-exit|tests/safety/c223_escape_same_arena_callee_ok.tl|42|-
@@ -35,7 +35,7 @@ c223_with_arena_in_arena_box_vec_ref_ok|run-exit|tests/safety/c223_with_arena_in
 c223_with_arena_in_arena_with_owner_ok|run-exit|tests/safety/c223_with_arena_in_arena_with_owner_ok.tl|42|-
 c223_with_arena_in_arena_atomic_ok|run-exit|tests/safety/c223_with_arena_in_arena_atomic_ok.tl|42|-
 c223_with_arena_in_arena_inner_leak_reject|check-fail|tests/safety/c223_with_arena_in_arena_inner_leak_reject.tl|-|region-tagged value cannot escape with-arena 'r'
-c223_escape_branded_callee_return_store_reject|check-fail|tests/safety/c223_escape_branded_callee_return_store_reject.tl|-|assignment type mismatch
+c223_escape_branded_callee_return_store_reject|check-fail|tests/safety/c223_escape_branded_callee_return_store_reject.tl|tests/safety/c223_escape_branded_callee_return_store_reject.tl:12:20|error[E0205]: typecheck: cannot store region-tagged value into assignment; region value would escape
 c223_escape_branded_callee_return_ref_reject|check-fail|tests/safety/c223_escape_branded_callee_return_ref_reject.tl|-|does not outlive
 c223_escape_branded_callee_mut_refbox_reject|check-fail|tests/safety/c223_escape_branded_callee_mut_refbox_reject.tl|-|cannot pass rewound with-escape arena target with writable storage
 c223_escape_branded_callee_mut_vec_reject|check-fail|tests/safety/c223_escape_branded_callee_mut_vec_reject.tl|-|cannot pass rewound with-escape arena target with writable storage

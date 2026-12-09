@@ -596,6 +596,10 @@
       ;; declaration list into the generated module.
       [core-decls : Expr
         `(begin
+          ;; The fields stay public, so code outside the module can default-
+          ;; construct and embed a Vec, and can forge `len` or replace `slots`.
+          ;; Every raw access below is therefore bounded by the backing's own
+          ;; length, never by `len` alone (#10945).
           (defstruct Vec
             (slots (__tl_dyn-array ,T))
             (len i64))
@@ -651,8 +655,12 @@
                     (copy-range! dst src (+ index 1) count))))))
           (define (grow [v : (&mut v Vec)]) : unit
             (let
-              [n : i64 v.len]
               [old-cap : i64 (array-length v.slots)]
+              ;; Copy at most the old backing: a forged `len` reads no further.
+              [n : i64
+                (if (> v.len old-cap)
+                  old-cap
+                  v.len)]
               [new-cap : i64
                 (if (< old-cap 1)
                   1

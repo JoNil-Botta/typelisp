@@ -64,7 +64,17 @@ for fixture in "$ROOT"/tests/fixtures/elf-object/*.in; do
     count=$((count + 1))
 done
 [ "$count" -eq 24 ] || { echo "ELF oracle: expected all 24 producers" >&2; exit 1; }
-printf 'ELF object oracle: %s checked producers, GNU readelf verified\n' "$count"
+# Recorded LLVM 18.1.3 JSON keeps the older note shape (Notes, one repeated
+# Note member per note) normalizing to the same projections on every host.
+llvm18=0
+for json in "$ROOT"/tests/fixtures/elf-object/llvm18/*.llvm.json; do
+    name=$(basename "$json" .llvm.json)
+    "$WORK/oracle" --normalize "$json" > "$WORK/$name.llvm18.expected"
+    diff -u "$ROOT/tests/fixtures/elf-object/$name.expected" "$WORK/$name.llvm18.expected"
+    llvm18=$((llvm18 + 1))
+done
+[ "$llvm18" -eq 2 ] || { echo "ELF oracle: expected 2 recorded LLVM 18 projections" >&2; exit 1; }
+printf 'ELF object oracle: %s checked producers, GNU readelf and %s recorded LLVM 18 projections verified\n' "$count" "$llvm18"
 if command -v llvm-readobj >/dev/null 2>&1; then
     echo 'ELF object oracle: LLVM full numeric projection verified'
 else

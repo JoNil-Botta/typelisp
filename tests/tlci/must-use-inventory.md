@@ -276,9 +276,9 @@ Exclusions:
 
 ## Compiler driver and command frontends (#7457, partial)
 
-Mark 15 declarations in the driver, compile, clean and option cores. Each
-carries a driver diagnostic or a command configuration error, so a discard
-would drop a diagnostic or run an incomplete command. Every existing consumer
+Mark 24 declarations in the driver, compile, clean, option and test cores.
+Each carries a driver diagnostic, a command configuration error or a test
+outcome, so a discard would drop a diagnostic or run an incomplete command. Every existing consumer
 already matches, binds, returns or passes its value, so no call site changes,
 and error precedence, exit codes and advisory lists are unchanged.
 `ResultCompilerDriverObject`, the mixed `Unavailable` carrier #7457 named, no
@@ -294,6 +294,7 @@ holds these decisions and shares the object gate's checks.
 | `compile_cli_core` | 6 | `ResultCompileCliBatchEntryList`, `ResultCompileCliWindowsBatchEntryList`, `ResultCompileCliWindowsBatchEntry`, `ResultCompileCliConfig`, `ResultCompileCliBatchConfig`, `CompileCliAction` | Preserve batch-plan decoding statuses and argument errors. `CompileCliAction` carries the parsed command or its `Error`. |
 | `clean_cli_core` | 1 | `ResultCleanConfig` | Preserve argument errors. |
 | `cli_option_core` | 1 | `ResultCliBackendMode` | Preserve an invalid `--backend` value. |
+| `test_cli_core` | 9 | `ResultTestConfig`, `ResultTestBatchPaths`, `ResultTestSeed`, `ResultTestPackageTotals`, `ResultTestFileCheck`, `ResultTlTestPackageLinkInputs`, `ResultTlTestInlineCheck`, `TlTestChildOutcome`, `InlineCombinedLoad` | Preserve argument, `--batch` list and `--seed` errors, a failed link-input provider, inline typecheck diagnostics and the `--combined` load error, which is now reported before the single-file fallback. The mixed `ResultTestPackageTotals` and `ResultTestFileCheck` are marked: their `Failed`/`Err` states set the aggregate counts and the command exit status. `TlTestChildOutcome` is marked because its `InfrastructureFailed` carries the harness launch diagnostic. |
 | `repl_cli_core` | 3 | `ReplLineResult`, `ResultReplString`, `ResultReplDeclList` | Marked earlier; listed so the gate covers the module. |
 
 Exclusions:
@@ -302,8 +303,8 @@ Exclusions:
   `Unavailable` is an observation, not a failure. The cache command has no
   recoverable Result carrier.
 - `CliOptionMatch` reports whether an option was present.
-- `compiler_check_core`, `test_cli_core` and the check and run command cores
-  are left to the rest of #7457.
+- `compiler_check_core` and the check and run command cores are left to the
+  rest of #7457.
 
 ## Compiler loader (#7457, partial)
 
@@ -339,9 +340,13 @@ event, discovery and schema cores, `compiler_diagnostic` and
 `diagnostic_explain_workflows` declare no recoverable Result carrier.
 `cli-command-check-must-use-inventory!` in
 [`src/compiler_object_must_use_tests.tl`](../../src/compiler_object_must_use_tests.tl)
-holds these decisions, and
+holds these decisions.
 [`tests/cli/cli-command-must-use.cases`](../cli/cli-command-must-use.cases)
-lints a discard of each.
+lints a discard of every marked type in `compiler_expand_query` and
+`tli_cli_core` in the `stage2-must-use-metadata-and-abi-codegen` gate. The
+run and expand command cores import the build and loader closure, which
+would more than double that gate's peak memory, so only the inventory checks
+their marks.
 
 | Module | Count | Declarations | Rationale |
 | --- | ---: | --- | --- |

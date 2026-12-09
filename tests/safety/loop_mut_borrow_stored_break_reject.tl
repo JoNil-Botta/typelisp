@@ -5,7 +5,7 @@
 ;: keeps the exact element exclusively borrowed while `refs` remains live.
 (define (bad
   [run : bool]
-  [items : (__tl_dyn-array i64)]
+  [items : (&mut items (__tl_dyn-array i64))]
   [refs : (__tl_dyn-array (&mut items i64))]) : i64
   (begin
     (while run

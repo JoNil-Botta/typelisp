@@ -135,10 +135,6 @@ expect_denied() {
     suffix=$2
     shift 2
     resolved=lib/$suffix
-    # Compile binds CLI roots to the invocation directory.
-    if [ "$command" = compile ]; then
-        resolved="$(pwd -P)/$resolved"
-    fi
     status=0
     "$compiler" "$command" "$source" --target "$target" --stdlib-root lib "$@" > denied.out 2> denied.err || status=$?
     if [ "$status" -ne 1 ] || [ -s denied.out ] ||

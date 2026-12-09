@@ -1,22 +1,35 @@
 #!/bin/sh
 # GNU SFrame v3 final-link merge oracle (#7471).
 #
-# Always: the TypeLisp static ELF linker links the GCC 16 / GNU as 2.47
-# relocatable objects checked in under tests/fixtures/sframe-merge (see its
-# README). The merged `.sframe` bytes must equal the regression golden, the
-# section must be read-only SHT_GNU_SFRAME inside the first PT_LOAD with a
-# PT_GNU_SFRAME covering exactly its bytes, repeat links must be identical, a
-# link without live descriptors must have neither, and each unsupported input
-# (byte-patched from the checked-in main.o) must fail closed. When the host
-# assembler emits an older SFrame version, that object must be rejected too.
+# usage: scripts/verify-sframe-merge.sh [--rebuild]
 #
-# Only with GNU binutils 2.47: rebuild the objects from their sources, link
-# them with GNU ld (-static --gc-sections) and with TypeLisp, and require both
-# `readelf --sframe` projections (function symbols and function-relative row
-# offsets) to equal the checked-in GNU ld projection, gnu.rows.expected.
+# Default (the stage2-sframe-merge-oracle gate): the TypeLisp static ELF
+# linker links the GCC 16 / GNU as 2.47 relocatable objects checked in under
+# tests/fixtures/sframe-merge (see its README). The merged `.sframe` bytes
+# must equal the regression golden, the section must be read-only
+# SHT_GNU_SFRAME inside the first PT_LOAD with a PT_GNU_SFRAME covering
+# exactly its bytes, repeat links must be identical, a link without live
+# descriptors must have neither, and each unsupported input (byte-patched
+# from the checked-in main.o) must fail closed. When the host compiler emits
+# an older SFrame version, that object must be rejected too.
+#
+# --rebuild additionally requires GNU binutils 2.47 and GCC: it rebuilds the
+# objects from their sources, links them with GNU ld (-static --gc-sections)
+# and with TypeLisp, and requires every `readelf --sframe` projection
+# (function symbols and function-relative row offsets) to equal the
+# checked-in GNU ld projection, gnu.rows.expected.
 set -eu
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
+REBUILD=0
+case "${1:-}" in
+    '') ;;
+    --rebuild) REBUILD=1 ;;
+    *)
+        echo 'usage: scripts/verify-sframe-merge.sh [--rebuild]' >&2
+        exit 2
+        ;;
+esac
 TL=${TYPELISP_BIN:?compiler required}
 FIXTURES=tests/fixtures/sframe-merge
 RUN="$ROOT/target/exp/sframe-merge"
@@ -31,6 +44,15 @@ fail() {
 for tool in as ar readelf od dd cmp; do
     command -v "$tool" >/dev/null 2>&1 || fail "required tool is unavailable: $tool"
 done
+if [ "$REBUILD" = 1 ]; then
+    command -v gcc >/dev/null 2>&1 || fail '--rebuild requires gcc'
+    for tool in as ld readelf; do
+        case "$("$tool" --version 2>/dev/null | sed -n '1p')" in
+            *"GNU Binutils"*" 2.47"*) ;;
+            *) fail "--rebuild requires GNU binutils 2.47 $tool" ;;
+        esac
+    done
+fi
 
 "$TL" build tools/linker-bench/driver.tl --stdlib-root src --stdlib-root stdlib -o "$RUN/static-elf"
 
@@ -41,9 +63,8 @@ reject() {
     status=0
     "$RUN/static-elf" "$@" -o "$RUN/rejected" >"$RUN/reject.out" 2>"$RUN/reject.err" || status=$?
     if [ "$status" = 0 ] || ! grep -Fq "$expected" "$RUN/reject.err"; then
-        echo "sframe merge oracle: expected rejection '$expected', status $status:" >&2
         cat "$RUN/reject.err" >&2
-        exit 1
+        fail "expected rejection '$expected', status $status"
     fi
 }
 
@@ -97,33 +118,40 @@ inputs=$(link_inputs "$RUN/fixed")
 "$RUN/static-elf" $inputs -o "$RUN/ours"
 # shellcheck disable=SC2086
 "$RUN/static-elf" $inputs -o "$RUN/ours-again"
-cmp "$RUN/ours" "$RUN/ours-again"
+cmp -s "$RUN/ours" "$RUN/ours-again" || fail 'repeat links differ'
 section_hex "$RUN/ours" .sframe > "$RUN/ours.sframe.hex"
 if ! cmp -s "$FIXTURES/ours-sframe.expected" "$RUN/ours.sframe.hex"; then
-    echo 'sframe merge oracle: merged .sframe differs from its golden:' >&2
     diff "$FIXTURES/ours-sframe.expected" "$RUN/ours.sframe.hex" >&2 || true
-    exit 1
+    fail 'merged .sframe differs from ours-sframe.expected'
 fi
 
 # One read-only SHT_GNU_SFRAME section, exactly covered by PT_GNU_SFRAME and
 # by the first read-only PT_LOAD. GNU ld 2.47 sizes its segment from the
 # input tables instead, so only TypeLisp's segment is checked exactly.
-test "$(section_field "$RUN/ours" .sframe 3)" = GNU_SFRAME
-test "$(section_field "$RUN/ours" .sframe 8)" = A
+[ "$(section_field "$RUN/ours" .sframe 3)" = GNU_SFRAME ] ||
+    fail '.sframe is not SHT_GNU_SFRAME'
+[ "$(section_field "$RUN/ours" .sframe 8)" = A ] ||
+    fail '.sframe is not read-only allocated'
 offset=$((0x$(section_field "$RUN/ours" .sframe 5)))
 size=$((0x$(section_field "$RUN/ours" .sframe 6)))
 set -- $(readelf -Wl "$RUN/ours" | awk '$1 == "GNU_SFRAME" {print $2, $5, $6, $7}')
-test "$#" = 4 && test "$(($1))" = "$offset" && test "$(($2))" = "$size" &&
-    test "$(($3))" = "$size" && test "$4" = R
+{ [ "$#" = 4 ] && [ "$(($1))" = "$offset" ] && [ "$(($2))" = "$size" ] &&
+    [ "$(($3))" = "$size" ] && [ "$4" = R ]; } ||
+    fail 'PT_GNU_SFRAME does not describe exactly the .sframe bytes'
 set -- $(readelf -Wl "$RUN/ours" | awk '$1 == "LOAD" {print $2, $5, $7; exit}')
-test "$(($1))" = 0 && test "$3" = R && test "$((offset + size))" -le "$(($2))"
+{ [ "$(($1))" = 0 ] && [ "$3" = R ] && [ "$((offset + size))" -le "$(($2))" ]; } ||
+    fail '.sframe is outside the first read-only PT_LOAD'
 
 # A link whose descriptors are all dead has neither the section nor PT_GNU_SFRAME.
 printf '.text\n.globl _tl_start\n_tl_start: jmp _tl_start\n' > "$RUN/entry.s"
 as --64 -o "$RUN/entry.o" "$RUN/entry.s"
 "$RUN/static-elf" "$RUN/entry.o" "$RUN/fixed/lib-use.o" -o "$RUN/none"
-if readelf -WS "$RUN/none" | grep -q ' \.sframe '; then exit 1; fi
-if readelf -Wl "$RUN/none" | grep -q GNU_SFRAME; then exit 1; fi
+if readelf -WS "$RUN/none" | grep -q ' \.sframe '; then
+    fail 'a link without live descriptors has .sframe'
+fi
+if readelf -Wl "$RUN/none" | grep -q GNU_SFRAME; then
+    fail 'a link without live descriptors has PT_GNU_SFRAME'
+fi
 
 obj="$RUN/fixed/main.o"
 sframe=$((0x$(section_field "$obj" .sframe 5)))
@@ -164,17 +192,20 @@ cc_sframe() {
         -ffunction-sections -Wa,--gsframe=yes "$@"
 }
 
-# An assembler that emits an older SFrame version produces a table the
-# linker must never reinterpret as v3.
-host_version=none
+# Bonus: a host compiler that emits an older SFrame version produces a table
+# the linker must never reinterpret as v3.
 if command -v gcc >/dev/null 2>&1 &&
-    cc_sframe -c -x c "$FIXTURES/main.c.in" -o "$RUN/host.o" 2>/dev/null &&
-    [ -n "$(section_field "$RUN/host.o" .sframe 5)" ]; then
-    host_version=$(od -An -tu1 -j$((0x$(section_field "$RUN/host.o" .sframe 5) + 2)) -N1 "$RUN/host.o" | tr -d ' ')
-    if [ "$host_version" != 3 ]; then
+    cc_sframe -c -x c "$FIXTURES/main.c.in" -o "$RUN/host.o" 2>/dev/null; then
+    host=$(section_field "$RUN/host.o" .sframe 5)
+    if [ -n "$host" ] &&
+        [ "$(od -An -tu1 -j$((0x$host + 2)) -N1 "$RUN/host.o" | tr -d ' ')" != 3 ]; then
         reject 'sframe v3: unsupported magic or version' "$RUN/host.o"
-        echo "sframe merge oracle: host GNU as emits SFrame v$host_version, rejected."
     fi
+fi
+
+if [ "$REBUILD" = 0 ]; then
+    echo 'sframe merge oracle: OK'
+    exit 0
 fi
 
 # Project `readelf --sframe` of $1: name each descriptor by the function
@@ -209,32 +240,10 @@ project() {
 
 same_rows() {
     if ! cmp -s "$FIXTURES/gnu.rows.expected" "$1"; then
-        echo "sframe merge oracle: $2 differs from the GNU ld projection:" >&2
         diff "$FIXTURES/gnu.rows.expected" "$1" >&2 || true
-        exit 1
+        fail "$2 differs from the GNU ld projection gnu.rows.expected"
     fi
 }
-
-gnu_version() {
-    "$1" --version 2>/dev/null | sed -n '1p'
-}
-missing=
-for tool in gcc ld; do
-    command -v "$tool" >/dev/null 2>&1 || missing="$tool is not installed"
-done
-if [ -z "$missing" ]; then
-    for tool in as ld readelf; do
-        case "$(gnu_version "$tool")" in
-            *"GNU Binutils"*" 2.47"*) ;;
-            *) missing="$tool is not GNU binutils 2.47" ;;
-        esac
-    done
-fi
-if [ -n "$missing" ]; then
-    echo "sframe merge oracle: GNU v3 rebuild comparison not run, $missing."
-    echo 'sframe merge oracle: OK (checked-in objects only)'
-    exit 0
-fi
 
 # Rebuild exactly as tests/fixtures/sframe-merge/README.md records.
 built="$RUN/rebuilt"
@@ -247,7 +256,9 @@ as --64 -o "$built/frames.o" "$FIXTURES/frames.s.in"
 as --64 -o "$built/comdat.o" "$FIXTURES/comdat.s.in"
 cc_sframe -c -x c "$FIXTURES/lib.c.in" -o "$built/lib-use.o"
 cc_sframe -DUNUSED_MEMBER -c -x c "$FIXTURES/lib.c.in" -o "$built/lib-unused.o"
-if readelf -WS "$built/flex.o" | grep -q ' \.eh_frame '; then exit 1; fi
+if readelf -WS "$built/flex.o" | grep -q ' \.eh_frame '; then
+    fail 'flex.o must carry SFrame only, but has .eh_frame'
+fi
 inputs=$(link_inputs "$built")
 # shellcheck disable=SC2086
 ld -static -e _tl_start --gc-sections $inputs -o "$RUN/gnu"
@@ -260,14 +271,18 @@ same_rows "$RUN/gnu.rows" 'GNU ld of the rebuilt objects'
 same_rows "$RUN/ours-rebuilt.rows" 'TypeLisp of the rebuilt objects'
 same_rows "$RUN/ours.rows" 'TypeLisp of the checked-in objects'
 for name in live big realign _tl_start outer handler shared libuse; do
-    grep -q "^$name 0 " "$RUN/ours.rows"
+    grep -q "^$name 0 " "$RUN/ours.rows" || fail "live function $name has no descriptor"
 done
 for name in dead libunused; do
-    if grep -q "^$name " "$RUN/ours.rows"; then exit 1; fi
+    if grep -q "^$name " "$RUN/ours.rows"; then
+        fail "dead function $name kept its descriptor"
+    fi
 done
-test "$(grep -c '^shared 0 size = 2 bytes' "$RUN/ours.rows")" = 1
-grep -q '^realign 0 .*attr = "F"' "$RUN/ours.rows"
-grep -q '^handler 0 .*attr = "S"' "$RUN/ours.rows"
-grep -q 'SFRAME_F_FDE_SORTED' "$RUN/ours.sframe"
-grep -q 'SFRAME_F_FDE_FUNC_START_PCREL' "$RUN/ours.sframe"
-echo 'sframe merge oracle: OK (checked-in objects and GNU binutils 2.47 rebuild)'
+[ "$(grep -c '^shared 0 size = 2 bytes' "$RUN/ours.rows")" = 1 ] ||
+    fail 'the COMDAT winner shared must have exactly one descriptor'
+grep -q '^realign 0 .*attr = "F"' "$RUN/ours.rows" || fail 'realign lost its FLEX type'
+grep -q '^handler 0 .*attr = "S"' "$RUN/ours.rows" || fail 'handler lost its signal-frame flag'
+grep -q 'SFRAME_F_FDE_SORTED' "$RUN/ours.sframe" || fail 'output lacks SFRAME_F_FDE_SORTED'
+grep -q 'SFRAME_F_FDE_FUNC_START_PCREL' "$RUN/ours.sframe" ||
+    fail 'output lacks SFRAME_F_FDE_FUNC_START_PCREL'
+echo 'sframe merge oracle: OK (with the GNU binutils 2.47 rebuild)'

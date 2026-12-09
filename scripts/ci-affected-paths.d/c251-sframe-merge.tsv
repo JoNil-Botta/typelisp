@@ -1,5 +1,5 @@
 path	required	advisory	reason
-src/linker_elf_sframe*.tl	c251-sframe-merge,stage2-inline-typelisp-tests	-	SFrame descriptor binding and merge, its inline tests and the GNU merge oracle.
-src/linker_elf_static_sframe.tl	c251-sframe-merge,stage2-static-elf-link	-	Static ELF SFrame output, checked against GNU ld by the merge oracle.
-tests/fixtures/sframe-merge/*	c251-sframe-merge	-	Input to the GNU SFrame merge oracle.
-scripts/verify-sframe-merge.sh	c251-sframe-merge	-	The GNU SFrame merge oracle script.
+src/linker_elf_sframe*.tl	stage2-sframe-merge-oracle,stage2-inline-typelisp-tests	-	SFrame descriptor binding and merge, its inline tests and the GNU merge oracle.
+src/linker_elf_static_sframe.tl	stage2-sframe-merge-oracle,stage2-static-elf-link	-	Static ELF SFrame output, checked against GNU ld by the merge oracle.
+tests/fixtures/sframe-merge/*	stage2-sframe-merge-oracle	-	Input to the GNU SFrame merge oracle.
+scripts/verify-sframe-merge.sh	stage2-sframe-merge-oracle	-	The GNU SFrame merge oracle script.

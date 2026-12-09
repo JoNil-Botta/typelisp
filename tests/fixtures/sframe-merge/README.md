@@ -42,6 +42,15 @@ The link is `main.o flex.o frames.o comdat.o lib.a`, where
 - `ours-sframe.expected` is the hexadecimal `.sframe` section of the
   TypeLisp link of the checked-in objects, a byte-exact regression golden.
 
-Regenerate both by running the oracle with GNU binutils 2.47 and copying
-`target/exp/sframe-merge/gnu.rows` and `target/exp/sframe-merge/ours.sframe.hex`
-after reviewing the difference it reports.
+The `stage2-sframe-merge-oracle` gate links only the checked-in objects. With
+GCC and GNU binutils 2.47 installed, the full oracle also rebuilds the objects
+from source and compares against GNU ld; it fails if those tools are missing:
+
+```sh
+TYPELISP_BIN=<compiler> sh scripts/verify-sframe-merge.sh --rebuild
+```
+
+To regenerate, rebuild the objects with the commands above, run `--rebuild`,
+review the difference it reports, and copy `target/exp/sframe-merge/gnu.rows`
+to `gnu.rows.expected` and `target/exp/sframe-merge/ours.sframe.hex` to
+`ours-sframe.expected`.

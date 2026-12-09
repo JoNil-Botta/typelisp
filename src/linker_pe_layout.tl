@@ -3,6 +3,7 @@
 (import linker_pe_input as input)
 (import linker_pe_imports as imp)
 (import linker_pe_base_reloc as reloc)
+(import linker_pe_exports as ex)
 (import stdlib.byte_le as le)
 (import stdlib.iterator)
 (import stdlib.sort)
@@ -270,6 +271,14 @@
     [s : (& g graph.LinkSection) (& (array-ref g.sections.slots sym.section))]
     (+ (array-ref p.sections s.class).rva s.offset sym.value)))
 
+;; Each class's output section RVA, by class.
+(define (class-rvas [p : (& Plan)]) : (__tl_dyn-array i64)
+  (let
+    [out (__tl_make-array i64 (+ class-count 1))]
+    (for [c (iterator.range 1 (+ class-count 1))]
+      (set! (array-ref out c) (array-ref p.sections c).rva))
+    out))
+
 (define (relocate!
   [g : (&mut g graph.Graph)]
   [p : (& Plan)]
@@ -385,14 +394,23 @@
   [entry : i64]
   [imports : (& imp.Directory)]
   [tls-directory : i64]
-  [rebase : (& reloc.Rebase)]) : unit
+  [rebase : (& reloc.Rebase)]
+  [exports : (& ex.ImageExports)]) : unit
   (le.set-u16! out 0 0x5a4d)
   (le.set-u32! out 60 pe)
   (le.set-u32! out pe 0x4550)
   (le.set-u16! out (+ pe 4) 0x8664)
   (le.set-u16! out (+ pe 6) p.count)
   (le.set-u16! out (+ pe 20) 240)
-  (le.set-u16! out (+ pe 22) (reloc.file-characteristics rebase))
+  ;; IMAGE_FILE_DLL marks a DLL link.
+  (le.set-u16!
+    out
+    (+ pe 22)
+    (bit-or
+      (reloc.file-characteristics rebase)
+      (if exports.dll
+        0x2000
+        0)))
   (le.set-u16! out optional 0x20b)
   (le.set-u32! out (+ optional 4) (array-ref p.sections input.code).raw-size)
   (le.set-u32!
@@ -429,6 +447,7 @@
           (le.set-u32! out (+ at 16) r.raw-size)
           (le.set-u32! out (+ at 20) r.file)
           (le.set-u32! out (+ at 36) (array-ref permissions c))))))
+  (directory! out 0 exports.rva exports.size)
   (when
     (> imports.descriptors 0)
     (let

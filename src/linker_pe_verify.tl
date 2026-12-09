@@ -6,6 +6,7 @@
 (import linker_pe_imports as imp)
 (import linker_pe_base_reloc as reloc)
 (import stdlib.format)
+(import linker_pe_exports as ex)
 (import linker_static_graph as graph)
 (import stdlib.byte_le as le)
 (import stdlib.byte_reader as reader)
@@ -318,13 +319,14 @@
         (= (le.read-u32 out layout.pe) 0x4550)
         (= (le.read-u16 out (+ layout.pe 4)) 0x8664)
         (= (le.read-u16 out (+ layout.pe 20)) 240)
-        ;; One coherent rebasing profile: `verify` checks which one.
+        ;; One coherent rebasing profile: `verify` checks which one, and
+        ;; IMAGE_FILE_DLL against the export table.
         (or
           (and
-            (= (le.read-u16 out (+ layout.pe 22)) 0x22)
+            (= (bit-and (le.read-u16 out (+ layout.pe 22)) 0xdfff) 0x22)
             (= (le.read-u16 out (+ o 70)) 0x160))
           (and
-            (= (le.read-u16 out (+ layout.pe 22)) 0x23)
+            (= (bit-and (le.read-u16 out (+ layout.pe 22)) 0xdfff) 0x23)
             (= (le.read-u16 out (+ o 70)) 0x100)))
         (= (le.read-u32 out (+ layout.pe 8)) 0)
         (= (le.read-u64 out (+ layout.pe 12)) 0)
@@ -426,7 +428,8 @@
   [entry : i64]
   [tls : (& layout.TlsClaim)]
   [thunk : i64]
-  [relocations : (& reloc.Table)]) : graph.Status
+  [relocations : (& reloc.Table)]
+  [exports : (& ex.ImageExports)]) : graph.Status
   (let
     [sections (layout.spans)]
     (try (read-layout! out entry (&mut sections)))
@@ -469,9 +472,16 @@
       (unless
         (tls? out (& sections) tls)
         (return (Err "invalid PE static TLS directory")))
+      (unless
+        (=
+          (!= (bit-and (le.read-u16 out (+ layout.pe 22)) 0x2000) 0)
+          exports.dll)
+        (return (Err "IMAGE_FILE_DLL differs from the link kind")))
+      (try (ex.status (& (ex.verify-image out exports))))
       (for [i (iterator.range 0 16)]
         (unless
           (or
+            (= i 0)
             (= i 1)
             (= i 2)
             (= i 3)
@@ -493,8 +503,9 @@
     [r : (& ss layout.Span) (& (array-ref (deref ss) input.reloc))]
     (unless
       (and
+        ;; IMAGE_FILE_DLL is the export table's, checked in `verify`.
         (=
-          (le.read-u16 out (+ layout.pe 22))
+          (bit-and (le.read-u16 out (+ layout.pe 22)) 0xdfff)
           (reloc.file-characteristics (& planned.rebase)))
         (=
           (le.read-u16 out (+ layout.optional 70))

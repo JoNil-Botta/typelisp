@@ -1,0 +1,8 @@
+# Selfhost compile manifest fragment for C260 typed x86-64 MIR core and AT&T printer.
+# Format: case|id|source|assembly|main-policy|direct|stage ... end
+
+case|selfhost_compiler_x64_mir|src/compiler_x64_mir.tl|assembly|none|direct
+end
+
+case|selfhost_compiler_x64_mir_text|src/compiler_x64_mir_text.tl|assembly|none|direct
+end

@@ -1,0 +1,4 @@
+path	required	advisory	reason
+src/compiler_x64_mir.tl	stage2-selfhost-compile-manifest,stage2-inline-typelisp-tests	@compiler	Compact DOD typed x86-64 MIR core compiled via selfhost manifest and verified by inline MIR tests.
+src/compiler_x64_mir_text.tl	stage2-selfhost-compile-manifest,stage2-inline-typelisp-tests	@compiler	Deterministic AT&T MIR printer compiled via selfhost manifest and verified by inline MIR tests.
+src/compiler_x64_mir_tests.tl	stage2-inline-typelisp-tests	@compiler	Inline unit tests for typed x86-64 MIR core, AT&T rendering, and ELF/COFF assembly oracles.

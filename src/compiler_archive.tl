@@ -119,8 +119,10 @@
 ;; and the three support symbols, one long name (the DLL basename, at most
 ;; 4096 bytes) and the shared index-name budget. Input bytes, members and
 ;; work keep the default ceilings. The import-library writer admits a table
-;; against it and the COFF library reader scans with it, so the reader admits
-;; what the writer can produce.
+;; against it. The COFF library reader rescans with it only an archive past the
+;; default retained or index budget whose every member is an import member, so
+;; it admits what the writer can produce and an object library keeps the
+;; default budget.
 (define import-library-max-symbols : i64
   (+ 3 (* 2 imports.coff-import-max-exports)))
 

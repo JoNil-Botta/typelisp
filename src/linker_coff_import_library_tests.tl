@@ -3,12 +3,15 @@
 ;; DEF ordinal into a named import's hint; this writer uses the name-table
 ;; position, so those two bytes per named short member are the only difference.
 (import compiler_archive as archives)
+(import compiler_assemble_windows_x64 as coff_asm)
+(import compiler_backend_state as target)
 (import compiler_object_archive as summary)
 (import linker_archive_core as ar)
 (import linker_coff_import_library as implib)
 (import linker_coff_import_member_writer as imports)
 (import linker_coff_library_reader as mslib)
 (import stdlib.byte_buf)
+(import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.sort)
 (import stdlib.string)
@@ -315,8 +318,72 @@
       (not (archives.admits? (& (worst-totals (+ fit 1))) true (& limits)))
       "one retained byte past the largest library")))
 
+;; An ordinary object library keeps the shared budget (#11281): 40000
+;; objects with two index symbols each need about 9.6 MiB of reader storage.
+;; They read under the import-library budget but are not an import library,
+;; so the reader rejects them as before.
+(define (object-only-library) : String
+  (let
+    [obj : summary.Object
+      (match (coff_asm.assemble-windows-x64-object
+        ".text\n.globl f\nf: ret\n"
+        true)
+        [(Ok obj) obj]
+        [(Err why) (io.panic why)])]
+    [count : i64 40000]
+    [rows (__tl_make-array summary.Member count)]
+    (for [m (iterator.range 0 count)]
+      (let
+        [exports (summary.empty-summary)]
+        [stem (cat.str-cat "f" (string.int->string m))]
+        (for [i (iterator.range 0 2)]
+          (match (summary.record-export!
+            (&mut exports)
+            (& (cat.str-cat (string.copy (& stem)) "_" (string.int->string i)))
+            i)
+            [(Ok) unit]
+            [(Err why) (io.panic why)]))
+        (set!
+          (array-ref rows m)
+          (summary.Member
+            (cat.str-cat (string.copy (& stem)) ".obj")
+            (target.CompilerBackendTarget.Windows)
+            (summary.Object (string.copy (& obj.bytes)) exports)))))
+    (match (archives.encode-import-library
+      rows
+      (archives.import-library-limits))
+      [(Ok bytes) (byte_buf.to-string bytes)]
+      [(Err why) (io.panic why)])))
+
+(define (object-budget-tests) : unit
+  (let
+    [bytes (object-only-library)]
+    [id (ar.ArchiveIdentity 0 0)]
+    (match (mslib.attempt "objects.lib" (& bytes) id (archives.default-limits))
+      [(Refused (OverBudget _)) unit]
+      [_ (test.assert-true false "object library within the shared budget")])
+    (match (mslib.attempt
+      "objects.lib"
+      (& bytes)
+      id
+      (archives.import-library-limits))
+      [(Read _) unit]
+      [(Refused _)
+        (test.assert-true false "object library past the import-library budget")])
+    (match (mslib.read "objects.lib" (& bytes) id)
+      [(Library _)
+        (test.assert-true
+          false
+          "object library admitted past the shared budget")]
+      [(Failed why)
+        (test.assert-true
+          (string.contains (& why) "storage limit")
+          (cat.str-cat "shared-budget diagnostic: " why))])))
+
 (test coff-import-library-llvm-oracle (llvm-oracle-tests))
 
 (test coff-import-library-rejections (rejection-tests))
 
 (test coff-import-library-size (size-tests))
+
+(test coff-import-library-object-budget (object-budget-tests))

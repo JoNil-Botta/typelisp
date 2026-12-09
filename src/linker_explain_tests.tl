@@ -779,6 +779,26 @@ strong: ret
         (match (fs.try-remove-file (& path))
           [(OkIoUnit) unit]
           [(ErrIoUnit error) (io.panic (io.error-message error))])
+        ;; A path that cannot be replaced (a directory) fails the write and
+        ;; leaves no staging file.
+        (let
+          [blocked (fs.path-join (& root) "blocked.trace")]
+          (match (fs.try-mkdir (& blocked))
+            [(OkIoUnit) unit]
+            [(ErrIoUnit error) (io.panic (io.error-message error))])
+          (test.assert-true
+            (not
+              (string.eq
+                (& (status-text (trace.write-whole (& blocked) "whole\n")))
+                "ok"))
+            "a directory is not replaced by a trace")
+          (test.assert-true
+            (not
+              (io.file-exists? (trace.staging-path (& blocked) (fs.process-id))))
+            "a failed write leaves no staging file")
+          (match (fs.try-remove-dir (& blocked))
+            [(OkIoUnit) unit]
+            [(ErrIoUnit error) (io.panic (io.error-message error))]))
         (match (fs.try-remove-dir (& root))
           [(OkIoUnit) unit]
           [(ErrIoUnit error) (io.panic (io.error-message error))]))]))

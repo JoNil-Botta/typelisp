@@ -6,7 +6,7 @@
 ;; its bytes are returned.
 ;; `validate` sizes the archive from the table alone and admits it against the
 ;; archive limits the writer is given and the import-library limits the reader
-;; scans with, before any member is built. Under the import-library limits the
+;; admits an import library under, before any member is built. Under the import-library limits the
 ;; u16 member space is what bounds a table: 65532 non-PRIVATE exports.
 (import compiler_archive as archives)
 (import compiler_object_archive as object)

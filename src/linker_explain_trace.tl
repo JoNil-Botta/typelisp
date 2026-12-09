@@ -369,14 +369,22 @@
 (define (staging-path [path : (& str)] [pid : i64]) : String
   (cat.str-cat (string.copy path) "." (string.int->string pid) ".partial"))
 
+;; A failed write or move removes what it staged, as far as it can, and
+;; reports the original error.
+(define (abandon [staged : (& str)] [error : io.IoError]) : graph.Status
+  (match (fs.try-remove-file staged)
+    [(OkIoUnit) unit]
+    [(ErrIoUnit _) unit])
+  (Err (io.error-message error)))
+
 ;; Write `contents` to this process's staging sibling and move it over `path`,
-;; so `path` only ever holds a whole file.
+;; so `path` only ever holds a whole file. A failure leaves no staging file.
 (define (write-whole [path : (& str)] [contents : (& str)]) : graph.Status
   (let
     [staged : String (staging-path path (fs.process-id))]
     (match (io.try-write-file (& staged) (byte_buf.str-as-bytes contents))
-      [(ErrIoUnit error) (return (Err (io.error-message error)))]
+      [(ErrIoUnit error) (return (abandon (& staged) error))]
       [(OkIoUnit) unit])
     (match (fs.try-atomic-replace (& staged) path)
-      [(ErrIoUnit error) (Err (io.error-message error))]
+      [(ErrIoUnit error) (abandon (& staged) error)]
       [(OkIoUnit) (Ok)])))

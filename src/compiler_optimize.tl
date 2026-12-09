@@ -31100,14 +31100,11 @@
 (define (opt-licm-global-header-words) : i64
   1)
 
-;; The integer registers the allocator homes values in on the fixed Linux ABI
-;; it plans against: the caller-saved and the callee-saved GP files (9 + 5).
-;; %rsp is the stack and %rbp is left out, as it is the frame pointer whenever
-;; a frame is kept.
+;; The integer registers the allocator homes values in: the ABI-neutral
+;; Internal GP pool (every GP register but %rsp and %rbp), so LICM prices
+;; pressure identically on every target.
 (define (opt-licm-int-register-pool) : i64
-  (+
-    (cabi.compiler-abi-caller-saved-gp-register-count (Linux) (Internal))
-    (cabi.compiler-abi-callee-saved-gp-register-count (Linux) (Internal))))
+  (cabi.compiler-abi-internal-gp-register-pool-count))
 
 ;; Does `var` compete for an integer register? The allocator's own
 ;; register-eligibility rule with floats excluded; a var with no recorded type
@@ -117396,6 +117393,8 @@
   false)
 (define opt-inline-caller-recursion? : bool
   false)
+(define opt-inline-caller-facts-instrs : i64
+  (- 0 1))
 (define opt-inline-current-block-label : i64
   0)
 
@@ -117445,6 +117444,7 @@
   (set! opt-inline-caller-cold-blocks-ready? false)
   (set! opt-inline-caller-recursion-known? false)
   (set! opt-inline-caller-recursion? false)
+  (set! opt-inline-caller-facts-instrs (- 0 1))
   (set! opt-inline-caller-hot-loop-blocks 0)
   (set! opt-inline-caller-chain-blocks 0)
   (set! opt-inline-caller-absorb-blocks 0)
@@ -117466,6 +117466,7 @@
     (ir.compiler-ir-block-list-empty))
   (set! (array-ref opt-inline-caller-loop-labels 0) (OptLabelSet.Nil))
   (set! opt-inline-caller-facts-ready? false)
+  (set! opt-inline-caller-facts-instrs (- 0 1))
   (set! opt-inline-caller-cold? false)
   (when
     opt-inline-caller-cold-blocks-ready?
@@ -118769,6 +118770,15 @@
 ;; (opt-inline-caller-recursive?), which the recursive-site tier already
 ;; forces on this population and which is asked LAST, after the empty-loop-set
 ;; test that costs nothing extra.
+(define (opt-inline-caller-facts-instr-count) : i64
+  (when
+    (< opt-inline-caller-facts-instrs 0)
+    (set!
+      opt-inline-caller-facts-instrs
+      (opt-inline-multiblock-cost-instrs
+        (& (array-ref opt-inline-caller-facts-blocks 0)))))
+  opt-inline-caller-facts-instrs)
+
 (define (opt-inline-caller-loop-free?) : bool
   (opt-inline-caller-facts-ensure!)
   (and
@@ -118797,7 +118807,17 @@
       (and
         (opt-inline-within-size-cap? blocks ctx.callee-instrs 120 32)
         (or
-          (opt-inline-caller-loop-free?)
+          (and
+            (or
+              (< (opt-inline-static-icache-scale) 4)
+              (= ctx.absorb-class 1)
+              (and
+                (<= ctx.refs 3)
+                (opt-inline-within-size-cap? blocks ctx.callee-instrs 36 8))
+              (and
+                (< ctx.caller-blocks 8)
+                (< (opt-inline-caller-facts-instr-count) 40)))
+            (opt-inline-caller-loop-free?))
           (and (<= ctx.caller-blocks 16) (opt-inline-bounds-loop-site-in-loop?)))))
     (opt-inline-bounds-loop-cascade-safe?)
     (not (opt-inline-tiny-predicate-acyclic-reclaiming? blocks))))
@@ -121953,6 +121973,14 @@
         (and large-scale? summary.has-alloc? (> ctx.caller-blocks 24))
         (return false))
       (when
+        (and
+          large-scale?
+          (not absorbable?)
+          (> summary.non-trap-call-count 0)
+          (> body-cost 8)
+          (not (opt-inline-bounds-loop-site-in-loop?)))
+        (return false))
+      (when
         (or
           (and
             (opt-inline-bounds-inline-ok? has-bounds? absorbable? const-args np)
@@ -121962,14 +121990,32 @@
               const-args
               absorbable?
               ctx.caller-blocks
-              ctx.added-so-far))
+              ctx.added-so-far)
+            (or
+              (not large-scale?)
+              absorbable?
+              (<= const-args 0)
+              (<= body-cost 20)
+              (opt-inline-cost-inline?
+                callee-instrs
+                added-blocks
+                0
+                absorbable?
+                ctx.caller-blocks
+                ctx.added-so-far)
+              (opt-inline-bounds-loop-site-in-loop?)))
           (and
             bounds-leaf?
             (opt-inline-bounds-leaf-cost-inline?
               callee-instrs
               added-blocks
               ctx.caller-blocks
-              ctx.added-so-far)))
+              ctx.added-so-far)
+            (or
+              (not large-scale?)
+              absorbable?
+              (<= callee-instrs 12)
+              (opt-inline-bounds-loop-site-in-loop?))))
         (return true))
       (when
         (and

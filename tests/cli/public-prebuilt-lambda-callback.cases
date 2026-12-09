@@ -376,3 +376,394 @@ step prebuilt-row-by-name
 run compile "{{dir}}/use/neg.tl" --extra-tli "{{dir}}/call.tli" --target {{host-target}} -o "{{dir}}/neg.s"
 exit nonzero
 stderr contains error[E0201]
+
+# A spawned task that calls a prebuilt function through a function value
+# reaches only the callbacks of that call's signature, as from source: a
+# writer of another bucket, escaping as a function or a lambda, adds no write
+# to the row (#11168).
+case spawn-other-bucket-writer-extra-tli
+file lib/cb.tl
+(define counter : i64 0)
+
+(define (bump! [x : i64]) : i64
+  (set! counter x)
+  x)
+
+(define (bumper) : (-> i64 i64) bump!)
+
+(define (maker) : (-> i64 i64)
+  (lambda ([x : i64]) : i64
+    (set! counter x)
+    x))
+
+(define (quiet) : (-> bool bool)
+  (lambda ([b : bool]) : bool b))
+
+(define (run [f : (-> bool bool)]) : bool (f true))
+end-file
+file lib/root.tl
+(import cb)
+
+(define (main) : i64 0)
+end-file
+file use/ok.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import cb)
+
+(define (main) : i64
+  (match (ti.spawn
+    (lambda () : i64
+      (if (and (cb.run (lambda ([b : bool]) : bool b)) (cb.run (cb.quiet)))
+        0
+        1)))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+step emit-other-bucket-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/cb.tli"
+exit 0
+stderr empty
+step prebuilt-other-bucket-spawn
+run compile "{{dir}}/use/ok.tl" --extra-tli "{{dir}}/cb.tli" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0
+stderr empty
+step source-other-bucket-spawn
+sh cp "{{dir}}/lib/cb.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/ok.tl" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0
+stderr empty
+
+# A writer of the called signature stays E0217 on both routes: a function or
+# a lambda of the same library, a function of another prebuilt library, and
+# a call inside an explicit `in-arena`, which the arena-store graph does not
+# record, in a function or in a lambda (#11168).
+case spawn-same-bucket-writer-extra-tli
+file a/cb_fn.tl
+(define counter : i64 0)
+
+(define (bump-b! [b : bool]) : bool
+  (set! counter 1)
+  b)
+
+(define (bumper-b) : (-> bool bool) bump-b!)
+
+(define (run [f : (-> bool bool)]) : bool (f true))
+end-file
+file a/root.tl
+(import cb_fn)
+
+(define (main) : i64 0)
+end-file
+file b/cb_lam.tl
+(define counter : i64 0)
+
+(define (maker) : (-> bool bool)
+  (lambda ([b : bool]) : bool
+    (set! counter 1)
+    b))
+
+(define (run [f : (-> bool bool)]) : bool (f true))
+end-file
+file b/root.tl
+(import cb_lam)
+
+(define (main) : i64 0)
+end-file
+file c/cb_run.tl
+(define (run [f : (-> bool bool)]) : bool (f true))
+end-file
+file c/root.tl
+(import cb_run)
+
+(define (main) : i64 0)
+end-file
+file d/cb_other.tl
+(define counter-b : i64 0)
+
+(define (bump-b! [b : bool]) : bool
+  (set! counter-b 1)
+  b)
+
+(define (bumper-b) : (-> bool bool) bump-b!)
+end-file
+file d/root.tl
+(import cb_other)
+
+(define (main) : i64 0)
+end-file
+file e/cb_arena.tl
+(import stdlib.arena)
+
+(define counter : i64 0)
+
+(define (bump-b! [b : bool]) : bool
+  (set! counter 1)
+  b)
+
+(define (bumper-b) : (-> bool bool) bump-b!)
+
+(define (run [a : (& a arena.Arena)] [f : (-> bool bool)]) : bool
+  (in-arena (deref a) (f true)))
+end-file
+file e/root.tl
+(import cb_arena)
+
+(define (main) : i64 0)
+end-file
+file f/cb_arena_lam.tl
+(import stdlib.arena)
+
+(define counter : i64 0)
+
+(define (writer! [b : bool]) : bool
+  (set! counter 1)
+  b)
+
+(define (maker) : (-> (& arena.Arena) bool)
+  (lambda ([a : (& a arena.Arena)]) : bool
+    (in-arena (deref a) (writer! true))))
+
+(define (run [f : (-> (& arena.Arena) bool)]) : bool
+  (let
+    [s (arena.make)]
+    (f (& s))))
+end-file
+file f/root.tl
+(import cb_arena_lam)
+
+(define (main) : i64 0)
+end-file
+file use/fn.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import cb_fn)
+
+(define (main) : i64
+  (match (ti.spawn
+    (lambda () : i64
+      (if (cb_fn.run (lambda ([b : bool]) : bool b))
+        0
+        1)))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+file use/lam.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import cb_lam)
+
+(define (main) : i64
+  (match (ti.spawn
+    (lambda () : i64
+      (if (cb_lam.run (lambda ([b : bool]) : bool b))
+        0
+        1)))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+file use/two.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import cb_run)
+(import cb_other)
+
+(define (main) : i64
+  (cb_other.bumper-b)
+  (match (ti.spawn
+    (lambda () : i64
+      (if (cb_run.run (lambda ([b : bool]) : bool b))
+        0
+        1)))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+file use/arena.tl
+(import stdlib.arena)
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import cb_arena)
+
+(define (main) : i64
+  (match (ti.spawn
+    (lambda () : i64
+      (let
+        [s (arena.make)]
+        (if (cb_arena.run (& s) (lambda ([b : bool]) : bool b))
+          0
+          1))))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+file use/arena_lam.tl
+(import stdlib.arena)
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import cb_arena_lam)
+
+(define (main) : i64
+  (match (ti.spawn
+    (lambda () : i64
+      (if (cb_arena_lam.run (lambda ([a : (& a arena.Arena)]) : bool true))
+        0
+        1)))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+step emit-fn-tli
+run compile "{{dir}}/a/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/fn.tli"
+exit 0
+stderr empty
+step emit-lam-tli
+run compile "{{dir}}/b/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/lam.tli"
+exit 0
+stderr empty
+step emit-run-tli
+run compile "{{dir}}/c/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/run.tli"
+exit 0
+stderr empty
+step emit-other-tli
+run compile "{{dir}}/d/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/other.tli"
+exit 0
+stderr empty
+step emit-arena-tli
+run compile "{{dir}}/e/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/arena.tli"
+exit 0
+stderr empty
+step emit-arena-lam-tli
+run compile "{{dir}}/f/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/arena_lam.tli"
+exit 0
+stderr empty
+step prebuilt-same-library-fn
+run compile "{{dir}}/use/fn.tl" --extra-tli "{{dir}}/fn.tli" --target {{host-target}} -o "{{dir}}/fn.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `counter` without synchronization
+step prebuilt-same-library-lambda
+run compile "{{dir}}/use/lam.tl" --extra-tli "{{dir}}/lam.tli" --target {{host-target}} -o "{{dir}}/lam.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `counter` without synchronization
+step prebuilt-other-library-fn
+run compile "{{dir}}/use/two.tl" --extra-tli "{{dir}}/run.tli" --extra-tli "{{dir}}/other.tli" --target {{host-target}} -o "{{dir}}/two.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `counter-b` without synchronization
+step prebuilt-in-arena-call
+run compile "{{dir}}/use/arena.tl" --extra-tli "{{dir}}/arena.tli" --target {{host-target}} -o "{{dir}}/arena.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `counter` without synchronization
+step prebuilt-in-arena-lambda
+run compile "{{dir}}/use/arena_lam.tl" --extra-tli "{{dir}}/arena_lam.tli" --target {{host-target}} -o "{{dir}}/arena_lam.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `counter` without synchronization
+step source-same-bucket
+sh cp "{{dir}}/a/cb_fn.tl" "{{dir}}/b/cb_lam.tl" "{{dir}}/c/cb_run.tl" "{{dir}}/d/cb_other.tl" "{{dir}}/e/cb_arena.tl" "{{dir}}/f/cb_arena_lam.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/fn.tl" --target {{host-target}} -o "{{dir}}/fn.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `counter` without synchronization
+step source-same-bucket-lambda
+run compile "{{dir}}/use/lam.tl" --target {{host-target}} -o "{{dir}}/lam.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `counter` without synchronization
+step source-other-library-fn
+run compile "{{dir}}/use/two.tl" --target {{host-target}} -o "{{dir}}/two.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `counter-b` without synchronization
+step source-in-arena-call
+run compile "{{dir}}/use/arena.tl" --target {{host-target}} -o "{{dir}}/arena.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `counter` without synchronization
+step source-in-arena-lambda
+run compile "{{dir}}/use/arena_lam.tl" --target {{host-target}} -o "{{dir}}/arena_lam.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `counter` without synchronization
+
+# A call inside `in-arena` through a function value whose signature no other
+# call site or lambda names: the untagged rescan interns that bucket, and the
+# row routes through it to the escaping writer of another prebuilt library.
+# Without a lambda of another bucket in the library, emitting it must not crash.
+case spawn-in-arena-new-bucket-extra-tli
+file p/pw.tl
+(define g : i64 0)
+
+(define (writer! [x : u16]) : bool
+  (set! g 1)
+  true)
+end-file
+file p/root.tl
+(import pw)
+
+(define (main) : i64 0)
+end-file
+file l/lr.tl
+(import stdlib.arena)
+(import pw)
+
+(define (grab) : (-> u16 bool) pw.writer!)
+
+(define (run [a : (& a arena.Arena)] [f : (-> u16 bool)]) : bool
+  (in-arena (deref a) (f (cast 7 : u16))))
+
+(define (other) : (-> i64 i64)
+  (lambda ([x : i64]) : i64 x))
+end-file
+file l/root.tl
+(import lr)
+
+(define (main) : i64 0)
+end-file
+file m/lr.tl
+(import stdlib.arena)
+(import pw)
+
+(define (grab) : (-> u16 bool) pw.writer!)
+
+(define (run [a : (& a arena.Arena)] [f : (-> u16 bool)]) : bool
+  (in-arena (deref a) (f (cast 7 : u16))))
+end-file
+file m/root.tl
+(import lr)
+
+(define (main) : i64 0)
+end-file
+file use/app.tl
+(import stdlib.arena)
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import lr)
+
+(define (main) : i64
+  (lr.grab)
+  (match (ti.spawn
+    (lambda () : i64
+      (let
+        [s (arena.make)]
+        (if (lr.run (& s) (lambda ([x : u16]) : bool true))
+          0
+          1))))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+step emit-writer-tli
+run compile "{{dir}}/p/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/p.tli"
+exit 0
+stderr empty
+step emit-with-other-bucket-tli
+run compile "{{dir}}/l/root.tl" --emit-tli --extra-tli "{{dir}}/p.tli" --target {{host-target}} -o "{{dir}}/l.tli"
+exit 0
+stderr empty
+step emit-without-other-bucket-tli
+run compile "{{dir}}/m/root.tl" --emit-tli --extra-tli "{{dir}}/p.tli" --target {{host-target}} -o "{{dir}}/m.tli"
+exit 0
+stderr empty
+step prebuilt-with-other-bucket
+run compile "{{dir}}/use/app.tl" --extra-tli "{{dir}}/p.tli" --extra-tli "{{dir}}/l.tli" --target {{host-target}} -o "{{dir}}/l.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `g` without synchronization
+step prebuilt-without-other-bucket
+run compile "{{dir}}/use/app.tl" --extra-tli "{{dir}}/p.tli" --extra-tli "{{dir}}/m.tli" --target {{host-target}} -o "{{dir}}/m.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `g` without synchronization
+step source-in-arena-new-bucket
+sh cp "{{dir}}/p/pw.tl" "{{dir}}/l/lr.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/app.tl" --target {{host-target}} -o "{{dir}}/src.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `g` without synchronization

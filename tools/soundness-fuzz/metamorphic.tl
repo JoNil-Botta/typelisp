@@ -6,8 +6,9 @@
 ;; metamorphic mismatch. The rewrite works line by line on the core invalid
 ;; twin: every output line goes to both programs except the output of the
 ;; injected line, which goes to the twin only, so the twin stays the valid
-;; program plus exactly one line. Strategy choices come from a separate draw
-;; stream seeded by the family seed, leaving the core draws untouched.
+;; program plus exactly one line. Strategy choices come from the family
+;; seed's own draw stream, restarted after the core draws, so the core bytes
+;; are those of core seed n; both passes record one replayable sequence.
 (import gen)
 (import stdlib.str_cat)
 (import stdlib.string)
@@ -73,6 +74,8 @@
   (gen.emit!
     g
     "(defmacro (fz-mix2 [a : Expr] [x : Expr]) : i64 `(if (< ,a 0) (mix ,a ,x) (mix ,a ,x)))")
+  ;; A use-after-closure-capture twin under `fz-shadow` is rejected with E0211
+  ;; instead of E0208 (#10963), so it reports reject-wrong-reason until fixed.
   (gen.emit!
     g
     "(defmacro (fz-shadow [x : Expr]) : unit `(let [acc : i64 1000] [o : i64 2] [k : i64 3] [e : i64 4] [i : i64 5] ,x (set! acc (+ acc (+ o (+ k (+ e i))))) unit))")
@@ -287,6 +290,9 @@
             (set! in-scen false)
             (gen.emit! g line)]
           [(not in-scen)
+            ;; Only one-line prelude declarations: a scenario function
+            ;; spliced by a `: Decls` macro loses its parameters inside a
+            ;; nested expression macro (#11151).
             (if (and
               (has? flags f-decl)
               (starts? (& line) 0 "(def")
@@ -357,13 +363,14 @@
           [else (emit-line! g line bad-only)]))
       (+= i 1))))
 
-;; Family 6 case for seed `seed` from the core case of the same index.
-(define (generate [core : gen.Case] [seed : i64]) : gen.Case
+;; Family 6 case from the core case of the same index; `state` is the core
+;; pass's state after `gen-reseed!` to the family seed.
+(define (generate [core : gen.Case] [state : gen.GenState]) : gen.Case
   (let
     [good : svec.Vec (split-lines (& core.good))]
     [bad : svec.Vec (split-lines (& core.bad))]
     [inj : i64 0]
-    [g : gen.GenState (gen.gen-init seed)]
+    [g : gen.GenState state]
     [strategy : i64 (gen.gen-range! (&mut g) 0 strategy-count)]
     (while (and
       (< inj (svec.len (& good)))

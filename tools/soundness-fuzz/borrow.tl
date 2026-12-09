@@ -557,9 +557,9 @@
     (place_cf.emit-main! g (& ks) nfn)
     (place_cf.expect-text out hits)))
 
-(define (generate [seed : i64]) : gen.Case
+(define (generate [state : gen.GenState]) : gen.Case
   (let
-    [g : gen.GenState (gen.gen-init seed)]
+    [g : gen.GenState state]
     [expect : String (generate! (&mut g))]
     (gen.finish
       (& g)

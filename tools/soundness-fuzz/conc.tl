@@ -1287,9 +1287,9 @@
     (gen.emit! g "    0))")
     (str_cat.str-cat "out=" (gen.num out) " hits=" (gen.num hits))))
 
-(define (generate [seed : i64]) : gen.Case
+(define (generate [state : gen.GenState]) : gen.Case
   (let
-    [g : gen.GenState (gen.gen-init seed)]
+    [g : gen.GenState state]
     [expect : String (generate! (&mut g))]
     (gen.finish
       (& g)

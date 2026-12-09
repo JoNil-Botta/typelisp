@@ -27,9 +27,13 @@ rules, the bounds and how expectations are derived.
 
 | Family | Seeds | Module | Grammar | Invalid-twin classes |
 | ------ | ----- | ------ | ------- | -------------------- |
-| 0 | 0-999999 | `main.tl` | the core ownership generator described above | the 20 classes above |
+| 0 | 0-999999 | `main.tl` (#10933) | the core ownership generator described above | the 20 classes above |
 | 1 | 1000000-1999999 | `place_cf.tl` (#7781) | Box owners in nested struct/tuple/enum places; moves, partial moves, reinit, `replace!` in if/match joins, arms of type `never`, loops with break/continue/return arms | use after move/join/break/match move, whole use after partial move, use in a diverging arm (E0208); move reaching a backedge or `continue` (E0211) |
 | 2 | 2000000-2999999 | `borrow.tl` (#7859) | family 1 plus let-bound `&`/`&mut`, a reference chosen through a join, a borrow across a loop, borrowed `match`, per-iteration borrows, reference and lifetime-parameterized struct holders, auto-borrow and reborrow at `(& T)`/`(&mut T)` formals | move, write, `&mut` or read conflicting with a live borrow, including through a backedge, or with a two-phase `&mut` argument (E0207); use of a moved place inside a borrow construct (E0208); a reference or struct field outliving its referent's scope (E0205) |
+| 3 | 3000000-3999999 | `cleanup.tl` (#7860) | cleanup-owning structs and enums bound by `with`, nested `with` and counted loops left by fallthrough, `return`, `try`, `break` and `continue`; exact cleanup order and count | move of the owner or an owned field, in a leaving arm, escape, capture, aggregate store, undischarged `let`, `let` taking the owner (E0211); use after cleanup (E0208) |
+| 4 | 4000000-4999999 | `arena.tl` (#7861) | nested `with-arena` regions holding Box-backed cells and borrows two aggregate levels deep, first-class arenas with phases, rewind, `with-escape`/`with-scratch` clone-out; a poisoned-memory canary | region value escaping to a binding, field, tuple, enum, closure, result or `in-arena` store; clone-out of a reference; #8171/#8173 shapes; use after rewind or `destroy-safe!` (E0208) |
+| 5 | 5000000-5999999 | `conc.tl` (#7862) | escaping and non-escaping closures with by-value and `&`/`&mut` captures, typed spawn/join, `spawn-i64-vec` arena tasks, bounded channels with one sender; confluent by construction | capture of a moved place, double join, use after send (E0208); escaping reference capture, spawned reference (E0205); cleanup-owner capture (E0211); non-sendable spawn captures (E0217) |
+| 6 | 6000000-6999999 | `metamorphic.tl` (#7863) | core seed `n` re-emitted through hygienic macros, `for` loops and `: Decls`-spliced declarations | the core seed's class and code, unchanged |
 
 ## Running
 
@@ -41,7 +45,8 @@ scripts/run-soundness-fuzz.sh --replay 42   # one seed, keeps its work files
 
 `--compiler` defaults to `$TYPELISP_BIN`, then `target/stage0/typelisp`.
 `--jobs` is capped at 4. The generator can also print one program:
-`soundness-fuzz <seed> valid|invalid|expect`.
+`soundness-fuzz <seed> valid|invalid|expect`. A failing seed is shrunk with
+`--reduce` (see Reducer).
 
 ## Oracles
 
@@ -67,6 +72,52 @@ The use-after-closure-capture class never uses the `while` wrapper: a closure
 captures its whole root by value, so a capture inside a loop is a second
 (loop-carried move, E0211) violation.
 
+## Reducer
+
+`soundness-fuzz --reduce <seed> <compiler> <stdlib-root> <out-dir>
+[--max-candidates N] [--max-seconds S]` shrinks one failing seed to the
+smallest case with the same failure class (`reduce.tl`). It reduces the
+generation, not the text: every family draws each choice through
+`gen.gen-range!`, the generator state records the draw sequence (as offsets
+`v` in `lo + v`), and a `gen-replay` state takes its draws from a given
+sequence, reducing each modulo the draw's span and drawing 0 once the
+sequence is exhausted. No family keeps a second stream: family 6 records the
+core pass's draws, then `gen-reseed!` restarts the family seed's stream for
+the strategy draws, recorded after them, so a replayed family-6 case is still
+the rewrite of the core case its prefix generates. Every candidate is therefore a well-formed case whose
+expectation and expected error code the model recomputes. Recording never
+changes a draw, so the default output of every family is unchanged.
+
+The oracle is the one of `scripts/run-soundness-fuzz.sh`, run through stdlib
+process with a 20 s timeout per run (a stopped run has status 124). The
+reduced side is the valid program when it fails, else the invalid twin (a
+`reject-wrong-span` twin counts as failing here). Its class is the verdict
+without line numbers and observed output (`valid wrong-result:opt=2`,
+`valid VALID-REJECTED:E0205`, `invalid reject-wrong-span
+class=arena-escape-field`, ...); an invalid-twin class also keeps the injected
+violation class. A seed that passes is refused, and a seed that classifies
+differently on a second run is reported as nondeterministic.
+
+Passes delete blocks of 8, 4, 2 and 1 draws, zero such blocks, and halve and
+decrement single draws, repeated until a round keeps nothing. The search moves
+to a candidate only when its consumed draw sequence is shortlex smaller and
+its class is identical; a pair text already rejected is not run again. The
+result is the same-class case with the fewest failing-side lines seen (on a
+tie, the shortlex-smaller draws), starting from the original, so it is never
+larger than the original, also when the budget stops the search. The budget
+defaults to 1000 classified candidates and 1800 s; `complete=no` in
+`class.txt` marks a result cut short by it. The floor is the family's
+smallest program: families 0 and 4 keep at least two scenarios (about 110-130
+lines).
+
+`<out-dir>` (its parent must exist) receives `reduced.tl` (the failing
+program), `twin.tl` (the other program of the pair), `original.tl`,
+`choices.txt`, `class.txt` (class, verdicts, line and draw counts, expected
+stdout) and `manifest.txt`, a `tests/safety/manifest.d/` row to add with the
+file: `check-fail` located at the injected line for a twin, `check-ok` for a
+rejected valid program, else `run-exit` 0 (`run-exit` does not compare
+stdout; see `expect=` in `class.txt`). `soundness-fuzz --replay-choices
+<out-dir>/choices.txt valid|invalid|expect` regenerates the case.
 ## Family 3: cleanup
 
 Seeds 3000000..3999999 (`cleanup.tl`, #7860) exercise cleanup-owning
@@ -176,8 +227,8 @@ statement of the function body rather than the spawn.
 
 Seed `6000000 + n` (`metamorphic.tl`) is core seed `n` re-emitted: the same
 model program, expectation, violation class and code, but written through an
-emission strategy drawn from a separate stream seeded by the family seed, so
-the core draws and core bytes are untouched. The wrap column records
+emission strategy drawn from the family seed's own stream, restarted after the
+core draws, so the core bytes are those of seed `n`. The wrap column records
 `<strategy>+<core wrap>`:
 
 - `macro-expr`: one-line statements wrapped in an `Expr` macro and
@@ -192,7 +243,8 @@ the core draws and core bytes are untouched. The wrap column records
   over `iterator.range` / `range-inclusive`.
 - `comptime-decl`: one-line prelude declarations spliced by a `: Decls`
   macro. Scenario functions are not: an expression macro inside a
-  `: Decls`-spliced function body cannot see the function's parameters.
+  `: Decls`-spliced function body cannot see the function's parameters
+  (#11151).
 - `macro-mix`: all of the above together.
 
 The expectation of the generated form is the core one by definition, so any
@@ -202,3 +254,9 @@ sources. The rewrite is line-based on the core invalid twin and sends the
 injected line's output to the twin only, so the twin is still the valid
 program plus one line, and a statement-level wrap of that line keeps it on
 that line.
+
+Known failure: a `use-after-closure-capture` twin under `macro-shadow` (or
+`macro-mix`) is rejected with E0211 instead of E0208, because a
+macro-introduced binder named like the captured local breaks the caller
+lambda's capture (#10963). Such seeds (e.g. 6000014) report
+`reject-wrong-reason` until #10963 is fixed.

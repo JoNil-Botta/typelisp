@@ -3,6 +3,9 @@
 ;; usage:
 ;;   soundness-fuzz <seed> [valid|invalid]
 ;;   soundness-fuzz --batch <seed-start> <count> <out-dir>
+;;   soundness-fuzz --replay-choices <file> [valid|invalid|expect]
+;;   soundness-fuzz --reduce <seed> <compiler> <stdlib-root> <out-dir>
+;;                  [--max-candidates N] [--max-seconds S]
 ;;
 ;; Every seed yields a VALID program and an INVALID twin. Both come from one
 ;; generation pass: the twin is the valid program plus exactly one injected
@@ -25,11 +28,13 @@
 (import borrow)
 (import metamorphic)
 (import stdlib.io)
+(import reduce)
 (import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.text_buf)
 (import stdlib.vector)
 (import (vector.vector String) as svec)
+(import (vector.vector i64) as ivec)
 
 ;; Static place states.
 (define st-init : i64
@@ -1425,12 +1430,11 @@
 
 ;; ---------------------------------------------------------------------------
 ;; Families
-(define (core-case [seed : i64]) : gen.Case
+(define (core-case! [g : (&mut g gen.GenState)]) : gen.Case
   (let
-    [g : gen.GenState (gen.gen-init seed)]
-    [expect : String (generate! (&mut g))]
+    [expect : String (generate! g)]
     (gen.finish
-      (& g)
+      g
       (violation-name g.viol-class)
       (wrap-name g.viol-wrap)
       (violation-code g.viol-class)
@@ -1450,18 +1454,28 @@
       (= family (/ (+ first (- count 1)) gen.family-span))
       (family-known? family))))
 
-(define (generate-case [seed : i64]) : gen.Case
+;; `g` is a fresh `gen-init` or `gen-replay` state for `seed`.
+(define (generate-from [seed : i64] [g : gen.GenState]) : gen.Case
   (let
     [family : i64 (/ seed gen.family-span)]
     (cond
-      [(= family 1) (place_cf.generate seed)]
-      [(= family 2) (borrow.generate seed)]
-      [(= family 3) (cleanup.generate seed)]
-      [(= family 4) (arena.generate seed)]
-      [(= family 5) (conc.generate seed)]
+      [(= family 1) (place_cf.generate g)]
+      [(= family 2) (borrow.generate g)]
+      [(= family 3) (cleanup.generate g)]
+      [(= family 4) (arena.generate g)]
+      [(= family 5) (conc.generate g)]
       [(= family 6)
-        (metamorphic.generate (core-case (% seed gen.family-span)) seed)]
-      [else (core-case seed)])))
+        ;; The core case of the same index, then the strategy draws of the
+        ;; family seed's stream, recorded as one sequence.
+        (gen.gen-reseed! (&mut g) (% seed gen.family-span))
+        (let
+          [core : gen.Case (core-case! (&mut g))]
+          (gen.gen-reseed! (&mut g) seed)
+          (metamorphic.generate core g))]
+      [else (core-case! (&mut g))])))
+
+(define (generate-case [seed : i64]) : gen.Case
+  (generate-from seed (gen.gen-init seed)))
 
 ;; ---------------------------------------------------------------------------
 ;; CLI
@@ -1479,7 +1493,7 @@
 
 (define (usage) : i64
   (io.print-error
-    "usage:\n  soundness-fuzz <seed> [valid|invalid|expect]\n  soundness-fuzz --batch <seed-start> <count> <out-dir>\n")
+    "usage:\n  soundness-fuzz <seed> [valid|invalid|expect]\n  soundness-fuzz --batch <seed-start> <count> <out-dir>\n  soundness-fuzz --replay-choices <file> [valid|invalid|expect]\n  soundness-fuzz --reduce <seed> <compiler> <stdlib-root> <out-dir> [--max-candidates N] [--max-seconds S]\n")
   2)
 
 (define (write-text [path : String] [text : (& text str)]) : unit
@@ -1522,18 +1536,238 @@
     0))
 
 (define (print-one [seed : i64] [what : (& what str)]) : i64
-  (let
-    [c : gen.Case (generate-case seed)]
+  (print-case (generate-case seed) what))
+
+(define (print-case [c : gen.Case] [what : (& what str)]) : i64
+  (begin
     (cond
       [(string.eq what "valid") (io.print-format "{}" c.good)]
       [(string.eq what "invalid") (io.print-format "{}" c.bad)]
       [else (io.print-format "{}\t{}\t{}\n" c.expect c.class c.wrap)])
     0))
 
+;; ---------------------------------------------------------------------------
+;; Reducer
+(define (replay-case [seed : i64] [choices : ivec.Vec]) : gen.Case
+  (generate-from seed (gen.gen-replay seed choices)))
+
+;; Runs every mutation pass over the best draw sequence until a full round
+;; keeps nothing or the budget is spent. Deletion and zeroing try blocks of
+;; 8, 4, 2 and 1 draws from the end; halving and decrementing single draws.
+(define (shrink! [r : (&mut r reduce.Reduction)] [o : (& o reduce.Oracle)]) : unit
+  (let
+    [progress : bool true]
+    (while (and progress (not r.exhausted))
+      (set! progress false)
+      (let
+        [pass : i64 0]
+        (while (and (< pass reduce.pass-count) (not r.exhausted))
+          (let
+            [size : i64
+              (if (< pass reduce.pass-halve)
+                8
+                1)]
+            (while (and (>= size 1) (not r.exhausted))
+              (let
+                [i : i64 (- (ivec.len (& r.best.choices)) size)]
+                (while (and (>= i 0) (not r.exhausted))
+                  (when
+                    (reduce.applicable? (& r.best.choices) pass i size)
+                    (let
+                      [cand : ivec.Vec
+                        (reduce.mutate (& r.best.choices) pass i size)]
+                      [c : gen.Case (replay-case r.seed cand)]
+                      (when (reduce.offer! r o c) (set! progress true))))
+                  (let
+                    [last : i64 (- (ivec.len (& r.best.choices)) size)]
+                    (set!
+                      i
+                      (if (< (- i 1) last)
+                        (- i 1)
+                        last)))))
+              (set! size (/ size 2))))
+          (+= pass 1))))))
+
+(define (run-reduce
+  [seed : i64]
+  [o : reduce.Oracle]
+  [out-dir : String]
+  [max-tried : i64]
+  [max-seconds : i64]) : i64
+  (let
+    [start : i64 (reduce.now-ms)]
+    [orig : gen.Case (generate-case seed)]
+    [good-verdict : String (reduce.valid-verdict (& o) (& orig))]
+    [bad-verdict : String (reduce.invalid-verdict (& o) (& orig))]
+    [valid-side : bool (not (string.eq (& good-verdict) "pass"))]
+    [verdict : String
+      (if valid-side
+        good-verdict
+        bad-verdict)]
+    [target : String (reduce.class-key valid-side (& verdict) (& orig))]
+    [again : String
+      (reduce.class-key
+        valid-side
+        (& (reduce.side-verdict (& o) valid-side (& orig)))
+        (& orig))]
+    (cond
+      [(and (not valid-side) (string.eq (& verdict) "rejected"))
+        (io.print-error
+          (str_cat.str-cat
+            "soundness-fuzz: seed "
+            (gen.num seed)
+            " passes the oracle; nothing to reduce\n"))
+        2]
+      [(not (string.eq (& target) (& again)))
+        (io.print-error
+          (str_cat.str-cat
+            "soundness-fuzz: nondeterministic: seed "
+            (gen.num seed)
+            " classified as `"
+            target
+            "`, then `"
+            again
+            "`\n"))
+        1]
+      [else
+        (reduce.write-text
+          (& (str_cat.str-cat (string.copy (& out-dir)) "/original.tl"))
+          (if valid-side
+            (& orig.good)
+            (& orig.bad)))
+        (let
+          [orig-lines : i64 (reduce.side-lines valid-side (& orig))]
+          [orig-draws : i64 (ivec.len (& orig.choices))]
+          [r : reduce.Reduction
+            (reduce.Reduction
+              seed
+              valid-side
+              target
+              (reduce.copy-case (& orig))
+              orig
+              (svec.new)
+              0
+              max-tried
+              (+ start (* max-seconds 1000))
+              false)]
+          (shrink! (&mut r) (& o))
+          (let
+            [final : String
+              (reduce.side-verdict (& o) valid-side (& r.smallest))]
+            [summary : String
+              (str_cat.str-cat
+                "seed="
+                (gen.num seed)
+                "\nside="
+                (if valid-side
+                  "valid"
+                  "invalid")
+                "\nclass="
+                (string.copy (& r.target))
+                "\noriginal-verdict="
+                verdict
+                "\nreduced-verdict="
+                (string.copy (& final))
+                "\nlines="
+                (gen.num orig-lines)
+                "->"
+                (gen.num (reduce.side-lines valid-side (& r.smallest)))
+                "\ndraws="
+                (gen.num orig-draws)
+                "->"
+                (gen.num (ivec.len (& r.smallest.choices)))
+                "\ncandidates="
+                (gen.num r.tried)
+                " seconds="
+                (gen.num (/ (- (reduce.now-ms) start) 1000))
+                " complete="
+                (if r.exhausted
+                  "no"
+                  "yes")
+                "\nexpect="
+                (string.copy (& r.smallest.expect))
+                "\nreplay=soundness-fuzz --replay-choices choices.txt "
+                (if valid-side
+                  "valid"
+                  "invalid")
+                "\n")]
+            (reduce.write-outputs (& r) (& out-dir) (& final) (& summary))
+            (io.print-format "{}" summary)
+            0))])))
+
+;; `--reduce <seed> <compiler> <stdlib-root> <out-dir>` and optional
+;; `--max-candidates N` (default 1000) and `--max-seconds S` (default 1800).
+(define (reduce-cli [argc : i64]) : i64
+  (let
+    [seed-s : String (io.arg 2)]
+    [max-tried : i64 1000]
+    [max-seconds : i64 1800]
+    [ok : bool
+      (and
+        (>= argc 6)
+        (= (% argc 2) 0)
+        (is-decimal-int? (& seed-s))
+        (seeds-known? (string.>int (& seed-s)) 1))]
+    [i : i64 6]
+    (while (and ok (< i argc))
+      (let
+        [flag : String (io.arg i)]
+        [value : String (io.arg (+ i 1))]
+        (cond
+          [(not (is-decimal-int? (& value))) (set! ok false)]
+          [(string.eq (& flag) "--max-candidates")
+            (set! max-tried (string.>int (& value)))]
+          [(string.eq (& flag) "--max-seconds")
+            (set! max-seconds (string.>int (& value)))]
+          [else (set! ok false)]))
+      (+= i 2))
+    (if ok
+      (let
+        [out-dir : String (io.arg 5)]
+        [work : String (str_cat.str-cat (string.copy (& out-dir)) "/work")]
+        (reduce.ensure-dir (& out-dir))
+        (reduce.ensure-dir (& work))
+        (run-reduce
+          (string.>int (& seed-s))
+          (reduce.Oracle (io.arg 3) (io.arg 4) work)
+          out-dir
+          max-tried
+          max-seconds))
+      (usage))))
+
+;; `--replay-choices <file> [valid|invalid|expect]`: regenerate the case a
+;; reducer choices file describes.
+(define (replay-cli [argc : i64]) : i64
+  (if (or (= argc 3) (= argc 4))
+    (let
+      [numbers : ivec.Vec
+        (reduce.parse-numbers (& (reduce.read-text (io.arg 2))))]
+      [what : String
+        (if (= argc 4)
+          (io.arg 3)
+          "valid")]
+      [seed : i64 (ivec.get (& numbers) 0 -1)]
+      (if (and (>= seed 0) (seeds-known? seed 1))
+        (let
+          [choices : ivec.Vec (ivec.new)]
+          [i : i64 1]
+          (while (< i (ivec.len (& numbers)))
+            (ivec.push-ref! (&mut choices) (ivec.get (& numbers) i 0))
+            (+= i 1))
+          (print-case (replay-case seed choices) (& what)))
+        (usage)))
+    (usage)))
+
 (define (main) : i64
   (let
     [argc : i64 (io.arg-count)]
+    [first : String
+      (if (> argc 1)
+        (io.arg 1)
+        "")]
     (cond
+      [(string.eq (& first) "--reduce") (reduce-cli argc)]
+      [(string.eq (& first) "--replay-choices") (replay-cli argc)]
       [(= argc 5)
         (let
           [flag : String (io.arg 1)]

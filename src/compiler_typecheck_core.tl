@@ -9632,14 +9632,18 @@
   (let
     [slot : i64 cursor.slot]
     ;; Skip binder-lifetime alias markers pushed beneath a shadowed value slot
-    ;; (#8890) so pattern registration lands on the value binder itself.
+    ;; (#8890) and arena owner/brand markers pushed beneath a branded arena
+    ;; pattern binder so pattern registration lands on the value binder itself.
     [_skip-shadow-markers : unit
       (when
-        (and
-          tc-shadowed-binder-seen?
-          (>
-            (tc-type-env-scoped-state-shadow-count (& carrier.sidecar.stack))
-            0))
+        (or
+          (and
+            tc-shadowed-binder-seen?
+            (>
+              (tc-type-env-scoped-state-shadow-count (& carrier.sidecar.stack))
+              0))
+          tc-atomic-arena-owner-seen?
+          tc-ordinary-arena-owner-seen?)
         (while (and
           (< slot carrier.sidecar.stack.slot-count)
           (let
@@ -9647,7 +9651,15 @@
               (__tl-project-field
                 (array-ref carrier.sidecar.stack.slots slot)
                 name-id)]
-            (or (< candidate 0) (tc-binder-lifetime-id? candidate))))
+            (or
+              (< candidate 0)
+              (tc-binder-lifetime-id? candidate)
+              (and
+                (or tc-atomic-arena-owner-seen? tc-ordinary-arena-owner-seen?)
+                (or
+                  (= candidate (tc-atomic-arena-owner-marker-id))
+                  (= candidate (tc-ordinary-arena-owner-marker-id))
+                  (tc-generated-arena-brand-id? candidate))))))
           (set! slot (+ slot 1))))]
     [entry : TcTypeEnvScopedSlot
       (if (and (>= slot 0) (< slot carrier.sidecar.stack.slot-count))
@@ -69039,6 +69051,9 @@
       (string.int->string call-site-id))))
 
 (define (tc-arena-branded-type [kind : i64] [call-site-id : i64]) : ast.AstType
+  (if (= kind (tc-arena-owner-kind-atomic))
+    (set! tc-atomic-arena-owner-seen? true)
+    (set! tc-ordinary-arena-owner-seen? true))
   (ast.ast-ty-struct-args
     cbi.compiler-builtin-id-arena-type
     (ast.ast-lifetime-cons
@@ -69142,11 +69157,13 @@
                   (tc-context-expr-segment-bases ctx)
                   owner-expr)]
               (if (>= oid 0)
-                (if (or
-                  (tc-ordinary-arena-owner-active-id? env oid)
-                  (tc-atomic-arena-owner-active-id? env oid))
-                  (Some (tc-arena-owner-identity ctx env oid))
-                  (No))
+                (let
+                  [owner-id : i64 (tc-arena-owner-identity ctx env oid)]
+                  (if (or
+                    (tc-ordinary-arena-owner-active-id? env owner-id)
+                    (tc-atomic-arena-owner-active-id? env owner-id))
+                    (Some owner-id)
+                    (No)))
                 (No)))
             (No)))
         (No))]
@@ -69214,6 +69231,61 @@
         (tc-bind-ordinary-arena-owner brand-env name)]
       [else brand-env])))
 
+;; Register the generated brand (and direct owner local when `bind-local?` is
+;; true) for a branded arena type bound outside `let` (such as `match` patterns
+;; or `with` bindings whose cleanup does not end the arena).
+(define (tc-bind-branded-arena-owner-id
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [name : i64]
+  [ty : (& ty ast.AstType)]
+  [bind-local? : bool]) : TcTypeEnv
+  (match (tc-arena-target ctx ty)
+    [(TcArenaTarget.Target access _ (TcMaybeNameId.Some brand))
+      (cond
+        [(tc-generated-atomic-arena-brand-id? brand)
+          (let
+            [brand-env : TcTypeEnv
+              (tc-bind-id
+                (tc-bind-atomic-arena-owner env brand)
+                brand
+                (Var brand))]
+            (if (and
+              bind-local?
+              (match access
+                [(TcArenaTargetAccess.Value) true]
+                [_ false]))
+              (tc-bind-atomic-arena-owner brand-env name)
+              brand-env))]
+        [(tc-generated-ordinary-arena-brand-id? brand)
+          (let
+            [brand-env : TcTypeEnv
+              (tc-bind-id
+                (tc-bind-ordinary-arena-owner env brand)
+                brand
+                (Var brand))]
+            (if (and
+              bind-local?
+              (match access
+                [(TcArenaTargetAccess.Value) true]
+                [_ false]))
+              (tc-bind-ordinary-arena-owner brand-env name)
+              brand-env))]
+        [else env])]
+    [_ env]))
+
+(define (tc-bind-pattern-var-id
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [name : i64]
+  [ty : ast.AstType]) : TcTypeEnv
+  (let
+    [owner-env : TcTypeEnv
+      (if (or tc-atomic-arena-owner-seen? tc-ordinary-arena-owner-seen?)
+        (tc-bind-branded-arena-owner-id ctx env name (& ty) true)
+        env)]
+    (tc-bind-id owner-env name ty)))
+
 (define (tc-bind-initialized-value-id
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -69243,18 +69315,21 @@
   [init : ast.AstExpr]) : TcTypeEnv
   (let
     [owner-env : TcTypeEnv
-      (if (or
-        (tc-type-eq (tc-type-strip-region-ref ty) (I64))
-        (tc-arena-type? ctx ty))
-        (let
-          [init : ast.AstExpr (tc-global-shared-view init)]
-          (tc-bind-arena-owner-from-kind-id
-            ctx
-            env
-            name
-            ty
-            (tc-arena-owner-call-kind ctx env init)))
-        env)]
+      (cond
+        [(or
+            (tc-type-eq (tc-type-strip-region-ref ty) (I64))
+            (tc-arena-type? ctx ty))
+          (let
+            [init : ast.AstExpr (tc-global-shared-view init)]
+            (tc-bind-arena-owner-from-kind-id
+              ctx
+              env
+              name
+              ty
+              (tc-arena-owner-call-kind ctx env init)))]
+        [(or tc-atomic-arena-owner-seen? tc-ordinary-arena-owner-seen?)
+          (tc-bind-branded-arena-owner-id ctx env name ty false)]
+        [else env])]
     [inlined-result : TcTypeEnv
       (let
         [env : TcTypeEnv owner-env]
@@ -76791,11 +76866,16 @@
     (let
       [ty : ast.AstType (tc-with-binding-type end-kind init-ty)]
       (if (= end-kind (tc-arena-safe-call-kind-none))
-        (ResultTcEnv.Ok
-          (tc-bind-id
-            (tc-bind-id env (tc-cleanup-owner-marker-id) (Var name))
-            name
-            ty))
+        (let
+          [marked-env : TcTypeEnv
+            (if (or tc-atomic-arena-owner-seen? tc-ordinary-arena-owner-seen?)
+              (tc-bind-branded-arena-owner-id ctx env name (& ty) false)
+              env)]
+          (ResultTcEnv.Ok
+            (tc-bind-id
+              (tc-bind-id marked-env (tc-cleanup-owner-marker-id) (Var name))
+              name
+              ty)))
         (let
           [check-ty : ast.AstType (ast.clone-ast-type (& ty))]
           [next-env : TcTypeEnv
@@ -87894,12 +87974,13 @@
       (Err (tc-literal-pattern-mismatch-message lit scrut-ty)))))
 
 (define (tc-bind-scalar-match-pattern
+  [ctx : TcContext]
   [env : TcTypeEnv]
   [scrut-ty : ast.AstType]
   [pattern : ast.AstPattern]) : ResultTcEnv
   (match pattern
     [(Wildcard) (Ok env)]
-    [(Binding name) (Ok (tc-bind-id env name scrut-ty))]
+    [(Binding name) (Ok (tc-bind-pattern-var-id ctx env name scrut-ty))]
     [(Literal lit) (tc-bind-literal-pattern env lit scrut-ty)]
     [(Variant name _)
       (if (tc-box-pattern-name? name)
@@ -88017,7 +88098,7 @@
           [(or (Var name _) (Binding name))
             (let
               [_ (try (tc-payload-binder-variant-check ctx name (& ty)))]
-              (Ok (tc-bind-id env name ty)))]
+              (Ok (tc-bind-pattern-var-id ctx env name ty)))]
           [(Wildcard) (Ok env)]
           [(Tuple patterns-box)
             (tc-bind-tuple-pattern
@@ -88076,7 +88157,8 @@
             (let
               [_ (try (tc-payload-binder-variant-check ctx name (& elem-ty)))]
               (ResultTcEnv.Ok
-                (tc-bind-id
+                (tc-bind-pattern-var-id
+                  ctx
                   env
                   name
                   (tc-borrowed-binding-type ctx lifetime elem-ty))))]
@@ -88774,7 +88856,8 @@
                         (try
                           (tc-payload-binder-variant-check ctx name (& elem-ty)))]
                       (ResultTcEnv.Ok
-                        (tc-bind-id
+                        (tc-bind-pattern-var-id
+                          ctx
                           env
                           name
                           (ast.ast-ty-mut-ref
@@ -88840,7 +88923,8 @@
                 (ast.ast-pattern-fallback))
                 [(or (Binding name) (Var name _))
                   (Ok
-                    (tc-bind-id
+                    (tc-bind-pattern-var-id
+                      ctx
                       elements-env
                       name
                       (tc-slice-pattern-rest-type ctx lifetime mutable elem-ty)))]
@@ -88863,7 +88947,7 @@
   (match (& pattern)
     [(Slice items-box has-rest)
       (tc-bind-slice-pattern ctx env scrut-ty items-box has-rest)]
-    [_ (tc-bind-scalar-match-pattern env scrut-ty pattern)]))
+    [_ (tc-bind-scalar-match-pattern ctx env scrut-ty pattern)]))
 
 (defenum ResultTcVariantPayloadTypes
   (Ok ast.AstTypeList)
@@ -89263,7 +89347,7 @@
         (let
           [_ (try (tc-payload-binder-variant-check ctx name (& ty)))]
           (match maybe-ty
-            [(No) (Ok (tc-bind-id env name ty))]
+            [(No) (Ok (tc-bind-pattern-var-id ctx env name ty))]
             [(Some annotation)
               (let
                 [expected : ast.AstType (tc-resolve-type ctx annotation)]
@@ -89274,14 +89358,15 @@
                       (& expected)
                       "typecheck: pattern binding type mismatch"))]
                 (Ok
-                  (tc-bind-id
+                  (tc-bind-pattern-var-id
+                    ctx
                     env
                     name
                     (tc-contextual-result-type-inline expected ty))))]))]
       [(Binding name)
         (let
           [_ (try (tc-payload-binder-variant-check ctx name (& ty)))]
-          (Ok (tc-bind-id env name ty)))]
+          (Ok (tc-bind-pattern-var-id ctx env name ty)))]
       [(Wildcard) (Ok env)]
       [(Literal lit) (tc-bind-literal-pattern env lit ty)]
       [(Tuple patterns-box)
@@ -89456,7 +89541,11 @@
         (let
           [_ (try (tc-payload-binder-variant-check ctx name (& ty)))]
           (ResultTcEnv.Ok
-            (tc-bind-id env name (tc-borrowed-binding-type ctx lifetime ty))))]
+            (tc-bind-pattern-var-id
+              ctx
+              env
+              name
+              (tc-borrowed-binding-type ctx lifetime ty))))]
       [(ast.AstPattern.Wildcard) (ResultTcEnv.Ok env)]
       [(ast.AstPattern.Literal lit) (tc-bind-literal-pattern env lit ty)]
       [(ast.AstPattern.Tuple patterns-box)
@@ -89609,7 +89698,7 @@
       (let
         [actual : ast.AstType (tc-resolve-type ctx scrut-ty)]
         (match maybe-ty
-          [(No) (Ok (tc-bind-id env name actual))]
+          [(No) (Ok (tc-bind-pattern-var-id ctx env name actual))]
           [(Some annotation)
             (let
               [expected : ast.AstType (tc-resolve-type ctx annotation)]
@@ -89620,7 +89709,8 @@
                     (& expected)
                     "typecheck: pattern binding type mismatch"))]
               (Ok
-                (tc-bind-id
+                (tc-bind-pattern-var-id
+                  ctx
                   env
                   name
                   (tc-contextual-result-type-inline expected actual))))]))]
@@ -89664,7 +89754,8 @@
           [(Tuple _)
             (match pattern
               [(Wildcard) (Ok env)]
-              [(Binding name) (Ok (tc-bind-id env name scrut-ty))]
+              [(Binding name)
+                (Ok (tc-bind-pattern-var-id ctx env name scrut-ty))]
               [(Tuple patterns-box)
                 (tc-bind-tuple-pattern
                   ctx
@@ -89679,7 +89770,8 @@
           [(Array _ _)
             (match pattern
               [(Wildcard) (Ok env)]
-              [(Binding name) (Ok (tc-bind-id env name scrut-ty))]
+              [(Binding name)
+                (Ok (tc-bind-pattern-var-id ctx env name scrut-ty))]
               [(Array patterns-box)
                 (tc-bind-array-pattern
                   ctx
@@ -89703,7 +89795,8 @@
           [(Box _)
             (match pattern
               [(Wildcard) (Ok env)]
-              [(Binding name) (Ok (tc-bind-id env name scrut-ty))]
+              [(Binding name)
+                (Ok (tc-bind-pattern-var-id ctx env name scrut-ty))]
               [(Literal lit) (tc-bind-literal-pattern env lit scrut-ty)]
               [(Variant name _)
                 (if (tc-box-pattern-name? name)
@@ -89726,7 +89819,7 @@
                   [(or (Wildcard) (Binding _)) true]
                   [_ false])]
               (if (or (< struct-name 0) atom)
-                (tc-bind-scalar-match-pattern env scrut-ty pattern)
+                (tc-bind-scalar-match-pattern ctx env scrut-ty pattern)
                 (match pattern
                   [(Variant pattern-name args-box)
                     (tc-bind-borrowed-struct-pattern
@@ -89804,7 +89897,7 @@
     [(or (Struct struct-name) (StructArgs struct-name _))
       (match pattern
         [(Wildcard) (Ok env)]
-        [(Binding name) (Ok (tc-bind-id env name scrut-ty))]
+        [(Binding name) (Ok (tc-bind-pattern-var-id ctx env name scrut-ty))]
         [(Variant pattern-name args-box)
           (tc-bind-struct-pattern
             ctx
@@ -89830,7 +89923,7 @@
     [(Tuple _)
       (match pattern
         [(Wildcard) (Ok env)]
-        [(Binding name) (Ok (tc-bind-id env name scrut-ty))]
+        [(Binding name) (Ok (tc-bind-pattern-var-id ctx env name scrut-ty))]
         [(Tuple patterns-box)
           (tc-bind-tuple-pattern
             ctx
@@ -89845,7 +89938,7 @@
     [(Array _ _)
       (match pattern
         [(Wildcard) (Ok env)]
-        [(Binding name) (Ok (tc-bind-id env name scrut-ty))]
+        [(Binding name) (Ok (tc-bind-pattern-var-id ctx env name scrut-ty))]
         [(Array patterns-box)
           (tc-bind-array-pattern
             ctx
@@ -89888,11 +89981,11 @@
                   "typecheck: unknown ExprClause constructor "
                   (ci.intern-str variant-name))))]
           [_ (Err "typecheck: unsupported ExprClause match pattern")])
-        (tc-bind-scalar-match-pattern env scrut-ty pattern))]
+        (tc-bind-scalar-match-pattern ctx env scrut-ty pattern))]
     [(Box inner-ty)
       (match pattern
         [(Wildcard) (Ok env)]
-        [(Binding name) (Ok (tc-bind-id env name scrut-ty))]
+        [(Binding name) (Ok (tc-bind-pattern-var-id ctx env name scrut-ty))]
         [(Literal lit) (tc-bind-literal-pattern env lit scrut-ty)]
         [(Variant name args-box)
           (let
@@ -89908,7 +90001,7 @@
               (Err
                 "typecheck: Box match only supports (box ...), binding, or wildcard patterns")))]
         [_ (Err "typecheck: unsupported Box match pattern")])]
-    [_ (tc-bind-scalar-match-pattern env scrut-ty pattern)]))
+    [_ (tc-bind-scalar-match-pattern ctx env scrut-ty pattern)]))
 
 (define (tc-locate-match-pattern-error
   [expr-bases : i64]

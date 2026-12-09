@@ -37,7 +37,13 @@ c254_9262_with_shadow_owner_rewind_reject|check-fail|tests/safety/c254_9262_with
 c254_9262_with_shadow_atomic_destroy_reject|check-fail|tests/safety/c254_9262_with_shadow_atomic_destroy_reject.tl|-|a with cleanup cannot end atomic arena `owner`
 c254_9262_with_shadow_phase_rewind_reject|check-fail|tests/safety/c254_9262_with_shadow_phase_rewind_reject.tl|-|a with cleanup cannot end atomic arena `p`
 c254_9262_with_shadow_moved_atomic_destroy_reject|check-fail|tests/safety/c254_9262_with_shadow_moved_atomic_destroy_reject.tl|-|arena.destroy-safe! requires a direct arena owner or branded local owner place
+c254_9262_match_owner_invalidate_arg_reject|check-fail|tests/safety/c254_9262_match_owner_invalidate_arg_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_match_owner_destroy_reject|check-fail|tests/safety/c254_9262_match_owner_destroy_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_with_noop_arena_escape_reject|check-fail|tests/safety/c254_9262_with_noop_arena_escape_reject.tl|-|requires atomic arena user `h` to be joined or released before invalidating `owner`
+c254_9262_match_nested_owner_destroy_reject|check-fail|tests/safety/c254_9262_match_nested_owner_destroy_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
 c254_9262_joined_twin_ok|run-exit|tests/safety/c254_9262_joined_twin_ok.tl|42|-
 c254_9262_helper_join_ok|run-exit|tests/safety/c254_9262_helper_join_ok.tl|42|-
 c254_9262_joined_set_reinit_ok|run-exit|tests/safety/c254_9262_joined_set_reinit_ok.tl|42|-
 c254_9262_with_join_cleanup_ok|run-exit|tests/safety/c254_9262_with_join_cleanup_ok.tl|42|-
+c254_9262_match_owner_joined_ok|run-exit|tests/safety/c254_9262_match_owner_joined_ok.tl|42|-
+c254_9262_with_noop_arena_joined_ok|run-exit|tests/safety/c254_9262_with_noop_arena_joined_ok.tl|42|-

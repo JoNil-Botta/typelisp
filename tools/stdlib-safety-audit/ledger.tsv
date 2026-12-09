@@ -971,6 +971,7 @@ coverage	function:stdlib.process/command	unreviewed
 coverage	function:stdlib.process/command-cwd	unreviewed
 coverage	function:stdlib.process/command-env-exact?	unreviewed
 coverage	function:stdlib.process/command-full	unreviewed
+coverage	function:stdlib.process/command-launch-validation-error	unreviewed
 coverage	function:stdlib.process/command-stdin	unreviewed
 coverage	function:stdlib.process/command-valid?	unreviewed
 coverage	function:stdlib.process/command-validation-error	unreviewed
@@ -1006,6 +1007,9 @@ coverage	function:stdlib.process/error-normalize	unreviewed
 coverage	function:stdlib.process/error-spawn-failed?	unreviewed
 coverage	function:stdlib.process/error-unsupported?	unreviewed
 coverage	function:stdlib.process/error-wait-failed?	unreviewed
+coverage	function:stdlib.process/executable-path-absolute?	unreviewed
+coverage	function:stdlib.process/linux-exec-args-error	unreviewed
+coverage	function:stdlib.process/linux-exec-env-error	unreviewed
 coverage	function:stdlib.process/maybe-string-info	unreviewed
 coverage	function:stdlib.process/maybe-string-info-present?	unreviewed
 coverage	function:stdlib.process/maybe-string-info-value	unreviewed
@@ -1035,6 +1039,7 @@ coverage	function:stdlib.process/test-assert-env-list2	unreviewed
 coverage	function:stdlib.process/test-assert-i64-eq	unreviewed
 coverage	function:stdlib.process/test-assert-string-eq	unreviewed
 coverage	function:stdlib.process/test-fail	unreviewed
+coverage	function:stdlib.process/windows-path-separator?	unreviewed
 coverage	function:stdlib.process_harness/close-parent-section	unreviewed
 coverage	function:stdlib.process_harness/close-section	unreviewed
 coverage	function:stdlib.process_harness/copy-report-message	unreviewed
@@ -1203,6 +1208,7 @@ coverage	function:stdlib.process_runtime/linux-start	unreviewed
 coverage	function:stdlib.process_runtime/linux-start-contained	unreviewed
 coverage	function:stdlib.process_runtime/linux-start-parent	unreviewed
 coverage	function:stdlib.process_runtime/linux-start-reserved	unreviewed
+coverage	function:stdlib.process_runtime/linux-stdin-memfd	unreviewed
 coverage	function:stdlib.process_runtime/linux-terminal-status?	unreviewed
 coverage	function:stdlib.process_runtime/linux-terminate-child	unreviewed
 coverage	function:stdlib.process_runtime/linux-vfork-injected-result	unreviewed
@@ -1823,6 +1829,7 @@ coverage	value:stdlib.math/math-pow-f64-logctail-bits	unreviewed
 coverage	value:stdlib.math/math-trig-pi-over-two-piece-bits	unreviewed
 coverage	value:stdlib.math/math-trig-two-over-pi-limbs	unreviewed
 coverage	value:stdlib.process/process-exact-env-max-bytes	unreviewed
+coverage	value:stdlib.process/process-linux-exec-string-max-bytes	unreviewed
 coverage	value:stdlib.process/process-storage-max-count	unreviewed
 coverage	value:stdlib.process/process-storage-max-string-bytes	unreviewed
 coverage	value:stdlib.process_harness_record/bootstrap-address	unreviewed

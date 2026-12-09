@@ -23,7 +23,6 @@
 (import sym_i64_env)
 (import token)
 (import read as reader)
-(import compiler_owned_view as owned_view)
 (import compiler_ast_types as ast)
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
@@ -480,12 +479,7 @@
       [(Unsafe inner)
         (compiler-expand-walk-decl! walk names ctx env (deref inner) type-text)]
       [(ModuleBody _ inner)
-        (compiler-expand-walk-decls!
-          walk
-          names
-          ctx
-          env
-          (ast.ast-decl-list-box-shared-view inner))]
+        (compiler-expand-walk-decls! walk names ctx env (& (deref inner)))]
       [(Import _ (Spec (MacroDecls call _) _ _ _ span))
         (when
           walk.declarations?
@@ -534,24 +528,24 @@
   [names : doc_expand.DocExpandContext]
   [ctx : tc.TcContext]
   [env : tc.TcTypeEnv]
-  [decls : ast.AstDeclList])
+  [decls : (& decls ast.AstDeclList)])
   (:cold) : unit
-  (for [index (iterator.range 0 (ast.ast-decl-list-len (& decls)))]
+  (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
     (compiler-expand-walk-decl!
       walk
       names
       ctx
       env
-      (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback))
+      (ast.ast-decl-list-get decls index (ast.ast-decl-fallback))
       (if (and
         walk.types?
         (compiler-expand-decl-listed?
           walk
-          (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback))))
+          (ast.ast-decl-list-get decls index (ast.ast-decl-fallback))))
         (compiler-expand-decl-type
           ctx
           env
-          (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback)))
+          (ast.ast-decl-list-get decls index (ast.ast-decl-fallback)))
         ""))))
 
 ;; --- rendering -------------------------------------------------------------
@@ -1217,8 +1211,9 @@
       (compiler-expand-names (& ctx))
       ctx
       env
-      (match (tc.tc-context-program ctx)
-        [(Program decls-box) (deref decls-box)]))
+      (&
+        (match (tc.tc-context-program ctx)
+          [(Program decls-box) (deref decls-box)])))
     (cond
       [declarations? (Declarations walk.decls diagnostics)]
       [list? (Invocations walk.listed walk.list-truncated diagnostics)]
@@ -1295,7 +1290,7 @@
         cfgs)
         [(Ok prelude-decls prelude-paths prelude-modules prelude-seen)
           (match (parse_core.parse-ast-source-recovery-diagnostic-with-cfg
-            (owned_view.compiler-owned-shared-view path)
+            (string.copy (& path))
             (& source)
             cfgs)
             [(Fatal diagnostics) (QueryFailed (deref diagnostics))]
@@ -1304,28 +1299,31 @@
                 (cdiag.compiler-diagnostic-list-count (deref diagnostics))
                 0)
                 (QueryFailed (deref diagnostics))
-                (compiler-expand-loaded
-                  (owned_view.compiler-owned-shared-view path)
-                  prelude-decls
-                  (ast.ast-decl-path-list-with-modules
-                    prelude-paths
-                    prelude-modules)
-                  (cload.compiler-load-program-with-paths-and-roots-expect-cfg
-                    (& path)
-                    program
-                    prelude-seen
-                    (& stdlib-roots)
-                    No
-                    cfgs
-                    (cload.compiler-load-parse-identity
+                (let
+                  [loaded : cload.ResultCompilerLoadWithPaths
+                    (cload.compiler-load-program-with-paths-and-roots-expect-cfg
                       (& path)
-                      (&
-                        (cload.compiler-load-canonical-module-id-from-path
-                          (& path)))
-                      No))
-                  stdlib-roots
-                  cfgs
-                  (& request)))])]
+                      program
+                      prelude-seen
+                      (& stdlib-roots)
+                      No
+                      cfgs
+                      (cload.compiler-load-parse-identity
+                        (& path)
+                        (&
+                          (cload.compiler-load-canonical-module-id-from-path
+                            (& path)))
+                        No))]
+                  (compiler-expand-loaded
+                    path
+                    prelude-decls
+                    (ast.ast-decl-path-list-with-modules
+                      prelude-paths
+                      prelude-modules)
+                    loaded
+                    stdlib-roots
+                    cfgs
+                    (& request))))])]
         [(Err diag)
           (QueryFailed (cdiag.compiler-diagnostic-list-single (deref diag)))])]
     (comptime_diagnostics.compiler-comptime-route-journal-end!)

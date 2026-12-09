@@ -5460,7 +5460,9 @@
               (unless
                 (= (array-ref scope.frontend-arena 0) 0)
                 (arena.tl_arena_destroy (array-ref scope.frontend-arena 0)))))
-          (set! (array-ref scope.frontend-arena 0) 0))))))
+          (set! (array-ref scope.frontend-arena 0) 0)
+          (compiler_load.compiler-load-session-state-retire-child-cache-owners!
+            state.load-session))))))
 
 ;; Serial loading can update the live pool/interner carriers even when a
 ;; later import fails. Capture immediately after load, before matching its
@@ -5707,14 +5709,26 @@
 ;; provenance ids belong to the retiring session, and are deliberately absent.
 (define (compiler-driver-copy-package-discovery-paths
   [paths : compiler_ast_types.AstDeclPathList]) : compiler_ast_types.AstDeclPathList
-  (match (compiler_ast_types.ast-decl-path-list-step paths)
-    [(Nil) (compiler_ast_types.ast-decl-path-list-new)]
-    [(Cons path rest)
-      (compiler_ast_types.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
-        (string.copy path)
-        -1
-        -1
-        (compiler-driver-copy-package-discovery-paths rest))]))
+  (let
+    [out : compiler_ast_types.AstDeclPathList
+      (compiler_ast_types.ast-decl-path-list-new)]
+    [last-path : String ""]
+    ;; One entry per run of a source's declarations: path consumers skip a
+    ;; path equal to the one before it, so the rest of a run is dead weight.
+    (for [index
+      (iterator.range 0 (compiler_ast_types.ast-decl-path-list-len (& paths)))]
+      (let
+        [path : String
+          (compiler_ast_types.ast-decl-path-list-get (& paths) index "")]
+        (unless
+          (and (> index 0) (string.eq path last-path))
+          (compiler_ast_types.ast-decl-path-list-push-with-owner-and-provenance-id
+            (&mut out)
+            (string.copy (& path))
+            -1
+            -1)
+          (set! last-path path))))
+    out))
 
 ;; Serial preflight boundary: callers retain manifest/root/dependency strings,
 ;; while discovery owns every parsed node, interned name and derived surface.
@@ -5810,22 +5824,20 @@
               deps
               emit-entry
               discovery-cfgs))
+            ;; Built in the scratch arena: its clone-out is the one copy
+            ;; into the caller's arena.
             [(Ok _ paths _ seen)
-              (in-arena
-                home
-                (Ok
-                  (if include-module-holders
-                    (compiler_load.compiler-load-package-reachable-paths
-                      (& input-path)
-                      (& paths)
-                      seen)
-                    (compiler-driver-copy-package-discovery-paths paths))))]
+              (Ok
+                (if include-module-holders
+                  (compiler_load.compiler-load-package-reachable-paths
+                    (& input-path)
+                    (& paths)
+                    seen)
+                  (compiler-driver-copy-package-discovery-paths paths)))]
             [(Err diag)
-              (in-arena
-                home
-                (Err
-                  (box
-                    (compiler_diagnostic.compiler-diagnostic-copy (deref diag)))))])]
+              (Err
+                (box
+                  (compiler_diagnostic.compiler-diagnostic-copy (deref diag))))])]
         [_release-tli : unit
           (compiler_load.compiler-load-session-state-tli-release! (& state))]
         [retired-pools : compiler_ast_types.AstNodePoolContext
@@ -5834,6 +5846,8 @@
         (unsafe
           ;; unsafe: resets a global cache; it keeps no allocation of this arena
           (compiler_load.compiler-load-session-reset-pools!))
+        (compiler_load.compiler-load-session-state-retire-child-cache-owners!
+          state)
         ;; No declarations escape, so the reader's origin prefix is empty.
         ;; The normal handoff now releases all scan capacity as well.
         (unsafe

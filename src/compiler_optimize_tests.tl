@@ -100619,3 +100619,625 @@ i0.cont:
                 "-Os multi-block sole-call absorption must skip cyclic tail-site?"))]
           [(No)
             (test.assert-true false "main missing in -Os cyclic tail-site test")]))]))
+
+(test
+  inline-icache-scale-hot-loop-leaf-loop-free-gate
+  (match (irt.program
+    "function @big_caller(x=%0:i64) -> i64 vars 16 {
+     entry:
+       %1 = gt %0, 0 : bool
+       branch %1, b1, b2
+     b1:
+       %2 = add %0, 1 : i64
+       %3 = add %2, 2 : i64
+       %4 = add %3, 3 : i64
+       %5 = add %4, 4 : i64
+       jump b3
+     b2:
+       %6 = add %0, 5 : i64
+       %7 = add %6, 6 : i64
+       %8 = add %7, 7 : i64
+       %9 = add %8, 8 : i64
+       jump b3
+     b3:
+       %10 = gt %0, 10 : bool
+       branch %10, b4, b5
+     b4:
+       %11 = call big_loop_leaf(%0) : i64
+       jump b6
+     b5:
+       %12 = call small_loop_leaf(%0) : i64
+       jump b6
+     b6:
+       %13 = gt %0, 20 : bool
+       branch %13, b7, b8
+     b7:
+       return %0
+     b8:
+       return %0
+     }
+     function @tiny_wrapper(x=%0:i64) -> i64 vars 4 {
+     entry:
+       %1 = call big_loop_leaf(%0) : i64
+       return %1
+     }
+     function @extra_sites(x=%0:i64) -> i64 vars 8 {
+     entry:
+       %1 = call big_loop_leaf(%0) : i64
+       %2 = call big_loop_leaf(%1) : i64
+       %3 = call big_loop_leaf(%2) : i64
+       %4 = call small_loop_leaf(%3) : i64
+       return %4
+     }
+     function @big_loop_leaf(n=%0:i64) -> i64 vars 48 {
+     entry:
+       %1 = mov 0 : i64
+       jump header
+     header:
+       %2 = phi [%1, entry], [%40, body] : i64
+       %3 = lt %2, %0 : bool
+       branch %3, body, exit
+     body:
+       %4 = add %2, 1 : i64
+       %5 = add %4, 1 : i64
+       %6 = add %5, 1 : i64
+       %7 = add %6, 1 : i64
+       %8 = add %7, 1 : i64
+       %9 = add %8, 1 : i64
+       %10 = add %9, 1 : i64
+       %11 = add %10, 1 : i64
+       %12 = add %11, 1 : i64
+       %13 = add %12, 1 : i64
+       %14 = add %13, 1 : i64
+       %15 = add %14, 1 : i64
+       %16 = add %15, 1 : i64
+       %17 = add %16, 1 : i64
+       %18 = add %17, 1 : i64
+       %19 = add %18, 1 : i64
+       %20 = add %19, 1 : i64
+       %21 = add %20, 1 : i64
+       %22 = add %21, 1 : i64
+       %23 = add %22, 1 : i64
+       %24 = add %23, 1 : i64
+       %25 = add %24, 1 : i64
+       %26 = add %25, 1 : i64
+       %27 = add %26, 1 : i64
+       %28 = add %27, 1 : i64
+       %29 = add %28, 1 : i64
+       %30 = add %29, 1 : i64
+       %31 = add %30, 1 : i64
+       %32 = add %31, 1 : i64
+       %33 = add %32, 1 : i64
+       %34 = add %33, 1 : i64
+       %35 = add %34, 1 : i64
+       %36 = add %35, 1 : i64
+       %37 = add %36, 1 : i64
+       %38 = add %37, 1 : i64
+       %39 = add %38, 1 : i64
+       %40 = add %39, 1 : i64
+       jump header
+     exit:
+       return %2
+     }
+     function @small_loop_leaf(n=%0:i64) -> i64 vars 8 {
+     entry:
+       %1 = mov 0 : i64
+       jump header
+     header:
+       %2 = phi [%1, entry], [%4, body] : i64
+       %3 = lt %2, %0 : bool
+       branch %3, body, exit
+     body:
+       %4 = add %2, 1 : i64
+       jump header
+     exit:
+       return %2
+     }")
+    [(Program _ functions _ _)
+      (let
+        [index : opt.OptFunctionIndex
+          (opt.opt-function-index-build (& functions))]
+        [census : opt.OptInlineCensus
+          (opt.opt-inline-census-build (& index) (& functions))]
+        [big-caller-id : i64 (opt-test-symbol "big_caller")]
+        [tiny-wrapper-id : i64 (opt-test-symbol "tiny_wrapper")]
+        [big-leaf-id : i64 (opt-test-symbol "big_loop_leaf")]
+        [small-leaf-id : i64 (opt-test-symbol "small_loop_leaf")]
+        (opt.opt-inline-callee-summaries-reset!)
+        (match (opt.opt-function-index-slot (& index) big-caller-id)
+          [(Some bc-slot)
+            (match (& (array-ref index.values bc-slot))
+              [(Function _ _ _ _ bc-blocks _ _)
+                (match (opt.opt-function-index-slot (& index) big-leaf-id)
+                  [(Some bl-slot)
+                    (match (& (array-ref index.values bl-slot))
+                      [(Function _ _ _ _ bl-blocks _ _)
+                        (let
+                          [bl-instrs : i64
+                            (opt.opt-inline-multiblock-cost-instrs bl-blocks)]
+                          [admit-big : opt.OptInlineAdmitCtx
+                            (opt.OptInlineAdmitCtx
+                              big-caller-id
+                              big-leaf-id
+                              0
+                              5
+                              5
+                              1
+                              bl-instrs
+                              5
+                              9
+                              0
+                              64
+                              0
+                              false
+                              false)]
+                          (opt.opt-inline-caller-facts-install!
+                            (& index)
+                            (& census)
+                            big-caller-id
+                            bc-blocks
+                            false)
+                          (opt.opt-inline-static-set-program-instrs! 0)
+                          (test.assert-true
+                            (opt.opt-inline-hot-loop-leaf-ok?
+                              (& index)
+                              (& census)
+                              (& admit-big)
+                              bl-blocks)
+                            "scale<4 admits big loop leaf into large loop-free caller")
+                          (opt.opt-inline-static-set-program-instrs! 262144)
+                          (test.assert-true
+                            (not
+                              (opt.opt-inline-hot-loop-leaf-ok?
+                                (& index)
+                                (& census)
+                                (& admit-big)
+                                bl-blocks))
+                            "scale>=4 refuses big multi-site loop leaf in >=8-block loop-free caller"))])]
+                  [(None) (test.assert-true false "big_loop_leaf slot missing")])
+                (match (opt.opt-function-index-slot (& index) small-leaf-id)
+                  [(Some sl-slot)
+                    (match (& (array-ref index.values sl-slot))
+                      [(Function _ _ _ _ sl-blocks _ _)
+                        (let
+                          [sl-instrs : i64
+                            (opt.opt-inline-multiblock-cost-instrs sl-blocks)]
+                          [admit-small : opt.OptInlineAdmitCtx
+                            (opt.OptInlineAdmitCtx
+                              big-caller-id
+                              small-leaf-id
+                              2
+                              2
+                              2
+                              1
+                              sl-instrs
+                              5
+                              9
+                              0
+                              24
+                              0
+                              false
+                              false)]
+                          (opt.opt-inline-static-set-program-instrs! 262144)
+                          (test.assert-true
+                            (opt.opt-inline-hot-loop-leaf-ok?
+                              (& index)
+                              (& census)
+                              (& admit-small)
+                              sl-blocks)
+                            "scale>=4 preserves <=3-ref <=36i/8b loop leaf in loop-free caller"))])]
+                  [(None)
+                    (test.assert-true false "small_loop_leaf slot missing")])])]
+          [(None) (test.assert-true false "big_caller slot missing")])
+        (match (opt.opt-function-index-slot (& index) tiny-wrapper-id)
+          [(Some tw-slot)
+            (match (& (array-ref index.values tw-slot))
+              [(Function _ _ _ _ tw-blocks _ _)
+                (match (opt.opt-function-index-slot (& index) big-leaf-id)
+                  [(Some bl-slot)
+                    (match (& (array-ref index.values bl-slot))
+                      [(Function _ _ _ _ bl-blocks _ _)
+                        (let
+                          [bl-instrs : i64
+                            (opt.opt-inline-multiblock-cost-instrs bl-blocks)]
+                          [admit-tiny : opt.OptInlineAdmitCtx
+                            (opt.OptInlineAdmitCtx
+                              tiny-wrapper-id
+                              big-leaf-id
+                              0
+                              5
+                              5
+                              1
+                              bl-instrs
+                              5
+                              1
+                              0
+                              52
+                              0
+                              false
+                              false)]
+                          (opt.opt-inline-caller-facts-install!
+                            (& index)
+                            (& census)
+                            tiny-wrapper-id
+                            tw-blocks
+                            false)
+                          (opt.opt-inline-static-set-program-instrs! 262144)
+                          (test.assert-true
+                            (opt.opt-inline-hot-loop-leaf-ok?
+                              (& index)
+                              (& census)
+                              (& admit-tiny)
+                              bl-blocks)
+                            "scale>=4 preserves loop leaf in tiny <8b/<40i loop-free wrapper"))])]
+                  [(None) (test.assert-true false "big_loop_leaf slot missing")])])]
+          [(None) (test.assert-true false "tiny_wrapper slot missing")])
+        (opt.opt-inline-caller-walk-unpublish!)
+        (opt.opt-inline-callee-summaries-reset!))]))
+
+(test
+  inline-icache-scale-single-block-in-loop-zero-gates
+  (match (irt.program
+    "function @caller(x=%0:i64, n=%1:i64) -> i64 vars 16 {
+     entry:
+       %2 = call const_heavy(1, 2, 3, 4, 5, 6, 7, 8) : i64
+       %3 = call const_heavy(1, 2, 3, 4, 5, 6, 7, 8) : i64
+       %4 = call const_heavy(1, 2, 3, 4, 5, 6, 7, 8) : i64
+       %5 = call call_heavy(%0) : i64
+       %6 = call call_heavy(%0) : i64
+       %7 = call call_heavy(%0) : i64
+       %8 = call call_tiny(%0) : i64
+       %9 = call call_tiny(%0) : i64
+       %10 = call call_tiny(%0) : i64
+       %11 = call bounds_heavy(%0, %1) : i64
+       %12 = call bounds_heavy(%0, %1) : i64
+       %13 = call bounds_heavy(%0, %1) : i64
+       %14 = call pure_getter(%0) : i64
+       %15 = call pure_getter(%0) : i64
+       return %15
+     }
+     function @ext_helper(x=%0:i64) -> i64 vars 2 {
+     entry:
+       %1 = add %0, 1 : i64
+       return %1
+     }
+     function @const_heavy(a=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64, g=%6:i64, h=%7:i64) -> i64 vars 40 {
+     entry:
+       %8 = add %0, %1 : i64
+       %9 = add %8, %2 : i64
+       %10 = add %9, %3 : i64
+       %11 = add %10, %4 : i64
+       %12 = add %11, %5 : i64
+       %13 = add %12, %6 : i64
+       %14 = add %13, %7 : i64
+       %15 = add %14, 1 : i64
+       %16 = add %15, 2 : i64
+       %17 = add %16, 3 : i64
+       %18 = add %17, 4 : i64
+       %19 = add %18, 5 : i64
+       %20 = add %19, 6 : i64
+       %21 = add %20, 7 : i64
+       %22 = add %21, 8 : i64
+       %23 = add %22, 9 : i64
+       %24 = add %23, 10 : i64
+       %25 = add %24, 11 : i64
+       %26 = add %25, 12 : i64
+       %27 = add %26, 13 : i64
+       %28 = add %27, 14 : i64
+       %29 = add %28, 15 : i64
+       %30 = add %29, 16 : i64
+       %31 = add %30, 17 : i64
+       %32 = add %31, 18 : i64
+       %33 = add %32, 19 : i64
+       %34 = add %33, 20 : i64
+       %35 = add %34, 21 : i64
+       %36 = add %35, 22 : i64
+       %37 = add %36, 23 : i64
+       return %37
+     }
+     function @call_heavy(x=%0:i64) -> i64 vars 12 {
+     entry:
+       %1 = add %0, 1 : i64
+       %2 = add %1, 2 : i64
+       %3 = add %2, 3 : i64
+       %4 = add %3, 4 : i64
+       %5 = add %4, 5 : i64
+       %6 = add %5, 6 : i64
+       %7 = add %6, 7 : i64
+       %8 = add %7, 8 : i64
+       %9 = call ext_helper(%8) : i64
+       return %9
+     }
+     function @call_tiny(x=%0:i64) -> i64 vars 4 {
+     entry:
+       %1 = add %0, 1 : i64
+       %2 = call ext_helper(%1) : i64
+       return %2
+     }
+     function @bounds_heavy(x=%0:i64, n=%1:i64) -> i64 vars 34 {
+     entry:
+       bounds_check %0, %1 message \"chk_ok\"
+       %2 = add %0, 1 : i64
+       %3 = add %2, 2 : i64
+       %4 = add %3, 3 : i64
+       %5 = add %4, 4 : i64
+       %6 = add %5, 5 : i64
+       %7 = add %6, 6 : i64
+       %8 = add %7, 7 : i64
+       %9 = add %8, 8 : i64
+       %10 = add %9, 9 : i64
+       %11 = add %10, 10 : i64
+       %12 = add %11, 11 : i64
+       %13 = add %12, 12 : i64
+       %14 = add %13, 13 : i64
+       %15 = add %14, 14 : i64
+       %16 = add %15, 15 : i64
+       %17 = add %16, 16 : i64
+       %18 = add %17, 17 : i64
+       %19 = add %18, 18 : i64
+       %20 = add %19, 19 : i64
+       %21 = add %20, 20 : i64
+       %22 = add %21, 21 : i64
+       %23 = add %22, 22 : i64
+       %24 = add %23, 23 : i64
+       %25 = add %24, 24 : i64
+       %26 = add %25, 25 : i64
+       %27 = add %26, 26 : i64
+       %28 = add %27, 27 : i64
+       %29 = add %28, 28 : i64
+       %30 = add %29, 29 : i64
+       return %30
+     }
+     function @pure_getter(x=%0:i64) -> i64 vars 6 {
+     entry:
+       %1 = add %0, 1 : i64
+       %2 = add %1, 2 : i64
+       %3 = add %2, 3 : i64
+       return %3
+     }")
+    [(Program _ functions _ _)
+      (let
+        [index : opt.OptFunctionIndex
+          (opt.opt-function-index-build (& functions))]
+        [graph : opt.OptCallGraph (opt.opt-callgraph-build (& index))]
+        [scc-result : opt.OptSccResult (opt.opt-scc-compute (& graph))]
+        [census : opt.OptInlineCensus
+          (opt.opt-inline-census-build (& index) (& functions))]
+        [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+        [caller-id : i64 (opt-test-symbol "caller")]
+        [site-ctx : opt.OptInlineSpanSiteCtx
+          (opt.OptInlineSpanSiteCtx caller-id 1 0 0 0 0 0 16 0)]
+        [const8-vals : (__tl_dyn-array ir.CompilerIrValue)
+          (__tl_make-array ir.CompilerIrValue 8)]
+        [_init-c8 : unit
+          (for [i (iterator.range 0 8)]
+            (set! (array-ref const8-vals i) (ir.CompilerIrValue.I64 (+ i 1))))]
+        [const8-args : ir.CompilerIrCallArgs
+          (ir.CompilerIrCallArgs.Array const8-vals)]
+        [one-var-args : ir.CompilerIrCallArgs
+          (ir.CompilerIrCallArgs.One (ir.CompilerIrValue.Var 0))]
+        [two-var-args : ir.CompilerIrCallArgs
+          (ir.CompilerIrCallArgs.Two
+            (box
+              (ir.CompilerIrCallArgsTwo
+                (ir.CompilerIrValue.Var 0)
+                (ir.CompilerIrValue.Var 1))))]
+        (opt.opt-inline-callee-summaries-reset!)
+        (match (opt.opt-function-index-slot (& index) caller-id)
+          [(Some cslot)
+            (match (& (array-ref index.values cslot))
+              [(Function _ _ _ _ cblocks _ _)
+                (opt.opt-inline-caller-facts-install!
+                  (& index)
+                  (& census)
+                  caller-id
+                  cblocks
+                  false)])]
+          [(None) (test.assert-true false "caller slot missing")])
+        ;; 1) const_heavy (30 instrs, 8 const args): admitted at scale=0, refused at scale=4
+        (match (opt.opt-function-index-slot
+          (& index)
+          (opt-test-symbol "const_heavy"))
+          [(Some slot)
+            (let
+              [callee (& (array-ref index.values slot))]
+              (match callee
+                [(Function cname _ cret cvars cblocks _ _)
+                  (opt.opt-inline-static-set-program-instrs! 0)
+                  (test.assert-true
+                    (opt.opt-inline-single-block-site-admitted?
+                      (opt.OptInlineSpanInputs
+                        (& index)
+                        (& census)
+                        (& scc-result)
+                        (& spans))
+                      (- 0 1)
+                      callee
+                      cname
+                      (& const8-args)
+                      8
+                      0
+                      cvars
+                      cblocks
+                      cret
+                      (& site-ctx))
+                    "scale<4 admits >20i const-arg single-block callee")
+                  (opt.opt-inline-static-set-program-instrs! 262144)
+                  (test.assert-true
+                    (not
+                      (opt.opt-inline-single-block-site-admitted?
+                        (opt.OptInlineSpanInputs
+                          (& index)
+                          (& census)
+                          (& scc-result)
+                          (& spans))
+                        (- 0 1)
+                        callee
+                        cname
+                        (& const8-args)
+                        8
+                        0
+                        cvars
+                        cblocks
+                        cret
+                        (& site-ctx)))
+                    "scale>=4 refuses >20i const-arg single-block dup at in-loop=0")]))]
+          [(None) (test.assert-true false "const_heavy slot missing")])
+        ;; 2) call_heavy (body-cost=9, non-trap call): admitted at scale=0, refused at scale=4
+        (match (opt.opt-function-index-slot
+          (& index)
+          (opt-test-symbol "call_heavy"))
+          [(Some slot)
+            (let
+              [callee (& (array-ref index.values slot))]
+              (match callee
+                [(Function cname _ cret cvars cblocks _ _)
+                  (opt.opt-inline-static-set-program-instrs! 0)
+                  (test.assert-true
+                    (opt.opt-inline-single-block-site-admitted?
+                      (opt.OptInlineSpanInputs
+                        (& index)
+                        (& census)
+                        (& scc-result)
+                        (& spans))
+                      (- 0 1)
+                      callee
+                      cname
+                      (& one-var-args)
+                      1
+                      0
+                      cvars
+                      cblocks
+                      cret
+                      (& site-ctx))
+                    "scale<4 admits >8i non-trap call single-block callee")
+                  (opt.opt-inline-static-set-program-instrs! 262144)
+                  (test.assert-true
+                    (not
+                      (opt.opt-inline-single-block-site-admitted?
+                        (opt.OptInlineSpanInputs
+                          (& index)
+                          (& census)
+                          (& scc-result)
+                          (& spans))
+                        (- 0 1)
+                        callee
+                        cname
+                        (& one-var-args)
+                        1
+                        0
+                        cvars
+                        cblocks
+                        cret
+                        (& site-ctx)))
+                    "scale>=4 refuses >8i non-trap call single-block dup at in-loop=0")]))]
+          [(None) (test.assert-true false "call_heavy slot missing")])
+        ;; 3) call_tiny (body-cost=2, non-trap call): admitted at both scale=0 and scale=4
+        (match (opt.opt-function-index-slot
+          (& index)
+          (opt-test-symbol "call_tiny"))
+          [(Some slot)
+            (let
+              [callee (& (array-ref index.values slot))]
+              (match callee
+                [(Function cname _ cret cvars cblocks _ _)
+                  (opt.opt-inline-static-set-program-instrs! 262144)
+                  (test.assert-true
+                    (opt.opt-inline-single-block-site-admitted?
+                      (opt.OptInlineSpanInputs
+                        (& index)
+                        (& census)
+                        (& scc-result)
+                        (& spans))
+                      (- 0 1)
+                      callee
+                      cname
+                      (& one-var-args)
+                      1
+                      0
+                      cvars
+                      cblocks
+                      cret
+                      (& site-ctx))
+                    "scale>=4 preserves <=8i tiny call wrapper at in-loop=0")]))]
+          [(None) (test.assert-true false "call_tiny slot missing")])
+        ;; 4) bounds_heavy (body-cost=30, bounds-leaf): admitted at scale=0, refused at scale=4
+        (match (opt.opt-function-index-slot
+          (& index)
+          (opt-test-symbol "bounds_heavy"))
+          [(Some slot)
+            (let
+              [callee (& (array-ref index.values slot))]
+              (match callee
+                [(Function cname _ cret cvars cblocks _ _)
+                  (opt.opt-inline-static-set-program-instrs! 0)
+                  (test.assert-true
+                    (opt.opt-inline-single-block-site-admitted?
+                      (opt.OptInlineSpanInputs
+                        (& index)
+                        (& census)
+                        (& scc-result)
+                        (& spans))
+                      (- 0 1)
+                      callee
+                      cname
+                      (& two-var-args)
+                      2
+                      0
+                      cvars
+                      cblocks
+                      cret
+                      (& site-ctx))
+                    "scale<4 admits >12i bounds-leaf single-block callee")
+                  (opt.opt-inline-static-set-program-instrs! 262144)
+                  (test.assert-true
+                    (not
+                      (opt.opt-inline-single-block-site-admitted?
+                        (opt.OptInlineSpanInputs
+                          (& index)
+                          (& census)
+                          (& scc-result)
+                          (& spans))
+                        (- 0 1)
+                        callee
+                        cname
+                        (& two-var-args)
+                        2
+                        0
+                        cvars
+                        cblocks
+                        cret
+                        (& site-ctx)))
+                    "scale>=4 refuses >12i bounds-leaf dup at in-loop=0")]))]
+          [(None) (test.assert-true false "bounds_heavy slot missing")])
+        ;; 5) pure_getter (call-free <=16i): admitted at scale=4
+        (match (opt.opt-function-index-slot
+          (& index)
+          (opt-test-symbol "pure_getter"))
+          [(Some slot)
+            (let
+              [callee (& (array-ref index.values slot))]
+              (match callee
+                [(Function cname _ cret cvars cblocks _ _)
+                  (opt.opt-inline-static-set-program-instrs! 262144)
+                  (test.assert-true
+                    (opt.opt-inline-single-block-site-admitted?
+                      (opt.OptInlineSpanInputs
+                        (& index)
+                        (& census)
+                        (& scc-result)
+                        (& spans))
+                      (- 0 1)
+                      callee
+                      cname
+                      (& one-var-args)
+                      1
+                      0
+                      cvars
+                      cblocks
+                      cret
+                      (& site-ctx))
+                    "scale>=4 preserves call-free getter at in-loop=0")]))]
+          [(None) (test.assert-true false "pure_getter slot missing")])
+        (opt.opt-inline-caller-walk-unpublish!)
+        (opt.opt-inline-callee-summaries-reset!))]))

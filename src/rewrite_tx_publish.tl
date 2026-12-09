@@ -92,6 +92,24 @@
       [(and (> len 0) (= (string.char-at path 0) '/')) "/"]
       [else ""])))
 
+;; Whether two anchors name one root; a drive letter's case is not
+;; significant, so "c:/" and "C:/" are the same drive.
+(define (same-anchor? [a : (& str)] [b : (& str)]) : bool
+  (or
+    (string.eq a b)
+    (and
+      (= (string.string-length a) 3)
+      (= (string.string-length b) 3)
+      (=
+        (drive-number (string.char-at a 0))
+        (drive-number (string.char-at b 0))))))
+
+;; A drive letter's position in the alphabet, either case.
+(define (drive-number [c : char]) : i64
+  (if (and (>= c 'a') (<= c 'z'))
+    (- (cast c : i64) (cast 'a' : i64))
+    (- (cast c : i64) (cast 'A' : i64))))
+
 (define (absolute? [path : (& str)]) : bool
   (> (string.string-length (& (anchor path))) 0))
 
@@ -227,7 +245,7 @@
               (from-cwd cwd (& given)))]
           [here : String (anchor (& full))]
           (when
-            (and (> i 0) (not (string.eq (& here) (& lead))))
+            (and (> i 0) (not (same-anchor? (& here) (& lead))))
             (return Retry))
           (set! lead here)
           (string_vec.push-ref! (&mut names) (normalize (& full))))))

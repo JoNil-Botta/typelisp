@@ -72,6 +72,16 @@
   (Done)
   (Failure String))
 
+;; One platform attempt at a directory's guard. Busy is held by another
+;; writer; Stale was locked but no longer carries the guard's name. Every
+;; refusal carries its reason for diagnostics.
+(defenum GuardTry
+  (Held)
+  (Busy String)
+  (Stale String)
+  (Cancelled String)
+  (Failed String))
+
 (define step-pointer : i64
   1)
 (define step-stage : i64

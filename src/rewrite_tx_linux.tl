@@ -8,11 +8,14 @@
 ;;
 ;;   Session                  owned (`cleanup-session`), built by
 ;;                            (new-session fault cancel deadline-ms); the
-;;                            driver reads only its `fault` field.
-;;   (open-dir! s root path guard) : core.Step
-;;       Open `path` below `root` once per session, refusing any link or
-;;       escape; with `guard`, also take its exclusive guard, waiting until
-;;       the deadline (Conflict when busy, stale or cancelled).
+;;                            driver reads its `fault`, `cancel`,
+;;                            `deadline-ms` and `paths` fields.
+;;   (open-dir! s root path) : core.Step
+;;       Open `path` below `root`, refusing any link or escape, and record
+;;       it in `paths`; the driver opens each path once per session.
+;;   (try-guard! s path) : core.GuardTry
+;;       One nonblocking attempt at `path`'s exclusive guard; the driver
+;;       owns the deadline, retry and stale-guard policy.
 ;;   (release! s)             Remove, then release, every guard taken.
 ;;   (read-entry s path name limit) : core.Read
 ;;       One regular entry of at most `limit` bytes; links fail.
@@ -42,7 +45,6 @@
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
-(import stdlib.time)
 (import stdlib.vector)
 (import (vector.vector String) as string_vec)
 (import (vector.vector lx.FsLinuxRootedDirectory core) as directory_vec)
@@ -128,13 +130,11 @@
     [dirs (directory_vec.view (& session.dirs))]
     (& (array-ref dirs (core.dir-index (& session.paths) path)))))
 
-;; Open `path` below `root` once per session; with `guard`, also lock it.
+;; Open `path` below `root` and keep it in the session.
 (define (open-dir!
   [session : (&mut session-l Session)]
   [root : (& str)]
-  [path : (& str)]
-  [guard : bool]) : core.Step
-  (when (>= (core.dir-index (& session.paths) path) 0) (return (Ok)))
+  [path : (& str)]) : core.Step
   (let
     [dir : lx.FsLinuxRootedDirectory
       (if (= (string.string-length path) 0)
@@ -150,11 +150,9 @@
     [result : lx.FsLinuxRootedResult (lx.linux-rooted-directory-result (& dir))]
     (string_vec.push-ref! (&mut session.paths) (string.copy path))
     (directory_vec.push-ref! (&mut session.dirs) dir)
-    (cond
-      [(not (ok? result))
-        (Err (Invalid (failure (& (core.shown path)) result)))]
-      [guard (acquire session path)]
-      [else (Ok)])))
+    (if (ok? result)
+      (Ok)
+      (Err (Invalid (failure (& (core.shown path)) result))))))
 
 ;; Release a guard's lock now. Its close releases the lock even when the
 ;; unlock fails, so neither outcome changes what follows.
@@ -164,72 +162,44 @@
       (lx.linux-rooted-guard-release! guard)]
     unit))
 
-;; One nonblocking attempt per slice until the absolute monotonic deadline.
-;; Holders unlink the guard before they release it, so a lock taken on a file
-;; that no longer has the guard's name serializes nothing: drop it and retry.
-(define (acquire [session : (&mut session-l Session)] [path : (& str)]) : core.Step
-  (while true
-    (let
-      [guard : lx.FsLinuxRootedGuard
-        (lx.linux-rooted-guard-acquire
-          (s-dir session path)
-          (& core.guard-name)
-          session.cancel)]
-      [locked : bool (ok? (lx.linux-rooted-guard-result (& guard)))]
-      [result : lx.FsLinuxRootedResult
+;; One nonblocking attempt at `path`'s guard. Holders unlink the guard before
+;; they release it, so a lock taken on a file that no longer has the guard's
+;; name serializes nothing: it is Stale, and released now, not at cleanup.
+(define (try-guard! [session : (&mut session-l Session)] [path : (& str)]) : core.GuardTry
+  (let
+    [guard : lx.FsLinuxRootedGuard
+      (lx.linux-rooted-guard-acquire
+        (s-dir session path)
+        (& core.guard-name)
+        session.cancel)]
+    [locked : bool (ok? (lx.linux-rooted-guard-result (& guard)))]
+    [result : lx.FsLinuxRootedResult
+      (if locked
+        (lx.linux-rooted-finish-operation
+          (lx.linux-rooted-guard-revalidate
+            (s-dir session path)
+            (& core.guard-name)
+            (& guard)
+            session.cancel))
+        (lx.linux-rooted-guard-result (& guard)))]
+    (unless (ok? result) (unlock! (&mut guard)))
+    (guard_vec.push-ref! (&mut session.guards) guard)
+    (when
+      (ok? result)
+      (string_vec.push-ref! (&mut session.guard-paths) (string.copy path))
+      (return Held))
+    (match result
+      [(LinuxRootedNotFound)
         (if locked
-          (lx.linux-rooted-finish-operation
-            (lx.linux-rooted-guard-revalidate
-              (s-dir session path)
-              (& core.guard-name)
-              (& guard)
-              session.cancel))
-          (lx.linux-rooted-guard-result (& guard)))]
-      [now : i64
-        (match (time.monotonic-ms)
-          [(OkTimeMs ms) ms]
-          [(ErrTimeMs _) session.deadline-ms])]
-      ;; A lock that does not serialize is released now, not at cleanup.
-      (unless (ok? result) (unlock! (&mut guard)))
-      (guard_vec.push-ref! (&mut session.guards) guard)
-      (when
-        (ok? result)
-        (string_vec.push-ref! (&mut session.guard-paths) (string.copy path))
-        (return (Ok)))
-      (let
-        [stale : bool
-          (and
-            locked
-            (match result
-              [(LinuxRootedNotFound) true]
-              [(LinuxRootedIdentityChanged) true]
-              [_ false]))]
-        [busy : bool
-          (match result
-            [(LinuxRootedLockConflict) true]
-            [_ false])]
-        (unless
-          (and
-            (or stale busy)
-            (< now session.deadline-ms)
-            (not (session.cancel)))
-          (return
-            (Err
-              (cond
-                [(or stale busy)
-                  (Conflict (failure (& (core.shown path)) result))]
-                [else
-                  (match result
-                    [(LinuxRootedCancelled)
-                      (Conflict (failure (& (core.shown path)) result))]
-                    [_ (Invalid (failure (& (core.shown path)) result))])])))))
-      (match result
-        [(LinuxRootedLockConflict)
-          (match (time.sleep-ms (core.min 10 (- session.deadline-ms now)))
-            [(OkTimeUnit) unit]
-            [(ErrTimeUnit _) unit])]
-        [_ unit])))
-  (Ok))
+          (Stale (result-name result))
+          (Failed (result-name result)))]
+      [(LinuxRootedIdentityChanged)
+        (if locked
+          (Stale (result-name result))
+          (Failed (result-name result)))]
+      [(LinuxRootedLockConflict) (Busy (result-name result))]
+      [(LinuxRootedCancelled) (Cancelled (result-name result))]
+      [_ (Failed (result-name result))])))
 
 ;; Unlink every guard while all are still held, then release them, so no
 ;; guard file outlives its session. A failed unlink leaves a guard file that

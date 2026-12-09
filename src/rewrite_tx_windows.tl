@@ -9,8 +9,11 @@
 ;; - Admission: a regular, non-reparse file with one link whose attributes
 ;;   the source policy admits; identity is the volume serial and 128-bit
 ;;   file ID, and two destinations naming one file are refused.
-;; - Guards: a LockFileEx sidecar, removed before it is released, with the
-;;   Linux deadline, retry and stale-guard classification.
+;; - Volumes: a rooted rename is admitted only on a local NTFS or ReFS
+;;   volume, so a directory anywhere else (a network share, FAT, exFAT) is
+;;   refused as Unsupported when it is opened, before any side effect.
+;; - Guards: a LockFileEx sidecar, removed before it is released; the driver
+;;   owns the deadline, retry and stale-guard policy.
 ;; - Durability: Windows offers no directory-entry crash-durability promise,
 ;;   so a directory flush reports Unsupported and counts as done; file data
 ;;   is still flushed, and the journal and recovery still decide restore-old
@@ -23,7 +26,6 @@
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
-(import stdlib.time)
 (import stdlib.vector)
 (import (vector.vector String) as string_vec)
 (import (vector.vector win.Directory core) as directory_vec)
@@ -103,6 +105,7 @@
     [(SourceChanged) "verification failed"]
     [(AttributeMismatch) "verification failed"]
     [(SharingViolation) "in use by another process"]
+    [(Unsupported) "unsupported file system"]
     [_ "i/o failure"]))
 
 (define (failure [path : (& str)] [result : win.Outcome]) : String
@@ -164,23 +167,31 @@
       top
       (with ([held top win.drop-directory]) (walk (& held) path 0)))))
 
-;; Open `path` below `root` once per session; with `guard`, also lock it.
+;; Open `path` below `root` and keep it in the session. A directory on a
+;; volume that cannot hold a rooted publication is refused here, before any
+;; guard or record exists.
 (define (open-dir!
   [session : (&mut session-l Session)]
   [root : (& str)]
-  [path : (& str)]
-  [guard : bool]) : core.Step
-  (when (>= (core.dir-index (& session.paths) path) 0) (return (Ok)))
+  [path : (& str)]) : core.Step
   (let
     [dir : win.Directory (open-path root path session.cancel)]
-    [result : win.Outcome (dir-result (& dir))]
+    [result : win.Outcome
+      (if (ok? (dir-result (& dir)))
+        (win.publication-volume (& dir))
+        (dir-result (& dir)))]
     (string_vec.push-ref! (&mut session.paths) (string.copy path))
     (directory_vec.push-ref! (&mut session.dirs) dir)
-    (cond
-      [(not (ok? result))
-        (Err (Invalid (failure (& (core.shown path)) result)))]
-      [guard (acquire session path)]
-      [else (Ok)])))
+    (match result
+      [(Ok) (Ok)]
+      ;; Rendered after the root it names: a subdirectory adds its path.
+      [(Unsupported)
+        (Err
+          (Unsupported
+            (if (= (string.string-length path) 0)
+              (result-name result)
+              (failure path result))))]
+      [_ (Err (Invalid (failure (& (core.shown path)) result)))])))
 
 ;; Release a guard's lock now. Its close releases the lock even when the
 ;; unlock fails, so neither outcome changes what follows.
@@ -189,74 +200,46 @@
     [_release : win.GuardRelease (win.guard-release! guard)]
     unit))
 
-;; One nonblocking attempt per slice until the absolute monotonic deadline.
-;; Holders unlink the guard before they release it, so a lock taken on a file
-;; that no longer has the guard's name serializes nothing: drop it and retry.
-(define (acquire [session : (&mut session-l Session)] [path : (& str)]) : core.Step
-  (while true
-    (let
-      [guard : win.Guard
-        (win.guard-acquire
-          (s-dir session path)
-          (& core.guard-name)
-          name-budget
-          session.cancel)]
-      [locked : bool (ok? (win.guard-status (& guard)).operation)]
-      [result : win.Outcome
+;; One nonblocking attempt at `path`'s guard. Holders unlink the guard before
+;; they release it, so a lock taken on a file that no longer has the guard's
+;; name serializes nothing: it is Stale, and released now, not at cleanup.
+(define (try-guard! [session : (&mut session-l Session)] [path : (& str)]) : core.GuardTry
+  (let
+    [guard : win.Guard
+      (win.guard-acquire
+        (s-dir session path)
+        (& core.guard-name)
+        name-budget
+        session.cancel)]
+    [locked : bool (ok? (win.guard-status (& guard)).operation)]
+    [result : win.Outcome
+      (if locked
+        (settled
+          (win.guard-revalidate
+            (s-dir session path)
+            (& core.guard-name)
+            name-budget
+            (& guard)
+            session.cancel))
+        (win.guard-status (& guard)).operation)]
+    (unless (ok? result) (unlock! (&mut guard)))
+    (guard_vec.push-ref! (&mut session.guards) guard)
+    (when
+      (ok? result)
+      (string_vec.push-ref! (&mut session.guard-paths) (string.copy path))
+      (return Held))
+    (match result
+      [(NotFound)
         (if locked
-          (settled
-            (win.guard-revalidate
-              (s-dir session path)
-              (& core.guard-name)
-              name-budget
-              (& guard)
-              session.cancel))
-          (win.guard-status (& guard)).operation)]
-      [now : i64
-        (match (time.monotonic-ms)
-          [(OkTimeMs ms) ms]
-          [(ErrTimeMs _) session.deadline-ms])]
-      ;; A lock that does not serialize is released now, not at cleanup.
-      (unless (ok? result) (unlock! (&mut guard)))
-      (guard_vec.push-ref! (&mut session.guards) guard)
-      (when
-        (ok? result)
-        (string_vec.push-ref! (&mut session.guard-paths) (string.copy path))
-        (return (Ok)))
-      (let
-        [stale : bool
-          (and
-            locked
-            (match result
-              [(NotFound) true]
-              [(IdentityChanged) true]
-              [_ false]))]
-        [busy : bool
-          (match result
-            [(LockConflict) true]
-            [_ false])]
-        (unless
-          (and
-            (or stale busy)
-            (< now session.deadline-ms)
-            (not (session.cancel)))
-          (return
-            (Err
-              (cond
-                [(or stale busy)
-                  (Conflict (failure (& (core.shown path)) result))]
-                [else
-                  (match result
-                    [(Cancelled)
-                      (Conflict (failure (& (core.shown path)) result))]
-                    [_ (Invalid (failure (& (core.shown path)) result))])])))))
-      (match result
-        [(LockConflict)
-          (match (time.sleep-ms (core.min 10 (- session.deadline-ms now)))
-            [(OkTimeUnit) unit]
-            [(ErrTimeUnit _) unit])]
-        [_ unit])))
-  (Ok))
+          (Stale (result-name result))
+          (Failed (result-name result)))]
+      [(IdentityChanged)
+        (if locked
+          (Stale (result-name result))
+          (Failed (result-name result)))]
+      [(LockConflict) (Busy (result-name result))]
+      [(Cancelled) (Cancelled (result-name result))]
+      [_ (Failed (result-name result))])))
 
 ;; Unlink every guard while all are still held, then release them, so no
 ;; guard file outlives its session. A failed unlink leaves a guard file that
@@ -466,6 +449,8 @@
       (admitted-entry (& snapshot))))
   (Ok))
 
+;; Whether `name` is still the admitted file with the admitted length, link
+;; count and preserved attributes.
 (define (same-admitted?
   [session : (& session-l Session)]
   [p : i64]
@@ -473,6 +458,7 @@
   [name : (& str)]) : bool
   (let
     [admitted (admitted_vec.view (& session.admitted))]
-    (win.source-same-file?
-      (& (admitted-snapshot (& (array-ref admitted p))))
-      (& (s-snapshot session parent name)))))
+    (ok?
+      (win.source-compare
+        (& (admitted-snapshot (& (array-ref admitted p))))
+        (& (s-snapshot session parent name))))))

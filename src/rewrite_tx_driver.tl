@@ -11,6 +11,7 @@
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
+(import stdlib.time)
 (import stdlib.vector)
 (import (vector.vector core.Candidate core) as candidate_vec)
 (import (vector.vector core.Dest) as dest_vec)
@@ -110,6 +111,48 @@
           (string.copy (string.substring-view (& hex) 0 32)))]
       [(ErrFillRandom _) ""])))
 
+;; Take `path`'s guard: one platform attempt per slice until the absolute
+;; monotonic deadline. A busy guard waits a slice and a stale one is retried
+;; at once; past the deadline or on cancel either is a Conflict.
+(define (acquire [session : (&mut session-l fx.Session)] [path : (& str)]) : core.Step
+  (while true
+    (let
+      [attempt : core.GuardTry (fx.try-guard! session path)]
+      [now : i64
+        (match (time.monotonic-ms)
+          [(OkTimeMs ms) ms]
+          [(ErrTimeMs _) session.deadline-ms])]
+      (match attempt
+        [(Held) (return (Ok))]
+        [(Busy reason)
+          (when
+            (or (>= now session.deadline-ms) (session.cancel))
+            (return (Err (Conflict (failure (& (core.shown path)) (& reason))))))
+          (match (time.sleep-ms (core.min 10 (- session.deadline-ms now)))
+            [(OkTimeUnit) unit]
+            [(ErrTimeUnit _) unit])]
+        [(Stale reason)
+          (when
+            (or (>= now session.deadline-ms) (session.cancel))
+            (return (Err (Conflict (failure (& (core.shown path)) (& reason))))))]
+        [(Cancelled reason)
+          (return (Err (Conflict (failure (& (core.shown path)) (& reason)))))]
+        [(Failed reason)
+          (return (Err (Invalid (failure (& (core.shown path)) (& reason)))))])))
+  (Ok))
+
+;; Open `path` below `root` once per session; with `guard`, also lock it.
+(define (open-dir!
+  [session : (&mut session-l fx.Session)]
+  [root : (& str)]
+  [path : (& str)]
+  [guard : bool]) : core.Step
+  (when (>= (core.dir-index (& session.paths) path) 0) (return (Ok)))
+  (try (fx.open-dir! session root path))
+  (if guard
+    (acquire session path)
+    (Ok)))
+
 ;; Open (and with `guard`, lock) every planned directory.
 (define (open-plan!
   [session : (&mut session-l fx.Session)]
@@ -119,7 +162,7 @@
   (let
     [dirs (string_vec.view (& checked.dirs))]
     (for [i (iterator.range 0 (length dirs))]
-      (try (fx.open-dir! session root (& (array-ref dirs i)) guard))))
+      (try (open-dir! session root (& (array-ref dirs i)) guard))))
   (Ok))
 
 (define (fault! [session : (& session-l fx.Session)] [step : i64] [index : i64]) : core.Step
@@ -557,7 +600,7 @@
   [path : (& str)]) : core.Outcome
   (let
     [required : core.Outcome (RecoveryRequired (core.shown path))]
-    (settle (fx.open-dir! session root path true))
+    (settle (open-dir! session root path true))
     (let
       [pointer : core.Record
         (match (read-pointer session path)
@@ -569,7 +612,7 @@
                 required))])]
       [coord : String (core.ancestor path pointer.value)]
       (when (string.eq (& coord) "?") (return required))
-      (settle (fx.open-dir! session root (& coord) true))
+      (settle (open-dir! session root (& coord) true))
       (unless
         (fx.unlink-entry session (& coord) (& core.journal-next-name))
         (return required))

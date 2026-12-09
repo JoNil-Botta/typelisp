@@ -112,13 +112,14 @@
   (expect-rooted "a/x" "" "!")
   (cfg windows (windows-root-tests) unit))
 
-;; Backslashes separate, drives and UNC shares anchor, and device paths and
-;; two drives are refused.
+;; Backslashes separate, drives (of either case) and UNC shares anchor, and
+;; device paths and two drives are refused.
 (cfg
   windows
   (define (windows-root-tests) : unit
     (expect-rooted "src\\a.tl" "src\\b\\c.tl" "src|a.tl|b/c.tl")
     (expect-rooted "C:\\t\\a\\x" "C:/t/b/y" "C:/t|a/x|b/y")
+    (expect-rooted "c:\\t\\a\\x" "C:/t/b/y" "c:/t|a/x|b/y")
     (expect-rooted "C:/t/x" "D:/t/y" "!")
     (expect-rooted "//?/C:/t/x" "//?/C:/t/y" "!")
     (expect-rooted

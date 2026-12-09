@@ -2,6 +2,9 @@
 ;; String literal; pruning marks its leaf like a reference.
 (import stdlib.comptime)
 (import stdlib.io)
+
+;; Lint sees no use: the import is named only by the string literal below.
+;; lint-allow: unused-import
 (import lib as l)
 
 (defmacro (gen [name : Expr]) : Decls

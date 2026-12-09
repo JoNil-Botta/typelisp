@@ -3099,24 +3099,45 @@
         (cfg_core.compiler-cfg-enable cfgs "test")]
       [legacy-roots : cli_svec.Vec (cli_svec.clone-vec (& roots))]
       (tltest-inline-reset-load-state!)
-      (match (driver.compiler-driver-load-file-with-runtime
-        (string.copy (& source))
-        legacy-roots
-        test-cfgs)
-        [(Ok decls paths _ _)
-          (tltest-inline-typecheck-loaded-result
-            (string.copy (& source))
-            (tltest-diagnostic-source source (& decls) (& paths))
-            decls
-            paths
-            roots
-            test-cfgs
-            cache-scope-prefix
-            (& (tltest-invocation)))]
-        [(Err diag)
+      ;; Check against the prebuilt stdlib catalog, opened as `typelisp test`
+      ;; opens it, instead of typechecking the whole stdlib from source.
+      (match (tltest-open-stdlib-tli-for-session!
+        (& source)
+        true
+        (compiler_check_core.compiler-check-target-from-cfgs test-cfgs)
+        (& roots)
+        test-cfgs
+        1
+        false)
+        [(Err tli-msg)
+          (compiler_load.compiler-load-tli-release!)
           (ResultTlTestInlineCheck.Err
-            (driver.compiler-driver-emit-or-render-source-diagnostic
-              (tltest-diagnostic-with-source-fallback source (deref diag))))]))))
+            (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) tli-msg))]
+        [(Ok)
+          (let
+            [result : ResultTlTestInlineCheck
+              (match (driver.compiler-driver-load-file-with-runtime
+                (string.copy (& source))
+                legacy-roots
+                test-cfgs)
+                [(Ok decls paths _ _)
+                  (tltest-inline-typecheck-loaded-result
+                    (string.copy (& source))
+                    (tltest-diagnostic-source source (& decls) (& paths))
+                    decls
+                    paths
+                    roots
+                    test-cfgs
+                    cache-scope-prefix
+                    (& (tltest-invocation)))]
+                [(Err diag)
+                  (ResultTlTestInlineCheck.Err
+                    (driver.compiler-driver-emit-or-render-source-diagnostic
+                      (tltest-diagnostic-with-source-fallback
+                        source
+                        (deref diag))))])]
+            (compiler_load.compiler-load-tli-release!)
+            result)]))))
 
 (define (tltest-inline-typecheck-file-with-cfg
   [source : String]

@@ -10,6 +10,7 @@ call	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	function
 call	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	function:stdlib.string/string-length
 call	function:stdlib.byte_buf_core/byte-buf-builder-check-range	extern:stdlib.string/tl_oob_abort
 call	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	function:stdlib.byte_buf_core/byte-buf-builder-check-range
+call	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	function:stdlib.string/str-copy-bytes-into
 call	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	function:stdlib.byte_buf_core/byte-buf-builder-check-range
 call	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into
 call	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	function:stdlib.byte_buf_core/byte-buf-builder-len
@@ -29,26 +30,26 @@ call	function:stdlib.byte_buf_core/byte-buf-builder-to-array	function:stdlib.byt
 call	function:stdlib.byte_buf_core/byte-buf-builder-to-array	function:stdlib.byte_buf_core/byte-buf-builder-len
 call	function:stdlib.byte_buf_core/byte-buf-builder-to-string	function:stdlib.byte_buf_core/byte-buf-builder-len
 call	function:stdlib.byte_buf_core/byte-buf-builder-to-string	function:stdlib.byte_buf_core/byte-buf-builder-to-array
-decl	function:stdlib.byte_buf_core/byte-buf-builder-append-array	function	stdlib/byte_buf_core.tl	150	1	ordinary	-	-	-
-decl	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	function	stdlib/byte_buf_core.tl	132	1	ordinary	-	-	-
-decl	function:stdlib.byte_buf_core/byte-buf-builder-append-string	function	stdlib/byte_buf_core.tl	178	1	ordinary	-	-	-
-decl	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	function	stdlib/byte_buf_core.tl	156	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-append-array	function	stdlib/byte_buf_core.tl	151	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	function	stdlib/byte_buf_core.tl	133	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-append-string	function	stdlib/byte_buf_core.tl	179	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	function	stdlib/byte_buf_core.tl	157	1	ordinary	-	-	-
 decl	function:stdlib.byte_buf_core/byte-buf-builder-capacity	function	stdlib/byte_buf_core.tl	40	1	ordinary	-	-	-
 decl	function:stdlib.byte_buf_core/byte-buf-builder-check-range	function	stdlib/byte_buf_core.tl	16	1	ordinary	-	-	-
-decl	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	function	stdlib/byte_buf_core.tl	61	1	ordinary	-	-	-
-decl	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	function	stdlib/byte_buf_core.tl	186	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	function	stdlib/byte_buf_core.tl	62	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	function	stdlib/byte_buf_core.tl	187	1	ordinary	-	-	-
 decl	function:stdlib.byte_buf_core/byte-buf-builder-empty?	function	stdlib/byte_buf_core.tl	44	1	ordinary	-	-	-
-decl	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	function	stdlib/byte_buf_core.tl	221	1	ordinary	-	-	-
-decl	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	function	stdlib/byte_buf_core.tl	226	1	ordinary	-	-	-
-decl	function:stdlib.byte_buf_core/byte-buf-builder-grow	function	stdlib/byte_buf_core.tl	105	1	ordinary	-	-	-
-decl	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	function	stdlib/byte_buf_core.tl	79	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	function	stdlib/byte_buf_core.tl	222	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	function	stdlib/byte_buf_core.tl	227	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-grow	function	stdlib/byte_buf_core.tl	106	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	function	stdlib/byte_buf_core.tl	80	1	ordinary	-	-	-
 decl	function:stdlib.byte_buf_core/byte-buf-builder-len	function	stdlib/byte_buf_core.tl	32	1	ordinary	-	-	-
 decl	function:stdlib.byte_buf_core/byte-buf-builder-length	function	stdlib/byte_buf_core.tl	36	1	ordinary	-	-	-
 decl	function:stdlib.byte_buf_core/byte-buf-builder-new	function	stdlib/byte_buf_core.tl	57	1	ordinary	-	-	-
-decl	function:stdlib.byte_buf_core/byte-buf-builder-push	function	stdlib/byte_buf_core.tl	124	1	ordinary	-	-	-
-decl	function:stdlib.byte_buf_core/byte-buf-builder-reserve	function	stdlib/byte_buf_core.tl	114	1	ordinary	-	-	-
-decl	function:stdlib.byte_buf_core/byte-buf-builder-to-array	function	stdlib/byte_buf_core.tl	202	1	ordinary	-	-	-
-decl	function:stdlib.byte_buf_core/byte-buf-builder-to-string	function	stdlib/byte_buf_core.tl	207	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-push	function	stdlib/byte_buf_core.tl	125	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-reserve	function	stdlib/byte_buf_core.tl	115	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-to-array	function	stdlib/byte_buf_core.tl	203	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-to-string	function	stdlib/byte_buf_core.tl	208	1	ordinary	-	-	-
 decl	function:stdlib.byte_buf_core/byte-buf-builder-with-capacity	function	stdlib/byte_buf_core.tl	48	1	ordinary	-	-	-
 decl	struct:stdlib.byte_buf_core/ByteBufBuilder	struct	stdlib/byte_buf_core.tl	11	1	ordinary	-	-	-
 operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:array-length
@@ -69,13 +70,13 @@ operation	function:stdlib.byte_buf_core/byte-buf-builder-check-range	surface:-
 operation	function:stdlib.byte_buf_core/byte-buf-builder-check-range	surface:<
 operation	function:stdlib.byte_buf_core/byte-buf-builder-check-range	surface:>
 operation	function:stdlib.byte_buf_core/byte-buf-builder-check-range	surface:if
-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:+
-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:<
-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:__tl_array-set!
+operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:__tl_array-data
+operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:__tl_box-take
 operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:array-length
-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:array-ref
 operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:begin
-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:while
+operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:ptr-cast
+operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:ptr-offset
+operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:unsafe
 operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:__tl_make-array
 operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:begin
 operation	function:stdlib.byte_buf_core/byte-buf-builder-empty?	surface:<=
@@ -109,37 +110,43 @@ reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	su
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:<=
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:>
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:__tl_array-data
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:if
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:while
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:ptr-cast
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:unsafe
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:+
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:-
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:<=
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:>
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:__tl_array-data
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:if
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:while
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:ptr-cast
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:unsafe
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:+
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:-
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:<=
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:>
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:if
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:ptr-cast
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:ptr-offset
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:ptr-read
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:string-data
@@ -150,13 +157,15 @@ reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-r
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:<=
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:>
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:if
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:ptr-cast
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:ptr-offset
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:ptr-read
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:string-data
@@ -167,79 +176,84 @@ reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-check-range	sur
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-check-range	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-check-range	surface:>
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-check-range	surface:if
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:+
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:-
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:>
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:__tl_array-data
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:if
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:while
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:+
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:ptr-cast
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:unsafe
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:-
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:>
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:__tl_array-data
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:if
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:while
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:ptr-cast
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:unsafe
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-empty?	surface:<=
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:+
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:-
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:>
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:__tl_array-data
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:if
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:while
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:+
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:ptr-cast
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:unsafe
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:-
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:=
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:>
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:__tl_array-data
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:if
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:ptr-cast
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:ptr-offset
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:string-from-bytes
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:unsafe
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:while
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:+
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:-
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:<=
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:>
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:__tl_array-data
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:if
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:while
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:ptr-cast
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:unsafe
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:+
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:-
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:<=
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:>
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:__tl_array-data
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:if
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:while
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:ptr-cast
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:unsafe
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-new	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-new	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-new	surface:if
@@ -248,52 +262,56 @@ reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:-
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:<=
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:>
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:if
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:while
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:ptr-cast
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:unsafe
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:+
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:-
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:<=
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:>
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:__tl_array-data
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:if
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:while
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:+
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:ptr-cast
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:unsafe
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:-
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:>
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:__tl_array-data
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:if
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:while
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:+
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:ptr-cast
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:unsafe
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:-
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:=
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:>
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:__tl_array-data
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:if
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:ptr-cast
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:ptr-offset
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:string-from-bytes
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:unsafe
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:while
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-with-capacity	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-with-capacity	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-with-capacity	surface:if
@@ -319,6 +337,20 @@ scc	function:stdlib.byte_buf_core/byte-buf-builder-to-array	function:stdlib.byte
 scc	function:stdlib.byte_buf_core/byte-buf-builder-to-string	function:stdlib.byte_buf_core/byte-buf-builder-to-string
 scc	function:stdlib.byte_buf_core/byte-buf-builder-with-capacity	function:stdlib.byte_buf_core/byte-buf-builder-with-capacity
 scc	struct:stdlib.byte_buf_core/ByteBufBuilder	struct:stdlib.byte_buf_core/ByteBufBuilder
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-append-array	present
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	present
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-append-string	present
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	present
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	present
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	present
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	present
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	present
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-grow	present
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	present
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-push	present
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-reserve	present
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-to-array	present
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-to-string	present
 shared	windows
 call	function:stdlib.byte_buf_core/byte-buf-builder-append-array	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range
 call	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	function:stdlib.byte_buf_core/byte-buf-builder-check-range
@@ -331,6 +363,7 @@ call	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	function
 call	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	function:stdlib.string/string-length
 call	function:stdlib.byte_buf_core/byte-buf-builder-check-range	extern:stdlib.string/tl_oob_abort
 call	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	function:stdlib.byte_buf_core/byte-buf-builder-check-range
+call	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	function:stdlib.string/str-copy-bytes-into
 call	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	function:stdlib.byte_buf_core/byte-buf-builder-check-range
 call	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into
 call	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	function:stdlib.byte_buf_core/byte-buf-builder-len
@@ -350,26 +383,26 @@ call	function:stdlib.byte_buf_core/byte-buf-builder-to-array	function:stdlib.byt
 call	function:stdlib.byte_buf_core/byte-buf-builder-to-array	function:stdlib.byte_buf_core/byte-buf-builder-len
 call	function:stdlib.byte_buf_core/byte-buf-builder-to-string	function:stdlib.byte_buf_core/byte-buf-builder-len
 call	function:stdlib.byte_buf_core/byte-buf-builder-to-string	function:stdlib.byte_buf_core/byte-buf-builder-to-array
-decl	function:stdlib.byte_buf_core/byte-buf-builder-append-array	function	stdlib/byte_buf_core.tl	150	1	ordinary	-	-	-
-decl	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	function	stdlib/byte_buf_core.tl	132	1	ordinary	-	-	-
-decl	function:stdlib.byte_buf_core/byte-buf-builder-append-string	function	stdlib/byte_buf_core.tl	178	1	ordinary	-	-	-
-decl	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	function	stdlib/byte_buf_core.tl	156	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-append-array	function	stdlib/byte_buf_core.tl	151	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	function	stdlib/byte_buf_core.tl	133	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-append-string	function	stdlib/byte_buf_core.tl	179	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	function	stdlib/byte_buf_core.tl	157	1	ordinary	-	-	-
 decl	function:stdlib.byte_buf_core/byte-buf-builder-capacity	function	stdlib/byte_buf_core.tl	40	1	ordinary	-	-	-
 decl	function:stdlib.byte_buf_core/byte-buf-builder-check-range	function	stdlib/byte_buf_core.tl	16	1	ordinary	-	-	-
-decl	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	function	stdlib/byte_buf_core.tl	61	1	ordinary	-	-	-
-decl	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	function	stdlib/byte_buf_core.tl	186	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	function	stdlib/byte_buf_core.tl	62	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	function	stdlib/byte_buf_core.tl	187	1	ordinary	-	-	-
 decl	function:stdlib.byte_buf_core/byte-buf-builder-empty?	function	stdlib/byte_buf_core.tl	44	1	ordinary	-	-	-
-decl	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	function	stdlib/byte_buf_core.tl	221	1	ordinary	-	-	-
-decl	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	function	stdlib/byte_buf_core.tl	226	1	ordinary	-	-	-
-decl	function:stdlib.byte_buf_core/byte-buf-builder-grow	function	stdlib/byte_buf_core.tl	105	1	ordinary	-	-	-
-decl	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	function	stdlib/byte_buf_core.tl	79	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	function	stdlib/byte_buf_core.tl	222	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	function	stdlib/byte_buf_core.tl	227	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-grow	function	stdlib/byte_buf_core.tl	106	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	function	stdlib/byte_buf_core.tl	80	1	ordinary	-	-	-
 decl	function:stdlib.byte_buf_core/byte-buf-builder-len	function	stdlib/byte_buf_core.tl	32	1	ordinary	-	-	-
 decl	function:stdlib.byte_buf_core/byte-buf-builder-length	function	stdlib/byte_buf_core.tl	36	1	ordinary	-	-	-
 decl	function:stdlib.byte_buf_core/byte-buf-builder-new	function	stdlib/byte_buf_core.tl	57	1	ordinary	-	-	-
-decl	function:stdlib.byte_buf_core/byte-buf-builder-push	function	stdlib/byte_buf_core.tl	124	1	ordinary	-	-	-
-decl	function:stdlib.byte_buf_core/byte-buf-builder-reserve	function	stdlib/byte_buf_core.tl	114	1	ordinary	-	-	-
-decl	function:stdlib.byte_buf_core/byte-buf-builder-to-array	function	stdlib/byte_buf_core.tl	202	1	ordinary	-	-	-
-decl	function:stdlib.byte_buf_core/byte-buf-builder-to-string	function	stdlib/byte_buf_core.tl	207	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-push	function	stdlib/byte_buf_core.tl	125	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-reserve	function	stdlib/byte_buf_core.tl	115	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-to-array	function	stdlib/byte_buf_core.tl	203	1	ordinary	-	-	-
+decl	function:stdlib.byte_buf_core/byte-buf-builder-to-string	function	stdlib/byte_buf_core.tl	208	1	ordinary	-	-	-
 decl	function:stdlib.byte_buf_core/byte-buf-builder-with-capacity	function	stdlib/byte_buf_core.tl	48	1	ordinary	-	-	-
 decl	struct:stdlib.byte_buf_core/ByteBufBuilder	struct	stdlib/byte_buf_core.tl	11	1	ordinary	-	-	-
 operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:array-length
@@ -390,13 +423,13 @@ operation	function:stdlib.byte_buf_core/byte-buf-builder-check-range	surface:-
 operation	function:stdlib.byte_buf_core/byte-buf-builder-check-range	surface:<
 operation	function:stdlib.byte_buf_core/byte-buf-builder-check-range	surface:>
 operation	function:stdlib.byte_buf_core/byte-buf-builder-check-range	surface:if
-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:+
-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:<
-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:__tl_array-set!
+operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:__tl_array-data
+operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:__tl_box-take
 operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:array-length
-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:array-ref
 operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:begin
-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:while
+operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:ptr-cast
+operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:ptr-offset
+operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:unsafe
 operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:__tl_make-array
 operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:begin
 operation	function:stdlib.byte_buf_core/byte-buf-builder-empty?	surface:<=
@@ -430,37 +463,43 @@ reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	su
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:<=
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:>
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:__tl_array-data
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:if
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:while
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:ptr-cast
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array	surface:unsafe
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:+
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:-
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:<=
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:>
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:__tl_array-data
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:if
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:while
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:ptr-cast
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	surface:unsafe
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:+
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:-
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:<=
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:>
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:if
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:ptr-cast
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:ptr-offset
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:ptr-read
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string	surface:string-data
@@ -471,13 +510,15 @@ reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-r
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:<=
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:>
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:if
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:ptr-cast
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:ptr-offset
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:ptr-read
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	surface:string-data
@@ -488,79 +529,84 @@ reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-check-range	sur
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-check-range	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-check-range	surface:>
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-check-range	surface:if
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:+
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:-
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:>
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:__tl_array-data
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:if
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:while
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:+
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:ptr-cast
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	surface:unsafe
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:-
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:>
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:__tl_array-data
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:if
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:while
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:ptr-cast
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	surface:unsafe
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-empty?	surface:<=
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:+
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:-
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:>
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:__tl_array-data
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:if
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:while
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:+
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:ptr-cast
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	surface:unsafe
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:-
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:=
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:>
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:__tl_array-data
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:if
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:ptr-cast
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:ptr-offset
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:string-from-bytes
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:unsafe
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	surface:while
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:+
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:-
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:<=
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:>
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:__tl_array-data
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:if
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:while
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:ptr-cast
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow	surface:unsafe
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:+
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:-
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:<=
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:>
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:__tl_array-data
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:if
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:while
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:ptr-cast
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	surface:unsafe
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-new	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-new	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-new	surface:if
@@ -569,52 +615,56 @@ reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:-
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:<=
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:>
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:if
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:while
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:ptr-cast
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-push	surface:unsafe
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:+
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:-
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:<=
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:>
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:__tl_array-data
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:if
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:while
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:+
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:ptr-cast
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-reserve	surface:unsafe
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:-
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:>
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:__tl_array-data
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:if
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:while
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:+
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:ptr-cast
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-array	surface:unsafe
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:-
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:=
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:>
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:__tl_array-data
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:__tl_array-set!
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:array-length
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:array-ref
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:begin
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:if
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:ptr-cast
+reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:ptr-offset
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:string-from-bytes
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:unsafe
-reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-to-string	surface:while
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-with-capacity	surface:<
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-with-capacity	surface:__tl_make-array
 reaches-operation	function:stdlib.byte_buf_core/byte-buf-builder-with-capacity	surface:if
@@ -640,3 +690,17 @@ scc	function:stdlib.byte_buf_core/byte-buf-builder-to-array	function:stdlib.byte
 scc	function:stdlib.byte_buf_core/byte-buf-builder-to-string	function:stdlib.byte_buf_core/byte-buf-builder-to-string
 scc	function:stdlib.byte_buf_core/byte-buf-builder-with-capacity	function:stdlib.byte_buf_core/byte-buf-builder-with-capacity
 scc	struct:stdlib.byte_buf_core/ByteBufBuilder	struct:stdlib.byte_buf_core/ByteBufBuilder
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-append-array	present
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-append-array-range	present
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-append-string	present
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-append-string-range	present
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-copy-array-range-into	present
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-copy-range	present
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-finish-array	present
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-finish-string	present
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-grow	present
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-grow-to	present
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-push	present
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-reserve	present
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-to-array	present
+unsafe-declaration-path	function:stdlib.byte_buf_core/byte-buf-builder-to-string	present

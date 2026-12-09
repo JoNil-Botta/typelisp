@@ -376,14 +376,14 @@
   (active i64)
   (idle i64))
 
-;: Move-only bounded HTTP/1.1 connection pool with deterministic `:cleanup`.
-;: All internal keys and arrays allocate in the pool's creating arena.
 ;: The pool's TLS configuration, built in `pool.home` by the first `https`
 ;: dial and lent to every later one, so the trust store is read once.
 (defenum PoolTlsCache
   (PoolTlsUnloaded)
   (PoolTlsLoaded tls.TlsConfig))
 
+;: Move-only bounded HTTP/1.1 connection pool with deterministic `:cleanup`.
+;: All internal keys and arrays allocate in the pool's creating arena.
 (defstruct HttpPool
   (:cleanup close-pool)
   (id i64 (:opaque))

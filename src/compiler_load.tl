@@ -4857,16 +4857,17 @@
           (CompilerLoadSomePath suffix)
           (CompilerLoadNoPath))))))
 
-;; Verify that SOURCE — the exact text about to be parsed under CFGS —
-;; matches the embedded stdlib copy for SUFFIX (#11186). Outside `--cfg test`,
-;; inline tests and prose comments are ignored during compilation, so blanked
-;; equivalence suffices; under `--cfg test`, inline tests are compiled, so
-;; require exact byte equality against the embedded canonical/projection text.
-(define (compiler-load-source-matches-embedded-for-cfg?
+;; Verify that SOURCE matches the embedded stdlib copy for SUFFIX under CFGS
+;; (#11186). When verified, return the trusted embedded source text itself so
+;; callers never parse untrusted disk bytes under `<embedded-stdlib>:`
+;; provenance: under `--cfg test`, require exact byte equality against the
+;; canonical embedded source; outside `--cfg test`, verify blanked equivalence
+;; and return the embedded projection text directly.
+(define (compiler-load-verified-embedded-source-for-cfg
   [load-state : (& CompilerLoadSessionState)]
   [suffix : (& str)]
   [source : (& str)]
-  [cfgs : sym_i64_env.SymI64Env]) : bool
+  [cfgs : sym_i64_env.SymI64Env]) : ces.CompilerEmbeddedStdlibSource
   (let
     [test-cfg? : bool
       (match (ci.intern-lookup "test")
@@ -4878,11 +4879,13 @@
         (string.copy suffix)
         true)
         [(CompilerEmbeddedStdlibSomeSource expected)
-          (string.eq source (& expected))]
-        [(CompilerEmbeddedStdlibNoSource) false])
+          (if (string.eq source (& expected))
+            (CompilerEmbeddedStdlibSomeSource expected)
+            (CompilerEmbeddedStdlibNoSource))]
+        [(CompilerEmbeddedStdlibNoSource) (CompilerEmbeddedStdlibNoSource)])
       (match (compiler-load-embedded-stdlib-source (string.copy suffix))
         [(CompilerEmbeddedStdlibSomeSource embedded-text)
-          (or
+          (if (or
             (compiler-load-session-state-stdlib-proof-matches?
               load-state
               suffix
@@ -4890,8 +4893,10 @@
               (& embedded-text))
             (ces.compiler-embedded-stdlib-source-matches-blanked?
               source
-              (& embedded-text)))]
-        [(CompilerEmbeddedStdlibNoSource) false]))))
+              (& embedded-text)))
+            (CompilerEmbeddedStdlibSomeSource embedded-text)
+            (CompilerEmbeddedStdlibNoSource))]
+        [(CompilerEmbeddedStdlibNoSource) (CompilerEmbeddedStdlibNoSource)]))))
 
 (define (compiler-load-stamp-verified-stdlib-disk-result
   [load-state : (& CompilerLoadSessionState)]
@@ -14508,18 +14513,24 @@
         load-state
         (& path))
         [(OkIoString source)
-          (set!
-            verified?
-            (compiler-load-source-matches-embedded-for-cfg?
-              load-state
-              suffix
-              (& source)
-              cfgs))
-          (compiler-load-parse-source-diagnostic-escaping-with-pools
-            path
+          (match (compiler-load-verified-embedded-source-for-cfg
+            load-state
+            suffix
             (& source)
-            cfgs
-            pools)]
+            cfgs)
+            [(CompilerEmbeddedStdlibSomeSource trusted-source)
+              (set! verified? true)
+              (compiler-load-parse-source-diagnostic-escaping-with-pools
+                path
+                (& trusted-source)
+                cfgs
+                pools)]
+            [(CompilerEmbeddedStdlibNoSource)
+              (compiler-load-parse-source-diagnostic-escaping-with-pools
+                path
+                (& source)
+                cfgs
+                pools)])]
         [(ErrIoString _) (Err (compiler-load-source-read-diagnostic (& path)))])]
     (match parsed
       [(Ok program)

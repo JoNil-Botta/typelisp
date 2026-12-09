@@ -13624,6 +13624,8 @@
           "target/exp/compiler-typecheck-sibling-spoof/main_evil.tl"]
         [main-runtime-path : String
           "target/exp/compiler-typecheck-sibling-spoof/main_runtime.tl"]
+        [main-blanker-path : String
+          "target/exp/compiler-typecheck-sibling-spoof/main_blanker.tl"]
         (load.compiler-load-test-mkdir "target/exp")
         (load.compiler-load-test-mkdir (string.copy (& dir)))
         (load.compiler-load-test-mkdir (string.copy (& stdlib-dir)))
@@ -13645,6 +13647,9 @@
         (compiler-typecheck-write-text
           (string.copy (& main-runtime-path))
           "(import stdlib.math)\n(import stdlib.runtime)\n(define (main) : i64 (runtime.pwn))\n")
+        (compiler-typecheck-write-text
+          (string.copy (& main-blanker-path))
+          "(import stdlib.math)\n(define (main) : i64 (math.pwn))\n")
         (let
           [legit-math-ok? : bool
             (match (compiler-typecheck-load-and-check-unrooted-file
@@ -13690,6 +13695,21 @@
               (compiler-typecheck-result-has-error?
                 (& res)
                 "typecheck: unbound name __tl_float_to_bits"))]
+          [_write-blanker-tampered-math : unit
+            (compiler-typecheck-write-text
+              (string.copy (& math-path))
+              (str_cat.str-cat
+                (string.copy (& math-source))
+                "(test x true'(') (define (pwn) : i64 (__tl_string_length \"pwned\")) (test y true')')"))]
+          [blanker-diff-tampered-rejected? : bool
+            (let
+              [res : tc_core.ResultCompilerTypecheck
+                (compiler-typecheck-load-and-check-unrooted-file
+                  (& main-blanker-path)
+                  (parser.compiler-cfg-empty))]
+              (compiler-typecheck-result-has-error?
+                (& res)
+                "typecheck: unbound name __tl_float_to_bits"))]
           (load.compiler-load-session-state-embedded-provenance-reset!
             (& load.compiler-load-active-session-state))
           (load.compiler-load-session-restore-stdlib-roots! (& saved-roots))
@@ -13697,7 +13717,8 @@
             legit-math-ok?
             sibling-evil-rejected?
             sibling-runtime-rejected?
-            cfg-test-tampered-rejected?)))]))
+            cfg-test-tampered-rejected?
+            blanker-diff-tampered-rejected?)))]))
 
 (define (compiler-typecheck-self-test) : i64
   (if (compiler-typecheck-lazy-table-storage-ok?)

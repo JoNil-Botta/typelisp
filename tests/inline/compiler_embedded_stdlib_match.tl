@@ -15,7 +15,7 @@
 
 ;; --- reference: prepare-then-compare before #8731 ---------------------------
 ;; The end of the atom starting at `start`: the first byte that is whitespace
-;; or one of `()[]";`, or `n`.
+;; or one of `()[]";'`,`, or `n`.
 (define (ref-atom-end [src : (& src str)] [start : i64] [n : i64]) : i64
   (let
     [j : i64 start]
@@ -30,7 +30,10 @@
           (= c '[')
           (= c ']')
           (= c '"')
-          (= c ';'))
+          (= c ';')
+          (= c '\'')
+          (= c '`')
+          (= c ','))
           (set! keep false)
           (set! j (+ j 1)))))
     j))
@@ -177,6 +180,14 @@
                 (set! i end)]
               [(No) (set! i (+ i 1))]
               [(Err _) (set! valid false)])]
+          [(= c '`')
+            (set! line-has-code true)
+            (set! i (+ i 1))]
+          [(= c ',')
+            (set! line-has-code true)
+            (if (and (< (+ i 1) n) (= (string.string-ref (& src) (+ i 1)) '@'))
+              (set! i (+ i 2))
+              (set! i (+ i 1)))]
           [(or (= c '(') (= c '['))
             (set! line-has-code true)
             (when (= depth 1) (set! elements (+ elements 1)))
@@ -476,6 +487,12 @@
   (test.assert-true
     (source-agrees? "(define c '(')\n(test t (check 1))")
     "edge case 7")
+  (test.assert-true
+    (source-agrees? "(test x true'(') (define (pwn) : i64 1) (test y true')')")
+    "edge case 7b")
+  (test.assert-true
+    (source-agrees? "(test x true`(') (test y true,@'(') (define a 1)")
+    "edge case 7c")
   (test.assert-true (source-agrees? "(test t (check 1)") "edge case 8")
   (test.assert-true (source-agrees? "(test t (check 1)))") "edge case 9")
   (test.assert-true

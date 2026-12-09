@@ -380,12 +380,19 @@
 (define (compiler-embedded-stdlib-suffix-at [index : i64]) : String
   (payload.compiler-embedded-stdlib-payload-suffix-at index))
 
-;; Whether `c` ends an atom: whitespace or one of `()[]";`. Most source bytes
-;; are letters, past `;`, so they take the two-compare branch.
+;; Whether `c` ends an atom: whitespace or one of `()[]";'`,`. Most source
+;; bytes are letters, past `;`, so they take the three-compare branch.
 (define (compiler-embedded-stdlib-delimiter? [c : char]) : bool
   (if (> c ';')
-    (or (= c '[') (= c ']'))
-    (or (lexer.is-space c) (= c '(') (= c ')') (= c '"') (= c ';'))))
+    (or (= c '[') (= c ']') (= c '`'))
+    (or
+      (lexer.is-space c)
+      (= c '(')
+      (= c ')')
+      (= c '"')
+      (= c ';')
+      (= c '\'')
+      (= c ','))))
 
 ;; The end of the atom starting at `start`: the first delimiter, or `n`.
 (define (compiler-embedded-stdlib-atom-end
@@ -549,16 +556,8 @@
         (cond
           [(not (compiler-embedded-stdlib-delimiter? c))
             (set! line-has-code true)
-            (if (= c '\'')
-              (match (lexer.apostrophe-char-literal-result src i n)
-                [(Ok _ end)
-                  (when (= depth 1) (+= elements 1))
-                  (set! i end)]
-                [(No) (+= i 1)]
-                [(Err _) (set! valid false)])
-              (begin
-                (when (= depth 1) (+= elements 1))
-                (set! i (compiler-embedded-stdlib-atom-end src (+ i 1) n))))]
+            (when (= depth 1) (+= elements 1))
+            (set! i (compiler-embedded-stdlib-atom-end src (+ i 1) n))]
           [(lexer.is-space c)
             (let
               [j : i64 i]
@@ -610,6 +609,22 @@
             (match (lexer.scan-str-end-result src (+ i 1) n)
               [(Ok end) (set! i (+ end 1))]
               [(Err _) (set! valid false)])]
+          [(= c '\'')
+            (set! line-has-code true)
+            (match (lexer.apostrophe-char-literal-result src i n)
+              [(Ok _ end)
+                (when (= depth 1) (+= elements 1))
+                (set! i end)]
+              [(No) (+= i 1)]
+              [(Err _) (set! valid false)])]
+          [(= c '`')
+            (set! line-has-code true)
+            (+= i 1)]
+          [(= c ',')
+            (set! line-has-code true)
+            (if (and (< (+ i 1) n) (= (string.string-ref src (+ i 1)) '@'))
+              (+= i 2)
+              (+= i 1))]
           [(or (= c '(') (= c '['))
             (set! line-has-code true)
             (when (= depth 1) (+= elements 1))

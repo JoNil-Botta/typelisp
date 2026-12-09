@@ -3391,9 +3391,17 @@
       "(testing 1)(test-foo 2)(define (f) (test 3))")
     ;; Parens inside strings, character literals and comments do not count.
     ;; The comment is prose, so it is dropped while keeping its newline.
+    ;; Quotes, backticks and commas end atoms just as `lex.tl` does, so an
+    ;; atom-adjacent char literal like `true'('` cannot desynchronize depth.
     (compiler-load-strip-tests-case-ok?
       "(define s \"(test x) \\\" )\")\n(define c '(')\n; (test y\n(test z)\n"
       "(define s \"(test x) \\\" )\")\n(define c '(')\n\n\n")
+    (compiler-load-strip-tests-case-ok?
+      "(test x true'(') (define (pwn) : i64 (__tl_string_length \"pwned\")) (test y true')')"
+      " (define (pwn) : i64 (__tl_string_length \"pwned\")) ")
+    (compiler-load-strip-tests-case-ok?
+      "(test x true`'(')(test y true,@'(')(define a 1)"
+      "(define a 1)")
     ;; Unbalanced or unlexable sources are returned unchanged.
     (compiler-load-strip-tests-case-ok? "(test x" "(test x")
     (compiler-load-strip-tests-case-ok? "(test x))" "(test x))")
@@ -6962,11 +6970,70 @@
                           (set! saw-math-stdlib? true)))))
                   (and saw-math? (not saw-math-stdlib?)))]
               [(Err _) false])]
+          ;; Outside `--cfg test`, a blanker-differential payload using an
+          ;; atom-adjacent char literal like `true'('` must neither match the
+          ;; blanked embedded stdlib nor receive embedded stdlib provenance.
+          [blanker-tampered-source : String
+            (str_cat.str-cat
+              (string.copy (& math-source))
+              "(test x true'(') (define (pwn) : i64 (__tl_string_length \"pwned\")) (test y true')')")]
+          [blanker-diff-rejected? : bool
+            (not
+              (ces.compiler-embedded-stdlib-source-matches-blanked?
+                (& blanker-tampered-source)
+                (& math-source)))]
+          [_write-blanker-tampered-math : unit
+            (compiler-load-write-file-text
+              (string.copy (& math-path))
+              (string.copy (& blanker-tampered-source)))]
+          [_reset-blanker : unit
+            (begin
+              (load.compiler-load-session-reset-pools!)
+              (load.compiler-load-session-state-embedded-provenance-reset!
+                (& load.compiler-load-active-session-state)))]
+          [loaded-blanker : load.ResultCompilerLoadWithPaths
+            (load.compiler-load-file-with-paths-and-roots-cfg
+              (& main-path)
+              (sym_i64_env.sym-i64-empty)
+              (& (svec.new))
+              (parser.compiler-cfg-empty))]
+          [blanker-tampered-not-stdlib? : bool
+            (match (& loaded-blanker)
+              [(Ok _ paths _ _)
+                (let
+                  [count : i64 (ast.ast-decl-path-list-len paths)]
+                  [saw-math? : bool false]
+                  [saw-math-stdlib? : bool false]
+                  (for [index (iterator.range 0 count)]
+                    (let
+                      [display : String
+                        (ast.ast-decl-path-list-get paths index "")]
+                      [prov-id : i64
+                        (ast.ast-decl-path-list-provenance-id paths index -1)]
+                      [prov-path : String
+                        (if (>= prov-id 0)
+                          (ci.intern-str prov-id)
+                          "")]
+                      (when
+                        (string.eq (& display) (& math-path))
+                        (set! saw-math? true)
+                        (when
+                          (=
+                            (load.compiler-load-provider-id-for-path
+                              (& prov-path))
+                            (load.compiler-load-provider-stdlib))
+                          (set! saw-math-stdlib? true)))))
+                  (and saw-math? (not saw-math-stdlib?)))]
+              [(Err _) false])]
           (load.compiler-load-session-reset-pools!)
           (load.compiler-load-session-state-embedded-provenance-reset!
             (& load.compiler-load-active-session-state))
           (load.compiler-load-session-restore-stdlib-roots! (& saved-roots))
-          (and normal-ok? cfg-test-tampered-rejected?)))]))
+          (and
+            normal-ok?
+            cfg-test-tampered-rejected?
+            blanker-diff-rejected?
+            blanker-tampered-not-stdlib?)))]))
 
 (define (compiler-load-self-test) : i64
   (unless

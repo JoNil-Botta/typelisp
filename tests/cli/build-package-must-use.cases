@@ -338,3 +338,9 @@ stdout contains Built ../dep/target/dev/libdep.a
 exec "{{compiler}}" build --message-format json
 exit 0
 stderr contains Fresh ../dep/target/dev/libdep.a
+step clean-removes-stamp
+test -e "{{dir}}/dep/target/dev/libdep.a.lint"
+cwd dep
+exec "{{compiler}}" clean
+exit 0
+test ! -e "{{dir}}/dep/target/dev"

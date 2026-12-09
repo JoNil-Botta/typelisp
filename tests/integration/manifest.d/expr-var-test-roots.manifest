@@ -1,0 +1,5 @@
+# Native integration cases: macro-built names that a test harness must keep (#7920).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+expr_var_test_roots_literal|all|-|tests/integration/expr_var_test_roots/entry_literal.tl|42|-|-|-|stage-stdlib
+expr_var_test_roots_imported|all|-|tests/integration/expr_var_test_roots/imported_main.tl|42|-|-|lib.tl|stage-stdlib

@@ -1428,6 +1428,86 @@
     unit
     (io.panic "test CLI nested module macro vector import mismatch")))
 
+;; #7920: harness pruning precedes macro expansion, so a declaration a macro
+;; names through `comptime.expr-var` must survive it.
+(define (tltest-expr-var-pruned-defines?
+  [decls : (& ast.AstDeclList)]
+  [name : (& str)]) : bool
+  (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+    (match (ast.ast-decl-list-get
+      decls
+      index
+      (ast.ast-decl-module-id cbi.compiler-builtin-id-fix-empty))
+      [(DefFn _ decl-name _ _ _ _)
+        (when (string.eq (ci.intern-str decl-name) name) (return true))]
+      [_ unit]))
+  false)
+
+;; Prune a fixture whose `gen` macro builds `callee` and whose only test calls
+;; the generated `probe`. `helper` must survive and `unused` must not.
+(define (tltest-expr-var-prune-ok? [label : String] [callee : String]) : bool
+  (match (build_run_core.source-tool-create-temp-dir label)
+    [(Err _) false]
+    [(Ok dir)
+      (let
+        [source : String
+          (build_run_core.source-tool-fs-path-join dir "expr_var.tl")]
+        [roots : cli_svec.Vec (tltest-roots-for-self-test)]
+        (tltest-write-text
+          source
+          (str_cat.str-cat
+            "(import stdlib.comptime)
+(import stdlib.io)
+(define (helper [x : i64]) : i64
+  (+ x 1))
+(define (unused [x : i64]) : i64
+  x)
+(defmacro (gen [name : Expr]) : Decls
+  (let
+    [callee : Expr "
+            callee
+            "]
+    `(begin
+      (define (,name [x : i64]) : i64
+        (,callee x)))))
+(gen probe)
+(test probe-works
+  (if (= (probe 41) 42) unit (io.panic \"mismatch\")))
+"))
+        (match (driver.compiler-driver-load-file-with-runtime
+          (string.copy (& source))
+          (cli_svec.clone-vec (& roots))
+          (tltest.tltest-cfgs (Linux) (& (tltest.tltest-invocation))))
+          [(Err _) false]
+          [(Ok decls paths _ _)
+            (match (tltest.tltest-collect-file
+              (& source)
+              (& decls)
+              (& paths)
+              (& (tltest.tltest-invocation)))
+              [(Collect runtime-decls runtime-paths tests)
+                (match (tltest.tltest-prune-runtime-decls
+                  (tltest.tltest-active-structural-session)
+                  (& source)
+                  runtime-decls
+                  runtime-paths
+                  (& tests))
+                  [(Decls pruned _)
+                    (and
+                      (tltest-expr-var-pruned-defines? (& pruned) "helper")
+                      (not
+                        (tltest-expr-var-pruned-defines? (& pruned) "unused")))])])]))]))
+
+;; A literal name is marked like a reference: `helper` is reached only through
+;; it, and nothing else is kept.
+(test
+  test-cli-inline-harness-expr-var-literal-head
+  (if (tltest-expr-var-prune-ok?
+    "tltest-expr-var-literal"
+    "(comptime.expr-var \"helper\")")
+    unit
+    (io.panic "a literal expr-var name was pruned from the test harness")))
+
 (define (tltest-nested-generated-result-helper-loaded-ok?
   [source : String]
   [decls : ast.AstDeclList]

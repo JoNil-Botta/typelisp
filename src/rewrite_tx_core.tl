@@ -2,11 +2,14 @@
 ;;
 ;; A caller supplies every destination's exact original bytes and its complete
 ;; replacement. The plan is pure; preflight observes without writing; commit
-;; and recover share one guarded, journaled state machine (rewrite_tx_linux).
+;; and recover share one guarded, journaled state machine (rewrite_tx_linux),
+;; reached through the platform entry points in rewrite_tx_publish.
 ;; Destinations are paths below a caller root.
 ;;
 ;; Records, all inside destination parents:
-;; - `.tlrw.lock`: permanent per-directory guard, locked in plan order.
+;; - `.tlrw.lock`: per-directory guard, locked in plan order and unlinked by
+;;   its holder before release; a lock on a file the name no longer reaches is
+;;   dropped and taken again.
 ;; - `.tlrw.pending`: this directory's pointer: tx id, levels up to the
 ;;   coordinator and owned entry indices only. Written before any stage.
 ;; - `.tlrw.<tx>.<i>.new` / `.old`: verified stage and complete backup.
@@ -87,6 +90,11 @@
 
 (define max-destinations : i64
   1024)
+
+;; Plan's refusal of more than `max-destinations` distinct destinations. Plan
+;; refuses absolute paths, so no destination is ever named this.
+(define limit-exceeded : String
+  "/too many destinations")
 (define max-path-bytes : i64
   4096)
 (define max-record-bytes : i64
@@ -273,7 +281,7 @@
       (cond
         [(= (dest_vec.len (& unique)) 0) (Err Unchanged)]
         [(> (dest_vec.len (& unique)) max-destinations)
-          (Err (Invalid "too many destinations"))]
+          (Err (Invalid (string.copy (& limit-exceeded))))]
         [else
           (let
             [coordinator : String
@@ -580,74 +588,6 @@
             (Ok checked)
             (Err (RecoveryRequired (shown coord)))))]
       [(Err _) (Err (RecoveryRequired (shown coord)))])))
-
-(cfg (not windows) (import rewrite_tx_linux as linux))
-
-;; Side-effect-free observation: no guard, stage, pointer or journal.
-(cfg
-  (not windows)
-  (define (preflight
-    [root : (& str)]
-    [checked : (& checked-l Plan)]
-    [candidates : (& candidates-l candidate_vec.Vec)]) : Outcome
-    (linux.preflight root checked candidates)))
-
-;; Commit the plan. Every refusal or handled failure leaves the complete old
-;; set authoritative; Interrupted and RecoveryRequired leave a record that
-;; `recover` resolves, and CleanupFailed after the decision keeps the new set.
-(cfg
-  (not windows)
-  (define (commit
-    [root : (& str)]
-    [checked : (& checked-l Plan)]
-    [candidates : (& candidates-l candidate_vec.Vec)]
-    [fault : (-> i64 i64 Fault)]
-    [cancel : (-> bool)]
-    [deadline-ms : i64]) : Outcome
-    (linux.commit root checked candidates fault cancel deadline-ms)))
-
-;; Finish the transaction whose pointer lives in directory `path` (relative
-;; to `root`): the complete old set under restore-old, the complete new set
-;; under keep-new. Unchanged when no pointer is present.
-(cfg
-  (not windows)
-  (define (recover
-    [root : (& str)]
-    [path : (& str)]
-    [fault : (-> i64 i64 Fault)]
-    [cancel : (-> bool)]
-    [deadline-ms : i64]) : Outcome
-    (linux.recover root path fault cancel deadline-ms)))
-
-;; Windows: the same entry points refuse before any side effect.
-(cfg
-  windows
-  (define (preflight
-    [_root : (& str)]
-    [_checked : (& checked-l Plan)]
-    [_candidates : (& candidates-l candidate_vec.Vec)]) : Outcome
-    (windows-unsupported)))
-
-(cfg
-  windows
-  (define (commit
-    [_root : (& str)]
-    [_checked : (& checked-l Plan)]
-    [_candidates : (& candidates-l candidate_vec.Vec)]
-    [_fault : (-> i64 i64 Fault)]
-    [_cancel : (-> bool)]
-    [_deadline-ms : i64]) : Outcome
-    (windows-unsupported)))
-
-(cfg
-  windows
-  (define (recover
-    [_root : (& str)]
-    [_path : (& str)]
-    [_fault : (-> i64 i64 Fault)]
-    [_cancel : (-> bool)]
-    [_deadline-ms : i64]) : Outcome
-    (windows-unsupported)))
 
 (define (windows-unsupported) : Outcome
   (Unsupported

@@ -99421,6 +99421,272 @@ i0.cont:
                 "single-block BoundsCheck caller must pass --verify-ir"))]
           [(No) (test.assert-true false "main missing in bounds-seed test")]))]))
 
+(define (opt-identical-block-merge-run [func : ir.CompilerIrFunction]) : opt.OptFunctionPassResult
+  (opt.opt-identical-block-merge-final-pass
+    (ast.ast-node-pool-reader-type-segment-bases)
+    func
+    false))
+
+(test
+  opt-identical-block-merge-jmp-blocks
+  ;; Two identical Jump blocks with alpha-renamed local defs and identical
+  ;; successor-Phi inputs merge into the earliest canonical block.
+  (let
+    [fn : ir.CompilerIrFunction
+      (irt.func
+        "function @merge_jmp(tag=%0:i64, x=%1:i64) -> i64 vars 12 {
+         entry:
+           switch %0 base 0 [0:arm0, 1:arm1] default other
+         arm0:
+           %2 = add %1, 7 : i64
+           %3 = call @sink(%2) : i64
+           jump join
+         arm1:
+           %4 = add %1, 7 : i64
+           %5 = call @sink(%4) : i64
+           jump join
+         other:
+           jump join
+         join:
+           %6 = phi [10, arm0], [10, arm1], [20, other] : i64
+           return %6
+         }")]
+    (match (opt-identical-block-merge-run fn)
+      [(Result after changed?)
+        (let
+          [rendered : String (opt-test-render-func (& after))]
+          (test.assert-true changed? "identical Jump blocks should merge")
+          (test.assert-true
+            (opt.opt-verify-ok? (& (opt.opt-verify-function (& after))))
+            "merged Jump blocks must pass IR verification")
+          (test.assert-true
+            (string.contains (& rendered) "arm1:")
+            "canonical latest block arm1 must be kept")
+          (test.assert-false
+            (string.contains (& rendered) "arm0:")
+            "duplicate earlier block arm0 must be removed"))])))
+
+(test
+  opt-identical-block-merge-ret-blocks
+  ;; Two identical Ret blocks with alpha-renamed local defs merge cleanly.
+  (let
+    [fn : ir.CompilerIrFunction
+      (irt.func
+        "function @merge_ret(tag=%0:i64, x=%1:i64) -> i64 vars 12 {
+         entry:
+           switch %0 base 0 [0:r0, 1:r1] default r2
+         r0:
+           %2 = mul %1, 3 : i64
+           %3 = add %2, 1 : i64
+           return %3
+         r1:
+           %4 = mul %1, 3 : i64
+           %5 = add %4, 1 : i64
+           return %5
+         r2:
+           return 0
+         }")]
+    (match (opt-identical-block-merge-run fn)
+      [(Result after changed?)
+        (let
+          [rendered : String (opt-test-render-func (& after))]
+          (test.assert-true changed? "identical Ret blocks should merge")
+          (test.assert-true
+            (opt.opt-verify-ok? (& (opt.opt-verify-function (& after))))
+            "merged Ret blocks must pass IR verification")
+          (test.assert-true
+            (string.contains (& rendered) "r1:")
+            "canonical latest block r1 must be kept")
+          (test.assert-false
+            (string.contains (& rendered) "r0:")
+            "duplicate earlier block r0 must be removed"))])))
+
+(test
+  opt-identical-block-merge-excludes-abort-blocks
+  ;; Blocks containing runtime abort instructions (bounds_check / div) must
+  ;; never be merged so abort site IDs and backtraces stay distinct.
+  (let
+    [oob-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @keep_abort(flag=%0:bool, idx=%1:i64, len=%2:i64) -> i64 vars 10 {
+         entry:
+           branch %0, a0, a1
+         a0:
+           bounds_check %1, %2 message \"oob\"
+           return %1
+         a1:
+           bounds_check %1, %2 message \"oob\"
+           return %1
+         }")]
+    (match (opt-identical-block-merge-run oob-fn)
+      [(Result _ changed?)
+        (test.assert-false
+          changed?
+          "blocks containing bounds_check must not be merged")]))
+  (let
+    [div-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @keep_div(flag=%0:bool, a=%1:i64, b=%2:i64) -> i64 vars 10 {
+         entry:
+           branch %0, d0, d1
+         d0:
+           %3 = div %1, %2 : i64
+           return %3
+         d1:
+           %4 = div %1, %2 : i64
+           return %4
+         }")]
+    (match (opt-identical-block-merge-run div-fn)
+      [(Result _ changed?)
+        (test.assert-false
+          changed?
+          "blocks containing faulting div must not be merged")])))
+
+(test
+  opt-identical-block-merge-excludes-live-out-defs
+  ;; Blocks whose SSA definition is used outside the block (e.g. by a
+  ;; successor Phi) must not be merged.
+  (let
+    [fn : ir.CompilerIrFunction
+      (irt.func
+        "function @keep_live_out(flag=%0:bool, x=%1:i64) -> i64 vars 10 {
+         entry:
+           branch %0, b0, b1
+         b0:
+           %2 = add %1, 1 : i64
+           jump join
+         b1:
+           %3 = add %1, 1 : i64
+           jump join
+         join:
+           %4 = phi [%2, b0], [%3, b1] : i64
+           return %4
+         }")]
+    (match (opt-identical-block-merge-run fn)
+      [(Result _ changed?)
+        (test.assert-false
+          changed?
+          "blocks with live-out SSA definitions must not be merged")])))
+
+(test
+  opt-identical-block-merge-excludes-differing-successor-phi
+  ;; Identical Jump blocks supplying different values to a successor Phi must
+  ;; not be merged.
+  (let
+    [fn : ir.CompilerIrFunction
+      (irt.func
+        "function @keep_diff_phi(flag=%0:bool, x=%1:i64) -> i64 vars 10 {
+         entry:
+           branch %0, p0, p1
+         p0:
+           %2 = add %1, 5 : i64
+           %3 = call @sink(%2) : i64
+           jump join
+         p1:
+           %4 = add %1, 5 : i64
+           %5 = call @sink(%4) : i64
+           jump join
+         join:
+           %6 = phi [1, p0], [2, p1] : i64
+           return %6
+         }")]
+    (match (opt-identical-block-merge-run fn)
+      [(Result _ changed?)
+        (test.assert-false
+          changed?
+          "blocks with differing successor Phi inputs must not be merged")])))
+
+(test
+  opt-identical-block-merge-fixpoint-predecessors
+  ;; Merging two identical tail blocks folds a Branch targeting both into a
+  ;; Jump and allows identical predecessors to merge in the next round.
+  (let
+    [fn : ir.CompilerIrFunction
+      (irt.func
+        "function @merge_fixpoint(tag=%0:i64, cond=%1:bool, x=%2:i64) -> i64 vars 16 {
+         entry:
+           switch %0 base 0 [0:p0, 1:p1] default other
+         p0:
+           %3 = call @touch(%2) : i64
+           branch %1, t0, t1
+         p1:
+           %4 = call @touch(%2) : i64
+           branch %1, t0, t1
+         other:
+           return 0
+         t0:
+           %5 = add %2, 9 : i64
+           return %5
+         t1:
+           %6 = add %2, 9 : i64
+           return %6
+         }")]
+    (match (opt-identical-block-merge-run fn)
+      [(Result after changed?)
+        (let
+          [rendered : String (opt-test-render-func (& after))]
+          (test.assert-true
+            changed?
+            "fixpoint should merge tail and pred blocks")
+          (test.assert-true
+            (opt.opt-verify-ok? (& (opt.opt-verify-function (& after))))
+            "fixpoint merged IR must pass IR verification")
+          (test.assert-false
+            (string.contains (& rendered) "t0:")
+            "duplicate tail block t0 must be removed")
+          (test.assert-false
+            (string.contains (& rendered) "p0:")
+            "duplicate pred block p0 must be removed in round 2"))])))
+
+(test
+  opt-identical-block-merge-preserves-fallthrough-at-o2
+  ;; At -O2, when a Branch's fallthrough arm would leave neither target
+  ;; falling through (because the other arm already merged away), keep the
+  ;; fallthrough arm to avoid an extra `jmp`; -Os merges both.
+  (let
+    [fn : ir.CompilerIrFunction
+      (irt.func
+        "function @keep_ft(a=%0:bool, b=%1:bool) -> i64 vars 4 {
+         entry:
+           branch %0, check2, check3
+         check2:
+           branch %1, r1, r2
+         r1:
+           return 1
+         r2:
+           return 0
+         check3:
+           branch %1, r3, r0
+         r3:
+           return 1
+         r0:
+           return 0
+         }")]
+    (match (opt-identical-block-merge-run fn)
+      [(Result o2-after changed?)
+        (let
+          [rendered : String (opt-test-render-func (& o2-after))]
+          (test.assert-true
+            changed?
+            "non-fallthrough arm r2 should merge at -O2")
+          (test.assert-true
+            (string.contains (& rendered) "r1:")
+            "fallthrough arm r1 must stay at -O2 once r2 merges away")
+          (test.assert-false
+            (string.contains (& rendered) "r2:")
+            "non-fallthrough arm r2 should be removed at -O2"))
+        (match (opt.opt-identical-block-merge-final-pass
+          (ast.ast-node-pool-reader-type-segment-bases)
+          o2-after
+          true)
+          [(Result os-after os-changed?)
+            (test.assert-true
+              os-changed?
+              "-Os should also merge fallthrough arm r1")
+            (test.assert-true
+              (opt.opt-verify-ok? (& (opt.opt-verify-function (& os-after))))
+              "-Os merged IR must pass IR verification")])])))
+
 (define (opt-test-render-named-func-at-level
   [src : (& str)]
   [target : (& str)]

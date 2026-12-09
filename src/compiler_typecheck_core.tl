@@ -1010,7 +1010,7 @@
   `(let
     [cell : (__tl_dyn-array TcJobStateData) (__tl_make-array TcJobStateData 1)]
     [owner : i64 (arena.tl_arena_current)]
-    [macro-state-addresses : (__tl_dyn-array i64) (__tl_make-array i64 20)]
+    [macro-state-addresses : (__tl_dyn-array i64) (__tl_make-array i64 21)]
     (begin
       ;; The directory never grows, so TcMacroState may carry its data pointer
       ;; directly. Slots 0-10 hold the lazy macro substates and slot 11 is
@@ -1344,6 +1344,8 @@
   15)
 (define tc-macro-state-slot-module-decl-index : i64
   18)
+(define tc-macro-state-slot-spawn-global-effects : i64
+  20)
 (cfg
   (any compile-profile test)
   (define tc-macro-state-slot-profile-metrics : i64
@@ -54997,14 +54999,50 @@
                 (= kind (csym.compiler-symbol-kind-function-define))
                 (= kind (csym.compiler-symbol-kind-extern)))
                 (let
+                  [decl-index : i64 (csym.compiler-symbol-handle-index handle)]
                   [decl : ast.AstDecl
                     (try
                       (csym.compiler-symbols-decl-at-index
                         (tc-context-symbols symbols-ctx)
-                        (csym.compiler-symbol-handle-index handle)))]
+                        decl-index))]
                   [ty : ast.AstType (try (tc-top-decl-type ctx decl))]
                   (match (& ty)
-                    [(Func _ _) (Ok ty)]
+                    [(Func _ _)
+                      (let
+                        [owner-mid : i64
+                          (csym.compiler-symbols-owner-module-id-at-index-or
+                            (tc-context-symbols symbols-ctx)
+                            decl-index
+                            cbi.compiler-builtin-id-fix-empty)]
+                        [owner-ctx : TcContext
+                          (tc-context-with-module-id
+                            ctx
+                            (tc-env-key-name-text owner-mid)
+                            owner-mid)]
+                        [empty-env : TcTypeEnv
+                          (tc-empty-env-with-job-state
+                            (tc-context-job-state ctx))]
+                        [check-ty : ast.AstType
+                          (if (= owner-mid (tc-context-module-id ctx))
+                            (ast.clone-ast-type (& ty))
+                            (match (csym.compiler-symbols-decl-at-index
+                              (tc-context-symbols symbols-ctx)
+                              decl-index)
+                              [(Ok od)
+                                (match (tc-top-decl-type owner-ctx od)
+                                  [(Ok ot) ot]
+                                  [(Err _) (ast.clone-ast-type (& ty))])]
+                              [(Err _) (ast.clone-ast-type (& ty))]))]
+                        (if (tc-thread-safe-spawn-value-forbidden?
+                          owner-ctx
+                          empty-env
+                          variant-name
+                          (& check-ty))
+                          (Err
+                            (tc-kind-message
+                              (ThreadSafety)
+                              "typecheck: safe thread spawn must be called directly so captures and global accesses can be checked"))
+                          (Ok ty)))]
                     [_
                       (Err
                         (tc-dispatch-variant-non-function-message variant-name))]))
@@ -65531,7 +65569,9 @@
             (tc-expr-var-name-id-ref
               (tc-context-expr-segment-bases ctx)
               (& func))
-            (tc-expr-var-name-id (tc-context-expr-segment-bases ctx) func))]
+            (tc-expr-var-name-id-ref
+              (tc-context-expr-segment-bases ctx)
+              (& func)))]
         [lookup-name : String
           (tc-thread-spawn-lookup-name
             ctx
@@ -65551,7 +65591,7 @@
               [_
                 (try
                   (let
-                    [spawn-name : String source-name]
+                    [spawn-name : String (string.copy (& source-name))]
                     (match (tc-active-region env)
                       [(Some region)
                         (if (tc-atomic-arena-owner-active-id? env region)
@@ -65583,18 +65623,25 @@
                       (match (__tl-box-place lambda-box)
                         [(Lambda params _ body-box)
                           (if (= (ast.ast-param-list-len (& params)) 0)
-                            (let
-                              [body : ast.AstExpr
-                                (ast.ast-expr-segment-bases-get
-                                  expr-bases
-                                  body-box)]
-                              (tc-thread-safe-spawn-captured-owner-regions-scan-root
-                                expr-bases
+                            (begin
+                              (tc-spawn-global-queue-add!
+                                ctx
                                 env
-                                (tc-type-env-marker-start env)
-                                (tc-param-bound-names params)
-                                body
-                                Nil))
+                                (& source-name)
+                                (& func)
+                                body-box)
+                              (let
+                                [body : ast.AstExpr
+                                  (ast.ast-expr-segment-bases-get
+                                    expr-bases
+                                    body-box)]
+                                (tc-thread-safe-spawn-captured-owner-regions-scan-root
+                                  expr-bases
+                                  env
+                                  (tc-type-env-marker-start env)
+                                  (tc-param-bound-names params)
+                                  body
+                                  Nil)))
                             Nil)])]
                     [_ Nil]))))
             (Err
@@ -66511,7 +66558,8 @@
       " is an unsafe callable and cannot be used as a plain function value")
     (string.contains
       message
-      " ends an arena and cannot be used as a function value; call it directly or name it as a with cleanup function")))
+      " ends an arena and cannot be used as a function value; call it directly or name it as a with cleanup function")
+    (string.contains message "safe thread spawn must be called directly")))
 
 ;; `arena.rewind-safe!` and `arena.destroy-safe!` end an arena, which their
 ;; ordinary function type cannot carry: a call through a value of it would end
@@ -90581,6 +90629,33 @@
                         (ThreadSafety)
                         (tc-sync-direct-call-message)))))]
               [_ unit]))
+          (unless
+            direct-call-target
+            (match (& ty)
+              [(Func params _)
+                (when
+                  (= (ast.ast-type-list-len (& (deref params))) 1)
+                  (match (ast.ty-node-get
+                    (ast.ast-type-list-get
+                      (& (deref params))
+                      0
+                      (ast.ast-type-id-fallback)))
+                    [(Func inner _)
+                      (when
+                        (and
+                          (= (ast.ast-type-list-len (& (deref inner))) 0)
+                          (tc-thread-safe-spawn-value-forbidden?
+                            ctx
+                            env
+                            name
+                            (& ty)))
+                        (return
+                          (ResultTcBinding.Err
+                            (tc-kind-message
+                              (ThreadSafety)
+                              "typecheck: safe thread spawn must be called directly so captures and global accesses can be checked"))))]
+                    [_ unit]))]
+              [_ unit]))
           (match (tc-sealed-constructor-reference-ok ctx env name (& ty))
             [(ResultTcUnit.Ok) (ResultTcBinding.Ok ty unsafe origin)]
             [(ResultTcUnit.Err message) (ResultTcBinding.Err message)])])]
@@ -95240,7 +95315,9 @@
   (capture-scan bool)
   (scan-for-discovery bool)
   (scan-words effect_words.Vec)
-  (scan-inputs effect_words.Vec))
+  (scan-inputs effect_words.Vec)
+  ;; Nonzero address of a `TcSpawnScanState` during the safe-path spawn check.
+  (spawn-state i64))
 
 ;; A runtime global initializer checked once every body has supplied its
 ;; inferred temporary cleanup edges (#7994).
@@ -95493,10 +95570,14 @@
               (csym.compiler-symbol-kind-extern)))))
       (let
         [global : i64 (csym.compiler-symbol-handle-index handle)]
-        (tc-global-effect-record! collector node 1 global)
         (unless
-          collector.address-only
-          (global_effects.add-write! (&mut collector.graph) node global))))))
+          (and
+            (!= collector.spawn-state 0)
+            (not (tc-spawn-global-value-symbol? ctx handle)))
+          (tc-global-effect-record! collector node 1 global)
+          (unless
+            collector.address-only
+            (global_effects.add-write! (&mut collector.graph) node global)))))))
 
 (define (tc-global-effect-temporary!
   [collector : (&mut collector TcGlobalEffectCollector)]
@@ -96255,7 +96336,9 @@
                         (tc-global-effect-known-type ctx collector init index)
                         (No))])))])
           (-= index 1))
-        (tc-global-effect-declared-type ctx name false))]
+        (if (!= collector.spawn-state 0)
+          (tc-spawn-global-var-type ctx collector name limit)
+          (tc-global-effect-declared-type ctx name false)))]
     [(Call func _)
       (let
         [name : i64
@@ -96300,6 +96383,14 @@
         [(Some ty)
           (match (tc-struct-get-result-type-id ctx TcMaybeTypeEnv.No ty field)
             [(Ok result) (Some result)]
+            [_ (No)])]
+        [(No) (No)])]
+    [(ArrayRef base _)
+      (match (tc-global-effect-known-type ctx collector base limit)
+        [(Some ty)
+          (match (tc-type-strip-region ty)
+            [(or (Array elem _) (DynArray elem) (Slice elem))
+              (Some (ast.ty-node-get elem))]
             [_ (No)])]
         [(No) (No)])]
     [_ (No)]))
@@ -96510,7 +96601,8 @@
           false
           false
           (effect_words.new)
-          (effect_words.new))]
+          (effect_words.new)
+          0)]
       (for [index (iterator.range 0 indexed)]
         (tc-global-effect-scan-declaration! ctx (&mut collector) index)
         (when (< collector.first-contextual-declaration indexed) (break)))
@@ -96666,7 +96758,22 @@
         [_ (break)]))
     (match (tc-global-shared-view expr)
       [(or (Quote _) (Quasiquote _) (Comptime _) (TypeLiteral _)) unit]
+      [(Unsafe items)
+        (if (!= collector.spawn-state 0)
+          (tc-spawn-global-note-unsafe!
+            ctx
+            collector
+            node
+            bound
+            (& items)
+            (tc-expr-id-maybe-span (tc-context-expr-bases ctx) id))
+          (tc-global-effect-scan-list! ctx collector node bound (& items)))]
       [(Var name)
+        (when
+          (!= collector.spawn-state 0)
+          (tc-spawn-global-scan-var! ctx collector node bound name call-head)
+          (set! collector.bindings.len entry)
+          (return unit))
         ;; The rewrite sites only retarget declared enum variants and dotted
         ;; places. A qualified variant can also be restored via the journal.
         (when
@@ -96795,9 +96902,14 @@
             (tc-global-effect-add-call!
               collector
               node
-              (if (and collector.arena (= callee collector.graph.indirect))
-                (tc-arena-store-local-call-node ctx collector func)
-                callee)))
+              (cond
+                [(and collector.arena (= callee collector.graph.indirect))
+                  (tc-arena-store-local-call-node ctx collector func)]
+                [(and
+                    (!= collector.spawn-state 0)
+                    (= callee collector.graph.indirect))
+                  (tc-spawn-global-indirect-call-target! ctx collector func)]
+                [else callee])))
           (when
             (> collector.scoped 0)
             (set! collector.contributes true)
@@ -96827,7 +96939,7 @@
             (set! collector.exempt-borrow false)))]
       [(Lambda payload)
         (match (ast.ast-lambda-box-shared-view payload)
-          [(Lambda params _ body)
+          [(Lambda params ret body)
             (let
               [discovery : bool collector.address-only]
               (set! collector.contributes true)
@@ -96835,12 +96947,20 @@
               (tc-global-effect-scan!
                 ctx
                 collector
-                (if collector.arena
-                  (tc-arena-store-param-list-node
-                    ctx
-                    collector.graph.indirect
-                    (& params))
-                  collector.graph.indirect)
+                (cond
+                  [collector.arena
+                    (tc-arena-store-param-list-node
+                      ctx
+                      collector.graph.indirect
+                      (& params))]
+                  [(!= collector.spawn-state 0)
+                    (tc-spawn-global-param-bucket!
+                      ctx
+                      collector
+                      (& params)
+                      (& ret)
+                      (tc-spawn-scan-wild collector.spawn-state))]
+                  [else collector.graph.indirect])
                 (tc-global-effect-bind-params collector params bound)
                 body
                 false)
@@ -96976,14 +97096,22 @@
                         (tc-global-effect-add-call!
                           collector
                           node
-                          (if (and
-                            collector.arena
-                            (= callee collector.graph.indirect))
-                            (tc-arena-store-local-call-node
-                              ctx
-                              collector
-                              cleanup)
-                            callee)))
+                          (cond
+                            [(and
+                                collector.arena
+                                (= callee collector.graph.indirect))
+                              (tc-arena-store-local-call-node
+                                ctx
+                                collector
+                                cleanup)]
+                            [(and
+                                (!= collector.spawn-state 0)
+                                (= callee collector.graph.indirect))
+                              (tc-spawn-global-indirect-call-target!
+                                ctx
+                                collector
+                                cleanup)]
+                            [else callee])))
                       (when
                         (> collector.scoped 0)
                         (set! collector.contributes true)
@@ -97816,11 +97944,15 @@
         (unless
           ;; Generated runtime declarations carry comptime provenance;
           ;; only uninstantiated templates have no runtime effects.
-          (and
-            (ast.ast-decl-comptime-only? decl)
-            (match (ast.ast-decl-generated-meta decl)
-              [(No) true]
-              [_ false]))
+          (or
+            (and
+              (!= collector.spawn-state 0)
+              (tc-spawn-global-decl-unsafe? (& decl)))
+            (and
+              (ast.ast-decl-comptime-only? decl)
+              (match (ast.ast-decl-generated-meta decl)
+                [(No) true]
+                [_ false])))
           (match (ast.ast-decl-unwrapped (& decl))
             [(DefFn _ _ params _ body _)
               (set! collector.params params.len)
@@ -97895,40 +98027,52 @@
               (let
                 [meta : ast.AstExternMetadata
                   (ast.ast-extern-metadata-box-shared-view metadata)]
-                (match (& meta)
-                  [(ast.AstExternMetadata.Metadata _ _ _ _ (Package _ _ _ _))
-                    ;; Dependency interfaces export functions and types,
-                    ;; never global places. Their hidden bodies can still
-                    ;; invoke a consumer callback, including one retained
-                    ;; by an earlier call: use the whole callable union.
-                    (tc-global-effect-add-call!
+                (unless
+                  (and
+                    (!= collector.spawn-state 0)
+                    (tc-spawn-global-seed-tli!
+                      owner
                       collector
                       index
-                      collector.graph.indirect)]
-                  [_
-                    (unless
-                      (tc-tli-hydrated-seed-global-effects!
-                        owner
+                      module-id
+                      name
+                      (& ty)))
+                  (match (& meta)
+                    [(ast.AstExternMetadata.Metadata _ _ _ _ (Package _ _ _ _))
+                      ;; Dependency interfaces export functions and types,
+                      ;; never global places. Their hidden bodies can still
+                      ;; invoke a consumer callback, including one retained
+                      ;; by an earlier call: use the whole callable union.
+                      (tc-global-effect-add-call!
                         collector
                         index
-                        module-id
-                        name)
-                      ;; A foreign C/FFI function that accepts a callback
-                      ;; pointer (such as Windows `CreateThread`) can invoke
-                      ;; TypeLisp code indirectly via that callback.
-                      (when
+                        collector.graph.indirect)]
+                    [_
+                      (unless
                         (and
-                          (match kind
-                            [(Function) true]
-                            [_ false])
-                          (tc-global-effect-extern-takes-callback?
+                          (= collector.spawn-state 0)
+                          (tc-tli-hydrated-seed-global-effects!
                             owner
-                            (& meta)
-                            (& ty)))
-                        (tc-global-effect-add-call!
-                          collector
-                          index
-                          collector.graph.indirect)))]))]
+                            collector
+                            index
+                            module-id
+                            name))
+                        ;; A foreign C/FFI function that accepts a callback
+                        ;; pointer (such as Windows `CreateThread`) can invoke
+                        ;; TypeLisp code indirectly via that callback.
+                        (when
+                          (and
+                            (match kind
+                              [(Function) true]
+                              [_ false])
+                            (tc-global-effect-extern-takes-callback?
+                              owner
+                              (& meta)
+                              (& ty)))
+                          (tc-global-effect-add-call!
+                            collector
+                            index
+                            collector.graph.indirect)))])))]
             [(DefDispatch _ _ variants)
               (for [variant (iterator.range 0 variants.len)]
                 (match (ast.ast-dispatch-variant-list-get
@@ -98254,7 +98398,8 @@
             false
             false
             (effect_words.new)
-            (effect_words.new))]
+            (effect_words.new)
+            0)]
         [cursor : i64 0]
         [union : effect_words.Vec
           (unsafe
@@ -98385,7 +98530,11 @@
             owner
             tc-macro-state-slot-global-call-effects
             0)
-          (arena.tl_arena_destroy storage))))))
+          (arena.tl_arena_destroy storage))))
+    (tc-macro-state-slot-address-set!
+      owner
+      tc-macro-state-slot-spawn-global-effects
+      0)))
 
 ;; Temporary cleanup is chosen from its actual inferred operand type. Publish
 ;; these edges without retaining body facts or pointers into function scratch.
@@ -98644,7 +98793,8 @@
                 (set! (deref query).path-bound true)
                 (set! init-head (deref query).next)))))
         (unsafe
-          (arena.tl_arena_set enclosing))))))
+          (arena.tl_arena_set enclosing)))))
+  (tc-spawn-global-bind-query-path! ctx path))
 
 (define (tc-global-effect-node-name [ctx : TcContext] [node : i64]) : String
   (if (>= node (csym.compiler-symbols-decl-count (tc-context-symbols ctx)))
@@ -99393,7 +99543,8 @@
           false
           false
           (effect_words.new)
-          (effect_words.new))]
+          (effect_words.new)
+          0)]
       [mask : i64 0]
       (tc-global-effect-scan-declaration! ctx (&mut collector) node)
       (for [index (iterator.range 0 63)]
@@ -99706,6 +99857,1346 @@
           (set! (deref state).initializer-pending 0))))
     out))
 
+;; --- spawned-task global-access soundness (#10967) --------------------------
+(define (tc-thread-safe-spawn-value-forbidden?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [name : i64]
+  [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(Func params-box ret-id)
+      (let
+        [source-id : i64
+          (macro-hygiene-global-source-name-id-or
+            (tc-context-structural-session ctx)
+            name
+            name)]
+        [source-name : String (ci.intern-str source-id)]
+        (if (tc-thread-potential-safe-spawn-source-name?
+          (string.copy (& source-name)))
+          (let
+            [lookup-name : String
+              (tc-thread-spawn-lookup-name
+                ctx
+                env
+                (string.copy (& source-name))
+                source-id)]
+            (tc-thread-safe-spawn-signature?
+              ctx
+              source-name
+              lookup-name
+              (ast.clone-ast-type-list (& (deref params-box)))
+              (ast.ty-node-get ret-id)))
+          false))]
+    [_ false]))
+
+(defstruct TcSpawnGlobalQuery
+  (spawn-name String)
+  (body-id i64)
+  (module-id i64)
+  (bound TcNameIdList)
+  (bindings ast.AstLetBindingList)
+  (primary TcMaybeAstSourceSpan)
+  (source-path String)
+  (path-bound bool)
+  (next i64))
+
+(defstruct TcSpawnGlobalQueue
+  (head i64)
+  (program u64))
+
+(defstruct TcSpawnExemptUnsafe
+  (node i64)
+  (span ast.AstSourceSpan))
+
+(defstruct TcSpawnScanState
+  (buckets arena_store_nodes.Map)
+  (count i64)
+  (wild i64)
+  (next-bucket i64)
+  (track-unsafe bool)
+  (exempt-unsafes (__tl_dyn-array TcSpawnExemptUnsafe)))
+
+(define (tc-spawn-scan-ptr [addr : i64]) : (MutPtr TcSpawnScanState)
+  (unsafe
+    (int->ptr (cast addr : u64) : (MutPtr TcSpawnScanState))))
+
+(define (tc-spawn-scan-wild [addr : i64]) : i64
+  (unsafe
+    (deref (tc-spawn-scan-ptr addr)).wild))
+
+(define (tc-spawn-query-read [addr : i64]) : TcSpawnGlobalQuery
+  (unsafe
+    (ptr-read (int->ptr (cast addr : u64) : (Ptr TcSpawnGlobalQuery)))))
+
+(define (tc-spawn-global-queue-add!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [spawn-name : (& str)]
+  [func : (& ast.AstExpr)]
+  [body-id : i64])
+  (:cold) : unit
+  (let
+    [ms : TcMacroState (tc-context-macro-state ctx)]
+    (unless
+      (and
+        (tc-arena-store-final? ctx)
+        (not (tc-macro-walk-field ms macro-expand-scratch-enabled)))
+      (return unit))
+    (let
+      [owner : i64 (tc-macro-state-owner-arena ms)]
+      [slot : i64
+        (tc-macro-state-slot-address
+          ms
+          tc-macro-state-slot-spawn-global-effects)]
+      [addr : i64
+        (if (> slot 0)
+          slot
+          (in-arena
+            (unsafe
+              (arena.from-raw-handle owner))
+            (let
+              [cell : (__tl_dyn-array TcSpawnGlobalQueue)
+                (__tl_make-array (TcSpawnGlobalQueue 0 ctx.program-decls))]
+              [next : i64
+                (cast
+                  (unsafe
+                    (ptr->int
+                      (ptr-cast
+                        (__tl_array-data cell)
+                        : (Ptr TcSpawnGlobalQueue))))
+                  : i64)]
+              (tc-macro-state-slot-address-set!
+                ms
+                tc-macro-state-slot-spawn-global-effects
+                next)
+              next)))]
+      [queue : (MutPtr TcSpawnGlobalQueue)
+        (unsafe
+          (int->ptr (cast addr : u64) : (MutPtr TcSpawnGlobalQueue)))]
+      (unsafe
+        (when
+          (!= (deref queue).program ctx.program-decls)
+          (set! (deref queue).head 0)
+          (set! (deref queue).program ctx.program-decls)))
+      (let
+        [cursor : i64
+          (unsafe
+            (deref queue).head)]
+        (while (!= cursor 0)
+          (let
+            [existing : TcSpawnGlobalQuery (tc-spawn-query-read cursor)]
+            (when (= existing.body-id body-id) (return unit))
+            (set! cursor existing.next))))
+      (let
+        [primary : TcMaybeAstSourceSpan
+          (tc-expr-maybe-span-ref (tc-context-expr-bases ctx) func)]
+        (in-arena
+          (unsafe
+            (arena.from-raw-handle owner))
+          (let
+            [bound : TcNameIdList Nil]
+            [bindings : ast.AstLetBindingList (ast.ast-let-binding-list-new)]
+            [cur : TcTypeEnv (tc-type-env-marker-start env)]
+            (while true
+              (match (tc-type-env-marker-step cur)
+                [(Done) (break)]
+                [(Cache rest-env) (set! cur rest-env)]
+                [(Bind key ty rest-env)
+                  (set! cur rest-env)
+                  (when
+                    (and
+                      (tc-env-key-has-name-id? key)
+                      (not (tc-env-capture-marker-key? key (& ty))))
+                    (set! bound (tc-name-id-list-add bound key))
+                    (ast.ast-let-binding-list-push
+                      (&mut bindings)
+                      (ast.AstLetBinding.Binding
+                        key
+                        (Some (ast.clone-ast-type (& ty)))
+                        -1)))]))
+            (let
+              [cell : (__tl_dyn-array TcSpawnGlobalQuery)
+                (__tl_make-array
+                  (TcSpawnGlobalQuery
+                    (string.copy spawn-name)
+                    body-id
+                    ctx.module-id
+                    bound
+                    bindings
+                    primary
+                    ""
+                    false
+                    (unsafe
+                      (deref queue).head)))]
+              (unsafe
+                (set!
+                  (deref queue).head
+                  (cast
+                    (ptr->int
+                      (ptr-cast
+                        (__tl_array-data cell)
+                        : (Ptr TcSpawnGlobalQuery)))
+                    : i64))))))))))
+
+(define (tc-spawn-global-bind-query-path! [ctx : TcContext] [path : (& str)]) : unit
+  (let
+    [ms : TcMacroState (tc-context-macro-state ctx)]
+    [slot : i64
+      (tc-macro-state-slot-address ms tc-macro-state-slot-spawn-global-effects)]
+    (when
+      (> slot 0)
+      (let
+        [head : i64
+          (unsafe
+            (deref (int->ptr (cast slot : u64) : (Ptr TcSpawnGlobalQueue))).head)]
+        (in-arena
+          (unsafe
+            (arena.from-raw-handle (tc-macro-state-owner-arena ms)))
+          (while (!= head 0)
+            (let
+              [q : (MutPtr TcSpawnGlobalQuery)
+                (unsafe
+                  (int->ptr (cast head : u64) : (MutPtr TcSpawnGlobalQuery)))]
+              (when
+                (unsafe
+                  (deref q).path-bound)
+                (break))
+              (unsafe
+                (set! (deref q).source-path (string.copy path))
+                (set! (deref q).path-bound true)
+                (set! head (deref q).next)))))))))
+
+(define (tc-spawn-global-decl-unsafe? [decl : (& ast.AstDecl)]) : bool
+  (match decl
+    [(ast.AstDecl.Unsafe _) true]
+    [_ false]))
+
+(define (tc-spawn-global-value-symbol? [ctx : TcContext] [handle : i64]) : bool
+  (if (not (csym.compiler-symbols-handle-found? handle))
+    false
+    (let
+      [kind : i64 (csym.compiler-symbol-handle-kind handle)]
+      (cond
+        [(= kind (csym.compiler-symbol-kind-value-define)) true]
+        [(= kind (csym.compiler-symbol-kind-extern))
+          (match (csym.compiler-symbols-decl-at-index
+            (tc-context-symbols ctx)
+            (csym.compiler-symbol-handle-index handle))
+            [(Ok decl)
+              (match (ast.ast-decl-unwrapped (& decl))
+                [(ast.AstDecl.Extern _ _ (ast.AstExternKind.Value) _ _) true]
+                [_ false])]
+            [_ false])]
+        [else false]))))
+
+(define (tc-spawn-global-bucket-node!
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [arity : i64]
+  [sig-hash : i64]) : i64
+  (let
+    [st : (MutPtr TcSpawnScanState) (tc-spawn-scan-ptr collector.spawn-state)]
+    [buckets : arena_store_nodes.Map
+      (unsafe
+        (deref st).buckets)]
+    [key : (Tuple i64 i64) (tuple arity sig-hash)]
+    [found : i64 (arena_store_nodes.get-value-or (& buckets) key 0)]
+    (when (!= found 0) (return found))
+    (let
+      [node : i64
+        (unsafe
+          (deref st).next-bucket)]
+      [wild : i64
+        (unsafe
+          (deref st).wild)]
+      (arena_store_nodes.insert-ref! (&mut buckets) key node)
+      (unsafe
+        (set! (deref st).next-bucket (+ node 1))
+        (set! (deref st).buckets buckets))
+      (global_effects.reserve-bucket! (&mut collector.graph) node wild)
+      node)))
+
+(define (tc-spawn-global-types-hash
+  [ctx : TcContext]
+  [plist : (& ast.AstTypeList)]) : i64
+  (let
+    [out : i64 3]
+    (for [i (iterator.range 0 (ast.ast-type-list-len plist))]
+      (let
+        [pt : ast.AstType
+          (ast.ty-node-get
+            (ast.ast-type-list-get plist i (ast.ast-type-id-fallback)))]
+        [part : i64 (tc-arena-store-type-hash (tc-resolve-type-ref ctx (& pt)))]
+        (when (< part 0) (return -1))
+        (set! out (hash.combine out part))))
+    out))
+
+(define (tc-spawn-global-full-bucket!
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [arity : i64]
+  [param-hash : i64]
+  [ret-hash : i64]) : i64
+  (let
+    [full : i64
+      (tc-spawn-global-bucket-node!
+        collector
+        arity
+        (hash.combine param-hash ret-hash))]
+    [param : i64
+      (tc-spawn-global-bucket-node! collector (- -1 arity) param-hash)]
+    (global_effects.add-call! (&mut collector.graph) param full)
+    full))
+
+(define (tc-spawn-global-func-node!
+  [ctx : TcContext]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [ty : (& ast.AstType)]
+  [fallback : i64]) : i64
+  (match (tc-type-strip-region (tc-resolve-type-ref ctx ty))
+    [(Func params-box ret-id)
+      (let
+        [plist (& (__tl-box-place params-box))]
+        [ph : i64 (tc-spawn-global-types-hash ctx plist)]
+        [rt : ast.AstType (ast.ty-node-get ret-id)]
+        [rp : i64 (tc-arena-store-type-hash (tc-resolve-type-ref ctx (& rt)))]
+        (if (or (< ph 0) (< rp 0))
+          fallback
+          (tc-spawn-global-full-bucket!
+            collector
+            (ast.ast-type-list-len plist)
+            ph
+            rp)))]
+    [_ fallback]))
+
+(define (tc-spawn-global-param-bucket!
+  [ctx : TcContext]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [params : (& ast.AstParamList)]
+  [ret : (& ast.AstMaybeType)]
+  [fallback : i64]) : i64
+  (match ret
+    [(Some ret-ty)
+      (let
+        [out : i64 3]
+        (for [i (iterator.range 0 params.len)]
+          (match (ast.ast-param-list-get params i (ast.ast-param-fallback))
+            [(Param _ ty _)
+              (let
+                [part : i64
+                  (tc-arena-store-type-hash (tc-resolve-type-ref ctx (& ty)))]
+                (when (< part 0) (return fallback))
+                (set! out (hash.combine out part)))]))
+        (let
+          [rp : i64 (tc-arena-store-type-hash (tc-resolve-type-ref ctx ret-ty))]
+          (if (< rp 0)
+            fallback
+            (tc-spawn-global-full-bucket! collector params.len out rp))))]
+    [(No) fallback]))
+
+(define (tc-spawn-global-decl-bucket!
+  [ctx : TcContext]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [target : i64]) : i64
+  (let
+    [wild : i64 (tc-spawn-scan-wild collector.spawn-state)]
+    (match (csym.compiler-symbols-decl-at-index (tc-context-symbols ctx) target)
+      [(Ok decl)
+        (let
+          [mid : i64
+            (csym.compiler-symbols-owner-module-id-at-index-or
+              (tc-context-symbols ctx)
+              target
+              cbi.compiler-builtin-id-fix-empty)]
+          [owner : TcContext
+            (tc-context-with-module-id ctx (tc-env-key-name-text mid) mid)]
+          (match (ast.ast-decl-unwrapped (& decl))
+            [(DefFn _ _ params ret _ _)
+              (let
+                [some-ret : ast.AstMaybeType (Some ret)]
+                (tc-spawn-global-param-bucket!
+                  owner
+                  collector
+                  (& params)
+                  (& some-ret)
+                  wild))]
+            [(Extern _ _ (Function) _ ty)
+              (tc-spawn-global-func-node! owner collector (& ty) wild)]
+            [_ wild]))]
+      [_ wild])))
+
+(define (tc-spawn-global-var-type
+  [ctx : TcContext]
+  [collector : (& collector TcGlobalEffectCollector)]
+  [name : i64]
+  [limit : i64])
+  (:cold) : ast.AstMaybeType
+  (let
+    [first-dot : i64
+      (tc-name-first-dot-id (tc-context-structural-session ctx) name)]
+    (when
+      (< first-dot 0)
+      (return (tc-global-effect-declared-type ctx name false)))
+    (let
+      [leading : i64 (tc-global-effect-name-part ctx name true)]
+      [idx : i64 (- limit 1)]
+      (while (>= idx 0)
+        (match (ast.ast-let-binding-list-get
+          (& collector.bindings)
+          idx
+          (ast.ast-let-binding-fallback))
+          [(Binding local annotation init)
+            (when
+              (= local leading)
+              (let
+                [base-ty : ast.AstMaybeType
+                  (match annotation
+                    [(Some ty) (Some (tc-resolve-type ctx ty))]
+                    [(No)
+                      (if (>= init 0)
+                        (tc-global-effect-known-type ctx collector init idx)
+                        (No))])]
+                (return
+                  (match base-ty
+                    [(No) (No)]
+                    [(Some ty)
+                      (let
+                        [text : String (ci.intern-str name)]
+                        [cur-ty : ast.AstType ty]
+                        [pos : i64 (+ first-dot 1)]
+                        [len : i64 (string.string-length (& text))]
+                        (while (< pos len)
+                          (let
+                            [dot : i64
+                              (string.index-of-byte (& text) pos (cast 46 : u8))]
+                            [next : i64
+                              (if (>= dot 0)
+                                dot
+                                len)]
+                            [seg : String
+                              (string.substring (& text) pos (- next pos))]
+                            (match (tc-struct-get-result-type-id
+                              ctx
+                              TcMaybeTypeEnv.No
+                              cur-ty
+                              (ci.intern seg))
+                              [(Ok ft) (set! cur-ty ft)]
+                              [_ (return (No))])
+                            (set! pos (+ next 1))))
+                        (Some cur-ty))]))))])
+        (-= idx 1))
+      (tc-global-effect-declared-type ctx name false))))
+
+(define (tc-spawn-global-indirect-call-target!
+  [ctx : TcContext]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [func : i64])
+  (:cold) : i64
+  (let
+    [indirect : i64 collector.graph.indirect]
+    [target-id : i64 func]
+    (match (tc-global-effect-known-type
+      ctx
+      collector
+      func
+      collector.bindings.len)
+      [(Some ty)
+        (return (tc-spawn-global-func-node! ctx collector (& ty) indirect))]
+      [(No) unit])
+    (match (ast.ast-expr-unspan-with-segment-bases
+      (tc-context-expr-segment-bases ctx)
+      (& (tc-context-expr-get ctx func)))
+      [(Var name)
+        (let
+          [idx : i64 (- collector.bindings.len 1)]
+          (while (>= idx 0)
+            (match (ast.ast-let-binding-list-get
+              (& collector.bindings)
+              idx
+              (ast.ast-let-binding-fallback))
+              [(Binding local _ init)
+                (when
+                  (= local name)
+                  (when (>= init 0) (set! target-id init))
+                  (break))])
+            (-= idx 1)))]
+      [_ unit])
+    (match (ast.ast-expr-unspan-with-segment-bases
+      (tc-context-expr-segment-bases ctx)
+      (& (tc-context-expr-get ctx target-id)))
+      [(Lambda payload)
+        (match (__tl-box-place payload)
+          [(Lambda params ret _)
+            (tc-spawn-global-param-bucket!
+              ctx
+              collector
+              (& params)
+              (& ret)
+              indirect)])]
+      [_ indirect])))
+
+(define (tc-spawn-global-unsafe-touches-global-or-call?
+  [ctx : TcContext]
+  [bound : TcNameIdList]
+  [id : i64]) : bool
+  (let
+    [expr : ast.AstExpr
+      (ast.ast-expr-unspan-with-segment-bases
+        (tc-context-expr-segment-bases ctx)
+        (& (tc-context-expr-get ctx id)))]
+    (match (& expr)
+      [(or (Quote _) (Quasiquote _) (Comptime _) (TypeLiteral _)) false]
+      [(Call _ _) true]
+      [(Var name)
+        (tc-spawn-global-value-symbol?
+          ctx
+          (tc-global-effect-handle ctx bound name))]
+      [(Set name value)
+        (or
+          (tc-spawn-global-value-symbol?
+            ctx
+            (tc-global-effect-handle ctx bound name))
+          (tc-spawn-global-unsafe-touches-global-or-call? ctx bound value))]
+      [_
+        (let
+          [children : ast.AstExprList (ast.ast-expr-child-ids expr)]
+          (for [i (iterator.range 0 children.len)]
+            (when
+              (tc-spawn-global-unsafe-touches-global-or-call?
+                ctx
+                bound
+                (ast.ast-expr-list-get (& children) i 0))
+              (return true)))
+          false)])))
+
+(define (tc-spawn-global-note-unsafe!
+  [ctx : TcContext]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [node : i64]
+  [bound : TcNameIdList]
+  [items : (& ast.AstExprList)]
+  [last-span : TcMaybeAstSourceSpan]) : unit
+  (let
+    [st : (MutPtr TcSpawnScanState) (tc-spawn-scan-ptr collector.spawn-state)]
+    (when
+      (unsafe
+        (deref st).track-unsafe)
+      (match last-span
+        [(TcMaybeAstSourceSpan.Some span)
+          (for [i (iterator.range 0 items.len)]
+            (when
+              (tc-spawn-global-unsafe-touches-global-or-call?
+                ctx
+                bound
+                (ast.ast-expr-list-get items i 0))
+              (let
+                [list : (__tl_dyn-array TcSpawnExemptUnsafe)
+                  (unsafe
+                    (deref st).exempt-unsafes)]
+                (__tl_array-push! list (TcSpawnExemptUnsafe node span))
+                (unsafe
+                  (set! (deref st).exempt-unsafes list)))
+              (break)))]
+        [(TcMaybeAstSourceSpan.No) unit]))))
+
+(define (tc-spawn-global-scan-var!
+  [ctx : TcContext]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [node : i64]
+  [bound : TcNameIdList]
+  [name : i64]
+  [call-head : bool]) : unit
+  (let
+    [handle : i64 (tc-global-effect-handle ctx bound name)]
+    (when
+      (csym.compiler-symbols-handle-found? handle)
+      (if (tc-spawn-global-value-symbol? ctx handle)
+        (global_effects.add-write!
+          (&mut collector.graph)
+          node
+          (tc-global-effect-read-key
+            collector.graph.indirect
+            (csym.compiler-symbol-handle-index handle)))
+        (unless
+          call-head
+          (let
+            [target : i64
+              (tc-global-effect-resolved-callee
+                ctx
+                handle
+                collector.graph.indirect)]
+            (when
+              (and (>= target 0) (!= target collector.graph.indirect))
+              (unless
+                (match (csym.compiler-symbols-decl-at-index
+                  (tc-context-symbols ctx)
+                  target)
+                  [(Ok decl) (tc-spawn-global-decl-unsafe? (& decl))]
+                  [_ false])
+                (let
+                  [bucket : i64
+                    (tc-spawn-global-decl-bucket! ctx collector target)]
+                  (global_effects.add-call!
+                    (&mut collector.graph)
+                    bucket
+                    target))))))))))
+
+(define (tc-spawn-global-wire-stdlib-param-cbs!
+  [ctx : TcContext]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [node : i64]
+  [ty : (& ast.AstType)]
+  [depth : i64])
+  (:cold) : unit
+  (when (>= depth 8) (return unit))
+  (let
+    [resolved : ast.AstType (tc-type-strip-region (tc-resolve-type-ref ctx ty))]
+    (match resolved
+      [(Func params-box ret-id)
+        (let
+          [plist (& (__tl-box-place params-box))]
+          [ph : i64 (tc-spawn-global-types-hash ctx plist)]
+          [rt : ast.AstType (ast.ty-node-get ret-id)]
+          [rp : i64 (tc-arena-store-type-hash (tc-resolve-type-ref ctx (& rt)))]
+          [target : i64
+            (if (or (< ph 0) (< rp 0))
+              collector.graph.indirect
+              (tc-spawn-global-full-bucket!
+                collector
+                (ast.ast-type-list-len plist)
+                ph
+                rp))]
+          (global_effects.add-call! (&mut collector.graph) node target))]
+      [(or (Ref _ inner) (MutRef _ inner) (DynArray inner) (Slice inner)
+           (Box inner) (Array inner _))
+        (tc-spawn-global-wire-stdlib-param-cbs!
+          ctx
+          collector
+          node
+          (& (ast.ty-node-get inner))
+          (+ depth 1))]
+      [(Tuple elems)
+        (let
+          [list (& (__tl-box-place elems))]
+          (for [i (iterator.range 0 (ast.ast-type-list-len list))]
+            (tc-spawn-global-wire-stdlib-param-cbs!
+              ctx
+              collector
+              node
+              (&
+                (ast.ty-node-get
+                  (ast.ast-type-list-get list i (ast.ast-type-id-fallback))))
+              (+ depth 1))))]
+      [(or (Struct name) (StructArgs name _))
+        (let
+          [owner : TcContext (tc-context-with-nominal-owner-module-id ctx name)]
+          (match (tc-struct-decl-id ctx name)
+            [(Ok (TcStructDecl _ _ fields))
+              (for [i (iterator.range 0 fields.len)]
+                (match (ast.ast-field-def-list-get
+                  (& fields)
+                  i
+                  (ast.ast-field-def-fallback))
+                  [(Def _ ft _ _)
+                    (tc-spawn-global-wire-stdlib-param-cbs!
+                      owner
+                      collector
+                      node
+                      (& ft)
+                      (+ depth 1))]))]
+            [_ unit]))]
+      [(or (Enum name) (EnumArgs name _))
+        (let
+          [owner : TcContext (tc-context-with-nominal-owner-module-id ctx name)]
+          (match (tc-enum-decl-id ctx name)
+            [(Ok (TcEnumDecl _ variants))
+              (for [vi (iterator.range 0 variants.len)]
+                (match (ast.ast-variant-def-list-get
+                  (& variants)
+                  vi
+                  (ast.ast-variant-def-fallback))
+                  [(Def _ payloads _)
+                    (for [pi
+                      (iterator.range 0 (ast.ast-type-list-len (& payloads)))]
+                      (tc-spawn-global-wire-stdlib-param-cbs!
+                        owner
+                        collector
+                        node
+                        (&
+                          (ast.ty-node-get
+                            (ast.ast-type-list-get
+                              (& payloads)
+                              pi
+                              (ast.ast-type-id-fallback))))
+                        (+ depth 1)))]))]
+            [_ unit]))]
+      [_ unit])))
+
+;; Hydrated `.tlci` summaries merge writes inside `unsafe` blocks with safe
+;; writes. Skip only known lock/atomic-synchronized real-stdlib globals so
+;; hydrated mode matches source mode without hiding unsynchronized stdlib
+;; globals (`hmac-generation`, `io-stdin-eof-state`, `fake-count`, `contexts`,
+;; `runtime-test-case-failed`).
+(define (tc-spawn-global-sync-stdlib-global? [ctx : TcContext] [global : i64]) : bool
+  (when (not (tc-sync-stdlib-declaration? ctx global)) (return false))
+  (let
+    [mid : i64
+      (csym.compiler-symbols-owner-module-id-at-index-or
+        (tc-context-symbols ctx)
+        global
+        cbi.compiler-builtin-id-fix-empty)]
+    [mod : String (tc-env-key-name-text mid)]
+    (or
+      (string.eq (& mod) "stdlib.concurrency_registry")
+      (string.eq (& mod) "stdlib.crypto_secret")
+      (string.eq (& mod) "stdlib.crypto_sha256")
+      (string.eq (& mod) "stdlib.format_writer_core")
+      (and
+        (string.eq (& mod) "stdlib.io")
+        (string.eq
+          (& (tc-global-effect-node-name ctx global))
+          "io-windows-error-index"))
+      (string.eq (& mod) "stdlib.io_core")
+      (string.eq (& mod) "stdlib.net")
+      (string.eq (& mod) "stdlib.net.http_body_source")
+      (string.eq (& mod) "stdlib.net.resolver_iphelper_windows")
+      (string.eq (& mod) "stdlib.net_windows_winsock")
+      (string.eq (& mod) "stdlib.process_runtime")
+      (string.eq (& mod) "stdlib.ssh_credentials"))))
+
+(define (tc-spawn-global-seed-tli!
+  [owner : TcContext]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [index : i64]
+  [module-id : i64]
+  [name : i64]
+  [ty : (& ast.AstType)])
+  (:cold) : bool
+  (tc-with-tli-facts
+    [facts owner]
+    false
+    (let
+      [canonical-id : i64
+        (if (= module-id cbi.compiler-builtin-id-fix-empty)
+          name
+          (tc-module-name-id-by-id module-id name))]
+      [slot : i64
+        (tli_hydrate.tli-hydrated-facts-fn-summary-slot (& facts) canonical-id)]
+      (when (< slot 0) (return false))
+      (let
+        [row : (& facts tli_hydrate.TliHydratedFnSummaryRow)
+          (tli_hydrate.tli-hydrated-facts-fn-summary-at (& facts) slot)]
+        (when (!= (bit-and row.effect-flags 1) 0) (return true))
+        (let
+          [in-stdlib? : bool (tc-sync-stdlib-declaration? owner index)]
+          (for [wi (iterator.range 0 (array-length row.global-writes))]
+            (let
+              [w : tli_hydrate.TliHydratedGlobalWrite
+                (array-ref row.global-writes wi)]
+              [handle : i64 (tc-global-effect-handle owner Nil w.symbol-id)]
+              (when
+                (tc-spawn-global-value-symbol? owner handle)
+                (let
+                  [global : i64 (csym.compiler-symbol-handle-index handle)]
+                  (unless
+                    (and
+                      in-stdlib?
+                      (tc-spawn-global-sync-stdlib-global? owner global))
+                    (global_effects.add-write!
+                      (&mut collector.graph)
+                      index
+                      global))))))
+          (if in-stdlib?
+            (when
+              (or
+                (>= row.arena-call-set 0)
+                (!= (bit-and row.effect-flags tli.tli-fn-arena-calls-any) 0))
+              (match (tc-type-strip-region (tc-resolve-type-ref owner ty))
+                [(Func fn-params _)
+                  (let
+                    [flist (& (__tl-box-place fn-params))]
+                    (for [pi (iterator.range 0 (ast.ast-type-list-len flist))]
+                      (tc-spawn-global-wire-stdlib-param-cbs!
+                        owner
+                        collector
+                        index
+                        (&
+                          (ast.ty-node-get
+                            (ast.ast-type-list-get
+                              flist
+                              pi
+                              (ast.ast-type-id-fallback))))
+                        0)))]
+                [_ unit]))
+            (begin
+              (when
+                (>= row.arena-call-set 0)
+                (let
+                  [calls : (& facts (__tl_dyn-array i64))
+                    (tli_hydrate.tli-hydrated-facts-arena-call-set
+                      (& facts)
+                      row.arena-call-set)]
+                  (for [entry (iterator.range 0 (array-length (deref calls)))]
+                    (let
+                      [call-ty : ast.AstType
+                        (tli_hydrate.tli-hydrate-type
+                          (tli_hydrate.tli-hydrated-facts-arena-call-type
+                            (& facts)
+                            (array-ref (deref calls) entry)))]
+                      (match (tc-type-strip-region
+                        (tc-resolve-type-ref owner (& call-ty)))
+                        [(Func params-box _)
+                          (let
+                            [plist (& (__tl-box-place params-box))]
+                            [arity : i64 (ast.ast-type-list-len plist)]
+                            [ph : i64 (tc-spawn-global-types-hash owner plist)]
+                            [target : i64
+                              (if (< ph 0)
+                                collector.graph.indirect
+                                (tc-spawn-global-bucket-node!
+                                  collector
+                                  (- -1 arity)
+                                  ph))]
+                            (global_effects.add-call!
+                              (&mut collector.graph)
+                              index
+                              target))]
+                        [_
+                          (global_effects.add-call!
+                            (&mut collector.graph)
+                            index
+                            collector.graph.indirect)])))))
+              (when
+                (!= (bit-and row.effect-flags tli.tli-fn-arena-calls-any) 0)
+                (global_effects.add-call!
+                  (&mut collector.graph)
+                  index
+                  collector.graph.indirect))))
+          (when
+            (!= (bit-and row.effect-flags tli.tli-fn-arena-callback) 0)
+            (let
+              [bucket : i64
+                (tc-spawn-global-func-node!
+                  owner
+                  collector
+                  ty
+                  (tc-spawn-scan-wild collector.spawn-state))]
+              (global_effects.add-call! (&mut collector.graph) bucket index)))))
+      true)))
+
+;; Structural Sync classification for a read-only (never-written) module global.
+(define (tc-spawn-global-type-sync?
+  [ctx : TcContext]
+  [ty : (& ast.AstType)]
+  [stack : (& TcStringList)]) : bool
+  (match (tc-resolve-type-ref ctx ty)
+    [(or (Region _ _) (Invalidate _ _) (Ref _ _) (MutRef _ _) (Str) (Bytes)
+         (Slice _) (Ptr _) (MutPtr _) (CFunc _ _) (Expr) (ExprList) (Var _)
+         (VarArgs _ _))
+      false]
+    [(or (String) (Func _ _)) true]
+    [(or (DynArray elem) (Box elem) (Array elem _))
+      (tc-spawn-global-type-sync? ctx (& (ast.ty-node-get elem)) stack)]
+    [(Tuple elems)
+      (let
+        [list (& (__tl-box-place elems))]
+        (for [i (iterator.range 0 (ast.ast-type-list-len list))]
+          (unless
+            (tc-spawn-global-type-sync?
+              ctx
+              (&
+                (ast.ty-node-get
+                  (ast.ast-type-list-get list i (ast.ast-type-id-fallback))))
+              stack)
+            (return false)))
+        true)]
+    [(StructArgs name lifetimes)
+      (and
+        (= (tc-lifetime-list-count (& (__tl-box-place lifetimes))) 0)
+        (tc-spawn-global-nominal-sync? ctx name stack false))]
+    [(EnumArgs name lifetimes)
+      (and
+        (= (tc-lifetime-list-count (& (__tl-box-place lifetimes))) 0)
+        (tc-spawn-global-nominal-sync? ctx name stack true))]
+    [(Struct name) (tc-spawn-global-nominal-sync? ctx name stack false)]
+    [(Enum name) (tc-spawn-global-nominal-sync? ctx name stack true)]
+    [_ true]))
+
+(define (tc-spawn-global-nominal-sync?
+  [ctx : TcContext]
+  [name-id : i64]
+  [stack : (& TcStringList)]
+  [enum? : bool])
+  (:cold) : bool
+  (let
+    [display : String (tc-nominal-name-id-display name-id)]
+    [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
+    [th : i64
+      (csym.compiler-symbols-lookup-type-id-or
+        symbols
+        name-id
+        (csym.compiler-symbols-missing-handle))]
+    [decl-index : i64
+      (if (csym.compiler-symbols-handle-found? th)
+        (csym.compiler-symbol-handle-index th)
+        -1)]
+    (when
+      (>= decl-index 0)
+      (when
+        (and
+          (or
+            (string.eq (& display) "stdlib.atomic/AtomicI64Buffer")
+            (string.eq (& display) "stdlib.atomic/AtomicI32Buffer"))
+          (tc-sync-stdlib-declaration? ctx decl-index))
+        (return true))
+      (when
+        (or
+          (and
+            (tc-string-prefix? (& display) "stdlib.sync.mutex.generated.")
+            (string.eq
+              (tc-qualified-name-base (string.copy (& display)))
+              "Mutex"))
+          (and
+            (tc-string-prefix? (& display) "stdlib.sync.channel.generated.")
+            (string.eq
+              (tc-qualified-name-base (string.copy (& display)))
+              "Channel")))
+        (when
+          (or
+            (tc-sync-stdlib-declaration? ctx decl-index)
+            (match (csym.compiler-symbols-decl-at-index symbols decl-index)
+              [(Ok decl)
+                (match (ast.ast-decl-generated-meta (& decl))
+                  [(Some generator item _ _)
+                    (or
+                      (and
+                        (string.eq generator "stdlib.sync/mutex")
+                        (string.eq item "Mutex")
+                        (tc-sync-stdlib-generator? ctx (ci.intern "mutex")))
+                      (and
+                        (string.eq generator "stdlib.sync/channel")
+                        (string.eq item "Channel")
+                        (tc-sync-stdlib-generator? ctx (ci.intern "channel"))))]
+                  [_ false])]
+              [_ false]))
+          (return true))))
+    (when
+      (or
+        (string.eq (& display) "stdlib.arena/Arena")
+        (string.eq (& display) "stdlib.arena/ArenaMark")
+        (string.eq (& display) "stdlib.arena/ArenaPhase")
+        (string.eq (& display) "stdlib.thread/Thread")
+        (string.eq (& display) "stdlib.thread/ThreadSemaphore")
+        (tc-string-list-contains-ref stack (& display)))
+      (return false))
+    (let
+      [owner-ctx : TcContext
+        (tc-context-with-nominal-owner-module-id ctx name-id)]
+      [next-stack : TcStringList
+        (tc-string-list-add (tc-string-list-copy-ref stack) display)]
+      (if enum?
+        (match (tc-enum-decl-id ctx name-id)
+          [(Ok (TcEnumDecl cleanup variants))
+            (when (ast.ast-enum-cleanup? cleanup) (return false))
+            (for [vi (iterator.range 0 variants.len)]
+              (match (ast.ast-variant-def-list-get
+                (& variants)
+                vi
+                (ast.ast-variant-def-fallback))
+                [(Def _ payloads cleanups)
+                  (for [ci (iterator.range 0 cleanups.len)]
+                    (when
+                      (ast.ast-variant-payload-cleanup?
+                        (ast.ast-variant-payload-cleanup-list-get
+                          (& cleanups)
+                          ci
+                          (ast.ast-variant-payload-cleanup-fallback)))
+                      (return false)))
+                  (for [pi
+                    (iterator.range 0 (ast.ast-type-list-len (& payloads)))]
+                    (unless
+                      (tc-spawn-global-type-sync?
+                        owner-ctx
+                        (&
+                          (ast.ty-node-get
+                            (ast.ast-type-list-get
+                              (& payloads)
+                              pi
+                              (ast.ast-type-id-fallback))))
+                        (& next-stack))
+                      (return false)))]))
+            true]
+          [_ false])
+        (match (tc-struct-decl-id ctx name-id)
+          [(Ok (TcStructDecl _ cleanup fields))
+            (when (ast.ast-struct-cleanup? cleanup) (return false))
+            (for [fi (iterator.range 0 fields.len)]
+              (match (ast.ast-field-def-list-get
+                (& fields)
+                fi
+                (ast.ast-field-def-fallback))
+                [(Def _ ft hook _)
+                  (when
+                    (or
+                      (ast.ast-field-cleanup? hook)
+                      (not
+                        (tc-spawn-global-type-sync?
+                          owner-ctx
+                          (& ft)
+                          (& next-stack))))
+                    (return false))]))
+            true]
+          [_ false])))))
+
+(define (tc-spawn-global-decl-type
+  [ctx : TcContext]
+  [top-env : TcTypeEnv]
+  [global : i64]) : ast.AstMaybeType
+  (let
+    [mid : i64
+      (csym.compiler-symbols-owner-module-id-at-index-or
+        (tc-context-symbols ctx)
+        global
+        cbi.compiler-builtin-id-fix-empty)]
+    [owner : TcContext
+      (tc-context-with-module-id ctx (tc-env-key-name-text mid) mid)]
+    (match (csym.compiler-symbols-decl-at-index (tc-context-symbols ctx) global)
+      [(Ok decl)
+        (match (ast.ast-decl-unwrapped (& decl))
+          [(Def _ _ annotation _)
+            (match annotation
+              [(Some ty) (Some (tc-resolve-type owner ty))]
+              [(No)
+                (let
+                  [nid : i64
+                    (csym.compiler-symbols-decl-name-id-at-index
+                      (tc-context-symbols ctx)
+                      global)]
+                  [key : i64
+                    (if (= mid cbi.compiler-builtin-id-fix-empty)
+                      nid
+                      (tc-module-name-id-by-id mid nid))]
+                  (match (tc-lookup-unsafe-key-id top-env key)
+                    [(Ok ty _) (Some (tc-resolve-type owner ty))]
+                    [_ (No)]))])]
+          [(Extern _ _ (Value) _ ty) (Some (tc-resolve-type owner ty))]
+          [_ (No)])]
+      [_ (No)])))
+
+(define (tc-spawn-global-format-diag
+  [ctx : TcContext]
+  [top-env : TcTypeEnv]
+  [query : (& TcSpawnGlobalQuery)]
+  [q-node : i64]
+  [count : i64]
+  [global : i64]
+  [kind : i64]
+  [path : (& path effect_words.Vec)])
+  (:cold) : String
+  (let
+    [chain : String ""]
+    (for [i (iterator.range 0 (effect_words.len path))]
+      (let
+        [n : i64 (effect_words.get path i 0)]
+        [label : String
+          (cond
+            [(= n q-node) "<spawn lambda>"]
+            [(>= n count) "<indirect call/lambda>"]
+            [else (tc-global-effect-node-name ctx n)])]
+        (set!
+          chain
+          (str_cat.str-cat
+            chain
+            (if (= i 0)
+              ""
+              " -> ")
+            label))))
+    (let
+      [gname : String (tc-global-effect-node-name ctx global)]
+      [detail : String
+        (str_cat.str-cat
+          "typecheck: "
+          (string.copy (& query.spawn-name))
+          (cond
+            [(= kind 0) " task cannot write mutable global `"]
+            [(= kind 1) " task cannot read mutable global `"]
+            [else " task cannot access non-Sync global `"])
+          gname
+          (if (< kind 2)
+            "` without synchronization (via "
+            (str_cat.str-cat
+              "` of type "
+              (match (tc-spawn-global-decl-type ctx top-env global)
+                [(Some ty) (tc-type-render (tc-type-without-regions ty))]
+                [(No) "<unknown>"])
+              " without synchronization (via "))
+          chain
+          ")")]
+      [tagged : String (tc-kind-message (ThreadSafety) detail)]
+      (match query.primary
+        [(Some primary)
+          (tc-located-error
+            (ast.AstSourceSpan
+              primary.start-line
+              primary.start-col
+              primary.end-line
+              primary.end-col)
+            tagged)]
+        [(No) tagged]))))
+
+(define (tc-spawn-global-collect-bad-keys!
+  [ctx : TcContext]
+  [top-env : TcTypeEnv]
+  [full-graph : (& global_effects.Graph)]
+  [spawn-graph : (& global_effects.Graph)]
+  [count : i64]
+  [bad-keys : (&mut bad-keys effect_words.Vec)]
+  [bad-kinds : (&mut bad-kinds effect_words.Vec)]
+  [bad-globals : (&mut bad-globals effect_words.Vec)])
+  (:cold) : unit
+  (let
+    [all-keys : effect_words.Vec (global_effects.written-keys spawn-graph)]
+    (for [ki (iterator.range 0 (effect_words.len (& all-keys)))]
+      (let
+        [key : i64 (effect_words.get (& all-keys) ki 0)]
+        [global : i64
+          (if (< key count)
+            key
+            (- key (+ count 1)))]
+        [kind : i64
+          (cond
+            [(< key count) 0]
+            [(or (< global 0) (>= global count)) -1]
+            [(global_effects.written? full-graph global) 1]
+            [(match (tc-spawn-global-decl-type ctx top-env global)
+                [(Some ty)
+                  (let
+                    [empty : TcStringList Nil]
+                    (tc-spawn-global-type-sync? ctx (& ty) (& empty)))]
+                [(No) false])
+              -1]
+            [else 2])]
+        (when
+          (>= kind 0)
+          (effect_words.push-ref! bad-keys key)
+          (effect_words.push-ref! bad-kinds kind)
+          (effect_words.push-ref! bad-globals global))))))
+
+(define (tc-spawn-global-late-diagnostics
+  [ctx : TcContext]
+  [top-env : TcTypeEnv])
+  (:cold) : cdiag.CompilerDiagnosticList
+  (let
+    [out : cdiag.CompilerDiagnosticList (cdiag.compiler-diagnostic-list-empty)]
+    [slot : i64
+      (tc-macro-state-slot-address
+        (tc-context-macro-state ctx)
+        tc-macro-state-slot-spawn-global-effects)]
+    (when (<= slot 0) (return out))
+    (let
+      [queue : (MutPtr TcSpawnGlobalQueue)
+        (unsafe
+          (int->ptr (cast slot : u64) : (MutPtr TcSpawnGlobalQueue)))]
+      [head : i64
+        (unsafe
+          (if (= (deref queue).program ctx.program-decls)
+            (deref queue).head
+            0))]
+      (unsafe
+        (set! (deref queue).head 0))
+      (when (= head 0) (return out))
+      (let
+        [ordered : effect_words.Vec (effect_words.new)]
+        (while (!= head 0)
+          (effect_words.push-ref! (&mut ordered) head)
+          (set! head (tc-spawn-query-read head).next))
+        (let
+          [q-count : i64 (effect_words.len (& ordered))]
+          [state : (MutPtr TcGlobalCallEffects)
+            (tc-global-call-effects-ensure! ctx)]
+          [count : i64
+            (csym.compiler-symbols-decl-count (tc-context-symbols ctx))]
+          (for [i (iterator.range 0 count)]
+            (tc-global-call-effects-collect! ctx state i false))
+          (let
+            [full-graph : global_effects.Graph
+              (unsafe
+                (deref state).graph)]
+            [unused-state : TcUnusedUnsafeState
+              (tc-job-state-unused-unsafe (tc-context-job-state ctx))]
+            [track-unsafe : bool
+              (tc-unused-unsafe-tracking-enabled? unused-state)]
+            [enclosing : i64 (arena.tl_arena_current)]
+            [scratch : i64 (arena.tl_arena_make_small)]
+            [query-base : i64 (+ count 2)]
+            (unsafe
+              (arena.tl_arena_set scratch))
+            (let
+              [done-flags : (__tl_dyn-array i64)
+                (__tl_make-array i64 (+ count 1))]
+              [scan-cell : (__tl_dyn-array TcSpawnScanState)
+                (__tl_make-array
+                  (TcSpawnScanState
+                    (arena_store_nodes.with-capacity 8)
+                    count
+                    (+ count 1)
+                    (+ query-base q-count)
+                    track-unsafe
+                    (__tl_make-array TcSpawnExemptUnsafe 0)))]
+              [scan-addr : i64
+                (cast
+                  (unsafe
+                    (ptr->int
+                      (ptr-cast
+                        (__tl_array-data scan-cell)
+                        : (Ptr TcSpawnScanState))))
+                  : i64)]
+              [collector : TcGlobalEffectCollector
+                (TcGlobalEffectCollector
+                  (global_effects.new-with-extra count (+ 1 q-count))
+                  (tc_i64_i64_map.with-capacity 0)
+                  (unsafe
+                    (deref state).typed-temporaries)
+                  done-flags
+                  (effect_words.new)
+                  false
+                  false
+                  (ast.ast-let-binding-list-new)
+                  -1
+                  count
+                  0
+                  0
+                  false
+                  (tc_i64_i64_map.with-capacity 0)
+                  -1
+                  false
+                  false
+                  false
+                  false
+                  (effect_words.new)
+                  (effect_words.new)
+                  scan-addr)]
+              [bad-keys : effect_words.Vec (effect_words.new)]
+              [bad-kinds : effect_words.Vec (effect_words.new)]
+              [bad-globals : effect_words.Vec (effect_words.new)]
+              (for [i (iterator.range 0 (+ count 1))]
+                (set! (array-ref collector.collected i) 1))
+              (global_effects.add-call!
+                (&mut collector.graph)
+                count
+                (+ count 1))
+              (for [i (iterator.range 0 count)]
+                (tc-global-effect-scan-declaration! ctx (&mut collector) i))
+              (for [qi (iterator.range 0 q-count)]
+                (let
+                  [query : TcSpawnGlobalQuery
+                    (tc-spawn-query-read
+                      (effect_words.get (& ordered) (- (- q-count 1) qi) 0))]
+                  [q-ctx : TcContext
+                    (tc-context-with-module-id
+                      ctx
+                      (tc-env-key-name-text query.module-id)
+                      query.module-id)]
+                  ;; `tc-type-env-marker-step` yields innermost-first; push
+                  ;; outermost-first so backward search resolves inner shadows.
+                  (set! collector.bindings.len 0)
+                  (for [bi (iterator.range 0 query.bindings.len)]
+                    (ast.ast-let-binding-list-push
+                      (&mut collector.bindings)
+                      (ast.ast-let-binding-list-get
+                        (& query.bindings)
+                        (- (- query.bindings.len 1) bi)
+                        (ast.ast-let-binding-fallback))))
+                  (tc-global-effect-scan!
+                    q-ctx
+                    (&mut collector)
+                    (+ query-base qi)
+                    query.bound
+                    query.body-id
+                    false)))
+              (tc-spawn-global-collect-bad-keys!
+                ctx
+                top-env
+                (& full-graph)
+                (& collector.graph)
+                count
+                (&mut bad-keys)
+                (&mut bad-kinds)
+                (&mut bad-globals))
+              (for [qi (iterator.range 0 q-count)]
+                (let
+                  [q-node : i64 (+ query-base qi)]
+                  [hit : i64
+                    (global_effects.first-reachable-index!
+                      (&mut collector.graph)
+                      q-node
+                      (& bad-keys)
+                      (& bad-globals)
+                      (& bad-kinds))]
+                  (when
+                    (>= hit 0)
+                    (let
+                      [query : TcSpawnGlobalQuery
+                        (tc-spawn-query-read
+                          (effect_words.get (& ordered) (- (- q-count 1) qi) 0))]
+                      [path : effect_words.Vec
+                        (global_effects.witness!
+                          (&mut collector.graph)
+                          q-node
+                          (effect_words.get (& bad-keys) hit 0))]
+                      [located : String
+                        (tc-spawn-global-format-diag
+                          ctx
+                          top-env
+                          (& query)
+                          q-node
+                          count
+                          (effect_words.get (& bad-globals) hit 0)
+                          (effect_words.get (& bad-kinds) hit 0)
+                          (& path))]
+                      (unsafe
+                        (arena.tl_arena_set enclosing))
+                      (cdiag.compiler-diagnostic-list-push!
+                        (&mut out)
+                        (cdiag.compiler-diagnostic-with-fallback-path
+                          (tc-diag-at-start (string.copy (& located)))
+                          (string.copy (& query.source-path))))
+                      (unsafe
+                        (arena.tl_arena_set scratch))))))
+              (let
+                [exempt : (__tl_dyn-array TcSpawnExemptUnsafe)
+                  (unsafe
+                    (deref (tc-spawn-scan-ptr scan-addr)).exempt-unsafes)]
+                (when
+                  (and track-unsafe (> (array-length exempt) 0))
+                  (let
+                    [data : TcUnusedUnsafeStateData
+                      (tc-unused-unsafe-state-data unused-state)]
+                    (for [ui (iterator.range 0 (array-length exempt))]
+                      (let
+                        [item : TcSpawnExemptUnsafe (array-ref exempt ui)]
+                        (when
+                          (global_effects.any-reaches-marker!
+                            (&mut collector.graph)
+                            query-base
+                            q-count
+                            item.node
+                            (+ (+ count (+ count 2)) ui))
+                          (for [bi (iterator.range 0 data.block-len)]
+                            (let
+                              [bs : ast.AstSourceSpan
+                                (array-ref data.block-spans bi)]
+                              (when
+                                (and
+                                  (= bs.start-line item.span.start-line)
+                                  (= bs.start-col item.span.start-col)
+                                  (= bs.end-line item.span.end-line)
+                                  (= bs.end-col item.span.end-col))
+                                (set! (array-ref data.block-used bi) true))))))))))
+              (unsafe
+                (arena.tl_arena_set enclosing)
+                (arena.tl_arena_destroy scratch)))))))
+    out))
+
 (define (tc-global-effect-check-result
   [checked : ResultCompilerTypecheckChecked]) : ResultCompilerTypecheckChecked
   (match checked
@@ -99806,6 +101297,16 @@
             (cdiag.compiler-diagnostic-list-push!
               (&mut diagnostics)
               (cdiag.compiler-diagnostic-list-get arena-diagnostics index))))
+        (let
+          [spawn-diagnostics : cdiag.CompilerDiagnosticList
+            (tc-spawn-global-late-diagnostics ctx top-env)]
+          (for [index
+            (iterator.range
+              0
+              (cdiag.compiler-diagnostic-list-count spawn-diagnostics))]
+            (cdiag.compiler-diagnostic-list-push!
+              (&mut diagnostics)
+              (cdiag.compiler-diagnostic-list-get spawn-diagnostics index))))
         (if (= (cdiag.compiler-diagnostic-list-count diagnostics) 0)
           (Ok summary ctx top-env paths)
           (Partial (box diagnostics) ctx top-env paths)))]

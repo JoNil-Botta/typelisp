@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/msvc-ffi-must-use.cases	stage2-msvc-ffi-must-use	@corpus	Source and embedded MSVC discovery and FFI C-string copy outcome cases.

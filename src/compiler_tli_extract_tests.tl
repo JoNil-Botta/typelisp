@@ -631,3 +631,47 @@
     (test.assert-true
       (>= int-row.summary.global-write-set 0)
       "the row names the global writes of the indirect union")))
+
+;; A lambda row declares the lambda's return, so lambdas of one arena-store
+;; bucket with different returns get their own rows; an undeclared return
+;; gets the type variable that a consumer files with every signature (#11201).
+(test
+  tli-lambda-callback-rows-keep-returns
+  (let
+    [row : tli.TliModuleRecord
+      (extract-fixture-module
+        (string.copy
+          "(module fixture)
+(define counter : i64 0)
+(define (get-flag) : (-> i64 bool)
+  (lambda ([n : i64]) : bool (set! counter n) true))
+(define (get-other-flag) : (-> i64 bool)
+  (lambda ([n : i64]) : bool false))
+(define (get-count) : (-> i64 i64)
+  (lambda ([n : i64]) : i64 n))
+(define (get-wild) : (-> i64 bool)
+  (lambda ([n : i64]) true))
+"))]
+    [flag-row (extract-fixture-fn (& row) "<lambda fixture 0>")]
+    [count-row (extract-fixture-fn (& row) "<lambda fixture 1>")]
+    [wild-row (extract-fixture-fn (& row) "<lambda fixture 2>")]
+    (test.assert-i64-eq
+      (array-length row.functions)
+      7
+      "lambdas of one bucket and return share a row")
+    (test.assert-true
+      (match (& flag-row.return-type)
+        [(tli.TliType.Bool) true]
+        [_ false])
+      "the row returns the lambda's declared type")
+    (test.assert-true
+      (match (& count-row.return-type)
+        [(tli.TliType.I64) true]
+        [_ false])
+      "another return gets another row")
+    (test.assert-true
+      (match (& wild-row.return-type)
+        [(tli.TliType.Var name)
+          (string.eq name (& (tli.tli-lambda-callback-return-var)))]
+        [_ false])
+      "an undeclared return is the callback type variable")))

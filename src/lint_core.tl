@@ -611,18 +611,19 @@
         lint-group-correctness-mask))
     36))
 
-(define (lint-rule-find-at [rules : LintRuleList] [rule-id : String]) : LintMaybeRule
+(define (lint-rule-find-at [rules : LintRuleList] [rule-id : (& str)]) : LintMaybeRule
   (for [index (iterator.range 0 rules.len)]
-    (let
-      [rule : LintRule
-        (owned_view.compiler-owned-array-element-shared-view rules.slots index)]
-      (when (string.eq rule.rule-id rule-id) (return (Found rule)))))
+    (when
+      (string.eq (array-ref rules.slots index).rule-id rule-id)
+      (return
+        (Found
+          (replace! (array-ref rules.slots index) (LintRule "" "" "" Allow 0))))))
   NotFound)
 
-(define (lint-rule-find-in [rules : LintRuleList] [rule-id : String]) : LintMaybeRule
+(define (lint-rule-find-in [rules : LintRuleList] [rule-id : (& str)]) : LintMaybeRule
   (lint-rule-find-at rules rule-id))
 
-(define (lint-rule-find [rule-id : String]) : LintMaybeRule
+(define (lint-rule-find [rule-id : (& str)]) : LintMaybeRule
   (lint-rule-find-in (lint-rule-registry) rule-id))
 
 (define (lint-rule-list-count [rules : (& rules LintRuleList)]) : i64
@@ -641,13 +642,13 @@
     (and (> mask 0) (!= (bit-and rule.group-mask mask) 0))))
 
 ;: Rule registry message lookup. Unknown ids return the empty string.
-(define (lint-rule-message [rule-id : String]) : String
+(define (lint-rule-message [rule-id : (& str)]) : String
   (match (lint-rule-find rule-id)
     [(Found rule) rule.message]
     [(NotFound) ""]))
 
 ;: Rule registry suggestion lookup. Unknown ids return the empty string.
-(define (lint-rule-suggestion [rule-id : String]) : String
+(define (lint-rule-suggestion [rule-id : (& str)]) : String
   (match (lint-rule-find rule-id)
     [(Found rule) rule.suggestion]
     [(NotFound) ""]))
@@ -1404,10 +1405,7 @@
   [span : ast.AstSourceSpan]) : LintFinding
   (lint-finding-new
     (string.copy name)
-    (lint-name-case-message
-      (lint-rule-message (owned_view.compiler-owned-shared-view rule-id))
-      name
-      suggested)
+    (lint-name-case-message (lint-rule-message rule-id) name suggested)
     rule-id
     0
     span
@@ -1846,9 +1844,9 @@
     (+ (token.spanned-token-col tok) (string.string-length name))))
 
 (define (lint-deprecated-string-concat-scan
-  [source : String]
+  [source : (& str)]
   [acc : LintFindings]) : LintFindings
-  (match (lexer.spanned-result (& source))
+  (match (lexer.spanned-result source)
     [(Err _) acc]
     [(Ok toks)
       (let
@@ -5429,11 +5427,16 @@
   (next-index i64))
 
 (defstruct LintUnusedVariableState
-  (source String)
+  (:lifetimes text)
+  (source (& text str))
   (frames LintUnusedVariableFrameList)
   (findings LintFindings)
   (name-case bool)
   (report-unused bool))
+
+(define (lint-unused-variable-state-findings
+  [state : (LintUnusedVariableState text)]) : LintFindings
+  state.findings)
 
 (define (lint-unused-variable-bindings-empty) : LintUnusedVariableBindingList
   (LintUnusedVariableBindingList
@@ -5539,7 +5542,7 @@
     (Unknown)))
 
 (define (lint-unused-unsafe-exact-name-lookup
-  [state : (& state LintUnusedVariableState)]
+  [state : (& state (LintUnusedVariableState lint-text))]
   [name : (& str)]
   [facts : LintUnusedUnsafeExactNames]) : LintUnusedUnsafeExactLookup
   (let
@@ -5554,7 +5557,7 @@
       (lint-unused-unsafe-exact-name-lookup-from name facts false false))))
 
 (define (lint-unused-unsafe-note-value-name!
-  [state : (& state LintUnusedVariableState)]
+  [state : (& state (LintUnusedVariableState lint-text))]
   [name : (& str)]) : unit
   (match (lint-unused-unsafe-exact-name-lookup
     state
@@ -5576,7 +5579,7 @@
     [(RequiresUnsafe) (lint-unused-unsafe-block-mark-required!)]))
 
 (define (lint-unused-unsafe-note-call-target!
-  [state : (& state LintUnusedVariableState)]
+  [state : (& state (LintUnusedVariableState lint-text))]
   [expr : ast.AstExpr]) : unit
   (match expr
     [(Spanned inner-box _)
@@ -5592,7 +5595,9 @@
           unit))]
     [_ unit]))
 
-(define (lint-unused-unsafe-finish-state [state : LintUnusedVariableState]) : LintUnusedVariableState
+(define (lint-unused-unsafe-finish-state
+  [state : (LintUnusedVariableState lint-text)]) : (LintUnusedVariableState
+    lint-text)
   (set! state.findings (lint-unused-unsafe-block-pop-findings state.findings))
   state)
 
@@ -5778,14 +5783,15 @@
         (+ found width)))))
 
 (defstruct LintNameCaseLocalScan
-  (state LintUnusedVariableState)
+  (:lifetimes text)
+  (state (LintUnusedVariableState text))
   (next-index i64))
 
 (define (lint-unused-variable-scan-local-name
-  [state : LintUnusedVariableState]
+  [state : (LintUnusedVariableState lint-text)]
   [name : (& str)]
   [cursor : i64]
-  [limit : i64]) : LintNameCaseLocalScan
+  [limit : i64]) : (LintNameCaseLocalScan lint-text)
   (let
     [found : LintSourceNameSpan
       (lint-source-name-span-between state.source name cursor limit)]
@@ -5794,10 +5800,10 @@
       found.next-index)))
 
 (define (lint-unused-variable-scan-form-local-name
-  [state : LintUnusedVariableState]
+  [state : (LintUnusedVariableState lint-text)]
   [name : (& str)]
   [span : ast.AstSourceSpan]
-  [form-head : String]) : LintNameCaseLocalScan
+  [form-head : String]) : (LintNameCaseLocalScan lint-text)
   (let
     [start : i64 (lint-source-span-start-index state.source span)]
     [limit : i64 (lint-source-span-end-index state.source span)]
@@ -5921,7 +5927,8 @@
     [_ (lint-name-case-pattern pattern source cursor limit findings)]))
 
 (defstruct LintNameCaseDeclState
-  (source String)
+  (:lifetimes source)
+  (source (& source str))
   (cursor i64)
   (findings LintFindings))
 
@@ -6008,11 +6015,11 @@
         (+ found (string.string-length name))))))
 
 (define (lint-name-case-decl-state-add
-  [state : LintNameCaseDeclState]
+  [state : (LintNameCaseDeclState source)]
   [form : String]
   [name : (& str)]
   [function-head : bool]
-  [kind : i64]) : LintNameCaseDeclState
+  [kind : i64]) : (LintNameCaseDeclState source)
   (let
     [found : LintSourceNameSpan
       (lint-name-case-find-decl-name-from
@@ -6035,12 +6042,12 @@
             [(= kind 0) (lint-global-name-case-finding name span)]
             [(= kind 1) (lint-function-name-case-finding name span)]
             [else (lint-type-name-case-finding name span)])
-          (owned_view.compiler-owned-shared-view state.findings)))]
+          state.findings))]
     (LintNameCaseDeclState state.source found.next-index next)))
 
 (define (lint-name-case-decl-state-after-body
-  [state : LintNameCaseDeclState]
-  [body : i64]) : LintNameCaseDeclState
+  [state : (LintNameCaseDeclState source)]
+  [body : i64]) : (LintNameCaseDeclState source)
   (let
     [end : i64
       (lint-source-span-end-index state.source (lint-no-effect-span-id body))]
@@ -6052,7 +6059,7 @@
 
 (define (lint-name-case-in-decl
   [decl : ast.AstDecl]
-  [state : LintNameCaseDeclState]) : LintNameCaseDeclState
+  [state : (LintNameCaseDeclState source)]) : (LintNameCaseDeclState source)
   (match decl
     [(Def decl-meta name _ body)
       (lint-name-case-decl-state-after-body
@@ -6102,61 +6109,49 @@
         (ci.intern-str name)
         false
         2)]
-    [(ModuleBody _ body)
-      (lint-name-case-in-decl-list
-        (ast.ast-decl-list-box-shared-view body)
-        state)]
-    [(Unsafe inner)
-      (lint-name-case-in-decl (ast.ast-decl-box-shared-view inner) state)]
+    [(ModuleBody _ body) (lint-name-case-in-decl-list (& (deref body)) state)]
+    [(Unsafe inner) (lint-name-case-in-decl (deref inner) state)]
     [_ state]))
 
 (define (lint-name-case-in-decl-list
-  [decls : ast.AstDeclList]
-  [state : LintNameCaseDeclState]) : LintNameCaseDeclState
+  [decls : (& ast.AstDeclList)]
+  [state : (LintNameCaseDeclState source)]) : (LintNameCaseDeclState source)
   (match (ast.ast-decl-list-step decls)
     [(Nil) state]
     [(Cons decl rest)
-      (lint-name-case-in-decl-list rest (lint-name-case-in-decl decl state))]))
+      (lint-name-case-in-decl-list (& rest) (lint-name-case-in-decl decl state))]))
 
 (define (lint-name-case-in-decls
-  [source : String]
-  [decls : ast.AstDeclList]
+  [source : (& source str)]
+  [decls : (& ast.AstDeclList)]
   [acc : LintFindings]) : LintFindings
-  (__tl-project-field
-    (lint-name-case-in-decl-list decls (LintNameCaseDeclState source 0 acc))
-    findings))
+  (let
+    [state : (LintNameCaseDeclState source)
+      (lint-name-case-in-decl-list decls (LintNameCaseDeclState source 0 acc))]
+    state.findings))
 
 (defstruct LintRedundantFunctionNameState
-  (source String)
+  (:lifetimes source)
+  (source (& source str))
   (module-name String)
   (cursor i64)
   (findings LintFindings))
 
 (define (lint-redundant-function-name-state
-  [source : String]
+  [source : (& source str)]
   [module-name : String]
   [cursor : i64]
-  [findings : LintFindings]) : LintRedundantFunctionNameState
+  [findings : LintFindings]) : (LintRedundantFunctionNameState source)
   (LintRedundantFunctionNameState source module-name cursor findings))
 
 (define (lint-redundant-function-name-state-with-module
-  [state : LintRedundantFunctionNameState]
-  [module-name : String]) : LintRedundantFunctionNameState
+  [state : (LintRedundantFunctionNameState source)]
+  [module-name : String]) : (LintRedundantFunctionNameState source)
   (lint-redundant-function-name-state
     state.source
     module-name
     state.cursor
     state.findings))
-
-(define (lint-redundant-function-name-state-with-results
-  [state : LintRedundantFunctionNameState]
-  [cursor : i64]
-  [findings : LintFindings]) : LintRedundantFunctionNameState
-  (lint-redundant-function-name-state
-    state.source
-    state.module-name
-    cursor
-    findings))
 
 (define (lint-redundant-function-module-char-eq?
   [module-char : char]
@@ -6190,17 +6185,18 @@
       (= (string.string-ref name module-len) '-'))))
 
 (define (lint-redundant-function-name-add
-  [state : LintRedundantFunctionNameState]
+  [state : (LintRedundantFunctionNameState source)]
   [name : (& str)]
-  [fallback : ast.AstSourceSpan]) : LintRedundantFunctionNameState
+  [fallback : ast.AstSourceSpan]) : (LintRedundantFunctionNameState source)
   (let
     [module-name : String (string.copy (& state.module-name))]
     (if (lint-redundant-function-name? module-name name)
       (let
         [found : LintSourceNameSpan
           (lint-source-name-span-from state.source name state.cursor fallback)]
-        (lint-redundant-function-name-state-with-results
-          (owned_view.compiler-owned-shared-view state)
+        (lint-redundant-function-name-state
+          state.source
+          state.module-name
           found.next-index
           (lint-findings-add
             (lint-redundant-function-name-finding module-name name found.span)
@@ -6233,13 +6229,15 @@
 
 (define (lint-redundant-function-name-quoted-expr-list
   [exprs : (& exprs ast.AstExprList)]
-  [state : LintRedundantFunctionNameState]) : LintRedundantFunctionNameState
+  [state : (LintRedundantFunctionNameState source)]) : (LintRedundantFunctionNameState
+    source)
   (lint-redundant-function-name-quoted-expr-list-at exprs 0 state))
 
 (define (lint-redundant-function-name-quoted-expr-list-at
   [exprs : (& exprs ast.AstExprList)]
   [index : i64]
-  [state : LintRedundantFunctionNameState]) : LintRedundantFunctionNameState
+  [state : (LintRedundantFunctionNameState source)]) : (LintRedundantFunctionNameState
+    source)
   (if (>= index exprs.len)
     state
     (lint-redundant-function-name-quoted-expr-list-at
@@ -6251,13 +6249,15 @@
 
 (define (lint-redundant-function-name-macro-expr-list
   [exprs : ast.AstExprList]
-  [state : LintRedundantFunctionNameState]) : LintRedundantFunctionNameState
+  [state : (LintRedundantFunctionNameState source)]) : (LintRedundantFunctionNameState
+    source)
   (lint-redundant-function-name-macro-expr-list-at (& exprs) 0 state))
 
 (define (lint-redundant-function-name-macro-expr-list-at
   [exprs : (& exprs ast.AstExprList)]
   [index : i64]
-  [state : LintRedundantFunctionNameState]) : LintRedundantFunctionNameState
+  [state : (LintRedundantFunctionNameState source)]) : (LintRedundantFunctionNameState
+    source)
   (if (>= index exprs.len)
     state
     (lint-redundant-function-name-macro-expr-list-at
@@ -6271,7 +6271,8 @@
   [callee : String]
   [args : ast.AstExprList]
   [span : ast.AstSourceSpan]
-  [state : LintRedundantFunctionNameState]) : LintRedundantFunctionNameState
+  [state : (LintRedundantFunctionNameState source)]) : (LintRedundantFunctionNameState
+    source)
   (cond
     [(string.eq callee "module")
       (let
@@ -6293,7 +6294,8 @@
 
 (define (lint-redundant-function-name-quoted-expr
   [expr : ast.AstExpr]
-  [state : LintRedundantFunctionNameState]) : LintRedundantFunctionNameState
+  [state : (LintRedundantFunctionNameState source)]) : (LintRedundantFunctionNameState
+    source)
   (match expr
     [(Spanned inner span)
       (match (ast.ast-node-get inner)
@@ -6336,7 +6338,8 @@
 
 (define (lint-redundant-function-name-macro-expr
   [expr : ast.AstExpr]
-  [state : LintRedundantFunctionNameState]) : LintRedundantFunctionNameState
+  [state : (LintRedundantFunctionNameState source)]) : (LintRedundantFunctionNameState
+    source)
   (match expr
     [(Spanned inner _)
       (lint-redundant-function-name-macro-expr (ast.ast-node-get inner) state)]
@@ -6374,13 +6377,14 @@
 
 (define (lint-redundant-function-name-macro-let-bindings
   [bindings : ast.AstLetBindingList]
-  [state : LintRedundantFunctionNameState]) : LintRedundantFunctionNameState
+  [state : (LintRedundantFunctionNameState source)]) : (LintRedundantFunctionNameState
+    source)
   (lint-redundant-function-name-macro-let-bindings-at (& bindings) state 0))
 
 (define (lint-redundant-function-name-macro-let-bindings-at
   [bindings : (& bindings ast.AstLetBindingList)]
-  [state : LintRedundantFunctionNameState]
-  [index : i64]) : LintRedundantFunctionNameState
+  [state : (LintRedundantFunctionNameState source)]
+  [index : i64]) : (LintRedundantFunctionNameState source)
   (if (>= index (ast.ast-let-binding-list-len bindings))
     state
     (match (ast.ast-let-binding-list-get
@@ -6397,13 +6401,14 @@
 
 (define (lint-redundant-function-name-macro-match-arms
   [arms : ast.AstMatchArmList]
-  [state : LintRedundantFunctionNameState]) : LintRedundantFunctionNameState
+  [state : (LintRedundantFunctionNameState source)]) : (LintRedundantFunctionNameState
+    source)
   (lint-redundant-function-name-macro-match-arms-at (& arms) state 0))
 
 (define (lint-redundant-function-name-macro-match-arms-at
   [arms : (& arms ast.AstMatchArmList)]
-  [state : LintRedundantFunctionNameState]
-  [index : i64]) : LintRedundantFunctionNameState
+  [state : (LintRedundantFunctionNameState source)]
+  [index : i64]) : (LintRedundantFunctionNameState source)
   (if (>= index arms.len)
     state
     (match (ast.ast-match-arm-list-get arms index (ast.ast-match-arm-fallback))
@@ -6417,7 +6422,8 @@
 
 (define (lint-redundant-function-name-decl
   [decl : ast.AstDecl]
-  [state : LintRedundantFunctionNameState]) : LintRedundantFunctionNameState
+  [state : (LintRedundantFunctionNameState source)]) : (LintRedundantFunctionNameState
+    source)
   (match decl
     [(Module name)
       (lint-redundant-function-name-state-with-module
@@ -6440,7 +6446,8 @@
 
 (define (lint-redundant-function-names-in-decl-list-state
   [decls : ast.AstDeclList]
-  [state : LintRedundantFunctionNameState]) : LintRedundantFunctionNameState
+  [state : (LintRedundantFunctionNameState source)]) : (LintRedundantFunctionNameState
+    source)
   (match (ast.ast-decl-list-step decls)
     [(Nil) state]
     [(Cons decl rest)
@@ -6449,25 +6456,23 @@
         (lint-redundant-function-name-decl decl state))]))
 
 (define (lint-redundant-function-names-in-decl-list
-  [source : String]
+  [source : (& source str)]
   [decls : ast.AstDeclList]
   [acc : LintFindings]) : LintFindings
-  (__tl-project-field
-    (lint-redundant-function-names-in-decl-list-state
-      decls
-      (lint-redundant-function-name-state source "" 0 acc))
-    findings))
+  (let
+    [state : (LintRedundantFunctionNameState source)
+      (lint-redundant-function-names-in-decl-list-state
+        decls
+        (lint-redundant-function-name-state source "" 0 acc))]
+    state.findings))
 
 (define (lint-redundant-function-names-in-program
-  [source : String]
+  [source : (& source str)]
   [program : ast.AstProgram]
   [acc : LintFindings]) : LintFindings
   (match program
     [(Program decls-box)
-      (lint-redundant-function-names-in-decl-list
-        source
-        (ast.ast-decl-list-box-shared-view decls-box)
-        acc)]))
+      (lint-redundant-function-names-in-decl-list source (deref decls-box) acc)]))
 
 ;;; Staged boolean/`if` form rules (`noncanonical-boolean-expression` and
 ;;; `identical-if-branches`). The parser maps `not`, `=`, `!=` and `if` to
@@ -7047,9 +7052,9 @@
     (> (ast.ast-source-span-start-col span) 0)))
 
 (define (lint-unused-variable-add-local-name-case
-  [state : LintUnusedVariableState]
+  [state : (LintUnusedVariableState lint-text)]
   [name : (& str)]
-  [span : ast.AstSourceSpan]) : LintUnusedVariableState
+  [span : ast.AstSourceSpan]) : (LintUnusedVariableState lint-text)
   (when
     (and
       state.name-case
@@ -7061,8 +7066,9 @@
   state)
 
 (define (lint-unused-variable-add-binding-name-cases
-  [state : LintUnusedVariableState]
-  [bindings : (& bindings LintUnusedVariableBindingList)]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]
+  [bindings : (& bindings LintUnusedVariableBindingList)]) : (LintUnusedVariableState
+    lint-text)
   (let
     [index : i64 bindings.len]
     (while (> index 0)
@@ -7107,14 +7113,14 @@
     false))
 
 (define (lint-unused-variable-read-name
-  [state : LintUnusedVariableState]
-  [name : (& str)]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]
+  [name : (& str)]) : (LintUnusedVariableState lint-text)
   (lint-unused-variable-mark-frames! (&mut state.frames) name)
   state)
 
 (define (lint-unused-variable-read-id
-  [state : LintUnusedVariableState]
-  [name : i64]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]
+  [name : i64]) : (LintUnusedVariableState lint-text)
   (lint-unused-variable-read-name state (ci.intern-str name)))
 
 (define (lint-unused-variable-first-dot-index [text : (& text str)]) : i64
@@ -7129,8 +7135,8 @@
     found))
 
 (define (lint-unused-variable-read-dotted-base
-  [state : LintUnusedVariableState]
-  [name : (& name str)]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]
+  [name : (& name str)]) : (LintUnusedVariableState lint-text)
   (let
     [dot : i64 (lint-unused-variable-first-dot-index name)]
     (if (> dot 0)
@@ -7138,20 +7144,20 @@
       state)))
 
 (define (lint-unused-variable-read-var-name
-  [state : LintUnusedVariableState]
-  [name : (& str)]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]
+  [name : (& str)]) : (LintUnusedVariableState lint-text)
   (lint-unused-variable-read-dotted-base
     (lint-unused-variable-read-name state name)
     name))
 
 (define (lint-unused-variable-read-var-id
-  [state : LintUnusedVariableState]
-  [name : i64]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]
+  [name : i64]) : (LintUnusedVariableState lint-text)
   (lint-unused-variable-read-var-name state (ci.intern-str name)))
 
 (define (lint-unused-variable-add-to-current-frame
-  [state : LintUnusedVariableState]
-  [binding : LintUnusedVariableBinding]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]
+  [binding : LintUnusedVariableBinding]) : (LintUnusedVariableState lint-text)
   (let
     [top : i64 (- state.frames.len 1)]
     (if (< top 0)
@@ -7167,13 +7173,16 @@
         state))))
 
 (define (lint-unused-variable-push-frame
-  [state : LintUnusedVariableState]
-  [bindings : LintUnusedVariableBindingList]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]
+  [bindings : LintUnusedVariableBindingList]) : (LintUnusedVariableState
+    lint-text)
   (lint-unused-variable-frame-push! (&mut state.frames) bindings)
   state)
 
 ;; Drop the innermost frame, reporting its unused bindings newest first.
-(define (lint-unused-variable-pop-frame [state : LintUnusedVariableState]) : LintUnusedVariableState
+(define (lint-unused-variable-pop-frame
+  [state : (LintUnusedVariableState lint-text)]) : (LintUnusedVariableState
+    lint-text)
   (let
     [top : i64 (- state.frames.len 1)]
     (when
@@ -7302,13 +7311,14 @@
 
 (define (lint-unused-variable-pattern-list-bindings
   [patterns : (& patterns ast.AstPatternList)]
-  [state : LintUnusedVariableState]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]) : (LintUnusedVariableState
+    lint-text)
   (lint-unused-variable-pattern-list-bindings-at patterns state 0))
 
 (define (lint-unused-variable-pattern-list-bindings-at
   [patterns : (& patterns ast.AstPatternList)]
-  [state : LintUnusedVariableState]
-  [index : i64]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]
+  [index : i64]) : (LintUnusedVariableState lint-text)
   (if (>= index patterns.len)
     state
     (lint-unused-variable-pattern-list-bindings-at
@@ -7320,13 +7330,14 @@
 
 (define (lint-unused-variable-type-list
   [items : (& items ast.AstTypeList)]
-  [state : LintUnusedVariableState]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]) : (LintUnusedVariableState
+    lint-text)
   (lint-unused-variable-type-list-at items state 0))
 
 (define (lint-unused-variable-type-list-at
   [items : (& items ast.AstTypeList)]
-  [state : LintUnusedVariableState]
-  [index : i64]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]
+  [index : i64]) : (LintUnusedVariableState lint-text)
   (if (>= index (ast.ast-type-list-len items))
     state
     (lint-unused-variable-type-list-at
@@ -7339,13 +7350,14 @@
 
 (define (lint-unused-variable-lifetime-list
   [items : (& items ast.AstLifetimeList)]
-  [state : LintUnusedVariableState]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]) : (LintUnusedVariableState
+    lint-text)
   (lint-unused-variable-lifetime-list-at items state 0))
 
 (define (lint-unused-variable-lifetime-list-at
   [items : (& items ast.AstLifetimeList)]
-  [state : LintUnusedVariableState]
-  [index : i64]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]
+  [index : i64]) : (LintUnusedVariableState lint-text)
   (if (>= index (ast.ast-lifetime-list-len items))
     state
     (lint-unused-variable-lifetime-list-at
@@ -7358,14 +7370,16 @@
 (define (lint-unused-variable-type-lifetime
   [name : i64]
   [inner : i64]
-  [state : LintUnusedVariableState]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]) : (LintUnusedVariableState
+    lint-text)
   (lint-unused-variable-type
     (ast.ty-node-get inner)
     (lint-unused-variable-read-id state name)))
 
 (define (lint-unused-variable-type
   [ty : ast.AstType]
-  [state : LintUnusedVariableState]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]) : (LintUnusedVariableState
+    lint-text)
   (match ty
     [(Func args ret)
       (lint-unused-variable-type
@@ -7389,20 +7403,22 @@
 
 (define (lint-unused-variable-maybe-type
   [maybe-ty : ast.AstMaybeType]
-  [state : LintUnusedVariableState]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]) : (LintUnusedVariableState
+    lint-text)
   (match maybe-ty
     [(No) state]
     [(Some ty) (lint-unused-variable-type ty state)]))
 
 (define (lint-unused-variable-param-types
   [params : ast.AstParamList]
-  [state : LintUnusedVariableState]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]) : (LintUnusedVariableState
+    lint-text)
   (lint-unused-variable-param-types-at (& params) state 0))
 
 (define (lint-unused-variable-param-types-at
   [params : (& params ast.AstParamList)]
-  [state : LintUnusedVariableState]
-  [index : i64]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]
+  [index : i64]) : (LintUnusedVariableState lint-text)
   (if (>= index (ast.ast-param-list-len params))
     state
     (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
@@ -7414,13 +7430,14 @@
 
 (define (lint-unused-variable-macro-param-types
   [params : ast.AstMacroParamList]
-  [state : LintUnusedVariableState]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]) : (LintUnusedVariableState
+    lint-text)
   (lint-unused-variable-macro-param-types-at (& params) state 0))
 
 (define (lint-unused-variable-macro-param-types-at
   [params : (& params ast.AstMacroParamList)]
-  [state : LintUnusedVariableState]
-  [index : i64]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]
+  [index : i64]) : (LintUnusedVariableState lint-text)
   (if (>= index (ast.ast-macro-param-list-len params))
     state
     (match (ast.ast-macro-param-list-get
@@ -7435,14 +7452,16 @@
 
 (define (lint-unused-variable-borrow-lifetime
   [lifetime : ast.AstBorrowLifetime]
-  [state : LintUnusedVariableState]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]) : (LintUnusedVariableState
+    lint-text)
   (match lifetime
     [(Inferred) state]
     [(Named name) (lint-unused-variable-read-id state name)]))
 
 (define (lint-unused-variable-pattern-bindings
   [pattern : ast.AstPattern]
-  [state : LintUnusedVariableState]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]) : (LintUnusedVariableState
+    lint-text)
   (match pattern
     [(Var name maybe-ty)
       (lint-unused-variable-add-to-current-frame
@@ -7473,13 +7492,15 @@
 
 (define (lint-unused-variable-expr-list
   [exprs : ast.AstExprList]
-  [state : LintUnusedVariableState]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]) : (LintUnusedVariableState
+    lint-text)
   (lint-unused-variable-expr-list-at (& exprs) 0 state))
 
 (define (lint-unused-variable-expr-list-at
   [exprs : (& exprs ast.AstExprList)]
   [index : i64]
-  [state : LintUnusedVariableState]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]) : (LintUnusedVariableState
+    lint-text)
   (if (>= index exprs.len)
     state
     (lint-unused-variable-expr-list-at
@@ -7492,13 +7513,14 @@
 
 (define (lint-unused-variable-quasiquote-let-bindings
   [bindings : ast.AstLetBindingList]
-  [state : LintUnusedVariableState]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]) : (LintUnusedVariableState
+    lint-text)
   (lint-unused-variable-quasiquote-let-bindings-at (& bindings) state 0))
 
 (define (lint-unused-variable-quasiquote-let-bindings-at
   [bindings : (& bindings ast.AstLetBindingList)]
-  [state : LintUnusedVariableState]
-  [index : i64]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]
+  [index : i64]) : (LintUnusedVariableState lint-text)
   (if (>= index (ast.ast-let-binding-list-len bindings))
     state
     (match (ast.ast-let-binding-list-get
@@ -7519,7 +7541,8 @@
 (define (lint-unused-variable-quasiquote-children-at
   [children : (& children ast.AstExprChildList)]
   [index : i64]
-  [state : LintUnusedVariableState]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]) : (LintUnusedVariableState
+    lint-text)
   (if (>= index children.len)
     state
     (lint-unused-variable-quasiquote-children-at
@@ -7535,7 +7558,8 @@
 
 (define (lint-unused-variable-quasiquote-expr
   [node-id : i64]
-  [state : LintUnusedVariableState]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]) : (LintUnusedVariableState
+    lint-text)
   ;; The arms below walk unquoted code as code, skip nested quoted syntax and
   ;; walk a type operand before its expression; every other variant's
   ;; expression and type-id children are walked through the AstExpr child
@@ -7574,15 +7598,15 @@
 
 (define (lint-unused-variable-let-bindings
   [bindings : ast.AstLetBindingList]
-  [state : LintUnusedVariableState]
-  [cursor : i64]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]
+  [cursor : i64]) : (LintUnusedVariableState lint-text)
   (lint-unused-variable-let-bindings-at (& bindings) state cursor 0))
 
 (define (lint-unused-variable-let-bindings-at
   [bindings : (& bindings ast.AstLetBindingList)]
-  [state : LintUnusedVariableState]
+  [state : (LintUnusedVariableState lint-text)]
   [cursor : i64]
-  [index : i64]) : LintUnusedVariableState
+  [index : i64]) : (LintUnusedVariableState lint-text)
   (if (>= index (ast.ast-let-binding-list-len bindings))
     state
     (match (ast.ast-let-binding-list-get
@@ -7598,19 +7622,19 @@
               text
               cursor
               (lint-no-effect-span-id init))]
-          [after-ty : LintUnusedVariableState
+          [after-ty : (LintUnusedVariableState lint-text)
             (lint-unused-variable-maybe-type maybe-ty state)]
-          [after-init : LintUnusedVariableState
+          [after-init : (LintUnusedVariableState lint-text)
             (lint-unused-variable-expr
               init
               after-ty
               (lint-no-effect-span-id init))]
-          [with-case : LintUnusedVariableState
+          [with-case : (LintUnusedVariableState lint-text)
             (lint-unused-variable-add-local-name-case
               after-init
               text
               found.span)]
-          [with-binding : LintUnusedVariableState
+          [with-binding : (LintUnusedVariableState lint-text)
             (lint-unused-variable-add-to-current-frame
               with-case
               (lint-unused-variable-binding text found.span true false))]
@@ -7623,8 +7647,8 @@
 (define (lint-unused-variable-let
   [bindings : ast.AstLetBindingList]
   [body : i64]
-  [state : LintUnusedVariableState]
-  [span : ast.AstSourceSpan]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]
+  [span : ast.AstSourceSpan]) : (LintUnusedVariableState lint-text)
   (let
     [cursor : i64
       (let
@@ -7632,20 +7656,20 @@
         (if (< start 0)
           0
           start))]
-    [with-frame : LintUnusedVariableState
+    [with-frame : (LintUnusedVariableState lint-text)
       (lint-unused-variable-push-frame
         state
         (lint-unused-variable-bindings-empty))]
-    [with-bindings : LintUnusedVariableState
+    [with-bindings : (LintUnusedVariableState lint-text)
       (lint-unused-variable-let-bindings bindings with-frame cursor)]
-    [with-body : LintUnusedVariableState
+    [with-body : (LintUnusedVariableState lint-text)
       (lint-unused-variable-expr body with-bindings span)]
     (lint-unused-variable-pop-frame with-body)))
 
 (define (lint-unused-variable-resource-bindings
   [bindings : ast.AstResourceBindingList]
-  [state : LintUnusedVariableState]
-  [span : ast.AstSourceSpan]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]
+  [span : ast.AstSourceSpan]) : (LintUnusedVariableState lint-text)
   (let
     [start : i64 (lint-source-span-start-index state.source span)]
     (lint-unused-variable-resource-bindings-at
@@ -7658,9 +7682,9 @@
 
 (define (lint-unused-variable-resource-bindings-at
   [bindings : (& bindings ast.AstResourceBindingList)]
-  [state : LintUnusedVariableState]
+  [state : (LintUnusedVariableState lint-text)]
   [cursor : i64]
-  [index : i64]) : LintUnusedVariableState
+  [index : i64]) : (LintUnusedVariableState lint-text)
   (if (>= index (ast.ast-resource-binding-list-len bindings))
     state
     (match (ast.ast-resource-binding-list-get
@@ -7684,14 +7708,14 @@
                 init-start))]
           [cleanup-end : i64
             (lint-source-span-end-index state.source cleanup-span)]
-          [with-case : LintUnusedVariableState
+          [with-case : (LintUnusedVariableState lint-text)
             (lint-unused-variable-add-local-name-case state text found.span)]
-          [after-exprs : LintUnusedVariableState
+          [after-exprs : (LintUnusedVariableState lint-text)
             (lint-unused-variable-expr
               cleanup
               (lint-unused-variable-expr init with-case init-span)
               cleanup-span)]
-          [with-binding : LintUnusedVariableState
+          [with-binding : (LintUnusedVariableState lint-text)
             (lint-unused-variable-add-to-current-frame
               after-exprs
               (lint-unused-variable-binding text found.span false false))]
@@ -7705,8 +7729,8 @@
 
 (define (lint-unused-variable-match-arms
   [arms : ast.AstMatchArmList]
-  [state : LintUnusedVariableState]
-  [span : ast.AstSourceSpan]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]
+  [span : ast.AstSourceSpan]) : (LintUnusedVariableState lint-text)
   (let
     [start : i64 (lint-source-span-start-index state.source span)]
     (lint-unused-variable-match-arms-at
@@ -7727,9 +7751,9 @@
 
 (define (lint-unused-variable-match-arms-at
   [arms : (& arms ast.AstMatchArmList)]
-  [state : LintUnusedVariableState]
+  [state : (LintUnusedVariableState lint-text)]
   [cursor : i64]
-  [index : i64]) : LintUnusedVariableState
+  [index : i64]) : (LintUnusedVariableState lint-text)
   (if (>= index arms.len)
     state
     (match (ast.ast-match-arm-list-get arms index (ast.ast-match-arm-fallback))
@@ -7752,13 +7776,13 @@
                 (&mut state.findings))
               cursor)]
           [body-end : i64 (lint-source-span-end-index state.source body-span)]
-          [with-frame : LintUnusedVariableState
+          [with-frame : (LintUnusedVariableState lint-text)
             (lint-unused-variable-push-frame
               state
               (lint-unused-variable-bindings-empty))]
-          [with-pattern : LintUnusedVariableState
+          [with-pattern : (LintUnusedVariableState lint-text)
             (lint-unused-variable-pattern-bindings pattern with-frame)]
-          [with-body : LintUnusedVariableState
+          [with-body : (LintUnusedVariableState lint-text)
             (lint-unused-variable-expr body-source-id with-pattern body-span)]
           (lint-unused-variable-match-arms-at
             arms
@@ -7772,8 +7796,8 @@
   [params : ast.AstParamList]
   [ret : ast.AstMaybeType]
   [body : i64]
-  [state : LintUnusedVariableState]
-  [span : ast.AstSourceSpan]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]
+  [span : ast.AstSourceSpan]) : (LintUnusedVariableState lint-text)
   (let
     [start : i64 (lint-source-span-start-index state.source span)]
     [cursor : i64
@@ -7782,31 +7806,31 @@
         (+ start (string.string-length "(lambda")))]
     [built : LintUnusedVariableBindingBuild
       (lint-unused-variable-param-bindings params state.source cursor span true)]
-    [with-cases : LintUnusedVariableState
+    [with-cases : (LintUnusedVariableState lint-text)
       (lint-unused-variable-add-binding-name-cases state built.bindings)]
-    [with-frame : LintUnusedVariableState
+    [with-frame : (LintUnusedVariableState lint-text)
       (lint-unused-variable-push-frame with-cases built.bindings)]
-    [with-param-types : LintUnusedVariableState
+    [with-param-types : (LintUnusedVariableState lint-text)
       (lint-unused-variable-maybe-type
         ret
         (lint-unused-variable-param-types params with-frame))]
-    [with-body : LintUnusedVariableState
+    [with-body : (LintUnusedVariableState lint-text)
       (lint-unused-variable-expr body with-param-types span)]
     (lint-unused-variable-pop-frame with-body)))
 
 (define (lint-unused-variable-index-scope
   [name : i64]
   [body : i64]
-  [state : LintUnusedVariableState]
-  [span : ast.AstSourceSpan]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]
+  [span : ast.AstSourceSpan]) : (LintUnusedVariableState lint-text)
   (let
-    [with-frame : LintUnusedVariableState
+    [with-frame : (LintUnusedVariableState lint-text)
       (lint-unused-variable-push-frame
         state
         (lint-unused-variable-binding-push
           (lint-unused-variable-bindings-empty)
           (lint-unused-variable-binding (ci.intern-str name) span false false)))]
-    [with-body : LintUnusedVariableState
+    [with-body : (LintUnusedVariableState lint-text)
       (lint-unused-variable-expr body with-frame span)]
     (lint-unused-variable-pop-frame with-body)))
 
@@ -7814,10 +7838,10 @@
   [index : i64]
   [prefix : i64]
   [body : i64]
-  [state : LintUnusedVariableState]
-  [span : ast.AstSourceSpan]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]
+  [span : ast.AstSourceSpan]) : (LintUnusedVariableState lint-text)
   (let
-    [with-frame : LintUnusedVariableState
+    [with-frame : (LintUnusedVariableState lint-text)
       (lint-unused-variable-push-frame
         state
         (lint-unused-variable-binding-push
@@ -7829,7 +7853,7 @@
               false
               false))
           (lint-unused-variable-binding (ci.intern-str index) span false false)))]
-    [with-body : LintUnusedVariableState
+    [with-body : (LintUnusedVariableState lint-text)
       (lint-unused-variable-expr body with-frame span)]
     (lint-unused-variable-pop-frame with-body)))
 
@@ -7838,24 +7862,24 @@
   [slot : i64]
   [keep : i64]
   [body : i64]
-  [state : LintUnusedVariableState]
-  [span : ast.AstSourceSpan]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]
+  [span : ast.AstSourceSpan]) : (LintUnusedVariableState lint-text)
   (let
-    [with-index : LintUnusedVariableState
+    [with-index : (LintUnusedVariableState lint-text)
       (lint-unused-variable-push-frame
         state
         (lint-unused-variable-binding-push
           (lint-unused-variable-bindings-empty)
           (lint-unused-variable-binding (ci.intern-str index) span false false)))]
-    [with-keep : LintUnusedVariableState
+    [with-keep : (LintUnusedVariableState lint-text)
       (lint-unused-variable-expr keep with-index span)]
-    [with-slot : LintUnusedVariableState
+    [with-slot : (LintUnusedVariableState lint-text)
       (lint-unused-variable-push-frame
         with-keep
         (lint-unused-variable-binding-push
           (lint-unused-variable-bindings-empty)
           (lint-unused-variable-binding (ci.intern-str slot) span false false)))]
-    [with-body : LintUnusedVariableState
+    [with-body : (LintUnusedVariableState lint-text)
       (lint-unused-variable-expr body with-slot span)]
     (lint-unused-variable-pop-frame (lint-unused-variable-pop-frame with-body))))
 
@@ -7865,8 +7889,8 @@
 (define (lint-unused-variable-children-at
   [children : (& children ast.AstExprChildList)]
   [index : i64]
-  [state : LintUnusedVariableState]
-  [span : ast.AstSourceSpan]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]
+  [span : ast.AstSourceSpan]) : (LintUnusedVariableState lint-text)
   (if (>= index children.len)
     state
     (lint-unused-variable-children-at
@@ -7883,8 +7907,8 @@
 
 (define (lint-unused-variable-children
   [node-id : i64]
-  [state : LintUnusedVariableState]
-  [span : ast.AstSourceSpan]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]
+  [span : ast.AstSourceSpan]) : (LintUnusedVariableState lint-text)
   (let
     [children : ast.AstExprChildList
       (ast.ast-expr-children (ast.ast-node-get node-id))]
@@ -7893,10 +7917,10 @@
 ;; The name-case scan of the local NAME a FORM-HEAD form binds, when that rule
 ;; runs.
 (define (lint-unused-variable-scan-form-binder
-  [state : LintUnusedVariableState]
+  [state : (LintUnusedVariableState lint-text)]
   [name : i64]
   [span : ast.AstSourceSpan]
-  [form-head : String]) : LintNameCaseLocalScan
+  [form-head : String]) : (LintNameCaseLocalScan lint-text)
   (if state.name-case
     (lint-unused-variable-scan-form-local-name
       state
@@ -7908,11 +7932,11 @@
 ;; The same scan of a second local NAME the form binds after the one FIRST
 ;; scanned.
 (define (lint-unused-variable-scan-next-binder
-  [first : LintNameCaseLocalScan]
+  [first : (LintNameCaseLocalScan lint-text)]
   [name : i64]
-  [span : ast.AstSourceSpan]) : LintNameCaseLocalScan
+  [span : ast.AstSourceSpan]) : (LintNameCaseLocalScan lint-text)
   (let
-    [state : LintUnusedVariableState first.state]
+    [state : (LintUnusedVariableState lint-text) first.state]
     (if state.name-case
       (let
         [limit : i64 (lint-source-span-end-index state.source span)]
@@ -7929,8 +7953,8 @@
 
 (define (lint-unused-variable-expr
   [node-id : i64]
-  [state : LintUnusedVariableState]
-  [span : ast.AstSourceSpan]) : LintUnusedVariableState
+  [state : (LintUnusedVariableState lint-text)]
+  [span : ast.AstSourceSpan]) : (LintUnusedVariableState lint-text)
   ;; The arms below read names, open binding scopes, walk list items without
   ;; an enclosing span, track unsafe blocks and walk quoted syntax as a
   ;; template; every other variant's expression and type-id children are
@@ -7981,7 +8005,7 @@
         [expected-type : i64 (ast.ast-for-owned-step-expected-type (& payload))]
         [done : i64 (ast.ast-for-owned-step-done-name (& payload))]
         [body : i64 (ast.ast-for-owned-step-body (& payload))]
-        [read-state : LintUnusedVariableState
+        [read-state : (LintUnusedVariableState lint-text)
           (lint-unused-variable-expr
             done
             (if (>= expected-type 0)
@@ -8034,7 +8058,7 @@
       (match (__tl-box-place fe-box)
         [(Foreach index index-ty start end body)
           (let
-            [scanned : LintNameCaseLocalScan
+            [scanned : (LintNameCaseLocalScan lint-text)
               (lint-unused-variable-scan-form-binder
                 state
                 index
@@ -8052,13 +8076,13 @@
               span))]
         [(Foreach2 outer outer-ty a b inner inner-ty c d body)
           (let
-            [outer-scan : LintNameCaseLocalScan
+            [outer-scan : (LintNameCaseLocalScan lint-text)
               (lint-unused-variable-scan-form-binder
                 state
                 outer
                 span
                 "(foreach")]
-            [inner-scan : LintNameCaseLocalScan
+            [inner-scan : (LintNameCaseLocalScan lint-text)
               (lint-unused-variable-scan-next-binder outer-scan inner span)]
             (lint-unused-variable-scan-body-scope
               inner
@@ -8083,7 +8107,7 @@
       (match (__tl-box-place reduce-box)
         [(Reduce _ index index-ty start end init value)
           (let
-            [scanned : LintNameCaseLocalScan
+            [scanned : (LintNameCaseLocalScan lint-text)
               (lint-unused-variable-scan-form-binder
                 state
                 index
@@ -8106,15 +8130,15 @@
       (match (__tl-box-place scan-box)
         [(Scan _ index index-ty start end prefix prefix-ty init value body)
           (let
-            [index-scan : LintNameCaseLocalScan
+            [index-scan : (LintNameCaseLocalScan lint-text)
               (lint-unused-variable-scan-form-binder
                 state
                 index
                 span
                 "(spmd-scan")]
-            [prefix-scan : LintNameCaseLocalScan
+            [prefix-scan : (LintNameCaseLocalScan lint-text)
               (lint-unused-variable-scan-next-binder index-scan prefix span)]
-            [base-state : LintUnusedVariableState
+            [base-state : (LintUnusedVariableState lint-text)
               (lint-unused-variable-type
                 prefix-ty
                 (lint-unused-variable-type
@@ -8126,7 +8150,7 @@
                       (lint-unused-variable-expr start prefix-scan.state span)
                       span)
                     span)))]
-            [value-state : LintUnusedVariableState
+            [value-state : (LintUnusedVariableState lint-text)
               (lint-unused-variable-index-scope index value base-state span)]
             (lint-unused-variable-scan-body-scope
               index
@@ -8138,15 +8162,15 @@
       (match (__tl-box-place compact-box)
         [(Compact index index-ty start end slot slot-ty init keep body)
           (let
-            [index-scan : LintNameCaseLocalScan
+            [index-scan : (LintNameCaseLocalScan lint-text)
               (lint-unused-variable-scan-form-binder
                 state
                 index
                 span
                 "(spmd-compact")]
-            [slot-scan : LintNameCaseLocalScan
+            [slot-scan : (LintNameCaseLocalScan lint-text)
               (lint-unused-variable-scan-next-binder index-scan slot span)]
-            [base-state : LintUnusedVariableState
+            [base-state : (LintUnusedVariableState lint-text)
               (lint-unused-variable-type
                 slot-ty
                 (lint-unused-variable-type
@@ -8173,13 +8197,13 @@
       (match (__tl-box-place wr-box)
         [(WithResource bindings body)
           (let
-            [with-frame : LintUnusedVariableState
+            [with-frame : (LintUnusedVariableState lint-text)
               (lint-unused-variable-push-frame
                 state
                 (lint-unused-variable-bindings-empty))]
-            [with-bindings : LintUnusedVariableState
+            [with-bindings : (LintUnusedVariableState lint-text)
               (lint-unused-variable-resource-bindings bindings with-frame span)]
-            [with-body : LintUnusedVariableState
+            [with-body : (LintUnusedVariableState lint-text)
               (lint-unused-variable-expr-list body with-bindings)]
             (lint-unused-variable-pop-frame with-body))])]
     [(Quote _) state]
@@ -8189,7 +8213,7 @@
       state]
     [(ForeachActive lane body)
       (let
-        [scanned : LintNameCaseLocalScan
+        [scanned : (LintNameCaseLocalScan lint-text)
           (lint-unused-variable-scan-form-binder
             state
             lane
@@ -8229,7 +8253,7 @@
       (+ found (string.string-length needle)))))
 
 (define (lint-unused-variable-decl-with-param-frame
-  [source : String]
+  [source : (& lint-text str)]
   [prefix : String]
   [name : i64]
   [params : ast.AstParamList]
@@ -8248,27 +8272,28 @@
         body-span)]
     [built : LintUnusedVariableBindingBuild
       (lint-unused-variable-param-bindings params source cursor body-span true)]
-    [base-state : LintUnusedVariableState
+    [base-state : (LintUnusedVariableState lint-text)
       (LintUnusedVariableState
         source
         (lint-unused-variable-frames-empty)
         acc
         name-case
         report-unused)]
-    [with-cases : LintUnusedVariableState
+    [with-cases : (LintUnusedVariableState lint-text)
       (lint-unused-variable-add-binding-name-cases base-state built.bindings)]
-    [state : LintUnusedVariableState
+    [state : (LintUnusedVariableState lint-text)
       (lint-unused-variable-push-frame with-cases built.bindings)]
-    [with-param-types : LintUnusedVariableState
+    [with-param-types : (LintUnusedVariableState lint-text)
       (lint-unused-variable-type
         ret
         (lint-unused-variable-param-types params state))]
-    [with-body : LintUnusedVariableState
+    [with-body : (LintUnusedVariableState lint-text)
       (lint-unused-variable-expr body with-param-types body-span)]
-    (__tl-project-field (lint-unused-variable-pop-frame with-body) findings)))
+    (lint-unused-variable-state-findings
+      (lint-unused-variable-pop-frame with-body))))
 
 (define (lint-unused-variable-decl-with-macro-param-frame
-  [source : String]
+  [source : (& lint-text str)]
   [prefix : String]
   [name : i64]
   [params : ast.AstMacroParamList]
@@ -8292,34 +8317,35 @@
         cursor
         body-span
         true)]
-    [base-state : LintUnusedVariableState
+    [base-state : (LintUnusedVariableState lint-text)
       (LintUnusedVariableState
         source
         (lint-unused-variable-frames-empty)
         acc
         name-case
         report-unused)]
-    [with-cases : LintUnusedVariableState
+    [with-cases : (LintUnusedVariableState lint-text)
       (lint-unused-variable-add-binding-name-cases base-state built.bindings)]
-    [state : LintUnusedVariableState
+    [state : (LintUnusedVariableState lint-text)
       (lint-unused-variable-push-frame with-cases built.bindings)]
-    [with-param-types : LintUnusedVariableState
+    [with-param-types : (LintUnusedVariableState lint-text)
       (lint-unused-variable-type
         ret
         (lint-unused-variable-macro-param-types params state))]
-    [with-body : LintUnusedVariableState
+    [with-body : (LintUnusedVariableState lint-text)
       (lint-unused-variable-expr body with-param-types body-span)]
-    (__tl-project-field (lint-unused-variable-pop-frame with-body) findings)))
+    (lint-unused-variable-state-findings
+      (lint-unused-variable-pop-frame with-body))))
 
 (define (lint-unused-variables-in-decl
-  [source : String]
+  [source : (& lint-text str)]
   [decl : ast.AstDecl]
   [acc : LintFindings]
   [name-case : bool]
   [report-unused : bool]) : LintFindings
   (match decl
     [(Def decl-meta _ maybe-ty body)
-      (__tl-project-field
+      (lint-unused-variable-state-findings
         (lint-unused-variable-expr
           body
           (lint-unused-variable-maybe-type
@@ -8330,8 +8356,7 @@
               acc
               name-case
               report-unused))
-          (lint-no-effect-span-id body))
-        findings)]
+          (lint-no-effect-span-id body)))]
     [(DefFn decl-meta name params ret body _)
       (lint-unused-variable-decl-with-param-frame
         source
@@ -8355,7 +8380,7 @@
         name-case
         report-unused)]
     [(Test _ body _ _)
-      (__tl-project-field
+      (lint-unused-variable-state-findings
         (lint-unused-variable-expr
           body
           (LintUnusedVariableState
@@ -8364,12 +8389,11 @@
             acc
             name-case
             report-unused)
-          (lint-no-effect-span-id body))
-        findings)]
+          (lint-no-effect-span-id body)))]
     [(Unsafe inner)
       (lint-unused-variables-in-decl
         source
-        (ast.ast-decl-box-shared-view inner)
+        (deref inner)
         acc
         name-case
         report-unused)]
@@ -8377,7 +8401,7 @@
       (if name-case
         (lint-unused-variables-in-decl-list
           source
-          (ast.ast-decl-list-box-shared-view body)
+          (& (deref body))
           acc
           true
           false)
@@ -8385,8 +8409,8 @@
     [_ acc]))
 
 (define (lint-unused-variables-in-decl-list
-  [source : String]
-  [decls : ast.AstDeclList]
+  [source : (& lint-text str)]
+  [decls : (& ast.AstDeclList)]
   [acc : LintFindings]
   [name-case : bool]
   [report-unused : bool]) : LintFindings
@@ -8394,8 +8418,8 @@
     [(Nil) acc]
     [(Cons decl rest)
       (lint-unused-variables-in-decl-list
-        (owned_view.compiler-owned-shared-view source)
-        rest
+        source
+        (& rest)
         (lint-unused-variables-in-decl source decl acc name-case report-unused)
         name-case
         report-unused)]))
@@ -9025,13 +9049,10 @@
       (lint-walk-tail-expr (& (ast.ast-node-get body-box)) threshold acc)]
     [(Unsafe inner-box)
       (let
-        [inner : ast.AstDecl (ast.ast-decl-box-shared-view inner-box)]
+        [inner : ast.AstDecl (deref inner-box)]
         (lint-walk-decl inner threshold acc))]
     [(ModuleBody _ body-box)
-      (lint-walk-decl-list
-        (ast.ast-decl-list-box-shared-view body-box)
-        threshold
-        acc)]
+      (lint-walk-decl-list (& (deref body-box)) threshold acc)]
     [(or (Module _) (Extern _ _ _ _ _) (DefEnum _ _ _ _)
          (DefEnumLifetimes _ _ _ _ _) (DefStruct _ _ _ _ _)
          (DefStructLifetimes _ _ _ _ _ _) (DefDispatch _ _ _) (IncludeStr _ _)
@@ -9041,7 +9062,7 @@
 
 ;: Walk every declaration body in `decls`.
 (define (lint-walk-decl-list
-  [decls : ast.AstDeclList]
+  [decls : (& ast.AstDeclList)]
   [threshold : i64]
   [acc : LintFindings]) : LintFindings
   (match (ast.ast-decl-list-step decls)
@@ -9049,7 +9070,10 @@
     [(Cons decl rest)
       (let
         [rest : ast.AstDeclList rest]
-        (lint-walk-decl-list rest threshold (lint-walk-decl decl threshold acc)))]))
+        (lint-walk-decl-list
+          (& rest)
+          threshold
+          (lint-walk-decl decl threshold acc)))]))
 
 ;; Unreachable match arms (#9530) -------------------------------------------
 ;;
@@ -9304,51 +9328,38 @@
     out))
 
 (define (lint-program-with-source-options
-  [source : String]
-  [program : ast.AstProgram]
+  [source : (& str)]
+  [decls : (& ast.AstDeclList)]
   [threshold : i64]
   [deprecated-string-concat : bool]
   [name-case : bool]) : LintFindings
-  (match program
-    [(Program decls-box)
-      (let
-        [decls : ast.AstDeclList (ast.ast-decl-list-box-shared-view decls-box)]
-        [_line-index : unit (lint-source-line-index-build! source)]
-        [walked : LintFindings
-          (lint-walk-decl-list
-            (owned_view.compiler-owned-shared-view decls)
-            threshold
-            (lint-findings-empty))]
-        [unused-assignments : LintFindings
-          (lint-unused-assignments-in-decl-list (& decls) walked)]
-        [copy-on-update : LintFindings
-          (lint-copy-on-update-structs-in-decl-list
-            (& decls)
-            unused-assignments)]
-        [single-element-array-cells : LintFindings
-          (lint-single-element-array-cells-in-decl-list
-            (& decls)
-            copy-on-update)]
-        [unreachable-arms : LintFindings
-          (lint-unreachable-match-arms-in-decl-list
-            (& decls)
-            single-element-array-cells)]
-        [unused-imports : LintFindings
-          (lint-unused-imports-in-decl-list source (& decls) unreachable-arms)]
-        [with-locals : LintFindings
-          (lint-unused-variables-in-decl-list
-            (owned_view.compiler-owned-shared-view source)
-            (owned_view.compiler-owned-shared-view decls)
-            unused-imports
-            name-case
-            true)]
-        [with-decls : LintFindings
-          (if name-case
-            (lint-name-case-in-decls
-              (owned_view.compiler-owned-shared-view source)
-              decls
-              with-locals)
-            with-locals)]
-        (if deprecated-string-concat
-          (lint-deprecated-string-concat-scan source with-decls)
-          with-decls))]))
+  (let
+    [_line-index : unit (lint-source-line-index-build! source)]
+    [walked : LintFindings
+      (lint-walk-decl-list decls threshold (lint-findings-empty))]
+    [unused-assignments : LintFindings
+      (lint-unused-assignments-in-decl-list decls walked)]
+    [copy-on-update : LintFindings
+      (lint-copy-on-update-structs-in-decl-list decls unused-assignments)]
+    [single-element-array-cells : LintFindings
+      (lint-single-element-array-cells-in-decl-list decls copy-on-update)]
+    [unreachable-arms : LintFindings
+      (lint-unreachable-match-arms-in-decl-list
+        decls
+        single-element-array-cells)]
+    [unused-imports : LintFindings
+      (lint-unused-imports-in-decl-list source decls unreachable-arms)]
+    [with-locals : LintFindings
+      (lint-unused-variables-in-decl-list
+        source
+        decls
+        unused-imports
+        name-case
+        true)]
+    [with-decls : LintFindings
+      (if name-case
+        (lint-name-case-in-decls source decls with-locals)
+        with-locals)]
+    (if deprecated-string-concat
+      (lint-deprecated-string-concat-scan source with-decls)
+      with-decls)))

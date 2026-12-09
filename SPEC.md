@@ -1176,7 +1176,9 @@ macro-name or declaration-identity exception in parser, expansion, or
 typechecking; a renamed copy of the declaration has the same semantics.
 
 Macro bodies can build expression literals with `expr-bool`, `expr-int`,
-`expr-string`, and `expr-var`. `expr-binary-data` builds an opaque
+`expr-string`, and `expr-var`. An `expr-var` name resolves at the macro's use
+site; `module-value-expr` names a value of the macro's defining module.
+`expr-binary-data` builds an opaque
 `(__tl_dyn-array u8)` static payload from a compile-time string, without
 materializing array-literal syntax. `expr-struct-get` builds a field access whose
 field token is computed during macro CTFE, `expr-tuple-ref` builds a tuple

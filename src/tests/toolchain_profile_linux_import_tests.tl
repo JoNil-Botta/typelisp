@@ -145,8 +145,8 @@
       (file
         "libgcc-s"
         (t.LibgccShared)
-        "gcc"
-        (str_cat.str-cat (string.copy (& gcc)) "libgcc_s.so.1")))
+        "sysroot"
+        (str_cat.str-cat (string.copy (& lib)) "libgcc_s.so.1")))
     (set!
       (array-ref files 15)
       (file

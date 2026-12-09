@@ -67,12 +67,13 @@
   17)
 
 ;; The root role each file role lives in: 0 sysroot (crt1/Scrt1/rcrt1,
-;; crti/crtn, libc files, loader), 1 compiler runtime (crtbegin*/crtend*,
-;; libgcc*), 2 tools.
+;; crti/crtn, libc files, loader, and libgcc_s.so.1, which distributions
+;; install in the system library directory beside libc), 1 compiler runtime
+;; (crtbegin*/crtend*, libgcc.a, libgcc_eh.a), 2 tools.
 (define (role-root [role : i64]) : i64
   (cond
     [(>= role first-tool-role) 2]
-    [(or (and (>= role 5) (<= role 9)) (and (>= role 13) (<= role 15))) 1]
+    [(or (and (>= role 5) (<= role 9)) (and (>= role 13) (<= role 14))) 1]
     [else 0]))
 
 (define (role-leaf [role : i64] [musl : bool]) : String

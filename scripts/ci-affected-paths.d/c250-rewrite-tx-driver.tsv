@@ -1,0 +1,2 @@
+path	required	advisory	reason
+src/rewrite_tx_driver.tl	stage2-native-integration-corpus-opt-levels	@compiler	Platform-neutral rewrite transaction state machine: admission, prepare, cutover, rollback, cleanup and recovery.

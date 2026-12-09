@@ -13417,7 +13417,7 @@
                                       lower-state)
                                     lower-state
                                     pools
-                                    (& decls)
+                                    decls
                                     (& paths)
                                     (& entry-path)
                                     ""

@@ -10,6 +10,7 @@
 ;;
 (import compiler_abort as abort)
 (import stdlib.iterator)
+(import stdlib.string)
 (import compiler_owned_view as owned_view)
 (cfg (any compile-profile test) (import compiler_profile_counters as counters))
 (import stdlib.arena)
@@ -186,15 +187,15 @@
       (cast (+ ,id 1) : u32))))
 
 (define (intern-private-string-length [text : (& text str)]) : i64
-  (__tl_string_length text))
+  (string.string-length text))
 
 (define (intern-private-string-ref [text : (& text str)] [index : i64]) : char
-  (__tl_string_ref text index))
+  (string.string-ref text index))
 
 (define (intern-private-string-eq [left : (& left str)] [right : (& right str)]) : bool
   (let
-    [left-len : i64 (__tl_string_length left)]
-    [right-len : i64 (__tl_string_length right)]
+    [left-len : i64 (string.string-length left)]
+    [right-len : i64 (string.string-length right)]
     (if (!= left-len right-len)
       false
       (unsafe
@@ -2352,7 +2353,7 @@
     (unsafe
       (string-data s))
     0
-    (__tl_string_length s)))
+    (string.string-length s)))
 
 (define (intern-hash-slice [s : (& s str)] [start : i64] [len : i64]) : i64
   (intern-hash-words
@@ -2369,7 +2370,7 @@
       (unsafe
         (string-data s))
       0
-      (__tl_string_length s))
+      (string.string-length s))
     (let
       [_unused : i64 core.pool-count]
       (intern-hash s))))
@@ -2461,14 +2462,14 @@
     (in-arena
       (unsafe
         (arena.from-raw-handle arena-handle))
-      (intern-substring text 0 (__tl_string_length text)))))
+      (intern-substring text 0 (string.string-length text)))))
 
 (define (intern-string-slice-eq?
   [name : (& name str)]
   [text : (& text str)]
   [start : i64]
   [len : i64]) : bool
-  (if (= (__tl_string_length name) len)
+  (if (= (string.string-length name) len)
     (unsafe
       (let
         [np : (Ptr u8) (string-data name)]
@@ -3611,7 +3612,7 @@
   [id : i64]
   [name : (& name str)]) : unit
   (let
-    [n : i64 (__tl_string_length name)]
+    [n : i64 (string.string-length name)]
     [ptr : (Ptr u8)
       (unsafe
         (string-data name))]
@@ -5084,7 +5085,7 @@
   [name : (& str)]) : String
   (let
     [cached : String (intern-compat-state-composite-rendered-name state id)]
-    (if (> (__tl_string_length cached) 0)
+    (if (> (string.string-length cached) 0)
       cached
       (let
         [persistent : String (intern-compat-state-persistent-copy state name)]
@@ -5114,7 +5115,7 @@
 (define (intern-composite-rendered-name-record! [id : i64] [name : (& str)]) : String
   (let
     [cached : String (intern-composite-rendered-name id)]
-    (if (> (__tl_string_length cached) 0)
+    (if (> (string.string-length cached) 0)
       cached
       (let
         [persistent : String (intern-persistent-copy name)]

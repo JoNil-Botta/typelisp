@@ -8709,7 +8709,8 @@
     [_ false]))
 
 (define (compiler-lower-string-runtime-shape-ok? [src : String]) : bool
-  (match (lower-test-functions (lower.lower-compiler-source src))
+  (match (lower-test-functions
+    (lower-compiler-stdlib-source "stdlib/string.tl" (& src)))
     [(Some functions)
       (and
         (= (lower-test-functions-call-count functions "tl_substring") 0)

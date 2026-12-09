@@ -6710,6 +6710,21 @@
         (& load.compiler-load-active-session-state)
         (& (compiler-load-string-vec-one "stdlib")))]
     [rooted : i64 (load.compiler-load-provider-id-for-path "stdlib/vector.tl")]
+    [_reset-prelude : unit
+      (load.compiler-load-session-state-embedded-provenance-reset!
+        (& load.compiler-load-active-session-state))]
+    [_claim-prelude : unit
+      (load.compiler-load-note-embedded-equivalent-if-matching!
+        "runtime.tl"
+        "modified-root/stdlib/runtime.tl")]
+    [unrooted-prelude : i64
+      (load.compiler-load-provider-id-for-path "stdlib/runtime.tl")]
+    [_rooted-modified : unit
+      (load.compiler-load-session-state-note-configured-stdlib-roots!
+        (& load.compiler-load-active-session-state)
+        (& (compiler-load-string-vec-one "modified-root/stdlib")))]
+    [rooted-prelude : i64
+      (load.compiler-load-provider-id-for-path "stdlib/runtime.tl")]
     [windows-case-ok : bool
       (cfg
         windows
@@ -6733,6 +6748,8 @@
       (not (= disk-after-tli-stdlib (load.compiler-load-provider-stdlib)))
       (not (= unrooted-after-dummy (load.compiler-load-provider-stdlib)))
       (= rooted (load.compiler-load-provider-stdlib))
+      (!= unrooted-prelude (load.compiler-load-provider-stdlib))
+      (= rooted-prelude (load.compiler-load-provider-stdlib))
       windows-case-ok
       (=
         (load.compiler-load-provider-id-for-path "<generated test harness>")

@@ -698,10 +698,10 @@
     (ctfe-builtin-expr-binding-clause-list-inspector-id? name-id)))
 
 (defmacro (ctfe-private-string-length [text : Expr]) : i64
-  `(__tl_string_length ,text))
+  `(string.string-length ,text))
 
 (defmacro (ctfe-private-string-ref [text : Expr] [index : Expr]) : char
-  `(__tl_string_ref ,text ,index))
+  `(string.string-ref ,text ,index))
 
 ;; A compile-time value. Scalars; Expr / ExprList aggregates
 ;; for macro transformers; TypeInfo pseudo-values back the

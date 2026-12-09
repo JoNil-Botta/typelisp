@@ -652,7 +652,7 @@
   (let
     [cached : String
       (intern-structural-session-composite-rendered-name-unchecked handle raw)]
-    (if (> (__tl_string_length cached) 0)
+    (if (> (ci.intern-private-string-length cached) 0)
       cached
       (let
         [session-ptr : (Ptr ci.InternSourceNameSession)

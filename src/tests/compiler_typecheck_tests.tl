@@ -170,9 +170,10 @@
       (let
         [first : cdiag.CompilerDiagnostic
           (cdiag.compiler-diagnostic-list-first (deref diag))]
-        (string.starts-with?
+        (string.is-string-prefix-at
           (& (cdiag.compiler-diagnostic-message (& first)))
-          (& want-prefix)))]
+          (& want-prefix)
+          0))]
     [(Ok _) false]))
 
 (define (compiler-typecheck-error-ok? [src : String] [want : String]) : bool
@@ -394,20 +395,20 @@
     [_dedup-reset : unit (ast.ty-node-dedup-clear!)]
     [_reset-before : unit (tc_core.compiler-typecheck-reset-file-state!)]
     [result : tc_core.ResultCompilerTypecheck
-      (match (parser.parse-ast-source-diagnostic (& path) (& src))
+      (match (parser.parse-ast-source-diagnostic (string.copy (& path)) (& src))
         [(Ok program)
           (let
-            [decls : ast.AstDeclList
-              (match program
-                [(Program decls-box) (deref decls-box)])]
-            [count : i64 (ast.ast-decl-list-len (& decls))]
+            [count : i64
+              (match (& program)
+                [(Program decls-box) (ast.ast-decl-list-len decls-box)])]
             [path-id : i64 (ci.intern (string.copy (& path)))]
             [paths : ast.AstDeclPathList
               (ast.ast-decl-path-list-with-capacity count)]
             (for [_ (iterator.range 0 count)]
-              (ast.ast-decl-path-list-push-with-owner-id
+              (ast.ast-decl-path-list-push-with-owner-and-provenance-id
                 (&mut paths)
                 (string.copy (& path))
+                cbi.compiler-builtin-id-fix-empty
                 path-id))
             (tc_api.typecheck-compiler-program-with-paths program paths))]
         [(Err diag) (Err (cdiag.compiler-diagnostic-list-box-single diag))])]
@@ -13445,12 +13446,12 @@
       ctfe-to-int-rejected?)))
 
 (define (compiler-typecheck-self-test) : i64
-  (if (compiler-typecheck-private-intrinsic-admission-matrix-ok?)
-    unit
-    (io.panic "typecheck: private intrinsic admission matrix test failed"))
   (if (compiler-typecheck-lazy-table-storage-ok?)
     unit
     (io.panic "typecheck: lazy global table storage test failed"))
+  (if (compiler-typecheck-private-intrinsic-admission-matrix-ok?)
+    unit
+    (io.panic "typecheck: private intrinsic admission matrix test failed"))
   (if (compiler-typecheck-inlay-hint-state-isolation-ok?)
     unit
     (io.panic "typecheck: inlay hint state isolation test failed"))

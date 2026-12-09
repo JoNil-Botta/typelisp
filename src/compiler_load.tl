@@ -7765,6 +7765,11 @@
               stdlib-roots
               cfgs)]
           [(CompilerEmbeddedStdlibNoSource)
+            (cfg
+              test
+              (compiler-load-session-state-note-stdlib-root!
+                (& compiler-load-active-session-state)
+                "stdlib"))
             (compiler-load-file-with-paths-and-roots-cfg
               path
               seen
@@ -7861,6 +7866,11 @@
               cfgs
               pools)]
           [(CompilerEmbeddedStdlibNoSource)
+            (cfg
+              test
+              (compiler-load-session-state-note-stdlib-root!
+                (& load-state)
+                "stdlib"))
             (compiler-load-file-with-paths-and-roots-cfg-with-pools
               load-state
               path
@@ -17575,6 +17585,11 @@
               deps
               cfgs)]
           [(CompilerEmbeddedStdlibNoSource)
+            (cfg
+              test
+              (compiler-load-session-state-note-stdlib-root!
+                (& compiler-load-active-session-state)
+                "stdlib"))
             (compiler-load-package-file-with-paths-and-roots-cfg
               path
               seen
@@ -21217,7 +21232,10 @@
   (or
     (compiler-load-tli-stdlib-provider-path? path)
     (compiler-load-embedded-stdlib-provider-path? path)
-    (compiler-load-under-stdlib-root? (& (compiler-load-canonical-path path)))))
+    (compiler-load-under-stdlib-root?
+      (&
+        (compiler-load-canonical-path
+          (& (compiler-load-prelude-source-path path false)))))))
 
 ;: The provider of the source at physical PATH (#8733): stdlib, else the
 ;: interned canonical directory of the nearest `typelisp.pkg` at or above it
@@ -21239,7 +21257,9 @@
       (compiler-load-provider-stdlib)]
     [else
       (let
-        [source : String (compiler-load-canonical-path path)]
+        [source : String
+          (compiler-load-canonical-path
+            (& (compiler-load-prelude-source-path path false)))]
         (if (compiler-load-under-stdlib-root? (& source))
           (compiler-load-provider-stdlib)
           ;; The walk ends at the cwd's manifest once it passes the filesystem

@@ -1474,7 +1474,7 @@
   (let
     [index : i64 0]
     [found : i64 -1]
-    (while (and (< index (lsp_document_vec.len (& docs))) (< found 0))
+    (while (and (< index (lsp_document_vec.len docs)) (< found 0))
       (if (string.eq (& (array-ref docs.slots index).uri) uri)
         (set! found index)
         (+= index 1)))
@@ -1498,7 +1498,7 @@
   [lint-cache : lvf.LspLintCache])
   (:cold) : unit
   (let
-    [index : i64 (lsp-documents-find-index (& docs) uri)]
+    [index : i64 (lsp-documents-find-index docs uri)]
     (when (>= index 0) (set! (array-ref docs.slots index).lint lint-cache))))
 
 (define (lsp-document-install-semantic-index!
@@ -1546,7 +1546,7 @@
   [index : i64])
   (:cold) : unit
   (when
-    (and (>= index 0) (< index (lsp_document_vec.len (& docs))))
+    (and (>= index 0) (< index (lsp_document_vec.len docs)))
     (lsp-semantic-snapshot-release!
       (&mut (array-ref docs.slots index).semantic))))
 
@@ -1554,7 +1554,7 @@
   (:cold) : unit
   (let
     [index : i64 0]
-    (while (< index (lsp_document_vec.len (& docs)))
+    (while (< index (lsp_document_vec.len docs))
       (lsp-documents-release-index! docs index)
       (+= index 1))))
 
@@ -1563,7 +1563,7 @@
   [index : i64])
   (:cold) : unit
   (let
-    [last : i64 (- (lsp_document_vec.len (& docs)) 1)]
+    [last : i64 (- (lsp_document_vec.len docs) 1)]
     (for [i (iterator.range index last)]
       ;; Slot `i` was released; move slot `i + 1` down once before dropping tail.
       (set!
@@ -1987,7 +1987,7 @@
 (define (lsp-resolved-path-to-file-uri [path : (& path str)])
   (:cold) : String
   (let
-    [normalized : String (fs.path-normalize (& path))]
+    [normalized : String (fs.path-normalize path)]
     (lsp-path-to-file-uri
       (if (fs.path-absolute? (& normalized))
         normalized
@@ -2603,7 +2603,7 @@
       (let
         [diag : cdiag.CompilerDiagnostic
           (cdiag.compiler-diagnostic-list-get remaining index)]
-        [diag-uri : String (lsp-diagnostic-uri (& root-uri) fallback-path diag)]
+        [diag-uri : String (lsp-diagnostic-uri root-uri fallback-path diag)]
         (unless
           (or
             (string.eq diag-uri root-uri)
@@ -2633,7 +2633,7 @@
   (let
     [message : String (lsp-validation-error-message line col msg ctx)]
     (lsp-publish-diagnostics
-      (& uri)
+      uri
       (lsp-json-list-cons
         (lsp-diagnostic-from-byte-position-data
           text
@@ -2677,7 +2677,7 @@
         (& diagnostics)
         0
         lint-diags)]
-    (lsp-publish-diagnostics (& uri) uri-diags)
+    (lsp-publish-diagnostics uri uri-diags)
     (LspAnalyzeResult
       (lsp-publish-external-diagnostic-groups
         uri
@@ -2826,7 +2826,7 @@
         [analysis : LspAnalyzeResult
           (match checked
             [(Ok _ semantic-index)
-              (lsp-publish-diagnostics (& uri) lint-diags)
+              (lsp-publish-diagnostics uri lint-diags)
               (LspAnalyzeResult
                 (lsp-diagnostic-uris-empty)
                 LspCheckCacheOk
@@ -3254,10 +3254,9 @@
     [index : i64 0]
     [result : LspCodeActionDocument Missing]
     [done : bool false]
-    (while (and (not done) (< index (lsp_document_vec.len (& docs))))
+    (while (and (not done) (< index (lsp_document_vec.len docs)))
       (let
-        [view : (& docs (Slice lvf.LspDocument))
-          (lsp_document_vec.view (& docs))]
+        [view : (& docs (Slice lvf.LspDocument)) (lsp_document_vec.view docs)]
         [doc : (& docs lvf.LspDocument) (& (array-ref view index))]
         [candidate : String (fs.path-normalize (& doc.path))]
         (if (string.eq candidate wanted)
@@ -3369,10 +3368,10 @@
   [index : i64]
   [acc : json.JsonSeq])
   (:cold) : json.JsonSeq
-  (if (>= index (lsp_document_vec.len (& docs)))
+  (if (>= index (lsp_document_vec.len docs))
     acc
     (let
-      [view : (& docs (Slice lvf.LspDocument)) (lsp_document_vec.view (& docs))]
+      [view : (& docs (Slice lvf.LspDocument)) (lsp_document_vec.view docs)]
       [doc : (& docs lvf.LspDocument) (& (array-ref view index))]
       [path : String (fs.path-normalize (& doc.path))]
       [document-edits : json.JsonSeq
@@ -3708,7 +3707,7 @@
                     [(Found request-range)
                       (let
                         [view : (& docs (Slice lvf.LspDocument))
-                          (lsp_document_vec.view (& docs))]
+                          (lsp_document_vec.view docs)]
                         [doc : (& docs lvf.LspDocument)
                           (& (array-ref view document-index))]
                         [doc-path : String (string.copy (& doc.path))]
@@ -4826,8 +4825,7 @@
     (if (< doc-index 0)
       (lsp-write-response id JsonNull)
       (let
-        [view : (& docs (Slice lvf.LspDocument))
-          (lsp_document_vec.view (& docs))]
+        [view : (& docs (Slice lvf.LspDocument)) (lsp_document_vec.view docs)]
         [doc : (& docs lvf.LspDocument) (& (array-ref view doc-index))]
         [path : String (string.copy (& doc.path))]
         [text : String (string.copy (& doc.text))]
@@ -4846,7 +4844,7 @@
                 1
                 1))]
           [(Missing)
-            (match (lsp-document-semantic-symbol-query (& doc) off)
+            (match (lsp-document-semantic-symbol-query doc off)
               [(Found _ definition)
                 (lsp-write-response
                   id
@@ -7408,8 +7406,7 @@
     (if (< doc-index 0)
       (lsp-write-response id JsonNull)
       (let
-        [view : (& docs (Slice lvf.LspDocument))
-          (lsp_document_vec.view (& docs))]
+        [view : (& docs (Slice lvf.LspDocument)) (lsp_document_vec.view docs)]
         [doc : (& docs lvf.LspDocument) (& (array-ref view doc-index))]
         [text : String (string.copy (& doc.text))]
         [line0 : i64 (lsp-json-int-field-default position "line" 0)]
@@ -7432,7 +7429,7 @@
             ;; Builtins intentionally have no semantic identity. Keep curated
             ;; hover only for a current snapshot and a real, unquoted code
             ;; token; stale text never falls back to a lexical answer.
-            (match (lsp-document-semantic-snapshot-status (& doc))
+            (match (lsp-document-semantic-snapshot-status doc)
               [(Current _ _)
                 (let
                   [symbol : String (lsp-code-symbol-at-offset text off)]
@@ -7817,10 +7814,10 @@
   (:cold) : lvf.LspWorkspaceRoots
   (let
     [copy : lvf.LspWorkspaceRoots (lsp-workspace-roots-new)]
-    (for [index (iterator.range 0 (lsp-workspace-roots-len (& roots)))]
+    (for [index (iterator.range 0 (lsp-workspace-roots-len roots))]
       (lsp-workspace-roots-push!
         (&mut copy)
-        (lsp-workspace-root-copy (lsp-workspace-roots-get (& roots) index))))
+        (lsp-workspace-root-copy (lsp-workspace-roots-get roots index))))
     copy))
 
 (define (lsp-workspace-source-copy [source : lvf.LspWorkspaceSource])
@@ -7840,11 +7837,10 @@
   (:cold) : lvf.LspWorkspaceSources
   (let
     [copy : lvf.LspWorkspaceSources (lsp-workspace-sources-new)]
-    (for [index (iterator.range 0 (lsp-workspace-sources-len (& sources)))]
+    (for [index (iterator.range 0 (lsp-workspace-sources-len sources))]
       (lsp-workspace-sources-push!
         (&mut copy)
-        (lsp-workspace-source-copy
-          (lsp-workspace-sources-get (& sources) index))))
+        (lsp-workspace-source-copy (lsp-workspace-sources-get sources index))))
     copy))
 
 (define (lsp-workspace-index-copy [index : (& index lvf.LspWorkspaceIndex)])
@@ -8073,11 +8069,10 @@
   [path : String])
   (:cold) : unit
   (let
-    [doc-index : i64 (lsp-documents-find-path-index (& docs) path)]
+    [doc-index : i64 (lsp-documents-find-path-index docs path)]
     (if (>= doc-index 0)
       (let
-        [view : (& docs (Slice lvf.LspDocument))
-          (lsp_document_vec.view (& docs))]
+        [view : (& docs (Slice lvf.LspDocument)) (lsp_document_vec.view docs)]
         [doc : (& docs lvf.LspDocument) (& (array-ref view doc-index))]
         (lsp-workspace-index-add-text-source!
           index
@@ -8113,9 +8108,9 @@
   [index : (&mut index lvf.LspWorkspaceIndex)]
   [docs : (& docs lsp_document_vec.Vec)])
   (:cold) : unit
-  (for [doc-index (iterator.range 0 (lsp_document_vec.len (& docs)))]
+  (for [doc-index (iterator.range 0 (lsp_document_vec.len docs))]
     (let
-      [view : (& docs (Slice lvf.LspDocument)) (lsp_document_vec.view (& docs))]
+      [view : (& docs (Slice lvf.LspDocument)) (lsp_document_vec.view docs)]
       [doc : (& docs lvf.LspDocument) (& (array-ref view doc-index))]
       [path : String (string.copy (& doc.path))]
       [uri : String
@@ -8232,16 +8227,15 @@
       key
       (cat.str-cat
         key
-        (string.int->string (lsp_svec.len (& stdlib-roots)))
+        (string.int->string (lsp_svec.len stdlib-roots))
         "|stdlib|"))
-    (while (< index (lsp_svec.len (& stdlib-roots)))
+    (while (< index (lsp_svec.len stdlib-roots))
       (set!
         key
         (cat.str-cat
           key
           (lsp-workspace-semantic-key-field
-            (lsp-normalized-absolute-path
-              (lsp_svec.get (& stdlib-roots) index "")))
+            (lsp-normalized-absolute-path (lsp_svec.get stdlib-roots index "")))
           ""))
       (+= index 1))
     (set! index 0)
@@ -8289,10 +8283,9 @@
   (let
     [doc-index : i64 0]
     [mismatch : bool false]
-    (while (and (< doc-index (lsp_document_vec.len (& docs))) (not mismatch))
+    (while (and (< doc-index (lsp_document_vec.len docs)) (not mismatch))
       (let
-        [view : (& docs (Slice lvf.LspDocument))
-          (lsp_document_vec.view (& docs))]
+        [view : (& docs (Slice lvf.LspDocument)) (lsp_document_vec.view docs)]
         [doc : (& docs lvf.LspDocument) (& (array-ref view doc-index))]
         (when
           (and
@@ -9883,11 +9876,10 @@
     [normalized : String (lsp-normalized-absolute-path path)]
     [uri : String (lsp-path-to-file-uri normalized)]
     [existing : i64 (lsp-workspace-sources-find-uri (& index.sources) (& uri))]
-    [doc-index : i64 (lsp-documents-find-path-index (& docs) normalized)]
+    [doc-index : i64 (lsp-documents-find-path-index docs normalized)]
     (if (>= doc-index 0)
       (let
-        [view : (& docs (Slice lvf.LspDocument))
-          (lsp_document_vec.view (& docs))]
+        [view : (& docs (Slice lvf.LspDocument)) (lsp_document_vec.view docs)]
         [doc : (& docs lvf.LspDocument) (& (array-ref view doc-index))]
         [root : lvf.LspWorkspaceRootLookup
           (lsp-workspace-root-for-path (& index.roots) normalized false)]
@@ -9932,10 +9924,9 @@
   (:cold) : unit
   (let
     [doc-index : i64 0]
-    (while (< doc-index (lsp_document_vec.len (& docs)))
+    (while (< doc-index (lsp_document_vec.len docs))
       (let
-        [view : (& docs (Slice lvf.LspDocument))
-          (lsp_document_vec.view (& docs))]
+        [view : (& docs (Slice lvf.LspDocument)) (lsp_document_vec.view docs)]
         [doc : (& docs lvf.LspDocument) (& (array-ref view doc-index))]
         (when
           (> (string.string-length (& doc.path)) 0)
@@ -11774,7 +11765,7 @@
         -1
         (let
           [i : i64 0]
-          [n : i64 (lsp_decl_vec.len (& decls))]
+          [n : i64 (lsp_decl_vec.len decls)]
           [found : i64 -1]
           (while (and (< i n) (= found -1))
             (let
@@ -11876,7 +11867,7 @@
   [offset : i64])
   (:cold) : i64
   (let
-    [n : i64 (lsp_decl_vec.len (& decls))]
+    [n : i64 (lsp_decl_vec.len decls)]
     [best : i64 -1]
     [best-distance : i64 (+ (string.string-length text) 1)]
     (for [i (iterator.range 0 n)]
@@ -12014,7 +12005,7 @@
   [idx : i64]
   [needle : String])
   (:cold) : json.JsonSeq
-  (if (>= idx (lsp_decl_vec.len (& decls)))
+  (if (>= idx (lsp_decl_vec.len decls))
     (json.list-empty)
     (let
       [entry (lvf.lsp-decl-vec-ref decls idx)]
@@ -15216,8 +15207,8 @@
   (let
     [i : i64 0]
     [seen : bool false]
-    (while (and (< i (lsp_svec.len (& ids))) (not seen))
-      (when (string.eq (lsp_svec.get (& ids) i "") case-id) (set! seen true))
+    (while (and (< i (lsp_svec.len ids)) (not seen))
+      (when (string.eq (lsp_svec.get ids i "") case-id) (set! seen true))
       (+= i 1))
     seen))
 
@@ -16473,8 +16464,8 @@
   [destination : (& str)])
   (:cold) : LspEditResult
   (let
-    [found-idx : i64 (lsp-decl-list-find-name (& decls) name)]
-    [dest-idx : i64 (lsp-decl-list-find-name (& decls) destination)]
+    [found-idx : i64 (lsp-decl-list-find-name decls name)]
+    [dest-idx : i64 (lsp-decl-list-find-name decls destination)]
     (cond
       [(= found-idx -1) (Err "Declaration not found")]
       [(= dest-idx -1) (Err "Destination declaration not found")]
@@ -16492,8 +16483,8 @@
   [direction : String])
   (:cold) : LspEditResult
   (let
-    [found-idx : i64 (lsp-decl-list-find-name (& decls) name)]
-    [n : i64 (lsp_decl_vec.len (& decls))]
+    [found-idx : i64 (lsp-decl-list-find-name decls name)]
+    [n : i64 (lsp_decl_vec.len decls)]
     [target-idx : i64
       (if (string.eq direction "up")
         (- found-idx 1)

@@ -11373,7 +11373,12 @@ together already cover, from the checked typecheck's enum facts),
 with an evaluation-preserving machine-applicable replacement unless the
 replaced text holds a comment), and `identical-if-branches` (an `if` whose
 branches are structurally identical; no edit, because the condition is still
-evaluated). Each is suppressible with `;; lint-allow: <rule-id>` or a project
+evaluated), and `redundant-reborrow` (a call argument `(& r)` or `(&mut r)`
+where `r` is already a reference of the needed kind and the call, of a
+declared function or a function value, reborrows a bare `r`; from the checked
+typecheck, outside top-level forms that hold a `cfg` form, when every check
+of the call agrees, with a machine-applicable
+edit that passes `r`). Each is suppressible with `;; lint-allow: <rule-id>` or a project
 `(lint (rule <rule-id> allow))`. `lint --baseline <file>` grandfathers
 recorded findings by a portable identity; the repository's own gate keeps its
 remaining debt in `scripts/typelisp-source-lint-baseline.jsonl`.

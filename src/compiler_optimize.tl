@@ -48039,7 +48039,7 @@
         [(Return maybe-val)
           (match maybe-val
             [(No) (hash.i64 20)]
-            [(Some v) (hash.combine 21 (opt-bm-nonvar-hash (& v)))])]
+            [(Some v) (hash.combine 21 (opt-bm-nonvar-hash v))])]
         [(TailCallIndirect _ _ _) (hash.i64 23)]
         [(Switch _ base _ _) (hash.combine 24 (hash.i64 base))]
         [(TotalEnumSwitch _ base _ _ _) (hash.combine 25 (hash.i64 base))]

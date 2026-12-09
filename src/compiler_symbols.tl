@@ -201,9 +201,6 @@
     (unsafe
       (ptr-read (int->ptr address : (Ptr CompilerRegistries))))))
 
-(defmacro (compiler-registries-reference-shared-view [registries : Expr]) : Expr
-  `(owned_view.compiler-owned-reference-shared-view ,registries))
-
 (defenum ResultCompilerRegistries
   (:must-use)
   (Ok CompilerRegistries)
@@ -795,7 +792,7 @@
         (compiler-symbol-name-id-key name-id))]))
 
 (defmacro (compiler-symbols-type-map-stamp [symbols : Expr]) : Expr
-  `(match (compiler-symbols-reference-shared-view ,symbols)
+  `(match ,symbols
     [(CompilerSymbols _ types _ _ _ _)
       (CompilerSymbolsMapStamp
         (cast
@@ -805,7 +802,7 @@
         types.len)]))
 
 (defmacro (compiler-symbols-value-map-stamp [symbols : Expr]) : Expr
-  `(match (compiler-symbols-reference-shared-view ,symbols)
+  `(match ,symbols
     [(CompilerSymbols values _ _ _ _ _)
       (CompilerSymbolsMapStamp
         (cast
@@ -1638,7 +1635,7 @@
 
 (define (compiler-symbols-generated-meta-suffix
   [meta : (& ast.AstGeneratedDeclMeta)]) : String
-  (match (owned_view.compiler-owned-reference-shared-view meta)
+  (match meta
     [(Some generator item _ key)
       (if (> (string.string-length key) 0)
         (str_cat.str-cat " (generated identity: " key ")")
@@ -2154,20 +2151,6 @@
     (__tl_dyn-array i64)
     (__tl_dyn-array i64)))
 
-(defstruct ModuleDeclIndexRef
-  (:lifetimes index)
-  (value (& index ModuleDeclIndex)))
-
-(define (compiler-module-decl-index-shared-view
-  [index : (& index ModuleDeclIndex)]) : ModuleDeclIndex
-  (let
-    [cell : (ModuleDeclIndexRef index) (ModuleDeclIndexRef index)]
-    [address : u64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of cell) : (Ptr u64))))]
-    (unsafe
-      (ptr-read (int->ptr address : (Ptr ModuleDeclIndex))))))
-
 ;; Linear probe for `module-id` in the first `num-modules` slots of `mod-ids`;
 ;; returns its slot or -1. Extracted from the index builder so that hot loop
 ;; keeps fewer values live at once.
@@ -2254,7 +2237,7 @@
 (define (compiler-module-decl-index-head
   [index : (& index ModuleDeclIndex)]
   [module-id : i64]) : i64
-  (match (compiler-module-decl-index-shared-view index)
+  (match index
     [(ModuleDeclIndex mod-ids mod-head num-modules _ _ _)
       (let
         [module-count : i64 num-modules]
@@ -2867,7 +2850,7 @@
   [index : i64]
   [module-id : i64]
   [provenance-id : i64]) : CompilerSymbols
-  (match (compiler-symbols-shared-view symbols)
+  (match symbols
     [(CompilerSymbols values types macros decls owner-module-ids decl-count)
       (let
         [indexed : ast.AstDecl
@@ -3798,14 +3781,14 @@
                     (Spec _ _ (Some target-module) (Some alias) _))
                   (if (= alias cbi.compiler-builtin-id-fix-empty)
                     (compiler-registries-add-module-aliases-indexed
-                      (compiler-registries-shared-view cur-registries)
+                      cur-registries
                       all-decls
                       (& decl-index)
                       target-module
                       (compiler-symbols-import-alias-key-id cur-module-id alias)
                       handle-index-offset)
-                    (compiler-registries-shared-view cur-registries))]
-                [_ (compiler-registries-shared-view cur-registries)])]
+                    cur-registries)]
+                [_ cur-registries])]
             (set! cur-registries next-registries)
             (match decl-for-module
               [(Module next-module) (set! cur-module-id next-module)]
@@ -4097,9 +4080,7 @@
 (define (build-compiler-registries [program : (& program ast.AstProgram)]) : ResultCompilerRegistries
   (let
     [symbols (try (build-compiler-symbols program))]
-    (build-compiler-registries-with-symbols
-      (& (compiler-symbols-program-shared-view program))
-      (& symbols))))
+    (build-compiler-registries-with-symbols program (& symbols))))
 
 (define (compiler-symbols-decl-at-index
   [symbols : (& symbols CompilerSymbols)]

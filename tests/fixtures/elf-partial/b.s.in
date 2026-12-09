@@ -1,0 +1,28 @@
+# Partial-link fixture B: misaligned merge into fixture A's sections, a
+# colliding local name, the same COMDAT group, and a larger common.
+	.file	"b.s"
+	.text
+	.byte	0x90
+	.p2align 3
+	.globl	shared_fn
+	.type	shared_fn, @function
+shared_fn:
+	leaq	local(%rip), %rax
+	jmp	inline_fn
+local:
+	ret
+	.data
+	.byte	1
+	.p2align 4
+	.globl	table_b
+table_b:
+	.quad	local
+	.quad	table_a
+	.section .text.inline,"axG",@progbits,inline_fn,comdat
+	.weak	inline_fn
+	.type	inline_fn, @function
+inline_fn:
+	movl	$1, %eax
+	ret
+	.comm	common_buf,32,16
+	.section .note.GNU-stack,"",@progbits

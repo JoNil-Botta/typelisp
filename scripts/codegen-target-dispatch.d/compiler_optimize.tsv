@@ -1,3 +1,0 @@
-# Codegen target-dispatch boundary inventory (#5347); see scripts/check-codegen-target-dispatch.sh.
-# file	scope	boundary	category	token-regex	count	rationale
-src/compiler_optimize.tl	opt-licm-int-register-pool	policy	abi	[(]Linux[)]	2	Named policy: LICM prices register pressure against the fixed System V pools on both targets, keeping optimizer output target-identical for IR parity; a neutral compiler_abi cost fact would remove this row (#8546).

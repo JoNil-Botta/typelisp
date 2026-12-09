@@ -2455,3 +2455,270 @@
         [(ir.CompilerIrBinOp.ShlOther) true]
         [_ false])
       "non-integer Shl decodes to ShlOther")))
+
+(define (tli-test-run-startup-init-uncatalogued-case
+  [wire : (& (__tl_dyn-array u8))]
+  [cfg-digest : (& (Array u8 32))]) : unit
+  (let
+    [cat : hydrate.TliCatalog
+      (match (hydrate.tli-catalog-open-lazy wire "build" "target" cfg-digest)
+        [(Ok c) c]
+        [(Err f) (io.panic f.message)])]
+    [root-arena : i64 (arena.tl_arena_make)]
+    [multi : hydrate.TliMultiCatalog (hydrate.tli-multi-catalog-new root-arena)]
+    [facts : hydrate.TliHydratedFacts (hydrate.tli-hydrated-facts-new 0)]
+    (set! facts.owner-arena root-arena)
+    (match (hydrate.tli-multi-catalog-attach-bundle!
+      (&mut multi)
+      root-arena
+      true
+      "stdlib"
+      "0.0.0"
+      "/stdlib"
+      "/stdlib/libstdlib.a"
+      (tlci.tlci-spmd-callables-empty)
+      cat.directory
+      cfg-digest
+      (sym_i64_env.sym-i64-empty))
+      [(Ok _) unit]
+      [(Err m) (io.panic m)])
+    (let
+      [gid-api : i64
+        (hydrate.tli-multi-catalog-find-module (& multi) "test.api")]
+      [gids : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+      [pools : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-new-with-capacities 4 4)]
+      (set! (array-ref gids 0) gid-api)
+      (match (hydrate.tli-multi-project-gids-closure!
+        (&mut multi)
+        (&mut facts)
+        (& gids)
+        (sym_i64_env.sym-i64-empty)
+        pools)
+        [(Ok _ _ _ _) unit]
+        [(Err f) (io.panic f.message)])
+      (let
+        [caller-sym : i64 (intern.intern "c234_user_main")]
+        [api-sym : i64 (intern.intern "test.api/make-adapter")]
+        [api-arch-sid : i64
+          (array-ref (array-ref facts.archive-symbols.slots 1) 0)]
+        [lambda-sym : i64 (intern.intern "__tl_lambda_test_api_0")]
+        [api-sid : i64 (ir.compiler-ir-symbol-id api-sym)]
+        [lambda-sid : i64 (ir.compiler-ir-symbol-id lambda-sym)]
+        [pre-fns : ir.CompilerIrFunctionSeq
+          (ir.compiler-ir-function-seq-prepend
+            (& (tli-compact-test-call-fn caller-sym api-sym))
+            (&
+              (ir.compiler-ir-function-seq-prepend
+                (& (tli-compact-test-call-fn api-sym lambda-sym))
+                (& (ir.compiler-ir-function-seq-empty)))))]
+        [post-fns : ir.CompilerIrFunctionSeq
+          (ir.compiler-ir-function-seq-prepend
+            (& (tli-compact-test-call-fn caller-sym lambda-sym))
+            (& (ir.compiler-ir-function-seq-empty)))]
+        [empty-fns : ir.CompilerIrFunctionSeq
+          (ir.compiler-ir-function-seq-empty)]
+        [globals : ir.CompilerIrGlobalSeq (ir.compiler-ir-global-seq-empty)]
+        [ex-builder : ir.CompilerIrExternBuilder
+          (ir.compiler-ir-extern-builder-with-capacity 2)]
+        [ext-link-map : i64_map.Map (i64_map.with-capacity 4)]
+        [defined-gls : i64_map.Map (i64_map.with-capacity 1)]
+        (ir.compiler-ir-extern-builder-push!
+          (&mut ex-builder)
+          (ir.CompilerIrExtern.Extern
+            api-sym
+            api-sym
+            "test.api/make-adapter"
+            (ast.AstType.I64)
+            (ast.AstExternAbi.TypeLisp)
+            api-arch-sid
+            (ast.ast-extern-link-input-list-new)
+            false
+            (ir.CompilerIrReturnStorage.None)
+            true
+            (ir.CompilerIrGlobalStorage.Word)
+            false))
+        (ir.compiler-ir-extern-builder-push!
+          (&mut ex-builder)
+          (ir.CompilerIrExtern.Extern
+            lambda-sym
+            lambda-sym
+            "__tl_lambda_test_api_0"
+            (ast.AstType.I64)
+            (ast.AstExternAbi.TypeLisp)
+            lambda-sid
+            (ast.ast-extern-link-input-list-new)
+            false
+            (ir.CompilerIrReturnStorage.None)
+            false
+            (ir.CompilerIrGlobalStorage.Word)
+            false))
+        (i64_map.insert-ref! (&mut ext-link-map) api-sid api-arch-sid)
+        (i64_map.insert-ref! (&mut ext-link-map) lambda-sid lambda-sid)
+        (let
+          [externs : ir.CompilerIrExternSeq
+            (ir.compiler-ir-extern-builder-snapshot-seq (& ex-builder))]
+          [plan : compact.TliStartupInitPlan
+            (compact.tli-build-startup-init-plan
+              (& multi)
+              (& facts)
+              (& pre-fns)
+              (& globals)
+              (& externs)
+              (& ext-link-map)
+              (& defined-gls))]
+          [post-prog : ir.CompilerIrProgram
+            (ir.CompilerIrProgram.Program
+              (ir.compiler-ir-global-seq-empty)
+              post-fns
+              externs
+              (ir.CompilerIrReturnStorageAuthority.None))]
+          [empty-prog : ir.CompilerIrProgram
+            (ir.CompilerIrProgram.Program
+              (ir.compiler-ir-global-seq-empty)
+              empty-fns
+              (ir.compiler-ir-extern-seq-empty)
+              (ir.CompilerIrReturnStorageAuthority.None))]
+          [kept : (__tl_dyn-array String)
+            (compact.tli-filter-startup-init-symbols (& plan) (& post-prog))]
+          [pruned : (__tl_dyn-array String)
+            (compact.tli-filter-startup-init-symbols (& plan) (& empty-prog))]
+          (test.assert-i64-eq
+            (array-length kept)
+            1
+            "uncatalogued extern retains transitive module init after caller is inlined")
+          (test.assert-string-eq
+            (& (array-ref kept 0))
+            "_tl___tl_mod_init_test_dep"
+            "retained init belongs to imported module")
+          (test.assert-i64-eq
+            (array-length pruned)
+            0
+            "unused module init is still pruned when no extern survives"))))
+    (hydrate.tli-multi-catalog-release! (& multi))))
+
+;; When an inlined compact-IR stdlib function disappears from the post-opt IR
+;; while leaving behind an uncatalogued TypeLisp extern (such as a lifted
+;; lambda), the startup-init plan must still keep the owning module's
+;; transitive startup initializers.
+(test
+  tli-startup-init-plan-preserves-uncatalogued-extern-after-inlining
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [zero : (Array u8 32) (make-array u8 32)]
+    [cfg-digest : (Array u8 32) (make-array u8 32)]
+    [dep-inits : (__tl_dyn-array String) (__tl_make-array String 1)]
+    [api-imports : (__tl_dyn-array tli.TliImport)
+      (__tl_make-array tli.TliImport 1)]
+    [api-fns : (__tl_dyn-array tli.TliFnDecl) (__tl_make-array tli.TliFnDecl 1)]
+    [mods : (__tl_dyn-array tli.TliModuleRecord)
+      (__tl_make-array tli.TliModuleRecord 2)]
+    [ext-refs : (__tl_dyn-array tli.TliCompactExternRef)
+      (__tl_make-array tli.TliCompactExternRef 1)]
+    [bodies : (__tl_dyn-array tli.TliCompactBodyEntry)
+      (__tl_make-array tli.TliCompactBodyEntry 1)]
+    (set! (array-ref dep-inits 0) "__tl_mod_init_test_dep")
+    (set! (array-ref api-imports 0) (tli.TliImport "test.dep" 0 "" "" zero))
+    (set!
+      (array-ref api-fns 0)
+      (tli.TliFnDecl
+        "make-adapter"
+        "test.api"
+        "test.api/make-adapter"
+        0
+        0
+        ""
+        false
+        0
+        (__tl_make-array tli.TliExternLinkInput 0)
+        (__tl_make-array tli.TliParam 0)
+        (tli.TliType.I64)
+        (tli.TliFnSummary
+          tli.tli-fn-has-inline-ir
+          0
+          (__tl_make-array i64 0)
+          -1
+          -1
+          -1
+          (cast 0 : u8)
+          0
+          0
+          0
+          zero)))
+    (set!
+      (array-ref mods 0)
+      (tli.TliModuleRecord
+        "test.dep"
+        "test/dep.tl"
+        zero
+        cfg-digest
+        0
+        (__tl_make-array tli.TliImport 0)
+        dep-inits
+        (__tl_make-array tli.TliTypeDecl 0)
+        (__tl_make-array tli.TliFnDecl 0)
+        (__tl_make-array tli.TliValueDecl 0)
+        (__tl_make-array tli.TliMacroHandle 0)
+        (__tl_make-array tli.TliDispatchDecl 0)
+        (__tl_make-array tli.TliType 0)
+        (__tl_make-array (__tl_dyn-array i64) 0)
+        (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (tli.tli-template-payload-empty)))
+    (set!
+      (array-ref mods 1)
+      (tli.TliModuleRecord
+        "test.api"
+        "test/api.tl"
+        zero
+        cfg-digest
+        0
+        api-imports
+        (__tl_make-array String 0)
+        (__tl_make-array tli.TliTypeDecl 0)
+        api-fns
+        (__tl_make-array tli.TliValueDecl 0)
+        (__tl_make-array tli.TliMacroHandle 0)
+        (__tl_make-array tli.TliDispatchDecl 0)
+        (__tl_make-array tli.TliType 0)
+        (__tl_make-array (__tl_dyn-array i64) 0)
+        (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (tli.tli-template-payload-empty)))
+    (set!
+      (array-ref ext-refs 0)
+      (tli.TliCompactExternRef
+        "__tl_lambda_test_api_0"
+        0
+        "__tl_lambda_test_api_0"
+        (tli.TliType.I64)
+        (tli.TliCompactReturnStorage.None)
+        false))
+    (set!
+      (array-ref bodies 0)
+      (tli.TliCompactBodyEntry
+        "test.api"
+        "make-adapter"
+        "test.api/make-adapter"
+        (tli.TliCompactBody
+          tli.tli-compact-body-has-ir
+          (tli.TliCompactIrBody
+            0
+            0
+            (__tl_make-array tli.TliCompactParam 0)
+            (tli.TliType.I64)
+            0
+            (__tl_make-array tli.TliCompactBlock 0)
+            (tli.TliCompactReturnStorage.None)
+            ext-refs)
+          (tli.TliSpmdExpr.Literal (tli.TliSpmdLiteral.Unit)))))
+    (let
+      [bundle : tli.TliBundle
+        (tli.TliBundle
+          (bit-or tli.tli-is-stdlib-bundle tli.tli-has-compact-ir)
+          "build"
+          "target"
+          mods
+          (__tl_make-array tli.TliCompactGlobal 0)
+          bodies)]
+      [_pin : bool (extract.tli-extract-pin-imports! (&mut bundle))]
+      [wire : (__tl_dyn-array u8) (codec.tli-encode-bundle (& bundle))]
+      (tli-test-run-startup-init-uncatalogued-case (& wire) (& cfg-digest)))))

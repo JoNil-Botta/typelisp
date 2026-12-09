@@ -4,9 +4,9 @@ macro_with_let_hygienic_ok|run-exit|tests/safety/macro_with_let_hygienic_ok.tl|4
 macro_with_let_hygienic_ok_windows|check-ok-windows|tests/safety/macro_with_let_hygienic_ok.tl|-|-
 macro_with_let_caller_same_name_ok|run-exit|tests/safety/macro_with_let_caller_same_name_ok.tl|42|-
 macro_with_let_caller_same_name_ok_windows|check-ok-windows|tests/safety/macro_with_let_caller_same_name_ok.tl|-|-
-macro_with_let_hygienic_owner_reject|check-fail|tests/safety/macro_with_let_hygienic_owner_reject.tl|tests/safety/macro_with_let_hygienic_owner_reject.tl:8:4|error[E0211]: typecheck: ordinary let cannot own cleanup-required resource; use with
+macro_with_let_hygienic_owner_reject|check-fail|tests/safety/macro_with_let_hygienic_owner_reject.tl|tests/safety/macro_with_let_hygienic_owner_reject.tl:10:5|error[E0211]: typecheck: ordinary let cannot own cleanup-required resource; use with
 macro_with_let_hygienic_owner_reject_windows|check-fail-windows|tests/safety/macro_with_let_hygienic_owner_reject.tl|-|error[E0211]: typecheck: ordinary let cannot own cleanup-required resource; use with
 macro_with_let_caller_binder_reject|check-fail|tests/safety/macro_with_let_caller_binder_reject.tl|tests/safety/macro_with_let_caller_binder_reject.tl:20:5|error[E0211]: typecheck: ordinary let cannot own cleanup-required resource; use with
 macro_with_let_caller_binder_reject_windows|check-fail-windows|tests/safety/macro_with_let_caller_binder_reject.tl|-|error[E0211]: typecheck: ordinary let cannot own cleanup-required resource; use with
-with_let_owner_reject|check-fail|tests/safety/with_let_owner_reject.tl|tests/safety/with_let_owner_reject.tl:8:3|error[E0211]: typecheck: ordinary let cannot own cleanup-required resource; use with
+with_let_owner_reject|check-fail|tests/safety/with_let_owner_reject.tl|tests/safety/with_let_owner_reject.tl:10:5|error[E0211]: typecheck: ordinary let cannot own cleanup-required resource; use with
 with_let_owner_reject_windows|check-fail-windows|tests/safety/with_let_owner_reject.tl|-|error[E0211]: typecheck: ordinary let cannot own cleanup-required resource; use with

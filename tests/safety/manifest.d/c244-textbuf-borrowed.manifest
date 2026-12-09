@@ -1,0 +1,5 @@
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+# The borrowed chunk list is opaque outside stdlib/text_buf_borrowed: callers
+# cannot destructure it to pull out a borrowed tail; `to-owned` copies (#10986).
+c244_text_buf_borrowed_tail_extract_reject|check-fail|tests/safety/c244_text_buf_borrowed_tail_extract_reject.tl|tests/safety/c244_text_buf_borrowed_tail_extract_reject.tl:11:8|cannot match the opaque type stdlib.text_buf_borrowed/TextBufBorrowedChunkList outside its module family
+c244_text_buf_borrowed_to_owned_ok|run-exit|tests/safety/c244_text_buf_borrowed_to_owned_ok.tl|42|-

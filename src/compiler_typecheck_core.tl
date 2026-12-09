@@ -54240,8 +54240,8 @@
   [text : String]
   [expected : ast.AstType]) : ResultTcType
   (let
-    [resolved : ast.AstType
-      (tc-type-without-regions (tc-resolve-type-ref ctx (& expected)))]
+    [resolved-expected : ast.AstType (tc-resolve-type-ref ctx (& expected))]
+    [resolved : ast.AstType (tc-type-without-regions-ref (& resolved-expected))]
     (if (tc-integer-type-ref? (& resolved))
       (if (let
         [text : String (string.copy (& text))]
@@ -54334,7 +54334,7 @@
             [(U32) (and (>= value 0) (<= value 4294967295))]
             [(U64) (>= value 0)]
             [_ false])))
-        (Ok resolved)
+        (Ok resolved-expected)
         (Err (tc-integer-literal-range-message ctx value text expected)))
       (Ok (I32)))))
 
@@ -58842,7 +58842,7 @@
         (tc-integer-literal-expr-with-expected
           ctx
           left
-          (tc-global-shared-view right-ty)))]
+          (tc-type-without-regions-ref (& right-ty))))]
     [result-ty
       (try
         (tc-binop-type
@@ -62608,6 +62608,60 @@
             inner
             span
             message)])]
+    [(and
+        (not (tc-encoded-error? message))
+        (cdiag.compiler-diagnostic-typecheck-tagged? (& message))
+        (match (& inner)
+          [(Call _ _)
+            (let
+              [code : String
+                (cdiag.compiler-diagnostic-typecheck-tag-code (& message))]
+              (or
+                (string.eq (& code) "E0217")
+                (and
+                  (string.eq (& code) "E0221")
+                  (tc-message-text-prefix?
+                    (& message)
+                    "typecheck: cannot construct "))
+                (and
+                  (string.eq (& code) "E0211")
+                  (tc-message-text-is?
+                    (& message)
+                    "typecheck: cannot store cleanup-required resource in ordinary aggregate"))))]
+          [(Let _)
+            (and
+              (string.eq
+                (cdiag.compiler-diagnostic-typecheck-tag-code (& message))
+                "E0211")
+              (tc-message-text-is?
+                (& message)
+                "typecheck: ordinary let cannot own cleanup-required resource; use with"))]
+          [(or (Tuple _) (Array _) (DynArray _) (Box _) (BoxSet _ _)
+               (StructSet _ _ _) (ArraySet _ _ _) (ArrayPush _ _))
+            (and
+              (string.eq
+                (cdiag.compiler-diagnostic-typecheck-tag-code (& message))
+                "E0211")
+              (tc-message-text-is?
+                (& message)
+                "typecheck: cannot store cleanup-required resource in ordinary aggregate"))]
+          [(Replace _ _)
+            (and
+              (string.eq
+                (cdiag.compiler-diagnostic-typecheck-tag-code (& message))
+                "E0211")
+              (or
+                (tc-message-text-is?
+                  (& message)
+                  "typecheck: cannot store cleanup-required resource in ordinary aggregate")
+                (tc-message-text-is?
+                  (& message)
+                  "typecheck: replace! cannot replace an active cleanup owner")
+                (tc-message-text-is?
+                  (& message)
+                  "typecheck: replace! does not support cleanup-owning places")))]
+          [_ false]))
+      (Err (tc-located-error span message))]
     [else
       (match (& inner)
         [(Set _ _)
@@ -72175,9 +72229,11 @@
             (tc-global-shared-view place))
             [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]
             [(ResultTcType.Ok place-ty)
-              (if (tc-cleanup-owning-aggregate-type?
-                ctx
-                (tc-global-shared-view place-ty))
+              (if (and
+                (tc-cleanup-owning-aggregate-type?
+                  ctx
+                  (tc-global-shared-view place-ty))
+                (not (tc-replace-owned-field-place? ctx env (& place))))
                 (TcSelectedResult.Err
                   (tc-kind-message
                     (cdiag.CompilerTypecheckKind.ResourceOwnership)
@@ -92894,6 +92950,126 @@
         [_ (tc-array-set-receiver ctx (ast.ty-node-get referent-ty))])]
     [_ (Err "typecheck: set! array element requires array type")]))
 
+;; Whether `field` on struct `ty` is declared `(:owned)` (as opposed to plain
+;; or carrying its own `(:cleanup fn)` hook).
+(define (tc-struct-field-is-owned?
+  [ctx : TcContext]
+  [ty : (& ty ast.AstType)]
+  [field : i64]) : bool
+  (match (tc-type-strip-region (tc-resolve-type-ref ctx ty))
+    [(or (Struct struct-name) (StructArgs struct-name _))
+      (match (tc-struct-decl-id ctx struct-name)
+        [(Ok decl)
+          (match decl
+            [(TcStructDecl _ _ fields)
+              (let
+                [field-text : String
+                  (tc-hygiene-name-text-id-for-session
+                    (tc-context-structural-session ctx)
+                    field)]
+                [index : i64 0]
+                [found : bool false]
+                (while (and
+                  (not found)
+                  (< index (ast.ast-field-def-list-len (& fields))))
+                  (match (ast.ast-field-def-list-get
+                    (& fields)
+                    index
+                    (ast.ast-field-def-fallback))
+                    [(ast.AstFieldDef.Def field-name _ field-cleanup _)
+                      (let
+                        [name-id : i64 (ci.intern-syntax-id-value field-name)]
+                        (when
+                          (or
+                            (= name-id field)
+                            (string.eq (ci.intern-str name-id) (& field-text)))
+                          (set!
+                            found
+                            (match field-cleanup
+                              [(ast.AstFieldCleanup.Owned) true]
+                              [_ false]))
+                          (set! index (ast.ast-field-def-list-len (& fields)))))])
+                  (set! index (+ index 1)))
+                found)])]
+        [(Err _) false])]
+    [_ false]))
+
+;; Whether `place` is a non-empty chain of `(:owned)` struct fields rooted at an
+;; owned local struct binding (not through a reference, array, tuple, or a field
+;; with its own `(:cleanup fn)` hook). Such a place may be replaced in place
+;; with `replace!` just as `close + set!` may replace it, because the returned
+;; old value carries its own cleanup obligation.
+(define (tc-replace-owned-field-place?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [place : (& place ast.AstExpr)]) : bool
+  (match (ast.ast-expr-unspan-with-segment-bases
+    (tc-context-expr-segment-bases ctx)
+    place)
+    [(ast.AstExpr.Var raw-name)
+      (let
+        [name : i64 (macro-expression-probe-name-id ctx env raw-name)]
+        [root : i64 (tc-dotted-place-root-source-id ctx env name)]
+        (if (>= root 0)
+          (match (tc-dotted-place-expr-id
+            (tc-context-structural-session ctx)
+            name
+            root)
+            [(Ok virtual-id)
+              (tc-replace-owned-field-place?
+                ctx
+                env
+                (&
+                  (ast.ast-expr-segment-bases-get
+                    (tc-context-expr-bases ctx)
+                    virtual-id)))]
+            [(Err _) false])
+          false))]
+    [(ast.AstExpr.StructGet receiver-box field)
+      (let
+        [receiver : ast.AstExpr
+          (ast.ast-expr-segment-bases-get
+            (tc-context-expr-bases ctx)
+            receiver-box)]
+        (match (ast.ast-expr-unspan-with-segment-bases
+          (tc-context-expr-segment-bases ctx)
+          (& receiver))
+          [(ast.AstExpr.Var raw-root)
+            (let
+              [root-name : i64
+                (macro-expression-probe-name-id ctx env raw-root)]
+              [dotted-root : i64
+                (tc-dotted-place-root-source-id ctx env root-name)]
+              (if (>= dotted-root 0)
+                (and
+                  (tc-replace-owned-field-place? ctx env (& receiver))
+                  (match (tc-place-value-type-with-access
+                    ctx
+                    env
+                    true
+                    false
+                    receiver)
+                    [(ResultTcType.Ok receiver-ty)
+                      (tc-struct-field-is-owned? ctx (& receiver-ty) field)]
+                    [(ResultTcType.Err _) false]))
+                (match (tc-lookup-visible-id ctx env root-name)
+                  [(ResultTcType.Ok root-ty)
+                    (tc-struct-field-is-owned? ctx (& root-ty) field)]
+                  [(ResultTcType.Err _) false])))]
+          [_
+            (and
+              (tc-replace-owned-field-place? ctx env (& receiver))
+              (match (tc-place-value-type-with-access
+                ctx
+                env
+                true
+                false
+                receiver)
+                [(ResultTcType.Ok receiver-ty)
+                  (tc-struct-field-is-owned? ctx (& receiver-ty) field)]
+                [(ResultTcType.Err _) false]))]))]
+    [_ false]))
+
 ;; Replacing writes the selected place directly, so a projected place must not
 ;; bypass the cleanup contract of the resource that owns its root.
 ;; Keep this place-specific: the general result-flow cleanup check intentionally
@@ -92902,6 +93078,7 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [place : ast.AstExpr]) : bool
+  (when (tc-replace-owned-field-place? ctx env (& place)) (return false))
   (match (ast.ast-expr-unspan-with-segment-bases
     (tc-context-expr-segment-bases ctx)
     (& place))
@@ -93996,6 +94173,36 @@
                   (RegionEscape)
                   "typecheck: cannot store reference into longer-lived binding; reference value would escape lexical scope")))]
           [(No) unit]))
+      (when
+        (and
+          (or
+            (tc-type-contains-region-tag-ref? (& var-ty))
+            (tc-type-contains-region-tag-ref? (& value-ty)))
+          (match (tc-expect-in-context
+            ctx
+            env
+            (& (tc-type-without-regions-ref (& value-ty)))
+            (& (tc-type-without-regions-ref (& var-ty)))
+            "typecheck: assignment type mismatch")
+            [(ResultTcUnit.Ok) true]
+            [(ResultTcUnit.Err _) false]))
+        (when
+          (tc-expr-result-uses-active-cleanup-owner? ctx env value)
+          (return
+            (ResultTcUnit.Err
+              (tc-kind-message
+                (ResourceOwnership)
+                "typecheck: cannot store cleanup-required resource in longer-lived binding"))))
+        (match (tc-ensure-region-value-can-flow-into
+          env
+          (& var-ty)
+          (& value-ty)
+          "assignment")
+          [(ResultTcUnit.Err region-message)
+            (return (ResultTcUnit.Err region-message))]
+          [(ResultTcUnit.Ok)
+            (return
+              (ResultTcUnit.Err (tc-region-store-escape-error "assignment")))]))
       (return (ResultTcUnit.Err message))]
     [(ResultTcUnit.Ok) unit])
   (tc-arena-store-note-tagged!

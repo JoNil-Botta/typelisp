@@ -63,7 +63,7 @@
   (:cold) : String
   (str_cat.str-cat
     "--stdlib-root <dir> --cfg <name> --target <target> --backend-mode <mode> --opt-level <0|1|2|s> -Os --debug|-g|--backtrace --manifest-path <file> --batch <file> "
-    (cli_option.cli-package-profile-options)
+    (cli_option.cli-package-options)
     (tli_cli.tli-sysroot-cli-options)))
 
 (define (selfhost-check-config-from [start : i64] [count : i64])
@@ -82,8 +82,7 @@
       (cond
         [(tli_cli.tli-sysroot-option! (&mut options.paths.sysroot) (&mut args))
           unit]
-        [(cli_option.cli-package-profile-option! (&mut options) (&mut args))
-          unit]
+        [(cli_option.cli-package-option! (&mut options) (&mut args)) unit]
         [(cli_option.cli-compile-option! (&mut options) (&mut args)) unit]
         [(string.eq args.name "--manifest-path")
           (if has-manifest
@@ -117,8 +116,10 @@
       (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true))
     (cond
       [args.failed (Err args.error)]
-      [(and options.has-profile (or has-input has-batch))
-        (Err (string.copy (& cli_option.cli-package-profile-mode-error)))]
+      [(and
+          (cli_option.cli-package-mode-options? (& options))
+          (or has-input has-batch))
+        (Err (string.copy (& cli_option.cli-package-mode-error)))]
       [(and has-batch has-input)
         (Err "selfhost-check: cannot combine input path with --batch")]
       [(and has-batch has-manifest)

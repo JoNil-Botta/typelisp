@@ -352,6 +352,7 @@ operation	function:stdlib.vector.generated.i64/get	surface:>=
 operation	function:stdlib.vector.generated.i64/get	surface:array-ref
 operation	function:stdlib.vector.generated.i64/get	surface:if
 operation	function:stdlib.vector.generated.i64/grow	surface:<
+operation	function:stdlib.vector.generated.i64/grow	surface:>
 operation	function:stdlib.vector.generated.i64/grow	surface:__tl_array-data
 operation	function:stdlib.vector.generated.i64/grow	surface:array-length
 operation	function:stdlib.vector.generated.i64/grow	surface:begin
@@ -1690,6 +1691,7 @@ operation	function:stdlib.vector.generated.i64/get	surface:>=
 operation	function:stdlib.vector.generated.i64/get	surface:array-ref
 operation	function:stdlib.vector.generated.i64/get	surface:if
 operation	function:stdlib.vector.generated.i64/grow	surface:<
+operation	function:stdlib.vector.generated.i64/grow	surface:>
 operation	function:stdlib.vector.generated.i64/grow	surface:__tl_array-data
 operation	function:stdlib.vector.generated.i64/grow	surface:array-length
 operation	function:stdlib.vector.generated.i64/grow	surface:begin

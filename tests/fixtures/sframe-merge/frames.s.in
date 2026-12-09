@@ -1,0 +1,42 @@
+# Outermost, signal-frame and COMDAT descriptors for
+# scripts/verify-sframe-merge.sh. comdat.s.in defines a wider losing copy of
+# `shared`; only the winner's descriptor may remain. The static linker admits
+# no signal-frame CIE augmentation, so these frames are SFrame only.
+	.cfi_sections .sframe
+	.text
+	.globl	outer
+	.type	outer, @function
+outer:
+	.cfi_startproc
+	.cfi_undefined rip
+	xorl	%ebp, %ebp
+	call	shared
+	call	handler
+	hlt
+	.cfi_endproc
+	.size	outer, .-outer
+
+	.globl	handler
+	.type	handler, @function
+handler:
+	.cfi_startproc
+	.cfi_signal_frame
+	pushq	%rbp
+	.cfi_def_cfa_offset 16
+	.cfi_offset 6, -16
+	popq	%rbp
+	.cfi_def_cfa_offset 8
+	ret
+	.cfi_endproc
+	.size	handler, .-handler
+
+	.section	.text.shared,"axG",@progbits,shared,comdat
+	.weak	shared
+	.type	shared, @function
+shared:
+	.cfi_startproc
+	nop
+	ret
+	.cfi_endproc
+	.size	shared, .-shared
+	.section	.note.GNU-stack,"",@progbits

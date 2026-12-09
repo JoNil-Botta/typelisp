@@ -767,3 +767,245 @@ sh cp "{{dir}}/p/pw.tl" "{{dir}}/l/lr.tl" "{{dir}}/use/"
 run compile "{{dir}}/use/app.tl" --target {{host-target}} -o "{{dir}}/src.s"
 exit nonzero
 stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `g` without synchronization
+
+# A spawned task calls a prebuilt lambda through a function value of its
+# declared signature: the callback row carries the lambda's return type, so
+# a non-unit or struct return reaches it, and an undeclared return reaches
+# every signature, as on the source route, including a library function's
+# call of another signature. A lambda of other parameter or return types
+# stays out of reach on both routes (#11201).
+case spawn-lambda-return-bucket-extra-tli
+file a/cb_ret.tl
+(define g : i64 0)
+
+(define (maker) : (-> u16 bool)
+  (lambda ([x : u16]) : bool
+    (set! g 1)
+    true))
+end-file
+file a/root.tl
+(import cb_ret)
+
+(define (main) : i64 0)
+end-file
+file b/cb_st.tl
+(defstruct Res (v i64))
+
+(define g : i64 0)
+
+(define (maker) : (-> u16 Res)
+  (lambda ([x : u16]) : Res
+    (set! g 1)
+    (Res 1)))
+end-file
+file b/root.tl
+(import cb_st)
+
+(define (main) : i64 0)
+end-file
+file c/cb_wild.tl
+(define g : i64 0)
+
+(define (maker) : (-> u16 bool)
+  (lambda ([x : u16])
+    (set! g 1)
+    true))
+
+(define (run [f : (-> u32 i64)]) : i64 (f (cast 7 : u32)))
+end-file
+file c/root.tl
+(import cb_wild)
+
+(define (main) : i64 0)
+end-file
+file d/cb_u32.tl
+(define g : i64 0)
+
+(define (maker) : (-> u32 bool)
+  (lambda ([x : u32]) : bool
+    (set! g 1)
+    true))
+end-file
+file d/root.tl
+(import cb_u32)
+
+(define (main) : i64 0)
+end-file
+file e/cb_i64.tl
+(define g : i64 0)
+
+(define (maker) : (-> u16 i64)
+  (lambda ([x : u16]) : i64
+    (set! g 1)
+    1))
+end-file
+file e/root.tl
+(import cb_i64)
+
+(define (main) : i64 0)
+end-file
+file use/ret.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import cb_ret)
+
+(define (call [f : (-> u16 bool)]) : bool (f (cast 7 : u16)))
+
+(define (main) : i64
+  (match (ti.spawn
+    (lambda () : i64
+      (if (call (cb_ret.maker))
+        0
+        1)))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+file use/st.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import cb_st)
+
+(define (call [f : (-> u16 cb_st.Res)]) : bool
+  (let
+    [r (f (cast 7 : u16))]
+    (= r.v 1)))
+
+(define (main) : i64
+  (match (ti.spawn
+    (lambda () : i64
+      (if (call (cb_st.maker))
+        0
+        1)))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+file use/wild.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import cb_wild)
+
+(define (call [f : (-> u16 bool)]) : bool (f (cast 7 : u16)))
+
+(define (main) : i64
+  (match (ti.spawn
+    (lambda () : i64
+      (if (call (cb_wild.maker))
+        0
+        1)))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+file use/wild_run.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import cb_wild)
+
+(define (main) : i64
+  (cb_wild.maker)
+  (match (ti.spawn (lambda () : i64 (cb_wild.run (lambda ([x : u32]) : i64 1))))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+file use/params.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import cb_u32)
+
+(define (call [f : (-> u16 bool)]) : bool (f (cast 7 : u16)))
+
+(define (main) : i64
+  (cb_u32.maker)
+  (match (ti.spawn
+    (lambda () : i64
+      (if (call (lambda ([x : u16]) : bool true))
+        0
+        1)))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+file use/other_ret.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import cb_i64)
+
+(define (call [f : (-> u16 bool)]) : bool (f (cast 7 : u16)))
+
+(define (main) : i64
+  (cb_i64.maker)
+  (match (ti.spawn
+    (lambda () : i64
+      (if (call (lambda ([x : u16]) : bool true))
+        0
+        1)))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+step emit-ret-tli
+run compile "{{dir}}/a/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/ret.tli"
+exit 0
+stderr empty
+step emit-struct-tli
+run compile "{{dir}}/b/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/st.tli"
+exit 0
+stderr empty
+step emit-wild-tli
+run compile "{{dir}}/c/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/wild.tli"
+exit 0
+stderr empty
+step emit-params-tli
+run compile "{{dir}}/d/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/params.tli"
+exit 0
+stderr empty
+step emit-other-ret-tli
+run compile "{{dir}}/e/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/other_ret.tli"
+exit 0
+stderr empty
+step prebuilt-bool-return
+run compile "{{dir}}/use/ret.tl" --extra-tli "{{dir}}/ret.tli" --target {{host-target}} -o "{{dir}}/ret.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `g` without synchronization
+step prebuilt-struct-return
+run compile "{{dir}}/use/st.tl" --extra-tli "{{dir}}/st.tli" --target {{host-target}} -o "{{dir}}/st.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `g` without synchronization
+step prebuilt-undeclared-return
+run compile "{{dir}}/use/wild.tl" --extra-tli "{{dir}}/wild.tli" --target {{host-target}} -o "{{dir}}/wild.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `g` without synchronization
+step prebuilt-undeclared-return-library-call
+run compile "{{dir}}/use/wild_run.tl" --extra-tli "{{dir}}/wild.tli" --target {{host-target}} -o "{{dir}}/wild_run.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `g` without synchronization
+step prebuilt-other-params
+run compile "{{dir}}/use/params.tl" --extra-tli "{{dir}}/params.tli" --target {{host-target}} -o "{{dir}}/params.s"
+exit 0
+stderr empty
+step prebuilt-other-return
+run compile "{{dir}}/use/other_ret.tl" --extra-tli "{{dir}}/other_ret.tli" --target {{host-target}} -o "{{dir}}/other_ret.s"
+exit 0
+stderr empty
+step source-bool-return
+sh cp "{{dir}}/a/cb_ret.tl" "{{dir}}/b/cb_st.tl" "{{dir}}/c/cb_wild.tl" "{{dir}}/d/cb_u32.tl" "{{dir}}/e/cb_i64.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/ret.tl" --target {{host-target}} -o "{{dir}}/ret.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `g` without synchronization
+step source-struct-return
+run compile "{{dir}}/use/st.tl" --target {{host-target}} -o "{{dir}}/st.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `g` without synchronization
+step source-undeclared-return
+run compile "{{dir}}/use/wild.tl" --target {{host-target}} -o "{{dir}}/wild.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `g` without synchronization
+step source-undeclared-return-library-call
+run compile "{{dir}}/use/wild_run.tl" --target {{host-target}} -o "{{dir}}/wild_run.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `g` without synchronization
+step source-other-params
+run compile "{{dir}}/use/params.tl" --target {{host-target}} -o "{{dir}}/params.s"
+exit 0
+stderr empty
+step source-other-return
+run compile "{{dir}}/use/other_ret.tl" --target {{host-target}} -o "{{dir}}/other_ret.s"
+exit 0
+stderr empty

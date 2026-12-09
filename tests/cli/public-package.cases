@@ -1881,3 +1881,123 @@ run build "{{dir}}/src/main.tl" --target {{host-target}} --opt-level {{opt}} -o 
 stderr empty
 exec "{{dir}}/app{{exe}}"
 exit 42
+
+# #8533: a dependency that imports and calls stdlib.string links against the
+# consumer's single stdlib instance; its archive defines no stdlib bodies. The
+# consumer also imports stdlib.string, so both share the module. Each stdlib
+# mode builds from a clean tree, dependency included.
+case package-dependency-stdlib-string-shared
+file typelisp.pkg
+(package
+  (name "dep_abi_pkg")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies
+    (depabi "vendor/depabi")))
+end-file
+file src/main.tl
+(import depabi.src.lib)
+(import stdlib.string)
+(define (main) : i64 (- (lib.dep-measure 41) (string.string-length "x")))
+end-file
+file vendor/depabi/src/lib.tl
+(import stdlib.string)
+(define (dep-measure [x : i64]) : i64 (+ x (string.string-length "ab")))
+end-file
+file vendor/depabi/typelisp.pkg
+(package
+  (name "depabi")
+  (version "0.1.0")
+  (kind "lib")
+  (entry "src/lib.tl"))
+end-file
+step shared-embedded-build
+run build --manifest-path "{{dir}}/typelisp.pkg"
+stderr empty
+step shared-embedded-run
+exec "{{dir}}/target/dev/dep_abi_pkg{{exe}}"
+exit 42
+sh rm -rf "{{dir}}/target" "{{dir}}/vendor/depabi/target"
+step shared-disk-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --stdlib-root "{{root}}/stdlib"
+stderr empty
+step shared-disk-run
+exec "{{dir}}/target/dev/dep_abi_pkg{{exe}}"
+exit 42
+
+# #8533: only the dependency imports stdlib.string; the consumer still loads
+# and defines the stdlib functions the dependency archive references.
+case package-dependency-stdlib-string-only-dep
+file typelisp.pkg
+(package
+  (name "dep_abi_pkg")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies
+    (depabi "vendor/depabi")))
+end-file
+file src/main.tl
+(import depabi.src.lib)
+(define (main) : i64 (lib.dep-measure 40))
+end-file
+file vendor/depabi/src/lib.tl
+(import stdlib.string)
+(define (dep-measure [x : i64]) : i64 (+ x (string.string-length "ab")))
+end-file
+file vendor/depabi/typelisp.pkg
+(package
+  (name "depabi")
+  (version "0.1.0")
+  (kind "lib")
+  (entry "src/lib.tl"))
+end-file
+step only-dep-embedded-build
+run build --manifest-path "{{dir}}/typelisp.pkg"
+stderr empty
+step only-dep-embedded-run
+exec "{{dir}}/target/dev/dep_abi_pkg{{exe}}"
+exit 42
+sh rm -rf "{{dir}}/target" "{{dir}}/vendor/depabi/target"
+step only-dep-disk-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --stdlib-root "{{root}}/stdlib"
+stderr empty
+step only-dep-disk-run
+exec "{{dir}}/target/dev/dep_abi_pkg{{exe}}"
+exit 42
+
+# #8533: under --stdlib-root, a dependency's import of a prelude-loaded stdlib
+# module (stdlib.option) is recorded in its TLI as `stdlib.option`, not as a
+# name derived from the stdlib file's path, so the consumer hydrates it.
+case package-dependency-stdlib-option-disk-root
+file typelisp.pkg
+(package
+  (name "dep_abi_pkg")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies
+    (depabi "vendor/depabi")))
+end-file
+file src/main.tl
+(import depabi.src.lib)
+(define (main) : i64 (lib.dep-identity 42))
+end-file
+file vendor/depabi/src/lib.tl
+(import stdlib.option)
+(define (dep-identity [x : i64]) : i64 x)
+end-file
+file vendor/depabi/typelisp.pkg
+(package
+  (name "depabi")
+  (version "0.1.0")
+  (kind "lib")
+  (entry "src/lib.tl"))
+end-file
+step option-disk-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --stdlib-root "{{root}}/stdlib"
+stderr empty
+step option-disk-run
+exec "{{dir}}/target/dev/dep_abi_pkg{{exe}}"
+exit 42

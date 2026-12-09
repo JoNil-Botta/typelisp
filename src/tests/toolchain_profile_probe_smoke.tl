@@ -364,6 +364,19 @@
     [(OkProbeProvenance _) true]
     [(ErrProbeProvenance _) false]))
 
+;; Run one probe from a fresh copy of this image at `name`, then remove it.
+(define (check-copied-image [name : (& str)]) : unit
+  (let
+    [copy : String (child-path name)]
+    (copy-self (& copy))
+    (let
+      [session : probe.ProbeSession (open (& copy) (probe.default-limits))]
+      [result : probe.ProbeResult
+        (probe.run (&mut session) (& (mode-request "exit" (no-args) "")))]
+      (expect-kind (& result) "exit-status" "copied image runs"))
+    (fs.remove-file-status (& copy))
+    unit))
+
 (define (check-mutation-before-spawn) : unit
   (let
     [copy : String (child-path "mutated.exe")]
@@ -492,6 +505,8 @@
     ;; their process-lifetime handles exist before the baseline is taken.
     (check-timeout (& exe))
     (check-budget (& exe))
+    ;; Win32 keeps a handle after the first launch of a new image (81 -> 82).
+    (check-copied-image "warm.exe")
     (let
       [handles : i64 (handle-count)]
       [trail : String
@@ -526,6 +541,10 @@
       (set! trail (mark trail "budget"))
       (check-mutation-before-spawn)
       (set! trail (mark trail "mutation"))
+      (check-copied-image "guard-a.exe")
+      (set! trail (mark trail "guard-a"))
+      (check-copied-image "guard-b.exe")
+      (set! trail (mark trail "guard-b"))
       (check-replacement-before-spawn)
       (set! trail (mark trail "replacement"))
       (check-replacement-in-flight)

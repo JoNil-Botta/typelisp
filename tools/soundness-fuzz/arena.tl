@@ -24,6 +24,12 @@
 (import stdlib.string)
 
 ;; Violation classes.
+;; The model's fold, identical to the `mix` the generated program defines
+;; (unlike `gen.mix` it folds bits above 20 back in, so a clobbered high half
+;; changes `out`).
+(define (pmix [a : i64] [x : i64]) : i64
+  (bit-and (+ (* a 3) x (shr x 20)) 1048575))
+
 (define v-escape-local : i64
   0)
 (define v-escape-field : i64
@@ -76,11 +82,11 @@
   (ret i64))
 
 (define (m-acc! [m : (&mut m AModel)] [x : i64]) : unit
-  (when m.live (set! m.acc (gen.mix m.acc x))))
+  (when m.live (set! m.acc (pmix m.acc x))))
 
 ;; A canary read: one hit, and the value read joins the accumulator.
 (define (m-canary! [m : (&mut m AModel)] [x : i64]) : unit
-  (when m.live (set! m.hits (+ m.hits 1)) (set! m.acc (gen.mix m.acc x))))
+  (when m.live (set! m.hits (+ m.hits 1)) (set! m.acc (pmix m.acc x))))
 
 (define (m-return! [m : (&mut m AModel)] [value : i64]) : unit
   (when m.live (set! m.ret value) (set! m.live false)))
@@ -223,8 +229,9 @@
     [z1 : i64 (gen.gen-range! g 1 20)]
     [z3 : i64 (gen.gen-range! g 1 20)]
     [c2 : i64 (gen.gen-range! g 1 40)]
-    ;; A loop body cannot build the views across a join (a false E0205
-    ;; rejection, see the README), so a looped region takes the `ca` arms.
+    ;; A loop body cannot build the views across a join (false E0205
+    ;; rejection, #11144), so a looped region takes the `ca` arms. Restore
+    ;; the join for looped regions when #11144 is fixed.
     [pick-a : bool (or looped (< k k1))]
     [vi : String (nm "vi" id)]
     [ca : String (nm "ca" id)]
@@ -463,7 +470,7 @@
             (when (= exit-kind 1) (set! running false)))
           (when
             (not skip)
-            (when (and early (< k k2)) (m-return! m (gen.mix m.acc dbx)))
+            (when (and early (< k k2)) (m-return! m (pmix m.acc dbx)))
             (when inner (m-acc! m (+ c2 dbx)))
             (when churn (m-acc! m 8893))
             (m-canary! m (+ a2 i vs))))
@@ -474,7 +481,8 @@
 ;; copy and the pre-phase value `sv`.
 ;; Box payloads allocated through `in-arena` carry an explicit `i64` cast: an
 ;; `in-arena` body ignores the expected type, so a bare literal would be a
-;; 4-byte payload read as 8 (a compiler bug noted in the README).
+;; 4-byte payload read as 8 (soundness bug #11143). Drop the casts here and
+;; at the `sv` binding when #11143 is fixed, so the fuzzer watches for it.
 (define (gen-phase!
   [g : (&mut g gen.GenState)]
   [m : (&mut m AModel)]
@@ -702,6 +710,7 @@
     (gen.emit!
       g
       (str_cat.str-cat
+        ;; Cast for #11143, see `gen-phase!`.
         "    [sv : (Box i64) (in-arena s (box (cast "
         (gen.num sv)
         " : i64)))]"))
@@ -773,7 +782,7 @@
         (set! (array-ref ks j) k)
         (set!
           out
-          (gen.mix
+          (pmix
             out
             (if m.live
               (+ m.acc 9)

@@ -113,7 +113,9 @@ tuple field or enum (`arena-escape-local|field|tuple|enum`); a closure
 capture (`arena-escape-closure`, `-ref-closure`); a `with-arena` result
 (`arena-escape-result`, and `arena-region-return` at top level); an
 `in-arena` value stored outward (`arena-escape-in-arena`); clone-out of a
-reference (`arena-clone-ref`); use after a phase rewind or after
+reference (`arena-clone-ref`; the rule comes from
+`tests/safety/adversarial_arena_escape_reference_result_reject.tl`, SPEC 5.16
+does not state it yet); use after a phase rewind or after
 `destroy-safe!` (E0208). Shapes of the now-fixed #8171/#8173 holes carry the
 issue number in the class name (`arena-forged-8171`,
 `arena-bare-return-8173`, `arena-bare-store-8173`). They are rejected today,
@@ -124,11 +126,11 @@ semantics are never generated. `arena-escape-field`/`-tuple` (#10955) and
 
 Two compiler bugs shape what is generated:
 
-- An `in-arena` body ignores the binding's expected type, so
+- #11143 (soundness): an `in-arena` body ignores the binding's expected type, so
   `[t : (Box i64) (in-arena s (box 24))]` stores a 4-byte payload and reads 8.
   Box payloads allocated through `in-arena` are therefore written
   `(box (cast N : i64))`.
-- In a `while` body, a lifetime-parameterized struct built from local borrows
+- #11144: in a `while` body, a lifetime-parameterized struct built from local borrows
   across an `if`/`match` join is rejected with E0205 ("does not live long
   enough"), although the same code outside a loop is accepted. A looped
   region therefore builds its views without a join.

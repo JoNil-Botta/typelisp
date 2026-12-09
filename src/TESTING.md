@@ -470,6 +470,12 @@ owner-generation changes. The runnable typechecker smoke includes the same
 probe; driver cleanup coverage verifies post-lowering release uses its supplied
 job and preserves the other index.
 
+`compiler-lower-reach-plan-scratch` copies empty, odd-length and grown keep
+plans to the pool owner and runs `lower-prune-unreachable-functions-keep-plan`
+inside a temporary outer scratch arena, resetting lower reach-cache descriptors
+in the enclosing owner before destroying the scratch arena, then verifies
+selected declarations, paths, owner/provenance metadata and state reuse.
+
 `compiler-lower-function-env-scratch` lowers several functions against one
 persistent module environment, including binding-store growth and a rejected
 function. It checks parent bindings and cache metadata after each scratch

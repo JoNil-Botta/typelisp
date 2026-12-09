@@ -307,6 +307,11 @@
     [(GitSshLive _) true]
     [_ false]))
 
+;: The fetch's session, for its validated advertisement and planned facts.
+(define (git-ssh-session [transport : (& GitSshTransport)]) : (&
+    proto.GitSession)
+  (& transport.state.session))
+
 ;: Read-only view of the live transport, for the exchange step. Only valid
 ;: while `git-ssh-live?`.
 (define (git-ssh-exchange-transport [transport : (& GitSshTransport)]) : (&

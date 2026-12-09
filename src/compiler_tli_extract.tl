@@ -26,6 +26,7 @@
 (import stdlib.byte_buf)
 (import stdlib.crypto_sha256 as sha)
 (import stdlib.fs)
+(import stdlib.hash)
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as i64_map)
 (import (hashmap.hashmap String i64) as str_map)
@@ -48,6 +49,7 @@
 (import (vector.vector i64) as indices)
 (import (vector.vector tli.TliType core) as call_types)
 (import (vector.vector (__tl_dyn-array i64) core) as call_sets)
+(import (vector.vector (__tl_dyn-array tli.TliGlobalWrite) core) as write_sets)
 (cfg embedded-stdlib-tlci (import compiler_embedded_stdlib_tlci as tlci))
 
 (defstruct TliPackageCompanionBinding
@@ -92,6 +94,10 @@
   (call-sets call_sets.Vec)
   (call-type-slots i64_map.Map)
   (call-set-slots i64_map.Map)
+  ;; The record's `global-write-sets`, and the first row given to each hash
+  ;; of a write list.
+  (write-sets write_sets.Vec)
+  (write-set-slots i64_map.Map)
   ;; The arena-store union nodes that already have a lambda callback row.
   (lambda-nodes i64_map.Map))
 
@@ -989,6 +995,7 @@
   [facts : (& facts TliExtractEffects)]
   [index : i64]
   [call-set : i64]
+  [write-set : i64]
   [params : i64]
   [ret : (& ast.AstType)]
   [comptime-only : bool]
@@ -1051,7 +1058,7 @@
       mask
       (tli-extract-finish-vector i64 extra)
       call-set
-      (tli-extract-copy-writes (& (array-ref facts.globals index)))
+      write-set
       -1
       (cast 0 : u8)
       0
@@ -1094,7 +1101,7 @@
       (if known
         (tli-extract-fn-call-set! out ctx roots facts node)
         -1)
-      (tli-extract-copy-writes (& (array-ref facts.globals indirect)))
+      (tli-extract-write-set! out (& (array-ref facts.globals indirect)))
       -1
       (cast 0 : u8)
       0
@@ -1292,6 +1299,7 @@
                 facts
                 index
                 -1
+                -1
                 params
                 (& ret)
                 false
@@ -1324,12 +1332,16 @@
               (indices.push-ref!
                 (&mut extra)
                 (array-ref row.arena-arg-store-extra k)))
-            (for [k (iterator.range 0 (array-length row.global-writes))]
-              (writes.push-ref!
-                (&mut writes-out)
-                (tli.TliGlobalWrite
-                  (string.copy (& (array-ref row.global-writes k).symbol))
-                  (array-ref row.global-writes k).flags)))))))
+            (let
+              [variant-writes (& (array-ref facts.globals index))]
+              (for [k (iterator.range 0 (writes.len variant-writes))]
+                (let
+                  [item (& (array-ref variant-writes.slots k))]
+                  (writes.push-ref!
+                    (&mut writes-out)
+                    (tli.TliGlobalWrite
+                      (string.copy (& item.symbol))
+                      item.flags)))))))))
     (tli.TliFnSummary
       (bit-or any-flags all-flags)
       mask
@@ -1339,7 +1351,7 @@
         (= (indices.len (& reached)) 0))
         -1
         (tli-extract-call-set! out ctx roots facts (& reached)))
-      (tli-extract-copy-writes (& writes-out))
+      (tli-extract-write-set! out (& writes-out))
       -1
       (cast 0 : u8)
       0
@@ -1712,6 +1724,57 @@
           (tli.TliGlobalWrite (string.copy (& row.symbol)) row.flags))))
     out))
 
+(define (tli-extract-writes-eq?
+  [left : (& left (__tl_dyn-array tli.TliGlobalWrite))]
+  [right : (& right writes.Vec)])
+  (:cold) : bool
+  (unless (= (array-length (deref left)) (writes.len right)) (return false))
+  (for [index (iterator.range 0 (writes.len right))]
+    (let
+      [a (& (array-ref (deref left) index))]
+      [b (& (array-ref right.slots index))]
+      (unless
+        (and (= a.flags b.flags) (string.eq (& a.symbol) (& b.symbol)))
+        (return false))))
+  true)
+
+;; The record's `global-write-sets` row listing `items`, else -1 when empty.
+;; Summaries that write the same globals share a row.
+(define (tli-extract-write-set!
+  [out : (&mut TliExtractModule)]
+  [items : (& items writes.Vec)])
+  (:cold) : i64
+  (let
+    [count : i64 (writes.len items)]
+    [key : i64 count]
+    (when (= count 0) (return -1))
+    (for [index (iterator.range 0 count)]
+      (let
+        [item (& (array-ref items.slots index))]
+        (set!
+          key
+          (hash.combine
+            (hash.combine key (hash.string-key (& item.symbol)))
+            (cast item.flags : i64)))))
+    (let
+      [found : i64 (i64_map.get-value-or (& out.write-set-slots) key -1)]
+      (when
+        (and
+          (>= found 0)
+          (tli-extract-writes-eq?
+            (& (array-ref out.write-sets.slots found))
+            items))
+        (return found))
+      (let
+        [slot : i64 (write_sets.len (& out.write-sets))]
+        (write_sets.push-ref!
+          (&mut out.write-sets)
+          (tli-extract-copy-writes items))
+        (when
+          (< found 0)
+          (i64_map.insert-ref! (&mut out.write-set-slots) key slot))
+        slot))))
+
 ;; Generated declarations carry comptime provenance. The handwritten
 ;; stdlib.comptime surface is also compile-time by module identity.
 (define (tli-extract-comptime? [ctx : tc.TcContext] [decl : (& ast.AstDecl)])
@@ -2012,11 +2075,15 @@
         decl-path
         (& spelling))]
     [result : ast.AstType (tc.tc-resolve-type ctx signature.ret)]
+    [call-set : i64 (tli-extract-fn-call-set! out ctx roots facts index)]
+    [write-set : i64
+      (tli-extract-write-set! out (& (array-ref facts.globals index)))]
     [summary : tli.TliFnSummary
       (tli-extract-summary
         facts
         index
-        (tli-extract-fn-call-set! out ctx roots facts index)
+        call-set
+        write-set
         signature.params.len
         (& result)
         (tli-extract-comptime? ctx original)
@@ -2041,7 +2108,7 @@
         (not unsafe-decl)
         (= meta-kind 0)
         (= (bit-and summary.effect-flags 3) 0)
-        (= (array-length summary.global-writes) 0))
+        (< summary.global-write-set 0))
       (set!
         summary.effect-flags
         (bit-or
@@ -2137,6 +2204,10 @@
                         [(CVarargsTyped _) 3])]
                     [call-set : i64
                       (tli-extract-fn-call-set! out ctx roots facts index)]
+                    [write-set : i64
+                      (tli-extract-write-set!
+                        out
+                        (& (array-ref facts.globals index)))]
                     (functions.push-ref!
                       (&mut out.functions)
                       (tli.TliFnDecl
@@ -2162,6 +2233,7 @@
                           facts
                           index
                           call-set
+                          write-set
                           0
                           (& result)
                           comptime-only
@@ -2593,7 +2665,21 @@
   [record : TliExtractModule])
   (:cold) : tli.TliModuleRecord
   (match record
-    [(TliExtractModule flags imps tys fns vals macs disps calls sets _ _ _)
+    [(TliExtractModule
+        flags
+        imps
+        tys
+        fns
+        vals
+        macs
+        disps
+        calls
+        sets
+        _
+        _
+        wsets
+        _
+        _)
       (let
         [inits : (__tl_dyn-array String)
           (__tl_make-array String (bit-and flags 1))]
@@ -2619,6 +2705,7 @@
           (tli-extract-finish-vector tli.TliDispatchDecl disps)
           (tli-extract-finish-vector tli.TliType calls)
           (tli-extract-finish-vector (__tl_dyn-array i64) sets)
+          (tli-extract-finish-vector (__tl_dyn-array tli.TliGlobalWrite) wsets)
           (tli.tli-template-payload-empty)))]))
 
 (define (tli-extract-empty-module [path : (& str)])
@@ -2638,6 +2725,8 @@
     (call_types.new)
     (call_sets.new)
     (i64_map.with-capacity 0)
+    (i64_map.with-capacity 0)
+    (write_sets.new)
     (i64_map.with-capacity 0)
     (i64_map.with-capacity 0)))
 

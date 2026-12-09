@@ -134,7 +134,22 @@
   reason)
 
 (define (capacity! [g : (&mut Graph)] [reason : String]) : String
+  (explain.note! (&mut g.explain) explain.link-limit (& reason) -1 -1)
   (fail! g (Capacity) reason))
+
+;; A limit stopped the link while reading archive `path` (member `member`,
+;; or -1). The ledger keeps only `reason` and the archive, which renders as
+;; its basename; `message`, which may name the path as given, is returned.
+(define (archive-capacity!
+  [g : (&mut Graph)]
+  [path : (& str)]
+  [member : i64]
+  [reason : (& str)]
+  [message : String]) : String
+  (let
+    [file : i64 (explain.file! (&mut g.explain) path)]
+    (explain.note! (&mut g.explain) explain.link-limit reason file member))
+  (fail! g (Capacity) message))
 
 (define (failed [g : (& Graph)] [message : String]) : Failure
   (Failure (clone-failure-kind (& g.failure)) message))

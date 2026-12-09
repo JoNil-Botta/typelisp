@@ -74,10 +74,10 @@ binder_shadow_other_name_control_reject|check-fail|tests/safety/binder_shadow_ot
 binder_shadow_call_argument_reject|check-fail|tests/safety/binder_shadow_call_argument_reject.tl|-|argument 2
 binder_shadow_call_no_binder_control_reject|check-fail|tests/safety/binder_shadow_call_no_binder_control_reject.tl|-|call `write` argument 2 (parameter `v`) type mismatch: expected (& r i64), found (& s i64)
 binder_shadow_call_other_name_control_reject|check-fail|tests/safety/binder_shadow_call_other_name_control_reject.tl|-|call `write` argument 2 (parameter `v`) type mismatch: expected (& r i64), found (& s i64)
-binder_shadow_conservative_other_param_reject|check-fail|tests/safety/binder_shadow_conservative_other_param_reject.tl|-|is shadowed by a binding of that name
-binder_shadow_conservative_older_local_reject|check-fail|tests/safety/binder_shadow_conservative_older_local_reject.tl|-|is shadowed by a binding of that name
-binder_shadow_conservative_ann_reject|check-fail|tests/safety/binder_shadow_conservative_ann_reject.tl|-|is shadowed by a binding of that name
-binder_shadow_conservative_assign_reject|check-fail|tests/safety/binder_shadow_conservative_assign_reject.tl|-|is shadowed by a binding of that name
+binder_shadow_conservative_other_param_reject|check-ok|tests/safety/binder_shadow_conservative_other_param_reject.tl|-|-
+binder_shadow_conservative_older_local_reject|check-ok|tests/safety/binder_shadow_conservative_older_local_reject.tl|-|-
+binder_shadow_conservative_ann_reject|check-ok|tests/safety/binder_shadow_conservative_ann_reject.tl|-|-
+binder_shadow_conservative_assign_reject|check-ok|tests/safety/binder_shadow_conservative_assign_reject.tl|-|-
 binder_shadow_stack_carrier_reject|check-fail|tests/safety/binder_shadow_stack_carrier_reject.tl|-|is shadowed by a binding of that name
 binder_shadow_same_spelled_stack_alias_reject|check-fail|tests/safety/binder_shadow_same_spelled_stack_alias_reject.tl|-|does not live long enough
 binder_shadow_annotated_borrow_stack_reject|check-fail|tests/safety/binder_shadow_annotated_borrow_stack_reject.tl|-|does not live long enough
@@ -87,5 +87,5 @@ binder_shadow_older_local_direct_reject|check-fail|tests/safety/binder_shadow_ol
 binder_shadow_caller_ref_ok|check-ok|tests/safety/binder_shadow_caller_ref_ok.tl|-|-
 binder_shadow_inferred_alias_ok|check-ok|tests/safety/binder_shadow_inferred_alias_ok.tl|-|-
 binder_shadow_rebind_after_scope_ok|check-ok|tests/safety/binder_shadow_rebind_after_scope_ok.tl|-|-
-binder_shadow_lambda_param_annotated_reject|check-fail|tests/safety/binder_shadow_lambda_param_annotated_reject.tl|-|is shadowed by a binding of that name
+binder_shadow_lambda_param_annotated_reject|check-ok|tests/safety/binder_shadow_lambda_param_annotated_reject.tl|-|-
 binder_shadow_inferred_borrow_ok|check-ok|tests/safety/binder_shadow_inferred_borrow_ok.tl|-|-

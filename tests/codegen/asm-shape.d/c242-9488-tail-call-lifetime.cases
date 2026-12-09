@@ -1,0 +1,28 @@
+# Tail calls whose return types differ only in lifetime spelling forward the
+# caller's sret slot and emit a frameless tail jump at O0/O1 on Linux and
+# Windows (#9488). At O2 the frameless wrappers inline cleanly into `main`.
+case tail-call-lifetime-sret
+source tests/integration/tail_call_lifetime_sret.tl
+target linux-x86_64 windows-x86_64
+opt 0 1
+in fn _tl_tail_call_lifetime_sret_wrap
+match ^[[:space:]]+jmp _tl_tail_call_lifetime_sret_make$
+not-match ^[[:space:]]+call[[:space:]]
+not-match ^[[:space:]]+subq[[:space:]]
+in fn _tl_tail_call_lifetime_sret_wrap_choice
+match ^[[:space:]]+jmp _tl_tail_call_lifetime_sret_make_choice$
+not-match ^[[:space:]]+call[[:space:]]
+not-match ^[[:space:]]+subq[[:space:]]
+in fn _tl_tail_call_lifetime_sret_wrap_slice
+match ^[[:space:]]+jmp _tl_tail_call_lifetime_sret_pick_slice$
+not-match ^[[:space:]]+call[[:space:]]
+
+case tail-call-lifetime-sret-o2
+source tests/integration/tail_call_lifetime_sret.tl
+target linux-x86_64 windows-x86_64
+opt 2
+in fn main
+match ^[[:space:]]+call _tl_tail_call_lifetime_sret_make$
+match ^[[:space:]]+call _tl_tail_call_lifetime_sret_make_choice$
+not-match ^[[:space:]]+call _tl_tail_call_lifetime_sret_wrap$
+not-match ^[[:space:]]+call _tl_tail_call_lifetime_sret_wrap_choice$

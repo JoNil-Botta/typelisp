@@ -1,6 +1,7 @@
 // Inputs paired with tests/format_conformance/runtime/*.tl. Rust writes the
 // bytes from std::fmt and the actual stdio macros, including empty streams.
 use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
@@ -127,6 +128,35 @@ fn runtime(output: &Path) -> io::Result<()> {
     let shared = format!("{0:?}|{0:#?}|{0:x?}|{0:X?}", &bytes[1..]);
     let mutable = format!("{0:?}|{0:#?}|{0:x?}|{0:X?}", &mut bytes[..2]);
     save("debug-bytes", format!("{owner}\n{shared}\n{mutable}\n"))?;
+    // HashMap/HashSet order is unspecified; TypeLisp orders generated Map/Set
+    // entries by rendered bytes, which these inputs share with BTree order.
+    #[derive(Debug)]
+    #[allow(dead_code)] // Fields are only read through Debug.
+    struct Point {
+        x: i64,
+        y: i64,
+    }
+    let text = BTreeMap::from([("a", 1), ("e", 2)]);
+    let points = BTreeMap::from([("q", Point { x: 1, y: 2 }), ("p", Point { x: 3, y: 4 })]);
+    let hex = BTreeMap::from([(9i64, 16i64), (5, 255)]);
+    let empty_map: BTreeMap<i64, i64> = BTreeMap::new();
+    save(
+        "debug-map",
+        format!(
+            "{0:?}|{0:?}|{1:?}|{2:?}|{2:x?}|{2:X?}|{3:?}|{3:#?}\n{1:#?}\n",
+            text, points, hex, empty_map
+        ),
+    )?;
+    let ints = BTreeSet::from([9i64, 5]);
+    let texts = BTreeSet::from(["i", "a", "e"]);
+    let empty_set: BTreeSet<i64> = BTreeSet::new();
+    save(
+        "debug-set",
+        format!(
+            "{0:?}|{0:?}|{0:x?}|{0:X?}|{1:?}|{2:?}|{2:#?}\n{0:#?}\n",
+            ints, texts, empty_set
+        ),
+    )?;
     let report = Report(42);
     save(
         "debug-owner-builders",

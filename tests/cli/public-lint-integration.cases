@@ -173,6 +173,19 @@ exec "{{compiler}}" lint
 stdout contains semantic-skipped src/main.tl
 stdout contains semantic-skipped=1
 sh test -f "{{dir}}/pkg/debt.jsonl"
+# A production-only semantic error in a source with inline tests is not
+# hidden by its passing test-phase check.
+step production-only-semantic-error
+file pkg/src/main.tl
+(cfg (not test) (define (prod) : i64 unknown-value))
+
+(define (main) : i64 0)
+
+(test main-runs unit)
+end-file
+exec "{{compiler}}" lint
+stdout contains semantic-skipped src/main.tl
+stdout contains semantic-skipped=1
 
 case lint-suppression-floor
 file pkg/typelisp.pkg

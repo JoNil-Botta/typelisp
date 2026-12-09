@@ -563,6 +563,9 @@
     (tli-write-u32! ctx (array-ref row.arena-arg-store-extra index)))
   (tli-write-u32! ctx (+ row.arena-call-set 1))
   (tli-write-u32! ctx (+ row.global-write-set 1))
+  (tli-write-u32! ctx (+ row.spawn-write-set 1))
+  (tli-write-u32! ctx (+ row.spawn-read-set 1))
+  (tli-write-u32! ctx (+ row.spawn-call-set 1))
   (tli-write-u64! ctx row.call-memory)
   (tli-write-u8! ctx (cast row.call-clean : i64))
   (tli-write-u64! ctx row.return-alias)
@@ -2503,6 +2506,9 @@
     [extra : (__tl_dyn-array i64) (tli-read-arena-extras! rd)]
     [call-set : i64 (- (tli-read-u32! rd) 1)]
     [write-set : i64 (- (tli-read-u32! rd) 1)]
+    [spawn-write-set : i64 (- (tli-read-u32! rd) 1)]
+    [spawn-read-set : i64 (- (tli-read-u32! rd) 1)]
+    [spawn-call-set : i64 (- (tli-read-u32! rd) 1)]
     [call-memory : i64 (cursor.read-u64! (&mut rd.cursor))]
     [call-clean-raw : i64 (cursor.read-u8! (&mut rd.cursor))]
     [return-alias : i64 (cursor.read-u64! (&mut rd.cursor))]
@@ -2551,6 +2557,9 @@
       extra
       call-set
       write-set
+      spawn-write-set
+      spawn-read-set
+      spawn-call-set
       call-memory
       (cast call-clean-raw : u8)
       return-alias
@@ -3542,7 +3551,7 @@
       (tli-fail! rd tli-error-tag "TLI global write set is empty"))
     row))
 
-;; Every summary with a write set names a row of its record.
+;; Every summary with a write or spawn set names a row of its record.
 (define (tli-check-global-write-sets!
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
   [record : (& record tli.TliModuleRecord)]) : unit
@@ -3551,18 +3560,24 @@
     [bad : bool false]
     (for [index (iterator.range 0 (array-length record.functions))]
       (when
-        (>= (array-ref record.functions index).summary.global-write-set sets)
+        (or
+          (>= (array-ref record.functions index).summary.global-write-set sets)
+          (>= (array-ref record.functions index).summary.spawn-write-set sets)
+          (>= (array-ref record.functions index).summary.spawn-read-set sets))
         (set! bad true)))
     (for [index (iterator.range 0 (array-length record.dispatches))]
       (when
-        (>= (array-ref record.dispatches index).summary.global-write-set sets)
+        (or
+          (>= (array-ref record.dispatches index).summary.global-write-set sets)
+          (>= (array-ref record.dispatches index).summary.spawn-write-set sets)
+          (>= (array-ref record.dispatches index).summary.spawn-read-set sets))
         (set! bad true)))
     (when
       bad
       (tli-fail!
         rd
         tli-error-offset
-        "TLI global write set names a row its record does not have"))))
+        "TLI global write or spawn set names a row its record does not have"))))
 
 (define (tli-read-arena-call-set!
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]) : (__tl_dyn-array
@@ -3580,11 +3595,15 @@
     [bad : bool false]
     (for [index (iterator.range 0 (array-length record.functions))]
       (when
-        (>= (array-ref record.functions index).summary.arena-call-set sets)
+        (or
+          (>= (array-ref record.functions index).summary.arena-call-set sets)
+          (>= (array-ref record.functions index).summary.spawn-call-set sets))
         (set! bad true)))
     (for [index (iterator.range 0 (array-length record.dispatches))]
       (when
-        (>= (array-ref record.dispatches index).summary.arena-call-set sets)
+        (or
+          (>= (array-ref record.dispatches index).summary.arena-call-set sets)
+          (>= (array-ref record.dispatches index).summary.spawn-call-set sets))
         (set! bad true)))
     (for [index (iterator.range 0 sets)]
       (let

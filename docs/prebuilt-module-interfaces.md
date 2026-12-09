@@ -77,7 +77,7 @@ rows and the 15,000,000-byte limit from
   `Utf8`, `Limit`, `StringIdOutOfRange`, `UnknownTag`, `DigestMismatch`,
   `CfgFingerprintMismatch`, `CompilerBuildMismatch`, `TargetMismatch`,
   `TrailingBytes`). Nothing is left partially decoded into a useable state.
-  `schema_version` is `9` and there is no compatibility reader, so a newer
+  `schema_version` is `10` and there is no compatibility reader, so a newer
   reader rejects an older version instead of guessing.
 - **Lazy, job-scoped decoding.** The Module Directory alone answers
   `inspect`-style summaries. A record decodes on first use into the current
@@ -98,7 +98,7 @@ absolute from byte `0`.
 | Bytes | Field | Meaning |
 | --- | --- | --- |
 | `[0..4]` | `magic` | `"TLI\0"` (`0x00494C54`, little-endian) |
-| `[4..8]` | `schema_version: u32` | `9` |
+| `[4..8]` | `schema_version: u32` | `10` |
 | `[8..12]` | `flags: u32` | bit0 `IS_STDLIB_BUNDLE`, bit1 `HAS_COMPACT_IR`, bit2 `HAS_TLCI_COMPANION`; other bits `0` |
 | `[12..16]` | `module_count: u32` | directory entries |
 | `[16..24]` | `total_byte_len: u64` | must equal the file length |
@@ -230,7 +230,10 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    the arena-store graph reaches the whole callable union, bit15
    `ARENA_CALLBACK` when the function's value escapes in its module, so a
    consumer makes it a callback of its parameter types' arena-store bucket
-   as a source reference does). A source check adds every runtime lambda
+   as a source reference does, bit16 `SPAWN_CALLS_ANY` when the function's
+   safe code reaches a call through a function value whose signature
+   `spawn_call_set` cannot name, so a spawned-task check routes it to every
+   callback). A source check adds every runtime lambda
    body to its parameter types' bucket and to the plain indirect union,
    whether or not the lambda escapes, so each bucket and return type that a
    module's lambdas join gets one synthetic row `<lambda <module> <k>>`, a
@@ -243,7 +246,8 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    ([#11201](https://github.com/JoNil-Botta/typelisp/issues/11201)), with
    `ARENA_CALLBACK` and the bucket's arena-store effects,
    call set and global writes (`ARENA_CALLS_ANY` and the whole indirect
-   union's writes when the bucket is past the producer's effect tables). A consumer seeds it like an escaping function, so a prebuilt
+   union's writes when the bucket is past the producer's effect tables), and
+   the spawn writes and reads of the lambdas' spawn bucket. A consumer seeds it like an escaping function, so a prebuilt
    lambda reaches what its source body reaches
    ([#11068](https://github.com/JoNil-Botta/typelisp/issues/11068)). The
    producer checks the same
@@ -263,6 +267,22 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    function value reaches the arena-store bucket of its signature, as a
    source check routes it, rather than every callback of the library; a
    declaration with no body here keeps the whole indirect union
+   ([#11168](https://github.com/JoNil-Botta/typelisp/issues/11168))),
+   `u32 spawn_write_set` and `u32 spawn_read_set` (the same encoding: the
+   globals the function writes and reads in the graph a source spawned-task
+   check builds, `tc-spawn-global-collector`, where `unsafe` code is exempt
+   and a call through a function value reaches the callbacks of its
+   parameter and return types; a consumer's spawned-task check seeds them
+   instead of the global writes
+   ([#11179](https://github.com/JoNil-Botta/typelisp/issues/11179))),
+   `u32 spawn_call_set` (`0` when the function's safe code reaches no call
+   through a function value, always under `SPAWN_CALLS_ANY`; `k > 0` names
+   row `k - 1` of `arena_call_sets`, whose `(-> params ret)` signatures are
+   every call through a function value that code reaches in the same graph,
+   transitively through the library's rows and callbacks, including a
+   callback it stores in a struct field or captures in a returned closure; a
+   spawned-task check routes the function to its own buckets of those
+   signatures, so a consumer callback reaches it as from source
    ([#11168](https://github.com/JoNil-Botta/typelisp/issues/11168))),
    `i64 call_memory` (`-1` when absent, otherwise packed optimizer call-memory
    bits), `u8 call_clean` (bits 0..3: memory/global/unconditional-global/header
@@ -284,13 +304,14 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    of the types, so a prebuilt summary reaches what a source check reaches
    ([#10956](https://github.com/JoNil-Botta/typelisp/issues/10956)).
    The record lists each distinct `(-> params unit)` call signature of a
-   bucket that one of its summaries reaches once, in `arena_call_types`, and
+   bucket that one of its summaries reaches, and each distinct spawn call
+   signature, once, in `arena_call_types`, and
    each distinct set of those signatures once, as a row of `arena_call_types`
    indices in `arena_call_sets`; summaries that reach the same buckets share
    a row. A summary or row naming a missing row or type fails decoding.
-   Likewise each distinct non-empty list of global writes is one row of
-   `global_write_sets`, sorted by symbol, and summaries that write the same
-   globals share it; an empty row or a summary naming a missing row fails
+   Likewise each distinct non-empty list of global writes, spawn writes or
+   spawn reads is one row of `global_write_sets`, sorted by symbol, and
+   summaries with the same list share it; an empty row or a summary naming a missing row fails
    decoding.
 e) `values` (`TliValueDecl`): `s:name`, `s:module`, `s:link_symbol`,
    `t:value_type`, `u32 flags` (bit0 `COMPTIME`, bit1 `IS_UNSAFE`, bit2

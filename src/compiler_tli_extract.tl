@@ -95,6 +95,8 @@
   (call-sets call_sets.Vec)
   (call-type-slots i64_map.Map)
   (call-set-slots i64_map.Map)
+  ;; The first spawn call-set row given to each hash of a signature list.
+  (spawn-set-slots i64_map.Map)
   ;; The record's `global-write-sets`, and the first row given to each hash
   ;; of a write list.
   (write-sets write_sets.Vec)
@@ -692,6 +694,17 @@
 
 (defstruct TliExtractEffects
   (globals (__tl_dyn-array writes.Vec))
+  ;; Per node of the spawn graph (`tc-spawn-global-collector`): declarations,
+  ;; the indirect union, the wild node, then signature buckets. The globals
+  ;; each node writes and reads as a spawned-task check sees it.
+  (spawn-writes (__tl_dyn-array writes.Vec))
+  (spawn-reads (__tl_dyn-array writes.Vec))
+  ;; Per node of the spawn graph: the signature type ids of the buckets its
+  ;; safe code calls through function values, transitively; -1 stands for
+  ;; the whole union or a bucket no call site typed (#11168).
+  (spawn-calls (__tl_dyn-array indices.Vec))
+  ;; The spawn graph's collector, which names a lambda row's bucket.
+  (spawn (__tl_dyn-array tc.TcGlobalEffectCollector))
   (indirect (__tl_dyn-array i64))
   (global-arena (__tl_dyn-array i64))
   (param-arena (__tl_dyn-array i64))
@@ -769,33 +782,44 @@
           (& rescanned))]
       ;; Declarations, the indirect union, then the arena-store union nodes
       ;; of lambda callback rows.
-      [write-nodes : i64 (array-length routed.callers)]
       [global-writes : (__tl_dyn-array writes.Vec)
-        (__tl_make-array writes.Vec write-nodes)]
-      (for [index (iterator.range 0 write-nodes)]
-        (set! (array-ref global-writes index) (writes.new)))
-      (for [index (iterator.range 0 count)]
-        (when
-          (effects.written? (& routed) index)
-          (let
-            [symbol : String
-              (tli-extract-symbol-at ctx sources root-origins index)]
-            [summary : (__tl_dyn-array i64)
-              (effects.summary! (&mut routed) index)]
-            (for [node (iterator.range 0 write-nodes)]
-              (let
-                [witness : i64 (array-ref summary node)]
-                (when
-                  (!= witness 0)
-                  (writes.push-ref!
-                    (&mut (array-ref global-writes node))
-                    (tli.TliGlobalWrite
-                      (string.copy (& symbol))
-                      (cast
-                        (if (= witness -1)
-                          1
-                          2)
-                        : u8)))))))))
+        (tli-extract-global-lists
+          ctx
+          sources
+          root-origins
+          (&mut routed)
+          count
+          0)]
+      ;; The graph a source spawn check builds, once per library: `unsafe`
+      ;; code is exempt and a call through a function value reaches the
+      ;; callbacks of its parameter and return types (#11168, #11179).
+      [spawn : tc.TcGlobalEffectCollector
+        (tc.tc-spawn-global-collector ctx state count 0 false)]
+      [spawn-writes : (__tl_dyn-array writes.Vec)
+        (tli-extract-global-lists
+          ctx
+          sources
+          root-origins
+          (&mut spawn.graph)
+          count
+          0)]
+      [spawn-reads : (__tl_dyn-array writes.Vec)
+        (tli-extract-global-lists
+          ctx
+          sources
+          root-origins
+          (&mut spawn.graph)
+          count
+          (tc.tc-global-effect-read-key count 0))]
+      [spawn-calls : (__tl_dyn-array indices.Vec)
+        (tli-extract-spawn-calls
+          (&mut spawn.graph)
+          (&
+            (unsafe
+              (deref (tc.tc-spawn-scan-ptr spawn.spawn-state)).call-types))
+          count
+          (unsafe
+            (deref (tc.tc-spawn-scan-ptr spawn.spawn-state)).next-bucket))]
       ;; Put a witness on the indirect union itself so callers are detected
       ;; even when the union has no global writer.
       (effects.add-write! (&mut graph) count count)
@@ -870,6 +894,10 @@
                     (set! (array-ref any index) 1))))))
           (TliExtractEffects
             global-writes
+            spawn-writes
+            spawn-reads
+            spawn-calls
+            (__tl_make-array spawn)
             indirect
             (effects.summary!
               (&mut arena-graph)
@@ -884,6 +912,90 @@
             parent
             bucket-of
             calls))))))
+
+;; Per node of `graph`, the globals it reaches through key `base + global`:
+;; writes at base 0, reads past `tc-global-effect-read-key`. A witness of -1
+;; is the node's own access (flag 1), else a callee's (flag 2).
+(define (tli-extract-global-lists
+  [ctx : tc.TcContext]
+  [sources : (& sources (__tl_dyn-array TliSource))]
+  [root-origins : (& root-origins (__tl_dyn-array i64))]
+  [graph : (&mut graph effects.Graph)]
+  [count : i64]
+  [base : i64])
+  (:cold) : (__tl_dyn-array writes.Vec)
+  (let
+    [nodes : i64 (array-length graph.callers)]
+    [out : (__tl_dyn-array writes.Vec) (__tl_make-array writes.Vec nodes)]
+    [seen : (__tl_dyn-array i64) (__tl_make-array i64 nodes)]
+    (for [index (iterator.range 0 nodes)]
+      (set! (array-ref out index) (writes.new)))
+    (for [index (iterator.range 0 count)]
+      (when
+        (effects.written? graph (+ base index))
+        (let
+          [symbol : String
+            (tli-extract-symbol-at ctx sources root-origins index)]
+          [reached : effect_words.Vec
+            (effects.reach! graph (+ base index) (&mut seen))]
+          (for [at (iterator.range 0 (effect_words.len (& reached)))]
+            (let
+              [node : i64 (effect_words.get (& reached) at 0)]
+              (writes.push-ref!
+                (&mut (array-ref out node))
+                (tli.TliGlobalWrite
+                  (string.copy (& symbol))
+                  (cast
+                    (if (= (array-ref seen node) -1)
+                      1
+                      2)
+                    : u8)))
+              (set! (array-ref seen node) 0))))))
+    out))
+
+;; Per node of spawn graph `graph`, the signature type id (`types`) of every
+;; bucket below `end` it reaches past itself: a call through a function value
+;; of that signature, or a callback such a call reaches making one in turn.
+;; -1 stands for a bucket no call site typed, or the whole union, which
+;; reaches every bucket: a node reaching it records nothing more.
+(define (tli-extract-spawn-calls
+  [graph : (&mut graph effects.Graph)]
+  [types : (& types i64_map.Map)]
+  [count : i64]
+  [end : i64])
+  (:cold) : (__tl_dyn-array indices.Vec)
+  (let
+    [nodes : i64 (array-length graph.callers)]
+    [out : (__tl_dyn-array indices.Vec) (__tl_make-array indices.Vec nodes)]
+    [seen : (__tl_dyn-array i64) (__tl_make-array i64 nodes)]
+    (for [index (iterator.range 0 nodes)]
+      (set! (array-ref out index) (indices.new)))
+    ;; The union and each bucket are named by a synthetic negative key. The
+    ;; union's callers stay marked in `seen`, so no bucket walk revisits them;
+    ;; the wild node past the union needs no signature.
+    (effects.add-write! graph count (- -1 count))
+    (let
+      [whole : effect_words.Vec (effects.reach! graph (- -1 count) (&mut seen))]
+      (for [at (iterator.range 0 (effect_words.len (& whole)))]
+        (let
+          [index : i64 (effect_words.get (& whole) at 0)]
+          (unless
+            (= index count)
+            (indices.push-ref! (&mut (array-ref out index)) -1)))))
+    (for [node (iterator.range (+ count 2) (math.i64-min nodes end))]
+      (effects.add-write! graph node (- -1 node))
+      (let
+        [signature : i64 (i64_map.get-value-or types node -1)]
+        [reached : effect_words.Vec
+          (effects.reach! graph (- -1 node) (&mut seen))]
+        (for [at (iterator.range 0 (effect_words.len (& reached)))]
+          (let
+            [index : i64 (effect_words.get (& reached) at 0)]
+            (unless
+              (= index node)
+              (indices.push-ref! (&mut (array-ref out index)) signature))
+            (set! (array-ref seen index) 0)))))
+    out))
 
 ;; The call graph whose global writes a row records. A source check routes a
 ;; call through a function value to the arena-store bucket of its signature,
@@ -1086,25 +1198,103 @@
         [signatures : (& facts indices.Vec)
           (& (array-ref facts.arena-bucket-calls (indices.get buckets k -1)))]
         (for [j (iterator.range 0 (indices.len signatures))]
-          (let
-            [signature : i64 (indices.get signatures j -1)]
-            [type-slot : i64
-              (i64_map.get-value-or (& out.call-type-slots) signature -1)]
-            (when
-              (< type-slot 0)
-              (set! type-slot (call_types.len (& out.call-types)))
-              (call_types.push-ref!
-                (&mut out.call-types)
-                (tli-extract-type-in ctx roots (ast.ty-node-get signature)))
-              (i64_map.insert-ref!
-                (&mut out.call-type-slots)
-                signature
-                type-slot))
-            (indices.push-ref! (&mut row) type-slot)))))
+          (indices.push-ref!
+            (&mut row)
+            (tli-extract-call-type-slot!
+              out
+              ctx
+              roots
+              (indices.get signatures j -1))))))
     (call_sets.push-ref!
       (&mut out.call-sets)
       (tli-extract-finish-vector i64 row))
     slot))
+
+;; The record's `arena-call-types` slot of signature type id `signature`.
+(define (tli-extract-call-type-slot!
+  [out : (&mut TliExtractModule)]
+  [ctx : tc.TcContext]
+  [roots : (& (TliExtractRoots s m o))]
+  [signature : i64])
+  (:cold) : i64
+  (let
+    [type-slot : i64
+      (i64_map.get-value-or (& out.call-type-slots) signature -1)]
+    (when
+      (< type-slot 0)
+      (set! type-slot (call_types.len (& out.call-types)))
+      (call_types.push-ref!
+        (&mut out.call-types)
+        (tli-extract-type-in ctx roots (ast.ty-node-get signature)))
+      (i64_map.insert-ref! (&mut out.call-type-slots) signature type-slot))
+    type-slot))
+
+;; The record's `arena-call-sets` row of spawn call signatures `signatures`,
+;; else -1 when there is none or one is -1 (`SPAWN_CALLS_ANY`). Summaries
+;; with the same signatures share a row.
+(define (tli-extract-spawn-call-set!
+  [out : (&mut TliExtractModule)]
+  [ctx : tc.TcContext]
+  [roots : (& (TliExtractRoots s m o))]
+  [signatures : (& indices.Vec)])
+  (:cold) : i64
+  (when
+    (or
+      (= (indices.len signatures) 0)
+      (tli-extract-spawn-calls-any? signatures))
+    (return -1))
+  (let
+    [row : indices.Vec (indices.new)]
+    [key : i64 (indices.len signatures)]
+    (for [k (iterator.range 0 (indices.len signatures))]
+      (let
+        [slot : i64
+          (tli-extract-call-type-slot!
+            out
+            ctx
+            roots
+            (indices.get signatures k -1))]
+        (unless
+          (indices.contains? (& row) slot)
+          (indices.push-ref! (&mut row) slot)
+          (set! key (hash.combine key slot)))))
+    (let
+      [found : i64 (i64_map.get-value-or (& out.spawn-set-slots) key -1)]
+      (when
+        (and
+          (>= found 0)
+          (tli-extract-same-slots?
+            (& (array-ref out.call-sets.slots found))
+            (& row)))
+        (return found))
+      (let
+        [slot : i64 (call_sets.len (& out.call-sets))]
+        (call_sets.push-ref!
+          (&mut out.call-sets)
+          (tli-extract-finish-vector i64 row))
+        (when
+          (< found 0)
+          (i64_map.insert-ref! (&mut out.spawn-set-slots) key slot))
+        slot))))
+
+;; Whether spawn call signatures `signatures` reach the whole union.
+(define (tli-extract-spawn-calls-any? [signatures : (& indices.Vec)])
+  (:cold) : bool
+  (for [k (iterator.range 0 (indices.len signatures))]
+    (when (< (indices.get signatures k 0) 0) (return true)))
+  false)
+
+;; Whether call-set row `row` lists exactly the type slots of `slots`.
+(define (tli-extract-same-slots?
+  [row : (& (__tl_dyn-array i64))]
+  [slots : (& indices.Vec)])
+  (:cold) : bool
+  (when (!= (array-length (deref row)) (indices.len slots)) (return false))
+  (for [k (iterator.range 0 (indices.len slots))]
+    (when
+      (!= (array-ref (deref row) k) (indices.get slots k -1))
+      (return false)))
+  true)
 
 ;; The buckets of trie node `node`, appended to `out`.
 (define (tli-extract-set-buckets!
@@ -1161,6 +1351,9 @@
   [index : i64]
   [call-set : i64]
   [write-set : i64]
+  [spawn-write-set : i64]
+  [spawn-read-set : i64]
+  [spawn-call-set : i64]
   [params : i64]
   [ret : (& ast.AstType)]
   [comptime-only : bool]
@@ -1219,11 +1412,17 @@
           tli.tli-fn-arena-calls-any)
         (tli-extract-flag
           (tli-extract-arena-callback? (& facts.arena-graph) index)
-          tli.tli-fn-arena-callback))
+          tli.tli-fn-arena-callback)
+        (tli-extract-flag
+          (tli-extract-spawn-calls-any? (& (array-ref facts.spawn-calls index)))
+          tli.tli-fn-spawn-calls-any))
       mask
       (tli-extract-finish-vector i64 extra)
       call-set
       write-set
+      spawn-write-set
+      spawn-read-set
+      spawn-call-set
       -1
       (cast 0 : u8)
       0
@@ -1235,19 +1434,24 @@
 ;; its parameter types and to the plain indirect union, whether or not the
 ;; lambda escapes. A prebuilt record has no bodies, so each bucket a module's
 ;; lambdas join gets one never-called ARENA_CALLBACK row with that bucket's
-;; arena-store effects and global writes, which a consumer seeds as it seeds
-;; an escaping function (#11068). An unknown bucket takes the whole union's.
+;; arena-store effects and global writes, and the spawn writes and reads of
+;; spawn bucket `spawn-node`, which a consumer seeds as it seeds an escaping
+;; function (#11068). An unknown bucket takes the whole union's.
 (define (tli-extract-lambda-summary
   [out : (&mut TliExtractModule)]
   [ctx : tc.TcContext]
   [roots : (& (TliExtractRoots s m o))]
   [facts : (& facts TliExtractEffects)]
-  [node : i64])
+  [node : i64]
+  [spawn-node : i64])
   (:cold) : tli.TliFnSummary
   (let
     [indirect : i64 facts.arena-graph.indirect]
     ;; A bucket the effect scan never saw may call anything.
     [known : bool (< node (array-length facts.arena-set))]
+    ;; A spawn bucket no scanned lambda joined (every one is in `unsafe`
+    ;; code) reaches nothing, as for a source spawn check.
+    [spawn-known : bool (< spawn-node (array-length facts.spawn-writes))]
     (tli.TliFnSummary
       (+
         tli.tli-fn-arena-callback
@@ -1260,7 +1464,13 @@
           tli.tli-fn-stores-ambient-arena-arg)
         (tli-extract-flag
           (or (not known) (!= (array-ref facts.arena-any node) 0))
-          tli.tli-fn-arena-calls-any))
+          tli.tli-fn-arena-calls-any)
+        (tli-extract-flag
+          (and
+            spawn-known
+            (tli-extract-spawn-calls-any?
+              (& (array-ref facts.spawn-calls spawn-node))))
+          tli.tli-fn-spawn-calls-any))
       0
       (__tl_make-array i64 0)
       (if known
@@ -1274,6 +1484,23 @@
             (if (and known (< node (array-length facts.globals)))
               node
               indirect))))
+      (if spawn-known
+        (tli-extract-write-set!
+          out
+          (& (array-ref facts.spawn-writes spawn-node)))
+        -1)
+      (if spawn-known
+        (tli-extract-write-set!
+          out
+          (& (array-ref facts.spawn-reads spawn-node)))
+        -1)
+      (if spawn-known
+        (tli-extract-spawn-call-set!
+          out
+          ctx
+          roots
+          (& (array-ref facts.spawn-calls spawn-node)))
+        -1)
       -1
       (cast 0 : u8)
       0
@@ -1342,8 +1569,21 @@
           raw-module-name
           decl-path
           (& (tli.tli-lambda-callback-symbol module-name rows)))]
+      ;; The lambdas' bucket of the spawn graph: their parameter and return
+      ;; types, or the wild node without a declared return. A copy of the
+      ;; collector looks it up; the lists are already summarized.
+      [spawn : tc.TcGlobalEffectCollector
+        (unsafe
+          (ptr-read (__tl_array-data facts.spawn)))]
+      [spawn-node : i64
+        (tc.tc-spawn-global-param-bucket!
+          ctx
+          (&mut spawn)
+          params
+          ret
+          (tc.tc-spawn-scan-wild spawn.spawn-state))]
       [summary : tli.TliFnSummary
-        (tli-extract-lambda-summary out ctx roots facts node)]
+        (tli-extract-lambda-summary out ctx roots facts node spawn-node)]
       (indices.push-ref! (&mut out.lambda-rows) node)
       (indices.push-ref! (&mut out.lambda-rows) ret-id)
       (functions.push-ref!
@@ -1477,6 +1717,9 @@
     [mask : i64 0]
     [extra : indices.Vec (indices.new)]
     [writes-out : writes.Vec (writes.new)]
+    [spawn-writes-out : writes.Vec (writes.new)]
+    [spawn-reads-out : writes.Vec (writes.new)]
+    [spawn-calls-out : indices.Vec (indices.new)]
     [reached : indices.Vec (indices.new)]
     [seen : i64_map.Map (i64_map.with-capacity 0)]
     (for [slot (iterator.range 0 (array-length (deref variant-indices)))]
@@ -1491,12 +1734,15 @@
                 any-flags
                 (bit-or
                   tli.tli-fn-has-indirect-effects
-                  tli.tli-fn-arena-calls-any))))
+                  (bit-or tli.tli-fn-arena-calls-any tli.tli-fn-spawn-calls-any)))))
           (let
             [row : tli.TliFnSummary
               (tli-extract-summary
                 facts
                 index
+                -1
+                -1
+                -1
                 -1
                 -1
                 params
@@ -1531,16 +1777,21 @@
               (indices.push-ref!
                 (&mut extra)
                 (array-ref row.arena-arg-store-extra k)))
+            (tli-extract-append-globals!
+              (&mut writes-out)
+              (& (array-ref facts.globals index)))
+            (tli-extract-append-globals!
+              (&mut spawn-writes-out)
+              (& (array-ref facts.spawn-writes index)))
+            (tli-extract-append-globals!
+              (&mut spawn-reads-out)
+              (& (array-ref facts.spawn-reads index)))
             (let
-              [variant-writes (& (array-ref facts.globals index))]
-              (for [k (iterator.range 0 (writes.len variant-writes))]
-                (let
-                  [item (& (array-ref variant-writes.slots k))]
-                  (writes.push-ref!
-                    (&mut writes-out)
-                    (tli.TliGlobalWrite
-                      (string.copy (& item.symbol))
-                      item.flags)))))))))
+              [calls (& (array-ref facts.spawn-calls index))]
+              (for [k (iterator.range 0 (indices.len calls))]
+                (indices.push-ref!
+                  (&mut spawn-calls-out)
+                  (indices.get calls k -1))))))))
     (tli.TliFnSummary
       (bit-or any-flags all-flags)
       mask
@@ -1551,6 +1802,9 @@
         -1
         (tli-extract-call-set! out ctx roots facts (& reached)))
       (tli-extract-write-set! out (& writes-out))
+      (tli-extract-write-set! out (& spawn-writes-out))
+      (tli-extract-write-set! out (& spawn-reads-out))
+      (tli-extract-spawn-call-set! out ctx roots (& spawn-calls-out))
       -1
       (cast 0 : u8)
       0
@@ -1937,8 +2191,20 @@
         (return false))))
   true)
 
+;; Append a copy of each global of `items` to `out`.
+(define (tli-extract-append-globals!
+  [out : (&mut writes.Vec)]
+  [items : (& items writes.Vec)])
+  (:cold) : unit
+  (for [k (iterator.range 0 (writes.len items))]
+    (let
+      [item (& (array-ref items.slots k))]
+      (writes.push-ref!
+        out
+        (tli.TliGlobalWrite (string.copy (& item.symbol)) item.flags)))))
+
 ;; The record's `global-write-sets` row listing `items`, else -1 when empty.
-;; Summaries that write the same globals share a row.
+;; Summaries that write, or read, the same globals share a row.
 (define (tli-extract-write-set!
   [out : (&mut TliExtractModule)]
   [items : (& items writes.Vec)])
@@ -2277,12 +2543,25 @@
     [call-set : i64 (tli-extract-fn-call-set! out ctx roots facts index)]
     [write-set : i64
       (tli-extract-write-set! out (& (array-ref facts.globals index)))]
+    [spawn-write-set : i64
+      (tli-extract-write-set! out (& (array-ref facts.spawn-writes index)))]
+    [spawn-read-set : i64
+      (tli-extract-write-set! out (& (array-ref facts.spawn-reads index)))]
+    [spawn-call-set : i64
+      (tli-extract-spawn-call-set!
+        out
+        ctx
+        roots
+        (& (array-ref facts.spawn-calls index)))]
     [summary : tli.TliFnSummary
       (tli-extract-summary
         facts
         index
         call-set
         write-set
+        spawn-write-set
+        spawn-read-set
+        spawn-call-set
         signature.params.len
         (& result)
         (tli-extract-comptime? ctx original)
@@ -2407,6 +2686,20 @@
                       (tli-extract-write-set!
                         out
                         (& (array-ref facts.globals index)))]
+                    [spawn-write-set : i64
+                      (tli-extract-write-set!
+                        out
+                        (& (array-ref facts.spawn-writes index)))]
+                    [spawn-read-set : i64
+                      (tli-extract-write-set!
+                        out
+                        (& (array-ref facts.spawn-reads index)))]
+                    [spawn-call-set : i64
+                      (tli-extract-spawn-call-set!
+                        out
+                        ctx
+                        roots
+                        (& (array-ref facts.spawn-calls index)))]
                     (functions.push-ref!
                       (&mut out.functions)
                       (tli.TliFnDecl
@@ -2433,6 +2726,9 @@
                           index
                           call-set
                           write-set
+                          spawn-write-set
+                          spawn-read-set
+                          spawn-call-set
                           0
                           (& result)
                           comptime-only
@@ -2876,6 +3172,7 @@
         sets
         _
         _
+        _
         wsets
         _
         _)
@@ -2923,6 +3220,7 @@
     (dispatches.new)
     (call_types.new)
     (call_sets.new)
+    (i64_map.with-capacity 0)
     (i64_map.with-capacity 0)
     (i64_map.with-capacity 0)
     (write_sets.new)

@@ -5603,7 +5603,21 @@
   [literal : ast.AstLiteral]
   [expected : ast.AstMaybeType]) : ResultTcType
   (match expected
-    [(ast.AstMaybeType.No) (tc-literal-type-checked literal)]
+    [(ast.AstMaybeType.No)
+      (match literal
+        [(ast.AstLiteral.Int value text)
+          (if (tc-selected-lowering-ready? (tc-context-body-state ctx))
+            (ResultTcType.Ok (ast.AstType.I32))
+            (tc-integer-literal-type-with-expected
+              ctx
+              value
+              text
+              (ast.AstType.I32)))]
+        [(ast.AstLiteral.Float text) (tc-float-literal-f64-type text)]
+        [(ast.AstLiteral.Bool _) (ResultTcType.Ok (ast.AstType.Bool))]
+        [(ast.AstLiteral.Char _) (ResultTcType.Ok (ast.AstType.Char))]
+        [(ast.AstLiteral.String _) (ResultTcType.Ok (ast.AstType.String))]
+        [(ast.AstLiteral.Unit) (ResultTcType.Ok (ast.AstType.Unit))])]
     [(ast.AstMaybeType.Some want)
       (match (tc-global-shared-view literal)
         [(ast.AstLiteral.Int value text)
@@ -5793,7 +5807,71 @@
             ,source
             (TcSelectedSink.Capture store lease bindings))])]))
 
+;; Nesting depth of expression typecheck recursion (#10991). Macro expansions
+;; constructed in CTFE bypass the parser's depth limit, so bound
+;; `tc-infer-selected-inner` with enough headroom above the 4096-level parser
+;; and ownership limits to avoid overflowing the main stack.
+(define tc-expr-typecheck-depth : i64
+  0)
+
+(define (tc-expr-typecheck-depth-limit) : i64
+  4608)
+
 (define (tc-infer-selected-inner
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [expr : ast.AstExpr]
+  [syntax : typed.TypedSyntax]
+  [expected : ast.AstMaybeType]
+  [source : ownership.OwnershipSource]
+  [span : (& span TcMaybeAstSourceSpan)]
+  [allow-mut-by-value-borrow : bool]
+  [ordinary? : bool]
+  [sink : (TcSelectedSink store lease intern bind)]) : (TcSelectedResult
+    store
+    lease
+    intern
+    bind)
+  (match (& expr)
+    [(Spanned inner-id at)
+      (tc-infer-spanned-operand
+        ctx
+        env
+        inner-id
+        at
+        expected
+        allow-mut-by-value-borrow
+        ordinary?
+        syntax
+        source
+        sink)]
+    [_
+      (if (>= tc-expr-typecheck-depth (tc-expr-typecheck-depth-limit))
+        (TcSelectedResult.Err
+          (tc-kind-message
+            (cdiag.CompilerTypecheckKind.ComptimeConstraint)
+            "typecheck: expression nesting exceeds the limit of 4608 levels")
+          sink)
+        (let
+          [saved-depth : i64 tc-expr-typecheck-depth]
+          (set! tc-expr-typecheck-depth (+ saved-depth 1))
+          (let
+            [result
+              (tc-infer-selected-inner-body
+                ctx
+                env
+                expr
+                syntax
+                expected
+                source
+                span
+                allow-mut-by-value-borrow
+                ordinary?
+                sink)]
+            (set! tc-expr-typecheck-depth saved-depth)
+            result)))]))
+
+(define (tc-infer-selected-inner-body
   [ctx : TcContext]
   [env : TcTypeEnv]
   [expr : ast.AstExpr]
@@ -6818,8 +6896,7 @@
             [_
               (if (tc-selected-call-type-ok? ctx (& ty))
                 (tc-selected-publish-nullary-variant ty syntax source sink)
-                (tc-selected-unrepresented (ResultTcType.Ok ty) sink))])])]
-    [_ (TcSelectedResult.Err "typecheck: unsupported expression" sink)]))
+                (tc-selected-unrepresented (ResultTcType.Ok ty) sink))])])]))
 
 ;; --- Unsafe blocks and macro expansions (#8449) ------------------------------
 ;; Most operands already have their own ID policy. A span-sensitive node
@@ -7222,6 +7299,50 @@
         sink)]
     [(TcSelectedChildren.No) (tc-selected-unrepresented result sink)]))
 
+;; An integer literal cast source may span i64::MIN..=u64::MAX without
+;; triggering the unsuffixed i32 default, while literals outside that range
+;; are rejected at the literal's span (#10912).
+(define (tc-cast-integer-literal-type [value : i64] [text : String]) : ast.AstType
+  (cond
+    [(= (string.string-length text) 0)
+      (if (and (>= value -2147483648) (<= value 2147483647))
+        (ast.AstType.I32)
+        (ast.AstType.I64))]
+    [(ast.ast-int-literal-negative? text)
+      (if (ast.ast-int-literal-magnitude-fits-limit?
+        text
+        "2147483648"
+        "80000000"
+        "10000000000000000000000000000000")
+        (ast.AstType.I32)
+        (ast.AstType.I64))]
+    [(ast.ast-int-literal-magnitude-fits-limit?
+        text
+        "2147483647"
+        "7fffffff"
+        "1111111111111111111111111111111")
+      (ast.AstType.I32)]
+    [(ast.ast-int-literal-magnitude-fits-limit?
+        text
+        "9223372036854775807"
+        "7fffffffffffffff"
+        "111111111111111111111111111111111111111111111111111111111111111")
+      (ast.AstType.I64)]
+    [else (ast.AstType.U64)]))
+
+(define (tc-cast-integer-literal-expected [ctx : TcContext] [inner-id : i64]) : ast.AstMaybeType
+  (let
+    [inner : ast.AstExpr (tc-context-expr-get ctx inner-id)]
+    (match (ast.ast-expr-unspan-with-segment-bases
+      (tc-context-expr-bases ctx)
+      (& inner))
+      [(Literal lit)
+        (match lit
+          [(Int value text)
+            (ast.AstMaybeType.Some (tc-cast-integer-literal-type value text))]
+          [_ ast.AstMaybeType.No])]
+      [_ ast.AstMaybeType.No])))
+
 (define (tc-infer-selected-cast
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -7239,7 +7360,7 @@
     env
     (& syntax)
     inner-id
-    ast.AstMaybeType.No
+    (tc-cast-integer-literal-expected ctx inner-id)
     (tc-global-shared-view source)
     sink)
     [(TcSelectedResult.Err message next) (TcSelectedResult.Err message next)]
@@ -16201,12 +16322,12 @@
               (tc-context-expr-get ctx leaf)
               (tc-context-expr-get ctx subleaf))
             (tc-selected-cpuid-form-code (& expr))
-            (Two leaf subleaf 2 2))]
+            (Two leaf subleaf 3 3))]
         [(Xgetbv index)
           (TcIntrinsic
             (tc-xgetbv-type ctx env (tc-context-expr-get ctx index))
             134
-            (One index 2))]
+            (One index 3))]
         [(Syscall args)
           (TcIntrinsic
             (tc-syscall-type ctx env args)
@@ -16249,7 +16370,7 @@
                         (TcSelectedFormPlan
                           code
                           (tc-selected-list-ids args)
-                          (tc-selected-modes args.len 2))]
+                          (tc-selected-modes args.len 3))]
                       [(Quasiquote template)
                         (let
                           [ids
@@ -17886,7 +18007,11 @@
           (cond
             [(and (= arm 8) (> index 0))
               (ast.AstMaybeType.Some (ast.clone-ast-type (& carried)))]
-            [(or (= arm 13) (and (>= arm 24) (<= arm 28)))
+            [(or
+                (= arm 13)
+                (= arm 32)
+                (and (>= arm 24) (<= arm 28))
+                (and (> index 0) (or (= arm 3) (= arm 4) (= arm 6) (= arm 7))))
               (ast.AstMaybeType.Some ast.AstType.I64)]
             [else ast.AstMaybeType.No])]
         (match (match (& children)
@@ -25762,6 +25887,11 @@
 
 (define (tc-selected-lowering? [state : TcBodyState]) : bool
   (__tl-project-field (tc-body-state-data-value state) selected-lowering?))
+
+(define (tc-selected-lowering-ready? [state : TcBodyState]) : bool
+  (let
+    [data : TcBodyStateData (tc-body-state-data-value state)]
+    (and data.selected-lowering? data.selected-ready?)))
 
 (define (tc-selected-lowering-finish! [state : TcBodyState]) : unit
   (let
@@ -45288,6 +45418,24 @@
       (and
         (>= prefix-id 0)
         (tc-source-leading-segment-wins-over-exact-id? env name-id prefix-id)
+        ;; A top-level definition or unqualified import in the entry module is
+        ;; hidden from named modules (#11194); it must not shadow an imported
+        ;; module's import alias. Lexical bindings and this module's own
+        ;; top-level bindings remain visible.
+        (not
+          (and
+            (tc-entry-hidden-filter-hit? prefix-id)
+            (tc-entry-name-hidden?
+              ctx
+              env
+              prefix-id
+              (tc-env-name-key-id
+                (tc-type-env-structural-session env)
+                prefix-id))
+            (not
+              (tc-source-name-bound-exact-id?
+                env
+                (tc-entry-hidden-key-id ctx env prefix-id)))))
         ;; A bare variant can bind the same name as its enum. A lexical
         ;; binding or a struct value still provides an ordinary field root.
         (match (tc-enum-qualified-variant-lookup-handle ctx name-id)
@@ -59077,16 +59225,25 @@
             [(TcSelectedResult.Err message next)
               (TcSelectedBinOpResult.Err message next)]
             [(TcSelectedResult.Ok _ _ next)
-              (tc-infer-selected-binop-after-left
-                ctx
-                env
-                op
-                -1
-                -1
-                right
-                right-syntax
-                source
-                (tc-selected-literal-publish left-ty candidate next))])))]))
+              (match (if float?
+                (ResultTcType.Ok left-ty)
+                (tc-integer-literal-expr-with-expected
+                  ctx
+                  left
+                  (ast.AstType.I32)))
+                [(ResultTcType.Err message)
+                  (TcSelectedBinOpResult.Err message next)]
+                [(ResultTcType.Ok checked-left-ty)
+                  (tc-infer-selected-binop-after-left
+                    ctx
+                    env
+                    op
+                    -1
+                    -1
+                    right
+                    right-syntax
+                    source
+                    (tc-selected-literal-publish checked-left-ty candidate next))])])))]))
 
 ;; `op` shifts its left operand by its right.
 (define (tc-shift-binop? [op : ast.AstBinOp]) : bool
@@ -59166,85 +59323,90 @@
     lease
     intern
     bind)
-  (if (or
-    (tc-float-literal-expr? ctx (tc-global-shared-view left))
-    (tc-integer-literal-expr? ctx (tc-global-shared-view left)))
-    (let
-      [source : ownership.OwnershipSource (tc-ownership-source-copy source)]
-      (match (tc-selected-literal-candidate
-        ctx
-        (tc-global-shared-view left)
-        left-syntax
-        (& source)
-        sink)
-        [(TcSelectedLiteralCandidateResult.Err message next)
-          (TcSelectedBinOpResult.Err message next)]
-        [(TcSelectedLiteralCandidateResult.Ok candidate next)
-          (match (tc-expr ctx env (tc-global-shared-view left))
-            [(ResultTcType.Err message)
-              (TcSelectedBinOpResult.Err message next)]
-            [(ResultTcType.Ok left-ty)
-              (match (let
-                [sink : (TcSelectedSink store lease intern bind) next]
-                (match sink
-                  [(TcSelectedSink.Query)
-                    (TcSelectedProbeStart.Ok
-                      TcSelectedProbe.Query
-                      TcSelectedSink.Query)]
-                  [(TcSelectedSink.Capture store lease bindings)
-                    (match (typed.typed-attempt-begin!
-                      store
-                      lease
-                      typed.TypedMode.Executable)
-                      [(typed.TypedAttemptResult.Err error)
-                        (TcSelectedProbeStart.Err
-                          (tc-selected-error error)
-                          (TcSelectedSink.Capture store lease bindings))]
-                      [(typed.TypedAttemptResult.Ok attempt)
-                        (TcSelectedProbeStart.Ok
-                          (TcSelectedProbe.Attempt attempt bindings.len)
-                          (TcSelectedSink.Capture store lease bindings))])]))
-                [(TcSelectedProbeStart.Err message ready)
-                  (TcSelectedBinOpResult.Err message ready)]
-                [(TcSelectedProbeStart.Ok probe ready)
-                  (tc-infer-selected-binop-literal-after-probe
-                    ctx
-                    env
-                    op
-                    left
-                    (tc-global-shared-view right)
-                    right-syntax
-                    left-ty
-                    candidate
-                    (& source)
-                    probe
-                    (tc-infer-selected
+  (let
+    [left-float? : bool
+      (tc-float-literal-expr? ctx (tc-global-shared-view left))]
+    (if (or
+      left-float?
+      (tc-integer-literal-expr? ctx (tc-global-shared-view left)))
+      (let
+        [source : ownership.OwnershipSource (tc-ownership-source-copy source)]
+        (match (tc-selected-literal-candidate
+          ctx
+          (tc-global-shared-view left)
+          left-syntax
+          (& source)
+          sink)
+          [(TcSelectedLiteralCandidateResult.Err message next)
+            (TcSelectedBinOpResult.Err message next)]
+          [(TcSelectedLiteralCandidateResult.Ok candidate next)
+            (match (if left-float?
+              (tc-expr ctx env (tc-global-shared-view left))
+              (ResultTcType.Ok (ast.AstType.I32)))
+              [(ResultTcType.Err message)
+                (TcSelectedBinOpResult.Err message next)]
+              [(ResultTcType.Ok left-ty)
+                (match (let
+                  [sink : (TcSelectedSink store lease intern bind) next]
+                  (match sink
+                    [(TcSelectedSink.Query)
+                      (TcSelectedProbeStart.Ok
+                        TcSelectedProbe.Query
+                        TcSelectedSink.Query)]
+                    [(TcSelectedSink.Capture store lease bindings)
+                      (match (typed.typed-attempt-begin!
+                        store
+                        lease
+                        typed.TypedMode.Executable)
+                        [(typed.TypedAttemptResult.Err error)
+                          (TcSelectedProbeStart.Err
+                            (tc-selected-error error)
+                            (TcSelectedSink.Capture store lease bindings))]
+                        [(typed.TypedAttemptResult.Ok attempt)
+                          (TcSelectedProbeStart.Ok
+                            (TcSelectedProbe.Attempt attempt bindings.len)
+                            (TcSelectedSink.Capture store lease bindings))])]))
+                  [(TcSelectedProbeStart.Err message ready)
+                    (TcSelectedBinOpResult.Err message ready)]
+                  [(TcSelectedProbeStart.Ok probe ready)
+                    (tc-infer-selected-binop-literal-after-probe
                       ctx
                       env
-                      right
+                      op
+                      left
+                      (tc-global-shared-view right)
                       right-syntax
-                      ast.AstMaybeType.No
-                      source
-                      false
-                      ready))])])]))
-    (tc-infer-selected-binop-after-left
-      ctx
-      env
-      op
-      (tc-owner-equality-root ctx op (& left))
-      (tc-owner-equality-root ctx op (& right))
-      right
-      right-syntax
-      source
-      (tc-infer-selected
+                      left-ty
+                      candidate
+                      (& source)
+                      probe
+                      (tc-infer-selected
+                        ctx
+                        env
+                        right
+                        right-syntax
+                        ast.AstMaybeType.No
+                        source
+                        false
+                        ready))])])]))
+      (tc-infer-selected-binop-after-left
         ctx
         env
-        left
-        left-syntax
-        ast.AstMaybeType.No
-        (tc-ownership-source-copy source)
-        false
-        sink))))
+        op
+        (tc-owner-equality-root ctx op (& left))
+        (tc-owner-equality-root ctx op (& right))
+        right
+        right-syntax
+        source
+        (tc-infer-selected
+          ctx
+          env
+          left
+          left-syntax
+          ast.AstMaybeType.No
+          (tc-ownership-source-copy source)
+          false
+          sink)))))
 
 ;; Scalar tags occupy a nibble each. Zero marks an empty lane and -1
 ;; permanently disables a lane whose observations disagreed.
@@ -61711,12 +61873,22 @@
       (tc-global-shared-view message))
       [(Some rich) (Err rich)]
       [(No)
-        (if (and
-          (tc-call-expr? expr-bases inner)
-          (tc-diag-string-prefix? message (tc-call-arity-message-prefix))
-          (not (tc-encoded-error? message)))
-          (Err (tc-located-error span message))
-          (Err message))])))
+        (cond
+          [(and
+              (match (& inner)
+                [(Literal _) true]
+                [_ false])
+              (tc-message-text-prefix?
+                (& message)
+                "typecheck: integer literal ")
+              (not (tc-encoded-error? message)))
+            (Err (tc-located-error span message))]
+          [(and
+              (tc-call-expr? expr-bases inner)
+              (tc-diag-string-prefix? message (tc-call-arity-message-prefix))
+              (not (tc-encoded-error? message)))
+            (Err (tc-located-error span message))]
+          [else (Err message)])])))
 
 (define (tc-unbound-name-message-prefix) : String
   (tc-kind-message (UnboundName) "typecheck: unbound name "))
@@ -77450,12 +77622,39 @@
                   (Ok (TcSpmdExprInfo expr-ty class spmd-env))]
                 [else (tc-spmd-finish-ctx ctx (& expr-ty) class spmd-env)])]
             [(Missing) (tc-spmd-finish-ctx ctx (& expr-ty) Uniform spmd-env)])))]
-    [(or (Ann inner-box _) (Cast inner-box _))
+    [(Ann inner-box _)
       (let
         [inner : ast.AstExpr
           (ast.ast-expr-segment-bases-get expr-bases inner-box)]
         [info : TcSpmdExprInfo
-          (try (tc-spmd-expr ctx expr-bases env spmd-env inner))]
+          (try
+            (tc-spmd-expr-with-expected-or-actual
+              ctx
+              expr-bases
+              env
+              spmd-env
+              inner
+              (ast.clone-ast-type (& expr-ty))))]
+        (match info
+          [(TcSpmdExprInfo _ class next-spmd-env)
+            (tc-spmd-finish-ctx ctx (& expr-ty) class next-spmd-env)]))]
+    [(Cast inner-box _)
+      (let
+        [inner : ast.AstExpr
+          (ast.ast-expr-segment-bases-get expr-bases inner-box)]
+        [info : TcSpmdExprInfo
+          (try
+            (match (tc-cast-integer-literal-expected ctx inner-box)
+              [(ast.AstMaybeType.Some lit-ty)
+                (tc-spmd-expr-with-expected-or-actual
+                  ctx
+                  expr-bases
+                  env
+                  spmd-env
+                  inner
+                  lit-ty)]
+              [(ast.AstMaybeType.No)
+                (tc-spmd-expr ctx expr-bases env spmd-env inner)]))]
         (match info
           [(TcSpmdExprInfo _ class next-spmd-env)
             (tc-spmd-finish-ctx ctx (& expr-ty) class next-spmd-env)]))]
@@ -77599,7 +77798,14 @@
           [(TcSpmdExprInfo _ array-class array-env)
             (let
               [index-info : TcSpmdExprInfo
-                (try (tc-spmd-expr ctx expr-bases env array-env index))]
+                (try
+                  (tc-spmd-expr-with-expected-or-actual
+                    ctx
+                    expr-bases
+                    env
+                    array-env
+                    index
+                    (ast.AstType.I64)))]
               (match index-info
                 [(TcSpmdExprInfo _ index-class index-env)
                   (let
@@ -83987,8 +84193,8 @@
     [(ArrayRef array-box index-box)
       (let
         [array : ast.AstExpr (tc-context-expr-get ctx array-box)]
-        [index : ast.AstExpr (tc-context-expr-get ctx index-box)]
-        [index-ty : ast.AstType (try (tc-expr ctx env index))]
+        [index-ty : ast.AstType
+          (try (tc-expr-with-expected-or-actual-id ctx env index-box (I64)))]
         (if (tc-integer-type? index-ty)
           (if (tc-selected-place-form? ctx (tc-context-expr-get ctx array-box))
             (tc-store-place-target ctx env array)
@@ -90499,10 +90705,11 @@
     (let
       [arg-ty
         (try
-          (tc-expr
+          (tc-expr-with-expected-or-actual
             ctx
             env
-            (tc-context-expr-get ctx (ast.ast-expr-list-get args index 0))))]
+            (tc-context-expr-get ctx (ast.ast-expr-list-get args index 0))
+            (I64)))]
       (if (tc-integer-type? arg-ty)
         (tc-syscall-args-at ctx env args (+ index 1))
         (Err "typecheck: syscall operands must be integer")))))

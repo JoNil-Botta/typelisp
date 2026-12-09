@@ -1,0 +1,14 @@
+# Safety corpus cases for #10991, #11194, #11004, and #10912: expression
+# typecheck depth bound, imported module alias isolation from entry-module
+# top-level definitions, unsuffixed i32 literal range checks, and wide-cast
+# integer literal range checks.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+expr_typecheck_depth_limit_reject|check-fail|tests/safety/expr_typecheck_depth_limit_reject.tl|-|typecheck: expression nesting exceeds the limit of 4608 levels
+imported_module_alias_not_shadowed_by_entry_ok|run-exit|tests/safety/imported_module_alias_not_shadowed_by_entry_ok.tl|42|-
+integer_literal_default_i32_overflow_reject|check-fail|tests/safety/integer_literal_default_i32_overflow_reject.tl|tests/safety/integer_literal_default_i32_overflow_reject.tl:4:8|integer literal 3000000000 does not fit expected type i32
+integer_literal_default_i32_i64_min_reject|check-fail|tests/safety/integer_literal_default_i32_i64_min_reject.tl|tests/safety/integer_literal_default_i32_i64_min_reject.tl:4:8|integer literal -9223372036854775808 does not fit expected type i32
+integer_literal_default_i32_println_reject|check-fail|tests/safety/integer_literal_default_i32_println_reject.tl|tests/safety/integer_literal_default_i32_println_reject.tl:5:15|integer literal 3000000000 does not fit expected type i32
+cast_integer_literal_u64_overflow_reject|check-fail|tests/safety/cast_integer_literal_u64_overflow_reject.tl|tests/safety/cast_integer_literal_u64_overflow_reject.tl:3:9|integer literal 18446744073709551617 does not fit expected type u64
+cast_integer_literal_i64_underflow_reject|check-fail|tests/safety/cast_integer_literal_i64_underflow_reject.tl|tests/safety/cast_integer_literal_i64_underflow_reject.tl:3:9|integer literal -9223372036854775809 does not fit expected type i64
+cast_integer_literal_wide_valid_ok|run-exit|tests/safety/cast_integer_literal_wide_valid_ok.tl|42|-

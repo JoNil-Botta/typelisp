@@ -1693,37 +1693,20 @@
         [(TypedOperation.Primitive primitive)
           (= count (typed-primitive-arity primitive))]
         [(TypedOperation.Borrow _) (= count 1)]
-        [(TypedOperation.Invalidate id)
+        [(or (TypedOperation.Invalidate id) (TypedOperation.EndBrand id)
+             (TypedOperation.ArenaEnd id _) (TypedOperation.ThreadUsers id))
           (try (typed-binder-ok store id))
           (= count 0)]
-        [(TypedOperation.EndBrand id)
-          (try (typed-binder-ok store id))
-          (= count 0)]
-        [(TypedOperation.ArenaEnd id _)
-          (try (typed-binder-ok store id))
-          (= count 0)]
-        [(TypedOperation.ThreadUsers id)
-          (try (typed-binder-ok store id))
-          (= count 0)]
-        [(TypedOperation.ThreadUsersIfLive checked owner)
+        [(or (TypedOperation.ThreadUsersIfLive checked owner)
+             (TypedOperation.TrackThreadUser checked owner _)
+             (TypedOperation.RequireReleased checked owner)
+             (TypedOperation.RequireUnheld checked owner _))
           (try (typed-binder-ok store checked))
-          (try (typed-binder-ok store owner))
-          (= count 0)]
-        [(TypedOperation.TrackThreadUser user owner _)
-          (try (typed-binder-ok store user))
           (try (typed-binder-ok store owner))
           (= count 0)]
         [(TypedOperation.TrackOperandThreadUser owner)
           (try (typed-binder-ok store owner))
           (= count 1)]
-        [(TypedOperation.RequireReleased checked owner)
-          (try (typed-binder-ok store checked))
-          (try (typed-binder-ok store owner))
-          (= count 0)]
-        [(TypedOperation.RequireUnheld checked arena _)
-          (try (typed-binder-ok store checked))
-          (try (typed-binder-ok store arena))
-          (= count 0)]
         [(TypedOperation.Match _) (>= count 2)]
         [(TypedOperation.Arm) (= count 2)]
         [(TypedOperation.Pattern pattern)

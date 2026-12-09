@@ -55,15 +55,17 @@ scripts/run-soundness-fuzz.sh --replay 42   # one seed, keeps its work files
   first diagnostic must carry the class's expected code (manifest column 4);
   a different code is a `reject-wrong-reason` failure. A right code whose
   primary span is not the injected line is the non-fatal
-  `reject-wrong-span`, counted and listed in the summary (known source:
-  #10955). An accepted violation is a soundness finding.
+  `reject-wrong-span`, counted and listed in the summary (known sources:
+  #10955 E0205 field stores, #11145 E0221, #11147 E0211 cleanup owners,
+  #11155 E0217 spawn captures). An accepted violation is a soundness finding.
 - Valid program: `check` accepts, `compile --verify-ir` is clean at opt 0
   and 2, and the program built at `--opt-level 0/1/2/s` exits 0 with the
   model's exact stdout while arena poisoning is enabled.
 
 Failing seeds are copied to `<out-dir>/failures/seed_<n>/`. The run also
 fails when the number of result rows differs from `--cases`. The
-`soundness-fuzz-smoke` CI gate runs a fixed, known-clean seed range.
+`soundness-fuzz-smoke` CI gate runs fixed, known-clean seed ranges: 16 core
+seeds from 219 and 8 seeds from the start of each of families 1-6.
 
 Not generated: let-bound `&mut` of a whole register-resident local (rejected
 by design, SPEC 3.10) and by-value `Box` closure captures (check accepts but

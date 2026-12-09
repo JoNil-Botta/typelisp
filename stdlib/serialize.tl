@@ -7,6 +7,7 @@
 ;# (import stdlib.serialize)
 ;# (import my.format as fmt)
 ;# (import (serialize.serialize fmt Person) as person_ser)
+;# (import (serialize.encoder fmt Person) as person_enc)
 ;# ```
 ;#
 ;# The generated module exposes `Value`, `Result`, `Ok`, `Err`, `encode`,
@@ -45,6 +46,11 @@
 ;# - `extra-decls(T: type) -> Decls`, which may emit format-specific helper
 ;#   aliases such as `to-json` / `from-json`, or `(begin)` when the generic
 ;#   `encode` / `decode` API is enough.
+;#
+;# `encoder` emits an encode-only module for a struct type: it exposes just
+;# `encode` and `encode-ref`, and nested struct fields import encode-only
+;# modules too, so the strategy needs no decode hooks or `extra-decls`, as in
+;# the `person_enc` import above.
 ;#
 ;# Decode hooks receive the generated module's `Err` constructor as `err-ctor`.
 ;# On malformed input they should expand to an expression that returns
@@ -1059,6 +1065,7 @@
 ;: Emit one recursive generated serializer import needed by a nested value type.
 (defmacro (nested-import-for-type
   [format : Module]
+  [codec : comptime.Expr]
   [value-type : type]
   [nested-alias : comptime.Expr]) : Decls
   (let
@@ -1077,10 +1084,10 @@
             (comptime.string-append nested-alias-text "_box")]
           `(stdlib.serialize.nested-import-for-type
             ,format-expr
+            ,codec
             ,element-type
             ,(comptime.expr-var element-alias)))]
-      ["struct"
-        `(import (stdlib.serialize.serialize ,format-expr ,value-type) as ,nested-alias)]
+      ["struct" `(import (,codec ,format-expr ,value-type) as ,nested-alias)]
       ["array"
         (let
           [element-type : comptime.Expr (array-element-type value-type)]
@@ -1088,6 +1095,7 @@
             (comptime.string-append nested-alias-text "_elem")]
           `(stdlib.serialize.nested-import-for-type
             ,format-expr
+            ,codec
             ,element-type
             ,(comptime.expr-var element-alias)))]
       ["dyn-array"
@@ -1097,11 +1105,13 @@
             (comptime.string-append nested-alias-text "_elem")]
           `(stdlib.serialize.nested-import-for-type
             ,format-expr
+            ,codec
             ,element-type
             ,(comptime.expr-var element-alias)))]
       ["tuple"
         `(stdlib.serialize.nested-imports-for-tuple
           ,format-expr
+          ,codec
           ,value-type
           ,nested-alias
           0)]
@@ -1110,6 +1120,7 @@
           (stdlib.serialize.enum-source-import ,value-type ,nested-alias)
           (stdlib.serialize.nested-imports-for-enum
             ,format-expr
+            ,codec
             ,value-type
             ,nested-alias
             0))]
@@ -1118,6 +1129,7 @@
 ;: Emit recursive generated serializer imports needed for tuple element types.
 (defmacro (nested-imports-for-tuple
   [format : Module]
+  [codec : comptime.Expr]
   [tuple-type : type]
   [nested-alias : comptime.Expr]
   [index-expr : comptime.Expr]) : Decls
@@ -1143,11 +1155,13 @@
           `(begin
             (stdlib.serialize.nested-imports-for-tuple
               ,format-expr
+              ,codec
               ,tuple-type
               ,nested-alias
               ,next-index)
             (stdlib.serialize.nested-import-for-type
               ,format-expr
+              ,codec
               ,element-type
               ,element-alias))))]
     [_
@@ -1157,6 +1171,7 @@
 ;: Emit recursive generated serializer imports needed for enum payload types.
 (defmacro (nested-imports-for-enum-payloads
   [format : Module]
+  [codec : comptime.Expr]
   [enum-type : type]
   [nested-alias : comptime.Expr]
   [variant-index-expr : comptime.Expr]
@@ -1198,12 +1213,14 @@
               `(begin
                 (stdlib.serialize.nested-imports-for-enum-payloads
                   ,format-expr
+                  ,codec
                   ,enum-type
                   ,nested-alias
                   ,variant-index-expr
                   ,next-index)
                 (stdlib.serialize.nested-import-for-type
                   ,format-expr
+                  ,codec
                   ,payload-type
                   ,payload-alias))))]
         [_
@@ -1216,6 +1233,7 @@
 ;: Emit recursive generated serializer imports needed for all enum variants.
 (defmacro (nested-imports-for-enum
   [format : Module]
+  [codec : comptime.Expr]
   [enum-type : type]
   [nested-alias : comptime.Expr]
   [variant-index-expr : comptime.Expr]) : Decls
@@ -1230,11 +1248,13 @@
           `(begin
             (stdlib.serialize.nested-imports-for-enum
               ,format-expr
+              ,codec
               ,enum-type
               ,nested-alias
               ,next-index)
             (stdlib.serialize.nested-imports-for-enum-payloads
               ,format-expr
+              ,codec
               ,enum-type
               ,nested-alias
               ,variant-index-expr
@@ -1246,6 +1266,7 @@
 ;: Emit recursive generated serializer imports needed for nested struct fields.
 (defmacro (nested-imports
   [format : Module]
+  [codec : comptime.Expr]
   [T : type]
   [index-expr : comptime.Expr]) : Decls
   (match index-expr
@@ -1262,9 +1283,10 @@
               "__serialize_nested_f"
               (comptime.int->string index))]
           `(begin
-            (stdlib.serialize.nested-imports ,format-expr ,T ,next-index)
+            (stdlib.serialize.nested-imports ,format-expr ,codec ,T ,next-index)
             (stdlib.serialize.nested-import-for-type
               ,format-expr
+              ,codec
               ,field-type
               ,(comptime.expr-var nested-alias-text)))))]
     [_
@@ -1355,7 +1377,11 @@
                 (import stdlib.serialize)
                 (import ,format-module-expr as __serialize_format)
                 ,constructor-import
-                (stdlib.serialize.nested-imports ,format-module-expr ,T 0)
+                (stdlib.serialize.nested-imports
+                  ,format-module-expr
+                  stdlib.serialize.serialize
+                  ,T
+                  0)
                 (defenum Result
                   (:must-use)
                   (Ok ,T)
@@ -1409,6 +1435,7 @@
                 (import ,format-module-expr as __serialize_format)
                 (stdlib.serialize.nested-import-for-type
                   ,format-module-expr
+                  stdlib.serialize.serialize
                   ,T
                   ,root-alias)
                 (defenum Result
@@ -1448,3 +1475,48 @@
                 (,extra-decls-hook ,T)))]))
       (comptime.comptime-error
         (comptime.string-append "serialize: unsupported root type " root-key)))))
+
+;: Emit only `encode` / `encode-ref` for struct type `T` and strategy `format`.
+;: Nested struct fields import encoder-only modules, so the result needs just
+;: the strategy's encode and object hooks.
+(defmacro (encoder [format : Module] [T : type (:kind struct)]) : Module
+  (let
+    [format-name : String (comptime.module-name format)]
+    [nominal-module : String (type-nominal-module T)]
+    [root-module-suffix : String
+      (if (string.eq nominal-module "")
+        (type-key T)
+        (comptime.string-append
+          nominal-module
+          (comptime.string-append "." (type-nominal-name T))))]
+    [module-name-expr : comptime.Expr
+      (comptime.expr-var
+        (comptime.string-append
+          (comptime.string-append
+            (comptime.string-append
+              "stdlib.serialize.generated-encoder."
+              format-name)
+            ".")
+          root-module-suffix))]
+    [format-module-expr : comptime.Expr (comptime.expr-var format-name)]
+    [object-finish-hook : comptime.Expr
+      (comptime.module-hook format "object-finish")]
+    [constructor-import : comptime.Expr
+      (if (string.eq nominal-module "")
+        `(begin)
+        `(import ,(comptime.expr-var nominal-module)))]
+    `(begin
+      (module ,module-name-expr)
+      (import stdlib.serialize)
+      (import ,format-module-expr as __serialize_format)
+      ,constructor-import
+      (stdlib.serialize.nested-imports
+        ,format-module-expr
+        stdlib.serialize.encoder
+        ,T
+        0)
+      (define (encode-ref [value : (& value ,T)]) : __serialize_format.Value
+        (,object-finish-hook
+          (stdlib.serialize.encode-fields ,format-module-expr ,T 0 value)))
+      (define (encode [value : ,T]) : __serialize_format.Value
+        (encode-ref (& value))))))

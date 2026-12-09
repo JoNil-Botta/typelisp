@@ -39,7 +39,7 @@
 (import (vector.vector String) as svec)
 (import token)
 (cfg compile-profile (import stdlib.profile))
-(cfg compile-profile (import compiler_profile_peak as profile_peak))
+(cfg (any compile-profile test) (import compiler_profile_peak as profile_peak))
 (import compiler_tli_types as tli)
 (import compiler_tli_hydrate as tli_hydrate)
 (cfg
@@ -1103,6 +1103,16 @@
   (define (tc-job-state-new) : TcJobState
     (tc-job-state-new-from-profile-metrics-address (cast 0 : u64))))
 
+;; A serial job's private typecheck metrics view. It also holds the job's
+;; compile-wide peak cells at the offset they occupy in a
+;; `CompilerProfileState`-backed view; they stay zero (inactive) here.
+(cfg
+  (any compile-profile test)
+  (define (compiler-tc-private-profile-metrics-new) : (__tl_dyn-array i64)
+    (__tl_make-array
+      i64
+      profile_peak.compiler-profile-peak-typecheck-view-capacity)))
+
 (cfg
   (any compile-profile test)
   (define (tc-job-state-new) : TcJobState
@@ -1110,9 +1120,7 @@
       compile-profile
       (let
         [metrics : (__tl_dyn-array i64)
-          (__tl_make-array
-            i64
-            profile_peak.compiler-profile-peak-typecheck-view-capacity)]
+          (compiler-tc-private-profile-metrics-new)]
         (tc-job-state-new-with-profile-metrics-address
           (unsafe
             (ptr->int (ptr-cast (__tl_array-data metrics) : (Ptr i64))))))
@@ -29865,10 +29873,6 @@
   (any compile-profile test)
   (define compiler-tc-body-fact-profile-misses-start : i64
     15))
-(cfg
-  (any compile-profile test)
-  (define compiler-tc-profile-metric-count : i64
-    141))
 
 (cfg
   (any compile-profile test)

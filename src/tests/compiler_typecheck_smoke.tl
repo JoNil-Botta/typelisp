@@ -23,6 +23,8 @@
 (import compiler_intern_state_tests as cis_tests)
 (import stdlib.string)
 (import sym_i64_env)
+(cfg compile-profile (import stdlib.profile))
+(cfg compile-profile (import compiler_profile_peak as profile_peak))
 
 (define (compiler-typecheck-smoke-write-text
   [path : (& path str)]
@@ -5529,6 +5531,54 @@
 
 (cfg
   compile-profile
+  (define (compiler-typecheck-smoke-transient-allocation [count : i64]) : i64
+    (let
+      [items : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+      (set! (array-ref items (- count 1)) 37)
+      (array-ref items (- count 1)))))
+
+;; A serial job's private metrics view must hold the compile-wide peak cells
+;; that typecheck addresses at a fixed offset; a shorter view let the peak
+;; hooks read and write past its end (a native Windows `test --check` crash).
+(cfg
+  compile-profile
+  (define (compiler-typecheck-smoke-private-peak-cells-ok?) : bool
+    (let
+      [private : (__tl_dyn-array i64)
+        (tc_core.compiler-tc-private-profile-metrics-new)]
+      [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+      [cells : u64
+        (profile_peak.compiler-profile-peak-typecheck-cells
+          (tc_core.compiler-tc-profile-metrics-address job))]
+      [inactive-peak : i64 (profile_peak.compiler-profile-peak-current cells)]
+      [before-live : i64 (profile.alloc-live)]
+      (profile_peak.compiler-profile-peak-start! cells)
+      (let
+        [marker : i64
+          (with-arena
+            transient
+            (compiler-typecheck-smoke-transient-allocation 4096))]
+        [peak : i64 (profile.alloc-peak)]
+        (profile_peak.compiler-profile-peak-reset-runtime! cells)
+        (let
+          [current : i64 (profile_peak.compiler-profile-peak-current cells)]
+          [delta : i64 (profile_peak.compiler-profile-peak-finish! cells)]
+          (and
+            (>=
+              (array-length private)
+              (+ profile_peak.compiler-profile-peak-typecheck-view-offset 3))
+            (>=
+              (array-length private)
+              profile_peak.compiler-profile-peak-typecheck-view-capacity)
+            (= inactive-peak 0)
+            (= marker 37)
+            (>= peak (+ before-live (* 4096 8)))
+            (= current peak)
+            (= delta (- peak before-live))
+            (= (profile_peak.compiler-profile-peak-cell cells 0) 0)))))))
+
+(cfg
+  compile-profile
   (define (compiler-typecheck-smoke-macro-profile-storage-ok?) : bool
     (let
       [module-a : i64 (ci.intern "profile-dense-module-a")]
@@ -5646,9 +5696,11 @@
     (cbi.compiler-builtin-initialize-for-parse!)
     (cfg
       compile-profile
-      (if (compiler-typecheck-smoke-macro-profile-storage-ok?)
-        (return 0)
-        (return 1)))
+      (begin
+        (unless (compiler-typecheck-smoke-private-peak-cells-ok?) (return 2))
+        (if (compiler-typecheck-smoke-macro-profile-storage-ok?)
+          (return 0)
+          (return 1))))
     ;; The self-test first proves the serial job's tables are allocated lazily,
     ;; so it must run before any other check touches that job state.
     (tc_tests.compiler-typecheck-self-test)

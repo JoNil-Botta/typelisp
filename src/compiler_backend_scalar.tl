@@ -361,12 +361,18 @@
 ;; the frame size when an emergency actually fires (so the slot is in-bounds).
 (define (compiler-backend-frame-slots-emergency-max
   [vars : i64]
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [backend-state : be_state.CompilerBackendState]) : i64
   (let
-    [win64 : bool (be_state.compiler-backend-current-fn-win64? backend-state)]
+    [highest : i64
+      (be_operand.compiler-backend-win64-xmm-callee-highest
+        assignments
+        backend-state)]
     [base : i64
-      (if win64
-        (+ (be_operand.compiler-backend-round-up-even-slots (+ vars 6)) 20)
+      (if (>= highest 0)
+        (+
+          (be_operand.compiler-backend-round-up-even-slots (+ vars 6))
+          (* 2 (+ highest 1)))
         (+ vars 6))]
     (+ base (compiler-backend-group-pair-reserve backend-state))))
 

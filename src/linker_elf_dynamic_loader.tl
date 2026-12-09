@@ -360,7 +360,7 @@
               (match policy
                 [(native.ProfileInterpreter) unit]
                 [_ (set! interpreter policy)])]
-            [(native.SonameControl name) (set! soname (string.copy (& name)))]
+            [(native.SonameControl name) (set! soname (string.copy name))]
             [(native.RpathControl _)
               (return
                 (fail

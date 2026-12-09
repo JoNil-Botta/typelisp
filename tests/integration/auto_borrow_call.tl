@@ -28,7 +28,7 @@
 (define (ref-score [_n : (& n i64)]) : i64
   2)
 
-(define (call-pair-f [f : (-> (& p Pair) i64)] [p : Pair]) : i64
+(define (call-pair-f [f : (-> (& p Pair) i64)] [p : (& p Pair)]) : i64
   (f p))
 
 (define (box-pair [p : (& p Pair)]) : (RefBox p)

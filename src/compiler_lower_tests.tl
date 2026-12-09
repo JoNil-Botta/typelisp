@@ -21715,6 +21715,345 @@
         (lower.LowerModeSimd.Scalar)))
     "Win64 C-export wrappers capture emitted-function pointer-proof metadata"))
 
+(define (lower-test-single-lifetime-list [life : i64]) : ast.AstLifetimeList
+  (let
+    [list : ast.AstLifetimeList (ast.ast-lifetime-list-with-capacity 1)]
+    (ast.ast-lifetime-list-push (&mut list) life)
+    list))
+
+(define (lower-test-type-list-2 [first : i64] [second : i64]) : ast.AstTypeList
+  (let
+    [list : ast.AstTypeList (ast.ast-type-list-with-capacity 2)]
+    (ast.ast-type-list-push (&mut list) first)
+    (ast.ast-type-list-push (&mut list) second)
+    list))
+
+(define (lower-test-fn-has-tailcall? [func : (& ir.CompilerIrFunction)]) : bool
+  (match func
+    [(ir.CompilerIrFunction.Function _ _ _ _ blocks _ _)
+      (match blocks
+        [(ir.CompilerIrBlockList.Array dense)
+          (for [b (iterator.range 0 dense.len)]
+            (match (& (array-ref dense.slots b))
+              [(ir.CompilerIrBlock.Block _ instructions)
+                (for [i (iterator.range 0 instructions.len)]
+                  (match (& (array-ref instructions.slots i))
+                    [(ir.CompilerIrInstr.TailCall _ _ _) (return true)]
+                    [_ unit]))]))])
+      false]))
+
+(test
+  compiler-lower-type-layout-eq-ignoring-lifetimes
+  (let
+    [_builtins : unit (cbi.compiler-builtin-initialize-for-parse!)]
+    [saved : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 4 32)]
+    [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+    [ctx : tc_core.TcContext
+      (tc_core.tc-context-new-with-source-names-and-job-state
+        (ast.ast-program (ast.ast-decl-list-new))
+        (csym.compiler-symbols-empty)
+        (csym.compiler-registries-empty)
+        ""
+        0
+        pools
+        (ci.intern-source-name-session-capture-active-handle)
+        job)]
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
+    (let
+      [life-a : i64 (ci.intern "a")]
+      [life-b : i64 (ci.intern "b")]
+      [pair-sym : i64 (ci.intern "Pair")]
+      [other-pair-sym : i64 (ci.intern "OtherPair")]
+      [choice-sym : i64 (ci.intern "Choice")]
+      [other-choice-sym : i64 (ci.intern "OtherChoice")]
+      [i64-id : i64 (ast.ty-node-push (& (ast.AstType.I64)))]
+      [u64-id : i64 (ast.ty-node-push (& (ast.AstType.U64)))]
+      [slice-i64-id : i64 (ast.ty-node-push (& (ast.AstType.Slice i64-id)))]
+      [slice-u64-id : i64 (ast.ty-node-push (& (ast.AstType.Slice u64-id)))]
+      [pair-a : ast.AstType
+        (ast.ast-ty-struct-args
+          pair-sym
+          (lower-test-single-lifetime-list life-a))]
+      [pair-b : ast.AstType
+        (ast.ast-ty-struct-args
+          pair-sym
+          (lower-test-single-lifetime-list life-b))]
+      [other-pair-a : ast.AstType
+        (ast.ast-ty-struct-args
+          other-pair-sym
+          (lower-test-single-lifetime-list life-a))]
+      [choice-a : ast.AstType
+        (ast.ast-ty-enum-args
+          choice-sym
+          (lower-test-single-lifetime-list life-a))]
+      [choice-b : ast.AstType
+        (ast.ast-ty-enum-args
+          choice-sym
+          (lower-test-single-lifetime-list life-b))]
+      [other-choice-a : ast.AstType
+        (ast.ast-ty-enum-args
+          other-choice-sym
+          (lower-test-single-lifetime-list life-a))]
+      [pair-a-id : i64 (ast.ty-node-push (& pair-a))]
+      [pair-b-id : i64 (ast.ty-node-push (& pair-b))]
+      [ref-a-i64 : ast.AstType (ast.AstType.Ref life-a i64-id)]
+      [ref-b-i64 : ast.AstType (ast.AstType.Ref life-b i64-id)]
+      [mut-ref-a-i64 : ast.AstType (ast.AstType.MutRef life-a i64-id)]
+      [mut-ref-b-i64 : ast.AstType (ast.AstType.MutRef life-b i64-id)]
+      [ref-a-u64 : ast.AstType (ast.AstType.Ref life-a u64-id)]
+      [ref-a-slice-i64 : ast.AstType (ast.AstType.Ref life-a slice-i64-id)]
+      [ref-b-slice-i64 : ast.AstType (ast.AstType.Ref life-b slice-i64-id)]
+      [mut-ref-a-slice-i64 : ast.AstType
+        (ast.AstType.MutRef life-a slice-i64-id)]
+      [mut-ref-b-slice-i64 : ast.AstType
+        (ast.AstType.MutRef life-b slice-i64-id)]
+      [ref-a-slice-u64 : ast.AstType (ast.AstType.Ref life-a slice-u64-id)]
+      [ref-a-i64-id : i64 (ast.ty-node-push (& ref-a-i64))]
+      [ref-b-i64-id : i64 (ast.ty-node-push (& ref-b-i64))]
+      [region-pair-a : ast.AstType (ast.AstType.Region life-a pair-a-id)]
+      [invalidate-ref-a : ast.AstType
+        (ast.AstType.Invalidate life-a ref-a-i64-id)]
+      [tuple-a : ast.AstType
+        (ast.ast-ty-tuple (lower-test-type-list-2 pair-a-id ref-a-i64-id))]
+      [tuple-b : ast.AstType
+        (ast.ast-ty-tuple (lower-test-type-list-2 pair-b-id ref-b-i64-id))]
+      [tuple-u64 : ast.AstType
+        (ast.ast-ty-tuple (lower-test-type-list-2 pair-a-id u64-id))]
+      [arr-a-4 : ast.AstType (ast.AstType.Array ref-a-i64-id 4)]
+      [arr-b-4 : ast.AstType (ast.AstType.Array ref-b-i64-id 4)]
+      [arr-a-5 : ast.AstType (ast.AstType.Array ref-a-i64-id 5)]
+      [fn-a : ast.AstType
+        (ast.ast-ty-func
+          (lower-test-type-list-2 ref-a-i64-id i64-id)
+          (& pair-a))]
+      [fn-b : ast.AstType
+        (ast.ast-ty-func
+          (lower-test-type-list-2 ref-b-i64-id i64-id)
+          (& pair-b))]
+      [fn-a-id : i64 (ast.ty-node-push (& fn-a))]
+      [fn-b-id : i64 (ast.ty-node-push (& fn-b))]
+      [cfn-a-nn : ast.AstType
+        (ast.AstType.CFunc fn-a-id (ast.AstCFunctionMode.NonNull))]
+      [cfn-b-nn : ast.AstType
+        (ast.AstType.CFunc fn-b-id (ast.AstCFunctionMode.NonNull))]
+      [cfn-a-null : ast.AstType
+        (ast.AstType.CFunc fn-a-id (ast.AstCFunctionMode.Nullable))]
+      (test.assert-true
+        (lower.lower-type-layout-eq-ignoring-lifetimes-borrowed
+          ctx
+          (& pair-a)
+          (& pair-b))
+        "StructArgs differing only in lifetime args match")
+      (test.assert-true
+        (lower.lower-type-layout-eq-ignoring-lifetimes-borrowed
+          ctx
+          (& choice-a)
+          (& choice-b))
+        "EnumArgs differing only in lifetime args match")
+      (test.assert-true
+        (lower.lower-type-layout-eq-ignoring-lifetimes-borrowed
+          ctx
+          (& ref-a-i64)
+          (& ref-b-i64))
+        "Ref differing only in lifetime matches")
+      (test.assert-true
+        (lower.lower-type-layout-eq-ignoring-lifetimes-borrowed
+          ctx
+          (& mut-ref-a-i64)
+          (& mut-ref-b-i64))
+        "MutRef differing only in lifetime matches")
+      (test.assert-true
+        (lower.lower-type-layout-eq-ignoring-lifetimes-borrowed
+          ctx
+          (& ref-a-slice-i64)
+          (& ref-b-slice-i64))
+        "Slice ref differing only in lifetime matches")
+      (test.assert-true
+        (lower.lower-type-layout-eq-ignoring-lifetimes-borrowed
+          ctx
+          (& mut-ref-a-slice-i64)
+          (& mut-ref-b-slice-i64))
+        "MutSlice ref differing only in lifetime matches")
+      (test.assert-true
+        (lower.lower-type-layout-eq-ignoring-lifetimes-borrowed
+          ctx
+          (& region-pair-a)
+          (& pair-b))
+        "Region wrapper unwraps for layout equality")
+      (test.assert-true
+        (lower.lower-type-layout-eq-ignoring-lifetimes-borrowed
+          ctx
+          (& invalidate-ref-a)
+          (& ref-b-i64))
+        "Invalidate wrapper unwraps for layout equality")
+      (test.assert-true
+        (lower.lower-type-layout-eq-ignoring-lifetimes-borrowed
+          ctx
+          (& tuple-a)
+          (& tuple-b))
+        "Tuple differing only in nested lifetimes matches")
+      (test.assert-true
+        (lower.lower-type-layout-eq-ignoring-lifetimes-borrowed
+          ctx
+          (& arr-a-4)
+          (& arr-b-4))
+        "Array with matching const len and lifetime-only elem diff matches")
+      (test.assert-true
+        (lower.lower-type-layout-eq-ignoring-lifetimes-borrowed
+          ctx
+          (& fn-a)
+          (& fn-b))
+        "Func differing only in lifetimes matches")
+      (test.assert-true
+        (lower.lower-type-layout-eq-ignoring-lifetimes-borrowed
+          ctx
+          (& cfn-a-nn)
+          (& cfn-b-nn))
+        "CFunc with same mode and lifetime-only sig diff matches")
+      (test.assert-false
+        (lower.lower-type-layout-eq-ignoring-lifetimes-borrowed
+          ctx
+          (& pair-a)
+          (& other-pair-a))
+        "distinct struct declarations do not match")
+      (test.assert-false
+        (lower.lower-type-layout-eq-ignoring-lifetimes-borrowed
+          ctx
+          (& choice-a)
+          (& other-choice-a))
+        "distinct enum declarations do not match")
+      (test.assert-false
+        (lower.lower-type-layout-eq-ignoring-lifetimes-borrowed
+          ctx
+          (& pair-a)
+          (& choice-a))
+        "struct and enum do not match")
+      (test.assert-false
+        (lower.lower-type-layout-eq-ignoring-lifetimes-borrowed
+          ctx
+          (& ref-a-i64)
+          (& mut-ref-a-i64))
+        "Ref and MutRef do not match")
+      (test.assert-false
+        (lower.lower-type-layout-eq-ignoring-lifetimes-borrowed
+          ctx
+          (& ref-a-slice-i64)
+          (& mut-ref-a-slice-i64))
+        "immutable and mutable Slice refs do not match")
+      (test.assert-false
+        (lower.lower-type-layout-eq-ignoring-lifetimes-borrowed
+          ctx
+          (& (ast.AstType.Ptr i64-id))
+          (& (ast.AstType.MutPtr i64-id)))
+        "Ptr and MutPtr do not match")
+      (test.assert-false
+        (lower.lower-type-layout-eq-ignoring-lifetimes-borrowed
+          ctx
+          (& ref-a-i64)
+          (& ref-a-u64))
+        "Ref with distinct element types does not match")
+      (test.assert-false
+        (lower.lower-type-layout-eq-ignoring-lifetimes-borrowed
+          ctx
+          (& ref-a-slice-i64)
+          (& ref-a-slice-u64))
+        "Slice with distinct element types does not match")
+      (test.assert-false
+        (lower.lower-type-layout-eq-ignoring-lifetimes-borrowed
+          ctx
+          (& arr-a-4)
+          (& arr-a-5))
+        "Array with distinct const lengths does not match")
+      (test.assert-false
+        (lower.lower-type-layout-eq-ignoring-lifetimes-borrowed
+          ctx
+          (& tuple-a)
+          (& tuple-u64))
+        "Tuple with distinct element types does not match")
+      (test.assert-false
+        (lower.lower-type-layout-eq-ignoring-lifetimes-borrowed
+          ctx
+          (& (ast.AstType.I64))
+          (& (ast.AstType.U64)))
+        "distinct scalar types do not match")
+      (test.assert-false
+        (lower.lower-type-layout-eq-ignoring-lifetimes-borrowed
+          ctx
+          (& cfn-a-nn)
+          (& cfn-a-null))
+        "CFunc with distinct modes does not match")
+      (test.assert-false
+        (lower.lower-type-layout-eq-ignoring-lifetimes-borrowed
+          ctx
+          (& (ast.AstType.Var tc_core.tc-poison-type-name-id))
+          (& (ast.AstType.I64)))
+        "poison Var never matches a concrete type")
+      (test.assert-false
+        (lower.lower-type-eq-borrowed (& pair-a) (& pair-b))
+        "strict lower-type-eq-borrowed still distinguishes lifetime args")
+      (test.assert-false
+        (lower.lower-type-eq-borrowed (& ref-a-i64) (& ref-b-i64))
+        "strict lower-type-eq-borrowed still distinguishes ref lifetimes"))
+    (unsafe
+      (ast.ast-node-pool-context-install! saved))))
+
+(define (lower-test-tail-call-lifetime-sret-mode-ok?
+  [mode : lower.CompilerLowerMode]) : bool
+  (let
+    [src : String
+      "(defstruct Pair (:lifetimes a) (left (& a i64)) (right (& a i64)))
+(define (make [x : (& a i64)] [n : i64]) : (Pair a)
+  (if (> n 0) (make x (- n 1)) (Pair x x)))
+(define (wrap [y : (& b i64)] [n : i64]) : (Pair b)
+  (make y n))
+(define (main) : i64
+  (let [v : i64 42] [p : (Pair v) (wrap (& v) 3)] (deref p.left)))"]
+    (match (lower.lower-compiler-source-with-mode src mode)
+      [(Err _) false]
+      [(Ok program _ lower-owner)
+        (let
+          [ok : bool
+            (match (& program)
+              [(ir.CompilerIrProgram.Program _ functions _ _)
+                (let
+                  [found-wrap : bool false]
+                  [wrap-ok : bool false]
+                  (for [index (iterator.range 0 functions.len)]
+                    (let
+                      [func (& (array-ref functions.slots index))]
+                      (match func
+                        [(ir.CompilerIrFunction.Function name _ _ _ _ _ _)
+                          (when
+                            (string.eq (ci.intern-str name) "wrap")
+                            (set! found-wrap true)
+                            (set!
+                              wrap-ok
+                              (and
+                                (lower-test-fn-has-tailcall? func)
+                                (not (lower-test-fn-has-alloc? func)))))])))
+                  (and found-wrap wrap-ok))])]
+          (lower.compiler-lower-arena-state-release!
+            (lower.compiler-lower-state-arenas lower-owner))
+          ok)])))
+
+(test
+  compiler-lower-tail-call-lifetime-sret-forwards-slot
+  (test.assert-true
+    (lower-test-tail-call-lifetime-sret-mode-ok?
+      (lower.lower-mode-of
+        (lower.LowerModeAbi.Linux)
+        (lower.LowerModeSimd.Scalar)))
+    "Linux lowering emits TailCall with no temp sret alloc for #9488 wrap")
+  (test.assert-true
+    (lower-test-tail-call-lifetime-sret-mode-ok?
+      (lower.lower-mode-of
+        (lower.LowerModeAbi.Windows)
+        (lower.LowerModeSimd.Scalar)))
+    "Win64 lowering emits TailCall with no temp sret alloc for #9488 wrap"))
+
 (define (lower-test-vector-map-local-array-id
   [locals : (& locals lower.LowerVectorMapLocals)]
   [name : i64]) : i64
@@ -21939,6 +22278,55 @@
       (not
         (lower-test-source-mode-ok? fallback-src (lower.CompilerLowerMode.Avx2)))
       "unsupported let plan rejects direct-map SIMD lowering cleanly")))
+
+(test
+  lower-with-arena-library-and-export-isolate
+  (let
+    [lib-src : String
+      "(module sample_lib)
+(define (string.int->string [value : i64]) : String
+  \"41\")
+(define (run [n : i64]) : i64
+  (with-arena r
+    (let [s : String (string.int->string n)]
+      (__tl_string_length s))))"]
+    [export-src : String
+      "(define (string.int->string [value : i64]) : String
+  \"41\")
+(define (helper [n : i64]) (:export-symbol \"helper\") : i64
+  (with-arena r
+    (let [s : String (string.int->string n)]
+      (__tl_string_length s))))
+(define (main) : i64
+  (helper 41))"]
+    [closed-src : String (compiler-lower-region-source)]
+    (match (lower-test-functions (lower.lower-compiler-source lib-src))
+      [(Some functions)
+        (test.assert-true
+          (and
+            (> (lower-test-functions-call-count functions "tl_arena_make") 0)
+            (> (lower-test-functions-call-count functions "tl_arena_destroy") 0)
+            (= (lower-test-functions-call-count functions "tl_region_mark") 0))
+          "library without main must isolate with-arena")]
+      [_ (test.assert-true false "library with-arena fixture should lower")])
+    (match (lower-test-functions (lower.lower-compiler-source export-src))
+      [(Some functions)
+        (test.assert-true
+          (and
+            (> (lower-test-functions-call-count functions "tl_arena_make") 0)
+            (> (lower-test-functions-call-count functions "tl_arena_destroy") 0)
+            (= (lower-test-functions-call-count functions "tl_region_mark") 0))
+          "exported function must isolate with-arena")]
+      [_ (test.assert-true false "exported with-arena fixture should lower")])
+    (match (lower-test-functions (lower.lower-compiler-source closed-src))
+      [(Some functions)
+        (test.assert-true
+          (and
+            (> (lower-test-functions-call-count functions "tl_region_mark") 0)
+            (> (lower-test-functions-call-count functions "tl_region_reset") 0)
+            (= (lower-test-functions-call-count functions "tl_arena_make") 0))
+          "closed main-only program without in-arena keeps region mark fast path")]
+      [_ (test.assert-true false "closed with-arena fixture should lower")])))
 
 (test
   compiler-lower-reach-plan-scratch

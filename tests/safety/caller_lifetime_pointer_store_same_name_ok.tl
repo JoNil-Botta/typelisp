@@ -8,9 +8,10 @@
 
 (define (store [b : (&mut a (PtrBox a))]) : unit
   (let
-    [a : i64 1]
     [q : (Ptr (& a i64)) (ptr-null : (Ptr (& a i64)))]
-    (set! b.ptr q)))
+    (let
+      [a : i64 1]
+      (set! b.ptr q))))
 
 (define (main) : i64
   0)

@@ -13556,7 +13556,7 @@
               (tc-name-id-list-add Nil arg-id)
               store
               lease
-              (& bindings))
+              bindings)
               [(ResultTcUnit.Err message)
                 (return
                   (TcSelectedResult.Err

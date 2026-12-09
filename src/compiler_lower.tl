@@ -46191,7 +46191,7 @@
   (match decl
     [(ast.AstDecl.Unsafe inner) (lower-decl-has-export? module-id inner)]
     [(ast.AstDecl.DefFn _ _ _ _ _ metadata)
-      (match (ast.ast-fn-metadata-export (& metadata))
+      (match (ast.ast-fn-metadata-export metadata)
         [(ast.AstFnExport.Export _)
           (!= module-id cbi.compiler-builtin-id-runtime-module)]
         [(ast.AstFnExport.No) false])]

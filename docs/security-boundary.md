@@ -2788,6 +2788,140 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `function:stdlib.net.ip/range-has-dot?` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
 
+- `function:stdlib.process/apply-capture-limits` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/args-append` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/args-cons` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/args-copy-into` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/args-from-string-vec` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/args-ref` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/capture-sizes` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/clone-process-command` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/clone-process-env-list` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/clone-process-env-policy` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/clone-process-error` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/clone-process-maybe-string` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/clone-process-string-list` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/command-argv` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/command-env` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/command-env-policy` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/command-executable` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/command-from-argv-vec` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/command-with-arg` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/command-with-args` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/command-with-args-vec` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/command-with-argv-vec` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/command-with-env` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/command-with-env-vec` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/command-with-exact-env` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/command-with-exact-env-vec` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/env-cons` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/env-copy-into` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/env-name-ref` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/env-step` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/env-value-ref` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/env-vec-append!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/env-vec-new` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/env-vec-to-list` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/env-vec-to-list-fill` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/env-vec-valid?` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/env-vec-validation-error` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/env-vec-validation-error-from` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/env-vec-with-capacity` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/inherit` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/output` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/output-mask-shared-writes` (safe-wrapper, blocked). Applicability: G3. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/output-stderr` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/output-stdout` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/output-with-creation-mask` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/process-checked-count-add` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/process-child-authority-cleanup` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/result-output-eq?` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/result-stderr-nonempty?` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/run` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/runtime-args` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/runtime-args-from` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/runtime-command` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/runtime-command-env` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/runtime-env` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/runtime-env-from` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/start` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/start-bounded` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/start-contained` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/start-test-harness` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/string-step` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/terminate-and-wait` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/terminate-and-wait-capture` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/test-env-dense-api` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/wait` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/wait-for` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/wait-for-capture` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
 - `function:stdlib.profile/alloc-live` (safe-wrapper, submitted). Applicability: G1.
 
 - `function:stdlib.profile/alloc-peak` (safe-wrapper, submitted). Applicability: G1.
@@ -4182,17 +4316,17 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `macro:stdlib.vector.generated.String/set!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 
-- `macro:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#10494.
+- `macro:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 
-- `macro:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/set!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#10494.
+- `macro:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/set!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 
 - `macro:stdlib.vector.generated.core.i64/push!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 
 - `macro:stdlib.vector.generated.core.i64/set!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 
-- `macro:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#10494.
+- `macro:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 
-- `macro:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/set!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#10494.
+- `macro:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/set!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 
 - `macro:stdlib.vector.generated.i64/pop!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 

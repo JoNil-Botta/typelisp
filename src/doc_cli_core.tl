@@ -594,6 +594,7 @@
   (index String))
 
 (defenum ResultDocSiteFiles
+  (:must-use)
   (Ok DocSiteFiles doc_module_vec.Vec)
   (Err i64))
 
@@ -731,6 +732,7 @@
   (files (__tl_dyn-array DocSiteFiles)))
 
 (defenum ResultDocDepSites
+  (:must-use)
   (Ok DocDepSites)
   (Err i64))
 

@@ -78,6 +78,7 @@
   (io.write-file path (byte_buf.str-as-bytes (& contents))))
 
 (defenum LspFrameRead
+  (:must-use)
   (Ok String)
   (Eof)
   (Err String))
@@ -103,15 +104,18 @@
   (Err String))
 
 (defenum LspLengthParse
+  (:must-use)
   (Ignore)
   (Ok i64)
   (Err String))
 
 (defenum LspStringResult
+  (:must-use)
   (Ok String)
   (Err String))
 
 (defenum LspUriPath
+  (:must-use)
   (Ok String)
   (Err String))
 
@@ -138,6 +142,7 @@
   (Missing))
 
 (defenum LspInitializeLanguageConfig
+  (:must-use)
   (Ok cli_option.CliCompileOptions)
   (Err String))
 
@@ -222,6 +227,7 @@
   (Missing))
 
 (defenum LspRenameValidation
+  (:must-use)
   (Ok i64)
   (Err String))
 
@@ -230,6 +236,7 @@
   (Missing))
 
 (defenum LspRenameModuleMoveLookup
+  (:must-use)
   (Ok LspRenameModuleMove)
   (Err String))
 
@@ -353,30 +360,37 @@
   (Missing))
 
 (defenum LspEditResult
+  (:must-use)
   (Ok String)
   (Err String))
 
 (defenum LspSaveResult
+  (:must-use)
   (Ok unit)
   (Err String))
 
 (defenum LspBatchOpResult
+  (:must-use)
   (Ok String json.Json)
   (Err String json.Json))
 
 (defenum LspBatchRunResult
+  (:must-use)
   (Ok String json.JsonSeq)
   (Err String i64 String json.Json))
 
 (defenum LspPathParam
+  (:must-use)
   (Ok json.JsonSeq)
   (Err String))
 
 (defenum LspPathLookup
+  (:must-use)
   (Found i64 i64 String)
   (Err String))
 
 (defenum LspValidationResult
+  (:must-use)
   (Valid)
   (Invalid i64 i64 String String String))
 
@@ -2595,17 +2609,16 @@
   [fallback-path : (& str)]
   [text : (& str)]
   [version : i64]
-  [diagnostics : cdiag.CompilerDiagnosticList]
-  [remaining : cdiag.CompilerDiagnosticList]
+  [diagnostics : (& cdiag.CompilerDiagnosticList)]
   [published : lvf.LspDiagnosticUris])
   (:cold) : lvf.LspDiagnosticUris
   (let
-    [count : i64 (cdiag.compiler-diagnostic-list-count remaining)]
+    [count : i64 (cdiag.compiler-diagnostic-list-count diagnostics)]
     [result : lvf.LspDiagnosticUris published]
     (for [index (iterator.range 0 count)]
       (let
         [diag : cdiag.CompilerDiagnostic
-          (cdiag.compiler-diagnostic-list-get remaining index)]
+          (cdiag.compiler-diagnostic-list-get diagnostics index)]
         [diag-uri : String (lsp-diagnostic-uri root-uri fallback-path diag)]
         (unless
           (or
@@ -2618,7 +2631,7 @@
               fallback-path
               text
               version
-              (& diagnostics)
+              diagnostics
               0
               (json.list-empty)))
           (set! result (lsp-diagnostic-uris-add result diag-uri)))))
@@ -2688,8 +2701,7 @@
         path
         text
         version
-        (owned_view.compiler-owned-shared-view diagnostics)
-        diagnostics
+        (& diagnostics)
         (lsp-diagnostic-uris-empty))
       check-cache
       semantic-index
@@ -3763,8 +3775,7 @@
                                   version
                                   (& request-range)
                                   (& context-diagnostics)
-                                  (owned_view.compiler-owned-shared-view
-                                    stdlib-roots)
+                                  stdlib-roots
                                   (json.list-empty)
                                   cfgs
                                   project)
@@ -8349,6 +8360,7 @@
   (+= cache.len 1))
 
 (defenum LspResolvedCompilerConfig
+  (:must-use)
   (Ok
     compiler_load.ResolvedCompilerConfig
     compiler_check_core.CompilerCheckSourceProject

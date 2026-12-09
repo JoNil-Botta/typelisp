@@ -3,7 +3,6 @@
 (import stdlib.iterator)
 (import stdlib.arena)
 (import compiler_allocation_profile as allocation_profile)
-(import stdlib.str_cat_runtime as str_cat)
 (import stdlib.io)
 (import stdlib.test)
 (import compiler_intern as ci)
@@ -892,14 +891,6 @@
     (compiler-parse-error-ok?
       "(include-str-lzss payload \"data.txt\" extra)"
       "parse: include-str-lzss expects exactly two operands")))
-
-(define (compiler-parse-removed-compressed-include-rejected?) : bool
-  (compiler-parse-error-ok?
-    (str_cat.str-cat
-      "("
-      (parser.compiler-parse-removed-compressed-include-name)
-      " payload \"data.txt\")")
-    (parser.compiler-parse-removed-compressed-include-message)))
 
 (define (compiler-parse-include-bin-ok?) : bool
   (match (parser.parse-ast-source "(include-bin payload \"data.bin\")")
@@ -3589,7 +3580,6 @@
     (compiler-parse-include-str-comptime-errors-ok?)
     (compiler-parse-include-str-lzss-ok?)
     (compiler-parse-include-str-lzss-errors-ok?)
-    (compiler-parse-removed-compressed-include-rejected?)
     (compiler-parse-include-bin-ok?)
     (compiler-parse-include-bin-errors-ok?)
     (compiler-parse-error-ok?

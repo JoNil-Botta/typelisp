@@ -46,6 +46,9 @@
   (import compiler_embedded_stdlib_tlci as embedded_tlci))
 (cfg embedded-stdlib-tlci (import tlci_core as tlci))
 (cfg embedded-stdlib-tlci (import tlci_loader as tlci_loader_support))
+(cfg
+  embedded-stdlib-tlci
+  (import compiler_comptime_diagnostics_core as comptime_diagnostics))
 (cfg tlci-native-route-stress (import stdlib.env as stress_env))
 (cfg
   tlci-bootstrap-mutation-witness
@@ -122325,6 +122328,10 @@
                             [value : ctfe_support.CompilerCtfeValue
                               (embedded_tlci.compiler-comptime-host-result-value)]
                             (begin
+                              (when
+                                comptime_diagnostics.compiler-comptime-route-journal?
+                                (comptime_diagnostics.compiler-comptime-route-note-native!
+                                  (ci.intern (string.copy (& identity)))))
                               (cfg
                                 tlci-bootstrap-mutation-witness
                                 (macro-tlci-bootstrap-mutation-witness-emit!

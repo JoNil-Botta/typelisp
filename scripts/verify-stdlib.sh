@@ -177,7 +177,6 @@ idna_unicode12.tl
 dense_list.tl
 debug.tl
 debug_unordered.tl
-debug_unordered_hook.tl
 git_checkout_unicode_key.tl
 io_core.tl
 io.tl

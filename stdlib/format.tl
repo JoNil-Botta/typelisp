@@ -2027,8 +2027,26 @@
     (if (= (comptime.expr-list-length info) 2)
       (set! hook (comptime.expr-list-nth info 1))
       unit)
+    ;; A generated `hashmap.Map` / `set.Set` has no hook; its Debug is
+    ;; rendered on demand.
     (if (if (= (comptime.expr-list-length info) 1)
-      (comptime.module-value? (type-nominal-module T) "debug-unordered-len")
+      (let
+        [module : String (type-nominal-module T)]
+        [length : i64 (__tl_string_length module)]
+        (match (type-nominal-name T)
+          ["Map"
+            (if (> length 25)
+              (string.eq
+                (comptime.string-slice module 0 25)
+                "stdlib.hashmap.generated.")
+              false)]
+          ["Set"
+            (if (> length 21)
+              (string.eq
+                (comptime.string-slice module 0 21)
+                "stdlib.set.generated.")
+              false)]
+          [_ false]))
       false)
       `(let
         [result
@@ -2052,12 +2070,12 @@
 ;: into an owned fragment with exactly the child context a builder entry would
 ;: pass, and the fragments are emitted ordered by their rendered bytes (map:
 ;: key, then value) for the active mode; equal contents print identically. The
-;: owner module supplies `debug-unordered-len`, `debug-unordered-next` and a
-;: borrowed `debug-unordered-slot`: a map slot struct with `key`/`value`
+;: scan calls the owner module's `len` and `next-occupied` and borrows its
+;: `slots` directly: a map `GeneratedHashmapSlot` struct with `key`/`value`
 ;: fields, or a set `Slot` enum whose `Occupied` payload is the key. When a key
-;: or value type lacks safe Debug (a primitive, a safe owner hook, a safe
-;: derive registration, or another such collection), this reports the
-;: ordinary missing-Debug diagnostic for `T`. Each child hook runs exactly
+;: or value type lacks safe Debug (a primitive, a safe owner hook, or a safe
+;: derive registration), this reports the ordinary missing-Debug diagnostic
+;: for `T`. Each child hook runs exactly
 ;: once, in unspecified relative order; the first child-hook error stops the
 ;: scan and is returned before any output.
 (defmacro (debug-unordered!
@@ -2067,20 +2085,26 @@
   [context : comptime.Expr]) : FormatResult
   (let
     [owner : String (type-nominal-module T)]
-    [slot : comptime.Expr
-      (comptime.reference-element-type
-        (function-return-type
-          (comptime.module-value-type owner "debug-unordered-slot")))]
-    [map? : bool (string.eq (type-kind slot) "struct")]
-    [key-type : comptime.Expr slot]
-    [value-type : comptime.Expr slot]
+    [map? : bool (string.eq (type-nominal-name T) "Map")]
+    [slot : comptime.Expr T]
+    [key-type : comptime.Expr T]
+    [value-type : comptime.Expr T]
     [ready : bool true]
     [index : i64 0]
     [field : i64 0]
-    [fields : i64
+    [fields : i64 (struct-field-count T)]
+    ;; The slot type is the element of the owner's `slots` array.
+    (while (< field fields)
+      (if (string.eq (struct-field-name T field) "slots")
+        (set! slot (array-element-type (struct-field-type T field)))
+        unit)
+      (set! field (+ field 1)))
+    (set! field 0)
+    (set!
+      fields
       (if map?
         (struct-field-count slot)
-        (enum-variant-count slot))]
+        (enum-variant-count slot)))
     ;; A map slot has `key`/`value` fields; a set slot's `Occupied` payload is
     ;; its key.
     (while (< field fields)
@@ -2154,13 +2178,7 @@
                 "debug-root-requires-unsafe")
                 unit
                 (set! leaf true))
-              (if nominal
-                (if (comptime.module-value?
-                  (type-nominal-module operand)
-                  "debug-unordered-len")
-                  (set! leaf true)
-                  unit)
-                unit))]
+              unit)]
           [_ unit])
         (if leaf
           unit
@@ -2168,18 +2186,16 @@
         (set! index (+ index 1))))
     (if ready
       (let
-        [entry : comptime.Expr
-          (comptime.module-value-expr owner "debug-unordered-slot")]
         [next : comptime.Expr
-          (comptime.module-value-expr owner "debug-unordered-next")]
-        [len : comptime.Expr
-          (comptime.module-value-expr owner "debug-unordered-len")]
+          (comptime.module-value-expr owner "next-occupied")]
+        [len : comptime.Expr (comptime.module-value-expr owner "len")]
         [child : comptime.Expr `stdlib.format.debug-unordered-entry-context]
         [finish : comptime.Expr
           (if map?
             `stdlib.format.debug-unordered-finish-map!
             `stdlib.format.debug-unordered-finish-set!)]
-        ;; The format-free byte ordering is loaded with every hashmap/set.
+        ;; The generated module imports the format-free byte ordering when
+        ;; stdlib.format is loaded.
         [order : comptime.Expr
           (comptime.module-value-expr "stdlib.debug_unordered" "record-order")]
         [stride : comptime.Expr
@@ -2191,7 +2207,10 @@
             `(* 2 __tl_debug_unordered_entries)
             `__tl_debug_unordered_entries)]
         [slot-expr : comptime.Expr
-          `(,entry __tl_debug_unordered_collection __tl_debug_unordered_scan)]
+          `(&
+            (array-ref
+              (__tl-project-field-name __tl_debug_unordered_collection "slots")
+              __tl_debug_unordered_scan))]
         [render : comptime.Expr
           (if map?
             `(let

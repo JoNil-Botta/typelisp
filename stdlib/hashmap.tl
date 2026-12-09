@@ -73,9 +73,6 @@
 (import stdlib.checked_size)
 
 ;; lint-allow: unused-import
-(import stdlib.debug_unordered_hook)
-
-;; lint-allow: unused-import
 (import stdlib.clone)
 (import stdlib.eq)
 (import stdlib.hash)
@@ -124,11 +121,16 @@
           module-key-k
           (comptime.string-append "." module-key-v)))]
     [module-name : comptime.Expr (comptime.expr-var module-name-text)]
-    ;; Debug is generated on demand by stdlib.format; the module carries only
-    ;; the small accessors that rendering calls.
+    ;; Debug is rendered on demand by stdlib.format from the module's own
+    ;; `len`, `next-occupied` and `slots`. Its format-free byte ordering
+    ;; loads once, with the first collection a formatting program builds.
     [debug-decls : comptime.ExprList
-      (comptime.expr-list-cons
-        `(stdlib.debug_unordered_hook.debug-hook "map")
+      (if (if (comptime.module-value? "stdlib.format" "debug-hook-tail")
+        (not (comptime.module-value? "stdlib.debug_unordered" "record-order"))
+        false)
+        (comptime.expr-list-cons
+          `(import stdlib.debug_unordered)
+          (comptime.expr-list-empty))
         (comptime.expr-list-empty))]
     [key-module-imports : comptime.ExprList
       (match key-kind

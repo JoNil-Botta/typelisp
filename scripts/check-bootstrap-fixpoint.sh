@@ -715,9 +715,9 @@ check_stage2_embedded_stdlib() {
     run_stage1_cli_capture \
         stage2-inspect-embedded-stdlib-tlci \
         "$STAGE2_BIN" inspect embedded:stdlib.tlci
-    if ! grep -Fxq "embedded-loader-macro-count: 245" \
+    if ! grep -Fxq "embedded-loader-macro-count: 244" \
         "$WORKDIR/stage2-inspect-embedded-stdlib-tlci.stdout"; then
-        echo "expected exactly 245 embedded stdlib macro identities" >&2
+        echo "expected exactly 244 embedded stdlib macro identities" >&2
         exit 1
     fi
     assert_contains \

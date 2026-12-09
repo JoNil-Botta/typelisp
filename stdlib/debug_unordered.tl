@@ -9,8 +9,8 @@
 ;# contents print identically regardless of history or capacity. Only dense i64
 ;# indices are sorted, by a three-way byte compare per field; fragments are
 ;# compared through shared borrows and are never cloned. This module is
-;# format-free; `stdlib.debug_unordered_hook` imports it, so it is loaded with
-;# every generated collection.
+;# format-free; a generated collection module imports it only when
+;# `stdlib.format` is loaded, so a program that never formats loads it never.
 (import stdlib.string)
 
 ;: Compare `left` and `right` by bytes: -1, 0, or 1. A prefix sorts first.

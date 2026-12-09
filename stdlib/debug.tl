@@ -241,9 +241,23 @@
         ;; Status 5: a generated Map/Set rendered on demand by stdlib.format.
         (if (if (= status 0)
           (if nominal
-            (comptime.module-value?
-              (type-nominal-module node)
-              "debug-unordered-len")
+            (let
+              [module : String (type-nominal-module node)]
+              [length : i64 (__tl_string_length module)]
+              (match (type-nominal-name node)
+                ["Map"
+                  (if (> length 25)
+                    (string.eq
+                      (comptime.string-slice module 0 25)
+                      "stdlib.hashmap.generated.")
+                    false)]
+                ["Set"
+                  (if (> length 21)
+                    (string.eq
+                      (comptime.string-slice module 0 21)
+                      "stdlib.set.generated.")
+                    false)]
+                [_ false]))
             false)
           false)
           (begin

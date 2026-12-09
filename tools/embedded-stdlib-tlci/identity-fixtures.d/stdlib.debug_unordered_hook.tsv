@@ -1,2 +1,0 @@
-# identity	declared-params	shape	result	fixture	native-status	fuel	comparison
-stdlib.debug_unordered_hook/debug-hook	1	fixed	decls	stdlib/tests/format_debug_unordered.tl	ok	default	assembly

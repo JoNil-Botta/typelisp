@@ -103,7 +103,7 @@
             (test.assert-true
               (credentials.same-preimage? raw (buf.as-bytes (& expected)))
               "signature matches the independent OpenSSL vector")
-            (match (provider.identity-view (& live))
+            (match (provider.identity-view live)
               [(slice identity)
                 (match (identity-rsa-key identity)
                   [(ErrRsaPublicKey _) (io.panic "identity blob is not RSA")]

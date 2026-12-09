@@ -96,6 +96,7 @@
   (status-path String))
 
 (defenum ResultLspTranscriptBatchEntry
+  (:must-use)
   (Ok LspTranscriptBatchEntry)
   (Err String))
 
@@ -375,7 +376,7 @@
 
 (defenum LspValidationResult
   (Valid)
-  (Invalid i64 i64 String String))
+  (Invalid i64 i64 String String String))
 
 (clone_gen.gen-clone LspValidationResult)
 
@@ -2628,7 +2629,8 @@
   [line : i64]
   [col : i64]
   [msg : String]
-  [ctx : String])
+  [ctx : String]
+  [code : String])
   (:cold) : LspAnalyzeResult
   (let
     [message : String (lsp-validation-error-message line col msg ctx)]
@@ -2640,7 +2642,7 @@
           line
           col
           message
-          (cdiag.compiler-diagnostic-code-parse)
+          code
           version
           "parse"
           0)
@@ -2746,7 +2748,7 @@
           false))]
     [(None) unit])
   (match (lsp-validate-forms-for-session text session)
-    [(Invalid line col msg ctx)
+    [(Invalid line col msg ctx code)
       (match (lsp-check-document-index
         path
         text
@@ -2767,7 +2769,7 @@
             true)]
         [(Ok _ unexpected)
           (sem.compiler-semantic-source-index-release! (&mut unexpected))
-          (lsp-analyze-validation-error uri text version line col msg ctx)]
+          (lsp-analyze-validation-error uri text version line col msg ctx code)]
         [(Err failure)
           (if failure.parser-budget-exhausted
             (lsp-analyze-diagnostic-result
@@ -2779,7 +2781,15 @@
               failure.diagnostics
               (sem.compiler-semantic-source-index-empty)
               false)
-            (lsp-analyze-validation-error uri text version line col msg ctx))])]
+            (lsp-analyze-validation-error
+              uri
+              text
+              version
+              line
+              col
+              msg
+              ctx
+              code))])]
     [(Valid)
       (let
         [findings : lint.LintFindings
@@ -3551,7 +3561,8 @@
 (define (lsp-code-action-leading-indent [text : (& text str)] [line : i64])
   (:cold) : String
   (let
-    [start : i64 (lint_driver_core.selfhost-lint-line-start-index text line)]
+    [start : i64
+      (source_text.source-text-offset-at-byte-position text (- line 1) 0)]
     [length : i64 (string.string-length text)]
     [end : i64 start]
     (while (and
@@ -6846,7 +6857,7 @@
     false
     (match (lsp-validate-forms-result text)
       [(Valid) true]
-      [(Invalid _ _ _ _) false])))
+      [(Invalid _ _ _ _ _) false])))
 
 (define (lsp-validation-error-message
   [line : i64]
@@ -6870,7 +6881,7 @@
       (if (lsp-text-has-form-content? new-body)
         (match (lsp-validate-forms-result new-body)
           [(Valid) ""]
-          [(Invalid line col msg ctx)
+          [(Invalid line col msg ctx _)
             (lsp-validation-error-message line col msg ctx)])
         (lsp-validation-error-message
           1
@@ -6914,7 +6925,7 @@
   (if (lsp-text-has-form-content? new-body)
     (match (lsp-validate-forms-result new-body)
       [(Valid) JsonNull]
-      [(Invalid line col msg ctx)
+      [(Invalid line col msg ctx _)
         (lsp-replace-body-validation-data-at line col msg ctx)])
     (lsp-replace-body-validation-data-at
       1
@@ -6927,13 +6938,14 @@
   (:cold) : String
   (match (lsp-validate-forms-result text)
     [(Valid) ""]
-    [(Invalid line col msg ctx) (lsp-validation-error-message line col msg ctx)]))
+    [(Invalid line col msg ctx _)
+      (lsp-validation-error-message line col msg ctx)]))
 
 (define (lsp-validate-edited-document [text : (& str)])
   (:cold) : LspEditResult
   (match (lsp-validate-forms-result text)
     [(Valid) (Ok (string.copy text))]
-    [(Invalid line col msg ctx)
+    [(Invalid line col msg ctx _)
       (Err
         (string.concat3-borrowed
           "Edited document is not valid TypeLisp source: "
@@ -6965,17 +6977,32 @@
         ;; parser origin records and reader rows before the scratch scope ends.
         (lsp-validate-forms-in-scratch text dispatch)))))
 
+;; A rejected form, reported as `typelisp check` reports the same parse error:
+;; the compiler's canonical parse diagnostic gives its message and its parse
+;; family's code.
+(define (lsp-validation-invalid
+  [text : (& str)]
+  [diag : cdiag.CompilerDiagnostic])
+  (:cold) : LspValidationResult
+  (let
+    [canonical : cdiag.CompilerDiagnostic
+      (parser.parse-ast-canonical-diagnostic (& diag))]
+    [line : i64 (cdiag.compiler-diagnostic-line (& canonical))]
+    (Invalid
+      line
+      (cdiag.compiler-diagnostic-col (& canonical))
+      (cdiag.compiler-diagnostic-message (& canonical))
+      (lsp-line-at text line)
+      (cdiag.compiler-diagnostic-code-or-empty (& canonical)))))
+
 (define (lsp-validate-forms-in-scratch
   [text : (& str)]
   [dispatch : sym_i64_env.SymI64Env]) : LspValidationResult
   (match (lexer.spanned-result text)
     [(Err err)
-      (let
-        [span : token.SourceSpan err.span]
-        [line : i64 (token.span-start-line span)]
-        [col : i64 (token.span-start-col span)]
-        [msg : String (token.source-error-message err)]
-        (Invalid line col msg (lsp-line-at text line)))]
+      (lsp-validation-invalid
+        text
+        (cdiag.compiler-diagnostic-from-source-error "" err))]
     [(Ok toks)
       (let
         [cur : (__tl_dyn-array i64) (__tl_make-array i64 1)]
@@ -6995,13 +7022,12 @@
           (!= (reader.peek-spanned-tag (& toks) (& cur)) (token.tag-end)))
           (match (reader.form-spanned-result (& toks) (&mut cur))
             [(Err err)
-              (let
-                [span : token.SourceSpan err.span]
-                [line : i64 (token.span-start-line span)]
-                [col : i64 (token.span-start-col span)]
-                [msg : String (token.source-error-message err)]
-                (set! result (Invalid line col msg (lsp-line-at text line)))
-                (set! done true))]
+              (set!
+                result
+                (lsp-validation-invalid
+                  text
+                  (cdiag.compiler-diagnostic-from-source-error "" err)))
+              (set! done true)]
             [(Ok sexpr)
               (match (parser.parse-ast-decl-maybe-with-pools
                 dispatch
@@ -7013,19 +7039,15 @@
                     pools
                     (owned_view.compiler-owned-shared-view sexpr))
                     [(Err _)
-                      (let
-                        [span : token.SourceSpan
-                          (reader.spanned-sexpr-span sexpr)]
-                        [line : i64 (token.span-start-line span)]
-                        [col : i64 (token.span-start-col span)]
-                        (set!
-                          result
-                          (Invalid
-                            line
-                            col
-                            (cdiag.compiler-diagnostic-untagged-message msg)
-                            (lsp-line-at text line)))
-                        (set! done true))]
+                      (set!
+                        result
+                        (lsp-validation-invalid
+                          text
+                          (cdiag.compiler-diagnostic-from-span
+                            ""
+                            (reader.spanned-sexpr-span sexpr)
+                            msg)))
+                      (set! done true)]
                     [(Ok _) unit])]
                 [(NoDecl)
                   (match (parser.parse-ast-expr-with-pools
@@ -7033,19 +7055,15 @@
                     pools
                     (owned_view.compiler-owned-shared-view sexpr))
                     [(Err msg)
-                      (let
-                        [span : token.SourceSpan
-                          (reader.spanned-sexpr-span sexpr)]
-                        [line : i64 (token.span-start-line span)]
-                        [col : i64 (token.span-start-col span)]
-                        (set!
-                          result
-                          (Invalid
-                            line
-                            col
-                            (cdiag.compiler-diagnostic-untagged-message msg)
-                            (lsp-line-at text line)))
-                        (set! done true))]
+                      (set!
+                        result
+                        (lsp-validation-invalid
+                          text
+                          (cdiag.compiler-diagnostic-from-span
+                            ""
+                            (reader.spanned-sexpr-span sexpr)
+                            msg)))
+                      (set! done true)]
                     [(Ok _) unit])]
                 [(or (SomeDecl _) (Decls _)) unit])]))
         (parser.compiler-parse-origin-rollback! storage mark)
@@ -12577,7 +12595,7 @@
             [first : cdiag.CompilerDiagnostic
               (cdiag.compiler-diagnostic-list-first (& (deref diag)))]
             (LspCheckCacheErr (cdiag.compiler-diagnostic-message first)))])]
-    [(Invalid line col msg ctx)
+    [(Invalid line col msg ctx _)
       (LspCheckCacheErr (lsp-validation-error-message line col msg ctx))]))
 
 (define (lsp-document-cache-check-result [check-cache : (& lvf.LspCheckCache)]) : lvf.LspCheckCache

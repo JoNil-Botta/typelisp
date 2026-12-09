@@ -346,6 +346,7 @@
 ;: write status. Once a formatter observes an error, later writes are skipped
 ;: and the first status is retained.
 (defenum FormatResult
+  (:must-use)
   (FormatOk)
   (FormatErr i64))
 
@@ -968,6 +969,12 @@
                                   (if nominal?
                                     (type-nominal-name value-type)
                                     "")]
+                                ;; Owner-hook diagnostics name the source
+                                ;; spelling and module, never the internal key.
+                                [owner-display : String
+                                  (if (string.eq owner "")
+                                    "the main module"
+                                    (comptime.string-append "module " owner))]
                                 [plain-name : String "to-string"]
                                 [qualified-name : String
                                   (comptime.string-append
@@ -1030,24 +1037,18 @@
                                     false)]
                                 [plain-contract : String
                                   (comptime.string-append
-                                    owner
+                                    "to-string : (-> (& "
                                     (comptime.string-append
-                                      ".to-string : (-> (& "
-                                      (comptime.string-append
-                                        value-key
-                                        ") String)")))]
+                                      nominal-name
+                                      ") String)"))]
                                 [qualified-contract : String
                                   (comptime.string-append
-                                    owner
+                                    qualified-name
                                     (comptime.string-append
-                                      "."
+                                      " : (-> (& "
                                       (comptime.string-append
-                                        qualified-name
-                                        (comptime.string-append
-                                          " : (-> (& "
-                                          (comptime.string-append
-                                            value-key
-                                            ") String)")))))]
+                                        nominal-name
+                                        ") String)")))]
                                 [expected-contract : String
                                   (comptime.string-append
                                     plain-contract
@@ -1133,10 +1134,10 @@
                                         (comptime.string-append
                                           "format: ambiguous direct Formatter hooks for "
                                           (comptime.string-append
-                                            value-key
+                                            nominal-name
                                             (comptime.string-append
-                                              " in canonical module "
-                                              owner))))]
+                                              " in "
+                                              owner-display))))]
                                     [_ (comptime.expr-string "")])]
                                 [display-rendered : comptime.Expr
                                   (if nominal?
@@ -1149,11 +1150,11 @@
                                             (comptime.string-append
                                               "format: ambiguous owner hooks for "
                                               (comptime.string-append
-                                                value-key
+                                                nominal-name
                                                 (comptime.string-append
-                                                  " in canonical module "
+                                                  " in "
                                                   (comptime.string-append
-                                                    owner
+                                                    owner-display
                                                     (comptime.string-append
                                                       "; define only one of "
                                                       expected-contract))))))]
@@ -1185,11 +1186,11 @@
                                               (comptime.string-append
                                                 "format: owner hook has wrong signature for "
                                                 (comptime.string-append
-                                                  value-key
+                                                  nominal-name
                                                   (comptime.string-append
-                                                    " in canonical module "
+                                                    " in "
                                                     (comptime.string-append
-                                                      owner
+                                                      owner-display
                                                       (comptime.string-append
                                                         "; expected "
                                                         expected-contract))))))
@@ -1197,11 +1198,11 @@
                                               (comptime.string-append
                                                 "format: unsupported nominal type "
                                                 (comptime.string-append
-                                                  value-key
+                                                  nominal-name
                                                   (comptime.string-append
-                                                    " from canonical owner module "
+                                                    " defined in "
                                                     (comptime.string-append
-                                                      owner
+                                                      owner-display
                                                       (comptime.string-append
                                                         "; expected "
                                                         expected-contract)))))))]))
@@ -2768,7 +2769,9 @@
               (set! index (+ index 1))
               (break))))
         unit)
-      (debug-list-finish builder)
+      (let
+        [_finished (debug-list-finish builder)]
+        unit)
       unit)
     unit))
 
@@ -3682,6 +3685,10 @@
         source-type)]
     [owner : String (type-nominal-module value-type)]
     [nominal-name : String (type-nominal-name value-type)]
+    [owner-display : String
+      (if (string.eq owner "")
+        "the main module"
+        (comptime.string-append "module " owner))]
     [plain-name : String "format-write"]
     [qualified-name : String
       (comptime.string-append "format-write-" nominal-name)]
@@ -3732,8 +3739,8 @@
           (comptime.string-append
             "format: ambiguous direct Formatter hooks for "
             (comptime.string-append
-              (type-key value-type)
-              (comptime.string-append " in canonical module " owner))))]
+              nominal-name
+              (comptime.string-append " in " owner-display))))]
       [1
         `(stdlib.format.format-direct-hook-call-at!
           ,(comptime.type-expr source-type)

@@ -1420,7 +1420,9 @@ categories:
   directly; multiple returned declarations are treated as if wrapped in an
   implicit `(begin ...)`. No import binding is created. This form is for
   one-off helper declarations; module-shaped reusable families should prefer
-  `: Module`.
+  `: Module`. Declaration operands such as a `define` or `defmacro` form arrive
+  unexpanded: `comptime.expr-*` inspection sees their source syntax, and macro
+  calls inside them are expanded after the result is spliced.
 
 Expression macros are the expression-position form above: the declared result
 is the produced expression type that the expansion must satisfy after
@@ -9478,7 +9480,9 @@ performing a resource operation, and no cell capability adapter is required. The
 carries an unbounded pointer/count contract. Status zero means success and a
 nonzero value is a destination failure.
 `FormatResult` is `FormatOk` or `FormatErr status`; the formatter retains the
-first failure and skips every later plan piece and newline. `ByteBuf`, `TextBuf`,
+first failure and skips every later plan piece and newline. `FormatResult` is
+`(:must-use)`: a caller that relies on the retained status binds the result to
+an underscore-prefixed name. `ByteBuf`, `TextBuf`,
 and `FileHandle` provide canonical adapters; `ByteBuf` and `TextBuf` use cells,
 while a borrowed `FileHandle` registers its token with the formatter writer
 registry for one `format.write!` call and is unregistered before it returns. Internal

@@ -106,7 +106,7 @@ reject_diag() {
         stdlib/tests/crypto_aes_clone_reject.tl)
             printf 'gen-clone: unsupported cleanup-owning type struct_24_stdlibZ2ecrypto_aes_core14_Aes128Schedule at clone.deep' ;;
         stdlib/tests/crypto_aes_format_reject.tl)
-            printf 'format: unsupported nominal type struct_24_stdlibZ2ecrypto_aes_core14_Aes256Schedule' ;;
+            printf 'format: unsupported nominal type Aes256Schedule defined in module stdlib.crypto_aes_core' ;;
         stdlib/tests/crypto_aes_raw_reject.tl)
             printf 'cannot hold by value the opaque type stdlib.crypto_secret/SecretStorage' ;;
         stdlib/tests/crypto_aes_composed_reject.tl)

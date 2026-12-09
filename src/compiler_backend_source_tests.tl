@@ -200,32 +200,14 @@
             (match result
               [(Err error)
                 (and
+                  ;; A missing import is diagnosed at its import form (#7906).
                   (if (= index 0)
-                    (let
-                      [labels : diagnostic.CompilerDiagnosticLabelList
-                        (diagnostic.compiler-diagnostic-secondary-spans
-                          (__tl-box-place error))]
-                      (and
-                        (string.eq
-                          (diagnostic.compiler-diagnostic-path
-                            (__tl-box-place error))
-                          "stdlib/backend_missing_for_test.tl")
-                        (> labels.len 0)
-                        (string.eq
-                          (diagnostic.compiler-diagnostic-label-list-get
-                            labels
-                            0).span.path
-                          path)
-                        (=
-                          (diagnostic.compiler-diagnostic-label-list-get
-                            labels
-                            0).span.start-line
-                          2)
-                        (=
-                          (diagnostic.compiler-diagnostic-label-list-get
-                            labels
-                            0).span.start-col
-                          1)))
+                    (error-at?
+                      (__tl-box-place error)
+                      path
+                      "stdlib/backend_missing_for_test.tl"
+                      2
+                      1)
                     (if (= index 1)
                       (error-at?
                         (__tl-box-place error)

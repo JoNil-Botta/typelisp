@@ -3372,11 +3372,13 @@
       (sym_i64_env.sym-i64-empty)
       (& roots)
       cfgs)
+      ;; The missing import is diagnosed at the provider's import form (#7906).
       [(Err diag)
         (and
           (string.eq
             (diagnostic.compiler-diagnostic-path (__tl-box-place diag))
-            missing)
+            provider)
+          (= (diagnostic.compiler-diagnostic-line (__tl-box-place diag)) 2)
           (string.eq
             (diagnostic.compiler-diagnostic-message (__tl-box-place diag))
             (str_cat.str-cat "compiler-load: cannot read import " missing)))]

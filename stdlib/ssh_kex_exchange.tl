@@ -153,6 +153,7 @@
 
 ;: Structurally admitted host key and the signature bytes span in the reply.
 (defenum Admission
+  (:must-use)
   (Admitted buf.ByteBuf wire.SshSpan)
   (Refused KexError))
 

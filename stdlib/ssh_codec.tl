@@ -89,6 +89,7 @@
 
 ;: One accepted payload, with distinct disconnect and unknown-number results. Malformed carries the first error offset in the payload.
 (defenum Result
+  (:must-use)
   (Frame Message)
   (PeerDisconnect i64 wire.SshSpan wire.SshSpan)
   (UnknownMessage i64 wire.SshSpan)

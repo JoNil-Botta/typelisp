@@ -37,6 +37,7 @@
 ;: Internal outcome of one complete candidate draw.
 (defenum CandidateResult
   (:cleanup close-candidate-result)
+  (:must-use)
   (Accepted secret.SecretFixed (:owned))
   (Rejected)
   (DrawFailed KeyGenError))

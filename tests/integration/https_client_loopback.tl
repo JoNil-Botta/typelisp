@@ -382,6 +382,19 @@
       "/"
       (string.copy file))))
 
+;: Write `text` as a file that `openssl s_server -HTTP` sends as the whole
+;: response. On Windows s_server reads the file in text mode, which turns
+;: CRLF into LF, so each CR is doubled there to read back as `\r\n`.
+(define (write-served [path : (& str)] [text : (& str)]) : unit
+  (let
+    [out (buf.new)]
+    (for [i (iterator.range 0 (string-length text))]
+      (let
+        [ch (cast (string-ref text i) : u8)]
+        (cfg windows (when (= ch 13) (set! out (buf.push out ch))) unit)
+        (set! out (buf.push out ch))))
+    (io.write-file path (buf.as-bytes (& out)))))
+
 (define (origin [host-name : (& str)] [port : i64]) : String
   (str_cat.str-cat
     "https://"
@@ -1195,9 +1208,9 @@
         22
         rejections))
     (unless (= r 42) (return r))
-    (io.write-file
+    (write-served
       (& (string.append dir "/truncated.txt"))
-      (buf.str-as-bytes "HTTP/1.1 200 OK\r\nContent-Length: 64\r\n\r\npartial"))
+      "HTTP/1.1 200 OK\r\nContent-Length: 64\r\n\r\npartial")
     (set!
       r
       (run-peer
@@ -1215,9 +1228,9 @@
     (unless (= r 42) (return r))
     ;; `-HTTP` serves one keep-alive response per connection, then
     ;; close_notify and FIN: the pooled stream is closed while idle.
-    (io.write-file
+    (write-served
       (& (string.append dir "/keep.txt"))
-      (buf.str-as-bytes "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nkeep"))
+      "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nkeep")
     (set!
       r
       (run-peer
@@ -1247,10 +1260,9 @@
       unit)
     (unless (= r 42) (return r))
     ;; `-HTTP` sends the file as the whole response, then close_notify.
-    (io.write-file
+    (write-served
       (& (string.append dir "/body.txt"))
-      (buf.str-as-bytes
-        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nclose-delimited body"))
+      "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nclose-delimited body")
     (set!
       r
       (run-peer
@@ -1263,10 +1275,9 @@
         22
         close-delimited))
     (unless (= r 42) (return r))
-    (io.write-file
+    (write-served
       (& (string.append dir "/redirect.txt"))
-      (buf.str-as-bytes
-        "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9/plain\r\nContent-Length: 0\r\n\r\n"))
+      "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9/plain\r\nContent-Length: 0\r\n\r\n")
     (set!
       r
       (run-peer

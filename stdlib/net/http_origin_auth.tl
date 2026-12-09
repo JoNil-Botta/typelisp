@@ -46,10 +46,14 @@
   (open (-> (& r url.HttpOrigin) (& r bytes) wire.OpenResult))
   (control (-> exchange.HttpExchangeInterest exchange.HttpExchangeControl)))
 
+;: The application's credential callback, as a client configures it.
+(defstruct CredentialProvider
+  (provide (-> (& request (ProviderRequest r c)) ProviderResult)))
+
 ;: The credential provider and cancellation or readiness callback that
 ;: authorize one challenged response.
 (defstruct AuthProvider
-  (provide (-> (& request (ProviderRequest r c)) ProviderResult))
+  (credentials CredentialProvider)
   (control (-> exchange.HttpExchangeInterest exchange.HttpExchangeControl)))
 
 ;: Bound credential attempts, transport steps, field-value bytes, challenge
@@ -179,14 +183,20 @@
     callbacks.control
     (&mut state.fuel)))
 
+;: Call the application's credential callback.
+(define (ask
+  [credentials : (& CredentialProvider)]
+  [request : (& request (ProviderRequest r c))]) : ProviderResult
+  (credentials.provide request))
+
 ;: Invoke the provider using only metadata from the approved challenged attempt.
 (define (provider-call
-  [head : (& r wire.ApprovedHead)]
+  [head : (& h wire.ApprovedHead)]
   [state : (& AuthSession)]
   [provider : (& AuthProvider)]) : ProviderResult
   (let
     [metadata (wire.approved-metadata head)]
-    [request : (ProviderRequest r r)
+    [request : (ProviderRequest h h)
       (ProviderRequest
         (& metadata.origin)
         (byte_buf.as-bytes (& metadata.method))
@@ -197,7 +207,7 @@
         state.fuel
         (& metadata.action)
         provider.control)]
-    (provider.provide (& request))))
+    (ask (& provider.credentials) (& request))))
 
 ;: Ask the opener for a fresh transport for the canonical origin and target.
 (define (open-for-target
@@ -320,12 +330,23 @@
   [mode : exchange.HttpExchangeRequestMode]
   [body : exchange.HttpExchangeBody]
   [callbacks : (& AuthCallbacks)]) : AuthDecision
-  (authorize-target
+  (authorize-with
     state
-    (AuthDirect request action)
+    request
+    action
     mode
     body
-    (& (AuthProvider callbacks.provide callbacks.control))))
+    (& (AuthProvider (CredentialProvider callbacks.provide) callbacks.control))))
+
+;: Authorize a challenged request whose caller opens its own transports.
+(define (authorize-with
+  [state : (&mut AuthSession)]
+  [request : (& r redirect.HttpRedirectRequest)]
+  [action : (& r redirect.HttpRedirectBodyAction)]
+  [mode : exchange.HttpExchangeRequestMode]
+  [body : exchange.HttpExchangeBody]
+  [provider : (& AuthProvider)]) : AuthDecision
+  (authorize-target state (AuthDirect request action) mode body provider))
 
 ;: Send one checked source attempt using the session's shared fuel.
 (define (send-public-source
@@ -408,7 +429,7 @@
       [(HttpRequestPlanFixed 0) (exchange.ExchangeEmptyFixed)]
       [_ (exchange.ExchangeBodyless)])
     body
-    (& (AuthProvider callbacks.provide callbacks.control)))
+    (& (AuthProvider (CredentialProvider callbacks.provide) callbacks.control)))
     [(AuthReturn stream) (AuthenticatedResponse state.attempt stream)]
     [(AuthReject reason) (AuthStopped state.attempt reason)]
     [(AuthRetry frame)

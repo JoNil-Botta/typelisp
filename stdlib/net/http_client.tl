@@ -17,6 +17,17 @@
 ;# phase has a finite deadline, and `query.Capabilities.canceled` cancels
 ;# work in progress.
 ;#
+;# A 401 is the final response unless the configuration's `auth` is
+;# `ClientAuthProvider`. Then the client parses the challenges, closes the
+;# challenged connection and asks the provider for one credential scoped to
+;# that origin and realm. The credential is written once, on a fresh
+;# connection, straight from wiped secret storage; it is never part of the
+;# request fields, so no redirect or other origin sees it. Repeated
+;# challenges, declined or failed providers and exhausted attempts end with
+;# an `auth-*` reason. Only a request without a body is retried. A proxy
+;# challenge (407 or `Proxy-Authenticate`) is refused, and a caller's
+;# `Authorization` or `Proxy-Authorization` field is rejected.
+;#
 ;# `https` URLs use a default-verifying TLS 1.3 connection: the default
 ;# configuration trusts the platform store, and `connector.tls-profile-pem`
 ;# pins explicit anchors. The certificate chain, validity and the URL host
@@ -52,6 +63,7 @@
 ;#     [(HttpClientRejected _) 1]))
 ;# ```
 (import stdlib.byte_buf)
+(import stdlib.clone)
 (import stdlib.iterator)
 (import stdlib.net.http_auth_wire as wire)
 (import stdlib.net.http_body_decode as body)
@@ -79,9 +91,7 @@
 ;: credential size.
 (defenum HttpClientAuth
   (ClientAuthNone)
-  (ClientAuthProvider
-    (-> (& request (oauth.ProviderRequest r c)) oauth.ProviderResult)
-    oauth.DriverLimits))
+  (ClientAuthProvider oauth.CredentialProvider oauth.DriverLimits))
 
 ;: Pool, connector deadlines, the TLS mode for `https`, redirect policy,
 ;: upload limits, the response trailer policy and origin authentication of
@@ -139,6 +149,13 @@
   (match auth
     [(ClientAuthNone) true]
     [(ClientAuthProvider _ limits) (oauth.driver-limits-valid? limits)]))
+
+;: The limits of one request's authentication session. Without a provider
+;: no credential is requested, so the defaults only size an unused session.
+(define (session-limits [auth : (& HttpClientAuth)]) : oauth.DriverLimits
+  (match auth
+    [(ClientAuthProvider _ limits) (clone.deep limits)]
+    [(ClientAuthNone) (oauth.default-driver-limits)]))
 
 ;: Validate every section of `config`, then create an empty pool.
 (define (client-new [config : HttpClientConfig]) : HttpClientNew
@@ -576,12 +593,13 @@
     [_closed (chain.retire-body owner)]
     (HttpClientFailed (HttpClientError failure progress))))
 
-;: Follow approved redirects from `response` until a final response.
-;: A 401 is returned to the caller. The #7339 origin-authentication retry
-;: will consume it here as one more fresh exchange with its own counter.
+;: Follow approved redirects from `response` until a final response. With
+;: a credential provider, a 401 is answered by `authenticate!`; otherwise it
+;: is the final response.
 (define (settle!
   [client : (&mut HttpClient)]
   [state : (&mut resolver.Resolver)]
+  [session : (&mut oauth.AuthSession)]
   [request : redirect.HttpRedirectRequest]
   [owner : (chain.ChainBodyInput input)]
   [response : pool.HttpPooledResponse]
@@ -599,10 +617,25 @@
         (& history))]
     (match decision
       [(HttpDoNotRedirect _)
-        ;; The final response stands; the client reports no body close status.
-        (let
-          [_closed (chain.retire-body owner)]
-          (HttpClientOk (HttpClientResponse progress response)))]
+        (if (and
+          (= (pool.pooled-response-head (& response)).status.code 401)
+          (match (& client.auth)
+            [(ClientAuthProvider _ _) true]
+            [(ClientAuthNone) false]))
+          (authenticate!
+            client
+            state
+            session
+            request
+            owner
+            response
+            history
+            progress
+            cap)
+          ;; The final response stands; the client reports no body close status.
+          (let
+            [_closed (chain.retire-body owner)]
+            (HttpClientOk (HttpClientResponse progress response))))]
       [(HttpRedirectRejected reason)
         (pool.pool-response-abandon! (&mut client.pool) response)
         (fail owner (ClientRedirectFailed reason) progress)]
@@ -620,11 +653,106 @@
               (settle!
                 client
                 state
+                session
                 plan.request
                 kept
                 next
                 plan.history
                 followed
+                cap)]))])))
+
+;: The cancellation check offered to the provider and the authorizer.
+(define (auth-control [cap : query.Capabilities]) : (->
+    exchange.HttpExchangeInterest
+    exchange.HttpExchangeControl)
+  (let
+    [canceled cap.canceled]
+    (lambda ([_interest : exchange.HttpExchangeInterest]) : exchange.HttpExchangeControl
+      (if (canceled)
+        (exchange.HttpExchangeCancel)
+        (exchange.HttpExchangeContinue)))))
+
+;: Answer an unread 401 with at most one credential retry. The challenge is
+;: parsed and its connection closed before the provider runs. A supplied
+;: credential goes out once in a fresh exchange on a new connection to the
+;: challenged origin, and the response is settled like any other: a redirect
+;: is planned from the public request, so it never carries the credential.
+;: Only a request without a body is retried; a body would need replay.
+(define (authenticate!
+  [client : (&mut HttpClient)]
+  [state : (&mut resolver.Resolver)]
+  [session : (&mut oauth.AuthSession)]
+  [request : redirect.HttpRedirectRequest]
+  [owner : (chain.ChainBodyInput input)]
+  [response : pool.HttpPooledResponse]
+  [history : redirect.HttpRedirectHistory]
+  [progress : HttpClientProgress]
+  [cap : query.Capabilities]) : HttpClientResult
+  (when
+    (match (& request.body-plan)
+      [(or (HttpRequestPlanNone) (HttpRequestPlanFixed 0)) false]
+      [_ true])
+    (pool.pool-response-abandon! (&mut client.pool) response)
+    (return (fail owner (ClientAuthFailed (wire.BodyReplayRequired)) progress)))
+  (let
+    [action : redirect.HttpRedirectBodyAction
+      (match (& request.body-plan)
+        [(HttpRequestPlanFixed 0) (redirect.HttpRedirectBodyEmptyFixed)]
+        [_ (redirect.HttpRedirectBodyNone)])]
+    [mode : exchange.HttpExchangeRequestMode
+      (match (& request.body-plan)
+        [(HttpRequestPlanFixed 0) (exchange.ExchangeEmptyFixed)]
+        [_ (exchange.ExchangeBodyless)])]
+    [control (auth-control cap)]
+    [decision : oauth.AuthDecision
+      (match (& client.auth)
+        [(ClientAuthProvider credentials _)
+          (oauth.authorize-with
+            session
+            (& request)
+            (& action)
+            mode
+            (pool.pool-response-into-challenge! (&mut client.pool) response)
+            (& (oauth.AuthProvider credentials control)))]
+        [(ClientAuthNone)
+          (pool.pool-response-abandon! (&mut client.pool) response)
+          (oauth.AuthReject (wire.Declined))])]
+    [counted : HttpClientProgress
+      (HttpClientProgress
+        progress.redirects
+        progress.stale-retries
+        (oauth.attempt-count session))]
+    (match decision
+      [(AuthReject reason) (fail owner (ClientAuthFailed reason) counted)]
+      [(AuthReturn body)
+        (exchange.exchange-abandon-body body)
+        (fail owner (ClientAuthFailed (wire.TargetMismatch)) counted)]
+      [(AuthRetry frame)
+        (let
+          [origin : url.HttpOrigin (url.http-url-origin (& request.url))]
+          [target : String (url.http-url-request-target (& request.url))]
+          (match (pool.pool-request-auth-frame!
+            (&mut client.pool)
+            state
+            session
+            (& origin)
+            (byte_buf.str-as-bytes (& target))
+            frame
+            cap)
+            [(PoolAuthStopped reason)
+              (fail owner (ClientAuthFailed reason) counted)]
+            [(PoolAuthFailed failure)
+              (fail owner (pool-failure failure) counted)]
+            [(PoolAuthResponse next)
+              (settle!
+                client
+                state
+                session
+                request
+                owner
+                next
+                history
+                counted
                 cap)]))])))
 
 ;: Check the body owner's capability against the checked request framing.
@@ -671,15 +799,25 @@
       (body-matches-plan? (& body) (& current.body-plan))
       (retire-client-body body)
       (return (HttpClientFailed (HttpClientError (ClientInvalidBody) start))))
-    (match (send-initial! client state (& current) body cap)
-      [(SendFailed failure kept) (fail kept failure start)]
-      [(Sent response kept)
-        (settle!
-          client
-          state
-          current
-          kept
-          response
-          (redirect.redirect-history-empty)
-          start
-          cap)])))
+    (let
+      [session : oauth.AuthSession
+        (match (oauth.new-session (session-limits (& client.auth)))
+          [(SessionReady ready) ready]
+          [(BadSessionLimits)
+            (retire-client-body body)
+            (return
+              (HttpClientFailed
+                (HttpClientError (ClientAuthFailed (wire.InvalidLimits)) start)))])]
+      (match (send-initial! client state (& current) body cap)
+        [(SendFailed failure kept) (fail kept failure start)]
+        [(Sent response kept)
+          (settle!
+            client
+            state
+            (&mut session)
+            current
+            kept
+            response
+            (redirect.redirect-history-empty)
+            start
+            cap)]))))

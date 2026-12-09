@@ -1523,9 +1523,6 @@
 (define (auth-control [_interest : exchange.HttpExchangeInterest]) : exchange.HttpExchangeControl
   (exchange.HttpExchangeContinue))
 
-(define (auth-open [_origin : (& r url.HttpOrigin)] [_target : (& r bytes)]) : wire.OpenResult
-  (wire.OpenFailed))
-
 (define (auth-session) : oauth.AuthSession
   (match (oauth.new-session (oauth.default-driver-limits))
     [(SessionReady session) session]
@@ -1565,13 +1562,16 @@
       (trailer_policy.trailer-policy-empty)
       (caps))
       [(PoolResponseOk r)
-        (match (oauth.authorize
+        (match (oauth.authorize-with
           session
           (& req)
           (& action)
           (exchange.ExchangeBodyless)
           (pool.pool-response-into-challenge! p r)
-          (& (oauth.AuthCallbacks auth-provide auth-open auth-control)))
+          (&
+            (oauth.AuthProvider
+              (oauth.CredentialProvider auth-provide)
+              auth-control)))
           [(AuthRetry frame) frame]
           [_ (io.panic "8b challenge not authorized")])]
       [(PoolResponseErr _) (io.panic "8b challenge request")])))

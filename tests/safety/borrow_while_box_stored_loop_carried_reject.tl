@@ -3,8 +3,9 @@
 (define (read-cell [cell : (Box (& n i64))]) : i64
   1)
 
-(define (main [n : i64] [cell : (Box (& n i64))] [limit : i64]) : i64
+(define (main [n : i64] [limit : i64]) : i64
   (let
+    [cell : (Box (& n i64)) (box (& n))]
     [i : i64 0]
     (begin
       (while (< i limit)

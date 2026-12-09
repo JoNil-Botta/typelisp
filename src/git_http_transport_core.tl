@@ -268,6 +268,11 @@
         "")
       (GitHttpIdle connection))))
 
+;: The fetch's session, for its validated advertisement and planned facts.
+(define (git-http-session [transport : (& GitHttpTransport)]) : (&
+    proto.GitSession)
+  (& transport.state.session))
+
 ;: Give an ls-refs session the wants `GitHttpNeedWants` asked for.
 (define (git-http-want
   [transport : GitHttpTransport]

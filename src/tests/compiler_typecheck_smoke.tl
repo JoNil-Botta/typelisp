@@ -624,11 +624,11 @@
     (tc_tests.compiler-typecheck-error-ok?
       "(define (main [r : (& n i64)]) : (Tuple (& n i64) i64)
   (let [n : i64 1] (tuple (& n) 1)))"
-      "typecheck: reference value would escape lexical scope")
+      "typecheck: tuple element type mismatch: expected (& n i64), found (& n i64); local `n` does not live long enough; the enclosing lifetime `n` is shadowed by a binding of that name")
     (tc_tests.compiler-typecheck-error-ok?
       "(define (main [r : (& n i64)]) : (Array (& n i64) 1)
   (let [n : i64 1] (array (& n))))"
-      "typecheck: reference value would escape lexical scope")
+      "typecheck: array elements must have same type: expected (& n i64), found (& n i64); local `n` does not live long enough; the enclosing lifetime `n` is shadowed by a binding of that name")
     ;; An arena named like the caller's lifetime is rejected at entry (#9593,
     ;; SPEC 5.16); the same arena data escaping a non-colliding arena keeps
     ;; the escape diagnostic.
@@ -678,7 +678,7 @@
   (let
     [items : (__tl_dyn-array (& n i64)) (__tl_make-array)]
     (let [n : i64 1] (__tl_array-push! items (& n)))))"
-      "typecheck: cannot store reference into longer-lived array; reference value would escape lexical scope")
+      "typecheck: __tl_array-push! value type mismatch: expected (& n i64), found (& n i64); local `n` does not live long enough; the enclosing lifetime `n` is shadowed by a binding of that name")
     (tc_tests.compiler-typecheck-error-ok?
       "(define (main [n : i64]) : unit
   (let [items : (__tl_dyn-array (& n i64)) (__tl_make-array (& n i64) 0)] unit))"
@@ -1039,21 +1039,21 @@
   (let
     [slot : (& x i64) (& x)]
     (let [x : i64 1] (set! slot (& x)))))"
-      "typecheck: cannot store reference into longer-lived binding; reference value would escape lexical scope")
+      "typecheck: assignment type mismatch: expected (& x i64), found (& x i64); source lifetime `x` does not outlive required lifetime `x`; local `x` does not live long enough; the enclosing lifetime `x` is shadowed by a binding of that name")
     (tc_tests.compiler-typecheck-error-ok?
       "(define (main [x : i64] [items : (__tl_dyn-array (& x i64))]) : unit
   (let [x : i64 1] (set! (array-ref items 0) (& x))))"
-      "typecheck: cannot store reference into longer-lived array; reference value would escape lexical scope")
+      "typecheck: array assignment value type mismatch: expected (& x i64), found (& x i64); local `x` does not live long enough; the enclosing lifetime `x` is shadowed by a binding of that name")
     ;; A by-value parameter is storage of the call: a borrow of it pushed
     ;; into the caller's array would outlive it (Rust E0597; #8890).
     (tc_tests.compiler-typecheck-error-ok?
       "(define (main [x : i64] [items : (__tl_dyn-array (& x i64))]) : unit
   (__tl_array-push! items (& x)))"
-      "typecheck: `x` does not live long enough")
+      "typecheck: __tl_array-push! value type mismatch: expected (& x i64), found (& x i64); local `x` does not live long enough; the enclosing lifetime `x` is shadowed by a binding of that name")
     (tc_tests.compiler-typecheck-error-ok?
       "(define (main [x : i64] [items : (__tl_dyn-array (& x i64))]) : unit
   (let [x : i64 1] (__tl_array-push! items (& x))))"
-      "typecheck: cannot store reference into longer-lived array; reference value would escape lexical scope")
+      "typecheck: __tl_array-push! value type mismatch: expected (& x i64), found (& x i64); local `x` does not live long enough; the enclosing lifetime `x` is shadowed by a binding of that name")
     (tc_tests.compiler-typecheck-error-ok?
       (tc_tests.compiler-typecheck-with-alloc-string-helper-source
         "(define (main [items : (__tl_dyn-array (& r str))]) : unit

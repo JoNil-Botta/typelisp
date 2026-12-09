@@ -16,7 +16,9 @@
 ;; (initialized, moved, maybe-moved) and the run-time value, and only emits an
 ;; operation the static state admits. The valid program prints
 ;; `out=<value> hits=<cleanup-sum>`, both computed by the generator's model.
+(import arena)
 (import stdlib.byte_buf)
+(import cleanup)
 (import gen)
 (import place_cf)
 (import borrow)
@@ -1432,13 +1434,19 @@
       (violation-code g.viol-class)
       expect)))
 
-;; Seeds at or above family-count * family-span name no family.
-(define family-count : i64
-  3)
+;; Families with a generator. Seeds of any other family are refused, so a
+;; seed never silently names a different program once its family lands.
+(define (family-known? [family : i64]) : bool
+  (and (>= family 0) (<= family 4)))
 
-;; Every seed in [first, first + count) names a family.
+;; Every seed in [first, first + count) lies in one known family.
 (define (seeds-known? [first : i64] [count : i64]) : bool
-  (<= (+ first count) (* family-count gen.family-span)))
+  (let
+    [family : i64 (/ first gen.family-span)]
+    (and
+      (> count 0)
+      (= family (/ (+ first (- count 1)) gen.family-span))
+      (family-known? family))))
 
 (define (generate-case [seed : i64]) : gen.Case
   (let
@@ -1446,6 +1454,8 @@
     (cond
       [(= family 1) (place_cf.generate seed)]
       [(= family 2) (borrow.generate seed)]
+      [(= family 3) (cleanup.generate seed)]
+      [(= family 4) (arena.generate seed)]
       [else (core-case seed)])))
 
 ;; ---------------------------------------------------------------------------

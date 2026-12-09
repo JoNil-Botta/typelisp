@@ -643,18 +643,16 @@
         (all? [i (iterator.range 0 32)]
           (= (array-ref identity.sha256 i) (array-ref observed.sha256 i))))]))
 
-;; A row that had to be hashed but outran its read limit is over the limit:
-;; an unhashed row never passes a hash.
-(define (over-limit? [observed : (& o ToolchainFileObservation)] [hash? : bool]) : bool
-  (or (> observed.size max-file-bytes) (and hash? (not observed.hashed))))
-
 (define (judge
   [seal : (& s ToolchainFileSeal)]
   [observed : (& o ToolchainFileObservation)]
   [hash? : bool]) : RevalidateReason
+  ;; A row that had to be hashed but outran its read limit is over the limit:
+  ;; an unhashed row never passes a hash.
   (cond
     [(and (>= seal.size 0) (!= seal.size observed.size)) (WrongSize)]
-    [(over-limit? observed hash?) (LimitExceeded)]
+    [(or (> observed.size max-file-bytes) (and hash? (not observed.hashed)))
+      (LimitExceeded)]
     [(not (shape-ok? (& seal.shape) observed)) (WrongShape)]
     [(not (digest-ok? (& seal.content) observed)) (WrongDigest)]
     [else (ReadFailed)]))
@@ -665,7 +663,8 @@
   [hash? : bool]) : bool
   (and
     (or (< seal.size 0) (= seal.size observed.size))
-    (not (over-limit? observed hash?))
+    (<= observed.size max-file-bytes)
+    (or observed.hashed (not hash?))
     (shape-ok? (& seal.shape) observed)
     (digest-ok? (& seal.content) observed)))
 

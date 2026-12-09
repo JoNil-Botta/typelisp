@@ -147,10 +147,9 @@
         (set! fresh? true)))
     (when
       fresh?
-      (backend_label_i64_map.insert-ref!
-        out
-        lbl
-        (+ 1 (backend_label_i64_map.get-value-or (& out) lbl 0))))))
+      (let
+        [prev : i64 (backend_label_i64_map.get-value-or out lbl 0)]
+        (backend_label_i64_map.insert-ref! out lbl (+ 1 prev))))))
 
 ;; Count predecessors of every block from the AUTHORITATIVE CFG successor set
 ;; (explicit Jump / Branch / Switch targets PLUS the implicit fall-through to
@@ -14800,7 +14799,7 @@
                                 (compiler-backend-peephole-rmw-lookup-label
                                   recs
                                   live
-                                  (& label-table)
+                                  label-table
                                   data
                                   ops
                                   te)

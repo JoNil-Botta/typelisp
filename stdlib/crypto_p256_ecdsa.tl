@@ -19,6 +19,7 @@
 ;: Valid, invalid (including malformed DER/range/infinity), or an operational
 ;: error. Invalid signatures must never be treated as authenticated messages.
 (defenum P256EcdsaVerifyResult
+  (:must-use)
   (P256EcdsaValid)
   (P256EcdsaInvalidSignature)
   (P256EcdsaHashFailure sha.Sha256Error)
@@ -31,6 +32,7 @@
 
 ;: Internal INTEGER parsing result; no generic ASN.1 surface.
 (defenum EcdsaDerIntegerResult
+  (:must-use)
   (EcdsaDerIntegerOk EcdsaDerInteger)
   (EcdsaDerIntegerInvalid))
 

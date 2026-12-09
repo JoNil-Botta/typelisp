@@ -10,6 +10,7 @@
 
 ;: Whether to continue work at this checkpoint.
 (defenum Status
+  (:must-use)
   (Continue)
   (Stop StopReason))
 

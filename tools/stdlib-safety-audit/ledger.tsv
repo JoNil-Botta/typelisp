@@ -952,20 +952,13 @@ coverage	function:stdlib.net.ip/ipv6-octets	unreviewed
 coverage	function:stdlib.net.ip/ipv6-segment	unreviewed
 coverage	function:stdlib.net.ip/segment-high-byte	unreviewed
 coverage	function:stdlib.net.ip/segment-low-byte	unreviewed
-coverage	function:stdlib.process/apply-capture-limits	unreviewed
-coverage	function:stdlib.process/args-append	unreviewed
-coverage	function:stdlib.process/args-cons	unreviewed
-coverage	function:stdlib.process/args-copy-into	unreviewed
 coverage	function:stdlib.process/args-count	unreviewed
 coverage	function:stdlib.process/args-empty	unreviewed
-coverage	function:stdlib.process/args-from-string-vec	unreviewed
-coverage	function:stdlib.process/args-ref	unreviewed
 coverage	function:stdlib.process/args-single	unreviewed
 coverage	function:stdlib.process/args-validation-error	unreviewed
 coverage	function:stdlib.process/args-validation-error-from	unreviewed
 coverage	function:stdlib.process/capture-failure-from-runtime	unreviewed
 coverage	function:stdlib.process/capture-limits	unreviewed
-coverage	function:stdlib.process/capture-sizes	unreviewed
 coverage	function:stdlib.process/capture-wait-from-runtime	unreviewed
 coverage	function:stdlib.process/captured-output-from-runtime	unreviewed
 coverage	function:stdlib.process/child-error-public	unreviewed
@@ -974,49 +967,26 @@ coverage	function:stdlib.process/child-ok-public	unreviewed
 coverage	function:stdlib.process/child-result-error-message-or	unreviewed
 coverage	function:stdlib.process/child-result-invalid-command?	unreviewed
 coverage	function:stdlib.process/child-started?	unreviewed
-coverage	function:stdlib.process/clone-process-command	unreviewed
-coverage	function:stdlib.process/clone-process-env-list	unreviewed
-coverage	function:stdlib.process/clone-process-env-policy	unreviewed
-coverage	function:stdlib.process/clone-process-error	unreviewed
-coverage	function:stdlib.process/clone-process-maybe-string	unreviewed
-coverage	function:stdlib.process/clone-process-string-list	unreviewed
 coverage	function:stdlib.process/command	unreviewed
-coverage	function:stdlib.process/command-argv	unreviewed
 coverage	function:stdlib.process/command-cwd	unreviewed
-coverage	function:stdlib.process/command-env	unreviewed
 coverage	function:stdlib.process/command-env-exact?	unreviewed
-coverage	function:stdlib.process/command-env-policy	unreviewed
-coverage	function:stdlib.process/command-executable	unreviewed
-coverage	function:stdlib.process/command-from-argv-vec	unreviewed
 coverage	function:stdlib.process/command-full	unreviewed
 coverage	function:stdlib.process/command-stdin	unreviewed
 coverage	function:stdlib.process/command-valid?	unreviewed
 coverage	function:stdlib.process/command-validation-error	unreviewed
-coverage	function:stdlib.process/command-with-arg	unreviewed
-coverage	function:stdlib.process/command-with-args	unreviewed
-coverage	function:stdlib.process/command-with-args-vec	unreviewed
-coverage	function:stdlib.process/command-with-argv-vec	unreviewed
 coverage	function:stdlib.process/command-with-cwd	unreviewed
-coverage	function:stdlib.process/command-with-env	unreviewed
 coverage	function:stdlib.process/command-with-env-list	unreviewed
 coverage	function:stdlib.process/command-with-env-unsets	unreviewed
-coverage	function:stdlib.process/command-with-env-vec	unreviewed
-coverage	function:stdlib.process/command-with-exact-env	unreviewed
 coverage	function:stdlib.process/command-with-exact-env-list	unreviewed
-coverage	function:stdlib.process/command-with-exact-env-vec	unreviewed
 coverage	function:stdlib.process/command-with-stdin	unreviewed
 coverage	function:stdlib.process/command-with-stdout-to-stderr	unreviewed
 coverage	function:stdlib.process/cwd	unreviewed
-coverage	function:stdlib.process/env-cons	unreviewed
-coverage	function:stdlib.process/env-copy-into	unreviewed
 coverage	function:stdlib.process/env-count	unreviewed
 coverage	function:stdlib.process/env-empty	unreviewed
 coverage	function:stdlib.process/env-exact-validation-error-from	unreviewed
-coverage	function:stdlib.process/env-name-ref	unreviewed
 coverage	function:stdlib.process/env-name-repeated-after?	unreviewed
 coverage	function:stdlib.process/env-name-same?	unreviewed
 coverage	function:stdlib.process/env-policy-validation-error	unreviewed
-coverage	function:stdlib.process/env-step	unreviewed
 coverage	function:stdlib.process/env-step-name	unreviewed
 coverage	function:stdlib.process/env-step-present?	unreviewed
 coverage	function:stdlib.process/env-step-rest	unreviewed
@@ -1025,19 +995,10 @@ coverage	function:stdlib.process/env-storage-valid?	unreviewed
 coverage	function:stdlib.process/env-unsets-validation-error	unreviewed
 coverage	function:stdlib.process/env-validation-error	unreviewed
 coverage	function:stdlib.process/env-validation-error-from	unreviewed
-coverage	function:stdlib.process/env-value-ref	unreviewed
-coverage	function:stdlib.process/env-vec-append!	unreviewed
 coverage	function:stdlib.process/env-vec-count	unreviewed
 coverage	function:stdlib.process/env-vec-names	unreviewed
-coverage	function:stdlib.process/env-vec-new	unreviewed
 coverage	function:stdlib.process/env-vec-storage-valid?	unreviewed
-coverage	function:stdlib.process/env-vec-to-list	unreviewed
-coverage	function:stdlib.process/env-vec-to-list-fill	unreviewed
-coverage	function:stdlib.process/env-vec-valid?	unreviewed
-coverage	function:stdlib.process/env-vec-validation-error	unreviewed
-coverage	function:stdlib.process/env-vec-validation-error-from	unreviewed
 coverage	function:stdlib.process/env-vec-values	unreviewed
-coverage	function:stdlib.process/env-vec-with-capacity	unreviewed
 coverage	function:stdlib.process/error-from-runtime-kind	unreviewed
 coverage	function:stdlib.process/error-invalid-command?	unreviewed
 coverage	function:stdlib.process/error-message	unreviewed
@@ -1045,63 +1006,35 @@ coverage	function:stdlib.process/error-normalize	unreviewed
 coverage	function:stdlib.process/error-spawn-failed?	unreviewed
 coverage	function:stdlib.process/error-unsupported?	unreviewed
 coverage	function:stdlib.process/error-wait-failed?	unreviewed
-coverage	function:stdlib.process/inherit	unreviewed
 coverage	function:stdlib.process/maybe-string-info	unreviewed
 coverage	function:stdlib.process/maybe-string-info-present?	unreviewed
 coverage	function:stdlib.process/maybe-string-info-value	unreviewed
 coverage	function:stdlib.process/no-cwd	unreviewed
 coverage	function:stdlib.process/no-stdin	unreviewed
-coverage	function:stdlib.process/output	unreviewed
 coverage	function:stdlib.process/output-error-public	unreviewed
 coverage	function:stdlib.process/output-from-runtime	unreviewed
-coverage	function:stdlib.process/output-mask-shared-writes	unreviewed
 coverage	function:stdlib.process/output-ok-public	unreviewed
 coverage	function:stdlib.process/output-status	unreviewed
-coverage	function:stdlib.process/output-stderr	unreviewed
-coverage	function:stdlib.process/output-stdout	unreviewed
-coverage	function:stdlib.process/output-with-creation-mask	unreviewed
-coverage	function:stdlib.process/process-checked-count-add	unreviewed
-coverage	function:stdlib.process/process-child-authority-cleanup	unreviewed
 coverage	function:stdlib.process/process-count-min	unreviewed
 coverage	function:stdlib.process/result-child-normalize	unreviewed
 coverage	function:stdlib.process/result-error-message-or	unreviewed
 coverage	function:stdlib.process/result-invalid-command?	unreviewed
-coverage	function:stdlib.process/result-output-eq?	unreviewed
 coverage	function:stdlib.process/result-output-normalize	unreviewed
 coverage	function:stdlib.process/result-status-or	unreviewed
-coverage	function:stdlib.process/result-stderr-nonempty?	unreviewed
 coverage	function:stdlib.process/result-success?	unreviewed
-coverage	function:stdlib.process/run	unreviewed
-coverage	function:stdlib.process/runtime-args	unreviewed
-coverage	function:stdlib.process/runtime-args-from	unreviewed
-coverage	function:stdlib.process/runtime-command	unreviewed
-coverage	function:stdlib.process/runtime-command-env	unreviewed
-coverage	function:stdlib.process/runtime-env	unreviewed
-coverage	function:stdlib.process/runtime-env-from	unreviewed
 coverage	function:stdlib.process/runtime-maybe-string	unreviewed
-coverage	function:stdlib.process/start	unreviewed
-coverage	function:stdlib.process/start-bounded	unreviewed
-coverage	function:stdlib.process/start-contained	unreviewed
-coverage	function:stdlib.process/start-test-harness	unreviewed
 coverage	function:stdlib.process/stdin-string	unreviewed
 coverage	function:stdlib.process/string-contains-char?	unreviewed
-coverage	function:stdlib.process/string-step	unreviewed
 coverage	function:stdlib.process/string-step-present?	unreviewed
 coverage	function:stdlib.process/string-step-rest	unreviewed
 coverage	function:stdlib.process/string-step-value	unreviewed
 coverage	function:stdlib.process/success?	unreviewed
-coverage	function:stdlib.process/terminate-and-wait	unreviewed
-coverage	function:stdlib.process/terminate-and-wait-capture	unreviewed
 coverage	function:stdlib.process/test-assert	unreviewed
 coverage	function:stdlib.process/test-assert-env-head	unreviewed
 coverage	function:stdlib.process/test-assert-env-list2	unreviewed
 coverage	function:stdlib.process/test-assert-i64-eq	unreviewed
 coverage	function:stdlib.process/test-assert-string-eq	unreviewed
-coverage	function:stdlib.process/test-env-dense-api	unreviewed
 coverage	function:stdlib.process/test-fail	unreviewed
-coverage	function:stdlib.process/wait	unreviewed
-coverage	function:stdlib.process/wait-for	unreviewed
-coverage	function:stdlib.process/wait-for-capture	unreviewed
 coverage	function:stdlib.process_harness/close-parent-section	unreviewed
 coverage	function:stdlib.process_harness/close-section	unreviewed
 coverage	function:stdlib.process_harness/copy-report-message	unreviewed
@@ -5510,6 +5443,170 @@ evidence	function:stdlib.net.ip/parse-ipv6-part	memory-validity	-	-
 evidence	function:stdlib.net.ip/parse-ipv6-part	untrusted-input	-	-
 evidence	function:stdlib.net.ip/range-has-dot?	memory-validity	-	-
 evidence	function:stdlib.net.ip/range-has-dot?	untrusted-input	-	-
+evidence	function:stdlib.process/apply-capture-limits	lifetime-ownership	-	-
+evidence	function:stdlib.process/apply-capture-limits	resource-state	-	-
+evidence	function:stdlib.process/args-append	lifetime-ownership	-	-
+evidence	function:stdlib.process/args-append	memory-validity	-	-
+evidence	function:stdlib.process/args-cons	lifetime-ownership	-	-
+evidence	function:stdlib.process/args-cons	memory-validity	-	-
+evidence	function:stdlib.process/args-copy-into	lifetime-ownership	-	-
+evidence	function:stdlib.process/args-copy-into	memory-validity	-	-
+evidence	function:stdlib.process/args-from-string-vec	lifetime-ownership	-	-
+evidence	function:stdlib.process/args-from-string-vec	memory-validity	-	-
+evidence	function:stdlib.process/args-ref	lifetime-ownership	-	-
+evidence	function:stdlib.process/args-ref	memory-validity	-	-
+evidence	function:stdlib.process/capture-sizes	abi-callback	-	-
+evidence	function:stdlib.process/capture-sizes	lifetime-ownership	-	-
+evidence	function:stdlib.process/capture-sizes	resource-state	-	-
+evidence	function:stdlib.process/clone-process-command	lifetime-ownership	-	-
+evidence	function:stdlib.process/clone-process-command	memory-validity	-	-
+evidence	function:stdlib.process/clone-process-env-list	lifetime-ownership	-	-
+evidence	function:stdlib.process/clone-process-env-list	memory-validity	-	-
+evidence	function:stdlib.process/clone-process-env-policy	lifetime-ownership	-	-
+evidence	function:stdlib.process/clone-process-env-policy	memory-validity	-	-
+evidence	function:stdlib.process/clone-process-error	lifetime-ownership	-	-
+evidence	function:stdlib.process/clone-process-error	memory-validity	-	-
+evidence	function:stdlib.process/clone-process-maybe-string	lifetime-ownership	-	-
+evidence	function:stdlib.process/clone-process-maybe-string	memory-validity	-	-
+evidence	function:stdlib.process/clone-process-string-list	lifetime-ownership	-	-
+evidence	function:stdlib.process/clone-process-string-list	memory-validity	-	-
+evidence	function:stdlib.process/command-argv	lifetime-ownership	-	-
+evidence	function:stdlib.process/command-argv	memory-validity	-	-
+evidence	function:stdlib.process/command-env	lifetime-ownership	-	-
+evidence	function:stdlib.process/command-env	memory-validity	-	-
+evidence	function:stdlib.process/command-env-policy	lifetime-ownership	-	-
+evidence	function:stdlib.process/command-env-policy	memory-validity	-	-
+evidence	function:stdlib.process/command-executable	lifetime-ownership	-	-
+evidence	function:stdlib.process/command-executable	memory-validity	-	-
+evidence	function:stdlib.process/command-from-argv-vec	lifetime-ownership	-	-
+evidence	function:stdlib.process/command-from-argv-vec	memory-validity	-	-
+evidence	function:stdlib.process/command-with-arg	lifetime-ownership	-	-
+evidence	function:stdlib.process/command-with-arg	memory-validity	-	-
+evidence	function:stdlib.process/command-with-args	lifetime-ownership	-	-
+evidence	function:stdlib.process/command-with-args	memory-validity	-	-
+evidence	function:stdlib.process/command-with-args-vec	lifetime-ownership	-	-
+evidence	function:stdlib.process/command-with-args-vec	memory-validity	-	-
+evidence	function:stdlib.process/command-with-argv-vec	lifetime-ownership	-	-
+evidence	function:stdlib.process/command-with-argv-vec	memory-validity	-	-
+evidence	function:stdlib.process/command-with-env	lifetime-ownership	-	-
+evidence	function:stdlib.process/command-with-env	memory-validity	-	-
+evidence	function:stdlib.process/command-with-env-vec	lifetime-ownership	-	-
+evidence	function:stdlib.process/command-with-env-vec	memory-validity	-	-
+evidence	function:stdlib.process/command-with-exact-env	lifetime-ownership	-	-
+evidence	function:stdlib.process/command-with-exact-env	memory-validity	-	-
+evidence	function:stdlib.process/command-with-exact-env-vec	lifetime-ownership	-	-
+evidence	function:stdlib.process/command-with-exact-env-vec	memory-validity	-	-
+evidence	function:stdlib.process/env-cons	lifetime-ownership	-	-
+evidence	function:stdlib.process/env-cons	memory-validity	-	-
+evidence	function:stdlib.process/env-copy-into	lifetime-ownership	-	-
+evidence	function:stdlib.process/env-copy-into	memory-validity	-	-
+evidence	function:stdlib.process/env-name-ref	lifetime-ownership	-	-
+evidence	function:stdlib.process/env-name-ref	memory-validity	-	-
+evidence	function:stdlib.process/env-step	lifetime-ownership	-	-
+evidence	function:stdlib.process/env-step	memory-validity	-	-
+evidence	function:stdlib.process/env-value-ref	lifetime-ownership	-	-
+evidence	function:stdlib.process/env-value-ref	memory-validity	-	-
+evidence	function:stdlib.process/env-vec-append!	lifetime-ownership	-	-
+evidence	function:stdlib.process/env-vec-append!	memory-validity	-	-
+evidence	function:stdlib.process/env-vec-new	lifetime-ownership	-	-
+evidence	function:stdlib.process/env-vec-new	memory-validity	-	-
+evidence	function:stdlib.process/env-vec-to-list	lifetime-ownership	-	-
+evidence	function:stdlib.process/env-vec-to-list	memory-validity	-	-
+evidence	function:stdlib.process/env-vec-to-list-fill	lifetime-ownership	-	-
+evidence	function:stdlib.process/env-vec-to-list-fill	memory-validity	-	-
+evidence	function:stdlib.process/env-vec-valid?	lifetime-ownership	-	-
+evidence	function:stdlib.process/env-vec-valid?	memory-validity	-	-
+evidence	function:stdlib.process/env-vec-validation-error	lifetime-ownership	-	-
+evidence	function:stdlib.process/env-vec-validation-error	memory-validity	-	-
+evidence	function:stdlib.process/env-vec-validation-error-from	lifetime-ownership	-	-
+evidence	function:stdlib.process/env-vec-validation-error-from	memory-validity	-	-
+evidence	function:stdlib.process/env-vec-with-capacity	lifetime-ownership	-	-
+evidence	function:stdlib.process/env-vec-with-capacity	memory-validity	-	-
+evidence	function:stdlib.process/inherit	abi-callback	-	-
+evidence	function:stdlib.process/inherit	lifetime-ownership	-	-
+evidence	function:stdlib.process/inherit	resource-state	-	-
+evidence	function:stdlib.process/inherit	untrusted-input	-	-
+evidence	function:stdlib.process/output	abi-callback	-	-
+evidence	function:stdlib.process/output	lifetime-ownership	-	-
+evidence	function:stdlib.process/output	resource-state	-	-
+evidence	function:stdlib.process/output	untrusted-input	-	-
+evidence	function:stdlib.process/output-mask-shared-writes	abi-callback	-	-
+evidence	function:stdlib.process/output-mask-shared-writes	lifetime-ownership	-	-
+evidence	function:stdlib.process/output-mask-shared-writes	resource-state	-	-
+evidence	function:stdlib.process/output-mask-shared-writes	untrusted-input	-	-
+evidence	function:stdlib.process/output-stderr	lifetime-ownership	-	-
+evidence	function:stdlib.process/output-stderr	memory-validity	-	-
+evidence	function:stdlib.process/output-stdout	lifetime-ownership	-	-
+evidence	function:stdlib.process/output-stdout	memory-validity	-	-
+evidence	function:stdlib.process/output-with-creation-mask	abi-callback	-	-
+evidence	function:stdlib.process/output-with-creation-mask	lifetime-ownership	-	-
+evidence	function:stdlib.process/output-with-creation-mask	resource-state	-	-
+evidence	function:stdlib.process/output-with-creation-mask	untrusted-input	-	-
+evidence	function:stdlib.process/process-checked-count-add	memory-validity	-	-
+evidence	function:stdlib.process/process-checked-count-add	untrusted-input	-	-
+evidence	function:stdlib.process/process-child-authority-cleanup	abi-callback	-	-
+evidence	function:stdlib.process/process-child-authority-cleanup	lifetime-ownership	-	-
+evidence	function:stdlib.process/process-child-authority-cleanup	resource-state	-	-
+evidence	function:stdlib.process/result-output-eq?	lifetime-ownership	-	-
+evidence	function:stdlib.process/result-output-eq?	memory-validity	-	-
+evidence	function:stdlib.process/result-stderr-nonempty?	lifetime-ownership	-	-
+evidence	function:stdlib.process/result-stderr-nonempty?	memory-validity	-	-
+evidence	function:stdlib.process/run	abi-callback	-	-
+evidence	function:stdlib.process/run	lifetime-ownership	-	-
+evidence	function:stdlib.process/run	resource-state	-	-
+evidence	function:stdlib.process/run	untrusted-input	-	-
+evidence	function:stdlib.process/runtime-args	lifetime-ownership	-	-
+evidence	function:stdlib.process/runtime-args	memory-validity	-	-
+evidence	function:stdlib.process/runtime-args	untrusted-input	-	-
+evidence	function:stdlib.process/runtime-args-from	lifetime-ownership	-	-
+evidence	function:stdlib.process/runtime-args-from	memory-validity	-	-
+evidence	function:stdlib.process/runtime-args-from	untrusted-input	-	-
+evidence	function:stdlib.process/runtime-command	lifetime-ownership	-	-
+evidence	function:stdlib.process/runtime-command	memory-validity	-	-
+evidence	function:stdlib.process/runtime-command	untrusted-input	-	-
+evidence	function:stdlib.process/runtime-command-env	lifetime-ownership	-	-
+evidence	function:stdlib.process/runtime-command-env	memory-validity	-	-
+evidence	function:stdlib.process/runtime-command-env	untrusted-input	-	-
+evidence	function:stdlib.process/runtime-env	lifetime-ownership	-	-
+evidence	function:stdlib.process/runtime-env	memory-validity	-	-
+evidence	function:stdlib.process/runtime-env	untrusted-input	-	-
+evidence	function:stdlib.process/runtime-env-from	lifetime-ownership	-	-
+evidence	function:stdlib.process/runtime-env-from	memory-validity	-	-
+evidence	function:stdlib.process/runtime-env-from	untrusted-input	-	-
+evidence	function:stdlib.process/start	abi-callback	-	-
+evidence	function:stdlib.process/start	lifetime-ownership	-	-
+evidence	function:stdlib.process/start	resource-state	-	-
+evidence	function:stdlib.process/start	untrusted-input	-	-
+evidence	function:stdlib.process/start-bounded	abi-callback	-	-
+evidence	function:stdlib.process/start-bounded	lifetime-ownership	-	-
+evidence	function:stdlib.process/start-bounded	resource-state	-	-
+evidence	function:stdlib.process/start-bounded	untrusted-input	-	-
+evidence	function:stdlib.process/start-contained	abi-callback	-	-
+evidence	function:stdlib.process/start-contained	lifetime-ownership	-	-
+evidence	function:stdlib.process/start-contained	resource-state	-	-
+evidence	function:stdlib.process/start-contained	untrusted-input	-	-
+evidence	function:stdlib.process/start-test-harness	abi-callback	-	-
+evidence	function:stdlib.process/start-test-harness	lifetime-ownership	-	-
+evidence	function:stdlib.process/start-test-harness	memory-validity	-	-
+evidence	function:stdlib.process/start-test-harness	resource-state	-	-
+evidence	function:stdlib.process/string-step	lifetime-ownership	-	-
+evidence	function:stdlib.process/string-step	memory-validity	-	-
+evidence	function:stdlib.process/terminate-and-wait	abi-callback	-	-
+evidence	function:stdlib.process/terminate-and-wait	lifetime-ownership	-	-
+evidence	function:stdlib.process/terminate-and-wait	resource-state	-	-
+evidence	function:stdlib.process/terminate-and-wait-capture	abi-callback	-	-
+evidence	function:stdlib.process/terminate-and-wait-capture	lifetime-ownership	-	-
+evidence	function:stdlib.process/terminate-and-wait-capture	resource-state	-	-
+evidence	function:stdlib.process/test-env-dense-api	lifetime-ownership	-	-
+evidence	function:stdlib.process/wait	abi-callback	-	-
+evidence	function:stdlib.process/wait	lifetime-ownership	-	-
+evidence	function:stdlib.process/wait	resource-state	-	-
+evidence	function:stdlib.process/wait-for	abi-callback	-	-
+evidence	function:stdlib.process/wait-for	lifetime-ownership	-	-
+evidence	function:stdlib.process/wait-for	resource-state	-	-
+evidence	function:stdlib.process/wait-for-capture	abi-callback	-	-
+evidence	function:stdlib.process/wait-for-capture	lifetime-ownership	-	-
+evidence	function:stdlib.process/wait-for-capture	resource-state	-	-
 evidence	function:stdlib.profile/alloc-live	data-race-ordering	fixture|tests/integration/profile_alloc_counter_reads.tl|        (= (profile.alloc-live) before-live)	fixture|tests/integration/profile_alloc_counter_reads.tl|      (= (profile.alloc-live) after-live)
 evidence	function:stdlib.profile/alloc-live	resource-state	fixture|tests/integration/profile_alloc_counter_reads.tl|      (>= (- during-live live) 32768)	fixture|tests/integration/profile_alloc_counter_reads.tl|      (= after-live before-live)
 evidence	function:stdlib.profile/alloc-peak	data-race-ordering	fixture|tests/integration/profile_alloc_counter_reads.tl|        (= (profile.alloc-peak) before-peak))]	fixture|tests/integration/profile_alloc_counter_reads.tl|      (= (profile.alloc-peak) after-peak))
@@ -9166,6 +9263,73 @@ proof	function:stdlib.net.ip/parse-ipv4-range	safe-wrapper	blocked	Live address 
 proof	function:stdlib.net.ip/parse-ipv6	safe-wrapper	blocked	The input is a live counted text view.	Consume the address text, returning a typed address on success or a tagged parse error with a byte offset.	-	JoNil-Botta/typelisp#7467
 proof	function:stdlib.net.ip/parse-ipv6-part	safe-wrapper	blocked	Live address or byte/text view. Internal range cursors delimit a subrange of that view.	Parse one IPv6 colon-delimited side without allocating. Check every component width, source cursor and typed result through the address conversion.	-	JoNil-Botta/typelisp#7467
 proof	function:stdlib.net.ip/range-has-dot?	safe-wrapper	blocked	Live address or byte/text view. Internal range cursors delimit a subrange of that view.	Return true when `[start, end)` contains a dot. Check every component width, source cursor and typed result through the address conversion.	-	JoNil-Botta/typelisp#7467
+proof	function:stdlib.process/apply-capture-limits	safe-wrapper	blocked	A start result and validated capture limits.	Attaches both limits to a started child, or cleans the child up and returns a spawn failure. A start error passes through.	-	JoNil/typelisp#7469
+proof	function:stdlib.process/args-append	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/args-cons	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/args-copy-into	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/args-from-string-vec	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/args-ref	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/capture-sizes	safe-wrapper	blocked	A live runtime-issued child authority. Fabricated or consumed tokens are rejected by the runtime registry.	Waits for, terminates, measures or releases the child once and maps its status or failure into a structured result.	-	JoNil/typelisp#7469
+proof	function:stdlib.process/clone-process-command	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/clone-process-env-list	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/clone-process-env-policy	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/clone-process-error	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/clone-process-maybe-string	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/clone-process-string-list	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/command-argv	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/command-env	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/command-env-policy	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/command-executable	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/command-from-argv-vec	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/command-with-arg	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/command-with-args	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/command-with-args-vec	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/command-with-argv-vec	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/command-with-env	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/command-with-env-vec	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/command-with-exact-env	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/command-with-exact-env-vec	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/env-cons	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/env-copy-into	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/env-name-ref	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/env-step	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/env-value-ref	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/env-vec-append!	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/env-vec-new	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/env-vec-to-list	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/env-vec-to-list-fill	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/env-vec-valid?	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/env-vec-validation-error	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/env-vec-validation-error-from	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/env-vec-with-capacity	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/inherit	safe-wrapper	blocked	An owned command. On Linux the process keeps a waitable SIGCHLD disposition and leaves the wait status of runtime-owned children to this runtime.	Validates the command, then spawns from the argument vector without a shell or returns a structured error. A start returns a runtime-issued child authority.	-	JoNil/typelisp#7469
+proof	function:stdlib.process/output	safe-wrapper	blocked	An owned command. On Linux the process keeps a waitable SIGCHLD disposition and leaves the wait status of runtime-owned children to this runtime.	Validates the command, then spawns from the argument vector without a shell or returns a structured error. A start returns a runtime-issued child authority.	-	JoNil/typelisp#7469
+proof	function:stdlib.process/output-mask-shared-writes	safe-wrapper	blocked	An owned command. On Linux the process keeps a waitable SIGCHLD disposition and leaves the wait status of runtime-owned children to this runtime.	Validates the command, then spawns from the argument vector without a shell or returns a structured error. A start returns a runtime-issued child authority.	-	JoNil/typelisp#7469
+proof	function:stdlib.process/output-stderr	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/output-stdout	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/output-with-creation-mask	safe-wrapper	blocked	An owned command. On Linux the process keeps a waitable SIGCHLD disposition and leaves the wait status of runtime-owned children to this runtime.	Validates the command, then spawns from the argument vector without a shell or returns a structured error. A start returns a runtime-issued child authority.	-	JoNil/typelisp#7469
+proof	function:stdlib.process/process-checked-count-add	safe-wrapper	blocked	Two builder element counts.	Returns their sum when both are nonnegative and within the process storage cap. Otherwise panics before any allocation.	-	JoNil/typelisp#7469
+proof	function:stdlib.process/process-child-authority-cleanup	safe-wrapper	blocked	A live runtime-issued child authority. Fabricated or consumed tokens are rejected by the runtime registry.	Waits for, terminates, measures or releases the child once and maps its status or failure into a structured result.	-	JoNil/typelisp#7469
+proof	function:stdlib.process/result-output-eq?	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/result-stderr-nonempty?	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/run	safe-wrapper	blocked	An owned command. On Linux the process keeps a waitable SIGCHLD disposition and leaves the wait status of runtime-owned children to this runtime.	Validates the command, then spawns from the argument vector without a shell or returns a structured error. A start returns a runtime-issued child authority.	-	JoNil/typelisp#7469
+proof	function:stdlib.process/runtime-args	safe-wrapper	blocked	Command, argument or environment values that stay live for the call.	Converts the command, arguments or environment rows into the runtime record handed to the host spawn path.	-	JoNil/typelisp#7469
+proof	function:stdlib.process/runtime-args-from	safe-wrapper	blocked	Command, argument or environment values that stay live for the call.	Converts the command, arguments or environment rows into the runtime record handed to the host spawn path.	-	JoNil/typelisp#7469
+proof	function:stdlib.process/runtime-command	safe-wrapper	blocked	Command, argument or environment values that stay live for the call.	Converts the command, arguments or environment rows into the runtime record handed to the host spawn path.	-	JoNil/typelisp#7469
+proof	function:stdlib.process/runtime-command-env	safe-wrapper	blocked	Command, argument or environment values that stay live for the call.	Converts the command, arguments or environment rows into the runtime record handed to the host spawn path.	-	JoNil/typelisp#7469
+proof	function:stdlib.process/runtime-env	safe-wrapper	blocked	Command, argument or environment values that stay live for the call.	Converts the command, arguments or environment rows into the runtime record handed to the host spawn path.	-	JoNil/typelisp#7469
+proof	function:stdlib.process/runtime-env-from	safe-wrapper	blocked	Command, argument or environment values that stay live for the call.	Converts the command, arguments or environment rows into the runtime record handed to the host spawn path.	-	JoNil/typelisp#7469
+proof	function:stdlib.process/start	safe-wrapper	blocked	An owned command. On Linux the process keeps a waitable SIGCHLD disposition and leaves the wait status of runtime-owned children to this runtime.	Validates the command, then spawns from the argument vector without a shell or returns a structured error. A start returns a runtime-issued child authority.	-	JoNil/typelisp#7469
+proof	function:stdlib.process/start-bounded	safe-wrapper	blocked	An owned command. On Linux the process keeps a waitable SIGCHLD disposition and leaves the wait status of runtime-owned children to this runtime.	Validates the command, then spawns from the argument vector without a shell or returns a structured error. A start returns a runtime-issued child authority.	-	JoNil/typelisp#7469
+proof	function:stdlib.process/start-contained	safe-wrapper	blocked	An owned command. On Linux the process keeps a waitable SIGCHLD disposition and leaves the wait status of runtime-owned children to this runtime.	Validates the command, then spawns from the argument vector without a shell or returns a structured error. A start returns a runtime-issued child authority.	-	JoNil/typelisp#7469
+proof	function:stdlib.process/start-test-harness	unsafe-public-api	blocked	A validated owned command and capture limits.	Prepares the parent channel for the reserved child and starts it with bounded capture, or returns a structured error.	The channel must be a live coordinator-owned harness ParentChannel that is not attached to another child, and must stay open until the child is waited or released.	JoNil/typelisp#7469
+proof	function:stdlib.process/string-step	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+proof	function:stdlib.process/terminate-and-wait	safe-wrapper	blocked	A live runtime-issued child authority. Fabricated or consumed tokens are rejected by the runtime registry.	Waits for, terminates, measures or releases the child once and maps its status or failure into a structured result.	-	JoNil/typelisp#7469
+proof	function:stdlib.process/terminate-and-wait-capture	safe-wrapper	blocked	A live runtime-issued child authority. Fabricated or consumed tokens are rejected by the runtime registry.	Waits for, terminates, measures or releases the child once and maps its status or failure into a structured result.	-	JoNil/typelisp#7469
+proof	function:stdlib.process/test-env-dense-api	safe-wrapper	blocked	-	Inline test body for dense environment storage.	-	JoNil/typelisp#7469
+proof	function:stdlib.process/wait	safe-wrapper	blocked	A live runtime-issued child authority. Fabricated or consumed tokens are rejected by the runtime registry.	Waits for, terminates, measures or releases the child once and maps its status or failure into a structured result.	-	JoNil/typelisp#7469
+proof	function:stdlib.process/wait-for	safe-wrapper	blocked	A live runtime-issued child authority. Fabricated or consumed tokens are rejected by the runtime registry.	Waits for, terminates, measures or releases the child once and maps its status or failure into a structured result.	-	JoNil/typelisp#7469
+proof	function:stdlib.process/wait-for-capture	safe-wrapper	blocked	A live runtime-issued child authority. Fabricated or consumed tokens are rejected by the runtime registry.	Waits for, terminates, measures or releases the child once and maps its status or failure into a structured result.	-	JoNil/typelisp#7469
 proof	function:stdlib.profile/alloc-live	safe-wrapper	submitted	Linux or Windows x86-64 with the compiler runtime profile hook linked. Process-wide counters stay within nonnegative i64 range.	Returns the current allocator-accounted live byte counter, including any charged alignment padding as an i64 scalar. The read allocates no storage, changes no state and retains no references.	Serialize all accounting updates, resets and observations process-wide from counter initialization for a coherent reading. The call supplies no synchronization.	-
 proof	function:stdlib.profile/alloc-peak	safe-wrapper	submitted	Linux or Windows x86-64 with the compiler runtime profile hook linked. Process-wide counters stay within nonnegative i64 range.	Returns the allocator-accounted live byte high-water counter since initialization or the last runtime peak reset as an i64 scalar. The read allocates no storage, changes no state and retains no references.	Serialize all accounting updates, resets and observations process-wide from counter initialization for a coherent reading. The call supplies no synchronization.	-
 proof	function:stdlib.profile/alloc-reset-peak	safe-wrapper	submitted	Allocator accounting is initialized.	When compile-profile is enabled, notes the previous peak first. Resets the runtime peak to current live bytes.	Serialize all accounting, observations and resets process-wide from initialization. Keep counter values within nonnegative i64 range. Use one compile-wide interval at a time. Only these routines may update its globals during measurement.	-
@@ -9863,12 +10027,12 @@ proof	macro:stdlib.vector.generated.String/pop!	safe-wrapper	blocked	Typed expan
 proof	macro:stdlib.vector.generated.String/push!	safe-wrapper	blocked	Typed expansion operands for this generator. Each emitted access must retain the required evaluation order and operand lifetimes.	Appends one constructed element, preserving earlier values and committing the new logical end.	-	JoNil-Botta/typelisp#7466
 proof	macro:stdlib.vector.generated.String/reverse!	safe-wrapper	blocked	Typed expansion operands for this generator. Each emitted access must retain the required evaluation order and operand lifetimes.	Swaps elements within the selected live interval without changing length.	-	JoNil-Botta/typelisp#7466
 proof	macro:stdlib.vector.generated.String/set!	safe-wrapper	blocked	Typed expansion operands for this generator. Each emitted access must retain the required evaluation order and operand lifetimes.	Replaces an in-prefix element. The cleanup specialization must transfer the replacement and clean the displaced owner exactly once.	-	JoNil-Botta/typelisp#7466
-proof	macro:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push!	safe-wrapper	blocked	Typed expansion operands for this generator. Each emitted access must retain the required evaluation order and operand lifetimes.	Appends one constructed element, preserving earlier values and committing the new logical end.	-	JoNil-Botta/typelisp#10494
-proof	macro:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/set!	safe-wrapper	blocked	Typed expansion operands for this generator. Each emitted access must retain the required evaluation order and operand lifetimes.	Writes the replacement Json only at an index in the live prefix. A rejected index leaves vector storage unchanged.	-	JoNil-Botta/typelisp#10494
+proof	macro:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push!	safe-wrapper	blocked	Typed expansion operands for this generator. Each emitted access must retain the required evaluation order and operand lifetimes.	Appends one constructed element, preserving earlier values and committing the new logical end.	-	JoNil-Botta/typelisp#7466
+proof	macro:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/set!	safe-wrapper	blocked	Typed expansion operands for this generator. Each emitted access must retain the required evaluation order and operand lifetimes.	Writes the replacement Json only at an index in the live prefix. A rejected index leaves vector storage unchanged.	-	JoNil-Botta/typelisp#7466
 proof	macro:stdlib.vector.generated.core.i64/push!	safe-wrapper	blocked	Assignable Vec place and typed i64 operands.	Expands to push-ref! on a mutable borrow, evaluating place and value once in call order.	Hold a single exclusive place borrow for the mutator. Expansion attribution and helper obligations remain open.	JoNil-Botta/typelisp#7466
 proof	macro:stdlib.vector.generated.core.i64/set!	safe-wrapper	blocked	Assignable Vec place and typed i64 operands.	Expands to set-ref! on a mutable borrow, evaluating place, index and value once in call order.	Hold a single exclusive place borrow for the mutator. Expansion attribution and helper obligations remain open.	JoNil-Botta/typelisp#7466
-proof	macro:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push!	safe-wrapper	blocked	Typed expansion operands for this generator. Each emitted access must retain the required evaluation order and operand lifetimes.	Appends one constructed element, preserving earlier values and committing the new logical end.	-	JoNil-Botta/typelisp#10494
-proof	macro:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/set!	safe-wrapper	blocked	Typed expansion operands for this generator. Each emitted access must retain the required evaluation order and operand lifetimes.	Writes the replacement JsonMember only at an index in the live prefix. A rejected index leaves vector storage unchanged.	-	JoNil-Botta/typelisp#10494
+proof	macro:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push!	safe-wrapper	blocked	Typed expansion operands for this generator. Each emitted access must retain the required evaluation order and operand lifetimes.	Appends one constructed element, preserving earlier values and committing the new logical end.	-	JoNil-Botta/typelisp#7466
+proof	macro:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/set!	safe-wrapper	blocked	Typed expansion operands for this generator. Each emitted access must retain the required evaluation order and operand lifetimes.	Writes the replacement JsonMember only at an index in the live prefix. A rejected index leaves vector storage unchanged.	-	JoNil-Botta/typelisp#7466
 proof	macro:stdlib.vector.generated.i64/pop!	safe-wrapper	blocked	Typed expansion operands for this generator. Each emitted access must retain the required evaluation order and operand lifetimes.	An empty pop has no element. A successful pop shortens the prefix and returns the previous last value.	-	JoNil-Botta/typelisp#7466
 proof	macro:stdlib.vector.generated.i64/push!	safe-wrapper	blocked	Typed expansion operands for this generator. Each emitted access must retain the required evaluation order and operand lifetimes.	Appends one constructed element, preserving earlier values and committing the new logical end.	-	JoNil-Botta/typelisp#7466
 proof	macro:stdlib.vector.generated.i64/reverse!	safe-wrapper	blocked	Typed expansion operands for this generator. Each emitted access must retain the required evaluation order and operand lifetimes.	Swaps elements within the selected live interval without changing length.	-	JoNil-Botta/typelisp#7466

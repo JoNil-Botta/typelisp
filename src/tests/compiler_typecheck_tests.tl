@@ -6707,6 +6707,46 @@
     (compiler-typecheck-error-ok?
       "(define (main [x : i8]) : i8 (+ 128 x))"
       "typecheck: integer literal 128 does not fit expected type i8")
+    ;; #11004: unsuffixed integer literals without expected type check i32 range.
+    (compiler-typecheck-error-ok?
+      "(define (main) : i64 (let [x 3000000000] (cast x : i64)))"
+      "typecheck: integer literal 3000000000 does not fit expected type i32")
+    (compiler-typecheck-error-ok?
+      "(define (main) : i64 (let [x -9223372036854775808] (cast x : i64)))"
+      "typecheck: integer literal -9223372036854775808 does not fit expected type i32")
+    (compiler-typecheck-ok? "(define (main [x : i64]) : bool (= 3000000000 x))")
+    (compiler-typecheck-ok?
+      "(define (main) : i32 (let [x -2147483648] [y 2147483647] (+ x y)))")
+    ;; Wide integer literals in SPMD bodies and borrowed ArrayRef indices.
+    (compiler-typecheck-ok?
+      "(define (main [out : (__tl_dyn-array i64)]) : unit
+  (foreach ([i : i64 0 8]) (set! (array-ref out i) (+ i 3000000000))))")
+    (compiler-typecheck-ok?
+      "(define (main [out : (__tl_dyn-array i64)]) : unit
+  (foreach ([i : i64 0 8])
+    (let [x : i64 3000000000] [y : i64 (+ 3000000000 1)]
+      (set! (array-ref out i) (+ i (+ x y))))))")
+    (compiler-typecheck-ok?
+      "(define (main [out : (__tl_dyn-array i64)]) : unit
+  (foreach ([i : i64 0 8])
+    (if (< i 4) (set! (array-ref out i) 3000000000) unit)))")
+    (compiler-typecheck-ok?
+      "(define (main) : i64 (spmd-reduce sum ([i : i64 0 8]) 3000000000 i))")
+    (compiler-typecheck-ok?
+      "(define (main) : i64
+  (spmd-reduce sum ([i : i64 0 8]) 3000000000 (+ i 3000000000)))")
+    (compiler-typecheck-error-ok?
+      "(define (main) : unit (foreach ([i : i64 0 8]) (let [x 3000000000] unit)))"
+      "typecheck: integer literal 3000000000 does not fit expected type i32")
+    (compiler-typecheck-error-ok?
+      "(define (main) : i32 (spmd-reduce sum ([i : i32 0 8]) 3000000000 i))"
+      "typecheck: integer literal 3000000000 does not fit expected type i32")
+    (compiler-typecheck-ok?
+      "(define (borrow-shared [arr : (& a (Array i64 1))]) : i64
+  (deref (& (array-ref arr 3000000000))))
+(define (borrow-mut [arr : (&mut a (Array i64 1))]) : unit
+  (let [r (&mut (array-ref arr 3000000000))]
+    (set! (deref r) 1)))")
     (compiler-typecheck-ok?
       "(define gx : f32 1.0)
 (define (id [x : f32]) : f32 x)
@@ -7312,7 +7352,56 @@
       "typecheck: function-to-integer cast requires unsafe context")
     (compiler-typecheck-error-ok?
       "(define (f [b : bool]) : i64 (cast b : i64))"
-      "typecheck: cast requires scalar numeric (integer/char/float) source and target")))
+      "typecheck: cast requires scalar numeric (integer/char/float) source and target")
+    ;; #10912: integer literal cast sources must fit i64::MIN..=u64::MAX.
+    (compiler-typecheck-ok? "(define (f) : i64 (cast 3000000000 : i64))")
+    (compiler-typecheck-ok? "(define (f) : i64 (cast 0x100000000 : i64))")
+    (compiler-typecheck-ok?
+      "(define (f) : u64 (cast 18446744073709551615 : u64))")
+    (compiler-typecheck-ok?
+      "(define (f) : i64 (cast 18446744073709551615 : i64))")
+    (compiler-typecheck-ok?
+      "(define (f) : i64 (cast -9223372036854775808 : i64))")
+    (compiler-typecheck-ok? "(define (f) : u8 (cast 300 : u8))")
+    (compiler-typecheck-error-ok?
+      "(define (f) : i64 (cast 18446744073709551617 : i64))"
+      "typecheck: integer literal 18446744073709551617 does not fit expected type u64")
+    (compiler-typecheck-error-ok?
+      "(define (f) : u64 (cast 18446744073709551616 : u64))"
+      "typecheck: integer literal 18446744073709551616 does not fit expected type u64")
+    (compiler-typecheck-error-ok?
+      "(define (f) : i64 (cast -9223372036854775809 : i64))"
+      "typecheck: integer literal -9223372036854775809 does not fit expected type i64")
+    (compiler-typecheck-error-ok?
+      "(define (f) : i64 (cast 0x10000000000000000 : i64))"
+      "typecheck: integer literal 0x10000000000000000 does not fit expected type u64")
+    ;; #11194: entry-module top-level define does not shadow an imported
+    ;; module's import alias, while same-module and local shadowing still work.
+    (compiler-typecheck-ok?
+      "(module tick (define (now) : i64 42))
+(module helper
+  (import tick as clock)
+  (define (read) : i64 (clock.now)))
+(import helper)
+(define clock : i64 7)
+(define (main) : i64 (+ (helper.read) clock))")
+    (compiler-typecheck-ok?
+      "(module tick (define (now) : i64 42))
+(module helper
+  (import tick as clock)
+  (defstruct LocalClock (now i64))
+  (define (read) : i64
+    (let [clock : LocalClock (LocalClock 9)]
+      clock.now)))
+(import helper)
+(define clock : i64 7)
+(define (main) : i64 (+ (helper.read) clock))")
+    (compiler-typecheck-ok?
+      "(module tick (define (now) : i64 42))
+(import tick as clock)
+(defstruct LocalClock (now i64))
+(define clock : LocalClock (LocalClock 9))
+(define (main) : i64 clock.now)")))
 
 ;; spmd-reduce operator/type rules (SPEC 5.15): `sum` accepts i32/i64/f32/f64,
 ;; `min`/`max` accept i32/i64, `all`/`any` accept bool. (The varying-value

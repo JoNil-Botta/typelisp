@@ -581,7 +581,7 @@
     (let
       [bytes : (__tl_dyn-array u8)
         (compiler-embedded-stdlib-tlci-surface-bytes owner)]
-      (match (tlci.tlci-parse-image (& bytes))
+      (match (tlci.tlci-parse-image (& bytes) false)
         [(Err message) (Unavailable message)]
         [(Ok image)
           (Ok
@@ -602,7 +602,8 @@
           (match (loader.tlci-loader-bind-embedded-frame
             (compiler-comptime-host-load-from-bytes
               (compiler-embedded-stdlib-tlci-session-arena)
-              (& bytes))
+              (& bytes)
+              true)
             index)
             [(Err message)
               (set!
@@ -784,7 +785,8 @@
         (try
           (compiler-comptime-host-load-from-bytes
             (arena.tl_arena_current)
-            (& bytes)))]
+            (& bytes)
+            true))]
       [count : i64 loaded.macro-entry-count]
       [has-native-sentinel : bool
         (match (loader.tlci-loader-find-macro-entry
@@ -6046,17 +6048,20 @@
 
 ;: `loader.tlci-loader-load-from-bytes-with-host` on a fresh compiled-in host
 ;: table: the same checks, in the same order and with the same messages, except
-;: that the registry part runs on the first load only.
+;: that the registry part runs on the first load only. An `embedded?` image is
+;: expanded from this compiler's `.rodata`, so its content hash is not checked.
 (define (compiler-comptime-host-load-from-bytes
   [owner-arena : i64]
-  [bytes : (& (__tl_dyn-array u8))]) : loader.ResultTlciLoadedImage
+  [bytes : (& (__tl_dyn-array u8))]
+  [embedded? : bool]) : loader.ResultTlciLoadedImage
   (let
     [host : tlci.TlciHostCallbackTable (compiler-comptime-host-table)]
     (if host-registry-checked
       (loader.tlci-loader-load-from-bytes-with-checked-registry
         owner-arena
         bytes
-        (& host))
+        (& host)
+        (not embedded?))
       (match (tlci.tlci-validate-host-callback-table (& host))
         [(Err message) (Err message)]
         [(Ok)
@@ -6064,4 +6069,5 @@
           (loader.tlci-loader-load-from-bytes-with-checked-registry
             owner-arena
             bytes
-            (& host))]))))
+            (& host)
+            (not embedded?))]))))

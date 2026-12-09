@@ -193,10 +193,6 @@
       (match output
         [(n.ElfSharedObject) false]
         [_ true])]
-    [static : bool
-      (match output
-        [(n.StaticExecutable) true]
-        [_ false])]
     [files : (__tl_dyn-array CFile)
       (__tl_make-array
         CFile
@@ -212,7 +208,7 @@
           "crt1"
           "crt"
           (match output
-            [(n.StaticExecutable) "crt1.o"]
+            [(or (n.StaticExecutable) (n.DynamicExecutable)) "crt1.o"]
             [(n.StaticPieExecutable) "rcrt1.o"]
             [_ "Scrt1.o"])
           (n.StartupInput)))
@@ -223,23 +219,26 @@
       (CFile
         "crtbegin"
         "gcc"
-        (if static
-          "crtbeginT.o"
-          "crtbeginS.o")
+        (match output
+          [(n.StaticExecutable) "crtbeginT.o"]
+          [(n.DynamicExecutable) "crtbegin.o"]
+          [_ "crtbeginS.o"])
         (n.StartupInput)))
     (set!
       (array-ref files (+ at 2))
       (CFile
         "crtend"
         "gcc"
-        (if static
-          "crtend.o"
-          "crtendS.o")
+        (match output
+          [(or (n.StaticExecutable) (n.DynamicExecutable)) "crtend.o"]
+          [_ "crtendS.o"])
         (n.EndInput)))
     (set! (array-ref files (+ at 3)) (CFile "crtn" "crt" "crtn.o" (n.EndInput)))
     files))
 
 ;: One sealed profile for exactly `output`; `seals` names each file's identity.
+;: The non-PIE dynamic profile also names its tools (GCC and the real
+;: `ld.bfd`) and default search roots, as an imported profile does.
 (define (c-profile
   [musl : bool]
   [output : n.NativeOutputKind]
@@ -287,7 +286,7 @@
     (set!
       profile.interpreter
       (match output
-        [(n.PieExecutable)
+        [(or (n.PieExecutable) (n.DynamicExecutable))
           (n.ExplicitInterpreter
             (n.NativePathRef
               "loader"
@@ -297,16 +296,38 @@
               (n.SharedObjectFile)
               (n.UnspecifiedContent)))]
         [_ (n.NoInterpreter)]))
-    (set! profile.roots (__tl_make-array n.LogicalRoot 3))
     (set!
-      (array-ref profile.roots 0)
-      (n.LogicalRoot "crt" (n.UnspecifiedContent)))
-    (set!
-      (array-ref profile.roots 1)
-      (n.LogicalRoot "gcc" (n.UnspecifiedContent)))
-    (set!
-      (array-ref profile.roots 2)
-      (n.LogicalRoot "loader" (n.UnspecifiedContent)))
+      profile.roots
+      (__tl_make-array
+        (n.LogicalRoot "crt" (n.UnspecifiedContent))
+        (n.LogicalRoot "gcc" (n.UnspecifiedContent))
+        (n.LogicalRoot "loader" (n.UnspecifiedContent))
+        (n.LogicalRoot "tools" (n.UnspecifiedContent))))
+    (match output
+      [(n.DynamicExecutable)
+        (set!
+          profile.tools
+          (__tl_make-array
+            (n.ProfileTool
+              "gcc"
+              (n.DriverRole)
+              "tools"
+              "gcc"
+              (cast 4 : u64)
+              (identity 4))
+            (n.ProfileTool
+              "ld"
+              (n.LinkerRole)
+              "tools"
+              "ld.bfd"
+              (cast 1 : u64)
+              (identity 1))))
+        (set!
+          profile.search-roots
+          (__tl_make-array
+            (n.ProfileSearchRoot "crt" "")
+            (n.ProfileSearchRoot "gcc" "plugin")))]
+      [_ unit])
     (set! profile.files (__tl_make-array n.ProfileFile count))
     (set! profile.inputs (__tl_make-array n.ProfileInput count))
     (for [i (iterator.range 0 count)]
@@ -347,6 +368,10 @@
             [(n.OutputPie)
               (match output
                 [(n.PieExecutable) true]
+                [_ false])]
+            [(n.OutputDynamic)
+              (match output
+                [(n.DynamicExecutable) true]
                 [_ false])]
             [(n.OutputElfDso)
               (match output
@@ -483,7 +508,8 @@
     (binding "libs" work)
     (binding "crt" crt)
     (binding "gcc" gcc)
-    (binding "loader" loader)))
+    (binding "loader" loader)
+    (binding "tools" "/usr/bin")))
 
 ;: First validation diagnostic, for fixture failures.
 (define (validation-text [input : (& i n.NativeLinkSemanticInput)]) : String
@@ -663,7 +689,7 @@
 ;: Every golden plan, in order, separated by `---` lines.
 (define (golden-plans) : String
   (let
-    [texts : (Array String 13)
+    [texts : (Array String 14)
       (array
         (result-text
           (&
@@ -749,9 +775,19 @@
                   (n.PieExecutable)
                   (sealed-tool (plan.GccDriver) "/usr/bin/gcc" 4)
                   (one-tool (sealed-tool (plan.GnuLd) "/usr/bin/ld" 1))
-                  false))))))]
+                  false)))))
+        (result-text
+          (&
+            (cplan.render
+              (&
+                (c-request
+                  false
+                  (n.DynamicExecutable)
+                  (sealed-tool (plan.GccDriver) "/usr/bin/gcc" 4)
+                  (one-tool (sealed-tool (plan.GnuLd) "/usr/bin/ld.bfd" 1))
+                  true))))))]
     [out : String ""]
-    (for [i (iterator.range 0 13)]
+    (for [i (iterator.range 0 14)]
       (set!
         out
         (str_cat.str-cat out (string.copy (& (array-ref texts i))) "---\n")))

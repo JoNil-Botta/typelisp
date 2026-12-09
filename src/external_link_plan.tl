@@ -304,7 +304,8 @@
     (svec.new)
     (copy-env env)
     (rv.copy-roots roots)
-    (__tl_make-array rv.ToolchainFileSeal capacity)
+    ;; Room for the tool and each helper when a profile row seals them.
+    (__tl_make-array rv.ToolchainFileSeal (+ capacity 1 (array-length helpers)))
     0
     (string.copy output)))
 
@@ -582,15 +583,15 @@
                 [(n.StaticPieExecutable)
                   (option! step "--no-dynamic-linker")
                   (ExternalFine)]
-                [(n.PieExecutable)
+                [(or (n.PieExecutable) (n.DynamicExecutable))
                   (reject
                     (UnsupportedEvent)
                     ordinal
-                    "a PIE executable needs an interpreter")]
+                    "a dynamic executable needs an interpreter")]
                 [_ (ExternalFine)])]
             [(n.ExplicitInterpreter path)
               (match output
-                [(n.PieExecutable)
+                [(or (n.PieExecutable) (n.DynamicExecutable))
                   (let
                     [bound : (Tuple bool String)
                       (root-host roots (& path.root-id))]
@@ -609,7 +610,7 @@
                   (reject
                     (UnsupportedEvent)
                     ordinal
-                    "interpreter needs a PIE executable")])]
+                    "interpreter needs a dynamic executable")])]
             [(n.ProfileInterpreter)
               (reject
                 (UnsupportedEvent)
@@ -649,7 +650,7 @@
     [preference-depth : i64 0]
     [static-base : bool
       (match manifest.output
-        [(or (n.PieExecutable) (n.ElfSharedObject)) false]
+        [(or (n.PieExecutable) (n.DynamicExecutable) (n.ElfSharedObject)) false]
         [_ true])]
     (for [i (iterator.range 0 (array-length (& manifest.events)))]
       (let
@@ -819,6 +820,29 @@
         (match checked
           [(ExternalFine) unit]
           [(ExternalReject _) (return checked)])))
+    ;; The profile's default search roots follow the manifest's: every -L
+    ;; applies to every -l, and earlier directories are searched first.
+    (when
+      c-runtime
+      (for [root (& profile.search-roots)]
+        (let
+          [bound : (Tuple bool String)
+            (root-host (& request.roots) (& root.root-id))]
+          (unless
+            (tuple-ref bound 0)
+            (return
+              (reject
+                (MissingRootBinding)
+                -1
+                "profile search root has no binding")))
+          (arg!
+            step
+            (&
+              (str_cat.str-cat
+                "-L"
+                (if (= (string.string-length (& root.relative)) 0)
+                  (tuple-ref bound 1)
+                  (join-host (& (tuple-ref bound 1)) (& root.relative)))))))))
     (ExternalFine)))
 
 (define (admit [input : (& input n.NativeLinkSemanticInput)]) : ExternalCheck
@@ -869,6 +893,98 @@
     [_ unit])
   (check-roots (& request.roots)))
 
+;; The profile tool row a flavor serves.
+(define (tool-role [flavor : (& f ExternalToolFlavor)]) : n.ProfileToolRole
+  (match flavor
+    [(or (GnuAs) (LlvmMc)) (n.AssemblerRole)]
+    [(or (GnuAr) (LlvmAr)) (n.ArchiverRole)]
+    [(or (GnuLd) (LldElf)) (n.LinkerRole)]
+    [_ (n.DriverRole)]))
+
+(define (same-role? [a : (& a n.ProfileToolRole)] [b : (& b n.ProfileToolRole)]) : bool
+  (match a
+    [(n.AssemblerRole)
+      (match b
+        [(n.AssemblerRole) true]
+        [_ false])]
+    [(n.ArchiverRole)
+      (match b
+        [(n.ArchiverRole) true]
+        [_ false])]
+    [(n.LinkerRole)
+      (match b
+        [(n.LinkerRole) true]
+        [_ false])]
+    [(n.DriverRole)
+      (match b
+        [(n.DriverRole) true]
+        [_ false])]))
+
+;; A tool the profile names must be exactly that row's file beneath its bound
+;; root, with the row's digest; it is then revalidated with the inputs.
+(define (profile-tool!
+  [step : (&mut step ExternalStep)]
+  [profile : (& p n.NativeToolchainProfile)]
+  [tool : (& t ExternalToolBinding)]) : ExternalCheck
+  (let
+    [role : n.ProfileToolRole (tool-role (& tool.flavor))]
+    (for [row (& profile.tools)]
+      (when
+        (same-role? (& role) (& row.role))
+        (let
+          [bound : (Tuple bool String)
+            (root-host (& step.roots) (& row.root-id))]
+          (when
+            (or
+              (not (tuple-ref bound 0))
+              (not
+                (string.eq
+                  (& tool.host-path)
+                  (& (join-host (& (tuple-ref bound 1)) (& row.relative)))))
+              (match (& tool.content)
+                [(n.ExactContent identity)
+                  (not
+                    (all? [i (iterator.range 0 32)]
+                      (=
+                        (array-ref identity.sha256 i)
+                        (array-ref row.content.sha256 i))))]
+                [_ false]))
+            (return
+              (reject
+                (ToolMismatch)
+                -1
+                (str_cat.str-cat
+                  "tool is not the profile's sealed "
+                  (string.copy (& row.id))))))
+          (set!
+            (array-ref step.inputs step.input-count)
+            (rv.ToolchainFileSeal
+              (string.copy (& row.root-id))
+              (string.copy (& row.relative))
+              (rv.ElfFile)
+              (cast row.size : i64)
+              (n.ExactContent (clone.deep row.content))))
+          (set! step.input-count (+ step.input-count 1))
+          (return (ExternalFine))))))
+  (ExternalFine))
+
+;: Bind the step's tool and helpers to the profile's tool rows, if any.
+(define (profile-tools!
+  [step : (&mut step ExternalStep)]
+  [profile : (& p n.NativeToolchainProfile)]) : ExternalCheck
+  (let
+    [tool : ExternalToolBinding (copy-tool (& step.tool))]
+    (match (profile-tool! step profile (& tool))
+      [(ExternalReject why) (return (ExternalReject why))]
+      [_ unit]))
+  (for [i (iterator.range 0 (array-length (& step.helpers)))]
+    (let
+      [helper : ExternalToolBinding (copy-tool (& (array-ref step.helpers i)))]
+      (match (profile-tool! step profile (& helper))
+        [(ExternalReject why) (return (ExternalReject why))]
+        [_ unit])))
+  (ExternalFine))
+
 ;: Shared link body. `prefix` holds the mode flags the caller selected.
 (define (render-link-with
   [request : (& request ExternalLinkRequest)]
@@ -889,6 +1005,9 @@
     (let
       [checked : ExternalCheck (events! (&mut step) request mode)]
       (match checked
+        [(ExternalReject why) (return (ExternalRejected why))]
+        [_ unit])
+      (match (profile-tools! (&mut step) (& request.input.profile))
         [(ExternalReject why) (return (ExternalRejected why))]
         [_ unit])
       (arg! (&mut step) "-o")

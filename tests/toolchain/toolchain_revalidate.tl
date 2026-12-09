@@ -308,6 +308,7 @@
       files
       (__tl_make-array t.LinuxImportMode 0)
       (__tl_make-array t.LinuxEvidenceRow 0)
+      (__tl_make-array n.ProfileSearchRoot 0)
       (n.DebugPolicy (n.DwarfDebug) (n.NoBuildId) (n.NoPdb) true))))
 
 (define (kind-name [kind : (& t.LinuxObservedKind)]) : String

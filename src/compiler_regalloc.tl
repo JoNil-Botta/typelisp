@@ -20424,7 +20424,11 @@
                   pre-weight
                   through
                   (&mut sc.tmp))]
-              (if (<= (array-ref sc.resident-refs resident) (* 2 cost))
+              [factor : i64
+                (if (and (>= pre-weight 2048) (> site-count 3))
+                  6
+                  2)]
+              (if (<= (array-ref sc.resident-refs resident) (* factor cost))
                 (set! done true)
                 (begin
                   (set! (array-ref sc.pick-var picks) through)

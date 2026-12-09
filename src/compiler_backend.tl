@@ -20613,53 +20613,72 @@
                   generation)]
               [_ unit]))]))))
 
-;; Does the compare that decides this block's branch read an induction variable
-;; against a loop-invariant bound?
+(define (cb-inv?
+  [st : (& st CompilerBackendPlacement)]
+  [g : i64]
+  [v : (& v compiler_ir_types.CompilerIrValue)]) : bool
+  (compiler-backend-placement-invariant? st st.variant g v))
+
+(define (cb-bound?
+  [st : (& st CompilerBackendPlacement)]
+  [ins : (& ins compiler_ir_types.CompilerIrInstrSeq)]
+  [g : i64]
+  [o? : bool]
+  [val : (& val compiler_ir_types.CompilerIrValue)]) : bool
+  (when (cb-inv? st g val) (return true))
+  (unless o? (return false))
+  (match val
+    [(Var v)
+      (let
+        [pv : i64 -1]
+        [k : i64 (- ins.len 2)]
+        (while (>= k 0)
+          (match (owned_view.compiler-owned-element-view ins.slots k)
+            [(Load d b _)
+              (when
+                (= d v)
+                (when (cb-inv? st g (& b)) (return true))
+                (match (& b)
+                  [(Var p) (set! pv p)]
+                  [_ (return false)]))]
+            [(Gep d b x _)
+              (when
+                (= d pv)
+                (return (and (cb-inv? st g (& b)) (cb-inv? st g (& x)))))]
+            [_ unit])
+          (-= k 1))
+        false)]
+    [_ false]))
+
 (define (compiler-backend-placement-counting-test?
   [st : (& st CompilerBackendPlacement)]
   [instrs : compiler_ir_types.CompilerIrInstrSeq]
-  [generation : i64]) : bool
+  [g : i64]) : bool
   (match (compiler-backend-placement-branch-cond instrs)
     [(Var v)
       (let
         [i : i64 (- instrs.len 2)]
-        [found : bool false]
         (while (>= i 0)
           (match (owned_view.compiler-owned-element-view instrs.slots i)
-            [(BinOp dst op lhs rhs _)
+            [(BinOp d op l r _)
               (when
-                (= dst v)
-                (set!
-                  found
-                  (and
-                    (compiler_ir_types.compiler-ir-binop-compare? (& op))
-                    (or
-                      (and
-                        (compiler-backend-placement-marked?
-                          st
-                          (& st.iv)
-                          generation
-                          (& lhs))
-                        (compiler-backend-placement-invariant?
-                          st
-                          st.variant
-                          generation
-                          (& rhs)))
-                      (and
-                        (compiler-backend-placement-marked?
-                          st
-                          (& st.iv)
-                          generation
-                          rhs)
-                        (compiler-backend-placement-invariant?
-                          st
-                          st.variant
-                          generation
-                          lhs)))))
-                (set! i 0))]
+                (= d v)
+                (let
+                  [o?
+                    (match op
+                      [(or (Lt) (Le) (Gt) (Ge)) true]
+                      [_ false])]
+                  [li (compiler-backend-placement-marked? st (& st.iv) g (& l))]
+                  [ri (compiler-backend-placement-marked? st (& st.iv) g (& r))]
+                  (return
+                    (and
+                      (compiler_ir_types.compiler-ir-binop-compare? (& op))
+                      (or
+                        (and li (cb-bound? st (& instrs) g o? (& r)))
+                        (and ri (cb-bound? st (& instrs) g o? (& l))))))))]
             [_ unit])
           (-= i 1))
-        found)]
+        false)]
     [_ false]))
 
 ;; The admission itself: some exiting block of this loop counts.
@@ -21091,7 +21110,7 @@
   [header-count : i64]
   [generation-base : i64]
   [pinned : i64]
-  [keep-tail? : bool]) : unit
+  [keep-tail? : bool]) : i64
   (let
     [generation : i64 (+ generation-base header-count)]
     [dest : i64 0]
@@ -21171,7 +21190,8 @@
                             dest))
                         (-= hi (- stop p))
                         (+= placed (- stop p)))
-                      (set! p stop))))))))))))
+                      (set! p stop))))))))))
+    dest))
 
 ;; Ball and Larus's opcode heuristic for the branch that ends `instrs`: 1 when
 ;; it predicts the TRUE arm, -1 the FALSE arm, 0 when it says nothing. An
@@ -21472,131 +21492,200 @@
                   (set! (array-ref st.pos b) dest)
                   (set! (array-ref st.gathered b) true))))))))))
 
-;; `rotateLoop`. Innermost loops first, so an outer rotation moves whole inner
-;; runs. Each loop's run is rotated left past its exiting block, which lands
-;; that block at the bottom and makes the old bottom -- the latch -- adjacent to
-;; the header.
+(define (cb-other-arm
+  [st : (& st CompilerBackendPlacement)]
+  [b : i64]
+  [a : i64]) : i64
+  (let
+    [o (array-ref st.succ-off b)]
+    (cond
+      [(!= (- (array-ref st.succ-off (+ b 1)) o) 2) -1]
+      [(= (array-ref st.succ-buf o) a) (array-ref st.succ-buf (+ o 1))]
+      [(= (array-ref st.succ-buf (+ o 1)) a) (array-ref st.succ-buf o)]
+      [else -1])))
+
+(define (cb-pull-exit!
+  [st : (&mut st CompilerBackendPlacement)]
+  [nest : (& nest compiler_regalloc.CompilerRegLoopNest)]
+  [hi : i64]
+  [pin : i64]
+  [kt? : bool]
+  [g : i64]) : unit
+  (let
+    [eb (array-ref st.order hi)]
+    [off (array-ref st.succ-off eb)]
+    [m (+ hi 1)]
+    (when (or (!= (array-ref st.term-kind eb) 2) (>= m st.count)) (return unit))
+    (when (!= (- (array-ref st.succ-off (+ eb 1)) off) 2) (return unit))
+    (let
+      [s0 (array-ref st.succ-buf off)]
+      [in0? (compiler_regalloc.compiler-reg-loop-nest-member? nest s0 g)]
+      [ex (cond [in0? (array-ref st.succ-buf (+ off 1))] [else s0])]
+      [nx (array-ref st.order m)]
+      [ep (array-ref st.pos ex)]
+      [ek (array-ref st.term-kind ex)]
+      [ei (array-ref st.inner ex)]
+      [ni (array-ref st.inner nx)]
+      (when (or (= ex nx) (<= ep m) (< ep pin)) (return unit))
+      (when (or (!= ei ni) (= ei ex) (= ni nx)) (return unit))
+      (unless (compiler-backend-placement-free-slot? st ep) (return unit))
+      (when (and kt? (!= ek 1) (!= ek 5)) (return unit))
+      (compiler-backend-placement-move-before! st m (- ep m) (+ ep 1)))))
+
+(define (cb-mid-exit?
+  [st : (& st CompilerBackendPlacement)]
+  [nest : (& nest compiler_regalloc.CompilerRegLoopNest)]
+  [seq : (& seq compiler_ir_types.CompilerIrBlockSeq)]
+  [lo : i64]
+  [hi : i64]
+  [ex : i64]
+  [g : i64]) : bool
+  (let
+    [h (array-ref st.order lo)]
+    [hb (array-ref st.order hi)]
+    [m (+ hi 1)]
+    (when (or (< (- ex lo) 3) (>= m st.count)) (return false))
+    (when (!= (array-ref st.term-kind hb) 1) (return false))
+    (when (compiler-backend-placement-succ-outside? st nest h g) (return false))
+    (unless (compiler-backend-placement-succ? st hb h) (return false))
+    (let
+      [eb (array-ref st.order ex)]
+      [nx (array-ref st.order m)]
+      (unless (compiler-backend-placement-succ? st eb nx) (return false)))
+    (match (compiler_ir_types.compiler-ir-block-seq-borrow seq hb)
+      [(Block _ bi)
+        (when (< bi.len 2) (return false))
+        (match (owned_view.compiler-owned-element-view bi.slots (- bi.len 2))
+          [(Phi _ _ _) false]
+          [_ true])])))
+
 (define (compiler-backend-placement-rotate!
   [st : (&mut st CompilerBackendPlacement)]
   [nest : (& nest compiler_regalloc.CompilerRegLoopNest)]
   [seq : (& seq compiler_ir_types.CompilerIrBlockSeq)]
-  [sorted : (__tl_dyn-array i64)]
-  [header-count : i64]
-  [generation-base : i64]) : unit
-  (let
-    [n : i64 st.count]
-    [generation : i64 generation-base]
-    (for [i (iterator.range 0 n)]
-      (set! (array-ref st.pos (array-ref st.order i)) i))
-    (for [i (iterator.range 0 header-count)]
-      (let
-        [h : i64 (array-ref sorted i)]
-        (+= generation 1)
+  [sorted : (& sorted (__tl_dyn-array i64))]
+  [hc : i64]
+  [gbase : i64]
+  [pin : i64]
+  [kt? : bool]
+  [sink? : bool]) : unit
+  (for [i (iterator.range 0 st.count)]
+    (set! (array-ref st.pos (array-ref st.order i)) i))
+  (for [i (iterator.range 0 hc)]
+    (let
+      [h (array-ref sorted i)]
+      [g (+ gbase i 1)]
+      [tot (compiler_regalloc.compiler-reg-loop-nest-header-members! nest h g)]
+      [t1 (+ tot 1)]
+      [lo (array-ref st.pos h)]
+      [hi lo]
+      [fst h]
+      [lst h]
+      [gath : i64 0]
+      [ex : i64 -1]
+      [exc : i64 0]
+      (set! (array-ref st.members 0) h)
+      (for [m (iterator.range 0 tot)]
         (let
-          [total : i64
-            (compiler_regalloc.compiler-reg-loop-nest-header-members!
-              nest
-              h
-              generation)]
-          [lo : i64 (array-ref st.pos h)]
-          [hi : i64 (array-ref st.pos h)]
-          ;; The run as the front end laid it out: before this pass the order
-          ;; is the identity, so a block's index is its original position.
-          [first : i64 h]
-          [last : i64 h]
-          [gathered : i64 0]
-          [exiting : i64 (- 0 1)]
-          [span : i64 0]
-          [shift : i64 0]
-          ;; The nest hands its member list back in one shared buffer, so
-          ;; take a copy -- header first -- before anything stamps again.
-          (set! (array-ref st.members 0) h)
-          (for [m (iterator.range 0 total)]
-            (let
-              [q : i64 (array-ref st.pos (array-ref nest.members m))]
-              (set! (array-ref st.members (+ m 1)) (array-ref nest.members m))
-              (cond
-                [(array-ref st.gathered (array-ref nest.members m))
-                  (+= gathered 1)]
-                [else
-                  (when
-                    (< (array-ref nest.members m) first)
-                    (set! first (array-ref nest.members m)))
-                  (when
-                    (> (array-ref nest.members m) last)
-                    (set! last (array-ref nest.members m)))])
-              (if (< q lo)
-                (set! lo q)
-                unit)
-              (if (> q hi)
-                (set! hi q)
-                unit)))
-          ;; Rotate only a run that is contiguous, that is entered at its
-          ;; header, that is not the entry block's, and whose trip count
-          ;; the counting-loop shape vouches for. A member `gather!` brought
-          ;; into the run counts as laid out there. A run that only exit
-          ;; sinking made contiguous is a search loop with early exits:
-          ;; when it also counts (a bounded hash probe) the admission
-          ;; cannot tell it from a counting loop, and its usual single
-          ;; trip would pay the entry jump, so it keeps its top test.
-          (when
-            (and
-              (= (- (+ hi 1) lo) (+ total 1))
-              (= (- (+ last 1) first) (+ (- total gathered) 1))
-              (> lo 0)
-              (= (array-ref st.order lo) h)
-              (compiler-backend-placement-counting-loop?
-                st
-                nest
-                seq
-                h
-                (+ total 1)
-                generation))
-            ;; The exiting block is the last one whose own innermost
-            ;; loop is this one -- so the cut never lands inside a
-            ;; nested run -- and which has both a successor that stays
-            ;; and one that leaves, so it can sit at the bottom and fall
-            ;; out of the loop.
-            (for [p (iterator.range lo (+ hi 1))]
+          [mb (array-ref nest.members m)]
+          [q (array-ref st.pos mb)]
+          (set! (array-ref st.members (+ m 1)) mb)
+          (cond
+            [(array-ref st.gathered mb) (+= gath 1)]
+            [else
+              (when (< mb fst) (set! fst mb))
+              (when (> mb lst) (set! lst mb))])
+          (when (< q lo) (set! lo q))
+          (when (> q hi) (set! hi q))))
+      (when
+        (and
+          (= (- (+ hi 1) lo) t1)
+          (= (- (+ lst 1) fst) (+ (- tot gath) 1))
+          (> lo 0)
+          (= (array-ref st.order lo) h))
+        (for [p (iterator.range lo (+ hi 1))]
+          (let
+            [b (array-ref st.order p)]
+            [tk (array-ref st.term-kind b)]
+            (when
+              (and
+                (or (= tk 2) (= tk 3))
+                (= (array-ref st.inner b) h)
+                (compiler-backend-placement-succ-inside? st nest b g)
+                (compiler-backend-placement-succ-outside? st nest b g))
+              (set! ex p)
+              (+= exc 1))))
+        (when
+          (and (>= ex 0) (< ex hi))
+          (let
+            [hb (array-ref st.order hi)]
+            [pr (array-ref st.order (- lo 1))]
+            [out? (compiler-backend-placement-succ-outside? st nest hb g)]
+            (when
+              (and
+                (not (and out? (compiler-backend-placement-pred? nest h pr)))
+                (or
+                  (and sink? (= exc 1) (cb-mid-exit? st nest seq lo hi ex g))
+                  (compiler-backend-placement-counting-loop? st nest seq h t1 g)))
               (let
-                [b : i64 (array-ref st.order p)]
-                (if (and
-                  (= (array-ref st.inner b) h)
-                  (compiler-backend-placement-succ-inside? st nest b generation)
-                  (compiler-backend-placement-succ-outside?
-                    st
-                    nest
-                    b
-                    generation))
-                  (set! exiting p)
-                  unit)))
-            ;; ViableTopFallthrough: the header already falls through
-            ;; from outside and the bottom already exits, so this loop
-            ;; is bottom-tested already and rotating only moves its
-            ;; jumps around.
-            (unless
-              (or
-                (< exiting 0)
-                (= exiting hi)
-                (and
-                  (compiler-backend-placement-pred?
-                    nest
-                    h
-                    (array-ref st.order (- lo 1)))
-                  (compiler-backend-placement-succ-outside?
-                    st
-                    nest
-                    (array-ref st.order hi)
-                    generation)))
-              (set! span (- (+ hi 1) lo))
-              (set! shift (- (+ exiting 1) lo))
-              (for [k (iterator.range 0 span)]
-                (set!
-                  (array-ref st.scratch k)
-                  (array-ref st.order (+ lo (% (+ k shift) span)))))
-              (for [k (iterator.range 0 span)]
-                (set! (array-ref st.order (+ lo k)) (array-ref st.scratch k))
-                (set! (array-ref st.pos (array-ref st.scratch k)) (+ lo k))))))))))
+                [sp (- (+ hi 1) lo)]
+                [sh (- (+ ex 1) lo)]
+                (for [k (iterator.range 0 sp)]
+                  (set!
+                    (array-ref st.scratch k)
+                    (array-ref st.order (+ lo (% (+ k sh) sp)))))
+                (for [k (iterator.range 0 sp)]
+                  (let
+                    [x (array-ref st.scratch k)]
+                    (set! (array-ref st.order (+ lo k)) x)
+                    (set! (array-ref st.pos x) (+ lo k))))
+                (when sink? (cb-pull-exit! st nest hi pin kt? g))))))))))
+
+(define (cb-cold-stop
+  [st : (& st CompilerBackendPlacement)]
+  [nest : (& nest compiler_regalloc.CompilerRegLoopNest)]
+  [seq : (& seq compiler_ir_types.CompilerIrBlockSeq)]
+  [p : i64]
+  [lim : i64]) : i64
+  (let
+    [bef (array-ref st.order (- p 1))]
+    [h (array-ref st.inner bef)]
+    [fst (array-ref st.order p)]
+    [oth (cb-other-arm st bef fst)]
+    [ic : i64 0]
+    (when (< oth 0) (return -1))
+    (let
+      [stop (array-ref st.pos oth)]
+      [oi (array-ref st.inner oth)]
+      [po nest.pred-offsets]
+      [ps nest.pred-sources]
+      (when (or (< stop (+ p 2)) (>= stop lim) (!= oi h)) (return -1))
+      (when (compiler-backend-placement-bare-jump-at? st stop) (return -1))
+      (let
+        [ls (array-ref st.order (- stop 1))]
+        (when
+          (>= (compiler-backend-placement-falls-into st ls stop st.count) 0)
+          (return -1)))
+      (for [k (iterator.range p stop)]
+        (let
+          [q (array-ref st.order k)]
+          [qi (array-ref st.inner q)]
+          (when (or (= q h) (and (>= qi 0) (!= qi h))) (return -1))
+          (for [pe (iterator.range (array-ref po q) (array-ref po (+ q 1)))]
+            (let
+              [pp (array-ref st.pos (array-ref ps pe))]
+              (unless
+                (or (and (>= pp p) (< pp stop)) (and (= k p) (= pp (- p 1))))
+                (return -1))))
+          (match (compiler_ir_types.compiler-ir-block-seq-borrow seq q)
+            [(Block _ bi) (+= ic bi.len)])))
+      (when (< ic 16) (return -1))
+      (let
+        [s0 (array-ref st.succ-buf (array-ref st.succ-off bef))]
+        [pr
+          (match (compiler_ir_types.compiler-ir-block-seq-borrow seq bef)
+            [(Block _ bi) (compiler-backend-placement-opcode-predict bi)])]
+        (cond [(= pr (cond [(= s0 fst) -1] [else 1])) stop] [else -1])))))
 
 ;; Where each block's slice of the gep displacement table starts, and how long
 ;; the whole table has to be for the permutation to be sound.
@@ -21683,19 +21772,6 @@
       (+= i 1))
     same))
 
-(define (compiler-backend-placement-apply
-  [seq : compiler_ir_types.CompilerIrBlockSeq]
-  [order : (__tl_dyn-array i64)]
-  [n : i64]) : compiler_ir_types.CompilerIrBlockList
-  (let
-    [slots : (__tl_dyn-array compiler_ir_types.CompilerIrBlock)
-      (__tl_make-array compiler_ir_types.CompilerIrBlock n)]
-    (for [i (iterator.range 0 n)]
-      (set!
-        (array-ref slots i)
-        (compiler_ir_types.compiler-ir-block-seq-ref seq (array-ref order i))))
-    (Array (compiler_ir_types.CompilerIrBlockSeq slots n))))
-
 ;; The gep table is sound to permute only when it holds exactly one entry per
 ;; Gep in the list being laid out. Anything else would mean a pass after the
 ;; fold cloned a gep-bearing block, and the emitter's cursor would then read a
@@ -21763,6 +21839,7 @@
   (let
     [sorted : (__tl_dyn-array i64) (__tl_make-array i64 (+ header-count 1))]
     [size : (__tl_dyn-array i64) (__tl_make-array i64 st.count)]
+    [dest : i64 st.count]
     (compiler-backend-placement-loop-info!
       (be_state.compiler-backend-global-shared-view st)
       nest
@@ -21784,23 +21861,43 @@
         pinned))
     (when
       sink?
-      (compiler-backend-placement-sink-exits!
-        (&mut st)
-        nest
-        (& sorted)
-        header-count
-        (* 2 (+ header-count 1))
-        pinned
-        keep-tail?))
+      (set!
+        dest
+        (compiler-backend-placement-sink-exits!
+          (&mut st)
+          nest
+          (& sorted)
+          header-count
+          (* 2 (+ header-count 1))
+          pinned
+          keep-tail?)))
     (when
       rotate?
       (compiler-backend-placement-rotate!
         (&mut st)
         nest
         seq
-        sorted
+        (& sorted)
         header-count
-        (* 4 (+ header-count 1))))))
+        (* 4 (+ header-count 1))
+        pinned
+        keep-tail?
+        sink?))
+    (let
+      [p (cond [(> pinned 1) pinned] [else 1])]
+      [lim (cond [sink? dest] [else 0])]
+      (while (< p lim)
+        (let
+          [b (array-ref st.order (- p 1))]
+          [d : i64 0]
+          (when
+            (and (= (array-ref st.term-kind b) 2) (>= (array-ref st.inner b) 0))
+            (set! d (- (cb-cold-stop st nest seq p lim) p)))
+          (cond
+            [(> d 0)
+              (compiler-backend-placement-move-before! (&mut st) p d dest)
+              (-= lim d)]
+            [else (+= p 1)]))))))
 
 ;; Stably sink cold blocks in positions [start, n) to the tail while keeping
 ;; entry (0), the shrink-wrap prefix [0, pinned), and the relative order of
@@ -22080,19 +22177,161 @@
       be_state.compiler-backend-scratch-i64-loop-block-count
       count)))
 
-;; The pass entry. Returns the input list untouched whenever the layout is the
-;; identity or the function declines, so a compile that gains nothing allocates
-;; no blocks and rewrites no table.
+(define (cb-lbl [seq : (& seq compiler_ir_types.CompilerIrBlockSeq)] [b : i64]) : i64
+  (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
+    [(Block l _) l]))
+
+(define (cb-rw-blk
+  [blk : compiler_ir_types.CompilerIrBlock]
+  [op : i64]
+  [np : i64]
+  [ot : i64]
+  [nt : i64]) : compiler_ir_types.CompilerIrBlock
+  (match blk
+    [(Block lbl ins)
+      (let
+        [io (__tl_make-array compiler_ir_types.CompilerIrInstr ins.len)]
+        (for [k (iterator.range 0 ins.len)]
+          (set!
+            (array-ref io k)
+            (compiler_ir_types.compiler-ir-instr-seq-ref (& ins) k))
+          (match (owned_view.compiler-owned-element-view ins.slots k)
+            [(Branch c t f)
+              (when
+                (or (= t ot) (= f ot))
+                (let
+                  [c2 (compiler_ir_types.compiler-ir-clone-value c)]
+                  [t2 (cond [(= t ot) nt] [else t])]
+                  [f2 (cond [(= f ot) nt] [else f])]
+                  (set! (array-ref io k) (Branch c2 t2 f2))))]
+            [(Phi d ps ty)
+              (when
+                (>= op 0)
+                (let
+                  [p2
+                    (compiler_ir_types.compiler-ir-phi-input-seq-relabel
+                      ps
+                      op
+                      np)]
+                  [ty2 (compiler_ast_types.clone-ast-type ty)]
+                  (set! (array-ref io k) (Phi d p2 ty2))))]
+            [_ unit]))
+        (Block lbl (compiler_ir_types.CompilerIrInstrSeq io ins.len)))]))
+
+(define (cb-bp-lbl [bl : i64]) : i64
+  (let
+    [t (compiler_ir_types.compiler-ir-label-text bl)]
+    (compiler_ir_types.compiler-ir-label (& (str_cat.str-cat t ".backphi")))))
+
+(define (cb-bp
+  [bs : be_state.CompilerBackendState]
+  [asgn : compiler_regalloc.CompilerRegAssignmentTable]
+  [st : (&mut st CompilerBackendPlacement)]
+  [seq : (& seq compiler_ir_types.CompilerIrBlockSeq)]
+  [bp : i64]
+  [pin : i64]) : i64
+  (let
+    [b (array-ref st.order bp)]
+    [h (array-ref st.inner b)]
+    [oth (cb-other-arm st b h)]
+    (when (or (< oth 0) (= oth h)) (return 0))
+    (let
+      [hp (array-ref st.pos h)]
+      [op (array-ref st.pos oth)]
+      [adj? (= op (+ bp 1))]
+      [t0 (array-ref st.succ-buf (array-ref st.succ-off b))]
+      [bl (cb-lbl seq b)]
+      [hlb (cb-lbl seq h)]
+      [sav (compiler_regalloc.compiler-reg-early-exit-saving-label-current)]
+      [pre (array-ref st.order (cond [(> hp 0) (- hp 1)] [else 0]))]
+      [sc (array-ref st.scratch hp)]
+      (when (or (<= hp 0) (< hp pin) (> hp bp) (= hlb sav)) (return 0))
+      (when (or (>= sc 0) (and (not adj?) (!= t0 h))) (return 0))
+      (when (and (<= op bp) (>= op hp)) (return 0))
+      (when
+        (and adj? (compiler-backend-placement-bare-jump-at? st op))
+        (return 0))
+      (when
+        (compiler-backend-placement-succ? st pre h)
+        (when (= (array-ref st.term-kind pre) 2) (return 0))
+        (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
+          [(Block _ bi)
+            (when
+              (!= (compiler-backend-placement-opcode-predict bi) 0)
+              (return 0))]))
+      (match (compiler_ir_types.compiler-ir-block-seq-borrow seq h)
+        [(Block _ hi)
+          (let
+            [r (be_calls.compiler-backend-leading-phi-copies-seq bs asgn hi bl)]
+            (match r
+              [(Ok c) (when (<= c.len 0) (return 0))]
+              [(Err _) (return 0)]))])
+      (set! (array-ref st.scratch hp) bl)
+      (set! (array-ref st.members bp) hlb)
+      1)))
+
+(define (cb-apply-backphis
+  [bs : be_state.CompilerBackendState]
+  [asgn : compiler_regalloc.CompilerRegAssignmentTable]
+  [st : (&mut st CompilerBackendPlacement)]
+  [seq : (& seq compiler_ir_types.CompilerIrBlockSeq)]
+  [pin : i64]
+  [sink? : bool]) : (__tl_dyn-array compiler_ir_types.CompilerIrBlock)
+  (let
+    [n st.count]
+    [sp : i64 0]
+    (when
+      (and sink? (= compiler-backend-placement-mode 1))
+      (for [i (iterator.range 0 n)]
+        (set! (array-ref st.scratch i) -1)
+        (set! (array-ref st.members i) -1))
+      (for [r (iterator.range 0 n)]
+        (let
+          [bp (- (- n 1) r)]
+          [b (array-ref st.order bp)]
+          (when
+            (and (= (array-ref st.term-kind b) 2) (>= (array-ref st.inner b) 0))
+            (+= sp (cb-bp bs asgn st seq bp pin))))))
+    (when
+      (and (= sp 0) (compiler-backend-placement-identity? st.order n))
+      (return (__tl_make-array compiler_ir_types.CompilerIrBlock 0)))
+    (let
+      [out (__tl_make-array compiler_ir_types.CompilerIrBlock (+ n sp))]
+      [w : i64 0]
+      (for [i (iterator.range 0 n)]
+        (let
+          [b (array-ref st.order i)]
+          [op (cond [(> sp 0) (array-ref st.scratch i)] [else -1])]
+          [ot (cond [(> sp 0) (array-ref st.members i)] [else -1])]
+          [blk (compiler_ir_types.compiler-ir-block-seq-ref seq b)]
+          (when
+            (or (>= op 0) (>= ot 0))
+            (let
+              [bl (cb-lbl seq b)]
+              [np (cond [(>= op 0) (cb-bp-lbl op)] [else -1])]
+              [nt (cond [(>= ot 0) (cb-bp-lbl bl)] [else -1])]
+              (when
+                (>= op 0)
+                (let
+                  [j (compiler_ir_types.compiler-ir-instr-seq1 (Jump bl))]
+                  (set! (array-ref out w) (Block np j))
+                  (+= w 1)))
+              (set! blk (cb-rw-blk blk op np ot nt))))
+          (set! (array-ref out w) blk)
+          (+= w 1)))
+      out)))
+
 (define (compiler-backend-placement-blocks
+  [bs : be_state.CompilerBackendState]
   [function-state : be_state.CompilerBackendFunctionState]
+  [asgn : compiler_regalloc.CompilerRegAssignmentTable]
   [blocks : compiler_ir_types.CompilerIrBlockList]
   [sink? : bool]
   [pinned : i64]
   [keep-tail? : bool]
   [cold-labels : (& (__tl_dyn-array i64))]) : compiler_ir_types.CompilerIrBlockList
   (let
-    [dense : compiler_ir_types.CompilerIrBlockList
-      (be_state.compiler-backend-global-shared-view blocks)]
+    [dense (be_state.compiler-backend-global-shared-view blocks)]
     (match dense
       [(Array seq)
         (match (compiler-backend-placement-plan-for-seq
@@ -22102,7 +22341,6 @@
           keep-tail?
           cold-labels)
           [(No)
-            ;; Frame-layout retries reuse this function's scratch owner.
             (be_state.compiler-backend-function-scratch-set-i64!
               function-state
               be_state.compiler-backend-scratch-i64-loop-block-count
@@ -22110,18 +22348,18 @@
             blocks]
           [(Some st)
             (let
-              [n : i64 st.count]
+              [n st.count]
+              [sp (cb-apply-backphis bs asgn (&mut st) (& seq) pinned sink?)]
+              [sn (array-length (& sp))]
               (compiler-backend-placement-retain-loop-blocks!
                 function-state
                 (& seq)
                 st.inner)
-              (if (compiler-backend-placement-identity? st.order n)
+              (if (= sn 0)
                 blocks
-                ;; Only a real permutation has to carry the gep displacement
-                ;; table, so its walk is paid here and not on every function.
                 (let
-                  [starts : (__tl_dyn-array i64) (__tl_make-array i64 (+ n 1))]
-                  [total : i64
+                  [starts (__tl_make-array i64 (+ n 1))]
+                  [total
                     (compiler-backend-placement-gep-starts! seq (&mut starts))]
                   (if (not
                     (compiler-backend-placement-gep-table-permutable?
@@ -22129,17 +22367,17 @@
                       total))
                     blocks
                     (begin
-                      (if (be_state.compiler-backend-function-state-bool?
-                        function-state
-                        be_state.compiler-backend-function-bool-gep-fold-ready)
+                      (when
+                        (be_state.compiler-backend-function-state-bool?
+                          function-state
+                          be_state.compiler-backend-function-bool-gep-fold-ready)
                         (compiler-backend-placement-permute-geps!
                           function-state
                           st.order
                           starts
                           n
-                          total)
-                        unit)
-                      (compiler-backend-placement-apply seq st.order n))))))])])))
+                          total))
+                      (Array (compiler_ir_types.CompilerIrBlockSeq sp sn)))))))])])))
 
 ;; ---------------------------------------------------------------------------
 ;; SW-1: general shrink-wrapping -- the prologue at the dominator of the frame's
@@ -25212,7 +25450,9 @@
               [cold-placement-labels : (__tl_dyn-array i64)
                 (compiler-backend-cold-block-labels (& colored-blocks))]
               (compiler-backend-placement-blocks
+                backend-state
                 function-state
+                assignments
                 colored-blocks
                 true
                 (compiler_regalloc.compiler-reg-early-exit-prefix-count-current)
@@ -25221,7 +25461,9 @@
                   backend-state)
                 (& cold-placement-labels)))
             (compiler-backend-placement-blocks
+              backend-state
               function-state
+              assignments
               colored-blocks
               (and
                 scalar-registers-enabled

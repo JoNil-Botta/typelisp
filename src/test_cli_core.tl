@@ -2572,7 +2572,8 @@
       (tltest-reach-mark-expr
         session
         body
-        (tltest-reach-mark-owner-eq-hash-hooks names))]
+        (tltest-reach-mark-clone-out-hooks
+          (tltest-reach-mark-owner-eq-hash-hooks names)))]
     [(DefMacro _ _ _ _ body) (tltest-reach-mark-expr session body names)]
     [(Unsafe inner-box)
       (let

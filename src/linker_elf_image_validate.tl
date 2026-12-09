@@ -707,7 +707,9 @@
   ;; R_X86_64_COPY size accepted.
   (symtab i64)
   (syment i64)
-  (copy-limit i64))
+  (copy-limit i64)
+  ;; R_X86_64_COPY is an executable-only relocation: false for Shared.
+  (copy-allowed bool))
 
 ;; R_X86_64_COPY writes its .dynsym symbol's st_size bytes. The symbol must
 ;; exist with a bounded nonzero size, and the copy must land in writable,
@@ -765,6 +767,8 @@
         [kind : i64 (bit-and (le.read-u64 image (+ row 8)) 4294967295)]
         [width : i64 (relocation-width kind)]
         (cond
+          [(and (= kind 5) (not scope.copy-allowed))
+            (fail! out (RelocTableMalformed) k kind)]
           [(= kind 5) (check-copy! image segs scope k row out)]
           [(< width 0) (fail! out (RelocTableMalformed) k kind)]
           [(= width 0) unit]
@@ -960,7 +964,10 @@
                   (array-ref values slot-symtab)
                   -1)
                 (array-ref values slot-syment)
-                limits.image)]
+                limits.image
+                (match policy.kind
+                  [(Shared) false]
+                  [_ true]))]
             (when
               (or
                 (bit? seen slot-rela)

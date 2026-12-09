@@ -466,7 +466,8 @@
         (bind.Policy
           output
           false
-          true
+          ;; Copy relocations are executable-only.
+          executable
           (if executable
             (bind.ExportReferenced)
             (bind.ExportAll))

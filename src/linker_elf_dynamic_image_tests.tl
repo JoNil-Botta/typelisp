@@ -786,3 +786,205 @@
             "relocation target not writable data"
             "COPY past the writable segment")))]
     [(Err why) (test.assert-owned-string-eq why "" "link copy PIE")]))
+;; Whether `report` names `reason`.
+(define (reports? [report : (& validate.Report)] [reason : (& str)]) : bool
+  (any? [k (iterator.range 0 report.count)]
+    (string.eq
+      (& (validate.reason-name (& (array-ref report.items k).reason)))
+      reason)))
+
+(define (dso-policy) : validate.Policy
+  (validate.Policy
+    (validate.Shared)
+    "/lib64/ld-linux-x86-64.so.2"
+    (__tl_make-array "libc.so.6")
+    (validate.ExactRunpath "$ORIGIN/lib")
+    true
+    true))
+
+;; R_X86_64_COPY is executable-only: the copy PIE's rows are rejected under
+;; the Shared policy, and the same bytes with the row made R_X86_64_NONE are
+;; not.
+(test
+  dynamic-image-copy-rejected-for-shared-objects
+  (match (link-copy-pie)
+    [(Ok i)
+      (let
+        [rela : image.ImageSection (section-of (& i) ".rela.dyn")]
+        [k : i64 (find-relocation (& i.relocations) image.r-copy)]
+        [none : (__tl_dyn-array u8)
+          (bytes-of (& i.bytes) 0 (array-length i.bytes))]
+        (test.assert-true (>= k 0) "COPY row")
+        (le.set-u64! (&mut none) (+ (+ rela.offset (* k 24)) 8) 0)
+        (test.assert-owned-string-eq
+          (first-reason (& i.bytes))
+          ""
+          "COPY accepted for a PIE")
+        (test.assert-true
+          (reports?
+            (& (validate.validate (& i.bytes) (& (dso-policy))))
+            "malformed relocation table")
+          "COPY rejected for a shared object")
+        (test.assert-false
+          (reports?
+            (& (validate.validate (& none) (& (dso-policy))))
+            "malformed relocation table")
+          "only the COPY row is rejected"))]
+    [(Err why) (test.assert-owned-string-eq why "" "link copy PIE")]))
+
+;; A PIE loading the hidden undefined weak `hook` and the local `_start`
+;; through the GOT, as clang emits for `if (hook) hook();` under -fPIC.
+(define (link-weak-got-pie) : image.ImageResult
+  (let
+    [g : graph.Graph (graph.new)]
+    [text : i64 (section! (&mut g) ".text" input.code 32)]
+    [start : i64 (symbol! (&mut g) "_start" text 0 2)]
+    [hook : i64 g.symbols.len]
+    [names : (__tl_dyn-array String) (__tl_make-array "puts" "stdout")]
+    [rows : (__tl_dyn-array bind.Provider) (providers)]
+    (match (graph.add-symbol!
+      (&mut g)
+      (graph.LinkSymbol
+        "hook"
+        graph.undefined
+        0
+        true
+        true
+        false
+        false
+        (bit-or 32 2)
+        2
+        0))
+      [(Ok) unit]
+      [(Err why) (test.assert-owned-string-eq why "" "add hook")])
+    (edge! (&mut g) text 4 hook r-rex-gotpcrelx -4)
+    (edge! (&mut g) text 12 start r-rex-gotpcrelx -4)
+    (graph.resolve-winners! (&mut g))
+    (image.link!
+      (&mut g)
+      (&
+        (bind.Policy
+          (bind.Pie)
+          false
+          true
+          (bind.ExportReferenced)
+          (__tl_make-array String 0)))
+      (slice-view rows 0 2)
+      (& (selection (& names)))
+      (& (pie-plan))
+      "_start")))
+
+;; The GOT slot an instruction's 32-bit displacement at `place` reaches.
+(define (got-slot
+  [i : (& image.DynamicImage)]
+  [text : (& image.ImageSection)]
+  [place : i64]) : i64
+  (+ (+ (+ text.address place) 4) (pc32-at (& i.bytes) (+ text.offset place))))
+
+(define (relocation-at
+  [rows : (& (__tl_dyn-array image.DynamicRelocation))]
+  [offset : i64]) : i64
+  (for [k (iterator.range 0 (array-length rows))]
+    (when (= (array-ref rows k).offset offset) (return k)))
+  -1)
+
+(test
+  dynamic-image-undefined-weak-got-slot-is-zero
+  (match (link-weak-got-pie)
+    [(Ok i)
+      (let
+        [text : image.ImageSection (section-of (& i) ".text")]
+        [got : image.ImageSection (section-of (& i) ".got")]
+        [hook-slot : i64 (got-slot (& i) (& text) 4)]
+        [start-slot : i64 (got-slot (& i) (& text) 12)]
+        (test.assert-true
+          (and
+            (>= hook-slot got.address)
+            (< hook-slot (+ got.address got.size)))
+          "hook keeps a GOT slot")
+        (test.assert-i64-eq
+          (le.read-u64 (& i.bytes) (+ got.offset (- hook-slot got.address)))
+          0
+          "an undefined weak slot holds 0")
+        (test.assert-i64-eq
+          (relocation-at (& i.relocations) hook-slot)
+          -1
+          "no relocation rebases the undefined weak slot")
+        (let
+          [k : i64 (relocation-at (& i.relocations) start-slot)]
+          (test.assert-true (>= k 0) "the local slot is relocated")
+          (test.assert-i64-eq
+            (array-ref i.relocations k).kind
+            image.r-relative
+            "the local slot takes RELATIVE")
+          (test.assert-i64-eq
+            (array-ref i.relocations k).addend
+            text.address
+            "RELATIVE addend is _start"))
+        (test.assert-owned-string-eq
+          (first-reason (& i.bytes))
+          ""
+          "validator accepts the image"))]
+    [(Err why) (test.assert-owned-string-eq why "" "link weak GOT PIE")]))
+
+;; Copies of `small` (8 bytes, st_value 8-aligned) and `vec` (32 bytes,
+;; st_value 256-aligned): each copy keeps its provider's alignment.
+(define (link-aligned-copy-pie) : image.ImageResult
+  (let
+    [g : graph.Graph (graph.new)]
+    [text : i64 (section! (&mut g) ".text" input.code 32)]
+    [_start : i64 (symbol! (&mut g) "_start" text 0 2)]
+    [small : i64 (symbol! (&mut g) "small" graph.undefined 0 0)]
+    [vec : i64 (symbol! (&mut g) "vec" graph.undefined 0 0)]
+    [names : (__tl_dyn-array String) (__tl_make-array "small" "vec")]
+    [rows : (__tl_dyn-array bind.Provider)
+      (__tl_make-array
+        (bind.Provider "small" 0 true bind.provider-object 8 false false 1 20 8)
+        (bind.Provider
+          "vec"
+          0
+          true
+          bind.provider-object
+          32
+          false
+          false
+          2
+          20
+          4352))]
+    (edge! (&mut g) text 4 small r-pc32 -4)
+    (edge! (&mut g) text 12 vec r-pc32 -4)
+    (graph.resolve-winners! (&mut g))
+    (image.link!
+      (&mut g)
+      (&
+        (bind.Policy
+          (bind.Pie)
+          false
+          true
+          (bind.ExportReferenced)
+          (__tl_make-array String 0)))
+      (slice-view rows 0 2)
+      (& (selection (& names)))
+      (& (pie-plan))
+      "_start")))
+
+(test
+  dynamic-image-copy-keeps-provider-alignment
+  (match (link-aligned-copy-pie)
+    [(Ok i)
+      (let
+        [text : image.ImageSection (section-of (& i) ".text")]
+        [bss : image.ImageSection (section-of (& i) ".bss")]
+        [small : i64 (+ (+ text.address 8) (pc32-at (& i.bytes) (+ text.offset 4)))]
+        [vec : i64 (+ (+ text.address 16) (pc32-at (& i.bytes) (+ text.offset 12)))]
+        (test.assert-i64-eq (bit-and small 7) 0 "small is 8-aligned")
+        (test.assert-i64-eq (bit-and vec 255) 0 "vec is 256-aligned")
+        (test.assert-true (>= bss.alignment 256) ".bss carries the alignment")
+        (test.assert-true
+          (or (>= small (+ vec 32)) (>= vec (+ small 8)))
+          "copies do not overlap")
+        (test.assert-owned-string-eq
+          (first-reason (& i.bytes))
+          ""
+          "validator accepts the image"))]
+    [(Err why) (test.assert-owned-string-eq why "" "link aligned copy PIE")]))

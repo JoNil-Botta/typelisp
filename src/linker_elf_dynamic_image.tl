@@ -212,6 +212,8 @@
   (got-symbols i64_vec.Vec)
   (plt-symbols i64_vec.Vec)
   (copy-size i64)
+  ;; The copy space's alignment: the largest copied symbol's.
+  (copy-align i64)
   (relative i64)
   (symbolic i64))
 
@@ -227,6 +229,28 @@
     (for [i (iterator.range 0 n)]
       (set! (array-ref out i) value))
     out))
+
+;; Whether a GOT slot for `target` takes an R_X86_64_RELATIVE: a local
+;; definition. A .dynsym symbol takes GLOB_DAT; an absolute symbol holds its
+;; value and an undefined one (a weak reference bound to zero) holds 0, both
+;; without a relocation.
+(define (got-relative?
+  [g : (& r graph.Graph)]
+  [p : (& r bind.Plan)]
+  [target : i64]) : bool
+  (and
+    (not (bind.dynsym? p target))
+    (>= (array-ref g.symbols.slots target).section 0)))
+
+;; A copied symbol's alignment, as GNU ld takes it: the lowest set bit of the
+;; provider's st_value, at least 8 and at most a page.
+(define (copy-alignment [value : i64]) : i64
+  (let
+    [low : i64 (bit-and value (- 0 value))]
+    (cond
+      [(or (<= low 0) (>= low page)) page]
+      [(< low 8) 8]
+      [else low])))
 
 ;; GOT and PLT slots, copy space and dynamic relocation counts from the
 ;; plan's edge forms. A GOT-form access keeps its slot even when the plan
@@ -248,6 +272,7 @@
         (i64_vec.new)
         (i64_vec.new)
         0
+        16
         0
         0)]
     (for [i (iterator.range 0 (array-length p.dynsym))]
@@ -270,13 +295,7 @@
                       (< (array-ref s.got target) 0)
                       (set! (array-ref s.got target) s.got-symbols.len)
                       (i64_vec.push-ref! (&mut s.got-symbols) target)
-                      (unless
-                        (or
-                          (bind.dynsym? p target)
-                          (=
-                            (array-ref g.symbols.slots target).section
-                            graph.absolute))
-                        (+= s.relative 1)))]
+                      (when (got-relative? g p target) (+= s.relative 1)))]
                   [(= form bind.form-plt)
                     (when
                       (< (array-ref s.plt target) 0)
@@ -292,14 +311,21 @@
         (when
           (bind.copied? p symbol)
           (let
-            [size : i64 (array-ref providers (bind.provider-of p symbol)).size]
-            [a : i64
-              (if (>= size 16)
-                16
-                8)]
+            [provider : (& r bind.Provider)
+              (& (array-ref providers (bind.provider-of p symbol)))]
+            [size : i64 provider.size]
+            [a : i64 (copy-alignment provider.value)]
+            (when (> a s.copy-align) (set! s.copy-align a))
             (set! s.copy-size (align s.copy-size a))
             (set! (array-ref s.copy symbol) s.copy-size)
-            (+= s.copy-size size)))))
+            ;; Each copy is bounded by the image limit, and the space saturates
+            ;; just past it, so placement fails closed without overflow.
+            (if (or (< size 0) (> size layout.max-image))
+              (set! s.copy-size (+ layout.max-image 1))
+              (+= s.copy-size size))
+            (when
+              (> s.copy-size layout.max-image)
+              (set! s.copy-size (+ layout.max-image 1)))))))
     ;; GLOB_DAT rows for dynamic GOT slots.
     (for [i (iterator.range 0 s.got-symbols.len)]
       (when
@@ -589,7 +615,8 @@
   [sizes : (& (Array i64 16))]
   [headers : i64]
   [relro : bool]
-  [copy-size : i64]) : LayoutResult
+  [copy-size : i64]
+  [copy-align : i64]) : LayoutResult
   (let
     [l : Layout
       (Layout
@@ -660,7 +687,7 @@
         (match (class! g (&mut l) bss input.bss end)
           [(Ok end) end]
           [(Err why) (return (Err why))]))
-      (set! l.copy-start (align cursor 16))
+      (set! l.copy-start (align cursor copy-align))
       (when
         (> copy-size 0)
         (set!
@@ -668,8 +695,8 @@
           (layout.Range
             (array-ref l.ranges bss).start
             (+ l.copy-start copy-size)
-            (if (< (array-ref l.ranges bss).alignment 16)
-              16
+            (if (< (array-ref l.ranges bss).alignment copy-align)
+              copy-align
               (array-ref l.ranges bss).alignment))))
       (when
         (> (array-ref l.ranges bss).end layout.max-image)
@@ -1393,7 +1420,8 @@
           (& sizes)
           (array-length plan.segments)
           plan.relro
-          s.copy-size)
+          s.copy-size
+          s.copy-align)
           [(Ok l) l]
           [(Err why) (return (fail why))])]
       [entry : i64
@@ -1659,8 +1687,8 @@
                     [(Ok) unit]
                     [(Err why) (return (Err why))])
                   (set! e (array-ref g.edges.slots e).next))))))
-        ;; GOT slots: GLOB_DAT for dynamic symbols, RELATIVE for local ones and
-        ;; the value itself for absolute ones.
+        ;; GOT slots: GLOB_DAT for dynamic symbols, RELATIVE for local ones,
+        ;; the value itself for absolute ones and 0 for undefined ones.
         (for [i (iterator.range 0 s.got-symbols.len)]
           (let
             [target : i64 (array-ref s.got-symbols.slots i)]
@@ -1675,13 +1703,12 @@
                     r-glob-dat
                     (array-ref dynsym-index (by-symbol s target))
                     0))]
-              [(= (array-ref g.symbols.slots target).section graph.absolute)
-                (le.set-u64! (&mut out) at value)]
-              [else
+              [(got-relative? g p target)
                 (le.set-u64! (&mut out) at value)
                 (reloc_vec.push-ref!
                   (&mut relocations)
-                  (DynamicRelocation at r-relative 0 value))])))
+                  (DynamicRelocation at r-relative 0 value))]
+              [else (le.set-u64! (&mut out) at value)])))
         ;; Copy relocations.
         (for [i (iterator.range 0 (array-length p.dynsym))]
           (let
@@ -1734,6 +1761,11 @@
                 0))))
         (for [i (iterator.range 0 symbolic.len)]
           (reloc_vec.push-ref! (&mut relocations) (array-ref symbolic.slots i)))
+        ;; The rows written fill exactly the .rela.dyn the slot plan sized.
+        (unless
+          (= (* relocations.len 24) (range-size l rela-dyn))
+          (return
+            (fail "dynamic relocations disagree with the planned .rela.dyn size")))
         (copy-bytes!
           (&mut out)
           (array-ref l.ranges rela-dyn).start

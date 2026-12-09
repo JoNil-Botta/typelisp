@@ -234,7 +234,7 @@
   (:cold) : i64
   (+
     (surface-identity-portable-macro-global-offset identity-count)
-    (* 3 (* identity-count identity-count))))
+    (* 2 (* identity-count identity-count))))
 
 (define (surface-identity-fresh-local-ordinal-count)
   (:cold) : i64
@@ -425,43 +425,46 @@
             id)
             [(No) -2]
             [(Some record)
-              (let
-                ;; A captured surface holds finished output. A reflected role leaves
-                ;; below as its plain spelling; Legacy, Context, and
-                ;; RuntimePrivateIntrinsic stay on the wire.
-                [role : i64
-                  (match record.role
-                    [(Legacy) 0]
-                    [(RuntimePrivateIntrinsic) 2]
-                    [_ 1])]
-                [module-ref : i64
-                  (surface-identity-indexed-local-ref
-                    record.definition-module-id
-                    source-count
-                    mapping)]
-                [source-ref : i64
-                  (surface-identity-indexed-local-ref
-                    record.source-name-id
-                    source-count
-                    mapping)]
-                (match record.role
-                  ;; The image has no reflected role: its plain spelling, as a
-                  ;; dependency's own source names it.
-                  [(or (Reflected) (ReflectedDeclaration))
-                    (if (< source-ref 0)
-                      -2
-                      source-ref)]
-                  [_
-                    (if (or (< module-ref 0) (< source-ref 0))
-                      -2
-                      (+
-                        (surface-identity-portable-macro-global-offset
-                          identity-count)
-                        (+
-                          (*
-                            (+ (* role identity-count) module-ref)
-                            identity-count)
-                          source-ref)))]))])]
+              (match record.role
+                ;; RuntimePrivateIntrinsic is strictly in-memory authority and
+                ;; can never be serialized onto the portable wire.
+                [(RuntimePrivateIntrinsic) -2]
+                [_
+                  (let
+                    ;; A captured surface holds finished output. A reflected role leaves
+                    ;; below as its plain spelling; only Legacy and Context stay on the wire.
+                    [role : i64
+                      (match record.role
+                        [(Legacy) 0]
+                        [_ 1])]
+                    [module-ref : i64
+                      (surface-identity-indexed-local-ref
+                        record.definition-module-id
+                        source-count
+                        mapping)]
+                    [source-ref : i64
+                      (surface-identity-indexed-local-ref
+                        record.source-name-id
+                        source-count
+                        mapping)]
+                    (match record.role
+                      ;; The image has no reflected role: its plain spelling, as a
+                      ;; dependency's own source names it.
+                      [(or (Reflected) (ReflectedDeclaration))
+                        (if (< source-ref 0)
+                          -2
+                          source-ref)]
+                      [_
+                        (if (or (< module-ref 0) (< source-ref 0))
+                          -2
+                          (+
+                            (surface-identity-portable-macro-global-offset
+                              identity-count)
+                            (+
+                              (*
+                                (+ (* role identity-count) module-ref)
+                                identity-count)
+                              source-ref)))]))])])]
         [(match (cis.intern-structural-session-macro-local-record-for-raw
             session
             id)
@@ -621,11 +624,10 @@
           [module-ref : i64 (% owner image-stride)]
           [role-code : i64 (/ owner image-stride)]
           [role : cis.InternMacroGlobalRole
-            (cond
-              [(= role-code 0) Legacy]
-              [(= role-code 2) RuntimePrivateIntrinsic]
-              [else Context])]
-          (if (or (> role-code 2) (>= source-ref image-stride))
+            (if (= role-code 0)
+              Legacy
+              Context)]
+          (if (or (> role-code 1) (>= source-ref image-stride))
             -1
             (cis.intern-macro-global-identity-raw
               (cis.intern-structural-session-macro-global-identity

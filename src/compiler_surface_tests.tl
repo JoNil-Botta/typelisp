@@ -1907,6 +1907,114 @@
             (& (__tl_make-array i64 0)))
           -1)))))
 
+(cfg
+  compiler-surface-selftest
+  (define (surface-identity-runtime-private-wire-tests-ok?) : bool
+    (let
+      [_reset : unit (ci.intern-reset!)]
+      [alpha : i64 (ci.intern "alpha")]
+      [module-id : i64 (ci.intern "module")]
+      [base-id : i64 (ci.intern "base")]
+      [source-count : i64 3]
+      [identity-count : i64 3]
+      [intern-state : ci.InternCompatState
+        (ci.intern-compat-state-capture-active)]
+      [session : cis.InternStructuralSessionHandle
+        (cis.intern-structural-session-handle-from-source-names
+          (ci.intern-source-name-session-handle-from-state intern-state))]
+      [runtime-private-id : i64
+        (cis.intern-macro-global-identity-raw
+          (cis.intern-structural-session-macro-global-identity
+            session
+            cis.InternMacroGlobalRole.RuntimePrivateIntrinsic
+            module-id
+            alpha))]
+      [fresh-local-id : i64
+        (cis.intern-fresh-local-identity-raw
+          (cis.intern-structural-session-fresh-local-identity session 7 alpha))]
+      [macro-local-id : i64
+        (surface-identity-test-macro-local-id
+          session
+          module-id
+          base-id
+          1536
+          alpha)]
+      [portable-runtime-private : i64
+        (surface_identity.surface-identity-portable-id
+          session
+          runtime-private-id
+          source-count
+          identity-count)]
+      [portable-fresh-local : i64
+        (surface_identity.surface-identity-portable-id
+          session
+          fresh-local-id
+          source-count
+          identity-count)]
+      [portable-macro-local : i64
+        (surface_identity.surface-identity-portable-id
+          session
+          macro-local-id
+          source-count
+          identity-count)]
+      [expected-schema2-fresh-local-offset : i64
+        (+
+          (surface_identity.surface-identity-portable-macro-global-offset
+            identity-count)
+          (* 2 (* identity-count identity-count)))]
+      [expected-schema2-macro-local-offset : i64
+        (+
+          expected-schema2-fresh-local-offset
+          (*
+            (surface_identity.surface-identity-fresh-local-ordinal-count)
+            identity-count))]
+      [remap : (__tl_dyn-array i64) (__tl_make-array i64 3)]
+      (set! (array-ref remap 0) alpha)
+      (set! (array-ref remap 1) module-id)
+      (set! (array-ref remap 2) base-id)
+      (and
+        (= alpha 0)
+        (= module-id 1)
+        (= base-id 2)
+        (= portable-runtime-private -2)
+        (=
+          (surface_identity.surface-identity-portable-fresh-local-offset
+            identity-count)
+          expected-schema2-fresh-local-offset)
+        (=
+          portable-fresh-local
+          (+ expected-schema2-fresh-local-offset (+ (* 7 identity-count) alpha)))
+        (=
+          portable-macro-local
+          (+
+            expected-schema2-macro-local-offset
+            (+
+              (*
+                (+
+                  (* (+ (* 1536 identity-count) module-id) identity-count)
+                  base-id)
+                identity-count)
+              alpha)))
+        (=
+          (surface_identity.surface-identity-resolve-portable-id
+            session
+            expected-schema2-fresh-local-offset
+            (& remap))
+          (cis.intern-fresh-local-identity-raw
+            (cis.intern-structural-session-fresh-local-identity session 0 alpha)))
+        (=
+          (surface_identity.surface-identity-resolve-portable-id
+            session
+            portable-fresh-local
+            (& remap))
+          fresh-local-id)
+        (=
+          (surface_identity.surface-identity-resolve-portable-id
+            session
+            portable-macro-local
+            (& remap))
+          macro-local-id)))))
+
 ;; Truncated-input diagnostics of the surface readers. Each case checks the
 ;; whole byte_reader cursor after the read (failure flag, code, offset and
 ;; message, cursor offset and work), the value the reader returns, and that a
@@ -2147,6 +2255,7 @@
       (surface-ast-tests-ok?)
       (surface-reader-truncation-tests-ok?)
       (surface-identity-resolve-boundary-ok?)
+      (surface-identity-runtime-private-wire-tests-ok?)
       (surface-ast-test-metadata-row-ok? 1 true)
       (surface-ast-test-metadata-row-ok? 2 false)
       (surface-ast-test-metadata-row-ok? 3 false))

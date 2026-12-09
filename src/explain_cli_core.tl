@@ -24,10 +24,9 @@ Description:
     E0100 is the internal fallback that parse-ast-canonical-diagnostic
     assigns when a parse error arrives without a kind. Every lexer, reader
     and parser error states its family where it is raised (E0101-E0107), so
-    `typelisp check`, `build` and `run` do not report E0100. One path still
-    reaches it today: the language server's form validation
-    (lsp-analyze-validation-error) publishes a rejected document with this
-    code when the full check reports nothing of its own.
+    `typelisp check`, `build`, `run` and the language server do not report
+    E0100: the language server codes a document its form validation rejects
+    through the same canonical parse diagnostic.
 
 Minimal failing example:
     (define (main) : i64

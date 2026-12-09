@@ -13,6 +13,26 @@ validator must accept under the policy named in the test.
 - typelisp-static.in: `typelisp build --no-prebuilt-stdlib` of
   `(define (main) : i64 42)` through TypeLisp's own static ELF linker.
 
+pie.c:
+
+```c
+#include <stdio.h>
+int counter = 3;
+int main(int argc, char **argv) { counter += argc; printf("%s %d\n", argv[0], counter); return 0; }
+```
+
+static.c:
+
+```c
+volatile long data_value = 7;
+volatile long bss_value;
+void _start(void) {
+    bss_value = data_value + 1;
+    __asm__ volatile("mov $60, %%eax\n xor %%edi, %%edi\n syscall" ::: "rax", "rdi", "memory");
+    for (;;) {}
+}
+```
+
 The shared-object case reuses tests/fixtures/elf-dso/gcc-both.in.
 
 Producers: gcc (GCC) 16.2.1 20260810, GNU ld (GNU Binutils) 2.47, glibc
@@ -22,5 +42,3 @@ Producers: gcc (GCC) 16.2.1 20260810, GNU ld (GNU Binutils) 2.47, glibc
 e898b7ba30f44e4a1d310382cdb9543507c146c709a07f222009512ca0c568a6  gcc-pie-now.in
 90dba3ec614468f4505e2268af6115136f3b63bf974cfeafefeca2ebcab9e70b  gcc-static.in
 dcdd44c4ec53228312fc1d354b1741a2f4bcb8db1e140c349d5e263b9eb7a3ec  typelisp-static.in
-0777b19dd944209f6fa891a12a108cbff35211b28f44234e68a8a91eebf7e289  pie.c
-43decaf046cced3355d188aab8f35771dede42f593fbbd293acd26e46662c297  static.c

@@ -9,8 +9,8 @@
 ;# issue the same OS calls directly, selecting per-target behavior with
 ;# `(cfg windows …)`.
 ;#
-;# Linux uses raw syscalls (memfd-captured stdout/stderr, a pipe2 stdin feed, an
-;# `execve` failure-marker pipe, vfork/execve, and wait4 exit-status decoding) and
+;# Linux uses raw syscalls (memfd-captured stdout/stderr, a pipe2 stdin feed or,
+;# for plain asynchronous `start`, a rewound memfd stdin, an `execve` failure-marker pipe, vfork/execve, and wait4 exit-status decoding) and
 ;# supports the asynchronous `start`/`wait` pair. Windows uses kernel32
 ;# CreateProcessA with temp files for capture and a pipe for supplied stdin.
 ;# Synchronous and asynchronous Windows calls share the checked lifecycle.
@@ -2597,6 +2597,37 @@
               [else (set! off (+ off written))])))
         result))))
 
+;: Copy `data-addr`/`len` into a close-on-exec memfd and rewind it, so an
+;: asynchronous start never blocks on a child that does not read its input.
+;: Return the descriptor, or a negative errno after closing any partial one.
+(unsafe
+  ;; lint-allow: unused-variable -- Linux-only runtime parameter
+  (define (linux-stdin-memfd [data-addr : i64] [len : i64]) : i64
+    (cfg
+      windows
+      -38
+      (unsafe
+        (let
+          [name : (__tl_dyn-array u8) (io.c-string "typelisp-process-stdin")]
+          [fd : i64
+            (stdlib.process_runtime.linux-raw-memfd
+              (stdlib.process_runtime.array-u8-addr (& name))
+              1)]
+          (if (< fd 0)
+            fd
+            (let
+              [written : i64
+                (stdlib.process_runtime.linux-write-all fd data-addr len)]
+              [rewound : i64
+                (if (< written 0)
+                  written
+                  (stdlib.process_runtime.linux-raw-capture-seek fd 0 0))]
+              (if (< rewound 0)
+                (let
+                  [_closed : i64 (stdlib.process_runtime.linux-close-if fd)]
+                  rewound)
+                fd))))))))
+
 ;: Feed `data-addr`/`len` to the child stdin pipe with SIGPIPE blocked in the
 ;: calling thread's mask only; the process-wide disposition is never changed.
 ;: A broken pipe is tolerated: the SIGPIPE it raised is consumed unless SIGPIPE
@@ -2721,15 +2752,18 @@
                 failure))))))))
 
 ;: Assemble argv/envp/cwd/marker C strings and open the capture descriptors
-;: (memfd stdout/stderr, an optional stdin pipe, and the exec-failure pipe)
-;: before spawning. `failed` records a pre-spawn OS error. The caller must have
+;: (memfd stdout/stderr, optional stdin, and the exec-failure pipe) before
+;: spawning. `stdin-file` stores supplied stdin in a rewound memfd instead of a
+;: pipe that the parent feeds after spawning. `failed` records a pre-spawn OS error. The caller must have
 ;: established the validated-command boundary.
 (unsafe
   (define (linux-prepare
     ;; lint-allow: unused-variable -- Linux-only runtime parameter
     [command : ProcessRuntimeCommand]
     ;; lint-allow: unused-variable -- Linux-only memfd flags
-    [capture-flags : i64]) : ProcessLinuxSpawn
+    [capture-flags : i64]
+    ;; lint-allow: unused-variable -- Linux-only stdin storage selector
+    [stdin-file : bool]) : ProcessLinuxSpawn
     (cfg
       windows
       (ProcessLinuxSpawn 0 0 0 0 0 false 0 0 -1 -1 -1 -1 -1 -1 true -38)
@@ -2775,20 +2809,33 @@
           [failure-result : i64 0]
           [pbuf : (__tl_dyn-array i32) (__tl_make-array i32 2)]
           [ebuf : (__tl_dyn-array i32) (__tl_make-array i32 2)]
-          (if has-stdin
-            (let
-              [result : i64
-                (unsafe
-                  (stdlib.process_runtime.linux-raw-pipe
-                    (stdlib.process_runtime.array-i32-addr (& pbuf))))]
-              (if (< result 0)
-                (begin
-                  (set! failed true)
-                  (set! failure-result result))
-                (begin
-                  (set! stdin-r (cast (array-ref pbuf 0) : i64))
-                  (set! stdin-w (cast (array-ref pbuf 1) : i64)))))
-            unit)
+          (cond
+            [(and has-stdin stdin-file)
+              (let
+                [fd : i64
+                  (unsafe
+                    (stdlib.process_runtime.linux-stdin-memfd
+                      stdin-data
+                      stdin-len))]
+                (if (< fd 0)
+                  (begin
+                    (set! failed true)
+                    (set! failure-result fd))
+                  (set! stdin-r fd)))]
+            [has-stdin
+              (let
+                [result : i64
+                  (unsafe
+                    (stdlib.process_runtime.linux-raw-pipe
+                      (stdlib.process_runtime.array-i32-addr (& pbuf))))]
+                (if (< result 0)
+                  (begin
+                    (set! failed true)
+                    (set! failure-result result))
+                  (begin
+                    (set! stdin-r (cast (array-ref pbuf 0) : i64))
+                    (set! stdin-w (cast (array-ref pbuf 1) : i64)))))]
+            [else unit])
           (if (not failed)
             (let
               [stdout-name : (__tl_dyn-array u8)
@@ -3244,14 +3291,17 @@
               spawn.marker-addr
               process-linux-child-stage-close-exec-read)
             unit)
-          (if (>= spawn.stdin-w 0)
+          ;; A memfd stdin has no write end; a pipe stdin closes its writer.
+          (if (>= spawn.stdin-r 0)
             (begin
-              (if (<
-                (unsafe
-                  (linux-child-close
-                    process-linux-child-syscall-close-stdin-write
-                    spawn.stdin-w))
-                0)
+              (if (and
+                (>= spawn.stdin-w 0)
+                (<
+                  (unsafe
+                    (linux-child-close
+                      process-linux-child-syscall-close-stdin-write
+                      spawn.stdin-w))
+                  0))
                 (stdlib.process_runtime.linux-child-fail
                   spawn.exec-w
                   spawn.marker-addr
@@ -4093,7 +4143,7 @@
               stdout-text
               stderr-text)))))))
 
-;: Parent path for the asynchronous start runtime: feed stdin, detect immediate
+;: Parent path for the asynchronous start runtime: release the stdin memfd, detect immediate
 ;: `execve` failure, otherwise return a child owning the capture descriptors.
 (unsafe
   (define (linux-start-parent
@@ -4116,15 +4166,12 @@
             (linux-record-close
               failure
               (stdlib.process_runtime.linux-close-if spawn.exec-w)))
+          ;; The child owns its own copy of the prepared stdin memfd.
           (set!
             failure
-            (stdlib.process_runtime.linux-feed-stdin
-              spawn.has-stdin
-              spawn.stdin-r
-              spawn.stdin-w
-              spawn.stdin-data
-              spawn.stdin-len
-              failure))
+            (linux-record-close
+              failure
+              (stdlib.process_runtime.linux-close-if spawn.stdin-r)))
           (set!
             exec-outcome
             (stdlib.process_runtime.linux-read-exec-status spawn.exec-r))
@@ -4178,7 +4225,7 @@
           [mask-shared-writes : bool command.mask-shared-writes]
           [spawn : ProcessLinuxSpawn
             (unsafe
-              (stdlib.process_runtime.linux-prepare command 0))]
+              (stdlib.process_runtime.linux-prepare command 0 false))]
           (if spawn.failed
             (linux-failure-output
               (stdlib.process_runtime.linux-cleanup-spawn
@@ -4357,7 +4404,7 @@
         (let
           [spawn : ProcessLinuxSpawn
             (unsafe
-              (stdlib.process_runtime.linux-prepare command 0))]
+              (stdlib.process_runtime.linux-prepare command 0 true))]
           (if spawn.failed
             (linux-failure-child
               (stdlib.process_runtime.linux-cleanup-spawn
@@ -5011,7 +5058,7 @@
       [section : i64]) : ResultProcessRuntimeChild
       (unsafe
         (let
-          [spawn : ProcessLinuxSpawn (linux-prepare command 1)]
+          [spawn : ProcessLinuxSpawn (linux-prepare command 1 false)]
           [sockets : (Array i32 2) (make-array i32 2)]
           [address : i64 (cast (ptr->int (__tl_array-data sockets)) : i64)]
           [opened : i64

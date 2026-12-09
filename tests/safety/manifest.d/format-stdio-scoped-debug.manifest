@@ -1,0 +1,1 @@
+format_stdio_scoped_debug_reject|check-fail|tests/safety/format_stdio_scoped_debug_reject.tl|tests/safety/format_stdio_scoped_debug_reject.tl:12:9|cannot store region-tagged value into assignment

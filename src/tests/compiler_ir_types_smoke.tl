@@ -581,24 +581,16 @@
         (compiler-ir-smoke-value-code value)))
     (set! (array-ref seen 0) (+ count 1))))
 
+(define (compiler-ir-smoke-many-values) : (__tl_dyn-array
+    compiler_ir_types.CompilerIrValue)
+  (__tl_make-array
+    (compiler_ir_types.CompilerIrValue.Var 3)
+    (compiler_ir_types.CompilerIrValue.I64 9)
+    (compiler_ir_types.CompilerIrValue.Var 4)
+    (compiler_ir_types.CompilerIrValue.Bool true)))
+
 (define (compiler-ir-smoke-call-arg-map-visit-ok?) : bool
   (let
-    [many-values : (__tl_dyn-array compiler_ir_types.CompilerIrValue)
-      (__tl_make-array compiler_ir_types.CompilerIrValue 4)]
-    [_many-init : unit
-      (begin
-        (set!
-          (array-ref many-values 0)
-          (compiler_ir_types.CompilerIrValue.Var 3))
-        (set!
-          (array-ref many-values 1)
-          (compiler_ir_types.CompilerIrValue.I64 9))
-        (set!
-          (array-ref many-values 2)
-          (compiler_ir_types.CompilerIrValue.Var 4))
-        (set!
-          (array-ref many-values 3)
-          (compiler_ir_types.CompilerIrValue.Bool true)))]
     [nil-mapped : compiler_ir_types.CompilerIrCallArgs
       (compiler_ir_types.compiler-ir-call-args-map
         (compiler_ir_types.CompilerIrCallArgs.Nil)
@@ -615,16 +607,20 @@
         compiler-ir-smoke-map-value
         10)]
     [many : compiler_ir_types.CompilerIrCallArgs
-      (Array (compiler_ir_types.compiler-ir-global-shared-view many-values))]
+      (Array (compiler-ir-smoke-many-values))]
     [many-mapped : compiler_ir_types.CompilerIrCallArgs
       (compiler_ir_types.compiler-ir-call-args-map
-        (compiler_ir_types.compiler-ir-global-shared-view many)
+        (compiler_ir_types.CompilerIrCallArgs.Array
+          (compiler-ir-smoke-many-values))
         compiler-ir-smoke-map-value
         10)]
-    [sret : compiler_ir_types.CompilerIrCallArgs (Sret many-values 2)]
+    [sret : compiler_ir_types.CompilerIrCallArgs
+      (Sret (compiler-ir-smoke-many-values) 2)]
     [sret-mapped : compiler_ir_types.CompilerIrCallArgs
       (compiler_ir_types.compiler-ir-call-args-map
-        (compiler_ir_types.compiler-ir-global-shared-view sret)
+        (compiler_ir_types.CompilerIrCallArgs.Sret
+          (compiler-ir-smoke-many-values)
+          2)
         compiler-ir-smoke-map-value
         10)]
     [seen : (__tl_dyn-array i64) (__tl_make-array i64 12)]
@@ -712,7 +708,7 @@
       (compiler_ir_types.CompilerIrValueSeq slots 2)]
     [mapped : compiler_ir_types.CompilerIrValueSeq
       (compiler_ir_types.compiler-ir-value-seq-map
-        (compiler_ir_types.compiler-ir-global-shared-view values)
+        (compiler_ir_types.clone-compiler-ir-value-seq (& values))
         compiler-ir-smoke-map-value
         10)]
     [seen : (__tl_dyn-array i64) (__tl_make-array i64 3)]
@@ -760,7 +756,7 @@
       (compiler_ir_types.CompilerIrSpmdCallArgSeq slots 4)]
     [mapped : compiler_ir_types.CompilerIrSpmdCallArgSeq
       (compiler_ir_types.compiler-ir-spmd-call-args-map
-        (compiler_ir_types.compiler-ir-global-shared-view args)
+        (compiler_ir_types.clone-compiler-ir-spmd-call-arg-seq (& args))
         compiler-ir-smoke-spmd-map-value
         10)]
     [seen : (__tl_dyn-array i64) (__tl_make-array i64 5)]
@@ -842,7 +838,7 @@
             (and (= stored-args.len 2) (= (array-length stored-args.slots) 2)))]
         [_ false])
       (compiler-ir-effect-is?
-        (compiler_ir_types.compiler-ir-global-shared-view instr)
+        (compiler_ir_types.clone-compiler-ir-instr (& instr))
         Unknown)
       (= (compiler_ir_types.compiler-ir-instr-call-arg-count (& instr)) 2)
       (string.eq
@@ -852,7 +848,7 @@
           (&
             (compiler_ir_types.compiler-ir-clone-instr
               (ast.ast-node-pool-reader-context-current)
-              (compiler_ir_types.compiler-ir-global-shared-view instr))))
+              (compiler_ir_types.clone-compiler-ir-instr (& instr)))))
         (compiler_ir_types.compiler-ir-instr-render
           (cis.InternStructuralSessionHandle 0)
           (ast.ast-node-pool-reader-type-segment-bases)
@@ -897,7 +893,7 @@
     [cloned : compiler_ir_types.CompilerIrInstr
       (compiler_ir_types.compiler-ir-clone-instr
         (ast.ast-node-pool-reader-context-current)
-        (compiler_ir_types.compiler-ir-global-shared-view call))]
+        (compiler_ir_types.clone-compiler-ir-instr (& call)))]
     (and
       (match call
         [(SpmdCall payload-box)
@@ -1085,7 +1081,7 @@
         (compiler_ir_types.compiler-ir-instr-render session bases (& store))
         "  store_owned %3 -> %4 : String")
       (compiler-ir-effect-is?
-        (compiler_ir_types.compiler-ir-global-shared-view store)
+        (compiler_ir_types.clone-compiler-ir-instr (& store))
         MemoryWrite)
       (string.eq
         (compiler_ir_types.compiler-ir-instr-render
@@ -1135,13 +1131,13 @@
         (- 0 1))
       (=
         (compiler_ir_types.compiler-ir-instr-seq-loop-dst-or
-          (compiler_ir_types.compiler-ir-global-shared-view seq)
+          (compiler_ir_types.clone-compiler-ir-instr-seq (& seq))
           0
           (- 0 1))
         7)
       (=
         (compiler_ir_types.compiler-ir-instr-seq-loop-dst-or
-          (compiler_ir_types.compiler-ir-global-shared-view seq)
+          (compiler_ir_types.clone-compiler-ir-instr-seq (& seq))
           1
           (- 0 1))
         (- 0 1))
@@ -1932,7 +1928,10 @@
     [external-name : i64 (ci.intern "representation_external")]
     [group-id : i64
       (ast.ast-node-pool-context-type-push
-        (ast.ast-node-pool-context-shared-view (& pools))
+        (ast.AstNodePoolContext
+          pools.expr-pool
+          pools.type-pool
+          pools.owner-arena)
         (ast.clone-ast-type (& group-ty)))]
     [region-ty : ast.AstType (Region 77 group-id)]
     [words-gp-sse : compiler_ir_types.CompilerIrValueSeq
@@ -2200,7 +2199,7 @@
   [abi : compiler_ir_types.CompilerIrSpmdPrivateAbi]
   [fragment : String]) : bool
   (pabi-contains?
-    (compiler_ir_types.compiler-ir-spmd-private-abi-shape-error abi)
+    (compiler_ir_types.compiler-ir-spmd-private-abi-shape-error (& abi))
     fragment))
 
 ;; The helper's actual parameters for the base fixture; `variant` 1 drops the
@@ -2419,7 +2418,7 @@
       [(not
           (string.eq
             (compiler_ir_types.compiler-ir-spmd-private-abi-shape-error
-              (pabi-base))
+              (& (pabi-base)))
             ""))
         1]
       [(not
@@ -2860,9 +2859,7 @@
             pools
             (SpmdCall (box (pabi-base-payload 0 0))))
             [(SpmdCall payload-box)
-              (match (compiler_ir_types.compiler-ir-box-field-shared-view
-                payload-box
-                origin)
+              (match (deref payload-box).origin
                 [(Private private-box)
                   (compiler_ir_types.compiler-ir-spmd-private-abi-eq?
                     bases
@@ -2940,7 +2937,7 @@
   [delta : i64]) : String
   (let
     [instr : compiler_ir_types.CompilerIrInstr
-      (owned_view.compiler-owned-reference-shared-view instr)]
+      (compiler_ir_types.clone-compiler-ir-instr instr)]
     [empty : String ""]
     (compiler_ir_types.compiler-ir-instr-fold-uses
       instr
@@ -2965,7 +2962,7 @@
     [zero : i64 0]
     (set! compiler-ir-smoke-operand-visits 0)
     (compiler_ir_types.compiler-ir-instr-visit-uses
-      (compiler_ir_types.compiler-ir-global-shared-view instr)
+      (compiler_ir_types.clone-compiler-ir-instr (& instr))
       compiler-ir-smoke-count-use)
     (=
       compiler-ir-smoke-operand-visits
@@ -3035,12 +3032,12 @@
         [_ false])]
     [mapped : compiler_ir_types.CompilerIrInstr
       (compiler_ir_types.compiler-ir-instr-map-uses
-        (compiler_ir_types.compiler-ir-global-shared-view instr)
+        (compiler_ir_types.clone-compiler-ir-instr (& instr))
         compiler-ir-smoke-shift-use
         100)]
     [renamed : compiler_ir_types.CompilerIrInstr
       (compiler_ir_types.compiler-ir-instr-map
-        (compiler_ir_types.compiler-ir-global-shared-view instr)
+        (compiler_ir_types.clone-compiler-ir-instr (& instr))
         _
         compiler-ir-smoke-shift-def
         _
@@ -3049,12 +3046,12 @@
       [(not
           (string.eq
             (compiler-ir-smoke-operand-summary
-              (compiler_ir_types.compiler-ir-global-shared-view instr))
+              (compiler_ir_types.clone-compiler-ir-instr (& instr)))
             expected))
         1]
       [(not
           (compiler-ir-smoke-visits-match-fold?
-            (compiler_ir_types.compiler-ir-global-shared-view instr)))
+            (compiler_ir_types.clone-compiler-ir-instr (& instr))))
         2]
       [(not
           (string.eq
@@ -3085,7 +3082,7 @@
               (&
                 (compiler_ir_types.compiler-ir-clone-instr
                   (ast.ast-node-pool-reader-context-current)
-                  (compiler_ir_types.compiler-ir-global-shared-view instr)))
+                  (compiler_ir_types.clone-compiler-ir-instr (& instr))))
               instr)))
         8]
       ;; Destinations and successor labels are identities, even when uses agree.
@@ -3813,7 +3810,7 @@
     [cloned : compiler_ir_types.CompilerIrInstr
       (compiler_ir_types.compiler-ir-clone-instr
         pools
-        (compiler_ir_types.compiler-ir-global-shared-view instr))]
+        (compiler_ir_types.clone-compiler-ir-instr (& instr)))]
     (and
       (string.eq
         (compiler_ir_types.compiler-ir-instr-render
@@ -3849,10 +3846,10 @@
     [instr : compiler_ir_types.CompilerIrInstr (TailMask 9 (Var 1) (Var 2) 8)]
     (and
       (compiler-ir-renders-as?
-        (compiler_ir_types.compiler-ir-global-shared-view instr)
+        (compiler_ir_types.clone-compiler-ir-instr (& instr))
         "  %9 = tail_mask %1, %2 lanes 8")
       (compiler-ir-effect-is?
-        (compiler_ir_types.compiler-ir-global-shared-view instr)
+        (compiler_ir_types.clone-compiler-ir-instr (& instr))
         Pure)
       (match instr
         [(TailMask dst index len lanes)
@@ -4125,7 +4122,7 @@
 
 (define (compiler-ir-instr-seq-test-rewrite
   [instr : compiler_ir_types.CompilerIrInstr]) : compiler_ir_types.CompilerIrInstr
-  (match (compiler_ir_types.compiler-ir-global-shared-view instr)
+  (match (compiler_ir_types.clone-compiler-ir-instr (& instr))
     [(Mov dst value ty) (Mov (+ dst 10) value ty)]
     [(Alloc dst ty) (Alloc dst ty)]
     [(Return value) (Return value)]
@@ -4437,7 +4434,7 @@
           (Var 0)
           0
           (Nil)
-          (compiler_ir_types.compiler-ir-global-shared-view slots)))
+          (compiler_ir_types.clone-compiler-ir-c-abi-return-slot-seq (& slots))))
         [(CallCAbiStoreResult payload-box) (deref payload-box).slots]
         [_
           (compiler_ir_types.CompilerIrCAbiReturnSlotSeq
@@ -4484,13 +4481,16 @@
     [cloned : compiler_ir_types.CompilerIrValueSeq
       (match (compiler_ir_types.compiler-ir-clone-instr
         (ast.ast-node-pool-reader-context-current)
-        (Pack 40 (compiler_ir_types.compiler-ir-global-shared-view words) (I64)))
+        (Pack
+          40
+          (compiler_ir_types.clone-compiler-ir-value-seq (& words))
+          (I64)))
         [(Pack _ cloned-words _) cloned-words]
         [_ (compiler_ir_types.compiler-ir-value-seq-empty)])]
     [instr : compiler_ir_types.CompilerIrInstr
       (Pack
         40
-        (compiler_ir_types.compiler-ir-global-shared-view words)
+        (compiler_ir_types.clone-compiler-ir-value-seq (& words))
         (Struct (ci.intern "Triple")))]
     (and
       (= snapshot.len 2)
@@ -4616,13 +4616,16 @@
     [cloned : compiler_ir_types.CompilerIrPhiInputSeq
       (match (compiler_ir_types.compiler-ir-clone-instr
         (ast.ast-node-pool-reader-context-current)
-        (Phi 1 (compiler_ir_types.compiler-ir-global-shared-view inputs) (I64)))
+        (Phi
+          1
+          (compiler_ir_types.clone-compiler-ir-phi-input-seq (& inputs))
+          (I64)))
         [(Phi _ cloned-inputs _) cloned-inputs]
         [_ (compiler_ir_types.compiler-ir-phi-input-seq-empty)])]
     [tail : compiler_ir_types.CompilerIrPhiInputSeq
       (let
         [phi-inputs-at-9678-7 : compiler_ir_types.CompilerIrPhiInputSeq
-          (compiler_ir_types.compiler-ir-global-shared-view inputs)]
+          (compiler_ir_types.clone-compiler-ir-phi-input-seq (& inputs))]
         (if (<= phi-inputs-at-9678-7.len 0)
           (compiler_ir_types.compiler-ir-phi-input-seq-empty)
           (let
@@ -4678,7 +4681,7 @@
           (Switch
             (I64 0)
             0
-            (compiler_ir_types.compiler-ir-global-shared-view cases)
+            (compiler_ir_types.clone-compiler-ir-switch-case-seq (& cases))
             (compiler_ir_types.compiler-ir-label "default")))
           [(Switch _ _ cloned-cases _) cloned-cases]
           [_ (compiler-ir-switch-case-seq-empty)])]
@@ -4703,7 +4706,7 @@
       (compiler_ir_types.compiler-ir-blocks
         (compiler_ir_types.compiler-ir-block
           (compiler_ir_types.compiler-ir-label "entry")
-          (compiler_ir_types.compiler-ir-global-shared-view seq)))]
+          (compiler_ir_types.clone-compiler-ir-instr-seq (& seq))))]
     [compact-blocks (& block-list)]
     (and
       (= (compiler_ir_types.compiler-ir-instr-seq-count seq) 3)

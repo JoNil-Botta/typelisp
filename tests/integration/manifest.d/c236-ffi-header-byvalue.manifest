@@ -1,0 +1,4 @@
+# Native integration case: by-value C exports rendered by `typelisp header` (#10949).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+ffi_header_byvalue|all|-|tests/integration/ffi_header_byvalue.tl|42|-|-|benchmarks/ffi_header_byvalue/baseline.c benchmarks/ffi_header_byvalue/ffi_header_byvalue.h|-

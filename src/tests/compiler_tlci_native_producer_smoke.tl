@@ -125,13 +125,36 @@
     (ast.ast-source-span line col line (+ col 1))))
 
 ;; Push one operand node the way the parser would hand it over: spanned.
+;; A fresh owned copy of the operands, so one array can seed several sessions.
+(define (producer-test-operands-copy
+  [operands : (& (__tl_dyn-array compiler_ctfe.CompilerCtfeValue))]) : (__tl_dyn-array
+    compiler_ctfe.CompilerCtfeValue)
+  (let
+    [count : i64 (array-length operands)]
+    [copy : (__tl_dyn-array compiler_ctfe.CompilerCtfeValue)
+      (__tl_make-array compiler_ctfe.CompilerCtfeValue count)]
+    (for [index (iterator.range 0 count)]
+      (set!
+        (array-ref copy index)
+        (compiler_ctfe.ctfe-value-owned-copy (& (array-ref operands index)))))
+    copy))
+
+(define (producer-test-strings-copy [items : (& (__tl_dyn-array String))]) : (__tl_dyn-array
+    String)
+  (let
+    [count : i64 (array-length items)]
+    [copy : (__tl_dyn-array String) (__tl_make-array String count)]
+    (for [index (iterator.range 0 count)]
+      (set! (array-ref copy index) (string.copy (& (array-ref items index)))))
+    copy))
+
 (define (producer-test-push-spanned
   [pools : (& pools ast.AstNodePoolContext)]
   [expr : ast.AstExpr]) : i64
   (producer-test-spanned-node
     pools
     (ast.ast-node-pool-context-expr-push
-      (owned_view.compiler-owned-reference-shared-view pools)
+      (ast.AstNodePoolContext pools.expr-pool pools.type-pool pools.owner-arena)
       expr)
     900
     7))
@@ -1761,7 +1784,7 @@
       (compiler_ctfe.CompilerCtfeValue.Expr operand (Expr)))
     (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-open!
       pools
-      (owned_view.compiler-owned-shared-view operands)
+      (producer-test-operands-copy (& operands))
       1
       64
       producer-test-cookie
@@ -2116,8 +2139,7 @@
       (__tl_make-array compiler_ctfe.CompilerCtfeValue 1)]
     (set!
       (array-ref operands 0)
-      (compiler_ctfe.CompilerCtfeValue.Type
-        (owned_view.compiler-owned-shared-view lambda-ty)))
+      (compiler_ctfe.CompilerCtfeValue.Type (ast.clone-ast-type (& lambda-ty))))
     (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-open!
       pools
       operands
@@ -3400,7 +3422,7 @@
     (set!
       (array-ref operands 0)
       (compiler_ctfe.CompilerCtfeValue.ExprList
-        (owned_view.compiler-owned-shared-view items)))
+        (ast.clone-ast-expr-list (& items))))
     (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-open!
       pools
       operands
@@ -4616,7 +4638,7 @@
                 "producer-test"
                 (cfg windows true false)
                 (tlci.tlci-empty-bytes)
-                (owned_view.compiler-owned-shared-view name-array)
+                (producer-test-strings-copy (& name-array))
                 (& captures))
                 [(Err message)
                   (io.print-error (str_cat.str-cat "producer error: " message))

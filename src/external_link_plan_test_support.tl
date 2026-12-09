@@ -236,13 +236,14 @@
     (set! (array-ref files (+ at 3)) (CFile "crtn" "crt" "crtn.o" (n.EndInput)))
     files))
 
-;: One sealed profile for exactly `output`; `seals` names each file's identity.
-;: The non-PIE dynamic profile also names its tools (GCC and the real
-;: `ld.bfd`) and default search roots, as an imported profile does.
+;: One sealed profile for exactly `output`; `seals` names each file's identity
+;: and `tools` its tool rows. The non-PIE dynamic profile also declares default
+;: search roots, as an imported profile does.
 (define (c-profile
   [musl : bool]
   [output : n.NativeOutputKind]
-  [seals : (& s Seals)]) : n.NativeToolchainProfile
+  [seals : (& s Seals)]
+  [tools : (__tl_dyn-array n.ProfileTool)]) : n.NativeToolchainProfile
   (let
     [profile : n.NativeToolchainProfile
       (profiles.freestanding-profile (n.LinuxX86_64))]
@@ -303,25 +304,9 @@
         (n.LogicalRoot "gcc" (n.UnspecifiedContent))
         (n.LogicalRoot "loader" (n.UnspecifiedContent))
         (n.LogicalRoot "tools" (n.UnspecifiedContent))))
+    (set! profile.tools tools)
     (match output
       [(n.DynamicExecutable)
-        (set!
-          profile.tools
-          (__tl_make-array
-            (n.ProfileTool
-              "gcc"
-              (n.DriverRole)
-              "tools"
-              "gcc"
-              (cast 4 : u64)
-              (identity 4))
-            (n.ProfileTool
-              "ld"
-              (n.LinkerRole)
-              "tools"
-              "ld.bfd"
-              (cast 1 : u64)
-              (identity 1))))
         (set!
           profile.search-roots
           (__tl_make-array
@@ -403,10 +388,11 @@
   [musl : bool]
   [output : n.NativeOutputKind]
   [seals : (& s Seals)]
+  [tools : (__tl_dyn-array n.ProfileTool)]
   [wrapper : bool]) : n.NativeLinkSemanticInput
   (let
     [profile : n.NativeToolchainProfile
-      (c-profile musl (clone.deep output) seals)]
+      (c-profile musl (clone.deep output) seals tools)]
     [limits : core.NativeLinkLimits (core.default-limits)]
     [events : builder.NativeEventBuilder (builder.event-builder 64)]
     [static : bool
@@ -526,6 +512,27 @@
 (define (fake-c-bindings) : (__tl_dyn-array n.NativeRootBinding)
   (c-bindings "/private/work" "/sysroot/lib" "/sysroot/gcc" "/lib64"))
 
+(define (no-profile-tools) : (__tl_dyn-array n.ProfileTool)
+  (__tl_make-array n.ProfileTool 0))
+
+;: GCC and the real `ld.bfd` beneath the `tools` root.
+(define (fake-profile-tools) : (__tl_dyn-array n.ProfileTool)
+  (__tl_make-array
+    (n.ProfileTool
+      "gcc"
+      (n.DriverRole)
+      "tools"
+      "gcc"
+      (cast 4 : u64)
+      (identity 4))
+    (n.ProfileTool
+      "ld"
+      (n.LinkerRole)
+      "tools"
+      "ld.bfd"
+      (cast 1 : u64)
+      (identity 1))))
+
 (define (c-request
   [musl : bool]
   [output : n.NativeOutputKind]
@@ -533,7 +540,14 @@
   [helpers : (__tl_dyn-array plan.ExternalToolBinding)]
   [wrapper : bool]) : plan.ExternalLinkRequest
   (request
-    (c-input musl output (& (fake-seals (n.ExactContent (identity 5)))) wrapper)
+    (c-input
+      musl
+      (clone.deep output)
+      (& (fake-seals (n.ExactContent (identity 5))))
+      (match output
+        [(n.DynamicExecutable) (fake-profile-tools)]
+        [_ (no-profile-tools)])
+      wrapper)
     (fake-c-bindings)
     tool
     helpers

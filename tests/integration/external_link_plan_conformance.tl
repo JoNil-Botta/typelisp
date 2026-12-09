@@ -15,6 +15,7 @@
 (import external_link_plan_test_support as support)
 (import toolchain_profile_revalidate as rv)
 (import stdlib.byte_buf)
+(import stdlib.clone)
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.iterator)
@@ -283,7 +284,7 @@
 ;: Seal every C profile file the fixture uses by its observed bytes.
 (define (host-seals [crt : (& c str)] [gcc : (& g str)]) : support.Seals
   (let
-    [names : (Array String 10)
+    [names : (Array String 11)
       (array
         "crt1.o"
         "rcrt1.o"
@@ -292,11 +293,12 @@
         "crtn.o"
         "crtbeginT.o"
         "crtbeginS.o"
+        "crtbegin.o"
         "crtend.o"
         "crtendS.o"
         "")]
-    [rows : (__tl_dyn-array support.Seal) (__tl_make-array support.Seal 9)]
-    (for [i (iterator.range 0 9)]
+    [rows : (__tl_dyn-array support.Seal) (__tl_make-array support.Seal 10)]
+    (for [i (iterator.range 0 10)]
       (let
         [name : (& names str) (& (array-ref names i))]
         [root : String
@@ -317,6 +319,49 @@
         (set! (array-ref rows i) (support.Seal root (string.copy name) content))))
     (support.Seals rows (n.UnspecifiedContent))))
 
+;; The non-PIE dynamic profile names its linker as a tool row: the real file
+;; beneath the `tools` root (/usr/bin), with the size and digest it was
+;; sealed with.
+(define (linker-row [tool : (& t plan.ExternalToolBinding)]) : (__tl_dyn-array
+    n.ProfileTool)
+  (let
+    [relative : String
+      (string.substring
+        (& tool.host-path)
+        9
+        (- (string.string-length (& tool.host-path)) 9))]
+    [size : i64
+      (match (io.try-read-file (& tool.host-path))
+        [(OkIoBytes bytes) (byte_buf.len (& bytes))]
+        [_ -1])]
+    (match (& tool.content)
+      [(n.ExactContent identity)
+        (__tl_make-array
+          (n.ProfileTool
+            "ld"
+            (n.LinkerRole)
+            "tools"
+            relative
+            (cast size : u64)
+            (clone.deep identity)))]
+      [_ (support.no-profile-tools)])))
+
+;; The real file /usr/bin/ld resolves to, sealed; None outside /usr/bin.
+(define (real-ld) : (Tuple bool plan.ExternalToolBinding)
+  (match (process.output
+    (process.command
+      "/usr/bin/readlink"
+      (process.args-cons "-f" (process.args-single "/usr/bin/ld"))))
+    [(OkProcessOutput output)
+      (let
+        [text : String (string.copy (& (process.output-stdout (& output))))]
+        [path : String
+          (string.substring (& text) 0 (- (string.string-length (& text)) 1))]
+        (if (string.is-string-prefix-at (& path) "/usr/bin/" 0)
+          (tuple true (sealed (plan.GnuLd) (array path "")))
+          (tuple false (sealed (plan.GnuLd) (array "/usr/bin/ld" "")))))]
+    [_ (tuple false (sealed (plan.GnuLd) (array "/usr/bin/ld" "")))]))
+
 (define (c-link
   [musl : bool]
   [dir : (& d str)]
@@ -333,7 +378,14 @@
         (support.one-tool (plan.copy-tool helper))
         (support.no-tools))]
     [input : n.NativeLinkSemanticInput
-      (support.c-input musl output (& seals) true)]
+      (support.c-input
+        musl
+        (clone.deep output)
+        (& seals)
+        (match output
+          [(n.DynamicExecutable) (linker-row tool)]
+          [_ (support.no-profile-tools)])
+        true)]
     ;; The C entry is `main` in cmain.o.
     (for [i (iterator.range 0 (array-length (& input.manifest.events)))]
       (match (& (array-ref input.manifest.events i).payload)
@@ -484,6 +536,28 @@
           "pie-cc"))
       "glibc PIE executable (cc)")
     (expect-42 dir "pie-cc" "glibc PIE executable (cc)")
+    ;; Non-PIE dynamic: the linker is bound through its profile tool row and
+    ;; revalidated beneath /usr/bin before the spawn.
+    (let
+      [ld : (Tuple bool plan.ExternalToolBinding) (real-ld)]
+      (if (tuple-ref ld 0)
+        (begin
+          (run-ok
+            (&
+              (c-link
+                false
+                dir
+                (& crt)
+                (& gcc)
+                (n.DynamicExecutable)
+                (& (tuple-ref ld 1))
+                (& (tuple-ref ld 1))
+                "dyn-ld"))
+            "glibc non-PIE dynamic executable (ld)")
+          (expect-42 dir "dyn-ld" "glibc non-PIE dynamic executable (ld)"))
+        (io.eprintln
+          "{}"
+          "note: /usr/bin/ld resolves outside /usr/bin; dyn-nonpie skipped")))
     (run-ok
       (&
         (c-link
@@ -711,7 +785,7 @@
 ;: Every file the cases write, then the directory itself.
 (define (cleanup! [dir : (& d str)]) : unit
   (let
-    [names : (Array String 27)
+    [names : (Array String 28)
       (array
         "start.s"
         "main.s"
@@ -735,6 +809,7 @@
         "static-pie-ld"
         "pie-ld"
         "pie-cc"
+        "dyn-ld"
         "libping.so"
         "static-clang"
         "pie-lld"

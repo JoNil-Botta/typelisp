@@ -27,6 +27,8 @@ c254_9262_temp_borrow_unjoined_reject|check-fail|tests/safety/c254_9262_temp_bor
 c254_9262_with_noop_drop_unjoined_reject|check-fail|tests/safety/c254_9262_with_noop_drop_unjoined_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
 c254_9262_call_operand_early_exit_reject|check-fail|tests/safety/c254_9262_call_operand_early_exit_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
 c254_9262_shadowed_atomic_owner_reject|check-fail|tests/safety/c254_9262_shadowed_atomic_owner_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_non_atomic_shadow_drop_reject|check-fail|tests/safety/c254_9262_non_atomic_shadow_drop_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_shadowed_atomic_owner_rewind_reject|check-fail|tests/safety/c254_9262_shadowed_atomic_owner_rewind_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
 c254_9262_joined_twin_ok|run-exit|tests/safety/c254_9262_joined_twin_ok.tl|42|-
 c254_9262_helper_join_ok|run-exit|tests/safety/c254_9262_helper_join_ok.tl|42|-
 c254_9262_joined_set_reinit_ok|run-exit|tests/safety/c254_9262_joined_set_reinit_ok.tl|42|-

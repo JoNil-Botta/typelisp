@@ -45,7 +45,11 @@
     ;: Every value-local tail is a declared String field.  The bool records
     ;: whether that String is a borrowed view eligible for adjacent merging;
     ;: the surrounding anchor keeps the view's source lifetime live.
+    ;: Sealed (#10986): its String tail and owned prefix are views into the
+    ;: borrowed source, so outside this module the list is reachable only
+    ;: through the TextBufBorrowed API; `to-owned` is the copy boundary.
     (defenum TextBufBorrowedChunkList
+      (:opaque)
       (:lifetimes text)
       (TextBufBorrowedChunkNil (& text str))
       (TextBufBorrowedChunkInline (& text str) String bool)
@@ -538,6 +542,14 @@
           (TextBufBorrowed
             (stdlib.text_buf_borrowed.clone-text-buf-borrowed-chunks chunks)
             total-len)]))
+    ;: Copy every chunk into an independent TextBuf that does not borrow the
+    ;: source; the explicit ownership boundary for the sealed chunk list.
+    (define (to-owned [buf : (TextBufBorrowed text)]) : text_buf.TextBuf
+      (match buf
+        [(TextBufBorrowed chunks len)
+          (text_buf.TextBuf
+            (stdlib.text_buf_borrowed.chunks-to-owned chunks)
+            len)]))
     (define (render [buf : (TextBufBorrowed text)]) : String
       (match buf
         [(TextBufBorrowed chunks total-len)
@@ -665,12 +677,7 @@
     (let
       [mixed-source : String "abc"]
       [owned-rendered : String
-        (match (test-mixed-joined (& mixed-source))
-          [(TextBufBorrowed joined-chunks joined-len)
-            (let
-              [owned : text_buf.TextBuf
-                (text_buf.TextBuf (chunks-to-owned joined-chunks) joined-len)]
-              (text_buf.render owned))])]
+        (text_buf.render (to-owned (test-mixed-joined (& mixed-source))))]
       [joined-rendered : String (render (test-mixed-joined (& mixed-source)))]
       (test.assert-true
         (string.eq joined-rendered "abc-!")

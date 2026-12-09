@@ -44,6 +44,7 @@ format fmt
 header header
 inspect inspect
 lint lint
+package_tree tree
 repl repl
 run run
 scaffold new

@@ -17691,6 +17691,21 @@
               (match op
                 [(own.OwnershipOperation.Invalidate ended) ended.index]
                 [_ -1])]
+            [moved : i64
+              (match op
+                [(own.OwnershipOperation.Invalidate ended) ended.index]
+                [(own.OwnershipOperation.Move source _) source.index]
+                [(own.OwnershipOperation.Consume consumed) consumed.index]
+                [_ -1])]
+            ;; When a move targets a part of `place` (for example a field `x.a`
+            ;; of a struct `x`), reinitializing that part kills that move even
+            ;; though it does not write all of `place`.
+            [tracked : i64
+              (if (and
+                (>= moved 0)
+                (own.ownership-descendant? body moved place))
+                moved
+                place)]
             (when
               (and
                 (if invalidations?
@@ -17698,7 +17713,7 @@
                   (normalize-moves-place? body op place))
                 (normalize-move-reaches?
                   body
-                  place
+                  tracked
                   move-block
                   move-index
                   block
@@ -17706,12 +17721,6 @@
               (let
                 ;; A use of a part of a moved or ended value names that
                 ;; value (Rust: "use of moved value: `h`" for `h.fd`).
-                [moved : i64
-                  (match op
-                    [(own.OwnershipOperation.Invalidate ended) ended.index]
-                    [(own.OwnershipOperation.Move source _) source.index]
-                    [(own.OwnershipOperation.Consume consumed) consumed.index]
-                    [_ -1])]
                 [named : i64
                   (if (and
                     (>= moved 0)

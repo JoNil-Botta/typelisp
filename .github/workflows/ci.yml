@@ -167,11 +167,14 @@ jobs:
           }
           # musl, lld, LLVM binutils and Clang for the real-tool external link
           # plan runs (tests/integration/manifest.d/external-link-plan.manifest).
-          if ! apt_get -y --no-install-recommends install musl-tools lld llvm clang; then
+          # Versioned packages only: unversioned llvm-* names on PATH switch
+          # other gates (the ELF object oracle's llvm-readobj) to LLVM 18.
+          if ! apt_get -y --no-install-recommends install musl-tools lld-18 llvm-18 clang-18; then
             apt_get -o APT::Update::Error-Mode=any update
-            apt_get -y --no-install-recommends install musl-tools lld llvm clang
+            apt_get -y --no-install-recommends install musl-tools lld-18 llvm-18 clang-18
           fi
-          command -v musl-gcc ld.lld llvm-ar llvm-mc clang
+          command -v musl-gcc
+          for tool in ld.lld llvm-ar llvm-mc clang; do test -x "/usr/lib/llvm-18/bin/$tool"; done
 
       - name: Add Linux swap headroom
         if: runner.os == 'Linux'

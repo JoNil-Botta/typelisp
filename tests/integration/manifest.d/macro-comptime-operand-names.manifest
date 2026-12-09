@@ -1,0 +1,4 @@
+# module-value-expr names the macro's defining module and a computed expr-var keeps its use-site meaning (#11197); expr-type leaves its operand's position to the expansion (#10965).
+macro_module_value_expr_defining_module|all|0,1,2|tests/integration/macro_module_value_expr_defining_module/main.tl|42|-|-|mac.tl stdlib/comptime.tl|-
+macro_expr_var_use_site|all|0,1,2|tests/integration/macro_expr_var_use_site/main.tl|42|-|-|lib.tl stdlib/comptime.tl|-
+macro_expr_type_operand_position|all|0,1,2|tests/integration/macro_expr_type_operand_position.tl|42|-|-|stdlib/comptime.tl|-

@@ -26,6 +26,14 @@ fi
 "$inspect" --check-scan-order
 "$inspect" > "$work/repeated.tsv"
 cmp "$work/derived.tsv" "$work/repeated.tsv"
+# A dynamic site is covered by recognized sites or by nothing (`-`).
+awk -F '\t' -v OFS='\t' 'NR == 2 { $2 = "prelude /unsafe" } { print }' \
+    "$tool/dynamic-sites.tsv" > "$work/dynamic-sites.tsv"
+if "$inspect" --dynamic-sites "$work/dynamic-sites.tsv" > "$work/dynamic.log" 2>&1; then
+    echo "accepted an unknown dynamic covering site" >&2
+    exit 1
+fi
+grep -F "unknown covering site prelude /unsafe for " "$work/dynamic.log" >/dev/null || { cat "$work/dynamic.log" >&2; exit 1; }
 "$COMPILER" build "$tool/check.tl" --stdlib-root stdlib -o "$check" >&2
 
 # CI uses a depth-two checkout of the synthetic PR merge, or of a pushed
@@ -109,15 +117,16 @@ sample_sites=builtin/fixed
 sample_class=public
 sample_call=-
 sample_fallback=-
-sample_availability=unassessed
-sample_source=unassessed
+sample_safety=safe
+sample_availability=parse
+sample_source=unavailable
 sample_issue=-
 sample_decision=-
 fixture() {
     printf '%s\t%s\t%s\t%s\n' "$sample" "$sample_sites" "$sample_call" "$sample_fallback" > "$work/sample.tsv"
     head -n 1 "$work/policy-lf.tsv" > "$work/review.tsv"
-    printf '%s\t%s\t%s\t%s\t%s\tunassessed\t%s\tSPEC.md#6.1\t-\t-\t-\t%s\t%s\tbuiltin\t%s\tsrc/compiler_builtin_ids.tl\n' \
-        "$sample" "$sample_sites" "$sample_call" "$sample_fallback" "$sample_class" "$sample_source" "$sample_issue" "$sample_decision" "$sample_availability" >> "$work/review.tsv"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\tSPEC.md#6.1\t-\t-\t-\t%s\t%s\tbuiltin\t%s\tsrc/compiler_builtin_ids.tl\n' \
+        "$sample" "$sample_sites" "$sample_call" "$sample_fallback" "$sample_class" "$sample_safety" "$sample_source" "$sample_issue" "$sample_decision" "$sample_availability" >> "$work/review.tsv"
 }
 expect_rejection() {
     if "$check" "$work/sample.tsv" "$work/review.tsv" "$work/previous.tsv" > "$work/rejection.log" 2>&1; then
@@ -202,4 +211,63 @@ sample_fallback=-
 sample_call=unsafe-call
 fixture
 expect_rejection 'compiler requires unsafe'
+# Exposure, assessment and transitional-owner ratchets against the base row.
+sample=surface:fixture
+sample_sites=builtin/fixed
+sample_call=-
+sample_availability=parse
+sample_source=unavailable
+fixture
+cp "$work/review.tsv" "$work/previous.tsv"
+for exposed in reachable conditional; do
+    sample_source=$exposed
+    fixture
+    expect_rejection 'ordinary source exposure grows for a compiler-private identity at builtin/fixed'
+done
+sample_source=unassessed
+fixture
+cp "$work/review.tsv" "$work/previous.tsv"
+sample_source=conditional
+fixture
+expect_rejection 'ordinary source exposure grows for a compiler-private identity at builtin/fixed'
+sample_source=unavailable
+fixture
+cp "$work/review.tsv" "$work/previous.tsv"
+sample_class=stdlib
+sample_source=reachable
+fixture
+expect_rejection 'compiler-private identity reclassified'
+sample_class=compiler-private
+# A newly inventoried exposure needs an owner issue other than #7069.
+head -n 1 "$work/policy-lf.tsv" > "$work/previous.tsv"
+sample_source=conditional
+for owner in - '#7069'; do
+    sample_issue=$owner
+    fixture
+    expect_rejection 'ordinary source exposure grows for a compiler-private identity at builtin/fixed'
+done
+sample_issue='#11186'
+fixture
+"$check" "$work/sample.tsv" "$work/review.tsv" "$work/previous.tsv"
+sample_issue=-
+sample_source=unavailable
+fixture
+cp "$work/review.tsv" "$work/previous.tsv"
+sample_source=unavailable
+sample_safety=unassessed
+fixture
+expect_rejection 'assess safety, ordinary source and availability'
+head -n 1 "$work/policy-lf.tsv" > "$work/previous.tsv"
+expect_rejection 'assess safety, ordinary source and availability'
+sample_safety=safe
+sample_class=transitional
+sample_issue='#11189'
+fixture
+cp "$work/review.tsv" "$work/previous.tsv"
+"$check" "$work/sample.tsv" "$work/review.tsv" "$work/previous.tsv"
+for inventory in '#7069' '#07069'; do
+    sample_issue=$inventory
+    fixture
+    expect_rejection 'transition needs its own removal issue'
+done
 echo "public-language-surface: deterministic registry, policy and admission checks passed"

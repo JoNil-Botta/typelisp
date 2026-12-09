@@ -4,6 +4,7 @@
 (import linker_pe_verify as verify)
 (import linker_pe_layout as layout)
 (import linker_pe_imports as imp)
+(import linker_pe_base_reloc as reloc)
 (import linker_pe_resolve as resolve)
 (import linker_pe_codeview as cv)
 (import linker_pe_codeview_types as cvt)
@@ -41,7 +42,8 @@
           s
           verified.entry
           (& verified.tls)
-          verified.thunk)
+          verified.thunk
+          (& verified.relocations))
           [(Err _) true]
           [(Ok) false])]
       (le.set-u32! out field old)
@@ -306,7 +308,7 @@
           (linker.DebugDirectory.CodeView
             (try (rsds.reserve! (&mut g) (io.arg 4))))
           linker.DebugDirectory.NoDirectory)]
-      [image (try (linker.image! (&mut g) (& state) true))]
+      [image (try (linker.image! (&mut g) (& state) true (reloc.Fixed)))]
       (unless
         make-pdb
         (match (& image.selection)

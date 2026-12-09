@@ -10,6 +10,9 @@
 (import linker_elf_image_validate as validate)
 (import linker_elf_static_input as input)
 (import linker_static_graph as graph)
+(import linker_gc_core as gc)
+(import linker_elf_static_layout as layout)
+(import linker_elf_dynamic_image_got as relaxation)
 (import stdlib.byte_le as le)
 (import stdlib.vector)
 (import (vector.vector select.NeededProvider core) as needed_vec)
@@ -1024,3 +1027,849 @@
             (& why)
             "dynamic image: .sframe: SFrame is not written into a dynamic image")
           why)])))
+
+;; GOT/PLT lowering and relaxation (#8294) and .rela.dyn order (#8295).
+(define r-gotpcrel : i64
+  9)
+(define r-gotoff64 : i64
+  25)
+(define r-gotpc32 : i64
+  26)
+(define r-gotpcrelx : i64
+  41)
+
+;; `link-access` targets: a default .data definition `x` (preemptible in a
+;; DSO), a hidden one, libc's `stdout`, a hidden undefined weak `x`, an
+;; absolute `x` and a definition in a discarded section.
+(define to-local : i64
+  0)
+(define to-hidden : i64
+  1)
+(define to-import : i64
+  2)
+(define to-weak : i64
+  3)
+(define to-absolute : i64
+  4)
+(define to-discarded : i64
+  5)
+(define absolute-value : i64
+  305419896)
+
+(define (visible!
+  [g : (&mut graph.Graph)]
+  [name : (& str)]
+  [section : i64]
+  [value : i64]
+  [weak : bool]
+  [visibility : i64]) : i64
+  (let
+    [index : i64 g.symbols.len]
+    (match (graph.add-symbol!
+      g
+      (graph.LinkSymbol
+        (string.copy name)
+        section
+        value
+        true
+        weak
+        false
+        false
+        (bit-or
+          (if weak
+            32
+            16)
+          1)
+        visibility
+        8))
+      [(Ok) unit]
+      [(Err why) (test.assert-owned-string-eq why "" "add symbol")])
+    index))
+
+;; A 32-byte .text that starts with `code` and `_start`, its field at
+;; `field` relocated by `kind` and `addend` against `target`.
+(define (link-access
+  [code : (& (__tl_dyn-array i64))]
+  [field : i64]
+  [kind : i64]
+  [addend : i64]
+  [target : i64]
+  [dso : bool]) : image.ImageResult
+  (link-accesses code field kind addend target dso -1))
+
+;; `link-access` with a second edge of kind `second` (none when -1) at text
+;; offset 16, addend 0, against the same target.
+(define (link-accesses
+  [code : (& (__tl_dyn-array i64))]
+  [field : i64]
+  [kind : i64]
+  [addend : i64]
+  [target : i64]
+  [dso : bool]
+  [second : i64]) : image.ImageResult
+  (let
+    [g : graph.Graph (graph.new)]
+    [bytes : (__tl_dyn-array u8) (__tl_make-array u8 32)]
+    [text : i64 g.sections.len]
+    (for [k (iterator.range 0 (array-length code))]
+      (set! (array-ref bytes k) (cast (array-ref code k) : u8)))
+    (graph.add-section!
+      (&mut g)
+      (graph.LinkSection ".text" input.code 16 32 bytes -1 -1 0))
+    (let
+      [data : i64 (section! (&mut g) ".data" input.data 16)]
+      [dropped : i64 (section! (&mut g) ".data.dropped" input.data 16)]
+      [_start : i64 (symbol! (&mut g) "_start" text 0 2)]
+      [x : i64
+        (cond
+          [(= target to-import) (symbol! (&mut g) "stdout" graph.undefined 0 0)]
+          [(= target to-weak) (visible! (&mut g) "x" graph.undefined 0 true 2)]
+          [(= target to-absolute)
+            (visible! (&mut g) "x" graph.absolute absolute-value false 0)]
+          [(= target to-discarded) (visible! (&mut g) "x" dropped 8 false 0)]
+          [(= target to-hidden) (visible! (&mut g) "x" data 8 false 2)]
+          [else (visible! (&mut g) "x" data 8 false 0)])]
+      [names : (__tl_dyn-array String) (__tl_make-array "puts" "stdout")]
+      [rows : (__tl_dyn-array bind.Provider) (providers)]
+      (edge! (&mut g) text field x kind addend)
+      (when (>= second 0) (edge! (&mut g) text 16 x second 0))
+      (when
+        (= target to-discarded)
+        (graph.discard! (&mut g) dropped (gc.ComdatLoser)))
+      (graph.resolve-winners! (&mut g))
+      (image.link!
+        (&mut g)
+        (&
+          (bind.Policy
+            (if dso
+              (bind.Dso)
+              (bind.Pie))
+            false
+            true
+            (if dso
+              (bind.ExportAll)
+              (bind.ExportReferenced))
+            (__tl_make-array String 0)))
+        (slice-view rows 0 2)
+        (& (selection (& names)))
+        (&
+          (if dso
+            (dso-plan)
+            (pie-plan)))
+        (if dso
+          ""
+          "_start")))))
+
+;; The address a 32-bit PC-relative field at text offset `at` with `addend`
+;; reaches: S from S + A - P.
+(define (reach [i : (& image.DynamicImage)] [at : i64] [addend : i64]) : i64
+  (let
+    [text : image.ImageSection (section-of i ".text")]
+    (- (+ (+ text.address at) (pc32-at (& i.bytes) (+ text.offset at))) addend)))
+
+(define (text-bytes-are?
+  [i : (& image.DynamicImage)]
+  [want : (& (__tl_dyn-array i64))]
+  [limit : i64]) : bool
+  (let
+    [text : image.ImageSection (section-of i ".text")]
+    (all? [k (iterator.range 0 limit)]
+      (or
+        (< (array-ref want k) 0)
+        (=
+          (cast (array-ref i.bytes (+ text.offset k)) : i64)
+          (array-ref want k))))))
+
+;; `x`'s address in .data.
+(define (x-address [i : (& image.DynamicImage)]) : i64
+  (+ (section-of i ".data").address 8))
+
+;; A relaxed access: rewritten to `want`, its field at `at` reaches `x`
+;; directly, and the image has no GOT.
+(define (assert-relaxed
+  [result : image.ImageResult]
+  [want : (& (__tl_dyn-array i64))]
+  [at : i64]
+  [label : String]) : unit
+  (match result
+    [(Ok i)
+      (test.assert-true
+        (text-bytes-are? (& i) want (array-length want))
+        (string.copy (& label)))
+      (test.assert-i64-eq
+        (reach (& i) at -4)
+        (x-address (& i))
+        (string.copy (& label)))
+      (test.assert-false (has-section? (& i) ".got") (string.copy (& label)))
+      (test.assert-owned-string-eq
+        (first-reason-under (& i))
+        ""
+        (string.copy (& label)))]
+    [(Err why) (test.assert-owned-string-eq why "" label)]))
+
+;; The validator's first diagnostic under the image's own output kind.
+(define (first-reason-under [i : (& image.DynamicImage)]) : String
+  (let
+    [report : validate.Report
+      (validate.validate
+        (& i.bytes)
+        (&
+          (match (& i.output)
+            [(bind.Dso)
+              (validate.Policy
+                (validate.Shared)
+                ""
+                (__tl_make-array "libc.so.6")
+                (validate.NoRunpath)
+                true
+                true)]
+            [_ (pie-policy)])))]
+    (if (= report.count 0)
+      ""
+      (validate.reason-name (& (array-ref report.items 0).reason)))))
+
+;; A kept GOT load: the opcode bytes are unchanged and the field reaches one .got
+;; slot, whose address is returned (-1 on failure).
+(define (kept-slot
+  [result : (& image.ImageResult)]
+  [want : (& (__tl_dyn-array i64))]
+  [at : i64]
+  [addend : i64]
+  [label : String]) : i64
+  (match result
+    [(Ok i)
+      (let
+        [got : image.ImageSection (section-of i ".got")]
+        [slot : i64 (reach i at addend)]
+        (test.assert-true (text-bytes-are? i want at) (string.copy (& label)))
+        (test.assert-i64-eq got.size 8 (string.copy (& label)))
+        (test.assert-i64-eq slot got.address (string.copy (& label)))
+        (test.assert-owned-string-eq
+          (first-reason-under i)
+          ""
+          (string.copy (& label)))
+        slot)]
+    [(Err why)
+      (test.assert-owned-string-eq (string.copy why) "" label)
+      -1]))
+
+(define (slot-value [i : (& image.DynamicImage)] [slot : i64]) : i64
+  (let
+    [got : image.ImageSection (section-of i ".got")]
+    (le.read-u64 (& i.bytes) (+ got.offset (- slot got.address)))))
+
+(test
+  dynamic-image-got-relaxes-proven-local-forms
+  (assert-relaxed
+    (link-access (& (__tl_make-array 139 5)) 2 r-gotpcrelx -4 to-local false)
+    (& (__tl_make-array 141 5))
+    2
+    "PIE mov becomes lea")
+  (assert-relaxed
+    (link-access
+      (& (__tl_make-array 76 139 29))
+      3
+      r-rex-gotpcrelx
+      -4
+      to-local
+      false)
+    (& (__tl_make-array 76 141 29))
+    3
+    "PIE REX mov %r11 becomes lea")
+  (assert-relaxed
+    (link-access (& (__tl_make-array 255 21)) 2 r-gotpcrelx -4 to-local false)
+    (& (__tl_make-array 103 232))
+    2
+    "PIE call becomes addr32 call")
+  (assert-relaxed
+    (link-access (& (__tl_make-array 255 37)) 2 r-gotpcrelx -4 to-local false)
+    (& (__tl_make-array 233 -1 -1 -1 -1 144))
+    1
+    "PIE jmp becomes jmp; nop")
+  (assert-relaxed
+    (link-access
+      (& (__tl_make-array 72 139 5))
+      3
+      r-rex-gotpcrelx
+      -4
+      to-hidden
+      true)
+    (& (__tl_make-array 72 141 5))
+    3
+    "DSO hidden mov becomes lea"))
+
+;; Link `code` with one access and assert it kept its GOT load.
+(define (kept
+  [code : (__tl_dyn-array i64)]
+  [at : i64]
+  [kind : i64]
+  [addend : i64]
+  [target : i64]
+  [dso : bool]
+  [label : String]) : unit
+  (kept-slot
+    (& (link-access (& code) at kind addend target dso))
+    (& code)
+    at
+    addend
+    label)
+  unit)
+
+;; An access whose instruction or addend the relaxation cannot prove keeps
+;; its GOT load byte for byte; the local slot takes R_X86_64_RELATIVE.
+(test
+  dynamic-image-got-keeps-unprovable-instructions
+  (kept
+    (__tl_make-array 72 133 5 0 0 0 0)
+    3
+    r-rex-gotpcrelx
+    -4
+    to-local
+    false
+    "test form")
+  (kept
+    (__tl_make-array 72 3 5 0 0 0 0)
+    3
+    r-rex-gotpcrelx
+    -4
+    to-local
+    false
+    "binop form")
+  (kept
+    (__tl_make-array 139 5 0 0 0 0)
+    2
+    r-gotpcrel
+    -4
+    to-local
+    false
+    "plain GOTPCREL")
+  (kept
+    (__tl_make-array 139 5 0 0 0 0)
+    2
+    r-gotpcrelx
+    -8
+    to-local
+    false
+    "addend other than -4")
+  (kept
+    (__tl_make-array 5 0 0 0 0)
+    1
+    r-gotpcrelx
+    -4
+    to-local
+    false
+    "opcode before the section")
+  (kept
+    (__tl_make-array 0 139 5 0 0 0 0)
+    3
+    r-rex-gotpcrelx
+    -4
+    to-local
+    false
+    "REX relocation without a REX prefix")
+  (kept
+    (__tl_make-array 72 255 21 0 0 0 0)
+    3
+    r-rex-gotpcrelx
+    -4
+    to-local
+    false
+    "REX call")
+  (let
+    [code : (__tl_dyn-array i64) (__tl_make-array 72 133 5 0 0 0 0)]
+    [result : image.ImageResult
+      (link-access (& code) 3 r-rex-gotpcrelx -4 to-local false)]
+    [slot : i64 (kept-slot (& result) (& code) 3 -4 "local slot")]
+    (match result
+      [(Ok i)
+        (let
+          [k : i64 (relocation-at (& i.relocations) slot)]
+          (test.assert-true (>= k 0) "the local slot is relocated")
+          (test.assert-i64-eq
+            (array-ref i.relocations k).kind
+            image.r-relative
+            "local slot RELATIVE")
+          (test.assert-i64-eq
+            (array-ref i.relocations k).addend
+            (x-address (& i))
+            "RELATIVE addend is x"))]
+      [_ unit])))
+
+;; A binding the plan cannot prove local keeps the GOT load: an import and a
+;; DSO's preemptible definition take GLOB_DAT, an undefined weak slot holds
+;; 0 and an absolute slot its value, neither relocated.
+(test
+  dynamic-image-got-keeps-unprovable-bindings
+  (let
+    [code : (__tl_dyn-array i64) (__tl_make-array 72 139 5 0 0 0 0)]
+    [check : (-> i64 bool i64 i64 String unit)
+      (lambda ([target : i64]
+        [dso : bool]
+        [kind : i64]
+        [value : i64]
+        [label : String]) : unit
+        (let
+          [result : image.ImageResult
+            (link-access (& code) 3 r-rex-gotpcrelx -4 target dso)]
+          [slot : i64
+            (kept-slot (& result) (& code) 3 -4 (string.copy (& label)))]
+          (match result
+            [(Ok i)
+              (let
+                [k : i64 (relocation-at (& i.relocations) slot)]
+                (if (= kind 0)
+                  (begin
+                    (test.assert-i64-eq k -1 (string.copy (& label)))
+                    (test.assert-i64-eq
+                      (slot-value (& i) slot)
+                      value
+                      (string.copy (& label))))
+                  (begin
+                    (test.assert-true (>= k 0) (string.copy (& label)))
+                    (test.assert-i64-eq
+                      (array-ref i.relocations k).kind
+                      kind
+                      (string.copy (& label)))
+                    (test.assert-true
+                      (> (array-ref i.relocations k).symbol 0)
+                      label))))]
+            [_ unit])))]
+    (check to-import false image.r-glob-dat 0 "imported stdout")
+    (check to-local true image.r-glob-dat 0 "preemptible DSO definition")
+    (check to-weak false 0 0 "hidden undefined weak")
+    (check to-absolute false 0 absolute-value "absolute symbol")))
+
+;; Every image address is below `layout.max-image`, so a binding the plan
+;; proves local is within ±2 GiB; the rewrite still refuses a displacement
+;; that does not fit and leaves the instruction alone.
+(test
+  dynamic-image-got-relaxation-range
+  (let
+    [out : (__tl_dyn-array u8) (__tl_make-array u8 8)]
+    (set! (array-ref out 0) (cast 139 : u8))
+    (set! (array-ref out 1) (cast 5 : u8))
+    (test.assert-true (< layout.max-image 2147483648) "image below 2 GiB")
+    (test.assert-false
+      (relaxation.relax! (&mut out) 2 relaxation.relax-mov 4294967296 -4)
+      "out of range")
+    (test.assert-i64-eq (cast (array-ref out 0) : i64) 139 "mov kept")
+    (test.assert-true
+      (relaxation.relax! (&mut out) 2 relaxation.relax-mov 2147483649 -4)
+      "the last reachable byte")
+    (test.assert-i64-eq (cast (array-ref out 0) : i64) 141 "lea")
+    (test.assert-i64-eq (le.read-u32 (& out) 2) 2147483643 "displacement")))
+
+;; A reference to a definition in a discarded section fails before output.
+(test
+  dynamic-image-got-discarded-target
+  (match (link-access
+    (& (__tl_make-array 72 139 5))
+    3
+    r-rex-gotpcrelx
+    -4
+    to-discarded
+    false)
+    [(Ok _) (test.assert-true false "a discarded target linked")]
+    [(Err why)
+      (test.assert-true
+        (string.contains (& why) "reference to discarded input section")
+        why)]))
+
+;; PLT32 to a local definition is a direct call and to an import a PLT
+;; entry; GOTOFF64 and GOTPC32 share one GOT base.
+(test
+  dynamic-image-plt32-gotoff64-gotpc32
+  (match (link-access (& (__tl_make-array 232)) 1 r-plt32 -4 to-local false)
+    [(Ok i)
+      (test.assert-i64-eq (reach (& i) 1 -4) (x-address (& i)) "direct call")
+      (test.assert-false (has-section? (& i) ".plt") "no PLT")]
+    [(Err why) (test.assert-owned-string-eq why "" "local PLT32")])
+  (match (link-access (& (__tl_make-array 232)) 1 r-plt32 -4 to-import false)
+    [(Ok i)
+      (test.assert-i64-eq
+        (reach (& i) 1 -4)
+        (+ (section-of (& i) ".plt").address 16)
+        "call through the PLT entry")]
+    [(Err why) (test.assert-owned-string-eq why "" "imported PLT32")])
+  (match (link-accesses
+    (& (__tl_make-array 0))
+    8
+    r-gotoff64
+    0
+    to-local
+    false
+    r-gotpc32)
+    [(Ok i)
+      (let
+        [text : image.ImageSection (section-of (& i) ".text")]
+        [base : i64 (reach (& i) 16 0)]
+        (test.assert-i64-eq
+          (le.read-u64 (& i.bytes) (+ text.offset 8))
+          (- (x-address (& i)) base)
+          "GOTOFF64 is S + A - GOT")
+        (test.assert-owned-string-eq
+          (first-reason-under (& i))
+          ""
+          "validator accepts GOTOFF64"))]
+    [(Err why) (test.assert-owned-string-eq why "" "GOTOFF64")])
+  (match (link-access (& (__tl_make-array 0)) 8 r-gotoff64 0 to-import false)
+    [(Ok _) (test.assert-true false "GOTOFF64 against an import linked")]
+    [(Err why)
+      (test.assert-true
+        (and
+          (string.contains (& why) "GOT-relative offset")
+          (string.contains (& why) "(offset 8)"))
+        why)]))
+
+;; A relocation the writer cannot express, and a text relocation, fail
+;; before output with the type or reason, the section and the offset.
+(test
+  dynamic-image-unsupported-relocation-diagnostics
+  (match (link-access (& (__tl_make-array 0)) 4 43 -4 to-local false)
+    [(Ok _) (test.assert-true false "CODE_4_GOTPCRELX linked")]
+    [(Err why)
+      (test.assert-true
+        (string.contains
+          (& why)
+          "relocation type 43 in .text at offset 4 is not supported")
+        why)])
+  (match (link-access (& (__tl_make-array 0)) 8 r-64 0 to-local false)
+    [(Ok _) (test.assert-true false "a text relocation linked")]
+    [(Err why)
+      (test.assert-true
+        (and
+          (string.contains (& why) "text relocation")
+          (string.contains (& why) "section .text")
+          (string.contains (& why) "(offset 8)"))
+        why)]))
+
+;; Three opcode bytes at `at`.
+(define (opcode!
+  [bytes : (&mut (__tl_dyn-array u8))]
+  [at : i64]
+  [rex : i64]
+  [op : i64]
+  [modrm : i64]) : unit
+  (set! (array-ref bytes at) (cast rex : u8))
+  (set! (array-ref bytes (+ at 1)) (cast op : u8))
+  (set! (array-ref bytes (+ at 2)) (cast modrm : u8)))
+
+;; .text reaches `x` twice by relaxable REX mov, `y` by a test form,
+;; `stdout` twice through the GOT, `puts` twice through the PLT and once
+;; through the GOT, and `_start` by PLT32; .data holds `x` (at 16, then 0)
+;; and `puts` (at 8) as 64-bit words.
+(define (link-mixed [plan : loader.LoaderPlan]) : image.ImageResult
+  (let
+    [g : graph.Graph (graph.new)]
+    [bytes : (__tl_dyn-array u8) (__tl_make-array u8 64)]
+    [text : i64 g.sections.len]
+    (opcode! (&mut bytes) 0 72 139 5)
+    (opcode! (&mut bytes) 7 72 139 5)
+    (opcode! (&mut bytes) 14 72 133 5)
+    (opcode! (&mut bytes) 21 72 139 5)
+    (opcode! (&mut bytes) 28 72 139 5)
+    (opcode! (&mut bytes) 33 0 0 232)
+    (opcode! (&mut bytes) 38 0 0 232)
+    (opcode! (&mut bytes) 45 72 139 5)
+    (opcode! (&mut bytes) 50 0 0 232)
+    (graph.add-section!
+      (&mut g)
+      (graph.LinkSection ".text" input.code 16 64 bytes -1 -1 0))
+    (let
+      [data : i64 (section! (&mut g) ".data" input.data 32)]
+      [start : i64 (symbol! (&mut g) "_start" text 0 2)]
+      [x : i64 (visible! (&mut g) "x" data 24 false 0)]
+      [y : i64 (visible! (&mut g) "y" data 28 false 0)]
+      [puts : i64 (symbol! (&mut g) "puts" graph.undefined 0 0)]
+      [out : i64 (symbol! (&mut g) "stdout" graph.undefined 0 0)]
+      [names : (__tl_dyn-array String) (__tl_make-array "puts" "stdout")]
+      [rows : (__tl_dyn-array bind.Provider) (providers)]
+      (edge! (&mut g) text 3 x r-rex-gotpcrelx -4)
+      (edge! (&mut g) text 10 x r-rex-gotpcrelx -4)
+      (edge! (&mut g) text 17 y r-rex-gotpcrelx -4)
+      (edge! (&mut g) text 24 out r-rex-gotpcrelx -4)
+      (edge! (&mut g) text 31 out r-rex-gotpcrelx -4)
+      (edge! (&mut g) text 36 puts r-plt32 -4)
+      (edge! (&mut g) text 41 puts r-plt32 -4)
+      (edge! (&mut g) text 48 puts r-rex-gotpcrelx -4)
+      (edge! (&mut g) text 53 start r-plt32 -4)
+      (edge! (&mut g) data 16 x r-64 0)
+      (edge! (&mut g) data 8 puts r-64 0)
+      (edge! (&mut g) data 0 x r-64 0)
+      (graph.resolve-winners! (&mut g))
+      (image.link!
+        (&mut g)
+        (&
+          (bind.Policy
+            (bind.Pie)
+            false
+            true
+            (bind.ExportReferenced)
+            (__tl_make-array String 0)))
+        (slice-view rows 0 2)
+        (& (selection (& names)))
+        (& plan)
+        "_start"))))
+
+(define (lazy-pie-plan) : loader.LoaderPlan
+  (loader.LoaderPlan
+    true
+    (bind.Pie)
+    "/lib64/ld-linux-x86-64.so.2"
+    ""
+    "$ORIGIN/lib"
+    (cast 0 : u64)
+    dynamic.df-1-pie
+    true
+    false
+    (loader.executable-segments false)))
+
+;; One GOT slot per symbol that needs one, in the order the writer walks the
+;; edges (the graph lists a section's edges last added first), none for the
+;; relaxed `x`; one PLT entry for `puts`; a direct call to `_start`.
+(test
+  dynamic-image-got-plt-slots-match-the-plan
+  (match (link-mixed (pie-plan))
+    [(Ok i)
+      (let
+        [got : image.ImageSection (section-of (& i) ".got")]
+        [plt : image.ImageSection (section-of (& i) ".plt")]
+        [text : image.ImageSection (section-of (& i) ".text")]
+        [data : image.ImageSection (section-of (& i) ".data")]
+        (test.assert-i64-eq got.size 24 "three GOT slots")
+        (test.assert-i64-eq plt.size 32 "PLT0 and one entry")
+        (test.assert-i64-eq
+          (section-of (& i) ".got.plt").size
+          32
+          "three reserved .got.plt words and one slot")
+        (test.assert-i64-eq (array-length i.plt-relocations) 1 "one JUMP_SLOT")
+        (test.assert-i64-eq (reach (& i) 3 -4) (+ data.address 24) "x relaxed")
+        (test.assert-i64-eq (reach (& i) 10 -4) (+ data.address 24) "x again")
+        (test.assert-i64-eq (reach (& i) 17 -4) (+ got.address 16) "y")
+        (test.assert-i64-eq (reach (& i) 24 -4) (+ got.address 8) "stdout")
+        (test.assert-i64-eq (reach (& i) 31 -4) (+ got.address 8) "shared")
+        (test.assert-i64-eq (reach (& i) 36 -4) (+ plt.address 16) "puts PLT")
+        (test.assert-i64-eq (reach (& i) 41 -4) (+ plt.address 16) "one entry")
+        (test.assert-i64-eq (reach (& i) 48 -4) got.address "puts GOT")
+        (test.assert-i64-eq (reach (& i) 53 -4) text.address "direct _start"))]
+    [(Err why) (test.assert-owned-string-eq why "" "link mixed")]))
+
+;; RELATIVE rows lead .rela.dyn by offset and DT_RELACOUNT counts them;
+;; other rows follow in emission order; the bytes are those rows and repeat
+;; across links. A DT_RELACOUNT past them is rejected.
+(test
+  dynamic-image-relative-first-and-relacount
+  (match (link-mixed (pie-plan))
+    [(Ok i)
+      (let
+        [got : image.ImageSection (section-of (& i) ".got")]
+        [data : image.ImageSection (section-of (& i) ".data")]
+        [rela : image.ImageSection (section-of (& i) ".rela.dyn")]
+        [rows : (& i (__tl_dyn-array image.DynamicRelocation))
+          (& i.relocations)]
+        (test.assert-i64-eq (array-length rows) 6 "six .rela.dyn rows")
+        (test.assert-i64-eq
+          (array-ref rows 0).offset
+          (+ got.address 16)
+          "y slot")
+        (test.assert-i64-eq (array-ref rows 1).offset data.address "data 0")
+        (test.assert-i64-eq
+          (array-ref rows 2).offset
+          (+ data.address 16)
+          "data 16")
+        (for [k (iterator.range 0 3)]
+          (test.assert-i64-eq
+            (array-ref rows k).kind
+            image.r-relative
+            "RELATIVE first")
+          (test.assert-i64-eq (array-ref rows k).symbol 0 "no symbol"))
+        (test.assert-i64-eq
+          (array-ref rows 3).offset
+          (+ data.address 8)
+          "R_X86_64_64 puts")
+        (test.assert-i64-eq (array-ref rows 3).kind image.r-64 "symbolic")
+        (test.assert-i64-eq (array-ref rows 4).kind image.r-glob-dat "puts")
+        (test.assert-i64-eq (array-ref rows 4).offset got.address "puts slot")
+        (test.assert-i64-eq (array-ref rows 5).kind image.r-glob-dat "stdout")
+        (test.assert-i64-eq
+          (dynamic-value (& i) dynamic.dt-relacount)
+          3
+          "DT_RELACOUNT")
+        (for [k (iterator.range 0 (array-length rows))]
+          (test.assert-i64-eq
+            (le.read-u64 (& i.bytes) (+ rela.offset (* k 24)))
+            (array-ref rows k).offset
+            "row bytes")
+          (test.assert-i64-eq
+            (bit-and
+              (le.read-u64 (& i.bytes) (+ rela.offset (+ (* k 24) 8)))
+              4294967295)
+            (array-ref rows k).kind
+            "row type"))
+        (match (link-mixed (pie-plan))
+          [(Ok again)
+            (test.assert-true
+              (= (array-length again.bytes) (array-length i.bytes))
+              "same size")
+            (test.assert-true
+              (all? [k (iterator.range 0 (array-length i.bytes))]
+                (= (array-ref again.bytes k) (array-ref i.bytes k)))
+              "identical bytes")]
+          [(Err why) (test.assert-owned-string-eq why "" "second link")])
+        (test.assert-owned-string-eq (first-reason (& i.bytes)) "" "accepted")
+        (let
+          [bad : (__tl_dyn-array u8)
+            (bytes-of (& i.bytes) 0 (array-length i.bytes))]
+          [dyn : image.ImageSection (section-of (& i) ".dynamic")]
+          (for [k (iterator.range 0 (/ dyn.size 16))]
+            (when
+              (=
+                (le.read-u64 (& bad) (+ dyn.offset (* k 16)))
+                dynamic.dt-relacount)
+              (le.set-u64! (&mut bad) (+ dyn.offset (+ (* k 16) 8)) 4)))
+          (test.assert-owned-string-eq
+            (first-reason (& bad))
+            "DT_RELACOUNT does not count leading RELATIVE rows"
+            "RELACOUNT past the RELATIVE rows")))]
+    [(Err why) (test.assert-owned-string-eq why "" "link mixed")]))
+
+;; PLT0, entry 0 and the .got.plt words decode as the lazy sequences in
+;; both layouts. Under NOW every JUMP_SLOT lies in PT_GNU_RELRO; lazily there
+;; is no RELRO and no BIND_NOW.
+(define (check-plt [i : (& image.DynamicImage)] [now : bool]) : unit
+  (let
+    [plt : image.ImageSection (section-of i ".plt")]
+    [table : image.ImageSection (section-of i ".got.plt")]
+    [dyn : image.ImageSection (section-of i ".dynamic")]
+    [at : i64 plt.offset]
+    [byte : (-> i64 i64)
+      (lambda ([k : i64]) : i64
+        (cast (array-ref i.bytes (+ at k)) : i64))]
+    [slot : i64 (+ table.address 24)]
+    [row : image.DynamicRelocation (array-ref i.plt-relocations 0)]
+    (test.assert-true
+      (and (= (byte 0) 255) (= (byte 1) 53) (= (byte 6) 255) (= (byte 7) 37))
+      "PLT0 is push; jmp")
+    (test.assert-i64-eq
+      (+ (+ plt.address 6) (pc32-at (& i.bytes) (+ at 2)))
+      (+ table.address 8)
+      "PLT0 pushes .got.plt[1]")
+    (test.assert-i64-eq
+      (+ (+ plt.address 12) (pc32-at (& i.bytes) (+ at 8)))
+      (+ table.address 16)
+      "PLT0 jumps through .got.plt[2]")
+    (test.assert-i64-eq (le.read-u32 (& i.bytes) (+ at 12)) 4202255 "nopl")
+    (test.assert-true
+      (and
+        (= (byte 16) 255)
+        (= (byte 17) 37)
+        (= (byte 22) 104)
+        (= (byte 27) 233))
+      "entry is jmp; push; jmp")
+    (test.assert-i64-eq
+      (+ (+ plt.address 22) (pc32-at (& i.bytes) (+ at 18)))
+      slot
+      "entry jumps through its slot")
+    (test.assert-i64-eq (le.read-u32 (& i.bytes) (+ at 23)) 0 "index 0")
+    (test.assert-i64-eq
+      (+ (+ plt.address 32) (pc32-at (& i.bytes) (+ at 28)))
+      plt.address
+      "entry falls back to PLT0")
+    (test.assert-i64-eq
+      (le.read-u64 (& i.bytes) table.offset)
+      dyn.address
+      ".got.plt[0] is _DYNAMIC")
+    (test.assert-i64-eq
+      (le.read-u64 (& i.bytes) (+ table.offset 24))
+      (+ plt.address 22)
+      "the slot starts at the push")
+    (test.assert-i64-eq row.offset slot "JUMP_SLOT targets the slot")
+    (test.assert-i64-eq row.kind image.r-jump-slot "JUMP_SLOT")
+    (test.assert-true (> row.symbol 0) "JUMP_SLOT names puts")
+    (let
+      [relro : i64 (relro-index i)]
+      (if now
+        (begin
+          (test.assert-true (>= relro 0) "NOW has RELRO")
+          (when
+            (>= relro 0)
+            (let
+              [r : image.ImageSegment (array-ref i.segments relro)]
+              (test.assert-true
+                (and
+                  (>= slot r.address)
+                  (<= (+ slot 8) (+ r.address r.memory-size)))
+                "the slot is in RELRO under NOW"))))
+        (begin
+          (test.assert-i64-eq relro -1 "lazy has no RELRO")
+          (test.assert-i64-eq
+            (dynamic-value i dynamic.dt-flags)
+            -1
+            "no BIND_NOW"))))))
+
+(define (relro-index [i : (& image.DynamicImage)]) : i64
+  (for [k (iterator.range 0 (array-length i.segments))]
+    (when
+      (=
+        (loader.segment-type (array-ref i.segments k).segment)
+        loader.pt-gnu-relro)
+      (return k)))
+  -1)
+
+(test
+  dynamic-image-lazy-and-now-plt-layouts
+  (match (link-mixed (pie-plan))
+    [(Ok i)
+      (check-plt (& i) true)
+      (test.assert-owned-string-eq (first-reason (& i.bytes)) "" "NOW valid")]
+    [(Err why) (test.assert-owned-string-eq why "" "NOW link")])
+  (match (link-mixed (lazy-pie-plan))
+    [(Ok i)
+      (check-plt (& i) false)
+      (let
+        [report : validate.Report
+          (validate.validate
+            (& i.bytes)
+            (&
+              (validate.Policy
+                (validate.Pie)
+                "/lib64/ld-linux-x86-64.so.2"
+                (__tl_make-array "libc.so.6")
+                (validate.ExactRunpath "$ORIGIN/lib")
+                false
+                false)))]
+        (test.assert-i64-eq report.count 0 "lazy valid"))]
+    [(Err why) (test.assert-owned-string-eq why "" "lazy link")]))
+
+;; RELRO is exact under NOW: .dynamic, .got and .got.plt lie inside the
+;; PT_GNU_RELRO interval and .data and .bss start at or after its end.
+(test
+  dynamic-image-relro-classification
+  (match (link-mixed (pie-plan))
+    [(Ok i)
+      (let
+        [relro : i64 (relro-index (& i))]
+        (test.assert-true (>= relro 0) "RELRO present")
+        (when
+          (>= relro 0)
+          (let
+            [r : image.ImageSegment (array-ref i.segments relro)]
+            [lo : i64 r.address]
+            [hi : i64 (+ r.address r.memory-size)]
+            (test.assert-i64-eq (% hi 4096) 0 "RELRO ends on a page")
+            (for [k (iterator.range 0 (array-length i.sections))]
+              (let
+                [s : (& i image.ImageSection) (& (array-ref i.sections k))]
+                (when
+                  (!= (bit-and s.flags 1) 0)
+                  (if (or
+                    (string.eq (& s.name) ".dynamic")
+                    (string.eq (& s.name) ".got")
+                    (string.eq (& s.name) ".got.plt"))
+                    (test.assert-true
+                      (and (>= s.address lo) (<= (+ s.address s.size) hi))
+                      (string.copy (& s.name)))
+                    (test.assert-true
+                      (>= s.address hi)
+                      (string.copy (& s.name))))))))))]
+    [(Err why) (test.assert-owned-string-eq why "" "link mixed")]))

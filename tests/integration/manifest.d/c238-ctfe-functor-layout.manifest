@@ -1,0 +1,4 @@
+# Native integration cases: comptime layout of aggregates with functor-instance fields agrees with runtime values (#11055).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+comptime_functor_field_layout|all|0,2|tests/integration/comptime_functor_field_layout.tl|0|direct 32 40 ok\ntuple 40 48 ok\nnested 40 48 ok\nenum 40 48 ok\nlate ok\nmacro 32 48 4\n|-|stdlib/comptime.tl stdlib/io.tl stdlib/string.tl stdlib/vector.tl|-

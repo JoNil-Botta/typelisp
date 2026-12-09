@@ -352,7 +352,7 @@
         [(Block _ instrs)
           (set!
             acc
-            (compiler-backend-addressable-group-vars-seq groups acc (& instrs)))]))
+            (compiler-backend-addressable-group-vars-seq groups acc instrs))]))
     acc))
 
 ;; Late IR rewrites can introduce copies after the allocator's group-var set
@@ -2342,7 +2342,7 @@
             (compiler-backend-outgoing-frame-scan-instrs
               type-segment-bases
               target
-              (& instrs)
+              instrs
               acc
               types
               global-types

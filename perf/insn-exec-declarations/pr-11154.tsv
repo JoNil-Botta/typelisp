@@ -1,0 +1,4 @@
+benchmark/typelisp/hashmap_insert	+1324944	#10946 soundness bound: the scalar insert grow check is one unsigned compare against the slot array length (+2 instrs/insert), so a forged len/growth-limit can no longer skip growth on a zero-capacity map
+benchmark/typelisp/hashmap_churn	+61744	#10946 soundness bound: unsigned grow check on every scalar insert (+2 instrs/insert)
+benchmark/typelisp/hashmap_grow	+48122	#10946 soundness bound: unsigned grow check on every scalar insert (+2 instrs/insert) and grow! rounds a forged odd slot table to a power of two
+benchmark/typelisp/hashmap_get	+4112	#10946 soundness bound: layout shift from the grow! rounding; the lookup path is unchanged

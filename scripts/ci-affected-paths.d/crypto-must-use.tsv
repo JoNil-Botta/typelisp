@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/crypto-must-use.cases	stage2-crypto-must-use	@corpus	Source crypto and SSH result must-use cases.

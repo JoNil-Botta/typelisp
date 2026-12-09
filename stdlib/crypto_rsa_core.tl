@@ -62,17 +62,20 @@
 
 ;: Result of parsing and preparing one checked public key.
 (defenum ResultRsaPublicKey
+  (:must-use)
   (OkRsaPublicKey RsaPublicKey)
   (ErrRsaPublicKey RsaCoreError))
 
 ;: Result of exact-width public modular exponentiation.
 (defenum ResultRsaPublicBytes
+  (:must-use)
   (OkRsaPublicBytes byte_buf.ByteBuf)
   (ErrRsaPublicBytes RsaCoreError))
 
 ;: Allocation-free result of checking a public key input pair. Success carries
 ;: exact modulus bits, selected limb capacity, and the decoded exponent.
 (defenum RsaPublicKeyInputValidation
+  (:must-use)
   (RsaPublicKeyInputValid i64 i64 u64)
   (RsaPublicKeyInputInvalid RsaCoreError))
 

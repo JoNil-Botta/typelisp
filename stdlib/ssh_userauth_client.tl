@@ -325,6 +325,7 @@
 
 ;: The signing preimage, or none when the session owner cannot be read.
 (defenum Signing
+  (:must-use)
   (Preimage buf.ByteBuf)
   (Unreadable))
 

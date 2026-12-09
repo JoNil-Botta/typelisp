@@ -17,6 +17,12 @@
 (define compiler-profile-peak-typecheck-view-offset : i64
   142)
 
+;; A typecheck metrics view that is not backed by `CompilerProfileState` (a
+;; serial job's private view) must still reach the three cells, which stay
+;; zero there: inactive, so the job reports no compile-wide peak.
+(define compiler-profile-peak-typecheck-view-capacity : i64
+  145)
+
 (cfg
   (any compile-profile test)
   (define (compiler-profile-peak-cell [cells : u64] [index : i64]) : i64

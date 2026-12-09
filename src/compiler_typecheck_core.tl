@@ -1110,7 +1110,9 @@
       compile-profile
       (let
         [metrics : (__tl_dyn-array i64)
-          (__tl_make-array i64 compiler-tc-profile-metric-count)]
+          (__tl_make-array
+            i64
+            profile_peak.compiler-profile-peak-typecheck-view-capacity)]
         (tc-job-state-new-with-profile-metrics-address
           (unsafe
             (ptr->int (ptr-cast (__tl_array-data metrics) : (Ptr i64))))))

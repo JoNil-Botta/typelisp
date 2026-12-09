@@ -326,28 +326,38 @@ end
   (header-test-rejects
     "(define (f [u : unit]) (:export-symbol \"f\") : i64 0)"
     "f"
-    "has no C value form")
-  (header-test-rejects
-    "(define (f [b : bool]) (:export-symbol \"f\") : i64 0)"
-    "f"
-    "is a bool parameter"))
+    "has no C value form"))
+
+;; #10949: the :export-symbol C entry lowers bool parameters and by-value
+;; (:repr c) structs per the platform C ABI, so the header declares them.
+(test
+  header-admits-bool-params-and-by-value-structs
+  (let
+    [out : String
+      (header-test-output
+        (str_cat.str-cat
+          (header-test-c-struct)
+          "(define (f [b : bool] [p : P]) (:export-symbol \"f\") : P p)\n(define (main) : i64 0)\n")
+        "f"
+        compiler_abi.CompilerRegTargetAbi.Linux
+        false)]
+    (unless
+      (string.contains (& out) "\nP f(bool, P);\n")
+      (io.panic (str_cat.str-cat "expected `P f(bool, P);`, got:\n" out)))
+    (unless
+      (string.contains (& out) "\nstruct P {\n")
+      (io.panic (str_cat.str-cat "expected the by-value struct P, got:\n" out)))))
 
 (test
   header-rejects-aggregates-without-a-c-form
   (header-test-rejects
-    (&
-      (str_cat.str-cat
-        (header-test-c-struct)
-        "(define (f [p : P]) (:export-symbol \"f\") : i64 0)"))
+    "(defenum E (A) (B))\n(define (f [e : E]) (:export-symbol \"f\") : i64 0)"
     "f"
-    "is an aggregate passed by value")
+    "parameter 1: type `E` is an enum")
   (header-test-rejects
-    (&
-      (str_cat.str-cat
-        (header-test-c-struct)
-        "(define (f) (:export-symbol \"f\") : P (P 1 2))"))
+    "(defenum E (A) (B))\n(define (f) (:export-symbol \"f\") : E (A))"
     "f"
-    "result: type `P` is an aggregate passed by value")
+    "result: type `E` is an enum")
   (header-test-rejects
     "(defstruct Q (x i32))\n(define (f [q : (Ptr Q)]) (:export-symbol \"f\") : i64 0)"
     "f"
@@ -462,11 +472,11 @@ end
 (test
   header-diagnostics-span-the-offending-declaration
   (header-test-rejects
-    "(defstruct V (:repr c) (x i64))\n(define (a\n  [v : V])\n  (:export-symbol \"g_a\") : i64\n  0)"
+    "(defstruct V (x i64))\n(define (a\n  [v : V])\n  (:export-symbol \"g_a\") : i64\n  0)"
     "g_a"
     "!3: C export `g_a`: parameter 1")
   (header-test-rejects
-    "(defstruct V (:repr c) (x i64))\n(define (r)\n  (:export-symbol \"g_r\") : V\n  (V 1))"
+    "(defstruct V (x i64))\n(define (r)\n  (:export-symbol \"g_r\") : V\n  (V 1))"
     "g_r"
     "!2: C export `g_r`: result")
   (header-test-rejects

@@ -33,13 +33,15 @@
       (with-scratch
         (let
           [before : i64 (arena.tl_arena_current)]
-          (if first
-            (set! left (array i (+ i 1) (+ i 2)))
-            (set! right (array (- 0 i) (- 1 i) (- 2 i))))
+          (unsafe
+            (if first
+              (set! left (array i (+ i 1) (+ i 2)))
+              (set! right (array (- 0 i) (- 1 i) (- 2 i)))))
           (when (not (= (arena.tl_arena_current) before)) (return 1))))
-      (if first
-        (when (not (= (array-ref left 0) i)) (return 2))
-        (when (not (= (array-ref right 0) (- 0 i))) (return 3)))
+      (unsafe
+        (if first
+          (when (not (= (array-ref left 0) i)) (return 2))
+          (when (not (= (array-ref right 0) (- 0 i))) (return 3))))
       (+= i 1)))
   42)
 

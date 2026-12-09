@@ -109,15 +109,16 @@ sample_sites=builtin/fixed
 sample_class=public
 sample_call=-
 sample_fallback=-
-sample_availability=unassessed
-sample_source=unassessed
+sample_safety=safe
+sample_availability=parse
+sample_source=unavailable
 sample_issue=-
 sample_decision=-
 fixture() {
     printf '%s\t%s\t%s\t%s\n' "$sample" "$sample_sites" "$sample_call" "$sample_fallback" > "$work/sample.tsv"
     head -n 1 "$work/policy-lf.tsv" > "$work/review.tsv"
-    printf '%s\t%s\t%s\t%s\t%s\tunassessed\t%s\tSPEC.md#6.1\t-\t-\t-\t%s\t%s\tbuiltin\t%s\tsrc/compiler_builtin_ids.tl\n' \
-        "$sample" "$sample_sites" "$sample_call" "$sample_fallback" "$sample_class" "$sample_source" "$sample_issue" "$sample_decision" "$sample_availability" >> "$work/review.tsv"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\tSPEC.md#6.1\t-\t-\t-\t%s\t%s\tbuiltin\t%s\tsrc/compiler_builtin_ids.tl\n' \
+        "$sample" "$sample_sites" "$sample_call" "$sample_fallback" "$sample_class" "$sample_safety" "$sample_source" "$sample_issue" "$sample_decision" "$sample_availability" >> "$work/review.tsv"
 }
 expect_rejection() {
     if "$check" "$work/sample.tsv" "$work/review.tsv" "$work/previous.tsv" > "$work/rejection.log" 2>&1; then
@@ -202,4 +203,30 @@ sample_fallback=-
 sample_call=unsafe-call
 fixture
 expect_rejection 'compiler requires unsafe'
+# Exposure, assessment and transitional-owner ratchets against the base row.
+sample=surface:fixture
+sample_sites=builtin/fixed
+sample_call=-
+sample_availability=parse
+sample_source=unavailable
+fixture
+cp "$work/review.tsv" "$work/previous.tsv"
+sample_source=reachable
+fixture
+expect_rejection 'ordinary source newly resolves a compiler-private identity at builtin/fixed'
+sample_source=unavailable
+sample_safety=unassessed
+fixture
+expect_rejection 'assess safety, ordinary source and availability'
+head -n 1 "$work/policy-lf.tsv" > "$work/previous.tsv"
+expect_rejection 'assess safety, ordinary source and availability'
+sample_safety=safe
+sample_class=transitional
+sample_issue='#11189'
+fixture
+cp "$work/review.tsv" "$work/previous.tsv"
+"$check" "$work/sample.tsv" "$work/review.tsv" "$work/previous.tsv"
+sample_issue='#7069'
+fixture
+expect_rejection 'transition needs its own removal issue'
 echo "public-language-surface: deterministic registry, policy and admission checks passed"

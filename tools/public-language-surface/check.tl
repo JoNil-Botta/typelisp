@@ -277,6 +277,21 @@
         (cat.str-cat
           "ordinary source newly resolves a compiler-private identity at "
           sites)))
+    ;; New rows are assessed when they land, and assessments do not regress.
+    (unless
+      initial?
+      (let
+        [columns : (Array i64 3) (array 5 6 14)]
+        (for [k (iterator.range 0 3)]
+          (let
+            [i : i64 (array-ref columns k)]
+            (when
+              (and
+                (string.eq (field cells i) "unassessed")
+                (or
+                  (= (strings.len previous) 0)
+                  (not (string.eq (field previous i) "unassessed"))))
+              (fail (& id) "assess safety, ordinary source and availability"))))))
     (when
       (and (string.eq class "compiler-private") (string.contains sites "lsp/"))
       (fail (& id) "private identity offered by language completion or hover"))

@@ -12637,8 +12637,7 @@
               [(I64 n)
                 (match op
                   [(Mul) n]
-                  [(or (ShlI64) (ShlU64) (ShlOther))
-                    (cond [(= n 1) 2] [(= n 2) 4] [(= n 3) 8] [else 0])]
+                  [(ShlI64) (cond [(= n 1) 2] [(= n 2) 4] [(= n 3) 8] [else 0])]
                   [_ 0])]
               [_ 0])]
           [scaled? : bool (> factor 0)]

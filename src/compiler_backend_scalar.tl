@@ -12691,7 +12691,7 @@
                 "\n"))
             (No))]
         [(None) (No)])]
-    [(or (ShlI64) (ShlU64) (ShlOther))
+    [(ShlI64)
       (match (be_operand.compiler-backend-value-as-i64 rhs)
         [(Some c)
           (if (and (>= c 1) (<= c 3))

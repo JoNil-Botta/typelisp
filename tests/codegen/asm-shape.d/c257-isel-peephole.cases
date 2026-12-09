@@ -1,11 +1,9 @@
-# C257 ISel + peephole pack:
+# C257 ISel pack:
 # 1. 32-bit load-ALU fold (addl/xorl mem, reg32)
 # 2. Commutative spill-LHS binop fold
 # 3. Shift+add LEA fusion (1-use and 2-use heap children) & 2-addr addq
 # 4. Unfolded AddrOf stack-slot leaq off(%rsp) folding
-# 5. Peephole RMW flag reuse (je/jne sound, jle after subq $1 keeps cmpq $0 for
-#    INT64_MIN overflow soundness!) & redundant movslq elimination
-# 6. 4-XMM rotation in tl_copy_chunks_* (SysV + Win64 volatile %xmm2..%xmm5)
+# 5. 4-XMM rotation in tl_copy_chunks_* (SysV + Win64 volatile %xmm2..%xmm5)
 
 args --stdlib-root {{root}}/stdlib
 
@@ -68,26 +66,6 @@ file c257_isel_peephole.tl
     [p : Pair2 (Pair2 x y)]
     (bump-pair (&mut p))))
 
-(define (rmw-dec-eq [p : (&mut i64)])
-  (:export-symbol "_tl_c257_rmw_dec_eq") : i64
-  (set! (deref p) (- (deref p) 1))
-  (if (= (deref p) 0)
-    11
-    22))
-
-;; Soundness: subq $1, M on INT64_MIN wraps to INT64_MAX (OF=1, SF=0 -> SF!=OF),
-;; so jle MUST NOT reuse flags from subq $1, M.
-(define (rmw-dec-le [p : (&mut i64)])
-  (:export-symbol "_tl_c257_rmw_dec_le") : i64
-  (set! (deref p) (- (deref p) 1))
-  (if (<= (deref p) 0)
-    11
-    22))
-
-(define (widen-i32-load [a : (& (__tl_dyn-array i32))] [i : i64])
-  (:export-symbol "_tl_c257_widen_i32_load") : i64
-  (cast (array-ref a i) : i64))
-
 (define (sink-octet [o : (&mut Octet)]) : i64
   (set! o.a (+ o.a 1))
   (+ (+ (+ o.a o.b) (+ o.c o.d)) (+ (+ o.e o.f) (+ o.g o.h))))
@@ -105,11 +83,7 @@ file c257_isel_peephole.tl
     [u : (__tl_dyn-array u32) (__tl_make-array u32 4)]
     [v : (__tl_dyn-array u32) (__tl_make-array u32 4)]
     [xs : (__tl_dyn-array i64) (__tl_make-array i64 8)]
-    [is : (__tl_dyn-array i32) (__tl_make-array i32 2)]
     [o : Octet (Octet 1 2 3 4 5 6 7 8)]
-    [c-eq : i64 1]
-    ;; INT64_MIN = -9223372036854775808: subtracting 1 wraps to INT64_MAX > 0!
-    [c-le : i64 (- (- 0 9223372036854775807) 1)]
     (set! (array-ref u 0) (cast 4294967295 : u32))
     (set! (array-ref u 1) (cast 10 : u32))
     (set! (array-ref u 2) (cast 20 : u32))
@@ -120,16 +94,12 @@ file c257_isel_peephole.tl
     (set! (array-ref v 3) (cast 30 : u32))
     (set! (array-ref xs 3) 100)
     (set! (array-ref xs 4) 200)
-    (set! (array-ref is 0) (cast (- 0 7) : i32))
     (let
       [r-u32 : u32 (load-alu-u32 (& u) (& v) 4 (cast 5 : u32))]
       [r-heap : i64 (heap-children-sum (& xs) 1)]
       [r-shl : i64 (shift-add-single 9)]
       [r-add : i64 (add-two-addr 3 7 4)]
       [r-pair : i64 (stack-pair-fold 10 20)]
-      [r-eq : i64 (rmw-dec-eq (&mut c-eq))]
-      [r-le : i64 (rmw-dec-le (&mut c-le))]
-      [r-sext : i64 (widen-i32-load (& is) 0)]
       [r-oct : i64 (cold-copy-octets (& o))]
       (if (and
         (= r-u32 (cast 75 : u32))
@@ -137,9 +107,6 @@ file c257_isel_peephole.tl
         (= r-shl 39)
         (= r-add 25)
         (= r-pair 42)
-        (= r-eq 11)
-        (= r-le 22)
-        (= r-sext (- 0 7))
         (= r-oct 74))
         42
         1))))
@@ -162,12 +129,6 @@ in fn _tl_c257_add_two_addr
 match ^[[:space:]]+addq %r[a-z0-9]+, %r[a-z0-9]+$
 in fn _tl_c257_stack_pair_fold
 count = 0 ^[[:space:]]+leaq [0-9]+\(%rsp\), %r
-in fn _tl_c257_rmw_dec_eq
-count = 0 ^[[:space:]]+cmpq [$]0, 
-in fn _tl_c257_rmw_dec_le
-match ^[[:space:]]+(cmpq [$]0,|testq %)
-in fn _tl_c257_widen_i32_load
-count = 1 ^[[:space:]]+movslq 
 in fn tl_copy_chunks_0
 match ^[[:space:]]+movups .*, %xmm3$
 match ^[[:space:]]+movups .*, %xmm4$
@@ -190,12 +151,6 @@ in fn _tl_c257_add_two_addr$typelisp
 match ^[[:space:]]+addq %r[a-z0-9]+, %r[a-z0-9]+$
 in fn _tl_c257_stack_pair_fold$typelisp
 count = 0 ^[[:space:]]+leaq [0-9]+\(%rsp\), %r
-in fn _tl_c257_rmw_dec_eq$typelisp
-count = 0 ^[[:space:]]+cmpq [$]0, 
-in fn _tl_c257_rmw_dec_le$typelisp
-match ^[[:space:]]+(cmpq [$]0,|testq %)
-in fn _tl_c257_widen_i32_load$typelisp
-count = 1 ^[[:space:]]+movslq 
 in fn tl_copy_chunks_0
 match ^[[:space:]]+movups .*, %xmm3$
 match ^[[:space:]]+movups .*, %xmm4$

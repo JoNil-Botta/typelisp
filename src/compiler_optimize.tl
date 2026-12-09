@@ -121566,6 +121566,7 @@
               (when
                 (or census.optimize-for-size (opt-inline-current-site-cold?))
                 (if (and
+                  (not tail-site?)
                   (not (opt-inline-cold-site-retained? index callee-name))
                   (or
                     (< staging.sret-index 0)

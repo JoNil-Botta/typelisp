@@ -99566,14 +99566,15 @@ i0.cont:
         [fc : i64 (array-ref summary.entries idx).field-count]
         (for [fi (iterator.range 0 fc)]
           (let
-            [fe : opt.OptSretFieldEntry
+            [fe : opt.OptSretSlot
               (array-ref (array-ref summary.entries idx).fields fi)]
             (when
-              (and (= fe.offset off) (= fe.width 8))
-              (match (& fe.fact)
-                [(FreshZeroBuf sc _)
-                  (when (= sc expected-scale) (set! found? true))]
-                [_ unit]))))
+              (and
+                (= (shr fe.tag 20) off)
+                (= (bit-and (shr fe.tag 4) 15) 8)
+                (= (bit-and fe.tag 15) 5)
+                (= (bit-and (shr fe.tag 12) 255) expected-scale))
+              (set! found? true))))
         found?))))
 
 (define (opt-test-sret-has-const-at?
@@ -99593,13 +99594,15 @@ i0.cont:
         [fc : i64 (array-ref summary.entries idx).field-count]
         (for [fi (iterator.range 0 fc)]
           (let
-            [fe : opt.OptSretFieldEntry
+            [fe : opt.OptSretSlot
               (array-ref (array-ref summary.entries idx).fields fi)]
             (when
-              (and (= fe.offset off) (= fe.width 8))
-              (match (& fe.fact)
-                [(ConstI64 c) (when (= c expected) (set! found? true))]
-                [_ unit]))))
+              (and
+                (= (shr fe.tag 20) off)
+                (= (bit-and (shr fe.tag 4) 15) 8)
+                (= (bit-and fe.tag 15) 1)
+                (= fe.a expected))
+              (set! found? true))))
         found?))))
 
 (define (opt-test-sret-has-param-max-at?
@@ -99620,16 +99623,16 @@ i0.cont:
         [fc : i64 (array-ref summary.entries idx).field-count]
         (for [fi (iterator.range 0 fc)]
           (let
-            [fe : opt.OptSretFieldEntry
+            [fe : opt.OptSretSlot
               (array-ref (array-ref summary.entries idx).fields fi)]
             (when
-              (and (= fe.offset off) (= fe.width 8))
-              (match (& fe.fact)
-                [(ParamMaxI64 k fl)
-                  (when
-                    (and (= k expected-k) (= fl expected-floor))
-                    (set! found? true))]
-                [_ unit]))))
+              (and
+                (= (shr fe.tag 20) off)
+                (= (bit-and (shr fe.tag 4) 15) 8)
+                (= (bit-and fe.tag 15) 3)
+                (= fe.a expected-k)
+                (= fe.b expected-floor))
+              (set! found? true))))
         found?))))
 
 (test

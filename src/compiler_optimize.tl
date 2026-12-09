@@ -121017,44 +121017,43 @@
           (> body-cost 8)
           (not (opt-inline-bounds-loop-site-in-loop?)))
         (return false))
-      (let
-        [eff-const-args : i64
-          (if (and
-            large-scale?
-            (not absorbable?)
-            (> const-args 0)
-            (> body-cost 20)
-            (not (opt-inline-bounds-loop-site-in-loop?)))
-            0
-            const-args)]
-        (when
-          (or
-            (and
-              (opt-inline-bounds-inline-ok?
-                has-bounds?
-                absorbable?
-                const-args
-                np)
+      (when
+        (or
+          (and
+            (opt-inline-bounds-inline-ok? has-bounds? absorbable? const-args np)
+            (opt-inline-cost-inline?
+              callee-instrs
+              added-blocks
+              const-args
+              absorbable?
+              ctx.caller-blocks
+              ctx.added-so-far)
+            (or
+              (not large-scale?)
+              absorbable?
+              (<= const-args 0)
+              (<= body-cost 20)
               (opt-inline-cost-inline?
                 callee-instrs
                 added-blocks
-                eff-const-args
+                0
                 absorbable?
                 ctx.caller-blocks
-                ctx.added-so-far))
-            (and
-              bounds-leaf?
-              (or
-                (not large-scale?)
-                absorbable?
-                (<= callee-instrs 12)
-                (opt-inline-bounds-loop-site-in-loop?))
-              (opt-inline-bounds-leaf-cost-inline?
-                callee-instrs
-                added-blocks
-                ctx.caller-blocks
-                ctx.added-so-far)))
-          (return true)))
+                ctx.added-so-far)
+              (opt-inline-bounds-loop-site-in-loop?)))
+          (and
+            bounds-leaf?
+            (opt-inline-bounds-leaf-cost-inline?
+              callee-instrs
+              added-blocks
+              ctx.caller-blocks
+              ctx.added-so-far)
+            (or
+              (not large-scale?)
+              absorbable?
+              (<= callee-instrs 12)
+              (opt-inline-bounds-loop-site-in-loop?))))
+        (return true))
       (when
         (and
           large-scale?

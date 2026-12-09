@@ -99619,8 +99619,7 @@ i0.cont:
                       [(Function _ _ _ _ bl-blocks _ _)
                         (let
                           [bl-instrs : i64
-                            (opt.opt-inline-multiblock-cost-instrs
-                              (& bl-blocks))]
+                            (opt.opt-inline-multiblock-cost-instrs bl-blocks)]
                           [admit-big : opt.OptInlineAdmitCtx
                             (opt.OptInlineAdmitCtx
                               big-caller-id
@@ -99641,7 +99640,7 @@ i0.cont:
                             (& index)
                             (& census)
                             big-caller-id
-                            (& bc-blocks)
+                            bc-blocks
                             false)
                           (opt.opt-inline-static-set-program-instrs! 0)
                           (test.assert-true
@@ -99649,7 +99648,7 @@ i0.cont:
                               (& index)
                               (& census)
                               (& admit-big)
-                              (& bl-blocks))
+                              bl-blocks)
                             "scale<4 admits big loop leaf into large loop-free caller")
                           (opt.opt-inline-static-set-program-instrs! 262144)
                           (test.assert-true
@@ -99658,7 +99657,7 @@ i0.cont:
                                 (& index)
                                 (& census)
                                 (& admit-big)
-                                (& bl-blocks)))
+                                bl-blocks))
                             "scale>=4 refuses big multi-site loop leaf in >=8-block loop-free caller"))])]
                   [(None) (test.assert-true false "big_loop_leaf slot missing")])
                 (match (opt.opt-function-index-slot (& index) small-leaf-id)
@@ -99667,8 +99666,7 @@ i0.cont:
                       [(Function _ _ _ _ sl-blocks _ _)
                         (let
                           [sl-instrs : i64
-                            (opt.opt-inline-multiblock-cost-instrs
-                              (& sl-blocks))]
+                            (opt.opt-inline-multiblock-cost-instrs sl-blocks)]
                           [admit-small : opt.OptInlineAdmitCtx
                             (opt.OptInlineAdmitCtx
                               big-caller-id
@@ -99691,7 +99689,7 @@ i0.cont:
                               (& index)
                               (& census)
                               (& admit-small)
-                              (& sl-blocks))
+                              sl-blocks)
                             "scale>=4 preserves <=3-ref <=36i/8b loop leaf in loop-free caller"))])]
                   [(None)
                     (test.assert-true false "small_loop_leaf slot missing")])])]
@@ -99706,8 +99704,7 @@ i0.cont:
                       [(Function _ _ _ _ bl-blocks _ _)
                         (let
                           [bl-instrs : i64
-                            (opt.opt-inline-multiblock-cost-instrs
-                              (& bl-blocks))]
+                            (opt.opt-inline-multiblock-cost-instrs bl-blocks)]
                           [admit-tiny : opt.OptInlineAdmitCtx
                             (opt.OptInlineAdmitCtx
                               tiny-wrapper-id
@@ -99728,7 +99725,7 @@ i0.cont:
                             (& index)
                             (& census)
                             tiny-wrapper-id
-                            (& tw-blocks)
+                            tw-blocks
                             false)
                           (opt.opt-inline-static-set-program-instrs! 262144)
                           (test.assert-true
@@ -99736,7 +99733,7 @@ i0.cont:
                               (& index)
                               (& census)
                               (& admit-tiny)
-                              (& bl-blocks))
+                              bl-blocks)
                             "scale>=4 preserves loop leaf in tiny <8b/<40i loop-free wrapper"))])]
                   [(None) (test.assert-true false "big_loop_leaf slot missing")])])]
           [(None) (test.assert-true false "tiny_wrapper slot missing")])
@@ -99899,7 +99896,7 @@ i0.cont:
                   (& index)
                   (& census)
                   caller-id
-                  (& cblocks)
+                  cblocks
                   false)])]
           [(None) (test.assert-true false "caller slot missing")])
         ;; 1) const_heavy (30 instrs, 8 const args): admitted at scale=0, refused at scale=4
@@ -99926,8 +99923,8 @@ i0.cont:
                       8
                       0
                       cvars
-                      (& cblocks)
-                      (& cret)
+                      cblocks
+                      cret
                       (& site-ctx))
                     "scale<4 admits >20i const-arg single-block callee")
                   (opt.opt-inline-static-set-program-instrs! 262144)
@@ -99946,8 +99943,8 @@ i0.cont:
                         8
                         0
                         cvars
-                        (& cblocks)
-                        (& cret)
+                        cblocks
+                        cret
                         (& site-ctx)))
                     "scale>=4 refuses >20i const-arg single-block dup at in-loop=0")]))]
           [(None) (test.assert-true false "const_heavy slot missing")])
@@ -99975,8 +99972,8 @@ i0.cont:
                       1
                       0
                       cvars
-                      (& cblocks)
-                      (& cret)
+                      cblocks
+                      cret
                       (& site-ctx))
                     "scale<4 admits >8i non-trap call single-block callee")
                   (opt.opt-inline-static-set-program-instrs! 262144)
@@ -99995,8 +99992,8 @@ i0.cont:
                         1
                         0
                         cvars
-                        (& cblocks)
-                        (& cret)
+                        cblocks
+                        cret
                         (& site-ctx)))
                     "scale>=4 refuses >8i non-trap call single-block dup at in-loop=0")]))]
           [(None) (test.assert-true false "call_heavy slot missing")])
@@ -100024,12 +100021,12 @@ i0.cont:
                       1
                       0
                       cvars
-                      (& cblocks)
-                      (& cret)
+                      cblocks
+                      cret
                       (& site-ctx))
                     "scale>=4 preserves <=8i tiny call wrapper at in-loop=0")]))]
           [(None) (test.assert-true false "call_tiny slot missing")])
-        ;; 4) bounds_heavy (body-cost=14, bounds-leaf): admitted at scale=0, refused at scale=4
+        ;; 4) bounds_heavy (body-cost=30, bounds-leaf): admitted at scale=0, refused at scale=4
         (match (opt.opt-function-index-slot
           (& index)
           (opt-test-symbol "bounds_heavy"))
@@ -100053,8 +100050,8 @@ i0.cont:
                       2
                       0
                       cvars
-                      (& cblocks)
-                      (& cret)
+                      cblocks
+                      cret
                       (& site-ctx))
                     "scale<4 admits >12i bounds-leaf single-block callee")
                   (opt.opt-inline-static-set-program-instrs! 262144)
@@ -100073,8 +100070,8 @@ i0.cont:
                         2
                         0
                         cvars
-                        (& cblocks)
-                        (& cret)
+                        cblocks
+                        cret
                         (& site-ctx)))
                     "scale>=4 refuses >12i bounds-leaf dup at in-loop=0")]))]
           [(None) (test.assert-true false "bounds_heavy slot missing")])
@@ -100102,8 +100099,8 @@ i0.cont:
                       1
                       0
                       cvars
-                      (& cblocks)
-                      (& cret)
+                      cblocks
+                      cret
                       (& site-ctx))
                     "scale>=4 preserves call-free getter at in-loop=0")]))]
           [(None) (test.assert-true false "pure_getter slot missing")])

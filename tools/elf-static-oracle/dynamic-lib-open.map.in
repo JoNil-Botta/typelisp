@@ -1,0 +1,4 @@
+{
+  global: lib_api;
+  local: lib_entry;
+};

@@ -2635,6 +2635,8 @@
         [cand-sids : i64_vec.Vec (i64_vec.new)]
         [cand-strs : str_vec.Vec (str_vec.new)]
         [cand-seen : i64_map.Map (i64_map.with-capacity 128)]
+        [uncat-sids : i64_vec.Vec (i64_vec.new)]
+        [uncat-idx-by-lid : i64_map.Map (i64_map.with-capacity 32)]
         (for [i (iterator.range 0 (* mod-count init-count))]
           (set! (array-ref mod-trans i) false))
         (for [pos (iterator.range 0 multi.startup-order.len)]
@@ -2667,10 +2669,13 @@
                           (set! (array-ref mod-trans (+ base k)) true))))]
                   [(LookupMissing) unit])))))
         ;; Collect all referenced non-provided externs (both out-of-line and
-        ;; body-available, since un-inlined bodies revert to externs).
+        ;; body-available, since un-inlined bodies revert to externs). Also
+        ;; index uncatalogued TypeLisp externs (such as lifted lambdas or
+        ;; private helpers referenced by hydrated compact IR bodies) so their
+        ;; owning module's startup inits survive if their caller is inlined.
         (for [ei (iterator.range 0 externs.len)]
           (match (ir.compiler-ir-extern-seq-borrow externs ei)
-            [(ir.CompilerIrExtern.Extern ename _ _ _ _ elink _ prov _ _ _ _)
+            [(ir.CompilerIrExtern.Extern ename _ _ _ eabi elink _ prov _ _ _ _)
               (unless
                 prov
                 (let
@@ -2688,13 +2693,26 @@
                           (ir.compiler-ir-symbol-text ename)
                           (string.copy
                             (intern.intern-compat-state-str (& interns) lid)))]
-                      (when
-                        (i64_map.contains?
-                          (& sym-to-mod)
-                          (hydrate.tli-hydrate-name (& arch)))
-                        (i64_map.insert-ref! (&mut cand-seen) sid 1)
-                        (i64_vec.push-ref! (&mut cand-sids) sid)
-                        (str_vec.push-ref! (&mut cand-strs) arch))))))]))
+                      [arch-id : i64 (hydrate.tli-hydrate-name (& arch))]
+                      (if (i64_map.contains? (& sym-to-mod) arch-id)
+                        (begin
+                          (i64_map.insert-ref! (&mut cand-seen) sid 1)
+                          (i64_vec.push-ref! (&mut cand-sids) sid)
+                          (str_vec.push-ref! (&mut cand-strs) arch))
+                        (when
+                          (and
+                            (match eabi
+                              [(ast.AstExternAbi.TypeLisp) true]
+                              [_ false])
+                            (not
+                              (i64_map.contains? (& uncat-idx-by-lid) arch-id)))
+                          (let
+                            [ui : i64 (i64_vec.len (& uncat-sids))]
+                            (i64_map.insert-ref!
+                              (&mut uncat-idx-by-lid)
+                              arch-id
+                              ui)
+                            (i64_vec.push-ref! (&mut uncat-sids) sid))))))))]))
         ;; Also check referenced globals directly belonging to hydrated modules
         ;; that have `global-inits` (in case accessed without an extern entry).
         (for [pos (iterator.range 0 multi.startup-order.len)]
@@ -2730,9 +2748,14 @@
                           (intern.intern-compat-state-str (& interns) sid))))))))))
         (let
           [cand-count : i64 (i64_vec.len (& cand-sids))]
+          [uncat-count : i64 (i64_vec.len (& uncat-sids))]
+          [uncat-needed : (__tl_dyn-array bool)
+            (__tl_make-array bool (* uncat-count init-count))]
           [deps-tmp : (__tl_dyn-array TliStartupInitDep)
-            (__tl_make-array TliStartupInitDep (+ cand-count 1))]
+            (__tl_make-array TliStartupInitDep (+ cand-count uncat-count 1))]
           [dep-count : i64 0]
+          (for [i (iterator.range 0 (* uncat-count init-count))]
+            (set! (array-ref uncat-needed i) false))
           (for [ci (iterator.range 0 cand-count)]
             (let
               [sid : i64 (i64_vec.get (& cand-sids) ci 0)]
@@ -2822,9 +2845,16 @@
                                                   (array-ref
                                                     body.ir-body.extern-refs
                                                     ri).link-symbol))]
+                                            [next-lid : i64
+                                              (hydrate.tli-hydrate-name
+                                                (& next-s))]
                                             ;; A TypeLisp reference outside every
                                             ;; catalogued module cannot be
-                                            ;; followed: keep the import closure.
+                                            ;; followed: keep the import closure,
+                                            ;; and attach the same closure to the
+                                            ;; uncatalogued extern itself so
+                                            ;; inlining its caller cannot drop
+                                            ;; required module inits.
                                             (when
                                               (and
                                                 (=
@@ -2835,9 +2865,31 @@
                                                 (not
                                                   (i64_map.contains?
                                                     (& sym-to-mod)
-                                                    (hydrate.tli-hydrate-name
-                                                      (& next-s)))))
-                                              (set! expanded? false))
+                                                    next-lid)))
+                                              (set! expanded? false)
+                                              (match (i64_map.get
+                                                (& uncat-idx-by-lid)
+                                                next-lid)
+                                                [(LookupFound ui)
+                                                  (let
+                                                    [mbase : i64
+                                                      (* mi init-count)]
+                                                    [ubase : i64
+                                                      (* ui init-count)]
+                                                    (for [k
+                                                      (iterator.range
+                                                        0
+                                                        init-count)]
+                                                      (when
+                                                        (array-ref
+                                                          mod-trans
+                                                          (+ mbase k))
+                                                        (set!
+                                                          (array-ref
+                                                            uncat-needed
+                                                            (+ ubase k))
+                                                          true))))]
+                                                [(LookupMissing) unit]))
                                             (unless
                                               (str_map.contains?
                                                 (& seen)
@@ -2877,6 +2929,26 @@
                       (array-ref deps-tmp dep-count)
                       (TliStartupInitDep sid idxs))
                     (+= dep-count 1))))))
+          (for [ui (iterator.range 0 uncat-count)]
+            (let
+              [ubase : i64 (* ui init-count)]
+              [nc : i64 0]
+              (for [k (iterator.range 0 init-count)]
+                (when (array-ref uncat-needed (+ ubase k)) (+= nc 1)))
+              (when
+                (> nc 0)
+                (let
+                  [idxs : (__tl_dyn-array i64) (__tl_make-array i64 nc)]
+                  [pos : i64 0]
+                  (for [k (iterator.range 0 init-count)]
+                    (when
+                      (array-ref uncat-needed (+ ubase k))
+                      (set! (array-ref idxs pos) k)
+                      (+= pos 1)))
+                  (set!
+                    (array-ref deps-tmp dep-count)
+                    (TliStartupInitDep (i64_vec.get (& uncat-sids) ui 0) idxs))
+                  (+= dep-count 1)))))
           ;; Package-bundle modules keep source-mode startup semantics: their
           ;; inits, and every init they import, always run. Only stdlib inits
           ;; are pruned to the referenced closure.

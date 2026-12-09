@@ -1,7 +1,8 @@
 ;; Offline coordinator tests: scripted upload-pack transcripts drive ref
 ;; selection, negotiated-capability checks, pack verification, tag peeling,
-;; typed events and checkout publication through one retained stage owner.
+;; typed events and checkout into one caller-owned stage.
 (import git_acquire_core as acquire)
+(import git_checkout_inventory_core as inv)
 (import git_checkout_materialize_core as materialize)
 (import git_checkout_materialize_tests as fixture)
 (import git_checkout_plan_core as plan)
@@ -235,10 +236,6 @@
 (define negotiated-deepen : bool
   false)
 
-;; When set, the CheckoutStaged observer replaces the stage name under it.
-(define substitute-in : String
-  "")
-
 (define (event-code [event : (& acquire.Event)]) : i64
   (match event
     [(Resolve _) 1]
@@ -256,24 +253,13 @@
     [(CheckoutStaged entries)
       (if (> entries 0)
         5
-        -5)]
-    [(Published) 6]))
-
-(define (substitute! [parent : (& str)]) : unit
-  (fixture.require-io
-    (fs.try-rename
-      (& (fixture.child parent "stage"))
-      (& (fixture.child parent "moved"))))
-  (fixture.require-io (fs.try-mkdir (& (fixture.child parent "stage")))))
+        -5)]))
 
 (define (record [event : acquire.Event]) : unit
   (let
     [code (event-code (& event))]
     (when (< event-count 8) (set! (array-ref events event-count) code))
-    (+= event-count 1)
-    (when
-      (and (= code 5) (> (string.string-length (& substitute-in)) 0))
-      (substitute! (& substitute-in)))))
+    (+= event-count 1)))
 
 (define (clear-events) : unit
   (set! event-count 0)
@@ -288,9 +274,27 @@
     (fixture.require (and (= event-count count) (= value expected)) message)))
 
 ;; --- acquisition -------------------------------------------------------------
-(define (run-acquire [pin : (& git.GitRevSelector)] [limits : acquire.Limits]) : acquire.ResultVerified
+(define (copy-pin [pin : (& git.GitRevSelector)]) : git.GitRevSelector
+  (match pin
+    [(ExactId hex) (git.ExactId (string.copy hex))]
+    [(Branch name) (git.Branch (string.copy name))]
+    [(Tag name) (git.GitRevSelector.Tag (string.copy name))]))
+
+(define (run-expect
+  [pin : (& git.GitRevSelector)]
+  [expect : acquire.Expect]
+  [limits : acquire.Limits]) : acquire.ResultVerified
   (clear-events)
-  (acquire.acquire pin (& (acquire.Any)) (& script) limits record))
+  (let
+    [report (acquire.new-report)]
+    (acquire.acquire
+      (acquire.Request (copy-pin pin) expect limits)
+      (& script)
+      (&mut report)
+      record)))
+
+(define (run-acquire [pin : (& git.GitRevSelector)] [limits : acquire.Limits]) : acquire.ResultVerified
+  (run-expect pin (acquire.Any) limits))
 
 (define (obtain [pin : git.GitRevSelector]) : acquire.Verified
   (match (run-acquire (& pin) (acquire.default-limits))
@@ -301,7 +305,7 @@
     [(Err (Protocol error)) (io.panic (wire_fixture.gp-error-name (& error)))]
     [(Err (ObjectVerification)) (io.panic "commit or tag verification failed")]
     [(Err (Capability _)) (io.panic "negotiated capabilities rejected")]
-    [(Err (Transport)) (io.panic "script transport failed")]
+    [(Err (Transport _)) (io.panic "script transport failed")]
     [(Err (InvalidPin)) (io.panic "script pin rejected")]
     [(Err (InvalidLimits)) (io.panic "script limits rejected")]
     [(Err (Pack _)) (io.panic "script pack rejected")]
@@ -321,53 +325,75 @@
       error]))
 
 ;; --- checkout ----------------------------------------------------------------
-(define (publish [source : (& acquire.Verified)] [path : (& str)]) : acquire.ResultCheckout
+;; Materialize into a fresh stage under `path`, as a cache transaction would.
+(define (stage-checkout [source : acquire.Verified] [path : (& str)]) : acquire.ResultAcquired
   (clear-events)
   (with
     ([root (rooted.open-root path rooted.never-cancelled) rooted.drop-directory])
     (fixture.require
       (rooted.ok? (rooted.directory-status (& root)).operation)
       "open checkout parent")
-    (let
-      [result
-        (acquire.checkout!
-          source
-          (& root)
-          "stage"
-          (& root)
-          "tree"
-          (plan.v1-limits)
-          rooted.never-cancelled
-          (materialize.Options false)
-          record)]
+    (with
+      ([stage
+          (rooted.create-directory (& root) "stage" rooted.never-cancelled)
+          rooted.drop-directory])
       (fixture.require
-        (rooted.ok? (rooted.close-directory! (&mut root)))
-        "close checkout parent")
-      result)))
+        (rooted.ok? (rooted.directory-status (& stage)).operation)
+        "create checkout stage")
+      (let
+        [result
+          (acquire.fetch-checkout!
+            (Ok source)
+            (acquire.new-report)
+            (plan.v1-limits)
+            (materialize.Options false)
+            (& stage)
+            rooted.never-cancelled
+            record)]
+        (fixture.require
+          (rooted.ok? (rooted.close-directory! (&mut stage)))
+          "close checkout stage")
+        (fixture.require
+          (rooted.ok? (rooted.close-directory! (&mut root)))
+          "close checkout parent")
+        result))))
 
 (define (remove-tree [path : (& str)]) : unit
   (fixture.require-io
     (fs.try-remove-file (& (fixture.child path "typelisp.pkg"))))
   (fixture.require-io (fs.try-remove-dir path)))
 
-(define (verify-checkout [source : (& acquire.Verified)]) : String
+;; The encoded inventory of a staged checkout.
+(define (verify-checkout [source : acquire.Verified]) : String
   (let
     [path (fixture.temp "." "git-acquire")]
-    [tree (fixture.child (& path) "tree")]
-    [inventory
-      (match (publish source (& path))
-        [(Ok bytes) bytes]
+    [tree (fixture.child (& path) "stage")]
+    [acquired
+      (match (stage-checkout source (& path))
+        [(Ok acquired) acquired]
         [(Err _) (io.panic "verified checkout failed")])]
-    (require-events 56 2 "checkout events")
+    (require-events 5 1 "checkout events")
+    (fixture.require
+      (match acquired.report.phase
+        [(Done) true]
+        [_ false])
+      "checkout phase")
+    (fixture.require
+      (and
+        (> acquired.report.entries 0)
+        (> acquired.report.inventory-bytes 0)
+        (> (string.string-length (& acquired.raw)) 0))
+      "checkout counters")
     (fixture.check-file
       (& (fixture.child (& tree) "typelisp.pkg"))
       "(package \"fixture\")\n"
       false)
     (fixture.check-absent (& (fixture.child (& tree) "unselected")))
-    (fixture.check-absent (& (fixture.child (& path) "stage")))
     (remove-tree (& tree))
     (fixture.require-io (fs.try-remove-dir (& path)))
-    inventory))
+    (match (inv.git-inventory-encode (& acquired.inventory))
+      [(Ok bytes) bytes]
+      [(Err _) (io.panic "staged inventory does not encode")])))
 
 (define (canonical [wide : bool]) : unit
   (let
@@ -400,7 +426,7 @@
         "negotiated object format")
       (fixture.require (commit-is? (& source) (& id)) "branch canonical ID")
       (let
-        [inventory (verify-checkout (& source))]
+        [inventory (verify-checkout source)]
         (v2
           wide
           ""
@@ -419,7 +445,7 @@
           (fixture.require (not negotiated-deepen) "full fetch event")
           (fixture.require (commit-is? (& nested) (& id)) "nested tag commit")
           (let
-            [nested-inventory (verify-checkout (& nested))]
+            [nested-inventory (verify-checkout nested)]
             (fixture.require
               (string.eq (& inventory) (& nested-inventory))
               "nested tag inventory differs"))))
@@ -456,12 +482,10 @@
       (& body))
     (clear-events)
     (match (require-failure
-      (acquire.acquire
+      (run-expect
         (& (git.Branch (string.copy (& branch))))
-        (& (acquire.Exactly other))
-        (& script)
-        (acquire.default-limits)
-        record)
+        (acquire.Exactly other)
+        (acquire.default-limits))
       "expected format mismatch accepted")
       [(Capability (FormatMismatch)) unit]
       [_ (io.panic "expected format mismatch error")])
@@ -474,12 +498,10 @@
       (& id)
       (& body))
     (clear-events)
-    (match (acquire.acquire
+    (match (run-expect
       (& (git.Branch (string.copy (& branch))))
-      (& (acquire.Exactly (fixture.format-for wide)))
-      (& script)
-      (acquire.default-limits)
-      record)
+      (acquire.Exactly (fixture.format-for wide))
+      (acquire.default-limits))
       [(Ok _) (require-events 1234 4 "expected format events")]
       [(Err _) (io.panic "matching expected format rejected")])
     (v2 wide "" "" (ref-line (string.copy (& id)) "HEAD") (& id) (& body))
@@ -715,56 +737,6 @@
       (& other)
       (& body))))
 
-(define (publication) : unit
-  (let
-    [id (commit-id false)]
-    [branch "refs/heads/main"]
-    (v2
-      false
-      ""
-      (& branch)
-      (ref-line (string.copy (& id)) (string.copy (& branch)))
-      (& id)
-      (& (full-pack false)))
-    (let
-      [source (obtain (git.Branch (string.copy (& branch))))]
-      [path (fixture.temp "." "git-acquire-occupied")]
-      (fixture.require-io (fs.try-mkdir (& (fixture.child (& path) "tree"))))
-      (match (publish (& source) (& path))
-        [(Err (Publish result))
-          (match result.operation
-            [(AlreadyExists) unit]
-            [_ (io.panic "occupied publication outcome")])]
-        [_ (io.panic "publication replaced an existing entry")])
-      (require-events 5 1 "events of an occupied publication")
-      (fixture.check-absent (& (fixture.child (& path) "stage/typelisp.pkg")))
-      (fixture.check-absent (& (fixture.child (& path) "tree/typelisp.pkg")))
-      (fixture.require-io
-        (fs.try-remove-dir (& (fixture.child (& path) "tree"))))
-      (fixture.require-io (fs.try-remove-dir (& path)))
-      ;; Linux publication compares the stage name with the retained owner.
-      ;; Windows renames through the owner, so the name cannot be swapped.
-      (cfg
-        linux
-        (let
-          [swapped (fixture.temp "." "git-acquire-swapped")]
-          (set! substitute-in (string.copy (& swapped)))
-          (match (publish (& source) (& swapped))
-            [(Err (Publish _)) unit]
-            [_ (io.panic "substituted stage name published")])
-          (set! substitute-in "")
-          (require-events 5 1 "events of a substituted publication")
-          (fixture.check-absent (& (fixture.child (& swapped) "tree")))
-          (fixture.check-file
-            (& (fixture.child (& swapped) "moved/typelisp.pkg"))
-            "(package \"fixture\")\n"
-            false)
-          (remove-tree (& (fixture.child (& swapped) "moved")))
-          (fixture.require-io
-            (fs.try-remove-dir (& (fixture.child (& swapped) "stage"))))
-          (fixture.require-io (fs.try-remove-dir (& swapped))))
-        unit))))
-
 (define (run) : i64
   (canonical false)
   (canonical true)
@@ -775,5 +747,4 @@
   (legacy-exact)
   (failures)
   (checkout-rejections)
-  (publication)
   42)

@@ -124,6 +124,12 @@
       (str_cat.str-cat "end " (ownership-dump-loan (& loan)))]
     [(own.OwnershipOperation.KillLoans place)
       (str_cat.str-cat "kill-loans " (ownership-dump-place (& place)))]
+    [(own.OwnershipOperation.MarkLive checked marker)
+      (str_cat.str-cat
+        "mark-live "
+        (ownership-dump-place (& checked))
+        " -> "
+        (ownership-dump-place (& marker)))]
     [(own.OwnershipOperation.AccessThrough loan place access)
       (str_cat.str-cat
         (match access

@@ -464,6 +464,16 @@
   ;; to another thread (a channel send, a spawned closure's capture): the owner
   ;; has users it cannot see. No child, and the result is unit.
   (ThreadUsers TypedBinderId)
+  ;; A thread handle or spawn result for atomic arena owner (second binder) was
+  ;; lost (when checked == owner, unconditionally) or may still be live at this
+  ;; point (checked != owner: conditional MarkLive on the owner's unjoined
+  ;; marker). No child, and the result is unit.
+  (ThreadUsersIfLive TypedBinderId TypedBinderId)
+  ;; Registers a local or pattern binder (first) holding a thread handle or
+  ;; spawn result of atomic arena owner (second) so every scope exit leaving it
+  ;; and every `set!` overwriting it marks the owner's unjoined marker if live.
+  ;; No child, and the result is unit.
+  (TrackThreadUser TypedBinderId TypedBinderId)
   ;; Before a safe destroy or rewind of an atomic arena owner (the second
   ;; binder), the first must be released: the owner itself when it has no
   ;; thread users left, or a live thread handle holding its region when it was
@@ -1688,6 +1698,14 @@
           (= count 0)]
         [(TypedOperation.ThreadUsers id)
           (try (typed-binder-ok store id))
+          (= count 0)]
+        [(TypedOperation.ThreadUsersIfLive checked owner)
+          (try (typed-binder-ok store checked))
+          (try (typed-binder-ok store owner))
+          (= count 0)]
+        [(TypedOperation.TrackThreadUser user owner)
+          (try (typed-binder-ok store user))
+          (try (typed-binder-ok store owner))
           (= count 0)]
         [(TypedOperation.RequireReleased checked owner)
           (try (typed-binder-ok store checked))

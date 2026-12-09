@@ -364,6 +364,10 @@
   ;; loans stay active for their holders but leave the conflict set, except
   ;; for an access through a loan they descend from (`ownership-loan-conflict`).
   (KillLoans OwnershipPlaceId)
+  ;; Conditional mark: if the first place is not definitely empty (holds or
+  ;; may hold a value), set bit 2 on the second place (a scalar marker local).
+  ;; Monotone and distributive in the bitwise-OR state lattice.
+  (MarkLive OwnershipPlaceId OwnershipPlaceId)
   (Unsupported String))
 
 (defstruct OwnershipInstruction
@@ -639,6 +643,12 @@
          (OwnershipOperation.Invalidate place)
          (OwnershipOperation.KillLoans place))
       (if (ownership-place-id? body (& place))
+        0
+        3)]
+    [(OwnershipOperation.MarkLive checked marker)
+      (if (and
+        (ownership-place-id? body (& checked))
+        (ownership-place-id? body (& marker)))
         0
         3)]
     [(or (OwnershipOperation.BindFresh owner)
@@ -1986,8 +1996,8 @@
   (match op
     [(or (OwnershipOperation.Copy _ dest) (OwnershipOperation.Move _ dest))
       dest.index]
-    [(or (OwnershipOperation.Assign place)
-         (OwnershipOperation.Initialize place))
+    [(or (OwnershipOperation.Assign place) (OwnershipOperation.Initialize place)
+         (OwnershipOperation.MarkLive _ place))
       place.index]
     [(OwnershipOperation.AccessThrough _ place access)
       (match access
@@ -3814,7 +3824,8 @@
               limit)))]
       [(or (OwnershipOperation.UseLoan _) (OwnershipOperation.MayUseLoan _ _)
            (OwnershipOperation.Borrow _) (OwnershipOperation.Reborrow _)
-           (OwnershipOperation.KillLoans _) (OwnershipOperation.Unsupported _))
+           (OwnershipOperation.KillLoans _) (OwnershipOperation.MarkLive _ _)
+           (OwnershipOperation.Unsupported _))
         OwnershipResult.Ok])))
 
 ;; `KillLoans`: every active loan of `place` or a place under it leaves the
@@ -4229,7 +4240,8 @@
       (ownership-unelaborated block index (& instr.source))]
     [(or (OwnershipOperation.Assign _) (OwnershipOperation.Invalidate _)
          (OwnershipOperation.UseLoan _) (OwnershipOperation.MayUseLoan _ _)
-         (OwnershipOperation.EndLoan _) (OwnershipOperation.KillLoans _))
+         (OwnershipOperation.EndLoan _) (OwnershipOperation.KillLoans _)
+         (OwnershipOperation.MarkLive _ _))
       OwnershipResult.Ok]
     [(OwnershipOperation.Unsupported reason)
       (ownership-fail
@@ -4336,6 +4348,19 @@
             block
             index
             (& instr.source))])]
+    [(OwnershipOperation.MarkLive checked marker)
+      (if (!= (bit-and (ownership-state-get state 0 checked.index) 2) 0)
+        (ownership-set-result!
+          places
+          state
+          marker.index
+          (bit-or (ownership-state-get state 0 marker.index) 2)
+          work
+          limit
+          block
+          index
+          (& instr.source))
+        OwnershipResult.Ok)]
     [(or (OwnershipOperation.Read _) (OwnershipOperation.RequireEmpty _)
          (OwnershipOperation.Borrow _) (OwnershipOperation.Reborrow _)
          (OwnershipOperation.UseLoan _) (OwnershipOperation.MayUseLoan _ _)
@@ -6496,6 +6521,10 @@
       (OwnershipOperation.EndLoan (ownership-loan-id-copy l))]
     [(OwnershipOperation.KillLoans p)
       (OwnershipOperation.KillLoans (ownership-place-id-copy p))]
+    [(OwnershipOperation.MarkLive checked marker)
+      (OwnershipOperation.MarkLive
+        (ownership-place-id-copy checked)
+        (ownership-place-id-copy marker))]
     [(OwnershipOperation.Unsupported reason)
       (OwnershipOperation.Unsupported (string.copy reason))]))
 

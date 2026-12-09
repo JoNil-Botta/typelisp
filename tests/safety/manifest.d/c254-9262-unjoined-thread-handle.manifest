@@ -1,0 +1,27 @@
+# Safety corpus cases: #9262 unjoined thread handle must keep its atomic arena from being released.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+c254_9262_wildcard_drop_destroy_reject|check-fail|tests/safety/c254_9262_wildcard_drop_destroy_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_discarded_spawn_begin_reject|check-fail|tests/safety/c254_9262_discarded_spawn_begin_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_local_scope_ok_helper_reject|check-fail|tests/safety/c254_9262_local_scope_ok_helper_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_local_scope_direct_match_reject|check-fail|tests/safety/c254_9262_local_scope_direct_match_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_partial_branch_join_exit_reject|check-fail|tests/safety/c254_9262_partial_branch_join_exit_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_helper_drop_ok_reject|check-fail|tests/safety/c254_9262_helper_drop_ok_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_helper_drop_direct_reject|check-fail|tests/safety/c254_9262_helper_drop_direct_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_helper_conditional_join_reject|check-fail|tests/safety/c254_9262_helper_conditional_join_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_evil_ok_dummy_join_reject|check-fail|tests/safety/c254_9262_evil_ok_dummy_join_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_agg_struct_ok_reject|check-fail|tests/safety/c254_9262_agg_struct_ok_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_agg_in_arena_struct_direct_reject|check-fail|tests/safety/c254_9262_agg_in_arena_struct_direct_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_agg_tuple_direct_reject|check-fail|tests/safety/c254_9262_agg_tuple_direct_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_inscope_erased_ok_reject|check-fail|tests/safety/c254_9262_inscope_erased_ok_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_set_overwrite_unjoined_reject|check-fail|tests/safety/c254_9262_set_overwrite_unjoined_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_replace_discard_unjoined_reject|check-fail|tests/safety/c254_9262_replace_discard_unjoined_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_loop_break_early_exit_reject|check-fail|tests/safety/c254_9262_loop_break_early_exit_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_rewind_unjoined_reject|check-fail|tests/safety/c254_9262_rewind_unjoined_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_invalidate_unjoined_reject|check-fail|tests/safety/c254_9262_invalidate_unjoined_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_with_escape_unjoined_reject|check-fail|tests/safety/c254_9262_with_escape_unjoined_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_with_escape_early_return_unjoined_reject|check-fail|tests/safety/c254_9262_with_escape_early_return_unjoined_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_closure_capture_unjoined_reject|check-fail|tests/safety/c254_9262_closure_capture_unjoined_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_joined_twin_ok|run-exit|tests/safety/c254_9262_joined_twin_ok.tl|42|-
+c254_9262_helper_join_ok|run-exit|tests/safety/c254_9262_helper_join_ok.tl|42|-
+c254_9262_joined_set_reinit_ok|run-exit|tests/safety/c254_9262_joined_set_reinit_ok.tl|42|-

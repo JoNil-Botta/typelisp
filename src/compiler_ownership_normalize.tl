@@ -1531,6 +1531,12 @@
   (ArenaEnd typed.TypedBinderId bool)
   ;; The atomic arena owner gains thread users (its marker is set).
   (ThreadUsers typed.TypedBinderId)
+  ;; A thread handle of the atomic arena owner (second) was lost (when first ==
+  ;; second) or may still be live (first != second: conditional MarkLive).
+  (ThreadUsersIfLive (Box NormalizeBinderPair))
+  ;; Track a local/pattern binder (first) holding a thread handle of atomic
+  ;; arena owner (second) across scope exits and `set!` overwrites.
+  (TrackThreadUser (Box NormalizeBinderPair))
   ;; The first binder is released before the atomic arena owner (the second)
   ;; is: the owner's thread-users marker, or a thread handle, is empty.
   (RequireReleased (Box NormalizeBinderPair))
@@ -1639,6 +1645,20 @@
       (Ok
         (NormalizeOperation.ThreadUsers
           (typed.TypedBinderId (normalize-handle-copy id.handle))))]
+    [(typed.TypedOperation.ThreadUsersIfLive checked owner)
+      (Ok
+        (NormalizeOperation.ThreadUsersIfLive
+          (box
+            (NormalizeBinderPair
+              (typed.TypedBinderId (normalize-handle-copy checked.handle))
+              (typed.TypedBinderId (normalize-handle-copy owner.handle))))))]
+    [(typed.TypedOperation.TrackThreadUser user owner)
+      (Ok
+        (NormalizeOperation.TrackThreadUser
+          (box
+            (NormalizeBinderPair
+              (typed.TypedBinderId (normalize-handle-copy user.handle))
+              (typed.TypedBinderId (normalize-handle-copy owner.handle))))))]
     [(typed.TypedOperation.RequireReleased checked owner)
       (Ok
         (NormalizeOperation.RequireReleased
@@ -2032,6 +2052,11 @@
   ;; empty at entry, set when a value of the owner's region crosses threads.
   (thread-owners (__tl_dyn-array i64))
   (thread-markers (__tl_dyn-array i64))
+  ;; Atomic arena owner places with an unjoined-thread marker: a scalar local,
+  ;; empty at entry, set when a spawned thread handle of the owner's region is
+  ;; dropped, overwritten while live, or transferred without proof of a join.
+  (unjoined-owners (__tl_dyn-array i64))
+  (unjoined-markers (__tl_dyn-array i64))
   ;; Places of structs discharged only whole that a part moved out of, each
   ;; with a scalar local, empty at entry, set by such a part move and cleared
   ;; when the struct (or a place holding it) moves out whole: moving every
@@ -4221,9 +4246,65 @@
         (normalize-push! state.thread-markers marker)
         (Ok marker)))))
 
+;; The unjoined-thread marker of atomic arena owner `owner`, made on first use.
+(define (normalize-unjoined-marker!
+  [state : (&mut state NormalizeState)]
+  [owner : i64]) : NormalizeInt
+  (let
+    [index : i64 0]
+    [found : i64 -1]
+    (while (and (< found 0) (< index (array-length state.unjoined-owners)))
+      (when
+        (= (array-ref state.unjoined-owners index) owner)
+        (set! found (array-ref state.unjoined-markers index)))
+      (set! index (+ index 1)))
+    (if (>= found 0)
+      (Ok found)
+      (let
+        [source : own.OwnershipSource
+          (try (normalize-source-copy-at! state 0 owner))]
+        [marker : i64 (try (normalize-local! state 1 false (& source)))]
+        (try (normalize-charge! state 0 2 0))
+        (normalize-push! state.unjoined-owners owner)
+        (normalize-push! state.unjoined-markers marker)
+        (Ok marker)))))
+
+;; Track a thread-handle/spawn-result binder `place` for atomic arena owner's
+;; unjoined-thread `marker` (owner kind 11): scope exits and `set!` overwrites
+;; mark `marker` if `place` is not definitely empty.
+(define (normalize-track-thread-user!
+  [state : (&mut state NormalizeState)]
+  [place : i64]
+  [marker : i64]) : NormalizeUnit
+  (let
+    [index : i64 0]
+    (while (< index state.owner-count)
+      (when
+        (and
+          (= (array-ref state.owner-kinds index) 11)
+          (= (array-ref state.owner-places index) place)
+          (= (array-ref state.owner-markers index) marker))
+        (return (Ok unit)))
+      (set! index (+ index 1)))
+    (try (normalize-charge! state 0 4 0))
+    (if (< state.owner-count (array-length state.owner-places))
+      (begin
+        (set! (array-ref state.owner-places state.owner-count) place)
+        (set! (array-ref state.owner-kinds state.owner-count) 11)
+        (set! (array-ref state.owner-depths state.owner-count) state.loop-depth)
+        (set! (array-ref state.owner-markers state.owner-count) marker))
+      (begin
+        (normalize-push! state.owner-places place)
+        (normalize-push! state.owner-kinds 11)
+        (normalize-push! state.owner-depths state.loop-depth)
+        (normalize-push! state.owner-markers marker)))
+    (set! state.owner-count (+ state.owner-count 1))
+    (Ok unit)))
+
 ;; Before atomic arena owner `owner` is destroyed or rewound: `user` is the
-;; owner itself (its thread-users marker must be clear, exit 6) or a thread
-;; handle holding its region (it must have been joined, exit 7).
+;; owner itself (its channel-send marker must be clear, exit 6, and its
+;; unjoined-thread marker must be clear, exit 12) or a thread handle holding
+;; its region (it must have been joined, exit 7).
 (define (normalize-release-check!
   [state : (&mut state NormalizeState)]
   [block : i64]
@@ -4252,6 +4333,24 @@
     (set!
       (array-ref state.exit-arenas (- (array-length state.exit-arenas) 1))
       owner)
+    (when
+      hidden?
+      (let
+        [unjoined : i64 (try (normalize-unjoined-marker! state owner))]
+        (try
+          (normalize-exit-check!
+            state
+            block
+            user
+            unjoined
+            0
+            12
+            (own.OwnershipOperation.RequireEmpty
+              (normalize-place-id state unjoined))
+            source))
+        (set!
+          (array-ref state.exit-arenas (- (array-length state.exit-arenas) 1))
+          owner)))
     (Ok unit)))
 
 ;; The `ArenaEnd` that the cleanup of `with` owner `place` is, after that
@@ -4318,6 +4417,18 @@
                 (array-ref state.instruction-counts block)
                 place))
             (try (normalize-cleanup-arena-end! state block place source))]
+          ;; A tracked thread handle or spawn result leaving scope: if still
+          ;; live (not definitely empty), mark its atomic arena's unjoined
+          ;; marker so the arena cannot later be released.
+          [(= (array-ref state.owner-kinds index) 11)
+            (try
+              (normalize-emit!
+                state
+                block
+                (own.OwnershipOperation.MarkLive
+                  (normalize-place-id state place)
+                  (normalize-place-id state marker))
+                source))]
           ;; A box, array or tuple owner has no cleanup function of its own:
           ;; each part that moved out took its share, so it is discharged
           ;; once its owning parts are empty, whether it moved whole or part
@@ -5716,6 +5827,27 @@
                 value.block
                 dest
                 (& node.source))))
+          ;; Overwriting a live tracked thread handle drops it unjoined.
+          (when
+            assign?
+            (let
+              [tracked : i64 0]
+              (while (< tracked w.state.owner-count)
+                (when
+                  (and
+                    (= (array-ref w.state.owner-kinds tracked) 11)
+                    (= (array-ref w.state.owner-places tracked) dest))
+                  (try
+                    (normalize-emit!
+                      w.state
+                      value.block
+                      (own.OwnershipOperation.MarkLive
+                        (normalize-place-id (& w.state) dest)
+                        (normalize-place-id
+                          (& w.state)
+                          (array-ref w.state.owner-markers tracked)))
+                      (& node.source))))
+                (set! tracked (+ tracked 1)))))
           ;; Moving an owner's value into another owner, or into a move-aware
           ;; owner whose exits clean what it still holds, transfers its
           ;; obligation; into any other binder loses it.
@@ -10257,6 +10389,8 @@
              (NormalizeOperation.Invalidate _) (NormalizeOperation.EndBrand _)
              (NormalizeOperation.ArenaEnd _ _)
              (NormalizeOperation.ThreadUsers _)
+             (NormalizeOperation.ThreadUsersIfLive _)
+             (NormalizeOperation.TrackThreadUser _)
              (NormalizeOperation.RequireReleased _)
              (NormalizeOperation.RequireUnheld _))
           (= count 0)]
@@ -10370,6 +10504,51 @@
                   (typed.typed-handle-copy (& binder.handle)))))]
           [marker : i64 (try (normalize-thread-marker! w.state owner))]
           (normalize-emit-op! Assign w.state block marker (& node.source))
+          (normalize-value! w.state block node.type (& node.source)))]
+      [(NormalizeOperation.ThreadUsersIfLive pair-box)
+        (let
+          [pair : (& pair-box NormalizeBinderPair) (& (deref pair-box))]
+          [checked : i64
+            (try
+              (normalize-binder!
+                w
+                (typed.TypedBinderId
+                  (typed.typed-handle-copy (& pair.checked.handle)))))]
+          [owner : i64
+            (try
+              (normalize-binder!
+                w
+                (typed.TypedBinderId
+                  (typed.typed-handle-copy (& pair.owner.handle)))))]
+          [marker : i64 (try (normalize-unjoined-marker! w.state owner))]
+          (if (= checked owner)
+            (normalize-emit-op! Assign w.state block marker (& node.source))
+            (try
+              (normalize-emit!
+                w.state
+                block
+                (own.OwnershipOperation.MarkLive
+                  (normalize-place-id (& w.state) checked)
+                  (normalize-place-id (& w.state) marker))
+                (& node.source))))
+          (normalize-value! w.state block node.type (& node.source)))]
+      [(NormalizeOperation.TrackThreadUser pair-box)
+        (let
+          [pair : (& pair-box NormalizeBinderPair) (& (deref pair-box))]
+          [user : i64
+            (try
+              (normalize-binder!
+                w
+                (typed.TypedBinderId
+                  (typed.typed-handle-copy (& pair.checked.handle)))))]
+          [owner : i64
+            (try
+              (normalize-binder!
+                w
+                (typed.TypedBinderId
+                  (typed.typed-handle-copy (& pair.owner.handle)))))]
+          [marker : i64 (try (normalize-unjoined-marker! w.state owner))]
+          (try (normalize-track-thread-user! w.state user marker))
           (normalize-value! w.state block node.type (& node.source)))]
       ;; Exit 9 (destroy), 10 (rewind) or 11 (an `:invalidate` call): the
       ;; owner must be empty here.
@@ -18466,6 +18645,7 @@
                      (own.OwnershipOperation.AccessThrough _ _ _)
                      (own.OwnershipOperation.EndLoan _)
                      (own.OwnershipOperation.KillLoans _)
+                     (own.OwnershipOperation.MarkLive _ _)
                      (own.OwnershipOperation.Unsupported _))
                   unit]))
             (when
@@ -20619,7 +20799,7 @@
           (rep 2 0)
           (rep 7 (normalize-no-i64s))
           (normalize-no-sources)
-          (rep 6 (normalize-no-i64s))
+          (rep 8 (normalize-no-i64s))
           (__tl_make-array NormalizeDeferredReceiver 0)
           0
           (rep 7 (normalize-no-i64s))

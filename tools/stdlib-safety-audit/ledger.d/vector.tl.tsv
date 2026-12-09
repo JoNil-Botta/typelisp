@@ -25,8 +25,8 @@ reaches-operation	macro:stdlib.vector/vector	surface:string-eq
 reaches-operation	macro:stdlib.vector/vector	surface:while
 scc	extern:stdlib.vector/tl_oob_abort	extern:stdlib.vector/tl_oob_abort
 scc	macro:stdlib.vector/vector	macro:stdlib.vector/vector
-unresolved-call	macro:stdlib.vector/vector	unknown@1006:15
-unresolved-call	macro:stdlib.vector/vector	unknown@1017:13
+unresolved-call	macro:stdlib.vector/vector	unknown@1014:15
+unresolved-call	macro:stdlib.vector/vector	unknown@1025:13
 unresolved-call	macro:stdlib.vector/vector	unknown@203:18
 unresolved-call	macro:stdlib.vector/vector	unknown@206:33
 unresolved-call	macro:stdlib.vector/vector	unknown@207:31
@@ -61,8 +61,8 @@ reaches-operation	macro:stdlib.vector/vector	surface:string-eq
 reaches-operation	macro:stdlib.vector/vector	surface:while
 scc	extern:stdlib.vector/tl_oob_abort	extern:stdlib.vector/tl_oob_abort
 scc	macro:stdlib.vector/vector	macro:stdlib.vector/vector
-unresolved-call	macro:stdlib.vector/vector	unknown@1006:15
-unresolved-call	macro:stdlib.vector/vector	unknown@1017:13
+unresolved-call	macro:stdlib.vector/vector	unknown@1014:15
+unresolved-call	macro:stdlib.vector/vector	unknown@1025:13
 unresolved-call	macro:stdlib.vector/vector	unknown@203:18
 unresolved-call	macro:stdlib.vector/vector	unknown@206:33
 unresolved-call	macro:stdlib.vector/vector	unknown@207:31

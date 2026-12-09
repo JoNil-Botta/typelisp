@@ -1347,41 +1347,12 @@
           [opened : Status (directory-status (& entry))]
           (unless (ok-outcome? opened.operation) (return opened))
           (unsafe
-            (let
-              [handle : i64 (deref entry.state).handle]
-              [info : AttributeTag (AttributeTag (cast 0 : u32) (cast 0 : u32))]
-              (when
-                (=
-                  (query-tag
-                    handle
-                    (cast 9 : i32)
-                    (ptr-cast (ptr-addr-of info) : (MutPtr u8))
-                    (cast 8 : u32))
-                  0)
-                (let
-                  [result : Outcome
-                    (win32-outcome (io.io-win-get-last-error) IoFailure)]
-                  (return (Status result (close-directory! (&mut entry))))))
-              ;; The top of a removal must be a plain directory.
-              (when
-                (and
-                  top
-                  (!=
-                    (bit-and info.attributes (cast 0x410 : u32))
-                    (cast 0x10 : u32)))
-                (return
-                  (Status
-                    (if (=
-                      (bit-and info.attributes (cast 0x400 : u32))
-                      (cast 0 : u32))
-                      WrongKind
-                      UnsafeResolution)
-                    (close-directory! (&mut entry)))))
-              ;; Below it, a reparse point, including a volume mount, is a leaf.
-              (when
-                (=
-                  (bit-and info.attributes (cast 0x410 : u32))
-                  (cast 0x10 : u32))
+            ;; The top of a removal must be a plain directory. Below it, a
+            ;; reparse point, including a volume mount, is a leaf.
+            (match (entry-kind (deref entry.state).handle)
+              [(KindUnknown result)
+                (return (Status result (close-directory! (&mut entry))))]
+              [(PlainDirectory)
                 (let
                   [cleared : Status
                     (clear-owned-directory (& entry) depth budget)]
@@ -1392,8 +1363,17 @@
                       (return
                         (if (ok-outcome? closed)
                           cleared
-                          (Status cleared.operation closed)))))))
-              (remove-open-entry! (&mut entry)))))))))
+                          (Status cleared.operation closed))))))]
+              [(ReparsePoint)
+                (when
+                  top
+                  (return
+                    (Status UnsafeResolution (close-directory! (&mut entry)))))]
+              [(OtherFile)
+                (when
+                  top
+                  (return (Status WrongKind (close-directory! (&mut entry)))))])
+            (remove-open-entry! (&mut entry))))))))
 
 ;: Remove the physical directory tree named `name` through one exclusive
 ;: handle. A reparse point or file at `name` is rejected; below it, reparse
@@ -1444,30 +1424,17 @@
           (let
             [opened : Status (directory-status (& entry))]
             (unless (ok-outcome? opened.operation) (return opened))
-            (unsafe
-              (let
-                [info : AttributeTag
-                  (AttributeTag (cast 0 : u32) (cast 0 : u32))]
-                (when
-                  (=
-                    (query-tag
-                      (deref entry.state).handle
-                      (cast 9 : i32)
-                      (ptr-cast (ptr-addr-of info) : (MutPtr u8))
-                      (cast 8 : u32))
-                    0)
-                  (let
-                    [result : Outcome
-                      (win32-outcome (io.io-win-get-last-error) IoFailure)]
-                    (return (Status result (close-directory! (&mut entry))))))
-                (when
-                  (=
-                    (bit-and info.attributes (cast 0x410 : u32))
-                    (cast 0x10 : u32))
-                  (return (Status WrongKind (close-directory! (&mut entry)))))
+            (match (unsafe
+              (entry-kind (deref entry.state).handle))
+              [(KindUnknown result)
+                (Status result (close-directory! (&mut entry)))]
+              [(PlainDirectory)
+                (Status WrongKind (close-directory! (&mut entry)))]
+              [_
                 (if (cancel)
                   (Status Cancelled (close-directory! (&mut entry)))
-                  (remove-open-entry! (&mut entry)))))))])))
+                  (unsafe
+                    (remove-open-entry! (&mut entry))))])))])))
 
 (cfg
   windows
@@ -1680,6 +1647,8 @@
 (define (source-attributes [source : (& SourceSnapshot)]) : u32
   source.attributes)
 
+;: True when the snapshot carries an identity: it was admitted, or it named a
+;: regular file whose attributes fall outside the policy.
 (define (source-identified? [source : (& SourceSnapshot)]) : bool
   (match source.result
     [(Ok) true]
@@ -1698,8 +1667,8 @@
 
 ;: Compare a fresh snapshot of a name with the admitted one. Another physical
 ;: file is IdentityChanged; the same file with a changed length, link count or
-;: preserved attribute, or newly outside the policy, is SourceChanged; a fresh
-;: snapshot that failed keeps its own result.
+;: preserved attribute, or with either snapshot outside the policy, is
+;: SourceChanged; a fresh snapshot that failed keeps its own result.
 (define (source-compare
   [admitted : (& admitted SourceSnapshot)]
   [current : (& current SourceSnapshot)]) : Outcome
@@ -1707,6 +1676,10 @@
     [(not (source-identified? admitted)) (source-result admitted)]
     [(not (source-identified? current)) (source-result current)]
     [(not (same-id? (& admitted.id) (& current.id))) IdentityChanged]
+    [(match admitted.result
+        [(Ok) false]
+        [_ true])
+      SourceChanged]
     [(match current.result
         [(Ok) false]
         [_ true])
@@ -1735,6 +1708,35 @@
         (cast 0 : i32))
         (win32-outcome (io.io-win-get-last-error) IoFailure)
         Ok))))
+
+;: The kind of an open entry, from its attribute tag. A directory that is also
+;: a reparse point, such as a junction or volume mount, is a ReparsePoint.
+(defenum EntryKind
+  (PlainDirectory)
+  (ReparsePoint)
+  (OtherFile)
+  (KindUnknown Outcome))
+
+(cfg
+  windows
+  (unsafe
+    (define (entry-kind [handle : i64]) : EntryKind
+      (let
+        [info : AttributeTag (AttributeTag (cast 0 : u32) (cast 0 : u32))]
+        [queried : Outcome
+          (unsafe
+            (query-info
+              handle
+              (cast 9 : i32)
+              (ptr-cast (ptr-addr-of info) : (MutPtr u8))
+              (cast (comptime (size-of (type AttributeTag))) : u32)))]
+        (cond
+          [(not (ok-outcome? queried)) (KindUnknown queried)]
+          [(= (bit-and info.attributes (cast 0x410 : u32)) (cast 0x10 : u32))
+            PlainDirectory]
+          [(= (bit-and info.attributes (cast 0x400 : u32)) (cast 0 : u32))
+            OtherFile]
+          [else ReparsePoint])))))
 
 ;: Snapshot the source behind a live reader. Taking it from the handle the
 ;: caller reads through ties the identity to those bytes.
@@ -2299,6 +2301,9 @@
           [(SourceChanged) true]
           [_ false])
         (match (source-compare (& admitted) (& locked))
+          [(SourceChanged) true]
+          [_ false])
+        (match (source-compare (& locked) (& admitted))
           [(SourceChanged) true]
           [_ false])
         (match (source-compare (& admitted) (& failed))

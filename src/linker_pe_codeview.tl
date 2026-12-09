@@ -1129,7 +1129,7 @@
         (read-symbols!
           (& c)
           (& (graph.new))
-          (& (layout.Plan (make-array layout.Span 11) 0 0 4096 0 0))
+          (& (layout.empty-plan))
           (& (cvt.empty))
           0
           length

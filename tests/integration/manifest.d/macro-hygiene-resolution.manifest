@@ -1,0 +1,8 @@
+# Macro hygiene resolution: operand declaration syntax, same-spelling binders under lambda capture, and generated defdispatch variants (#11151, #10963, #10623).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+macro_decls_operand_define|all|0,1,2|tests/integration/macro_decls_operand_define.tl|3|-|-|-|-
+macro_decls_operand_define_nested|all|0,1,2|tests/integration/macro_decls_operand_define_nested.tl|196|-|-|stdlib/comptime.tl|-
+macro_binder_lambda_capture|all|0,1,2|tests/integration/macro_binder_lambda_capture.tl|24|-|-|stdlib/string.tl|-
+macro_defdispatch_variant|all|0,1,2|tests/integration/macro_defdispatch_variant.tl|6|-|-|-|-
+macro_defdispatch_variant_cross|all|0,1,2|tests/integration/macro_defdispatch_variant_cross.tl|2|-|-|mdv_gen.tl|-
+macro_decls_operand_unexpanded|all|0,1,2|tests/integration/macro_decls_operand_unexpanded.tl|7|-|-|stdlib/comptime.tl|-

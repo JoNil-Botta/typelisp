@@ -18,13 +18,22 @@ count = 2 ^[[:space:]]+jge [.]L[^ ]*__shrinkwrap_bare[0-9]+$
 not-match __shrinkwrap_save$
 order __shrinkwrap_save: || popq %r12 || __shrinkwrap_bare0: || __shrinkwrap_bare1:
 
-# Win64 keeps its SEH unwind layout: no flip.
+# Win64 keeps its SEH unwind layout: no flip, and the shrink-wrapped save
+# region describes its pushed nonvolatiles without frame-pointer or red-zone refs.
 case shrinkwrap-flip-off-win64
 source tests/integration/c40_shrinkwrap_flip.tl
 target windows-x86_64
 opt 2
 in fn _tl_c40_shrinkwrap_flip_weight
 order __shrinkwrap_bare0: || __shrinkwrap_save:
+capture sw_push_unwind ^[[:space:]]+\.rva \.[A-Za-z0-9_.]*__shrinkwrap_save, \.L_tl_seh_end_[0-9]+, (__tl_xdata_[0-9a-f]+)$
+not-contains .seh_setframe
+not-contains movq %rsp, %rbp
+not-match -[0-9]+\(%rbp\)
+not-match -[0-9]+\(%rsp\)
+in asm
+narrow ranges:^{{sw_push_unwind}}:$~^[[:space:]]+\.popsection$
+match # UWOP_PUSH_NONVOL %r
 
 # Size keeps the bare returns inline on both targets.
 case shrinkwrap-flip-off-size

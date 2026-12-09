@@ -42,6 +42,12 @@ llvm-readobj --elf-output-style=JSON --file-headers --sections --symbols \
 ORACLE --normalize object.llvm.json > OBJECT.expected
 ```
 
+`llvm18/` holds `llvm-readobj` 18.1.3 JSON for `gnu-as-groups` and
+`gcc-O0-tlsdesc` (two notes in one section). LLVM 18 lists notes under `Notes`
+and repeats a `Note` member per note; LLVM 19 and later use `NoteSections` with
+a `Notes` array. The gate normalizes both recorded files against the same
+`.expected` projections, so either shape is checked on every host.
+
 The normalizer reads only independent JSON, never ELF bytes. It preserves
 64-bit integers exactly, converts LLVM's unsigned RELA addends to signed
 values and removes LLVM's synthesized display name for unnamed section

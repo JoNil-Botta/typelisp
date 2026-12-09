@@ -1,7 +1,7 @@
 ;; Exact embedded fallback must agree for text and binary includes.
-;; Disk stdlib/atomic.tl is 3300 bytes (with `;#` / `;:` doc comments);
+;; Disk stdlib/atomic.tl is 3432 bytes (with `;#` / `;:` doc comments);
 ;; embedded fallback strips doc comments while keeping exact `\n` line breaks
-;; (1645 bytes, with `(defstruct AtomicI64Buffer` at byte 22 / line 23).
+;; (1667 bytes, with `(defstruct AtomicI64Buffer` at byte 24 / line 25).
 (import stdlib.string)
 
 (include-str embedded-stdlib-text "stdlib/atomic.tl")
@@ -23,13 +23,13 @@
     (let
       [length-ok : bool
         (if (string.is-string-prefix-at (& embedded-stdlib-text) ";#" 0)
-          (= length 3300)
+          (= length 3432)
           (and
-            (= length 1645)
+            (= length 1667)
             (string.is-string-prefix-at
               (& embedded-stdlib-text)
               "(defstruct AtomicI64Buffer"
-              22)))]
+              24)))]
       (if (and same length-ok)
         42
         1))))

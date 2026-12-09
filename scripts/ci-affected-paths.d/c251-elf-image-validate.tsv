@@ -1,0 +1,3 @@
+path	required	advisory	reason
+src/linker_elf_image_validate*.tl	stage2-inline-typelisp-tests,stage2-static-elf-link	-	Independent final ELF image validator and its inline tests; every static link publication runs it.
+tests/fixtures/elf-image/*	stage2-inline-typelisp-tests	-	Final-image fixtures the validator inline tests must accept.

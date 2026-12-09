@@ -296,7 +296,7 @@
       (str_cat.str-cat
         tool
         ": "
-        (shown root (& p))
+        (shown root p)
         " changed since it was read; no file was written")]
     [(RolledBack why)
       (str_cat.str-cat
@@ -309,27 +309,27 @@
       (str_cat.str-cat
         tool
         ": another rewrite holds "
-        (shown root (& p))
+        (shown root p)
         "; no file was written")]
     [(RecoveryRequired p)
       (str_cat.str-cat
         tool
         ": an interrupted rewrite in "
-        (shown root (& p))
+        (shown root p)
         " could not be recovered; its records are kept and no file was written")]
     [(CleanupFailed p)
       (str_cat.str-cat
         tool
         ": files were written but rewrite records remain in "
-        (shown root (& p)))]
+        (shown root p))]
     [(Invalid p)
-      (if (string.eq (& p) (& core.limit-exceeded))
+      (if (string.eq p (& core.limit-exceeded))
         (str_cat.str-cat
           tool
           ": more than "
           (string.int->string core.max-destinations)
           " files would change; no file was written, rewrite fewer files at a time")
-        (str_cat.str-cat tool ": cannot rewrite " (shown root (& p))))]
+        (str_cat.str-cat tool ": cannot rewrite " (shown root p)))]
     [(Unsupported why)
       (str_cat.str-cat tool ": cannot rewrite files under " root ": " why)]
     [(Interrupted)
@@ -447,8 +447,8 @@
           [(ErrTimeMs _) 0]))]
     (for [given (string_vec.view paths)]
       (let
-        [abs : bool (absolute? (& given))]
-        [full : String (normalize (& given))]
+        [abs : bool (absolute? given)]
+        [full : String (normalize given)]
         [dir : String
           (string.copy
             (string.substring-view (& full) 0 (parent-length (& full))))]

@@ -5546,7 +5546,7 @@ entry:
   %2 = gt %0, %1 : i64
   branch %2, high, low
 low:
-  %3 = shl %0, 2 : i64
+  %3 = shl %0, 4 : i64
   %4 = eq %0, %1 : i64
   branch %4, same, less
 same:
@@ -5686,7 +5686,7 @@ high:
     (asm-has?
       (compiler-backend-flags-reuse-edge-asm
         (string.copy (& compiler-backend-flags-reuse-edge-flag-writer-source)))
-      "    shlq $2, %rax\n    cmpq ")
+      "    shlq $4, %rax\n    cmpq ")
     (compiler-backend-flags-reuse-edge-case?
       (string.copy (& compiler-backend-flags-reuse-edge-width-source))
       "    cmpl "
@@ -10018,7 +10018,7 @@ high:
                           (asm-lacks? add-asm "    addq $5, %rax\n")
                           (asm-has? mul-asm "    leaq (%r12,%r12,2), %r13\n")
                           (asm-lacks? mul-asm "    imulq $3, %rax\n")
-                          (asm-has? shl-asm "    shlq $2, %r13\n")
+                          (asm-has? shl-asm "    leaq (,%r12,4), %r13\n")
                           (asm-lacks? shl-asm "    movq $2, %r8\n")
                           (asm-has?
                             cmp-asm
@@ -27772,8 +27772,8 @@ entry:
         "    movq %r15, %rax\n"
         "    movq %r14, %rcx\n"
         "    call tl_copy_chunks_0\n"
-        "    movups 32(%rax), %xmm2\n"
-        "    movups %xmm2, 32(%rcx)\n")
+        "    movups 32(%rax), %xmm4\n"
+        "    movups %xmm4, 32(%rcx)\n")
       (lacks "    movups (%r15), %xmm2\n"))
     (asm-ok?
       (compiler-backend-copy-thunk-test-run
@@ -27788,9 +27788,9 @@ entry:
         "    movq %r13, %rax\n"
         "    movq %r12, %rcx\n"
         "    call tl_copy_chunks_0\n"
-        "    movups 16(%rax), %xmm2\n"
-        "    movups %xmm2, 16(%rcx)\n")
-      (lacks "    movups 32(%rax), %xmm2\n"))
+        "    movups 16(%rax), %xmm3\n"
+        "    movups %xmm3, 16(%rcx)\n")
+      (lacks "    movups 32(%rax),"))
     (asm-ok?
       (compiler-backend-copy-thunk-test-run
         "copy_bytes %0, %1, 32"
@@ -32520,6 +32520,7 @@ entry:
 
 (define (compiler-backend-direct-immediate-shift-asm
   [op : ir.CompilerIrBinOp]
+  [count : i64]
   [ty : ast.AstType]) : be_state.ResultCompilerBackend
   (be_scalar.compiler-backend-emit-binop
     (ast.ast-node-pool-reader-type-segment-bases)
@@ -32535,26 +32536,33 @@ entry:
     1
     op
     (Var 0)
-    (I64 3)
+    (I64 count)
     ty
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active))))
 
 (define (compiler-backend-direct-immediate-shift-home-ok?) : bool
-  (match (compiler-backend-direct-immediate-shift-asm (ShlI64) (I64))
-    [(Ok shl-asm)
-      (match (compiler-backend-direct-immediate-shift-asm (ShrI64) (I64))
-        [(Ok shr-asm)
-          (and
-            (be_state.backend-and4
-              (asm-has? shl-asm "    movq %r15, %r12\n")
-              (asm-has? shl-asm "    shlq $3, %r12\n")
-              (asm-has? shr-asm "    movq %r15, %r12\n")
-              (asm-has? shr-asm "    sarq $3, %r12\n"))
-            (asm-lacks? shl-asm "%rax")
-            (asm-lacks? shr-asm "%rax")
-            (asm-lacks? shl-asm "%rcx")
-            (asm-lacks? shr-asm "%rcx"))]
+  (match (compiler-backend-direct-immediate-shift-asm (ShlI64) 3 (I64))
+    [(Ok shl3-asm)
+      (match (compiler-backend-direct-immediate-shift-asm (ShlI64) 4 (I64))
+        [(Ok shl4-asm)
+          (match (compiler-backend-direct-immediate-shift-asm (ShrI64) 3 (I64))
+            [(Ok shr-asm)
+              (and
+                (be_state.backend-and4
+                  (asm-has? shl3-asm "    leaq (,%r15,8), %r12\n")
+                  (asm-lacks? shl3-asm "    movq %r15, %r12\n")
+                  (asm-has? shl4-asm "    movq %r15, %r12\n")
+                  (asm-has? shl4-asm "    shlq $4, %r12\n"))
+                (asm-has? shr-asm "    movq %r15, %r12\n")
+                (asm-has? shr-asm "    sarq $3, %r12\n")
+                (asm-lacks? shl3-asm "%rax")
+                (asm-lacks? shl4-asm "%rax")
+                (asm-lacks? shr-asm "%rax")
+                (asm-lacks? shl3-asm "%rcx")
+                (asm-lacks? shl4-asm "%rcx")
+                (asm-lacks? shr-asm "%rcx"))]
+            [(Err _) false])]
         [(Err _) false])]
     [(Err _) false]))
 

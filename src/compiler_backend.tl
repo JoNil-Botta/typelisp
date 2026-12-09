@@ -1182,6 +1182,14 @@
       (if (string.eq c-xmm "")
         (Ok "")
         (let
+          ;; Rotate volatile %xmm2..%xmm5 when bits 12..14 are free.
+          [thunk-xmm : String
+            (if (and
+              (>= size 32)
+              (string.eq (& c-xmm) "%xmm2")
+              (= (bit-and forbidden 28672) 0))
+              "%xmm2-5"
+              (string.copy (& c-xmm)))]
           [size-count : i64
             (be_scalar.compiler-backend-copy-thunk-size-count
               backend-state
@@ -1388,7 +1396,7 @@
                                   (& c-src)
                                   (& c-dst)
                                   0
-                                  (& c-xmm))]
+                                  (& thunk-xmm))]
                               (or
                                 (be_scalar.compiler-backend-copy-thunk-registered?
                                   (& probe-key)
@@ -1492,14 +1500,6 @@
                 (in-arena
                   (compiler-backend-copy-thunk-arena-ensure! backend-state)
                   (let
-                    ;; Rotate volatile %xmm2..%xmm5 when bits 12..14 are free.
-                    [thunk-xmm : String
-                      (if (and
-                        (>= size 32)
-                        (string.eq (& c-xmm) "%xmm2")
-                        (= (bit-and forbidden 28672) 0))
-                        "%xmm2-5"
-                        (string.copy (& c-xmm)))]
                     [key : String
                       (compiler-backend-copy-thunk-key
                         size

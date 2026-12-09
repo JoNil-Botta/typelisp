@@ -316,7 +316,7 @@
               (unless
                 (and
                   (source.body-factory-matches-capability?
-                    (& factory)
+                    factory
                     (& capability))
                   (source.body-attempt-origins-eq?
                     (exchange.response-source-origin response)

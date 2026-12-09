@@ -1,0 +1,26 @@
+/* A PIE built with clang -fPIE -O2 -fno-plt. `counter`, `bump` and `tail`
+   are defined in dynamic-gotpcrelx-defs.c.in, so the compiler reaches them
+   through R_X86_64_(REX_)GOTPCRELX (mov, call *, jmp *) and the linker relaxes
+   each to lea, addr32 call and jmp; nop. `stdout`, `fputs`, `fflush` and
+   `exit` are libc imports and keep their GOT loads. `slots` holds two local
+   addresses (R_X86_64_RELATIVE, counted by DT_RELACOUNT). No crt1: ld.so
+   runs libc's initializers. */
+#include <stdio.h>
+#include <stdlib.h>
+
+extern int counter;
+extern int bump(int);
+extern int tail(int);
+
+int (*volatile slots[2])(int) = {bump, tail};
+
+__attribute__((noinline)) int via_tail(int x) { return tail(x); }
+
+__attribute__((force_align_arg_pointer, noreturn)) void _start(void) {
+    counter += 5;
+    int v = via_tail(bump(counter));
+    v = slots[0](v) - slots[1](0) + 16;
+    fputs("gotpcrelx: local relaxed, imports through the GOT\n", stdout);
+    fflush(stdout);
+    exit(v);
+}

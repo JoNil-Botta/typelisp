@@ -23,6 +23,8 @@
     (let
       [sum1 : i64 (spmd-reduce sum ([i : i64 0 8]) 3000000000 i)]
       [sum2 : i64 (spmd-reduce sum ([i : i64 0 8]) 3000000000 (+ i 3000000000))]
+      [sum3 : i64 (spmd-reduce sum ([i : i64 3000000000 3000000008]) 0 i)]
       (unless (= sum1 3000000028) (return 6))
       (unless (= sum2 27000000028) (return 7))
+      (unless (= sum3 24000000028) (return 8))
       42)))

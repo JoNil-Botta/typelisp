@@ -7791,7 +7791,7 @@
       ctx
       env
       (array-ref indices index)
-      ast.AstMaybeType.No
+      (ast.AstMaybeType.Some ast.AstType.I64)
       (tc-ownership-source-copy (& source))
       sink)
       [(TcSelectedResult.Err message next) (TcSelectedResult.Err message next)]
@@ -23452,10 +23452,6 @@
                         result)])]
                 [(ast.AstExpr.Ann inner _)
                   (tc-infer-selected-place-id ctx env inner (& source) sink)]
-                [(ast.AstExpr.Spanned _ _)
-                  (TcSelectedPlaceResult.Err
-                    (tc-selected-error typed.TypedError.Shape)
-                    sink)]
                 [(ast.AstExpr.TupleRef receiver index)
                   (tc-selected-place-tuple
                     ctx
@@ -25941,12 +25937,6 @@
 
 (define (tc-selected-lowering? [state : TcBodyState]) : bool
   (__tl-project-field (tc-body-state-data-value state) selected-lowering?))
-
-(define (tc-selected-lowering-ready? [state : TcBodyState]) : bool
-  (let
-    [view : (Ptr TcBodyStateData) (tc-body-state-view state)]
-    (unsafe
-      (and (deref view).selected-lowering? (deref view).selected-ready?))))
 
 (define (tc-body-spmd-classifying? [state : TcBodyState]) : bool
   (unsafe
@@ -37724,7 +37714,7 @@
                   (& resolved-index-ty)
                   start-box
                   end-box
-                  false
+                  true
                   "spmd-reduce"))]
             [value-env : TcTypeEnv
               (tc-bind-id env index (tc-global-shared-view resolved-index-ty))]

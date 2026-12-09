@@ -240,33 +240,36 @@
           [_ unit])
         ;; Status 5: a generated Map/Set rendered on demand by stdlib.format.
         (if (if (= status 0)
-          (if nominal
-            (let
-              [module : String (type-nominal-module node)]
-              [length : i64 (__tl_string_length module)]
-              (match (type-nominal-name node)
-                ["Map"
-                  (if (> length 25)
-                    (string.eq
-                      (comptime.string-slice module 0 25)
-                      "stdlib.hashmap.generated.")
-                    false)]
-                ["Set"
-                  (if (> length 21)
-                    (string.eq
-                      (comptime.string-slice module 0 21)
-                      "stdlib.set.generated.")
-                    false)]
-                [_ false]))
-            false)
+          nominal
           false)
-          (begin
-            (set! status 5)
-            (set!
-              info
-              (comptime.expr-list-cons
-                (comptime.expr-int 5)
-                (comptime.expr-list-empty))))
+          (let
+            [module : String (type-nominal-module node)]
+            [length : i64 (__tl_string_length module)]
+            (match (type-nominal-name node)
+              ["Map"
+                (if (> length 25)
+                  (if (string.eq
+                    (comptime.string-slice module 0 25)
+                    "stdlib.hashmap.generated.")
+                    (set! status 5)
+                    unit)
+                  unit)]
+              ["Set"
+                (if (> length 21)
+                  (if (string.eq
+                    (comptime.string-slice module 0 21)
+                    "stdlib.set.generated.")
+                    (set! status 5)
+                    unit)
+                  unit)]
+              [_ unit]))
+          unit)
+        (if (= status 5)
+          (set!
+            info
+            (comptime.expr-list-cons
+              (comptime.expr-int 5)
+              (comptime.expr-list-empty)))
           unit)
         (set!
           hooks

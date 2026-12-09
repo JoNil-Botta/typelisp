@@ -4,9 +4,9 @@ blocked-call-closure	function:stdlib.debug_unordered/record-less?	unknown
 blocked-call-closure	function:stdlib.debug_unordered/record-order	unknown
 call	function:stdlib.debug_unordered/record-less?	function:stdlib.debug_unordered/compare-bytes
 call	function:stdlib.debug_unordered/record-order	function:stdlib.debug_unordered/record-less?
-decl	function:stdlib.debug_unordered/compare-bytes	function	stdlib/debug_unordered.tl	17	1	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/record-less?	function	stdlib/debug_unordered.tl	46	1	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/record-order	function	stdlib/debug_unordered.tl	65	1	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/compare-bytes	function	stdlib/debug_unordered.tl	18	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/record-less?	function	stdlib/debug_unordered.tl	51	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/record-order	function	stdlib/debug_unordered.tl	69	3	ordinary	-	-	-
 operation	function:stdlib.debug_unordered/compare-bytes	surface:!=
 operation	function:stdlib.debug_unordered/compare-bytes	surface:+
 operation	function:stdlib.debug_unordered/compare-bytes	surface:<
@@ -90,9 +90,9 @@ blocked-call-closure	function:stdlib.debug_unordered/record-less?	unknown
 blocked-call-closure	function:stdlib.debug_unordered/record-order	unknown
 call	function:stdlib.debug_unordered/record-less?	function:stdlib.debug_unordered/compare-bytes
 call	function:stdlib.debug_unordered/record-order	function:stdlib.debug_unordered/record-less?
-decl	function:stdlib.debug_unordered/compare-bytes	function	stdlib/debug_unordered.tl	17	1	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/record-less?	function	stdlib/debug_unordered.tl	46	1	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/record-order	function	stdlib/debug_unordered.tl	65	1	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/compare-bytes	function	stdlib/debug_unordered.tl	18	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/record-less?	function	stdlib/debug_unordered.tl	51	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/record-order	function	stdlib/debug_unordered.tl	69	3	ordinary	-	-	-
 operation	function:stdlib.debug_unordered/compare-bytes	surface:!=
 operation	function:stdlib.debug_unordered/compare-bytes	surface:+
 operation	function:stdlib.debug_unordered/compare-bytes	surface:<

@@ -616,9 +616,6 @@ coverage	function:stdlib.fs_rooted_windows/rename-outcome	unreviewed
 coverage	function:stdlib.fs_rooted_windows/reopen-directory	unreviewed
 coverage	function:stdlib.fs_rooted_windows/status-success?	unreviewed
 coverage	function:stdlib.fs_rooted_windows/win32-outcome	unreviewed
-coverage	function:stdlib.hashmap.generated.i64.i64/debug-unordered-len	unreviewed
-coverage	function:stdlib.hashmap.generated.i64.i64/debug-unordered-next	unreviewed
-coverage	function:stdlib.hashmap.generated.i64.i64/debug-unordered-slot	unreviewed
 coverage	function:stdlib.io/arg-count	unreviewed
 coverage	function:stdlib.io/bn-add	unreviewed
 coverage	function:stdlib.io/bn-cmp	unreviewed
@@ -1458,7 +1455,6 @@ coverage	macro:stdlib.clone/deep	unreviewed
 coverage	macro:stdlib.clone/gen-clone	unreviewed
 coverage	macro:stdlib.clone/gen-clone-named	unreviewed
 coverage	macro:stdlib.clone/nominal-hook-name	unreviewed
-coverage	macro:stdlib.debug_unordered_hook/debug-hook	unreviewed
 coverage	macro:stdlib.format/debug-unordered!	unreviewed
 coverage	macro:stdlib.format/debug-unordered-fragment!	unreviewed
 coverage	macro:stdlib.format/format-dispatch-with-piece-writer	unreviewed

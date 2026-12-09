@@ -2038,30 +2038,35 @@
         "debug"
         (comptime.module-value-type "stdlib.format" "debug-hook-tail"))]
     [hook : comptime.Expr (comptime.expr-int 0)]
+    [module : String (type-nominal-module T)]
+    [length : i64 (__tl_string_length module)]
+    [generated : bool false]
     (if (= (comptime.expr-list-length info) 2)
       (set! hook (comptime.expr-list-nth info 1))
       unit)
     ;; A generated `hashmap.Map` / `set.Set` has no hook; its Debug is
     ;; rendered on demand.
-    (if (if (= (comptime.expr-list-length info) 1)
-      (let
-        [module : String (type-nominal-module T)]
-        [length : i64 (__tl_string_length module)]
-        (match (type-nominal-name T)
-          ["Map"
-            (if (> length 25)
+    (if (= (comptime.expr-list-length info) 1)
+      (match (type-nominal-name T)
+        ["Map"
+          (if (> length 25)
+            (set!
+              generated
               (string.eq
                 (comptime.string-slice module 0 25)
-                "stdlib.hashmap.generated.")
-              false)]
-          ["Set"
-            (if (> length 21)
+                "stdlib.hashmap.generated."))
+            unit)]
+        ["Set"
+          (if (> length 21)
+            (set!
+              generated
               (string.eq
                 (comptime.string-slice module 0 21)
-                "stdlib.set.generated.")
-              false)]
-          [_ false]))
-      false)
+                "stdlib.set.generated."))
+            unit)]
+        [_ unit])
+      unit)
+    (if generated
       `(let
         [result
           (stdlib.format.debug-unordered!

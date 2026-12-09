@@ -80,16 +80,19 @@
 
 ;: A parsed or computed field element, or why there is none.
 (defenum ResultP256Field
+  (:must-use)
   (OkP256Field P256Field)
   (ErrP256Field P256Error))
 
 ;: A parsed or computed scalar, or why there is none.
 (defenum ResultP256Scalar
+  (:must-use)
   (OkP256Scalar P256Scalar)
   (ErrP256Scalar P256Error))
 
 ;: A validated public point, or why the input is not one.
 (defenum ResultP256PublicPoint
+  (:must-use)
   (OkP256PublicPoint P256PublicPoint)
   (ErrP256PublicPoint P256Error))
 

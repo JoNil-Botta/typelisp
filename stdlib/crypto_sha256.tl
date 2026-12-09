@@ -44,6 +44,7 @@
 
 ;: Result of adding one public input length to the checked byte count.
 (defenum Sha256LengthResult
+  (:must-use)
   (Sha256LengthOk u64)
   (Sha256LengthErr Sha256Error))
 
@@ -61,16 +62,19 @@
 
 ;: Result of extending an incremental SHA-256 state.
 (defenum Sha256UpdateResult
+  (:must-use)
   (Sha256UpdateOk)
   (Sha256UpdateErr Sha256Error))
 
 ;: Result of finalizing an incremental SHA-256 state.
 (defenum Sha256FinalizeResult
+  (:must-use)
   (Sha256FinalizeOk Sha256Digest)
   (Sha256FinalizeErr Sha256Error))
 
 ;: Result of consuming a state into exact caller-owned 32-byte storage.
 (defenum Sha256FinalizeIntoResult
+  (:must-use)
   (Sha256FinalizeIntoOk)
   (Sha256FinalizeIntoErr Sha256Error))
 

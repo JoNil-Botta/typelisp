@@ -5,8 +5,9 @@
 # with dlopen, and readelf's view of both must show the loader structure:
 # PT_INTERP before every PT_LOAD (executable only), PT_DYNAMIC, PT_GNU_RELRO,
 # DT_NEEDED, BIND_NOW/NOW(/PIE), DT_DEBUG only in the executable, DT_SONAME
-# only in the DSO, GOT/PLT relocations and versioned imports. The writer
-# itself has passed each image through the #7447 validator.
+# only in the DSO, GOT/PLT and copy relocations and versioned imports. The
+# writer itself has passed each image through the #7447 validator. An input
+# with unwind tables, which the image cannot carry yet, must be rejected.
 set -eu
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
@@ -73,6 +74,29 @@ reject "$WORK/run.readelf" 'R_X86_64_COPY'
 expect "$WORK/run.readelf" 'FUNC +GLOBAL DEFAULT +UND exit@GLIBC_2\.2\.5'
 expect "$WORK/run.readelf" 'File: libc\.so\.6 +Cnt: 1'
 expect "$WORK/run.readelf" 'Name: GLIBC_2\.2\.5 +Flags: none +Version: 2'
+
+# The same program as a default (non-PIC) -fPIE object: `stdout` is read
+# PC-relatively, so the image copies it with R_X86_64_COPY.
+gcc -O1 -fPIE -fno-asynchronous-unwind-tables -c -x c "$SRC/dynamic-run.c.in" \
+    -o "$WORK/copy.o"
+"$WORK/oracle" --dynamic-link pie "$WORK/copy" _start "$WORK/copy.o" "$LIBC" "$LDSO"
+status=0
+"$WORK/copy" > "$WORK/copy.out" || status=$?
+[ "$status" -eq 42 ] || fail "copy PIE exited with $status, expected 42"
+cmp -s "$WORK/run.out" "$WORK/copy.out" || fail "copy PIE output differs"
+readelf -lW -d -r --dyn-syms -V "$WORK/copy" > "$WORK/copy.readelf"
+expect "$WORK/copy.readelf" 'R_X86_64_COPY .* stdout@GLIBC_2\.2\.5'
+expect "$WORK/copy.readelf" 'OBJECT +GLOBAL DEFAULT +[0-9]+ stdout@GLIBC_2\.2\.5'
+
+# Unwind tables are not written yet: an object with .eh_frame fails closed.
+gcc -O1 -fPIE -c -x c "$SRC/dynamic-run.c.in" -o "$WORK/unwind.o"
+if "$WORK/oracle" --dynamic-link pie "$WORK/unwind" _start "$WORK/unwind.o" \
+    "$LIBC" "$LDSO" 2> "$WORK/unwind.err"; then
+    fail "an object with .eh_frame linked"
+fi
+grep -q 'dynamic image: \.eh_frame: unwind tables are not written' "$WORK/unwind.err" \
+    || fail "no .eh_frame diagnostic: $(cat "$WORK/unwind.err")"
+[ ! -e "$WORK/unwind" ] || fail "a rejected link wrote an image"
 
 # DSO against a GNU-linked provider, then linked and dlopened by the system.
 gcc -O1 -fPIC -c -x c "$SRC/dynamic-provider.c.in" -o "$WORK/provider.o"

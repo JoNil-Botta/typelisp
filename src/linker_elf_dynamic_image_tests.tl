@@ -7,6 +7,7 @@
 (import linker_elf_dynamic as dynamic)
 (import linker_elf_version_codec as versions)
 (import linker_elf_dso_select as select)
+(import linker_elf_image_validate as validate)
 (import linker_elf_static_input as input)
 (import linker_static_graph as graph)
 (import stdlib.byte_le as le)
@@ -674,3 +675,114 @@
     [(Ok _) (test.assert-true false "static loader plan accepted")]
     [(Err why)
       (test.assert-true (string.contains (& why) "loader plan is static") why)]))
+
+;; A PIE reading libc's `stdout` PC-relatively, so it is copied into .bss.
+(define (link-copy-pie) : image.ImageResult
+  (let
+    [g : graph.Graph (graph.new)]
+    [text : i64 (section! (&mut g) ".text" input.code 32)]
+    [_start : i64 (symbol! (&mut g) "_start" text 0 2)]
+    [out : i64 (symbol! (&mut g) "stdout" graph.undefined 0 0)]
+    [names : (__tl_dyn-array String) (__tl_make-array "puts" "stdout")]
+    [rows : (__tl_dyn-array bind.Provider) (providers)]
+    (edge! (&mut g) text 4 out r-pc32 -4)
+    (graph.resolve-winners! (&mut g))
+    (image.link!
+      (&mut g)
+      (&
+        (bind.Policy
+          (bind.Pie)
+          false
+          true
+          (bind.ExportReferenced)
+          (__tl_make-array String 0)))
+      (slice-view rows 0 2)
+      (& (selection (& names)))
+      (& (pie-plan))
+      "_start")))
+
+(define (pie-policy) : validate.Policy
+  (validate.Policy
+    (validate.Pie)
+    "/lib64/ld-linux-x86-64.so.2"
+    (__tl_make-array "libc.so.6")
+    (validate.ExactRunpath "$ORIGIN/lib")
+    true
+    true))
+
+;; The first diagnostic of `bytes` under the PIE policy, or "".
+(define (first-reason [bytes : (& (__tl_dyn-array u8))]) : String
+  (let
+    [report : validate.Report (validate.validate bytes (& (pie-policy)))]
+    (if (= report.count 0)
+      ""
+      (validate.reason-name (& (array-ref report.items 0).reason)))))
+
+(test
+  dynamic-image-copy-relocation-validated
+  (match (link-copy-pie)
+    [(Ok i)
+      (let
+        [text : image.ImageSection (section-of (& i) ".text")]
+        [bss : image.ImageSection (section-of (& i) ".bss")]
+        [dynamic-section : image.ImageSection (section-of (& i) ".dynamic")]
+        [rela : image.ImageSection (section-of (& i) ".rela.dyn")]
+        [dynsym : image.ImageSection (section-of (& i) ".dynsym")]
+        [k : i64 (find-relocation (& i.relocations) image.r-copy)]
+        [row : i64 (+ rela.offset (* k 24))]
+        [symbol : i64 (array-ref i.relocations k).symbol]
+        (test.assert-true (>= k 0) "COPY row")
+        (test.assert-i64-eq
+          (array-ref i.relocations k).offset
+          bss.address
+          "COPY place")
+        (test.assert-i64-eq
+          (pc32-at (& i.bytes) (+ text.offset 4))
+          (- bss.address (+ text.address 8))
+          "PC32 reaches the copy")
+        (test.assert-i64-eq
+          (cast (array-ref i.symbols symbol).symbol.size : i64)
+          8
+          "copy sized by the provider")
+        (test.assert-i64-eq
+          (array-ref i.symbols symbol).version
+          2
+          "copy keeps its version")
+        ;; Accepted as written; each mutation is rejected.
+        (test.assert-owned-string-eq
+          (first-reason (& i.bytes))
+          ""
+          "COPY accepted")
+        (let
+          [into-relro : (__tl_dyn-array u8)
+            (bytes-of (& i.bytes) 0 (array-length i.bytes))]
+          [no-size : (__tl_dyn-array u8)
+            (bytes-of (& i.bytes) 0 (array-length i.bytes))]
+          [no-symbol : (__tl_dyn-array u8)
+            (bytes-of (& i.bytes) 0 (array-length i.bytes))]
+          [huge : (__tl_dyn-array u8)
+            (bytes-of (& i.bytes) 0 (array-length i.bytes))]
+          (le.set-u64! (&mut into-relro) row dynamic-section.address)
+          (le.set-u64! (&mut no-size) (+ (+ dynsym.offset (* symbol 24)) 16) 0)
+          (le.set-u64! (&mut no-symbol) (+ row 8) image.r-copy)
+          (le.set-u64!
+            (&mut huge)
+            (+ (+ dynsym.offset (* symbol 24)) 16)
+            1048576)
+          (test.assert-owned-string-eq
+            (first-reason (& into-relro))
+            "relocation target not writable data"
+            "COPY into RELRO")
+          (test.assert-owned-string-eq
+            (first-reason (& no-size))
+            "malformed relocation table"
+            "COPY of a zero-size symbol")
+          (test.assert-owned-string-eq
+            (first-reason (& no-symbol))
+            "malformed relocation table"
+            "COPY without a symbol")
+          (test.assert-owned-string-eq
+            (first-reason (& huge))
+            "relocation target not writable data"
+            "COPY past the writable segment")))]
+    [(Err why) (test.assert-owned-string-eq why "" "link copy PIE")]))

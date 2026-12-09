@@ -245,6 +245,8 @@ Usage:
 
 Summary:
     Generate assembly, an IR summary, a deterministic textual IR dump, or a metadata-only .tli bundle.
+    Each output is written beside its destination and renamed over it, so a failed compile leaves an
+    existing output's bytes unchanged; a replaced output takes a newly created file's permissions.
 
 Options:
     -o <file>                      Output assembly, IR, or .tli file

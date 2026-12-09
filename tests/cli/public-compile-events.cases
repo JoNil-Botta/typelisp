@@ -214,3 +214,125 @@ cwd .
 exec bash -c 'exec 3> >(exit 0); wait $!; exec "$@" 2>&3' fixture "{{compiler}}" compile --message-format json --help > events
 exit 0
 sh jq -e -s 'map(.kind) == ["command-status"] and .[0].command == "compile" and .[0].exit_code == 0' "{{dir}}/events" >/dev/null
+
+# #7638: one-file compile outputs are staged beside the destination and
+# renamed over it, so a failure before the rename keeps the old bytes and
+# `Wrote` follows only a committed output.
+case compile-publish-atomic
+file main.tl
+(define (main) : i64 0)
+end-file
+file other.tl
+(define (main) : i64 1)
+end-file
+file self.txt
+main.tl|row1.s
+other.tl|self.txt
+end-file
+file input.txt
+main.tl|row1.s
+other.tl|main.tl
+end-file
+file dup.txt
+main.tl|row1.s
+other.tl|./row1.s
+end-file
+file partial.txt
+main.tl|row1.s
+other.tl|taken.s
+main.tl|row3.s
+end-file
+cwd .
+step absent-destination
+exec "{{compiler}}" compile main.tl -o fresh.s
+exit 0
+stdout contains Wrote fresh.s
+test -s "{{dir}}/fresh.s"
+step existing-destination
+sh printf 'old\n' > "{{dir}}/existing.s"
+exec "{{compiler}}" compile main.tl -o existing.s
+exit 0
+stdout contains Wrote existing.s
+sh cmp "{{dir}}/fresh.s" "{{dir}}/existing.s"
+step existing-ir-tli
+sh printf 'old\n' > "{{dir}}/existing.ir" && printf 'old\n' > "{{dir}}/dump.ir" && printf 'old\n' > "{{dir}}/existing.tli"
+exec "{{compiler}}" compile main.tl --emit-ir -o existing.ir
+exit 0
+stdout contains Wrote existing.ir
+exec "{{compiler}}" compile main.tl --dump-ir -o dump.ir
+exit 0
+stdout contains Wrote dump.ir
+exec "{{compiler}}" compile main.tl --emit-tli -o existing.tli
+exit 0
+stdout contains Wrote existing.tli
+sh ! grep -qx old "{{dir}}/existing.ir" && ! grep -qx old "{{dir}}/dump.ir" && ! grep -qx old "{{dir}}/existing.tli"
+step directory-destination-assembly
+sh mkdir -p "{{dir}}/taken.s/keep" && printf 'old\n' > "{{dir}}/taken.s/keep/old"
+exec "{{compiler}}" compile main.tl -o taken.s
+exit 1
+stdout empty
+stderr contains compile: cannot write taken.s:
+step directory-destination-ir
+exec "{{compiler}}" compile main.tl --emit-ir -o taken.s
+exit 134
+stdout empty
+stderr contains compile: cannot write taken.s:
+step directory-destination-tli
+exec "{{compiler}}" compile main.tl --emit-tli -o taken.s
+exit 1
+stdout empty
+stderr contains compile: cannot write taken.s:
+sh test -d "{{dir}}/taken.s" && grep -qx old "{{dir}}/taken.s/keep/old" && ! ls -A "{{dir}}" | grep -q typelisp-compile
+step directory-destination-json
+exec "{{compiler}}" compile --message-format json main.tl -o taken.s > events
+exit 1
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and (.[0].message | startswith("compile: cannot write taken.s: ")) and .[1].exit_code == 1' "{{dir}}/events" >/dev/null
+step batch-output-is-batch-list
+exec "{{compiler}}" compile --batch self.txt
+exit 1
+stderr contains compile: batch output path collision: self.txt
+test ! -e "{{dir}}/row1.s"
+sh grep -qx 'other.tl|self.txt' "{{dir}}/self.txt"
+step batch-output-is-input
+exec "{{compiler}}" compile --batch input.txt
+exit 1
+stderr contains compile: batch output path collision: main.tl
+test ! -e "{{dir}}/row1.s"
+sh grep -qx '(define (main) : i64 0)' "{{dir}}/main.tl"
+step batch-duplicate-output
+exec "{{compiler}}" compile --batch dup.txt
+exit 1
+stderr contains compile: batch output path collision: ./row1.s
+test ! -e "{{dir}}/row1.s"
+step batch-partial-prefix
+sh printf 'old\n' > "{{dir}}/row3.s"
+exec "{{compiler}}" compile --batch partial.txt
+exit 1
+stdout contains Wrote row1.s
+stdout not-contains Wrote taken.s
+stderr contains compile: cannot write taken.s:
+sh cmp "{{dir}}/fresh.s" "{{dir}}/row1.s" && grep -qx old "{{dir}}/row3.s"
+
+case compile-publish-atomic-linux
+hosts linux
+file main.tl
+(define (main) : i64 0)
+end-file
+cwd .
+step new-output-mode
+exec sh -c 'umask 022 && exec "$@"' fixture "{{compiler}}" compile main.tl -o fresh.s
+exit 0
+exec sh -c 'umask 022 && exec "$@"' fixture "{{compiler}}" compile main.tl --emit-ir -o fresh.ir
+exit 0
+sh test "$(stat -c %a "{{dir}}/fresh.s")" = 600 && test "$(stat -c %a "{{dir}}/fresh.ir")" = 600
+step unwritable-directory-keeps-old-bytes
+sh mkdir -p "{{dir}}/ro" && printf 'old\n' > "{{dir}}/ro/out.s" && printf 'old\n' > "{{dir}}/ro/out.ir" && chmod a-w "{{dir}}/ro"
+exec "{{compiler}}" compile main.tl -o ro/out.s
+exit 1
+stdout empty
+stderr contains compile: cannot write ro/out.s:
+exec "{{compiler}}" compile main.tl --emit-ir -o ro/out.ir
+exit 134
+stdout empty
+stderr contains compile: cannot write ro/out.ir:
+sh chmod u+w "{{dir}}/ro" && grep -qx old "{{dir}}/ro/out.s" && grep -qx old "{{dir}}/ro/out.ir" && test "$(ls -A "{{dir}}/ro" | wc -l)" = 2

@@ -110,20 +110,42 @@
       (& (package-dep-targets-name (& left.targets)))
       (& (package-dep-targets-name (& right.targets))))))
 
-;: Pure activation selection. A normal declaration is active in both
-;: contexts; a test-only declaration only in `TestContext`. Targets compare
-;: against the requested TypeLisp target name, never the host.
+;: Pure activation selection: why a declaration is inactive for one context
+;: and requested TypeLisp target, or "" when it is active. A normal
+;: declaration is active in both contexts; a test-only declaration only in
+;: `TestContext`. Targets compare against the requested TypeLisp target name,
+;: never the host. Each failed condition is named, joined by "; ".
+(define (package-dep-inactive-reason
+  [activation : (& PackageDepActivation)]
+  [context : (& PackageDepContext)]
+  [target : (& str)]) : String
+  (let
+    [test-only : bool
+      (and
+        activation.test-only
+        (match context
+          [(NormalContext) true]
+          [(TestContext) false]))]
+    [context-reason : String
+      (if test-only
+        "test-only, inactive in dependency context normal"
+        "")]
+    (if (package-dep-targets-include? (& activation.targets) target)
+      context-reason
+      (str_cat.str-cat
+        (if test-only
+          (str_cat.str-cat context-reason "; ")
+          "")
+        "targets "
+        (package-dep-targets-name (& activation.targets))
+        ", inactive for "
+        (string.copy target)))))
+
 (define (package-dep-active?
   [activation : (& PackageDepActivation)]
   [context : PackageDepContext]
   [target : (& str)]) : bool
-  (and
-    (or
-      (not activation.test-only)
-      (match context
-        [(NormalContext) false]
-        [(TestContext) true]))
-    (package-dep-targets-include? (& activation.targets) target)))
+  (string.eq (& (package-dep-inactive-reason activation (& context) target)) ""))
 
 (define (package-dep-qualifier-error [alias : (& str)] [message : (& str)]) : String
   (str_cat.str-cat

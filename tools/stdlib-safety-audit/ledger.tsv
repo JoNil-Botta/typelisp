@@ -1420,6 +1420,7 @@ coverage	function:stdlib.random/weighted-index-vec	unreviewed
 coverage	function:stdlib.text_buf/text-buf-render-start	unreviewed
 coverage	function:stdlib.text_buf/text-buf-store-committed	unreviewed
 coverage	function:stdlib.text_buf/text-buf-store-same-owner?	unreviewed
+coverage	function:stdlib.text_buf_borrowed/to-owned	unreviewed
 coverage	function:stdlib.text_buf_family/text-buf-family-count-overrun	unreviewed
 coverage	function:stdlib.text_buf_family/text-buf-family-length-mismatch	unreviewed
 coverage	function:stdlib.time/error-message	unreviewed

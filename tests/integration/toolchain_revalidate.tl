@@ -109,7 +109,10 @@
   [root : (& str)]
   [row : rv.ToolchainFileSeal]
   [want : (& str)]) : unit
-  (expect! name (rv.revalidate (& (bindings root)) (& (one row)) false) want))
+  (expect!
+    name
+    (rv.revalidate (& (bindings root)) (& (one row)) false rv.max-total-bytes)
+    want))
 
 (define (same-inventory?
   [left : (& rv.ToolchainInventory)]
@@ -136,9 +139,17 @@
     [sys : String (str_cat.str-cat (string.copy dir) "/sys")]
     [copy : String (str_cat.str-cat (string.copy dir) "/copy")]
     [first : rv.ToolchainInventory
-      (rv.revalidate (& (bindings (& sys))) (& (profile-rows)) false)]
+      (rv.revalidate
+        (& (bindings (& sys)))
+        (& (profile-rows))
+        false
+        rv.max-total-bytes)]
     [second : rv.ToolchainInventory
-      (rv.revalidate (& (bindings (& copy))) (& (profile-rows)) false)]
+      (rv.revalidate
+        (& (bindings (& copy)))
+        (& (profile-rows))
+        false
+        rv.max-total-bytes)]
     (check! (string.eq (& (outcome (& first))) "admitted") "sealed rows admit")
     (check!
       (same-inventory? (& first) (& second))
@@ -171,11 +182,16 @@
       (rv.revalidate
         (& (rv.ToolchainRootBindings rv.bindings-version twice))
         (& (profile-rows))
-        false)
+        false
+        rv.max-total-bytes)
       "duplicate-binding")
     (expect!
       "relative binding root"
-      (rv.revalidate (& (bindings "sys")) (& (profile-rows)) false)
+      (rv.revalidate
+        (& (bindings "sys"))
+        (& (profile-rows))
+        false
+        rv.max-total-bytes)
       "invalid-binding")
     (expect!
       "unknown bindings version"
@@ -185,7 +201,8 @@
             (cast 2 : u32)
             (__tl_make-array n.NativeRootBinding 0)))
         (& (profile-rows))
-        false)
+        false
+        rv.max-total-bytes)
       "unsupported-bindings-version")
     (set! unbound.root-id "compiler-rt")
     (expect-row! "missing binding" (& sys) unbound "missing-binding")))
@@ -361,6 +378,33 @@
         [_ false])
       "a symlinked tool is never observed")))
 
+;; Rows hashed for import declare no size or digest. Once the earlier rows
+;; spend the byte budget, a later row is over the limit, never admitted
+;; unhashed.
+(define (budget-cases [dir : (& str)]) : unit
+  (let
+    [copy : String (str_cat.str-cat (string.copy dir) "/copy")]
+    [rows : (__tl_dyn-array rv.ToolchainFileSeal) (profile-rows)]
+    [budget : i64 (+ (array-ref rows 0).size 1)]
+    (for [i (iterator.range 0 2)]
+      (set! (array-ref rows i).size -1)
+      (set! (array-ref rows i).shape (rv.AnyFile))
+      (set! (array-ref rows i).content (n.UnspecifiedContent)))
+    (expect!
+      "unsized rows within the budget"
+      (rv.revalidate (& (bindings (& copy))) (& rows) true rv.max-total-bytes)
+      "admitted")
+    (match (rv.revalidate (& (bindings (& copy))) (& rows) true budget)
+      [(rv.InventoryRejected why)
+        (check!
+          (and
+            (= why.row 1)
+            (string.eq (& (rv.reason-name (& why.reason))) "limit-exceeded"))
+          (str_cat.str-cat
+            "unsized row past the budget: "
+            (rv.rejection-text (& why))))]
+      [_ (check! false "an unsized row past the budget must not be admitted")])))
+
 (define (main) : i64
   (match (fs.try-create-temp-dir "typelisp-toolchain-revalidate")
     [(OkIoString dir)
@@ -400,6 +444,7 @@
       (binding-cases (& dir))
       (path-cases (& dir))
       (observe-cases (& dir))
+      (budget-cases (& dir))
       (content-cases (& dir))
       (sh! (str_cat.str-cat "rm -rf '" (string.copy (& dir)) "'"))]
     [(ErrIoString _) (check! false "temporary directory")])

@@ -245,13 +245,16 @@
   [count : i64]) : bool
   (let
     [data : (&mut b bytes) (byte_buf.bytes-mut-slice-view buffer 0 count)]
-    (for [i (iterator.range 0 count)]
-      (when
-        (< observed.head-length head-bytes)
-        (set!
-          (array-ref observed.head observed.head-length)
-          (byte_buf.bytes-mut-ref data i))
-        (+= observed.head-length 1)))
+    (for [i
+      (iterator.range
+        0
+        (if (< count (- head-bytes observed.head-length))
+          count
+          (- head-bytes observed.head-length)))]
+      (set!
+        (array-ref observed.head observed.head-length)
+        (byte_buf.bytes-mut-ref data i))
+      (+= observed.head-length 1))
     (+= observed.size count)
     (or
       (not observed.hashed)
@@ -640,33 +643,43 @@
         (all? [i (iterator.range 0 32)]
           (= (array-ref identity.sha256 i) (array-ref observed.sha256 i))))]))
 
+;; A row that had to be hashed but outran its read limit is over the limit:
+;; an unhashed row never passes a hash.
+(define (over-limit? [observed : (& o ToolchainFileObservation)] [hash? : bool]) : bool
+  (or (> observed.size max-file-bytes) (and hash? (not observed.hashed))))
+
 (define (judge
   [seal : (& s ToolchainFileSeal)]
-  [observed : (& o ToolchainFileObservation)]) : RevalidateReason
+  [observed : (& o ToolchainFileObservation)]
+  [hash? : bool]) : RevalidateReason
   (cond
     [(and (>= seal.size 0) (!= seal.size observed.size)) (WrongSize)]
-    [(> observed.size max-file-bytes) (LimitExceeded)]
+    [(over-limit? observed hash?) (LimitExceeded)]
     [(not (shape-ok? (& seal.shape) observed)) (WrongShape)]
     [(not (digest-ok? (& seal.content) observed)) (WrongDigest)]
     [else (ReadFailed)]))
 
 (define (passes?
   [seal : (& s ToolchainFileSeal)]
-  [observed : (& o ToolchainFileObservation)]) : bool
+  [observed : (& o ToolchainFileObservation)]
+  [hash? : bool]) : bool
   (and
     (or (< seal.size 0) (= seal.size observed.size))
-    (<= observed.size max-file-bytes)
+    (not (over-limit? observed hash?))
     (shape-ok? (& seal.shape) observed)
     (digest-ok? (& seal.content) observed)))
 
 ;: Acquire, read and check every row beneath its bound root. A row is hashed
 ;: in full when it declares a digest or `hash-all?` asks; otherwise only its
-;: head is read and its size comes from the acquired file's snapshot. Any
+;: head is read and its size comes from the acquired file's snapshot. The
+;: hashed rows together read at most `budget` bytes (`max-total-bytes` in
+;: use), and a row that must be hashed past it fails as over the limit. Any
 ;: failure returns the first failing row and no partial inventory.
 (define (revalidate
   [bindings : (& b ToolchainRootBindings)]
   [seals : (& s (__tl_dyn-array ToolchainFileSeal))]
-  [hash-all? : bool]) : ToolchainInventory
+  [hash-all? : bool]
+  [budget : i64]) : ToolchainInventory
   (match (validate bindings seals)
     [(InventoryRejected why) (return (InventoryRejected why))]
     [_ unit])
@@ -691,8 +704,8 @@
         [limit : i64
           (if (>= seal.size 0)
             seal.size
-            (if (< (- max-total-bytes total) max-file-bytes)
-              (- max-total-bytes total)
+            (if (< (- budget total) max-file-bytes)
+              (- budget total)
               max-file-bytes))]
         (match (acquire-beneath
           (& root.host-path)
@@ -704,16 +717,16 @@
             (return (reject i (& seal.root-id) (& seal.relative) why))]
           [(AcquiredFile observed)
             (unless
-              (passes? seal (& observed))
+              (passes? seal (& observed) hash?)
               (return
                 (reject
                   i
                   (& seal.root-id)
                   (& seal.relative)
-                  (judge seal (& observed)))))
+                  (judge seal (& observed) hash?))))
             (when observed.hashed (+= total observed.size))
             (when
-              (> total max-total-bytes)
+              (> total budget)
               (return
                 (reject i (& seal.root-id) (& seal.relative) (LimitExceeded))))
             (set! (array-ref out i) observed)])))

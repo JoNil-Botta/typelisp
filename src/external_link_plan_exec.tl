@@ -6,10 +6,10 @@
 ;# Any mismatch is stale and nothing is spawned. The child gets exactly the
 ;# plan's environment rows.
 ;#
-;# Tools are configured by absolute path and hashed as execve resolves it,
-;# symlinks included; they join the root bindings once profiles carry tool
-;# rows. The tool then reopens every path itself, so this is a check
-;# immediately before use, not sealing through use.
+;# A tool the profile has a row for is revalidated beneath its root with the
+;# inputs; any other tool is configured by absolute path and hashed as execve
+;# resolves it, symlinks included. The tool then reopens every path itself,
+;# so this is a check immediately before use, not sealing through use.
 (import external_link_plan as plan)
 (import native_link_manifest_types as n)
 (import native_link_manifest_builder as builder)
@@ -125,23 +125,30 @@
             (clone.deep seal.content)))))
     seals))
 
-;: Recheck the helpers and inputs of `step`, but not its tool: for a tool
-;: `admit-tool` sealed in the same call, a rehash would check it against itself.
+;: Recheck the helpers and inputs of `step`, which hold the tool's rooted
+;: seal when a profile row names it. The tool is not rehashed by path: for a
+;: tool `admit-tool` sealed in the same call, that would check it against itself.
 (define (verify-inputs [step : (& s plan.ExternalStep)]) : ExternalVerify
   (for [i (iterator.range 0 (array-length (& step.helpers)))]
     (match (verify-tool (& (array-ref step.helpers i)))
       [(ExternalStale why) (return (ExternalStale why))]
       [_ unit]))
-  (match (rv.revalidate (& (input-bindings step)) (& (input-seals step)) false)
+  (match (rv.revalidate
+    (& (input-bindings step))
+    (& (input-seals step))
+    false
+    rv.max-total-bytes)
     [(rv.InventoryRejected why)
       (ExternalStale (str_cat.str-cat "input " (rv.rejection-text (& why))))]
     [_ (ExternalVerified)]))
 
 ;: Recheck every tool and input of `step`. Nothing is spawned here.
 (define (verify [step : (& s plan.ExternalStep)]) : ExternalVerify
-  (match (verify-tool (& step.tool))
-    [(ExternalStale why) (ExternalStale why)]
-    [_ (verify-inputs step)]))
+  (if step.tool-rooted
+    (verify-inputs step)
+    (match (verify-tool (& step.tool))
+      [(ExternalStale why) (ExternalStale why)]
+      [_ (verify-inputs step)])))
 
 ;: Bind a configured tool by its absolute path. With `seal?` it is sealed by
 ;: its current bytes; without, it is never read and carries a zero identity

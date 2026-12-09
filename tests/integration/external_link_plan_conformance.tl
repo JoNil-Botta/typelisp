@@ -772,7 +772,8 @@
           (__tl_make-array n.NativeRootBinding 0)
           (__tl_make-array rv.ToolchainFileSeal 0)
           0
-          (str_cat.str-cat (string.copy dir) "/unused"))]
+          (str_cat.str-cat (string.copy dir) "/unused")
+          false)]
       (match (support.run (& step))
         [(support.ExternalRan output)
           (check!

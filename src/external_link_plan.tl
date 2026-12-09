@@ -66,7 +66,10 @@
   (roots (__tl_dyn-array n.NativeRootBinding))
   (inputs (__tl_dyn-array rv.ToolchainFileSeal))
   (input-count i64)
-  (output String))
+  (output String)
+  ;; A profile tool row seals the tool, so its rooted revalidation with the
+  ;; inputs stands in for a rehash by absolute path.
+  (tool-rooted bool))
 
 (defenum ExternalRejectReason
   (InvalidManifest)
@@ -307,7 +310,8 @@
     ;; Room for the tool and each helper when a profile row seals them.
     (__tl_make-array rv.ToolchainFileSeal (+ capacity 1 (array-length helpers)))
     0
-    (string.copy output)))
+    (string.copy output)
+    false))
 
 (define (arg! [step : (&mut step ExternalStep)] [text : (& text str)]) : unit
   (svec.push-ref! (&mut step.argv) (string.copy text)))
@@ -901,24 +905,12 @@
     [(or (GnuLd) (LldElf)) (n.LinkerRole)]
     [_ (n.DriverRole)]))
 
-(define (same-role? [a : (& a n.ProfileToolRole)] [b : (& b n.ProfileToolRole)]) : bool
-  (match a
-    [(n.AssemblerRole)
-      (match b
-        [(n.AssemblerRole) true]
-        [_ false])]
-    [(n.ArchiverRole)
-      (match b
-        [(n.ArchiverRole) true]
-        [_ false])]
-    [(n.LinkerRole)
-      (match b
-        [(n.LinkerRole) true]
-        [_ false])]
-    [(n.DriverRole)
-      (match b
-        [(n.DriverRole) true]
-        [_ false])]))
+(define (role-index [role : (& r n.ProfileToolRole)]) : i64
+  (match role
+    [(n.AssemblerRole) 0]
+    [(n.ArchiverRole) 1]
+    [(n.LinkerRole) 2]
+    [(n.DriverRole) 3]))
 
 ;; A tool the profile names must be exactly that row's file beneath its bound
 ;; root, with the row's digest; it is then revalidated with the inputs.
@@ -930,7 +922,7 @@
     [role : n.ProfileToolRole (tool-role (& tool.flavor))]
     (for [row (& profile.tools)]
       (when
-        (same-role? (& role) (& row.role))
+        (= (role-index (& role)) (role-index (& row.role)))
         (let
           [bound : (Tuple bool String)
             (root-host (& step.roots) (& row.root-id))]
@@ -974,9 +966,10 @@
   [profile : (& p n.NativeToolchainProfile)]) : ExternalCheck
   (let
     [tool : ExternalToolBinding (copy-tool (& step.tool))]
+    [before : i64 step.input-count]
     (match (profile-tool! step profile (& tool))
       [(ExternalReject why) (return (ExternalReject why))]
-      [_ unit]))
+      [_ (set! step.tool-rooted (> step.input-count before))]))
   (for [i (iterator.range 0 (array-length (& step.helpers)))]
     (let
       [helper : ExternalToolBinding (copy-tool (& (array-ref step.helpers i)))]

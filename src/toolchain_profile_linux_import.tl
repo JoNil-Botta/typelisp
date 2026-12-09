@@ -59,7 +59,8 @@
     (match (rv.revalidate
       (& (rv.ToolchainRootBindings rv.bindings-version (rv.copy-roots roots)))
       (& seals)
-      true)
+      true
+      rv.max-total-bytes)
       [(rv.InventoryRejected why) (LinuxObserveRejected why)]
       [(rv.InventoryAdmitted rows)
         (let

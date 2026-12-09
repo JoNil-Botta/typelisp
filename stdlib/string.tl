@@ -15,6 +15,8 @@
 ;#     [needle : String "ph"]
 ;#     (string.contains (& haystack) (& needle))))
 ;# ```
+(import stdlib.checked_size)
+
 ;: Runtime bounds-check trap shared with array/string indexing.
 (extern (tl_oob_abort) : never)
 
@@ -273,6 +275,8 @@
   (let
     [left-len : i64 (__tl_string_length left)]
     [right-len : i64 (__tl_string_length right)]
+    ;; Unchecked by design: a sum of two non-negative lengths that overflows
+    ;; wraps negative, and tl_alloc rejects negative sizes before any write.
     [total-len : i64 (+ left-len right-len)]
     [left-src : (Ptr u8)
       (unsafe
@@ -302,11 +306,18 @@
     [count : i64 (array-length parts)]
     [len-index : i64 0]
     [total-len : i64 0]
+    [wrapped : i64 0]
     (while (< len-index count)
       (let
         [part : (& parts str) (& (array-ref parts len-index))]
         (set! total-len (+ total-len (__tl_string_length part)))
+        (set! wrapped (bit-or wrapped total-len))
         (set! len-index (+ len-index 1))))
+    ;; Each prefix adds a non-negative length to a non-negative prefix, so the
+    ;; first overflow leaves a negative prefix in `wrapped`.
+    (if (< wrapped 0)
+      (checked_size.overflow)
+      unit)
     (let
       [dst : (MutPtr u8) (string-runtime-alloc total-len)]
       [copy-index : i64 0]
@@ -328,9 +339,15 @@
     [a-len : i64 (__tl_string_length a)]
     [b-len : i64 (__tl_string_length b)]
     [c-len : i64 (__tl_string_length c)]
-    [total-len : i64 (+ a-len (+ b-len c-len))]
-    (if (= total-len 0)
-      ""
+    [bc-len : i64 (+ b-len c-len)]
+    [total-len : i64 (+ a-len bc-len)]
+    ;; Non-negative prefix sums: the first overflow leaves a negative prefix,
+    ;; and only all-empty parts leave every prefix zero.
+    [wrapped : i64 (bit-or bc-len total-len)]
+    (if (<= wrapped 0)
+      (if (< wrapped 0)
+        (checked_size.overflow)
+        "")
       (let
         [dst : (MutPtr u8) (string-runtime-alloc total-len)]
         (unsafe
@@ -353,9 +370,16 @@
     [b-len : i64 (__tl_string_length b)]
     [c-len : i64 (__tl_string_length c)]
     [d-len : i64 (__tl_string_length d)]
-    [total-len : i64 (+ a-len (+ b-len (+ c-len d-len)))]
-    (if (= total-len 0)
-      ""
+    [cd-len : i64 (+ c-len d-len)]
+    [bcd-len : i64 (+ b-len cd-len)]
+    [total-len : i64 (+ a-len bcd-len)]
+    ;; Non-negative prefix sums: the first overflow leaves a negative prefix,
+    ;; and only all-empty parts leave every prefix zero.
+    [wrapped : i64 (bit-or cd-len bcd-len total-len)]
+    (if (<= wrapped 0)
+      (if (< wrapped 0)
+        (checked_size.overflow)
+        "")
       (let
         [dst : (MutPtr u8) (string-runtime-alloc total-len)]
         (unsafe
@@ -382,9 +406,17 @@
     [c-len : i64 (__tl_string_length c)]
     [d-len : i64 (__tl_string_length d)]
     [e-len : i64 (__tl_string_length e)]
-    [total-len : i64 (+ a-len (+ b-len (+ c-len (+ d-len e-len))))]
-    (if (= total-len 0)
-      ""
+    [de-len : i64 (+ d-len e-len)]
+    [cde-len : i64 (+ c-len de-len)]
+    [bcde-len : i64 (+ b-len cde-len)]
+    [total-len : i64 (+ a-len bcde-len)]
+    ;; Non-negative prefix sums: the first overflow leaves a negative prefix,
+    ;; and only all-empty parts leave every prefix zero.
+    [wrapped : i64 (bit-or de-len cde-len bcde-len total-len)]
+    (if (<= wrapped 0)
+      (if (< wrapped 0)
+        (checked_size.overflow)
+        "")
       (let
         [dst : (MutPtr u8) (string-runtime-alloc total-len)]
         (unsafe
@@ -410,9 +442,15 @@
     [a-len : i64 (__tl_string_length a)]
     [b-len : i64 (__tl_string_length b)]
     [c-len : i64 (__tl_string_length c)]
-    [total-len : i64 (+ a-len (+ b-len c-len))]
-    (if (= total-len 0)
-      ""
+    [bc-len : i64 (+ b-len c-len)]
+    [total-len : i64 (+ a-len bc-len)]
+    ;; Non-negative prefix sums: the first overflow leaves a negative prefix,
+    ;; and only all-empty parts leave every prefix zero.
+    [wrapped : i64 (bit-or bc-len total-len)]
+    (if (<= wrapped 0)
+      (if (< wrapped 0)
+        (checked_size.overflow)
+        "")
       (let
         [dst : (MutPtr u8) (string-runtime-alloc total-len)]
         (unsafe
@@ -431,9 +469,16 @@
     [b-len : i64 (__tl_string_length b)]
     [c-len : i64 (__tl_string_length c)]
     [d-len : i64 (__tl_string_length d)]
-    [total-len : i64 (+ a-len (+ b-len (+ c-len d-len)))]
-    (if (= total-len 0)
-      ""
+    [cd-len : i64 (+ c-len d-len)]
+    [bcd-len : i64 (+ b-len cd-len)]
+    [total-len : i64 (+ a-len bcd-len)]
+    ;; Non-negative prefix sums: the first overflow leaves a negative prefix,
+    ;; and only all-empty parts leave every prefix zero.
+    [wrapped : i64 (bit-or cd-len bcd-len total-len)]
+    (if (<= wrapped 0)
+      (if (< wrapped 0)
+        (checked_size.overflow)
+        "")
       (let
         [dst : (MutPtr u8) (string-runtime-alloc total-len)]
         (unsafe
@@ -460,9 +505,17 @@
     [c-len : i64 (__tl_string_length c)]
     [d-len : i64 (__tl_string_length d)]
     [e-len : i64 (__tl_string_length e)]
-    [total-len : i64 (+ a-len (+ b-len (+ c-len (+ d-len e-len))))]
-    (if (= total-len 0)
-      ""
+    [de-len : i64 (+ d-len e-len)]
+    [cde-len : i64 (+ c-len de-len)]
+    [bcde-len : i64 (+ b-len cde-len)]
+    [total-len : i64 (+ a-len bcde-len)]
+    ;; Non-negative prefix sums: the first overflow leaves a negative prefix,
+    ;; and only all-empty parts leave every prefix zero.
+    [wrapped : i64 (bit-or de-len cde-len bcde-len total-len)]
+    (if (<= wrapped 0)
+      (if (< wrapped 0)
+        (checked_size.overflow)
+        "")
       (let
         [dst : (MutPtr u8) (string-runtime-alloc total-len)]
         (unsafe

@@ -32,10 +32,6 @@ extern:stdlib.fs/fs-win-create-directory	abi-callback	-	-
 extern:stdlib.fs/fs-win-create-directory	memory-validity	-	-
 extern:stdlib.fs/fs-win-create-directory	resource-state	-	-
 extern:stdlib.fs/fs-win-create-directory	untrusted-input	-	-
-extern:stdlib.fs/fs-win-create-file	abi-callback	-	-
-extern:stdlib.fs/fs-win-create-file	lifetime-ownership	-	-
-extern:stdlib.fs/fs-win-create-file	memory-validity	-	-
-extern:stdlib.fs/fs-win-create-file	resource-state	-	-
 extern:stdlib.fs/fs-win-delete-file	abi-callback	-	-
 extern:stdlib.fs/fs-win-delete-file	memory-validity	-	-
 extern:stdlib.fs/fs-win-delete-file	resource-state	-	-
@@ -701,7 +697,7 @@ function:stdlib.io/io-windows-exit	abi-callback	-	-
 function:stdlib.io/io-windows-exit	resource-state	-	-
 function:stdlib.io/io-windows-lseek	abi-callback	-	-
 function:stdlib.io/io-windows-lseek	memory-validity	-	-
-function:stdlib.io/io-windows-lseek	resource-state	-	fixture|tests/integration/windows_file_errors.tl|          (io.file-seek reader -1))
+function:stdlib.io/io-windows-lseek	resource-state	-	fixture|tests/integration/windows_file_errors.tl|          (io.file-seek (& reader) -1))
 function:stdlib.io/linux-exit	abi-callback	-	-
 function:stdlib.io/linux-exit	resource-state	-	-
 function:stdlib.io/linux-ptr-arg	abi-callback	-	-

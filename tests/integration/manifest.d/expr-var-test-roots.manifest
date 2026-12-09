@@ -3,3 +3,5 @@
 
 expr_var_test_roots_literal|all|-|tests/integration/expr_var_test_roots/entry_literal.tl|42|-|-|-|stage-stdlib
 expr_var_test_roots_imported|all|-|tests/integration/expr_var_test_roots/imported_main.tl|42|-|-|lib.tl|stage-stdlib
+expr_var_test_roots_qualified|all|-|tests/integration/expr_var_test_roots/entry_qualified.tl|42|-|-|lib.tl|stage-stdlib
+expr_var_test_roots_alias|all|-|tests/integration/expr_var_test_roots/entry_alias.tl|42|-|-|lib.tl|stage-stdlib

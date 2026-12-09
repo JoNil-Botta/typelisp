@@ -1,0 +1,23 @@
+;; #7920: `comptime.expr-var` names an imported helper through an import-alias
+;; String literal; pruning marks its leaf like a reference.
+(import stdlib.comptime)
+(import stdlib.io)
+(import lib as l)
+
+(defmacro (gen [name : Expr]) : Decls
+  (let
+    [callee : Expr (comptime.expr-var "l.step-helper")]
+    `(begin
+      (define (,name [x : i64]) : i64
+        (,callee x)))))
+
+(gen probe)
+
+(test
+  probe-works
+  (if (= (probe 41) 42)
+    unit
+    (io.panic "probe mismatch")))
+
+(define (main) : i64
+  (probe 41))

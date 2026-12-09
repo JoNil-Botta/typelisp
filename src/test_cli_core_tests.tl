@@ -1444,8 +1444,13 @@
   false)
 
 ;; Prune a fixture whose `gen` macro builds `callee` and whose only test calls
-;; the generated `probe`. `helper` must survive and `unused` must not.
-(define (tltest-expr-var-prune-ok? [label : String] [callee : String]) : bool
+;; the generated `probe`. `kept`, `helper` here or `lib-helper` in the sibling
+;; `xlib` module IMPORT-LINE names, must survive and `unused` must not.
+(define (tltest-expr-var-prune-ok?
+  [label : String]
+  [import-line : String]
+  [callee : String]
+  [kept : (& str)]) : bool
   (match (build_run_core.source-tool-create-temp-dir label)
     [(Err _) false]
     [(Ok dir)
@@ -1454,10 +1459,19 @@
           (build_run_core.source-tool-fs-path-join dir "expr_var.tl")]
         [roots : cli_svec.Vec (tltest-roots-for-self-test)]
         (tltest-write-text
+          (build_run_core.source-tool-fs-path-join dir "xlib.tl")
+          "(module xlib)
+(define (lib-helper [x : i64]) : i64
+  (+ x 1))
+")
+        (tltest-write-text
           source
           (str_cat.str-cat
             "(import stdlib.comptime)
 (import stdlib.io)
+"
+            import-line
+            "
 (define (helper [x : i64]) : i64
   (+ x 1))
 (define (unused [x : i64]) : i64
@@ -1494,7 +1508,7 @@
                   (& tests))
                   [(Decls pruned _)
                     (and
-                      (tltest-expr-var-pruned-defines? (& pruned) "helper")
+                      (tltest-expr-var-pruned-defines? (& pruned) kept)
                       (not
                         (tltest-expr-var-pruned-defines? (& pruned) "unused")))])])]))]))
 
@@ -1504,9 +1518,29 @@
   test-cli-inline-harness-expr-var-literal-head
   (if (tltest-expr-var-prune-ok?
     "tltest-expr-var-literal"
-    "(comptime.expr-var \"helper\")")
+    ""
+    "(comptime.expr-var \"helper\")"
+    "helper")
     unit
     (io.panic "a literal expr-var name was pruned from the test harness")))
+
+;; Runtime declarations use the bare leaf: a module-qualified or import-alias
+;; literal marks it too.
+(test
+  test-cli-inline-harness-expr-var-qualified-literal
+  (if (and
+    (tltest-expr-var-prune-ok?
+      "tltest-expr-var-qualified"
+      "(import xlib)"
+      "(comptime.expr-var \"xlib.lib-helper\")"
+      "lib-helper")
+    (tltest-expr-var-prune-ok?
+      "tltest-expr-var-alias"
+      "(import xlib as x)"
+      "(comptime.expr-var \"x.lib-helper\")"
+      "lib-helper"))
+    unit
+    (io.panic "a qualified expr-var name was pruned from the test harness")))
 
 (define (tltest-nested-generated-result-helper-loaded-ok?
   [source : String]

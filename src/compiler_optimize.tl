@@ -117491,7 +117491,10 @@
 ;; `opt-inline-shape-sret-param-def` refuses callees that redefine their `sret`
 ;; parameter, and `opt-inline-sret-arg-alias-hazard?` refuses any call site
 ;; where another argument aliases the hidden result slot. Parameter-mutating
-;; bodies (`staging.all?`) stay fail-closed in this band.
+;; bodies (`staging.all?`) stay fail-closed in this band, and audited stdlib
+;; crypto callees (`::stdlib.crypto_`, via
+;; `opt-inline-checked-fixed-work-caller?`) keep their `sret` call boundaries
+;; so fixed-work/stack-scrub contracts remain intact.
 (define (opt-inline-single-site-absorb-ok?
   [index : (& OptFunctionIndex)]
   [ctx : (& OptInlineAdmitCtx)]
@@ -117507,6 +117510,9 @@
     (or
       (and
         (not staging.all?)
+        (or
+          (< staging.sret-index 0)
+          (not (opt-inline-checked-fixed-work-caller? ctx.callee-name)))
         (<= ctx.merged-vars 1024)
         (opt-inline-sole-call-pressure-ok? blocks))
       (opt-inline-sole-call-cyclic-absorb-ok? index ctx staging blocks)
@@ -121561,6 +121567,9 @@
                 (or census.optimize-for-size (opt-inline-current-site-cold?))
                 (if (and
                   (not (opt-inline-cold-site-retained? index callee-name))
+                  (or
+                    (< staging.sret-index 0)
+                    (not (opt-inline-checked-fixed-work-caller? callee-name)))
                   (opt-inline-size-sole-call-absorb-ok?
                     absorb-class
                     (& staging)

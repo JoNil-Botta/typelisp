@@ -1,0 +1,3 @@
+benchmark/typelisp/hashmap_insert	+670000	i64 slot-index folds key bits above 32 + s into the home slot (#10640): +657025 Ir (+2.285%) measured in CI against main 7ca21597d; hashmap_get -9842688 Ir (-6.017%)
+benchmark/typelisp/hashmap_churn	+112000	i64 slot-index folds key bits above 32 + s into the home slot (#10640): +109449 Ir (+2.776%) measured in CI against main 7ca21597d
+benchmark/typelisp/hashmap_grow	+100000	i64 slot-index folds key bits above 32 + s into the home slot (#10640): +97814 Ir (+3.834%) measured in CI against main 7ca21597d

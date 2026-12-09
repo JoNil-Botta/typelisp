@@ -12,8 +12,8 @@
     [buf (bytes.with-capacity 2)]
     [builder (core.byte-buf-builder-with-capacity 2)]
     [map (counts.with-capacity 8)]
-    [second-key : i64 34359738369]
-    [replacement-key : i64 68719476737]
+    [second-key : i64 240518168577]
+    [replacement-key : i64 584115552257]
     (unless (= (bytes.len (& buf)) 0) (return 1))
     (set! buf (bytes.append-string buf "ab"))
     (unless (= (bytes.len (& buf)) 2) (return 2))
@@ -35,7 +35,7 @@
       (unless
         (text-eq.eq? (core.byte-buf-builder-finish-string (& builder)) "ABC")
         (return 9)))
-    ;; These keys differ above the key bits that influence this three-bit mask.
+    ;; These keys differ from 1 only above bit 32 and still share its home slot.
     (unless (= (counts.capacity (& map)) 8) (return 15))
     (unless (= (counts.hash-key second-key) second-key) (return 16))
     (unless (= (counts.hash-key -1) -1) (return 17))
@@ -43,7 +43,7 @@
     (unless (= (counts.slot-index 9 7) 7) (return 19))
     (unless (= (counts.slot-index second-key 7) 5) (return 20))
     (unless (= (counts.slot-index replacement-key 7) 5) (return 21))
-    (unless (= (counts.slot-index -1 15) 8) (return 22))
+    (unless (= (counts.slot-index -1 15) 4) (return 22))
     (unless (= (counts.slot-index -1 0) 0) (return 23))
     (counts.insert! map 1 11)
     (counts.insert! map second-key 22)

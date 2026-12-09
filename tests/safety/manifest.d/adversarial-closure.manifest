@@ -40,7 +40,8 @@ adversarial_closure_vector_view_then_move_reject|check-fail|tests/safety/adversa
 adversarial_closure_vector_view_then_reassign_reject|check-fail|tests/safety/adversarial_closure_vector_view_then_reassign_reject.tl|-|cannot assign to borrowed place `v`
 adversarial_closure_vector_view_closure_then_push_reject|check-fail|tests/safety/adversarial_closure_vector_view_closure_then_push_reject.tl|-|cannot mutably borrow borrowed place `v`
 adversarial_closure_vector_view_holder_then_push_reject|check-fail|tests/safety/adversarial_closure_vector_view_holder_then_push_reject.tl|-|cannot mutably borrow borrowed place `v`
-adversarial_closure_vector_iter_mut_index_reset_reject|check-fail|tests/safety/adversarial_closure_vector_iter_mut_index_reset_reject.tl|-|cannot assign to borrowed place `it.index`
+# The IterMut fields are opaque outside stdlib.vector (#9293), so the index rewind is rejected before borrowck.
+adversarial_closure_vector_iter_mut_index_reset_reject|check-fail|tests/safety/adversarial_closure_vector_iter_mut_index_reset_reject.tl|-|cannot access a private field of stdlib.vector.generated.i64/IterMut with an opaque field outside its module family
 adversarial_closure_global_view_fn_param_grow_reject|check-fail|tests/safety/adversarial_closure_global_view_fn_param_grow_reject.tl|-|cannot call `first` while global `gv` is borrowed
 adversarial_closure_global_view_hook_grow_reject|check-fail|tests/safety/adversarial_closure_global_view_hook_grow_reject.tl|-|cannot call `first` while global `gv` is borrowed
 adversarial_closure_spawn_ordinary_arena_closure_capture_reject|check-fail|tests/safety/adversarial_closure_spawn_ordinary_arena_closure_capture_reject.tl|-|lambda cannot capture region-tagged value

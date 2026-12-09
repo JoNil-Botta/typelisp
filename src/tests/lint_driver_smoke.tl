@@ -12,6 +12,7 @@
 (import compiler_load as load)
 (import compiler_parse_core as parse_core)
 (import lint_driver_core as lint_driver)
+(import compiler_check_core as check)
 (import lint_driver_core_tests as driver_tests)
 (import lint_core)
 (import lint_fix_plan_core as planner)
@@ -2151,12 +2152,20 @@
 (define (lint-driver-smoke-boolean-fix-plan-with
   [source : String]
   [policy : planner.LintFixPolicy]) : planner.LintFixPlan
+  (lint-driver-smoke-fix-plan
+    (string.copy (& source))
+    (driver_tests.selfhost-lint-source-with-roots
+      "fix.tl"
+      (string.copy (& source))
+      (lint_svec.new))
+    policy))
+
+;; Plan the fixes of `findings` over `source` as `fix.tl` that `policy` admits.
+(define (lint-driver-smoke-fix-plan
+  [source : String]
+  [findings : lint_core.LintFindings]
+  [policy : planner.LintFixPolicy]) : planner.LintFixPlan
   (let
-    [findings : lint_core.LintFindings
-      (driver_tests.selfhost-lint-source-with-roots
-        "fix.tl"
-        (string.copy (& source))
-        (lint_svec.new))]
     [snap : planner.LintFixSnapshot (planner.snapshot "fix.tl" source 1 true)]
     [slots : (__tl_dyn-array planner.LintFixCandidate)
       (__tl_make-array planner.LintFixCandidate findings.len)]
@@ -2366,6 +2375,158 @@
       (= count 1)
       (= value 7))))
 
+;; The redundant-reborrow findings of `source` from the full checked lint
+;; path.
+(define (lint-driver-smoke-reborrow-findings [source : String]) : lint_core.LintFindings
+  (let
+    [invocation : lint_driver.SelfhostLintInvocation
+      (lint_driver.selfhost-lint-default-invocation true)]
+    [found : lint_core.LintFindings
+      (match (lint_driver.selfhost-lint-source-findings
+        "fix.tl"
+        source
+        (& (lint_svec.new))
+        (& (lint_driver.SelfhostLintCheckContext.FileContext))
+        (lint_driver.selfhost-lint-language-cfgs (& invocation))
+        (& invocation.policy)
+        0)
+        [(Ok findings) findings]
+        [(Err _) (lint_core.lint-findings-empty)])]
+    [kept : lint_core.LintFindings (lint_core.lint-findings-empty)]
+    (lint_driver.selfhost-lint-reset-file-state!)
+    (for [index (iterator.range 0 found.len)]
+      (let
+        [finding : lint_core.LintFinding
+          (lint_core.lint-findings-ref (& found) index)]
+        (when
+          (string.eq
+            finding.rule-id
+            (lint_core.lint-rule-redundant-reborrow-id))
+          (set! kept (lint_core.lint-findings-add finding kept)))))
+    kept))
+
+(define (lint-driver-smoke-reborrow-checks? [source : String]) : bool
+  (let
+    [ok : bool
+      (match (check.compiler-check-source "fix.tl" source)
+        [(Ok _ _) true]
+        [(Err _ _) false])]
+    (lint_driver.selfhost-lint-reset-file-state!)
+    ok))
+
+(define (lint-driver-smoke-reborrow-summary [source : String]) : String
+  (let
+    [findings : lint_core.LintFindings
+      (lint-driver-smoke-reborrow-findings source)]
+    [out : String ""]
+    (for [index (iterator.range 0 findings.len)]
+      (let
+        [finding : lint_core.LintFinding
+          (lint_core.lint-findings-ref (& findings) index)]
+        (set!
+          out
+          (str_cat.str-cat
+            out
+            (string.int->string (ast.ast-source-span-start-line finding.span))
+            ":"
+            (string.int->string (ast.ast-source-span-start-col finding.span))
+            " "
+            finding.message
+            (match (& finding.fix)
+              [(LintFixAvailable fix)
+                (str_cat.str-cat
+                  " fix="
+                  (string.copy (& (array-ref fix.edits.slots 0).replacement)))]
+              [(LintFixUnavailable reason _)
+                (str_cat.str-cat " nofix " (string.copy reason))])
+            "\n"))))
+    out))
+
+(define (lint-driver-smoke-reborrow-source) : String
+  "(defstruct H (v i64))
+(defstruct Holder
+  (:lifetimes a)
+  (r (&mut a i64)))
+(define (get [h : (& H)]) : i64 h.v)
+(define (use-h [_h : (& H)]) : unit unit)
+(define (bump [x : (&mut i64)]) : unit (set! (deref x) (+ (deref x) 1)))
+(define (peek [x : (& i64)]) : i64 (deref x))
+(define (text [_s : (& str)]) : i64 0)
+(define (total [xs : (& (Slice i64))]) : i64 (length xs))
+(define (keep [_h : (Holder a)]) : unit unit)
+(defmacro (get-of [h : Expr]) : Expr `(get ,h))
+(define (shared [h : (& a H)] [c : bool]) : i64
+  (let [y (& h)]
+    (when c (use-h (& h)))
+    (+ (get (& h)) (get y) (get-of (& h)))))
+(define (mutable [r : (&mut a i64)] [g : (-> (&mut i64) unit)]) : i64
+  (bump (&mut r))
+  (g (&mut r))
+  (keep (Holder (&mut r)))
+  (let [t (tuple (&mut r) 1)]
+    (set! (deref (tuple-ref t 0)) 2))
+  (peek (& r)))
+(define (values [h : H] [n : i64] [s : (& String)] [a : (& (Array i64 2))]) : i64
+  (+ (get (& h)) (peek (& n)) (text (& s)) (total (& a))))
+(define (targets [h : (& a H)]) : i64
+  (cfg linux (get (& h)) (get (& h))))
+;; (cfg linux) in a comment
+(define (commented [h : (& H)]) : i64 (get (& h)))
+(cfg linux (define (selected [h : (& H)]) : i64 (get (& h))))
+")
+
+;; `(& r)` and `(&mut r)` call arguments are reported only where `r` already
+;; is a reference of the needed kind and a bare `r` is reborrowed: never for
+;; a `let`, a builtin, a value, a `String` or array referent, a macro
+;; template's call, or a top-level form that holds a `(cfg` form (a comment
+;; that spells one does not count). The fix round-trips.
+(define (lint-driver-smoke-reborrow-self-test) : i64
+  (let
+    [summary : String
+      (lint-driver-smoke-reborrow-summary (lint-driver-smoke-reborrow-source))]
+    [expected : String
+      "15:20 redundant reborrow: `h` is already a `&` reference; pass it directly fix=h
+16:13 redundant reborrow: `h` is already a `&` reference; pass it directly fix=h
+18:9 redundant reborrow: `r` is already a `&mut` reference; pass it directly fix=r
+19:6 redundant reborrow: `r` is already a `&mut` reference; pass it directly fix=r
+20:17 redundant reborrow: `r` is already a `&mut` reference; pass it directly fix=r
+23:9 redundant reborrow: `r` is already a `&mut` reference; pass it directly fix=r
+29:44 redundant reborrow: `h` is already a `&` reference; pass it directly fix=h
+"]
+    [plan : planner.LintFixPlan
+      (lint-driver-smoke-fix-plan
+        (lint-driver-smoke-reborrow-source)
+        (lint-driver-smoke-reborrow-findings
+          (lint-driver-smoke-reborrow-source))
+        (planner.machine-only))]
+    [fixed : String
+      (if (and plan.publishable (= plan.edits.len 7))
+        (let
+          [applied : planner.LintFixSnapshotSeq (planner.apply plan)]
+          (string.copy (& (array-ref applied.slots 0).source)))
+        "")]
+    (cond
+      [(not (string.eq (& summary) (& expected)))
+        (io.print-error summary)
+        240]
+      [(string.eq (& fixed) "") 241]
+      [(not
+          (string.contains (& fixed) "    (+ (get h) (get y) (get-of (& h)))))"))
+        242]
+      ;; The fixed source checks and reports nothing more.
+      [(not
+          (string.eq
+            (& (lint-driver-smoke-reborrow-summary (string.copy (& fixed))))
+            ""))
+        243]
+      [(not (lint-driver-smoke-reborrow-checks? (string.copy (& fixed)))) 244]
+      [(lint-driver-smoke-reborrow-checks?
+          (str_cat.str-cat
+            (string.copy (& fixed))
+            "(define (bad) : i64 (get 1))\n"))
+        245]
+      [else 42])))
+
 ;; The default-on rules report exactly the core spellings, render the
 ;; replacement, and offer one edit only when no comment is replaced.
 (define (lint-driver-smoke-boolean-if-self-test) : i64
@@ -2434,6 +2595,7 @@
     [one-check-result : i64 (lint-driver-smoke-one-check-self-test)]
     [unreachable-arm-result : i64
       (driver_tests.selfhost-lint-unreachable-match-arm-self-test)]
+    [reborrow-result : i64 (lint-driver-smoke-reborrow-self-test)]
     (cond
       [(!= core-result 42) core-result]
       [(!= unused-import-result 42) unused-import-result]
@@ -2462,4 +2624,5 @@
       [(!= intern-isolation-result 42) intern-isolation-result]
       [(!= one-check-result 42) one-check-result]
       [(!= unreachable-arm-result 42) (+ 900 unreachable-arm-result)]
+      [(!= reborrow-result 42) reborrow-result]
       [else 42])))

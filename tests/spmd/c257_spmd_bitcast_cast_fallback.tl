@@ -88,12 +88,74 @@
       (array-ref out i)
       (__tl_float_from_bits (cast (__tl_float_to_bits 1.0) : u32)))))
 
+(define (from-bits-i64-shr-hi-cast-u32-map
+  [out : (&mut out (__tl_dyn-array f32))]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set!
+      (array-ref out i)
+      (__tl_float_from_bits
+        (let
+          [x : i64 0x100000000]
+          (cast (shr x 1) : u32))))))
+
+(define (from-bits-i64-shr32-cast-u32-map
+  [out : (&mut out (__tl_dyn-array f32))]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set!
+      (array-ref out i)
+      (__tl_float_from_bits
+        (let
+          [x : i64 0x3ff0000000000000]
+          (cast (shr x 32) : u32))))))
+
+(define (from-bits-shr-neg1-cast-u64-map
+  [out : (&mut out (__tl_dyn-array f64))]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set! (array-ref out i) (__tl_float_from_bits (cast (shr -1 1) : u64)))))
+
+(define (from-bits-shr-neg1-cast-u32-map
+  [out : (&mut out (__tl_dyn-array f32))]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set! (array-ref out i) (__tl_float_from_bits (cast (shr -1 1) : u32)))))
+
+(define (from-bits-let-u32-wrap-cast-u64-map
+  [out : (&mut out (__tl_dyn-array f64))]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set!
+      (array-ref out i)
+      (__tl_float_from_bits
+        (let
+          [a : u32 0xffffffff]
+          [b : u32 (+ a 1)]
+          (cast b : u64))))))
+
+(define (cast-i32-shr-hi-as-u8-map
+  [out : (&mut out (__tl_dyn-array u8))]
+  [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref out i) (cast (shr 0x100 1) : u8))))
+
+(define (cast-i32-shr8-as-u8-map
+  [out : (&mut out (__tl_dyn-array u8))]
+  [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref out i) (cast (shr 0x100 8) : u8))))
+
 (define (main) : i64
   (let
     [n : i64 17]
     [xs32 : (__tl_dyn-array f32) (__tl_make-array f32 n)]
     [out32 : (__tl_dyn-array u32) (__tl_make-array u32 n)]
     [out64 : (__tl_dyn-array u64) (__tl_make-array u64 n)]
+    [outu8 : (__tl_dyn-array u8) (__tl_make-array u8 n)]
     [outf32 : (__tl_dyn-array f32) (__tl_make-array f32 n)]
     [outf64 : (__tl_dyn-array f64) (__tl_make-array f64 n)]
     [i : i64 0]
@@ -158,5 +220,52 @@
       (when
         (!= (math.f32-to-bits (array-ref outf32 i)) (cast 0 : u32))
         (return 9))
+      (+= i 1))
+    (from-bits-i64-shr-hi-cast-u32-map (&mut outf32) n)
+    (set! i 0)
+    (while (< i n)
+      (when
+        (!= (math.f32-to-bits (array-ref outf32 i)) (cast 0x80000000 : u32))
+        (return 10))
+      (+= i 1))
+    (from-bits-i64-shr32-cast-u32-map (&mut outf32) n)
+    (set! i 0)
+    (while (< i n)
+      (when
+        (!= (math.f32-to-bits (array-ref outf32 i)) (cast 0x3ff00000 : u32))
+        (return 11))
+      (+= i 1))
+    (from-bits-shr-neg1-cast-u64-map (&mut outf64) n)
+    (set! i 0)
+    (while (< i n)
+      (when
+        (!=
+          (math.f64-to-bits (array-ref outf64 i))
+          (cast 0xffffffffffffffff : u64))
+        (return 12))
+      (+= i 1))
+    (from-bits-shr-neg1-cast-u32-map (&mut outf32) n)
+    (set! i 0)
+    (while (< i n)
+      (when
+        (!= (math.f32-to-bits (array-ref outf32 i)) (cast 0xffffffff : u32))
+        (return 13))
+      (+= i 1))
+    (from-bits-let-u32-wrap-cast-u64-map (&mut outf64) n)
+    (set! i 0)
+    (while (< i n)
+      (when
+        (!= (math.f64-to-bits (array-ref outf64 i)) (cast 0 : u64))
+        (return 14))
+      (+= i 1))
+    (cast-i32-shr-hi-as-u8-map (&mut outu8) n)
+    (set! i 0)
+    (while (< i n)
+      (when (!= (array-ref outu8 i) (cast 128 : u8)) (return 15))
+      (+= i 1))
+    (cast-i32-shr8-as-u8-map (&mut outu8) n)
+    (set! i 0)
+    (while (< i n)
+      (when (!= (array-ref outu8 i) (cast 1 : u8)) (return 16))
       (+= i 1))
     42))

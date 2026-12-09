@@ -52578,8 +52578,8 @@
 ;; (#7541). Each binding is planned in order, in the map's element type, then
 ;; the body with the bindings as lane locals. The plan stages every binding
 ;; ahead of the body in binding order, so each is evaluated once, before the
-;; body, whether the body reads it or not. A binding must declare a lane type
-;; the map's element type admits, as a cast of it would.
+;; body, whether the body reads it or not. Each binding must declare the map's
+;; element type so its initializer is not re-typed.
 (define (lower-simple-vector-map-let
   [scope : LowerSpmdScope]
   [mode : CompilerLowerMode]
@@ -52610,16 +52610,9 @@
               [binding-ty : ast.AstType
                 (tc_core.tc-type-without-regions
                   (tc_core.tc-resolve-type scope.ctx declared))]
-              (if (or
-                (tc_core.tc-type-eq
-                  (ast.clone-ast-type (& binding-ty))
-                  (ast.clone-ast-type (& dst-elem)))
-                (spmd_numeric.compiler-spmd-numeric-decision-supported?
-                  (spmd_numeric.compiler-spmd-numeric-conversion-decision
-                    (ast.clone-ast-type (& binding-ty))
-                    (ast.clone-ast-type (& dst-elem))
-                    numeric-context
-                    (lower-spmd-numeric-backend mode))))
+              (if (tc_core.tc-type-eq
+                (ast.clone-ast-type (& binding-ty))
+                (ast.clone-ast-type (& dst-elem)))
                 (match (lower-simple-vector-map-value
                   scope
                   mode
@@ -52800,12 +52793,10 @@
                   scope.type-env
                   (lower-clone-ast-expr (& inner))))
                 [(Ok source-ty)
-                  (if (spmd_numeric.compiler-spmd-numeric-decision-supported?
-                    (spmd_numeric.compiler-spmd-numeric-conversion-decision
-                      (tc_core.tc-type-without-regions source-ty)
-                      target-ty
-                      numeric-context
-                      (lower-spmd-numeric-backend mode)))
+                  (if (tc_core.tc-type-eq
+                    (tc_core.tc-type-without-regions
+                      (tc_core.tc-resolve-type scope.ctx source-ty))
+                    target-ty)
                     (lower-simple-vector-map-value
                       scope
                       mode

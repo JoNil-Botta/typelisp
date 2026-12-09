@@ -38,7 +38,12 @@
   (ReadOnly)
   (CrossVolume)
   (NotEmpty)
-  (DispositionMarked))
+  (DispositionMarked)
+  (IdentityChanged)
+  (SourceChanged)
+  (AttributesUnsupported)
+  (AttributeMismatch)
+  (LockConflict))
 
 ;: Operation and close results. Closed in the close slot means no close was attempted.
 (defstruct Status
@@ -170,7 +175,8 @@
     (ReadFailure)
     (RenameFailure)
     (DispositionFailure)
-    (FlushAndClose)))
+    (FlushAndClose)
+    (AttributeDrift)))
 
 (cfg
   rooted-windows-test
@@ -193,6 +199,7 @@
       [(= n 5) PermissionDenied]
       [(= n 19) ReadOnly]
       [(= n 32) SharingViolation]
+      [(= n 33) LockConflict]
       [(= n 17) CrossVolume]
       [(= n 145) NotEmpty]
       [(= n 267) WrongKind]
@@ -391,12 +398,13 @@
       [text : (& str)]
       [budget : i64]
       [directory : bool]
-      [create : bool]
+      [disposition : u32]
       [access : u32]
       [cancel : (-> bool)]) : (MutPtr HandleState)
       (unsafe
         (let
           [handle : i64 (deref parent.state).handle]
+          [create : bool (= disposition fs.fs-windows-file-create)]
           (when (= handle -1) (return (new-state -1 Closed)))
           (match (wide-name text true budget)
             [(Rejected reason) (new-state -1 reason)]
@@ -410,9 +418,7 @@
                     (cast (* 2 (array-length name)) : u16)
                     access
                     child-share
-                    (if create
-                      fs.fs-windows-file-create
-                      fs.fs-windows-file-open)
+                    disposition
                     (bit-or
                       fs.fs-windows-file-synchronous-io-nonalert
                       (if directory
@@ -445,7 +451,14 @@
     [cancel : (-> bool)]) : Directory
     (Directory
       (unsafe
-        (acquire-child parent name budget true false directory-access cancel)))))
+        (acquire-child
+          parent
+          name
+          budget
+          true
+          fs.fs-windows-file-open
+          directory-access
+          cancel)))))
 
 ;: FILE_ID_INFO returned by GetFileInformationByHandleEx: the volume serial
 ;: number and the 128-bit file ID that name one object on that volume.
@@ -454,6 +467,13 @@
   (volume u64)
   (low u64)
   (high u64))
+
+;: Physical identity equality: one volume serial and one 128-bit file ID.
+(define (same-id? [left : (& left FileId)] [right : (& right FileId)]) : bool
+  (and
+    (= left.volume right.volume)
+    (= left.low right.low)
+    (= left.high right.high)))
 
 ;: Ok when both handles name one object, UnsafeResolution otherwise.
 (cfg
@@ -483,10 +503,7 @@
                   size))
               (cast 0 : i32)))
           (return (win32-outcome (io.io-win-get-last-error) IoFailure)))
-        (if (and
-          (= first.volume second.volume)
-          (= first.low second.low)
-          (= first.high second.high))
+        (if (same-id? (& first) (& second))
           Ok
           UnsafeResolution)))))
 
@@ -551,7 +568,7 @@
           name
           budget
           true
-          true
+          fs.fs-windows-file-create
           directory-mutation-access
           cancel)))))
 
@@ -566,7 +583,14 @@
     [cancel : (-> bool)]) : Directory
     (Directory
       (unsafe
-        (acquire-child parent name budget true true directory-access cancel)))))
+        (acquire-child
+          parent
+          name
+          budget
+          true
+          fs.fs-windows-file-create
+          directory-access
+          cancel)))))
 
 ;: Create one ordinary file exclusively relative to the borrowed directory.
 (cfg
@@ -583,8 +607,8 @@
           name
           budget
           false
-          true
-          (bit-or fs.fs-windows-synchronize (cast 0x10082 : u32))
+          fs.fs-windows-file-create
+          (bit-or fs.fs-windows-synchronize (cast 0x10182 : u32))
           cancel)))))
 
 (cfg
@@ -724,7 +748,7 @@
           name
           budget
           false
-          false
+          fs.fs-windows-file-open
           (bit-or fs.fs-windows-synchronize (cast 0x81 : u32))
           cancel)))))
 
@@ -1060,6 +1084,19 @@
     (unsafe
       (rename-child! dir.state true parent name budget policy durability cancel))))
 
+;: Win32 offers no directory-flush promise of namespace durability, so a live
+;: directory reports Unsupported without an OS call, like Durability.Namespace.
+(define (flush-directory [dir : (& Directory)] [cancel : (-> bool)]) : Outcome
+  (let
+    [status : Status (directory-status dir)]
+    (cond
+      [(unsafe
+          (= (deref dir.state).handle -1))
+        Closed]
+      [(not (ok-outcome? status.operation)) status.operation]
+      [(cancel) Cancelled]
+      [else Unsupported])))
+
 ;: Consume only the original exclusive-create authority. Deletion may remain
 ;: pending behind a reader even after our close succeeds.
 (cfg
@@ -1208,15 +1245,16 @@
                   (Directory state))]
               [_ (Directory (new-state -1 (relative-open-error result)))])))))))
 
-;: Quarantine the entry at this name via an exact handle. The caller must
-;: serialize admission and quarantine within its cache namespace.
+;: Rename the entry at `name` through one exact handle that pins it, to
+;: `target` relative to the live destination directory, under `policy`.
 (cfg
   windows
-  (define (rename-entry-no-replace
+  (define (rename-entry
     [parent : (& Directory)]
     [name : (& str)]
     [destination : (& Directory)]
-    [target : (& str)]) : (Tuple Publication Outcome)
+    [target : (& str)]
+    [policy : RenamePolicy]) : (Tuple Publication Outcome)
     (match (wide-name name true 255)
       [(Rejected reason) (tuple (Publication reason NotAttempted) Closed)]
       [(Encoded units)
@@ -1242,10 +1280,33 @@
                   destination
                   target
                   255
-                  NoReplace
+                  policy
                   Visible
                   never-cancel)]
               (tuple renamed (close-directory! (&mut entry))))))])))
+
+;: Quarantine the entry at this name via an exact handle. The caller must
+;: serialize admission and quarantine within its cache namespace.
+(cfg
+  windows
+  (define (rename-entry-no-replace
+    [parent : (& Directory)]
+    [name : (& str)]
+    [destination : (& Directory)]
+    [target : (& str)]) : (Tuple Publication Outcome)
+    (rename-entry parent name destination target NoReplace)))
+
+;: Atomically replace the destination entry current at rename time with the
+;: entry at `name`. POSIX semantics let a destination held open with delete
+;: sharing be replaced; a destination reparse point is replaced as an entry.
+(cfg
+  windows
+  (define (rename-entry-replace
+    [parent : (& Directory)]
+    [name : (& str)]
+    [destination : (& Directory)]
+    [target : (& str)]) : (Tuple Publication Outcome)
+    (rename-entry parent name destination target ReplaceExisting)))
 
 (cfg
   windows
@@ -1356,6 +1417,57 @@
               depth
               (&mut budget)
               true)))])))
+
+;: Remove the one non-directory entry at `name`, without traversal: a regular
+;: file, or a reparse point such as a symbolic link or junction as itself. A
+;: plain directory is WrongKind. The handle that is checked is the handle whose
+;: disposition is set, so the removal cannot reach a substituted entry.
+(cfg
+  windows
+  (define (unlink-entry
+    [parent : (& Directory)]
+    [name : (& str)]
+    [cancel : (-> bool)]) : Status
+    (match (wide-name name true 255)
+      [(Rejected reason) (Status reason Closed)]
+      [(Encoded units)
+        (when (cancel) (return (Status Cancelled Closed)))
+        (with
+          ([entry
+              (unsafe
+                (open-mutation-entry
+                  parent
+                  (__tl_array-data units)
+                  (cast (* 2 (array-length units)) : u16)
+                  directory-mutation-access))
+              drop-directory])
+          (let
+            [opened : Status (directory-status (& entry))]
+            (unless (ok-outcome? opened.operation) (return opened))
+            (unsafe
+              (let
+                [info : AttributeTag
+                  (AttributeTag (cast 0 : u32) (cast 0 : u32))]
+                (when
+                  (=
+                    (query-tag
+                      (deref entry.state).handle
+                      (cast 9 : i32)
+                      (ptr-cast (ptr-addr-of info) : (MutPtr u8))
+                      (cast 8 : u32))
+                    0)
+                  (let
+                    [result : Outcome
+                      (win32-outcome (io.io-win-get-last-error) IoFailure)]
+                    (return (Status result (close-directory! (&mut entry))))))
+                (when
+                  (=
+                    (bit-and info.attributes (cast 0x410 : u32))
+                    (cast 0x10 : u32))
+                  (return (Status WrongKind (close-directory! (&mut entry)))))
+                (if (cancel)
+                  (Status Cancelled (close-directory! (&mut entry)))
+                  (remove-open-entry! (&mut entry)))))))])))
 
 (cfg
   windows
@@ -1493,6 +1605,457 @@
               (if (ok-outcome? closed)
                 cleared
                 (Status cleared.operation closed)))))))))
+
+;: FILE_BASIC_INFO: four timestamps, then the attribute mask. A zero
+;: timestamp leaves that time unchanged when the record is set.
+(defstruct BasicInfo
+  (:repr c)
+  (creation i64)
+  (access i64)
+  (write i64)
+  (change i64)
+  (attributes u32))
+
+;: FILE_STANDARD_INFO: allocation and end-of-file sizes, links and flags.
+(defstruct StandardInfo
+  (:repr c)
+  (allocation i64)
+  (length i64)
+  (links u32)
+  (delete-pending u8)
+  (directory u8))
+
+;: Owned identity and admission metadata of one regular source file, taken
+;: from the handle the caller reads through. A source whose attributes are
+;: outside the admitted policy is AttributesUnsupported but keeps its identity
+;: so revalidation can compare it. Other fields are meaningful only when
+;: `result` is Ok. Security descriptors, alternate streams, object IDs and
+;: timestamps are not part of the snapshot.
+(defstruct SourceSnapshot
+  (result Outcome)
+  (id FileId)
+  (length i64)
+  (links u64)
+  (attributes u32))
+
+;: The narrow editable-source policy: HIDDEN, ARCHIVE, NORMAL and
+;: NOT_CONTENT_INDEXED. READONLY, SYSTEM, device, sparse, reparse, compressed,
+;: offline, encrypted, integrity, no-scrub, pinned, recall and unknown bits are
+;: refused because a rename-published stage cannot reproduce them exactly.
+(define admitted-attributes : u32
+  (cast 0x20a2 : u32))
+
+;: The admitted bits a stage reproduces and verification compares. ARCHIVE
+;: is the data-change bit and NORMAL only spells an empty mask.
+(define preserved-attributes : u32
+  (cast 0x2002 : u32))
+
+;: True exactly when every bit of `attributes` is in the admitted policy.
+(define (source-attributes-admitted? [attributes : u32]) : bool
+  (= (bit-and attributes admitted-attributes) attributes))
+
+;: A rejected snapshot. Its identity fields are zero and never compared.
+(define (failed-source-snapshot [result : Outcome]) : SourceSnapshot
+  (SourceSnapshot
+    result
+    (FileId (cast 0 : u64) (cast 0 : u64) (cast 0 : u64))
+    -1
+    (cast 0 : u64)
+    (cast 0 : u32)))
+
+;: Admission status of a source snapshot.
+(define (source-result [source : (& SourceSnapshot)]) : Outcome
+  (match source
+    [(fields result) result]))
+
+;: End-of-file length when the snapshot is admitted.
+(define (source-length [source : (& SourceSnapshot)]) : i64
+  source.length)
+
+;: Link count: a value above one means other names alias this file.
+(define (source-links [source : (& SourceSnapshot)]) : u64
+  source.links)
+
+;: The source attribute mask as observed.
+(define (source-attributes [source : (& SourceSnapshot)]) : u32
+  source.attributes)
+
+(define (source-identified? [source : (& SourceSnapshot)]) : bool
+  (match source.result
+    [(Ok) true]
+    [(AttributesUnsupported) true]
+    [_ false]))
+
+;: True exactly when two identified snapshots name one physical file: equal
+;: volume serial and 128-bit file ID. Names and contents do not matter.
+(define (source-same-file?
+  [left : (& left SourceSnapshot)]
+  [right : (& right SourceSnapshot)]) : bool
+  (and
+    (source-identified? left)
+    (source-identified? right)
+    (same-id? (& left.id) (& right.id))))
+
+;: Compare a fresh snapshot of a name with the admitted one. Another physical
+;: file is IdentityChanged; the same file with a changed length, link count or
+;: preserved attribute, or newly outside the policy, is SourceChanged; a fresh
+;: snapshot that failed keeps its own result.
+(define (source-compare
+  [admitted : (& admitted SourceSnapshot)]
+  [current : (& current SourceSnapshot)]) : Outcome
+  (cond
+    [(not (source-identified? admitted)) (source-result admitted)]
+    [(not (source-identified? current)) (source-result current)]
+    [(not (same-id? (& admitted.id) (& current.id))) IdentityChanged]
+    [(match current.result
+        [(Ok) false]
+        [_ true])
+      SourceChanged]
+    [(not
+        (and
+          (= admitted.length current.length)
+          (= admitted.links current.links)
+          (=
+            (bit-and admitted.attributes preserved-attributes)
+            (bit-and current.attributes preserved-attributes))))
+      SourceChanged]
+    [else Ok]))
+
+(cfg
+  windows
+  (unsafe
+    (define (query-info
+      [handle : i64]
+      [class : i32]
+      [buffer : (MutPtr u8)]
+      [size : u32]) : Outcome
+      (if (=
+        (unsafe
+          (query-tag handle class buffer size))
+        (cast 0 : i32))
+        (win32-outcome (io.io-win-get-last-error) IoFailure)
+        Ok))))
+
+;: Snapshot the source behind a live reader. Taking it from the handle the
+;: caller reads through ties the identity to those bytes.
+(cfg
+  windows
+  (define (source-snapshot [reader : (& Reader)] [cancel : (-> bool)]) : SourceSnapshot
+    (unsafe
+      (let
+        [handle : i64 (deref reader.state).handle]
+        [id : FileId (FileId (cast 0 : u64) (cast 0 : u64) (cast 0 : u64))]
+        [basic : BasicInfo (BasicInfo 0 0 0 0 (cast 0 : u32))]
+        [standard : StandardInfo
+          (StandardInfo 0 0 (cast 0 : u32) (cast 0 : u8) (cast 0 : u8))]
+        (when
+          (or
+            (= handle -1)
+            (not (ok-outcome? (deref reader.state).status.operation)))
+          (return (failed-source-snapshot Closed)))
+        (when (cancel) (return (failed-source-snapshot Cancelled)))
+        (let
+          [queried : Outcome
+            (query-info
+              handle
+              (cast 18 : i32)
+              (ptr-cast (ptr-addr-of id) : (MutPtr u8))
+              (cast (comptime (size-of (type FileId))) : u32))]
+          (unless
+            (ok-outcome? queried)
+            (return (failed-source-snapshot queried))))
+        (let
+          [queried : Outcome
+            (query-info
+              handle
+              (cast 0 : i32)
+              (ptr-cast (ptr-addr-of basic) : (MutPtr u8))
+              (cast (comptime (size-of (type BasicInfo))) : u32))]
+          (unless
+            (ok-outcome? queried)
+            (return (failed-source-snapshot queried))))
+        (let
+          [queried : Outcome
+            (query-info
+              handle
+              (cast 1 : i32)
+              (ptr-cast (ptr-addr-of standard) : (MutPtr u8))
+              (cast (comptime (size-of (type StandardInfo))) : u32))]
+          (unless
+            (ok-outcome? queried)
+            (return (failed-source-snapshot queried))))
+        (cond
+          [(cancel) (failed-source-snapshot Cancelled)]
+          [(!= standard.directory (cast 0 : u8))
+            (failed-source-snapshot WrongKind)]
+          [(!= standard.delete-pending (cast 0 : u8))
+            (failed-source-snapshot NotFound)]
+          [(< standard.length 0) (failed-source-snapshot IoFailure)]
+          [else
+            (SourceSnapshot
+              (if (source-attributes-admitted? basic.attributes)
+                Ok
+                AttributesUnsupported)
+              id
+              standard.length
+              (cast standard.links : u64)
+              basic.attributes)])))))
+
+;: Set the preserved source attributes plus ARCHIVE on the stage, read them
+;: back and require the preserved bits to match before the optional flush.
+(cfg
+  windows
+  (unsafe
+    (define (apply-attributes
+      [handle : i64]
+      [attributes : u32]
+      [flush : bool]
+      [cancel : (-> bool)]) : Outcome
+      (when (cancel) (return Cancelled))
+      (let
+        [size : u32 (cast (comptime (size-of (type BasicInfo))) : u32)]
+        [wanted : u32 (bit-and attributes preserved-attributes)]
+        [info : BasicInfo (BasicInfo 0 0 0 0 (bit-or wanted (cast 0x20 : u32)))]
+        [check : BasicInfo (BasicInfo 0 0 0 0 (cast 0 : u32))]
+        (when
+          (=
+            (unsafe
+              (fs.fs-win-set-file-information
+                handle
+                (cast 0 : i32)
+                (ptr-cast (ptr-addr-of info) : (Ptr u8))
+                size))
+            0)
+          (return (win32-outcome (io.io-win-get-last-error) IoFailure)))
+        (let
+          [queried : Outcome
+            (unsafe
+              (query-info
+                handle
+                (cast 0 : i32)
+                (ptr-cast (ptr-addr-of check) : (MutPtr u8))
+                size))]
+          (unless (ok-outcome? queried) (return queried)))
+        (cfg
+          rooted-windows-test
+          (when
+            (match test-fault
+              [(AttributeDrift) true]
+              [_ false])
+            (set! check.attributes (bit-xor check.attributes (cast 2 : u32)))))
+        (cond
+          [(!= (bit-and check.attributes preserved-attributes) wanted)
+            AttributeMismatch]
+          [(cancel) Cancelled]
+          [flush
+            (unsafe
+              (flush-handle handle))]
+          [else Ok])))))
+
+;: Finish a private stage as the replacement for an admitted source. A source
+;: that is not admitted is AttributesUnsupported before any byte is written.
+;: Otherwise the contents are written, the preserved attributes are applied
+;: and verified (AttributeMismatch on drift), and the optional flush runs.
+;: Every live stage gets one close, reported beside the operation.
+(cfg
+  windows
+  (define (finish-with-source-attributes!
+    [file : (&mut File)]
+    [data : (& bytes)]
+    [promised : i64]
+    [source : (& SourceSnapshot)]
+    [flush : bool]
+    [cancel : (-> bool)]) : Status
+    (unsafe
+      (let
+        [handle : i64 (deref file.state).handle]
+        (when (= handle -1) (return (Status Closed Closed)))
+        (let
+          [operation : Outcome
+            (if (and
+              (match source.result
+                [(Ok) true]
+                [_ false])
+              (source-attributes-admitted? source.attributes))
+              (let
+                [written : Outcome
+                  (write-file! file data promised false cancel)]
+                (if (ok-outcome? written)
+                  (unsafe
+                    (apply-attributes handle source.attributes flush cancel))
+                  written))
+              AttributesUnsupported)]
+          (set! (deref file.state).status (Status operation Closed))
+          (close-state! file.state)
+          (file-status file))))))
+
+;: Cleanup-owning, move-only exclusive byte-range lock on one permanent
+;: rooted sidecar. The OS releases the lock if the process dies.
+(defstruct Guard
+  (:cleanup drop-guard)
+  (state (MutPtr HandleState) (:opaque) (:cleanup drop-guard-state)))
+
+;: One UnlockFileEx attempt and one close attempt, reported independently.
+(defstruct GuardRelease
+  (unlock Outcome)
+  (close Outcome))
+
+;: OVERLAPPED for a synchronous lock: the range starts at offset zero.
+(defstruct Overlapped
+  (:repr c)
+  (internal u64)
+  (transferred u64)
+  (offset u64)
+  (event i64))
+
+;: FILE_OPEN_IF: a permanent sidecar is created once and opened thereafter.
+(define sidecar-disposition : u32
+  (cast 3 : u32))
+
+;: Unlock the whole range of a held guard. A guard that holds nothing is Closed.
+(unsafe
+  (define (unlock-guard! [state : (MutPtr HandleState)]) : Outcome
+    (unsafe
+      (let
+        [handle : i64 (deref state).handle]
+        (cond
+          [(= handle -1) Closed]
+          [(not (ok-outcome? (deref state).status.operation)) Closed]
+          [else
+            (cfg
+              windows
+              (let
+                [overlapped : Overlapped
+                  (Overlapped (cast 0 : u64) (cast 0 : u64) (cast 0 : u64) 0)]
+                (if (=
+                  (fs.fs-win-unlock-file-ex
+                    handle
+                    (cast 0 : i32)
+                    (cast -1 : i32)
+                    (cast -1 : i32)
+                    (ptr-cast (ptr-addr-of overlapped) : (MutPtr u8)))
+                  (cast 0 : i32))
+                  (win32-outcome (io.io-win-get-last-error) IoFailure)
+                  Ok))
+              Unsupported)])))))
+
+(unsafe
+  (define (drop-guard-state [state : (MutPtr HandleState)]) : unit
+    (unsafe
+      (unlock-guard! state)
+      (close-state! state))
+    unit))
+
+;: Create or open the permanent sidecar `name` relative to the retained
+;: parent, refuse a reparse point, directory or device, and take one
+;: exclusive non-blocking LockFileEx over the whole range. A held lock is
+;: LockConflict; blocking, retries and deadlines are the caller's policy.
+;: Every failure after the open closes the handle once and records that close.
+(cfg
+  windows
+  (define (guard-acquire
+    [parent : (& Directory)]
+    [name : (& str)]
+    [budget : i64]
+    [cancel : (-> bool)]) : Guard
+    (unsafe
+      (let
+        [state : (MutPtr HandleState)
+          (acquire-child
+            parent
+            name
+            budget
+            false
+            sidecar-disposition
+            (bit-or fs.fs-windows-synchronize (cast 0x81 : u32))
+            cancel)]
+        (when
+          (ok-outcome? (deref state).status.operation)
+          (let
+            [overlapped : Overlapped
+              (Overlapped (cast 0 : u64) (cast 0 : u64) (cast 0 : u64) 0)]
+            [locked : Outcome
+              (cond
+                [(cancel) Cancelled]
+                [(=
+                    (fs.fs-win-lock-file-ex
+                      (deref state).handle
+                      (cast 3 : i32)
+                      (cast 0 : i32)
+                      (cast -1 : i32)
+                      (cast -1 : i32)
+                      (ptr-cast (ptr-addr-of overlapped) : (MutPtr u8)))
+                    (cast 0 : i32))
+                  (win32-outcome (io.io-win-get-last-error) IoFailure)]
+                [else Ok])]
+            (match locked
+              [(Ok) unit]
+              [_
+                (set! (deref state).status (Status locked Closed))
+                (close-state! state)
+                unit])))
+        (Guard state)))))
+
+;: The acquisition result, and the close outcome after a failed acquisition.
+(define (guard-status [guard : (& Guard)]) : Status
+  (unsafe
+    (deref guard.state).status))
+
+;: Report whether `name` under the retained parent still names the locked
+;: sidecar: Ok, IdentityChanged for another file, UnsafeResolution for a
+;: reparse point, NotFound once removed. None of them is reported as
+;: serialized. The observation handle's close is reported separately.
+(cfg
+  windows
+  (define (guard-revalidate
+    [parent : (& Directory)]
+    [name : (& str)]
+    [budget : i64]
+    [guard : (& Guard)]
+    [cancel : (-> bool)]) : Status
+    (unsafe
+      (let
+        [held : i64 (deref guard.state).handle]
+        (when
+          (or
+            (= held -1)
+            (not (ok-outcome? (deref guard.state).status.operation)))
+          (return (Status Closed Closed)))
+        (with
+          ([observed
+              (Reader
+                (acquire-child
+                  parent
+                  name
+                  budget
+                  false
+                  fs.fs-windows-file-open
+                  (bit-or fs.fs-windows-synchronize (cast 0x80 : u32))
+                  cancel))
+              drop-reader])
+          (let
+            [opened : Status (reader-status (& observed))]
+            (if (ok-outcome? opened.operation)
+              (let
+                [compared : Outcome
+                  (same-object held (deref observed.state).handle)]
+                [same : Outcome
+                  (match compared
+                    [(UnsafeResolution) IdentityChanged]
+                    [_ compared])]
+                (Status same (close-reader! (&mut observed))))
+              opened)))))))
+
+;: Release a guard: one UnlockFileEx attempt while the lock is held, then one
+;: close regardless of its outcome. A guard that holds nothing reports Closed
+;: for the unlock and its recorded close.
+(define (guard-release! [guard : (&mut Guard)]) : GuardRelease
+  (unsafe
+    (if (= (deref guard.state).handle -1)
+      (GuardRelease Closed (deref guard.state).status.close)
+      (let
+        [unlock : Outcome (unlock-guard! guard.state)]
+        (GuardRelease unlock (close-state! guard.state))))))
 
 (cfg test (import stdlib.test))
 
@@ -1667,3 +2230,78 @@
         [(IoFailure) true]
         [_ false]))
     "sharing, denial, write protection, volume, class and pending are distinct"))
+
+(test
+  windows-source-rewrite-contract
+  (test.assert-i64-eq (comptime (size-of (type BasicInfo))) 40 "basic info")
+  (test.assert-i64-eq
+    (comptime (size-of (type StandardInfo)))
+    24
+    "standard info")
+  (test.assert-i64-eq (comptime (size-of (type FileId))) 24 "file id info")
+  (test.assert-i64-eq (comptime (size-of (type Overlapped))) 32 "overlapped")
+  (test.assert-true
+    (and
+      (source-attributes-admitted? (cast 0 : u32))
+      (source-attributes-admitted? (cast 0x20a2 : u32))
+      (not (source-attributes-admitted? (cast 0x1 : u32)))
+      (not (source-attributes-admitted? (cast 0x4 : u32)))
+      (not (source-attributes-admitted? (cast 0x400 : u32)))
+      (not (source-attributes-admitted? (cast 0x800 : u32)))
+      (not (source-attributes-admitted? (cast 0x4000 : u32)))
+      (not (source-attributes-admitted? (cast 0x80000000 : u32))))
+    "narrow attribute policy")
+  (test.assert-true
+    (match (win32-outcome (cast 33 : i32) IoFailure)
+      [(LockConflict) true]
+      [_ false])
+    "ERROR_LOCK_VIOLATION")
+  (let
+    [id : FileId (FileId (cast 7 : u64) (cast 1 : u64) (cast 2 : u64))]
+    [other : FileId (FileId (cast 7 : u64) (cast 1 : u64) (cast 3 : u64))]
+    [admitted : SourceSnapshot
+      (SourceSnapshot Ok id 5 (cast 1 : u64) (cast 0x20 : u32))]
+    [same : SourceSnapshot
+      (SourceSnapshot Ok id 5 (cast 1 : u64) (cast 0 : u32))]
+    [moved : SourceSnapshot
+      (SourceSnapshot Ok other 5 (cast 1 : u64) (cast 0x20 : u32))]
+    [hidden : SourceSnapshot
+      (SourceSnapshot Ok id 5 (cast 1 : u64) (cast 0x22 : u32))]
+    [linked : SourceSnapshot
+      (SourceSnapshot Ok id 5 (cast 2 : u64) (cast 0x20 : u32))]
+    [locked : SourceSnapshot
+      (SourceSnapshot
+        AttributesUnsupported
+        id
+        5
+        (cast 1 : u64)
+        (cast 0x21 : u32))]
+    [failed : SourceSnapshot (failed-source-snapshot NotFound)]
+    (test.assert-true
+      (and
+        (source-same-file? (& admitted) (& same))
+        (source-same-file? (& admitted) (& locked))
+        (not (source-same-file? (& admitted) (& moved)))
+        (not (source-same-file? (& failed) (& failed))))
+      "identity is volume and 128-bit id")
+    (test.assert-true
+      (and
+        (match (source-compare (& admitted) (& same))
+          [(Ok) true]
+          [_ false])
+        (match (source-compare (& admitted) (& moved))
+          [(IdentityChanged) true]
+          [_ false])
+        (match (source-compare (& admitted) (& hidden))
+          [(SourceChanged) true]
+          [_ false])
+        (match (source-compare (& admitted) (& linked))
+          [(SourceChanged) true]
+          [_ false])
+        (match (source-compare (& admitted) (& locked))
+          [(SourceChanged) true]
+          [_ false])
+        (match (source-compare (& admitted) (& failed))
+          [(NotFound) true]
+          [_ false]))
+      "revalidation outcomes")))

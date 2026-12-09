@@ -69,31 +69,31 @@ call	function:stdlib.fs_rooted/reopen-directory	function:stdlib.fs_rooted/ok?
 call	function:stdlib.fs_rooted/reopen-directory	function:stdlib.fs_rooted_linux/linux-rooted-failed-directory
 call	function:stdlib.fs_rooted/reopen-directory	function:stdlib.fs_rooted_linux/linux-rooted-reopen-directory
 decl	enum:stdlib.fs_rooted/Outcome	enum	stdlib/fs_rooted.tl	22	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/close-directory!	function	stdlib/fs_rooted.tl	468	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/close-file!	function	stdlib/fs_rooted.tl	475	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/create-directory	function	stdlib/fs_rooted.tl	217	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/create-file	function	stdlib/fs_rooted.tl	271	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/create-population-directory	function	stdlib/fs_rooted.tl	235	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/directory-at	function	stdlib/fs_rooted.tl	333	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/directory-control	function	stdlib/fs_rooted.tl	306	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/directory-status	function	stdlib/fs_rooted.tl	158	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/file-status	function	stdlib/fs_rooted.tl	170	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/finish!	function	stdlib/fs_rooted.tl	483	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/close-directory!	function	stdlib/fs_rooted.tl	474	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/close-file!	function	stdlib/fs_rooted.tl	481	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/create-directory	function	stdlib/fs_rooted.tl	223	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/create-file	function	stdlib/fs_rooted.tl	277	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/create-population-directory	function	stdlib/fs_rooted.tl	241	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/directory-at	function	stdlib/fs_rooted.tl	339	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/directory-control	function	stdlib/fs_rooted.tl	312	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/directory-status	function	stdlib/fs_rooted.tl	164	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/file-status	function	stdlib/fs_rooted.tl	176	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/finish!	function	stdlib/fs_rooted.tl	489	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/finished?	function	stdlib/fs_rooted.tl	91	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/linux-component-outcome	function	stdlib/fs_rooted.tl	200	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/linux-component-outcome	function	stdlib/fs_rooted.tl	206	3	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/linux-outcome	function	stdlib/fs_rooted.tl	101	3	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/never-cancelled	function	stdlib/fs_rooted.tl	95	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/ok?	function	stdlib/fs_rooted.tl	85	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/open-root	function	stdlib/fs_rooted.tl	184	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/publish-directory!	function	stdlib/fs_rooted.tl	368	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/quarantine-entry	function	stdlib/fs_rooted.tl	402	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/remove-entry-tree!	function	stdlib/fs_rooted.tl	451	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/remove-owned-tree!	function	stdlib/fs_rooted.tl	431	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/reopen-directory	function	stdlib/fs_rooted.tl	287	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/open-root	function	stdlib/fs_rooted.tl	190	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/publish-directory!	function	stdlib/fs_rooted.tl	374	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/quarantine-entry	function	stdlib/fs_rooted.tl	408	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/remove-entry-tree!	function	stdlib/fs_rooted.tl	457	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/remove-owned-tree!	function	stdlib/fs_rooted.tl	437	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/reopen-directory	function	stdlib/fs_rooted.tl	293	1	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted/Directory	struct	stdlib/fs_rooted.tl	57	3	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted/File	struct	stdlib/fs_rooted.tl	72	3	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted/Finished	struct	stdlib/fs_rooted.tl	50	1	ordinary	-	-	-
-decl	struct:stdlib.fs_rooted/Mutation	struct	stdlib/fs_rooted.tl	313	1	ordinary	-	-	-
+decl	struct:stdlib.fs_rooted/Mutation	struct	stdlib/fs_rooted.tl	319	1	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted/Status	struct	stdlib/fs_rooted.tl	45	1	ordinary	-	-	-
 operation	function:stdlib.fs_rooted/create-directory	surface:if
 operation	function:stdlib.fs_rooted/create-file	surface:if
@@ -619,32 +619,32 @@ call	function:stdlib.fs_rooted/reopen-directory	function:stdlib.fs_rooted_window
 call	function:stdlib.fs_rooted/windows-mutation	function:stdlib.fs_rooted/windows-outcome
 call	function:stdlib.fs_rooted/windows-status	function:stdlib.fs_rooted/windows-outcome
 decl	enum:stdlib.fs_rooted/Outcome	enum	stdlib/fs_rooted.tl	22	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/close-directory!	function	stdlib/fs_rooted.tl	468	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/close-file!	function	stdlib/fs_rooted.tl	475	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/create-directory	function	stdlib/fs_rooted.tl	217	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/create-file	function	stdlib/fs_rooted.tl	271	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/create-population-directory	function	stdlib/fs_rooted.tl	235	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/directory-at	function	stdlib/fs_rooted.tl	333	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/directory-control	function	stdlib/fs_rooted.tl	306	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/directory-status	function	stdlib/fs_rooted.tl	158	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/file-status	function	stdlib/fs_rooted.tl	170	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/finish!	function	stdlib/fs_rooted.tl	483	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/close-directory!	function	stdlib/fs_rooted.tl	474	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/close-file!	function	stdlib/fs_rooted.tl	481	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/create-directory	function	stdlib/fs_rooted.tl	223	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/create-file	function	stdlib/fs_rooted.tl	277	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/create-population-directory	function	stdlib/fs_rooted.tl	241	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/directory-at	function	stdlib/fs_rooted.tl	339	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/directory-control	function	stdlib/fs_rooted.tl	312	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/directory-status	function	stdlib/fs_rooted.tl	164	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/file-status	function	stdlib/fs_rooted.tl	176	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/finish!	function	stdlib/fs_rooted.tl	489	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/finished?	function	stdlib/fs_rooted.tl	91	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/never-cancelled	function	stdlib/fs_rooted.tl	95	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/ok?	function	stdlib/fs_rooted.tl	85	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/open-root	function	stdlib/fs_rooted.tl	184	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/publish-directory!	function	stdlib/fs_rooted.tl	368	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/quarantine-entry	function	stdlib/fs_rooted.tl	402	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/remove-entry-tree!	function	stdlib/fs_rooted.tl	451	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/remove-owned-tree!	function	stdlib/fs_rooted.tl	431	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/reopen-directory	function	stdlib/fs_rooted.tl	287	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/windows-mutation	function	stdlib/fs_rooted.tl	320	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/open-root	function	stdlib/fs_rooted.tl	190	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/publish-directory!	function	stdlib/fs_rooted.tl	374	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/quarantine-entry	function	stdlib/fs_rooted.tl	408	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/remove-entry-tree!	function	stdlib/fs_rooted.tl	457	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/remove-owned-tree!	function	stdlib/fs_rooted.tl	437	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/reopen-directory	function	stdlib/fs_rooted.tl	293	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/windows-mutation	function	stdlib/fs_rooted.tl	326	3	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/windows-outcome	function	stdlib/fs_rooted.tl	124	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/windows-status	function	stdlib/fs_rooted.tl	154	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/windows-status	function	stdlib/fs_rooted.tl	160	3	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted/Directory	struct	stdlib/fs_rooted.tl	65	3	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted/File	struct	stdlib/fs_rooted.tl	80	3	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted/Finished	struct	stdlib/fs_rooted.tl	50	1	ordinary	-	-	-
-decl	struct:stdlib.fs_rooted/Mutation	struct	stdlib/fs_rooted.tl	313	1	ordinary	-	-	-
+decl	struct:stdlib.fs_rooted/Mutation	struct	stdlib/fs_rooted.tl	319	1	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted/Status	struct	stdlib/fs_rooted.tl	45	1	ordinary	-	-	-
 operation	function:stdlib.fs_rooted/finished?	surface:if
 operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:+

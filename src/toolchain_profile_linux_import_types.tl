@@ -1,0 +1,209 @@
+;# Explicit x86-64 Linux glibc/musl import request (#7510). Plain data only:
+;# the caller names logical roots, selected files, ordered per-mode rows and
+;# capability evidence. Nothing here is discovered, probed or executed.
+(import native_link_manifest_types as n)
+(import stdlib.clone)
+(import stdlib.eq)
+
+(define linux-import-schema-version : u32
+  (cast 1 : u32))
+
+(defenum LinuxRuntime
+  (LinuxGlibc)
+  (LinuxMusl))
+
+(defenum LinuxRootRole
+  (SysrootRoot)
+  (CompilerRuntimeRoot)
+  (ToolsRoot))
+
+(defstruct LinuxImportRoot
+  (id String)
+  (role LinuxRootRole))
+
+(defenum LinuxFileRole
+  (Crt1)
+  (Scrt1)
+  (Rcrt1)
+  (Crti)
+  (Crtn)
+  (CrtBegin)
+  (CrtBeginS)
+  (CrtBeginT)
+  (CrtEnd)
+  (CrtEndS)
+  (LibcArchive)
+  (LibcShared)
+  (LibcNonshared)
+  (Libgcc)
+  (LibgccEh)
+  (LibgccShared)
+  (Loader)
+  (Assembler)
+  (Archiver)
+  (Linker)
+  (Driver))
+
+(defstruct LinuxImportFile
+  (id String)
+  (role LinuxFileRole)
+  (root-id String)
+  (relative String))
+
+(defenum LinuxModeKind
+  (ModeRelocatable)
+  (ModeDynNonPie)
+  (ModePie)
+  (ModeStatic)
+  (ModeStaticPie)
+  (ModeDso))
+
+(defstruct LinuxModeRow
+  (position n.InputPosition)
+  (file-id String))
+
+(defenum LinuxInterpreter
+  (NoLinuxInterpreter)
+  (LoaderFile String))
+
+(defstruct LinuxModeSupport
+  (rows (__tl_dyn-array LinuxModeRow))
+  (interpreter LinuxInterpreter)
+  (entry n.EntryPolicy)
+  (hardening (__tl_dyn-array n.HardeningRow)))
+
+(defenum LinuxModeContract
+  (ModeSupported LinuxModeSupport)
+  (ModeUnsupported n.CapabilityReason))
+
+(defstruct LinuxImportMode
+  (kind LinuxModeKind)
+  (contract LinuxModeContract))
+
+(defenum LinuxEvidenceKind
+  (TlsEvidence)
+  (IfuncEvidence)
+  (ConstructorEvidence)
+  (UnwindEvidence))
+
+;; Supported rows cite the selected files that carry the evidence.
+(defstruct LinuxEvidenceRow
+  (kind LinuxEvidenceKind)
+  (support n.CapabilitySupport)
+  (file-ids (__tl_dyn-array String)))
+
+(defstruct LinuxImportRequest
+  (schema-version u32)
+  (profile-id String)
+  (profile-version u32)
+  (target n.NativeTarget)
+  (target-triple String)
+  (abi n.NativeAbi)
+  (runtime LinuxRuntime)
+  (runtime-floor n.RuntimeVersion)
+  (roots (__tl_dyn-array LinuxImportRoot))
+  (files (__tl_dyn-array LinuxImportFile))
+  (modes (__tl_dyn-array LinuxImportMode))
+  (evidence (__tl_dyn-array LinuxEvidenceRow))
+  (debug n.DebugPolicy))
+
+(defenum LinuxObservedKind
+  (ObservedObject)
+  (ObservedArchive)
+  (ObservedSharedObject)
+  (ObservedExecutable)
+  (ObservedSymlink)
+  (ObservedOther))
+
+;; Secure production of observations (rooted, no-follow, full digest) is #7508.
+(defstruct LinuxFileObservation
+  (root-id String)
+  (relative String)
+  (kind LinuxObservedKind)
+  (size u64)
+  (content n.ContentIdentity))
+
+(defstruct LinuxImportBinding
+  (roots (__tl_dyn-array n.NativeRootBinding))
+  (observations (__tl_dyn-array LinuxFileObservation)))
+
+(defstruct LinuxToolIdentity
+  (id String)
+  (role LinuxFileRole)
+  (root-id String)
+  (relative String)
+  (size u64)
+  (content n.ContentIdentity))
+
+(defenum LinuxUnsupportedReason
+  (DeclaredUnsupported n.CapabilityReason)
+  (NoSchemaOutputKind))
+
+(defenum LinuxModeStatus
+  (ModeProfile n.NativeToolchainProfile (__tl_dyn-array u8) n.ContentIdentity)
+  (ModeNotSupported LinuxUnsupportedReason))
+
+(defstruct LinuxModeOutcome
+  (kind LinuxModeKind)
+  (status LinuxModeStatus))
+
+(defstruct LinuxImportResult
+  (modes (__tl_dyn-array LinuxModeOutcome))
+  (tools (__tl_dyn-array LinuxToolIdentity)))
+
+(defenum LinuxImportReason
+  (UnknownSchemaVersion)
+  (LimitExceeded)
+  (InvalidTarget)
+  (MixedRuntimeFamily)
+  (InvalidRoot)
+  (UnboundRoot)
+  (InvalidFile)
+  (PathTraversal)
+  (MissingObservation)
+  (DuplicateObservation)
+  (ObservationMismatch)
+  (ContentMutation)
+  (InvalidTool)
+  (InvalidMode)
+  (UndeclaredRow)
+  (MissingRow)
+  (DuplicateRow)
+  (SwappedRow)
+  (EmptySupportedMode)
+  (InvalidInterpreter)
+  (InvalidEntry)
+  (MissingEvidence)
+  (InvalidEvidence)
+  (ProfileInvalid))
+
+(eq.gen LinuxImportReason)
+
+(defstruct LinuxImportError
+  (reason LinuxImportReason)
+  (field String)
+  (detail String))
+
+(defenum LinuxImportOutcome
+  (OkLinuxImport LinuxImportResult)
+  (ErrLinuxImport LinuxImportError))
+
+(clone.gen-clone LinuxImportRoot)
+
+(clone.gen-clone LinuxImportFile)
+
+(clone.gen-clone LinuxModeRow)
+
+(clone.gen-clone LinuxInterpreter)
+
+(clone.gen-clone LinuxModeSupport)
+
+(clone.gen-clone LinuxModeContract)
+
+(clone.gen-clone LinuxImportMode)
+
+(clone.gen-clone LinuxEvidenceRow)
+
+(clone.gen-clone LinuxImportRequest)
+
+(clone.gen-clone LinuxFileObservation)

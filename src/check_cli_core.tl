@@ -49,6 +49,7 @@
   (Package String bool cli_option.CliCompileOptions))
 
 (defenum ResultSelfhostCheckConfig
+  (:must-use)
   (Ok SelfhostCheckConfig)
   (Err String))
 

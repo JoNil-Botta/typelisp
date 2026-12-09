@@ -47,6 +47,13 @@ c254_9262_holder_with_escape_unjoined_reject|check-fail|tests/safety/c254_9262_h
 c254_9262_box_with_escape_unjoined_reject|check-fail|tests/safety/c254_9262_box_with_escape_unjoined_reject.tl|-|requires atomic arena user `th` to be joined or released before invalidating `
 c254_9262_holder_dummy_match_destroy_reject|check-fail|tests/safety/c254_9262_holder_dummy_match_destroy_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
 c254_9262_holder_dummy_field_move_destroy_reject|check-fail|tests/safety/c254_9262_holder_dummy_field_move_destroy_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_global_owner_with_escape_unjoined_reject|check-fail|tests/safety/c254_9262_global_owner_with_escape_unjoined_reject.tl|-|requires atomic arena user `th` to be joined or released before invalidating `
+c254_9262_global_holder_dropped_with_escape_reject|check-fail|tests/safety/c254_9262_global_holder_dropped_with_escape_reject.tl|-|is released while an unjoined thread handle may still use it
+c254_9262_lambda_capture_text_drop_destroy_reject|check-fail|tests/safety/c254_9262_lambda_capture_text_drop_destroy_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_iife_capture_owner_drop_destroy_reject|check-fail|tests/safety/c254_9262_iife_capture_owner_drop_destroy_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_nested_lambda_drop_destroy_reject|check-fail|tests/safety/c254_9262_nested_lambda_drop_destroy_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_lambda_return_handle_drop_destroy_reject|check-fail|tests/safety/c254_9262_lambda_return_handle_drop_destroy_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_global_owner_lambda_drop_with_escape_reject|check-fail|tests/safety/c254_9262_global_owner_lambda_drop_with_escape_reject.tl|-|is released while an unjoined thread handle may still use it
 c254_9262_joined_twin_ok|run-exit|tests/safety/c254_9262_joined_twin_ok.tl|42|-
 c254_9262_helper_join_ok|run-exit|tests/safety/c254_9262_helper_join_ok.tl|42|-
 c254_9262_joined_set_reinit_ok|run-exit|tests/safety/c254_9262_joined_set_reinit_ok.tl|42|-
@@ -55,3 +62,5 @@ c254_9262_match_owner_joined_ok|run-exit|tests/safety/c254_9262_match_owner_join
 c254_9262_with_noop_arena_joined_ok|run-exit|tests/safety/c254_9262_with_noop_arena_joined_ok.tl|42|-
 c254_9262_scope_move_owner_joined_ok|run-exit|tests/safety/c254_9262_scope_move_owner_joined_ok.tl|42|-
 c254_9262_holder_box_container_joined_ok|run-exit|tests/safety/c254_9262_holder_box_container_joined_ok.tl|42|-
+c254_9262_lambda_join_and_return_ok|run-exit|tests/safety/c254_9262_lambda_join_and_return_ok.tl|42|-
+c254_9262_global_owner_joined_ok|run-exit|tests/safety/c254_9262_global_owner_joined_ok.tl|42|-

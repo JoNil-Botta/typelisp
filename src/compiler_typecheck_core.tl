@@ -13472,7 +13472,9 @@
 ;; atomic-owner slot in `env`, even when shadowed by an inner non-atomic local.
 (define (tc-atomic-arena-owner-any-active-id? [env : TcTypeEnv] [name-id : i64]) : bool
   (cond
-    [(tc-generated-atomic-arena-brand-id? name-id) true]
+    [(tc-generated-atomic-arena-brand-id? name-id)
+      (set! tc-atomic-arena-owner-seen? true)
+      true]
     [(not (tc-env-has-atomic-arena-owner? env)) false]
     [(tc-type-env-scoped-runtime-active? env)
       (let
@@ -16651,7 +16653,7 @@
     [_ -1]))
 
 (defenum TcSelectedLambdaBody
-  (Checked ast.AstType TcMaybeNameId)
+  (Checked ast.AstType TcMaybeNameId TcNameIdList TcNameIdList)
   (Unavailable)
   (Err String))
 
@@ -16711,7 +16713,13 @@
         [result : TcSelectedLambdaBody
           (match inferred
             [(TcSelectedLambdaInferred.Done body) body]
-            [(TcSelectedLambdaInferred.Root root return-type checked-type noted)
+            [(TcSelectedLambdaInferred.Root
+                root
+                return-type
+                checked-type
+                noted
+                atomic-owner-ids
+                atomic-owner-binders)
               (tc-selected-lambda-body-normalize
                 ctx
                 (&mut store)
@@ -16720,23 +16728,50 @@
                 return-type
                 checked-type
                 (& noted)
+                (& atomic-owner-ids)
+                (& atomic-owner-binders)
                 capture-types)])]
         (tc-type-env-scoped-runtime-restore! saved)
         (typed.typed-store-retire! (&mut store))
         result)]))
 
 ;; The inferred lambda body: a finished result, or its root occurrence (with
-;; its return type and capture binders) to normalize.
+;; its return type, capture binders, and brand-keyed atomic owner binders) to
+;; normalize.
 (defenum TcSelectedLambdaInferred
   (Done TcSelectedLambdaBody)
   (Root
     typed.TypedOccurrenceId
     typed.TypedTypeId
     ast.AstType
+    (__tl_dyn-array typed.TypedBinderId)
+    (__tl_dyn-array i64)
     (__tl_dyn-array typed.TypedBinderId)))
 
+;; Map normalized marker-assigned atomic owner binder handle indices back to
+;; their brand/owner ids so unjoined-thread and channel-send marks on outer
+;; atomic arenas propagate out of the lambda's isolated store (#9262).
+(define (tc-selected-lambda-marked-owners
+  [marked-handles : (& marked-handles (__tl_dyn-array i64))]
+  [owner-ids : (& owner-ids (__tl_dyn-array i64))]
+  [owner-binders : (& owner-binders (__tl_dyn-array typed.TypedBinderId))]) : TcNameIdList
+  (let
+    [out : TcNameIdList Nil]
+    [m : i64 0]
+    (while (< m (array-length marked-handles))
+      (let
+        [handle-idx : i64 (array-ref marked-handles m)]
+        [i : i64 0]
+        (while (< i (array-length owner-binders))
+          (when
+            (= (array-ref owner-binders i).handle.index handle-idx)
+            (set! out (tc-name-id-list-add out (array-ref owner-ids i))))
+          (set! i (+ i 1))))
+      (set! m (+ m 1)))
+    out))
+
 ;; The lambda body's MIR check: its normalized body gives the closure's call
-;; capability.
+;; capability and any atomic arena owners left with live thread-user marks.
 (define (tc-selected-lambda-body-normalize
   [ctx : TcContext]
   [store : (&mut store typed.TypedStore)]
@@ -16745,6 +16780,9 @@
   [return-type : typed.TypedTypeId]
   [checked-type : ast.AstType]
   [noted : (& noted (__tl_dyn-array typed.TypedBinderId))]
+  [atomic-owner-ids : (& atomic-owner-ids (__tl_dyn-array i64))]
+  [atomic-owner-binders
+    : (& atomic-owner-binders (__tl_dyn-array typed.TypedBinderId))]
   [capture-types : (& capture-types (__tl_dyn-array ast.AstType))]) : TcSelectedLambdaBody
   (match (tc-selected-normalize-body
     ctx
@@ -16756,14 +16794,27 @@
     [(ownership_normalize.OwnershipNormalizeResult.Err failure)
       (match (tc-selected-normalization-failure-in ctx store lease failure)
         [(ResultTcUnit.Ok)
-          (TcSelectedLambdaBody.Checked checked-type TcMaybeNameId.No)]
+          (TcSelectedLambdaBody.Checked checked-type TcMaybeNameId.No Nil Nil)]
         [(ResultTcUnit.Err message) (TcSelectedLambdaBody.Err message)])]
     [(ownership_normalize.OwnershipNormalizeResult.Ok output)
       (tc-selected-defer-global-effects! ctx (& output.deferred))
-      (TcSelectedLambdaBody.Checked
-        checked-type
-        (TcMaybeNameId.Some
-          (tc-selected-lambda-capability (& output) noted capture-types)))]))
+      (let
+        [unjoined-owners : TcNameIdList
+          (tc-selected-lambda-marked-owners
+            (& output.unjoined-thread-binders)
+            atomic-owner-ids
+            atomic-owner-binders)]
+        [channel-owners : TcNameIdList
+          (tc-selected-lambda-marked-owners
+            (& output.channel-thread-binders)
+            atomic-owner-ids
+            atomic-owner-binders)]
+        (TcSelectedLambdaBody.Checked
+          checked-type
+          (TcMaybeNameId.Some
+            (tc-selected-lambda-capability (& output) noted capture-types))
+          unjoined-owners
+          channel-owners))]))
 
 (define (tc-selected-check-lambda-body-in
   [ctx : TcContext]
@@ -16889,13 +16940,19 @@
                             id
                             return-id
                             return-ty
-                            noted)]
+                            noted
+                            bindings.atomic-owner-ids
+                            bindings.atomic-owner-binders)]
                         [(typed.TypedTypeIdResult.Err error)
                           (TcSelectedLambdaInferred.Done
                             (TcSelectedLambdaBody.Err (tc-selected-error error)))])])]
                 [_
                   (TcSelectedLambdaInferred.Done
-                    (TcSelectedLambdaBody.Checked return-ty TcMaybeNameId.No))])]))])))
+                    (TcSelectedLambdaBody.Checked
+                      return-ty
+                      TcMaybeNameId.No
+                      Nil
+                      Nil))])]))])))
 
 ;; Once when the body moves (or ends) a capture, mutable when a capture holds
 ;; a mutable reference, shared otherwise.
@@ -17363,7 +17420,11 @@
                             (tc-clone-ast-maybe-type expected)
                             known)
                           (TcSelectedSink.Capture store lease bindings))]
-                      [(TcSelectedLambdaBody.Checked return-ty capability)
+                      [(TcSelectedLambdaBody.Checked
+                          return-ty
+                          capability
+                          body-unjoined-owners
+                          body-channel-owners)
                         (let
                           [capture-types : (__tl_dyn-array ast.AstType)
                             (tc-selected-capture-types store lease (& captures))]
@@ -17423,7 +17484,8 @@
                                             env
                                             (& captures)
                                             true)]
-                                        [lost-capture-owners : TcNameIdList Nil]
+                                        [lost-capture-owners : TcNameIdList
+                                          body-unjoined-owners]
                                         (when
                                           tc-atomic-arena-owner-seen?
                                           (let
@@ -17451,21 +17513,38 @@
                                                         lost-capture-owners
                                                         found)))))
                                               (set! ci-idx (+ ci-idx 1)))))
-                                        (tc-selected-publish-closure
-                                          ctx
-                                          env
-                                          ty
-                                          (& captures)
-                                          (& capture-types)
-                                          kept
-                                          lost-capture-owners
-                                          mode
-                                          syntax
-                                          source
-                                          (TcSelectedSink.Capture
+                                        (let
+                                          [published : (TcSelectedResult
                                             store
                                             lease
-                                            bindings)))])])]))])])])])])))
+                                            intern
+                                            bind)
+                                            (tc-selected-publish-closure
+                                              ctx
+                                              env
+                                              ty
+                                              (& captures)
+                                              (& capture-types)
+                                              kept
+                                              lost-capture-owners
+                                              mode
+                                              syntax
+                                              (tc-ownership-source-copy
+                                                (& source))
+                                              (TcSelectedSink.Capture
+                                                store
+                                                lease
+                                                bindings))]
+                                          (if (tc-name-id-list-empty?
+                                            body-channel-owners)
+                                            published
+                                            (tc-selected-with-thread-users
+                                              ctx
+                                              env
+                                              body-channel-owners
+                                              syntax
+                                              source
+                                              published))))])])]))])])])])])))
 
 ;; A closure is plain when it is shared (capability 0) and every capture is a
 ;; Copy value without references or regions: its environment is then a plain
@@ -44427,8 +44506,10 @@
         (tc-ordinary-arena-owner-marker-id)))))
 
 (define (tc-atomic-arena-owner-active-id? [env : TcTypeEnv] [name-id : i64]) : bool
-  (or
-    (tc-generated-atomic-arena-brand-id? name-id)
+  (if (tc-generated-atomic-arena-brand-id? name-id)
+    (begin
+      (set! tc-atomic-arena-owner-seen? true)
+      true)
     (and
       tc-atomic-arena-owner-seen?
       (tc-arena-owner-active-id? env name-id (tc-atomic-arena-owner-marker-id)))))
@@ -68967,11 +69048,13 @@
         (if (and
           (tc-arena-nominal-name-id? name)
           (= (tc-lifetime-list-count args) 1))
-          (TcArenaTarget.Target
-            access
-            name
-            (TcMaybeNameId.Some
-              (ast.ast-lifetime-list-get (& args) 0 (ast.ast-lifetime-fallback))))
+          (let
+            [brand : i64
+              (ast.ast-lifetime-list-get (& args) 0 (ast.ast-lifetime-fallback))]
+            (when
+              (tc-generated-atomic-arena-brand-id? brand)
+              (set! tc-atomic-arena-owner-seen? true))
+            (TcArenaTarget.Target access name (TcMaybeNameId.Some brand)))
           (TcArenaTarget.No)))]
     [_ (TcArenaTarget.No)]))
 
@@ -73597,7 +73680,9 @@
                         source))
                       [(TcSelectedLambdaBody.Checked
                           _
-                          (TcMaybeNameId.Some capability))
+                          (TcMaybeNameId.Some capability)
+                          _
+                          _)
                         (= capability 2)]
                       [_ false]))]
                 [(TcSelectedCaptures.Unrepresented) false])]
@@ -96107,7 +96192,8 @@
           (& body-ty)
           (& ret)
           "typecheck: lambda return type mismatch")
-          [(ResultTcUnit.Ok) (ResultTcType.Ok ret)]
+          [(ResultTcUnit.Ok)
+            (ResultTcType.Ok (tc-contextual-result-type ret body-ty))]
           [(ResultTcUnit.Err text)
             (ResultTcType.Err
               (if (tc-type-names-lambda-own-lifetime? (& ret))

@@ -1808,7 +1808,12 @@
   ;; `block * 4294967296 + instruction`, unlike an invalidation the body makes.
   (storage-ends (__tl_dyn-array i64))
   ;; The arena lender lane (`normalize-lenders!`), Clear without a site.
-  (lenders OwnershipNormalizedLenders))
+  (lenders OwnershipNormalizedLenders)
+  ;; Binder handle indices of atomic arena owners whose unjoined-thread or
+  ;; channel-send marker receives a reachable `Assign` in `body` (after
+  ;; `normalize-resolve-mark-live!`). Empty when no such marker exists.
+  (unjoined-thread-binders (__tl_dyn-array i64))
+  (channel-thread-binders (__tl_dyn-array i64)))
 
 (defstruct NormalizeState
   (body own.OwnershipBody)
@@ -10386,6 +10391,59 @@
         (normalize-push! state.effect-callees callee)
         (normalize-push! state.effect-globals global)))
     (Ok unit)))
+
+;; Binder handle indices of atomic arena owners whose marker in
+;; `owners`/`markers` receives an `Assign` in any block reachable from entry
+;; (after `normalize-resolve-mark-live!` has promoted every live conditional
+;; mark). O(1) when `markers` is empty.
+(define (normalize-live-marker-owners
+  [state : (& state NormalizeState)]
+  [owners : (& owners (__tl_dyn-array i64))]
+  [markers : (& markers (__tl_dyn-array i64))]) : (__tl_dyn-array i64)
+  (let
+    [out : (__tl_dyn-array i64) (normalize-no-i64s)]
+    [count : i64 (array-length markers)]
+    (when (= count 0) (return out))
+    (let
+      [rpo : (__tl_dyn-array i64)
+        (own.ownership-reverse-postorder (& state.body))]
+      [assigned : (__tl_dyn-array bool) (__tl_make-array bool count)]
+      [step : i64 0]
+      (while (< step (array-length rpo))
+        (let
+          [instrs : (& state (__tl_dyn-array own.OwnershipInstruction))
+            (& (array-ref state.body.blocks (array-ref rpo step)).instructions)]
+          [j : i64 0]
+          (while (< j (array-length instrs))
+            (match (& (array-ref instrs j).operation)
+              [(own.OwnershipOperation.Assign place)
+                (let
+                  [m : i64 0]
+                  (while (< m count)
+                    (when
+                      (= (array-ref markers m) place.index)
+                      (set! (array-ref assigned m) true))
+                    (set! m (+ m 1))))]
+              [_ unit])
+            (set! j (+ j 1))))
+        (set! step (+ step 1)))
+      (let
+        [m : i64 0]
+        (while (< m count)
+          (when
+            (array-ref assigned m)
+            (let
+              [owner-place : i64 (array-ref owners m)]
+              [bi : i64 0]
+              (while (< bi state.binder-count)
+                (when
+                  (= (array-ref state.binders bi).place owner-place)
+                  (normalize-push!
+                    out
+                    (array-ref state.binders bi).handle.index))
+                (set! bi (+ bi 1)))))
+          (set! m (+ m 1))))
+      out)))
 
 ;; The records of the global binders some loan borrows (a module value or a
 ;; part of one): only such a global can conflict with a call's effect on it.
@@ -21156,6 +21214,16 @@
               (normalize-borrowed-globals (& state))]
             [mutable-views : (__tl_dyn-array i64)
               (normalize-mutable-views (& state))]
+            [unjoined-thread-binders : (__tl_dyn-array i64)
+              (normalize-live-marker-owners
+                (& state)
+                (& state.unjoined-owners)
+                (& state.unjoined-markers))]
+            [channel-thread-binders : (__tl_dyn-array i64)
+              (normalize-live-marker-owners
+                (& state)
+                (& state.thread-owners)
+                (& state.thread-markers))]
             [storage-ends : (__tl_dyn-array i64)
               (__tl_make-array i64 state.retired-blocks.len)]
             [ended : i64 0]
@@ -21180,7 +21248,9 @@
                 borrowed-globals
                 mutable-views
                 storage-ends
-                lenders)))]
+                lenders
+                unjoined-thread-binders
+                channel-thread-binders)))]
         ;; The core's own bounds and unsupported shapes are this route's
         ;; limits, not the program's: such a body is unsupported here.
         [(own.OwnershipResult.Err failure)

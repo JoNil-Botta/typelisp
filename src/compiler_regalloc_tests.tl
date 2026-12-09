@@ -22516,11 +22516,301 @@
                       types
                       (& prep)
                       (& er)))]
-                (and
-                  spilled-multidef-ok?
-                  single-def-remat-blocked?
-                  csr-with-group-blocked?
-                  homed-blocked?)))))))))
+                [sel2 : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+                (set! (array-ref sel2 0) 1)
+                (set! (array-ref sel2 1) 0)
+                (let
+                  [er2 : reg.CompilerRegCallHoleEarlyReject
+                    (reg.CompilerRegCallHoleEarlyReject
+                      true
+                      sel2
+                      2
+                      (__tl_make-array bool 3))]
+                  [mixed-no-groups-ok? : bool
+                    (reg.compiler-reg-call-hole-pre-early-reject-safe?
+                      (cabi.Linux)
+                      table
+                      (& cmap)
+                      (& idx)
+                      types
+                      (& prep)
+                      (& er2))]
+                  (set!
+                    prep.group-vars
+                    (live.compiler-live-set-insert
+                      (live.compiler-live-set-empty)
+                      2))
+                  (let
+                    [mixed-with-groups-blocked? : bool
+                      (not
+                        (reg.compiler-reg-call-hole-pre-early-reject-safe?
+                          (cabi.Linux)
+                          table
+                          (& cmap)
+                          (& idx)
+                          types
+                          (& prep)
+                          (& er2)))]
+                    (and
+                      spilled-multidef-ok?
+                      single-def-remat-blocked?
+                      csr-with-group-blocked?
+                      homed-blocked?
+                      mixed-no-groups-ok?
+                      mixed-with-groups-blocked?)))))))))))
+
+(cfg
+  test
+  (define (compiler-reg-incr-block0-head-insert-sv-parents-ok?) : bool
+    (let
+      [orig-func : ir.CompilerIrFunction
+        (irt.func
+          "function @b0_head_sv(a=%0:i64, b=%1:i64) -> i64 vars 6 {
+           entry:
+             %2 = mov %0 : i64
+             %3 = add %0, 1 : i64
+             %4 = call ext(%3) : i64
+             %5 = add %2, %4 : i64
+             return %5
+           }")]
+      [new-func : ir.CompilerIrFunction
+        (irt.func
+          "function @b0_head_sv_new(a=%0:i64, b=%1:i64) -> i64 vars 7 {
+           entry:
+             %6 = mov %1 : i64
+             %2 = mov %0 : i64
+             %3 = add %0, 1 : i64
+             %4 = call ext(%3) : i64
+             %5 = add %2, %4 : i64
+             return %5
+           }")]
+      [orig-seq : ir.CompilerIrBlockSeq
+        (match (& orig-func)
+          [(Function _ _ _ _ blocks _ _)
+            (live.compiler-live-ir-block-list-to-seq (& blocks))])]
+      [new-seq : ir.CompilerIrBlockSeq
+        (match (& new-func)
+          [(Function _ _ _ _ blocks _ _)
+            (live.compiler-live-ir-block-list-to-seq (& blocks))])]
+      [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+      [orig-types : reg.CompilerRegVarTypes
+        (reg.compiler-reg-function-var-types (& orig-func))]
+      [new-types : reg.CompilerRegVarTypes
+        (reg.compiler-reg-function-var-types (& new-func))]
+      [no-early : reg.CompilerRegCallHoleEarlyReject
+        (reg.compiler-reg-call-hole-early-reject-none)]
+      [init : reg.CompilerRegScalarInitial
+        (reg.compiler-reg-plan-scalar-core
+          tsb
+          Linux
+          (& orig-func)
+          (- 0 1)
+          (- 0 1)
+          false
+          orig-types
+          (reg.compiler-reg-assignment-table-empty)
+          (& no-early)
+          true)]
+      [seeds : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+      [empty-i64 : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+      (set! (array-ref seeds 0) 1)
+      (let
+        [delta : reg.CompilerRegIncrDelta
+          (reg.compiler-reg-incr-build-delta
+            (& orig-seq)
+            (& new-seq)
+            6
+            7
+            (& seeds)
+            1
+            false
+            (& empty-i64))]
+        [empty-set : live.CompilerLiveI64Set (live.compiler-live-set-empty)]
+        [carrier-only? : bool
+          (reg.compiler-reg-incr-carrier-only-delta?
+            (& init.base)
+            (& delta)
+            6
+            (- 0 1)
+            false)]
+        [sv-blocked? : bool
+          (not
+            (reg.compiler-reg-incr-sv-parents-reusable?
+              (& init.base)
+              (& delta)
+              carrier-only?
+              false
+              (& empty-set)))]
+        [handoff : reg.CompilerRegIncrHandoff
+          (reg.compiler-reg-incr-handoff-none)]
+        [p-incr : reg.CompilerRegPlan
+          (reg.compiler-reg-plan-incremental-replan
+            tsb
+            Linux
+            (& orig-seq)
+            (& init.ep-live)
+            (& new-func)
+            (& new-seq)
+            6
+            (- 0 1)
+            false
+            new-types
+            (& init.base)
+            (& delta)
+            (& no-early)
+            false
+            (&mut handoff))]
+        [p-full : reg.CompilerRegPlan
+          (reg.compiler-reg-plan-function-scalar-forced-spill-with-types
+            tsb
+            Linux
+            (& new-func)
+            6
+            (- 0 1)
+            false
+            new-types
+            (reg.compiler-reg-assignment-table-empty))]
+        (and
+          delta.ok?
+          delta.any-head-insert?
+          (= (array-ref delta.head-block-by-old-pt 0) 0)
+          carrier-only?
+          sv-blocked?
+          (compiler-reg-assignments-match-exact?
+            (reg.compiler-reg-plan-assignments (& p-incr))
+            (reg.compiler-reg-plan-assignments (& p-full))
+            7))))))
+
+(cfg
+  test
+  (define (compiler-reg-incr-mov-near-binop-alu-prefer-rhs-ok?) : bool
+    (let
+      [orig-func : ir.CompilerIrFunction
+        (irt.func
+          "function @mov_near_binop(p1=%0:i64, p2=%1:i64) -> i64 vars 7 {
+           entry:
+             %2 = load %0 : i64
+             %3 = gep %1, 8 : i64
+             %4 = load %3 : i64
+             %5 = add %4, %2 : i64
+             %6 = add %5, 1 : i64
+             return %6
+           }")]
+      [new-func : ir.CompilerIrFunction
+        (irt.func
+          "function @mov_near_binop_new(p1=%0:i64, p2=%1:i64) -> i64 vars 8 {
+           entry:
+             %2 = load %0 : i64
+             %7 = mov %2 : i64
+             %3 = gep %1, 8 : i64
+             %4 = load %3 : i64
+             %5 = add %4, %2 : i64
+             %6 = add %5, 1 : i64
+             return %6
+           }")]
+      [orig-seq : ir.CompilerIrBlockSeq
+        (match (& orig-func)
+          [(Function _ _ _ _ blocks _ _)
+            (live.compiler-live-ir-block-list-to-seq (& blocks))])]
+      [new-seq : ir.CompilerIrBlockSeq
+        (match (& new-func)
+          [(Function _ _ _ _ blocks _ _)
+            (live.compiler-live-ir-block-list-to-seq (& blocks))])]
+      [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+      [orig-types : reg.CompilerRegVarTypes
+        (reg.compiler-reg-function-var-types (& orig-func))]
+      [new-types : reg.CompilerRegVarTypes
+        (reg.compiler-reg-function-var-types (& new-func))]
+      [no-early : reg.CompilerRegCallHoleEarlyReject
+        (reg.compiler-reg-call-hole-early-reject-none)]
+      [init : reg.CompilerRegScalarInitial
+        (reg.compiler-reg-plan-scalar-core
+          tsb
+          Linux
+          (& orig-func)
+          (- 0 1)
+          (- 0 1)
+          false
+          orig-types
+          (reg.compiler-reg-assignment-table-empty)
+          (& no-early)
+          true)]
+      [seeds : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+      [empty-i64 : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+      (set! (array-ref seeds 0) 2)
+      (let
+        [delta : reg.CompilerRegIncrDelta
+          (reg.compiler-reg-incr-build-delta
+            (& orig-seq)
+            (& new-seq)
+            7
+            8
+            (& seeds)
+            1
+            false
+            (& empty-i64))]
+        [empty-set : live.CompilerLiveI64Set (live.compiler-live-set-empty)]
+        [carrier-only? : bool
+          (reg.compiler-reg-incr-carrier-only-delta?
+            (& init.base)
+            (& delta)
+            7
+            (- 0 1)
+            false)]
+        [moves-blocked? : bool
+          (not
+            (reg.compiler-reg-incr-moves-reusable?
+              (& init.base)
+              (& delta)
+              carrier-only?
+              false
+              (& empty-set)
+              (& init.base.interval-index)
+              (& init.base.prepared.clobber-points)
+              (& init.base.prepared.destructive-fixed-points)
+              (& init.base.prepared.storage-identity-vars)))]
+        [handoff : reg.CompilerRegIncrHandoff
+          (reg.compiler-reg-incr-handoff-none)]
+        [p-incr : reg.CompilerRegPlan
+          (reg.compiler-reg-plan-incremental-replan
+            tsb
+            Linux
+            (& orig-seq)
+            (& init.ep-live)
+            (& new-func)
+            (& new-seq)
+            7
+            (- 0 1)
+            false
+            new-types
+            (& init.base)
+            (& delta)
+            (& no-early)
+            true
+            (&mut handoff))]
+        [p-full : reg.CompilerRegPlan
+          (reg.compiler-reg-plan-function-scalar-forced-spill-with-types
+            tsb
+            Linux
+            (& new-func)
+            7
+            (- 0 1)
+            false
+            new-types
+            (reg.compiler-reg-assignment-table-empty))]
+        (and
+          (= (array-length init.base.prepared.alu-prefer-rhs) 0)
+          delta.ok?
+          delta.mov-near-binop?
+          moves-blocked?
+          handoff.valid?
+          (reg.compiler-reg-alu-prefer-rhs?
+            (& handoff.base.prepared.alu-prefer-rhs)
+            5)
+          (compiler-reg-assignments-match-exact?
+            (reg.compiler-reg-plan-assignments (& p-incr))
+            (reg.compiler-reg-plan-assignments (& p-full))
+            8))))))
 
 (test
   regalloc-sparse-after-and-incremental-replan-differential
@@ -22595,4 +22885,10 @@
     "chained P3->P3c handoff and nested-loop splice incremental replan match full plan")
   (test.assert-true
     (compiler-reg-pre-early-reject-soundness-ok?)
-    "pre-call-spanning early-reject guards single-def remat, CSR-flagged, and homed selections"))
+    "pre-call-spanning early-reject guards single-def remat, CSR-flagged, and homed selections")
+  (test.assert-true
+    (compiler-reg-incr-block0-head-insert-sv-parents-ok?)
+    "block-0 head insert invalidates sv-parents reuse and matches full replan")
+  (test.assert-true
+    (compiler-reg-incr-mov-near-binop-alu-prefer-rhs-ok?)
+    "Mov inserted within 3 original instrs of commutative i64 BinOp invalidates moves/alu-prefer-rhs reuse"))

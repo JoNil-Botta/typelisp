@@ -617,9 +617,6 @@
 (defenum CompilerRegAssignState
   (State CompilerRegActiveSeq CompilerRegAssignmentTable))
 
-(defenum CompilerRegCallSaveAssignState
-  (State CompilerRegAssignmentTable CompilerRegCallSplit))
-
 (defenum CompilerRegCallSaveRewrite
   (Rewrite
     ir.CompilerIrBlockList
@@ -24799,7 +24796,7 @@
   [parents : (& parents (__tl_dyn-array i64))]
   [weights : (& weights (__tl_dyn-array i64))]
   [depths : (& depths (__tl_dyn-array i64))]
-  [lazy : (&mut CompilerRegPlanLazyCache)]) : CompilerRegCallSaveAssignState
+  [lazy : (&mut CompilerRegPlanLazyCache)]) : CompilerRegCallSplit
   (let
     [starts : (__tl_dyn-array i64) interval-index.starts]
     [ends : (__tl_dyn-array i64) interval-index.ends]
@@ -24842,7 +24839,7 @@
                 (__tl-project-field (array-ref candidates.slots ci) start)
                 (__tl-project-field (array-ref candidates.slots ci) end)))))))
     (if (= spilled.len 0)
-      (State assignments (compiler-reg-call-split-empty))
+      (compiler-reg-call-split-empty)
       (begin
         (when
           (not lazy.kind0-ready?)
@@ -24929,7 +24926,7 @@
                     (array-ref ends rr)
                     1073741824))))
             (if (= cand-count 0)
-              (State assignments (compiler-reg-call-split-empty))
+              (compiler-reg-call-split-empty)
               (match func
                 [(Function _ _ _ _ blocks _ _)
                   (let
@@ -25390,13 +25387,7 @@
                               unit))
                           unit)
                         (+= ci 1)))
-                    (State
-                      assignments
-                      (CompilerRegCallSplit
-                        shadows
-                        shadow-regs
-                        regions
-                        evictions)))]))))))))
+                    (CompilerRegCallSplit shadows shadow-regs regions evictions))]))))))))
 
 ;; Mark every var that is a member of `member-set` AND whose live interval
 ;; spans a call point as ineligible. Used by the SIMD planner to keep
@@ -33246,9 +33237,11 @@
 
 ;; True only when `compiler-reg-assign-group-pairs-with-static` cannot change
 ;; the drop-unimproved verdict of any `selected` var: at least one `selected`
-;; var is spilled (unassigned) AND no `selected` var is CSR-flagged (since
-;; `compiler-reg-group-pair-pack-word-rehome!` can rehome a single-def
-;; register-homed CSR-flagged var to/from caller-saved `r8`/`r9`).
+;; var is spilled (unassigned), AND when `group-vars` is non-empty no
+;; `selected` var is CSR-flagged or register-homed (since
+;; `compiler-reg-group-pair-pack-word-rehome!` can rehome a CSR-flagged var
+;; and `compiler-reg-group-pair-evict-reg-conflicts!` can demote any homed
+;; selected var to `Spill`).
 (define (compiler-reg-call-hole-pre-early-reject-safe?
   [target-abi : cabi.CompilerRegTargetAbi]
   [assignments : CompilerRegAssignmentTable]
@@ -33309,11 +33302,13 @@
                 (and (< var ds-len) (>= (array-ref def-status var) 4))
                 (return false))
               (set! any-unimproved? true))
-            (when
-              (and
-                is-csr?
-                (compiler-reg-call-hole-csr-home? target-abi assignments rr))
-              (set! any-unimproved? true))))))
+            (begin
+              (when (not no-groups?) (return false))
+              (when
+                (and
+                  is-csr?
+                  (compiler-reg-call-hole-csr-home? target-abi assignments rr))
+                (set! any-unimproved? true)))))))
     any-unimproved?))
 
 (define (compiler-reg-call-hole-early-reject-safe?
@@ -34096,7 +34091,7 @@
         (not has-float-var?)
         vector-mask-empty?
         (compiler-reg-assignment-table-has-spill? integer-assignments))]
-    [integer-with-call-save-state : CompilerRegCallSaveAssignState
+    [call-save-split : CompilerRegCallSplit
       (if (and
         (not can-defer-cs?)
         allow-call-save-split
@@ -34114,13 +34109,7 @@
           (& base-eviction-ref-counts)
           (& prepared.spill-raw.depths)
           lazy)
-        (State integer-assignments (compiler-reg-call-split-empty)))]
-    [integer-call-assignments : CompilerRegAssignmentTable
-      (match (& integer-with-call-save-state)
-        [(State assignments _) assignments])]
-    [call-save-split : CompilerRegCallSplit
-      (match integer-with-call-save-state
-        [(State _ split) split])]
+        (compiler-reg-call-split-empty))]
     [call-save-shadows : live.CompilerLiveI64Set
       (match (& call-save-split)
         [(CompilerRegCallSplit shadows _ _ _)
@@ -34135,7 +34124,7 @@
               (& scalar-eff-blocked)
               true))
           (& (compiler-reg-xmm-registers-for-abi target-abi))
-          integer-call-assignments
+          integer-assignments
           (& eff-index)
           (& prepared.group-vars)
           (& param-roots)
@@ -34151,7 +34140,7 @@
           (compiler-reg-xmm-caller-register-count-for-abi target-abi)
           -1
           (& fn-in-loop))
-        (State (compiler-reg-active-seq-empty) integer-call-assignments))]
+        (State (compiler-reg-active-seq-empty) integer-assignments))]
     [scalar-assignments : CompilerRegAssignmentTable
       (match scalar-state
         [(State _ assignments) assignments])]
@@ -34285,8 +34274,9 @@
                 (& coalesce)
                 (& rflags)
                 nvars)
-                (let
-                  [cs-now : CompilerRegCallSaveAssignState
+                (begin
+                  (set!
+                    call-save-split
                     (compiler-reg-assign-caller-saved-call-spanning-cached
                       type-segment-bases
                       target-abi
@@ -34299,12 +34289,8 @@
                       (& coalesce.parents)
                       (& base-eviction-ref-counts)
                       (& prepared.spill-raw.depths)
-                      lazy)]
+                      lazy))
                   (set! cs-still-deferred? false)
-                  (set!
-                    call-save-split
-                    (match cs-now
-                      [(State _ split) split]))
                   (set!
                     call-save-shadows
                     (match (& call-save-split)
@@ -34376,26 +34362,22 @@
             (begin
               (when
                 cs-still-deferred?
-                (let
-                  [cs-now : CompilerRegCallSaveAssignState
-                    (compiler-reg-assign-caller-saved-call-spanning-cached
-                      type-segment-bases
-                      target-abi
-                      func
-                      (& integer-candidates)
-                      integer-assignments
-                      (& eff-index)
-                      type-info
-                      (& prepared.group-vars)
-                      (& coalesce.parents)
-                      (& base-eviction-ref-counts)
-                      (& prepared.spill-raw.depths)
-                      lazy)]
-                  (set! cs-still-deferred? false)
-                  (set!
-                    call-save-split
-                    (match cs-now
-                      [(State _ split) split]))))
+                (set!
+                  call-save-split
+                  (compiler-reg-assign-caller-saved-call-spanning-cached
+                    type-segment-bases
+                    target-abi
+                    func
+                    (& integer-candidates)
+                    integer-assignments
+                    (& eff-index)
+                    type-info
+                    (& prepared.group-vars)
+                    (& coalesce.parents)
+                    (& base-eviction-ref-counts)
+                    (& prepared.spill-raw.depths)
+                    lazy))
+                (set! cs-still-deferred? false))
               (compiler-reg-assign-group-pairs-with-static
                 type-segment-bases
                 target-abi
@@ -35527,7 +35509,8 @@
   (mov-count i64)
   (mov-block (__tl_dyn-array i64))
   (mov-dst (__tl_dyn-array i64))
-  (mov-src (__tl_dyn-array i64)))
+  (mov-src (__tl_dyn-array i64))
+  (mov-near-binop? bool))
 
 (define (compiler-reg-incr-delta-fail) : CompilerRegIncrDelta
   (CompilerRegIncrDelta
@@ -35549,7 +35532,8 @@
     0
     (__tl_make-array i64 0)
     (__tl_make-array i64 0)
-    (__tl_make-array i64 0)))
+    (__tl_make-array i64 0)
+    false))
 
 (define (compiler-reg-incr-touch-var!
   [var-to-bit : (&mut var-to-bit (__tl_dyn-array i64))]
@@ -35680,6 +35664,7 @@
             [mov-dst : (__tl_dyn-array i64) (__tl_make-array i64 mov-alloc)]
             [mov-src : (__tl_dyn-array i64) (__tl_make-array i64 mov-alloc)]
             [mov-count : i64 0]
+            [mov-near-binop? : bool false]
             [p-old-cur : i64 0]
             (for [bi (iterator.range 0 orig-blocks)]
               (match (ir.compiler-ir-block-seq-borrow orig-seq bi)
@@ -35718,6 +35703,7 @@
                               [j-old : i64 0]
                               [j-new : i64 0]
                               [prev-ins? : bool false]
+                              [mov-binop-rem : i64 0]
                               (while (< j-new m-new)
                                 (let
                                   [ni
@@ -35782,6 +35768,7 @@
                                                 (-= pk 1)]
                                               [_ (break)]))))
                                       (set! prev-ins? true)
+                                      (set! mov-binop-rem 3)
                                       (match ni
                                         [(Mov dst (Var src) _)
                                           (set!
@@ -35798,6 +35785,21 @@
                                       (+= j-new 1))
                                     (begin
                                       (set! prev-ins? false)
+                                      (when
+                                        (> mov-binop-rem 0)
+                                        (when
+                                          (not mov-near-binop?)
+                                          (match ni
+                                            [(BinOp _ op _ _ ty)
+                                              (when
+                                                (and
+                                                  (compiler-reg-alu-mem-fold-commutative?
+                                                    (& op))
+                                                  (compiler-reg-int-width-64?
+                                                    ty))
+                                                (set! mov-near-binop? true))]
+                                            [_ unit]))
+                                        (-= mov-binop-rem 1))
                                       (when
                                         (>= j-old m-old)
                                         (return (compiler-reg-incr-delta-fail)))
@@ -35925,7 +35927,8 @@
               mov-count
               mov-block
               mov-dst
-              mov-src)))))))
+              mov-src
+              mov-near-binop?)))))))
 
 (defstruct CompilerRegSubwordLiveness
   (ep-in (__tl_dyn-array i64))
@@ -37288,6 +37291,9 @@
   (when
     (or
       (not carrier-only?)
+      (and
+        delta.any-head-insert?
+        (= (array-ref delta.head-block-by-old-pt 0) 0))
       (< (array-length base.prepared.sv-parents) delta.orig-vars)
       (< (array-length base.prepared.sv-copy-vars) delta.orig-vars))
     (return false))
@@ -37347,7 +37353,10 @@
   [new-df : (& new-df live.CompilerLiveI64Set)]
   [new-si : (& new-si live.CompilerLiveI64Set)]) : bool
   (when
-    (or (not carrier-only?) (!= (array-length base.prepared.alu-prefer-rhs) 0))
+    (or
+      (not carrier-only?)
+      delta.mov-near-binop?
+      (!= (array-length base.prepared.alu-prefer-rhs) 0))
     (return false))
   (when
     base.prepared.scan-has-binop?
@@ -37561,8 +37570,8 @@
   [orig-seq : (& orig-seq ir.CompilerIrBlockSeq)]
   [new-seq : (& new-seq ir.CompilerIrBlockSeq)]
   [delta : (& delta CompilerRegIncrDelta)]
-  [sub0 : (& sub0 CompilerRegSubwordLiveness)]
-  [extra-subs : (& extra-subs (__tl_dyn-array CompilerRegSubwordLiveness))]
+  [sub0 : (& sub CompilerRegSubwordLiveness)]
+  [extra-subs : (& sub (__tl_dyn-array CompilerRegSubwordLiveness))]
   [use-cons? : bool]
   [splice-live : (& splice-live (__tl_dyn-array live.CompilerLiveI64Set))]
   [splice-any : (& splice-any live.CompilerLiveI64Set)]
@@ -37665,101 +37674,60 @@
         (&mut ends)
         (&mut segs)))
     (let
-      [c0-end : i64
-        (if (< 62 delta.touched-count)
-          62
-          delta.touched-count)]
-      [sel0 : i64
-        (if use-cons?
-          sub0.diff-cons-mask
-          (- (shl 1 c0-end) 1))]
-      (when
-        can-share-ep?
-        (for [b (iterator.range 0 c0-end)]
+      [chunk-count : i64 (+ 1 (array-length extra-subs))]
+      (for [ci (iterator.range 0 chunk-count)]
+        (let
+          [bit-base : i64 (* ci 62)]
+          [chunk-end : i64
+            (if (< (+ bit-base 62) delta.touched-count)
+              (+ bit-base 62)
+              delta.touched-count)]
+          [clen : i64 (- chunk-end bit-base)]
+          [subi
+            (if (= ci 0)
+              sub0
+              (& (array-ref extra-subs (- ci 1))))]
+          [seli : i64
+            (if use-cons?
+              subi.diff-cons-mask
+              (- (shl 1 clen) 1))]
           (when
-            (= (bit-and sel0 (shl 1 b)) 0)
-            (let
-              [v : i64 (array-ref delta.touched-vars b)]
-              (set!
-                (array-ref starts v)
-                (array-ref share-touched-from.starts v))
-              (set! (array-ref ends v) (array-ref share-touched-from.ends v))
-              (set!
-                (array-ref segs v)
-                (owned_view.compiler-owned-element-view
-                  share-touched-from.segments
-                  v))))))
-      (when
-        (!= sel0 0)
-        (compiler-reg-subword-fill!
-          new-seq
-          delta
-          (& sub0.blk-has-touched?)
-          (if use-cons?
-            (& sub0.cons-in)
-            (& sub0.ep-in))
-          (if use-cons?
-            (& sub0.cons-out)
-            (& sub0.ep-out))
-          0
-          sel0
-          false
-          (&mut starts)
-          (&mut ends)
-          (&mut segs)
-          (&mut dummy-co)))
-      (let
-        [en : i64 (array-length extra-subs)]
-        (for [ei (iterator.range 0 en)]
-          (let
-            [bit-base : i64 (* (+ ei 1) 62)]
-            [chunk-end : i64
-              (if (< (+ bit-base 62) delta.touched-count)
-                (+ bit-base 62)
-                delta.touched-count)]
-            [clen : i64 (- chunk-end bit-base)]
-            [subi (& (array-ref extra-subs ei))]
-            [seli : i64
+            can-share-ep?
+            (for [b (iterator.range 0 clen)]
+              (when
+                (= (bit-and seli (shl 1 b)) 0)
+                (let
+                  [v : i64 (array-ref delta.touched-vars (+ bit-base b))]
+                  (set!
+                    (array-ref starts v)
+                    (array-ref share-touched-from.starts v))
+                  (set!
+                    (array-ref ends v)
+                    (array-ref share-touched-from.ends v))
+                  (set!
+                    (array-ref segs v)
+                    (owned_view.compiler-owned-element-view
+                      share-touched-from.segments
+                      v))))))
+          (when
+            (!= seli 0)
+            (compiler-reg-subword-fill!
+              new-seq
+              delta
+              (& subi.blk-has-touched?)
               (if use-cons?
-                subi.diff-cons-mask
-                (- (shl 1 clen) 1))]
-            (when
-              can-share-ep?
-              (for [b (iterator.range 0 clen)]
-                (when
-                  (= (bit-and seli (shl 1 b)) 0)
-                  (let
-                    [v : i64 (array-ref delta.touched-vars (+ bit-base b))]
-                    (set!
-                      (array-ref starts v)
-                      (array-ref share-touched-from.starts v))
-                    (set!
-                      (array-ref ends v)
-                      (array-ref share-touched-from.ends v))
-                    (set!
-                      (array-ref segs v)
-                      (owned_view.compiler-owned-element-view
-                        share-touched-from.segments
-                        v))))))
-            (when
-              (!= seli 0)
-              (compiler-reg-subword-fill!
-                new-seq
-                delta
-                (& subi.blk-has-touched?)
-                (if use-cons?
-                  (& subi.cons-in)
-                  (& subi.ep-in))
-                (if use-cons?
-                  (& subi.cons-out)
-                  (& subi.ep-out))
-                bit-base
-                seli
-                false
-                (&mut starts)
-                (&mut ends)
-                (&mut segs)
-                (&mut dummy-co)))))))
+                (& subi.cons-in)
+                (& subi.ep-in))
+              (if use-cons?
+                (& subi.cons-out)
+                (& subi.ep-out))
+              bit-base
+              seli
+              false
+              (&mut starts)
+              (&mut ends)
+              (&mut segs)
+              (&mut dummy-co))))))
     (CompilerRegIntervalIndex starts ends segs)))
 
 ;; Incremental trial replan using `base` + `delta`. When `capture?` is true and
@@ -37979,7 +37947,6 @@
                       (array-length base.prepared.ep-coalesce-segs)]
                     [base-al-len : i64
                       (array-length base.prepared.ep-alloc-segs)]
-                    [ep-phi-mask : i64 0]
                     [dummy-s : (__tl_dyn-array i64) (__tl_make-array i64 0)]
                     [dummy-e : (__tl_dyn-array i64) (__tl_make-array i64 0)]
                     (for [v (iterator.range 0 orig-vars)]
@@ -38034,34 +38001,10 @@
                           (&mut dummy-e)
                           (&mut ep-al-segs))))
                     (let
-                      [c0-end : i64
-                        (if (< 62 delta.touched-count)
-                          62
-                          delta.touched-count)]
-                      (for [b (iterator.range 0 c0-end)]
+                      [chunk-count : i64 (+ 1 extra-count)]
+                      (for [ci (iterator.range 0 chunk-count)]
                         (let
-                          [v : i64 (array-ref delta.touched-vars b)]
-                          (when
-                            (= (array-ref ep-phi-touched v) 1)
-                            (set! ep-phi-mask (bit-or ep-phi-mask (shl 1 b))))))
-                      (when
-                        (!= ep-phi-mask 0)
-                        (compiler-reg-subword-fill!
-                          new-seq
-                          delta
-                          (& sub.blk-has-touched?)
-                          (& sub.ep-in)
-                          (& sub.ep-out)
-                          0
-                          ep-phi-mask
-                          true
-                          (&mut dummy-s)
-                          (&mut dummy-e)
-                          (&mut ep-al-segs)
-                          (&mut ep-co-segs)))
-                      (for [ei (iterator.range 0 extra-count)]
-                        (let
-                          [bit-base : i64 (* (+ ei 1) 62)]
+                          [bit-base : i64 (* ci 62)]
                           [chunk-end : i64
                             (if (< (+ bit-base 62) delta.touched-count)
                               (+ bit-base 62)
@@ -38078,7 +38021,10 @@
                           (when
                             (!= emask 0)
                             (let
-                              [subi (& (array-ref extra-subs ei))]
+                              [subi
+                                (if (= ci 0)
+                                  (& sub)
+                                  (& (array-ref extra-subs (- ci 1))))]
                               (compiler-reg-subword-fill!
                                 new-seq
                                 delta
@@ -38122,6 +38068,7 @@
                   [skip-alu-rhs? : bool
                     (and
                       (not is-s3?)
+                      (not delta.mov-near-binop?)
                       (= (array-length base.prepared.alu-prefer-rhs) 0))]
                   [plan-moves : CompilerRegPlanMoves
                     (if reuse-moves?
@@ -38352,7 +38299,7 @@
             (let
               [lazy : CompilerRegPlanLazyCache
                 (compiler-reg-plan-lazy-cache-empty)]
-              [cs-state : CompilerRegCallSaveAssignState
+              [cs-split : CompilerRegCallSplit
                 (compiler-reg-assign-caller-saved-call-spanning-cached
                   type-segment-bases
                   target-abi
@@ -38366,9 +38313,6 @@
                   (& deferred.weights)
                   (& deferred.depths)
                   (&mut lazy))]
-              [cs-split : CompilerRegCallSplit
-                (match cs-state
-                  [(State _ s) s])]
               (Split
                 fn-val
                 fn-vars

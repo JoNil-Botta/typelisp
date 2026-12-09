@@ -9046,7 +9046,7 @@
     [parse-cfgs : sym_i64_env.SymI64Env cfgs]
     [source-path-id : i64 parse-identity.source-path-id]
     [fallback-id : i64 parse-identity.module-fallback-id]
-    (match (if (compiler-load-module-source-on-disk? load-state (& path))
+    (match (if (compiler-load-module-source-on-disk? load-state path)
       (compiler-load-parse-file-diagnostic-session-id-with-pools
         load-state
         (string.copy path)

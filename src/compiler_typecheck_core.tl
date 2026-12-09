@@ -1029,7 +1029,7 @@
   `(let
     [cell : (__tl_dyn-array TcJobStateData) (__tl_make-array TcJobStateData 1)]
     [owner : i64 (arena.tl_arena_current)]
-    [macro-state-addresses : (__tl_dyn-array i64) (__tl_make-array i64 21)]
+    [macro-state-addresses : (__tl_dyn-array i64) (__tl_make-array i64 22)]
     (begin
       ;; The directory never grows, so TcMacroState may carry its data pointer
       ;; directly. Slots 0-10 hold the lazy macro substates and slot 11 is
@@ -1040,7 +1040,8 @@
       ;; own the nominal/type-name and clone families. Profile/test builds use
       ;; slot 17 for the job-owned typecheck metrics view; slot 18 lazily owns
       ;; the module declaration/import index in every build, and slot 19 the
-      ;; type-walk table (canonical type IDs for equality).
+      ;; type-walk table (canonical type IDs for equality). Slot 21 holds the
+      ;; job's `--profile-allocations` session word (zero when inactive).
       (set! (array-ref macro-state-addresses 12) owner)
       (cfg
         (any compile-profile test)
@@ -1120,6 +1121,23 @@
 
 (define (tc-job-state-reset-advisories! [state : TcJobState]) : unit
   (cdiag.compiler-advisory-sink-reset! (tc-job-state-advisory-sink state)))
+
+;; The `--profile-allocations` session this job reports to. The driver sets it
+;; once when it creates the job, before any phase runs.
+(define (tc-macro-state-allocation-profile [state : TcMacroState]) : allocation_profile.CompilerAllocationProfile
+  (allocation_profile.CompilerAllocationProfile
+    (tc-macro-state-slot-address state tc-macro-state-slot-allocation-profile)))
+
+(define (tc-job-state-allocation-profile [state : TcJobState]) : allocation_profile.CompilerAllocationProfile
+  (tc-macro-state-allocation-profile (tc-job-state-macro-state state)))
+
+(define (tc-job-state-allocation-profile-set!
+  [state : TcJobState]
+  [profile : allocation_profile.CompilerAllocationProfile]) : unit
+  (tc-macro-state-slot-address-set!
+    (tc-job-state-macro-state state)
+    tc-macro-state-slot-allocation-profile
+    profile.word))
 
 (define (tc-job-state-macro-state [state : TcJobState]) : TcMacroState
   (TcMacroState
@@ -1367,6 +1385,8 @@
   18)
 (define tc-macro-state-slot-spawn-global-effects : i64
   20)
+(define tc-macro-state-slot-allocation-profile : i64
+  21)
 (cfg
   (any compile-profile test)
   (define tc-macro-state-slot-profile-metrics : i64
@@ -106979,41 +106999,55 @@
 (define (macro-expand-allocation-profile-snapshot!
   [state : TcMacroState]
   [reclaiming-symbols : i64]) : unit
-  (if (= (allocation_profile.compiler-allocation-profile-control! 0 "" "" 0) 0)
+  (if (=
+    (allocation_profile.compiler-allocation-profile-control!
+      (tc-macro-state-allocation-profile state)
+      0
+      ""
+      ""
+      0)
+    0)
     unit
     (begin
       (allocation_profile.compiler-allocation-profile-control!
+        (tc-macro-state-allocation-profile state)
         2
         "typecheck.macro.peak"
         "macro-enclosing"
         (arena.tl_arena_current))
       (allocation_profile.compiler-allocation-profile-control!
+        (tc-macro-state-allocation-profile state)
         2
         "typecheck.macro.peak"
         "macro-scratch"
         (tc-macro-walk-field state macro-expand-scratch-arena))
       (allocation_profile.compiler-allocation-profile-control!
+        (tc-macro-state-allocation-profile state)
         2
         "typecheck.macro.peak"
         "macro-symbols-current"
         (tc-macro-walk-field state macro-live-symbols-arena))
       (allocation_profile.compiler-allocation-profile-control!
+        (tc-macro-state-allocation-profile state)
         2
         "typecheck.macro.peak"
         "macro-symbols-retired"
         (tc-macro-walk-field state macro-live-symbols-retired-arena))
       (allocation_profile.compiler-allocation-profile-control!
+        (tc-macro-state-allocation-profile state)
         2
         "typecheck.macro.peak"
         "macro-symbols-reclaiming"
         reclaiming-symbols)
       (allocation_profile.compiler-allocation-profile-control!
+        (tc-macro-state-allocation-profile state)
         2
         "typecheck.macro.peak"
         "macro-hygiene-cache"
         (unsafe
           (deref (tc-macro-module-env-state-view state)).hygiene-cache-arena))
       (allocation_profile.compiler-allocation-profile-control!
+        (tc-macro-state-allocation-profile state)
         2
         "typecheck.macro.peak"
         "typecheck-function-scratch"
@@ -107021,6 +107055,7 @@
         ;; active, so no function scratch arena is attributable here.
         0)
       (allocation_profile.compiler-allocation-profile-control!
+        (tc-macro-state-allocation-profile state)
         2
         "typecheck.macro.peak"
         "typecheck-body-facts"
@@ -107028,27 +107063,33 @@
         ;; old singleton could expose an unrelated job's arena here.
         0)
       (allocation_profile.compiler-allocation-profile-control!
+        (tc-macro-state-allocation-profile state)
         2
         "typecheck.macro.peak"
         "typecheck-prefix-cache"
         (tc-prefix-snapshot-cache-arena-value-for-state
           tc-prefix-snapshot-serial-test-cache-state))
       (allocation_profile.compiler-allocation-profile-control!
+        (tc-macro-state-allocation-profile state)
         2
         "typecheck.macro.peak"
         "typecheck-module-index"
         (tc-module-decl-index-arena-for-state state))
       (allocation_profile.compiler-allocation-profile-control!
+        (tc-macro-state-allocation-profile state)
         2
         "typecheck.macro.peak"
         "compiler-entry"
-        (allocation_profile.compiler-allocation-profile-entry-arena-handle))
+        (allocation_profile.compiler-allocation-profile-entry-arena-handle
+          (tc-macro-state-allocation-profile state)))
       (allocation_profile.compiler-allocation-profile-control!
+        (tc-macro-state-allocation-profile state)
         2
         "typecheck.macro.peak"
         "source-pools"
         ast.node-pool-base-arena)
       (allocation_profile.compiler-allocation-profile-control!
+        (tc-macro-state-allocation-profile state)
         2
         "typecheck.macro.peak"
         "intern-persistent"

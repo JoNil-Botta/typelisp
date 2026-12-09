@@ -9,7 +9,9 @@
 (cfg (any compile-profile test) (import stdlib.iterator))
 (cfg (any compile-profile test) (import compiler_profile_peak as profile_peak))
 (cfg test (import stdlib.test))
+(import compiler_allocation_profile as allocation_profile)
 (cfg test (import stdlib.profile))
+(cfg test (import stdlib.arena))
 
 (define compiler-profile-state-metric-capacity : i64
   (cfg (any compile-profile test) 387 0))
@@ -53,7 +55,9 @@
   (defstruct CompilerProfileState
     ;; Address of the job's single storage cell. A plain word keeps the
     ;; handle Copy, so holders pass it by value without a shallow view.
-    (storage u64)))
+    (storage u64)
+    ;; The `--profile-allocations` session word this job reports to.
+    (allocation-profile i64)))
 
 ;; Hot instrumentation passes this one-word view instead of repeatedly copying
 ;; the wide profile storage record out of its job-owned array.
@@ -70,7 +74,8 @@
 (cfg
   (not (any compile-profile compile-profile-summary test))
   (defstruct CompilerProfileState
-    (disabled i64)))
+    ;; Ordinary builds carry only the `--profile-allocations` session word.
+    (allocation-profile i64)))
 
 (defmacro (compiler-profile-state-shared-view [place : Expr]) : Expr
   `(unsafe
@@ -84,6 +89,13 @@
     (compiler-profile-state-shared-view (__tl-project-field storage ,field))))
 
 (define (compiler-profile-state-new) : CompilerProfileState
+  (compiler-profile-state-new-with-allocation-profile
+    (allocation_profile.compiler-allocation-profile-none)))
+
+;; A job created under `--profile-allocations` receives the command's session
+;; word here, before any phase copies the handle.
+(define (compiler-profile-state-new-with-allocation-profile
+  [allocation-profile : allocation_profile.CompilerAllocationProfile]) : CompilerProfileState
   (cfg
     (any compile-profile compile-profile-summary test)
     (let
@@ -129,8 +141,13 @@
             compiler-profile-state-summary-exact-top-capacity)))
       (CompilerProfileState
         (unsafe
-          (ptr->int (__tl_array-data storage)))))
-    (CompilerProfileState 0)))
+          (ptr->int (__tl_array-data storage)))
+        allocation-profile.word))
+    (CompilerProfileState allocation-profile.word)))
+
+(define (compiler-profile-state-allocation-profile
+  [state : CompilerProfileState]) : allocation_profile.CompilerAllocationProfile
+  (allocation_profile.CompilerAllocationProfile state.allocation-profile))
 
 (cfg
   (any compile-profile compile-profile-summary test)
@@ -548,3 +565,100 @@
             (compiler-profile-state-peak-current right)
             right-peak
             "finished right ignores later allocation"))))))
+
+(cfg
+  test
+  (test
+    compiler-profile-state-allocation-profile-job-isolation
+    (let
+      ;; The right session enters a scoped arena while the left one is live.
+      [left-entry : i64 (arena.tl_arena_current)]
+      [right-entry : i64 (with-arena right-arena (arena.tl_arena_current))]
+      [left : CompilerProfileState
+        (compiler-profile-state-new-with-allocation-profile
+          (allocation_profile.compiler-allocation-profile-for-entry-arena
+            left-entry))]
+      [right : CompilerProfileState
+        (compiler-profile-state-new-with-allocation-profile
+          (allocation_profile.compiler-allocation-profile-for-entry-arena
+            right-entry))]
+      [idle : CompilerProfileState (compiler-profile-state-new)]
+      [left-profile : allocation_profile.CompilerAllocationProfile
+        (compiler-profile-state-allocation-profile left)]
+      [right-profile : allocation_profile.CompilerAllocationProfile
+        (compiler-profile-state-allocation-profile right)]
+      [idle-profile : allocation_profile.CompilerAllocationProfile
+        (compiler-profile-state-allocation-profile idle)]
+      (test.assert-true
+        (not (= left-entry right-entry))
+        "the two sessions enter distinct arenas")
+      (test.assert-i64-eq
+        (allocation_profile.compiler-allocation-profile-control!
+          left-profile
+          0
+          ""
+          ""
+          0)
+        1
+        "left session is active")
+      (test.assert-i64-eq
+        (allocation_profile.compiler-allocation-profile-control!
+          right-profile
+          0
+          ""
+          ""
+          0)
+        1
+        "right session is active")
+      (test.assert-i64-eq
+        (allocation_profile.compiler-allocation-profile-control!
+          idle-profile
+          0
+          ""
+          ""
+          0)
+        0
+        "a job without a session stays inactive")
+      (test.assert-i64-eq
+        (allocation_profile.compiler-allocation-profile-entry-arena-handle
+          left-profile)
+        left-entry
+        "left keeps its own entry arena")
+      (test.assert-i64-eq
+        (allocation_profile.compiler-allocation-profile-entry-arena-handle
+          right-profile)
+        right-entry
+        "right keeps its own entry arena")
+      ;; A snapshot on the idle job prints nothing and changes no session.
+      (test.assert-i64-eq
+        (allocation_profile.compiler-allocation-profile-control!
+          idle-profile
+          2
+          "test"
+          "idle"
+          left-entry)
+        0
+        "inactive snapshot is a no-op")
+      (test.assert-i64-eq
+        (allocation_profile.compiler-allocation-profile-entry-arena-handle
+          (compiler-profile-state-allocation-profile left))
+        left-entry
+        "right and idle activity leave left's entry arena intact")
+      ;; A session entered with no current arena is still active.
+      (let
+        [rootless : allocation_profile.CompilerAllocationProfile
+          (allocation_profile.compiler-allocation-profile-for-entry-arena 0)]
+        (test.assert-i64-eq
+          (allocation_profile.compiler-allocation-profile-control!
+            rootless
+            0
+            ""
+            ""
+            0)
+          1
+          "a zero entry arena session is active")
+        (test.assert-i64-eq
+          (allocation_profile.compiler-allocation-profile-entry-arena-handle
+            rootless)
+          0
+          "a zero entry arena session reports entry arena zero")))))

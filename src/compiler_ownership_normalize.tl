@@ -7442,6 +7442,29 @@
   (Some typed.TypedProjectionId)
   (No))
 
+;; Taking a part out of an anonymous cleanup-owning temporary (`owner == 7`)
+;; leaves no binding that can later discharge any remaining cleanup-owning
+;; sibling or whole-only struct hook (#10717): require every cleanup-owning
+;; part of the temporary root to be empty at the take site.
+(define (normalize-check-temp-take-root!
+  [state : (&mut state NormalizeState)]
+  [block : i64]
+  [place : i64]
+  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (when
+    (and normalize-body-has-cleanup? (>= place 0))
+    (let
+      [root : i64 (normalize-place-root (& state) place)]
+      (when
+        (and
+          (>= root 0)
+          (= (normalize-binder-owner (& state) root) 7)
+          (normalize-cleanup-type?
+            (& state)
+            (array-ref state.body.places root).type.index))
+        (return (normalize-exit-owning-parts! state block root root -1 source)))))
+  (Ok unit))
+
 (define (normalize-take-place!
   [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
@@ -7520,6 +7543,12 @@
             node.type
             moved.place
             (& node.source)))
+        (try
+          (normalize-check-temp-take-root!
+            w.state
+            formed.block
+            formed.place
+            (& node.source)))
         (return (normalize-value-ok (& moved)))))
     (if (and (< loan 0) (not indexed))
       (let
@@ -7590,6 +7619,12 @@
                 node.type
                 dest
                 (& node.source)))])
+        (try
+          (normalize-check-temp-take-root!
+            w.state
+            formed.block
+            formed.place
+            (& node.source)))
         (Ok (NormalizeValue node.type dest formed.block)))
       ;; Behind a reference or at an unnamed element, a Copy value is read
       ;; from the place that holds it; nothing moves out. A move-only value
@@ -7661,6 +7696,14 @@
               (normalize-value! w.state formed.block node.type (& node.source)))]
           ;; A reference read out of a view keeps the view's loans.
           (try (normalize-note-flow! w.state formed.place value.place))
+          (try
+            (normalize-check-temp-take-root!
+              w.state
+              formed.block
+              (if (>= loan 0)
+                binder
+                formed.place)
+              (& node.source)))
           (Ok value))))))
 
 ;; Storing into a formed place after evaluating the value: an owned place is
@@ -9430,6 +9473,8 @@
               (and
                 normalize-body-has-cleanup?
                 (< (+ index 1) child-count)
+                (not (and store? (= index 0)))
+                (>= value.place 0)
                 (normalize-cleanup-type? (& w.state) value.type))
               (try
                 (normalize-owner-bind!

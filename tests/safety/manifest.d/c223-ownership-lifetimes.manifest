@@ -40,3 +40,12 @@ array_arg_try_leak_reject|check-fail|tests/safety/array_arg_try_leak_reject.tl|-
 call_arg_try_leak_reject|check-fail|tests/safety/call_arg_try_leak_reject.tl|-|error[E0211]: typecheck: cleanup obligation of this temporary value is not discharged before this try can propagate an error
 ctor_arg_return_leak_reject|check-fail|tests/safety/ctor_arg_return_leak_reject.tl|-|error[E0211]: typecheck: cleanup obligation of this temporary value is not discharged before this return
 ctor_arg_first_try_second_plain_ok|run-exit|tests/safety/ctor_arg_first_try_second_plain_ok.tl|42|-
+binder_shadow_program_callback_reject|check-fail|tests/safety/binder_shadow_program_callback_reject.tl|-|does not live long enough
+binder_shadow_program_mut_store_reject|check-fail|tests/safety/binder_shadow_program_mut_store_reject.tl|-|does not live long enough
+binder_shadow_nominal_carrier_callback_reject|check-fail|tests/safety/binder_shadow_nominal_carrier_callback_reject.tl|-|does not live long enough
+binder_shadow_nominal_carrier_store_reject|check-fail|tests/safety/binder_shadow_nominal_carrier_store_reject.tl|-|does not live long enough
+binder_shadow_nominal_carrier_controls_ok|check-ok|tests/safety/binder_shadow_nominal_carrier_controls_ok.tl|-|-
+temp_whole_struct_copy_field_reject|check-fail|tests/safety/temp_whole_struct_copy_field_reject.tl|-|error[E0211]: typecheck: cleanup obligation of this temporary value is not discharged
+temp_parts_struct_sibling_leak_reject|check-fail|tests/safety/temp_parts_struct_sibling_leak_reject.tl|-|error[E0211]: typecheck: cleanup obligation of this temporary value is not discharged
+store_deref_box_try_ok|check-ok|tests/safety/store_deref_box_try_ok.tl|-|-
+binder_shadow_top_level_def_ok|check-ok|tests/safety/binder_shadow_top_level_def_ok.tl|-|-

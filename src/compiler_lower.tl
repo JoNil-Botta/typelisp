@@ -28599,7 +28599,7 @@
       [_ unit])
     (let
       [resolved : ast.AstMaybeType
-        (tc_core.tc-let-binding-resolve-maybe-type ctx maybe-ty)]
+        (tc_core.tc-let-binding-resolve-maybe-type ctx type-env maybe-ty)]
       [source-ty : ast.AstType
         (try
           (lower-query-with-visible-lifetimes
@@ -71554,6 +71554,7 @@
                                 local-types
                                 (tc_core.tc-let-binding-resolve-maybe-type
                                   ctx
+                                  local-types
                                   (lower-global-shared-view maybe-ty))
                                 (lower-context-expr-get ctx init)))]
                           (pointer_proof.pointer-proof-input-push-operand!

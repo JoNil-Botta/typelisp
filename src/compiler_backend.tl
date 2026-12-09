@@ -18785,12 +18785,6 @@
       (set! (deref sdata).sweep-scratch-cand-pos cand-pos)
       (set! (deref sdata).sweep-scratch-cand-off cand-off))))
 
-(define (compiler-backend-borrowed-copy-to-owned
-  [buf : (text_buf_borrowed.TextBufBorrowed asm)]) : text_buf.TextBuf
-  (match buf
-    [(text_buf_borrowed.TextBufBorrowed chunks len)
-      (text_buf.TextBuf (text_buf_borrowed.chunks-to-owned chunks) len)]))
-
 ;; Sweep one group's line records, resuming at the next metadata entry from an
 ;; earlier group. The caller owns the cursor and resets the job's sweep metrics
 ;; only after the final group. Dead stores are marked in the record array's
@@ -31537,7 +31531,7 @@ tl_shared_object_init:
           backend-state
           (&mut records)))]
     [buf : text_buf.TextBuf
-      (compiler-backend-borrowed-copy-to-owned
+      (text_buf_borrowed.to-owned
         (be_peephole.compiler-backend-peephole-records-buffer
           (text_buf_borrowed.empty-like (& asm))
           records

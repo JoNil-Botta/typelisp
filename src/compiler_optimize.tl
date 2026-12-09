@@ -12554,40 +12554,35 @@
     (set! opt-verify-test-post? value)))
 
 (define (opt-verify-diagnostics-active?) : bool
-  (or compiler-opt-debug-verify-ir (cfg test opt-verify-test-active? false)))
+  (or
+    compiler-opt-debug-verify-ir
+    (cfg test (or opt-verify-test-active? opt-rewrite-ice-capture?) false)))
 
-;; These postchecks validate rewrites whose output validity follows from the
-;; input and the rewrite itself. Keep their full verifier in diagnostic builds
-;; and under --verify-ir, including the mutation harness's attribution.
+;; Postchecks validate rewrites whose output validity follows from the
+;; entry-verified input and the rewrite itself. Keep every full verifier
+;; postcheck active in --verify-ir, mutation-coverage, and ICE-capture runs,
+;; while skipping the production -O2 whole-function re-verification tax (#11270).
 (defmacro (opt-verify-post [_name : Expr] [body : Expr]) : Expr
-  (let
-    [post `(opt-verify-post-at ,_name ,body)]
-    (if (and
-      (comptime.expr-string? _name)
-      (let
-        [name : String (comptime.expr-string-value _name)]
-        (or
-          (string.eq name "rotate_ssa")
-          (string.eq name "opt-licm-unswitch-final"))))
-      `(if (opt-verify-diagnostics-active?)
-        ,post
-        (ResultCompilerOptimizeVerify.Ok))
-      post)))
+  `(if (opt-verify-diagnostics-active?)
+    (opt-verify-post-at ,_name ,body)
+    (ResultCompilerOptimizeVerify.Ok)))
 
 (defmacro (opt-verify-post-at [_name : Expr] [body : Expr]) : Expr
-  `(opt-verify-at
-    (if (< opt-verify-boundary-label 0)
-      (string.copy (& ,_name))
-      (ir.compiler-ir-label-text opt-verify-boundary-label))
-    (cfg
-      test
-      (let
-        [previous-post? : bool opt-verify-test-post?]
-        [_post-install : unit (opt-verify-test-post-set! true)]
-        [result ,body]
-        (opt-verify-test-post-set! previous-post?)
-        result)
-      ,body)))
+  `(cfg
+    test
+    (let
+      [previous-label : i64 opt-verify-boundary-label]
+      [_name-install : unit
+        (when
+          (< previous-label 0)
+          (opt-verify-boundary-set! (ir.compiler-ir-label (& ,_name))))]
+      [previous-post? : bool opt-verify-test-post?]
+      [_post-install : unit (opt-verify-test-post-set! true)]
+      [result ,body]
+      (opt-verify-test-post-set! previous-post?)
+      (opt-verify-boundary-set! previous-label)
+      result)
+    ,body))
 
 (defmacro (opt-verify-test-result
   [_func : Expr]
@@ -12691,6 +12686,11 @@
   (Kept ir.CompilerIrFunction OptCfgContext)
   (Rejected String))
 
+(define (opt-function-single-defs? [func : (& ir.CompilerIrFunction)]) : bool
+  (match func
+    [(Function _ params _ frame blocks _ _)
+      (opt-verify-single-defs? params frame blocks)]))
+
 (define (opt-function-rewrite-verdict
   [func : (& ir.CompilerIrFunction)]
   [plan : OptBlockRewriteResult]) : OptRewriteVerdict
@@ -12701,9 +12701,11 @@
         (let
           [next-context (opt-cfg-context-build-borrowed (& blocks))]
           [next (opt-function-with-frame-blocks func frame blocks)]
-          (match (opt-verify-function-with-context next next-context)
-            [(Ok) (Kept next next-context)]
-            [(Err reason) (Rejected reason)])))]))
+          (if (opt-verify-diagnostics-active?)
+            (match (opt-verify-function-with-context next next-context)
+              [(Ok) (Kept next next-context)]
+              [(Err reason) (Rejected reason)])
+            (Kept next next-context))))]))
 
 ;; The commit for an input nothing has verified: a rejected rewrite falls back
 ;; to the input.
@@ -12769,7 +12771,7 @@
   [func : (& ir.CompilerIrFunction)]
   [context : (& OptCfgContext)]
   [plan : OptBlockRewriteResult]) : OptFunctionRewriteResult
-  (match (opt-verify-post pass (opt-function-rewrite-verdict func plan))
+  (match (opt-verify-post-at pass (opt-function-rewrite-verdict func plan))
     [(Kept next next-context) (Result next next-context true)]
     [(Rejected reason)
       (opt-rewrite-ice! (opt-rewrite-ice-message pass func reason))
@@ -12796,18 +12798,22 @@
     (opt-function-rewrite-unchanged ,func ,context)))
 
 ;; Whether `func` verifies at the entry of `pass`: the gate an input nothing
-;; has verified passes before a rewrite runs.
+;; has verified passes before a rewrite runs. In production builds without
+;; --verify-ir, single-definition checking suffices; full dominance/structural
+;; verification stays active under --verify-ir and cfg test.
 (define (opt-verify-entry?
   [pass : String]
   [func : (& ir.CompilerIrFunction)]
   [context : (& OptCfgContext)]) : bool
-  (opt-verify-ok?
-    (&
-      (opt-verify-at
-        (str_cat.str-cat "entry." (string.copy (& pass)))
-        (opt-verify-post
+  (if (or (opt-verify-diagnostics-active?) (cfg test true false))
+    (opt-verify-ok?
+      (&
+        (opt-verify-at
           (str_cat.str-cat "entry." pass)
-          (opt-verify-function-with-context func context))))))
+          (opt-verify-post-at
+            ""
+            (opt-verify-function-with-context func context)))))
+    (opt-function-single-defs? func)))
 
 (define (opt-function-ctx-commit
   [pass : String]
@@ -12837,33 +12843,52 @@
 
 ;; These passes have no threaded verification result. Check the input on
 ;; rejection to distinguish a pass bug from an input outside the SSA contract.
+;; When verifier diagnostics are off, gate directly on single-definition SSA
+;; so non-SSA (#6305) inputs decline identically to --verify-ir without paying
+;; a whole-function verification walk.
 (define (opt-function-pass-verdict
   [pass : String]
   [func : (& ir.CompilerIrFunction)]
   [plan : OptBlockRewriteResult]) : OptRewriteVerdict
-  (match (opt-verify-post pass (opt-function-rewrite-verdict func plan))
-    [(Rejected reason)
-      (when
-        (opt-verify-ok?
-          (&
-            (opt-verify-at
-              (str_cat.str-cat "entry." (string.copy (& pass)))
-              (opt-verify-post "entry" (opt-verify-function func)))))
-        (opt-rewrite-ice! (opt-rewrite-ice-message pass func reason)))
-      (Unchanged)]
-    [(Kept next context) (Kept next context)]
-    [(Unchanged) (Unchanged)]))
+  (if (opt-verify-diagnostics-active?)
+    (match (opt-verify-post-at pass (opt-function-rewrite-verdict func plan))
+      [(Rejected reason)
+        (when
+          (opt-verify-ok?
+            (&
+              (opt-verify-at
+                (str_cat.str-cat "entry." (string.copy (& pass)))
+                (opt-verify-post-at "entry" (opt-verify-function func)))))
+          (opt-rewrite-ice! (opt-rewrite-ice-message pass func reason)))
+        (Unchanged)]
+      [(Kept next context) (Kept next context)]
+      [(Unchanged) (Unchanged)])
+    (match plan
+      [(Result blocks frame changed?)
+        (if (and changed? (opt-function-single-defs? func))
+          (let
+            [next-context (opt-cfg-context-build-borrowed (& blocks))]
+            (Kept
+              (opt-function-with-frame-blocks func frame blocks)
+              next-context))
+          (Unchanged))])))
 
 (define (opt-function-pass-commit
   [pass : String]
   [func : ir.CompilerIrFunction]
   [plan : (& OptBlockRewriteResult)]) : OptFunctionPassResult
-  (match (opt-function-pass-verdict
-    pass
-    (& func)
-    (owned_view.compiler-owned-reference-shared-view plan))
-    [(Kept next _) (Result next true)]
-    [_ (Result func false)]))
+  (let
+    [owned-plan : OptBlockRewriteResult
+      (owned_view.compiler-owned-reference-shared-view plan)]
+    (if (opt-verify-diagnostics-active?)
+      (match (opt-function-pass-verdict pass (& func) owned-plan)
+        [(Kept next _) (Result next true)]
+        [_ (Result func false)])
+      (match owned-plan
+        [(Result blocks frame changed?)
+          (if (and changed? (opt-function-single-defs? (& func)))
+            (Result (opt-function-with-frame-blocks (& func) frame blocks) true)
+            (Result func false))]))))
 
 (define (opt-function-cfg-pass-commit
   [pass : String]
@@ -12873,6 +12898,30 @@
   (match (opt-function-pass-verdict pass (& func) plan)
     [(Kept next next-context) (Result next next-context true)]
     [_ (Result func context false)]))
+
+(define (opt-function-cfg-pass-commit-with-verdict
+  [pass : String]
+  [verdict : OptSsaVerdict]
+  [func : ir.CompilerIrFunction]
+  [context : OptCfgContext]
+  [plan : OptBlockRewriteResult]) : OptFunctionRewriteResult
+  (if (opt-verify-diagnostics-active?)
+    (opt-function-cfg-pass-commit pass func context plan)
+    (match plan
+      [(Result blocks frame changed?)
+        (if (and
+          changed?
+          (match verdict
+            [(Accepted) true]
+            [(Refused) false]
+            [(Unchecked) (opt-function-single-defs? (& func))]))
+          (let
+            [next-context (opt-cfg-context-build-borrowed (& blocks))]
+            (Result
+              (opt-function-with-frame-blocks (& func) frame blocks)
+              next-context
+              true))
+          (Result func context false))])))
 
 ;; Callers preserve labels, their order and all control-flow edges. Restore
 ;; the index's instruction view whenever verification rejects a candidate.
@@ -12890,28 +12939,30 @@
       (opt-cfg-index-refresh-blocks!
         (& context.index)
         (& (opt-function-blocks (& next))))]
-    (match (opt-verify-post
-      pass
-      (opt-verify-function-with-context (& next) context))
-      [(Ok) (Result next true)]
-      [(Err reason)
-        (opt-cfg-index-refresh-blocks!
-          (& context.index)
-          (& (opt-function-blocks fallback)))
-        (when
-          (and
-            strict?
-            (opt-verify-ok?
-              (&
-                (opt-verify-at
-                  (str_cat.str-cat "entry." (string.copy (& pass)))
-                  (opt-verify-post
-                    "entry"
-                    (opt-verify-function-with-context fallback context))))))
-          (opt-rewrite-ice! (opt-rewrite-ice-message pass fallback reason)))
-        (Result
-          (owned_view.compiler-owned-reference-shared-view fallback)
-          false)])))
+    (if (opt-verify-diagnostics-active?)
+      (match (opt-verify-post-at
+        pass
+        (opt-verify-function-with-context (& next) context))
+        [(Ok) (Result next true)]
+        [(Err reason)
+          (opt-cfg-index-refresh-blocks!
+            (& context.index)
+            (& (opt-function-blocks fallback)))
+          (when
+            (and
+              strict?
+              (opt-verify-ok?
+                (&
+                  (opt-verify-at
+                    (str_cat.str-cat "entry." (string.copy (& pass)))
+                    (opt-verify-post-at
+                      "entry"
+                      (opt-verify-function-with-context fallback context))))))
+            (opt-rewrite-ice! (opt-rewrite-ice-message pass fallback reason)))
+          (Result
+            (owned_view.compiler-owned-reference-shared-view fallback)
+            false)])
+      (Result next true))))
 
 (define (opt-cfg-context-all-blocks-reachable?
   [context : (& context OptCfgContext)]) : bool
@@ -14793,9 +14844,12 @@
   [verified? : bool]
   [func : (& ir.CompilerIrFunction)]
   [context : (& OptCfgContext)]) : ResultCompilerOptimizeVerify
-  (if verified?
-    (Ok)
-    (opt-verify-function-with-context func context)))
+  (cond
+    [verified? (Ok)]
+    [(or (opt-verify-diagnostics-active?) (cfg test true false))
+      (opt-verify-function-with-context func context)]
+    [(opt-function-single-defs? func) (Ok)]
+    [else (Err "optimizer verify: duplicate var definition")]))
 
 (define (opt-verify-function [func : (& ir.CompilerIrFunction)]) : ResultCompilerOptimizeVerify
   (match (owned_view.compiler-owned-reference-shared-view func)
@@ -16715,7 +16769,7 @@
       (opt-ssa-facts-add-def-bad facts dst)]
     [(Select payload-box)
       (opt-ssa-facts-add-def-bad facts (deref payload-box).dst)]
-    [(Pack _ _ _) facts]
+    [(Pack dst _ _) (opt-ssa-facts-add-def-bad facts dst)]
     ;; A Word def is an ordinary def of its word type: the register-group split
     ;; (opt-group-split-function) defines a group's word vars with it.
     ;; Every other def has the type it states, or is bad without one.
@@ -16774,6 +16828,32 @@
 (define (opt-ssa-any-candidate? [facts : (& facts OptSsaFacts)]) : bool
   (match facts
     [(Facts _ _ types) (opt-ssa-any-candidate-types? facts types)]))
+
+;; True iff every defining var is within [0, frame) and every multi-def var is
+;; an SSA rename candidate. When any multi-def var is non-candidate (e.g. an
+;; aggregate, address-taken, or SPMD vector var), partial SSA would leave that
+;; var multi-def and always fail verification; rejecting upfront avoids wasted
+;; renaming and ensures prod -O2 matches --verify-ir rollback exactly (#11270).
+(define (opt-ssa-all-multi-defs-candidates?
+  [facts : (& facts OptSsaFacts)]
+  [frame : i64]) : bool
+  (match facts
+    [(Facts counts _ _)
+      (let
+        [capacity : i64 (opt_i64_i64_map.capacity counts)]
+        [i : i64 (opt_i64_i64_map.next-occupied counts 0)]
+        (while (< i capacity)
+          (match (opt_i64_i64_map.entry-at counts i)
+            [(EntrySome var count)
+              (when
+                (or
+                  (< var 0)
+                  (>= var frame)
+                  (and (> count 1) (not (opt-ssa-candidate? facts var))))
+                (return false))]
+            [(EntryNone) unit])
+          (set! i (opt_i64_i64_map.next-occupied counts (+ i 1))))
+        true)]))
 
 (define (opt-ssa-label-members-new [index : (& index OptCfgIndex)]) : (__tl_dyn-array
     bool)
@@ -17919,13 +17999,16 @@
 (define (opt-ssa-blocks-have-phi? [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
   (opt-blocks-any-borrowed? blocks opt-dead-phi-instr-phi?))
 
+(defenum OptSsaConstructResult
+  (Result ir.CompilerIrFunction OptCfgContext OptSsaVerdict))
+
 (define (opt-ssa-construct-materialized-with-context-result
   [fallback : (& ir.CompilerIrFunction)]
   [blocks : (& ir.CompilerIrBlockList)]
   [context : (& OptCfgContext)]
   [facts : (& OptSsaFacts)]
   [sites : (& sites OptSsaPhiSites)]
-  [state : (& OptSsaRenameState)]) : OptFunctionCtxResult
+  [state : (& OptSsaRenameState)]) : OptSsaConstructResult
   (match state
     [(State renamed outs next-frame)
       (let
@@ -17939,7 +18022,7 @@
             sites)]
         (opt-verify-at
           "ssa"
-          (opt-verify-post
+          (opt-verify-post-at
             "ssa"
             (match (opt-function-instruction-commit
               "ssa"
@@ -17948,10 +18031,13 @@
               next-blocks
               next-frame
               false)
-              [(Result func _)
-                (OptFunctionCtxResult.Result
+              [(Result func committed?)
+                (OptSsaConstructResult.Result
                   func
-                  (owned_view.compiler-owned-reference-shared-view context))]))))]))
+                  (owned_view.compiler-owned-reference-shared-view context)
+                  (if committed?
+                    (OptSsaVerdict.Accepted)
+                    (OptSsaVerdict.Refused)))]))))]))
 
 ;; True when the entry block has an explicit CFG predecessor (e.g. the
 ;; tail-recursion-to-loop back edge jumps to the function entry block).
@@ -18007,7 +18093,7 @@
   [frame : i64]
   [blocks : (& ir.CompilerIrBlockList)]
   [facts : (& OptSsaFacts)]
-  [context : (& OptCfgContext)]) : OptFunctionCtxResult
+  [context : (& OptCfgContext)]) : OptSsaConstructResult
   (let
     [phi-state : OptSsaPhiInsertState
       (opt-ssa-insert-phis facts context params frame blocks)]
@@ -18028,6 +18114,21 @@
               phi-next
               blocks)))])))
 
+(define (opt-ssa-facts-mark-return-storage-hidden
+  [abi : (& ir.CompilerIrFunctionAbi)]
+  [params : (& ir.CompilerIrParamSeq)]
+  [facts : OptSsaFacts]) : OptSsaFacts
+  (match abi
+    [(ir.CompilerIrFunctionAbi.ReturnStorage boxed)
+      (let
+        [hidden-index : i64 (deref boxed).index]
+        (if (and (>= hidden-index 0) (< hidden-index params.len))
+          (match (ir.compiler-ir-param-seq-borrow params hidden-index)
+            [(ir.CompilerIrParam.Param _ _ hidden-var)
+              (opt-ssa-facts-bad-var facts hidden-var)])
+          facts))]
+    [_ facts]))
+
 ;; `entry-context` is consumed only when `entry-context-valid?` reports that it
 ;; was built for `func`'s current blocks; otherwise this builds its own, exactly
 ;; as before. The pre-SSA rotation pass hands its context down this way.
@@ -18036,31 +18137,53 @@
   [representations : (& ir.CompilerIrRepresentationIndex)]
   [func : ir.CompilerIrFunction]
   [entry-context : (& OptCfgContext)]
-  [entry-context-valid? : bool]) : OptFunctionCtxResult
+  [entry-context-valid? : bool]) : OptSsaConstructResult
   (match (& func)
-    [(Function _ params _ frame blocks _ _)
+    [(Function _ params _ frame blocks function-abi _)
       (let
         [context : OptCfgContext
           (if entry-context-valid?
             (owned_view.compiler-owned-reference-shared-view entry-context)
             (opt-cfg-context-build-borrowed blocks))]
         (if (opt-verify-single-defs? (& params) frame blocks)
-          (Result func context)
+          (OptSsaConstructResult.Result
+            func
+            context
+            (cfg test (OptSsaVerdict.Unchecked) (OptSsaVerdict.Accepted)))
           (let
             [facts : OptSsaFacts
-              (opt-ssa-facts-from-function-with-representations
-                type-segment-bases
-                representations
+              (opt-ssa-facts-mark-return-storage-hidden
+                (& function-abi)
                 (& params)
-                blocks)]
+                (opt-ssa-facts-from-function-with-representations
+                  type-segment-bases
+                  representations
+                  (& params)
+                  blocks))]
             (cond
               ;; Pre-existing lowerer phis are fine (their inputs are rewritten
               ;; per edge during materialization); only a phi DST that is
               ;; itself a rename candidate is out of scope.
               [(opt-ssa-blocks-have-candidate-phi-dst? (& facts) blocks)
-                (Result func context)]
-              [(not (opt-ssa-any-candidate? facts)) (Result func context)]
-              [(opt-ssa-entry-has-preds? context) (Result func context)]
+                (OptSsaConstructResult.Result
+                  func
+                  context
+                  (OptSsaVerdict.Refused))]
+              [(not (opt-ssa-any-candidate? facts))
+                (OptSsaConstructResult.Result
+                  func
+                  context
+                  (OptSsaVerdict.Refused))]
+              [(not (opt-ssa-all-multi-defs-candidates? (& facts) frame))
+                (OptSsaConstructResult.Result
+                  func
+                  context
+                  (OptSsaVerdict.Refused))]
+              [(opt-ssa-entry-has-preds? context)
+                (OptSsaConstructResult.Result
+                  func
+                  context
+                  (OptSsaVerdict.Refused))]
               [else
                 (opt-ssa-construct-with-context-result
                   (& func)
@@ -18081,7 +18204,7 @@
     (owned_view.compiler-owned-reference-shared-view func)
     (& (opt-cfg-context-empty))
     false)
-    [(Result next _) next]))
+    [(Result next _ _) next]))
 
 (define (opt-ssa-construct-function
   [type-segment-bases : i64]
@@ -19347,7 +19470,7 @@
   ;; reaches this pass still verified and the entry verify is skipped.
   (match (opt-verify-at
     "entry.global_gvn"
-    (opt-verify-post
+    (opt-verify-post-at
       "entry.global_gvn"
       (opt-verify-gate verified? func context)))
     [(Ok)
@@ -22399,7 +22522,7 @@
       (opt-preheader-trace-function! (opt-function-name (& func)))]
     (match (opt-verify-at
       "entry.preheaders"
-      (opt-verify-post
+      (opt-verify-post-at
         "entry.preheaders"
         (opt-verify-gate verified? func context)))
       [(Ok)
@@ -24274,7 +24397,7 @@
       (opt-addr-taken-refresh! frame (& blocks))
       (match (opt-verify-at
         "entry.rotate_ssa"
-        (opt-verify-post
+        (opt-verify-post-at
           "entry.rotate_ssa"
           (opt-verify-gate verified? func context)))
         [(Ok)
@@ -34318,6 +34441,12 @@
   (set! opt-licm-unswitch-widen-on widened?)
   (match (compiler-opt-global-shared-view func)
     [(Function _ _ _ frame blocks _ _)
+      (when
+        (and
+          (not (opt-verify-diagnostics-active?))
+          (cfg test false true)
+          (not (opt-function-single-defs? (& func))))
+        (return func))
       ;; Off-pipeline entry: install the set for the function it rewrites.
       (opt-function-addr-taken-install! frame (& blocks))
       (match (opt-licm-unswitch-function-with-context-result
@@ -48599,12 +48728,10 @@
               (Result func false)
               (match (opt-verify-at
                 "block_merge"
-                (match (opt-function-pass-verdict
+                (opt-function-pass-commit
                   "block_merge"
-                  (& func)
-                  (OptBlockRewriteResult.Result next-blocks frame true))
-                  [(Kept next _) (OptFunctionPassResult.Result next true)]
-                  [_ (OptFunctionPassResult.Result func false)]))
+                  func
+                  (& (OptBlockRewriteResult.Result next-blocks frame true))))
                 [(Result next next-changed?)
                   (Result
                     (if next-changed?
@@ -61577,13 +61704,14 @@
 ;; survives it. That is the same argument the early call site makes for sccp.
 ;; The sweep runs only where it can do something: with no families, or in a
 ;; function that may itself reset one, `on?` is false and nothing happens.
-(define (opt-len-eq-late-sweep
+(define (opt-len-eq-late-sweep-verified
   [type-segment-bases : i64]
   [table : (& opt_i64_i64_map.Map)]
   [clean : (& clean opt_i64_i64_map.Map)]
   [nonneg : (& opt_i64_i64_map.Map)]
   [arg-global : (& opt_i64_i64_map.Map)]
   [context : (& OptCfgContext)]
+  [verified? : bool]
   [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
   (match (& func)
     [(Function name params _ frame blocks _ _)
@@ -61596,28 +61724,39 @@
             frame
             blocks
             arg-global
-            (& params))]
+            params)]
         (if (or
           (not use.on?)
-          (not
-            (opt-verify-ok?
-              (&
-                (opt-verify-at
-                  "entry.len_eq"
-                  (opt-verify-post
-                    "entry.len_eq"
-                    (opt-verify-function-with-context func context)))))))
+          (not (or verified? (opt-verify-entry? "len_eq" (& func) context))))
           func
           (match (opt-bounds-dom-blocks-with-borrowed-context
             type-segment-bases
             context
-            (& params)
+            params
             frame
             nonneg
             (& use)
-            (& blocks))
+            blocks)
             [(Result out out-frame)
               (opt-function-with-frame-blocks (& func) out-frame out)])))]))
+
+(define (opt-len-eq-late-sweep
+  [type-segment-bases : i64]
+  [table : (& opt_i64_i64_map.Map)]
+  [clean : (& clean opt_i64_i64_map.Map)]
+  [nonneg : (& opt_i64_i64_map.Map)]
+  [arg-global : (& opt_i64_i64_map.Map)]
+  [context : (& OptCfgContext)]
+  [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+  (opt-len-eq-late-sweep-verified
+    type-segment-bases
+    table
+    clean
+    nonneg
+    arg-global
+    context
+    false
+    func))
 
 ;; Program facts for function-scope global-cell invariance (the "global_cell"
 ;; pass): which globals can have their cell loaded once at a function's entry
@@ -64410,7 +64549,11 @@
                     [(Function _ params _ vars blocks _ _)
                       (and
                         (opt-verify-single-defs? (& params) vars blocks)
-                        (opt-verify-ok? (& (opt-verify-function (& ssa-fn)))))])]
+                        (or
+                          (and
+                            (not (opt-verify-diagnostics-active?))
+                            (cfg test false true))
+                          (opt-verify-ok? (& (opt-verify-function (& ssa-fn))))))])]
                 (if ok?
                   (ir.compiler-ir-function-builder-push! (&mut out) ssa-fn)
                   (ir.compiler-ir-function-builder-push!
@@ -73966,44 +74109,43 @@
         (opt-unroll-blocks-have-candidate?
           (ir.compiler-ir-block-list-view prescan-blocks))
         (opt-unroll-mb-blocks-have-candidate? prescan-blocks))
-        (if verified?
-          (opt-unroll-function-verified-with-context-result
-            type-segment-bases
-            context
-            true
-            func)
-          (match (opt-verify-at
-            "entry.unroll"
-            (opt-verify-post
-              "entry.unroll"
-              (opt-verify-function-with-context func context)))
-            [(Ok)
-              (opt-unroll-function-verified-with-context-result
-                type-segment-bases
-                context
-                true
-                func)]
-            [(Err _)
-              ;; SPMD vector state is deliberately mutable, so these functions
-              ;; fail only the scalar single-definition contract. Admit just
-              ;; the exact SIMD shape through the backend IR contract.
-              (if (and
-                (not (opt-verify-single-defs? (& params) frame prescan-blocks))
+        (cond
+          [verified?
+            (opt-unroll-function-verified-with-context-result
+              type-segment-bases
+              context
+              true
+              func)]
+          [(opt-verify-entry? "unroll" (& func) (& context))
+            (opt-unroll-function-verified-with-context-result
+              type-segment-bases
+              context
+              true
+              func)]
+          ;; SPMD vector state is deliberately mutable, so these functions
+          ;; fail only the scalar single-definition contract. Admit just
+          ;; the exact SIMD shape through the backend IR contract.
+          [(and
+              (not (opt-verify-single-defs? (& params) frame prescan-blocks))
+              (or
+                (and
+                  (not (opt-verify-diagnostics-active?))
+                  (cfg test false true))
                 (opt-verify-ok?
                   (&
                     (opt-verify-at
                       "entry.unroll_simd"
-                      (opt-verify-post
+                      (opt-verify-post-at
                         "entry.unroll_simd"
                         (opt-verify-final-function-allowing-dead-phis
                           type-segment-bases
-                          (& func)))))))
-                (opt-unroll-simd-function-with-context-result
-                  type-segment-bases
-                  context
-                  func
-                  false)
-                (Result func context))]))
+                          (& func))))))))
+            (opt-unroll-simd-function-with-context-result
+              type-segment-bases
+              context
+              func
+              false)]
+          [else (Result func context)])
         (Result func context))]))
 
 ;; Budgeted multi-application: each round scans for the first eligible loop,
@@ -74045,9 +74187,17 @@
                     (& func)
                     next-frame
                     next-blocks)]
-                (match (opt-verify-post
-                  "unroll"
-                  (opt-verify-function-with-context next next-context))
+                (match (if (opt-verify-diagnostics-active?)
+                  (opt-verify-post
+                    "unroll"
+                    (opt-verify-function-with-context next next-context))
+                  (cfg
+                    test
+                    (if (opt-function-single-defs? (& next))
+                      (ResultCompilerOptimizeVerify.Ok)
+                      (ResultCompilerOptimizeVerify.Err
+                        "optimizer verify: duplicate var definition"))
+                    (ResultCompilerOptimizeVerify.Ok)))
                   [(Ok)
                     (opt-unroll-function-budget-result
                       type-segment-bases
@@ -74075,7 +74225,7 @@
                   [(Result mb-blocks mb-frame mb-changed)
                     (opt-verify-at
                       "unroll_mb"
-                      (opt-verify-post
+                      (opt-verify-post-at
                         "unroll_mb"
                         (opt-function-ctx-commit
                           "unroll_mb"
@@ -74091,11 +74241,9 @@
   [func : ir.CompilerIrFunction]) : OptFunctionCtxResult
   (match (opt-verify-at
     "entry.unroll_verified"
-    (opt-verify-post
+    (opt-verify-post-at
       "entry.unroll_verified"
-      (if verified?
-        (ResultCompilerOptimizeVerify.Ok)
-        (opt-verify-function-with-context (& func) (& context)))))
+      (opt-verify-gate verified? (& func) (& context))))
     [(Ok)
       (match (& func)
         [(Function _ _ _ frame blocks _ _)
@@ -97498,6 +97646,9 @@
         (if (not
           (and
             any?
+            (or
+              (opt-verify-diagnostics-active?)
+              (opt-verify-single-defs? (& params) frame (& blocks)))
             (opt-gep-split-drop-addr-taken!
               frame
               (& opt-function-addr-taken.marks)
@@ -99045,7 +99196,11 @@
               (opt-pass-block-storage (& input-blocks))
               (opt-pass-block-storage (& blocks)))
             (opt-use-cache-bump! cache))
-          (if (not any?)
+          (if (or
+            (not any?)
+            (and
+              (not (opt-verify-diagnostics-active?))
+              (not (opt-verify-single-defs? (& params) frame (& blocks)))))
             (owned_view.compiler-owned-reference-shared-view func)
             (let
               [cell : (__tl_dyn-array i64) (__tl_make-array i64 1)]
@@ -101593,9 +101748,18 @@
 ;; Verifier-gated like every other rewrite in the loop cluster. `changed` tells
 ;; the caller whether anything was substituted, so a substitution that bought no
 ;; rotation can be thrown away.
-(define (opt-uniform-phi-function-pass
+(define (opt-uniform-phi-function-pass-verified
   [func : ir.CompilerIrFunction]
-  [context : (& OptCfgContext)]) : OptFunctionPassResult
+  [context : (& OptCfgContext)]
+  [verdict : OptSsaVerdict]) : OptFunctionPassResult
+  (when
+    (and
+      (not (opt-verify-diagnostics-active?))
+      (match verdict
+        [(Accepted) false]
+        [(Refused) true]
+        [(Unchecked) (not (opt-function-single-defs? (& func)))]))
+    (return (Result func false)))
   (let
     [blocks : ir.CompilerIrBlockList (opt-function-blocks (& func))]
     (if (not (opt-dead-phi-blocks-have-phi? (& blocks)))
@@ -101622,6 +101786,11 @@
                   (opt-function-frame (& func))
                   true))
               (Result func false))])))))
+
+(define (opt-uniform-phi-function-pass
+  [func : ir.CompilerIrFunction]
+  [context : (& OptCfgContext)]) : OptFunctionPassResult
+  (opt-uniform-phi-function-pass-verified func context (Unchecked)))
 
 ;; A rotation retires the header's top test, mints a landing block and clones
 ;; the guard into the preheader and the latch, so it never leaves both the block
@@ -101656,15 +101825,21 @@
   [func : ir.CompilerIrFunction]
   [context : OptCfgContext]
   [verdict : OptSsaVerdict]) : OptFunctionCtxResult
-  (match (opt-uniform-phi-function-pass
+  (match verdict
+    [(Refused) (return (Result func context))]
+    [_ unit])
+  (match (opt-uniform-phi-function-pass-verified
     (compiler-opt-global-shared-view func)
-    (& context))
+    (& context)
+    verdict)
     [(Result substituted changed)
       (if (not changed)
         (opt-uniform-phi-rotate-original substituted context verdict)
         (match (opt-rotate-ssa-function-with-context-result
           (compiler-opt-global-shared-view context)
-          false
+          (match verdict
+            [(Accepted) true]
+            [_ false])
           (compiler-opt-global-shared-view substituted))
           [(Result rotated rotated-context)
             (if (opt-uniform-phi-shape-eq? (& rotated) (& substituted))
@@ -108944,6 +109119,21 @@
   (set! state.ssa-verification (OptSsaVerification state.body-gen (Accepted)))
   state)
 
+(define (opt-pass-note-refused [state : OptPassState]) : OptPassState
+  (set! state.ssa-verification (OptSsaVerification state.body-gen (Refused)))
+  state)
+
+(define (opt-pass-preserve-ssa [verdict : OptSsaVerdict] [state : OptPassState]) : OptPassState
+  (match verdict
+    [(Accepted) (opt-pass-note-verified state)]
+    [(Refused) (opt-pass-note-refused state)]
+    [(Unchecked) state]))
+
+(define (opt-pass-preserve-accepted [accepted? : bool] [state : OptPassState]) : OptPassState
+  (if accepted?
+    (opt-pass-note-verified state)
+    state))
+
 (define (opt-pass-verify-entry! [pass : String] [state : (&mut OptPassState)]) : bool
   (match (opt-pass-ssa-verdict state)
     [(Accepted) true]
@@ -109136,17 +109326,16 @@
       (set! state.analysis (Cfg ctx))
       state]))
 
-;; SSA construction either returns its input exactly or commits a full
-;; verifier-checked replacement.
+;; SSA construction returns its result together with an explicit SSA verdict
+;; even on the single-def fast path where body-gen does not bump (#11270).
 (define (opt-pass-with-ssa-result
-  [result : OptFunctionCtxResult]
+  [result : OptSsaConstructResult]
   [state : OptPassState]) : OptPassState
-  (let
-    [previous-gen : i64 state.body-gen]
-    [next : OptPassState (opt-pass-with-ctx-result result state)]
-    (if (!= previous-gen next.body-gen)
-      (opt-pass-note-verified next)
-      next)))
+  (match result
+    [(Result func ctx verdict)
+      (opt-pass-preserve-ssa
+        verdict
+        (opt-pass-with-ctx-result (OptFunctionCtxResult.Result func ctx) state))]))
 
 (define (opt-pass-take-context
   [cache : OptAnalysisCache]
@@ -109668,7 +109857,7 @@
             (opt-pass-context-valid? (& s)))
           s))]
     [ssa : ir.CompilerIrFunction (opt-pass-func s)]
-    [ssa-verified? : bool (opt-pass-ssa-verified? (& s))]
+    [ssa-verdict : OptSsaVerdict (opt-pass-ssa-verdict (& s))]
     ;; Pure-call dedupe and the global-capture rewrite run on the SSA form so
     ;; what they leave is ordinary SSA-fed instructions for GVN/LICM below.
     ;; Neither changes the CFG, so the SSA context stays valid for the
@@ -109676,22 +109865,26 @@
     [s
       (opt-stage
         "global_snapshot"
-        (opt-pass-with-func
-          (opt-global-entry-loads
-            (& summaries)
-            (opt-global-snapshot-entry-function
-              (compiler-opt-global-shared-view summaries)
-              (opt-pure-call-dedupe-function
-                (__tl-project-field summaries call-memory)
-                (& (opt-pass-func s)))))
-          s))]
+        (opt-pass-preserve-ssa
+          ssa-verdict
+          (opt-pass-with-func
+            (opt-global-entry-loads
+              (& summaries)
+              (opt-global-snapshot-entry-function
+                (compiler-opt-global-shared-view summaries)
+                (opt-pure-call-dedupe-function
+                  (__tl-project-field summaries call-memory)
+                  (& (opt-pass-func s)))))
+            s)))]
     ;; Whether the SSA function verifies (every var has one definition, which
     ;; dominates its uses). gvn and bounds_dom both read it; see bounds_dom
     ;; below for why it covers the gvn blocks too.
     [dom-verified? : bool
-      (or
-        ssa-verified?
-        (opt-verify-entry? "bounds_dom" (& ssa) (& (opt-pass-ctx (& s)))))]
+      (match ssa-verdict
+        [(Accepted) true]
+        [(Refused) false]
+        [(Unchecked)
+          (opt-verify-entry? "bounds_dom" (& ssa) (& (opt-pass-ctx (& s))))])]
     ;; Dominator-scoped load CSE: a load repeated on store-free paths below
     ;; its first occurrence reuses that value, so bounds_dom and the loop
     ;; cluster below see one value for, e.g., a re-read length field.
@@ -109708,7 +109901,10 @@
           dom-verified?
           (opt-pass-frame s)
           (opt-pass-blocks s))
-          [(Result blocks frame _) (opt-pass-with-frame-blocks frame blocks s)]))]
+          [(Result blocks frame _)
+            (opt-pass-preserve-ssa
+              ssa-verdict
+              (opt-pass-with-frame-blocks frame blocks s))]))]
     [gvn-frame : i64 (opt-pass-frame s)]
     ;; Dominated bounds-check dedup rides the same context: it only deletes
     ;; mid-block BoundsCheck instructions and REORDERS a constant-offset run's
@@ -109753,7 +109949,10 @@
                 (& (opt_i64_i64_map.with-capacity 1))
                 (& (opt-pass-params s))))
             (& (opt-pass-blocks s)))
-            [(Result blocks frame) (opt-pass-with-frame-blocks frame blocks s)])
+            [(Result blocks frame)
+              (opt-pass-preserve-ssa
+                ssa-verdict
+                (opt-pass-with-frame-blocks frame blocks s))])
           s))]
     [s
       (opt-stage
@@ -109769,19 +109968,23 @@
               (& summaries.global-cell.nonneg)
               (opt-pass-blocks s))
               [(Result rewritten frame)
-                (opt-pass-with-frame-blocks frame rewritten s)])
+                (opt-pass-preserve-ssa
+                  ssa-verdict
+                  (opt-pass-with-frame-blocks frame rewritten s))])
             s)))]
     [s
       (opt-stage
         "sccp"
-        (opt-pass-with-block-ctx
-          (opt-sccp-blocks-with-context-result-raw
-            type-segment-bases
-            (opt-pass-ctx (& s))
-            (& (opt-pass-params s))
-            (opt-pass-blocks s)
-            (opt-pass-frame s))
-          s))]
+        (opt-pass-preserve-accepted
+          (opt-pass-ssa-verified? (& s))
+          (opt-pass-with-block-ctx
+            (opt-sccp-blocks-with-context-result-raw
+              type-segment-bases
+              (opt-pass-ctx (& s))
+              (& (opt-pass-params s))
+              (opt-pass-blocks s)
+              (opt-pass-frame s))
+            s)))]
     [s
       (opt-stage
         "bool_branch"
@@ -109834,7 +110037,7 @@
               (opt-thread-const-branch-function-with-context-result
                 type-segment-bases
                 (& (opt-pass-ctx (& s)))
-                false
+                (opt-pass-ssa-verified? (& s))
                 (& s.func))
               s))))]
     ;; The block merge closes the same stage: the fuser above leaves a merge
@@ -109847,16 +110050,18 @@
     [s
       (opt-stage
         "cfg"
-        (opt-pass-with-block-ctx
-          (opt-cfg-merge-blocks-with-context-result
-            gvn-frame
-            (not s.priced?)
-            (opt-cfg-simplify-blocks-with-context-result
-              (Result
-                (opt-pass-blocks s)
-                (opt-pass-ctx (& s))
-                (opt-pass-context-valid? (& s)))))
-          s))]
+        (opt-pass-preserve-accepted
+          (opt-pass-ssa-verified? (& s))
+          (opt-pass-with-block-ctx
+            (opt-cfg-merge-blocks-with-context-result
+              gvn-frame
+              (not s.priced?)
+              (opt-cfg-simplify-blocks-with-context-result
+                (Result
+                  (opt-pass-blocks s)
+                  (opt-pass-ctx (& s))
+                  (opt-pass-context-valid? (& s)))))
+            s)))]
     ;; Ahead of switch formation on purpose: a classifier chain reaches here
     ;; canonicalized (SCCP folded its constant conditions, value numbering
     ;; unified repeated tests, cfg dropped the dead arms) and still spelled as
@@ -109866,27 +110071,39 @@
     [s
       (opt-stage
         "bit_test"
-        (opt-pass-with-rewrite
-          (opt-verify-at
-            "bit_test"
-            (opt-function-cfg-pass-commit
-              "bit_test"
-              (opt-pass-func s)
-              (opt-pass-ctx (& s))
-              (opt-bit-test-function-plan (& s.func))))
-          s))]
+        (let
+          [bit-verdict : OptSsaVerdict (opt-pass-ssa-verdict (& s))]
+          (match bit-verdict
+            [(Refused) s]
+            [_
+              (opt-pass-with-rewrite
+                (opt-verify-at
+                  "bit_test"
+                  (opt-function-cfg-pass-commit-with-verdict
+                    "bit_test"
+                    bit-verdict
+                    (opt-pass-func s)
+                    (opt-pass-ctx (& s))
+                    (opt-bit-test-function-plan (& s.func))))
+                s)])))]
     [s
       (opt-stage
         "switch"
-        (opt-pass-with-rewrite
-          (opt-verify-at
-            "switch"
-            (opt-function-cfg-pass-commit
-              "switch"
-              (opt-pass-func s)
-              (opt-pass-ctx (& s))
-              (opt-switch-form-function-plan (& s.func))))
-          s))]
+        (let
+          [sw-verdict : OptSsaVerdict (opt-pass-ssa-verdict (& s))]
+          (match sw-verdict
+            [(Refused) s]
+            [_
+              (opt-pass-with-rewrite
+                (opt-verify-at
+                  "switch"
+                  (opt-function-cfg-pass-commit-with-verdict
+                    "switch"
+                    sw-verdict
+                    (opt-pass-func s)
+                    (opt-pass-ctx (& s))
+                    (opt-switch-form-function-plan (& s.func))))
+                s)])))]
     ;; Thread one OptCfgContext per block-state through the preheaders ->
     ;; rotate_ssa -> scratch_reset -> licm -> induction -> unroll -> global_gvn
     ;; chain. Each pass's output blocks are fed verbatim to the next, so the
@@ -110046,18 +110263,26 @@
     [s
       (opt-pass-noted
         (opt-pass-observed
-          (opt-pass-with-immutable-func
-            (opt-len-eq-late-sweep
-              type-segment-bases
-              (& summaries.global-cell.len-eq)
-              summaries.global-cell.len-eq-clean
-              (& summaries.global-cell.nonneg)
-              ;; GAP-1's facts are NOT read here either: this slot is late
-              ;; within ONE round, and another round may still version a loop.
-              (& (opt_i64_i64_map.with-capacity 1))
-              (& (opt-pass-ctx (& s)))
-              (opt-pass-func s))
-            s)
+          (let
+            [le-verdict : OptSsaVerdict (opt-pass-ssa-verdict (& s))]
+            (match le-verdict
+              [(Refused) s]
+              [_
+                (opt-pass-with-ssa-preserving-func
+                  (opt-len-eq-late-sweep-verified
+                    type-segment-bases
+                    (& summaries.global-cell.len-eq)
+                    summaries.global-cell.len-eq-clean
+                    (& summaries.global-cell.nonneg)
+                    ;; GAP-1's facts are NOT read here either: this slot is late
+                    ;; within ONE round, and another round may still version a loop.
+                    (& (opt_i64_i64_map.with-capacity 1))
+                    (& (opt-pass-ctx (& s)))
+                    (match le-verdict
+                      [(Accepted) true]
+                      [_ false])
+                    (opt-pass-func s))
+                  s)]))
           "bounds_dom_le")
         "bce_version"
         bce-version-start-ms)]
@@ -110124,9 +110349,11 @@
     [s
       (opt-stage
         "load_combine"
-        (opt-pass-with-immutable-blocks
-          (opt-load-combine-blocks (opt-pass-frame s) (opt-pass-blocks s))
-          s))]
+        (opt-pass-preserve-accepted
+          (opt-pass-ssa-verified? (& s))
+          (opt-pass-with-immutable-blocks
+            (opt-load-combine-blocks (opt-pass-frame s) (opt-pass-blocks s))
+            s)))]
     ;; Linear-function test replacement runs here, after bce_version and
     ;; unroll: both key their rewrites on the counter phi this pass retires, so
     ;; it has to see their output rather than take their input away. The
@@ -110203,9 +110430,11 @@
         [blocks (opt-pass-blocks s)]
         (opt-affine-blocks-have-candidate?
           (ir.compiler-ir-block-list-view blocks)))
-        (opt-pass-with-blocks
-          (opt-affine-fold-blocks (opt-pass-frame s) (opt-pass-blocks s))
-          s)
+        (opt-pass-preserve-accepted
+          (opt-pass-ssa-verified? (& s))
+          (opt-pass-with-blocks
+            (opt-affine-fold-blocks (opt-pass-frame s) (opt-pass-blocks s))
+            s))
         s)]
     ;; Cross-block global value numbering + copy propagation runs after local
     ;; GVN/SCCP/CFG/LICM cleanup, on the post-stack-promotion frame so its
@@ -110240,12 +110469,14 @@
           [(Result blocks changed?)
             ;; The closed form replaces the backedge branch with an exit jump.
             (if changed?
-              (opt-pass-with-cfg-func
-                (opt-function-with-frame-blocks
-                  (& s.func)
-                  (opt-pass-frame s)
-                  blocks)
-                s)
+              (opt-pass-preserve-accepted
+                (opt-pass-ssa-verified? (& s))
+                (opt-pass-with-cfg-func
+                  (opt-function-with-frame-blocks
+                    (& s.func)
+                    (opt-pass-frame s)
+                    blocks)
+                  s))
               s)]))]
     ;; Split multi-use Geps into per-use single-use Geps so the backend's
     ;; indexed-memory fusion fires on every Load/StorePtr (the quicksort swap
@@ -110253,9 +110484,12 @@
     [s
       (opt-stage-unobserved
         "gep_split"
-        (opt-pass-with-verified-func
-          (opt-gep-split-function type-segment-bases (& s.func))
-          s))]
+        (match (opt-pass-ssa-verdict (& s))
+          [(Refused) s]
+          [_
+            (opt-pass-with-verified-func
+              (opt-gep-split-function type-segment-bases (& s.func))
+              s)]))]
     ;; Second rotation round. `flag_exit` is what makes a guarded compare loop
     ;; rotatable at all: it retires the monotone flag's re-test and folds every
     ;; outside reader of a loop-carried value to a literal, leaving a
@@ -110347,9 +110581,16 @@
     [s
       (opt-stage
         "bounds_narrow"
-        (opt-pass-with-result
-          (opt-bounds-narrow-function-pass type-segment-bases (opt-pass-func s))
-          s))]
+        (match (opt-pass-ssa-verdict (& s))
+          [(Refused) s]
+          [_
+            (opt-pass-preserve-accepted
+              (opt-pass-ssa-verified? (& s))
+              (opt-pass-with-result
+                (opt-bounds-narrow-function-pass
+                  type-segment-bases
+                  (opt-pass-func s))
+                s))]))]
     ;; The compare/branch fusion pass does not run here but BELOW the whole
     ;; pipeline fixpoint (`opt-cmp-dup-final-pass`). Its copies exist only to
     ;; be adjacent to their branch, and this position is inside the body
@@ -110374,7 +110615,9 @@
           (&mut s.uses))
           [(Result blocks changed?)
             (if changed?
-              (opt-pass-with-blocks blocks s)
+              (opt-pass-preserve-accepted
+                (opt-pass-ssa-verified? (& s))
+                (opt-pass-with-blocks blocks s))
               s)]))]
     [s
       (opt-stage
@@ -110549,11 +110792,18 @@
   [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
   (match (compiler-opt-global-shared-view func)
     [(Function name params ret-ty frame blocks function-abi cold?)
-      (if (not (opt-blocks-any-borrowed? blocks opt-instr-var-branch?))
+      (if (or
+        (not (opt-blocks-any-borrowed? blocks opt-instr-var-branch?))
+        (and
+          (not (opt-verify-diagnostics-active?))
+          (cfg test false true)
+          (not (opt-verify-single-defs? (& params) frame (& blocks)))))
         func
         (let
           [context : OptCfgContext (opt-cfg-context-build-borrowed (& blocks))]
-          (if (opt-verify-entry? "cvp_range_final" (& func) (& context))
+          (if (or
+            (and (not (opt-verify-diagnostics-active?)) (cfg test false true))
+            (opt-verify-entry? "cvp_range_final" (& func) (& context)))
             (match (opt-cvp-range-blocks-with-context
               type-segment-bases
               (& context)
@@ -111562,7 +111812,11 @@
         [no-addr-taken : (__tl_dyn-array bool) (__tl_make-array bool 0)]
         [fact-list : OptGlobalFacts
           (opt-global-facts-from-blocks (LatePrecopy) no-addr-taken blocks)]
-        (if (= (opt-global-facts-count fact-list) 0)
+        (if (or
+          (= (opt-global-facts-count fact-list) 0)
+          (and
+            (not (opt-verify-diagnostics-active?))
+            (not (opt-verify-single-defs? (& params) frame (& blocks)))))
           (Result func false)
           (let
             [forwarded : ir.CompilerIrFunction

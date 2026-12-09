@@ -91062,13 +91062,12 @@ exit:
             (opt.ResultCompilerOptimizeVerify.Err "probe"))))
       "ordinary builds skip the rotation postcheck")
     (test.assert-true
-      (not
-        (opt.opt-verify-ok?
-          (&
-            (opt.opt-verify-post
-              "preheaders"
-              (opt.ResultCompilerOptimizeVerify.Err "probe")))))
-      "ordinary builds retain rejecting checks")
+      (opt.opt-verify-ok?
+        (&
+          (opt.opt-verify-post
+            "preheaders"
+            (opt.ResultCompilerOptimizeVerify.Err "probe"))))
+      "ordinary builds skip the preheaders postcheck")
     (opt.compiler-opt-debug-leave! previous)
     (let
       [previous : opt.CompilerOptDebugScope
@@ -91081,6 +91080,14 @@ exit:
                 "rotate_ssa"
                 (opt.ResultCompilerOptimizeVerify.Err "probe")))))
         "--verify-ir runs the rotation postcheck")
+      (test.assert-true
+        (not
+          (opt.opt-verify-ok?
+            (&
+              (opt.opt-verify-post
+                "preheaders"
+                (opt.ResultCompilerOptimizeVerify.Err "probe")))))
+        "--verify-ir runs the preheaders postcheck")
       (opt.compiler-opt-debug-leave! previous))))
 
 (test

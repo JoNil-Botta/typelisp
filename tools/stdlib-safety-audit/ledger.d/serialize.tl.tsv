@@ -43,27 +43,28 @@ call	macro:stdlib.serialize/nested-imports-for-tuple	function:stdlib.comptime/co
 call	macro:stdlib.serialize/serialize	function:stdlib.comptime/comptime-error
 call	macro:stdlib.serialize/serialize	function:stdlib.comptime/expr-string
 call	macro:stdlib.serialize/serialize	function:stdlib.comptime/string-append
-decl	function:stdlib.serialize/copy-string	function	stdlib/serialize.tl	65	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/array-fixed-length	macro	stdlib/serialize.tl	69	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/decode-enum-payload-items	macro	stdlib/serialize.tl	320	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/decode-enum-variants	macro	stdlib/serialize.tl	417	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/decode-field	macro	stdlib/serialize.tl	960	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/decode-fields	macro	stdlib/serialize.tl	997	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/decode-tuple-items	macro	stdlib/serialize.tl	129	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/decode-value	macro	stdlib/serialize.tl	671	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/encode-enum-dispatch	macro	stdlib/serialize.tl	254	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/encode-enum-payload-elements	macro	stdlib/serialize.tl	181	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/encode-field	macro	stdlib/serialize.tl	896	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/encode-fields	macro	stdlib/serialize.tl	926	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/encode-tuple-elements	macro	stdlib/serialize.tl	73	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/encode-value	macro	stdlib/serialize.tl	468	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/enum-source-import	macro	stdlib/serialize.tl	1046	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/nested-import-for-type	macro	stdlib/serialize.tl	1060	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/nested-imports	macro	stdlib/serialize.tl	1247	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/nested-imports-for-enum	macro	stdlib/serialize.tl	1217	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/nested-imports-for-enum-payloads	macro	stdlib/serialize.tl	1158	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/nested-imports-for-tuple	macro	stdlib/serialize.tl	1119	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/serialize	macro	stdlib/serialize.tl	1275	1	ordinary	-	-	-
+decl	function:stdlib.serialize/copy-string	function	stdlib/serialize.tl	71	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/array-fixed-length	macro	stdlib/serialize.tl	75	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/decode-enum-payload-items	macro	stdlib/serialize.tl	326	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/decode-enum-variants	macro	stdlib/serialize.tl	423	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/decode-field	macro	stdlib/serialize.tl	966	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/decode-fields	macro	stdlib/serialize.tl	1003	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/decode-tuple-items	macro	stdlib/serialize.tl	135	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/decode-value	macro	stdlib/serialize.tl	677	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encode-enum-dispatch	macro	stdlib/serialize.tl	260	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encode-enum-payload-elements	macro	stdlib/serialize.tl	187	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encode-field	macro	stdlib/serialize.tl	902	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encode-fields	macro	stdlib/serialize.tl	932	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encode-tuple-elements	macro	stdlib/serialize.tl	79	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encode-value	macro	stdlib/serialize.tl	474	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encoder	macro	stdlib/serialize.tl	1482	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/enum-source-import	macro	stdlib/serialize.tl	1052	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/nested-import-for-type	macro	stdlib/serialize.tl	1066	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/nested-imports	macro	stdlib/serialize.tl	1267	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/nested-imports-for-enum	macro	stdlib/serialize.tl	1234	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/nested-imports-for-enum-payloads	macro	stdlib/serialize.tl	1172	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/nested-imports-for-tuple	macro	stdlib/serialize.tl	1130	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/serialize	macro	stdlib/serialize.tl	1297	1	ordinary	-	-	-
 operation	macro:stdlib.serialize/array-fixed-length	surface:array-length
 operation	macro:stdlib.serialize/decode-enum-payload-items	surface:>=
 operation	macro:stdlib.serialize/decode-enum-payload-items	surface:if
@@ -98,6 +99,7 @@ operation	macro:stdlib.serialize/encode-tuple-elements	surface:if
 operation	macro:stdlib.serialize/encode-tuple-elements	surface:quasiquote
 operation	macro:stdlib.serialize/encode-value	surface:if
 operation	macro:stdlib.serialize/encode-value	surface:quasiquote
+operation	macro:stdlib.serialize/encoder	surface:quasiquote
 operation	macro:stdlib.serialize/enum-source-import	surface:if
 operation	macro:stdlib.serialize/enum-source-import	surface:quasiquote
 operation	macro:stdlib.serialize/nested-import-for-type	surface:quasiquote
@@ -160,6 +162,7 @@ reaches-operation	macro:stdlib.serialize/encode-tuple-elements	surface:if
 reaches-operation	macro:stdlib.serialize/encode-tuple-elements	surface:quasiquote
 reaches-operation	macro:stdlib.serialize/encode-value	surface:if
 reaches-operation	macro:stdlib.serialize/encode-value	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/encoder	surface:quasiquote
 reaches-operation	macro:stdlib.serialize/enum-source-import	surface:+
 reaches-operation	macro:stdlib.serialize/enum-source-import	surface:-
 reaches-operation	macro:stdlib.serialize/enum-source-import	surface:<
@@ -208,6 +211,7 @@ scc	macro:stdlib.serialize/encode-field	macro:stdlib.serialize/encode-field
 scc	macro:stdlib.serialize/encode-fields	macro:stdlib.serialize/encode-fields
 scc	macro:stdlib.serialize/encode-tuple-elements	macro:stdlib.serialize/encode-tuple-elements
 scc	macro:stdlib.serialize/encode-value	macro:stdlib.serialize/encode-value
+scc	macro:stdlib.serialize/encoder	macro:stdlib.serialize/encoder
 scc	macro:stdlib.serialize/enum-source-import	macro:stdlib.serialize/enum-source-import
 scc	macro:stdlib.serialize/nested-import-for-type	macro:stdlib.serialize/nested-import-for-type
 scc	macro:stdlib.serialize/nested-imports	macro:stdlib.serialize/nested-imports
@@ -215,15 +219,15 @@ scc	macro:stdlib.serialize/nested-imports-for-enum	macro:stdlib.serialize/nested
 scc	macro:stdlib.serialize/nested-imports-for-enum-payloads	macro:stdlib.serialize/nested-imports-for-enum-payloads
 scc	macro:stdlib.serialize/nested-imports-for-tuple	macro:stdlib.serialize/nested-imports-for-tuple
 scc	macro:stdlib.serialize/serialize	macro:stdlib.serialize/serialize
-unresolved-call	macro:stdlib.serialize/decode-enum-payload-items	unknown@335:14
-unresolved-call	macro:stdlib.serialize/decode-enum-variants	unknown@427:30
-unresolved-call	macro:stdlib.serialize/decode-fields	unknown@1006:22
-unresolved-call	macro:stdlib.serialize/decode-tuple-items	unknown@139:22
-unresolved-call	macro:stdlib.serialize/encode-fields	unknown@933:22
-unresolved-call	macro:stdlib.serialize/nested-imports	unknown@1253:22
-unresolved-call	macro:stdlib.serialize/nested-imports-for-enum	unknown@1224:30
-unresolved-call	macro:stdlib.serialize/nested-imports-for-enum-payloads	unknown@1170:14
-unresolved-call	macro:stdlib.serialize/nested-imports-for-tuple	unknown@1126:22
+unresolved-call	macro:stdlib.serialize/decode-enum-payload-items	unknown@341:14
+unresolved-call	macro:stdlib.serialize/decode-enum-variants	unknown@433:30
+unresolved-call	macro:stdlib.serialize/decode-fields	unknown@1012:22
+unresolved-call	macro:stdlib.serialize/decode-tuple-items	unknown@145:22
+unresolved-call	macro:stdlib.serialize/encode-fields	unknown@939:22
+unresolved-call	macro:stdlib.serialize/nested-imports	unknown@1274:22
+unresolved-call	macro:stdlib.serialize/nested-imports-for-enum	unknown@1242:30
+unresolved-call	macro:stdlib.serialize/nested-imports-for-enum-payloads	unknown@1185:14
+unresolved-call	macro:stdlib.serialize/nested-imports-for-tuple	unknown@1138:22
 unsafe-declaration-path	function:stdlib.serialize/copy-string	present
 shared	windows
 blocked-call-closure	macro:stdlib.serialize/decode-enum-payload-items	unknown
@@ -270,27 +274,28 @@ call	macro:stdlib.serialize/nested-imports-for-tuple	function:stdlib.comptime/co
 call	macro:stdlib.serialize/serialize	function:stdlib.comptime/comptime-error
 call	macro:stdlib.serialize/serialize	function:stdlib.comptime/expr-string
 call	macro:stdlib.serialize/serialize	function:stdlib.comptime/string-append
-decl	function:stdlib.serialize/copy-string	function	stdlib/serialize.tl	65	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/array-fixed-length	macro	stdlib/serialize.tl	69	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/decode-enum-payload-items	macro	stdlib/serialize.tl	320	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/decode-enum-variants	macro	stdlib/serialize.tl	417	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/decode-field	macro	stdlib/serialize.tl	960	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/decode-fields	macro	stdlib/serialize.tl	997	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/decode-tuple-items	macro	stdlib/serialize.tl	129	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/decode-value	macro	stdlib/serialize.tl	671	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/encode-enum-dispatch	macro	stdlib/serialize.tl	254	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/encode-enum-payload-elements	macro	stdlib/serialize.tl	181	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/encode-field	macro	stdlib/serialize.tl	896	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/encode-fields	macro	stdlib/serialize.tl	926	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/encode-tuple-elements	macro	stdlib/serialize.tl	73	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/encode-value	macro	stdlib/serialize.tl	468	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/enum-source-import	macro	stdlib/serialize.tl	1046	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/nested-import-for-type	macro	stdlib/serialize.tl	1060	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/nested-imports	macro	stdlib/serialize.tl	1247	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/nested-imports-for-enum	macro	stdlib/serialize.tl	1217	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/nested-imports-for-enum-payloads	macro	stdlib/serialize.tl	1158	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/nested-imports-for-tuple	macro	stdlib/serialize.tl	1119	1	ordinary	-	-	-
-decl	macro:stdlib.serialize/serialize	macro	stdlib/serialize.tl	1275	1	ordinary	-	-	-
+decl	function:stdlib.serialize/copy-string	function	stdlib/serialize.tl	71	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/array-fixed-length	macro	stdlib/serialize.tl	75	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/decode-enum-payload-items	macro	stdlib/serialize.tl	326	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/decode-enum-variants	macro	stdlib/serialize.tl	423	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/decode-field	macro	stdlib/serialize.tl	966	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/decode-fields	macro	stdlib/serialize.tl	1003	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/decode-tuple-items	macro	stdlib/serialize.tl	135	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/decode-value	macro	stdlib/serialize.tl	677	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encode-enum-dispatch	macro	stdlib/serialize.tl	260	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encode-enum-payload-elements	macro	stdlib/serialize.tl	187	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encode-field	macro	stdlib/serialize.tl	902	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encode-fields	macro	stdlib/serialize.tl	932	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encode-tuple-elements	macro	stdlib/serialize.tl	79	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encode-value	macro	stdlib/serialize.tl	474	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/encoder	macro	stdlib/serialize.tl	1482	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/enum-source-import	macro	stdlib/serialize.tl	1052	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/nested-import-for-type	macro	stdlib/serialize.tl	1066	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/nested-imports	macro	stdlib/serialize.tl	1267	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/nested-imports-for-enum	macro	stdlib/serialize.tl	1234	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/nested-imports-for-enum-payloads	macro	stdlib/serialize.tl	1172	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/nested-imports-for-tuple	macro	stdlib/serialize.tl	1130	1	ordinary	-	-	-
+decl	macro:stdlib.serialize/serialize	macro	stdlib/serialize.tl	1297	1	ordinary	-	-	-
 operation	macro:stdlib.serialize/array-fixed-length	surface:array-length
 operation	macro:stdlib.serialize/decode-enum-payload-items	surface:>=
 operation	macro:stdlib.serialize/decode-enum-payload-items	surface:if
@@ -325,6 +330,7 @@ operation	macro:stdlib.serialize/encode-tuple-elements	surface:if
 operation	macro:stdlib.serialize/encode-tuple-elements	surface:quasiquote
 operation	macro:stdlib.serialize/encode-value	surface:if
 operation	macro:stdlib.serialize/encode-value	surface:quasiquote
+operation	macro:stdlib.serialize/encoder	surface:quasiquote
 operation	macro:stdlib.serialize/enum-source-import	surface:if
 operation	macro:stdlib.serialize/enum-source-import	surface:quasiquote
 operation	macro:stdlib.serialize/nested-import-for-type	surface:quasiquote
@@ -387,6 +393,7 @@ reaches-operation	macro:stdlib.serialize/encode-tuple-elements	surface:if
 reaches-operation	macro:stdlib.serialize/encode-tuple-elements	surface:quasiquote
 reaches-operation	macro:stdlib.serialize/encode-value	surface:if
 reaches-operation	macro:stdlib.serialize/encode-value	surface:quasiquote
+reaches-operation	macro:stdlib.serialize/encoder	surface:quasiquote
 reaches-operation	macro:stdlib.serialize/enum-source-import	surface:+
 reaches-operation	macro:stdlib.serialize/enum-source-import	surface:-
 reaches-operation	macro:stdlib.serialize/enum-source-import	surface:<
@@ -435,6 +442,7 @@ scc	macro:stdlib.serialize/encode-field	macro:stdlib.serialize/encode-field
 scc	macro:stdlib.serialize/encode-fields	macro:stdlib.serialize/encode-fields
 scc	macro:stdlib.serialize/encode-tuple-elements	macro:stdlib.serialize/encode-tuple-elements
 scc	macro:stdlib.serialize/encode-value	macro:stdlib.serialize/encode-value
+scc	macro:stdlib.serialize/encoder	macro:stdlib.serialize/encoder
 scc	macro:stdlib.serialize/enum-source-import	macro:stdlib.serialize/enum-source-import
 scc	macro:stdlib.serialize/nested-import-for-type	macro:stdlib.serialize/nested-import-for-type
 scc	macro:stdlib.serialize/nested-imports	macro:stdlib.serialize/nested-imports
@@ -442,13 +450,13 @@ scc	macro:stdlib.serialize/nested-imports-for-enum	macro:stdlib.serialize/nested
 scc	macro:stdlib.serialize/nested-imports-for-enum-payloads	macro:stdlib.serialize/nested-imports-for-enum-payloads
 scc	macro:stdlib.serialize/nested-imports-for-tuple	macro:stdlib.serialize/nested-imports-for-tuple
 scc	macro:stdlib.serialize/serialize	macro:stdlib.serialize/serialize
-unresolved-call	macro:stdlib.serialize/decode-enum-payload-items	unknown@335:14
-unresolved-call	macro:stdlib.serialize/decode-enum-variants	unknown@427:30
-unresolved-call	macro:stdlib.serialize/decode-fields	unknown@1006:22
-unresolved-call	macro:stdlib.serialize/decode-tuple-items	unknown@139:22
-unresolved-call	macro:stdlib.serialize/encode-fields	unknown@933:22
-unresolved-call	macro:stdlib.serialize/nested-imports	unknown@1253:22
-unresolved-call	macro:stdlib.serialize/nested-imports-for-enum	unknown@1224:30
-unresolved-call	macro:stdlib.serialize/nested-imports-for-enum-payloads	unknown@1170:14
-unresolved-call	macro:stdlib.serialize/nested-imports-for-tuple	unknown@1126:22
+unresolved-call	macro:stdlib.serialize/decode-enum-payload-items	unknown@341:14
+unresolved-call	macro:stdlib.serialize/decode-enum-variants	unknown@433:30
+unresolved-call	macro:stdlib.serialize/decode-fields	unknown@1012:22
+unresolved-call	macro:stdlib.serialize/decode-tuple-items	unknown@145:22
+unresolved-call	macro:stdlib.serialize/encode-fields	unknown@939:22
+unresolved-call	macro:stdlib.serialize/nested-imports	unknown@1274:22
+unresolved-call	macro:stdlib.serialize/nested-imports-for-enum	unknown@1242:30
+unresolved-call	macro:stdlib.serialize/nested-imports-for-enum-payloads	unknown@1185:14
+unresolved-call	macro:stdlib.serialize/nested-imports-for-tuple	unknown@1138:22
 unsafe-declaration-path	function:stdlib.serialize/copy-string	present

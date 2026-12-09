@@ -1,0 +1,319 @@
+# A stdlib module comes from one source per load, whatever the importer and
+# the import order (#10843): the entry's local tree `<root>/stdlib/` (the
+# entry's directory, or the parent of the `stdlib/` tree the entry lies in),
+# then --stdlib-root and TYPELISP_STDLIB_ROOT, then the embedded stdlib, and a
+# `stdlib/` in an unrelated cwd only as a last resort. The loader reads a
+# module the resolver settled on the embedded stdlib from the embedded copy,
+# never from a cwd-relative file of the same spelling. The implicit prelude
+# (runtime, core_macros, clone, comptime) is never shadowed by a local tree.
+do none
+opt -
+target linux-x86_64
+
+case cwd-decoy-stdlib-without-root-uses-embedded
+hosts linux
+file entry/main.tl
+(import stdlib.string)
+(define (main) : i64 (string.string-length "abc"))
+end-file
+file decoy/stdlib/string.tl
+(((
+end-file
+file decoy/stdlib/comptime.tl
+(((
+end-file
+file decoy/stdlib/clone.tl
+(((
+end-file
+file decoy/stdlib/io.tl
+(((
+end-file
+file verify-decoy-no-root.sh
+set -eu
+compiler=$1
+dir=$2
+unset TYPELISP_STDLIB_ROOT
+cd "$dir/decoy"
+# Embedded stdlib names (and the prelude's own imports) are never read from
+# the cwd when no stdlib root is configured.
+"$compiler" check ../entry/main.tl --no-prebuilt-stdlib
+"$compiler" check "$dir/entry/main.tl" --no-prebuilt-stdlib
+"$compiler" compile ../entry/main.tl --no-prebuilt-stdlib \
+    --target linux-x86_64 -o "$dir/decoy.s"
+cd "$dir"
+"$compiler" compile entry/main.tl --no-prebuilt-stdlib \
+    --target linux-x86_64 -o "$dir/clean.s"
+cmp "$dir/clean.s" "$dir/decoy.s"
+end-file
+exec sh "{{dir}}/verify-decoy-no-root.sh" "{{compiler}}" "{{dir}}"
+exit 0
+stdout contains Type checking passed!
+stderr empty
+
+case cwd-decoy-stdlib-loses-to-relative-and-absolute-root
+hosts linux
+file entry/main.tl
+(import stdlib.string)
+(define (main) : i64 (string.root-sentinel))
+end-file
+file alt/string.tl
+(define (root-sentinel) : i64 7)
+end-file
+file decoy/stdlib/string.tl
+(((
+end-file
+file decoy/stdlib/comptime.tl
+(((
+end-file
+file verify-decoy-root.sh
+set -eu
+compiler=$1
+dir=$2
+unset TYPELISP_STDLIB_ROOT
+cd "$dir/decoy"
+"$compiler" check ../entry/main.tl --stdlib-root ../alt --no-prebuilt-stdlib
+"$compiler" check ../entry/main.tl --stdlib-root "$dir/alt" --no-prebuilt-stdlib
+"$compiler" check "$dir/entry/main.tl" --stdlib-root ../alt --no-prebuilt-stdlib
+TYPELISP_STDLIB_ROOT="$dir/alt" "$compiler" check ../entry/main.tl \
+    --no-prebuilt-stdlib
+end-file
+exec sh "{{dir}}/verify-decoy-root.sh" "{{compiler}}" "{{dir}}"
+exit 0
+stdout contains Type checking passed!
+stderr empty
+
+# #2623: the entry's local tree precedes the configured roots, from any cwd.
+case entry-local-stdlib-shadows-root-from-any-cwd
+hosts linux
+file proj/main.tl
+(import stdlib.string)
+(define (main) : i64 (string.local-sentinel))
+end-file
+file proj/stdlib/string.tl
+(define (local-sentinel) : i64 13)
+end-file
+file alt/string.tl
+(define (root-sentinel) : i64 7)
+end-file
+file decoy/stdlib/string.tl
+(((
+end-file
+file verify-local-shadow.sh
+set -eu
+compiler=$1
+dir=$2
+unset TYPELISP_STDLIB_ROOT
+cd "$dir/decoy"
+"$compiler" check ../proj/main.tl --no-prebuilt-stdlib
+"$compiler" check ../proj/main.tl --stdlib-root ../alt --no-prebuilt-stdlib
+"$compiler" check "$dir/proj/main.tl" --stdlib-root "$dir/alt" \
+    --no-prebuilt-stdlib
+cd "$dir/proj"
+"$compiler" check main.tl --stdlib-root ../alt --no-prebuilt-stdlib
+TYPELISP_STDLIB_ROOT="$dir/alt" "$compiler" check main.tl --no-prebuilt-stdlib
+end-file
+exec sh "{{dir}}/verify-local-shadow.sh" "{{compiler}}" "{{dir}}"
+exit 0
+stdout contains Type checking passed!
+stderr empty
+
+case stdlib-tree-entry-reads-its-own-siblings
+hosts linux
+file w/stdlib/pkg/user.tl
+(import stdlib.probe_mod)
+(define (main) : i64 probe_mod.marker)
+end-file
+file w/stdlib/probe_mod.tl
+(module stdlib.probe_mod)
+(define marker : i64 7)
+end-file
+file alt/other.tl
+(define unused : i64 0)
+end-file
+file decoy/stdlib/probe_mod.tl
+(((
+end-file
+file verify-tree.sh
+set -eu
+compiler=$1
+dir=$2
+unset TYPELISP_STDLIB_ROOT
+# A source inside a stdlib tree reaches its siblings in that tree, whatever
+# the cwd and its spelling.
+cd "$dir/decoy"
+"$compiler" check ../w/stdlib/pkg/user.tl --no-prebuilt-stdlib
+"$compiler" check "$dir/w/stdlib/pkg/user.tl" --stdlib-root ../alt \
+    --no-prebuilt-stdlib
+cd "$dir/w"
+"$compiler" check stdlib/pkg/user.tl --no-prebuilt-stdlib
+end-file
+exec sh "{{dir}}/verify-tree.sh" "{{compiler}}" "{{dir}}"
+exit 0
+stdout contains Type checking passed!
+stderr empty
+
+# A module nothing else supplies still resolves from the cwd's stdlib/, and
+# its own stdlib imports keep the same order: the embedded stdlib before a
+# decoy sibling in the cwd, in either import order.
+case cwd-stdlib-is-last-resort-transitively
+hosts linux
+file entry/a.tl
+(import stdlib.cwd_only_mod)
+(import stdlib.string)
+(define (main) : i64 (+ cwd_only_mod.marker (string.string-length "a")))
+end-file
+file entry/b.tl
+(import stdlib.string)
+(import stdlib.cwd_only_mod)
+(define (main) : i64 (+ cwd_only_mod.marker (string.string-length "b")))
+end-file
+file work/stdlib/cwd_only_mod.tl
+(module stdlib.cwd_only_mod)
+(import stdlib.string)
+(define marker : i64 (string.string-length "five!"))
+end-file
+file work/stdlib/string.tl
+(((
+end-file
+file verify-last-resort.sh
+set -eu
+compiler=$1
+dir=$2
+unset TYPELISP_STDLIB_ROOT
+cd "$dir/work"
+"$compiler" check ../entry/a.tl --no-prebuilt-stdlib
+"$compiler" check ../entry/b.tl --no-prebuilt-stdlib
+"$compiler" check "$dir/entry/b.tl" --no-prebuilt-stdlib
+end-file
+exec sh "{{dir}}/verify-last-resort.sh" "{{compiler}}" "{{dir}}"
+exit 0
+stdout contains Type checking passed!
+stderr empty
+
+# A file the user names is the file checked, even when it spells an embedded
+# stdlib module: the broken disk copies must fail, not the embedded ones pass.
+case named-stdlib-source-is-read-from-disk
+hosts linux
+file w/stdlib/clone.tl
+(((
+end-file
+file w/stdlib/string.tl
+(((
+end-file
+file verify-named.sh
+set -eu
+compiler=$1
+dir=$2
+unset TYPELISP_STDLIB_ROOT
+cd "$dir/w"
+for source in stdlib/clone.tl stdlib/string.tl "$dir/w/stdlib/string.tl"; do
+    if "$compiler" check "$source" --no-prebuilt-stdlib > out.txt 2> err.txt; then
+        echo "checked an embedded copy instead of $source" >&2
+        exit 1
+    fi
+    grep -q "stdlib/" err.txt
+done
+echo named sources read from disk
+end-file
+exec sh "{{dir}}/verify-named.sh" "{{compiler}}" "{{dir}}"
+exit 0
+stdout contains named sources read from disk
+stderr empty
+
+# The implicit prelude comes from the configured roots or the embedded
+# stdlib; a local tree does not shadow it, even for an entry rooted there.
+case local-tree-does-not-shadow-the-prelude
+hosts linux
+file proj/main.tl
+(import stdlib.string)
+(define (main) : i64 (string.string-length "abc"))
+end-file
+file proj/stdlib/comptime.tl
+(((
+end-file
+file proj/stdlib/clone.tl
+(((
+end-file
+file verify-prelude.sh
+set -eu
+compiler=$1
+dir=$2
+unset TYPELISP_STDLIB_ROOT
+cd "$dir/proj"
+"$compiler" check main.tl --no-prebuilt-stdlib
+cd "$dir"
+"$compiler" check proj/main.tl --no-prebuilt-stdlib
+end-file
+exec sh "{{dir}}/verify-prelude.sh" "{{compiler}}" "{{dir}}"
+exit 0
+stdout contains Type checking passed!
+stderr empty
+
+# Windows spellings: backslash entries, drive-letter absolute roots, and
+# relative roots, from a cwd holding a decoy stdlib/.
+case windows-cwd-decoy-backslash-and-drive-letter
+hosts windows
+file entry/main.tl
+(import stdlib.string)
+(define (main) : i64 (string.string-length "abc"))
+end-file
+file rooted/main.tl
+(import stdlib.string)
+(define (main) : i64 (string.root-sentinel))
+end-file
+file alt/string.tl
+(define (root-sentinel) : i64 7)
+end-file
+file proj/main.tl
+(import stdlib.string)
+(define (main) : i64 (string.local-sentinel))
+end-file
+file proj/stdlib/string.tl
+(define (local-sentinel) : i64 13)
+end-file
+file w/stdlib/pkg/user.tl
+(import stdlib.probe_mod)
+(define (main) : i64 probe_mod.marker)
+end-file
+file w/stdlib/probe_mod.tl
+(module stdlib.probe_mod)
+(define marker : i64 7)
+end-file
+file decoy/stdlib/string.tl
+(((
+end-file
+file decoy/stdlib/comptime.tl
+(((
+end-file
+file decoy/stdlib/probe_mod.tl
+(((
+end-file
+file verify-windows.sh
+set -eu
+compiler=$1
+dir=$2
+unset TYPELISP_STDLIB_ROOT
+MSYS2_ARG_CONV_EXCL='*'
+export MSYS2_ARG_CONV_EXCL
+win() { (cd "$1" && pwd -W) | sed 's#/#\\#g'; }
+alt=$(win "$dir/alt")
+cd "$dir/decoy"
+"$compiler" check '..\entry\main.tl' --no-prebuilt-stdlib
+"$compiler" check "$(win "$dir/entry")\\main.tl" --no-prebuilt-stdlib
+"$compiler" check '..\rooted\main.tl' --stdlib-root '..\alt' --no-prebuilt-stdlib
+"$compiler" check '..\rooted\main.tl' --stdlib-root "$alt" --no-prebuilt-stdlib
+TYPELISP_STDLIB_ROOT="$alt" "$compiler" check '..\rooted\main.tl' \
+    --no-prebuilt-stdlib
+"$compiler" check '..\proj\main.tl' --stdlib-root "$alt" --no-prebuilt-stdlib
+"$compiler" check "$(win "$dir/proj")\\main.tl" --stdlib-root '..\alt' \
+    --no-prebuilt-stdlib
+"$compiler" check '..\w\stdlib\pkg\user.tl' --no-prebuilt-stdlib
+"$compiler" check "$(win "$dir/w")\\stdlib\\pkg\\user.tl" --stdlib-root "$alt" \
+    --no-prebuilt-stdlib
+cd "$dir/w"
+"$compiler" check 'stdlib\pkg\user.tl' --no-prebuilt-stdlib
+end-file
+exec sh "{{dir}}/verify-windows.sh" "{{compiler}}" "{{dir}}"
+exit 0
+stdout contains Type checking passed!
+stderr empty

@@ -3135,37 +3135,13 @@ decl	extern:stdlib.thread/thread-linux-backtrace-stack-set	extern	stdlib/thread.
 extern-link	extern:stdlib.thread/thread-linux-backtrace-stack-set	tl_backtrace_stack_set
 scc	extern:stdlib.thread/thread-linux-backtrace-stack-set	extern:stdlib.thread/thread-linux-backtrace-stack-set
 unsafe-declaration-path	extern:stdlib.thread/thread-linux-backtrace-stack-set	present
-profile	linux-27	linux
-call	function:stdlib.thread/linux-child-main	extern:stdlib.thread/thread-linux-backtrace-stack-set
-decl	extern:stdlib.thread/thread-linux-backtrace-stack-set	extern	stdlib/thread.tl	383	5	unsafe	-	-	-
-extern-link	extern:stdlib.thread/thread-linux-backtrace-stack-set	tl_backtrace_stack_set
-scc	extern:stdlib.thread/thread-linux-backtrace-stack-set	extern:stdlib.thread/thread-linux-backtrace-stack-set
-unsafe-declaration-path	extern:stdlib.thread/thread-linux-backtrace-stack-set	present
-profile	linux-3	linux
-call	function:stdlib.thread/linux-child-main	extern:stdlib.thread/thread-linux-backtrace-stack-set
-decl	extern:stdlib.thread/thread-linux-backtrace-stack-set	extern	stdlib/thread.tl	383	5	unsafe	-	-	-
-extern-link	extern:stdlib.thread/thread-linux-backtrace-stack-set	tl_backtrace_stack_set
-scc	extern:stdlib.thread/thread-linux-backtrace-stack-set	extern:stdlib.thread/thread-linux-backtrace-stack-set
-unsafe-declaration-path	extern:stdlib.thread/thread-linux-backtrace-stack-set	present
 profile	linux-33	linux
 call	function:stdlib.thread/linux-child-main	extern:stdlib.thread/thread-linux-backtrace-stack-set
 decl	extern:stdlib.thread/thread-linux-backtrace-stack-set	extern	stdlib/thread.tl	383	5	unsafe	-	-	-
 extern-link	extern:stdlib.thread/thread-linux-backtrace-stack-set	tl_backtrace_stack_set
 scc	extern:stdlib.thread/thread-linux-backtrace-stack-set	extern:stdlib.thread/thread-linux-backtrace-stack-set
 unsafe-declaration-path	extern:stdlib.thread/thread-linux-backtrace-stack-set	present
-profile	linux-35	linux
-call	function:stdlib.thread/linux-child-main	extern:stdlib.thread/thread-linux-backtrace-stack-set
-decl	extern:stdlib.thread/thread-linux-backtrace-stack-set	extern	stdlib/thread.tl	383	5	unsafe	-	-	-
-extern-link	extern:stdlib.thread/thread-linux-backtrace-stack-set	tl_backtrace_stack_set
-scc	extern:stdlib.thread/thread-linux-backtrace-stack-set	extern:stdlib.thread/thread-linux-backtrace-stack-set
-unsafe-declaration-path	extern:stdlib.thread/thread-linux-backtrace-stack-set	present
 profile	linux-57	linux
-call	function:stdlib.thread/linux-child-main	extern:stdlib.thread/thread-linux-backtrace-stack-set
-decl	extern:stdlib.thread/thread-linux-backtrace-stack-set	extern	stdlib/thread.tl	383	5	unsafe	-	-	-
-extern-link	extern:stdlib.thread/thread-linux-backtrace-stack-set	tl_backtrace_stack_set
-scc	extern:stdlib.thread/thread-linux-backtrace-stack-set	extern:stdlib.thread/thread-linux-backtrace-stack-set
-unsafe-declaration-path	extern:stdlib.thread/thread-linux-backtrace-stack-set	present
-profile	linux-59	linux
 call	function:stdlib.thread/linux-child-main	extern:stdlib.thread/thread-linux-backtrace-stack-set
 decl	extern:stdlib.thread/thread-linux-backtrace-stack-set	extern	stdlib/thread.tl	383	5	unsafe	-	-	-
 extern-link	extern:stdlib.thread/thread-linux-backtrace-stack-set	tl_backtrace_stack_set

@@ -7,10 +7,12 @@
 ;; summary tables only when that reporting mode (or this module's tests) is
 ;; actually selected.
 (cfg (any compile-profile test) (import stdlib.iterator))
+(cfg (any compile-profile test) (import compiler_profile_peak as profile_peak))
 (cfg test (import stdlib.test))
+(cfg test (import stdlib.profile))
 
 (define compiler-profile-state-metric-capacity : i64
-  (cfg (any compile-profile test) 384 0))
+  (cfg (any compile-profile test) 387 0))
 (define compiler-profile-state-summary-row-capacity : i64
   (cfg (any compile-profile-summary test) 40 0))
 (define compiler-profile-state-summary-scope-capacity : i64
@@ -160,6 +162,7 @@
 ;; 374-378. The driver load ledger also addresses 350-360, 368-369 and
 ;; 379; macro boundary starts occupy 362-367, 370-374 and 380-382. Phases
 ;; reuse the lower counters only after the macro ledger has been emitted.
+;; The job's compile-wide allocator peak occupies 384-386 (`compiler_profile_peak`).
 ;; Centralizing the offset keeps leaf metric families job-owned.
 (defmacro (compiler-profile-state-typecheck-metrics-address [_state : Expr]) : Expr
   (cfg
@@ -175,6 +178,42 @@
             : (Ptr i64))
           242)))
     `(cast 0 : u64)))
+
+;; Address of the job's three compile-wide peak cells (`compiler_profile_peak`).
+(cfg
+  (any compile-profile test)
+  (define (compiler-profile-state-peak-cells [state : CompilerProfileState]) : u64
+    (unsafe
+      (ptr->int
+        (ptr-offset
+          (int->ptr (compiler-profile-state-metrics-address state) : (Ptr i64))
+          profile_peak.compiler-profile-peak-metric)))))
+
+(cfg
+  (any compile-profile test)
+  (define (compiler-profile-state-peak-start! [state : CompilerProfileState]) : unit
+    (profile_peak.compiler-profile-peak-start!
+      (compiler-profile-state-peak-cells state))))
+
+(cfg
+  (any compile-profile test)
+  (define (compiler-profile-state-peak-finish! [state : CompilerProfileState]) : i64
+    (profile_peak.compiler-profile-peak-finish!
+      (compiler-profile-state-peak-cells state))))
+
+(cfg
+  (any compile-profile test)
+  (define (compiler-profile-state-peak-current [state : CompilerProfileState]) : i64
+    (profile_peak.compiler-profile-peak-current
+      (compiler-profile-state-peak-cells state))))
+
+;; Phase timers reset the runtime peak counter through the job that owns them.
+(cfg
+  (any compile-profile test)
+  (define (compiler-profile-state-peak-reset-runtime!
+    [state : CompilerProfileState]) : unit
+    (profile_peak.compiler-profile-peak-reset-runtime!
+      (compiler-profile-state-peak-cells state))))
 
 (cfg
   (any compile-profile test)
@@ -422,3 +461,90 @@
         (compiler-profile-state-metric-value right 382)
         0
         "right lifetime reset reaches its final macro metric"))))
+
+(cfg
+  test
+  (define (compiler-profile-state-test-transient-peak [count : i64]) : i64
+    (with-arena
+      transient
+      (let
+        [items : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+        (set! (array-ref items (- count 1)) 19)
+        (array-ref items (- count 1))))))
+
+(cfg
+  test
+  (test
+    compiler-profile-state-peak-job-isolation
+    (let
+      [left : CompilerProfileState (compiler-profile-state-new)]
+      [right : CompilerProfileState (compiler-profile-state-new)]
+      [left-cells : u64 (compiler-profile-state-peak-cells left)]
+      [right-cells : u64 (compiler-profile-state-peak-cells right)]
+      [left-live : i64 (profile.alloc-live)]
+      (compiler-profile-state-peak-start! left)
+      (test.assert-i64-eq
+        (compiler-profile-state-test-transient-peak 8192)
+        19
+        "left transient allocation completes")
+      ;; A nested phase reset notes the left interval before discarding it.
+      (compiler-profile-state-peak-reset-runtime! left)
+      (test.assert-i64-eq
+        (profile.alloc-peak)
+        (profile.alloc-live)
+        "nested reset clears the runtime peak")
+      (let
+        [left-peak : i64 (compiler-profile-state-peak-current left)]
+        [right-live : i64 (profile.alloc-live)]
+        (test.assert-true
+          (>= left-peak (+ left-live (* 8192 8)))
+          "left keeps its high-water mark across the nested reset")
+        (compiler-profile-state-peak-start! right)
+        (test.assert-i64-eq
+          (compiler-profile-state-test-transient-peak 512)
+          19
+          "right transient allocation completes")
+        (profile_peak.compiler-profile-peak-note! right-cells)
+        (profile_peak.compiler-profile-peak-note! left-cells)
+        (test.assert-i64-eq
+          (compiler-profile-state-peak-current left)
+          left-peak
+          "right's smaller interval leaves left's high-water mark intact")
+        (let
+          [right-peak : i64 (compiler-profile-state-peak-current right)]
+          (test.assert-true
+            (>= right-peak (+ right-live (* 512 8)))
+            "right observes its own allocation")
+          (test.assert-true
+            (< right-peak left-peak)
+            "right never reports left's larger interval")
+          ;; Finish in reverse order of starting.
+          (test.assert-i64-eq
+            (compiler-profile-state-peak-finish! right)
+            (- right-peak right-live)
+            "right finishes with its own peak delta")
+          (test.assert-i64-eq
+            (profile_peak.compiler-profile-peak-cell left-cells 0)
+            1
+            "finishing right leaves left active")
+          (test.assert-i64-eq
+            (compiler-profile-state-peak-finish! left)
+            (- left-peak left-live)
+            "left finishes with its own peak delta")
+          (test.assert-i64-eq
+            (profile_peak.compiler-profile-peak-cell right-cells 0)
+            0
+            "right stays finished")
+          ;; An inactive note cannot update a completed interval.
+          (test.assert-i64-eq
+            (compiler-profile-state-test-transient-peak 16384)
+            19
+            "post-finish allocation completes")
+          (test.assert-i64-eq
+            (compiler-profile-state-peak-current left)
+            left-peak
+            "finished left ignores later allocation")
+          (test.assert-i64-eq
+            (compiler-profile-state-peak-current right)
+            right-peak
+            "finished right ignores later allocation"))))))

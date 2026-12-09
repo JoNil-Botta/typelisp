@@ -2003,7 +2003,7 @@
     (compiler-driver-profile-set!
       state
       compiler-driver-load-profile-start-peak-metric
-      (profile.compile-wide-peak-current))
+      (profile_state.compiler-profile-state-peak-current state))
     (compiler-driver-profile-set!
       state
       compiler-driver-load-profile-token-start-metric
@@ -2076,7 +2076,7 @@
       [peak-delta : i64
         (compiler-driver-profile-nonnegative
           (-
-            (profile.compile-wide-peak-current)
+            (profile_state.compiler-profile-state-peak-current state)
             (compiler-driver-profile-value
               state
               compiler-driver-load-profile-start-peak-metric)))]
@@ -2342,7 +2342,7 @@
       state
       compiler-driver-batch-profile-start-live-metric
       (profile.alloc-live))
-    (profile.alloc-reset-peak)))
+    (profile_state.compiler-profile-state-peak-reset-runtime! state)))
 
 (cfg
   compile-profile
@@ -2452,7 +2452,7 @@
       compiler-driver-profile-phase-start-intern-render-metric
       (ci.intern-profile-render-value
         (compiler-driver-profile-intern-metrics-address state)))
-    (profile.alloc-reset-peak)))
+    (profile_state.compiler-profile-state-peak-reset-runtime! state)))
 
 (cfg
   compile-profile
@@ -2537,7 +2537,7 @@
         state
         compiler-driver-profile-total-start-live-metric
         (profile.alloc-live))
-      (profile.compile-wide-peak-start!)
+      (profile_state.compiler-profile-state-peak-start! state)
       (ci.intern-profile-reset!
         (compiler-driver-profile-intern-metrics-address state))
       (cfg
@@ -2587,7 +2587,8 @@
   (define (compiler-driver-profile-finish-total
     [state : profile_state.CompilerProfileState]) : unit
     (let
-      [compile-wide-peak : i64 (profile.compile-wide-peak-finish!)]
+      [compile-wide-peak : i64
+        (profile_state.compiler-profile-state-peak-finish! state)]
       [intern-metrics-address : u64
         (compiler-driver-profile-intern-metrics-address state)]
       (io.print-error

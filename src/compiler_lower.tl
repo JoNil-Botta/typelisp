@@ -3602,7 +3602,8 @@
       compiler-lower-profile-start-intern-render-metric
       (ci.intern-profile-render-value
         (compiler-lower-profile-intern-metrics-address state)))
-    (profile.alloc-reset-peak)))
+    (profile_state.compiler-profile-state-peak-reset-runtime!
+      (compiler-lower-state-profile state))))
 
 (cfg
   compile-profile

@@ -25,6 +25,7 @@
 ;; intact.
 (import stdlib.arena)
 (cfg compile-profile (import stdlib.profile))
+(cfg compile-profile (import compiler_profile_state as profile_state))
 (import stdlib.clone as clone_gen)
 (import stdlib.iterator)
 (import compiler_owned_view as owned_view)
@@ -1284,6 +1285,7 @@
       result)))
 
 (defmacro (repl-with-source-scratch
+  [_profile : Expr]
   [_owner : Expr]
   [_lifetime : Expr]
   [body : Expr]) : Expr
@@ -1291,8 +1293,10 @@
     compile-profile
     `(with-scratch
       (let
+        [profile-owner : profile_state.CompilerProfileState ,_profile]
         [start-total : i64 (profile.alloc-total)]
-        [start-peak : i64 (profile.compile-wide-peak-current)]
+        [start-peak : i64
+          (profile_state.compiler-profile-state-peak-current profile-owner)]
         [result ,body]
         (io.print-error
           (driver.compiler-driver-profile-lifetime-line
@@ -1302,7 +1306,9 @@
             (- (profile.alloc-total) start-total)
             (driver.compiler-driver-profile-arena-bytes
               (arena.tl_arena_current))
-            (- (profile.compile-wide-peak-current) start-peak)))
+            (-
+              (profile_state.compiler-profile-state-peak-current profile-owner)
+              start-peak)))
         result))
     `(with-scratch ,body)))
 
@@ -1313,6 +1319,7 @@
   [session-source : (& str)])
   (:cold) : ReplLineResult
   (repl-with-source-scratch
+    (driver.compiler-driver-state-profile (& scope.state))
     "repl-pending"
     "command"
     (let
@@ -1339,6 +1346,7 @@
   [chunks : (& svec.Vec)])
   (:cold) : ReplLineResult
   (repl-with-source-scratch
+    (driver.compiler-driver-state-profile (& scope.state))
     "repl-accepted-view"
     "until-commit"
     (let
@@ -1380,6 +1388,7 @@
         (tc.tc-serial-job-state-set!
           (driver.compiler-driver-state-typecheck (& scope.state)))
         (repl-with-source-scratch
+          (driver.compiler-driver-state-profile (& scope.state))
           "repl-accepted-chunks"
           "session"
           (unsafe

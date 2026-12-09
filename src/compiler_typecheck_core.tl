@@ -39,6 +39,7 @@
 (import (vector.vector String) as svec)
 (import token)
 (cfg compile-profile (import stdlib.profile))
+(cfg compile-profile (import compiler_profile_peak as profile_peak))
 (import compiler_tli_types as tli)
 (import compiler_tli_hydrate as tli_hydrate)
 (cfg
@@ -28732,11 +28733,12 @@
 
 (cfg
   compile-profile
-  (define (compiler-tc-profile-start) : unit
+  (define (compiler-tc-profile-start [state : TcMacroState]) : unit
     (set! compiler-tc-profile-start-ms (profile.now-ms))
     (set! compiler-tc-profile-start-total (profile.alloc-total))
     (set! compiler-tc-profile-start-live (profile.alloc-live))
-    (profile.alloc-reset-peak)))
+    (profile_peak.compiler-profile-peak-reset-runtime!
+      (compiler-tc-macro-profile-peak-cells state))))
 
 (cfg
   compile-profile
@@ -29892,6 +29894,12 @@
     (cast
       (tc-macro-state-slot-address state tc-macro-state-slot-profile-metrics)
       : u64)))
+
+(cfg
+  compile-profile
+  (define (compiler-tc-macro-profile-peak-cells [state : TcMacroState]) : u64
+    (profile_peak.compiler-profile-peak-typecheck-cells
+      (compiler-tc-macro-profile-metrics-address state))))
 
 (cfg
   (any compile-profile test)
@@ -106580,7 +106588,8 @@
       (compiler-tc-profile-metric-set!
         metrics-address
         compiler-tc-macro-lifetime-start-peak-metric
-        (profile.compile-wide-peak-current))
+        (profile_peak.compiler-profile-peak-current
+          (profile_peak.compiler-profile-peak-typecheck-cells metrics-address)))
       (compiler-tc-profile-metric-set!
         metrics-address
         compiler-tc-macro-lifetime-start-pool-base-metric
@@ -106644,7 +106653,9 @@
       [peak-delta : i64
         (compiler-tc-macro-lifetime-nonnegative
           (-
-            (profile.compile-wide-peak-current)
+            (profile_peak.compiler-profile-peak-current
+              (profile_peak.compiler-profile-peak-typecheck-cells
+                metrics-address))
             (compiler-tc-profile-metric-value
               metrics-address
               compiler-tc-macro-lifetime-start-peak-metric)))]
@@ -107086,7 +107097,7 @@
         ;; Cache clearing can release independently owned arenas. Start the
         ;; scratch counter after that work so this phase attributes only the
         ;; arena named by macro_scratch_release.
-        (cfg compile-profile (compiler-tc-profile-start))
+        (cfg compile-profile (compiler-tc-profile-start state))
         (unsafe
           (arena.tl_arena_destroy scratch))
         (cfg
@@ -134757,7 +134768,7 @@
               [active-program : ast.AstProgram
                 (ast.ast-program (tc-global-shared-view active-decls))]
               (begin
-                (cfg compile-profile (compiler-tc-profile-start))
+                (cfg compile-profile (compiler-tc-profile-start macro-state))
                 (match (macro-live-symbols-build-or-reuse!
                   macro-state
                   active-program
@@ -134805,7 +134816,7 @@
                                     (compiler-tc-profile-finish "macro_setup"))
                                   (cfg
                                     compile-profile
-                                    (compiler-tc-profile-start))
+                                    (compiler-tc-profile-start macro-state))
                                   (macro-expand-ctfe-env-build-once! ctx)
                                   (cfg
                                     compile-profile
@@ -134813,7 +134824,7 @@
                                       "macro_materialize"))
                                   (cfg
                                     compile-profile
-                                    (compiler-tc-profile-start))
+                                    (compiler-tc-profile-start macro-state))
                                   (match (let
                                     [decls : ast.AstDeclList active-decls]
                                     [paths : ast.AstDeclPathList active-paths]

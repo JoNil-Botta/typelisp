@@ -129,144 +129,143 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 |---|---|---|---|---|
 | linux-0 | linux | none | linux-0 | shared linux |
 | linux-1 | linux | compiler-backtrace | linux-1 | shared linux |
-| linux-2 | linux | compile-profile | linux-2 | shared linux |
-| linux-3 | linux | compiler-backtrace compile-profile | linux-3 | shared linux |
+| linux-2 | linux | compile-profile | linux-0 | shared linux |
+| linux-3 | linux | compiler-backtrace compile-profile | linux-1 | shared linux |
 | linux-4 | linux | stage0-seed-bootstrap | linux-0 | shared linux |
 | linux-5 | linux | compiler-backtrace stage0-seed-bootstrap | linux-1 | shared linux |
-| linux-6 | linux | compile-profile stage0-seed-bootstrap | linux-2 | shared linux |
-| linux-7 | linux | compiler-backtrace compile-profile stage0-seed-bootstrap | linux-3 | shared linux |
+| linux-6 | linux | compile-profile stage0-seed-bootstrap | linux-0 | shared linux |
+| linux-7 | linux | compiler-backtrace compile-profile stage0-seed-bootstrap | linux-1 | shared linux |
 | linux-8 | linux | compiler-build-identity | linux-0 | shared linux |
 | linux-9 | linux | compiler-backtrace compiler-build-identity | linux-1 | shared linux |
-| linux-10 | linux | compile-profile compiler-build-identity | linux-2 | shared linux |
-| linux-11 | linux | compiler-backtrace compile-profile compiler-build-identity | linux-3 | shared linux |
+| linux-10 | linux | compile-profile compiler-build-identity | linux-0 | shared linux |
+| linux-11 | linux | compiler-backtrace compile-profile compiler-build-identity | linux-1 | shared linux |
 | linux-12 | linux | stage0-seed-bootstrap compiler-build-identity | linux-0 | shared linux |
 | linux-13 | linux | compiler-backtrace stage0-seed-bootstrap compiler-build-identity | linux-1 | shared linux |
-| linux-14 | linux | compile-profile stage0-seed-bootstrap compiler-build-identity | linux-2 | shared linux |
-| linux-15 | linux | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity | linux-3 | shared linux |
+| linux-14 | linux | compile-profile stage0-seed-bootstrap compiler-build-identity | linux-0 | shared linux |
+| linux-15 | linux | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity | linux-1 | shared linux |
 | linux-16 | linux | embedded-stdlib-tlci | linux-0 | shared linux |
 | linux-17 | linux | compiler-backtrace embedded-stdlib-tlci | linux-1 | shared linux |
-| linux-18 | linux | compile-profile embedded-stdlib-tlci | linux-2 | shared linux |
-| linux-19 | linux | compiler-backtrace compile-profile embedded-stdlib-tlci | linux-3 | shared linux |
+| linux-18 | linux | compile-profile embedded-stdlib-tlci | linux-0 | shared linux |
+| linux-19 | linux | compiler-backtrace compile-profile embedded-stdlib-tlci | linux-1 | shared linux |
 | linux-20 | linux | stage0-seed-bootstrap embedded-stdlib-tlci | linux-0 | shared linux |
 | linux-21 | linux | compiler-backtrace stage0-seed-bootstrap embedded-stdlib-tlci | linux-1 | shared linux |
-| linux-22 | linux | compile-profile stage0-seed-bootstrap embedded-stdlib-tlci | linux-2 | shared linux |
-| linux-23 | linux | compiler-backtrace compile-profile stage0-seed-bootstrap embedded-stdlib-tlci | linux-3 | shared linux |
+| linux-22 | linux | compile-profile stage0-seed-bootstrap embedded-stdlib-tlci | linux-0 | shared linux |
+| linux-23 | linux | compiler-backtrace compile-profile stage0-seed-bootstrap embedded-stdlib-tlci | linux-1 | shared linux |
 | linux-24 | linux | compiler-build-identity embedded-stdlib-tlci | linux-24 | shared linux |
 | linux-25 | linux | compiler-backtrace compiler-build-identity embedded-stdlib-tlci | linux-25 | shared linux |
-| linux-26 | linux | compile-profile compiler-build-identity embedded-stdlib-tlci | linux-26 | shared linux |
-| linux-27 | linux | compiler-backtrace compile-profile compiler-build-identity embedded-stdlib-tlci | linux-27 | shared linux |
+| linux-26 | linux | compile-profile compiler-build-identity embedded-stdlib-tlci | linux-24 | shared linux |
+| linux-27 | linux | compiler-backtrace compile-profile compiler-build-identity embedded-stdlib-tlci | linux-25 | shared linux |
 | linux-28 | linux | stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci | linux-24 | shared linux |
 | linux-29 | linux | compiler-backtrace stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci | linux-25 | shared linux |
-| linux-30 | linux | compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci | linux-26 | shared linux |
-| linux-31 | linux | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci | linux-27 | shared linux |
+| linux-30 | linux | compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci | linux-24 | shared linux |
+| linux-31 | linux | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci | linux-25 | shared linux |
 | linux-32 | linux | compiler-arena-debug | linux-32 | shared linux |
 | linux-33 | linux | compiler-backtrace compiler-arena-debug | linux-33 | shared linux |
-| linux-34 | linux | compile-profile compiler-arena-debug | linux-34 | shared linux |
-| linux-35 | linux | compiler-backtrace compile-profile compiler-arena-debug | linux-35 | shared linux |
+| linux-34 | linux | compile-profile compiler-arena-debug | linux-32 | shared linux |
+| linux-35 | linux | compiler-backtrace compile-profile compiler-arena-debug | linux-33 | shared linux |
 | linux-36 | linux | stage0-seed-bootstrap compiler-arena-debug | linux-32 | shared linux |
 | linux-37 | linux | compiler-backtrace stage0-seed-bootstrap compiler-arena-debug | linux-33 | shared linux |
-| linux-38 | linux | compile-profile stage0-seed-bootstrap compiler-arena-debug | linux-34 | shared linux |
-| linux-39 | linux | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-arena-debug | linux-35 | shared linux |
+| linux-38 | linux | compile-profile stage0-seed-bootstrap compiler-arena-debug | linux-32 | shared linux |
+| linux-39 | linux | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-arena-debug | linux-33 | shared linux |
 | linux-40 | linux | compiler-build-identity compiler-arena-debug | linux-32 | shared linux |
 | linux-41 | linux | compiler-backtrace compiler-build-identity compiler-arena-debug | linux-33 | shared linux |
-| linux-42 | linux | compile-profile compiler-build-identity compiler-arena-debug | linux-34 | shared linux |
-| linux-43 | linux | compiler-backtrace compile-profile compiler-build-identity compiler-arena-debug | linux-35 | shared linux |
+| linux-42 | linux | compile-profile compiler-build-identity compiler-arena-debug | linux-32 | shared linux |
+| linux-43 | linux | compiler-backtrace compile-profile compiler-build-identity compiler-arena-debug | linux-33 | shared linux |
 | linux-44 | linux | stage0-seed-bootstrap compiler-build-identity compiler-arena-debug | linux-32 | shared linux |
 | linux-45 | linux | compiler-backtrace stage0-seed-bootstrap compiler-build-identity compiler-arena-debug | linux-33 | shared linux |
-| linux-46 | linux | compile-profile stage0-seed-bootstrap compiler-build-identity compiler-arena-debug | linux-34 | shared linux |
-| linux-47 | linux | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity compiler-arena-debug | linux-35 | shared linux |
+| linux-46 | linux | compile-profile stage0-seed-bootstrap compiler-build-identity compiler-arena-debug | linux-32 | shared linux |
+| linux-47 | linux | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity compiler-arena-debug | linux-33 | shared linux |
 | linux-48 | linux | embedded-stdlib-tlci compiler-arena-debug | linux-32 | shared linux |
 | linux-49 | linux | compiler-backtrace embedded-stdlib-tlci compiler-arena-debug | linux-33 | shared linux |
-| linux-50 | linux | compile-profile embedded-stdlib-tlci compiler-arena-debug | linux-34 | shared linux |
-| linux-51 | linux | compiler-backtrace compile-profile embedded-stdlib-tlci compiler-arena-debug | linux-35 | shared linux |
+| linux-50 | linux | compile-profile embedded-stdlib-tlci compiler-arena-debug | linux-32 | shared linux |
+| linux-51 | linux | compiler-backtrace compile-profile embedded-stdlib-tlci compiler-arena-debug | linux-33 | shared linux |
 | linux-52 | linux | stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug | linux-32 | shared linux |
 | linux-53 | linux | compiler-backtrace stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug | linux-33 | shared linux |
-| linux-54 | linux | compile-profile stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug | linux-34 | shared linux |
-| linux-55 | linux | compiler-backtrace compile-profile stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug | linux-35 | shared linux |
+| linux-54 | linux | compile-profile stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug | linux-32 | shared linux |
+| linux-55 | linux | compiler-backtrace compile-profile stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug | linux-33 | shared linux |
 | linux-56 | linux | compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-56 | shared linux |
 | linux-57 | linux | compiler-backtrace compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-57 | shared linux |
-| linux-58 | linux | compile-profile compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-58 | shared linux |
-| linux-59 | linux | compiler-backtrace compile-profile compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-59 | shared linux |
+| linux-58 | linux | compile-profile compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-56 | shared linux |
+| linux-59 | linux | compiler-backtrace compile-profile compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-57 | shared linux |
 | linux-60 | linux | stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-56 | shared linux |
 | linux-61 | linux | compiler-backtrace stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-57 | shared linux |
-| linux-62 | linux | compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-58 | shared linux |
-| linux-63 | linux | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-59 | shared linux |
+| linux-62 | linux | compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-56 | shared linux |
+| linux-63 | linux | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-57 | shared linux |
 | windows-0 | windows | none | windows-0 | shared windows |
 | windows-1 | windows | compiler-backtrace | windows-1 | shared windows |
-| windows-2 | windows | compile-profile | windows-2 | shared windows |
-| windows-3 | windows | compiler-backtrace compile-profile | windows-3 | shared windows |
+| windows-2 | windows | compile-profile | windows-0 | shared windows |
+| windows-3 | windows | compiler-backtrace compile-profile | windows-1 | shared windows |
 | windows-4 | windows | stage0-seed-bootstrap | windows-0 | shared windows |
 | windows-5 | windows | compiler-backtrace stage0-seed-bootstrap | windows-1 | shared windows |
-| windows-6 | windows | compile-profile stage0-seed-bootstrap | windows-2 | shared windows |
-| windows-7 | windows | compiler-backtrace compile-profile stage0-seed-bootstrap | windows-3 | shared windows |
+| windows-6 | windows | compile-profile stage0-seed-bootstrap | windows-0 | shared windows |
+| windows-7 | windows | compiler-backtrace compile-profile stage0-seed-bootstrap | windows-1 | shared windows |
 | windows-8 | windows | compiler-build-identity | windows-0 | shared windows |
 | windows-9 | windows | compiler-backtrace compiler-build-identity | windows-1 | shared windows |
-| windows-10 | windows | compile-profile compiler-build-identity | windows-2 | shared windows |
-| windows-11 | windows | compiler-backtrace compile-profile compiler-build-identity | windows-3 | shared windows |
+| windows-10 | windows | compile-profile compiler-build-identity | windows-0 | shared windows |
+| windows-11 | windows | compiler-backtrace compile-profile compiler-build-identity | windows-1 | shared windows |
 | windows-12 | windows | stage0-seed-bootstrap compiler-build-identity | windows-0 | shared windows |
 | windows-13 | windows | compiler-backtrace stage0-seed-bootstrap compiler-build-identity | windows-1 | shared windows |
-| windows-14 | windows | compile-profile stage0-seed-bootstrap compiler-build-identity | windows-2 | shared windows |
-| windows-15 | windows | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity | windows-3 | shared windows |
+| windows-14 | windows | compile-profile stage0-seed-bootstrap compiler-build-identity | windows-0 | shared windows |
+| windows-15 | windows | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity | windows-1 | shared windows |
 | windows-16 | windows | embedded-stdlib-tlci | windows-0 | shared windows |
 | windows-17 | windows | compiler-backtrace embedded-stdlib-tlci | windows-1 | shared windows |
-| windows-18 | windows | compile-profile embedded-stdlib-tlci | windows-2 | shared windows |
-| windows-19 | windows | compiler-backtrace compile-profile embedded-stdlib-tlci | windows-3 | shared windows |
+| windows-18 | windows | compile-profile embedded-stdlib-tlci | windows-0 | shared windows |
+| windows-19 | windows | compiler-backtrace compile-profile embedded-stdlib-tlci | windows-1 | shared windows |
 | windows-20 | windows | stage0-seed-bootstrap embedded-stdlib-tlci | windows-0 | shared windows |
 | windows-21 | windows | compiler-backtrace stage0-seed-bootstrap embedded-stdlib-tlci | windows-1 | shared windows |
-| windows-22 | windows | compile-profile stage0-seed-bootstrap embedded-stdlib-tlci | windows-2 | shared windows |
-| windows-23 | windows | compiler-backtrace compile-profile stage0-seed-bootstrap embedded-stdlib-tlci | windows-3 | shared windows |
+| windows-22 | windows | compile-profile stage0-seed-bootstrap embedded-stdlib-tlci | windows-0 | shared windows |
+| windows-23 | windows | compiler-backtrace compile-profile stage0-seed-bootstrap embedded-stdlib-tlci | windows-1 | shared windows |
 | windows-24 | windows | compiler-build-identity embedded-stdlib-tlci | windows-24 | shared windows |
 | windows-25 | windows | compiler-backtrace compiler-build-identity embedded-stdlib-tlci | windows-25 | shared windows |
-| windows-26 | windows | compile-profile compiler-build-identity embedded-stdlib-tlci | windows-26 | shared windows |
-| windows-27 | windows | compiler-backtrace compile-profile compiler-build-identity embedded-stdlib-tlci | windows-27 | shared windows |
+| windows-26 | windows | compile-profile compiler-build-identity embedded-stdlib-tlci | windows-24 | shared windows |
+| windows-27 | windows | compiler-backtrace compile-profile compiler-build-identity embedded-stdlib-tlci | windows-25 | shared windows |
 | windows-28 | windows | stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci | windows-24 | shared windows |
 | windows-29 | windows | compiler-backtrace stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci | windows-25 | shared windows |
-| windows-30 | windows | compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci | windows-26 | shared windows |
-| windows-31 | windows | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci | windows-27 | shared windows |
+| windows-30 | windows | compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci | windows-24 | shared windows |
+| windows-31 | windows | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci | windows-25 | shared windows |
 | windows-32 | windows | compiler-arena-debug | windows-32 | shared windows |
 | windows-33 | windows | compiler-backtrace compiler-arena-debug | windows-33 | shared windows |
-| windows-34 | windows | compile-profile compiler-arena-debug | windows-34 | shared windows |
-| windows-35 | windows | compiler-backtrace compile-profile compiler-arena-debug | windows-35 | shared windows |
+| windows-34 | windows | compile-profile compiler-arena-debug | windows-32 | shared windows |
+| windows-35 | windows | compiler-backtrace compile-profile compiler-arena-debug | windows-33 | shared windows |
 | windows-36 | windows | stage0-seed-bootstrap compiler-arena-debug | windows-32 | shared windows |
 | windows-37 | windows | compiler-backtrace stage0-seed-bootstrap compiler-arena-debug | windows-33 | shared windows |
-| windows-38 | windows | compile-profile stage0-seed-bootstrap compiler-arena-debug | windows-34 | shared windows |
-| windows-39 | windows | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-arena-debug | windows-35 | shared windows |
+| windows-38 | windows | compile-profile stage0-seed-bootstrap compiler-arena-debug | windows-32 | shared windows |
+| windows-39 | windows | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-arena-debug | windows-33 | shared windows |
 | windows-40 | windows | compiler-build-identity compiler-arena-debug | windows-32 | shared windows |
 | windows-41 | windows | compiler-backtrace compiler-build-identity compiler-arena-debug | windows-33 | shared windows |
-| windows-42 | windows | compile-profile compiler-build-identity compiler-arena-debug | windows-34 | shared windows |
-| windows-43 | windows | compiler-backtrace compile-profile compiler-build-identity compiler-arena-debug | windows-35 | shared windows |
+| windows-42 | windows | compile-profile compiler-build-identity compiler-arena-debug | windows-32 | shared windows |
+| windows-43 | windows | compiler-backtrace compile-profile compiler-build-identity compiler-arena-debug | windows-33 | shared windows |
 | windows-44 | windows | stage0-seed-bootstrap compiler-build-identity compiler-arena-debug | windows-32 | shared windows |
 | windows-45 | windows | compiler-backtrace stage0-seed-bootstrap compiler-build-identity compiler-arena-debug | windows-33 | shared windows |
-| windows-46 | windows | compile-profile stage0-seed-bootstrap compiler-build-identity compiler-arena-debug | windows-34 | shared windows |
-| windows-47 | windows | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity compiler-arena-debug | windows-35 | shared windows |
+| windows-46 | windows | compile-profile stage0-seed-bootstrap compiler-build-identity compiler-arena-debug | windows-32 | shared windows |
+| windows-47 | windows | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity compiler-arena-debug | windows-33 | shared windows |
 | windows-48 | windows | embedded-stdlib-tlci compiler-arena-debug | windows-32 | shared windows |
 | windows-49 | windows | compiler-backtrace embedded-stdlib-tlci compiler-arena-debug | windows-33 | shared windows |
-| windows-50 | windows | compile-profile embedded-stdlib-tlci compiler-arena-debug | windows-34 | shared windows |
-| windows-51 | windows | compiler-backtrace compile-profile embedded-stdlib-tlci compiler-arena-debug | windows-35 | shared windows |
+| windows-50 | windows | compile-profile embedded-stdlib-tlci compiler-arena-debug | windows-32 | shared windows |
+| windows-51 | windows | compiler-backtrace compile-profile embedded-stdlib-tlci compiler-arena-debug | windows-33 | shared windows |
 | windows-52 | windows | stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug | windows-32 | shared windows |
 | windows-53 | windows | compiler-backtrace stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug | windows-33 | shared windows |
-| windows-54 | windows | compile-profile stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug | windows-34 | shared windows |
-| windows-55 | windows | compiler-backtrace compile-profile stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug | windows-35 | shared windows |
+| windows-54 | windows | compile-profile stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug | windows-32 | shared windows |
+| windows-55 | windows | compiler-backtrace compile-profile stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug | windows-33 | shared windows |
 | windows-56 | windows | compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | windows-56 | shared windows |
 | windows-57 | windows | compiler-backtrace compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | windows-57 | shared windows |
-| windows-58 | windows | compile-profile compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | windows-58 | shared windows |
-| windows-59 | windows | compiler-backtrace compile-profile compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | windows-59 | shared windows |
+| windows-58 | windows | compile-profile compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | windows-56 | shared windows |
+| windows-59 | windows | compiler-backtrace compile-profile compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | windows-57 | shared windows |
 | windows-60 | windows | stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | windows-56 | shared windows |
 | windows-61 | windows | compiler-backtrace stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | windows-57 | shared windows |
-| windows-62 | windows | compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | windows-58 | shared windows |
-| windows-63 | windows | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | windows-59 | shared windows |
+| windows-62 | windows | compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | windows-56 | shared windows |
+| windows-63 | windows | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | windows-57 | shared windows |
 
 | Proof group | Graph profiles or shared sections |
 |---|---|
 | G1 | shared linux, shared windows |
 | G2 | shared windows |
 | G3 | shared linux |
-| G4 | linux-1, linux-25, linux-27, linux-3, linux-33, linux-35, linux-57, linux-59 |
-| G5 | linux-1, linux-25, linux-27, linux-3, linux-33, linux-35, linux-57, linux-59, windows-1, windows-25, windows-27, windows-3, windows-33, windows-35, windows-57, windows-59 |
-| G6 | linux-0, linux-1, linux-2, linux-24, linux-25, linux-26, linux-27, linux-3, linux-32, linux-33, linux-34, linux-35, linux-56, linux-57, linux-58, linux-59, windows-0, windows-1, windows-2, windows-24, windows-25, windows-26, windows-27, windows-3, windows-32, windows-33, windows-34, windows-35, windows-56, windows-57, windows-58, windows-59 |
-| G7 | windows-1, windows-25, windows-27, windows-3, windows-33, windows-35, windows-57, windows-59 |
-| G8 | linux-2, linux-26, linux-27, linux-3, linux-34, linux-35, linux-58, linux-59, windows-2, windows-26, windows-27, windows-3, windows-34, windows-35, windows-58, windows-59 |
-| G9 | linux-32, linux-33, linux-34, linux-35, linux-56, linux-57, linux-58, linux-59, windows-32, windows-33, windows-34, windows-35, windows-56, windows-57, windows-58, windows-59 |
+| G4 | linux-1, linux-25, linux-33, linux-57 |
+| G5 | linux-1, linux-25, linux-33, linux-57, windows-1, windows-25, windows-33, windows-57 |
+| G6 | linux-0, linux-1, linux-24, linux-25, linux-32, linux-33, linux-56, linux-57, windows-0, windows-1, windows-24, windows-25, windows-32, windows-33, windows-56, windows-57 |
+| G7 | windows-1, windows-25, windows-33, windows-57 |
+| G8 | linux-32, linux-33, linux-56, linux-57, windows-32, windows-33, windows-56, windows-57 |
 
 - `enum:stdlib.concurrency_registry/ConcurrencyShareResult` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7470.
 
@@ -2796,14 +2795,6 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `function:stdlib.profile/alloc-total` (safe-wrapper, submitted). Applicability: G1.
 
-- `function:stdlib.profile/compile-wide-peak-current` (safe-wrapper, submitted). Applicability: G8.
-
-- `function:stdlib.profile/compile-wide-peak-finish!` (safe-wrapper, submitted). Applicability: G8.
-
-- `function:stdlib.profile/compile-wide-peak-note!` (safe-wrapper, submitted). Applicability: G8.
-
-- `function:stdlib.profile/compile-wide-peak-start!` (safe-wrapper, submitted). Applicability: G8.
-
 - `function:stdlib.profile/linux-now-ms` (safe-wrapper, blocked). Applicability: G3. Issue: JoNil-Botta/typelisp#7464.
 
 - `function:stdlib.profile/linux-now-ticks` (safe-wrapper, blocked). Applicability: G3. Issue: JoNil-Botta/typelisp#7464.
@@ -2890,13 +2881,13 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `function:stdlib.runtime/abort-write-word` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7464.
 
-- `function:stdlib.runtime/arena-debug-destroy-abort` (safe-wrapper, blocked). Applicability: G9. Issue: JoNil-Botta/typelisp#7464.
+- `function:stdlib.runtime/arena-debug-destroy-abort` (safe-wrapper, blocked). Applicability: G8. Issue: JoNil-Botta/typelisp#7464.
 
-- `function:stdlib.runtime/arena-debug-pool-install-abort` (safe-wrapper, blocked). Applicability: G9. Issue: JoNil-Botta/typelisp#7464.
+- `function:stdlib.runtime/arena-debug-pool-install-abort` (safe-wrapper, blocked). Applicability: G8. Issue: JoNil-Botta/typelisp#7464.
 
-- `function:stdlib.runtime/arena-debug-protect-abort` (safe-wrapper, blocked). Applicability: G9. Issue: JoNil-Botta/typelisp#7464.
+- `function:stdlib.runtime/arena-debug-protect-abort` (safe-wrapper, blocked). Applicability: G8. Issue: JoNil-Botta/typelisp#7464.
 
-- `function:stdlib.runtime/arena-debug-reset-abort` (safe-wrapper, blocked). Applicability: G9. Issue: JoNil-Botta/typelisp#7464.
+- `function:stdlib.runtime/arena-debug-reset-abort` (safe-wrapper, blocked). Applicability: G8. Issue: JoNil-Botta/typelisp#7464.
 
 - `function:stdlib.runtime/atomic-i32-add-ptr!` (unsafe-public-api, submitted). Applicability: G1.
 
@@ -4353,12 +4344,6 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 - `value:stdlib.format_writer_core/format-writer-registry-keys` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
 
 - `value:stdlib.format_writer_core/format-writer-registry-states` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
-
-- `value:stdlib.profile/compile-wide-peak-active` (safe-wrapper, submitted). Applicability: G8.
-
-- `value:stdlib.profile/compile-wide-peak-best` (safe-wrapper, submitted). Applicability: G8.
-
-- `value:stdlib.profile/compile-wide-peak-start-live` (safe-wrapper, submitted). Applicability: G8.
 
 - `value:stdlib.runtime/runtime-str-view-arena` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7464.
 

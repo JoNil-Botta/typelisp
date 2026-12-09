@@ -29578,6 +29578,26 @@
             (tc_core.tc-context-type-get scope.ctx inner-ty)))]
       [_ (Err "lower: deref result type is not fast-pathable")])))
 
+(define (lower-borrow-reborrow-type-fast
+  [ctx : tc_core.TcContext]
+  [pools : ast.AstNodePoolContext]
+  [mutable : bool]
+  [lt : i64]
+  [inner : i64]) : ast.AstType
+  (let
+    [inner-ty : ast.AstType (tc_core.tc-context-type-get ctx inner)]
+    (if (match (& inner-ty)
+      [(ast.AstType.String) false]
+      [_ (not (tc_core.tc-type-contains-region-tag-ref? (& inner-ty)))])
+      (if mutable
+        (ast.AstType.MutRef lt inner)
+        (ast.AstType.Ref lt inner))
+      (let
+        [referent-ty : ast.AstType (tc_core.tc-borrow-referent-type inner-ty)]
+        (if mutable
+          (ast.ast-ty-mut-ref-with-pools pools lt (& referent-ty))
+          (ast.ast-ty-ref-with-pools pools lt (& referent-ty)))))))
+
 ;; Compile-time: memoize lower-expr-result-type-fast by AST node id.
 ;; lower-expr-origin computes each expr's result type (walking the result-
 ;; determining spine) BEFORE lowering, and lowering the children re-walks their
@@ -29852,90 +29872,130 @@
     [(Borrow mutable borrow-lt place-box)
       (let
         [place-expr : ast.AstExpr (lower-context-expr-get scope.ctx place-box)]
-        [place-ty : ast.AstType
-          (try
-            (lower-expr-result-type-fast
-              scope
-              type-cache
-              function-state
-              (& place-expr)))]
-        [pools : ast.AstNodePoolContext (tc_core.tc-context-pools scope.ctx)]
-        (match (lower-resolve-strip-region-borrowed scope.ctx (& place-ty))
-          [(Ref lt _)
-            (if mutable
-              (Err "lower: mutable borrow of immutable ref")
-              (if (>= borrow-lt 0)
-                (Err "lower: explicit borrow lifetime is not fast-pathable")
-                (Ok place-ty)))]
-          [(MutRef lt inner)
-            (if (>= borrow-lt 0)
-              (Err "lower: explicit borrow lifetime is not fast-pathable")
-              (if mutable
-                (Ok place-ty)
-                (Ok
-                  (ast.ast-ty-ref-with-pools
-                    pools
-                    lt
-                    (& (tc_core.tc-context-type-get scope.ctx inner))))))]
-          [_
-            (let
-              [resolved-lt : i64
+        [unwrapped-place : ast.AstExpr (ast.ast-expr-unspan (& place-expr))]
+        (if (not (lower-borrowable-place-expr? (& unwrapped-place)))
+          (Err "lower: non-place borrow is not fast-pathable")
+          (let
+            [place-ty : ast.AstType
+              (try
+                (lower-expr-result-type-fast
+                  scope
+                  type-cache
+                  function-state
+                  (& place-expr)))]
+            [resolved-place-ty : ast.AstType
+              (lower-resolve-strip-region-borrowed scope.ctx (& place-ty))]
+            [pools : ast.AstNodePoolContext
+              (tc_core.tc-context-pools scope.ctx)]
+            (match (& resolved-place-ty)
+              [(Ref lt inner)
+                (if mutable
+                  (Err "lower: mutable borrow of immutable ref")
+                  (if (>= borrow-lt 0)
+                    (Err "lower: explicit borrow lifetime is not fast-pathable")
+                    (match (& unwrapped-place)
+                      [(or (Var _) (StructGet _ _) (TupleRef _ _))
+                        (Ok
+                          (lower-borrow-reborrow-type-fast
+                            scope.ctx
+                            pools
+                            false
+                            lt
+                            inner))]
+                      [_ (Err "lower: projected reborrow is not fast-pathable")])))]
+              [(MutRef lt inner)
                 (if (>= borrow-lt 0)
-                  borrow-lt
-                  (match (ast.ast-expr-unspan (& place-expr))
+                  (Err "lower: explicit borrow lifetime is not fast-pathable")
+                  (match (& unwrapped-place)
                     [(Var name)
                       (if (tc_core.tc-dotted-local-field-name-id?
                         scope.ctx
                         scope.type-env
                         name)
-                        -1
-                        (match (tc_core.tc-lookup-id scope.type-env name)
-                          [(Ok raw-ty)
-                            (match (tc_core.tc-type-outer-region (& raw-ty))
-                              [(Some region)
-                                (if (and
-                                  (tc_core.tc-selected-arena-region?
-                                    scope.type-env
-                                    region)
-                                  (match (lower-resolve-strip-region-borrowed
-                                    scope.ctx
-                                    (& place-ty))
-                                    [(ast.AstType.Box _) true]
-                                    [_ false]))
-                                  name
-                                  region)]
-                              [(No) name])]
-                          [(Err _) -1]))]
-                    [_ -1]))]
-              (if (< resolved-lt 0)
-                (Err "lower: borrow lifetime is not fast-pathable")
-                (match (lower-resolve-strip-region-borrowed
-                  scope.ctx
-                  (& place-ty))
-                  [(ast.AstType.String)
-                    (if mutable
-                      (Ok
-                        (ast.ast-ty-mut-ref-with-pools
-                          pools
-                          resolved-lt
-                          (& place-ty)))
-                      (Ok
-                        (ast.ast-ty-ref-with-pools
-                          pools
-                          resolved-lt
-                          (& (ast.AstType.Str)))))]
-                  [_
-                    (if mutable
-                      (Ok
-                        (ast.ast-ty-mut-ref-with-pools
-                          pools
-                          resolved-lt
-                          (& place-ty)))
-                      (Ok
-                        (ast.ast-ty-ref-with-pools
-                          pools
-                          resolved-lt
-                          (& place-ty))))])))]))]
+                        (Err
+                          "lower: dotted field reborrow is not fast-pathable")
+                        (Ok
+                          (lower-borrow-reborrow-type-fast
+                            scope.ctx
+                            pools
+                            mutable
+                            lt
+                            inner)))]
+                    [_ (Err "lower: projected reborrow is not fast-pathable")]))]
+              [_
+                (let
+                  [box? : bool
+                    (match (& resolved-place-ty)
+                      [(ast.AstType.Box _) true]
+                      [_ false])]
+                  [resolved-lt : i64
+                    (if (>= borrow-lt 0)
+                      borrow-lt
+                      (match (& unwrapped-place)
+                        [(Var name)
+                          (if (tc_core.tc-dotted-local-field-name-id?
+                            scope.ctx
+                            scope.type-env
+                            name)
+                            -1
+                            (match (tc_core.tc-lookup-id scope.type-env name)
+                              [(Ok raw-ty)
+                                (match (tc_core.tc-type-outer-region (& raw-ty))
+                                  [(Some region)
+                                    (if (and
+                                      (tc_core.tc-selected-arena-region?
+                                        scope.type-env
+                                        region)
+                                      box?)
+                                      name
+                                      region)]
+                                  [(No) name])]
+                              [(Err _) -1]))]
+                        [_ -1]))]
+                  (if (< resolved-lt 0)
+                    (Err "lower: borrow lifetime is not fast-pathable")
+                    (match (& resolved-place-ty)
+                      [(ast.AstType.String)
+                        (if mutable
+                          (Ok
+                            (ast.ast-ty-mut-ref-with-pools
+                              pools
+                              resolved-lt
+                              (& (ast.AstType.Str))))
+                          (Ok
+                            (ast.ast-ty-ref-with-pools
+                              pools
+                              resolved-lt
+                              (& (ast.AstType.Str)))))]
+                      [_
+                        (if (tc_core.tc-type-contains-region-tag-ref?
+                          (& resolved-place-ty))
+                          (let
+                            [referent-ty : ast.AstType
+                              (tc_core.tc-type-without-regions-ref
+                                (& resolved-place-ty))]
+                            (if mutable
+                              (Ok
+                                (ast.ast-ty-mut-ref-with-pools
+                                  pools
+                                  resolved-lt
+                                  (& referent-ty)))
+                              (Ok
+                                (ast.ast-ty-ref-with-pools
+                                  pools
+                                  resolved-lt
+                                  (& referent-ty)))))
+                          (if mutable
+                            (Ok
+                              (ast.ast-ty-mut-ref-with-pools
+                                pools
+                                resolved-lt
+                                (& resolved-place-ty)))
+                            (Ok
+                              (ast.ast-ty-ref-with-pools
+                                pools
+                                resolved-lt
+                                (& resolved-place-ty)))))])))]))))]
     [(Return _) (Ok (Never))]
     [_ (Err "lower: expression result type is not fast-pathable")]))
 

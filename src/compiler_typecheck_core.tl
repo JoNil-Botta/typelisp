@@ -59895,6 +59895,10 @@
                 expr-id
                 contextual?)]
             [index (tc-checked-expr-type-fact-slot (& facts) key)]
+            [poison? : bool
+              (match result
+                [(Var id) (= id tc-poison-type-name-id)]
+                [_ false])]
             (if (= (array-ref facts index).key 0)
               (begin
                 (in-arena
@@ -59904,22 +59908,35 @@
                     (TcCheckedExprTypeFact
                       key
                       (ast.ty-node-persist result)
-                      (if (tc-checked-expr-type-fact-has-region? result true)
-                        0
-                        (tc-checked-expr-type-fact-lifetime-free)))))
+                      (if poison?
+                        (tc-checked-expr-type-fact-conflicted)
+                        (if (tc-checked-expr-type-fact-has-region? result true)
+                          0
+                          (tc-checked-expr-type-fact-lifetime-free))))))
                 (let
                   [count (+ (deref data).expr-type-fact-count 1)]
                   (set! (deref data).expr-type-fact-count count)
                   (when
                     (> (* count 4) (* (array-length facts) 3))
                     (tc-checked-expr-type-facts-grow! data))))
-              (unless
-                (tc-type-eq-ref (& (array-ref facts index).result) result)
-                (set!
-                  (array-ref facts index).flags
-                  (bit-or
+              (when
+                (=
+                  (bit-and
                     (array-ref facts index).flags
-                    (tc-checked-expr-type-fact-conflicted)))))))))))
+                    (tc-checked-expr-type-fact-conflicted))
+                  0)
+                (unless
+                  (and
+                    (not poison?)
+                    (ast.ast-type-eq-with-pools?
+                      (tc-context-pools ctx)
+                      (& (array-ref facts index).result)
+                      result))
+                  (set!
+                    (array-ref facts index).flags
+                    (bit-or
+                      (array-ref facts index).flags
+                      (tc-checked-expr-type-fact-conflicted))))))))))))
 
 ;; The type typecheck inferred for source operand `expr-id` of the declaration
 ;; being lowered under `expected`, or Miss. `lifetime-free?` asks for a type

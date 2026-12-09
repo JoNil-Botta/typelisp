@@ -56009,8 +56009,8 @@
     ctx
     (tc-bind-signature-lifetime-markers
       env
-      (tc-signature-lifetime-marker-type ctx (& params)))
-    (& params)
+      (tc-signature-lifetime-marker-type ctx params))
+    params
     0
     0
     -1))
@@ -56024,7 +56024,7 @@
   ;; shadowed by a parameter.
   (let
     [sig-marker : ast.AstMaybeType
-      (tc-signature-lifetime-marker-type ctx (& params))]
+      (tc-signature-lifetime-marker-type ctx params)]
     [has-sig? : bool
       (match (& sig-marker)
         [(ast.AstMaybeType.Some _) true]
@@ -56038,7 +56038,7 @@
       (if (and (= shadow-mode 1) has-sig?)
         marked-env.head
         -2)]
-    (tc-bind-params-at ctx marked-env (& params) 0 shadow-mode sig-head)))
+    (tc-bind-params-at ctx marked-env params 0 shadow-mode sig-head)))
 
 (define (tc-bind-params
   [ctx : TcContext]
@@ -56051,7 +56051,7 @@
   (let
     [scoped? : bool (tc-type-env-scoped-runtime-active? env)]
     [sig-marker : ast.AstMaybeType
-      (tc-signature-lifetime-marker-type ctx (& params))]
+      (tc-signature-lifetime-marker-type ctx params)]
     [has-sig? : bool
       (match (& sig-marker)
         [(ast.AstMaybeType.Some _) true]
@@ -56067,7 +56067,7 @@
       (if (and (= shadow-mode 1) has-sig?)
         marked-env.head
         -2)]
-    (tc-bind-params-at ctx marked-env (& params) 0 shadow-mode sig-head)))
+    (tc-bind-params-at ctx marked-env params 0 shadow-mode sig-head)))
 
 (define (tc-bind-params-at
   [ctx : TcContext]

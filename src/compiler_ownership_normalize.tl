@@ -4420,9 +4420,9 @@
           ;; move the struct out whole, so moving a part out of a whole-only
           ;; struct inside a temporary skips its cleanup hook (#10717).
           (let
-            [root : i64 (normalize-place-root (& state) outer)]
+            [root : i64 (normalize-place-root state outer)]
             (when
-              (= (normalize-binder-owner (& state) root) 7)
+              (= (normalize-binder-owner state root) 7)
               (try (normalize-whole-check! state block root outer -1 source))))))
       (set!
         outer
@@ -7454,13 +7454,13 @@
   (when
     (and normalize-body-has-cleanup? (>= place 0))
     (let
-      [root : i64 (normalize-place-root (& state) place)]
+      [root : i64 (normalize-place-root state place)]
       (when
         (and
           (>= root 0)
-          (= (normalize-binder-owner (& state) root) 7)
+          (= (normalize-binder-owner state root) 7)
           (normalize-cleanup-type?
-            (& state)
+            state
             (array-ref state.body.places root).type.index))
         (return (normalize-exit-owning-parts! state block root root -1 source)))))
   (Ok unit))

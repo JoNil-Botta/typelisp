@@ -49,7 +49,8 @@
   (OkLayout WindowsLayout)
   (ErrLayout String))
 
-;: A pinned host file, the root it must stay under and its observation.
+;: A pinned host file, the root it must stay under ("" for an explicitly
+;: named tool, which may link anywhere) and its observation.
 (defstruct Pin
   (host String)
   (root String)
@@ -155,17 +156,19 @@
 
 ;; "" when the pinned identity `device`/`file` of `path` is a non-link entry
 ;; under `root`: `path` itself, or the target of a link inside the root (xwin
-;; trees link case variants). A bounded no-follow walk; a link that escapes,
-;; or one not confirmed within the entry cap, is an error.
+;; trees link case variants), or `root` is "". A bounded no-follow walk; a
+;; link that escapes, or one not confirmed within the entry cap, is an error.
 (define (containment-error
   [root : (& str)]
   [path : (& str)]
   [device : u64]
   [file : u64]) : String
   (when
-    (match (fs.try-file-kind-no-follow path)
-      [(OkFsFileKind kind) (fs.file-kind-regular? kind)]
-      [(ErrFsFileKind _) false])
+    (or
+      (= (string.string-length root) 0)
+      (match (fs.try-file-kind-no-follow path)
+        [(OkFsFileKind kind) (fs.file-kind-regular? kind)]
+        [(ErrFsFileKind _) false]))
     (return ""))
   (let
     [dirs : svec.Vec (svec.new)]
@@ -393,7 +396,7 @@
                 (leaf-of path)))
             (set!
               (array-ref pins file-count)
-              (Pin (string.copy path) (parent-of path) (probe.image-failure "")))
+              (Pin (string.copy path) "" (probe.image-failure "")))
             (set! file-count (+ file-count 1))))))
     (let
       [observations : (__tl_dyn-array t.WindowsFileObservation)

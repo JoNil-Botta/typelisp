@@ -109,6 +109,10 @@ run toolchain import-windows --vc-lib "{{vc}}" --ucrt-lib "{{dir}}/x/sdk/lib/ucr
 exit 0
 stderr empty
 stdout contains file msvcrt vc-lib "msvcrt.lib" size 27 sha256
+sh mkdir "{{dir}}/elsewhere" "{{dir}}/bin" && cp "{{root}}/tests/toolchain/windows/xwin-tools/lld-link" "{{dir}}/elsewhere/lld-link-18" && ln -s ../elsewhere/lld-link-18 "{{dir}}/bin/lld-link"
+run toolchain import-windows --vc-lib "{{vc}}" --ucrt-lib "{{dir}}/x/sdk/lib/ucrt/x86_64" --um-lib "{{dir}}/x/sdk/lib/um/x86_64" --linker "{{dir}}/bin/lld-link" --archiver "{{root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md,mt
+exit 0
+stderr empty
 sh rm "{{vc}}/msvcrt.lib" "{{vc}}/MSVCRT.lib" && cp "{{vc}}/real-msvcrt.lib" "{{dir}}/outside.lib" && ln -s "{{dir}}/outside.lib" "{{vc}}/msvcrt.lib"
 run toolchain import-windows --vc-lib "{{vc}}" --ucrt-lib "{{dir}}/x/sdk/lib/ucrt/x86_64" --um-lib "{{dir}}/x/sdk/lib/um/x86_64" --linker "{{root}}/tests/toolchain/windows/xwin-tools/lld-link" --archiver "{{root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md,mt
 exit nonzero

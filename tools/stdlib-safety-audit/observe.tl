@@ -27,6 +27,11 @@
 (define owner-kind : i64
   0)
 
+;; Unresolved call sites are numbered in check order within their owner, so
+;; a site's identity does not depend on the lines of a macro's source file.
+(define owner-unresolved : i64
+  0)
+
 (define (kind-name) : String
   (cond
     [(= owner-kind 0) "function"]
@@ -133,14 +138,8 @@
               (and bare-helper? (tc.tc-declared-name-unresolved? ctx env raw))))
           (io.print "operation\t{}\tsurface:{}\n" (owner) (field (& info.name)))
           (return unit))))
-    (match (tc.tc-expr-id-maybe-span (tc.tc-context-expr-bases ctx) head)
-      [(Some span)
-        (io.print
-          "unresolved-call\t{}\tunknown@{}:{}\n"
-          (owner)
-          span.start-line
-          span.start-col)]
-      [(No) (io.print "unresolved-call\t{}\tunknown@declaration\n" (owner))])))
+    (+= owner-unresolved 1)
+    (io.print "unresolved-call\t{}\tunknown#{}\n" (owner) owner-unresolved)))
 
 (define (declaration
   [ctx : tc.TcContext]
@@ -150,6 +149,7 @@
   [decl : ast.AstDecl]) : unit
   (set! owner-name -1)
   (set! owner-module (tc.tc-context-module-id ctx))
+  (set! owner-unresolved 0)
   (let
     [kind : i64
       (match (ast.ast-decl-unwrapped (& decl))

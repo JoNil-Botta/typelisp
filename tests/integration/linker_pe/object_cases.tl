@@ -46,6 +46,12 @@
 
 (include-bin imports-lib "fixtures/coff_library_amd64/kernel32-imports.lib.in")
 
+;; A GNU dlltool-topology library and its primary; see
+;; fixtures/gnu_dlltool_amd64/README.md.
+(include-bin gnu-start "fixtures/gnu_dlltool_amd64/gnu-start.bin")
+
+(include-bin gnu-lib "fixtures/gnu_dlltool_amd64/libexample.a.in")
+
 (define (owned [data : (& d (__tl_dyn-array u8))]) : (__tl_dyn-array u8)
   (let
     [out (__tl_make-array u8 (array-length data))]
@@ -480,6 +486,67 @@
       (string.copy (& failure))))
   (remove-lazy-inputs! dir))
 
+;; GNU dlltool per-symbol members (#11108) load lazily into the same import
+;; rows short imports produce: code by name, data by name and code by
+;; ordinal, all for the DLL the library's tail names. Head and tail never load.
+(define (gnu-library-tests [dir : (& str)]) : unit
+  (let
+    [object (cat.str-cat (string.copy dir) "/gnu-primary.obj")]
+    [library (cat.str-cat (string.copy dir) "/libexample.a")]
+    [bytes (buf.from-array (owned (& gnu-start)))]
+    [lib-bytes (buf.from-array (owned (& gnu-lib)))]
+    (io.write-file (& object) (buf.as-bytes (& bytes)))
+    (io.write-file (& library) (buf.as-bytes (& lib-bytes)))
+    (let
+      [libraries
+        (process.args-cons (string.copy (& library)) (process.args-empty))]
+      [g (graph.new)]
+      [s (imp.new)]
+      [inspect (resolve.inspection false)]
+      [out : String ""]
+      (check
+        (linker.resolve-graph!
+          (& object)
+          (& libraries)
+          (&mut s)
+          (&mut inspect)
+          (&mut g))
+        "GNU import resolve")
+      (for [i (iterator.range 0 s.rows.len)]
+        (let
+          [row (& (array-ref s.rows.slots i))]
+          (set!
+            out
+            (cat.str-cat
+              out
+              (string.copy (& (array-ref s.dlls.slots row.dll)))
+              " "
+              (string.copy (& row.name))
+              " "
+              (string.int->string row.ordinal)
+              " "
+              (string.int->string row.kind)
+              "\n"))))
+      (test.assert-string-eq
+        (& out)
+        "example.dll  7 0\nexample.dll Data 0 1\nexample.dll Func 0 0\n"
+        "GNU import rows")
+      (let
+        [explained (linker.link (& object) (& libraries) 0 true)]
+        (match explained.result
+          [(Linked _)
+            (test.assert-true
+              (string.contains
+                (& explained.explanation)
+                "archive members: considered 3, loaded 3, skipped 0\n")
+              (string.copy (& explained.explanation)))]
+          [(NeedsHost why) (test.assert-true false why)]
+          [(Failed failure)
+            (test.assert-true false (string.copy (& failure.message)))])))
+    (fs.remove-file-status (& object))
+    (fs.remove-file-status (& library))
+    unit))
+
 (define (main) : i64
   (match (fs.try-create-temp-dir-in "target" "linker-pe-objects")
     [(ErrIoString _) 2]
@@ -489,6 +556,7 @@
       (root-tests (& dir))
       (gc-disabled-tests (& dir))
       (lazy-library-tests (& dir))
+      (gnu-library-tests (& dir))
       (fs.remove-file-status
         (& (cat.str-cat (string.copy (& dir)) "/primary.obj")))
       (fs.remove-file-status (& (cat.str-cat (string.copy (& dir)) "/tls.lib")))

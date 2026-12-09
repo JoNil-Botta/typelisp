@@ -146,3 +146,28 @@ Two compiler bugs shape what is generated:
   across an `if`/`match` join is rejected with E0205 ("does not live long
   enough"), although the same code outside a loop is accepted. A looped
   region therefore builds its views without a join.
+
+## Family 5: concurrency
+
+Seeds `5000000..5999999` come from `conc.tl` (#7862): non-escaping and
+escaping lambdas with by-value captures of nested places, `&`/`&mut` captures
+of `n0` or `n0.pt`, moved `String` captures called before the owner is
+reinitialized, typed `(thread.handle i64)` spawn/join of 1-3 tasks,
+`thread.spawn-i64-vec` tasks that allocate in an atomic arena, and bounded
+`(sync.channel i64)`/`(sync.channel String)` rings with one sender, each
+block under a plain, `if`, `match` or bounded `while` wrapper. Valid programs
+are confluent by construction: task results arrive only through joins in a
+fixed order, channel receives follow the one sender's FIFO order, and results
+that share a channel are reduced with `+`; so any difference between the
+opt-level runs is a `wrong-result`. Invalid classes: `capture-moved`,
+`double-join`, `use-after-send` (E0208), `escape-ref-capture`,
+`spawn-reference` (E0205), `cleanup-owner-capture` (E0211) and the spawn
+crossings `spawn-default-string`, `spawn-box`, `spawn-ordinary-arena`,
+`spawn-closure`, `spawn-cleanup-owner` (E0217).
+
+Not generated: channels or closures captured by a safe spawn (E0217 by
+design; cross-thread channels need the unsafe raw-snapshot transport), a
+second call of a closure with a non-Copy capture (the call consumes it), and
+cleanup owners captured by a valid closure (E0211). The E0217 spawn-capture
+classes report `reject-wrong-span`: the diagnostic points at the enclosing
+statement of the function body rather than the spawn.

@@ -19,6 +19,7 @@
 (import arena)
 (import stdlib.byte_buf)
 (import cleanup)
+(import conc)
 (import gen)
 (import place_cf)
 (import borrow)
@@ -1437,7 +1438,7 @@
 ;; Families with a generator. Seeds of any other family are refused, so a
 ;; seed never silently names a different program once its family lands.
 (define (family-known? [family : i64]) : bool
-  (and (>= family 0) (<= family 4)))
+  (and (>= family 0) (<= family 5)))
 
 ;; Every seed in [first, first + count) lies in one known family.
 (define (seeds-known? [first : i64] [count : i64]) : bool
@@ -1456,6 +1457,7 @@
       [(= family 2) (borrow.generate seed)]
       [(= family 3) (cleanup.generate seed)]
       [(= family 4) (arena.generate seed)]
+      [(= family 5) (conc.generate seed)]
       [else (core-case seed)])))
 
 ;; ---------------------------------------------------------------------------

@@ -303,6 +303,7 @@
         (Container (WorkLimit))
         (+ start check.work-left)
         (cast 1 : u64))
+      (set! check.work-left 0)
       (return start))
     (-= check.work-left span)
     (when (< stop end) (return stop))

@@ -447,14 +447,16 @@ if [ "$HOST_OS" = linux ]; then
     export TOOL_LOG
     for tool in ar ld cc; do
         real=$(PATH=$ORIGINAL_PATH command -v "$tool") || fail "missing $tool for wrapper coverage"
+        # The log path is fixed in the wrapper: an external link runs with
+        # exactly its configured environment, so TOOL_LOG is not inherited.
         {
             echo '#!/usr/bin/env sh'
-            printf 'printf "%%s\\n" %s >> "$TOOL_LOG"\n' "$tool"
+            printf 'printf "%%s\\n" %s >> "%s"\n' "$tool" "$TOOL_LOG"
             printf 'exec %s "$@"\n' "$real"
         } > "$WRAP/$tool"
         chmod +x "$WRAP/$tool"
     done
-    cat > "$WRAP/as" <<'EOF'
+    cat > "$WRAP/as" <<EOF
 #!/usr/bin/env sh
 printf '%s\n' as >> "$TOOL_LOG"
 exit 97

@@ -16,9 +16,12 @@
 (define max-image : i64
   build_id.max-image)
 
-;; PT_GNU_EH_FRAME follows the optional PT_TLS as the last program header.
+;; PT_GNU_EH_FRAME follows the optional PT_TLS, and PT_GNU_SFRAME follows
+;; both as the last program header.
 (define gnu-eh-frame : i64
   1685382480)
+(define gnu-sframe : i64
+  1685382484)
 
 (defstruct Range
   (start i64)
@@ -30,7 +33,7 @@
   (bytes (__tl_dyn-array u8)))
 
 (defstruct Plan
-  (ranges (Array Range 11))
+  (ranges (Array Range 12))
   ;; The preinit, init and fini arrays inside the `.data` range.
   (arrays (Array Range 3))
   (headers i64)
@@ -43,11 +46,19 @@
 
 (define (last-class [p : (& Plan)]) : i64
   (cond
+    [(> (array-ref p.ranges input.sframe).alignment 0) input.sframe]
     [(> (array-ref p.ranges input.unwind-index).alignment 0) input.unwind-index]
     [(> (array-ref p.ranges input.unwind).alignment 0) input.unwind]
     [(> (array-ref p.ranges input.backtrace-map).alignment 0)
       input.backtrace-strings]
     [else input.tbss]))
+
+;; The ELF section type of an output class: NOBITS, SHT_GNU_SFRAME or PROGBITS.
+(define (section-type [class : i64]) : i64
+  (cond
+    [(or (= class input.bss) (= class input.tbss)) 8]
+    [(= class input.sframe) 1879048180]
+    [else 1]))
 
 (define (boundary-class [section : i64]) : i64
   (cond
@@ -165,18 +176,19 @@
   (let
     [p : Plan
       (Plan
-        (make-array Range 11)
+        (make-array Range 12)
         (make-array Range 3)
         6
         0
         (__tl_make-array DebugSection 0))]
-    [order : (Array i64 10)
+    [order : (Array i64 11)
       (array
         input.rodata
         input.backtrace-map
         input.backtrace-strings
         input.unwind
         input.unwind-index
+        input.sframe
         input.abort-rows
         input.code
         input.data
@@ -201,9 +213,10 @@
     (when
       (> (array-ref p.ranges input.unwind-index).alignment 0)
       (+= p.headers 1))
+    (when (> (array-ref p.ranges input.sframe).alignment 0) (+= p.headers 1))
     (let
       [cursor : i64 (+ 112 (* 56 p.headers))]
-      (for [pos (iterator.range 0 10)]
+      (for [pos (iterator.range 0 11)]
         (let
           [class : i64 (array-ref order pos)]
           [a : i64 (array-ref p.ranges class).alignment]

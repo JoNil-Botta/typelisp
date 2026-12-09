@@ -13501,6 +13501,47 @@
         name-id
         (tc-atomic-arena-owner-marker-id))]))
 
+;; Active atomic arena owners erased from a function value's return type when
+;; coerced to expected type `want` (e.g. `(-> (in g SpawnResult))` passed to
+;; `[f : (-> SpawnResult)]`).
+(define (tc-erased-func-thread-user-atomic-owners
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [got : (& got ast.AstType)]
+  [want : (& want ast.AstType)]) : TcNameIdList
+  (if (and tc-atomic-arena-owner-seen? (tc-type-contains-region-tag-ref? got))
+    (match (tc-type-strip-region (tc-resolve-type-ref ctx got))
+      [(ast.AstType.Func _ got-ret)
+        (if (tc-type-contains-thread-safe-user?
+          ctx
+          (& (ast.ty-node-get got-ret)))
+          (let
+            [kept : TcNameIdList
+              (match (tc-type-strip-region (tc-resolve-type-ref ctx want))
+                [(ast.AstType.Func _ want-ret)
+                  (tc-thread-user-atomic-owners
+                    ctx
+                    env
+                    (& (ast.ty-node-get want-ret)))]
+                [_ Nil])]
+            [regions : TcNameIdList (tc-type-collect-regions got)]
+            [owners : TcNameIdList Nil]
+            [cursor : TcNameIdList regions]
+            (while (not (tc-name-id-list-empty? cursor))
+              (let
+                [owner : i64
+                  (tc-arena-region-owner-id env (tc-name-id-list-head cursor))]
+                (when
+                  (and
+                    (tc-atomic-arena-owner-any-active-id? env owner)
+                    (not (tc-name-id-list-contains kept owner)))
+                  (set! owners (tc-name-id-list-add owners owner))))
+              (set! cursor (tc-name-id-list-rest cursor)))
+            owners)
+          Nil)]
+      [_ Nil])
+    Nil))
+
 ;; Active atomic arena owners referenced by `ty` when `ty` holds or contains a
 ;; thread handle or spawn result; fast-exits when no atomic arena has been seen
 ;; in this body.
@@ -16922,37 +16963,46 @@
             [(ResultTcType.Err message)
               (TcSelectedLambdaInferred.Done (TcSelectedLambdaBody.Err message))]
             [(ResultTcType.Ok return-ty)
-              (match closed
-                [(TcSelectedClosedResult.Ok
-                    _
-                    (TcSelectedOccurrence.Selected id))
-                  (match (tc-selected-exit-flow-failure ctx store (& bindings))
-                    [(TcMaybeString.Some message)
-                      (TcSelectedLambdaInferred.Done
-                        (TcSelectedLambdaBody.Err message))]
-                    [(TcMaybeString.No)
-                      (match (typed.typed-type-add!
-                        store
-                        lease
-                        (tc-global-shared-view return-ty))
-                        [(typed.TypedTypeIdResult.Ok return-id)
-                          (TcSelectedLambdaInferred.Root
-                            id
-                            return-id
-                            return-ty
-                            noted
-                            bindings.atomic-owner-ids
-                            bindings.atomic-owner-binders)]
-                        [(typed.TypedTypeIdResult.Err error)
-                          (TcSelectedLambdaInferred.Done
-                            (TcSelectedLambdaBody.Err (tc-selected-error error)))])])]
-                [_
-                  (TcSelectedLambdaInferred.Done
-                    (TcSelectedLambdaBody.Checked
-                      return-ty
-                      TcMaybeNameId.No
-                      Nil
-                      Nil))])]))])))
+              (let
+                [return-ty : ast.AstType
+                  (tc-selected-preserve-exit-flow-atomic-regions
+                    (& bindings)
+                    return-ty)]
+                (match closed
+                  [(TcSelectedClosedResult.Ok
+                      _
+                      (TcSelectedOccurrence.Selected id))
+                    (match (tc-selected-exit-flow-failure
+                      ctx
+                      store
+                      (& bindings))
+                      [(TcMaybeString.Some message)
+                        (TcSelectedLambdaInferred.Done
+                          (TcSelectedLambdaBody.Err message))]
+                      [(TcMaybeString.No)
+                        (match (typed.typed-type-add!
+                          store
+                          lease
+                          (tc-global-shared-view return-ty))
+                          [(typed.TypedTypeIdResult.Ok return-id)
+                            (TcSelectedLambdaInferred.Root
+                              id
+                              return-id
+                              return-ty
+                              noted
+                              bindings.atomic-owner-ids
+                              bindings.atomic-owner-binders)]
+                          [(typed.TypedTypeIdResult.Err error)
+                            (TcSelectedLambdaInferred.Done
+                              (TcSelectedLambdaBody.Err
+                                (tc-selected-error error)))])])]
+                  [_
+                    (TcSelectedLambdaInferred.Done
+                      (TcSelectedLambdaBody.Checked
+                        return-ty
+                        TcMaybeNameId.No
+                        Nil
+                        Nil))]))]))])))
 
 ;; Once when the body moves (or ends) a capture, mutable when a capture holds
 ;; a mutable reference, shared otherwise.
@@ -17428,6 +17478,13 @@
                         (let
                           [capture-types : (__tl_dyn-array ast.AstType)
                             (tc-selected-capture-types store lease (& captures))]
+                          [ret-owners : TcNameIdList
+                            (if tc-atomic-arena-owner-seen?
+                              (tc-thread-user-atomic-owners
+                                ctx
+                                env
+                                (& return-ty))
+                              Nil)]
                           [typed : ResultTcType
                             (match known
                               [(ast.AstMaybeType.Some ty) (ResultTcType.Ok ty)]
@@ -17512,39 +17569,58 @@
                                                       (tc-name-id-list-add-all
                                                         lost-capture-owners
                                                         found)))))
-                                              (set! ci-idx (+ ci-idx 1)))))
-                                        (let
-                                          [published : (TcSelectedResult
+                                              (set! ci-idx (+ ci-idx 1))))
+                                          (unless
+                                            (tc-name-id-list-empty? ret-owners)
+                                            (let
+                                              [kept-ret-owners : TcNameIdList
+                                                (match (tc-type-strip-region
+                                                  (tc-resolve-type-ref
+                                                    ctx
+                                                    (& ty)))
+                                                  [(ast.AstType.Func _ result)
+                                                    (tc-thread-user-atomic-owners
+                                                      ctx
+                                                      env
+                                                      (&
+                                                        (ast.ty-node-get result)))]
+                                                  [_ Nil])]
+                                              [rcursor : TcNameIdList
+                                                ret-owners]
+                                              (while (not
+                                                (tc-name-id-list-empty? rcursor))
+                                                (let
+                                                  [owner : i64
+                                                    (tc-name-id-list-head
+                                                      rcursor)]
+                                                  (unless
+                                                    (tc-name-id-list-contains
+                                                      kept-ret-owners
+                                                      owner)
+                                                    (set!
+                                                      lost-capture-owners
+                                                      (tc-name-id-list-add
+                                                        lost-capture-owners
+                                                        owner))))
+                                                (set!
+                                                  rcursor
+                                                  (tc-name-id-list-rest rcursor))))))
+                                        (tc-selected-publish-closure
+                                          ctx
+                                          env
+                                          ty
+                                          (& captures)
+                                          (& capture-types)
+                                          kept
+                                          lost-capture-owners
+                                          body-channel-owners
+                                          mode
+                                          syntax
+                                          source
+                                          (TcSelectedSink.Capture
                                             store
                                             lease
-                                            intern
-                                            bind)
-                                            (tc-selected-publish-closure
-                                              ctx
-                                              env
-                                              ty
-                                              (& captures)
-                                              (& capture-types)
-                                              kept
-                                              lost-capture-owners
-                                              mode
-                                              syntax
-                                              (tc-ownership-source-copy
-                                                (& source))
-                                              (TcSelectedSink.Capture
-                                                store
-                                                lease
-                                                bindings))]
-                                          (if (tc-name-id-list-empty?
-                                            body-channel-owners)
-                                            published
-                                            (tc-selected-with-thread-users
-                                              ctx
-                                              env
-                                              body-channel-owners
-                                              syntax
-                                              source
-                                              published))))])])]))])])])])])))
+                                            bindings)))])])]))])])])])])))
 
 ;; A closure is plain when it is shared (capability 0) and every capture is a
 ;; Copy value without references or regions: its environment is then a plain
@@ -17736,6 +17812,7 @@
   [capture-types : (& capture-types (__tl_dyn-array ast.AstType))]
   [kept : (__tl_dyn-array bool)]
   [lost-owners : TcNameIdList]
+  [channel-owners : TcNameIdList]
   [capability : i64]
   [syntax : typed.TypedSyntax]
   [source : ownership.OwnershipSource]
@@ -17813,15 +17890,25 @@
                 (typed.TypedPrimitive.Builtin 135 (array-length children)))
               children
               (TcSelectedSink.Capture store lease bindings))]
-          (if tc-atomic-arena-owner-seen?
-            (tc-selected-with-unjoined-thread-users
+          [with-unjoined : (TcSelectedResult store lease intern bind)
+            (if tc-atomic-arena-owner-seen?
+              (tc-selected-with-unjoined-thread-users
+                ctx
+                env
+                lost-owners
+                syntax
+                (& source)
+                published)
+              published)]
+          (if (tc-name-id-list-empty? channel-owners)
+            with-unjoined
+            (tc-selected-with-thread-users
               ctx
               env
-              lost-owners
+              channel-owners
               syntax
-              (& source)
-              published)
-            published))
+              source
+              with-unjoined)))
           [(TcSelectedResult.Err message next)
             (TcSelectedResult.Err message next)]
           [(TcSelectedResult.Ok _ occurrence next)
@@ -22376,7 +22463,16 @@
                     [_ false])))
               (let
                 [lost : TcNameIdList
-                  (tc-thread-user-atomic-owners ctx env (& got))]
+                  (let
+                    [direct : TcNameIdList
+                      (tc-thread-user-atomic-owners ctx env (& got))]
+                    (if (tc-name-id-list-empty? direct)
+                      (tc-erased-func-thread-user-atomic-owners
+                        ctx
+                        env
+                        (& got)
+                        (& want))
+                      direct))]
                 (when
                   (not (tc-name-id-list-empty? lost))
                   (if (or
@@ -34271,6 +34367,10 @@
   false)
 (define tc-atomic-arena-owner-seen? : bool
   false)
+(define tc-lambda-query-exit-atomic-active? : bool
+  false)
+(define tc-lambda-query-exit-atomic-regions : TcNameIdList
+  TcNameIdList.Nil)
 (define tc-ordinary-arena-owner-seen? : bool
   false)
 (define tc-escape-rewound-region-seen? : bool
@@ -86030,7 +86130,25 @@
     intern
     bind)
   (match sink
-    [(TcSelectedSink.Query) TcSelectedSink.Query]
+    [(TcSelectedSink.Query)
+      (when
+        (and
+          tc-lambda-query-exit-atomic-active?
+          (not (tc-name-id-list-empty? regions)))
+        (let
+          [cursor : TcNameIdList (tc-name-id-list-without-program regions)]
+          (while (not (tc-name-id-list-empty? cursor))
+            (let
+              [region : i64 (tc-name-id-list-head cursor)]
+              (when
+                (tc-atomic-arena-owner-active-id? env region)
+                (set!
+                  tc-lambda-query-exit-atomic-regions
+                  (tc-name-id-list-add
+                    tc-lambda-query-exit-atomic-regions
+                    region))))
+            (set! cursor (tc-name-id-list-rest cursor)))))
+      TcSelectedSink.Query]
     [(TcSelectedSink.Capture store lease bindings)
       (let
         [value-regions : TcNameIdList (tc-name-id-list-without-program regions)]
@@ -86135,6 +86253,52 @@
         TcMaybeString.No
         (TcMaybeString.Some
           (string.copy (& (array-ref bindings.exit-flow-messages found))))))))
+
+;; Preserve region tags `regions` on `ty` without duplicating tags already
+;; present.
+(define (tc-preserve-region-tags [ty : ast.AstType] [regions : TcNameIdList]) : ast.AstType
+  (if (tc-name-id-list-empty? regions)
+    ty
+    (let
+      [present : TcNameIdList (tc-type-collect-names-into 0 (& ty) 2 Nil Nil)]
+      [out : ast.AstType ty]
+      [cursor : TcNameIdList regions]
+      (while (not (tc-name-id-list-empty? cursor))
+        (let
+          [region : i64 (tc-name-id-list-head cursor)]
+          (unless
+            (tc-name-id-list-contains present region)
+            (set! out (ast.ast-ty-region region (& out)))
+            (set! present (tc-name-id-list-add present region))))
+        (set! cursor (tc-name-id-list-rest cursor)))
+      out)))
+
+;; Preserve exempted active atomic-owner regions recorded by early exits
+;; (`return` / `try`) on a lambda's return type (#9262).
+(define (tc-selected-preserve-exit-flow-atomic-regions
+  [bindings : (& bindings TcSelectedBindings)]
+  [ty : ast.AstType]) : ast.AstType
+  (if (= (array-length bindings.exit-flow-regions) 0)
+    ty
+    (let
+      [regions : TcNameIdList TcNameIdList.Nil]
+      [index : i64 0]
+      (while (< index (array-length bindings.exit-flow-regions))
+        (let
+          [count : i64 (array-ref bindings.exit-flow-regions index)]
+          [at : i64 0]
+          (while (< at count)
+            (let
+              [region : i64
+                (array-ref bindings.exit-flow-regions (+ index 1 (* at 2)))]
+              [bits : i64
+                (array-ref bindings.exit-flow-regions (+ index 2 (* at 2)))]
+              (when
+                (!= (bit-and bits 2) 0)
+                (set! regions (tc-name-id-list-add regions region))))
+            (set! at (+ at 1)))
+          (set! index (+ index 1 (* count 2)))))
+      (tc-preserve-region-tags ty regions))))
 
 ;; Inline arrays allocate no container, but a nonempty residual still carries
 ;; its elements across the reset. Scalar and empty residuals carry no allocation
@@ -96252,6 +96416,12 @@
               [(ast.AstMaybeType.No) ast.AstType.Never]))]
         [macro-unsafe-save : TcMacroUnsafeSave
           (tc-macro-unsafe-enter-lambda! ctx)]
+        [saved-exit-active? : bool tc-lambda-query-exit-atomic-active?]
+        [saved-exit-regions : TcNameIdList tc-lambda-query-exit-atomic-regions]
+        [_enter-exit : unit
+          (begin
+            (set! tc-lambda-query-exit-atomic-active? true)
+            (set! tc-lambda-query-exit-atomic-regions TcNameIdList.Nil))]
         [raw-result : ResultTcType
           (match (& input.ret)
             [(ast.AstMaybeType.Some want)
@@ -96262,15 +96432,22 @@
                 (owned_view.compiler-owned-reference-shared-view want))]
             [(ast.AstMaybeType.No)
               (tc-expr ctx lambda-env (tc-lambda-current-body ctx input))])]
+        [exit-atomic-regions : TcNameIdList tc-lambda-query-exit-atomic-regions]
+        [_leave-exit : unit
+          (begin
+            (set! tc-lambda-query-exit-atomic-active? saved-exit-active?)
+            (set! tc-lambda-query-exit-atomic-regions saved-exit-regions))]
         [_macro-unsafe-restore : unit
           (tc-macro-unsafe-leave! ctx macro-unsafe-save)]
         [result (try raw-result)]
         [return-ty
-          (try
-            (tc-lambda-return-type
-              lambda-env
-              (tc-clone-ast-maybe-type (& input.ret))
-              result))]
+          (tc-preserve-region-tags
+            (try
+              (tc-lambda-return-type
+                lambda-env
+                (tc-clone-ast-maybe-type (& input.ret))
+                result))
+            exit-atomic-regions)]
         (tc-infer-adapt-result
           ctx
           env

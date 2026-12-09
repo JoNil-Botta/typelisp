@@ -64,7 +64,10 @@
   ;; An entry-module name handed out by reflection, and a reference built from
   ;; root authority that denotes the declaration. Both resolve like Context.
   (Reflected)
-  (ReflectedDeclaration))
+  (ReflectedDeclaration)
+  ;; A compiler-private intrinsic head minted strictly under admitted stdlib
+  ;; provenance during macro hygiene (#11186).
+  (RuntimePrivateIntrinsic))
 
 (defstruct InternTemplateSourceRecord
   (source-name-id i64))
@@ -938,13 +941,19 @@
     [(Legacy) 0]
     [(Context) 1]
     [(Reflected) 2]
-    [(ReflectedDeclaration) 3]))
+    [(ReflectedDeclaration) 3]
+    [(RuntimePrivateIntrinsic) 4]))
 
 ;; Set once any macro-global identity names the runtime module, at the one place
 ;; such records are created. It lets builtin classification skip the record read
 ;; for every ordinary call head. It only ever turns on, which costs speed, never
 ;; correctness.
 (define intern-macro-global-runtime-owned? : bool
+  false)
+
+;; Set once any macro-global identity is minted with the trusted
+;; RuntimePrivateIntrinsic role (#11186). Only ever turns on.
+(define intern-macro-global-runtime-private-intrinsic? : bool
   false)
 
 ;; Set once any macro-global identity is defined at the entry module, at the same
@@ -965,6 +974,11 @@
   (when
     (= definition-module-id cbi.compiler-builtin-id-runtime-module)
     (set! intern-macro-global-runtime-owned? true))
+  (when
+    (match role
+      [(RuntimePrivateIntrinsic) true]
+      [_ false])
+    (set! intern-macro-global-runtime-private-intrinsic? true))
   (InternMacroGlobalIdentity
     (intern-structural-key-raw
       (intern-structural-session-key
@@ -1055,6 +1069,12 @@
                         ReflectedDeclaration
                         definition-module-id
                         source-name-id))]
+                  [(= role 4)
+                    (Some
+                      (InternMacroGlobalRecord
+                        RuntimePrivateIntrinsic
+                        definition-module-id
+                        source-name-id))]
                   [else No]))))
           (match (intern-structural-session-record-for-raw handle raw)
             [(No) No]
@@ -1084,6 +1104,12 @@
                     (Some
                       (InternMacroGlobalRecord
                         ReflectedDeclaration
+                        record.middle-id
+                        record.right-id))]
+                  [(= record.left-id 4)
+                    (Some
+                      (InternMacroGlobalRecord
+                        RuntimePrivateIntrinsic
                         record.middle-id
                         record.right-id))]
                   [else No]))]))))))
@@ -1430,7 +1456,7 @@
                   record.right-id
                   fallback)]
               [(= record.kind (ci.intern-structural-kind-macro-global))
-                (if (and (>= record.left-id 0) (<= record.left-id 3))
+                (if (and (>= record.left-id 0) (<= record.left-id 4))
                   record.right-id
                   fallback)]
               [(= record.kind (ci.intern-structural-kind-macro-local))

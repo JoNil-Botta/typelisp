@@ -4944,6 +4944,7 @@
               3
               (if shared?
                 (ctfe_support.ctfe-expr-shared-let-scope-node
+                  (host-session-macro-state-value)
                   (host-session-pools)
                   name-id
                   init-node

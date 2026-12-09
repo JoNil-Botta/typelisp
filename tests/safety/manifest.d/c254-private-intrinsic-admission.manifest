@@ -5,6 +5,11 @@
 c254_private_intrinsic_direct_reject|check-fail|tests/safety/c254_private_intrinsic_direct_reject.tl|-|error[E0201]: typecheck: unbound name __tl_float_sqrt
 c254_private_intrinsic_forged_math_reject|check-fail|tests/safety/c254_private_intrinsic_forged_math_reject.tl|-|error[E0201]: typecheck: unbound name __tl_float_sqrt
 c254_private_intrinsic_forged_runtime_macro_reject|check-fail|tests/safety/c254_private_intrinsic_forged_runtime_macro_reject.tl|-|typecheck: call
+c254_private_intrinsic_forged_runtime_foreach_reject|check-fail|tests/safety/c254_private_intrinsic_forged_runtime_foreach_reject.tl|-|typecheck: call
+c254_private_intrinsic_forged_runtime_comptime_reject|check-fail|tests/safety/c254_private_intrinsic_forged_runtime_comptime_reject.tl|-|unsupported compile-time call __tl_string_length
+c254_private_intrinsic_runtime_alias_macro_reject|check-fail|tests/safety/c254_private_intrinsic_runtime_alias_macro_reject.tl|-|error[E0201]: typecheck: unbound name runtime.__tl_float_sqrt
+c254_private_intrinsic_runtime_alias_foreach_reject|check-fail|tests/safety/c254_private_intrinsic_runtime_alias_foreach_reject.tl|-|error[E0201]: typecheck: unbound name runtime.__tl_float_sqrt
+c254_private_intrinsic_runtime_alias_comptime_reject|check-fail|tests/safety/c254_private_intrinsic_runtime_alias_comptime_reject.tl|-|unsupported compile-time call runtime.__tl_string_length
 c254_private_intrinsic_user_macro_expr_reject|check-fail|tests/safety/c254_private_intrinsic_user_macro_expr_reject.tl|-|error[E0201]: typecheck: unbound name __tl_string_eq
 c254_private_intrinsic_user_macro_decls_reject|check-fail|tests/safety/c254_private_intrinsic_user_macro_decls_reject.tl|-|error[E0201]: typecheck: unbound name __tl_string_length
 c254_private_intrinsic_user_macro_ctfe_reject|check-fail|tests/safety/c254_private_intrinsic_user_macro_ctfe_reject.tl|-|unsupported compile-time call __tl_string_length

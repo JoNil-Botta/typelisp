@@ -40833,11 +40833,17 @@
                       [name-id : i64 source-key-id]
                       [builtin-available : bool
                         (or
-                          (and
-                            cis.intern-macro-global-runtime-owned?
-                            (tc_core.macro-hygiene-global-runtime-binding-id?
+                          (if (cbi.compiler-builtin-private-intrinsic-id?
+                            name-id)
+                            (tc_core.tc-runtime-private-intrinsic-head?
                               (tc_core.tc-context-structural-session scope.ctx)
-                              raw-name))
+                              raw-name)
+                            (and
+                              cis.intern-macro-global-runtime-owned?
+                              (tc_core.macro-hygiene-global-runtime-binding-id?
+                                (tc_core.tc-context-structural-session
+                                  scope.ctx)
+                                raw-name)))
                           (lower-top-level-builtin-available-id?
                             scope.ctx
                             scope.type-env

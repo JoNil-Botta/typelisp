@@ -234,7 +234,7 @@
   (:cold) : i64
   (+
     (surface-identity-portable-macro-global-offset identity-count)
-    (* 2 (* identity-count identity-count))))
+    (* 3 (* identity-count identity-count))))
 
 (define (surface-identity-fresh-local-ordinal-count)
   (:cold) : i64
@@ -427,10 +427,12 @@
             [(Some record)
               (let
                 ;; A captured surface holds finished output. A reflected role leaves
-                ;; below as its plain spelling; only Legacy and Context stay on the wire.
+                ;; below as its plain spelling; Legacy, Context, and
+                ;; RuntimePrivateIntrinsic stay on the wire.
                 [role : i64
                   (match record.role
                     [(Legacy) 0]
+                    [(RuntimePrivateIntrinsic) 2]
                     [_ 1])]
                 [module-ref : i64
                   (surface-identity-indexed-local-ref
@@ -619,10 +621,11 @@
           [module-ref : i64 (% owner image-stride)]
           [role-code : i64 (/ owner image-stride)]
           [role : cis.InternMacroGlobalRole
-            (if (= role-code 0)
-              Legacy
-              Context)]
-          (if (or (> role-code 1) (>= source-ref image-stride))
+            (cond
+              [(= role-code 0) Legacy]
+              [(= role-code 2) RuntimePrivateIntrinsic]
+              [else Context])]
+          (if (or (> role-code 2) (>= source-ref image-stride))
             -1
             (cis.intern-macro-global-identity-raw
               (cis.intern-structural-session-macro-global-identity

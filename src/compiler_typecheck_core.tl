@@ -20741,6 +20741,15 @@
     cis.intern-macro-global-runtime-owned?
     (macro-hygiene-global-runtime-binding-id? ,session ,raw-name)))
 
+;; A call head carrying the trusted RuntimePrivateIntrinsic role minted strictly
+;; under admitted stdlib provenance during macro hygiene (#11186).
+(defmacro (tc-runtime-private-intrinsic-head?
+  [session : Expr]
+  [raw-name : Expr]) : bool
+  `(and
+    cis.intern-macro-global-runtime-private-intrinsic?
+    (macro-hygiene-global-runtime-private-intrinsic-id? ,session ,raw-name)))
+
 ;; Slice-view classification of a call head. A runtime identity means the builtin
 ;; whatever the caller binds, so its shadow checks are off while it is classified.
 (define (tc-slice-view-call-kind-for-head
@@ -65790,16 +65799,9 @@
     (= provider (cload.compiler-load-provider-stdlib))
     (= provider (ctfe_support.ctfe-provider-admitted))))
 
-(define (tc-private-intrinsic-admitted? [ctx : TcContext] [name-id : i64]) : bool
-  (if tc-builtin-classify-unshadowed?
-    ;; A runtime-identity head comes from stdlib macro hygiene, never from
-    ;; ordinary user source. Still reject a forged `(module stdlib.runtime)`
-    ;; that declared a function with the same spelling (#11186).
-    (not
-      (tc-top-level-value-owned-by-module-id?
-        ctx
-        cbi.compiler-builtin-id-runtime-module
-        name-id))
+(define (tc-private-intrinsic-admitted? [ctx : TcContext]) : bool
+  (if tc-builtin-classify-runtime-private-intrinsic?
+    true
     (tc-private-intrinsic-provider-admitted? (tc-context-provider-id ctx))))
 
 (define (tc-private-intrinsic-unshadowed-id?
@@ -65808,9 +65810,9 @@
   [name-id : i64]) : bool
   (and
     (cbi.compiler-builtin-private-intrinsic-id? name-id)
-    (tc-private-intrinsic-admitted? ctx name-id)
+    (tc-private-intrinsic-admitted? ctx)
     (or
-      tc-builtin-classify-unshadowed?
+      tc-builtin-classify-runtime-private-intrinsic?
       (and
         ;; Function parameters and lexical bindings always shadow, including in an
         ;; imported body.  The scoped runtime holds the hot local stack separately;
@@ -65839,6 +65841,13 @@
 ;; job's scoped local stack is visible from any environment, hence a flag and not
 ;; a substitute environment.
 (define tc-builtin-classify-unshadowed? : bool
+  false)
+
+;; True only while classifying a call head carrying the trusted
+;; RuntimePrivateIntrinsic role minted under admitted stdlib provenance (#11186).
+;; Kept distinct from `tc-builtin-classify-unshadowed?` so an ordinary
+;; `stdlib.runtime` MacroGlobal never grants private-intrinsic admission.
+(define tc-builtin-classify-runtime-private-intrinsic? : bool
   false)
 
 (define (tc-source-value-bound-id?
@@ -74165,7 +74174,19 @@
   (let
     [runtime-head? : bool
       (tc-runtime-identity-head? (tc-context-structural-session ctx) raw-name)]
-    [_ : unit (when runtime-head? (set! tc-builtin-classify-unshadowed? true))]
+    [runtime-private-head? : bool
+      (and
+        runtime-head?
+        (tc-runtime-private-intrinsic-head?
+          (tc-context-structural-session ctx)
+          raw-name))]
+    [_ : unit
+      (when
+        runtime-head?
+        (set! tc-builtin-classify-unshadowed? true)
+        (when
+          runtime-private-head?
+          (set! tc-builtin-classify-runtime-private-intrinsic? true)))]
     [raw-text : String
       (tc-hygiene-name-text-id-for-session
         (tc-context-structural-session ctx)
@@ -74232,6 +74253,9 @@
               (tc-arena-safe-call-kind-id ctx env raw-name)
               (tc-arena-safe-call-kind-declared ctx declared)))]
         (when runtime-head? (set! tc-builtin-classify-unshadowed? false))
+        (when
+          runtime-private-head?
+          (set! tc-builtin-classify-runtime-private-intrinsic? false))
         (TcCallBuiltinName
           name
           name-id
@@ -74367,6 +74391,9 @@
                 (tc-arena-safe-call-kind-declared ctx declared)))
             0)]
         (when runtime-head? (set! tc-builtin-classify-unshadowed? false))
+        (when
+          runtime-private-head?
+          (set! tc-builtin-classify-runtime-private-intrinsic? false))
         (TcCallBuiltinName
           name
           name-id
@@ -78641,9 +78668,7 @@
               index
               -1)]
           [_set-provider : unit
-            (when
-              (>= helper-prov-id 0)
-              (tc-context-set-provenance-id! owner helper-prov-id))]
+            (tc-context-set-provenance-id! owner helper-prov-id)]
           [ok? : bool
             (tc-spmd-scalar-expr?
               owner
@@ -79550,9 +79575,7 @@
                 [helper-prov-id : i64
                   (tc-spmd-helper-source-path-id helper-ctx name-id)]
                 [_set-provider : unit
-                  (when
-                    (>= helper-prov-id 0)
-                    (tc-context-set-provenance-id! helper-ctx helper-prov-id))]
+                  (tc-context-set-provenance-id! helper-ctx helper-prov-id)]
                 [result : ResultTcSpmdExprInfo
                   (tc-spmd-expr
                     helper-ctx
@@ -79643,9 +79666,7 @@
               [helper-prov-id : i64
                 (tc-spmd-helper-source-path-id helper-ctx name-id)]
               [_set-provider : unit
-                (when
-                  (>= helper-prov-id 0)
-                  (tc-context-set-provenance-id! helper-ctx helper-prov-id))]
+                (tc-context-set-provenance-id! helper-ctx helper-prov-id)]
               [result : ResultTcUnit
                 (tc-spmd-masked-if-expr
                   helper-ctx
@@ -105328,15 +105349,9 @@
               (and
                 (cbi.compiler-builtin-private-intrinsic-id? builtin)
                 (or
-                  (and
-                    (tc-runtime-identity-head?
-                      (tc-context-structural-session ctx)
-                      name)
-                    (not
-                      (tc-top-level-value-owned-by-module-id?
-                        ctx
-                        cbi.compiler-builtin-id-runtime-module
-                        builtin)))
+                  (tc-runtime-private-intrinsic-head?
+                    (tc-context-structural-session ctx)
+                    name)
                   (tc-private-intrinsic-provider-admitted?
                     (tc-context-provider-id ctx))))
               (cbi.compiler-builtin-typecheck-syntactic-unsafe-call-id? builtin)
@@ -120238,6 +120253,16 @@
       module-id
       source-name-id)))
 
+(define (macro-hygiene-runtime-private-intrinsic-id
+  [session : cis.InternStructuralSessionHandle]
+  [source-name-id : i64]) : i64
+  (cis.intern-macro-global-identity-raw
+    (cis.intern-structural-session-macro-global-identity
+      session
+      RuntimePrivateIntrinsic
+      cbi.compiler-builtin-id-runtime-module
+      source-name-id)))
+
 ;; Classify an already-decoded structural record without revalidating its key.
 ;; Macro locals additionally prove that their definition lane names a definition
 ;; record in the same explicit session.
@@ -120269,7 +120294,7 @@
     [(and
         (= record.kind (ci.intern-structural-kind-macro-global))
         (>= record.left-id 0)
-        (<= record.left-id 3))
+        (<= record.left-id 4))
       record.right-id]
     [(and
         (= record.kind (ci.intern-structural-kind-macro-local))
@@ -120366,6 +120391,23 @@
       [(No) false]
       [(Some record)
         (= record.definition-module-id cbi.compiler-builtin-id-runtime-module)])))
+
+;; Does the macro-hygiene global `name-id` carry the trusted
+;; RuntimePrivateIntrinsic role minted strictly under admitted stdlib
+;; provenance (#11186)?
+(define (macro-hygiene-global-runtime-private-intrinsic-id?
+  [session : cis.InternStructuralSessionHandle]
+  [name-id : i64]) : bool
+  (if (< name-id (ci.intern-structural-key-base))
+    false
+    (match (cis.intern-structural-session-macro-global-record-for-raw
+      session
+      name-id)
+      [(No) false]
+      [(Some record)
+        (match record.role
+          [(RuntimePrivateIntrinsic) true]
+          [_ false])])))
 
 (define (macro-hygiene-global-module-id
   [session : cis.InternStructuralSessionHandle]
@@ -121340,21 +121382,33 @@
             [(Some target-module-id)
               (if (< (tc-name-first-dot-id session tail-id) 0)
                 (let
-                  [binding-owner-module-id : i64
+                  [resolved-owner-module-id : i64
                     (macro-hygiene-binding-owner-module-id-or
                       hygiene
                       target-module-id
                       tail-id
-                      target-module-id)]
-                  (macro-hygiene-global-id
-                    session
-                    binding-owner-module-id
-                    (macro-hygiene-binding-item-name-id
-                      hygiene
-                      target-module-id
-                      tail-id
-                      binding-owner-module-id)
-                    false))
+                      -2)]
+                  (cond
+                    [(>= resolved-owner-module-id -1)
+                      (macro-hygiene-global-id
+                        session
+                        resolved-owner-module-id
+                        (macro-hygiene-binding-item-name-id
+                          hygiene
+                          target-module-id
+                          tail-id
+                          resolved-owner-module-id)
+                        false)]
+                    [(= target-module-id cbi.compiler-builtin-id-runtime-module)
+                      ;; Do not mint a runtime-module MacroGlobal for an
+                      ;; unbound `runtime.<tail>` spelling (#11186).
+                      source-name-id]
+                    [else
+                      (macro-hygiene-global-id
+                        session
+                        target-module-id
+                        tail-id
+                        false)]))
                 (macro-hygiene-global-id session target-module-id tail-id false))]
             [(No)
               (let
@@ -121543,11 +121597,9 @@
                                         macro-name.declaration-id
                                         macro-name.definition-module-id
                                         macro-name.macro-name-id))
-                                      (macro-hygiene-global-id
+                                      (macro-hygiene-runtime-private-intrinsic-id
                                         session
-                                        cbi.compiler-builtin-id-runtime-module
-                                        source-id
-                                        false)
+                                        source-id)
                                       (macro-hygiene-free-local-id
                                         env
                                         macro-name
@@ -122082,11 +122134,9 @@
         macro-name.declaration-id
         macro-name.definition-module-id
         macro-name.macro-name-id))
-      (macro-hygiene-global-id
+      (macro-hygiene-runtime-private-intrinsic-id
         (macro-hygiene-env-structural-session env)
-        cbi.compiler-builtin-id-runtime-module
-        source-id
-        false)
+        source-id)
       (macro-hygiene-free-local-id env macro-name depth source-id))
     (match (tc-macro-walk-field env.state macro-hygiene-callee)
       [(No) source-id]
@@ -122206,11 +122256,16 @@
                                 macro-name.macro-name-id)
                               source-id)]
                           (if (>= builtin 0)
-                            (macro-hygiene-global-id
-                              session
-                              cbi.compiler-builtin-id-runtime-module
-                              builtin
-                              false)
+                            (if (cbi.compiler-builtin-private-intrinsic-id?
+                              builtin)
+                              (macro-hygiene-runtime-private-intrinsic-id
+                                session
+                                builtin)
+                              (macro-hygiene-global-id
+                                session
+                                cbi.compiler-builtin-id-runtime-module
+                                builtin
+                                false))
                             (macro-hygiene-free-local-id
                               env
                               macro-name

@@ -46,13 +46,13 @@
   ;; Hash-table backing arrays outlive per-file scratch arenas. Growth switches
   ;; to this owning compiler-job arena before publishing a replacement array.
   (map-storage-arena i64)
-  (expansion-module-id i64))
+  (expansion-module-id i64)
+  (shared-local-ordinal i64))
 
 (defstruct CompilerCtfeMacroState
   (address i64))
 
 (define (compiler-ctfe-macro-state-new) : CompilerCtfeMacroState
-  (set! ctfe-shared-local-ordinal 0)
   (let
     [cell : (__tl_dyn-array CompilerCtfeMacroStateData)
       (__tl_make-array CompilerCtfeMacroStateData 1)]
@@ -69,7 +69,8 @@
         false
         (ci.InternSourceNameSessionHandle 0)
         (arena.tl_arena_current)
-        -1))
+        -1
+        0))
     (CompilerCtfeMacroState
       (cast
         (unsafe
@@ -102,25 +103,29 @@
         : (MutPtr CompilerCtfeMacroStateData))
       data)))
 
-(define ctfe-shared-local-ordinal : i64
-  0)
-
 (define (ctfe-fresh-shared-local-id
-  [session : cis.InternStructuralSessionHandle]) : i64
+  [state : CompilerCtfeMacroState]
+  [base-name : String]) : i64
   (let
+    [session : cis.InternStructuralSessionHandle
+      (compiler-ctfe-macro-state-structural-session state)]
     [active-session : cis.InternStructuralSessionHandle
       (if (cis.intern-structural-session-valid? session)
         session
         (cis.intern-structural-session-handle-from-source-names
           (ci.intern-source-name-session-capture-active-handle)))]
-    [ordinal : i64 ctfe-shared-local-ordinal]
-    (set! ctfe-shared-local-ordinal (+ ordinal 1))
-    (cbi.compiler-builtin-refresh!)
+    [ordinal : i64
+      (unsafe
+        (deref (compiler-ctfe-macro-state-view state)).shared-local-ordinal)]
+    (unsafe
+      (set!
+        (deref (compiler-ctfe-macro-state-ptr state)).shared-local-ordinal
+        (+ ordinal 1)))
     (cis.intern-fresh-local-identity-raw
       (cis.intern-structural-session-fresh-local-identity
         active-session
         ordinal
-        cbi.compiler-builtin-id-fix-value))))
+        (ci.intern base-name)))))
 
 (define (compiler-ctfe-macro-state-bind-source-names!
   [state : CompilerCtfeMacroState]
@@ -2413,12 +2418,16 @@
     (or
       (= provider (ctfe-provider-admitted))
       (= provider (ctfe-provider-stdlib))
-      (match (cis.intern-structural-session-macro-global-record-for-raw
-        (ctfe-env-structural-session env)
-        head-id)
-        [(Some record)
-          (= record.definition-module-id cbi.compiler-builtin-id-runtime-module)]
-        [(No) false]))))
+      (and
+        cis.intern-macro-global-runtime-private-intrinsic?
+        (match (cis.intern-structural-session-macro-global-record-for-raw
+          (ctfe-env-structural-session env)
+          head-id)
+          [(Some record)
+            (match record.role
+              [(RuntimePrivateIntrinsic) true]
+              [_ false])]
+          [(No) false])))))
 
 ;; The representation module of an evaluation no module's code runs, such as
 ;; a lowering-time refold of a comptime form typecheck already admitted.
@@ -8538,10 +8547,7 @@
       (& (ast.ast-expr-cons value-node (& (ast.ast-expr-list-new)))))
     (let
       [value-name : i64
-        (ctfe-fresh-shared-local-id
-          (cis.intern-structural-session-handle-from-source-names
-            (unsafe
-              (deref (compiler-ctfe-macro-state-view state)).source-names)))]
+        (ctfe-fresh-shared-local-id state "__tl_ctfe_shared_call")]
       [bindings : ast.AstLetBindingList (ast.ast-let-binding-list-new)]
       [local-node : i64
         (ast.ast-node-pool-context-expr-push pools (Var value-name))]
@@ -9979,6 +9985,7 @@
 ;; place: an rvalue first gets a hidden lexical owner, mirroring
 ;; `expr-shared-call1` while allowing multiple uses in `body`.
 (define (ctfe-expr-shared-let-scope-node
+  [state : CompilerCtfeMacroState]
   [pools : ast.AstNodePoolContext]
   [name-id : i64]
   [init-node : i64]
@@ -9989,9 +9996,7 @@
     [owner-name : i64
       (if direct?
         -1
-        (ctfe-fresh-shared-local-id
-          (cis.intern-structural-session-handle-from-source-names
-            (ci.intern-source-name-session-capture-active-handle))))]
+        (ctfe-fresh-shared-local-id state "__tl_ctfe_shared_scope"))]
     [owner-node : i64
       (if direct?
         -1
@@ -10228,6 +10233,7 @@
                           env
                           (if shared?
                             (ctfe-expr-shared-let-scope-node
+                              (ctfe-env-macro-state env)
                               (ctfe-env-syntax-pool-context env)
                               name-id
                               init-node

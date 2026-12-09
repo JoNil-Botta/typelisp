@@ -80,16 +80,12 @@
     (load.CompilerLoadLazyQualifiedObserverStack slots (+ len 1))))
 
 (define (compiler-load-program-cache-hit-count-value) : i64
-  (let
-    [state : load.CompilerLoadSessionState
-      (load.compiler-load-active-session-state-shared-view)]
-    (load.compiler-load-session-state-program-cache-hit-count-value state)))
+  (load.compiler-load-session-state-program-cache-hit-count-value
+    (& load.compiler-load-active-session-state)))
 
 (define (compiler-load-program-cache-store-count-value) : i64
-  (let
-    [state : load.CompilerLoadSessionState
-      (load.compiler-load-active-session-state-shared-view)]
-    (load.compiler-load-session-state-program-cache-store-count-value state)))
+  (load.compiler-load-session-state-program-cache-store-count-value
+    (& load.compiler-load-active-session-state)))
 
 (define (compiler-load-embedded-provenance-noted?) : bool
   (load.compiler-load-session-state-embedded-provenance-noted?
@@ -4400,7 +4396,7 @@
           0
           (__tl_make-array i64 0)
           -1
-          (__tl_make-array tli.TliGlobalWrite 0)
+          -1
           -1
           (cast 0 : u8)
           0
@@ -4443,7 +4439,7 @@
               0
               (__tl_make-array i64 0)
               -1
-              (__tl_make-array tli.TliGlobalWrite 0)
+              -1
               -1
               (cast 0 : u8)
               0
@@ -4518,7 +4514,7 @@
           0
           (__tl_make-array i64 0)
           -1
-          (__tl_make-array tli.TliGlobalWrite 0)
+          -1
           -1
           (cast 0 : u8)
           0
@@ -4659,7 +4655,7 @@
         cfgs)]
     [_store-prelude : unit
       (load.compiler-load-session-state-runtime-prelude-cache-store
-        (owned_view.compiler-owned-shared-view state-a)
+        (& state-a)
         (& prelude-key)
         (& (ast.ast-decl-list-new))
         (& (ast.ast-decl-path-list-new))
@@ -4689,7 +4685,7 @@
           (& state-a)
           program-key)
         (match (load.compiler-load-session-state-runtime-prelude-cache-lookup
-          state-a
+          (& state-a)
           prelude-key)
           [(CompilerLoadPreludeCacheHit _ _ _ _) true]
           [_ false])

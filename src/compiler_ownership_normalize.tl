@@ -548,9 +548,10 @@
           (set!
             (array-ref w.state.type-references type-count)
             (array-ref w.state.classes index).reference)
-          (set!
-            (array-ref w.state.type-cleanups type-count)
-            (array-ref w.state.classes index).cleanup?)
+          (let
+            [cleanup? : bool (array-ref w.state.classes index).cleanup?]
+            (set! (array-ref w.state.type-cleanups type-count) cleanup?)
+            (when cleanup? (set! normalize-body-has-cleanup? true)))
           (set! w.state.type-count (+ type-count 1)))))
     (Ok (array-ref w.state.class-types key))))
 
@@ -1263,6 +1264,12 @@
         [_ unit])
       (set! index (+ index 1)))
     found))
+
+;; Set while normalizing a body once any type class in the body has a cleanup
+;; hook, so `normalize-call!` skips per-argument cleanup checks in bodies with
+;; no cleanup types (#10838).
+(define normalize-body-has-cleanup? : bool
+  false)
 
 (define (normalize-cleanup-type?
   [state : (& state NormalizeState)]
@@ -4408,7 +4415,15 @@
             (try (normalize-charge! state 0 2 0))
             (normalize-push! state.whole-places outer)
             (normalize-push! state.whole-markers marker))
-          (normalize-emit-op! Assign state block marker source)))
+          (normalize-emit-op! Assign state block marker source)
+          ;; A temporary has no binding that can later put the part back or
+          ;; move the struct out whole, so moving a part out of a whole-only
+          ;; struct inside a temporary skips its cleanup hook (#10717).
+          (let
+            [root : i64 (normalize-place-root state outer)]
+            (when
+              (= (normalize-binder-owner state root) 7)
+              (try (normalize-whole-check! state block root outer -1 source))))))
       (set!
         outer
         (own.ownership-parent (& (array-ref state.body.places outer)))))
@@ -5001,9 +5016,16 @@
           (if (and (= status 1) (<= (array-ref state.exit-kinds found) 5))
             (normalize-obligation-join state checked failure.block)
             NormalizeJoinResult.No)]
+        [owner : i64 (array-ref state.exit-owners found)]
+        [owner-name : i64 (normalize-binder-name state owner)]
+        [owner-kind : i64 (normalize-binder-owner state owner)]
         (NormalizeObligationDiagnosticResult.Some
           (OwnershipObligationDiagnostic
-            (normalize-binder-name state (array-ref state.exit-owners found))
+            (if (>= owner-name 0)
+              owner-name
+              (if (or (= owner-kind 7) (= owner-kind 0))
+                -2
+                -1))
             (match (& join)
               [(NormalizeJoinResult.Some parted) (+ 4 parted.kind)]
               [(NormalizeJoinResult.No) status])
@@ -7420,6 +7442,29 @@
   (Some typed.TypedProjectionId)
   (No))
 
+;; Taking a part out of an anonymous cleanup-owning temporary (`owner == 7`)
+;; leaves no binding that can later discharge any remaining cleanup-owning
+;; sibling or whole-only struct hook (#10717): require every cleanup-owning
+;; part of the temporary root to be empty at the take site.
+(define (normalize-check-temp-take-root!
+  [state : (&mut state NormalizeState)]
+  [block : i64]
+  [place : i64]
+  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (when
+    (and normalize-body-has-cleanup? (>= place 0))
+    (let
+      [root : i64 (normalize-place-root state place)]
+      (when
+        (and
+          (>= root 0)
+          (= (normalize-binder-owner state root) 7)
+          (normalize-cleanup-type?
+            state
+            (array-ref state.body.places root).type.index))
+        (return (normalize-exit-owning-parts! state block root root -1 source)))))
+  (Ok unit))
+
 (define (normalize-take-place!
   [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
@@ -7498,6 +7543,12 @@
             node.type
             moved.place
             (& node.source)))
+        (try
+          (normalize-check-temp-take-root!
+            w.state
+            formed.block
+            formed.place
+            (& node.source)))
         (return (normalize-value-ok (& moved)))))
     (if (and (< loan 0) (not indexed))
       (let
@@ -7568,6 +7619,12 @@
                 node.type
                 dest
                 (& node.source)))])
+        (try
+          (normalize-check-temp-take-root!
+            w.state
+            formed.block
+            formed.place
+            (& node.source)))
         (Ok (NormalizeValue node.type dest formed.block)))
       ;; Behind a reference or at an unnamed element, a Copy value is read
       ;; from the place that holds it; nothing moves out. A move-only value
@@ -7639,6 +7696,14 @@
               (normalize-value! w.state formed.block node.type (& node.source)))]
           ;; A reference read out of a view keeps the view's loans.
           (try (normalize-note-flow! w.state formed.place value.place))
+          (try
+            (normalize-check-temp-take-root!
+              w.state
+              formed.block
+              (if (>= loan 0)
+                binder
+                formed.place)
+              (& node.source)))
           (Ok value))))))
 
 ;; Storing into a formed place after evaluating the value: an owned place is
@@ -9272,10 +9337,11 @@
     [active : i64 block]
     ;; One operand per child: every one is evaluated unless one diverges
     ;; (and then they are not used).
-    [operands : (__tl_dyn-array i64)
-      (__tl_make-array i64 (array-length node.children))]
+    [child-count : i64 (array-length node.children)]
+    [operands : (__tl_dyn-array i64) (__tl_make-array i64 child-count)]
     [index : i64 0]
     [mark : i64 w.state.reserved-count]
+    [owner-mark : i64 w.state.owner-count]
     ;; A store's written operand: an array element (forms 105 and 126, `set!` of
     ;; `array-ref`; form 125 through a slice reference) or box contents (form
     ;; 111, `set!` of `deref`).
@@ -9305,7 +9371,7 @@
     [selection : NormalizeMaybeSelection NormalizeMaybeSelection.No]
     ;; An operand diverged: the call is never made.
     [exited? : bool false]
-    (while (< index (array-length node.children))
+    (while (< index child-count)
       (let
         [value : NormalizeValue
           (cond
@@ -9399,8 +9465,28 @@
             (try (normalize-charge! w.state 1 1 0))
             (set! (array-ref operands index) value.place)
             (when (= index 0) (set! store-end w.state.loan-count))
-            (set! active value.block)))
+            (set! active value.block)
+            ;; An earlier cleanup-owning operand must not be leaked if a later
+            ;; operand exits early (`try`, `return`, `break`, `continue`,
+            ;; #10838): track it as an active owner until the call consumes it.
+            (when
+              (and
+                normalize-body-has-cleanup?
+                (< (+ index 1) child-count)
+                (not (and store? (= index 0)))
+                (>= value.place 0)
+                (normalize-cleanup-type? (& w.state) value.type))
+              (try
+                (normalize-owner-bind!
+                  w.state
+                  active
+                  value.place
+                  10
+                  (& node.source))))))
         (set! index (+ index 1))))
+    (when
+      (and normalize-body-has-cleanup? (!= w.state.owner-count owner-mark))
+      (set! w.state.owner-count owner-mark))
     ;; Reservations the evaluated operands made are never activated, and a
     ;; store's receiver formed before the exit is never reserved. An implicit
     ;; reborrow's child loan exists from its reservation, so it is issued
@@ -20217,6 +20303,7 @@
   [lease : (& lease (typed.TypedBodyLease intern))]
   [root : typed.TypedOccurrenceId]
   [return-type : typed.TypedTypeId]) : NormalizeLenderLane
+  (set! normalize-body-has-cleanup? false)
   (let
     [w : (NormalizeWalk state store lease intern)
       (NormalizeWalk state store lease)]

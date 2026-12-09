@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/cli-command-must-use.cases	stage2-must-use-metadata-and-abi-codegen	@corpus	CLI command lint case file named by the must-use gate.

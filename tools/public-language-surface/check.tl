@@ -260,9 +260,26 @@
               (string.eq (field previous 3) "private-fallback")
               (string.eq (field previous 6) "reachable"))))
         (fail (& id) "ordinary source newly resolves a private fallback")))
+    ;; The same exposure ratchet for every other compiler-private identity.
+    ;; Probes verify the private fallbacks; other rows carry the reviewed value.
+    (when
+      (and
+        (not initial?)
+        (string.eq class "compiler-private")
+        (not (string.eq (field cells 3) "private-fallback"))
+        (string.eq source "reachable")
+        (not
+          (and
+            (string.eq previous-class "compiler-private")
+            (string.eq (field previous 6) "reachable"))))
+      (fail
+        (& id)
+        (cat.str-cat
+          "ordinary source newly resolves a compiler-private identity at "
+          sites)))
     (when
       (and (string.eq class "compiler-private") (string.contains sites "lsp/"))
-      (fail (& id) "private identity offered by language completion"))
+      (fail (& id) "private identity offered by language completion or hover"))
     (when
       (string.eq class "transitional")
       (unless
@@ -270,7 +287,12 @@
         (fail (& id) "transition needs a removal issue"))
       (unless
         (or initial? (string.eq previous-class "transitional"))
-        (fail (& id) "transitional budget cannot grow")))
+        (fail (& id) "transitional budget cannot grow"))
+      (when
+        (string.eq issue "#7069")
+        (fail
+          (& id)
+          "transition needs its own removal issue, not the #7069 inventory")))
     (if (string.eq decision "-")
       (when
         (and

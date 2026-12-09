@@ -1,0 +1,11 @@
+site	covered_by	reason
+ctfe/generated/ctfe-generated-name-store	ctfe/generated	Interns the leading, prefix and tail components of a dotted name that another generated-name site already supplies.
+ctfe/generated/ctfe-generated-string-value	-	Wraps a string value that comptime code computed. User code chose the spelling, so it adds no compiler-owned name.
+ctfe/generated/ctfe-name-text-id	-	Falls back to the macro argument's own source text when the syntax has no renderable source ID.
+ctfe/generated/ctfe-pattern-list-bindings-build	-	Numbers binders after a prefix the macro caller supplied. They are hygienic pattern locals with no fixed spelling.
+ctfe/generated/ctfe-syntax-name-fresh	-	Constructs a Name value from text that comptime code computed. The spelling comes from user macro code.
+typechecker/unsafe-context/tc-builtin-start	builtin/unsafe-call	The atomic and volatile arm passes the call name, which builtin/unsafe-call classifies.
+typechecker/unsafe-context/tc-infer-selected-pointer-unary	parser/dispatch	Chooses among the literal spellings ptr-cast, ptr->int and int->ptr, each an unsafe row. ptr-null? is admitted without unsafe.
+typechecker/unsafe-context/tc-program-entry-ptr-type	typechecker/process-entry	Called only with program-argv or program-envp, both unsafe rows.
+typechecker/unsafe-context/tc-sealed-handle-require-unsafe	-	Guards construction and access on foreign sealed handle types. The type name belongs to the user, not to a compiler spelling.
+typechecker/unsafe-context/tc-unsafe-callable-use	prelude /unsafe	Guards calls to callables declared unsafe. Their spellings are user or prelude declarations.

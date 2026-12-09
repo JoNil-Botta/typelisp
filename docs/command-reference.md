@@ -19,6 +19,7 @@ Commands:
     typelisp doc            Generate documentation or run doc tests
     typelisp expand         Show the checked expansion of a macro invocation
     typelisp explain        Explain a diagnostic code
+    typelisp fetch          Fetch package dependency sources without compiling
     typelisp fmt            Format source files or a package
     typelisp header         Render the C header of a source file's C exports
     typelisp init           Scaffold a package in the current directory
@@ -79,7 +80,7 @@ Options:
 ```text
 Usage:
     typelisp build <file.tl> [-o <exe>] [--debug|-g|--backtrace] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--cfg <name>...]
-    typelisp build [--deps-only] [--manifest-path <typelisp.pkg>] [--debug|-g|--backtrace] [--profile dev|release] [--release] [--locked|--update-lock] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--cfg <name>...]
+    typelisp build [--deps-only] [--manifest-path <typelisp.pkg>] [--debug|-g|--backtrace] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--cfg <name>...]
 
 Summary:
     Build a source file or package artifact.
@@ -99,7 +100,9 @@ Options:
     --opt-level <0|1|2|s>|-Os            Optimizer level (source default 1; package release 2, dev 0)
     --debug, -g                    Emit line tables and linker debug information
     --backtrace                    Alias for --debug (includes fatal-backtrace metadata)
-    --locked                       Require matching typelisp.lock; do not rewrite
+    --locked                       Require the complete typelisp.lock; never rewrite it
+    --offline                      Run no remote Git operation; use lock pins and cached sources
+    --frozen                       --locked and --offline, and leave the package cache unchanged
     --update-lock                  Refresh remote pins and rewrite typelisp.lock
     --link-lib <name>              Link a named native library for source builds
     --link-search <dir>            Add a native linker library search directory
@@ -145,7 +148,7 @@ Prune skips entries that a running build or worker is using.
 
 ```text
 Usage:
-    typelisp check [<file.tl>] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...]
+    typelisp check [<file.tl>] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...]
     typelisp check --batch <inputs.txt> [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...]
 
 Summary:
@@ -156,6 +159,10 @@ Options:
     --manifest-path <file>         Defaults to nearest typelisp.pkg upward
     --profile dev|release          Package dependency profile (default dev)
     --release                      Alias for --profile release
+    --locked                       Require the complete typelisp.lock; never rewrite it
+    --offline                      Run no remote Git operation; use lock pins and cached sources
+    --frozen                       --locked and --offline, and leave the package cache unchanged
+    --update-lock                  Refresh remote pins and rewrite typelisp.lock
     --batch <file>                 Read newline-separated input paths and emit framed per-entry results
     --target <target>              linux-x86_64 or windows-x86_64
     --cfg <name>                   Enable a compile-time cfg predicate name
@@ -218,7 +225,8 @@ Options:
     --stdlib-root <dir>            Add a stdlib search root
     --sysroot <dir>                Select a prebuilt stdlib sysroot
     --no-prebuilt-stdlib           Disable prebuilt stdlib lookup
-    --locked, --update-lock        Select the package lock policy
+    --locked, --offline            Select the package policy
+    --frozen, --update-lock        Select the package policy
     --deps-only                    Explain a dependency-only package build
     -o <exe>                       Select the source build output path
     --link-lib <name>              Link a named native library for source builds
@@ -268,9 +276,9 @@ Options:
 ```text
 Usage:
     typelisp doc <file.tl> [<out.md>|-o <out.md>] [--stdlib-root <dir>...]
-    typelisp doc [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--open] [--no-deps]
-    typelisp doc -o <out.md> [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--stdlib-root <dir>...]
-    typelisp doc --test [<file.tl>...] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--stdlib-root <dir>...]
+    typelisp doc [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--open] [--no-deps]
+    typelisp doc -o <out.md> [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--stdlib-root <dir>...]
+    typelisp doc --test [<file.tl>...] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--stdlib-root <dir>...]
     typelisp doc --test --batch <inputs.txt> [--stdlib-root <dir>...] [--prefix-cache-stats]
     typelisp doc --html <file.tl> [<imported.tl>...] <out.html>
     typelisp doc --load <file.tl> <out.md> [--stdlib-root <dir>...]
@@ -290,6 +298,10 @@ Options:
     --manifest-path <file>         Defaults to nearest typelisp.pkg upward for package docs
     --profile dev|release          Dependency profile for package doctests (default dev)
     --release                      Alias for --profile release
+    --locked                       Require the complete typelisp.lock; never rewrite it
+    --offline                      Run no remote Git operation; use lock pins and cached sources
+    --frozen                       --locked and --offline, and leave the package cache unchanged
+    --update-lock                  Refresh remote pins and rewrite typelisp.lock
     --stdlib-root <dir>            Search root for stdlib/... imports
     --message-format <human|json>  Write versioned NDJSON events to stdout in json mode
 
@@ -341,6 +353,28 @@ Options:
     --list                         List diagnostic codes
     --search <term>                Search diagnostic explanations
     --message-format <human|json> Write schema-1 NDJSON with json
+```
+
+## typelisp fetch
+
+```text
+Usage:
+    typelisp fetch [--manifest-path <typelisp.pkg>] [--target <target>] [--dependency-context normal|test] [--locked|--offline|--frozen|--update-lock]
+
+Summary:
+    Resolve the package's active remote dependencies for one target and
+    dependency context (default test, which includes normal), publish verified
+    exact sources to the package cache, and maintain typelisp.lock as the
+    policy permits. Nothing is compiled, linked, or run.
+
+Options:
+    --manifest-path <file>         Defaults to nearest typelisp.pkg upward
+    --target <target>              linux-x86_64 or windows-x86_64 (default host)
+    --dependency-context <normal|test>  Dependency context (default test)
+    --locked                       Require the complete typelisp.lock; never rewrite it
+    --offline                      Run no remote Git operation; use lock pins and cached sources
+    --frozen                       --locked and --offline, and leave the package cache unchanged
+    --update-lock                  Refresh remote pins and rewrite typelisp.lock
 ```
 
 ## typelisp fmt
@@ -427,7 +461,7 @@ Options:
 
 ```text
 Usage:
-    typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--extra-tli <file>...] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...]
+    typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--extra-tli <file>...] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...]
 
 Summary:
     Lint source files or every source in a package.
@@ -451,6 +485,10 @@ Options:
     --manifest-path <file>         Defaults to nearest typelisp.pkg upward
     --profile dev|release          Package dependency profile (default dev)
     --release                      Alias for --profile release
+    --locked                       Require the complete typelisp.lock; never rewrite it
+    --offline                      Run no remote Git operation; use lock pins and cached sources
+    --frozen                       --locked and --offline, and leave the package cache unchanged
+    --update-lock                  Refresh remote pins and rewrite typelisp.lock
     --target <target>              linux-x86_64 or windows-x86_64
     --cfg <name>                   Enable a compile-time cfg predicate name
     --backend-mode <mode>          Validate scalar, sse2, avx2, or avx512; no code is emitted
@@ -524,7 +562,7 @@ REPL Commands:
 ```text
 Usage:
     typelisp run <file.tl> [--debug|-g|--backtrace] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--cfg <name>...] [-- args...]
-    typelisp run [--manifest-path <typelisp.pkg>] [--debug|-g|--backtrace] [--profile dev|release] [--release] [--locked|--update-lock] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--cfg <name>...] [-- args...]
+    typelisp run [--manifest-path <typelisp.pkg>] [--debug|-g|--backtrace] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--cfg <name>...] [-- args...]
 
 Summary:
     Compile, link, and run a source file or package binary.
@@ -534,7 +572,9 @@ Options:
     --manifest-path <file>         Defaults to nearest typelisp.pkg upward for package runs
     --profile dev|release          Package build profile (default dev)
     --release                      Alias for --profile release
-    --locked                       Require matching typelisp.lock; do not rewrite
+    --locked                       Require the complete typelisp.lock; never rewrite it
+    --offline                      Run no remote Git operation; use lock pins and cached sources
+    --frozen                       --locked and --offline, and leave the package cache unchanged
     --update-lock                  Refresh remote pins and rewrite typelisp.lock
     --target <target>              linux-x86_64 or windows-x86_64
     --backend-mode <mode>          scalar, sse2, avx2, or avx512
@@ -554,9 +594,9 @@ Options:
 
 ```text
 Usage:
-    typelisp test [--check] [--filter <substring>|--exact <name>] [--include-ignored] [--include-slow] [--shuffle [--seed <u64>]] [<file.tl>] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--target <target>] [--cfg <name>...] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...]
+    typelisp test [--check] [--filter <substring>|--exact <name>] [--include-ignored] [--include-slow] [--shuffle [--seed <u64>]] [<file.tl>] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--cfg <name>...] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...]
     typelisp test [--check] [--filter <substring>|--exact <name>] [--include-ignored] [--include-slow] [--shuffle [--seed <u64>]] --batch <inputs.txt> [--combined] [--target <target>] [--cfg <name>...] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--prefix-cache-stats]
-    typelisp test --list [--filter <substring>|--exact <name>] [--include-ignored] [--include-slow] [--shuffle [--seed <u64>]] [<file.tl>] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--batch <inputs.txt>] [--cfg <name>...] [--stdlib-root <dir>...]
+    typelisp test --list [--filter <substring>|--exact <name>] [--include-ignored] [--include-slow] [--shuffle [--seed <u64>]] [<file.tl>] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--batch <inputs.txt>] [--cfg <name>...] [--stdlib-root <dir>...]
 
 Summary:
     Run or typecheck inline `(test ...)` declarations.
@@ -585,6 +625,10 @@ Options:
     --manifest-path <file>         Defaults to nearest typelisp.pkg upward when no file is provided
     --profile dev|release          Package profile (default dev)
     --release                      Alias for --profile release
+    --locked                       Require the complete typelisp.lock; never rewrite it
+    --offline                      Run no remote Git operation; use lock pins and cached sources
+    --frozen                       --locked and --offline, and leave the package cache unchanged
+    --update-lock                  Refresh remote pins and rewrite typelisp.lock
     --target <target>              linux-x86_64 or windows-x86_64
     --cfg <name>                   Enable a repeatable compile-time cfg predicate name
     --backend-mode <mode>          scalar, sse2, avx2, or avx512

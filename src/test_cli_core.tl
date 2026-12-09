@@ -752,7 +752,7 @@
      --include-slow --shuffle --seed <u64> --backend-mode <mode>
      --manifest-path <file> --batch <file> --combined --prefix-cache-stats
      --isolation <mode> --timeout-ms <ms> --suite-timeout-ms <ms> --show-output <policy> --fail-fast --jobs <auto|N> --verbose --junit <path> "
-    (cli_option.cli-package-profile-options)
+    (cli_option.cli-package-options)
     (tli_cli.tli-sysroot-cli-options)))
 
 (define (tltest-config-from
@@ -777,8 +777,7 @@
       (cond
         [(tli_cli.tli-sysroot-option! (&mut options.paths.sysroot) (&mut args))
           unit]
-        [(cli_option.cli-package-profile-option! (&mut options) (&mut args))
-          unit]
+        [(cli_option.cli-package-option! (&mut options) (&mut args)) unit]
         [(cli_option.cli-compile-option! (&mut options) (&mut args)) unit]
         [(tltest-execution-option! (&mut invocation.execution) (&mut args))
           unit]
@@ -880,13 +879,13 @@
     (when
       (and
         (not args.failed)
-        options.has-profile
+        (cli_option.cli-package-mode-options? (& options))
         (or
           has-source
           (match (& batch-list)
             [(Some _) true]
             [_ false])))
-      (return (Err (string.copy (& cli_option.cli-package-profile-mode-error)))))
+      (return (Err (string.copy (& cli_option.cli-package-mode-error)))))
     (when
       (or
         has-source

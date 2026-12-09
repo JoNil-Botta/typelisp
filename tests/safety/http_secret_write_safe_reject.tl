@@ -3,5 +3,6 @@
 
 (define (leak
   [connection : exchange.HttpExchangeConnection]
-  [frame : (& secret.SecretBytes)]) : exchange.HttpExchangeConnectionIo
-  (exchange.write-secret-once! connection frame 0 1))
+  [frame : (& secret.SecretBytes)]) : unit
+  (exchange.close-secret-sink-io
+    (exchange.write-secret-once! (exchange.SecretSinkIdle connection) frame 0 1)))

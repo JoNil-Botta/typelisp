@@ -1464,15 +1464,37 @@
                   limits
                   transport))]))])))
 
-;: One sensitive write result with the moved-back connection.
-(defstruct HttpExchangeConnectionIo
-  (:cleanup close-connection-io)
-  (io HttpExchangeIo)
-  (connection HttpExchangeConnection (:owned)))
+;: Where a sensitive request head is written: an idle connection, or the
+;: connection a source-driven exchange owns before its head is sent.
+(defenum HttpSecretSink
+  (:lifetimes input)
+  (:cleanup close-secret-sink)
+  (SecretSinkIdle HttpExchangeConnection (:owned))
+  (SecretSinkUpload (HttpExchangeSourcePending input) (:owned)))
 
-;: Write one checked range of a sensitive request head to an idle TCP or TLS
-;: connection with a single bounded transport call. The caller attests that
-;: the connection was opened for the destination the head was framed for.
+;: One sensitive write result with the moved-back sink.
+(defstruct HttpSecretSinkIo
+  (:lifetimes input)
+  (:cleanup close-secret-sink-io)
+  (io HttpExchangeIo)
+  (sink (HttpSecretSink input) (:owned)))
+
+;: A callback transport could read a view handed to its write.
+(define (callback-sink? [sink : (& s (HttpSecretSink input))]) : bool
+  (let
+    [stream : (& s HttpExchangeStream)
+      (match sink
+        [(SecretSinkIdle connection) (& connection.adapter.stream)]
+        [(SecretSinkUpload source)
+          (& source.pending.cursor.connection.adapter.stream)])]
+    (match stream
+      [(ExchangeCallbackStream _) true]
+      [_ false])))
+
+;: Write one checked range of a sensitive request head to the TCP or TLS
+;: connection of `sink` with a single bounded transport call. The caller
+;: attests that the connection was opened for the destination the head was
+;: framed for and, for an upload, that no head byte has been sent yet.
 ;: `secret.bytes-read-pointer` checks the owner's liveness, generation and
 ;: range. The view of that range is bound to a local witness and lives only
 ;: for this call; the result borrows nothing. TCP hands the bytes to the
@@ -1480,36 +1502,57 @@
 ;: A callback transport could read the view, so it receives nothing.
 (unsafe
   (define (write-secret-once!
-    [connection : HttpExchangeConnection]
+    [sink : (HttpSecretSink input)]
     [frame : (& secret.SecretBytes)]
     [offset : i64]
-    [count : i64]) : HttpExchangeConnectionIo
+    [count : i64]) : (HttpSecretSinkIo input)
     (when
-      (match (& connection.adapter.stream)
-        [(ExchangeCallbackStream _) true]
-        [_ false])
+      (callback-sink? (& sink))
       (return
-        (HttpExchangeConnectionIo
-          (HttpExchangeTerminal (body.HttpBodyIoFailure))
-          connection)))
+        (HttpSecretSinkIo (HttpExchangeTerminal (body.HttpBodyIoFailure)) sink)))
     (match (unsafe
       (secret.bytes-read-pointer frame offset count))
       [(SecretReadOk data)
         (let
           [witness : String ""]
-          [step
-            (exchange-write-once!
-              connection.adapter
-              (unsafe
-                (byte_buf.tl_bytes_view_from_str_parts data count (& witness)))
-              false)]
-          (HttpExchangeConnectionIo
-            step.io
-            (HttpExchangeConnection step.adapter)))]
+          [view : (& witness bytes)
+            (unsafe
+              (byte_buf.tl_bytes_view_from_str_parts data count (& witness)))]
+          (match sink
+            [(SecretSinkIdle connection)
+              (let
+                [step (exchange-write-once! connection.adapter view false)]
+                (HttpSecretSinkIo
+                  step.io
+                  (SecretSinkIdle (HttpExchangeConnection step.adapter))))]
+            [(SecretSinkUpload source)
+              (let
+                [driver source.driver]
+                [cursor source.pending.cursor]
+                [step
+                  (exchange-write-once! cursor.connection.adapter view false)]
+                (HttpSecretSinkIo
+                  step.io
+                  (SecretSinkUpload
+                    (HttpExchangeSourcePending
+                      (HttpExchangePending
+                        (HttpExchangeHeadCursor
+                          cursor.identity
+                          cursor.request-plan
+                          (HttpExchangeConnection step.adapter)
+                          cursor.state
+                          cursor.upload
+                          cursor.probe-upload
+                          cursor.receive
+                          cursor.limits
+                          cursor.method
+                          cursor.trailer-policy
+                          cursor.close-requested
+                          cursor.informational
+                          cursor.counts))
+                      driver))))]))]
       [_
-        (HttpExchangeConnectionIo
-          (HttpExchangeTerminal (body.HttpBodyIoFailure))
-          connection)])))
+        (HttpSecretSinkIo (HttpExchangeTerminal (body.HttpBodyIoFailure)) sink)])))
 
 ;: Construct the decoder selected by the checked head and prepare trailer handling for chunked bodies.
 (define (new-exchange-decoder

@@ -659,35 +659,73 @@
     [(HttpExchangeHeadFailed error) (exchange.HttpExchangeHeadFailed error)]))
 
 ;: Where a frame is written: a trusted callback with its context, or an
-;: attested connection that the write owns and hands back.
+;: attested TCP or TLS connection, idle or owned by a pending upload, that
+;: the write owns and hands back.
 (defenum FrameSink
+  (:lifetimes input)
   (:cleanup drop-frame-sink)
   (SinkCallback
     i64
     (-> i64 (& offer (SensitiveOffer frame)) i64 i64 exchange.HttpExchangeIo))
-  (SinkConnection exchange.HttpExchangeConnection (:owned)))
+  (SinkNative (exchange.HttpSecretSink input) (:owned)))
 
 ;: An attested sensitive head was fully accepted, or its send ended early.
 ;: Either way the sink is handed back.
 (defenum FrameSent
   (:must-use)
+  (:lifetimes input)
   (:cleanup drop-frame-sent)
-  (FrameAccepted i64 FrameSink (:owned))
-  (FrameWriteFailed AuthFailure FrameSink (:owned)))
+  (FrameAccepted i64 (FrameSink input) (:owned))
+  (FrameWriteFailed AuthFailure (FrameSink input) (:owned)))
+
+;: The idle connection a native sink handed back, if it holds one.
+(defenum IdleSink
+  (:cleanup drop-idle-sink)
+  (IdleConnection exchange.HttpExchangeConnection (:owned))
+  (NoIdleConnection))
+
+;: Take the idle connection out of a sink and close anything else.
+(define (into-idle [sink : (FrameSink input)]) : IdleSink
+  (match sink
+    [(SinkNative native)
+      (match native
+        [(SecretSinkIdle connection) (IdleConnection connection)]
+        [(SecretSinkUpload pending)
+          (exchange.exchange-abandon-source pending)
+          (NoIdleConnection)])]
+    [(SinkCallback _ _) (NoIdleConnection)]))
+
+;: The pending upload a native sink handed back, if it holds one.
+(defenum UploadSink
+  (:lifetimes input)
+  (:cleanup drop-upload-sink)
+  (UploadPending (exchange.HttpExchangeSourcePending input) (:owned))
+  (NoUpload))
+
+;: Take the pending upload out of a sink and close anything else.
+(define (into-upload [sink : (FrameSink input)]) : (UploadSink input)
+  (match sink
+    [(SinkNative native)
+      (match native
+        [(SecretSinkUpload pending) (UploadPending pending)]
+        [(SecretSinkIdle connection)
+          (exchange.exchange-close connection)
+          (NoUpload)])]
+    [(SinkCallback _ _) (NoUpload)]))
 
 ;: Write bounded offers from the cleanup-owned frame and wipe on every exit,
 ;: including a failed or partial write.
 (define (write-frame
-  [input : secret.SecretBytes]
-  [target : FrameSink]
+  [material : secret.SecretBytes]
+  [target : (FrameSink input)]
   [io-bytes : i64]
   [control-poll
     : (-> exchange.HttpExchangeInterest exchange.HttpExchangeControl)]
-  [fuel : (&mut i64)]) : FrameSent
+  [fuel : (&mut i64)]) : (FrameSent input)
   (with
-    ([frame input secret.close-bytes])
+    ([frame material secret.close-bytes])
     (let
-      [sink : FrameSink target]
+      [sink : (FrameSink input) target]
       [size (secret.bytes-length (& frame))]
       [offset : i64 0]
       [interest : exchange.HttpExchangeInterest (exchange.HttpExchangeAdvance)]
@@ -715,19 +753,20 @@
                     (SensitiveOffer (& frame) offset offered)]
                   (set! io (emit context (& offer) offset offered))
                   (SinkCallback context emit))]
-              [(SinkConnection connection)
-                ;; send-frame attested the connection's destination before
-                ;; this write, and the range lies inside the live frame.
+              [(SinkNative native)
+                ;; send-frame or begin-source attested the connection's
+                ;; destination before this write, no head byte preceded it,
+                ;; and the range lies inside the live frame.
                 (let
                   [step
                     (unsafe
                       (exchange.write-secret-once!
-                        connection
+                        native
                         (& frame)
                         offset
                         offered))]
                   (set! io step.io)
-                  (SinkConnection step.connection))]))
+                  (SinkNative step.sink))]))
           (match io
             [(HttpExchangeProgress n)
               (unless
@@ -787,13 +826,13 @@
     [(AuthWriterNative)
       (match (write-frame
         input.bytes
-        (SinkConnection transport.connection)
+        (SinkNative (exchange.SecretSinkIdle transport.connection))
         input.io-bytes
         control-poll
         fuel)
         [(FrameAccepted size sink)
-          (match sink
-            [(SinkConnection connection)
+          (match (into-idle sink)
+            [(IdleConnection connection)
               (receive-response
                 (unsafe
                   (exchange.receive-after-send
@@ -801,7 +840,7 @@
                     size))
                 control-poll
                 fuel)]
-            [(SinkCallback _ _) (RoundFailed (TransportFailure))])]
+            [(NoIdleConnection) (RoundFailed (TransportFailure))])]
         [(FrameWriteFailed reason sink)
           ;; Dropping the sink closes the connection after a partial write.
           (drop-frame-sink sink)
@@ -1038,27 +1077,22 @@
         (TransportFailure)
         (exchange.retire-unadmitted-source attempt))]
     [(Opened transport)
-      (match transport.writer
-        [(AuthWriterNative)
-          ;; The pending upload owns the connection while the head is
-          ;; written, so only a callback writer can send it.
-          (wipe-frame input)
-          (close-transport transport)
-          (SourceOpenFailed
-            (TransportFailure)
-            (exchange.retire-unadmitted-source attempt))]
-        [(AuthWriterCallback context emit)
-          (let
-            [frame input.bytes]
-            [io-bytes input.io-bytes]
-            (match (begin-source transport input.prepared attempt)
-              [(SourceStartFailed reason report)
-                (secret.close-bytes frame)
-                (SourceOpenFailed reason report)]
-              [(SourceStartRejected reason report)
-                (secret.close-bytes frame)
-                (SourceRejected reason report)]
-              [(SourcePending pending)
+      (let
+        [writer transport.writer]
+        [frame input.bytes]
+        [io-bytes input.io-bytes]
+        (match (begin-source transport input.prepared attempt)
+          [(SourceStartFailed reason report)
+            (secret.close-bytes frame)
+            (SourceOpenFailed reason report)]
+          [(SourceStartRejected reason report)
+            (secret.close-bytes frame)
+            (SourceRejected reason report)]
+          [(SourcePending pending)
+            ;; begin-source checked the destination and adopted the actual
+            ;; connection before the writer accepts this exact frame.
+            (match writer
+              [(AuthWriterCallback context emit)
                 (match (write-frame
                   frame
                   (SinkCallback context emit)
@@ -1074,11 +1108,33 @@
                       reason)]
                   [(FrameAccepted size sink)
                     (drop-frame-sink sink)
-                    ;; begin-source checked the destination and adopted the
-                    ;; actual connection before the writer accepted this
-                    ;; exact frame.
                     (receive-source
                       (unsafe
                         (exchange.receive-after-source-send pending size))
                       control-poll
-                      fuel)])]))])]))
+                      fuel)])]
+              [(AuthWriterNative)
+                (match (write-frame
+                  frame
+                  (SinkNative (exchange.SecretSinkUpload pending))
+                  io-bytes
+                  control-poll
+                  fuel)
+                  [(FrameWriteFailed reason sink)
+                    (match (into-upload sink)
+                      [(UploadPending owned)
+                        (interrupt-source
+                          (exchange.HttpExchangeSourcePendingStep
+                            (exchange.HttpExchangeAdvance)
+                            owned)
+                          reason)]
+                      [(NoUpload) (SourceFailed reason)])]
+                  [(FrameAccepted size sink)
+                    (match (into-upload sink)
+                      [(UploadPending owned)
+                        (receive-source
+                          (unsafe
+                            (exchange.receive-after-source-send owned size))
+                          control-poll
+                          fuel)]
+                      [(NoUpload) (SourceFailed (TransportFailure))])])])]))]))

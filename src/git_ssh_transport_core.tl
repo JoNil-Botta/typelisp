@@ -28,16 +28,8 @@
 (import stdlib.ssh_client_transport as client)
 (import stdlib.ssh_exec as ex)
 (import stdlib.ssh_known_hosts_parse as parse)
-(import stdlib.ssh_private_key as private_key)
-(import stdlib.ssh_key_login as key_login)
-(import (key_login.login
-  stdlib.ssh_private_key
-  (adapter.Context r)
-  adapter.enumerate!
-  adapter.sign!
-  adapter.close!
-  git_ssh_transport_core.key_login) as keys)
 (import stdlib.ssh_session as sess)
+(import stdlib.ssh_sources as sources)
 (import stdlib.ssh_transport as tr)
 (import stdlib.ssh_userauth_client as ua)
 (import stdlib.io)
@@ -721,7 +713,7 @@
   (:cleanup git-ssh-close-remote-start)
   (:must-use)
   (GitSshRemoteStarted GitSshPumped (:owned))
-  (GitSshRemoteRefused ssh.Failure))
+  (GitSshRemoteRefused sources.Failure))
 
 ;: Whether the link answers this step itself.
 (define (git-ssh-serviced? [step : (& GitSshStep)]) : bool
@@ -783,25 +775,25 @@
       (set! p (git-ssh-service p)))
     p))
 
-;: Log in over a socket dialed to the remote's endpoint host and port, admit
-;: the host only through the known_hosts sources, authenticate `key` and start
-;: `request`'s upload-pack exec. A failure has closed the socket.
-(define (git-ssh-remote-start
-  [s : ssh.Socket]
-  [request : remote.GitSshUploadPackRequest]
-  [login : (& str)]
-  [sources : (& (Slice buf.ByteBuf))]
-  [key : (&mut key-life private_key.Key)]
-  [conf : (& ssh.Config)]
+;: Start the upload-pack fetch of the SSH remote `url` with only the policy's
+;: sources: dial its endpoint, admit the host through the policy's known_hosts
+;: source, log in with its agent or default key and start the exec. A remote
+;: without a user logs in as the policy's user.
+(define (git-ssh-fetch-start
+  [url : (& str)]
+  [policy : (& sources.Policy)]
   [session : proto.GitSession]
   [limits : GitSshLimits]) : GitSshRemoteStart
-  (let
-    [endpoint (git-ssh-endpoint (& request.remote) login)]
-    (match (keys.login s (& endpoint) sources (private_key.context key) conf)
-      [(NotConnected why) (GitSshRemoteRefused why)]
-      [(Connected live)
-        (GitSshRemoteStarted
-          (git-ssh-session-start live request session limits))])))
+  (match (remote.git-ssh-upload-pack-request url)
+    [(Err _) (GitSshRemoteRefused (sources.InvalidRemote))]
+    [(Ok request)
+      (let
+        [endpoint (git-ssh-endpoint (& request.remote) (& policy.user))]
+        (match (sources.login (& endpoint) policy)
+          [(LoginFailed why) (GitSshRemoteRefused why)]
+          [(LoggedIn live)
+            (GitSshRemoteStarted
+              (git-ssh-session-start live request session limits))]))]))
 
 ;: Start `request`'s upload-pack exec on a session logged in with any
 ;: credential provider. Log in for `git-ssh-endpoint` of the same remote.

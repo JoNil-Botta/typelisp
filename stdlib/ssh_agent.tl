@@ -194,10 +194,9 @@
 ;: Exclusive connection borrow and bounded public-key snapshot for dispatch.
 (defstruct Context
   (:lifetimes r)
-  (:opaque)
-  (connection (&mut r ipc.LocalIpcConnection))
-  (limits credentials.Limits)
-  (keys keys.Vec))
+  (connection (&mut r ipc.LocalIpcConnection) (:opaque))
+  (limits credentials.Limits (:opaque))
+  (keys keys.Vec (:opaque)))
 
 ;: Translate only stable IPC classifications. Partial frames are corrupt even
 ;: when the reason a read stopped was orderly peer shutdown.
@@ -609,12 +608,18 @@
           [_closed (ipc.close! connection)]
           unit)
         (return (OpenFailed ResourceLimit)))
-      (provider.open
-        (Context
-          connection
-          (credentials.copy-limits (& limits))
-          (keys.with-capacity limits.identities))
-        limits)]))
+      (provider.open (context connection (& limits)) limits)]))
+
+;: The registration context over a checked client connection, for a backend
+;: registered outside this module, such as an `ssh_key_login.login` module.
+;: Check `local_ipc.connection-result` first; `open` registers it directly.
+(define (context
+  [connection : (&mut r ipc.LocalIpcConnection)]
+  [limits : (& credentials.Limits)]) : (Context r)
+  (Context
+    connection
+    (credentials.copy-limits limits)
+    (keys.with-capacity limits.identities)))
 
 ;: Enumerate the agent's public identities and freeze the common snapshot.
 (define (enumerate!

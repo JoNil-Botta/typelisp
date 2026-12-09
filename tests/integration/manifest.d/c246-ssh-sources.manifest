@@ -1,0 +1,3 @@
+# SSH known_hosts and credential source selection (#11020) over loopback TCP.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+c246_ssh_sources|all|0,1,2|tests/integration/c246_ssh_sources.tl|42|-|-|stdlib/ssh_sources.tl stdlib/ssh_agent.tl stdlib/ssh_client.tl stdlib/ssh_key_login.tl stdlib/ssh_private_key.tl stdlib/tests/ssh_sources_home.tl stdlib/tests/fixtures/openssh-private-key/clear.txt stdlib/tests/fixtures/openssh-private-key/rsa2048-clear.txt|stage-stdlib

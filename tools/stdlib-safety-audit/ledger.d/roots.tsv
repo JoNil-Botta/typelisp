@@ -2381,9 +2381,9 @@ scc	struct:stdlib.vector.generated.struct_0_11_LedgerToken/SlotState	struct:stdl
 scc	struct:stdlib.vector.generated.struct_0_11_LedgerToken/Vec	struct:stdlib.vector.generated.struct_0_11_LedgerToken/Vec
 scc	value:stdlib.sync.channel.generated.i64/family-marker	value:stdlib.sync.channel.generated.i64/family-marker
 scc	value:stdlib.sync.mutex.generated.i64/family-marker	value:stdlib.sync.mutex.generated.i64/family-marker
-unresolved-call	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	unknown@1391:21
-unresolved-call	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	unknown@1392:20
-unresolved-call	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	unknown@1398:23
+unresolved-call	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	unknown@1417:21
+unresolved-call	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	unknown@1418:20
+unresolved-call	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	unknown@1424:23
 unresolved-call	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	unknown@1455:41
 unresolved-call	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	unknown@1496:45
 unresolved-call	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode-ref	unknown@1285:28
@@ -4820,9 +4820,9 @@ scc	struct:stdlib.vector.generated.struct_0_11_LedgerToken/SlotState	struct:stdl
 scc	struct:stdlib.vector.generated.struct_0_11_LedgerToken/Vec	struct:stdlib.vector.generated.struct_0_11_LedgerToken/Vec
 scc	value:stdlib.sync.channel.generated.i64/family-marker	value:stdlib.sync.channel.generated.i64/family-marker
 scc	value:stdlib.sync.mutex.generated.i64/family-marker	value:stdlib.sync.mutex.generated.i64/family-marker
-unresolved-call	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	unknown@1391:21
-unresolved-call	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	unknown@1392:20
-unresolved-call	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	unknown@1398:23
+unresolved-call	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	unknown@1417:21
+unresolved-call	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	unknown@1418:20
+unresolved-call	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	unknown@1424:23
 unresolved-call	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	unknown@1455:41
 unresolved-call	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	unknown@1496:45
 unresolved-call	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode-ref	unknown@1285:28

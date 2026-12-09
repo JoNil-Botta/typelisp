@@ -6,17 +6,17 @@
 (import stdlib.io)
 
 (define (transform!
-  [src : io.FileHandle]
-  [dst : io.FileHandle]
+  [src : (& src io.FileHandle)]
+  [dst : (& dst io.FileHandle)]
   [state : (&mut state zlib.Encoder)]
   [stage : (&mut stage bytes)]
-  [out : (&mut out bytes)]) : bool
+  [out : (&mut out bytes)]
+  [pending : (&mut pending byte_buf.ByteBuf)]) : bool
   (let
-    [cursor (zlib.DecodeInput (zlib.DecodeRange 0 0) false)]
-    [reader
-      (lambda ([_unused : (& unused bytes)] [chunk : (&mut chunk bytes)]) : zlib.DecodeRead
-        (files.read-chunk! src chunk))]
+    [cursor (files.empty-input)]
+    [fetch (files.empty-input)]
     (while true
+      (unless (files.refill! src pending (&mut fetch)) (return false))
       (let
         [step
           (zlib.encode-pull!
@@ -24,9 +24,10 @@
             stage
             (&mut cursor)
             out
-            (byte_buf.str-as-bytes "")
-            reader
+            (files.unread pending (& fetch))
+            files.copy-pending!
             false)]
+        (set! fetch.range.start (+ fetch.range.start step.transferred))
         (match (& step.status)
           [(EncodeAdvanced) unit]
           [(EncodeOutputNeeded) unit]
@@ -45,7 +46,9 @@
           [_ unit])))
     false))
 
-(define (encode-file [src : io.FileHandle] [dst : io.FileHandle]) : bool
+(define (encode-file
+  [src : (& src io.FileHandle)]
+  [dst : (& dst io.FileHandle)]) : bool
   (with-arena
     job
     (let
@@ -56,12 +59,14 @@
           (let
             [input (files.chunk-buffer)]
             [output (files.chunk-buffer)]
+            [pending (files.chunk-buffer)]
             (transform!
               src
               dst
               (&mut state)
               (byte_buf.as-mut-bytes (&mut input))
-              (byte_buf.as-mut-bytes (&mut output))))]
+              (byte_buf.as-mut-bytes (&mut output))
+              (&mut pending)))]
         [(EncoderNewErr _) false]))))
 
 (define (main) : i64

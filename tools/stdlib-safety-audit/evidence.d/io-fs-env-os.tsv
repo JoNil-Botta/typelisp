@@ -288,9 +288,6 @@ function:stdlib.io_core/io-file-i64-ref	memory-validity	fixture|tests/safety/io_
 function:stdlib.io_core/io-file-table-init!	data-race-ordering	fixture|tests/integration/io_registry_parallel.tl|        (unless (write-one path payload (= i 0)) (return 1))	-
 function:stdlib.io_core/io-file-table-init!	lifetime-ownership	-	-
 function:stdlib.io_core/io-file-table-init!	memory-validity	-	-
-function:stdlib.io_core/io-file-valid-handle?	data-race-ordering	-	-
-function:stdlib.io_core/io-file-valid-handle?	memory-validity	-	-
-function:stdlib.io_core/io-file-valid-handle?	resource-state	-	-
 function:stdlib.msvc/find-sdk-in-root	lifetime-ownership	-	-
 function:stdlib.msvc/find-sdk-in-root	resource-state	inline|stdlib/tests/msvc_api.tl|msvc-sdk-scan|linux-0	-
 function:stdlib.msvc/find-sdk-in-root	untrusted-input	inline|stdlib/tests/msvc_api.tl|msvc-sdk-scan|linux-0	-

@@ -4,18 +4,25 @@ call	function:stdlib.string/append	extern:stdlib.string/string-runtime-alloc
 call	function:stdlib.string/append	function:stdlib.string/str-copy-bytes-into
 call	function:stdlib.string/concat	function:stdlib.string/append
 call	function:stdlib.string/concat-all	extern:stdlib.string/string-runtime-alloc
+call	function:stdlib.string/concat-all	function:stdlib.checked_size/overflow
 call	function:stdlib.string/concat-all	function:stdlib.string/str-copy-bytes-into
 call	function:stdlib.string/concat3	extern:stdlib.string/string-runtime-alloc
+call	function:stdlib.string/concat3	function:stdlib.checked_size/overflow
 call	function:stdlib.string/concat3	function:stdlib.string/str-copy-owned-bytes-into
 call	function:stdlib.string/concat3-borrowed	extern:stdlib.string/string-runtime-alloc
+call	function:stdlib.string/concat3-borrowed	function:stdlib.checked_size/overflow
 call	function:stdlib.string/concat3-borrowed	function:stdlib.string/str-copy-borrowed-bytes-into
 call	function:stdlib.string/concat4	extern:stdlib.string/string-runtime-alloc
+call	function:stdlib.string/concat4	function:stdlib.checked_size/overflow
 call	function:stdlib.string/concat4	function:stdlib.string/str-copy-owned-bytes-into
 call	function:stdlib.string/concat4-borrowed	extern:stdlib.string/string-runtime-alloc
+call	function:stdlib.string/concat4-borrowed	function:stdlib.checked_size/overflow
 call	function:stdlib.string/concat4-borrowed	function:stdlib.string/str-copy-borrowed-bytes-into
 call	function:stdlib.string/concat5	extern:stdlib.string/string-runtime-alloc
+call	function:stdlib.string/concat5	function:stdlib.checked_size/overflow
 call	function:stdlib.string/concat5	function:stdlib.string/str-copy-owned-bytes-into
 call	function:stdlib.string/concat5-borrowed	extern:stdlib.string/string-runtime-alloc
+call	function:stdlib.string/concat5-borrowed	function:stdlib.checked_size/overflow
 call	function:stdlib.string/concat5-borrowed	function:stdlib.string/str-copy-borrowed-bytes-into
 call	function:stdlib.string/contains	function:stdlib.string/is-string-prefix-at
 call	function:stdlib.string/contains-char	function:stdlib.string/index-of-byte
@@ -52,57 +59,57 @@ call	function:stdlib.string/trim-right-view	function:stdlib.string/is-char-white
 call	function:stdlib.string/trim-right-view	function:stdlib.string/substring-view
 call	function:stdlib.string/trim-view	function:stdlib.string/is-char-whitespace
 call	function:stdlib.string/trim-view	function:stdlib.string/substring-view
-decl	enum:stdlib.string/ParseI64Error	enum	stdlib/string.tl	609	1	ordinary	-	-	-
-decl	enum:stdlib.string/ResultParseI64	enum	stdlib/string.tl	618	1	ordinary	-	-	-
-decl	extern:stdlib.string/string-runtime-alloc	extern	stdlib/string.tl	29	1	ordinary	-	-	-
-decl	extern:stdlib.string/string-runtime-index-of-byte	extern	stdlib/string.tl	56	3	unsafe	-	-	-
-decl	extern:stdlib.string/tl_oob_abort	extern	stdlib/string.tl	19	1	ordinary	-	-	-
-decl	extern:stdlib.string/tl_str_view	extern	stdlib/string.tl	24	3	unsafe	-	-	-
-decl	function:stdlib.string/>int	function	stdlib/string.tl	605	1	ordinary	-	-	-
-decl	function:stdlib.string/append	function	stdlib/string.tl	272	1	ordinary	-	-	-
-decl	function:stdlib.string/char-at	function	stdlib/string.tl	70	1	ordinary	-	-	-
-decl	function:stdlib.string/char-eq	function	stdlib/string.tl	510	1	ordinary	-	-	-
-decl	function:stdlib.string/concat	function	stdlib/string.tl	296	1	ordinary	-	-	-
-decl	function:stdlib.string/concat-all	function	stdlib/string.tl	300	1	ordinary	-	-	-
-decl	function:stdlib.string/concat3	function	stdlib/string.tl	408	1	ordinary	-	-	-
-decl	function:stdlib.string/concat3-borrowed	function	stdlib/string.tl	326	1	ordinary	-	-	-
-decl	function:stdlib.string/concat4	function	stdlib/string.tl	428	1	ordinary	-	-	-
-decl	function:stdlib.string/concat4-borrowed	function	stdlib/string.tl	346	1	ordinary	-	-	-
-decl	function:stdlib.string/concat5	function	stdlib/string.tl	451	1	ordinary	-	-	-
-decl	function:stdlib.string/concat5-borrowed	function	stdlib/string.tl	373	1	ordinary	-	-	-
-decl	function:stdlib.string/contains	function	stdlib/string.tl	765	1	ordinary	-	-	-
-decl	function:stdlib.string/contains-char	function	stdlib/string.tl	783	1	ordinary	-	-	-
-decl	function:stdlib.string/copy	function	stdlib/string.tl	292	1	ordinary	-	-	-
-decl	function:stdlib.string/eq	function	stdlib/string.tl	583	1	ordinary	-	-	-
-decl	function:stdlib.string/index-of-byte	function	stdlib/string.tl	522	1	ordinary	-	-	-
-decl	function:stdlib.string/int->string	function	stdlib/string.tl	130	1	ordinary	-	-	-
-decl	function:stdlib.string/int->string-negative-digit-count	function	stdlib/string.tl	87	1	ordinary	-	-	-
-decl	function:stdlib.string/int->string-write-byte!	function	stdlib/string.tl	75	3	unsafe	-	-	-
-decl	function:stdlib.string/int->string-write-negative-digits!	function	stdlib/string.tl	111	3	unsafe	-	-	-
-decl	function:stdlib.string/is-char-whitespace	function	stdlib/string.tl	514	1	ordinary	-	-	-
-decl	function:stdlib.string/is-string-prefix-at	function	stdlib/string.tl	815	1	ordinary	-	-	-
-decl	function:stdlib.string/parse-i64	function	stdlib/string.tl	637	1	ordinary	-	-	-
-decl	function:stdlib.string/replace	function	stdlib/string.tl	790	1	ordinary	-	-	-
-decl	function:stdlib.string/slice	function	stdlib/string.tl	506	1	ordinary	-	-	-
-decl	function:stdlib.string/slice-view	function	stdlib/string.tl	500	1	ordinary	-	-	-
-decl	function:stdlib.string/str-copy-borrowed-bytes-into	function	stdlib/string.tl	243	3	unsafe	-	-	-
-decl	function:stdlib.string/str-copy-bytes-into	function	stdlib/string.tl	179	3	unsafe	-	-	-
-decl	function:stdlib.string/str-copy-owned-bytes-into	function	stdlib/string.tl	228	3	unsafe	-	-	-
-decl	function:stdlib.string/string-length	function	stdlib/string.tl	62	1	ordinary	-	-	-
-decl	function:stdlib.string/string-ref	function	stdlib/string.tl	66	1	ordinary	-	-	-
-decl	function:stdlib.string/string=?	function	stdlib/string.tl	597	1	ordinary	-	-	-
-decl	function:stdlib.string/substring	function	stdlib/string.tl	486	1	ordinary	-	-	-
-decl	function:stdlib.string/substring-bounds-check	function	stdlib/string.tl	159	1	ordinary	-	-	-
-decl	function:stdlib.string/substring-copy-checked	function	stdlib/string.tl	257	3	unsafe	-	-	-
-decl	function:stdlib.string/substring-view	function	stdlib/string.tl	492	1	ordinary	-	-	-
-decl	function:stdlib.string/trim	function	stdlib/string.tl	747	1	ordinary	-	-	-
-decl	function:stdlib.string/trim-left	function	stdlib/string.tl	693	1	ordinary	-	-	-
-decl	function:stdlib.string/trim-left-view	function	stdlib/string.tl	681	1	ordinary	-	-	-
-decl	function:stdlib.string/trim-right	function	stdlib/string.tl	717	1	ordinary	-	-	-
-decl	function:stdlib.string/trim-right-view	function	stdlib/string.tl	705	1	ordinary	-	-	-
-decl	function:stdlib.string/trim-view	function	stdlib/string.tl	729	1	ordinary	-	-	-
-decl	macro:stdlib.string/string-bytes-copy!	macro	stdlib/string.tl	193	1	ordinary	-	-	-
-decl	macro:stdlib.string/string-bytes-eq	macro	stdlib/string.tl	546	1	ordinary	-	-	-
+decl	enum:stdlib.string/ParseI64Error	enum	stdlib/string.tl	662	1	ordinary	-	-	-
+decl	enum:stdlib.string/ResultParseI64	enum	stdlib/string.tl	671	1	ordinary	-	-	-
+decl	extern:stdlib.string/string-runtime-alloc	extern	stdlib/string.tl	31	1	ordinary	-	-	-
+decl	extern:stdlib.string/string-runtime-index-of-byte	extern	stdlib/string.tl	58	3	unsafe	-	-	-
+decl	extern:stdlib.string/tl_oob_abort	extern	stdlib/string.tl	21	1	ordinary	-	-	-
+decl	extern:stdlib.string/tl_str_view	extern	stdlib/string.tl	26	3	unsafe	-	-	-
+decl	function:stdlib.string/>int	function	stdlib/string.tl	658	1	ordinary	-	-	-
+decl	function:stdlib.string/append	function	stdlib/string.tl	274	1	ordinary	-	-	-
+decl	function:stdlib.string/char-at	function	stdlib/string.tl	72	1	ordinary	-	-	-
+decl	function:stdlib.string/char-eq	function	stdlib/string.tl	563	1	ordinary	-	-	-
+decl	function:stdlib.string/concat	function	stdlib/string.tl	300	1	ordinary	-	-	-
+decl	function:stdlib.string/concat-all	function	stdlib/string.tl	304	1	ordinary	-	-	-
+decl	function:stdlib.string/concat3	function	stdlib/string.tl	440	1	ordinary	-	-	-
+decl	function:stdlib.string/concat3-borrowed	function	stdlib/string.tl	337	1	ordinary	-	-	-
+decl	function:stdlib.string/concat4	function	stdlib/string.tl	466	1	ordinary	-	-	-
+decl	function:stdlib.string/concat4-borrowed	function	stdlib/string.tl	363	1	ordinary	-	-	-
+decl	function:stdlib.string/concat5	function	stdlib/string.tl	496	1	ordinary	-	-	-
+decl	function:stdlib.string/concat5-borrowed	function	stdlib/string.tl	397	1	ordinary	-	-	-
+decl	function:stdlib.string/contains	function	stdlib/string.tl	818	1	ordinary	-	-	-
+decl	function:stdlib.string/contains-char	function	stdlib/string.tl	836	1	ordinary	-	-	-
+decl	function:stdlib.string/copy	function	stdlib/string.tl	296	1	ordinary	-	-	-
+decl	function:stdlib.string/eq	function	stdlib/string.tl	636	1	ordinary	-	-	-
+decl	function:stdlib.string/index-of-byte	function	stdlib/string.tl	575	1	ordinary	-	-	-
+decl	function:stdlib.string/int->string	function	stdlib/string.tl	132	1	ordinary	-	-	-
+decl	function:stdlib.string/int->string-negative-digit-count	function	stdlib/string.tl	89	1	ordinary	-	-	-
+decl	function:stdlib.string/int->string-write-byte!	function	stdlib/string.tl	77	3	unsafe	-	-	-
+decl	function:stdlib.string/int->string-write-negative-digits!	function	stdlib/string.tl	113	3	unsafe	-	-	-
+decl	function:stdlib.string/is-char-whitespace	function	stdlib/string.tl	567	1	ordinary	-	-	-
+decl	function:stdlib.string/is-string-prefix-at	function	stdlib/string.tl	868	1	ordinary	-	-	-
+decl	function:stdlib.string/parse-i64	function	stdlib/string.tl	690	1	ordinary	-	-	-
+decl	function:stdlib.string/replace	function	stdlib/string.tl	843	1	ordinary	-	-	-
+decl	function:stdlib.string/slice	function	stdlib/string.tl	559	1	ordinary	-	-	-
+decl	function:stdlib.string/slice-view	function	stdlib/string.tl	553	1	ordinary	-	-	-
+decl	function:stdlib.string/str-copy-borrowed-bytes-into	function	stdlib/string.tl	245	3	unsafe	-	-	-
+decl	function:stdlib.string/str-copy-bytes-into	function	stdlib/string.tl	181	3	unsafe	-	-	-
+decl	function:stdlib.string/str-copy-owned-bytes-into	function	stdlib/string.tl	230	3	unsafe	-	-	-
+decl	function:stdlib.string/string-length	function	stdlib/string.tl	64	1	ordinary	-	-	-
+decl	function:stdlib.string/string-ref	function	stdlib/string.tl	68	1	ordinary	-	-	-
+decl	function:stdlib.string/string=?	function	stdlib/string.tl	650	1	ordinary	-	-	-
+decl	function:stdlib.string/substring	function	stdlib/string.tl	539	1	ordinary	-	-	-
+decl	function:stdlib.string/substring-bounds-check	function	stdlib/string.tl	161	1	ordinary	-	-	-
+decl	function:stdlib.string/substring-copy-checked	function	stdlib/string.tl	259	3	unsafe	-	-	-
+decl	function:stdlib.string/substring-view	function	stdlib/string.tl	545	1	ordinary	-	-	-
+decl	function:stdlib.string/trim	function	stdlib/string.tl	800	1	ordinary	-	-	-
+decl	function:stdlib.string/trim-left	function	stdlib/string.tl	746	1	ordinary	-	-	-
+decl	function:stdlib.string/trim-left-view	function	stdlib/string.tl	734	1	ordinary	-	-	-
+decl	function:stdlib.string/trim-right	function	stdlib/string.tl	770	1	ordinary	-	-	-
+decl	function:stdlib.string/trim-right-view	function	stdlib/string.tl	758	1	ordinary	-	-	-
+decl	function:stdlib.string/trim-view	function	stdlib/string.tl	782	1	ordinary	-	-	-
+decl	macro:stdlib.string/string-bytes-copy!	macro	stdlib/string.tl	195	1	ordinary	-	-	-
+decl	macro:stdlib.string/string-bytes-eq	macro	stdlib/string.tl	599	1	ordinary	-	-	-
 extern-link	extern:stdlib.string/string-runtime-alloc	tl_alloc
 extern-link	extern:stdlib.string/string-runtime-index-of-byte	tl_memchr
 extern-link	extern:stdlib.string/tl_oob_abort	tl_oob_abort
@@ -124,55 +131,69 @@ operation	function:stdlib.string/concat-all	surface:__tl_string_length
 operation	function:stdlib.string/concat-all	surface:array-length
 operation	function:stdlib.string/concat-all	surface:array-ref
 operation	function:stdlib.string/concat-all	surface:begin
+operation	function:stdlib.string/concat-all	surface:bit-or
+operation	function:stdlib.string/concat-all	surface:if
 operation	function:stdlib.string/concat-all	surface:ptr-cast
 operation	function:stdlib.string/concat-all	surface:string-data
 operation	function:stdlib.string/concat-all	surface:string-from-bytes
 operation	function:stdlib.string/concat-all	surface:unsafe
 operation	function:stdlib.string/concat-all	surface:while
 operation	function:stdlib.string/concat3	surface:+
-operation	function:stdlib.string/concat3	surface:=
+operation	function:stdlib.string/concat3	surface:<
+operation	function:stdlib.string/concat3	surface:<=
 operation	function:stdlib.string/concat3	surface:__tl_string_length
 operation	function:stdlib.string/concat3	surface:begin
+operation	function:stdlib.string/concat3	surface:bit-or
 operation	function:stdlib.string/concat3	surface:if
 operation	function:stdlib.string/concat3	surface:ptr-cast
 operation	function:stdlib.string/concat3	surface:string-from-bytes
 operation	function:stdlib.string/concat3	surface:unsafe
 operation	function:stdlib.string/concat3-borrowed	surface:+
-operation	function:stdlib.string/concat3-borrowed	surface:=
+operation	function:stdlib.string/concat3-borrowed	surface:<
+operation	function:stdlib.string/concat3-borrowed	surface:<=
 operation	function:stdlib.string/concat3-borrowed	surface:__tl_string_length
 operation	function:stdlib.string/concat3-borrowed	surface:begin
+operation	function:stdlib.string/concat3-borrowed	surface:bit-or
 operation	function:stdlib.string/concat3-borrowed	surface:if
 operation	function:stdlib.string/concat3-borrowed	surface:ptr-cast
 operation	function:stdlib.string/concat3-borrowed	surface:string-from-bytes
 operation	function:stdlib.string/concat3-borrowed	surface:unsafe
 operation	function:stdlib.string/concat4	surface:+
-operation	function:stdlib.string/concat4	surface:=
+operation	function:stdlib.string/concat4	surface:<
+operation	function:stdlib.string/concat4	surface:<=
 operation	function:stdlib.string/concat4	surface:__tl_string_length
 operation	function:stdlib.string/concat4	surface:begin
+operation	function:stdlib.string/concat4	surface:bit-or
 operation	function:stdlib.string/concat4	surface:if
 operation	function:stdlib.string/concat4	surface:ptr-cast
 operation	function:stdlib.string/concat4	surface:string-from-bytes
 operation	function:stdlib.string/concat4	surface:unsafe
 operation	function:stdlib.string/concat4-borrowed	surface:+
-operation	function:stdlib.string/concat4-borrowed	surface:=
+operation	function:stdlib.string/concat4-borrowed	surface:<
+operation	function:stdlib.string/concat4-borrowed	surface:<=
 operation	function:stdlib.string/concat4-borrowed	surface:__tl_string_length
 operation	function:stdlib.string/concat4-borrowed	surface:begin
+operation	function:stdlib.string/concat4-borrowed	surface:bit-or
 operation	function:stdlib.string/concat4-borrowed	surface:if
 operation	function:stdlib.string/concat4-borrowed	surface:ptr-cast
 operation	function:stdlib.string/concat4-borrowed	surface:string-from-bytes
 operation	function:stdlib.string/concat4-borrowed	surface:unsafe
 operation	function:stdlib.string/concat5	surface:+
-operation	function:stdlib.string/concat5	surface:=
+operation	function:stdlib.string/concat5	surface:<
+operation	function:stdlib.string/concat5	surface:<=
 operation	function:stdlib.string/concat5	surface:__tl_string_length
 operation	function:stdlib.string/concat5	surface:begin
+operation	function:stdlib.string/concat5	surface:bit-or
 operation	function:stdlib.string/concat5	surface:if
 operation	function:stdlib.string/concat5	surface:ptr-cast
 operation	function:stdlib.string/concat5	surface:string-from-bytes
 operation	function:stdlib.string/concat5	surface:unsafe
 operation	function:stdlib.string/concat5-borrowed	surface:+
-operation	function:stdlib.string/concat5-borrowed	surface:=
+operation	function:stdlib.string/concat5-borrowed	surface:<
+operation	function:stdlib.string/concat5-borrowed	surface:<=
 operation	function:stdlib.string/concat5-borrowed	surface:__tl_string_length
 operation	function:stdlib.string/concat5-borrowed	surface:begin
+operation	function:stdlib.string/concat5-borrowed	surface:bit-or
 operation	function:stdlib.string/concat5-borrowed	surface:if
 operation	function:stdlib.string/concat5-borrowed	surface:ptr-cast
 operation	function:stdlib.string/concat5-borrowed	surface:string-from-bytes
@@ -420,6 +441,8 @@ reaches-operation	function:stdlib.string/concat-all	surface:__tl_string_length
 reaches-operation	function:stdlib.string/concat-all	surface:array-length
 reaches-operation	function:stdlib.string/concat-all	surface:array-ref
 reaches-operation	function:stdlib.string/concat-all	surface:begin
+reaches-operation	function:stdlib.string/concat-all	surface:bit-or
+reaches-operation	function:stdlib.string/concat-all	surface:if
 reaches-operation	function:stdlib.string/concat-all	surface:ptr-cast
 reaches-operation	function:stdlib.string/concat-all	surface:ptr-offset
 reaches-operation	function:stdlib.string/concat-all	surface:string-data
@@ -429,10 +452,12 @@ reaches-operation	function:stdlib.string/concat-all	surface:while
 reaches-operation	function:stdlib.string/concat3	surface:+
 reaches-operation	function:stdlib.string/concat3	surface:-
 reaches-operation	function:stdlib.string/concat3	surface:<
+reaches-operation	function:stdlib.string/concat3	surface:<=
 reaches-operation	function:stdlib.string/concat3	surface:=
 reaches-operation	function:stdlib.string/concat3	surface:>=
 reaches-operation	function:stdlib.string/concat3	surface:__tl_string_length
 reaches-operation	function:stdlib.string/concat3	surface:begin
+reaches-operation	function:stdlib.string/concat3	surface:bit-or
 reaches-operation	function:stdlib.string/concat3	surface:if
 reaches-operation	function:stdlib.string/concat3	surface:ptr-cast
 reaches-operation	function:stdlib.string/concat3	surface:ptr-offset
@@ -446,10 +471,12 @@ reaches-operation	function:stdlib.string/concat3	surface:while
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:+
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:-
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:<
+reaches-operation	function:stdlib.string/concat3-borrowed	surface:<=
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:=
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:>=
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:__tl_string_length
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:begin
+reaches-operation	function:stdlib.string/concat3-borrowed	surface:bit-or
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:if
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:ptr-cast
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:ptr-offset
@@ -463,10 +490,12 @@ reaches-operation	function:stdlib.string/concat3-borrowed	surface:while
 reaches-operation	function:stdlib.string/concat4	surface:+
 reaches-operation	function:stdlib.string/concat4	surface:-
 reaches-operation	function:stdlib.string/concat4	surface:<
+reaches-operation	function:stdlib.string/concat4	surface:<=
 reaches-operation	function:stdlib.string/concat4	surface:=
 reaches-operation	function:stdlib.string/concat4	surface:>=
 reaches-operation	function:stdlib.string/concat4	surface:__tl_string_length
 reaches-operation	function:stdlib.string/concat4	surface:begin
+reaches-operation	function:stdlib.string/concat4	surface:bit-or
 reaches-operation	function:stdlib.string/concat4	surface:if
 reaches-operation	function:stdlib.string/concat4	surface:ptr-cast
 reaches-operation	function:stdlib.string/concat4	surface:ptr-offset
@@ -480,10 +509,12 @@ reaches-operation	function:stdlib.string/concat4	surface:while
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:+
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:-
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:<
+reaches-operation	function:stdlib.string/concat4-borrowed	surface:<=
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:=
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:>=
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:__tl_string_length
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:begin
+reaches-operation	function:stdlib.string/concat4-borrowed	surface:bit-or
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:if
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:ptr-cast
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:ptr-offset
@@ -497,10 +528,12 @@ reaches-operation	function:stdlib.string/concat4-borrowed	surface:while
 reaches-operation	function:stdlib.string/concat5	surface:+
 reaches-operation	function:stdlib.string/concat5	surface:-
 reaches-operation	function:stdlib.string/concat5	surface:<
+reaches-operation	function:stdlib.string/concat5	surface:<=
 reaches-operation	function:stdlib.string/concat5	surface:=
 reaches-operation	function:stdlib.string/concat5	surface:>=
 reaches-operation	function:stdlib.string/concat5	surface:__tl_string_length
 reaches-operation	function:stdlib.string/concat5	surface:begin
+reaches-operation	function:stdlib.string/concat5	surface:bit-or
 reaches-operation	function:stdlib.string/concat5	surface:if
 reaches-operation	function:stdlib.string/concat5	surface:ptr-cast
 reaches-operation	function:stdlib.string/concat5	surface:ptr-offset
@@ -514,10 +547,12 @@ reaches-operation	function:stdlib.string/concat5	surface:while
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:+
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:-
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:<
+reaches-operation	function:stdlib.string/concat5-borrowed	surface:<=
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:=
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:>=
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:__tl_string_length
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:begin
+reaches-operation	function:stdlib.string/concat5-borrowed	surface:bit-or
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:if
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:ptr-cast
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:ptr-offset
@@ -678,6 +713,7 @@ reaches-operation	function:stdlib.string/replace	surface:>=
 reaches-operation	function:stdlib.string/replace	surface:__tl_string_length
 reaches-operation	function:stdlib.string/replace	surface:__tl_string_ref
 reaches-operation	function:stdlib.string/replace	surface:begin
+reaches-operation	function:stdlib.string/replace	surface:bit-or
 reaches-operation	function:stdlib.string/replace	surface:cast
 reaches-operation	function:stdlib.string/replace	surface:if
 reaches-operation	function:stdlib.string/replace	surface:not
@@ -960,18 +996,25 @@ call	function:stdlib.string/append	extern:stdlib.string/string-runtime-alloc
 call	function:stdlib.string/append	function:stdlib.string/str-copy-bytes-into
 call	function:stdlib.string/concat	function:stdlib.string/append
 call	function:stdlib.string/concat-all	extern:stdlib.string/string-runtime-alloc
+call	function:stdlib.string/concat-all	function:stdlib.checked_size/overflow
 call	function:stdlib.string/concat-all	function:stdlib.string/str-copy-bytes-into
 call	function:stdlib.string/concat3	extern:stdlib.string/string-runtime-alloc
+call	function:stdlib.string/concat3	function:stdlib.checked_size/overflow
 call	function:stdlib.string/concat3	function:stdlib.string/str-copy-owned-bytes-into
 call	function:stdlib.string/concat3-borrowed	extern:stdlib.string/string-runtime-alloc
+call	function:stdlib.string/concat3-borrowed	function:stdlib.checked_size/overflow
 call	function:stdlib.string/concat3-borrowed	function:stdlib.string/str-copy-borrowed-bytes-into
 call	function:stdlib.string/concat4	extern:stdlib.string/string-runtime-alloc
+call	function:stdlib.string/concat4	function:stdlib.checked_size/overflow
 call	function:stdlib.string/concat4	function:stdlib.string/str-copy-owned-bytes-into
 call	function:stdlib.string/concat4-borrowed	extern:stdlib.string/string-runtime-alloc
+call	function:stdlib.string/concat4-borrowed	function:stdlib.checked_size/overflow
 call	function:stdlib.string/concat4-borrowed	function:stdlib.string/str-copy-borrowed-bytes-into
 call	function:stdlib.string/concat5	extern:stdlib.string/string-runtime-alloc
+call	function:stdlib.string/concat5	function:stdlib.checked_size/overflow
 call	function:stdlib.string/concat5	function:stdlib.string/str-copy-owned-bytes-into
 call	function:stdlib.string/concat5-borrowed	extern:stdlib.string/string-runtime-alloc
+call	function:stdlib.string/concat5-borrowed	function:stdlib.checked_size/overflow
 call	function:stdlib.string/concat5-borrowed	function:stdlib.string/str-copy-borrowed-bytes-into
 call	function:stdlib.string/contains	function:stdlib.string/is-string-prefix-at
 call	function:stdlib.string/contains-char	function:stdlib.string/index-of-byte
@@ -1008,57 +1051,57 @@ call	function:stdlib.string/trim-right-view	function:stdlib.string/is-char-white
 call	function:stdlib.string/trim-right-view	function:stdlib.string/substring-view
 call	function:stdlib.string/trim-view	function:stdlib.string/is-char-whitespace
 call	function:stdlib.string/trim-view	function:stdlib.string/substring-view
-decl	enum:stdlib.string/ParseI64Error	enum	stdlib/string.tl	609	1	ordinary	-	-	-
-decl	enum:stdlib.string/ResultParseI64	enum	stdlib/string.tl	618	1	ordinary	-	-	-
-decl	extern:stdlib.string/string-runtime-alloc	extern	stdlib/string.tl	29	1	ordinary	-	-	-
-decl	extern:stdlib.string/string-runtime-index-of-byte	extern	stdlib/string.tl	56	3	unsafe	-	-	-
-decl	extern:stdlib.string/tl_oob_abort	extern	stdlib/string.tl	19	1	ordinary	-	-	-
-decl	extern:stdlib.string/tl_str_view	extern	stdlib/string.tl	24	3	unsafe	-	-	-
-decl	function:stdlib.string/>int	function	stdlib/string.tl	605	1	ordinary	-	-	-
-decl	function:stdlib.string/append	function	stdlib/string.tl	272	1	ordinary	-	-	-
-decl	function:stdlib.string/char-at	function	stdlib/string.tl	70	1	ordinary	-	-	-
-decl	function:stdlib.string/char-eq	function	stdlib/string.tl	510	1	ordinary	-	-	-
-decl	function:stdlib.string/concat	function	stdlib/string.tl	296	1	ordinary	-	-	-
-decl	function:stdlib.string/concat-all	function	stdlib/string.tl	300	1	ordinary	-	-	-
-decl	function:stdlib.string/concat3	function	stdlib/string.tl	408	1	ordinary	-	-	-
-decl	function:stdlib.string/concat3-borrowed	function	stdlib/string.tl	326	1	ordinary	-	-	-
-decl	function:stdlib.string/concat4	function	stdlib/string.tl	428	1	ordinary	-	-	-
-decl	function:stdlib.string/concat4-borrowed	function	stdlib/string.tl	346	1	ordinary	-	-	-
-decl	function:stdlib.string/concat5	function	stdlib/string.tl	451	1	ordinary	-	-	-
-decl	function:stdlib.string/concat5-borrowed	function	stdlib/string.tl	373	1	ordinary	-	-	-
-decl	function:stdlib.string/contains	function	stdlib/string.tl	765	1	ordinary	-	-	-
-decl	function:stdlib.string/contains-char	function	stdlib/string.tl	783	1	ordinary	-	-	-
-decl	function:stdlib.string/copy	function	stdlib/string.tl	292	1	ordinary	-	-	-
-decl	function:stdlib.string/eq	function	stdlib/string.tl	583	1	ordinary	-	-	-
-decl	function:stdlib.string/index-of-byte	function	stdlib/string.tl	522	1	ordinary	-	-	-
-decl	function:stdlib.string/int->string	function	stdlib/string.tl	130	1	ordinary	-	-	-
-decl	function:stdlib.string/int->string-negative-digit-count	function	stdlib/string.tl	87	1	ordinary	-	-	-
-decl	function:stdlib.string/int->string-write-byte!	function	stdlib/string.tl	75	3	unsafe	-	-	-
-decl	function:stdlib.string/int->string-write-negative-digits!	function	stdlib/string.tl	111	3	unsafe	-	-	-
-decl	function:stdlib.string/is-char-whitespace	function	stdlib/string.tl	514	1	ordinary	-	-	-
-decl	function:stdlib.string/is-string-prefix-at	function	stdlib/string.tl	815	1	ordinary	-	-	-
-decl	function:stdlib.string/parse-i64	function	stdlib/string.tl	637	1	ordinary	-	-	-
-decl	function:stdlib.string/replace	function	stdlib/string.tl	790	1	ordinary	-	-	-
-decl	function:stdlib.string/slice	function	stdlib/string.tl	506	1	ordinary	-	-	-
-decl	function:stdlib.string/slice-view	function	stdlib/string.tl	500	1	ordinary	-	-	-
-decl	function:stdlib.string/str-copy-borrowed-bytes-into	function	stdlib/string.tl	243	3	unsafe	-	-	-
-decl	function:stdlib.string/str-copy-bytes-into	function	stdlib/string.tl	179	3	unsafe	-	-	-
-decl	function:stdlib.string/str-copy-owned-bytes-into	function	stdlib/string.tl	228	3	unsafe	-	-	-
-decl	function:stdlib.string/string-length	function	stdlib/string.tl	62	1	ordinary	-	-	-
-decl	function:stdlib.string/string-ref	function	stdlib/string.tl	66	1	ordinary	-	-	-
-decl	function:stdlib.string/string=?	function	stdlib/string.tl	597	1	ordinary	-	-	-
-decl	function:stdlib.string/substring	function	stdlib/string.tl	486	1	ordinary	-	-	-
-decl	function:stdlib.string/substring-bounds-check	function	stdlib/string.tl	159	1	ordinary	-	-	-
-decl	function:stdlib.string/substring-copy-checked	function	stdlib/string.tl	257	3	unsafe	-	-	-
-decl	function:stdlib.string/substring-view	function	stdlib/string.tl	492	1	ordinary	-	-	-
-decl	function:stdlib.string/trim	function	stdlib/string.tl	747	1	ordinary	-	-	-
-decl	function:stdlib.string/trim-left	function	stdlib/string.tl	693	1	ordinary	-	-	-
-decl	function:stdlib.string/trim-left-view	function	stdlib/string.tl	681	1	ordinary	-	-	-
-decl	function:stdlib.string/trim-right	function	stdlib/string.tl	717	1	ordinary	-	-	-
-decl	function:stdlib.string/trim-right-view	function	stdlib/string.tl	705	1	ordinary	-	-	-
-decl	function:stdlib.string/trim-view	function	stdlib/string.tl	729	1	ordinary	-	-	-
-decl	macro:stdlib.string/string-bytes-copy!	macro	stdlib/string.tl	193	1	ordinary	-	-	-
-decl	macro:stdlib.string/string-bytes-eq	macro	stdlib/string.tl	546	1	ordinary	-	-	-
+decl	enum:stdlib.string/ParseI64Error	enum	stdlib/string.tl	662	1	ordinary	-	-	-
+decl	enum:stdlib.string/ResultParseI64	enum	stdlib/string.tl	671	1	ordinary	-	-	-
+decl	extern:stdlib.string/string-runtime-alloc	extern	stdlib/string.tl	31	1	ordinary	-	-	-
+decl	extern:stdlib.string/string-runtime-index-of-byte	extern	stdlib/string.tl	58	3	unsafe	-	-	-
+decl	extern:stdlib.string/tl_oob_abort	extern	stdlib/string.tl	21	1	ordinary	-	-	-
+decl	extern:stdlib.string/tl_str_view	extern	stdlib/string.tl	26	3	unsafe	-	-	-
+decl	function:stdlib.string/>int	function	stdlib/string.tl	658	1	ordinary	-	-	-
+decl	function:stdlib.string/append	function	stdlib/string.tl	274	1	ordinary	-	-	-
+decl	function:stdlib.string/char-at	function	stdlib/string.tl	72	1	ordinary	-	-	-
+decl	function:stdlib.string/char-eq	function	stdlib/string.tl	563	1	ordinary	-	-	-
+decl	function:stdlib.string/concat	function	stdlib/string.tl	300	1	ordinary	-	-	-
+decl	function:stdlib.string/concat-all	function	stdlib/string.tl	304	1	ordinary	-	-	-
+decl	function:stdlib.string/concat3	function	stdlib/string.tl	440	1	ordinary	-	-	-
+decl	function:stdlib.string/concat3-borrowed	function	stdlib/string.tl	337	1	ordinary	-	-	-
+decl	function:stdlib.string/concat4	function	stdlib/string.tl	466	1	ordinary	-	-	-
+decl	function:stdlib.string/concat4-borrowed	function	stdlib/string.tl	363	1	ordinary	-	-	-
+decl	function:stdlib.string/concat5	function	stdlib/string.tl	496	1	ordinary	-	-	-
+decl	function:stdlib.string/concat5-borrowed	function	stdlib/string.tl	397	1	ordinary	-	-	-
+decl	function:stdlib.string/contains	function	stdlib/string.tl	818	1	ordinary	-	-	-
+decl	function:stdlib.string/contains-char	function	stdlib/string.tl	836	1	ordinary	-	-	-
+decl	function:stdlib.string/copy	function	stdlib/string.tl	296	1	ordinary	-	-	-
+decl	function:stdlib.string/eq	function	stdlib/string.tl	636	1	ordinary	-	-	-
+decl	function:stdlib.string/index-of-byte	function	stdlib/string.tl	575	1	ordinary	-	-	-
+decl	function:stdlib.string/int->string	function	stdlib/string.tl	132	1	ordinary	-	-	-
+decl	function:stdlib.string/int->string-negative-digit-count	function	stdlib/string.tl	89	1	ordinary	-	-	-
+decl	function:stdlib.string/int->string-write-byte!	function	stdlib/string.tl	77	3	unsafe	-	-	-
+decl	function:stdlib.string/int->string-write-negative-digits!	function	stdlib/string.tl	113	3	unsafe	-	-	-
+decl	function:stdlib.string/is-char-whitespace	function	stdlib/string.tl	567	1	ordinary	-	-	-
+decl	function:stdlib.string/is-string-prefix-at	function	stdlib/string.tl	868	1	ordinary	-	-	-
+decl	function:stdlib.string/parse-i64	function	stdlib/string.tl	690	1	ordinary	-	-	-
+decl	function:stdlib.string/replace	function	stdlib/string.tl	843	1	ordinary	-	-	-
+decl	function:stdlib.string/slice	function	stdlib/string.tl	559	1	ordinary	-	-	-
+decl	function:stdlib.string/slice-view	function	stdlib/string.tl	553	1	ordinary	-	-	-
+decl	function:stdlib.string/str-copy-borrowed-bytes-into	function	stdlib/string.tl	245	3	unsafe	-	-	-
+decl	function:stdlib.string/str-copy-bytes-into	function	stdlib/string.tl	181	3	unsafe	-	-	-
+decl	function:stdlib.string/str-copy-owned-bytes-into	function	stdlib/string.tl	230	3	unsafe	-	-	-
+decl	function:stdlib.string/string-length	function	stdlib/string.tl	64	1	ordinary	-	-	-
+decl	function:stdlib.string/string-ref	function	stdlib/string.tl	68	1	ordinary	-	-	-
+decl	function:stdlib.string/string=?	function	stdlib/string.tl	650	1	ordinary	-	-	-
+decl	function:stdlib.string/substring	function	stdlib/string.tl	539	1	ordinary	-	-	-
+decl	function:stdlib.string/substring-bounds-check	function	stdlib/string.tl	161	1	ordinary	-	-	-
+decl	function:stdlib.string/substring-copy-checked	function	stdlib/string.tl	259	3	unsafe	-	-	-
+decl	function:stdlib.string/substring-view	function	stdlib/string.tl	545	1	ordinary	-	-	-
+decl	function:stdlib.string/trim	function	stdlib/string.tl	800	1	ordinary	-	-	-
+decl	function:stdlib.string/trim-left	function	stdlib/string.tl	746	1	ordinary	-	-	-
+decl	function:stdlib.string/trim-left-view	function	stdlib/string.tl	734	1	ordinary	-	-	-
+decl	function:stdlib.string/trim-right	function	stdlib/string.tl	770	1	ordinary	-	-	-
+decl	function:stdlib.string/trim-right-view	function	stdlib/string.tl	758	1	ordinary	-	-	-
+decl	function:stdlib.string/trim-view	function	stdlib/string.tl	782	1	ordinary	-	-	-
+decl	macro:stdlib.string/string-bytes-copy!	macro	stdlib/string.tl	195	1	ordinary	-	-	-
+decl	macro:stdlib.string/string-bytes-eq	macro	stdlib/string.tl	599	1	ordinary	-	-	-
 extern-link	extern:stdlib.string/string-runtime-alloc	tl_alloc
 extern-link	extern:stdlib.string/string-runtime-index-of-byte	tl_memchr
 extern-link	extern:stdlib.string/tl_oob_abort	tl_oob_abort
@@ -1080,55 +1123,69 @@ operation	function:stdlib.string/concat-all	surface:__tl_string_length
 operation	function:stdlib.string/concat-all	surface:array-length
 operation	function:stdlib.string/concat-all	surface:array-ref
 operation	function:stdlib.string/concat-all	surface:begin
+operation	function:stdlib.string/concat-all	surface:bit-or
+operation	function:stdlib.string/concat-all	surface:if
 operation	function:stdlib.string/concat-all	surface:ptr-cast
 operation	function:stdlib.string/concat-all	surface:string-data
 operation	function:stdlib.string/concat-all	surface:string-from-bytes
 operation	function:stdlib.string/concat-all	surface:unsafe
 operation	function:stdlib.string/concat-all	surface:while
 operation	function:stdlib.string/concat3	surface:+
-operation	function:stdlib.string/concat3	surface:=
+operation	function:stdlib.string/concat3	surface:<
+operation	function:stdlib.string/concat3	surface:<=
 operation	function:stdlib.string/concat3	surface:__tl_string_length
 operation	function:stdlib.string/concat3	surface:begin
+operation	function:stdlib.string/concat3	surface:bit-or
 operation	function:stdlib.string/concat3	surface:if
 operation	function:stdlib.string/concat3	surface:ptr-cast
 operation	function:stdlib.string/concat3	surface:string-from-bytes
 operation	function:stdlib.string/concat3	surface:unsafe
 operation	function:stdlib.string/concat3-borrowed	surface:+
-operation	function:stdlib.string/concat3-borrowed	surface:=
+operation	function:stdlib.string/concat3-borrowed	surface:<
+operation	function:stdlib.string/concat3-borrowed	surface:<=
 operation	function:stdlib.string/concat3-borrowed	surface:__tl_string_length
 operation	function:stdlib.string/concat3-borrowed	surface:begin
+operation	function:stdlib.string/concat3-borrowed	surface:bit-or
 operation	function:stdlib.string/concat3-borrowed	surface:if
 operation	function:stdlib.string/concat3-borrowed	surface:ptr-cast
 operation	function:stdlib.string/concat3-borrowed	surface:string-from-bytes
 operation	function:stdlib.string/concat3-borrowed	surface:unsafe
 operation	function:stdlib.string/concat4	surface:+
-operation	function:stdlib.string/concat4	surface:=
+operation	function:stdlib.string/concat4	surface:<
+operation	function:stdlib.string/concat4	surface:<=
 operation	function:stdlib.string/concat4	surface:__tl_string_length
 operation	function:stdlib.string/concat4	surface:begin
+operation	function:stdlib.string/concat4	surface:bit-or
 operation	function:stdlib.string/concat4	surface:if
 operation	function:stdlib.string/concat4	surface:ptr-cast
 operation	function:stdlib.string/concat4	surface:string-from-bytes
 operation	function:stdlib.string/concat4	surface:unsafe
 operation	function:stdlib.string/concat4-borrowed	surface:+
-operation	function:stdlib.string/concat4-borrowed	surface:=
+operation	function:stdlib.string/concat4-borrowed	surface:<
+operation	function:stdlib.string/concat4-borrowed	surface:<=
 operation	function:stdlib.string/concat4-borrowed	surface:__tl_string_length
 operation	function:stdlib.string/concat4-borrowed	surface:begin
+operation	function:stdlib.string/concat4-borrowed	surface:bit-or
 operation	function:stdlib.string/concat4-borrowed	surface:if
 operation	function:stdlib.string/concat4-borrowed	surface:ptr-cast
 operation	function:stdlib.string/concat4-borrowed	surface:string-from-bytes
 operation	function:stdlib.string/concat4-borrowed	surface:unsafe
 operation	function:stdlib.string/concat5	surface:+
-operation	function:stdlib.string/concat5	surface:=
+operation	function:stdlib.string/concat5	surface:<
+operation	function:stdlib.string/concat5	surface:<=
 operation	function:stdlib.string/concat5	surface:__tl_string_length
 operation	function:stdlib.string/concat5	surface:begin
+operation	function:stdlib.string/concat5	surface:bit-or
 operation	function:stdlib.string/concat5	surface:if
 operation	function:stdlib.string/concat5	surface:ptr-cast
 operation	function:stdlib.string/concat5	surface:string-from-bytes
 operation	function:stdlib.string/concat5	surface:unsafe
 operation	function:stdlib.string/concat5-borrowed	surface:+
-operation	function:stdlib.string/concat5-borrowed	surface:=
+operation	function:stdlib.string/concat5-borrowed	surface:<
+operation	function:stdlib.string/concat5-borrowed	surface:<=
 operation	function:stdlib.string/concat5-borrowed	surface:__tl_string_length
 operation	function:stdlib.string/concat5-borrowed	surface:begin
+operation	function:stdlib.string/concat5-borrowed	surface:bit-or
 operation	function:stdlib.string/concat5-borrowed	surface:if
 operation	function:stdlib.string/concat5-borrowed	surface:ptr-cast
 operation	function:stdlib.string/concat5-borrowed	surface:string-from-bytes
@@ -1376,6 +1433,8 @@ reaches-operation	function:stdlib.string/concat-all	surface:__tl_string_length
 reaches-operation	function:stdlib.string/concat-all	surface:array-length
 reaches-operation	function:stdlib.string/concat-all	surface:array-ref
 reaches-operation	function:stdlib.string/concat-all	surface:begin
+reaches-operation	function:stdlib.string/concat-all	surface:bit-or
+reaches-operation	function:stdlib.string/concat-all	surface:if
 reaches-operation	function:stdlib.string/concat-all	surface:ptr-cast
 reaches-operation	function:stdlib.string/concat-all	surface:ptr-offset
 reaches-operation	function:stdlib.string/concat-all	surface:string-data
@@ -1385,10 +1444,12 @@ reaches-operation	function:stdlib.string/concat-all	surface:while
 reaches-operation	function:stdlib.string/concat3	surface:+
 reaches-operation	function:stdlib.string/concat3	surface:-
 reaches-operation	function:stdlib.string/concat3	surface:<
+reaches-operation	function:stdlib.string/concat3	surface:<=
 reaches-operation	function:stdlib.string/concat3	surface:=
 reaches-operation	function:stdlib.string/concat3	surface:>=
 reaches-operation	function:stdlib.string/concat3	surface:__tl_string_length
 reaches-operation	function:stdlib.string/concat3	surface:begin
+reaches-operation	function:stdlib.string/concat3	surface:bit-or
 reaches-operation	function:stdlib.string/concat3	surface:if
 reaches-operation	function:stdlib.string/concat3	surface:ptr-cast
 reaches-operation	function:stdlib.string/concat3	surface:ptr-offset
@@ -1402,10 +1463,12 @@ reaches-operation	function:stdlib.string/concat3	surface:while
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:+
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:-
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:<
+reaches-operation	function:stdlib.string/concat3-borrowed	surface:<=
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:=
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:>=
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:__tl_string_length
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:begin
+reaches-operation	function:stdlib.string/concat3-borrowed	surface:bit-or
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:if
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:ptr-cast
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:ptr-offset
@@ -1419,10 +1482,12 @@ reaches-operation	function:stdlib.string/concat3-borrowed	surface:while
 reaches-operation	function:stdlib.string/concat4	surface:+
 reaches-operation	function:stdlib.string/concat4	surface:-
 reaches-operation	function:stdlib.string/concat4	surface:<
+reaches-operation	function:stdlib.string/concat4	surface:<=
 reaches-operation	function:stdlib.string/concat4	surface:=
 reaches-operation	function:stdlib.string/concat4	surface:>=
 reaches-operation	function:stdlib.string/concat4	surface:__tl_string_length
 reaches-operation	function:stdlib.string/concat4	surface:begin
+reaches-operation	function:stdlib.string/concat4	surface:bit-or
 reaches-operation	function:stdlib.string/concat4	surface:if
 reaches-operation	function:stdlib.string/concat4	surface:ptr-cast
 reaches-operation	function:stdlib.string/concat4	surface:ptr-offset
@@ -1436,10 +1501,12 @@ reaches-operation	function:stdlib.string/concat4	surface:while
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:+
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:-
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:<
+reaches-operation	function:stdlib.string/concat4-borrowed	surface:<=
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:=
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:>=
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:__tl_string_length
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:begin
+reaches-operation	function:stdlib.string/concat4-borrowed	surface:bit-or
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:if
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:ptr-cast
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:ptr-offset
@@ -1453,10 +1520,12 @@ reaches-operation	function:stdlib.string/concat4-borrowed	surface:while
 reaches-operation	function:stdlib.string/concat5	surface:+
 reaches-operation	function:stdlib.string/concat5	surface:-
 reaches-operation	function:stdlib.string/concat5	surface:<
+reaches-operation	function:stdlib.string/concat5	surface:<=
 reaches-operation	function:stdlib.string/concat5	surface:=
 reaches-operation	function:stdlib.string/concat5	surface:>=
 reaches-operation	function:stdlib.string/concat5	surface:__tl_string_length
 reaches-operation	function:stdlib.string/concat5	surface:begin
+reaches-operation	function:stdlib.string/concat5	surface:bit-or
 reaches-operation	function:stdlib.string/concat5	surface:if
 reaches-operation	function:stdlib.string/concat5	surface:ptr-cast
 reaches-operation	function:stdlib.string/concat5	surface:ptr-offset
@@ -1470,10 +1539,12 @@ reaches-operation	function:stdlib.string/concat5	surface:while
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:+
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:-
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:<
+reaches-operation	function:stdlib.string/concat5-borrowed	surface:<=
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:=
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:>=
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:__tl_string_length
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:begin
+reaches-operation	function:stdlib.string/concat5-borrowed	surface:bit-or
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:if
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:ptr-cast
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:ptr-offset
@@ -1634,6 +1705,7 @@ reaches-operation	function:stdlib.string/replace	surface:>=
 reaches-operation	function:stdlib.string/replace	surface:__tl_string_length
 reaches-operation	function:stdlib.string/replace	surface:__tl_string_ref
 reaches-operation	function:stdlib.string/replace	surface:begin
+reaches-operation	function:stdlib.string/replace	surface:bit-or
 reaches-operation	function:stdlib.string/replace	surface:cast
 reaches-operation	function:stdlib.string/replace	surface:if
 reaches-operation	function:stdlib.string/replace	surface:not
@@ -1911,98 +1983,98 @@ unsafe-declaration-path	function:stdlib.string/trim-right	present
 unsafe-declaration-path	function:stdlib.string/trim-right-view	present
 unsafe-declaration-path	function:stdlib.string/trim-view	present
 profile	linux-0	linux
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	48	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
 profile	linux-1	linux
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	48	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
 profile	linux-2	linux
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	48	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
 profile	linux-24	linux
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	40	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
 profile	linux-25	linux
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	40	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
 profile	linux-26	linux
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	40	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
 profile	linux-27	linux
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	40	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
 profile	linux-3	linux
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	48	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
 profile	linux-32	linux
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	48	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
 profile	linux-33	linux
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	48	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
 profile	linux-34	linux
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	48	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
 profile	linux-35	linux
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	48	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
 profile	linux-56	linux
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	40	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
 profile	linux-57	linux
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	40	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
 profile	linux-58	linux
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	40	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
 profile	linux-59	linux
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	40	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
 profile	windows-0	windows
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	48	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
 profile	windows-1	windows
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	48	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
 profile	windows-2	windows
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	48	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
 profile	windows-24	windows
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	40	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
 profile	windows-25	windows
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	40	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
 profile	windows-26	windows
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	40	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
 profile	windows-27	windows
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	40	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
 profile	windows-3	windows
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	48	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
 profile	windows-32	windows
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	48	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
 profile	windows-33	windows
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	48	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
 profile	windows-34	windows
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	48	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
 profile	windows-35	windows
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	48	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
 profile	windows-56	windows
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	40	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
 profile	windows-57	windows
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	40	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
 profile	windows-58	windows
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	40	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
 profile	windows-59	windows
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	40	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh

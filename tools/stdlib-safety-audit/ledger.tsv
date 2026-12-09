@@ -358,11 +358,13 @@ coverage	extern:stdlib.process_runtime/win-terminate-job	unreviewed
 coverage	extern:stdlib.process_runtime/win-terminate-process	unreviewed
 coverage	extern:stdlib.process_runtime/win-update-attribute	unreviewed
 coverage	extern:stdlib.process_runtime/win-wait-single	unreviewed
+coverage	extern:stdlib.text_buf_family/text-buf-family-abort	unreviewed
 coverage	function:crypto-success?	unreviewed
 coverage	function:main	unreviewed
 coverage	function:release-value	unreviewed
 coverage	function:stdlib.checked_size/add	unreviewed
 coverage	function:stdlib.checked_size/elements	unreviewed
+coverage	function:stdlib.checked_size/overflow	unreviewed
 coverage	function:stdlib.comptime/borrowed-owner-hook	unreviewed
 coverage	function:stdlib.comptime/box-element-type	unreviewed
 coverage	function:stdlib.comptime/comptime-error	unreviewed
@@ -481,6 +483,9 @@ coverage	function:stdlib.format/debug-layout	unreviewed
 coverage	function:stdlib.format/debug-list-ready?	unreviewed
 coverage	function:stdlib.format/debug-list-state	unreviewed
 coverage	function:stdlib.format/debug-map-state	unreviewed
+coverage	function:stdlib.format/debug-mode-decimal	unreviewed
+coverage	function:stdlib.format/debug-mode-lower-hex	unreviewed
+coverage	function:stdlib.format/debug-mode-upper-hex	unreviewed
 coverage	function:stdlib.format/debug-options	unreviewed
 coverage	function:stdlib.format/debug-set-state	unreviewed
 coverage	function:stdlib.format/debug-struct-state	unreviewed
@@ -631,11 +636,14 @@ coverage	function:stdlib.io/error-system-code-or	unreviewed
 coverage	function:stdlib.io/error-unsupported?	unreviewed
 coverage	function:stdlib.io/file-flush-unsupported-message	unreviewed
 coverage	function:stdlib.io/file-handle-invalid-message	unreviewed
+coverage	function:stdlib.io/file-handle-token-cleanup	unreviewed
+coverage	function:stdlib.io/file-handle-writer-key	unreviewed
 coverage	function:stdlib.io/file-read-bytes	unreviewed
 coverage	function:stdlib.io/file-read-chunk-locked-status	unreviewed
 coverage	function:stdlib.io/file-read-eof?	unreviewed
 coverage	function:stdlib.io/file-read-invalid-count-message	unreviewed
 coverage	function:stdlib.io/file-read-unsupported-message	unreviewed
+coverage	function:stdlib.io/file-write-handle-status	unreviewed
 coverage	function:stdlib.io/file-write-unsupported-message	unreviewed
 coverage	function:stdlib.io/float-bn-append-digit	unreviewed
 coverage	function:stdlib.io/float-bn-bit-length	unreviewed
@@ -660,7 +668,7 @@ coverage	function:stdlib.io/float-round-div-u64	unreviewed
 coverage	function:stdlib.io/float-round-f32-as-f64	unreviewed
 coverage	function:stdlib.io/float-round-scaled-u64	unreviewed
 coverage	function:stdlib.io/flush-stdout	unreviewed
-coverage	function:stdlib.io/format-writer-context-FileHandle	unreviewed
+coverage	function:stdlib.io/format-writer-register-FileHandle	unreviewed
 coverage	function:stdlib.io/ftoa-msb-index	unreviewed
 coverage	function:stdlib.io/io-windows-error-status	unreviewed
 coverage	function:stdlib.io/neg-status	unreviewed
@@ -678,7 +686,6 @@ coverage	function:stdlib.io/result-bytes-error-or	unreviewed
 coverage	function:stdlib.io/result-bytes-ok?	unreviewed
 coverage	function:stdlib.io/result-bytes-value-or	unreviewed
 coverage	function:stdlib.io/result-file-ok?	unreviewed
-coverage	function:stdlib.io/result-file-value-or	unreviewed
 coverage	function:stdlib.io/result-string-error-or	unreviewed
 coverage	function:stdlib.io/result-string-ok?	unreviewed
 coverage	function:stdlib.io/result-string-value-or	unreviewed
@@ -700,8 +707,13 @@ coverage	function:stdlib.io_caller_result/read-file-or-result-owned?	unreviewed
 coverage	function:stdlib.io_caller_result/test-fail	unreviewed
 coverage	function:stdlib.io_caller_result/test-string-eq	unreviewed
 coverage	function:stdlib.io_core/io-file-acquire!	unreviewed
+coverage	function:stdlib.io_core/io-file-generations-ptr	unreviewed
+coverage	function:stdlib.io_core/io-file-publish!	unreviewed
+coverage	function:stdlib.io_core/io-file-release!	unreviewed
 coverage	function:stdlib.io_core/io-file-set-state!	unreviewed
 coverage	function:stdlib.io_core/io-file-table-ready?	unreviewed
+coverage	function:stdlib.io_core/io-file-token-generation	unreviewed
+coverage	function:stdlib.io_core/io-file-token-slot	unreviewed
 coverage	function:stdlib.iterator/into-iterator	unreviewed
 coverage	function:stdlib.iterator/into-next	unreviewed
 coverage	function:stdlib.iterator/range	unreviewed
@@ -1392,6 +1404,11 @@ coverage	function:stdlib.random/weighted-index	unreviewed
 coverage	function:stdlib.random/weighted-index-slice	unreviewed
 coverage	function:stdlib.random/weighted-index-slice-prefix	unreviewed
 coverage	function:stdlib.random/weighted-index-vec	unreviewed
+coverage	function:stdlib.text_buf/text-buf-render-start	unreviewed
+coverage	function:stdlib.text_buf/text-buf-store-committed	unreviewed
+coverage	function:stdlib.text_buf/text-buf-store-same-owner?	unreviewed
+coverage	function:stdlib.text_buf_family/text-buf-family-count-overrun	unreviewed
+coverage	function:stdlib.text_buf_family/text-buf-family-length-mismatch	unreviewed
 coverage	function:stdlib.time/error-message	unreviewed
 coverage	function:stdlib.time/ms-or	unreviewed
 coverage	function:stdlib.time/sleep-unavailable	unreviewed
@@ -1462,6 +1479,7 @@ coverage	macro:stdlib.math/math-bits-word	unreviewed
 coverage	macro:stdlib.math/mul-add	unreviewed
 coverage	macro:stdlib.math/pow	unreviewed
 coverage	macro:stdlib.math/sqrt	unreviewed
+coverage	macro:stdlib.serialize/encoder	unreviewed
 coverage	macro:stdlib.str_cat/str-cat	unreviewed
 coverage	macro:stdlib.str_cat_runtime/str-cat	unreviewed
 coverage	macro:stdlib.str_cat_runtime/str-cat-five	unreviewed
@@ -1803,13 +1821,16 @@ coverage	value:stdlib.io_core/io-file-busy	unreviewed
 coverage	value:stdlib.io_core/io-file-eofs-addr	unreviewed
 coverage	value:stdlib.io_core/io-file-fds-addr	unreviewed
 coverage	value:stdlib.io_core/io-file-free	unreviewed
+coverage	value:stdlib.io_core/io-file-generations-addr	unreviewed
 coverage	value:stdlib.io_core/io-file-handle-cap	unreviewed
 coverage	value:stdlib.io_core/io-file-last-bytes-addr	unreviewed
 coverage	value:stdlib.io_core/io-file-last-ready-addr	unreviewed
+coverage	value:stdlib.io_core/io-file-max-generation	unreviewed
 coverage	value:stdlib.io_core/io-file-modes-addr	unreviewed
 coverage	value:stdlib.io_core/io-file-open	unreviewed
 coverage	value:stdlib.io_core/io-file-publication	unreviewed
 coverage	value:stdlib.io_core/io-file-reserved	unreviewed
+coverage	value:stdlib.io_core/io-file-retired	unreviewed
 coverage	value:stdlib.io_core/io-file-states-addr	unreviewed
 coverage	value:stdlib.io_core/io-file-ticket	unreviewed
 coverage	value:stdlib.json/number-max-significant-digits	unreviewed
@@ -4474,7 +4495,7 @@ evidence	function:stdlib.io/io-windows-flush	abi-callback	-	-
 evidence	function:stdlib.io/io-windows-flush	resource-state	-	-
 evidence	function:stdlib.io/io-windows-lseek	abi-callback	-	-
 evidence	function:stdlib.io/io-windows-lseek	memory-validity	-	-
-evidence	function:stdlib.io/io-windows-lseek	resource-state	-	fixture|tests/integration/windows_file_errors.tl|          (io.file-seek reader -1))
+evidence	function:stdlib.io/io-windows-lseek	resource-state	-	fixture|tests/integration/windows_file_errors.tl|          (io.file-seek (& reader) -1))
 evidence	function:stdlib.io/io-windows-open	abi-callback	-	-
 evidence	function:stdlib.io/io-windows-open	memory-validity	-	-
 evidence	function:stdlib.io/io-windows-open	resource-state	-	-
@@ -4527,7 +4548,7 @@ evidence	function:stdlib.io/platform-exit	resource-state	-	-
 evidence	function:stdlib.io/platform-flush	abi-callback	-	-
 evidence	function:stdlib.io/platform-flush	resource-state	inline|stdlib/io.tl|io-file-handle-api|linux-0	-
 evidence	function:stdlib.io/platform-lseek	abi-callback	-	-
-evidence	function:stdlib.io/platform-lseek	resource-state	fixture|tests/integration/stdlib_io.tl|  (unless (binary-round-trip-ok?) (return 9))	fixture|tests/integration/windows_file_errors.tl|          (io.file-seek reader -1))
+evidence	function:stdlib.io/platform-lseek	resource-state	fixture|tests/integration/stdlib_io.tl|  (unless (binary-round-trip-ok?) (return 9))	fixture|tests/integration/windows_file_errors.tl|          (io.file-seek (& reader) -1))
 evidence	function:stdlib.io/platform-open	abi-callback	-	-
 evidence	function:stdlib.io/platform-open	memory-validity	-	-
 evidence	function:stdlib.io/platform-open	resource-state	fixture|tests/integration/fs_io_retained_reader.tl|      (unless (= (io.read-file-status (& after)) 0) (return 24))	fixture|tests/integration/fs_io_retained_reader.tl|      (unless (= (io.read-file-status (& before)) 2) (return 25))
@@ -4597,8 +4618,6 @@ evidence	function:stdlib.io/try-read-file	untrusted-input	fixture|tests/integrat
 evidence	function:stdlib.io/try-write-file	memory-validity	-	-
 evidence	function:stdlib.io/try-write-file	resource-state	fixture|tests/integration/stdlib_io.tl|    (= (read-result-score (test-try-read-file (io-smoke-path))) 1)	-
 evidence	function:stdlib.io/try-write-file	untrusted-input	fixture|tests/integration/stdlib_io.tl|    (= (read-result-score (test-try-read-file (io-smoke-path))) 1)	fixture|tests/integration/stdlib_io.tl|  (unless (= (write-result-score (test-try-write-file "" "bad")) 4) (return 60))
-evidence	function:stdlib.io/valid-handle?	data-race-ordering	-	-
-evidence	function:stdlib.io/valid-handle?	resource-state	-	-
 evidence	function:stdlib.io/write-all-fd-status	abi-callback	-	-
 evidence	function:stdlib.io/write-all-fd-status	lifetime-ownership	-	-
 evidence	function:stdlib.io/write-all-fd-status	memory-validity	fixture|tests/integration/stdlib_io.tl|  (unless (binary-round-trip-ok?) (return 9))	-
@@ -4694,9 +4713,6 @@ evidence	function:stdlib.io_core/io-file-states-ptr	memory-validity	-	-
 evidence	function:stdlib.io_core/io-file-table-init!	data-race-ordering	fixture|tests/integration/io_registry_parallel.tl|        (unless (write-one path payload (= i 0)) (return 1))	-
 evidence	function:stdlib.io_core/io-file-table-init!	lifetime-ownership	-	-
 evidence	function:stdlib.io_core/io-file-table-init!	memory-validity	-	-
-evidence	function:stdlib.io_core/io-file-valid-handle?	data-race-ordering	-	-
-evidence	function:stdlib.io_core/io-file-valid-handle?	memory-validity	-	-
-evidence	function:stdlib.io_core/io-file-valid-handle?	resource-state	-	-
 evidence	function:stdlib.json/char-code	untrusted-input	fixture|tests/integration/format_json_scalar_contract.tl|        (unless (= (json.char-code c) code) (return 1))	fixture|tests/integration/format_json_scalar_contract.tl|    (unless (= (json.char-code (cast 255 : char)) 255) (return 9))
 evidence	function:stdlib.json/char-code-at	memory-validity	-	-
 evidence	function:stdlib.json/char-code-at	untrusted-input	-	-
@@ -8714,21 +8730,21 @@ proof	function:stdlib.io/error	safe-wrapper	blocked	The diagnostic is live durin
 proof	function:stdlib.io/error-from-label	safe-wrapper	blocked	The integer is the saved operation status. The path or fixed label is live for the copy.	Copy the path before dispatch. Preserve unknown codes in IoSystemCode. Zero selects IoUnknown and expected absence is target-specific.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/error-from-status	safe-wrapper	blocked	The integer is the saved operation status. The path or fixed label is live for the copy.	Copy the path before dispatch. Preserve unknown codes in IoSystemCode. Zero selects IoUnknown and expected absence is target-specific.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/error-message	safe-wrapper	blocked	The error and path bytes are owned for diagnostic construction.	Render the structured failure into a String. The message conveys neither a byte count nor rollback.	-	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/file-close	safe-wrapper	blocked	A FileHandle identifies the slot to close.	For an open slot, attempt host close once and retire the slot even on failure. Report success or the mapped host error. An invalid or vacant slot yields IoUnsupported. Original-owner identity after slot reuse remains open.	-	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/file-close-status	unsafe-public-api	blocked	Raw slot number of the original owned file.	Acquire the open slot or return 38. Capture the host close status, clear its metadata and publish free even on close failure.	Establish original file identity and close authority before acquisition.	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/file-close	safe-wrapper	blocked	Own a FileHandle; the call consumes it.	Poison the handle token, then for the slot holding its exact generation attempt host close once and retire the slot even on failure. Report success or the mapped host error. A stale generation or vacant slot yields IoUnsupported.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/file-close-status	unsafe-public-api	blocked	A file token packing the slot and the generation it issued for the original open.	Acquire the open slot holding that exact generation or return 38. Capture the host close status, clear its metadata and publish free even on close failure.	Establish original file identity and close authority before acquisition.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-exists-status	safe-wrapper	blocked	The encoded path must denote the intended host spelling and remain live through access.	The status concerns a point-in-time probe. The boolean facade maps expected absence and terminates on other errors.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-exists?	safe-wrapper	blocked	The encoded path must denote the intended host spelling and remain live through access.	The status concerns a point-in-time probe. The boolean facade maps expected absence and terminates on other errors.	-	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/file-flush	safe-wrapper	blocked	Supply the designated file handle.	Check write mode and host flush status before reporting success.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/file-flush	safe-wrapper	blocked	Borrow the designated FileHandle.	Check write mode and host flush status before reporting success.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-flush-status	unsafe-public-api	blocked	A registered writable descriptor can be flushed.	Reject invalid and read-only slots, propagate host flush status for the current writable slot.	Exclude concurrent close or reuse until the flush returns.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-nonempty?	safe-wrapper	blocked	Path names a file readable within the active arena budget.	Return true for a successful nonempty read and false for any structured read error.	-	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/file-open	safe-wrapper	blocked	Provide a path view and OpenMode.	Return a managed slot on success and a structured error on invalid path or host failure.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/file-open	safe-wrapper	blocked	Provide a path view and OpenMode.	Return a sealed, move-only FileHandle whose token names the slot and its current generation on success, and a structured error on invalid path or host failure.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-open-status	unsafe-public-api	blocked	An owned path can be terminated and the mode selects the intended access.	Reserve before the native open. Return negative status 38 if reservation fails. On host failure capture the negative status before publishing free. On success install descriptor and mode before publishing open.	Pass a supported mode and keep the returned slot in the same incarnation through use.	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/file-read-chunk	safe-wrapper	blocked	Supply a handle and signed request count.	Reject negative counts, require readable state, and expose only the returned prefix plus EOF.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/file-read-chunk	safe-wrapper	blocked	Borrow a FileHandle and supply a signed request count.	Reject negative counts, require readable state, and expose only the returned prefix plus EOF.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-read-chunk-bytes	unsafe-public-api	blocked	An initialized slot contains a completed cached read.	Return cached bytes when the slot is ready, otherwise return an empty buffer. Cached bytes depend on the arena that owns them.	Read the same slot generation as the completed request before any reuse or arena reset.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-read-chunk-eof?	unsafe-public-api	blocked	A valid slot belongs to the reader whose status was requested.	Return its cached EOF bit, or true for an invalid handle.	Observe EOF only for the same live read and serialize concurrent slot mutation.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-read-chunk-status	unsafe-public-api	blocked	Slot identifies a live reader and count bounds a representable target read.	Cache only the initialized prefix after a successful read. Record sticky EOF on a positive request returning zero.	Keep this reader and its tables live and exclusively accessible while updating the cached buffer, readiness and EOF.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-seek	unsafe-public-api	blocked	A currently open original file and an absolute offset.	On successful seek clear EOF and cached-read readiness. Return an error if the seek fails.	Keep the original slot continuously owned and exclude close, reuse and racing access for the call.	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/file-write	safe-wrapper	blocked	Borrow the input bytes for a write on the designated handle.	Check mode and state, advance across short writes, and report a host error or completion.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/file-write	safe-wrapper	blocked	Borrow the FileHandle and the input bytes.	Check mode and state, advance across short writes, and report a host error or completion.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-write-status	unsafe-public-api	blocked	Slot table is initialized and contents remain borrowed for the entire write.	Reject invalid or read-only slots with status 38, otherwise complete the write on the registered descriptor.	Keep the slot in its original writable incarnation until the write finishes.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/format-stderr-write-piece!	safe-wrapper	blocked	Live exclusive Formatter and live borrowed bytes for the synchronous write.	Forward the formatter and bytes to format-stdio-write-piece! with descriptor 2. The sink preserves prior errors and skips empty pieces. Its call closure and host-write obligations remain open.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/format-stderr-write-raw	safe-wrapper	blocked	Keep standard error writable during the call.	Borrow data for the fd 2 write and return its status, including failure after partial output.	-	JoNil-Botta/typelisp#7468
@@ -8789,7 +8805,6 @@ proof	function:stdlib.io/try-file-exists?	safe-wrapper	blocked	Borrow the suppli
 proof	function:stdlib.io/try-read-fd-to-byte-buf	unsafe-public-api	blocked	Readable seekable descriptor and diagnostic path survive the entire operation.	Seek to end and back, probe before allocating from the length, consume available bytes and propagate seek/read errors. The caller retains close responsibility.	Retain sole control of descriptor position, bound the allocation and keep the original descriptor live until return.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/try-read-file	safe-wrapper	blocked	Borrow the path for the synchronous open.	Reject an empty path and map open/read errors. Return owned bytes and attempt close after a successful open.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/try-write-file	safe-wrapper	blocked	Keep path and byte view live for the call.	Reject an empty path and return the write status as a structured result.	-	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/valid-handle?	safe-wrapper	blocked	Supply a signed slot number.	Report whether the published slot is currently open or busy. A true result supplies neither ownership nor original file identity.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/write-all-fd-status	unsafe-public-api	blocked	Live writable descriptor and initialized source extent.	Advance across positive partial writes and convert zero progress or host failure to an error status.	Keep the source readable and the descriptor stable. Establish nonwrapping offsets and a representable native request for each remaining suffix.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/write-bytes-fd-status	unsafe-public-api	blocked	Writable descriptor and readable view refer to live resources for the transfer.	Forward the view pointer and exact byte length to the complete-write loop.	Retain the descriptor through partial writes and exclude changes to the borrowed storage.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/write-file	safe-wrapper	blocked	Borrow path and bytes through the synchronous write.	Write the payload or panic on error.	-	JoNil-Botta/typelisp#7468
@@ -8824,7 +8839,6 @@ proof	function:stdlib.io_core/io-file-modes-ptr	unsafe-public-api	blocked	Initia
 proof	function:stdlib.io_core/io-file-ptr-addr	unsafe-public-api	blocked	The byte pointer identifies the table allocation that will be retained.	Convert its address to u64 for storage in the global table registry. The integer does not keep the backing allocation alive.	Retain the table allocation independently and reconstruct only a correctly aligned pointer to the original live storage.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io_core/io-file-states-ptr	unsafe-public-api	blocked	Initialization published the persistent slot-state table address.	Reconstitute the i64 pointer to the slot-state words.	Keep the allocation live, prove the index is in range and use the registry's atomic state protocol after publication.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io_core/io-file-table-init!	safe-wrapper	blocked	First use, initialization in progress, or already published tables.	One initializer claims the publication word, allocates persistent tables, restores the active arena and initializes slot metadata before publishing readiness. Other callers wait for publication or observe it on entry.	-	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io_core/io-file-valid-handle?	safe-wrapper	blocked	Supply a signed slot number.	Return false outside the usable range or before table publication. An atomic state read reports true for open or busy. This snapshot supplies no claim on the slot.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.json/char-code	safe-wrapper	submitted	A char value.	Widen the char to i64 without reading storage.	-	-
 proof	function:stdlib.json/char-code-at	safe-wrapper	blocked	Readable byte at the specified index.	Return the indexed byte as a character code.	-	JoNil-Botta/typelisp#7467
 proof	function:stdlib.json/char-code-eq-at	safe-wrapper	blocked	Nonnegative cursor in a readable string or at end.	Test the indexed byte when present, returning false at end.	-	JoNil-Botta/typelisp#7467
@@ -9392,7 +9406,7 @@ proof	function:stdlib.text_buf/text-buf-store-commit-slow	safe-wrapper	blocked	V
 proof	function:stdlib.text_buf/text-buf-store-copy-and-commit	safe-wrapper	blocked	Validate visible-count against committed source slots, capacity against real backing and the prefix byte size against both allocations.	Allocates a new store with room for one more entry, copies visible-count String headers by byte stride, then stores the new entry.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.text_buf/text-buf-store-new	safe-wrapper	blocked	Dense storage requires 0 <= visible-count <= committed len <= slot capacity. The byte total must match visible chunks before rendering.	Allocates the boxed store and records the active arena head and owner root.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.text_buf/text-buf-store-string-stride	safe-wrapper	blocked	Dense storage requires 0 <= visible-count <= committed len <= slot capacity. The byte total must match visible chunks before rendering.	Returns the target String slot stride used to size prefix copies.	-	JoNil-Botta/typelisp#7466
-proof	function:stdlib.text_buf/write-chunks	unsafe-public-api	blocked	Unsafe entry. Raw inputs and derived storage must satisfy the caller obligations.	Write `chunks` in output order without copying the buffer: a chunk at least as large as the batch threshold is written directly, and runs of smaller chunks are coalesced into one reused batch that starts with `capacity` bytes. Allocation stays within the batch, never the buffer's size. The first failed write stops the walk.	Keep the raw file handle open for writing throughout the walk. Supply valid visible chunk extents and a supported batch capacity.	JoNil-Botta/typelisp#7466
+proof	function:stdlib.text_buf/write-chunks	safe-wrapper	blocked	Borrow a FileHandle open for writing. Dense storage requires 0 <= visible-count <= committed len <= slot capacity.	Write `chunks` in output order without copying the buffer: a chunk at least as large as the batch threshold is written directly, and runs of smaller chunks are coalesced into one reused batch that starts with `capacity` bytes. Allocation stays within the batch, never the buffer's size. The first failed write stops the walk.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.text_buf/write-file	safe-wrapper	blocked	Dense storage requires 0 <= visible-count <= committed len <= slot capacity. The byte total must match visible chunks before rendering.	Opens the requested file, writes visible chunks in order and returns an I/O status.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.text_buf_borrowed/append	safe-wrapper	blocked	Each retained slice must remain inside a live source covered by the anchor. Dense prefix and tail lengths must agree with the byte total.	Retains the source lifetime when adding source bytes. The byte range must fit the source and the total must equal the sum of retained byte lengths.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.text_buf_borrowed/append-buffer	safe-wrapper	blocked	Each retained slice must remain inside a live source covered by the anchor. Dense prefix and tail lengths must agree with the byte total.	Joins the lists while preserving order, the shared source lifetime and the combined byte count.	-	JoNil-Botta/typelisp#7466
@@ -9429,7 +9443,7 @@ proof	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	safe-wra
 proof	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-list	safe-wrapper	blocked	Each retained slice must remain inside a live source covered by the anchor. Dense prefix and tail lengths must agree with the byte total.	Renders the visible chunks using their total byte length. Materialized output must no longer depend on borrowed input.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.text_buf_borrowed/text-buf-borrowed-tail-end	safe-wrapper	blocked	Merging requires contiguous subranges within the same live backing and representable address/length arithmetic.	Address one past the last byte of a borrowed tail, for the adjacency test that merges a new slice into the tail.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.text_buf_borrowed/text-buf-borrowed-view	unsafe-public-api	blocked	Unsafe entry. Raw inputs and derived storage must satisfy the caller obligations.	Builds a String header over the selected source bytes. The returned header itself does not carry the lifetime anchor.	Establish source-relative bounds before pointer formation. Preserve the lifetime anchor of all retained bytes and representability of every accumulated length.	JoNil-Botta/typelisp#7466
-proof	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	safe-wrapper	blocked	Zero is accepted. A nonzero integer needs independent provenance as a live readable arena header before the owner-root load.	Resolve an arena handle to the owner-root handle stored in its header, preserving zero for the null handle.	-	JoNil-Botta/typelisp#7466
+proof	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	unsafe-public-api	blocked	Unsafe entry. Zero or a live arena handle.	Resolve an arena handle to the owner-root handle stored in its header, preserving zero for the null handle.	Pass zero or a handle to a live arena whose header stays readable throughout the owner-root load.	JoNil-Botta/typelisp#7466
 proof	function:stdlib.text_buf_family/text-buf-family-string-stride	safe-wrapper	blocked	Compiler layout of String on the selected target.	Return the in-memory byte stride of String slots used by generated stores.	-	JoNil-Botta/typelisp#7466
 proof	function:stdlib.thread.generated.i64/join	safe-wrapper	blocked	One issued i64 worker handle, consumed on join.	Successful native completion yields the published integer. Failure yields an error.	-	JoNil-Botta/typelisp#7470
 proof	function:stdlib.thread.generated.i64/join-value-or	safe-wrapper	submitted	A matching typed join result and a scalar fallback.	Returns the successful scalar, including zero, or the fallback on the error arm.	-	-

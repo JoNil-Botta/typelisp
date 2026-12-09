@@ -58,32 +58,13 @@
   (or (= b 32) (= b 9) (= b 10) (= b 13) (= b 11) (= b 12)))
 
 (define (has-prefix? [text : (& str)] [prefix : (& str)]) : bool
-  (let
-    [n : i64 (string.string-length text)]
-    [m : i64 (string.string-length prefix)]
-    (when (< n m) (return false))
-    (for [i (iterator.range 0 m)]
-      (unless
-        (=
-          (cast (string.char-at text i) : i64)
-          (cast (string.char-at prefix i) : i64))
-        (return false)))
-    true))
+  (string.is-string-prefix-at text prefix 0))
 
 (define (has-suffix? [text : (& str)] [suffix : (& str)]) : bool
-  (let
-    [n : i64 (string.string-length text)]
-    [m : i64 (string.string-length suffix)]
-    (when (< n m) (return false))
-    (let
-      [start : i64 (- n m)]
-      (for [i (iterator.range 0 m)]
-        (unless
-          (=
-            (cast (string.char-at text (+ start i)) : i64)
-            (cast (string.char-at suffix i) : i64))
-          (return false)))
-      true)))
+  (string.is-string-prefix-at
+    text
+    suffix
+    (- (string.string-length text) (string.string-length suffix))))
 
 (define (slice-from [text : (& str)] [start : i64]) : String
   (let

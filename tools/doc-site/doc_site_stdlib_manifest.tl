@@ -58,7 +58,7 @@
                   (&mut names)
                   (doc-site-stdlib-module-stem file))
                 unit)
-              (set! i (+ i 1))))
+              (+= i 1)))
           ;; Host directory order is not stable. Sorting the stems keeps the
           ;; sidebar, index, expansion pass, and generated files reproducible.
           (doc_site_manifest_sort.sort! (&mut names) sort.string-less?)
@@ -91,7 +91,7 @@
         (if (sort.string-less? previous current)
           unit
           (set! sorted false))
-        (set! i (+ i 1))))
+        (+= i 1)))
     sorted))
 
 (define (doc-site-stdlib-module-names-contain?
@@ -105,7 +105,7 @@
       (if (string.eq (doc-site-stdlib-module-name names i) target)
         (set! found true)
         unit)
-      (set! i (+ i 1)))
+      (+= i 1))
     found))
 
 ;; Repository-relative source path for a published module.

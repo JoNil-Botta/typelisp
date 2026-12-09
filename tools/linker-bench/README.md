@@ -142,9 +142,9 @@ successful link with `link trace limit: N records omitted`, where N equals
 the trace's `omitted`, and the output is not published. The explanation
 shows at most 1024 rows per part and reports how many it omitted. Only a
 requested trace is encoded. Both files are written on success and on
-failure, each through a sibling `<file>.partial` moved into place; that
-staging name is not process-unique, so concurrent links must not share an
-explanation or trace path.
+failure, each through a sibling `<file>.<pid>.partial` moved into place, so
+concurrent links that share an explanation or trace path never share a
+staging file; the last one to finish leaves its whole file.
 
 The counters (one per decision kind) are kept on every link, traced or not;
 only the per-decision rows and names are kept just while explaining. Without

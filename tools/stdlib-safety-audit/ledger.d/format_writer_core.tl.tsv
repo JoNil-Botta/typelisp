@@ -284,8 +284,8 @@ scc	value:stdlib.format_writer_core/format-writer-registry-max-generation	value:
 scc	value:stdlib.format_writer_core/format-writer-registry-next	value:stdlib.format_writer_core/format-writer-registry-next
 scc	value:stdlib.format_writer_core/format-writer-registry-states	value:stdlib.format_writer_core/format-writer-registry-states
 scc	value:stdlib.format_writer_core/invalid-context-status	value:stdlib.format_writer_core/invalid-context-status
-unresolved-call	macro:stdlib.format_writer_core/format-writer-key	unknown@30:32
-unresolved-call	macro:stdlib.format_writer_core/format-writer-key	unknown@31:8
+unresolved-call	macro:stdlib.format_writer_core/format-writer-key	unknown#1
+unresolved-call	macro:stdlib.format_writer_core/format-writer-key	unknown#2
 unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-acquire-address	present
 unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-register	present
 unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-registry-find-free-from	present
@@ -589,8 +589,8 @@ scc	value:stdlib.format_writer_core/format-writer-registry-max-generation	value:
 scc	value:stdlib.format_writer_core/format-writer-registry-next	value:stdlib.format_writer_core/format-writer-registry-next
 scc	value:stdlib.format_writer_core/format-writer-registry-states	value:stdlib.format_writer_core/format-writer-registry-states
 scc	value:stdlib.format_writer_core/invalid-context-status	value:stdlib.format_writer_core/invalid-context-status
-unresolved-call	macro:stdlib.format_writer_core/format-writer-key	unknown@30:32
-unresolved-call	macro:stdlib.format_writer_core/format-writer-key	unknown@31:8
+unresolved-call	macro:stdlib.format_writer_core/format-writer-key	unknown#1
+unresolved-call	macro:stdlib.format_writer_core/format-writer-key	unknown#2
 unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-acquire-address	present
 unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-register	present
 unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-registry-find-free-from	present

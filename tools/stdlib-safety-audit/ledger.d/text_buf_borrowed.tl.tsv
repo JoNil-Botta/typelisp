@@ -855,7 +855,7 @@ unresolved-call	function:stdlib.text_buf_borrowed/chunk-string	function:stdlib.s
 unresolved-call	function:stdlib.text_buf_borrowed/slice-valid?	function:stdlib.string/string-length
 unresolved-call	function:stdlib.text_buf_borrowed/text-buf-borrowed-copy-string	function:stdlib.string/string-length
 unresolved-call	function:stdlib.text_buf_borrowed/text-buf-borrowed-tail-end	function:stdlib.string/string-length
-unresolved-call	macro:stdlib.text_buf_borrowed/borrowed	unknown@85:9
+unresolved-call	macro:stdlib.text_buf_borrowed/borrowed	unknown#1
 unsafe-declaration-path	function:stdlib.text_buf_borrowed/append	present
 unsafe-declaration-path	function:stdlib.text_buf_borrowed/append-buffer	present
 unsafe-declaration-path	function:stdlib.text_buf_borrowed/append-char	present
@@ -1752,7 +1752,7 @@ unresolved-call	function:stdlib.text_buf_borrowed/chunk-string	function:stdlib.s
 unresolved-call	function:stdlib.text_buf_borrowed/slice-valid?	function:stdlib.string/string-length
 unresolved-call	function:stdlib.text_buf_borrowed/text-buf-borrowed-copy-string	function:stdlib.string/string-length
 unresolved-call	function:stdlib.text_buf_borrowed/text-buf-borrowed-tail-end	function:stdlib.string/string-length
-unresolved-call	macro:stdlib.text_buf_borrowed/borrowed	unknown@85:9
+unresolved-call	macro:stdlib.text_buf_borrowed/borrowed	unknown#1
 unsafe-declaration-path	function:stdlib.text_buf_borrowed/append	present
 unsafe-declaration-path	function:stdlib.text_buf_borrowed/append-buffer	present
 unsafe-declaration-path	function:stdlib.text_buf_borrowed/append-char	present

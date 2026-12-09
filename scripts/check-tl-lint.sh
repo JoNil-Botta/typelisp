@@ -627,13 +627,13 @@ if [ "$LINT_BASELINE_GENERATE" -eq 1 ]; then
     # Each source belongs to one chunk, so a stable byte sort on the path
     # field restores the canonical artifact order.
     LINT_BASELINE_STAGED="$WORKDIR/baseline.jsonl"
-    printf '{"version":1,"package":"typelisp"}\n' > "$LINT_BASELINE_STAGED"
+    printf '%s\n' "$LINT_BASELINE_HEADER" > "$LINT_BASELINE_STAGED"
     for chunk_baseline in "$LINT_CHUNK_DIR"/lint.*.jsonl; do
         [ -f "$chunk_baseline" ] || continue
         tail -n +2 "$chunk_baseline"
     done | LC_ALL=C sort -s -t '"' -k4,4 >> "$LINT_BASELINE_STAGED"
-    mv "$LINT_BASELINE_STAGED" "$LINT_BASELINE"
-    echo "TypeLisp lint baseline regenerated: $(($(wc -l < "$LINT_BASELINE") - 1)) row(s) in $LINT_BASELINE."
+    lint_baseline_write "$LINT_BASELINE_STAGED" "$LINT_BASELINE" || exit 1
+    echo "TypeLisp lint baseline regenerated: $(($(wc -l < "$LINT_BASELINE_STAGED") - 1)) row(s) in $(find "$LINT_BASELINE" -type f -name '*.jsonl' | wc -l) shard(s) under $LINT_BASELINE."
     exit 0
 fi
 debt=$(cat "$LINT_CHUNK_DIR"/lint.*.stdout 2>/dev/null | grep -c '^matched-debt ' || true)

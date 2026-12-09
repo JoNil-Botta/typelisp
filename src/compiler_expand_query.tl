@@ -64,6 +64,7 @@
 ;: fully check travel with the answer: an expansion that fails to typecheck is
 ;: exactly the one worth inspecting.
 (defenum CompilerExpandQueryResult
+  (:must-use)
   (Expanded CompilerExpandFrames String bool cdiag.CompilerDiagnosticList)
   (NotFound cdiag.CompilerDiagnosticList)
   (Failed cdiag.CompilerDiagnosticList))
@@ -1002,6 +1003,7 @@
 ;: The answer to a request. Diagnostics of a source that does not fully check
 ;: travel with it.
 (defenum CompilerExpandReport
+  (:must-use)
   (Selection CompilerExpandSelection cdiag.CompilerDiagnosticList)
   (Invocations CompilerExpandFrames bool cdiag.CompilerDiagnosticList)
   (Declarations CompilerExpandDecls cdiag.CompilerDiagnosticList)

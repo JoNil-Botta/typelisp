@@ -38,6 +38,7 @@
   (Package build_cli_core.BuildConfig process.ProcessStringList))
 
 (defenum ResultRunCliConfig
+  (:must-use)
   (Ok RunCliConfig)
   (Err String))
 
@@ -133,7 +134,7 @@
       [(Err message) (Err (run-cli-rewrite-build-error message))]
       [(Ok config)
         (match config
-          [(Package _ _ _ _) (Ok (Package config runtime-args))]
+          [(Package _ _ _) (Ok (Package config runtime-args))]
           [(Source)
             (Err
               "run: source file arguments must appear before run options; use -- before package runtime args")])])))
@@ -277,7 +278,6 @@
 (define (run-cli-run-package-from-path
   [manifest-path : String]
   [options : cli_option.CliCompileOptions]
-  [lock-policy : build_cli_core.BuildPackageLockPolicy]
   [producer-identity : String]
   [runtime-args : process.ProcessStringList])
   (:cold) : i64
@@ -316,7 +316,6 @@
             manifest
             graph-options
             resolved
-            lock-policy
             producer-identity
             false)]
         (if (= build-status 0)
@@ -329,7 +328,7 @@
   [runtime-args : process.ProcessStringList])
   (:cold) : i64
   (match config
-    [(Package manifest-path has-manifest options lock-policy)
+    [(Package manifest-path has-manifest options)
       (match (load.compiler-load-select-manifest-path
         manifest-path
         has-manifest)
@@ -342,7 +341,6 @@
           (run-cli-run-package-from-path
             path
             options
-            lock-policy
             producer-identity
             runtime-args)])]
     [_ 1]))

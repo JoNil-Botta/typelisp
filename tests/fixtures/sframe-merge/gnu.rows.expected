@@ -1,0 +1,36 @@
+_tl_start 0 size = 46 bytes
+_tl_start 1 0 sp+8 u f
+_tl_start 1 1 sp+16 c-16 f
+_tl_start 1 4 fp+16 c-16 f
+big 0 size = 47 bytes
+big 1 0 sp+8 u f
+big 1 1 sp+16 c-16 f
+big 1 4 fp+16 c-16 f
+big 1 46 sp+8 c-16 f
+handler 0 size = 3 bytes, attr = "S"
+handler 1 0 sp+8 u f
+handler 1 1 sp+16 c-16 f
+handler 1 2 sp+8 c-16 f
+header CFA fixed RA offset: -8
+header Flags: SFRAME_F_FDE_SORTED,
+header Num FDEs: 8
+header Num FREs: 23
+header SFRAME_F_FDE_FUNC_START_PCREL
+libuse 0 size = 4 bytes
+libuse 1 0 sp+8 u f
+live 0 size = 56 bytes
+live 1 0 sp+8 u f
+live 1 1 sp+16 c-16 f
+live 1 4 fp+16 c-16 f
+live 1 55 sp+8 c-16 f
+outer 0 size = 13 bytes
+outer 1 0 RA undefined
+realign 0 size = 60 bytes, attr = "F"
+realign 1 0 sp+8 u f
+realign 1 5 r10+0 u f
+realign 1 17 r10+0 (fp+0) U
+realign 1 19 (fp-8) (fp+0) U
+realign 1 54 r10+0 (fp+0) U
+realign 1 59 sp+8 (fp+0) U
+shared 0 size = 2 bytes
+shared 1 0 sp+8 u f

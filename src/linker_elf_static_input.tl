@@ -9,6 +9,7 @@
 (import linker_gc_core as gc)
 (import linker_explain as explain)
 (import compiler_eh_frame as eh)
+(import linker_elf_sframe as sframe_input)
 (import stdlib.arena)
 (import stdlib.byte_buf)
 (import stdlib.io)
@@ -44,6 +45,10 @@
   9)
 (define unwind-index : i64
   10)
+
+;; Merged GNU SFrame: input tables and the synthetic output share the class.
+(define sframe : i64
+  11)
 (define first-map : i64
   -7)
 (define past-map : i64
@@ -161,6 +166,7 @@
   (or
     (string.eq name "tl_backtrace_map_data")
     (string.eq name ".eh_frame")
+    (string.eq name ".sframe")
     (debug-name? name)))
 
 ;; SHF_GNU_RETAIN: keep the section without a reference.
@@ -214,6 +220,14 @@
           (<= s.alignment (cast 8 : u64)))
           unwind
           -1)]
+      ;; GNU as types its SFrame table SHT_GNU_SFRAME.
+      [(string.eq name ".sframe")
+        (if (and
+          (= flags 2)
+          (= s.section-type 1879048180)
+          (<= s.alignment (cast 8 : u64)))
+          sframe
+          -1)]
       ;; Dropping the note never claims a property, and nothing in a static
       ;; TypeLisp image consumes these notes.
       [(string.eq name ".note.gnu.property") 0]
@@ -260,6 +274,71 @@
             (set! (array-ref uses id) (cast 1 : u8)))
           (set! (array-ref uses id) (cast 2 : u8)))))
     uses))
+
+(defenum ResultSymbol
+  (Ok i64)
+  (Err String))
+
+;; An `.eh_frame` FDE names its code with R_X86_64_PC32 and an `.sframe`
+;; function start with R_X86_64_PC64, both against a physical definition.
+;; Returns the graph symbol for the edge. Ordinary name resolution stays
+;; unchanged: only the metadata uses a private symbol for a discarded named
+;; definition.
+(define (code-start-symbol!
+  [g : (&mut g graph.Graph)]
+  [obj : (& o (elf.ElfObject input))]
+  [r : (& o elf.ElfRelocation)]
+  [base : i64]
+  [symbol : i64]
+  [sframe? : bool]) : ResultSymbol
+  (let
+    [sym : (& o elf.ElfSymbol)
+      (& (array-ref obj.symbols (symbol-index obj (& r.symbol))))]
+    [expected : String
+      (if sframe?
+        "sframe: expected PC64 relocation to defined code"
+        "eh_frame: expected PC32 relocation to defined code")]
+    (match sym.section
+      [(DefinedSection id)
+        (let
+          [owner : i64 (+ base id.index)]
+          [section : (& g graph.LinkSection)
+            (& (array-ref g.sections.slots owner))]
+          (unless
+            (and
+              (=
+                r.number
+                (if sframe?
+                  24
+                  2))
+              (or (= section.class code) (= section.class discarded-code)))
+            (return (Err expected)))
+          (if (< (array-ref g.symbols.slots symbol).section 0)
+            (begin
+              (unless
+                (<= sym.value (cast section.size : u64))
+                (return
+                  (Err
+                    (if sframe?
+                      "sframe: function range outside code owner"
+                      "eh_frame: FDE range outside code owner"))))
+              (try
+                (graph.add-symbol!
+                  g
+                  (graph.LinkSymbol
+                    ""
+                    owner
+                    (cast sym.value : i64)
+                    false
+                    false
+                    false
+                    false
+                    0
+                    0
+                    0)))
+              (Ok (- g.symbols.len 1)))
+            (Ok symbol)))]
+      [_ (Err expected)])))
 
 (define (consume!
   [g : (&mut g graph.Graph)]
@@ -630,50 +709,10 @@
             (= (array-ref g.sections.slots source).class backtrace-strings)
             (return (Err "unexpected relocation in backtrace string data")))
           (when
-            (= (array-ref g.sections.slots source).class unwind)
-            (let
-              [sym : (& o elf.ElfSymbol)
-                (& (array-ref obj.symbols (symbol-index obj (& r.symbol))))]
-              (match sym.section
-                [(DefinedSection id)
-                  (let
-                    [owner : i64 (+ base id.index)]
-                    [section : (& g graph.LinkSection)
-                      (& (array-ref g.sections.slots owner))]
-                    (unless
-                      (and
-                        (= r.number 2)
-                        (or
-                          (= section.class code)
-                          (= section.class discarded-code)))
-                      (return
-                        (Err
-                          "eh_frame: expected PC32 relocation to defined code")))
-                    ;; Keep ordinary name resolution unchanged. Only the FDE
-                    ;; uses this private symbol for a discarded named definition.
-                    (when
-                      (< (array-ref g.symbols.slots symbol).section 0)
-                      (unless
-                        (<= sym.value (cast section.size : u64))
-                        (return (Err "eh_frame: FDE range outside code owner")))
-                      (set! symbol g.symbols.len)
-                      (try
-                        (graph.add-symbol!
-                          g
-                          (graph.LinkSymbol
-                            ""
-                            owner
-                            (cast sym.value : i64)
-                            false
-                            false
-                            false
-                            false
-                            0
-                            0
-                            0)))))]
-                [_
-                  (return
-                    (Err "eh_frame: expected PC32 relocation to defined code"))])))
+            (or (= class unwind) (= class sframe))
+            (set!
+              symbol
+              (try (code-start-symbol! g obj r base symbol (= class sframe)))))
           (let
             [sym : (& g graph.LinkSymbol)
               (& (array-ref g.symbols.slots symbol))]
@@ -715,6 +754,9 @@
       (when
         (= (array-ref g.sections.slots (+ base i)).class unwind)
         (try (defer-unwind! g (+ base i))))
+      (when
+        (= (array-ref g.sections.slots (+ base i)).class sframe)
+        (try (sframe_input.defer! g (+ base i))))
       (when
         (= (array-ref g.sections.slots (+ base i)).class backtrace-map)
         (let
@@ -1014,8 +1056,7 @@
         [hint : (& lib ar.ArSymbolHint) (& (array-ref lib.hints i))]
         (names.insert-ref!
           (&mut state.definitions)
-          (string.copy
-            (string.substring-view bytes hint.name-offset hint.name-size))
+          (string.substring bytes hint.name-offset hint.name-size)
           0)
         (set! link (array-ref previous i)))))
   (for [i (iterator.range 0 (array-length obj.symbols))]
@@ -1033,18 +1074,15 @@
             [(or (DefinedSection _) (Absolute)) true]
             [_ false]))
         (let
-          [name : (& input str)
-            (string.substring-view
-              bytes
-              (+ member-offset s.name.offset)
-              s.name.size)]
+          [name : String
+            (string.substring bytes (+ member-offset s.name.offset) s.name.size)]
           (when
             (=
               (names.lookup-value-or
-                (names.get-borrowed (& state.definitions) name)
+                (names.get-borrowed (& state.definitions) (& name))
                 -1)
               0)
-            (names.insert-ref! (&mut state.definitions) (string.copy name) 1))))))
+            (names.insert-ref! (&mut state.definitions) name 1))))))
   (set! state.probed true))
 
 (define (eligible? [state : (& MemberState)] [name : (& str)]) : bool
@@ -1102,16 +1140,18 @@
         (for [i (iterator.range 0 count)]
           (let
             [hint : (& lib ar.ArSymbolHint) (& (array-ref lib.hints i))]
-            [name : (& input str)
-              (string.substring-view bytes hint.name-offset hint.name-size)]
+            [name : String
+              (string.substring bytes hint.name-offset hint.name-size)]
             (set!
               (array-ref previous i)
               (array-ref states hint.target.ordinal).first-hint)
             (set! (array-ref states hint.target.ordinal).first-hint (+ i 1))
             (set!
               (array-ref q.next i)
-              (names.lookup-value-or (names.get-borrowed (& q.heads) name) -1))
-            (names.insert-ref! (&mut q.heads) (string.copy name) i)))
+              (names.lookup-value-or
+                (names.get-borrowed (& q.heads) (& name))
+                -1))
+            (names.insert-ref! (&mut q.heads) name i)))
         (schedule! (&mut q) g 0 -1)
         (with
           ([scratch (arena.make) arena.destroy-safe!])
@@ -1122,8 +1162,9 @@
                 (& (array-ref lib.hints (% key count)))]
               [state : (&mut states MemberState)
                 (&mut (array-ref states hint.target.ordinal))]
-              [name : (& input str)
-                (string.substring-view bytes hint.name-offset hint.name-size)]
+              [owned : String
+                (string.substring bytes hint.name-offset hint.name-size)]
+              [name (& owned)]
               [prior : i64 (graph.global g name)]
               [ordinal : i64 hint.target.ordinal]
               (cond
@@ -1195,10 +1236,11 @@
                               (&mut g.explain)
                               file
                               ordinal
-                              (string.substring-view
-                                bytes
-                                m.name-offset
-                                m.name-size)
+                              (&
+                                (string.substring
+                                  bytes
+                                  m.name-offset
+                                  m.name-size))
                               g.sections.len)
                             (match (consume! g signatures (& obj) strip-debug)
                               [(Ok)

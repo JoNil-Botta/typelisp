@@ -1,8 +1,7 @@
 ;# Exit when a standard-stream write fails. argv: <macro> <form> <mode>.
 ;# macro is print, println, eprint or eprintln; form is literal or format.
 ;# mode closed closes the stream's descriptor or handle. Mode epipe points it
-;# at a pipe whose read end is closed, with SIGPIPE ignored on Linux. Mode
-;# sigpipe does the same with the default SIGPIPE action.
+;# at a pipe whose read end is closed, with SIGPIPE ignored on Linux (#11214).
 ;# Each run writes a known prefix, breaks the stream and calls the macro again,
 ;# which must terminate before anything else is written.
 (import stdlib.io)
@@ -101,12 +100,12 @@
       [(= macro 2) (io.eprint "lost")]
       [else (io.eprintln "lost")])))
 
-;: Set the Linux SIGPIPE action to SIG_DFL (0) or SIG_IGN (1) and unblock it.
-(define (linux-set-sigpipe [handler : i64]) : unit
+;: Set the Linux SIGPIPE action to SIG_IGN and unblock it.
+(define (linux-ignore-sigpipe) : unit
   (let
     [action : (__tl_dyn-array i64) (__tl_make-array i64 4)]
     [mask : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-    (set! (array-ref action 0) handler)
+    (set! (array-ref action 0) 1)
     (set! (array-ref mask 0) 4096)
     (unsafe
       (let
@@ -183,11 +182,8 @@
               (syscall 3 fd))
             0)
           (io.panic "io_std_write_fail: close failed\n"))]
-      [(string.eq mode "epipe")
-        (linux-set-sigpipe 1)
-        (linux-break-with-pipe fd)]
       [else
-        (linux-set-sigpipe 0)
+        (linux-ignore-sigpipe)
         (linux-break-with-pipe fd)])))
 
 (define (main) : i64

@@ -14,6 +14,7 @@
 (import stdlib.byte_buf as buf)
 (import stdlib.local_ipc as ipc)
 (import stdlib.net.connect)
+(import stdlib.net.resolver_config)
 (cfg linux (import stdlib.net.resolver_linux as native))
 (cfg windows (import stdlib.net.resolver_windows as native))
 (import stdlib.net.resolver_policy as family)
@@ -49,6 +50,7 @@
 (defenum Failure
   (InvalidRemote)
   (SourcesFailed sources.Failure)
+  (ResolverUnavailable)
   (DialFailed)
   (LoginRefused ssh.Failure))
 
@@ -57,6 +59,7 @@
   (match f
     [(InvalidRemote) "invalid SSH remote"]
     [(SourcesFailed why) (sources.failure-label why)]
+    [(ResolverUnavailable) "system resolver configuration unavailable"]
     [(DialFailed) "TCP connect failed"]
     [(LoginRefused why) (ssh.failure-label why)]))
 
@@ -91,6 +94,24 @@
   (:must-use)
   (DialedTo ssh.Socket (:owned))
   (NotDialed Failure))
+
+;: A resolver for the endpoint's host. An IP literal needs no name service,
+;: so it opens over an empty configuration instead of the system's resolv.conf
+;: and hosts files, which may hold lines the resolver does not accept.
+(define (open-resolver [endpoint : (& ssh.Endpoint)]) : native.OpenResult
+  (match (family.parse-host (& endpoint.host))
+    [(Literal _)
+      (let
+        [servers : (Array resolver_config.Nameserver 0)
+          (make-array resolver_config.Nameserver 0)]
+        [suffixes : (Array String 0) (make-array String 0)]
+        (native.open
+          (resolver_config.from-explicit
+            (& servers)
+            (& suffixes)
+            (buf.str-as-bytes "")
+            1000)))]
+    [_ (native.open-system)]))
 
 ;: Resolve and connect to the endpoint's host and port.
 (define (dial
@@ -203,8 +224,8 @@
     (when
       (= (array-length tried) 0)
       (return (LoginFailed (SourcesFailed (sources.NoCredential)))))
-    (match (native.open-system)
-      [(OpenFailed _) (LoginFailed (DialFailed))]
+    (match (open-resolver endpoint)
+      [(OpenFailed _) (LoginFailed (ResolverUnavailable))]
       [(Opened state)
         (let
           [resolver state]

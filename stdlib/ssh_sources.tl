@@ -1,64 +1,34 @@
-;# Where an SSH login finds its known_hosts source and its credential (#11020),
-;# so a caller needs only the endpoint and a `Policy`.
+;# Where an SSH login finds its known_hosts source and its credential (#11020).
+;# `git_ssh_login_core` logs in with what this module selects, so a caller
+;# needs only the endpoint and a `Policy`.
 ;#
 ;# known_hosts: the policy's explicit override path replaces
 ;# `<home>/.ssh/known_hosts`; only one file is read. Reads stop one byte past
 ;# the size cap. A missing default file is an empty source: the host is then
 ;# Unknown and refused with its fingerprint. A missing override is an error.
 ;# A host is never trusted on first use. `enroll!` appends an Unknown host's
-;# key only when the policy is interactive and opted into enrollment, and
-;# `login` then reconnects once under the updated file.
+;# key only when the policy is interactive and opted into enrollment.
 ;#
-;# Credentials, in order: the agent named by SSH_AUTH_SOCK, trusted as given
-;# (a failed connect falls back to the key files), then `<home>/.ssh/id_ed25519`
-;# and `<home>/.ssh/id_rsa`. Each refused or unusable credential moves on to
-;# the next one on a fresh connection; a host or transport failure stops.
-;# An encrypted key asks the policy's passphrase callback only when the policy
-;# is interactive; otherwise it fails as KeyLocked with the key's file name and
-;# no prompt.
+;# Credentials, in order: the agent named by SSH_AUTH_SOCK, trusted as given,
+;# then `<home>/.ssh/id_ed25519` and `<home>/.ssh/id_rsa`. `open-candidate`
+;# connects the agent or reads and unlocks a key file. An encrypted key asks
+;# the policy's passphrase callback only when the policy is interactive;
+;# otherwise it fails as KeyLocked with the key's file name and no prompt.
 ;#
 ;# Errors name a source kind or a default key file name, never a path, host
 ;# or file byte. Key file bytes are wiped once unlocked.
 (import stdlib.byte_buf as buf)
 (import stdlib.crypto_random as random)
 (import stdlib.env)
-(import stdlib.fs)
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.local_ipc as ipc)
 (cfg linux (import stdlib.local_ipc_linux as ipc_host))
 (cfg windows (import stdlib.local_ipc_windows as ipc_host))
-(import stdlib.net.connect)
-(cfg linux (import stdlib.net.resolver_linux as native))
-(cfg windows (import stdlib.net.resolver_windows as native))
-(import stdlib.net.resolver_policy as family)
 (import stdlib.ssh_agent as agent)
-(import stdlib.ssh_client as ssh)
 (import stdlib.ssh_credentials as credentials)
 (import stdlib.ssh_private_key as private_key)
 (import stdlib.ssh_private_key_format as key_format)
-(import stdlib.ssh_key_login as key_login)
-(import (key_login.login
-  stdlib.ssh_private_key
-  (adapter.Context r)
-  adapter.enumerate!
-  adapter.sign!
-  adapter.close!
-  stdlib.ssh_sources.ed25519_login) as ed25519_keys)
-(import (key_login.login
-  stdlib.ssh_private_key
-  (adapter.RsaContext r)
-  adapter.rsa-enumerate!
-  adapter.rsa-sign!
-  adapter.rsa-close!
-  stdlib.ssh_sources.rsa_login) as rsa_keys)
-(import (key_login.login
-  stdlib.ssh_agent
-  (adapter.Context r)
-  adapter.agent-enumerate!
-  adapter.agent-sign!
-  adapter.agent-close!
-  stdlib.ssh_sources.agent_login) as agent_keys)
 (import stdlib.str_cat)
 (import stdlib.string)
 
@@ -152,18 +122,16 @@
   (Unreadable)
   (TooLarge))
 
-;: Why a login stopped. No variant carries a path, host or file byte.
+;: Why a source or credential is unusable. No variant carries a path, host
+;: or file byte.
 (defenum Failure
-  (InvalidRemote)
   (SourceFailed Source SourceFailure)
   (NoCredential)
   (AgentUnavailable)
   (KeyLocked String)
   (KeyRejected String credentials.Failure)
   (EnrollRefused)
-  (EnrollFailed)
-  (DialFailed)
-  (LoginRefused ssh.Failure))
+  (EnrollFailed))
 
 ;: Stable label of a source.
 (define (source-label [s : (& Source)]) : String
@@ -184,7 +152,6 @@
 ;: Stable, credential-free label for a failure.
 (define (failure-label [f : (& Failure)]) : String
   (match f
-    [(InvalidRemote) "invalid SSH remote"]
     [(SourceFailed source why)
       (str_cat.str-cat (source-label source) ": " (source-failure-label why))]
     [(NoCredential) "no SSH agent or default key file"]
@@ -197,9 +164,7 @@
         ": "
         (credentials.failure-label (credentials.copy-failure why)))]
     [(EnrollRefused) "host key enrollment not enabled"]
-    [(EnrollFailed) "host key enrollment failed"]
-    [(DialFailed) "TCP connect failed"]
-    [(LoginRefused why) (ssh.failure-label why)]))
+    [(EnrollFailed) "host key enrollment failed"]))
 
 ;: The file contents, the file is absent, or why it could not be read.
 (defenum Read
@@ -303,33 +268,30 @@
   (Enrolled)
   (NotEnrolled Failure))
 
-;: The known_hosts line that admits an Unknown host, or empty for any other
-;: failure.
-(define (enrollment-line [f : (& Failure)]) : String
-  (match f
-    [(LoginRefused (HostNotTrusted trust))
-      (match (& trust.decision)
-        [(Unknown e)
-          (str_cat.str-cat
-            (string.copy (& e.lookup-token))
-            " "
-            (string.copy (& e.key-format))
-            " "
-            (string.copy (& e.key-base64))
-            "\n")]
-        [_ ""])]
-    [_ ""]))
-
-;: Whether a failure is an Unknown host that enrollment could admit.
-(define (unknown-host? [f : (& Failure)]) : bool
-  (not (string.eq (& (enrollment-line f)) "")))
-
-;: Append the key of the Unknown host that `f` refused to the policy's
-;: known_hosts file. Refused unless the policy is interactive and opted into
-;: enrollment; nothing but that one line is ever written.
-(define (enroll! [p : (& Policy)] [f : (& Failure)]) : Enrollment
+;: Append an Unknown host's canonical enrollment fields (`ssh_known_hosts`
+;: Enrollment: lookup token, key format and base64 key) to the policy's
+;: known_hosts file as one line. Refused unless the policy is interactive and
+;: opted into enrollment; nothing but that line is ever written. The `.ssh`
+;: directory must already exist.
+(define (enroll!
+  [p : (& Policy)]
+  [lookup-token : (& str)]
+  [key-format : (& str)]
+  [key-base64 : (& str)]) : Enrollment
   (let
-    [line (enrollment-line f)]
+    [line
+      (if (or
+        (string.eq lookup-token "")
+        (string.eq key-format "")
+        (string.eq key-base64 ""))
+        ""
+        (str_cat.str-cat
+          (string.copy lookup-token)
+          " "
+          (string.copy key-format)
+          " "
+          (string.copy key-base64)
+          "\n"))]
     (when (string.eq (& line) "") (return (NotEnrolled (EnrollFailed))))
     (unless (and p.interactive p.enroll) (return (NotEnrolled (EnrollRefused))))
     (when
@@ -348,11 +310,6 @@
           [(ReadMissing) ""]
           [(ReadFailed _) (return (NotEnrolled (EnrollFailed)))])]
       [text (str_cat.str-cat lead line)]
-      (when
-        (string.eq (& p.known-hosts) "")
-        (match (fs.try-mkdir-if-missing (& (ssh-path p "")))
-          [(ErrIoUnit _) (return (NotEnrolled (EnrollFailed)))]
-          [(OkIoUnit) unit]))
       (match (io.file-open (& path) (OpenWriteAppend))
         [(ErrIoFile _) (NotEnrolled (EnrollFailed))]
         [(OkIoFile handle)
@@ -404,55 +361,6 @@
           (__tl_array-push! out (KeyAt index)))))
     out))
 
-;: The outcome of one credential: a session, a failure that moves on to the
-;: next credential, or one that stops the login.
-(defenum Attempt
-  (:cleanup close-attempt)
-  (:must-use)
-  (Done ssh.Session (:owned))
-  (Next Failure)
-  (Stop Failure))
-
-;: Classify a login outcome. Refused or unusable credentials move on.
-(define (attempt-of [c : ssh.Connected]) : Attempt
-  (match c
-    [(Connected live) (Done live)]
-    [(NotConnected why)
-      (if (match (& why)
-        [(AuthRefused _) true]
-        [(CredentialFailed _) true]
-        [_ false])
-        (Next (LoginRefused why))
-        (Stop (LoginRefused why)))]))
-
-;: The configuration of one connection, starting now.
-(define (connect-config [p : (& Policy)]) : ssh.Config
-  (ssh.config (+ (ssh.now) p.connect-ms) p.canceled))
-
-;: A socket dialed to the endpoint, or why not.
-(defenum Dialed
-  (:cleanup close-dialed)
-  (:must-use)
-  (DialedTo ssh.Socket (:owned))
-  (NotDialed Failure))
-
-;: Resolve and connect to the endpoint's host and port.
-(define (dial
-  [resolver : (&mut native.Resolver)]
-  [endpoint : (& ssh.Endpoint)]
-  [conf : (& ssh.Config)]) : Dialed
-  (match (ssh.connect-port endpoint)
-    [(NoPort) (NotDialed (LoginRefused (ssh.Failure.InvalidRequest)))]
-    [(TcpPort port)
-      (match (native.resolve-and-connect!
-        resolver
-        (& endpoint.host)
-        port
-        (connect.Request (family.V6ThenV4) conf.deadline conf.work 16)
-        conf.canceled)
-        [(Stopped _ _) (NotDialed (DialFailed))]
-        [(Connected stream _) (DialedTo (ssh.socket stream conf))])]))
-
 ;: Accept the agent peer: SSH_AUTH_SOCK is trusted as given, as OpenSSH does.
 (define (any-peer [_peer : ipc.LocalIpcPeer]) : bool
   true)
@@ -464,47 +372,15 @@
     (ipc_host.adapter)
     (ipc_host.adapter (ipc_host.LocalIpcLinuxPathPolicy -1 -1 0))))
 
-;: Log in through the agent at `address` on a fresh connection.
-(define (try-agent
-  [address : (& ipc.LocalIpcEndpoint)]
-  [resolver : (&mut native.Resolver)]
-  [endpoint : (& ssh.Endpoint)]
-  [sources : (& (Slice buf.ByteBuf))]
-  [p : (& Policy)]) : Attempt
-  (let
-    [conf (connect-config p)]
-    (with
-      ([connection
-          (ipc.connect
-            (agent-adapter)
-            address
-            any-peer
-            conf.deadline
-            conf.canceled
-            conf.work)
-          ipc.cleanup-local-ipc-connection])
-      (match (ipc.connection-result (& connection))
-        [(Err _) (Next (AgentUnavailable))]
-        [(Ok)
-          (match (dial resolver endpoint (& conf))
-            [(NotDialed why) (Stop why)]
-            [(DialedTo s)
-              (attempt-of
-                (agent_keys.login
-                  s
-                  endpoint
-                  sources
-                  (agent.context
-                    (&mut connection)
-                    (& (credentials.default-limits)))
-                  (& conf)))])]))))
-
 ;: Unlock key file bytes. A non-interactive policy declines an encrypted key
 ;: without calling the policy's callback.
-(define (unlock-key [p : (& Policy)] [index : i64] [armor : (& bytes)]) : private_key.UnlockResult
+(define (unlock-key
+  [p : (& Policy)]
+  [index : i64]
+  [armor : (& bytes)]
+  [deadline : i64]) : private_key.UnlockResult
   (let
     [attempts (private_key.attempts 1)]
-    [deadline (+ (ssh.now) p.unlock-ms)]
     (if p.interactive
       (let
         [ask p.passphrase]
@@ -524,132 +400,53 @@
         deadline
         1000000))))
 
-;: Log in with default key file `name` on a fresh connection.
-(define (try-key
-  [index : i64]
-  [resolver : (&mut native.Resolver)]
-  [endpoint : (& ssh.Endpoint)]
-  [sources : (& (Slice buf.ByteBuf))]
-  [p : (& Policy)]) : Attempt
+;: An opened credential, or why the candidate is unusable.
+(defenum Opened
+  (:cleanup close-opened)
+  (:must-use)
+  (AgentOpened ipc.LocalIpcConnection (:owned))
+  (KeyOpened private_key.Key (:owned))
+  (RsaKeyOpened private_key.RsaKey (:owned))
+  (NotOpened Failure))
+
+;: Read and unlock default key file `index` by `deadline`.
+(define (open-key [p : (& Policy)] [index : i64] [deadline : i64]) : Opened
   (match (read-bounded (& (ssh-path p (& (key-name index)))) p.max-key-bytes)
-    [(ReadMissing) (Next (SourceFailed (KeyFile (key-name index)) (Missing)))]
-    [(ReadFailed why) (Next (SourceFailed (KeyFile (key-name index)) why))]
+    [(ReadMissing)
+      (NotOpened (SourceFailed (KeyFile (key-name index)) (Missing)))]
+    [(ReadFailed why) (NotOpened (SourceFailed (KeyFile (key-name index)) why))]
     [(ReadOk armor)
       (let
-        [name (key-name index)]
-        [unlocked (unlock-key p index (buf.as-bytes (& armor)))]
+        [unlocked (unlock-key p index (buf.as-bytes (& armor)) deadline)]
         (random.wipe! (buf.as-mut-bytes (&mut armor)))
-        (try-unlocked (& name) unlocked resolver endpoint sources p))]))
+        (match unlocked
+          [(Unlocked key) (KeyOpened key)]
+          [(UnlockedRsa key) (RsaKeyOpened key)]
+          [(Rejected why)
+            (if (match (& why)
+              [(Locked) true]
+              [_ false])
+              (NotOpened (KeyLocked (key-name index)))
+              (NotOpened (KeyRejected (key-name index) why)))]))]))
 
-;: Log in with an unlocked key file `name`, or report why it did not unlock.
-(define (try-unlocked
-  [name : (& str)]
-  [unlocked : private_key.UnlockResult]
-  [resolver : (&mut native.Resolver)]
-  [endpoint : (& ssh.Endpoint)]
-  [sources : (& (Slice buf.ByteBuf))]
-  [p : (& Policy)]) : Attempt
-  (match unlocked
-    [(Rejected why)
-      (if (match (& why)
-        [(Locked) true]
-        [_ false])
-        (Next (KeyLocked (string.copy name)))
-        (Next (KeyRejected (string.copy name) why)))]
-    [(Unlocked key)
-      (with
-        ([owned key private_key.close-key])
-        (let
-          [conf (connect-config p)]
-          (match (dial resolver endpoint (& conf))
-            [(NotDialed why) (Stop why)]
-            [(DialedTo s)
-              (attempt-of
-                (ed25519_keys.login
-                  s
-                  endpoint
-                  sources
-                  (private_key.context (&mut owned))
-                  (& conf)))])))]
-    [(UnlockedRsa key)
-      (with
-        ([owned key private_key.close-rsa-key])
-        (let
-          [conf (connect-config p)]
-          (match (dial resolver endpoint (& conf))
-            [(NotDialed why) (Stop why)]
-            [(DialedTo s)
-              (attempt-of
-                (rsa_keys.login
-                  s
-                  endpoint
-                  sources
-                  (private_key.rsa-context (&mut owned))
-                  (& conf)))])))]))
-
-;: An authenticated session, or why the login stopped. A failure has closed
-;: every connection it opened.
-(defenum Login
-  (:cleanup close-login)
-  (:must-use)
-  (LoggedIn ssh.Session (:owned))
-  (LoginFailed Failure))
-
-;: Try one credential.
-(define (try-candidate
-  [c : (& Candidate)]
-  [resolver : (&mut native.Resolver)]
-  [endpoint : (& ssh.Endpoint)]
-  [sources : (& (Slice buf.ByteBuf))]
-  [p : (& Policy)]) : Attempt
+;: Open one candidate at monotonic time `now` in ms: connect the agent within
+;: the policy's connection allowance, or unlock the key file within its
+;: unlock allowance. Register an agent connection with `ssh_agent.context`.
+(define (open-candidate [p : (& Policy)] [c : (& Candidate)] [now : i64]) : Opened
   (match c
-    [(AgentAt address) (try-agent address resolver endpoint sources p)]
-    [(KeyAt index) (try-key index resolver endpoint sources p)]))
-
-;: Log in to the endpoint with the policy's sources. Each credential runs on
-;: a fresh connection until one logs in or a failure stops the login; when
-;: every credential fails, the last failure is reported. An Unknown host is
-;: enrolled only as `enroll!` allows, then the login starts over once.
-(define (login [endpoint : (& ssh.Endpoint)] [p : (& Policy)]) : Login
-  (let
-    [tried (candidates p)]
-    (when (= (array-length tried) 0) (return (LoginFailed (NoCredential))))
-    (match (native.open-system)
-      [(OpenFailed _) (LoginFailed (DialFailed))]
-      [(Opened state)
-        (let
-          [resolver state]
-          [enrolled : bool false]
-          [last : Failure (NoCredential)]
-          (while true
-            (let
-              [source
-                (match (known-hosts p)
-                  [(KnownHostsLoaded bytes) bytes]
-                  [(KnownHostsFailed why) (return (LoginFailed why))])]
-              [sources (array source)]
-              [restart : bool false]
-              (for [c (& tried)]
-                (unless
-                  restart
-                  (match (try-candidate
-                    c
-                    (&mut resolver)
-                    endpoint
-                    (& sources)
-                    p)
-                    [(Done live) (return (LoggedIn live))]
-                    [(Next why) (set! last why)]
-                    [(Stop why)
-                      (when
-                        (or enrolled (not (unknown-host? (& why))))
-                        (return (LoginFailed why)))
-                      (match (enroll! p (& why))
-                        [(Enrolled) unit]
-                        [(NotEnrolled (EnrollFailed))
-                          (return (LoginFailed (EnrollFailed)))]
-                        [(NotEnrolled _) (return (LoginFailed why))])
-                      (set! enrolled true)
-                      (set! restart true)])))
-              (unless restart (return (LoginFailed last)))))
-          (LoginFailed last))])))
+    [(AgentAt address)
+      (let
+        [connection
+          (ipc.connect
+            (agent-adapter)
+            address
+            any-peer
+            (+ now p.connect-ms)
+            p.canceled
+            1000000)]
+        (match (ipc.connection-result (& connection))
+          [(Err _)
+            (ipc.cleanup-local-ipc-connection connection)
+            (NotOpened (AgentUnavailable))]
+          [(Ok) (AgentOpened connection)]))]
+    [(KeyAt index) (open-key p index (+ now p.unlock-ms))]))

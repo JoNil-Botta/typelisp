@@ -1,7 +1,8 @@
-;# ssh_sources logins over loopback TCP (#11020): the process environment
-;# selects the home and agent, an RSA `id_rsa` is discovered and unlocked
-;# before dialing, and a host or transport failure stops the login without
-;# trying the next credential.
+;# git_ssh_login_core logins with ssh_sources over loopback TCP (#11020): the
+;# process environment selects the home and agent, an unreachable agent falls
+;# back to the key files, an RSA `id_rsa` is discovered and unlocked before
+;# dialing, and a dial or transport failure stops the login without trying
+;# the next credential.
 (import stdlib.byte_buf as buf)
 (import stdlib.env)
 (import stdlib.io)
@@ -12,6 +13,7 @@
 (import stdlib.ssh_client as ssh)
 (import stdlib.ssh_known_hosts_parse as parse)
 (import stdlib.ssh_sources as sources)
+(import git_ssh_login_core as ssh_login)
 (import stdlib.string)
 (import stdlib.tests.ssh_sources_home as home)
 
@@ -45,11 +47,11 @@
         "127.0.0.1"
         (parse.KnownHostsHostName)
         port)]
-    (match (sources.login (& endpoint) p)
+    (match (ssh_login.login (& endpoint) p)
       [(LoggedIn live)
         (ssh.close-session live)
         "logged in"]
-      [(LoginFailed why) (sources.failure-label (& why))])))
+      [(LoginFailed why) (ssh_login.failure-label (& why))])))
 
 ;: Fail with both texts unless they are equal.
 (define (expect [actual : String] [expected : (& str)]) : unit
@@ -92,6 +94,25 @@
     (expect (login-text port (& p)) "timed out")
     (net.cleanup-tcp-listener listener)))
 
+;: With nothing usable the last failure is reported; an unreachable agent
+;: falls back to the key file.
+(define (check-fallback) : unit
+  (let
+    [root (home.temp-home)]
+    [p (sources.policy (& root) "git" false sources.no-passphrase)]
+    (set! p.connect-ms 5000)
+    (expect (login-text 1 (& p)) "no SSH agent or default key file")
+    (set!
+      p.auth-sock
+      (cfg
+        windows
+        "\\\\.\\pipe\\typelisp-no-ssh-agent"
+        "/nonexistent/typelisp-agent.sock"))
+    (expect (login-text 1 (& p)) "SSH agent unavailable")
+    (home.put! (& root) "id_ed25519" (buf.str-as-bytes (& clear-key)))
+    (expect (login-text 1 (& p)) "TCP connect failed")
+    (home.remove-home! (& root))))
+
 ;: A failed connect stops the login: the unusable `id_rsa` after a working
 ;: `id_ed25519` is never read.
 (define (check-stop [root : (& str)]) : unit
@@ -111,6 +132,7 @@
     (home.put! (& root) "id_rsa" (buf.str-as-bytes (& rsa-key)))
     (check-environment (& root))
     (check-rsa-silent)
+    (check-fallback)
     (check-stop (& root))
     (home.remove-home! (& root))
     42))

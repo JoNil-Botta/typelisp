@@ -12,6 +12,7 @@
 (import stdlib.ssh_known_hosts_parse as parse)
 (import stdlib.ssh_session as sess)
 (import stdlib.ssh_sources as sources)
+(import src.git_ssh_login_core as ssh_login)
 (import stdlib.ssh_userauth_client as ua)
 (import stdlib.str_cat)
 (import stdlib.string)
@@ -57,7 +58,7 @@
 
 ;: Log in with the sources of `root`; a failure is reported as the client's.
 (define (login [identity : (& ssh.Endpoint)] [p : (& sources.Policy)]) : ssh.Connected
-  (match (sources.login identity p)
+  (match (ssh_login.login identity p)
     [(LoggedIn live) (ssh.Connected live)]
     [(LoginFailed why)
       (match why
@@ -65,7 +66,7 @@
         [_
           (io.eprintln
             "SSH fixture sources: {}"
-            (sources.failure-label (& why)))
+            (ssh_login.failure-label (& why)))
           (io.panic "SSH fixture credential sources failed")])]))
 
 ;: An unpinned host is refused without writing known_hosts; the interactive

@@ -16,6 +16,7 @@
 (import git_object_core as git)
 (import git_pack_core as pack)
 (import git_protocol_core as proto)
+(import git_ssh_login_core as ssh_login)
 (import git_ssh_remote_core as remote)
 (import git_ssh_transport_core as gs)
 
@@ -172,7 +173,7 @@
     (set! p.connect-ms 20000)
     (match (gs.git-ssh-fetch-start remote-text (& p) (session) (limits))
       [(GitSshRemoteRefused why)
-        (io.eprintln "Git SSH fixture: {}" (sources.failure-label (& why)))
+        (io.eprintln "Git SSH fixture: {}" (ssh_login.failure-label (& why)))
         (io.panic "Git SSH fixture login failed")]
       [(GitSshRemoteStarted pumped) (drive pumped)])))
 

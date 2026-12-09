@@ -38,6 +38,7 @@
 (import git_object_core as git_object)
 (import git_pkt_line_core as pkt)
 (import git_protocol_core as proto)
+(import git_ssh_login_core as ssh_login)
 (import git_ssh_remote_core as remote)
 
 ;; --- errors ------------------------------------------------------------------
@@ -713,7 +714,7 @@
   (:cleanup git-ssh-close-remote-start)
   (:must-use)
   (GitSshRemoteStarted GitSshPumped (:owned))
-  (GitSshRemoteRefused sources.Failure))
+  (GitSshRemoteRefused ssh_login.Failure))
 
 ;: Whether the link answers this step itself.
 (define (git-ssh-serviced? [step : (& GitSshStep)]) : bool
@@ -785,11 +786,11 @@
   [session : proto.GitSession]
   [limits : GitSshLimits]) : GitSshRemoteStart
   (match (remote.git-ssh-upload-pack-request url)
-    [(Err _) (GitSshRemoteRefused (sources.InvalidRemote))]
+    [(Err _) (GitSshRemoteRefused (ssh_login.InvalidRemote))]
     [(Ok request)
       (let
         [endpoint (git-ssh-endpoint (& request.remote) (& policy.user))]
-        (match (sources.login (& endpoint) policy)
+        (match (ssh_login.login (& endpoint) policy)
           [(LoginFailed why) (GitSshRemoteRefused why)]
           [(LoggedIn live)
             (GitSshRemoteStarted

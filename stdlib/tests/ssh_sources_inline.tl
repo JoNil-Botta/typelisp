@@ -1,14 +1,13 @@
 ;; ssh_sources over a disposable home: known_hosts selection and size caps,
-;; credential discovery order, the passphrase policy and explicit enrollment.
-;; Logins target a closed loopback port, so a credential that unlocks reports
-;; the failed TCP connect and one that does not never dials.
+;; credential discovery order, opening credentials under the passphrase
+;; policy, and explicit enrollment.
 (import stdlib.byte_buf as buf)
 (import stdlib.crypto_secret as secret)
 (import stdlib.io)
 (import stdlib.iterator)
-(import stdlib.ssh_client as ssh)
-(import stdlib.ssh_known_hosts as hosts)
-(import stdlib.ssh_known_hosts_parse as parse)
+(import stdlib.local_ipc as ipc)
+(import stdlib.ssh_agent as agent)
+(import stdlib.time)
 (import stdlib.ssh_private_key as private_key)
 (import stdlib.ssh_sources as sources)
 (import stdlib.str_cat)
@@ -78,19 +77,31 @@
     "\\\\.\\pipe\\typelisp-no-ssh-agent"
     "/nonexistent/typelisp-agent.sock"))
 
-;: A closed loopback port's endpoint.
-(define (closed-port) : ssh.Endpoint
-  (ssh.Endpoint "git" "127.0.0.1" (parse.KnownHostsHostName) 1))
+;: The monotonic clock in ms.
+(define (now) : i64
+  (match (time.monotonic-ms)
+    [(OkTimeMs ms) ms]
+    [_ (io.panic "monotonic clock")]))
 
-;: The login failure label, or "logged in".
-(define (login-text [p : (& sources.Policy)]) : String
+;: What opening a candidate yields now: its kind or the failure label.
+(define (open-text [p : (& sources.Policy)] [c : (& sources.Candidate)]) : String
+  (match (sources.open-candidate p c (now))
+    [(AgentOpened connection)
+      (ipc.cleanup-local-ipc-connection connection)
+      "agent"]
+    [(KeyOpened key)
+      (private_key.close-key key)
+      "Ed25519 key"]
+    [(RsaKeyOpened key)
+      (private_key.close-rsa-key key)
+      "RSA key"]
+    [(NotOpened why) (sources.failure-label (& why))]))
+
+;: Open `<root>/.ssh/id_ed25519` under `p`.
+(define (open-ed25519 [p : (& sources.Policy)]) : String
   (let
-    [endpoint (closed-port)]
-    (match (sources.login (& endpoint) p)
-      [(LoggedIn live)
-        (ssh.close-session live)
-        "logged in"]
-      [(LoginFailed why) (sources.failure-label (& why))])))
+    [c (sources.KeyAt 0)]
+    (open-text p (& c))))
 
 (test
   ssh-sources-known-hosts-selection
@@ -168,24 +179,32 @@
     (test.assert-owned-string-eq (candidate-text (& (quiet ""))) "" "no home")))
 
 (test
-  ssh-sources-credential-fallback
+  ssh-sources-open-candidates
   (let
     [root (home.temp-home)]
     [p (quiet (& root))]
+    [agent-at
+      (match (agent.endpoint (& (absent-agent)))
+        [(Endpoint e) (sources.AgentAt e)]
+        [_ (io.panic "agent endpoint")])]
     (test.assert-owned-string-eq
-      (login-text (& p))
-      "no SSH agent or default key file"
-      "nothing to try")
-    (set! p.auth-sock (absent-agent))
-    (test.assert-owned-string-eq
-      (login-text (& p))
+      (open-text (& p) (& agent-at))
       "SSH agent unavailable"
       "an agent that cannot be reached")
+    (test.assert-owned-string-eq
+      (open-ed25519 (& p))
+      "id_ed25519: missing"
+      "a key file that went away")
     (home.put! (& root) "id_ed25519" (buf.str-as-bytes (& clear-key)))
     (test.assert-owned-string-eq
-      (login-text (& p))
-      "TCP connect failed"
-      "an unreachable agent falls back to the key file")
+      (open-ed25519 (& p))
+      "Ed25519 key"
+      "a clear key")
+    (home.put! (& root) "id_ed25519" (buf.str-as-bytes "not a key"))
+    (test.assert-owned-string-eq
+      (open-ed25519 (& p))
+      "id_ed25519: internal-corrupt"
+      "a damaged key names only the key file")
     (home.remove-home! (& root))))
 
 (test
@@ -196,41 +215,28 @@
     (home.put! (& root) "id_ed25519" (buf.str-as-bytes (& encrypted-key)))
     (set! prompts 0)
     (test.assert-owned-string-eq
-      (login-text (& p))
+      (open-ed25519 (& p))
       "id_ed25519: encrypted key needs an interactive passphrase"
       "non-interactive names the locked key")
     (test.assert-i64-eq prompts 0 "non-interactive never prompts")
     (set! p.interactive true)
     (test.assert-owned-string-eq
-      (login-text (& p))
+      (open-ed25519 (& p))
       "id_ed25519: encrypted key needs an interactive passphrase"
       "a declined prompt")
     (test.assert-i64-eq prompts 1 "one prompt")
     (test.assert-string-eq (& prompted) "id_ed25519" "the prompt names the key")
     (set! p.passphrase supply)
     (test.assert-owned-string-eq
-      (login-text (& p))
-      "TCP connect failed"
+      (open-ed25519 (& p))
+      "Ed25519 key"
       "a supplied passphrase unlocks the key")
     (test.assert-i64-eq prompts 2 "one more prompt")
     (home.remove-home! (& root))))
 
-;: An Unknown-host refusal for `[127.0.0.1]:2222`.
-(define (unknown-host) : sources.Failure
-  (LoginRefused
-    (HostNotTrusted
-      (ssh.HostTrust
-        (Unknown
-          (hosts.Enrollment
-            "[127.0.0.1]:2222"
-            "ssh-ed25519"
-            "AAAAC3Nz"
-            "guidance"))
-        "SHA256:x"))))
-
-;: The enrollment outcome, as text.
-(define (enroll-text [p : (& sources.Policy)] [f : (& sources.Failure)]) : String
-  (match (sources.enroll! p f)
+;: The outcome of enrolling `[127.0.0.1]:2222` with `token`, as text.
+(define (enroll-text [p : (& sources.Policy)] [token : (& str)]) : String
+  (match (sources.enroll! p token "ssh-ed25519" "AAAAC3Nz")
     [(Enrolled) "enrolled"]
     [(NotEnrolled why) (sources.failure-label (& why))]))
 
@@ -239,20 +245,20 @@
   (let
     [root (home.temp-home)]
     [p (quiet (& root))]
-    [f (unknown-host)]
+    [f "[127.0.0.1]:2222"]
     (test.assert-owned-string-eq
-      (enroll-text (& p) (& f))
+      (enroll-text (& p) f)
       "host key enrollment not enabled"
       "non-interactive")
     (set! p.interactive true)
     (test.assert-owned-string-eq
-      (enroll-text (& p) (& f))
+      (enroll-text (& p) f)
       "host key enrollment not enabled"
       "interactive without the opt-in")
     (set! p.interactive false)
     (set! p.enroll true)
     (test.assert-owned-string-eq
-      (enroll-text (& p) (& f))
+      (enroll-text (& p) f)
       "host key enrollment not enabled"
       "the opt-in alone in a non-interactive run")
     (test.assert-owned-string-eq
@@ -262,7 +268,7 @@
     (set! p.interactive true)
     (home.put! (& root) "known_hosts" (buf.str-as-bytes "a b c"))
     (test.assert-owned-string-eq
-      (enroll-text (& p) (& f))
+      (enroll-text (& p) f)
       "enrolled"
       "interactive with the opt-in")
     (test.assert-owned-string-eq
@@ -270,12 +276,12 @@
       "a b c\n[127.0.0.1]:2222 ssh-ed25519 AAAAC3Nz\n"
       "one line appended on its own line")
     (test.assert-owned-string-eq
-      (enroll-text (& p) (& (sources.DialFailed)))
+      (enroll-text (& p) "")
       "host key enrollment failed"
-      "only an Unknown host enrolls")
+      "an empty enrollment field")
     (set! p.known-hosts (home.ssh-file (& root) "known_hosts.override"))
     (test.assert-owned-string-eq
-      (enroll-text (& p) (& f))
+      (enroll-text (& p) f)
       "enrolled"
       "into the override")
     (test.assert-owned-string-eq

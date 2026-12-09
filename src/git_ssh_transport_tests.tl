@@ -11,7 +11,6 @@
 (import stdlib.ssh_wire_core as wire)
 (import stdlib.net)
 (import stdlib.net.ip)
-(import stdlib.ssh_client as ssh)
 (cfg linux (import stdlib.net_linux as sockets))
 (cfg windows (import stdlib.net_windows as sockets))
 (import stdlib.ssh_session as sess)

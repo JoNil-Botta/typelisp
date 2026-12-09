@@ -1232,7 +1232,10 @@
   (arena-call-types call_type_vec.Vec)
   (arena-call-sets archive_symbols_vec.Vec)
   ;; The `arena-call-sets` slot of row 0 of the record being projected.
-  (arena-call-set-base i64))
+  (arena-call-set-base i64)
+  ;; The `global-write-sets` of the record being projected, each symbol
+  ;; interned once.
+  (record-write-sets (__tl_dyn-array (__tl_dyn-array TliHydratedGlobalWrite))))
 
 (define (tli-hydrated-facts-new [module-count : i64]) : TliHydratedFacts
   (TliHydratedFacts
@@ -1255,7 +1258,8 @@
     (layout_vec.new)
     (call_type_vec.new)
     (archive_symbols_vec.new)
-    0))
+    0
+    (__tl_make-array (__tl_dyn-array TliHydratedGlobalWrite) 0)))
 
 (define (tli-hydrated-facts-fn-summary-slot-by-link
   [facts : (& TliHydratedFacts)]
@@ -2352,17 +2356,18 @@
       [canonical-id : i64
         (csym.compiler-symbol-module-key-id-by-id mod-id name-id)]
       [slot : i64 (fn_summary_vec.len (& facts.fn-summaries))]
-      (when program-shadowed (set! facts.any-fn-program-shadow true))
-      (fn_summary_vec.push-ref!
-        (&mut facts.fn-summaries)
+      [row : TliHydratedFnSummaryRow
         (tli-hydrate-summary-row
           summary
           facts.arena-call-set-base
+          (& facts.record-write-sets)
           archive-sym-id
           is-extern
           program-shadowed
           record-index
-          fn-index))
+          fn-index)]
+      (when program-shadowed (set! facts.any-fn-program-shadow true))
+      (fn_summary_vec.push-ref! (&mut facts.fn-summaries) row)
       (tli_i64_map.insert-ref! (&mut facts.fn-summary-slots) canonical-id slot)
       (unless
         is-extern
@@ -2462,11 +2467,22 @@
       (return true)))
   false)
 
+(define (tli-hydrate-copy-global-writes
+  [rows : (& (__tl_dyn-array TliHydratedGlobalWrite))]) : (__tl_dyn-array
+    TliHydratedGlobalWrite)
+  (let
+    [out : (__tl_dyn-array TliHydratedGlobalWrite)
+      (__tl_make-array TliHydratedGlobalWrite (array-length (deref rows)))]
+    (for [i (iterator.range 0 (array-length out))]
+      (set! (array-ref out i) (array-ref (deref rows) i)))
+    out))
+
 ;; `record-index` is the owning module's multi-catalog gid; with `fn-index` it
 ;; names the row whose compact body O2 / SPMD hydration decodes on demand.
 (define (tli-hydrate-summary-row
   [summary : (& tli.TliFnSummary)]
   [call-set-base : i64]
+  [write-sets : (& (__tl_dyn-array (__tl_dyn-array TliHydratedGlobalWrite)))]
   [link-symbol-id : i64]
   [is-extern : bool]
   [program-shadowed : bool]
@@ -2475,19 +2491,15 @@
   (let
     [extra-len : i64 (array-length summary.arena-arg-store-extra)]
     [extra-copy : (__tl_dyn-array i64) (__tl_make-array i64 extra-len)]
-    [w-len : i64 (array-length summary.global-writes)]
     [w-copy : (__tl_dyn-array TliHydratedGlobalWrite)
-      (__tl_make-array TliHydratedGlobalWrite w-len)]
+      (if (< summary.global-write-set 0)
+        (__tl_make-array TliHydratedGlobalWrite 0)
+        (tli-hydrate-copy-global-writes
+          (& (array-ref (deref write-sets) summary.global-write-set))))]
     (for [i (iterator.range 0 extra-len)]
       (set!
         (array-ref extra-copy i)
         (array-ref summary.arena-arg-store-extra i)))
-    (for [i (iterator.range 0 w-len)]
-      (set!
-        (array-ref w-copy i)
-        (TliHydratedGlobalWrite
-          (tli-hydrate-name (& (array-ref summary.global-writes i).symbol))
-          (array-ref summary.global-writes i).flags)))
     (TliHydratedFnSummaryRow
       summary.effect-flags
       summary.arena-arg-store-mask
@@ -2866,7 +2878,8 @@
       (string.copy path))))
 
 ;; Append the record's arena call types and sets to the facts, set indices
-;; rebased onto the facts' types, and note where its sets begin.
+;; rebased onto the facts' types, and note where its sets begin. Hydrate the
+;; record's global write sets for its summaries.
 (define (tli-hydrate-record-call-sets!
   [facts : (&mut TliHydratedFacts)]
   [record : (& record tli.TliModuleRecord)]) : unit
@@ -2886,7 +2899,24 @@
           (__tl_make-array i64 (array-length (deref set)))]
         (for [k (iterator.range 0 (array-length out))]
           (set! (array-ref out k) (+ type-base (array-ref (deref set) k))))
-        (archive_symbols_vec.push-ref! (&mut facts.arena-call-sets) out)))))
+        (archive_symbols_vec.push-ref! (&mut facts.arena-call-sets) out)))
+    (set!
+      facts.record-write-sets
+      (__tl_make-array
+        (__tl_dyn-array TliHydratedGlobalWrite)
+        (array-length record.global-write-sets)))
+    (for [i (iterator.range 0 (array-length record.global-write-sets))]
+      (let
+        [set (& (array-ref record.global-write-sets i))]
+        [out : (__tl_dyn-array TliHydratedGlobalWrite)
+          (__tl_make-array TliHydratedGlobalWrite (array-length (deref set)))]
+        (for [k (iterator.range 0 (array-length out))]
+          (set!
+            (array-ref out k)
+            (TliHydratedGlobalWrite
+              (tli-hydrate-name (& (array-ref (deref set) k).symbol))
+              (array-ref (deref set) k).flags)))
+        (set! (array-ref facts.record-write-sets i) out)))))
 
 (define (tli-hydrate-project-record-with-context!
   [facts : (&mut TliHydratedFacts)]

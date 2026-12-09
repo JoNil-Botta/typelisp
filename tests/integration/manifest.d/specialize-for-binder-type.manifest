@@ -1,0 +1,4 @@
+# Native integration cases: owned `for` binder types that name comptime parameters (#8783).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+specialize_for_binder_type|all|-|tests/integration/specialize_for_binder_type.tl|42|-|-|stdlib/vector.tl|-

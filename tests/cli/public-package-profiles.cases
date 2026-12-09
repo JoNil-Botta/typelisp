@@ -255,11 +255,11 @@ stderr not-contains error
 run {{each}} "{{dir}}/standalone.tl" --release
 exit nonzero
 stdout empty
-stderr match ^--profile and --release are only valid in package mode$
+stderr match ^--profile, --release, --locked, --offline, --frozen and --update-lock are only valid in package mode$
 run {{each}} --profile dev "{{dir}}/standalone.tl"
 exit nonzero
 stdout empty
-stderr match ^--profile and --release are only valid in package mode$
+stderr match ^--profile, --release, --locked, --offline, --frozen and --update-lock are only valid in package mode$
 
 case standalone-profile-command-coded
 each lint test
@@ -273,11 +273,11 @@ stderr not-contains error
 run {{each}} "{{dir}}/standalone.tl" --release
 exit nonzero
 stdout empty
-stderr match ^error\[E0601\]: --profile and --release are only valid in package mode$
+stderr match ^error\[E0601\]: --profile, --release, --locked, --offline, --frozen and --update-lock are only valid in package mode$
 run {{each}} --profile dev "{{dir}}/standalone.tl"
 exit nonzero
 stdout empty
-stderr match ^error\[E0601\]: --profile and --release are only valid in package mode$
+stderr match ^error\[E0601\]: --profile, --release, --locked, --offline, --frozen and --update-lock are only valid in package mode$
 
 case batch-profile-command
 each check
@@ -295,11 +295,11 @@ stderr not-contains error
 run {{each}} --batch "{{dir}}/inputs.txt" --release
 exit nonzero
 stdout empty
-stderr match ^--profile and --release are only valid in package mode$
+stderr match ^--profile, --release, --locked, --offline, --frozen and --update-lock are only valid in package mode$
 run {{each}} --profile dev --batch "{{dir}}/inputs.txt"
 exit nonzero
 stdout empty
-stderr match ^--profile and --release are only valid in package mode$
+stderr match ^--profile, --release, --locked, --offline, --frozen and --update-lock are only valid in package mode$
 
 case batch-profile-command-coded
 each test
@@ -317,11 +317,11 @@ stderr not-contains error
 run {{each}} --batch "{{dir}}/inputs.txt" --release
 exit nonzero
 stdout empty
-stderr match ^error\[E0601\]: --profile and --release are only valid in package mode$
+stderr match ^error\[E0601\]: --profile, --release, --locked, --offline, --frozen and --update-lock are only valid in package mode$
 run {{each}} --profile dev --batch "{{dir}}/inputs.txt"
 exit nonzero
 stdout empty
-stderr match ^error\[E0601\]: --profile and --release are only valid in package mode$
+stderr match ^error\[E0601\]: --profile, --release, --locked, --offline, --frozen and --update-lock are only valid in package mode$
 
 case standalone-and-batch-doctest-profile
 cwd .
@@ -343,19 +343,19 @@ stdout contains Doc tests passed: 1 example(s)
 run doc --test "{{dir}}/standalone.tl" --release
 exit nonzero
 stdout empty
-stderr match ^error\[E0601\]: --profile and --release are only valid in package mode$
+stderr match ^error\[E0601\]: --profile, --release, --locked, --offline, --frozen and --update-lock are only valid in package mode$
 run doc --test --profile dev "{{dir}}/standalone.tl"
 exit nonzero
 stdout empty
-stderr match ^error\[E0601\]: --profile and --release are only valid in package mode$
+stderr match ^error\[E0601\]: --profile, --release, --locked, --offline, --frozen and --update-lock are only valid in package mode$
 run doc --test --batch "{{dir}}/inputs.txt" --release
 exit nonzero
 stdout empty
-stderr match ^error\[E0601\]: --profile and --release are only valid in package mode$
+stderr match ^error\[E0601\]: --profile, --release, --locked, --offline, --frozen and --update-lock are only valid in package mode$
 run doc --test --profile dev --batch "{{dir}}/inputs.txt"
 exit nonzero
 stdout empty
-stderr match ^error\[E0601\]: --profile and --release are only valid in package mode$
+stderr match ^error\[E0601\]: --profile, --release, --locked, --offline, --frozen and --update-lock are only valid in package mode$
 
 case missing-package-profile
 each build run check

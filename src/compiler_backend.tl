@@ -63,6 +63,8 @@
       (set! (deref data).frame-offset-cache-epochs (__tl_make-array i64 0))
       (set! (deref data).immediate-cache-values (__tl_make-array String 0))
       (set! (deref data).immediate-cache-epochs (__tl_make-array i64 0))
+      (set! (deref data).rsp-offset-cache-values (__tl_make-array String 0))
+      (set! (deref data).rsp-offset-cache-epochs (__tl_make-array i64 0))
       (set! (deref data).copy-thunks (backend_string_i64_map.with-capacity 1))
       (set! (deref data).copy-thunk-bodies (__tl_make-array String 0))
       (set! (deref data).copy-thunk-count 0)
@@ -3577,30 +3579,82 @@
             [_ (- 0 1)]))]
       [_ (- 0 1)])))
 
+(define compiler-backend-use-fact-var-shift : i64
+  1)
+(define compiler-backend-use-fact-syscall : i64
+  2)
+(define compiler-backend-use-fact-returning-call : i64
+  4)
+(define compiler-backend-use-fact-outgoing-call : i64
+  8)
+(define compiler-backend-use-fact-simd : i64
+  16)
+
 (define (compiler-backend-count-instr-seq-use-facts
   [counts : (&mut counts (__tl_dyn-array i64))]
   [free : (&mut free (__tl_dyn-array i64))]
   [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
   [ids : (&mut compiler_ir_types.CompilerIrIdList)]
-  [has-var-shift : (&mut bool)]) : unit
+  [check-simd? : bool]
+  [facts : (&mut i64)]) : unit
   (let
     [n : i64 instrs.len]
     (for [j (iterator.range 0 n)]
       (let
         [instr (compiler_ir_types.compiler-ir-instr-seq-borrow instrs j)]
         [v : i64 (compiler-backend-fuse-free-branch-var (& instrs.slots) j)]
+        [f : i64 (deref facts)]
         (compiler-backend-count-instr-uses counts instr ids)
-        (unless
-          (deref has-var-shift)
-          (match instr
-            [(BinOp _ op _ (Var count) _)
-              (when
-                (and
-                  (be_scalar.compiler-backend-binop-shift-op? op)
-                  (>= count 0)
-                  (< count (array-length counts)))
-                (set! (deref has-var-shift) true))]
-            [_ unit]))
+        (match instr
+          [(BinOp _ op _ (Var count) _)
+            (when
+              (and
+                (= (bit-and f compiler-backend-use-fact-var-shift) 0)
+                (be_scalar.compiler-backend-binop-shift-op? op)
+                (>= count 0)
+                (< count (array-length counts)))
+              (set! f (bit-or f compiler-backend-use-fact-var-shift)))]
+          [(Syscall _ _)
+            (set!
+              f
+              (bit-or
+                f
+                (bit-or
+                  compiler-backend-use-fact-syscall
+                  compiler-backend-use-fact-returning-call)))]
+          [(or (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
+               (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _))
+            (set!
+              f
+              (bit-or
+                f
+                (bit-or
+                  compiler-backend-use-fact-returning-call
+                  compiler-backend-use-fact-outgoing-call)))]
+          [(SpmdCall _)
+            (set!
+              f
+              (bit-or
+                f
+                (bit-or
+                  compiler-backend-use-fact-returning-call
+                  compiler-backend-use-fact-outgoing-call)))
+            (when
+              (and
+                check-simd?
+                (= (bit-and f compiler-backend-use-fact-simd) 0)
+                (compiler-backend-instr-uses-simd? instr))
+              (set! f (bit-or f compiler-backend-use-fact-simd)))]
+          [(or (TailCall _ _ _) (TailCallIndirect _ _ _) (BoundsCheck _ _ _))
+            (set! f (bit-or f compiler-backend-use-fact-outgoing-call))]
+          [_
+            (when
+              (and
+                check-simd?
+                (= (bit-and f compiler-backend-use-fact-simd) 0)
+                (compiler-backend-instr-uses-simd? instr))
+              (set! f (bit-or f compiler-backend-use-fact-simd)))])
+        (set! (deref facts) f)
         (if (and (>= v 0) (< v (array-length free)))
           (set! (array-ref free v) (+ (array-ref free v) 1))
           unit)))))
@@ -3608,14 +3662,15 @@
 (define (compiler-backend-count-block-use-facts
   [counts : (&mut counts (__tl_dyn-array i64))]
   [free : (&mut free (__tl_dyn-array i64))]
-  [blocks : (& blocks compiler_ir_types.CompilerIrBlockList)]) : bool
+  [blocks : (& blocks compiler_ir_types.CompilerIrBlockList)]
+  [check-simd? : bool]) : i64
   (match blocks
     [(Array seq)
       (let
         [count : i64 (compiler_ir_types.compiler-ir-block-seq-count seq)]
         [ids : compiler_ir_types.CompilerIrIdList
           (compiler_ir_types.compiler-ir-id-list-new)]
-        [has-var-shift : bool false]
+        [facts : i64 0]
         (for [index (iterator.range 0 count)]
           (match (compiler_ir_types.compiler-ir-block-seq-borrow seq index)
             [(Block _ instrs)
@@ -3624,8 +3679,9 @@
                 free
                 instrs
                 (&mut ids)
-                (&mut has-var-shift))]))
-        has-var-shift)]))
+                check-simd?
+                (&mut facts))]))
+        facts)]))
 
 (define (compiler-backend-fuse-need-enable!
   [backend-state : be_state.CompilerBackendState]
@@ -3657,10 +3713,10 @@
 (define (compiler-backend-addr-of-forwarding-fill!
   [items : (&mut items (__tl_dyn-array i64))]
   [index : i64]) : unit
-  (unless
-    (>= index (array-length items))
-    (set! (array-ref items index) -1)
-    (compiler-backend-addr-of-forwarding-fill! items (+ index 1))))
+  (let
+    [n : i64 (array-length items)]
+    (for [i (iterator.range index n)]
+      (set! (array-ref items i) -1))))
 
 ;; A candidate's one value use immediately after its definition is dominated
 ;; by that definition, even if coloring reuses the id elsewhere. The global
@@ -4061,13 +4117,19 @@
   ;; for the buffer spine).
   (match ctx
     [(fields backend-state function-state)
-      (let
-        [location : String
-          (be_scalar.compiler-backend-debug-instr-location ctx instr)]
-        (if (> (string.string-length location) 0)
-          (be_state.compiler-backend-asm-append out location)
-          unit))
-      (be_scalar.compiler-backend-emergency-append out head backend-state)
+      (when
+        (be_state.compiler-backend-state-debug-info? backend-state)
+        (let
+          [location : String
+            (be_scalar.compiler-backend-debug-instr-location ctx instr)]
+          (if (> (string.string-length location) 0)
+            (be_state.compiler-backend-asm-append out location)
+            unit)))
+      (if (be_state.compiler-backend-function-scratch-bool?
+        function-state
+        be_state.compiler-backend-scratch-bool-emergency-pending)
+        (be_scalar.compiler-backend-emergency-append out head backend-state)
+        (be_state.compiler-backend-asm-append out head))
       (match instr
         [(or (Call dst _ _ ty) (CallIndirect (box (fields dst ty)))
              (CallIndirectC (box (fields dst ty))))
@@ -8480,6 +8542,9 @@
               program-index.backend-state)
             instr-diag)
             [(Ok inline-asm)
+              (be_state.compiler-backend-direct-rsp-taint-if-nonzero!
+                program-index.backend-state
+                call-space)
               (Ok
                 (str_cat.str-cat
                   (be_operand.compiler-backend-emit-call-space-sub call-space)
@@ -8496,40 +8561,48 @@
               (be_state.compiler-backend-instr-error-from instr-diag message)])
           (if (be_facts.compiler-backend-inline-memory-call-name?
             inline-memory-name)
-            (Ok
-              (str_cat.str-cat
-                (be_operand.compiler-backend-emit-call-space-sub call-space)
-                args-asm
-                (be_calls.compiler-backend-inline-memory-call-asm
-                  target
-                  convention
-                  inline-memory-name)
-                (be_operand.compiler-backend-emit-call-space-add call-space)
-                (be_scalar.compiler-backend-return-tail
-                  program-index.backend-state
-                  source-function
-                  assignments
-                  vars
-                  blocks)))
-            (Ok
-              (str_cat.str-cat
-                (be_operand.compiler-backend-emit-call-space-sub call-space)
-                args-asm
-                (be_calls.compiler-backend-varargs-pre-call
-                  type-segment-bases
-                  target
-                  extern-call-info
-                  param-types)
-                "    call "
-                call-symbol
-                "\n"
-                (be_operand.compiler-backend-emit-call-space-add call-space)
-                (be_scalar.compiler-backend-return-tail
-                  program-index.backend-state
-                  source-function
-                  assignments
-                  vars
-                  blocks)))))]
+            (begin
+              (be_state.compiler-backend-direct-rsp-taint-if-nonzero!
+                program-index.backend-state
+                call-space)
+              (Ok
+                (str_cat.str-cat
+                  (be_operand.compiler-backend-emit-call-space-sub call-space)
+                  args-asm
+                  (be_calls.compiler-backend-inline-memory-call-asm
+                    target
+                    convention
+                    inline-memory-name)
+                  (be_operand.compiler-backend-emit-call-space-add call-space)
+                  (be_scalar.compiler-backend-return-tail
+                    program-index.backend-state
+                    source-function
+                    assignments
+                    vars
+                    blocks))))
+            (begin
+              (be_state.compiler-backend-direct-rsp-taint-if-nonzero!
+                program-index.backend-state
+                call-space)
+              (Ok
+                (str_cat.str-cat
+                  (be_operand.compiler-backend-emit-call-space-sub call-space)
+                  args-asm
+                  (be_calls.compiler-backend-varargs-pre-call
+                    type-segment-bases
+                    target
+                    extern-call-info
+                    param-types)
+                  "    call "
+                  call-symbol
+                  "\n"
+                  (be_operand.compiler-backend-emit-call-space-add call-space)
+                  (be_scalar.compiler-backend-return-tail
+                    program-index.backend-state
+                    source-function
+                    assignments
+                    vars
+                    blocks))))))]
       [(Err message)
         (be_state.compiler-backend-instr-error-from instr-diag message)])))
 
@@ -9083,6 +9156,9 @@
               call-reg
               backend-state)
               [(be_state.ResultCompilerBackend.Ok func-asm)
+                (be_state.compiler-backend-direct-rsp-taint-if-nonzero!
+                  backend-state
+                  call-space)
                 (be_state.ResultCompilerBackend.Ok
                   (str_cat.str-cat
                     (be_operand.compiler-backend-emit-call-space-sub call-space)
@@ -9102,22 +9178,26 @@
                       backend-state)))]
               [(be_state.ResultCompilerBackend.Err message)
                 (be_state.compiler-backend-instr-error-from instr-diag message)]))
-          (be_state.ResultCompilerBackend.Ok
-            (str_cat.str-cat
-              (be_operand.compiler-backend-emit-call-space-sub call-space)
-              args-asm
-              "    call *"
-              direct-home
-              "\n"
-              (be_operand.compiler-backend-emit-call-space-add call-space)
-              (be_calls.compiler-backend-emit-c-abi-call-result-store-reg
-                assignments
-                dst
-                (if (be_operand.compiler-backend-float-type? ty)
-                  "%xmm0"
-                  "%rax")
-                ty
-                backend-state))))]
+          (begin
+            (be_state.compiler-backend-direct-rsp-taint-if-nonzero!
+              backend-state
+              call-space)
+            (be_state.ResultCompilerBackend.Ok
+              (str_cat.str-cat
+                (be_operand.compiler-backend-emit-call-space-sub call-space)
+                args-asm
+                "    call *"
+                direct-home
+                "\n"
+                (be_operand.compiler-backend-emit-call-space-add call-space)
+                (be_calls.compiler-backend-emit-c-abi-call-result-store-reg
+                  assignments
+                  dst
+                  (if (be_operand.compiler-backend-float-type? ty)
+                    "%xmm0"
+                    "%rax")
+                  ty
+                  backend-state)))))]
       [(be_state.ResultCompilerBackend.Err message)
         (be_state.compiler-backend-instr-error-from instr-diag message)])))
 
@@ -9189,6 +9269,9 @@
           call-space
           backend-state)
           [(Ok base-save)
+            (be_state.compiler-backend-direct-rsp-taint-if-nonzero!
+              backend-state
+              dip)
             (Ok
               (str_cat.str-cat
                 (be_operand.compiler-backend-emit-call-space-sub dip)
@@ -9281,6 +9364,9 @@
                 call-reg
                 backend-state)
                 [(be_state.ResultCompilerBackend.Ok func-asm)
+                  (be_state.compiler-backend-direct-rsp-taint-if-nonzero!
+                    backend-state
+                    dip)
                   (be_state.ResultCompilerBackend.Ok
                     (str_cat.str-cat
                       (be_operand.compiler-backend-emit-call-space-sub dip)
@@ -13862,6 +13948,10 @@
               function-state
               be_state.compiler-backend-function-bool-emit-instrs-next-has-mode
               false)]
+          [lanes (be_state.compiler-backend-function-state-i64s function-state)]
+          [post-base : i64
+            (be_state.compiler-backend-function-state-emit-instr-post-base
+              function-state)]
           (be_state.compiler-backend-function-state-set-bool!
             function-state
             be_state.compiler-backend-function-bool-emit-instrs-loop-active
@@ -13870,20 +13960,19 @@
             (let
               [remaining : i64 (- instrs.len current-index)]
               [_site : unit
-                (be_state.compiler-backend-function-state-set-emit-current-site!
-                  function-state
-                  (-
-                    (be_state.compiler-backend-function-state-emit-instr-post-base
-                      function-state)
-                    remaining))]
+                (set!
+                  (array-ref
+                    lanes
+                    be_state.compiler-backend-function-i64-emit-current-site)
+                  (- post-base remaining))]
               [_count : unit
-                (be_state.compiler-backend-function-state-set-emit-current-count!
-                  function-state
+                (set!
+                  (array-ref
+                    lanes
+                    be_state.compiler-backend-function-i64-emit-current-count)
                   (if needs-count?
                     remaining
                     0))]
-              [lanes
-                (be_state.compiler-backend-function-state-i64s function-state)]
               [_clear-next : unit
                 (set!
                   (array-ref
@@ -14157,7 +14246,9 @@
   [spans : compiler_ir_types.CompilerSourceSpans]
   [span-index : be_state.CompilerBackendSourceSpanIndex]
   [func-diag : compiler_diagnostic.CompilerDiagnostic]
-  [use-counts : (__tl_dyn-array i64)]) : be_state.ResultCompilerBackend
+  [use-counts : (__tl_dyn-array i64)]
+  [prefix : (& str)]
+  [suffix : (& str)]) : be_state.ResultCompilerBackend
   ;; One body buffer per function: the whole block/instruction spine appends
   ;; into it and this is the single finish boundary, handing the pipeline the
   ;; same body String emit-blocks always returned.
@@ -14184,9 +14275,17 @@
       (be_state.compiler-backend-asm-buf-with-capacity
         (+
           be_state.compiler-backend-asm-seq-capacity
-          (*
-            (compiler-backend-blocks-instr-count blocks)
-            be_state.compiler-backend-asm-bytes-per-instr)))]
+          (+
+            (string.string-length prefix)
+            (+
+              (string.string-length suffix)
+              (*
+                (compiler-backend-blocks-instr-count blocks)
+                be_state.compiler-backend-asm-bytes-per-instr)))))]
+    [_prefix : unit
+      (when
+        (> (string.string-length prefix) 0)
+        (be_state.compiler-backend-asm-append-str (&mut out) prefix))]
     [_
       (try
         (match blocks
@@ -14218,6 +14317,10 @@
                   program-index.backend-state))
               seq
               (&mut out))]))]
+    [_suffix : unit
+      (when
+        (> (string.string-length suffix) 0)
+        (be_state.compiler-backend-asm-append-str (&mut out) suffix))]
     (Ok (be_state.compiler-backend-asm-buf-finish (& out)))))
 
 ;; Move INCOMING parameters into their local frame slots. Register
@@ -17169,7 +17272,13 @@
           assignment-index
           segments
           plan-mask
-          0)])
+          0)
+        (be_state.compiler-backend-function-scratch-set-bool!
+          function-state
+          be_state.compiler-backend-scratch-bool-scavenge-empty-plan
+          (and
+            (= plan-mask 0)
+            (not (compiler-backend-assignments-have-register-home? assignments))))])
     (match (compiler-backend-scavenge-assignments-build assignments slot-vars)
       [(CompilerBackendScavengeAssignments assignment-index plan-mask)
         (let
@@ -17191,7 +17300,14 @@
               assignment-index
               segments
               slot-vars)
-            slot-vars))])))
+            slot-vars)
+          (be_state.compiler-backend-function-scratch-set-bool!
+            function-state
+            be_state.compiler-backend-scratch-bool-scavenge-empty-plan
+            (and
+              (= plan-mask 0)
+              (not
+                (compiler-backend-assignments-have-register-home? assignments)))))])))
 
 ;; A candidate is usable as scratch iff: free at `point`, not excluded, and
 ;; (caller-saved OR already saved by the prologue).
@@ -17396,19 +17512,13 @@
 ;; function whose varying or mask result travels in %ymm0 keeps it at `ret`.
 ;; Its varying arguments travel in the frame, never in a register, so no call
 ;; carries a live 256-bit value.
-(define (compiler-backend-set-vzeroupper-duty!
+(define (compiler-backend-set-vzeroupper-duty-known!
   [backend-state : be_state.CompilerBackendState]
-  [mode : be_state.CompilerBackendMode]
   [name : i64]
-  [function-abi : (& function-abi compiler_ir_types.CompilerIrFunctionAbi)]
-  [blocks : (& blocks compiler_ir_types.CompilerIrBlockList)]) : unit
+  [dirty? : bool]) : unit
   (let
     [function-state : be_state.CompilerBackendFunctionState
       (be_state.compiler-backend-state-function-state backend-state)]
-    [dirty? : bool
-      (and
-        (be_state.compiler-backend-mode-avx2? mode)
-        (compiler-backend-function-uses-simd? function-abi blocks))]
     (be_state.compiler-backend-function-state-set-bool!
       function-state
       be_state.compiler-backend-function-bool-vzeroupper-calls
@@ -17426,6 +17536,19 @@
           (be_scalar.compiler-backend-spmd-mask-return-function?
             backend-state
             name))))))
+
+(define (compiler-backend-set-vzeroupper-duty!
+  [backend-state : be_state.CompilerBackendState]
+  [mode : be_state.CompilerBackendMode]
+  [name : i64]
+  [function-abi : (& function-abi compiler_ir_types.CompilerIrFunctionAbi)]
+  [blocks : (& blocks compiler_ir_types.CompilerIrBlockList)]) : unit
+  (compiler-backend-set-vzeroupper-duty-known!
+    backend-state
+    name
+    (and
+      (be_state.compiler-backend-mode-avx2? mode)
+      (compiler-backend-function-uses-simd? function-abi blocks))))
 
 (define compiler-backend-sweep-capacity : i64
   131072)
@@ -18306,181 +18429,211 @@
                     [line (& (array-ref recs i))]
                     [flags : i64
                       (be_peephole.compiler-backend-peephole-record-flags line)]
-                    [push? : bool
-                      (compiler-backend-sweep-line-flag?
-                        flags
-                        be_peephole.compiler-backend-sweep-line-flag-push)]
-                    [pop? : bool
-                      (compiler-backend-sweep-line-flag?
-                        flags
-                        be_peephole.compiler-backend-sweep-line-flag-pop)]
-                    [leaq? : bool
-                      (compiler-backend-sweep-line-flag?
-                        flags
-                        be_peephole.compiler-backend-sweep-line-flag-leaq)]
-                    [leave? : bool
-                      (compiler-backend-sweep-line-flag?
-                        flags
-                        be_peephole.compiler-backend-sweep-line-flag-leave)]
-                    [subq? : bool
-                      (compiler-backend-sweep-line-flag?
-                        flags
-                        be_peephole.compiler-backend-sweep-line-flag-subq)]
-                    [rsp-dst? : bool
-                      (compiler-backend-sweep-line-flag?
-                        flags
-                        be_peephole.compiler-backend-sweep-line-flag-rsp-dst)]
-                    [tracked-rsp-write? : bool
-                      (compiler-backend-sweep-line-flag?
-                        flags
-                        be_peephole.compiler-backend-sweep-line-flag-tracked-rsp-write)]
-                    [win64-rbp-set? : bool
-                      (and
-                        win64
-                        (compiler-backend-sweep-line-flag?
-                          flags
-                          be_peephole.compiler-backend-sweep-line-flag-win64-rbp-set))]
-                    [epilogue-raw : i64 line.epilogue]
-                    [win64-epilogue-c : i64
-                      (if (or (not win64) (= epilogue-raw none))
-                        none
-                        (- epilogue-raw delta))]
-                    [win64-epilogue-leaq? : bool
-                      (and
-                        (not (= win64-epilogue-c none))
-                        (< win64-epilogue-c lo))]
-                    [win64-tail-ok? : bool
-                      (or
-                        pop?
-                        leave?
-                        (compiler-backend-sweep-line-flag?
-                          flags
-                          be_peephole.compiler-backend-sweep-line-flag-ret)
-                        (compiler-backend-sweep-line-flag?
-                          flags
-                          be_peephole.compiler-backend-sweep-line-flag-jmp))]
-                    (if (and win64-tail (not win64-tail-ok?))
-                      (set! sweepable false)
-                      unit)
-                    (if (and leave? (not win64))
-                      (set! sweepable false)
-                      unit)
-                    ;; general line: replay the recorded %rsp classification.
-                    (let
-                      [mem-count : i64
-                        (be_peephole.compiler-backend-peephole-record-mem-count
-                          line)]
-                      [w : i64
-                        (be_peephole.compiler-backend-peephole-record-width
-                          line)]
-                      ;; "(%rsp," indexed / truncated.
-                      (when
-                        (compiler-backend-sweep-line-flag?
-                          flags
-                          be_peephole.compiler-backend-sweep-line-flag-fatal-mem)
-                        (set! sweepable false))
-                      ;; bare %rsp: only the tracked subq/addq $imm dst and
-                      ;; proven Win64 prologue/epilogue shapes are allowed.
-                      (when
-                        (and
-                          (compiler-backend-sweep-line-flag?
-                            flags
-                            be_peephole.compiler-backend-sweep-line-flag-bare-rsp)
-                          (not win64-rbp-set?))
-                        (set! sweepable false))
-                      (when
-                        (and
-                          (compiler-backend-sweep-line-flag?
-                            flags
-                            be_peephole.compiler-backend-sweep-line-flag-bare-rsp-tail)
-                          (not win64-rbp-set?)
-                          (not win64-epilogue-leaq?)
-                          (not tracked-rsp-write?))
-                        (set! sweepable false))
-                      (for [k (iterator.range 0 mem-count)]
-                        (let
-                          ;; `popq MEM` increments %rsp BEFORE computing
-                          ;; its destination address, so its frame
-                          ;; operand is canonical at delta-8 -- the same
-                          ;; bias the FPO rebase pass applies (it lowers
-                          ;; delta before rewriting a pop's refs). Every
-                          ;; other line, push included (`push m` reads its
-                          ;; operand at the ORIGINAL %rsp), is canonical
-                          ;; at delta.
-                          [c : i64
-                            (-
-                              (if (= k 0)
-                                line.value
-                                (be_peephole.compiler-backend-sweep-line-mem-off-nth
-                                  (be_peephole.compiler-backend-peephole-record-data
-                                    line)
-                                  (be_peephole.compiler-backend-peephole-record-mnemonic-start
-                                    line)
-                                  (be_peephole.compiler-backend-peephole-record-end
-                                    line)
-                                  k))
-                              (if pop?
-                                (- delta 8)
-                                delta))]
-                          (if leaq?
-                            ;; A frame address: remember its canonical offset;
-                            ;; pass 2 resolves the addressed object's extent
-                            ;; for it and poisons only that span.
-                            (if win64-epilogue-leaq?
-                              unit
-                              (begin
-                                (set!
-                                  leaqs
-                                  (compiler-backend-sweep-i64-push
-                                    leaqs
-                                    leaq-count
-                                    c))
-                                (+= leaq-count 1)
-                                (if (< c watermark)
-                                  (set! watermark c)
-                                  unit)))
+                    [mem-count : i64
+                      (be_peephole.compiler-backend-peephole-record-mem-count
+                        line)]
+                    (if (and (= flags 0) (= mem-count 1) (not win64-tail))
+                      ;; Hot common case: single-memory non-leaq %rsp read with
+                      ;; no rsp-motion/epilogue/Win64 flags.
+                      (let
+                        [c : i64 (- line.value delta)]
+                        [w : i64
+                          (be_peephole.compiler-backend-peephole-record-width
+                            line)]
+                        (set!
+                          reads-lo
+                          (if (< read-count (array-length reads-lo))
                             (begin
-                              (set!
-                                reads-lo
-                                (if (< read-count (array-length reads-lo))
-                                  (begin
-                                    (set! (array-ref reads-lo read-count) c)
-                                    reads-lo)
-                                  (compiler-backend-sweep-i64-push
-                                    reads-lo
-                                    read-count
-                                    c)))
-                              (set!
-                                reads-hi
-                                (if (< read-count (array-length reads-hi))
+                              (set! (array-ref reads-lo read-count) c)
+                              reads-lo)
+                            (compiler-backend-sweep-i64-push
+                              reads-lo
+                              read-count
+                              c)))
+                        (set!
+                          reads-hi
+                          (if (< read-count (array-length reads-hi))
+                            (begin
+                              (set! (array-ref reads-hi read-count) (+ c w))
+                              reads-hi)
+                            (compiler-backend-sweep-i64-push
+                              reads-hi
+                              read-count
+                              (+ c w))))
+                        (+= read-count 1))
+                      (let
+                        [push? : bool
+                          (compiler-backend-sweep-line-flag?
+                            flags
+                            be_peephole.compiler-backend-sweep-line-flag-push)]
+                        [pop? : bool
+                          (compiler-backend-sweep-line-flag?
+                            flags
+                            be_peephole.compiler-backend-sweep-line-flag-pop)]
+                        [leaq? : bool
+                          (compiler-backend-sweep-line-flag?
+                            flags
+                            be_peephole.compiler-backend-sweep-line-flag-leaq)]
+                        [leave? : bool
+                          (compiler-backend-sweep-line-flag?
+                            flags
+                            be_peephole.compiler-backend-sweep-line-flag-leave)]
+                        [subq? : bool
+                          (compiler-backend-sweep-line-flag?
+                            flags
+                            be_peephole.compiler-backend-sweep-line-flag-subq)]
+                        [rsp-dst? : bool
+                          (compiler-backend-sweep-line-flag?
+                            flags
+                            be_peephole.compiler-backend-sweep-line-flag-rsp-dst)]
+                        [tracked-rsp-write? : bool
+                          (compiler-backend-sweep-line-flag?
+                            flags
+                            be_peephole.compiler-backend-sweep-line-flag-tracked-rsp-write)]
+                        [win64-rbp-set? : bool
+                          (and
+                            win64
+                            (compiler-backend-sweep-line-flag?
+                              flags
+                              be_peephole.compiler-backend-sweep-line-flag-win64-rbp-set))]
+                        [epilogue-raw : i64 line.epilogue]
+                        [win64-epilogue-c : i64
+                          (if (or (not win64) (= epilogue-raw none))
+                            none
+                            (- epilogue-raw delta))]
+                        [win64-epilogue-leaq? : bool
+                          (and
+                            (!= win64-epilogue-c none)
+                            (< win64-epilogue-c lo))]
+                        [win64-tail-ok? : bool
+                          (or
+                            pop?
+                            leave?
+                            (compiler-backend-sweep-line-flag?
+                              flags
+                              be_peephole.compiler-backend-sweep-line-flag-ret)
+                            (compiler-backend-sweep-line-flag?
+                              flags
+                              be_peephole.compiler-backend-sweep-line-flag-jmp))]
+                        (if (and win64-tail (not win64-tail-ok?))
+                          (set! sweepable false)
+                          unit)
+                        (if (and leave? (not win64))
+                          (set! sweepable false)
+                          unit)
+                        ;; general line: replay the recorded %rsp classification.
+                        (let
+                          [w : i64
+                            (be_peephole.compiler-backend-peephole-record-width
+                              line)]
+                          ;; "(%rsp," indexed / truncated.
+                          (when
+                            (compiler-backend-sweep-line-flag?
+                              flags
+                              be_peephole.compiler-backend-sweep-line-flag-fatal-mem)
+                            (set! sweepable false))
+                          ;; bare %rsp: only the tracked subq/addq $imm dst and
+                          ;; proven Win64 prologue/epilogue shapes are allowed.
+                          (when
+                            (and
+                              (compiler-backend-sweep-line-flag?
+                                flags
+                                be_peephole.compiler-backend-sweep-line-flag-bare-rsp)
+                              (not win64-rbp-set?))
+                            (set! sweepable false))
+                          (when
+                            (and
+                              (compiler-backend-sweep-line-flag?
+                                flags
+                                be_peephole.compiler-backend-sweep-line-flag-bare-rsp-tail)
+                              (not win64-rbp-set?)
+                              (not win64-epilogue-leaq?)
+                              (not tracked-rsp-write?))
+                            (set! sweepable false))
+                          (for [k (iterator.range 0 mem-count)]
+                            (let
+                              ;; `popq MEM` increments %rsp BEFORE computing
+                              ;; its destination address, so its frame
+                              ;; operand is canonical at delta-8 -- the same
+                              ;; bias the FPO rebase pass applies (it lowers
+                              ;; delta before rewriting a pop's refs). Every
+                              ;; other line, push included (`push m` reads its
+                              ;; operand at the ORIGINAL %rsp), is canonical
+                              ;; at delta.
+                              [c : i64
+                                (-
+                                  (if (= k 0)
+                                    line.value
+                                    (be_peephole.compiler-backend-sweep-line-mem-off-nth
+                                      (be_peephole.compiler-backend-peephole-record-data
+                                        line)
+                                      (be_peephole.compiler-backend-peephole-record-mnemonic-start
+                                        line)
+                                      (be_peephole.compiler-backend-peephole-record-end
+                                        line)
+                                      k))
+                                  (if pop?
+                                    (- delta 8)
+                                    delta))]
+                              (if leaq?
+                                ;; A frame address: remember its canonical offset;
+                                ;; pass 2 resolves the addressed object's extent
+                                ;; for it and poisons only that span.
+                                (if win64-epilogue-leaq?
+                                  unit
                                   (begin
                                     (set!
-                                      (array-ref reads-hi read-count)
-                                      (+ c w))
-                                    reads-hi)
-                                  (compiler-backend-sweep-i64-push
+                                      leaqs
+                                      (compiler-backend-sweep-i64-push
+                                        leaqs
+                                        leaq-count
+                                        c))
+                                    (+= leaq-count 1)
+                                    (if (< c watermark)
+                                      (set! watermark c)
+                                      unit)))
+                                (begin
+                                  (set!
+                                    reads-lo
+                                    (if (< read-count (array-length reads-lo))
+                                      (begin
+                                        (set! (array-ref reads-lo read-count) c)
+                                        reads-lo)
+                                      (compiler-backend-sweep-i64-push
+                                        reads-lo
+                                        read-count
+                                        c)))
+                                  (set!
                                     reads-hi
-                                    read-count
-                                    (+ c w))))
-                              (+= read-count 1))))))
-                    ;; rsp motion
-                    (if (and rsp-dst? (not pop?))
-                      (if win64-epilogue-leaq?
-                        (begin
-                          (set! delta (- 0 win64-epilogue-c))
-                          (set! win64-tail true))
-                        (if tracked-rsp-write?
-                          (if subq?
-                            (+= delta line.value)
-                            (-= delta line.value))
-                          (set! sweepable false)))
-                      unit)
-                    (if push?
-                      (+= delta 8)
-                      unit)
-                    (if pop?
-                      (-= delta 8)
-                      unit)))))])
+                                    (if (< read-count (array-length reads-hi))
+                                      (begin
+                                        (set!
+                                          (array-ref reads-hi read-count)
+                                          (+ c w))
+                                        reads-hi)
+                                      (compiler-backend-sweep-i64-push
+                                        reads-hi
+                                        read-count
+                                        (+ c w))))
+                                  (+= read-count 1))))))
+                        ;; rsp motion
+                        (if (and rsp-dst? (not pop?))
+                          (if win64-epilogue-leaq?
+                            (begin
+                              (set! delta (- 0 win64-epilogue-c))
+                              (set! win64-tail true))
+                            (if tracked-rsp-write?
+                              (if subq?
+                                (+= delta line.value)
+                                (-= delta line.value))
+                              (set! sweepable false)))
+                          unit)
+                        (if push?
+                          (+= delta 8)
+                          unit)
+                        (if pop?
+                          (-= delta 8)
+                          unit)))))))])
         (+= i 1)))
     ;; ---- pass 2 ----
     ;; Coverage window over the eligibility windows (the em window's
@@ -24440,7 +24593,8 @@
   ;; applies that placement, and `compiler-backend-swb-refused` disables it for
   ;; this function (used when an applied placement no longer reproduces).
   [swb-label : i64]
-  [swb-bare : (__tl_dyn-array i64)]) : be_state.ResultCompilerBackend
+  [swb-bare : (__tl_dyn-array i64)]
+  [allow-direct-rsp : bool]) : be_state.ResultCompilerBackend
   (match (be_state.compiler-backend-global-shared-view func)
     [(Function name params ret-ty vars raw-blocks function-abi cold?)
       ;; The provenance fallback diagnostic for this function: backend
@@ -25059,28 +25213,41 @@
             (& coloring)
             (& fn-group-vars)
             (& direct-stack-offsets))]
-        ;; Large functions install their authoritative operand table. A
-        ;; dense copy can add capacity, but cannot add a location to an
-        ;; empty plan. Small functions still consult the caller's table.
+        ;; Install the authoritative operand table. Empty plans always record
+        ;; -1 so hot operand lookups return (No) without consulting the table.
         [_emit-assignment-index : unit
           (begin
-            (be_state.compiler-backend-function-state-set-bool!
-              function-state
-              be_state.compiler-backend-function-bool-emit-assignment-index-active
-              (>= emit-vars 64))
-            (when
-              (>= emit-vars 64)
-              (if (compiler_regalloc.compiler-reg-assignment-table-empty?
-                assignments)
+            (if (compiler_regalloc.compiler-reg-assignment-table-empty?
+              assignments)
+              (begin
+                (be_state.compiler-backend-function-state-set-bool!
+                  function-state
+                  be_state.compiler-backend-function-bool-emit-assignment-index-active
+                  true)
                 (be_state.compiler-backend-function-state-set-i64!
                   function-state
                   be_state.compiler-backend-function-i64-emit-assignment-address
-                  -1)
-                (be_state.compiler-backend-function-state-set-assignment-index!
-                  function-state
-                  (compiler_regalloc.compiler-reg-assignment-table-with-min-capacity
-                    assignments
-                    emit-vars))))
+                  -1))
+              (if (>= emit-vars 64)
+                (begin
+                  (be_state.compiler-backend-function-state-set-bool!
+                    function-state
+                    be_state.compiler-backend-function-bool-emit-assignment-index-active
+                    true)
+                  (be_state.compiler-backend-function-state-set-assignment-index!
+                    function-state
+                    (compiler_regalloc.compiler-reg-assignment-table-with-min-capacity
+                      assignments
+                      emit-vars)))
+                (begin
+                  (be_state.compiler-backend-function-state-set-bool!
+                    function-state
+                    be_state.compiler-backend-function-bool-emit-assignment-index-active
+                    false)
+                  (be_state.compiler-backend-function-state-set-i64!
+                    function-state
+                    be_state.compiler-backend-function-i64-emit-assignment-address
+                    0))))
             ;; Same table, same "fixed before body emission" guarantee: fold the
             ;; plan's register homes into the per-function mask that
             ;; compiler-backend-plan-uses-reg? answers from. Unlike the dense
@@ -25166,13 +25333,13 @@
                 backend-state)
               (& compiler-backend-empty-i64-array)))]
         ;; Before `function-abi` moves into the scavenge function below.
-        [_vzeroupper-duty : unit
-          (compiler-backend-set-vzeroupper-duty!
-            program-index.backend-state
-            mode
-            name
-            (& function-abi)
-            (& emit-blocks-list))]
+        [spmd-non-scalar? : bool
+          (match (& function-abi)
+            [(SpmdPrivate abi)
+              (match (& abi.backend)
+                [(Scalar) false]
+                [_ true])]
+            [_ false])]
         [symbol : String
           (be_operand.compiler-backend-function-symbol-index program-index name)]
         [inline-memory-name : String
@@ -25329,11 +25496,31 @@
         [use-counts : (__tl_dyn-array i64) (__tl_make-array i64 emit-vars)]
         [fuse-free-counts : (__tl_dyn-array i64)
           (__tl_make-array i64 emit-vars)]
-        [has-var-shift : bool
+        [use-facts : i64
           (compiler-backend-count-block-use-facts
             (&mut use-counts)
             (&mut fuse-free-counts)
-            (& emit-blocks-list))]
+            (& emit-blocks-list)
+            (and
+              (be_state.compiler-backend-mode-avx2? mode)
+              (not spmd-non-scalar?)))]
+        [has-var-shift : bool
+          (!= (bit-and use-facts compiler-backend-use-fact-var-shift) 0)]
+        [has-syscall : bool
+          (!= (bit-and use-facts compiler-backend-use-fact-syscall) 0)]
+        [has-returning-call : bool
+          (!= (bit-and use-facts compiler-backend-use-fact-returning-call) 0)]
+        [has-outgoing-candidate : bool
+          (!= (bit-and use-facts compiler-backend-use-fact-outgoing-call) 0)]
+        [_vzeroupper-duty : unit
+          (compiler-backend-set-vzeroupper-duty-known!
+            program-index.backend-state
+            name
+            (and
+              (be_state.compiler-backend-mode-avx2? mode)
+              (or
+                spmd-non-scalar?
+                (!= (bit-and use-facts compiler-backend-use-fact-simd) 0))))]
         [identity-tail-forwarder? : bool
           (and
             (not
@@ -25622,17 +25809,17 @@
               (be_state.compiler-backend-function-state-set-bool!
                 function-state
                 be_state.compiler-backend-function-bool-has-returning-call
-                (compiler-backend-blocks-have-returning-call?
-                  (compiler_ir_types.compiler-ir-block-list-view
-                    emit-blocks-list)))]
+                has-returning-call)]
             [outgoing-frame-space : i64
-              (be_calls.compiler-backend-outgoing-frame-space
-                type-segment-bases
-                target
-                emit-blocks-list
-                plan-types
-                global-types
-                program-index)]
+              (if has-outgoing-candidate
+                (be_calls.compiler-backend-outgoing-frame-space
+                  type-segment-bases
+                  target
+                  emit-blocks-list
+                  plan-types
+                  global-types
+                  program-index)
+                0)]
             ;; The base the dynamic bottom-of-frame slots (cycle temps,
             ;; emergency spill) count down from: the maximum callee-save
             ;; area, and NOTHING else. Initialized before parameter spills so
@@ -25727,6 +25914,195 @@
                 (& span-index)
                 (& debug-position)
                 name)]
+            [is-main? : bool
+              (string.eq
+                (be_state.compiler-backend-symbol-text-index program-index name)
+                "main")]
+            [fpo-target : bool (or target-policy.linux target-policy.windows)]
+            [has-callee-mask? : bool
+              (and
+                fpo-target
+                (!=
+                  (be_state.compiler-backend-function-state-i64
+                    function-state
+                    be_state.compiler-backend-function-i64-emit-callee-mask)
+                  0))]
+            [push-regs : (__tl_dyn-array String)
+              (if has-callee-mask?
+                (be_peephole.compiler-backend-rsp-rebase-make-push-regs)
+                (unsafe
+                  (ptr-read
+                    (ptr-addr-of
+                      be_peephole.compiler-backend-rsp-rebase-no-push))))]
+            [push-count : i64
+              (if has-callee-mask?
+                (compiler-backend-fill-push-csr-regs!
+                  assignments
+                  (&mut push-regs)
+                  program-index.backend-state)
+                0)]
+            [fpo-attempt : bool
+              (and
+                (not
+                  (and
+                    (be_state.compiler-backend-state-debug-info?
+                      program-index.backend-state)
+                    target-policy.linux))
+                fpo-target
+                (or
+                  (not
+                    (and
+                      target-policy.windows
+                      (be_operand.compiler-backend-plan-uses-win64-xmm-callee-regs?
+                        assignments
+                        program-index.backend-state)))
+                  (= (bit-and push-count 1) 1)))]
+            [anchor-size-opt? : bool
+              (or
+                (be_state.compiler-backend-state-optimize-for-size?
+                  backend-state)
+                cold?)]
+            [const-hoist-count : i64
+              (be_state.compiler-backend-function-scratch-i64
+                function-state
+                be_state.compiler-backend-scratch-i64-const-hoist-frame-count)]
+            [pred-base-slots : i64
+              (if (> const-hoist-count 0)
+                (+
+                  (be_scalar.compiler-backend-frame-slots-emergency-max
+                    slot-vars
+                    program-index.backend-state)
+                  const-hoist-count)
+                (be_scalar.compiler-backend-frame-slots-with-groups
+                  slot-vars
+                  assignments
+                  program-index.backend-state))]
+            [pred-frame : i64
+              (if (or
+                (> const-hoist-count 0)
+                (> outgoing-frame-space 0)
+                has-returning-call
+                (and
+                  target-policy.windows
+                  (be_operand.compiler-backend-plan-uses-callee-regs?
+                    assignments
+                    program-index.backend-state))
+                (and
+                  (> pred-base-slots 0)
+                  (or (not scalar-registers-enabled) (> emit-params.len 0))))
+                (+
+                  (be_facts.compiler-backend-frame-size pred-base-slots)
+                  outgoing-frame-space)
+                0)]
+            [pred-rz : bool
+              (and
+                target-policy.red-zone
+                (not
+                  (be_state.compiler-backend-current-fn-win64? backend-state))
+                (> pred-frame 0)
+                (<= pred-frame 128)
+                (= outgoing-frame-space 0)
+                (not has-returning-call))]
+            [pred-bare : bool (and (= pred-frame 0) (not has-returning-call))]
+            [pred-sub-s : i64
+              (if (or pred-rz pred-bare)
+                0
+                (+ pred-frame 8))]
+            [pred-bias-neg : i64
+              (if pred-rz
+                0
+                pred-frame)]
+            [pred-bias-pos : i64 (- pred-sub-s 8)]
+            [pred-noff-floor : i64
+              (if pred-rz
+                -128
+                0)]
+            [pred-anchor-eligible? : bool
+              (and
+                scalar-registers-enabled
+                fpo-attempt
+                (not
+                  (be_state.compiler-backend-state-debug-info? backend-state))
+                (not pred-rz)
+                (not pred-bare)
+                (> pred-frame 0)
+                (not
+                  (be_operand.compiler-backend-plan-uses-reg?
+                    backend-state
+                    assignments
+                    compiler_abi.compiler-reg-id-rbp))
+                (not
+                  (string.is-string-prefix-at (& symbol) "_tl_stdlib_crypto_" 0))
+                (or anchor-size-opt? (>= pred-frame 1024)))]
+            [direct-rsp-eligible? : bool
+              (and
+                allow-direct-rsp
+                fpo-attempt
+                (= push-count 0)
+                (not wrap-active?)
+                (not identity-tail-forwarder?)
+                (not has-syscall)
+                (not is-main?)
+                (= simd-scratch-bytes 0)
+                ;; At -O2 a direct-%rsp retry re-runs scalar regalloc, so only
+                ;; enable direct-%rsp when frame>0 and non-red-zone are certain.
+                (or
+                  (not scalar-registers-enabled)
+                  (and
+                    (or
+                      (> const-hoist-count 0)
+                      (> outgoing-frame-space 0)
+                      has-returning-call)
+                    (> pred-frame 0)
+                    (or
+                      (> pred-frame 128)
+                      (> outgoing-frame-space 0)
+                      (not target-policy.red-zone)
+                      (be_state.compiler-backend-current-fn-win64?
+                        backend-state))))
+                (not
+                  (be_operand.compiler-backend-plan-uses-reg?
+                    backend-state
+                    assignments
+                    compiler_abi.compiler-reg-id-rbp))
+                (not pred-anchor-eligible?))]
+            [saved-abort-counter : i64
+              (if direct-rsp-eligible?
+                (be_state.compiler-backend-state-abort-site-counter
+                  backend-state)
+                0)]
+            [_direct-rsp-init : unit
+              (begin
+                (be_state.compiler-backend-function-state-set-bool!
+                  function-state
+                  be_state.compiler-backend-function-bool-direct-rsp-active
+                  direct-rsp-eligible?)
+                (be_state.compiler-backend-function-state-set-bool!
+                  function-state
+                  be_state.compiler-backend-function-bool-direct-rsp-tainted
+                  false)
+                (be_state.compiler-backend-function-state-set-bool!
+                  function-state
+                  be_state.compiler-backend-function-bool-direct-rsp-red-zone
+                  (and direct-rsp-eligible? pred-rz))
+                (when
+                  direct-rsp-eligible?
+                  (be_state.compiler-backend-function-state-set-i64!
+                    function-state
+                    be_state.compiler-backend-function-i64-direct-rsp-bias-neg
+                    pred-bias-neg)
+                  (be_state.compiler-backend-function-state-set-i64!
+                    function-state
+                    be_state.compiler-backend-function-i64-direct-rsp-bias-pos
+                    pred-bias-pos)
+                  (be_state.compiler-backend-function-state-set-i64!
+                    function-state
+                    be_state.compiler-backend-function-i64-direct-rsp-sub-s
+                    pred-sub-s)
+                  (be_state.compiler-backend-function-state-set-i64!
+                    function-state
+                    be_state.compiler-backend-function-i64-direct-rsp-noff-floor
+                    pred-noff-floor)))]
             [spills
               (try
                 (if identity-tail-forwarder?
@@ -25768,6 +26144,21 @@
                     name
                     backend-state)]
                 [else "    .tl_dwarf_home\n"])]
+            [direct-prefix-buf : String
+              (if (and
+                direct-rsp-eligible?
+                (> (string.string-length (& dwarf-parameters)) 0))
+                (str_cat.str-cat (& spills) (& dwarf-parameters))
+                "")]
+            [direct-suffix : String
+              (if direct-rsp-eligible?
+                (be_calls.compiler-backend-return-epilogue
+                  program-index.backend-state
+                  name
+                  assignments
+                  slot-vars
+                  emit-blocks-list)
+                "")]
             [_addr-forward : unit
               (compiler-backend-addr-of-forwarding-enable-with-remat!
                 program-index.backend-state
@@ -25817,25 +26208,43 @@
                 (if shrinkwrap-active?
                   shrinkwrap-bare-label
                   ""))]
-            (match (compiler-backend-emit-blocks
-              type-segment-bases
-              (be_state.compiler-backend-global-shared-view label-scope)
-              name
-              (be_state.compiler-backend-global-shared-view emit-blocks-list)
-              (& emit-blocks-list)
-              assignments
-              slot-vars
-              types
-              (owned_view.compiler-owned-reference-shared-view global-types)
-              ret-ty
-              plan
-              (be_state.compiler-backend-global-shared-view functions)
-              (be_state.compiler-backend-global-shared-view externs)
-              program-index
-              emit-spans
-              (be_state.compiler-backend-global-shared-view span-index)
-              (be_state.compiler-backend-global-shared-view func-diag)
-              use-counts)
+            [blocks-result : be_state.ResultCompilerBackend
+              (compiler-backend-emit-blocks
+                type-segment-bases
+                (be_state.compiler-backend-global-shared-view label-scope)
+                name
+                (be_state.compiler-backend-global-shared-view emit-blocks-list)
+                (& emit-blocks-list)
+                assignments
+                slot-vars
+                types
+                (owned_view.compiler-owned-reference-shared-view global-types)
+                ret-ty
+                plan
+                (be_state.compiler-backend-global-shared-view functions)
+                (be_state.compiler-backend-global-shared-view externs)
+                program-index
+                emit-spans
+                (be_state.compiler-backend-global-shared-view span-index)
+                (be_state.compiler-backend-global-shared-view func-diag)
+                use-counts
+                (if direct-rsp-eligible?
+                  (if (> (string.string-length (& dwarf-parameters)) 0)
+                    (& direct-prefix-buf)
+                    (& spills))
+                  (& direct-prefix-buf))
+                (& direct-suffix))]
+            [_direct-rsp-off : unit
+              (begin
+                (be_state.compiler-backend-function-state-set-bool!
+                  function-state
+                  be_state.compiler-backend-function-bool-direct-rsp-active
+                  false)
+                (be_state.compiler-backend-function-state-set-bool!
+                  function-state
+                  be_state.compiler-backend-function-bool-direct-rsp-red-zone
+                  false))]
+            (match blocks-result
               [(Ok body)
                 ;; GAP9 drift check: every Gep must have consumed its
                 ;; ordinal, and consumed it with a matching shape. Either
@@ -25922,9 +26331,7 @@
                                     function-state
                                     be_state.compiler-backend-function-bool-frame-slot-referenced)
                                   (> outgoing-frame-space 0)
-                                  (compiler-backend-blocks-have-returning-call?
-                                    (compiler_ir_types.compiler-ir-block-list-view
-                                      emit-blocks-list))
+                                  has-returning-call
                                   (and
                                     target-policy.windows
                                     (be_operand.compiler-backend-plan-uses-callee-regs?
@@ -25955,42 +26362,40 @@
                           program-index.backend-state)
                         (compiler-backend-gep-fold-disable! function-state))]
                     [saving-prologue-body : String
-                      (str_cat.str-cat
-                        (be_scalar.compiler-backend-emit-save-callee-regs
-                          assignments
-                          slot-vars
-                          program-index.backend-state)
-                        (compiler-backend-emit-windows-main-argv-capture
-                          target
-                          (be_state.compiler-backend-symbol-text-index
-                            program-index
-                            name)
-                          emit-entry
-                          crt-entry)
-                        (compiler-backend-emit-linux-crt-main-argv-capture
-                          target
-                          (be_state.compiler-backend-symbol-text-index
-                            program-index
-                            name)
-                          crt-entry
-                          plan)
-                        (if (and
-                          (string.eq
+                      (if direct-rsp-eligible?
+                        ""
+                        (str_cat.str-cat
+                          (be_scalar.compiler-backend-emit-save-callee-regs
+                            assignments
+                            slot-vars
+                            program-index.backend-state)
+                          (compiler-backend-emit-windows-main-argv-capture
+                            target
                             (be_state.compiler-backend-symbol-text-index
                               program-index
                               name)
-                            "main")
-                          (or
-                            target-policy.windows
-                            (and crt-entry target-policy.linux)))
-                          (be_data.compiler-backend-global-initializers
-                            type-segment-bases
+                            emit-entry
+                            crt-entry)
+                          (compiler-backend-emit-linux-crt-main-argv-capture
                             target
-                            globals
-                            program-index)
-                          "")
-                        spills
-                        dwarf-parameters)]
+                            (be_state.compiler-backend-symbol-text-index
+                              program-index
+                              name)
+                            crt-entry
+                            plan)
+                          (if (and
+                            is-main?
+                            (or
+                              target-policy.windows
+                              (and crt-entry target-policy.linux)))
+                            (be_data.compiler-backend-global-initializers
+                              type-segment-bases
+                              target
+                              globals
+                              program-index)
+                            "")
+                          spills
+                          dwarf-parameters))]
                     ;; SW-1: the saving prologue runs at the placement's
                     ;; saving edge, so a bypass block emitted ahead of it
                     ;; may neither read a parameter home it has not
@@ -25999,11 +26404,23 @@
                     ;; is named in this text; a block naming one of them
                     ;; joins U and pushes the placement above itself.
                     [swb-prologue-mask : i64
-                      (compiler-backend-swb-text-reg-mask saving-prologue-body)]
+                      (if scalar-registers-enabled
+                        (if direct-rsp-eligible?
+                          (let
+                            [raw-mask : i64
+                              (compiler-backend-swb-text-reg-mask (& spills))]
+                            (if (= (bit-and raw-mask 16) 0)
+                              raw-mask
+                              (bit-or (bit-and raw-mask (bit-not 16)) 32)))
+                          (compiler-backend-swb-text-reg-mask
+                            saving-prologue-body))
+                        0)]
                     [saving-asm-label : String
-                      (be_operand.compiler-backend-asm-label
-                        label-scope
-                        wrap-saving-label)]
+                      (if wrap-active?
+                        (be_operand.compiler-backend-asm-label
+                          label-scope
+                          wrap-saving-label)
+                        "")]
                     [guarded-body : String
                       (if shrinkwrap-active?
                         (string.replace
@@ -26011,73 +26428,47 @@
                           (be_state.compiler-backend-global-shared-view
                             shrinkwrap-planned-guard)
                           shrinkwrap-incoming-guard)
-                        (owned_view.compiler-owned-shared-view body))]
+                        "")]
                     [framed-body : String
                       (if wrap-active?
                         (let
                           [label-line : String
                             (str_cat.str-cat saving-asm-label ":\n" "")]
                           (string.replace
-                            (be_state.compiler-backend-global-shared-view
-                              guarded-body)
+                            (if shrinkwrap-active?
+                              (be_state.compiler-backend-global-shared-view
+                                guarded-body)
+                              (string.copy (& body)))
                             (be_state.compiler-backend-global-shared-view
                               label-line)
                             (str_cat.str-cat label-line saving-prologue-body "")))
-                        (str_cat.str-cat saving-prologue-body guarded-body ""))]
+                        (if (or
+                          direct-rsp-eligible?
+                          (= (string.string-length (& saving-prologue-body)) 0))
+                          (owned_view.compiler-owned-shared-view body)
+                          (str_cat.str-cat saving-prologue-body body "")))]
                     [post-prologue : String
-                      (str_cat.str-cat
+                      (if direct-rsp-eligible?
                         framed-body
-                        (be_calls.compiler-backend-return-epilogue
-                          program-index.backend-state
-                          name
-                          assignments
-                          slot-vars
-                          emit-blocks-list)
-                        (if shrinkwrap-active?
-                          shrinkwrap-bare-tail
-                          ""))]
-                    ;; The alignment duty is a property of the FINAL text,
-                    ;; not of the IR: the prologue splice above adds the
-                    ;; callee-save saves, the argv capture and (for `main`)
-                    ;; the global initializers, and the body itself plants
-                    ;; runtime helper calls no `Call` instruction names.
-                    ;; Scanning `post-prologue` sees every one of them, and
-                    ;; it is available here because the body is emitted
-                    ;; before the prologue string is built.
-                    [_call-align : unit
-                      (be_state.compiler-backend-function-state-set-bool!
-                        function-state
-                        be_state.compiler-backend-function-bool-call-align-needed
-                        (be_peephole.compiler-backend-text-has-call-needing-align?
-                          post-prologue
-                          (not target-policy.linux-syscall)))]
-                    ;; M-G3 stage 2: attempt frame-pointer omission on both
-                    ;; text backends. Win64's FPO prologue emits explicit
-                    ;; push/stack/XMM SEH unwind codes and the audit rejects
-                    ;; any body whose rsp shape cannot stay unwind-stable.
-                    [fpo-target : bool
-                      (or target-policy.linux target-policy.windows)]
-                    ;; GAP1: push-style CSR saves ride the FPO audit --
-                    ;; the plan-saved CSR set is fixed pre-body (the
-                    ;; scavenger only hands out plan-saved callee regs;
-                    ;; emergency picks are wrapped locally), so the push
-                    ;; prologue below and the pass's save-deletion /
-                    ;; epilogue rewrites see the same registers. On audit
-                    ;; failure the ORIGINAL text (mov saves intact) feeds
-                    ;; the stage-1 keep-rbp fallback unchanged.
-                    [push-regs : (__tl_dyn-array String)
-                      (be_peephole.compiler-backend-rsp-rebase-make-push-regs)]
-                    [push-count : i64
-                      (if fpo-target
-                        (compiler-backend-fill-push-csr-regs!
-                          assignments
-                          (&mut push-regs)
-                          program-index.backend-state)
-                        0)]
+                        (let
+                          [ret-epi : String
+                            (be_calls.compiler-backend-return-epilogue
+                              program-index.backend-state
+                              name
+                              assignments
+                              slot-vars
+                              emit-blocks-list)]
+                          [bare-tail : String
+                            (if shrinkwrap-active?
+                              shrinkwrap-bare-tail
+                              "")]
+                          (if (and
+                            (= (string.string-length (& ret-epi)) 0)
+                            (= (string.string-length (& bare-tail)) 0))
+                            framed-body
+                            (str_cat.str-cat framed-body ret-epi bare-tail))))]
                     ;; RG-1: the callee-saved summary line, emitted where
-                    ;; the save set is final (the const-hoist and
-                    ;; emergency scratch reservations that also force a
-                    ;; save are settled by body emission, which has run).
+                    ;; the save set is final.
                     [_trace-csr : unit
                       (if (compiler_regalloc.compiler-reg-debug-trace-homes?)
                         (be_scalar.compiler-backend-trace-csr-line!
@@ -26089,65 +26480,10 @@
                           csr-body-mask
                           push-count)
                         unit)]
-                    ;; Win64 UWOP_SAVE_XMM128 encodes its stack offset in
-                    ;; 16-byte units. An even GP-push count leaves the
-                    ;; canonical frame slots at rsp+8 (mod 16), so retain
-                    ;; the rbp frame for that uncommon mixed shape. GP-only
-                    ;; functions and odd-push XMM functions remain FPO.
-                    [fpo-attempt : bool
-                      (and
-                        (not
-                          (and
-                            (be_state.compiler-backend-state-debug-info?
-                              program-index.backend-state)
-                            target-policy.linux))
-                        fpo-target
-                        (or
-                          (not
-                            (and
-                              target-policy.windows
-                              (be_operand.compiler-backend-plan-uses-win64-xmm-callee-regs?
-                                assignments
-                                program-index.backend-state)))
-                          (= (bit-and push-count 1) 1)))]
-                    [_fpo-bare : unit
-                      (be_state.compiler-backend-function-state-set-bool!
-                        function-state
-                        be_state.compiler-backend-function-bool-fpo-bare-frame
-                        (and
-                          fpo-attempt
-                          (= push-count 0)
-                          (= frame 0)
-                          (not
-                            (be_state.compiler-backend-function-state-bool?
-                              function-state
-                              be_state.compiler-backend-function-bool-frame-slot-referenced))
-                          (not
-                            (be_state.compiler-backend-function-state-bool?
-                              function-state
-                              be_state.compiler-backend-function-bool-call-align-needed))))]
                     ;; GAP1 corollary: in PUSH mode the callee-save slot
                     ;; region is never written -- the rebase deletes the
                     ;; mov save/restore pairs and rewrites the pop-run
                     ;; leaq, so the pushes carry those registers instead.
-                    ;; A function whose ONLY frame references were those
-                    ;; slots therefore names nothing in the frame at all,
-                    ;; and its slot region is as dead as a frameless
-                    ;; leaf's. The alignment the region would supply is
-                    ;; not lost: `S = frame + (n odd ? 0 : 8)` still holds
-                    ;; the total displacement at `D % 16 == 8` for any
-                    ;; frame, so every call in the body stays aligned.
-                    ;; Every other frame consumer must be absent for the
-                    ;; region to be droppable outright: outgoing stack
-                    ;; args and the dynamic emergency/cycle-temp/const-
-                    ;; hoist reservations are %rsp- or bottom-of-frame
-                    ;; relative and are sized into `frame` separately, and
-                    ;; Win64 XMM callee slots are real frame words the
-                    ;; push prologue does not absorb.
-                    ;; This value is used ONLY on the FPO path: the
-                    ;; keep-rbp fallback below re-renders from
-                    ;; `post-prologue` with the full `frame`, where the
-                    ;; mov saves are still present and still need slots.
                     [fpo-frame-full : i64
                       (if (and
                         fpo-attempt
@@ -26158,11 +26494,7 @@
                             be_state.compiler-backend-function-bool-nonsave-frame-slot-referenced))
                         (= outgoing-frame-space 0)
                         (= dynamic-frame-extra 0)
-                        (=
-                          (be_state.compiler-backend-function-scratch-i64
-                            function-state
-                            be_state.compiler-backend-scratch-i64-const-hoist-frame-count)
-                          0)
+                        (= const-hoist-count 0)
                         (not
                           (be_state.compiler-backend-function-scratch-bool?
                             function-state
@@ -26179,12 +26511,46 @@
                           0))
                         0
                         frame)]
-                    ;; T1-6 (a): red-zone decision. It reads the FINAL
-                    ;; text (for the returning-call census and for the
-                    ;; body's own deepest stack dip) and the frame size
-                    ;; the FPO path will really use, so it must sit
-                    ;; between `fpo-frame` and the rebase, whose biases
-                    ;; and whose prologue both consult it.
+                    ;; The alignment duty is only consulted for zero frames
+                    ;; (`fpo-bare-frame` / `rsp-rebase-push-sub`) and SysV
+                    ;; red-zone candidates (frame <= 128, outgoing == 0).
+                    [need-call-align? : bool
+                      (or
+                        (= frame 0)
+                        (= fpo-frame-full 0)
+                        (and
+                          target-policy.red-zone
+                          (not
+                            (be_state.compiler-backend-current-fn-win64?
+                              backend-state))
+                          (<= fpo-frame-full 128)
+                          (= outgoing-frame-space 0)))]
+                    [_call-align : unit
+                      (be_state.compiler-backend-function-state-set-bool!
+                        function-state
+                        be_state.compiler-backend-function-bool-call-align-needed
+                        (if need-call-align?
+                          (be_peephole.compiler-backend-text-has-call-needing-align?
+                            post-prologue
+                            (not target-policy.linux-syscall))
+                          true))]
+                    [_fpo-bare : unit
+                      (be_state.compiler-backend-function-state-set-bool!
+                        function-state
+                        be_state.compiler-backend-function-bool-fpo-bare-frame
+                        (and
+                          fpo-attempt
+                          (= push-count 0)
+                          (= frame 0)
+                          (not
+                            (be_state.compiler-backend-function-state-bool?
+                              function-state
+                              be_state.compiler-backend-function-bool-frame-slot-referenced))
+                          (not
+                            (be_state.compiler-backend-function-state-bool?
+                              function-state
+                              be_state.compiler-backend-function-bool-call-align-needed))))]
+                    ;; T1-6 (a): red-zone decision.
                     [_red-zone : unit
                       (be_peephole.compiler-backend-red-zone-decide!
                         program-index.backend-state
@@ -26195,18 +26561,12 @@
                         wrap-active?)]
                     ;; Push mode leaves the callee-save slot band between the
                     ;; var slots and the bottom-of-frame regions unwritten.
-                    ;; Squeezing it out moves the hottest var slots (the
-                    ;; frame order puts them lowest) into disp8 range. Only
-                    ;; whole 16-byte units go, so the frame keeps its
-                    ;; alignment. A failed audit keeps the full frame.
                     [squeeze-slots : i64
                       (if (and
                         fpo-attempt
                         (> push-count 0)
                         (> fpo-frame-full 0)
                         (not wrap-active?)
-                        ;; Win64 XMM callee saves are real frame words in
-                        ;; the band; the pushes absorb only GP saves.
                         (<
                           (be_operand.compiler-backend-win64-xmm-callee-highest
                             assignments
@@ -26223,15 +26583,6 @@
                           slot-vars)
                         0)]
                     [squeeze-attempt : i64 (bit-and (* 8 squeeze-slots) -16)]
-                    ;; C60 biased %rbp frame anchor pre-filter: only score
-                    ;; anchor candidates at -O2/-Os (never at -O1) on eligible
-                    ;; FPO functions where %rbp is unused by regalloc. Passing
-                    ;; -2 skips all %rbp scanning/scoring at zero compile cost.
-                    [anchor-size-opt? : bool
-                      (or
-                        (be_state.compiler-backend-state-optimize-for-size?
-                          backend-state)
-                        cold?)]
                     [anchor-pre-eligible? : bool
                       (and
                         scalar-registers-enabled
@@ -26262,30 +26613,124 @@
                             (& symbol)
                             "_tl_stdlib_crypto_"
                             0))
-                        ;; Cold and -Os functions anchor any profitable frame;
-                        ;; warm -O2 functions require a >= 1 KiB stack frame so
-                        ;; the +3 prologue/epilogue instructions never land on
-                        ;; small/medium hot functions.
                         (or
                           anchor-size-opt?
                           (>= (- fpo-frame-full squeeze-attempt) 1024)))]
+                    [direct-rsp-verified? : bool
+                      (if (not direct-rsp-eligible?)
+                        false
+                        (let
+                          [actual-rz? : bool
+                            (be_operand.compiler-backend-red-zone?
+                              program-index.backend-state)]
+                          [actual-guard : i64
+                            (be_state.compiler-backend-function-state-i64
+                              function-state
+                              be_state.compiler-backend-function-i64-red-zone-guard)]
+                          [actual-sub-s : i64
+                            (be_operand.compiler-backend-rsp-rebase-push-sub
+                              program-index.backend-state
+                              frame
+                              0)]
+                          [actual-bias-neg : i64
+                            (if actual-rz?
+                              (- 0 actual-guard)
+                              frame)]
+                          [actual-bias-pos : i64 (- actual-sub-s 8)]
+                          (and
+                            (not
+                              (be_state.compiler-backend-function-state-bool?
+                                function-state
+                                be_state.compiler-backend-function-bool-direct-rsp-tainted))
+                            (= frame pred-frame)
+                            (= actual-rz? pred-rz)
+                            (= actual-sub-s pred-sub-s)
+                            (= actual-bias-neg pred-bias-neg)
+                            (= actual-bias-pos pred-bias-pos)
+                            (not anchor-pre-eligible?)
+                            ;; If we emitted `addq $sub-s, %rsp` (pred-rz=false)
+                            ;; but the text actually had no returning call, retry
+                            ;; so red-zone-decide! sees `leave` instead of `addq`.
+                            (not
+                              (and
+                                (not pred-rz)
+                                target-policy.red-zone
+                                (not
+                                  (be_state.compiler-backend-current-fn-win64?
+                                    backend-state))
+                                (> frame 0)
+                                (<= frame 128)
+                                (= outgoing-frame-space 0)
+                                (not
+                                  (be_state.compiler-backend-function-state-bool?
+                                    function-state
+                                    be_state.compiler-backend-function-bool-call-align-needed)))))))]
+                    [_direct-rsp-retry : unit
+                      (when
+                        (and direct-rsp-eligible? (not direct-rsp-verified?))
+                        ;; Direct-%rsp prediction missed or hit a body %rsp
+                        ;; motion: restore abort counter and re-emit cleanly
+                        ;; through the classic %rbp + rsp-rebase path.
+                        (be_state.compiler-backend-state-set-abort-site-counter!
+                          backend-state
+                          saved-abort-counter)
+                        (return
+                          (compiler-backend-emit-function
+                            type-segment-bases
+                            target
+                            mode
+                            func
+                            functions
+                            globals
+                            global-types
+                            externs
+                            plan
+                            program-index
+                            spans
+                            span-index
+                            emit-entry
+                            crt-entry
+                            allow-rbp
+                            shrinkwrap-enabled
+                            swb-label
+                            swb-bare
+                            false)))]
                     [anchor-probe-mode : i64
                       (if anchor-pre-eligible?
                         -1
                         -2)]
                     [rebase-result : be_peephole.CompilerBackendRspRebaseAnchoredResult
-                      (be_peephole.compiler-backend-rsp-rebase-full-result-with-saves-anchored
-                        (& post-prologue)
-                        (- fpo-frame-full squeeze-attempt)
-                        fpo-attempt
-                        (& push-regs)
-                        push-count
-                        (& push-regs)
-                        push-count
-                        slot-vars
-                        squeeze-attempt
-                        anchor-probe-mode
-                        program-index.backend-state)]
+                      (if direct-rsp-verified?
+                        (begin
+                          (cfg
+                            test
+                            (begin
+                              (be_state.compiler-backend-metric-set!
+                                backend-state
+                                be_state.compiler-backend-rsp-rebase-last-ok-metric
+                                1)
+                              (be_state.compiler-backend-metric-add!
+                                backend-state
+                                be_state.compiler-backend-rsp-rebase-ok-metric
+                                1))
+                            unit)
+                          (be_peephole.CompilerBackendRspRebaseAnchoredResult
+                            ""
+                            true
+                            0
+                            (be_peephole.compiler-backend-rbp-anchor-plan-empty)))
+                        (be_peephole.compiler-backend-rsp-rebase-full-result-with-saves-anchored
+                          (& post-prologue)
+                          (- fpo-frame-full squeeze-attempt)
+                          fpo-attempt
+                          (& push-regs)
+                          push-count
+                          (& push-regs)
+                          push-count
+                          slot-vars
+                          squeeze-attempt
+                          anchor-probe-mode
+                          program-index.backend-state))]
                     [frame-squeeze : i64
                       (if rebase-result.ok
                         squeeze-attempt
@@ -26321,7 +26766,10 @@
                             push-regs)
                           rebase-result.csr-ref-mask
                           program-index.backend-state)
-                        (be_peephole.compiler-backend-rsp-rebase-make-push-regs))]
+                        (unsafe
+                          (ptr-read
+                            (ptr-addr-of
+                              be_peephole.compiler-backend-rsp-rebase-no-push))))]
                     [trim-count : i64
                       (if csr-trim-ok?
                         (compiler-backend-csr-push-reg-count trim-regs)
@@ -26395,7 +26843,10 @@
                       (if (>= chosen-anchor 0)
                         (be_peephole.compiler-backend-rsp-rebase-with-rbp-push
                           (& base-push-regs))
-                        (be_peephole.compiler-backend-rsp-rebase-make-push-regs))]
+                        (unsafe
+                          (ptr-read
+                            (ptr-addr-of
+                              be_peephole.compiler-backend-rsp-rebase-no-push))))]
                     [anchor-push-count : i64 (+ base-push-count 1)]
                     [anchor-result : be_peephole.CompilerBackendRspRebaseAnchoredResult
                       (if (>= chosen-anchor 0)
@@ -26504,20 +26955,22 @@
                           false
                           shrinkwrap-enabled
                           swb-label
-                          swb-bare))
+                          swb-bare
+                          false))
                       (let
                         [final-body : String
-                          (if fpo-ok
-                            rebased
-                            (if fpo-attempt
+                          (cond
+                            [direct-rsp-verified? post-prologue]
+                            [fpo-ok rebased]
+                            [fpo-attempt
                               ;; FPO audit failed with no %rbp in the
                               ;; plan: retain the stage-1 rbp frame.
                               (be_peephole.compiler-backend-rsp-rebase
                                 post-prologue
                                 frame
                                 false
-                                program-index.backend-state)
-                              rebased))]
+                                program-index.backend-state)]
+                            [else rebased])]
                         ;; SW-1: the placement analysis reads the FINAL
                         ;; text -- prologue not yet spliced, rsp rebased,
                         ;; FPO decided -- so every frame and callee-saved
@@ -26863,7 +27316,8 @@
                           allow-rbp
                           shrinkwrap-enabled
                           swb-label
-                          swb-bare)))))]
+                          swb-bare
+                          true)))))]
               [(Err message)
                 (let
                   [_addr-forward-done : unit
@@ -26976,7 +27430,8 @@
               true
               true
               (compiler_ir_types.compiler-ir-label-none)
-              (__tl_make-array i64 0)))))]
+              (__tl_make-array i64 0)
+              true))))]
     result))
 
 ;; Keep the direct path available for A/B experiments by raising
@@ -27032,7 +27487,8 @@
             true
             true
             (compiler_ir_types.compiler-ir-label-none)
-            (__tl_make-array i64 0)))
+            (__tl_make-array i64 0)
+            true))
         (compiler-backend-emit-function-scratch
           type-segment-bases
           target

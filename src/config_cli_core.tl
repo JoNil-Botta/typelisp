@@ -16,6 +16,7 @@
 (import compiler_target_cfg_core as target_cfg)
 (import native_tool_config_core as native_tools)
 (import package_profile_core as pkg_profile)
+(import package_policy_core as pkg_policy)
 (import tli_cli_core as tli)
 (import user_config_core as user_config)
 (import stdlib.fs)
@@ -516,7 +517,6 @@
 (define (config-emit-operational
   [output : (&mut ConfigOutput)]
   [paths : (& paths cli.CompilerInvocationPaths)]
-  [lock : String]
   [deps-only : bool]
   [verbose : bool]) : unit
   (let
@@ -639,11 +639,12 @@
         false))
     (config-emit-resolved
       output
-      "lock-policy"
-      (json.JsonString (string.copy (& lock)))
-      (if (string.eq (& lock) "default")
-        Builtin
-        Invocation)
+      "package-policy"
+      (json.JsonString
+        (pkg_policy.package-policy-name (& paths.package-policy)))
+      (if (pkg_policy.package-policy-given? (& paths.package-policy))
+        Invocation
+        Builtin)
       false)
     (config-emit-resolved
       output
@@ -992,7 +993,6 @@
   [location : String]
   [explicit-location : bool]
   [out-path : String]
-  [lock : String]
   [deps-only : bool]
   [structured : bool]
   [verbose : bool]
@@ -1042,12 +1042,7 @@
         [else "nearest package manifest"])
       false)
     (config-emit-values (&mut output) (& resolved))
-    (config-emit-operational
-      (&mut output)
-      (& options.paths)
-      lock
-      deps-only
-      verbose)
+    (config-emit-operational (&mut output) (& options.paths) deps-only verbose)
     (config-emit-native-tools
       (&mut output)
       (& options.paths)
@@ -1171,7 +1166,6 @@
     [source : String ""]
     [manifest-path : String ""]
     [out-path : String ""]
-    [lock : String "default"]
     [deps-only : bool false]
     [format : String ""]
     [lint : bool false]
@@ -1185,7 +1179,7 @@
         [(tli.tli-sysroot-option! (&mut options.paths.sysroot) (&mut args))
           unit]
         [(cli.cli-compile-option! (&mut options) (&mut args)) unit]
-        [(cli.cli-package-profile-option! (&mut options) (&mut args)) unit]
+        [(cli.cli-package-option! (&mut options) (&mut args)) unit]
         [(string.eq (& args.name) "--format")
           (set! format (config-set-once format (&mut args) "--format"))
           (unless
@@ -1202,18 +1196,6 @@
             (config-set-once manifest-path (&mut args) "--manifest-path"))]
         [(string.eq (& args.name) "-o")
           (set! out-path (config-set-once out-path (&mut args) "-o"))]
-        [(or
-            (string.eq (& args.name) "--locked")
-            (string.eq (& args.name) "--update-lock"))
-          (if (string.eq (& lock) "default")
-            (set!
-              lock
-              (if (string.eq (& args.name) "--locked")
-                "locked"
-                "update"))
-            (cli.cli-args-fail!
-              (&mut args)
-              "package lock policy was provided more than once"))]
         [(build.build-link-option! (&mut link) (& args)) unit]
         [(cli.cli-flag? (& args.arg))
           (cli.cli-args-fail! (&mut args) "unknown option")]
@@ -1256,8 +1238,7 @@
         (if (or
           explicit-manifest
           deps-only
-          options.has-profile
-          (not (string.eq (& lock) "default")))
+          (cli.cli-package-mode-options? (& options)))
           (config-show-command-error
             (and structured lint)
             "config show: cannot combine a source file with package options")
@@ -1269,7 +1250,6 @@
             source
             true
             out-path
-            lock
             false
             structured
             verbose
@@ -1376,7 +1356,6 @@
                       path
                       explicit-manifest
                       ""
-                      lock
                       deps-only
                       structured
                       verbose

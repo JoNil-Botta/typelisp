@@ -3,6 +3,7 @@
 (import compiler_target_cfg_core as target_cfg)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import package_profile_core as pkg_profile)
+(import package_policy_core as pkg_policy)
 
 ;; build_cli_core_tests.tl - White-box tests for package builds: paths and
 ;; artifact status, assembly, preflight, the package graph and
@@ -537,8 +538,7 @@
           (& nodes)
           (build_string_i64_map.with-capacity 4)
           (& (build_string_i64_map.with-capacity 4))
-          (& options)
-          (Default))
+          (& options))
           [(Err _) false]
           [(Ok pass)
             (let
@@ -576,12 +576,17 @@
           (build.BuildPackageGraphState
             (build_string_i64_map.with-capacity 4)
             (build.build-package-graph-node-vec-with-capacity 4))]
+        [paths : cli_option.CompilerInvocationPaths
+          (cli_option.compiler-invocation-paths)]
+        [_locked : String
+          (pkg_policy.package-policy-option!
+            (&mut paths.package-policy)
+            "--locked")]
         (and
           (match (build.build-package-resolve-manifest-deps
-            (&mut (cli_option.compiler-invocation-paths))
+            (&mut paths)
             "unreadable/typelisp.pkg"
             (& resolve-manifest)
-            (Locked)
             (package_dep_core.PackageDepContext.TestContext)
             (target_cfg.CompilerTargetCfg.Linux))
             [(Err (PackageFailure diag))
@@ -1497,7 +1502,6 @@
               (build_string_i64_map.new)
               (& (build_string_i64_map.new))
               (& options)
-              (Default)
               (More worker (box (Empty)))
               0
               1

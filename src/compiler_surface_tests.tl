@@ -11,6 +11,7 @@
 (cfg compiler-surface-selftest (import stdlib.byte_reader))
 (cfg compiler-surface-selftest (import stdlib.string))
 (cfg compiler-surface-selftest (import compiler_intern as ci))
+(cfg compiler-surface-selftest (import compiler_builtin_ids as cbi))
 (cfg compiler-surface-selftest (import compiler_intern_state as cis))
 (cfg
   compiler-surface-selftest
@@ -1911,23 +1912,62 @@
   compiler-surface-selftest
   (define (surface-identity-runtime-private-wire-tests-ok?) : bool
     (let
+      [_reset0 : unit (ci.intern-reset!)]
+      [uninit-mod : i64 (ci.intern "stdlib.runtime")]
+      [uninit-src : i64 (ci.intern "__tl_string_eq")]
+      [uninit-state : ci.InternCompatState
+        (ci.intern-compat-state-capture-active)]
+      [uninit-session : cis.InternStructuralSessionHandle
+        (cis.intern-structural-session-handle-from-source-names
+          (ci.intern-source-name-session-handle-from-state uninit-state))]
+      [uninit-remap : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+      [_u0 : unit (set! (array-ref uninit-remap 0) uninit-mod)]
+      [_u1 : unit (set! (array-ref uninit-remap 1) uninit-src)]
+      [uninit-role2-id : i64
+        (+
+          (surface_identity.surface-identity-portable-macro-global-offset 2)
+          (+ (* (+ (* 2 2) 0) 2) 1))]
+      [uninit-rejected? : bool
+        (=
+          (surface_identity.surface-identity-resolve-portable-id
+            uninit-session
+            uninit-role2-id
+            (& uninit-remap))
+          -1)]
       [_reset : unit (ci.intern-reset!)]
+      [_builtins : unit (cbi.compiler-builtin-initialize-for-parse!)]
       [alpha : i64 (ci.intern "alpha")]
       [module-id : i64 (ci.intern "module")]
       [base-id : i64 (ci.intern "base")]
-      [source-count : i64 3]
-      [identity-count : i64 3]
+      [runtime-mod-id : i64 cbi.compiler-builtin-id-runtime-module]
+      [private-intrinsic-id : i64 cbi.compiler-builtin-id-tl-private-string-eq]
+      [source-count : i64 (ci.intern-pool-len)]
+      [identity-count : i64 source-count]
       [intern-state : ci.InternCompatState
         (ci.intern-compat-state-capture-active)]
       [session : cis.InternStructuralSessionHandle
         (cis.intern-structural-session-handle-from-source-names
           (ci.intern-source-name-session-handle-from-state intern-state))]
-      [runtime-private-id : i64
+      [valid-runtime-private-id : i64
+        (cis.intern-macro-global-identity-raw
+          (cis.intern-structural-session-macro-global-identity
+            session
+            cis.InternMacroGlobalRole.RuntimePrivateIntrinsic
+            runtime-mod-id
+            private-intrinsic-id))]
+      [bad-module-runtime-private-id : i64
         (cis.intern-macro-global-identity-raw
           (cis.intern-structural-session-macro-global-identity
             session
             cis.InternMacroGlobalRole.RuntimePrivateIntrinsic
             module-id
+            private-intrinsic-id))]
+      [bad-source-runtime-private-id : i64
+        (cis.intern-macro-global-identity-raw
+          (cis.intern-structural-session-macro-global-identity
+            session
+            cis.InternMacroGlobalRole.RuntimePrivateIntrinsic
+            runtime-mod-id
             alpha))]
       [fresh-local-id : i64
         (cis.intern-fresh-local-identity-raw
@@ -1939,10 +1979,22 @@
           base-id
           1536
           alpha)]
-      [portable-runtime-private : i64
+      [portable-valid-runtime-private : i64
         (surface_identity.surface-identity-portable-id
           session
-          runtime-private-id
+          valid-runtime-private-id
+          source-count
+          identity-count)]
+      [portable-bad-module-runtime-private : i64
+        (surface_identity.surface-identity-portable-id
+          session
+          bad-module-runtime-private-id
+          source-count
+          identity-count)]
+      [portable-bad-source-runtime-private : i64
+        (surface_identity.surface-identity-portable-id
+          session
+          bad-source-runtime-private-id
           source-count
           identity-count)]
       [portable-fresh-local : i64
@@ -1957,37 +2009,60 @@
           macro-local-id
           source-count
           identity-count)]
-      [expected-schema2-fresh-local-offset : i64
+      [expected-schema3-runtime-private : i64
         (+
           (surface_identity.surface-identity-portable-macro-global-offset
             identity-count)
-          (* 2 (* identity-count identity-count)))]
-      [expected-schema2-macro-local-offset : i64
+          (+
+            (* (+ (* 2 identity-count) runtime-mod-id) identity-count)
+            private-intrinsic-id))]
+      [expected-schema3-fresh-local-offset : i64
         (+
-          expected-schema2-fresh-local-offset
+          (surface_identity.surface-identity-portable-macro-global-offset
+            identity-count)
+          (* 3 (* identity-count identity-count)))]
+      [expected-schema3-macro-local-offset : i64
+        (+
+          expected-schema3-fresh-local-offset
           (*
             (surface_identity.surface-identity-fresh-local-ordinal-count)
             identity-count))]
-      [remap : (__tl_dyn-array i64) (__tl_make-array i64 3)]
-      (set! (array-ref remap 0) alpha)
-      (set! (array-ref remap 1) module-id)
-      (set! (array-ref remap 2) base-id)
+      [remap : (__tl_dyn-array i64) (__tl_make-array i64 identity-count)]
+      (for [index (iterator.range 0 identity-count)]
+        (set! (array-ref remap index) index))
       (and
-        (= alpha 0)
-        (= module-id 1)
-        (= base-id 2)
-        (= portable-runtime-private -2)
+        uninit-rejected?
+        (= surface_identity.surface-identity-schema-version 3)
+        (= portable-valid-runtime-private expected-schema3-runtime-private)
+        (=
+          (surface_identity.surface-identity-resolve-portable-id
+            session
+            portable-valid-runtime-private
+            (& remap))
+          valid-runtime-private-id)
+        (=
+          (surface_identity.surface-identity-resolve-portable-id
+            session
+            portable-bad-module-runtime-private
+            (& remap))
+          -1)
+        (=
+          (surface_identity.surface-identity-resolve-portable-id
+            session
+            portable-bad-source-runtime-private
+            (& remap))
+          -1)
         (=
           (surface_identity.surface-identity-portable-fresh-local-offset
             identity-count)
-          expected-schema2-fresh-local-offset)
+          expected-schema3-fresh-local-offset)
         (=
           portable-fresh-local
-          (+ expected-schema2-fresh-local-offset (+ (* 7 identity-count) alpha)))
+          (+ expected-schema3-fresh-local-offset (+ (* 7 identity-count) alpha)))
         (=
           portable-macro-local
           (+
-            expected-schema2-macro-local-offset
+            expected-schema3-macro-local-offset
             (+
               (*
                 (+
@@ -1998,10 +2073,10 @@
         (=
           (surface_identity.surface-identity-resolve-portable-id
             session
-            expected-schema2-fresh-local-offset
+            expected-schema3-fresh-local-offset
             (& remap))
           (cis.intern-fresh-local-identity-raw
-            (cis.intern-structural-session-fresh-local-identity session 0 alpha)))
+            (cis.intern-structural-session-fresh-local-identity session 0 0)))
         (=
           (surface_identity.surface-identity-resolve-portable-id
             session

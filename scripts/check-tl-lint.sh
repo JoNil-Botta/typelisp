@@ -252,6 +252,10 @@ if [ "$src_concat_count" -ge 64 ] &&
     SRC_CORE_TLI="$WORKDIR/src_core.tli"
     SRC_CORE_TEST_TLI="$WORKDIR/src_core_test.tli"
 fi
+# Host-target interfaces cannot be used for a cross-target lint, so the
+# baseline's second pass (TYPELISP_LINT_BASELINE_GENERATE=1) gets its own.
+SRC_OTHER_TLI=
+SRC_OTHER_TEST_TLI=
 
 emit_src_core_tli() {
     _tli_output=$1
@@ -410,6 +414,15 @@ if [ -n "$SRC_CORE_TLI" ]; then
     printf '%s|%s\n' "$LINT_TLI_NEED" "$LINT_EMIT_CAP_MIB" >> "$LINT_POOL_QUEUE"
     printf 'compiler-interface-test|%s|%s\n' "$LINT_EMIT_CAP_MIB" "$LINT_TLI_NEED" >> "$LINT_POOL_QUEUE"
 fi
+LINT_TEST_TLI_NEED=compiler-interface-test
+if [ -n "$SRC_CORE_TLI" ] && [ "$LINT_BASELINE_GENERATE" -eq 1 ]; then
+    SRC_OTHER_TLI="$WORKDIR/src_other.tli"
+    SRC_OTHER_TEST_TLI="$WORKDIR/src_other_test.tli"
+    printf 'compiler-interface-other|%s|-\n' "$LINT_EMIT_CAP_MIB" >> "$LINT_POOL_QUEUE"
+    printf 'compiler-interface-other-test|%s|compiler-interface-other\n' "$LINT_EMIT_CAP_MIB" >> "$LINT_POOL_QUEUE"
+    LINT_TLI_NEED="$LINT_TLI_NEED,compiler-interface-other"
+    LINT_TEST_TLI_NEED="$LINT_TEST_TLI_NEED,compiler-interface-other-test"
+fi
 
 lint_chunk_index=0
 src_concat_chunk_index=0
@@ -442,7 +455,7 @@ for lint_chunk in "$LINT_CHUNK_DIR"/lint.*.txt; do
         if [ -f "$lint_chunk.test-tli" ]; then
             chunk_cap=$LINT_LARGE_CAP_MIB
             chunk_queue=$LINT_POOL_TEST_QUEUE
-            chunk_need=compiler-interface-test
+            chunk_need=$LINT_TEST_TLI_NEED
         fi
         printf '%s|%s|%s\n' "$chunk_id" "$chunk_cap" "$chunk_need" >> "$chunk_queue"
     else
@@ -460,6 +473,14 @@ case "$(uname -s)" in
     *) LINT_OTHER_TARGET=windows ;;
 esac
 
+# lint_target_flags TARGET: the target and cfg flags of a windows or linux lint.
+lint_target_flags() {
+    case "$1" in
+        windows) echo --target windows-x86_64 --cfg windows --cfg target-windows --cfg os-windows ;;
+        linux) echo --target linux-x86_64 --cfg linux --cfg unix --cfg target-linux --cfg os-linux ;;
+    esac
+}
+
 # lint_chunk_pass TARGET BASELINE OUT ERR ARG...: lint one chunk for TARGET
 # (host, windows or linux) in the current baseline mode.
 lint_chunk_pass() {
@@ -468,20 +489,31 @@ lint_chunk_pass() {
     _pass_out=$3
     _pass_err=$4
     shift 4
+    # Host-target interfaces cannot be used for a cross-target lint; only the
+    # baseline's second pass has interfaces of its own target.
+    _pass_tli=
+    _pass_test_tli=
     case "$_pass_target" in
-        # Host-target interfaces cannot be used for a cross-target lint.
-        windows) set -- --target windows-x86_64 --cfg windows --cfg target-windows --cfg os-windows "$@" ;;
-        linux) set -- --target linux-x86_64 --cfg linux --cfg unix --cfg target-linux --cfg os-linux "$@" ;;
-        *)
-            if [ -n "$SRC_CORE_TLI" ] &&
-                { [ "$_src_rules" -eq 1 ] || [ -f "$_lint_chunk.compiler" ]; }; then
-                if [ -f "$_lint_chunk.test-tli" ]; then
-                    set -- --extra-tli "$SRC_CORE_TEST_TLI" "$@"
-                fi
-                set -- --extra-tli "$SRC_CORE_TLI" "$@"
+        windows | linux)
+            if [ ! -f "$_lint_chunk.windows" ]; then
+                _pass_tli=$SRC_OTHER_TLI
+                _pass_test_tli=$SRC_OTHER_TEST_TLI
             fi
+            # shellcheck disable=SC2046
+            set -- $(lint_target_flags "$_pass_target") "$@"
+            ;;
+        *)
+            _pass_tli=$SRC_CORE_TLI
+            _pass_test_tli=$SRC_CORE_TEST_TLI
             ;;
     esac
+    if [ -n "$_pass_tli" ] &&
+        { [ "$_src_rules" -eq 1 ] || [ -f "$_lint_chunk.compiler" ]; }; then
+        if [ -f "$_lint_chunk.test-tli" ]; then
+            set -- --extra-tli "$_pass_test_tli" "$@"
+        fi
+        set -- --extra-tli "$_pass_tli" "$@"
+    fi
     if [ "$LINT_BASELINE_GENERATE" -eq 1 ]; then
         set -- --generate-baseline "$_pass_baseline" --baseline-root . --baseline-package typelisp "$@"
     elif lint_baseline_select "$_lint_chunk" "$_pass_baseline"; then
@@ -513,6 +545,16 @@ bounded_pool_run_job() {
     fi
     if [ "$_chunk_id" = compiler-interface-test ]; then
         emit_src_core_tli "$SRC_CORE_TEST_TLI" --cfg test
+        return "$?"
+    fi
+    if [ "$_chunk_id" = compiler-interface-other ]; then
+        # shellcheck disable=SC2046
+        emit_src_core_tli "$SRC_OTHER_TLI" $(lint_target_flags "$LINT_OTHER_TARGET")
+        return "$?"
+    fi
+    if [ "$_chunk_id" = compiler-interface-other-test ]; then
+        # shellcheck disable=SC2046
+        emit_src_core_tli "$SRC_OTHER_TEST_TLI" $(lint_target_flags "$LINT_OTHER_TARGET") --cfg test
         return "$?"
     fi
     _lint_chunk="$LINT_CHUNK_DIR/$_chunk_id.txt"

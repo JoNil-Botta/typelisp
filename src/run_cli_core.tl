@@ -38,6 +38,7 @@
   (Package build_cli_core.BuildConfig process.ProcessStringList))
 
 (defenum ResultRunCliConfig
+  (:must-use)
   (Ok RunCliConfig)
   (Err String))
 

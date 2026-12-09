@@ -346,6 +346,7 @@
 ;: write status. Once a formatter observes an error, later writes are skipped
 ;: and the first status is retained.
 (defenum FormatResult
+  (:must-use)
   (FormatOk)
   (FormatErr i64))
 
@@ -2776,7 +2777,9 @@
               (set! index (+ index 1))
               (break))))
         unit)
-      (debug-list-finish builder)
+      (let
+        [_finished (debug-list-finish builder)]
+        unit)
       unit)
     unit))
 

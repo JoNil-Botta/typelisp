@@ -8,10 +8,14 @@
 (import native_link_manifest_core as core)
 (import external_link_plan as plan)
 (import external_link_plan_c as cplan)
+(import external_link_plan_exec as exec)
 (import stdlib.clone)
 (import stdlib.iterator)
+(import stdlib.process)
 (import stdlib.string)
 (import stdlib.str_cat)
+(import stdlib.vector)
+(import (vector.vector String) as svec)
 
 (define (identity [seed : i64]) : n.ContentIdentity
   (let
@@ -537,10 +541,112 @@
     (no-env)
     "/private/work/libdep.a"))
 
+(define (content-text [content : (& content n.ExpectedContent)]) : String
+  (match content
+    [(n.UnspecifiedContent) "unspecified"]
+    [(n.ExactContent identity)
+      (let
+        [hex : String "0123456789abcdef"]
+        [out : String "sha256:"]
+        (for [i (iterator.range 0 32)]
+          (let
+            [b : i64 (cast (array-ref identity.sha256 i) : i64)]
+            (set!
+              out
+              (str_cat.str-cat
+                out
+                (string.substring (& hex) (/ b 16) 1)
+                (string.substring (& hex) (% b 16) 1)))))
+        out)]))
+
+(define (shape-text [shape : (& shape plan.ExternalFileShape)]) : String
+  (match shape
+    [(plan.ElfFile) "elf"]
+    [(plan.ArchiveFile) "archive"]
+    [(plan.AnyFile) "file"]))
+
+;: Deterministic text for goldens; never executed.
+(define (step-text [step : (& t plan.ExternalStep)]) : String
+  (let
+    [out : String
+      (str_cat.str-cat
+        "tool "
+        (plan.flavor-name (& step.tool.flavor))
+        " "
+        (string.copy (& step.tool.host-path))
+        " "
+        (content-text (& step.tool.content))
+        "\n")]
+    (for [i (iterator.range 0 (array-length (& step.helpers)))]
+      (let
+        [helper : (& t plan.ExternalToolBinding) (& (array-ref step.helpers i))]
+        (set!
+          out
+          (str_cat.str-cat
+            out
+            "helper "
+            (plan.flavor-name (& helper.flavor))
+            " "
+            (string.copy (& helper.host-path))
+            " "
+            (content-text (& helper.content))
+            "\n"))))
+    (for [i (iterator.range 0 (array-length (& step.env)))]
+      (set!
+        out
+        (str_cat.str-cat
+          out
+          "env "
+          (string.copy (& (array-ref step.env i).name))
+          "="
+          (string.copy (& (array-ref step.env i).value))
+          "\n")))
+    (for [i (iterator.range 0 (svec.len (& step.argv)))]
+      (set! out (str_cat.str-cat out "arg " (svec.get (& step.argv) i "") "\n")))
+    (for [i (iterator.range 0 step.input-count)]
+      (let
+        [check : (& t plan.ExternalFileCheck) (& (array-ref step.inputs i))]
+        (set!
+          out
+          (str_cat.str-cat
+            out
+            "check "
+            (shape-text (& check.shape))
+            " "
+            (string.copy (& check.root-host))
+            " "
+            (string.copy (& check.relative))
+            " "
+            (content-text (& check.content))
+            "\n"))))
+    (str_cat.str-cat out "output " (string.copy (& step.output)) "\n")))
+
+(define (result-text [result : (& result plan.ExternalPlanResult)]) : String
+  (match result
+    [(plan.ExternalPlanned step) (step-text step)]
+    [(plan.ExternalRejected why) (plan.rejection-text why)]))
+
+;; Plans run only from the conformance suite; the build spawns through
+;; `exec.freestanding-command`.
+(defenum ExternalRun
+  (ExternalRan process.ProcessOutput)
+  (ExternalNotRun String)
+  (ExternalSpawnFailed String))
+
+;: Verify, then spawn. A stale binding returns `ExternalNotRun` with zero spawns.
+(define (run [step : (& s plan.ExternalStep)]) : ExternalRun
+  (match (exec.verify step)
+    [(exec.ExternalStale why) (return (ExternalNotRun why))]
+    [_ unit])
+  (match (process.output (exec.command step))
+    [(OkProcessOutput output) (ExternalRan output)]
+    [(ErrProcessOutput error)
+      (ExternalSpawnFailed (process.error-message error))]))
+
 (define (assemble-text [flavor : plan.ExternalToolFlavor] [path : (& p str)]) : String
   (let
     [result : plan.ExternalPlanResult
-      (plan.render-assemble
+      (cplan.render-assemble
         (& (sealed-tool flavor path 3))
         (& (work-binding "/private/work"))
         (&
@@ -551,28 +657,29 @@
             (n.UnspecifiedContent)))
         (& (no-env))
         "/private/work/start.o")]
-    (plan.result-text (& result))))
+    (result-text (& result))))
 
 ;: Every golden plan, in order, separated by `---` lines.
 (define (golden-plans) : String
   (let
     [texts : (Array String 13)
       (array
-        (plan.result-text
+        (result-text
           (&
             (plan.render (& (freestanding-request (plan.GnuLd) "/usr/bin/ld")))))
-        (plan.result-text
+        (result-text
           (&
             (plan.render
               (& (freestanding-request (plan.LldElf) "/usr/bin/ld.lld")))))
-        (plan.result-text
-          (& (plan.render (& (archive-request (plan.GnuAr) "/usr/bin/ar")))))
-        (plan.result-text
+        (result-text
+          (& (cplan.render (& (archive-request (plan.GnuAr) "/usr/bin/ar")))))
+        (result-text
           (&
-            (plan.render (& (archive-request (plan.LlvmAr) "/usr/bin/llvm-ar")))))
+            (cplan.render
+              (& (archive-request (plan.LlvmAr) "/usr/bin/llvm-ar")))))
         (assemble-text (plan.GnuAs) "/usr/bin/as")
         (assemble-text (plan.LlvmMc) "/usr/bin/llvm-mc")
-        (plan.result-text
+        (result-text
           (&
             (cplan.render
               (&
@@ -582,7 +689,7 @@
                   (sealed-tool (plan.GnuLd) "/usr/bin/ld" 1)
                   (no-tools)
                   true)))))
-        (plan.result-text
+        (result-text
           (&
             (cplan.render
               (&
@@ -592,7 +699,7 @@
                   (sealed-tool (plan.GccDriver) "/usr/bin/gcc" 4)
                   (one-tool (sealed-tool (plan.GnuLd) "/usr/bin/ld" 1))
                   true)))))
-        (plan.result-text
+        (result-text
           (&
             (cplan.render
               (&
@@ -602,7 +709,7 @@
                   (sealed-tool (plan.LldElf) "/usr/bin/ld.lld" 6)
                   (no-tools)
                   false)))))
-        (plan.result-text
+        (result-text
           (&
             (cplan.render
               (&
@@ -612,7 +719,7 @@
                   (sealed-tool (plan.ClangDriver) "/usr/bin/clang" 7)
                   (one-tool (sealed-tool (plan.LldElf) "/usr/bin/ld.lld" 6))
                   true)))))
-        (plan.result-text
+        (result-text
           (&
             (cplan.render
               (&
@@ -622,7 +729,7 @@
                   (sealed-tool (plan.GnuLd) "/usr/bin/ld" 1)
                   (no-tools)
                   false)))))
-        (plan.result-text
+        (result-text
           (&
             (cplan.render
               (&
@@ -632,7 +739,7 @@
                   (sealed-tool (plan.GnuLd) "/usr/bin/ld" 1)
                   (no-tools)
                   true)))))
-        (plan.result-text
+        (result-text
           (&
             (cplan.render
               (&

@@ -1388,8 +1388,9 @@
 ;; `-z start-stop-gc` stops the `__start_`/`__stop_` references of the abort
 ;; lookup from keeping every `tl_abort_sites` section: each row then stays only
 ;; with the function it is linked to. The freestanding link is a validated
-;; external_link_plan (#7422) with exact environment; `verify?` rechecks its
-;; tool and inputs immediately before the spawn.
+;; external_link_plan (#7422) with exact environment. With `verify?` its tool
+;; is sealed and its inputs rechecked immediately before the spawn; without,
+;; the command is rendered for a transcript only and nothing is read.
 (define (source-tool-linux-link-command
   [tools : (& native_tools.SourceToolBindings)]
   [obj-path : String]
@@ -1412,13 +1413,19 @@
                   obj-path
                   (process.args-cons "-o" (process.args-single bin-path)))
                 (source-tool-link-inputs-linux-args link-inputs)))))))
-    (match (external_exec.freestanding-command
-      (& (process.command-executable (& tools.linker)))
-      (& (process.command-env (& tools.linker)))
-      (& obj-path)
-      (& (source-tool-link-inputs-archives link-inputs))
-      (& bin-path)
-      verify?)
+    (match (if verify?
+      (external_exec.freestanding-command
+        (& (process.command-executable (& tools.linker)))
+        (& (process.command-env (& tools.linker)))
+        (& obj-path)
+        (& (source-tool-link-inputs-archives link-inputs))
+        (& bin-path))
+      (external_exec.freestanding-transcript-command
+        (& (process.command-executable (& tools.linker)))
+        (& (process.command-env (& tools.linker)))
+        (& obj-path)
+        (& (source-tool-link-inputs-archives link-inputs))
+        (& bin-path)))
       [(external_exec.ExternalHostReady command) (Ok command)]
       [(external_exec.ExternalHostRejected why)
         (Err (str_cat.str-cat "Error: external link plan rejected: " why))])))

@@ -112,17 +112,17 @@
 
 ;: Run a plan step and require status 0.
 (define (run-ok [step : (& s plan.ExternalStep)] [what : (& w str)]) : unit
-  (match (exec.run step)
-    [(exec.ExternalRan output)
+  (match (support.run step)
+    [(support.ExternalRan output)
       (check!
         (process.success? (& output))
         (str_cat.str-cat
           (string.copy what)
           " failed: "
           (process.output-stderr (& output))))]
-    [(exec.ExternalNotRun why)
+    [(support.ExternalNotRun why)
       (check! false (str_cat.str-cat (string.copy what) ": " why))]
-    [(exec.ExternalSpawnFailed why)
+    [(support.ExternalSpawnFailed why)
       (check! false (str_cat.str-cat (string.copy what) ": " why))]))
 
 (define (run-program [path : (& p str)]) : i64
@@ -163,7 +163,7 @@
         (run-ok
           (&
             (step-or-fail
-              (plan.render-assemble
+              (cplan.render-assemble
                 assembler
                 (& (support.work-binding dir))
                 (&
@@ -212,7 +212,7 @@
     (run-ok
       (&
         (step-or-fail
-          (plan.render
+          (cplan.render
             (&
               (support.request
                 (archive-members first second)
@@ -393,18 +393,26 @@
         (& (process.env-empty))
         (& (str_cat.str-cat (string.copy dir) "/main.o"))
         (& archives)
-        (& (str_cat.str-cat (string.copy dir) "/build-app"))
-        true)
+        (& (str_cat.str-cat (string.copy dir) "/build-app")))
         [(exec.ExternalHostReady command)
           (match (process.output command)
             [(OkProcessOutput output)
               (check! (process.success? (& output)) "build route link")]
             [_ (check! false "build route link must spawn")])]
+        [(exec.ExternalHostRejected why) (check! false why)])
+      ;; The transcript rendering reads nothing: a missing linker still renders.
+      (match (exec.freestanding-transcript-command
+        "/nonexistent/ld"
+        (& (process.env-empty))
+        (& (str_cat.str-cat (string.copy dir) "/main.o"))
+        (& archives)
+        (& (str_cat.str-cat (string.copy dir) "/build-app")))
+        [(exec.ExternalHostReady _) unit]
         [(exec.ExternalHostRejected why) (check! false why)]))
     (expect-42 dir "build-app" "build route freestanding executable")
     ;; Removing the group must break the link: order is never re-sorted.
-    (match (exec.run (& (freestanding-link dir (& tools.ld) false)))
-      [(exec.ExternalRan output)
+    (match (support.run (& (freestanding-link dir (& tools.ld) false)))
+      [(support.ExternalRan output)
         (check!
           (not (process.success? (& output)))
           "mutually referencing archives need the rendered group")]
@@ -648,8 +656,8 @@
       ;; In-place mutation after hashing.
       (append-byte! (& main))
       (check!
-        (match (exec.run (& step))
-          [(exec.ExternalNotRun _) true]
+        (match (support.run (& step))
+          [(support.ExternalNotRun _) true]
           [_ false])
         "a mutated input is stale before spawn")
       ;; Name replacement: another file renamed over the hashed name.
@@ -658,13 +666,13 @@
         (write-text! (& other) "!<arch>\nnot an object")
         (fs.try-rename (& other) (& main)))
       (check!
-        (match (exec.run (& renamed))
-          [(exec.ExternalNotRun _) true]
+        (match (support.run (& renamed))
+          [(support.ExternalNotRun _) true]
           [_ false])
         "a replaced input name is rejected beneath its root")
       (check!
-        (match (exec.run (& wrong-tool))
-          [(exec.ExternalNotRun _) true]
+        (match (support.run (& wrong-tool))
+          [(support.ExternalNotRun _) true]
           [_ false])
         "a tool whose bytes differ from its sealed identity never runs")
       (check! (not (io.file-exists? (string.copy (& output)))) "nothing ran"))))
@@ -689,8 +697,8 @@
           (__tl_make-array plan.ExternalFileCheck 0)
           0
           (str_cat.str-cat (string.copy dir) "/unused"))]
-      (match (exec.run (& step))
-        [(exec.ExternalRan output)
+      (match (support.run (& step))
+        [(support.ExternalRan output)
           (check!
             (string.eq (& (process.output-stdout (& output))) "TZ=UTC\n")
             (str_cat.str-cat

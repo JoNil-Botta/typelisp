@@ -242,5 +242,5 @@
       (array-ref archive.input.manifest.events 0).payload
       (n.BeginGroup (cast 1 : u64)))
     (test.assert-true
-      (not (string.eq (& (reason-of (& (plan.render (& archive))))) "planned"))
+      (not (string.eq (& (reason-of (& (cplan.render (& archive))))) "planned"))
       "link requirements are never archive members")))

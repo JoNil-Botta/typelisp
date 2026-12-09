@@ -1,5 +1,5 @@
-;# x86-64 glibc and musl C-runtime plans (#7548) over the common GNU/Linux
-;# adapter in `external_link_plan`. C linking is selected only by the
+;# x86-64 glibc and musl C-runtime plans (#7548), static archives and
+;# assembly over the common GNU/Linux adapter in `external_link_plan`. C linking is selected only by the
 ;# explicit runtime family of the one sealed profile a request carries, never
 ;# by library, search or raw-argument events. Startup, end, default and runtime
 ;# inputs come from the manifest's validated profile events in their insertion
@@ -7,6 +7,7 @@
 ;# contributes no startup files, libraries or search roots of its own.
 (import native_link_manifest_types as n)
 (import external_link_plan as plan)
+(import stdlib.clone)
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.str_cat)
@@ -87,7 +88,111 @@
           (str_cat.str-cat "--ld-path=" (string.copy path)))])
     true))
 
-;: Render one C-runtime link or archive. The request's single profile must
+(define (planned [step : plan.ExternalStep] [checked : plan.ExternalCheck]) : plan.ExternalPlanResult
+  (match checked
+    [(plan.ExternalReject why) (plan.ExternalRejected why)]
+    [(plan.ExternalFine) (plan.ExternalPlanned step)]))
+
+;: Archive object members; the request has been checked for an archiver.
+(define (render-archive [request : (& q plan.ExternalLinkRequest)]) : plan.ExternalPlanResult
+  (let
+    [manifest : (& q n.NativeLinkManifest) (& request.input.manifest)]
+    [step : plan.ExternalStep
+      (plan.new-step
+        (plan.ArchiverTool)
+        (& request.tool)
+        (& request.helpers)
+        (& request.env)
+        (array-length (& manifest.events))
+        (& request.output))]
+    ;; GNU ar and llvm-ar: replace, create, index, deterministic headers.
+    (plan.arg! (&mut step) "rcsD")
+    (plan.arg! (&mut step) (& request.output))
+    (for [i (iterator.range 0 (array-length (& manifest.events)))]
+      (let
+        [event : (& q n.NativeLinkEvent) (& (array-ref manifest.events i))]
+        [ordinal : i64 (cast event.ordinal : i64)]
+        [checked : plan.ExternalCheck
+          (match (& event.payload)
+            [(n.FileInput path)
+              (match path.kind
+                [(n.ObjectFile)
+                  (plan.file! (&mut step) (& request.roots) path ordinal)]
+                [_
+                  (plan.reject
+                    (plan.UnsupportedEvent)
+                    ordinal
+                    "archive members must be objects")])]
+            ;; Members keep their bytes; link-time controls apply when a
+            ;; consumer links them, so only member-changing controls reject.
+            [(n.Control control)
+              (match control
+                [(n.EntryControl (n.NoEntry)) (plan.ExternalFine)]
+                [(n.StartupControl (n.NoStartup)) (plan.ExternalFine)]
+                [(or (n.UnresolvedControl _)
+                     (n.ExportsControl (n.ExplicitExports))
+                     (n.SectionGcControl (n.KeepAllSections)) (n.DebugControl _)
+                     (n.InterpreterControl (n.NoInterpreter))
+                     (n.HardeningControl _))
+                  (plan.ExternalFine)]
+                [_
+                  (plan.reject
+                    (plan.UnsupportedEvent)
+                    ordinal
+                    "control cannot apply to an archive")])]
+            [_
+              (plan.reject
+                (plan.UnsupportedEvent)
+                ordinal
+                "archive jobs take only object members; link requirements belong to consumers")])]
+        (match checked
+          [(plan.ExternalReject why) (return (plan.ExternalRejected why))]
+          [_ unit])))
+    (plan.ExternalPlanned step)))
+
+;: Assemble one compiler-generated source beneath a bound root.
+(define (render-assemble
+  [tool : (& tool plan.ExternalToolBinding)]
+  [roots : (& roots (__tl_dyn-array n.NativeRootBinding))]
+  [source : (& source n.NativePathRef)]
+  [env : (& env (__tl_dyn-array plan.ExternalEnvRow))]
+  [output : (& output str)]) : plan.ExternalPlanResult
+  (let
+    [helpers : (__tl_dyn-array plan.ExternalToolBinding)
+      (__tl_make-array plan.ExternalToolBinding 0)]
+    [checks : (Array plan.ExternalCheck 3)
+      (array
+        (plan.check-tool tool (plan.AssemblerTool))
+        (plan.check-env env)
+        (plan.check-roots roots))]
+    (for [i (iterator.range 0 3)]
+      (match (& (array-ref checks i))
+        [(plan.ExternalReject why)
+          (return (plan.ExternalRejected (clone.deep (deref why))))]
+        [_ unit]))
+    (when
+      (not (plan.safe-path? output))
+      (return
+        (plan.ExternalRejected
+          (plan.ExternalRejection
+            (plan.InvalidOutputPath)
+            -1
+            "output path is unsafe"))))
+    (let
+      [step : plan.ExternalStep
+        (plan.new-step (plan.AssemblerTool) tool (& helpers) env 1 output)]
+      (match tool.flavor
+        [(plan.GnuAs) (plan.arg! (&mut step) "--64")]
+        [_
+          (plan.arg! (&mut step) "-triple=x86_64-unknown-linux-gnu")
+          (plan.arg! (&mut step) "-filetype=obj")])
+      (plan.arg! (&mut step) "-o")
+      (plan.arg! (&mut step) output)
+      (let
+        [checked : plan.ExternalCheck (plan.file! (&mut step) roots source -1)]
+        (planned step checked)))))
+
+;: Render one C-runtime link or archive, or a freestanding GNU/Linux archive. The request's single profile must
 ;: name exactly the manifest's output mode: startup objects differ per mode
 ;: (crt1/Scrt1/rcrt1, crtbeginT/crtbeginS), so profiles are never merged.
 (define (render [request : (& q plan.ExternalLinkRequest)]) : plan.ExternalPlanResult
@@ -105,6 +210,16 @@
         (plan.LinkerTool)))
       [(plan.ExternalReject why) (return (plan.ExternalRejected why))]
       [_ unit])
+    (when
+      (and
+        archive
+        (match profile.runtime
+          [(n.CompilerFreestanding) true]
+          [_ false])
+        (match profile.target
+          [(n.LinuxX86_64) true]
+          [_ false]))
+      (return (render-archive request)))
     (match profile.runtime
       [(or (n.GlibcRuntime) (n.MuslRuntime)) unit]
       [_
@@ -120,7 +235,7 @@
         (rejected
           (plan.UnsupportedProfile)
           "a C-runtime profile must describe exactly the requested output mode")))
-    (when archive (return (plan.render-archive request)))
+    (when archive (return (render-archive request)))
     (let
       [prefix : svec.Vec (svec.new)]
       [driver : bool (plan.driver? (& request.tool.flavor))]

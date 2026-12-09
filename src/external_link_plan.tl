@@ -2,8 +2,9 @@
 ;# admitted manifest and profile, explicit root and tool bindings, exact
 ;# environment rows and a caller-private output path. This module is pure: it
 ;# never reads files, the environment, PATH or the working directory, and it
-;# never spawns. `external_link_plan_exec` checks identities and runs a plan;
-;# `external_link_plan_c` adds the glibc/musl C-runtime modes (#7548).
+;# never spawns. `external_link_plan_exec` checks identities and commands a
+;# plan; `external_link_plan_c` adds the glibc/musl C-runtime modes (#7548),
+;# static archives and assembly.
 ;#
 ;# Each manifest event renders at its own position. Scopes keep their manifest
 ;# order and are never rebuilt by sorting. A field the selected tool cannot
@@ -873,11 +874,6 @@
     [_ unit])
   (check-roots (& request.roots)))
 
-(define (planned [step : ExternalStep] [checked : ExternalCheck]) : ExternalPlanResult
-  (match checked
-    [(ExternalReject why) (ExternalRejected why)]
-    [(ExternalFine) (ExternalPlanned step)]))
-
 ;: Shared link body. `prefix` holds the mode flags the caller selected.
 (define (render-link-with
   [request : (& request ExternalLinkRequest)]
@@ -903,65 +899,9 @@
       (arg! (&mut step) (& request.output))
       (ExternalPlanned step))))
 
-(define (render-archive [request : (& q ExternalLinkRequest)]) : ExternalPlanResult
-  (let
-    [manifest : (& q n.NativeLinkManifest) (& request.input.manifest)]
-    [step : ExternalStep
-      (new-step
-        (ArchiverTool)
-        (& request.tool)
-        (& request.helpers)
-        (& request.env)
-        (array-length (& manifest.events))
-        (& request.output))]
-    ;; GNU ar and llvm-ar: replace, create, index, deterministic headers.
-    (arg! (&mut step) "rcsD")
-    (arg! (&mut step) (& request.output))
-    (for [i (iterator.range 0 (array-length (& manifest.events)))]
-      (let
-        [event : (& q n.NativeLinkEvent) (& (array-ref manifest.events i))]
-        [ordinal : i64 (cast event.ordinal : i64)]
-        [checked : ExternalCheck
-          (match (& event.payload)
-            [(n.FileInput path)
-              (match path.kind
-                [(n.ObjectFile)
-                  (file! (&mut step) (& request.roots) path ordinal)]
-                [_
-                  (reject
-                    (UnsupportedEvent)
-                    ordinal
-                    "archive members must be objects")])]
-            ;; Members keep their bytes; link-time controls apply when a
-            ;; consumer links them, so only member-changing controls reject.
-            [(n.Control control)
-              (match control
-                [(n.EntryControl (n.NoEntry)) (ExternalFine)]
-                [(n.StartupControl (n.NoStartup)) (ExternalFine)]
-                [(or (n.UnresolvedControl _)
-                     (n.ExportsControl (n.ExplicitExports))
-                     (n.SectionGcControl (n.KeepAllSections)) (n.DebugControl _)
-                     (n.InterpreterControl (n.NoInterpreter))
-                     (n.HardeningControl _))
-                  (ExternalFine)]
-                [_
-                  (reject
-                    (UnsupportedEvent)
-                    ordinal
-                    "control cannot apply to an archive")])]
-            [_
-              (reject
-                (UnsupportedEvent)
-                ordinal
-                "archive jobs take only object members; link requirements belong to consumers")])]
-        (match checked
-          [(ExternalReject why) (return (ExternalRejected why))]
-          [_ unit])))
-    (ExternalPlanned step)))
-
-;: Freestanding executable or static archive from the compiler-owned profile.
-;: Every C-runtime profile is `UnsupportedProfile` here; external_link_plan_c
-;: owns those rows.
+;: Freestanding executable from the compiler-owned profile. Every C-runtime
+;: profile is `UnsupportedProfile` here, and every static archive
+;: `UnsupportedOutput`; external_link_plan_c owns those rows.
 ;: First event that only a C-runtime profile can satisfy: a native library,
 ;: search root, default library, profile file, shared input or raw argument.
 (define (c-requirement [manifest : (& m n.NativeLinkManifest)]) : i64
@@ -990,17 +930,17 @@
             (UnsupportedProfile)
             requirement
             "native C requirements need an explicit C-runtime profile (external_link_plan_c)"))))
+    (match request.input.manifest.output
+      [(n.StaticArchive)
+        (return
+          (ExternalRejected
+            (ExternalRejection
+              (UnsupportedOutput)
+              -1
+              "static archives render through external_link_plan_c")))]
+      [_ unit])
     (let
-      [archive : bool
-        (match request.input.manifest.output
-          [(n.StaticArchive) true]
-          [_ false])]
-      [checked : ExternalCheck
-        (check-request
-          request
-          (if archive
-            (ArchiverTool)
-            (LinkerTool)))]
+      [checked : ExternalCheck (check-request request (LinkerTool))]
       (match checked
         [(ExternalReject why) (return (ExternalRejected why))]
         [_ unit])
@@ -1022,7 +962,6 @@
                 (UnsupportedProfile)
                 -1
                 "not a GNU/Linux target")))])
-      (when archive (return (render-archive request)))
       (match request.input.manifest.output
         [(n.FreestandingStaticExecutable) unit]
         [_
@@ -1031,7 +970,7 @@
               (ExternalRejection
                 (UnsupportedOutput)
                 -1
-                "freestanding plans link static executables or archives")))])
+                "freestanding plans link static executables")))])
       (when
         (driver? (& request.tool.flavor))
         (return
@@ -1046,125 +985,6 @@
         (svec.push-ref! (&mut prefix) "-nostdlib")
         (render-link-with request (FreestandingLink) (& prefix))))))
 
-;: Assemble one compiler-generated source beneath a bound root.
-(define (render-assemble
-  [tool : (& tool ExternalToolBinding)]
-  [roots : (& roots (__tl_dyn-array n.NativeRootBinding))]
-  [source : (& source n.NativePathRef)]
-  [env : (& env (__tl_dyn-array ExternalEnvRow))]
-  [output : (& output str)]) : ExternalPlanResult
-  (let
-    [helpers : (__tl_dyn-array ExternalToolBinding)
-      (__tl_make-array ExternalToolBinding 0)]
-    [checks : (Array ExternalCheck 3)
-      (array
-        (check-tool tool (AssemblerTool))
-        (check-env env)
-        (check-roots roots))]
-    (for [i (iterator.range 0 3)]
-      (match (& (array-ref checks i))
-        [(ExternalReject why)
-          (return (ExternalRejected (clone.deep (deref why))))]
-        [_ unit]))
-    (when
-      (not (safe-path? output))
-      (return
-        (ExternalRejected
-          (ExternalRejection (InvalidOutputPath) -1 "output path is unsafe"))))
-    (let
-      [step : ExternalStep
-        (new-step (AssemblerTool) tool (& helpers) env 1 output)]
-      (match tool.flavor
-        [(GnuAs) (arg! (&mut step) "--64")]
-        [_
-          (arg! (&mut step) "-triple=x86_64-unknown-linux-gnu")
-          (arg! (&mut step) "-filetype=obj")])
-      (arg! (&mut step) "-o")
-      (arg! (&mut step) output)
-      (let
-        [checked : ExternalCheck (file! (&mut step) roots source -1)]
-        (planned step checked)))))
-
-(define (content-text [content : (& content n.ExpectedContent)]) : String
-  (match content
-    [(n.UnspecifiedContent) "unspecified"]
-    [(n.ExactContent identity)
-      (let
-        [hex : String "0123456789abcdef"]
-        [out : String "sha256:"]
-        (for [i (iterator.range 0 32)]
-          (let
-            [b : i64 (cast (array-ref identity.sha256 i) : i64)]
-            (set!
-              out
-              (str_cat.str-cat
-                out
-                (string.substring (& hex) (/ b 16) 1)
-                (string.substring (& hex) (% b 16) 1)))))
-        out)]))
-
-(define (shape-text [shape : (& shape ExternalFileShape)]) : String
-  (match shape
-    [(ElfFile) "elf"]
-    [(ArchiveFile) "archive"]
-    [(AnyFile) "file"]))
-
-;: Deterministic text for goldens and diagnostics; never executed.
-(define (step-text [step : (& t ExternalStep)]) : String
-  (let
-    [out : String
-      (str_cat.str-cat
-        "tool "
-        (flavor-name (& step.tool.flavor))
-        " "
-        (string.copy (& step.tool.host-path))
-        " "
-        (content-text (& step.tool.content))
-        "\n")]
-    (for [i (iterator.range 0 (array-length (& step.helpers)))]
-      (let
-        [helper : (& t ExternalToolBinding) (& (array-ref step.helpers i))]
-        (set!
-          out
-          (str_cat.str-cat
-            out
-            "helper "
-            (flavor-name (& helper.flavor))
-            " "
-            (string.copy (& helper.host-path))
-            " "
-            (content-text (& helper.content))
-            "\n"))))
-    (for [i (iterator.range 0 (array-length (& step.env)))]
-      (set!
-        out
-        (str_cat.str-cat
-          out
-          "env "
-          (string.copy (& (array-ref step.env i).name))
-          "="
-          (string.copy (& (array-ref step.env i).value))
-          "\n")))
-    (for [i (iterator.range 0 (svec.len (& step.argv)))]
-      (set! out (str_cat.str-cat out "arg " (svec.get (& step.argv) i "") "\n")))
-    (for [i (iterator.range 0 step.input-count)]
-      (let
-        [check : (& t ExternalFileCheck) (& (array-ref step.inputs i))]
-        (set!
-          out
-          (str_cat.str-cat
-            out
-            "check "
-            (shape-text (& check.shape))
-            " "
-            (string.copy (& check.root-host))
-            " "
-            (string.copy (& check.relative))
-            " "
-            (content-text (& check.content))
-            "\n"))))
-    (str_cat.str-cat out "output " (string.copy (& step.output)) "\n")))
-
 (define (rejection-text [why : (& why ExternalRejection)]) : String
   (str_cat.str-cat
     "rejected "
@@ -1173,8 +993,3 @@
     (string.int->string why.ordinal)
     ": "
     (string.copy (& why.detail))))
-
-(define (result-text [result : (& result ExternalPlanResult)]) : String
-  (match result
-    [(ExternalPlanned step) (step-text step)]
-    [(ExternalRejected why) (rejection-text why)]))

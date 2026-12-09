@@ -1,9 +1,10 @@
-;# Execute external tool plans on GNU/Linux. Immediately before the spawn, every
-;# bound tool is rehashed against its sealed identity and every input is
-;# reopened beneath its bound root (openat2, no symlinks or `..`), checked for
-;# its ELF/archive shape and, when the plan names one, its exact digest. Any
-;# mismatch returns `NotRun` and nothing is spawned. The child gets exactly the
-;# plan's environment rows.
+;# Check and command external tool plans on GNU/Linux. Immediately before the
+;# spawn, every bound tool is rehashed against its sealed identity (unless it
+;# was sealed in the same call) and every input is reopened beneath its bound
+;# root (openat2, no symlinks or `..`) and checked for its ELF/archive head;
+;# an input is read and hashed in full only when the plan names its exact
+;# digest. Any mismatch is stale and nothing is spawned. The child gets
+;# exactly the plan's environment rows.
 ;#
 ;# The tool then reopens these paths itself, so this is a check-then-use
 ;# boundary, not through-use sealing; #7508 owns binding the admitted bytes
@@ -31,11 +32,6 @@
 (defenum ExternalAdmit
   (ExternalAdmitted plan.ExternalToolBinding)
   (ExternalAdmitFailed String))
-
-(defenum ExternalRun
-  (ExternalRan process.ProcessOutput)
-  (ExternalNotRun String)
-  (ExternalSpawnFailed String))
 
 (defstruct FileDigest
   (error String)
@@ -82,7 +78,9 @@
 
 (cfg
   (not windows)
-  (define (digest-read-file [file : (&mut f lx.FsLinuxRootedReadFile)]) : FileDigest
+  (define (digest-read-file
+    [file : (&mut f lx.FsLinuxRootedReadFile)]
+    [hash? : bool]) : FileDigest
     (let
       [digest : FileDigest (failed-digest "")]
       [state : sha.Sha256State (sha.new)]
@@ -91,26 +89,36 @@
           [chunk
             (lx.linux-rooted-read-file-chunk!
               file
-              65536
+              (if hash?
+                65536
+                8)
               lx.linux-rooted-never-cancelled)]
           (unless
             (lx.linux-rooted-result-ok? chunk.operation)
             (return (failed-digest "input read failed")))
           (remember-head! (&mut digest) (byte_buf.as-bytes (& chunk.bytes)))
-          (match (sha.update! (&mut state) (byte_buf.as-bytes (& chunk.bytes)))
-            [(sha.Sha256UpdateOk) unit]
-            [_ (return (failed-digest "digest failed"))])
-          (when chunk.eof (break))))
-      (finish-digest (&mut state) (&mut digest))
+          (when
+            hash?
+            (match (sha.update!
+              (&mut state)
+              (byte_buf.as-bytes (& chunk.bytes)))
+              [(sha.Sha256UpdateOk) unit]
+              [_ (return (failed-digest "digest failed"))]))
+          (when
+            (or chunk.eof (and (not hash?) (>= digest.head-length 8)))
+            (break))))
+      (when hash? (finish-digest (&mut state) (&mut digest)))
       digest)))
 
-;; Walk `relative` one component at a time beneath `dir`.
+;; Walk `relative` one component at a time beneath `dir`. Without `hash?`
+;; only the 8-byte head is read; the digest stays zero.
 (cfg
   (not windows)
   (define (digest-beneath
     [dir : (& dir lx.FsLinuxRootedDirectory)]
     [relative : (& rel str)]
-    [start : i64]) : FileDigest
+    [start : i64]
+    [hash? : bool]) : FileDigest
     (let
       [end : i64 (string.index-of-byte relative start (cast '/' : u8))]
       (if (< end 0)
@@ -127,7 +135,7 @@
               lx.cleanup-linux-rooted-read-file])
           (if (lx.linux-rooted-result-ok?
             (lx.linux-rooted-read-file-result (& file)))
-            (digest-read-file (&mut file))
+            (digest-read-file (&mut file) hash?)
             (failed-digest
               "input is missing, not a regular file, or escapes its root")))
         (with
@@ -139,12 +147,12 @@
               lx.cleanup-linux-rooted-directory])
           (if (lx.linux-rooted-result-ok?
             (lx.linux-rooted-directory-result (& child)))
-            (digest-beneath (& child) relative (+ end 1))
+            (digest-beneath (& child) relative (+ end 1) hash?)
             (failed-digest "input directory is missing or escapes its root")))))))
 
 (cfg
   (not windows)
-  (define (digest-input [check : (& c plan.ExternalFileCheck)]) : FileDigest
+  (define (digest-input [check : (& c plan.ExternalFileCheck)] [hash? : bool]) : FileDigest
     (with
       ([root
           (lx.linux-rooted-open-root
@@ -153,13 +161,19 @@
           lx.cleanup-linux-rooted-directory])
       (if (lx.linux-rooted-result-ok?
         (lx.linux-rooted-directory-result (& root)))
-        (digest-beneath (& root) (& check.relative) 0)
+        (digest-beneath (& root) (& check.relative) 0 hash?)
         (failed-digest "input root cannot be opened")))))
 
 (cfg
   windows
-  (define (digest-input [_check : (& c plan.ExternalFileCheck)]) : FileDigest
+  (define (digest-input [_check : (& c plan.ExternalFileCheck)] [_hash? : bool]) : FileDigest
     (failed-digest "external tool plans run only on GNU/Linux")))
+
+;: Only an exact identity needs the whole file read and hashed.
+(define (exact? [expected : (& e n.ExpectedContent)]) : bool
+  (match expected
+    [(n.ExactContent _) true]
+    [(n.UnspecifiedContent) false]))
 
 (define (same-content?
   [expected : (& e n.ExpectedContent)]
@@ -231,11 +245,9 @@
             ": tool bytes differ from the sealed identity"))]
       [else (ExternalVerified)])))
 
-;: Recheck every tool and input of `step`. Nothing is spawned here.
-(define (verify [step : (& s plan.ExternalStep)]) : ExternalVerify
-  (match (verify-tool (& step.tool))
-    [(ExternalStale why) (return (ExternalStale why))]
-    [_ unit])
+;: Recheck the helpers and inputs of `step`, but not its tool: for a tool
+;: `admit-tool` sealed in the same call, a rehash would check it against itself.
+(define (verify-inputs [step : (& s plan.ExternalStep)]) : ExternalVerify
   (for [i (iterator.range 0 (array-length (& step.helpers)))]
     (match (verify-tool (& (array-ref step.helpers i)))
       [(ExternalStale why) (return (ExternalStale why))]
@@ -243,7 +255,7 @@
   (for [i (iterator.range 0 step.input-count)]
     (let
       [check : (& s plan.ExternalFileCheck) (& (array-ref step.inputs i))]
-      [digest : FileDigest (digest-input check)]
+      [digest : FileDigest (digest-input check (exact? (& check.content)))]
       [name : String
         (str_cat.str-cat
           (string.copy (& check.root-host))
@@ -265,8 +277,19 @@
         [else unit])))
   (ExternalVerified))
 
-;: Seal a configured tool by its current bytes. The path must be absolute.
-(define (admit-tool [flavor : plan.ExternalToolFlavor] [path : (& path str)]) : ExternalAdmit
+;: Recheck every tool and input of `step`. Nothing is spawned here.
+(define (verify [step : (& s plan.ExternalStep)]) : ExternalVerify
+  (match (verify-tool (& step.tool))
+    [(ExternalStale why) (ExternalStale why)]
+    [_ (verify-inputs step)]))
+
+;: Bind a configured tool by its absolute path. With `seal?` it is sealed by
+;: its current bytes; without, it is never read and carries a zero identity
+;: that nothing checks, for a rendering that is never run.
+(define (bind-tool
+  [flavor : plan.ExternalToolFlavor]
+  [path : (& path str)]
+  [seal? : bool]) : ExternalAdmit
   (when
     (not (string.is-string-prefix-at path "/" 0))
     (return
@@ -276,7 +299,10 @@
           (string.copy path)
           "' is not an absolute path"))))
   (let
-    [digest : FileDigest (digest-tool path)]
+    [digest : FileDigest
+      (if seal?
+        (digest-tool path)
+        (failed-digest ""))]
     (if (string.eq (& digest.error) "")
       (ExternalAdmitted
         (plan.ExternalToolBinding
@@ -285,6 +311,10 @@
           (n.ExactContent (n.ContentIdentity (cast 1 : u32) digest.sha256))))
       (ExternalAdmitFailed
         (str_cat.str-cat (string.copy path) ": " digest.error)))))
+
+;: Seal a configured tool by its current bytes. The path must be absolute.
+(define (admit-tool [flavor : plan.ExternalToolFlavor] [path : (& path str)]) : ExternalAdmit
+  (bind-tool flavor path true))
 
 ;: The process command for `step`: argv as planned and exactly its env rows.
 (define (command [step : (& s plan.ExternalStep)]) : process.ProcessCommand
@@ -305,19 +335,13 @@
         (process.args-from-string-vec (& step.argv)))
       env)))
 
-;: Verify, then spawn. A stale binding returns `ExternalNotRun` with zero spawns.
-(define (run [step : (& s plan.ExternalStep)]) : ExternalRun
-  (match (verify step)
-    [(ExternalStale why) (return (ExternalNotRun why))]
-    [_ unit])
-  (match (process.output (command step))
-    [(OkProcessOutput output) (ExternalRan output)]
-    [(ErrProcessOutput error)
-      (ExternalSpawnFailed (process.error-message error))]))
-
 (defenum ExternalHostCommand
   (ExternalHostReady process.ProcessCommand)
   (ExternalHostRejected String))
+
+(defenum FreestandingStep
+  (FreestandingPlanned plan.ExternalStep)
+  (FreestandingRejected String))
 
 ;: Logical root and relative name of a host path: its directory and basename.
 (define (host-root [path : (& p str)]) : (Tuple String String)
@@ -362,16 +386,15 @@
 
 ;: The freestanding GNU/Linux executable link of a source or package build:
 ;: the object, then every dependency archive in one ordered group, under the
-;: compiler-owned freestanding profile. The configured linker is sealed by
-;: its bytes; its configured env rows are the child's whole environment.
-;: With `verify?`, tool and inputs are rechecked immediately before use.
-(define (freestanding-command
+;: compiler-owned freestanding profile, with `seal?` as in `bind-tool`. The
+;: configured env rows are the child's whole environment.
+(define (freestanding-step
   [linker : (& t str)]
   [env : (& v process.ProcessEnvList)]
   [object : (& o str)]
   [archives : (& a process.ProcessStringList)]
   [output : (& out str)]
-  [verify? : bool]) : ExternalHostCommand
+  [seal? : bool]) : FreestandingStep
   (let
     [count : i64 (+ 1 (process.args-count archives))]
     [profile : n.NativeToolchainProfile
@@ -453,15 +476,16 @@
           (& limits))
           [(builder.BuiltManifest manifest)
             (n.NativeLinkSemanticInput manifest profile)]
-          [(builder.BuildRejected why) (return (ExternalHostRejected why))])]
+          [(builder.BuildRejected why) (return (FreestandingRejected why))])]
       [tool : plan.ExternalToolBinding
-        (match (admit-tool
+        (match (bind-tool
           (if (or (string.eq (& base) "ld.lld") (string.eq (& base) "lld"))
             (plan.LldElf)
             (plan.GnuLd))
-          linker)
+          linker
+          seal?)
           [(ExternalAdmitted binding) binding]
-          [(ExternalAdmitFailed why) (return (ExternalHostRejected why))])]
+          [(ExternalAdmitFailed why) (return (FreestandingRejected why))])]
       [request : plan.ExternalLinkRequest
         (plan.ExternalLinkRequest
           input
@@ -472,11 +496,32 @@
           (string.copy output))]
       (match (plan.render (& request))
         [(plan.ExternalRejected why)
-          (ExternalHostRejected (plan.rejection-text (& why)))]
-        [(plan.ExternalPlanned step)
-          (when
-            verify?
-            (match (verify (& step))
-              [(ExternalStale why) (return (ExternalHostRejected why))]
-              [_ unit]))
-          (ExternalHostReady (command (& step)))]))))
+          (FreestandingRejected (plan.rejection-text (& why)))]
+        [(plan.ExternalPlanned step) (FreestandingPlanned step)]))))
+
+;: The freestanding link command to spawn: the linker is sealed by its bytes
+;: and the inputs are rechecked immediately before use.
+(define (freestanding-command
+  [linker : (& t str)]
+  [env : (& v process.ProcessEnvList)]
+  [object : (& o str)]
+  [archives : (& a process.ProcessStringList)]
+  [output : (& out str)]) : ExternalHostCommand
+  (match (freestanding-step linker env object archives output true)
+    [(FreestandingRejected why) (ExternalHostRejected why)]
+    [(FreestandingPlanned step)
+      (match (verify-inputs (& step))
+        [(ExternalStale why) (ExternalHostRejected why)]
+        [_ (ExternalHostReady (command (& step)))])]))
+
+;: The same command for a build transcript. Nothing is read or hashed; the
+;: command must never be spawned.
+(define (freestanding-transcript-command
+  [linker : (& t str)]
+  [env : (& v process.ProcessEnvList)]
+  [object : (& o str)]
+  [archives : (& a process.ProcessStringList)]
+  [output : (& out str)]) : ExternalHostCommand
+  (match (freestanding-step linker env object archives output false)
+    [(FreestandingRejected why) (ExternalHostRejected why)]
+    [(FreestandingPlanned step) (ExternalHostReady (command (& step)))]))

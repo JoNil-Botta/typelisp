@@ -52710,11 +52710,27 @@
                   [(Ann _ ann-ty-id)
                     (if (tc_core.tc-type-eq
                       (tc_core.tc-type-without-regions
-                        (tc_core.tc-context-type-get scope.ctx ann-ty-id))
+                        (tc_core.tc-resolve-type
+                          scope.ctx
+                          (tc_core.tc-context-type-get scope.ctx ann-ty-id)))
                       (ast.clone-ast-type (& from-ty)))
                       (Some from-ty)
                       (No))]
-                  [_ (Some from-ty)])
+                  [_
+                    (match (lower-query-with-visible-lifetimes
+                      scope.type-env
+                      (tc_core.tc-expr
+                        scope.ctx
+                        scope.type-env
+                        (lower-clone-ast-expr arg)))
+                      [(Ok arg-ty)
+                        (if (tc_core.tc-type-eq
+                          (tc_core.tc-type-without-regions
+                            (tc_core.tc-resolve-type scope.ctx arg-ty))
+                          (ast.clone-ast-type (& from-ty)))
+                          (Some from-ty)
+                          (No))]
+                      [(Err _) (No)])])
                 (Some from-ty))]
             [(No) (No)])))]
     [_ (No)]))
@@ -52728,7 +52744,7 @@
   [value : ast.AstExpr]
   [locals : (&mut locals LowerVectorMapLocals)]) : LowerMaybeVectorMapValue
   (match (lower-global-shared-view value)
-    [(or (Spanned inner-box _) (Ann inner-box _))
+    [(Spanned inner-box _)
       (let
         [inner : ast.AstExpr (lower-context-expr-get scope.ctx inner-box)]
         (lower-simple-vector-map-value
@@ -52739,12 +52755,33 @@
           dst-elem
           inner
           locals))]
+    [(Ann inner-box ann-ty-id)
+      (let
+        [ann-ty : ast.AstType
+          (tc_core.tc-type-without-regions
+            (tc_core.tc-resolve-type
+              scope.ctx
+              (tc_core.tc-context-type-get scope.ctx ann-ty-id)))]
+        (if (tc_core.tc-type-eq ann-ty (ast.clone-ast-type dst-elem))
+          (let
+            [inner : ast.AstExpr (lower-context-expr-get scope.ctx inner-box)]
+            (lower-simple-vector-map-value
+              scope
+              mode
+              numeric-context
+              index
+              dst-elem
+              inner
+              locals))
+          (No)))]
     [(Cast inner-box cast-ty-id)
       (let
         [inner : ast.AstExpr (lower-context-expr-get scope.ctx inner-box)]
         [target-ty : ast.AstType
           (tc_core.tc-type-without-regions
-            (tc_core.tc-context-type-get scope.ctx cast-ty-id))]
+            (tc_core.tc-resolve-type
+              scope.ctx
+              (tc_core.tc-context-type-get scope.ctx cast-ty-id)))]
         (match (lower-simple-vector-map-casted-literal
           scope.ctx
           mode
@@ -52753,29 +52790,33 @@
           (lower-clone-ast-expr (& inner)))
           [(Some plan) (Some plan)]
           [(No)
-            (match (lower-query-with-visible-lifetimes
-              scope.type-env
-              (tc_core.tc-expr
-                scope.ctx
+            (if (tc_core.tc-type-eq
+              (ast.clone-ast-type (& target-ty))
+              (ast.clone-ast-type dst-elem))
+              (match (lower-query-with-visible-lifetimes
                 scope.type-env
-                (lower-clone-ast-expr (& inner))))
-              [(Ok source-ty)
-                (if (spmd_numeric.compiler-spmd-numeric-decision-supported?
-                  (spmd_numeric.compiler-spmd-numeric-conversion-decision
-                    (tc_core.tc-type-without-regions source-ty)
-                    target-ty
-                    numeric-context
-                    (lower-spmd-numeric-backend mode)))
-                  (lower-simple-vector-map-value
-                    scope
-                    mode
-                    numeric-context
-                    index
-                    dst-elem
-                    inner
-                    locals)
-                  (No))]
-              [(Err _) (No)])]))]
+                (tc_core.tc-expr
+                  scope.ctx
+                  scope.type-env
+                  (lower-clone-ast-expr (& inner))))
+                [(Ok source-ty)
+                  (if (spmd_numeric.compiler-spmd-numeric-decision-supported?
+                    (spmd_numeric.compiler-spmd-numeric-conversion-decision
+                      (tc_core.tc-type-without-regions source-ty)
+                      target-ty
+                      numeric-context
+                      (lower-spmd-numeric-backend mode)))
+                    (lower-simple-vector-map-value
+                      scope
+                      mode
+                      numeric-context
+                      index
+                      dst-elem
+                      inner
+                      locals)
+                    (No))]
+                [(Err _) (No)])
+              (No))]))]
     ;; `__tl_float_sqrt`, or a helper that is only that call (stdlib
     ;; `f32-sqrt`/`f64-sqrt`), is a lane-wise correctly rounded sqrt. Equal-width
     ;; float<->bits bitcasts (`f64<->u64`, `f32<->u32`) reinterpret the vector

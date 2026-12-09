@@ -15,6 +15,13 @@ mode scalar sse2 avx2 avx512
 do link-run
 exit 42
 
+case c257-spmd-bitcast-cast-fallback-runtime
+source tests/spmd/c257_spmd_bitcast_cast_fallback.tl
+opt 0 1 2
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
 case c257-spmd-bitcast-sse2-shape
 source tests/spmd/c257_spmd_bitcast.tl
 mode sse2

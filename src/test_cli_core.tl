@@ -78,6 +78,7 @@
   (Package String bool cli_option.CliCompileOptions TestMode))
 
 (defenum ResultTestConfig
+  (:must-use)
   (Ok TestConfig)
   (Err String)
   (ReadError String))
@@ -87,10 +88,12 @@
   (Some String))
 
 (defenum ResultTestBatchPaths
+  (:must-use)
   (Ok cli_svec.Vec)
   (Err String))
 
 (defenum ResultTestSeed
+  (:must-use)
   (Ok u64)
   (Err String))
 
@@ -128,11 +131,13 @@
   (Decls ast.AstDeclList ast.AstDeclPathList))
 
 (defenum ResultTestPackageTotals
+  (:must-use)
   (Ok i64 i64)
   (Failed i64 i64 i64)
   (Err i64))
 
 (defenum ResultTestFileCheck
+  (:must-use)
   (Ok i64)
   (Failed i64)
   (Err i64))
@@ -159,6 +164,7 @@
 ;; inputs (#9744). The command layer owns that resolution, so it hands
 ;; `tltest-run-from` a provider; a provider reports its own failure.
 (defenum ResultTlTestPackageLinkInputs
+  (:must-use)
   (Ok build_run_core.SourceToolLinkInputs)
   (Failed))
 
@@ -1532,10 +1538,10 @@
     cache-scope))
 
 (define (tltest-program-with-print-runtime
-  [program : ast.AstProgram]
+  [program : (& ast.AstProgram)]
   [target : be_state.CompilerBackendTarget])
   (:cold) : ast.AstProgram
-  (match (& program)
+  (match program
     [(Program decls)
       (let
         [windows? : bool (be_facts.compiler-backend-target-windows? target)]
@@ -2902,6 +2908,7 @@
           test-functions))]))
 
 (defenum ResultTlTestInlineCheck
+  (:must-use)
   (Ok)
   (Err String))
 
@@ -3420,7 +3427,7 @@
         (& roots)
         (tltest-cfgs target invocation))]
     (match (compiler_typecheck_api.typecheck-compiler-program-with-paths-cache
-      (tltest-program-with-print-runtime program target)
+      (tltest-program-with-print-runtime (& program) target)
       (tltest-paths-with-print-runtime target paths)
       roots
       (tltest-cfgs target invocation)
@@ -3605,6 +3612,7 @@
 ;; compile/build/run. A target-neutral Scalar lower mode misses target ABI
 ;; rules, including Win64's caller copy for by-value aggregates (#8009).
 (defenum TlTestChildOutcome
+  (:must-use)
   (Exited process.ProcessCapturedOutput harness.Completion)
   (TimedOut process.ProcessCapturedOutput harness.Completion)
   (OutputLimited process.ProcessCapturedOutput harness.Completion)
@@ -6217,7 +6225,7 @@
         [(Ok temp-dir)
           (let
             [with-runtime : ast.AstProgram
-              (tltest-program-with-print-runtime program backend-target)]
+              (tltest-program-with-print-runtime (& program) backend-target)]
             [runtime-paths : ast.AstDeclPathList
               (tltest-paths-with-print-runtime backend-target paths)]
             (match (if inline-harness
@@ -8270,7 +8278,7 @@
             (let
               [base-program : ast.AstProgram
                 (tltest-program-with-print-runtime
-                  (ast.ast-program harness-decls)
+                  (& (ast.ast-program harness-decls))
                   backend-target)]
               [base-paths : ast.AstDeclPathList
                 (tltest-paths-with-print-runtime backend-target harness-paths)]

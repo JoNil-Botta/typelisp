@@ -123,6 +123,17 @@ stderr empty
 sh jq -c 'del(.settings[] | select(.key | IN("temporary-root","assembler","linker","crt-linker","archiver")))' "{{dir}}/actual" | tr -d '\r' | diff -u "{{dir}}/minimal.json" -
 sh jq -e 'any(.settings[]; .key == "assembler" and .value == "<redacted>")' "{{dir}}/actual" > /dev/null
 sh jq -e '.schema_version == 1 and .command == "build"' "{{dir}}/actual" > /dev/null
+step unknown-option-human
+exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show --message-format json 2> "{{dir}}/error"
+exit 1
+stdout empty
+sh printf 'config show: unknown option\n' > "{{dir}}/expected-error"
+sh tr -d '\r' < "{{dir}}/error" | cmp - "{{dir}}/expected-error"
+step unknown-option-lint-json
+exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show --bogus --lint --format json > "{{dir}}/actual"
+exit 1
+stderr empty
+sh jq -e -s '. == [{"schema_version":1,"kind":"command-error","message":"config show: unknown option\n"},{"schema_version":1,"kind":"command-status","command":"config","exit_code":1}]' "{{dir}}/actual" > /dev/null
 cwd minimal/src
 step discovered-from-subdirectory
 exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show --format json > "{{dir}}/actual"

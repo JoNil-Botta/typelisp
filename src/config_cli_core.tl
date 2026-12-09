@@ -1098,6 +1098,10 @@
     (config-emit-document "build" output context verbose)
     0))
 
+;; Option errors name the command, like the messages it reports itself.
+(define (config-show-args-error [args : (& cli.CliArgs)]) : String
+  (str_cat.str-cat "config show: " args.error "\n"))
+
 (define (config-show-command-error [structured : bool] [message : (& str)]) : i64
   (when structured (events.enable! false))
   (events.report-error message)
@@ -1149,7 +1153,7 @@
 (define (config-run-from [start : i64] [count : i64]) : i64
   (unless
     (and (< start count) (string.eq (io.arg start) "show"))
-    (events.report-error "config: expected 'show'")
+    (events.report-error "config: expected 'show'\n")
     (return 1))
   (let
     [args : cli.CliArgs
@@ -1206,7 +1210,7 @@
       (return
         (config-show-command-error
           (config-lint-json-requested? (& args) (+ start 1))
-          (& args.error))))
+          (& (config-show-args-error (& args))))))
     (unless
       (string.eq (& source) "")
       (cli.cli-option-validate-target-cfg! (&mut args) (& options) true))
@@ -1230,7 +1234,7 @@
       (return
         (config-show-command-error
           (and lint (string.eq (& format) "json"))
-          (& args.error))))
+          (& (config-show-args-error (& args))))))
     (let
       [structured : bool (string.eq (& format) "json")]
       [explicit-manifest : bool (not (string.eq (& manifest-path) ""))]
@@ -1241,7 +1245,7 @@
           (cli.cli-package-mode-options? (& options)))
           (config-show-command-error
             (and structured lint)
-            "config show: cannot combine a source file with package options")
+            "config show: cannot combine a source file with package options\n")
           (config-show
             (load.compiler-resolve-source-config (& options))
             (& options)
@@ -1262,7 +1266,7 @@
           (> (array-length link.origins.kinds.slots) 0))
           (config-show-command-error
             (and structured lint)
-            "config show: output and native link options require a source file")
+            "config show: output and native link options require a source file\n")
           (match (load.compiler-load-select-manifest-path
             manifest-path
             explicit-manifest)

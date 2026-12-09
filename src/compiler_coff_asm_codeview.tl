@@ -53,6 +53,100 @@
       [(Integer value) (Ok value)]
       [_ (Err "invalid CodeView operand")])))
 
+(define (push-file! [debug : (&mut cv Debug)] [id : i64] [path : (& str)]) : asm.Status
+  (unless
+    (= id (+ 1 debug.files.len))
+    (return (Err "invalid CodeView file ID")))
+  (paths.push-ref! (&mut debug.files) (string.copy path))
+  (Ok unit))
+
+(define (push-func-id! [debug : (&mut cv Debug)] [id : i64]) : asm.Status
+  (unless
+    (= id debug.functions.len)
+    (return (Err "invalid CodeView function ID")))
+  (functions.push-ref!
+    (&mut debug.functions)
+    (Function (lines.new) -1 -1 false))
+  (Ok unit))
+
+(define (push-loc!
+  [debug : (&mut cv Debug)]
+  [image : (& asm.Image)]
+  [func-id : i64]
+  [file : i64]
+  [line : i64]
+  [col : i64]) : asm.Status
+  (unless
+    (and
+      (>= func-id 0)
+      (< func-id debug.functions.len)
+      (> file 0)
+      (<= file debug.files.len)
+      (>= line 0)
+      (<= line 0xffffff)
+      (>= col 0)
+      (<= col 65535))
+    (return (Err "invalid CodeView location")))
+  (let
+    [f : (&mut cv Function) (&mut (array-ref debug.functions.slots func-id))]
+    (when (> col 0) (set! f.columns true))
+    (lines.push-ref!
+      (&mut f.rows)
+      (Line (asm.current-position image) file line col)))
+  (Ok unit))
+
+(define (push-stringtable! [debug : (&mut cv Debug)] [image : (&mut asm.Image)]) : asm.Status
+  (let
+    [section image.current]
+    (unless
+      (string.eq (& (array-ref image.items.slots section).name) ".debug$S")
+      (return (Err "CodeView subsection outside .debug$S")))
+    (unless (< debug.section 0) (return (Err "invalid CodeView string table")))
+    (set! debug.section section)
+    (when
+      (< (array-ref image.items.slots section).alignment 4)
+      (set! (array-ref image.items.slots section).alignment 4))
+    (Ok unit)))
+
+(define (push-filechecksums! [debug : (&mut cv Debug)] [image : (& asm.Image)]) : asm.Status
+  (let
+    [section image.current]
+    (unless
+      (string.eq (& (array-ref image.items.slots section).name) ".debug$S")
+      (return (Err "CodeView subsection outside .debug$S")))
+    (unless
+      (and (= debug.section section) (not debug.checksums))
+      (return (Err "invalid CodeView checksums table")))
+    (set! debug.checksums true)
+    (Ok unit)))
+
+(define (push-linetable!
+  [debug : (&mut cv Debug)]
+  [image : (& asm.Image)]
+  [func-id : i64]
+  [start-id : i64]
+  [end-id : i64]) : asm.Status
+  (let
+    [section image.current]
+    (unless
+      (string.eq (& (array-ref image.items.slots section).name) ".debug$S")
+      (return (Err "CodeView subsection outside .debug$S")))
+    (unless
+      (and
+        (= debug.section section)
+        (>= func-id 0)
+        (< func-id debug.functions.len)
+        (>= start-id 0)
+        (< start-id image.table.entries.len)
+        (>= end-id 0)
+        (< end-id image.table.entries.len)
+        (< (array-ref debug.functions.slots func-id).begin-id 0))
+      (return (Err "invalid CodeView line table")))
+    (set! (array-ref debug.functions.slots func-id).begin-id start-id)
+    (set! (array-ref debug.functions.slots func-id).end-id end-id)
+    (ids.push-ref! (&mut debug.tables) func-id)
+    (Ok unit)))
+
 (define (record!
   [debug : (&mut cv Debug)]
   [image : (&mut asm.Image)]
@@ -62,103 +156,53 @@
   (let
     [i : i64 0]
     [n (string.string-length args)]
-    [section image.current]
     (cond
       [(string.eq word ".cv_file")
         (let
           [id (try (number! args (&mut i)))]
           [path (buf.byte-buf-builder-new)]
-          (unless
-            (= id (+ 1 debug.files.len))
-            (return (Err "invalid CodeView file ID")))
           (try (dir.literal! (&mut path) (& (op.range args i n))))
-          (paths.push-ref!
-            (&mut debug.files)
-            (buf.byte-buf-builder-finish-string (& path))))]
+          (let
+            [owned (buf.byte-buf-builder-finish-string (& path))]
+            (push-file! debug id (& owned))))]
       [(string.eq word ".cv_func_id")
-        (let
-          [id (try (dir.number args))]
-          (unless
-            (= id debug.functions.len)
-            (return (Err "invalid CodeView function ID")))
-          (functions.push-ref!
-            (&mut debug.functions)
-            (Function (lines.new) -1 -1 false)))]
+        (push-func-id! debug (try (dir.number args)))]
       [(string.eq word ".cv_loc")
         (let
           [id (try (number! args (&mut i)))]
           [file (try (number! args (&mut i)))]
           [line (try (number! args (&mut i)))]
           [col (try (number! args (&mut i)))]
-          (unless
-            (and
-              (= i n)
-              (>= id 0)
-              (< id debug.functions.len)
-              (> file 0)
-              (<= file debug.files.len)
-              (>= line 0)
-              (<= line 0xffffff)
-              (>= col 0)
-              (<= col 65535))
-            (return (Err "invalid CodeView location")))
-          (let
-            [f : (&mut cv Function) (&mut (array-ref debug.functions.slots id))]
-            (when (> col 0) (set! f.columns true))
-            (lines.push-ref!
-              (&mut f.rows)
-              (Line
-                (asm.position (& (array-ref image.items.slots section)) section)
-                file
-                line
-                col))))]
+          (unless (= i n) (return (Err "invalid CodeView location")))
+          (push-loc! debug image id file line col))]
+      [(string.eq word ".cv_stringtable")
+        (unless (= n 0) (return (Err "invalid CodeView string table")))
+        (push-stringtable! debug image)]
+      [(string.eq word ".cv_filechecksums")
+        (unless (= n 0) (return (Err "invalid CodeView checksums table")))
+        (push-filechecksums! debug image)]
+      [(string.eq word ".cv_linetable")
+        (let
+          [id
+            (try
+              (dir.number (& (in-arena scratch (dir.argument args (&mut i))))))]
+          [start
+            (sym.named!
+              (&mut image.table)
+              (& (in-arena scratch (dir.argument args (&mut i)))))]
+          [end
+            (sym.named!
+              (&mut image.table)
+              (& (in-arena scratch (dir.argument args (&mut i)))))]
+          (unless (> i n) (return (Err "invalid CodeView line table")))
+          (push-linetable! debug image id start end))]
       [else
         (unless
-          (string.eq (& (array-ref image.items.slots section).name) ".debug$S")
+          (string.eq
+            (& (array-ref image.items.slots image.current).name)
+            ".debug$S")
           (return (Err "CodeView subsection outside .debug$S")))
-        (cond
-          [(string.eq word ".cv_stringtable")
-            (unless
-              (and (= n 0) (< debug.section 0))
-              (return (Err "invalid CodeView string table")))
-            (set! debug.section section)
-            (when
-              (< (array-ref image.items.slots section).alignment 4)
-              (set! (array-ref image.items.slots section).alignment 4))]
-          [(string.eq word ".cv_filechecksums")
-            (unless
-              (and (= n 0) (= debug.section section) (not debug.checksums))
-              (return (Err "invalid CodeView checksums table")))
-            (set! debug.checksums true)]
-          [(string.eq word ".cv_linetable")
-            (let
-              [id
-                (try
-                  (dir.number
-                    (& (in-arena scratch (dir.argument args (&mut i))))))]
-              [start
-                (sym.named!
-                  (&mut image.table)
-                  (& (in-arena scratch (dir.argument args (&mut i)))))]
-              [end
-                (sym.named!
-                  (&mut image.table)
-                  (& (in-arena scratch (dir.argument args (&mut i)))))]
-              (unless
-                (and
-                  (= debug.section section)
-                  (> i n)
-                  (>= id 0)
-                  (< id debug.functions.len)
-                  (>= start 0)
-                  (>= end 0)
-                  (< (array-ref debug.functions.slots id).begin-id 0))
-                (return (Err "invalid CodeView line table")))
-              (set! (array-ref debug.functions.slots id).begin-id start)
-              (set! (array-ref debug.functions.slots id).end-id end)
-              (ids.push-ref! (&mut debug.tables) id))]
-          [else (return (Err "unknown CodeView directive"))])])
-    (Ok unit)))
+        (Err "unknown CodeView directive")])))
 
 (define (write-lines!
   [debug : (& cv Debug)]

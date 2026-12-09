@@ -1,4 +1,9 @@
 (import compiler_assemble_linux_x64 as asm)
+(import compiler_linux_asm_debug as dbg)
+(import compiler_linux_asm_layout as layout_asm)
+(import compiler_linux_asm_symbols as sym)
+(import compiler_x64_encode as x64)
+(import compiler_x64_encode_operands as op)
 (import compiler_object_elf as elf_writer)
 (import compiler_object_layout as layout)
 (import stdlib.byte_buf_core as buf_core)
@@ -244,3 +249,335 @@
     (elf-render-error (asm.assemble-linux-x64 ".data\n.zero 1073741825\n"))
     "section exceeds size limit"
     "size limit keeps its message"))
+
+(define (must-ok! [st : layout_asm.Status]) : unit
+  (match st
+    [(Ok _) unit]
+    [(Err msg) (io.panic msg)]))
+
+(define (emit-op!
+  [image : (&mut layout_asm.Image)]
+  [prefix : i64]
+  [mnemonic : (& str)]
+  [count : i64]
+  [ops : (& (Array op.Operand 4))]) : unit
+  (let
+    [enc (x64.x64-encode-operands! prefix mnemonic (Near) count ops)]
+    (must-ok!
+      (layout_asm.emit-encoded! (layout_asm.current-section-mut image) (& enc)))))
+
+(define (emit-op1-fx!
+  [image : (&mut layout_asm.Image)]
+  [prefix : i64]
+  [mnemonic : (& str)]
+  [count : i64]
+  [ops : (& (Array op.Operand 4))]
+  [fx : sym.Expression]) : unit
+  (let
+    [enc (x64.x64-encode-operands! prefix mnemonic (Near) count ops)]
+    [arr : (Array sym.Expression 1) (array fx)]
+    (must-ok!
+      (layout_asm.emit-encoded-bytes!
+        (layout_asm.current-section-mut image)
+        (& enc)
+        (& arr)))))
+
+(define (ops0) : (Array op.Operand 4)
+  (array
+    (op.empty-operand)
+    (op.empty-operand)
+    (op.empty-operand)
+    (op.empty-operand)))
+
+(define (ops1 [a : op.Operand]) : (Array op.Operand 4)
+  (array a (op.empty-operand) (op.empty-operand) (op.empty-operand)))
+
+(define (ops2 [a : op.Operand] [b : op.Operand]) : (Array op.Operand 4)
+  (array a b (op.empty-operand) (op.empty-operand)))
+
+(define (ops3 [a : op.Operand] [b : op.Operand] [c : op.Operand]) : (Array
+    op.Operand
+    4)
+  (array a b c (op.empty-operand)))
+
+(test
+  linux-direct-structured-seam-matches-text-assembler-byte-for-byte
+  (let
+    [source
+      ".file 1 \"seam.tl\"
+.tl_dwarf_unit 1
+.tl_dwarf_type 36, 8, 5, \"i64\"
+.section .text.fun,\"axG\",@progbits,fun,comdat
+.globl fun
+.hidden fun
+.type fun,@function
+.tl_dwarf_function 1, \"fun\"
+.tl_dwarf_parameter 0, -8, 0, 0, \"x\"
+.cfi_startproc
+fun:
+.loc 1 10 2
+pushq %rbp
+.cfi_def_cfa_offset 16
+.cfi_offset %rbp, -16
+movq %rsp, %rbp
+.cfi_def_cfa_register %rbp
+subq $16, %rsp
+movq %rdi, -8(%rbp)
+.tl_dwarf_home
+tzcntq %rdi, %rax
+vaddsd %xmm1, %xmm0, %xmm0
+vpxor %ymm8, %ymm9, %ymm10
+vmovdqu64 64(%r12), %zmm17{%k7}{z}
+movq ext@GOTPCREL(%rip), %rcx
+movq %fs:tls_slot@TPOFF, %rdx
+call ext@PLT
+jne .Lfar
+jmp .Ldone
+.p2align 4
+.zero 128
+.Lfar:
+addq $1, %rax
+.Ldone:
+.loc 1 12 4
+leave
+ret
+.cfi_endproc
+.size fun, .-fun
+.section rows,\"ao\",@progbits,fun
+.long fun-.
+.data
+.balign 8
+tbl:
+.ascii \"AB\"
+.word 0x1234
+.long fun - tbl
+.quad .+8
+.zero 4
+.section .tbss,\"awT\",@nobits
+.zero 16
+"]
+    [expected (assemble (& source))]
+    [image (layout_asm.new-image)]
+    [debug (dbg.new)]
+    (must-ok! (dbg.push-file! (&mut debug) 1 "seam.tl"))
+    (must-ok! (dbg.push-dwarf-unit! (&mut debug) 1))
+    (must-ok! (dbg.push-dwarf-type! (&mut debug) 36 8 5 "i64"))
+    (let
+      [fun-id (sym.intern! (&mut image.table) "fun")]
+      (must-ok!
+        (layout_asm.select-elf-section!
+          (&mut image)
+          ".text.fun"
+          layout_asm.sht-progbits
+          (bit-or
+            layout_asm.shf-alloc
+            (bit-or layout_asm.shf-execinstr layout_asm.shf-group))
+          0
+          fun-id
+          ""))
+      (sym.set-binding! (&mut image.table) fun-id sym.binding-global)
+      (sym.set-visibility! (&mut image.table) fun-id sym.visibility-hidden)
+      (sym.set-kind! (&mut image.table) fun-id sym.kind-function)
+      (must-ok! (dbg.push-dwarf-function! (&mut debug) (& image) 1 "fun"))
+      (must-ok! (dbg.push-dwarf-parameter! (&mut debug) (& image) 0 -8 0 0 "x"))
+      (dbg.push-cfi-startproc! (&mut debug) (& image))
+      (must-ok! (layout_asm.define-label-id! (&mut image) fun-id))
+      (must-ok! (dbg.push-loc! (&mut debug) (& image) 1 10 2))
+      (emit-op! (&mut image) 0 "pushq" 1 (& (ops1 (op.reg 5 8))))
+      (dbg.instruction-boundary! (&mut debug) (& image) false)
+      (dbg.push-cfi-def-cfa-offset! (&mut debug) (& image) 16)
+      (must-ok!
+        (dbg.push-cfi-offset!
+          (&mut debug)
+          (& image)
+          (dbg.dwarf-reg-from-x64 5)
+          -16))
+      (emit-op! (&mut image) 0 "movq" 2 (& (ops2 (op.reg 4 8) (op.reg 5 8))))
+      (dbg.instruction-boundary! (&mut debug) (& image) false)
+      (must-ok!
+        (dbg.push-cfi-def-cfa-register!
+          (&mut debug)
+          (& image)
+          (dbg.dwarf-reg-from-x64 5)))
+      (emit-op! (&mut image) 0 "subq" 2 (& (ops2 (op.imm 16) (op.reg 4 8))))
+      (dbg.instruction-boundary! (&mut debug) (& image) false)
+      (emit-op! (&mut image) 0 "movq" 2 (& (ops2 (op.reg 7 8) (op.mem 5 -8))))
+      (dbg.instruction-boundary! (&mut debug) (& image) false)
+      (must-ok! (dbg.push-dwarf-home! (&mut debug) (& image)))
+      (emit-op! (&mut image) 0 "tzcntq" 2 (& (ops2 (op.reg 7 8) (op.reg 0 8))))
+      (dbg.instruction-boundary! (&mut debug) (& image) false)
+      (emit-op!
+        (&mut image)
+        0
+        "vaddsd"
+        3
+        (& (ops3 (op.reg 1 16) (op.reg 0 16) (op.reg 0 16))))
+      (dbg.instruction-boundary! (&mut debug) (& image) false)
+      (emit-op!
+        (&mut image)
+        0
+        "vpxor"
+        3
+        (& (ops3 (op.reg 8 32) (op.reg 9 32) (op.reg 10 32))))
+      (dbg.instruction-boundary! (&mut debug) (& image) false)
+      (emit-op!
+        (&mut image)
+        0
+        "vmovdqu64"
+        2
+        (& (ops2 (op.mem 12 64) (op.evex-mask (op.reg 17 64) 7 true))))
+      (dbg.instruction-boundary! (&mut debug) (& image) false)
+      (let
+        [ext-id (sym.intern! (&mut image.table) "ext")]
+        [got-expr (sym.symbol-expr-mod! (&mut image.table) ext-id 0 "GOTPCREL")]
+        [tls-id (sym.intern! (&mut image.table) "tls_slot")]
+        [tpoff-expr (sym.symbol-expr-mod! (&mut image.table) tls-id 0 "TPOFF")]
+        [plt-expr (sym.symbol-expr-mod! (&mut image.table) ext-id 0 "PLT")]
+        [far-id (sym.intern! (&mut image.table) ".Lfar")]
+        [done-id (sym.intern! (&mut image.table) ".Ldone")]
+        (emit-op1-fx!
+          (&mut image)
+          0
+          "movq"
+          2
+          (& (ops2 (op.rip-mem 0 true) (op.reg 1 8)))
+          got-expr)
+        (dbg.instruction-boundary! (&mut debug) (& image) false)
+        (emit-op1-fx!
+          (&mut image)
+          0
+          "movq"
+          2
+          (&
+            (ops2 (op.with-segment (op.sym-target) op.segment-fs) (op.reg 2 8)))
+          tpoff-expr)
+        (dbg.instruction-boundary! (&mut debug) (& image) false)
+        (emit-op1-fx!
+          (&mut image)
+          0
+          "call"
+          1
+          (& (ops1 (op.sym-target)))
+          plt-expr)
+        (dbg.instruction-boundary! (&mut debug) (& image) false)
+        (must-ok!
+          (layout_asm.emit-branch-direct!
+            (layout_asm.current-section-mut (&mut image))
+            (layout_asm.branch-jcc-short 5)
+            far-id
+            0))
+        (dbg.instruction-boundary! (&mut debug) (& image) false)
+        (must-ok!
+          (layout_asm.emit-branch-direct!
+            (layout_asm.current-section-mut (&mut image))
+            layout_asm.branch-jmp-short
+            done-id
+            0))
+        (dbg.instruction-boundary! (&mut debug) (& image) false)
+        (must-ok!
+          (layout_asm.emit-align!
+            (layout_asm.current-section-mut (&mut image))
+            16))
+        (must-ok!
+          (layout_asm.emit-zero!
+            (layout_asm.current-section-mut (&mut image))
+            128))
+        (must-ok! (layout_asm.define-label-id! (&mut image) far-id))
+        (emit-op! (&mut image) 0 "addq" 2 (& (ops2 (op.imm 1) (op.reg 0 8))))
+        (dbg.instruction-boundary! (&mut debug) (& image) false)
+        (must-ok! (layout_asm.define-label-id! (&mut image) done-id))
+        (must-ok! (dbg.push-loc! (&mut debug) (& image) 1 12 4))
+        (emit-op! (&mut image) 0 "leave" 0 (& (ops0)))
+        (dbg.instruction-boundary! (&mut debug) (& image) true)
+        (emit-op! (&mut image) 0 "ret" 0 (& (ops0)))
+        (dbg.instruction-boundary! (&mut debug) (& image) false)
+        (dbg.push-cfi-endproc! (&mut debug) (& image))
+        (layout_asm.set-symbol-size-here!
+          (&mut image)
+          fun-id
+          (sym.dot-minus-expr fun-id 0))
+        (must-ok!
+          (layout_asm.select-elf-section!
+            (&mut image)
+            "rows"
+            layout_asm.sht-progbits
+            (bit-or layout_asm.shf-alloc layout_asm.shf-link-order)
+            0
+            -1
+            "fun"))
+        (must-ok!
+          (layout_asm.emit-data-expr!
+            (layout_asm.current-section-mut (&mut image))
+            (sym.symbol-minus-dot-expr fun-id 0)
+            4
+            false))
+        (must-ok!
+          (layout_asm.select-elf-section! (&mut image) ".data" 0 0 0 -1 ""))
+        (must-ok!
+          (layout_asm.emit-align!
+            (layout_asm.current-section-mut (&mut image))
+            8))
+        (let
+          [tbl-id (sym.intern! (&mut image.table) "tbl")]
+          [raw-ab : (Array u8 2) (array (cast 65 : u8) (cast 66 : u8))]
+          (must-ok! (layout_asm.define-label-id! (&mut image) tbl-id))
+          (must-ok!
+            (layout_asm.emit-data-bytes!
+              (layout_asm.current-section-mut (&mut image))
+              (& raw-ab)))
+          (must-ok!
+            (layout_asm.emit-data-expr!
+              (layout_asm.current-section-mut (&mut image))
+              (sym.constant 0x1234)
+              2
+              false))
+          (must-ok!
+            (layout_asm.emit-data-expr!
+              (layout_asm.current-section-mut (&mut image))
+              (sym.diff-expr fun-id tbl-id 0)
+              4
+              false))
+          (must-ok!
+            (layout_asm.emit-data-expr!
+              (layout_asm.current-section-mut (&mut image))
+              (sym.dot-expr 8)
+              8
+              false))
+          (must-ok!
+            (layout_asm.emit-zero!
+              (layout_asm.current-section-mut (&mut image))
+              4)))
+        (must-ok!
+          (layout_asm.select-elf-section!
+            (&mut image)
+            ".tbss"
+            layout_asm.sht-nobits
+            (bit-or
+              layout_asm.shf-alloc
+              (bit-or layout_asm.shf-write layout_asm.shf-tls))
+            0
+            -1
+            ""))
+        (must-ok!
+          (layout_asm.emit-zero!
+            (layout_asm.current-section-mut (&mut image))
+            16))
+        (must-ok!
+          (layout_asm.select-elf-section!
+            (&mut image)
+            ".note.GNU-stack"
+            0
+            0
+            0
+            -1
+            ""))
+        (match (asm.assemble-image (&mut image) (& debug) false)
+          [(Err msg) (io.panic msg)]
+          [(Ok direct)
+            (test.assert-i64-eq
+              (string.string-length (& direct.bytes))
+              (string.string-length (& expected))
+              "ELF64 direct vs text object size")
+            (test.assert-true
+              (string.eq (& direct.bytes) (& expected))
+              "ELF64 direct structured seam == text assembler byte-for-byte")])))))

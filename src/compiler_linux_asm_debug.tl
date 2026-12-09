@@ -244,71 +244,229 @@
     [head (x64.word-end args)]
     [first : String (op.range args 0 head)]
     [rest : String (op.range args head n)]
-    (when
-      (string.is-string-prefix-at word ".tl_dwarf_" 0)
-      (return (record-dwarf! debug image word args)))
-    (when
-      (string.eq word ".file")
-      (let
-        [num (try (dir.number (& first)))]
-        [path (buf.byte-buf-builder-new)]
-        (unless
-          (and (> num 0) (<= num (+ debug.paths.len 1)))
-          (return (Err "invalid .file number")))
-        (try (dir.literal! (&mut path) (& rest)))
+    (cond
+      [(string.is-string-prefix-at word ".tl_dwarf_" 0)
+        (record-dwarf! debug image word args)]
+      [(string.eq word ".file")
         (let
-          [name (buf.byte-buf-builder-finish-string (& path))]
-          (if (> num debug.paths.len)
-            (files.push-ref! (&mut debug.paths) name)
-            (unless
-              (string.eq (& (array-ref debug.paths.slots (- num 1))) (& name))
-              (return (Err ".file number redefined"))))))
-      (return (Ok unit)))
-    (unless (string.eq word ".loc") (set! debug.frames true))
-    (let
-      [act : Action
-        (cond
-          [(string.eq word ".loc")
-            (let
-              [file (try (dir.number (& first)))]
-              [k (x64.word-end (& rest))]
-              [line (try (dir.number (& (op.range (& rest) 0 k))))]
-              [column-text : String
-                (op.range (& rest) k (string.string-length (& rest)))]
-              [col : i64
-                (if (= 0 (string.string-length (& column-text)))
-                  0
-                  (try (dir.number (& column-text))))]
-              (unless
-                (and
-                  (> file 0)
-                  (<= file debug.paths.len)
-                  (>= line 0)
-                  (>= col 0))
-                (return (Err "invalid .loc")))
-              (set! debug.lines true)
-              (Line file line col))]
-          [(string.eq word ".cfi_startproc") (Start)]
-          [(string.eq word ".cfi_endproc")
-            (set! debug.in-function false)
-            (set! debug.after-leave false)
-            (End)]
-          [(string.eq word ".cfi_def_cfa_offset")
-            (CfaOffset (try (dir.number args)))]
-          [(string.eq word ".cfi_def_cfa_register")
-            (CfaRegister (try (reg args)))]
-          [(string.eq word ".cfi_offset")
-            (let
-              [i : i64 0]
-              [r (try (reg (& (dir.argument args (&mut i)))))]
-              [offset (try (dir.number (& (dir.argument args (&mut i)))))]
-              (unless
-                (and (<= offset 0) (= 0 (% offset 8)))
-                (return (Err "invalid .cfi_offset")))
-              (RegisterOffset r (/ offset -8)))]
-          [else (return (Err "unsupported .cfi directive"))])]
-      (record-action! debug image act)
-      (Ok unit))))
+          [num (try (dir.number (& first)))]
+          [path (buf.byte-buf-builder-new)]
+          (try (dir.literal! (&mut path) (& rest)))
+          (let
+            [name (buf.byte-buf-builder-finish-string (& path))]
+            (push-file! debug num (& name))))]
+      [(string.eq word ".loc")
+        (let
+          [file (try (dir.number (& first)))]
+          [k (x64.word-end (& rest))]
+          [line (try (dir.number (& (op.range (& rest) 0 k))))]
+          [column-text : String
+            (op.range (& rest) k (string.string-length (& rest)))]
+          [col : i64
+            (if (= 0 (string.string-length (& column-text)))
+              0
+              (try (dir.number (& column-text))))]
+          (push-loc! debug image file line col))]
+      [(string.eq word ".cfi_startproc")
+        (push-cfi-startproc! debug image)
+        (Ok unit)]
+      [(string.eq word ".cfi_endproc")
+        (push-cfi-endproc! debug image)
+        (Ok unit)]
+      [(string.eq word ".cfi_def_cfa_offset")
+        (push-cfi-def-cfa-offset! debug image (try (dir.number args)))
+        (Ok unit)]
+      [(string.eq word ".cfi_def_cfa_register")
+        (push-cfi-def-cfa-register! debug image (try (reg args)))]
+      [(string.eq word ".cfi_offset")
+        (let
+          [i : i64 0]
+          [r (try (reg (& (dir.argument args (&mut i)))))]
+          [offset (try (dir.number (& (dir.argument args (&mut i)))))]
+          (push-cfi-offset! debug image r offset))]
+      [else (Err "unsupported .cfi directive")])))
+
+(define (dwarf-reg-from-x64 [hw-reg : i64]) : i64
+  (match hw-reg
+    [0 0]
+    [1 2]
+    [2 1]
+    [3 3]
+    [4 7]
+    [5 6]
+    [6 4]
+    [7 5]
+    [_
+      (if (and (>= hw-reg 8) (<= hw-reg 15))
+        hw-reg
+        -1)]))
+
+(define (push-file! [debug : (&mut Debug)] [num : i64] [path : (& str)]) : asm.Status
+  (unless
+    (and (> num 0) (<= num (+ debug.paths.len 1)))
+    (return (Err "invalid .file number")))
+  (if (> num debug.paths.len)
+    (files.push-ref! (&mut debug.paths) (string.copy path))
+    (unless
+      (string.eq (& (array-ref debug.paths.slots (- num 1))) path)
+      (return (Err ".file number redefined"))))
+  (Ok unit))
+
+(define (push-loc!
+  [debug : (&mut Debug)]
+  [image : (& asm.Image)]
+  [file : i64]
+  [line : i64]
+  [col : i64]) : asm.Status
+  (unless
+    (and (> file 0) (<= file debug.paths.len) (>= line 0) (>= col 0))
+    (return (Err "invalid .loc")))
+  (set! debug.lines true)
+  (record-action! debug image (Line file line col))
+  (Ok unit))
+
+(define (push-cfi-startproc! [debug : (&mut Debug)] [image : (& asm.Image)]) : unit
+  (set! debug.frames true)
+  (record-action! debug image (Start)))
+
+(define (push-cfi-endproc! [debug : (&mut Debug)] [image : (& asm.Image)]) : unit
+  (set! debug.frames true)
+  (set! debug.in-function false)
+  (set! debug.after-leave false)
+  (record-action! debug image (End)))
+
+(define (push-cfi-def-cfa-offset!
+  [debug : (&mut Debug)]
+  [image : (& asm.Image)]
+  [offset : i64]) : unit
+  (set! debug.frames true)
+  (record-action! debug image (CfaOffset offset)))
+
+(define (push-cfi-def-cfa-register!
+  [debug : (&mut Debug)]
+  [image : (& asm.Image)]
+  [dwarf-reg : i64]) : asm.Status
+  (unless
+    (and (>= dwarf-reg 0) (<= dwarf-reg 16))
+    (return (Err "unknown .cfi register")))
+  (set! debug.frames true)
+  (record-action! debug image (CfaRegister dwarf-reg))
+  (Ok unit))
+
+(define (push-cfi-offset!
+  [debug : (&mut Debug)]
+  [image : (& asm.Image)]
+  [dwarf-reg : i64]
+  [offset : i64]) : asm.Status
+  (unless
+    (and (>= dwarf-reg 0) (<= dwarf-reg 16))
+    (return (Err "unknown .cfi register")))
+  (unless
+    (and (<= offset 0) (= 0 (% offset 8)))
+    (return (Err "invalid .cfi_offset")))
+  (set! debug.frames true)
+  (record-action! debug image (RegisterOffset dwarf-reg (/ offset -8)))
+  (Ok unit))
+
+(define (push-dwarf-unit! [debug : (&mut Debug)] [file : i64]) : asm.Status
+  (unless
+    (and (= debug.primary-file 0) (> file 0) (<= file debug.paths.len))
+    (return (Err "invalid DWARF primary file")))
+  (set! debug.primary-file file)
+  (Ok unit))
+
+(define (push-dwarf-type!
+  [debug : (&mut Debug)]
+  [tag : i64]
+  [size : i64]
+  [operand : i64]
+  [name : (& str)]) : asm.Status
+  (unless
+    (and
+      (> debug.primary-file 0)
+      (not debug.in-function)
+      (>= size 0)
+      (cond
+        [(= tag 0)
+          (and
+            (>= operand 0)
+            (< operand debug.types.len)
+            (!= (array-ref debug.types.slots operand).tag 0))]
+        [(= tag 0x24)
+          (and (> size 0) (<= size 255) (> operand 0) (<= operand 255))]
+        [(= tag 0x0f) (and (> size 0) (<= size 255) (>= operand 0))]
+        [else (or (= tag 0x13) (= tag 0x3b))]))
+    (return (Err "invalid DWARF type directive")))
+  (debug_types.push-ref!
+    (&mut debug.types)
+    (DebugType tag size operand (string.copy name) debug.members.len 0))
+  (Ok unit))
+
+(define (push-dwarf-member!
+  [debug : (&mut Debug)]
+  [type-id : i64]
+  [offset : i64]
+  [name : (& str)]) : asm.Status
+  (let
+    [owner (- debug.types.len 1)]
+    (unless
+      (and
+        (not debug.in-function)
+        (>= owner 0)
+        (= (array-ref debug.types.slots owner).tag 0x13)
+        (>= type-id 0)
+        (>= offset 0)
+        (<= offset (array-ref debug.types.slots owner).size))
+      (return (Err "invalid DWARF member directive")))
+    (set!
+      (array-ref debug.types.slots owner).member-count
+      (+ (array-ref debug.types.slots owner).member-count 1))
+    (debug_members.push-ref!
+      (&mut debug.members)
+      (DebugMember type-id offset (string.copy name)))
+    (Ok unit)))
+
+(define (push-dwarf-function!
+  [debug : (&mut Debug)]
+  [image : (& asm.Image)]
+  [file : i64]
+  [name : (& str)]) : asm.Status
+  (unless
+    (and
+      (> debug.primary-file 0)
+      (not debug.in-function)
+      (> file 0)
+      (<= file debug.paths.len))
+    (return (Err "invalid DWARF function directive")))
+  (set! debug.in-function true)
+  (record-action! debug image (Function file (string.copy name)))
+  (Ok unit))
+
+(define (push-dwarf-parameter!
+  [debug : (&mut Debug)]
+  [image : (& asm.Image)]
+  [type-id : i64]
+  [slot : i64]
+  [extra : i64]
+  [indirect : i64]
+  [name : (& str)]) : asm.Status
+  (unless
+    (and
+      debug.in-function
+      (>= type-id -2)
+      (< type-id debug.types.len)
+      (or (= indirect 0) (and (= indirect 1) (= extra 0))))
+    (return (Err "invalid DWARF parameter directive")))
+  (record-action!
+    debug
+    image
+    (Parameter type-id slot extra indirect (string.copy name)))
+  (Ok unit))
+
+(define (push-dwarf-home! [debug : (&mut Debug)] [image : (& asm.Image)]) : asm.Status
+  (unless debug.in-function (return (Err "DWARF home outside function")))
+  (record-action! debug image (Home))
+  (Ok unit))
 
 (define (u8! [b : (&mut buf.ByteBufBuilder)] [v : i64]) : unit
   (buf.byte-buf-builder-push b (cast v : u8)))

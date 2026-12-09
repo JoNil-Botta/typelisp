@@ -83,7 +83,11 @@
   [intent : X64RelocationIntent]) : unit
   (if (< enc.fixup-count 2)
     (let
-      [fixup (X64Fixup enc.length width intent (string.copy expression) 0)]
+      [expr : String
+        (if (> (string.string-length expression) 0)
+          (string.copy expression)
+          "")]
+      [fixup (X64Fixup enc.length width intent expr 0)]
       (set! (array-ref enc.fixups enc.fixup-count) fixup)
       (+= enc.fixup-count 1)
       (emit-le! enc 0 width))
@@ -233,7 +237,8 @@
           0)
         (+ (* 4 (register-bit reg.number 3)) (+ (* 2 mode.x) mode.b)))]
     (emit-address-prefix! enc rm)
-    (when (> prefix 0) (emit-byte! enc prefix))
+    (when (> prefix 255) (emit-byte! enc (shr prefix 8)))
+    (when (> prefix 0) (emit-byte! enc (bit-and prefix 255)))
     (when
       (or
         (> rex 0)

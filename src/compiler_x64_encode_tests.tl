@@ -2,6 +2,7 @@
 ;; The fixup tests leave symbol resolution to the caller.
 (import compiler_x64_encode as x64)
 (import compiler_x64_encode_bytes as enc)
+(import compiler_x64_encode_operands as op)
 (import stdlib.arena)
 (import stdlib.byte_buf_core)
 (import stdlib.string)
@@ -258,4 +259,208 @@
   (reject! "vpxor %ymm8, %xmm9, %ymm10")
   (reject! "vpxor %ymm8, %ymm9, %ymm10{%k7}")
   (reject! "vmovdqu8 %zmm7, (%r12){%k2}{z}")
-  (reject! "vgatherqps (%r13,%zmm22,4), %ymm11"))
+  (reject! "vgatherqps (%r13,%zmm22,4), %ymm11")
+  (reject! "tzcntb %bl, %al")
+  (reject! "lock tzcntq (%rdi), %rax"))
+
+(test
+  x64-final-text-bitcount-and-unsuffixed-rotates
+  (golden! "tzcntw %bx, %ax" "66f30fbcc3")
+  (golden! "tzcntw %fs:(%edi), %ax" "646766f30fbc07")
+  (golden! "tzcntl (%r12), %r9d" "f3450fbc0c24")
+  (golden! "tzcntq 16(%r13), %r14" "f34d0fbc7510")
+  (golden! "lzcntw (%rdi), %r8w" "66f3440fbd07")
+  (golden! "lzcntl %ebx, %eax" "f30fbdc3")
+  (golden! "lzcntq %rbx, %rax" "f3480fbdc3")
+  (golden! "popcntw %bx, %ax" "66f30fb8c3")
+  (golden! "popcntl (%r12), %r9d" "f3450fb80c24")
+  (golden! "popcntq 16(%r13), %r14" "f34d0fb87510")
+  (golden! "rol $3, %rax" "48c1c003")
+  (golden! "rol %cl, %r9" "49d3c1")
+  (golden! "rcl $2, %rbx" "48c1d302")
+  (golden! "ror $5, %r10" "49c1ca05")
+  (golden! "vaddss %xmm1, %xmm2, %xmm0" "c5ea58c1")
+  (golden! "vaddsd (%rdi), %xmm2, %xmm0" "c5eb5807")
+  (golden! "movq %gs:0x28, %rax" "65488b042528000000")
+  (golden! "endbr64" "f30f1efa")
+  (golden! "rdtscp" "0f01f9")
+  (golden! "pause" "f390")
+  (golden! "mfence" "0faef0")
+  (golden! "lfence" "0faee8")
+  (golden! "sfence" "0faef8"))
+
+(define (assert-operands-match-text!
+  [line : String]
+  [prefix : i64]
+  [mnemonic : (& str)]
+  [branch-width : enc.X64BranchWidth]
+  [count : i64]
+  [ops : (& (Array op.Operand 4))]) : unit
+  (let
+    [text-out (byte_buf_core.byte-buf-builder-new)]
+    [direct (x64.x64-encode-operands! prefix mnemonic branch-width count ops)]
+    (test.assert-true direct.valid (string.copy (& line)))
+    (match (encode! (&mut text-out) (& line) branch-width)
+      [(Err msg) (test.assert-true false msg)]
+      [(Ok text-enc)
+        (test.assert-i64-eq direct.length text-out.len (string.copy (& line)))
+        (let
+          [i : i64 0]
+          (while (< i direct.length)
+            (test.assert-i64-eq
+              (cast (array-ref direct.bytes i) : i64)
+              (cast (array-ref text-out.slots i) : i64)
+              (string.copy (& line)))
+            (+= i 1)))
+        (test.assert-i64-eq
+          direct.fixup-count
+          text-enc.fixup-count
+          (string.copy (& line)))
+        (let
+          [i : i64 0]
+          (while (< i direct.fixup-count)
+            (let
+              [df (& (array-ref direct.fixups i))]
+              [tf (& (array-ref text-enc.fixups i))]
+              (test.assert-i64-eq
+                df.field-offset
+                tf.field-offset
+                "fixup offset")
+              (test.assert-i64-eq df.width tf.width "fixup width")
+              (test.assert-i64-eq
+                df.instruction-end
+                tf.instruction-end
+                "fixup instruction-end"))
+            (+= i 1)))])))
+
+(define (ops0) : (Array op.Operand 4)
+  (array
+    (op.empty-operand)
+    (op.empty-operand)
+    (op.empty-operand)
+    (op.empty-operand)))
+
+(define (ops1 [a : op.Operand]) : (Array op.Operand 4)
+  (array a (op.empty-operand) (op.empty-operand) (op.empty-operand)))
+
+(define (ops2 [a : op.Operand] [b : op.Operand]) : (Array op.Operand 4)
+  (array a b (op.empty-operand) (op.empty-operand)))
+
+(define (ops3 [a : op.Operand] [b : op.Operand] [c : op.Operand]) : (Array
+    op.Operand
+    4)
+  (array a b c (op.empty-operand)))
+
+(test
+  x64-structured-operands-match-text-encoder
+  (assert-operands-match-text!
+    "rep movsq"
+    x64.prefix-rep
+    "movsq"
+    (Near)
+    0
+    (& (ops0)))
+  (assert-operands-match-text!
+    "lock cmpxchgq %r10, 16(%r9)"
+    x64.prefix-lock
+    "cmpxchgq"
+    (Near)
+    2
+    (& (ops2 (op.reg 10 8) (op.mem 9 16))))
+  (assert-operands-match-text!
+    "movzbl %ah, %eax"
+    x64.prefix-none
+    "movzbl"
+    (Near)
+    2
+    (& (ops2 (op.reg-high8 4) (op.reg 0 4))))
+  (assert-operands-match-text!
+    "tzcntq 16(%r13), %r14"
+    x64.prefix-none
+    "tzcntq"
+    (Near)
+    2
+    (& (ops2 (op.mem 13 16) (op.reg 14 8))))
+  (assert-operands-match-text!
+    "callq *%r12"
+    x64.prefix-none
+    "callq"
+    (Near)
+    1
+    (& (ops1 (op.indirect (op.reg 12 8)))))
+  (assert-operands-match-text!
+    "jmpq *16(%r13)"
+    x64.prefix-none
+    "jmpq"
+    (Near)
+    1
+    (& (ops1 (op.indirect (op.mem 13 16)))))
+  (assert-operands-match-text!
+    "movl 12(%r13d,%r12d,4), %r10d"
+    x64.prefix-none
+    "movl"
+    (Near)
+    2
+    (&
+      (ops2
+        (op.mem-sib
+          13
+          (op.RegisterInfo 12 4 false)
+          op.scale-4
+          12
+          op.segment-none
+          true
+          false)
+        (op.reg 10 4))))
+  (assert-operands-match-text!
+    "movq %fs:slot@TPOFF, %r9"
+    x64.prefix-none
+    "movq"
+    (Near)
+    2
+    (& (ops2 (op.with-segment (op.sym-target) op.segment-fs) (op.reg 9 8))))
+  (assert-operands-match-text!
+    "movq $item-4, table+8(%rip)"
+    x64.prefix-none
+    "movq"
+    (Near)
+    2
+    (& (ops2 (op.imm-sym) (op.rip-mem 0 true))))
+  (assert-operands-match-text!
+    "call memcpy@PLT"
+    x64.prefix-none
+    "call"
+    (Short)
+    1
+    (& (ops1 (op.sym-target))))
+  (assert-operands-match-text!
+    "vpxor %ymm8, %ymm9, %ymm10"
+    x64.prefix-none
+    "vpxor"
+    (Near)
+    3
+    (& (ops3 (op.reg 8 32) (op.reg 9 32) (op.reg 10 32))))
+  (assert-operands-match-text!
+    "vmovdqu64 64(%r12), %zmm17{%k7}{z}"
+    x64.prefix-none
+    "vmovdqu64"
+    (Near)
+    2
+    (& (ops2 (op.mem 12 64) (op.evex-mask (op.reg 17 64) 7 true))))
+  (assert-operands-match-text!
+    "vgatherqps 64(%r13,%zmm22,4), %ymm11{%k1}"
+    x64.prefix-none
+    "vgatherqps"
+    (Near)
+    2
+    (&
+      (ops2
+        (op.mem-sib
+          13
+          (op.RegisterInfo 22 64 false)
+          op.scale-4
+          64
+          op.segment-none
+          false
+          false)
+        (op.evex-mask (op.reg 11 32) 1 false)))))

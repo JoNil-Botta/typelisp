@@ -59,13 +59,22 @@
       -1
       count)))
 
+(define prefix-none : i64
+  0)
+(define prefix-lock : i64
+  0xf0)
+(define prefix-rep : i64
+  0xf3)
+(define prefix-repne : i64
+  0xf2)
+
 (define (prefix-byte [word : (& str)]) : i64
   (cond
-    [(string.eq word "lock") 0xf0]
+    [(string.eq word "lock") prefix-lock]
     [(or (string.eq word "rep") (string.eq word "repe") (string.eq word "repz"))
-      0xf3]
-    [(or (string.eq word "repne") (string.eq word "repnz")) 0xf2]
-    [else 0]))
+      prefix-rep]
+    [(or (string.eq word "repne") (string.eq word "repnz")) prefix-repne]
+    [else prefix-none]))
 
 (define (scalar-operands?
   [name : (& name str)]
@@ -91,6 +100,54 @@
           (return false)))
       (+= i 1))
     true))
+
+(define (encode-operands-into!
+  [encoder : (&mut enc.Encoding)]
+  [prefix : i64]
+  [mnemonic : (& str)]
+  [branch-width : enc.X64BranchWidth]
+  [operand-count : i64]
+  [ops : (& (Array op.Operand 4))]) : bool
+  (and
+    (>= operand-count 0)
+    (<= operand-count 4)
+    (or
+      (and
+        (scalar-operands? mnemonic ops operand-count)
+        (scalar.encode-scalar!
+          encoder
+          mnemonic
+          prefix
+          branch-width
+          operand-count
+          ops))
+      (and
+        (= prefix 0)
+        (= encoder.length 0)
+        (vector.encode-vector! encoder mnemonic ops operand-count)))))
+
+(define (x64-encode-operands!
+  [prefix : i64]
+  [mnemonic : (& str)]
+  [branch-width : enc.X64BranchWidth]
+  [operand-count : i64]
+  [ops : (& (Array op.Operand 4))]) : enc.Encoding
+  (let
+    [encoded (enc.new-encoding)]
+    (if (encode-operands-into!
+      (&mut encoded)
+      prefix
+      mnemonic
+      branch-width
+      operand-count
+      ops)
+      (let
+        [i : i64 0]
+        (while (< i encoded.fixup-count)
+          (set! (array-ref encoded.fixups i).instruction-end encoded.length)
+          (+= i 1)))
+      (set! encoded.valid false))
+    encoded))
 
 (define (encode-text!
   [encoder : (&mut enc.Encoding)]
@@ -124,22 +181,7 @@
       (parse-operands!
         (&mut ops)
         (& (op.range (& body) name-end (string.string-length (& body)))))]
-    (and
-      (>= count 0)
-      (or
-        (and
-          (scalar-operands? (& name) (& ops) count)
-          (scalar.encode-scalar!
-            encoder
-            (& name)
-            prefix
-            branch-width
-            count
-            (& ops)))
-        (and
-          (= prefix 0)
-          (= encoder.length 0)
-          (vector.encode-vector! encoder (& name) (& ops) count))))))
+    (encode-operands-into! encoder prefix (& name) branch-width count (& ops))))
 
 ;: Append the instruction bytes to a caller-owned sink. Fixup offsets are
 ;: relative to the start of that sink, and the width is in bytes. A diagnostic

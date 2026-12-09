@@ -62,163 +62,248 @@
     (when (< section.alignment 4) (set! section.alignment 4)))
   (Ok unit))
 
+(define (push-proc!
+  [state : (&mut u Unwind)]
+  [image : (& asm.Image)]
+  [symbol-id : i64]) : asm.Status
+  (when state.active (return (Err "nested .seh_proc")))
+  (let
+    [section image.current]
+    [at (asm.current-position image)]
+    (when
+      (or
+        (< symbol-id 0)
+        (>= symbol-id image.table.entries.len)
+        (= 0 (bit-and (array-ref image.items.slots section).flags 4)))
+      (return (Err "invalid .seh_proc")))
+    (procedures.push-ref!
+      (&mut state.procedures)
+      (Procedure
+        symbol-id
+        at
+        (sym.Position -1 0 0)
+        at
+        0
+        state.actions.len
+        0
+        0
+        -1
+        -1))
+    (set! state.active true)
+    (Ok unit)))
+
+(define (push-endproc! [state : (&mut u Unwind)] [image : (&mut img asm.Image)]) : asm.Status
+  (unless state.active (return (Err "unwind directive outside procedure")))
+  (let
+    [section image.current]
+    [at (asm.current-position image)]
+    [p : (&mut u Procedure)
+      (&mut (array-ref state.procedures.slots (- state.procedures.len 1)))]
+    (when
+      (!= section p.start.section)
+      (return (Err "unwind directive in wrong section")))
+    (let
+      [group (array-ref image.items.slots section).group]
+      (try (metadata! image ".xdata" group))
+      (set! p.xdata image.current)
+      (try (metadata! image ".pdata" group))
+      (set! p.pdata image.current)
+      (set! image.current section))
+    (set! p.end at)
+    (set! state.active false)
+    (Ok unit)))
+
+(define (push-endprologue! [state : (&mut u Unwind)] [image : (& asm.Image)]) : asm.Status
+  (unless state.active (return (Err "unwind directive outside procedure")))
+  (let
+    [section image.current]
+    [at (asm.current-position image)]
+    [p : (&mut u Procedure)
+      (&mut (array-ref state.procedures.slots (- state.procedures.len 1)))]
+    (when
+      (!= section p.start.section)
+      (return (Err "unwind directive in wrong section")))
+    (when
+      (>= p.prologue.section 0)
+      (return (Err "unwind action after prologue")))
+    (set! p.prologue at)
+    (Ok unit)))
+
+(define (push-action!
+  [state : (&mut u Unwind)]
+  [image : (& asm.Image)]
+  [opcode : i64]
+  [operand : i64]
+  [extra : i64]) : asm.Status
+  (unless state.active (return (Err "unwind directive outside procedure")))
+  (let
+    [section image.current]
+    [at (asm.current-position image)]
+    [p : (&mut u Procedure)
+      (&mut (array-ref state.procedures.slots (- state.procedures.len 1)))]
+    (when
+      (!= section p.start.section)
+      (return (Err "unwind directive in wrong section")))
+    (when
+      (>= p.prologue.section 0)
+      (return (Err "unwind action after prologue")))
+    (+= p.slots (+ 1 extra))
+    (when (> p.slots 255) (return (Err "too many unwind codes")))
+    (actions.push-ref! (&mut state.actions) (Action at opcode operand extra))
+    (+= p.count 1)
+    (Ok unit)))
+
+(define (push-stackalloc!
+  [state : (&mut u Unwind)]
+  [image : (& asm.Image)]
+  [size : i64]) : asm.Status
+  (unless
+    (and (> size 0) (= (% size 8) 0) (<= size 0xffffffff))
+    (return (Err "invalid SEH allocation")))
+  (cond
+    [(<= size 128)
+      (push-action! state image (+ 2 (shl (- (/ size 8) 1) 4)) 0 0)]
+    [(<= size 524280) (push-action! state image 1 (/ size 8) 1)]
+    [else (push-action! state image 17 size 2)]))
+
+(define (push-pushreg!
+  [state : (&mut u Unwind)]
+  [image : (& asm.Image)]
+  [reg : i64]) : asm.Status
+  (unless (and (>= reg 0) (< reg 16)) (return (Err "invalid unwind register")))
+  (push-action! state image (shl reg 4) 0 0))
+
+(define (push-setframe!
+  [state : (&mut u Unwind)]
+  [image : (& asm.Image)]
+  [reg : i64]
+  [offset : i64]) : asm.Status
+  (unless state.active (return (Err "unwind directive outside procedure")))
+  (let
+    [idx (- state.procedures.len 1)]
+    (unless
+      (and
+        (= (array-ref state.procedures.slots idx).frame 0)
+        (> reg 0)
+        (< reg 16)
+        (>= offset 0)
+        (<= offset 240)
+        (= (% offset 16) 0))
+      (return (Err "invalid SEH frame")))
+    (try (push-action! state image 3 0 0))
+    (set! (array-ref state.procedures.slots idx).frame (+ offset reg))
+    (Ok unit)))
+
+(define (push-save!
+  [state : (&mut u Unwind)]
+  [image : (& asm.Image)]
+  [reg : i64]
+  [offset : i64]
+  [xmm? : bool]) : asm.Status
+  (let
+    [scale : i64
+      (if xmm?
+        16
+        8)]
+    [base-op : i64
+      (if xmm?
+        8
+        4)]
+    (unless
+      (and (>= reg 0) (< reg 16))
+      (return (Err "invalid unwind register")))
+    (unless
+      (and (>= offset 0) (<= offset 0xffffffff) (= (% offset scale) 0))
+      (return (Err "invalid unwind save offset")))
+    (let
+      [opcode (+ (shl reg 4) base-op)]
+      (if (<= (/ offset scale) 65535)
+        (push-action! state image opcode (/ offset scale) 1)
+        (push-action! state image (+ opcode 1) offset 2)))))
+
+(define (push-savereg!
+  [state : (&mut u Unwind)]
+  [image : (& asm.Image)]
+  [reg : i64]
+  [offset : i64]) : asm.Status
+  (push-save! state image reg offset false))
+
+(define (push-savexmm!
+  [state : (&mut u Unwind)]
+  [image : (& asm.Image)]
+  [reg : i64]
+  [offset : i64]) : asm.Status
+  (push-save! state image reg offset true))
+
 (define (record!
   [state : (&mut u Unwind)]
   [image : (&mut img asm.Image)]
   [word : (& str)]
   [args : (& str)]
   [scratch : arena.Arena]) : asm.Status
-  (let
-    [section image.current]
-    [at (asm.position (& (array-ref image.items.slots section)) section)]
-    (when
-      (string.eq word ".seh_proc")
-      (when state.active (return (Err "nested .seh_proc")))
-      (let
-        [id (sym.named! (&mut image.table) args)]
-        (when
-          (or
-            (< id 0)
-            (= 0 (bit-and (array-ref image.items.slots section).flags 4)))
-          (return (Err "invalid .seh_proc")))
-        (procedures.push-ref!
-          (&mut state.procedures)
-          (Procedure
-            id
-            at
-            (sym.Position -1 0 0)
-            at
-            0
-            state.actions.len
-            0
-            0
-            -1
-            -1))
-        (set! state.active true))
-      (return (Ok unit)))
-    (unless state.active (return (Err "unwind directive outside procedure")))
+  (when
+    (string.eq word ".seh_proc")
     (let
-      [p : (&mut u Procedure)
-        (&mut (array-ref state.procedures.slots (- state.procedures.len 1)))]
-      (when
-        (!= section p.start.section)
-        (return (Err "unwind directive in wrong section")))
-      (when
-        (string.eq word ".seh_endproc")
-        (unless
-          (string.eq args "")
-          (return (Err "unexpected .seh_endproc operand")))
+      [id (sym.named! (&mut image.table) args)]
+      (return (push-proc! state image id))))
+  (when
+    (string.eq word ".seh_endproc")
+    (unless
+      (string.eq args "")
+      (return (Err "unexpected .seh_endproc operand")))
+    (return (push-endproc! state image)))
+  (when
+    (string.eq word ".seh_endprologue")
+    (unless
+      (string.eq args "")
+      (return (Err "unexpected .seh_endprologue operand")))
+    (return (push-endprologue! state image)))
+  (let
+    [i : i64 0]
+    [first (in-arena scratch (dir.argument args (&mut i)))]
+    (cond
+      [(string.eq word ".seh_stackalloc")
         (let
-          [group (array-ref image.items.slots section).group]
-          (try (metadata! image ".xdata" group))
-          (set! p.xdata image.current)
-          (try (metadata! image ".pdata" group))
-          (set! p.pdata image.current)
-          (set! image.current section))
-        (set! p.end at)
-        (set! state.active false)
-        (return (Ok unit)))
-      (when
-        (>= p.prologue.section 0)
-        (return (Err "unwind action after prologue")))
-      (when
-        (string.eq word ".seh_endprologue")
-        (unless
-          (string.eq args "")
-          (return (Err "unexpected .seh_endprologue operand")))
-        (set! p.prologue at)
-        (return (Ok unit)))
-      (let
-        [i : i64 0]
-        [first (in-arena scratch (dir.argument args (&mut i)))]
-        [reg (in-arena scratch (op.register (& first)))]
-        [opcode : i64 0]
-        [operand : i64 0]
-        [extra : i64 0]
-        (cond
-          [(string.eq word ".seh_stackalloc")
+          [n (try (dir.number (& first)))]
+          (when
+            (<= i (string.string-length args))
+            (return (Err "extra unwind operand")))
+          (push-stackalloc! state image n))]
+      [else
+        (let
+          [reg (in-arena scratch (op.register (& first)))]
+          (unless
+            (and
+              (>= reg.number 0)
+              (< reg.number 16)
+              (=
+                reg.width
+                (if (string.eq word ".seh_savexmm")
+                  16
+                  8)))
+            (return (Err "invalid unwind register")))
+          (if (string.eq word ".seh_pushreg")
+            (begin
+              (when
+                (<= i (string.string-length args))
+                (return (Err "extra unwind operand")))
+              (push-pushreg! state image reg.number))
             (let
-              [n (try (dir.number (& first)))]
-              (unless
-                (and (> n 0) (= (% n 8) 0) (<= n 0xffffffff))
-                (return (Err "invalid SEH allocation")))
+              [n
+                (try
+                  (dir.number
+                    (& (in-arena scratch (dir.argument args (&mut i))))))]
+              (when
+                (<= i (string.string-length args))
+                (return (Err "extra unwind operand")))
               (cond
-                [(<= n 128) (set! opcode (+ 2 (shl (- (/ n 8) 1) 4)))]
-                [(<= n 524280)
-                  (set! opcode 1)
-                  (set! extra 1)
-                  (set! operand (/ n 8))]
-                [else
-                  (set! opcode 17)
-                  (set! extra 2)
-                  (set! operand n)]))]
-          [else
-            (unless
-              (and
-                (>= reg.number 0)
-                (< reg.number 16)
-                (=
-                  reg.width
-                  (if (string.eq word ".seh_savexmm")
-                    16
-                    8)))
-              (return (Err "invalid unwind register")))
-            (if (string.eq word ".seh_pushreg")
-              (set! opcode (shl reg.number 4))
-              (let
-                [n
-                  (try
-                    (dir.number
-                      (& (in-arena scratch (dir.argument args (&mut i))))))]
-                (cond
-                  [(string.eq word ".seh_setframe")
-                    (unless
-                      (and
-                        (= p.frame 0)
-                        (> reg.number 0)
-                        (>= n 0)
-                        (<= n 240)
-                        (= (% n 16) 0))
-                      (return (Err "invalid SEH frame")))
-                    (set! p.frame (+ n reg.number))
-                    (set! opcode 3)]
-                  [(or
-                      (string.eq word ".seh_savereg")
-                      (string.eq word ".seh_savexmm"))
-                    (let
-                      [scale : i64
-                        (if (= reg.width 16)
-                          16
-                          8)]
-                      (unless
-                        (and (>= n 0) (<= n 0xffffffff) (= (% n scale) 0))
-                        (return (Err "invalid unwind save offset")))
-                      (set!
-                        opcode
-                        (+
-                          (shl reg.number 4)
-                          (if (= scale 16)
-                            8
-                            4)))
-                      (if (<= (/ n scale) 65535)
-                        (begin
-                          (set! extra 1)
-                          (set! operand (/ n scale)))
-                        (begin
-                          (+= opcode 1)
-                          (set! extra 2)
-                          (set! operand n))))]
-                  [else (return (Err "unknown SEH action"))])))])
-        (when
-          (<= i (string.string-length args))
-          (return (Err "extra unwind operand")))
-        (+= p.slots (+ 1 extra))
-        (when (> p.slots 255) (return (Err "too many unwind codes")))
-        (actions.push-ref!
-          (&mut state.actions)
-          (Action at opcode operand extra))
-        (+= p.count 1)
-        (Ok unit)))))
+                [(string.eq word ".seh_setframe")
+                  (push-setframe! state image reg.number n)]
+                [(string.eq word ".seh_savereg")
+                  (push-savereg! state image reg.number n)]
+                [(string.eq word ".seh_savexmm")
+                  (push-savexmm! state image reg.number n)]
+                [else (Err "unknown SEH action")]))))])))
 
 (define (address [image : (& asm.Image)] [p : (& sym.Position)]) : i64
   (asm.label-address (& (array-ref image.items.slots p.section)) p))

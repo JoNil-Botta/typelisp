@@ -761,6 +761,29 @@
           (op.operand-register b)
           a)
         true]
+      [(and
+        (= count 2)
+        (> width 1)
+        (rm? a width)
+        (gp? b width)
+        (or
+          (string.eq stem "tzcnt")
+          (string.eq stem "lzcnt")
+          (string.eq stem "popcnt")))
+        (enc.emit-legacy!
+          encoder
+          (cond
+            [(string.eq stem "tzcnt") 0xbc]
+            [(string.eq stem "lzcnt") 0xbd]
+            [else 0xb8])
+          1
+          (if (= width 2)
+            0x66f3
+            0xf3)
+          (= width 8)
+          (op.operand-register b)
+          a)
+        true]
       [(and (= count 2) (> width 1) (>= bit 0) (rm? b width))
         (cond
           [(gp? a width)
@@ -815,6 +838,8 @@
           (string.eq name "sbb")
           (string.eq name "shl")
           (string.eq name "sal")
+          (string.eq name "rol")
+          (string.eq name "rcl")
           (string.eq name "mul")
           (string.eq name "imul"))
           0

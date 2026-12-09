@@ -327,3 +327,95 @@
 
 (define (parse-expression! [table : (&mut Table)] [source : (& str)]) : ResultExpression
   (parse-expression-range! table source 0 (string.string-length source)))
+
+(define binding-local : i64
+  0)
+(define binding-global : i64
+  1)
+(define binding-weak : i64
+  2)
+(define visibility-default : i64
+  0)
+(define visibility-hidden : i64
+  2)
+(define kind-notype : i64
+  0)
+(define kind-object : i64
+  1)
+(define kind-function : i64
+  2)
+(define kind-tls-object : i64
+  6)
+
+(define (clone-expression [expr : (& Expression)]) : Expression
+  (Expression
+    expr.positive
+    expr.negative
+    expr.constant
+    (if (> (string.string-length (& expr.modifier)) 0)
+      (string.copy (& expr.modifier))
+      "")))
+
+(define (symbol-expr [id : i64] [addend : i64]) : Expression
+  (Expression id -1 addend ""))
+
+(define (diff-expr [positive : i64] [negative : i64] [addend : i64]) : Expression
+  (Expression positive negative addend ""))
+
+(define (dot-expr [addend : i64]) : Expression
+  (Expression -2 -1 addend ""))
+
+(define (dot-minus-expr [negative : i64] [addend : i64]) : Expression
+  (Expression -2 negative addend ""))
+
+(define (symbol-minus-dot-expr [positive : i64] [addend : i64]) : Expression
+  (Expression positive -2 addend ""))
+
+;; Construct a modified symbol relocation expression, interning
+;; `_GLOBAL_OFFSET_TABLE_` for non-PLT/IMGREL modifiers to match text parsing.
+(define (symbol-expr-mod!
+  [table : (&mut Table)]
+  [id : i64]
+  [addend : i64]
+  [modifier : (& str)]) : Expression
+  (unless
+    (or
+      (string.eq modifier "")
+      (string.eq modifier "PLT")
+      (string.eq modifier "IMGREL"))
+    (let
+      [_got (intern! table "_GLOBAL_OFFSET_TABLE_")]
+      unit))
+  (Expression
+    id
+    -1
+    addend
+    (if (> (string.string-length modifier) 0)
+      (string.copy modifier)
+      "")))
+
+(define (set-binding! [table : (&mut Table)] [id : i64] [binding : i64]) : unit
+  (set! (array-ref table.entries.slots id).binding binding))
+
+(define (set-visibility! [table : (&mut Table)] [id : i64] [visibility : i64]) : unit
+  (set! (array-ref table.entries.slots id).visibility visibility))
+
+(define (set-kind! [table : (&mut Table)] [id : i64] [kind : i64]) : unit
+  (set! (array-ref table.entries.slots id).kind kind))
+
+(define (set-size!
+  [table : (&mut Table)]
+  [id : i64]
+  [size : Expression]
+  [origin : Position]) : unit
+  (set! (array-ref table.entries.slots id).size size)
+  (set! (array-ref table.entries.slots id).size-origin origin))
+
+(define (set-alias!
+  [table : (&mut Table)]
+  [id : i64]
+  [alias : Expression]
+  [origin : Position]) : unit
+  (set! (array-ref table.entries.slots id).alias alias)
+  (set! (array-ref table.entries.slots id).position origin)
+  (set! (array-ref table.entries.slots id).is-alias true))

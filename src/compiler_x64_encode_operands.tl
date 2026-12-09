@@ -27,6 +27,7 @@
   (indirect bool)
   (number i64)
   (expression String)
+  (symbolic bool)
   (mask i64)
   (zero bool))
 
@@ -184,6 +185,7 @@
     false
     0
     ""
+    false
     0
     false))
 
@@ -197,6 +199,7 @@
       true]
     [(Symbolic)
       (set! operand.expression (string.copy text))
+      (set! operand.symbolic true)
       true]
     [(IntegerOverflow) false]))
 
@@ -430,7 +433,107 @@
     [_ true]))
 
 (define (symbolic? [op : (& Operand)]) : bool
-  (> (string.string-length (& op.expression)) 0))
+  (or op.symbolic (> (string.string-length (& op.expression)) 0)))
 
 (define (operand-register [op : (& Operand)]) : RegisterInfo
   (RegisterInfo op.reg.number op.reg.width op.reg.high-byte))
+
+(define segment-none : i64
+  0)
+(define segment-fs : i64
+  0x64)
+(define segment-gs : i64
+  0x65)
+(define scale-1 : i64
+  0)
+(define scale-2 : i64
+  1)
+(define scale-4 : i64
+  2)
+(define scale-8 : i64
+  3)
+
+(define (reg [number : i64] [width : i64]) : Operand
+  (let
+    [op (empty-operand)]
+    (set! op.kind (Register))
+    (set! op.reg (RegisterInfo number width false))
+    op))
+
+(define (reg-high8 [number : i64]) : Operand
+  (let
+    [op (empty-operand)]
+    (set! op.kind (Register))
+    (set! op.reg (RegisterInfo number 1 true))
+    op))
+
+(define (imm [value : i64]) : Operand
+  (let
+    [op (empty-operand)]
+    (set! op.kind (Immediate))
+    (set! op.number value)
+    op))
+
+(define (imm-sym) : Operand
+  (let
+    [op (empty-operand)]
+    (set! op.kind (Immediate))
+    (set! op.symbolic true)
+    op))
+
+(define (mem [base : i64] [disp : i64]) : Operand
+  (let
+    [op (empty-operand)]
+    (set! op.kind (Memory))
+    (set! op.base base)
+    (set! op.number disp)
+    op))
+
+(define (mem-sib
+  [base : i64]
+  [index : RegisterInfo]
+  [scale-shift : i64]
+  [disp : i64]
+  [segment : i64]
+  [address32 : bool]
+  [symbolic : bool]) : Operand
+  (let
+    [op (empty-operand)]
+    (set! op.kind (Memory))
+    (set! op.base base)
+    (set! op.index index)
+    (set! op.scale scale-shift)
+    (set! op.number disp)
+    (set! op.segment segment)
+    (set! op.address32 address32)
+    (set! op.symbolic symbolic)
+    op))
+
+(define (rip-mem [disp : i64] [symbolic : bool]) : Operand
+  (let
+    [op (empty-operand)]
+    (set! op.kind (Memory))
+    (set! op.rip true)
+    (set! op.number disp)
+    (set! op.symbolic symbolic)
+    op))
+
+(define (sym-target) : Operand
+  (let
+    [op (empty-operand)]
+    (set! op.kind (Memory))
+    (set! op.symbolic true)
+    op))
+
+(define (indirect [operand : Operand]) : Operand
+  (set! operand.indirect true)
+  operand)
+
+(define (evex-mask [operand : Operand] [mask : i64] [zero : bool]) : Operand
+  (set! operand.mask mask)
+  (set! operand.zero zero)
+  operand)
+
+(define (with-segment [operand : Operand] [segment : i64]) : Operand
+  (set! operand.segment segment)
+  operand)

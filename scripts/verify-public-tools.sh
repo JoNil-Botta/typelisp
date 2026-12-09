@@ -74,6 +74,7 @@ cli_transcripts_files() {
                 tests/cli/public-package-comptime-templates.cases \
                 tests/cli/public-package-opaque-provider.cases \
                 tests/cli/public-config-show.cases \
+                tests/cli/public-package-policy.cases \
                 tests/cli/public-cond-diagnostics.cases
             ;;
         3)

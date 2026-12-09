@@ -91,7 +91,8 @@ See also:
 Description:
     A dependency declaration broke a package policy. Static libraries
     cannot declare normal dependencies. A Git `rev` must be a full,
-    lowercase hexadecimal object ID of 40 or 64 digits.
+    lowercase hexadecimal object ID of 40 or 64 digits. Under `--offline`,
+    a tag or branch pin needs a matching typelisp.lock entry.
 
 Setup in an empty directory (shell):
     mkdir -p src
@@ -183,7 +184,7 @@ See also:
 
 Description:
     The existing lockfile did not describe the requested graph under
-    `--locked`, or a required lock entry was missing.
+    `--locked` or `--frozen`, or a required lock entry was missing.
 
 Setup in an empty directory (shell):
     mkdir -p src
@@ -207,7 +208,7 @@ Corrected example:
 
 See also:
     Compare the alias, URL and pin in typelisp.pkg and typelisp.lock.
-    `--locked` does not rewrite typelisp.lock.
+    `--locked` and `--frozen` do not rewrite typelisp.lock.
 ")
 
 (define (diagnostic-explain-e0408)
@@ -247,7 +248,8 @@ See also:
 Description:
     A required package cache entry or artifact could not be read, built, or
     installed. Prebuilt dependency archives and interfaces are required
-    on routes that consume those artifacts.
+    on routes that consume those artifacts. `--offline` and `--frozen`
+    never fetch a missing source entry; run `typelisp fetch` online first.
 
 Setup in an empty directory (shell):
     mkdir -p src
@@ -287,7 +289,8 @@ Description:
     A checkout or prebuilt package artifact failed an integrity check. An
     interface or companion may be malformed, belong to another compiler
     or target, or fail to match current sources. A fetched checkout can
-    also contain an out-of-root path.
+    also contain an out-of-root path. `--offline` and `--frozen` report a
+    corrupt source entry instead of repairing it.
 
 Setup in an empty directory (shell):
     mkdir -p src

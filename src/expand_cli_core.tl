@@ -32,6 +32,7 @@
   (paths cli_option.CompilerInvocationPaths))
 
 (defenum ResultSelfhostExpandConfig
+  (:must-use)
   (Ok SelfhostExpandConfig)
   (Err String))
 

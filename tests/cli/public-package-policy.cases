@@ -1,0 +1,313 @@
+# Package policy (--locked, --offline, --frozen, --update-lock) across fetch,
+# doc (in process), build (parent and graph workers), check (deps worker), and
+# the cache. Refs #8332.
+# Short case/step names preserve the Windows staging-path budget.
+# pp1 lock absent/valid/stale/missing-inactive-row x policy, cold/warm/corrupt
+# cache; pp2 --offline --update-lock with only locally provable pins; pp3 flags.
+do none
+target -
+opt -
+file git-stub.tl
+(import stdlib.io)
+(import stdlib.fs)
+(import stdlib.env)
+(import stdlib.string)
+(import stdlib.byte_buf)
+(define (write-text [path : String] [text : String]) : unit
+  (io.write-file (& path) (byte_buf.str-as-bytes (& text))))
+(define (main) : i64
+  (let [log : String (env.var-value "TYPELISP_TEST_GIT_LOG")]
+    (write-text log "git called\n")
+    (when (env.var-exists? "TYPELISP_TEST_GIT_FAIL")
+      (when (env.var-exists? "TYPELISP_TEST_GIT_SECRET")
+        (io.print-error "fatal: https://user:child-secret@example.invalid/repo?token=query-secret\n")
+        (io.println "{}" "Authorization: Bearer stdout-secret"))
+      (return 91))
+    (when (= (io.arg-count) 9)
+      (when (string.eq (io.arg 3) "clone")
+        (let [root : String (io.arg 8)]
+          (when (not (= (fs.mkdir-status (& (fs.path-join-owned-pair (string.copy (& root)) "src"))) 0)) (io.panic "fake Git directory creation failed"))
+          (when (not (= (fs.mkdir-status (& (fs.path-join-owned-pair (string.copy (& root)) ".git"))) 0)) (io.panic "fake Git directory creation failed"))
+          (write-text (fs.path-join-owned-pair (string.copy (& root)) "typelisp.pkg")
+            "(package (name \"pin_dep\") (version \"0.1.0\") (kind staticlib))\n")
+          (write-text (fs.path-join-owned-pair root "src/lib.tl")
+            "(define (answer) : i64 42)\n")
+          (return 0))))
+    (when (> (io.arg-count) 6)
+      (when (string.eq (io.arg 7) "checkout") (return 0))
+      (when (string.eq (io.arg 5) "--git-dir=.git")
+        (when (string.eq (io.arg 6) "rev-parse")
+          (let [head : String (env.var-value "TYPELISP_TEST_GIT_HEAD")]
+            (io.println "{}" (if (string.eq head "empty") "" head))
+            (return 0)))))
+    90))
+end-file
+file policy-fixtures
+set -eu
+"$1" build ../git-stub.tl --target "$2" --opt-level 0 -o "git$3" 2> stub.stderr ||
+    { cat stub.stderr >&2; exit 1; }
+if [ -s stub.stderr ]; then
+    cat stub.stderr >&2
+    exit 1
+fi
+rm stub.stderr
+end-file
+prepare policy-fixtures
+
+case pp1
+sh case "{{host-target}}" in linux-x86_64) CCV_other=windows-x86_64 ;; *) CCV_other=linux-x86_64 ;; esac
+file d/typelisp.pkg
+(package (name "pin_dep") (version "1") (kind staticlib))
+end-file
+file d/src/lib.tl
+(define (answer) : i64 42)
+end-file
+sh git -C "{{dir}}/d" init -q && git -C "{{dir}}/d" add .
+sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m "policy fixture"
+sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture tag -a v1 -m release && git -C "{{dir}}/d" branch side
+sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
+file -x gitconfig
+[url "{{dir}}/d"]
+    insteadOf = https://github.com/a/core.git
+    insteadOf = https://github.com/a/tagged.git
+    insteadOf = https://github.com/a/branched.git
+end-file
+sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
+sh mkdir -p "{{dir}}/bin" && cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
+file -x p/typelisp.pkg
+(package (name "policy") (version "1") (kind bin)
+  (dependencies
+    (zcore "https://github.com/a/core.git#rev={{rev}}")
+    (other (github "a/tagged" (tag "v1")) (targets {{other}}))
+    (mine (github "a/branched" (branch "side")) (context test) (targets {{other}}))))
+end-file
+file p/src/main.tl
+(import zcore.src.lib as remote)
+(define (main) : i64 (remote.answer))
+end-file
+file lock-head
+(typelisp-lock
+  (version "v2")
+  (dependencies
+end-file
+file -x lock-mine
+    (dependency
+      (alias "mine")
+      (url "https://github.com/a/branched.git")
+      (pin (branch "side"))
+      (context test)
+      (targets {{other}})
+      (commit "{{rev}}"))
+end-file
+file -x lock-other
+    (dependency
+      (alias "other")
+      (url "https://github.com/a/tagged.git")
+      (pin (tag "v1"))
+      (context normal)
+      (targets {{other}})
+      (commit "{{rev}}"))
+end-file
+file -x lock-zcore
+    (dependency
+      (alias "zcore")
+      (url "https://github.com/a/core.git")
+      (pin (rev "{{rev}}"))
+      (context normal)
+      (targets all)
+      (commit "{{rev}}"))
+end-file
+file lock-tail
+  ))
+end-file
+sh cat "{{dir}}/lock-head" "{{dir}}/lock-mine" "{{dir}}/lock-other" "{{dir}}/lock-zcore" "{{dir}}/lock-tail" > "{{dir}}/expected"
+file -x trapped
+#!/bin/sh
+# Run the compiler with Git trapped: any Git invocation logs and fails.
+PATH="$1:$PATH" TYPELISP_TEST_GIT_LOG="$2" TYPELISP_TEST_GIT_FAIL=1 exec "$3" "$4" --manifest-path "$5" --target "$6" "$7" ${8:+"$8"}
+end-file
+file snapshot
+# Every cache file (sources, guards, leases) with size and mtime, every cache
+# directory, and the lock bytes. A dependency's build outputs live in its
+# entry's own target/ and are not source-cache state.
+{ find "$1" -path '*/target' -prune -o -type f -printf '%P %s %T@\n' -o -type d -printf '%P/\n' | LC_ALL=C sort; cat "$2"; } > "$3"
+end-file
+step pp-absent
+exec sh "{{dir}}/trapped" "{{dir}}/bin" "{{native-dir}}/git.log" "{{compiler}}" fetch "{{dir}}/p/typelisp.pkg" {{host-target}} --locked
+exit 1
+stderr contains error[E0407]:
+exec sh "{{dir}}/trapped" "{{dir}}/bin" "{{native-dir}}/git.log" "{{compiler}}" check "{{dir}}/p/typelisp.pkg" {{host-target}} --frozen
+exit 1
+stderr contains error[E0407]:
+test ! -d "{{dir}}/p/target"
+exec sh "{{dir}}/trapped" "{{dir}}/bin" "{{native-dir}}/git.log" "{{compiler}}" fetch "{{dir}}/p/typelisp.pkg" {{host-target}} --offline
+exit 1
+stderr contains error[E0409]:
+stderr contains dependency `zcore` at commit {{rev}}: package cache entry is missing; --offline cannot fetch or repair it
+stderr not-contains https://
+exec sh "{{dir}}/trapped" "{{dir}}/bin" "{{native-dir}}/git.log" "{{compiler}}" check "{{dir}}/p/typelisp.pkg" {{host-target}} --offline
+exit 1
+stderr contains error[E0409]:
+exec sh "{{dir}}/trapped" "{{dir}}/bin" "{{native-dir}}/git.log" "{{compiler}}" fetch "{{dir}}/p/typelisp.pkg" {{host-target}} --offline --update-lock
+exit 1
+stderr contains error[E0409]:
+test ! -f "{{dir}}/git.log"
+test ! -f "{{dir}}/p/typelisp.lock"
+step pp-fetch
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}}
+stdout empty
+stderr empty
+same "{{dir}}/expected" "{{dir}}/p/typelisp.lock"
+sh CCV_entries=$(find "{{dir}}/p/target/typelisp/cache" -name typelisp-cache-entry.txt | wc -l | tr -d ' ')
+test "{{entries}}" = 1
+sh CCV_outputs=$(find "{{dir}}/p/target" \( -path "*/typelisp/cache" -o -path "*/typelisp/locks" \) -prune -o -type f -print | wc -l | tr -d ' ')
+test "{{outputs}}" = 0
+sh mv "{{dir}}/d" "{{dir}}/away"
+sh sh "{{dir}}/snapshot" "{{dir}}/p/target/typelisp/cache" "{{dir}}/p/typelisp.lock" "{{dir}}/before"
+step pp-frozen
+exec sh "{{dir}}/trapped" "{{dir}}/bin" "{{native-dir}}/git.log" "{{compiler}}" fetch "{{dir}}/p/typelisp.pkg" {{host-target}} --frozen
+stderr empty
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" doc --manifest-path "{{dir}}/p/typelisp.pkg" --frozen
+sh CCV_sites=$(find "{{dir}}/p/target/doc/deps" -name index.html | wc -l | tr -d ' ')
+test "{{sites}}" = 1
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" doc --manifest-path "{{dir}}/p/typelisp.pkg" --offline
+exec sh "{{dir}}/trapped" "{{dir}}/bin" "{{native-dir}}/git.log" "{{compiler}}" build "{{dir}}/p/typelisp.pkg" {{host-target}} --frozen
+sh sh "{{dir}}/snapshot" "{{dir}}/p/target/typelisp/cache" "{{dir}}/p/typelisp.lock" "{{dir}}/after"
+same "{{dir}}/before" "{{dir}}/after"
+exec sh "{{dir}}/trapped" "{{dir}}/bin" "{{native-dir}}/git.log" "{{compiler}}" build "{{dir}}/p/typelisp.pkg" {{host-target}} --offline
+exec sh "{{dir}}/trapped" "{{dir}}/bin" "{{native-dir}}/git.log" "{{compiler}}" build "{{dir}}/p/typelisp.pkg" {{host-target}} --locked
+test ! -f "{{dir}}/git.log"
+same "{{dir}}/expected" "{{dir}}/p/typelisp.lock"
+step pp-inactive
+sh cat "{{dir}}/lock-head" "{{dir}}/lock-other" "{{dir}}/lock-zcore" "{{dir}}/lock-tail" > "{{dir}}/p/typelisp.lock" && cp "{{dir}}/p/typelisp.lock" "{{dir}}/partial"
+exec sh "{{dir}}/trapped" "{{dir}}/bin" "{{native-dir}}/git.log" "{{compiler}}" check "{{dir}}/p/typelisp.pkg" {{host-target}} --frozen
+exit 1
+stderr contains error[E0407]:
+stderr contains requires typelisp.lock entry for remote dependency `mine`
+exec sh "{{dir}}/trapped" "{{dir}}/bin" "{{native-dir}}/git.log" "{{compiler}}" fetch "{{dir}}/p/typelisp.pkg" {{host-target}} --offline
+exit 1
+stderr contains error[E0404]:
+stderr contains dependency `mine` pins branch `side`
+test ! -f "{{dir}}/git.log"
+same "{{dir}}/partial" "{{dir}}/p/typelisp.lock"
+step pp-stale
+sh sed 's/(context test)/(context normal)/' "{{dir}}/expected" > "{{dir}}/p/typelisp.lock" && cp "{{dir}}/p/typelisp.lock" "{{dir}}/stale"
+exec sh "{{dir}}/trapped" "{{dir}}/bin" "{{native-dir}}/git.log" "{{compiler}}" fetch "{{dir}}/p/typelisp.pkg" {{host-target}} --locked
+exit 1
+stderr contains error[E0407]:
+stderr contains entry for remote dependency `mine` is stale
+exec sh "{{dir}}/trapped" "{{dir}}/bin" "{{native-dir}}/git.log" "{{compiler}}" build "{{dir}}/p/typelisp.pkg" {{host-target}} --frozen
+exit 1
+stderr contains error[E0407]:
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" doc --manifest-path "{{dir}}/p/typelisp.pkg" --frozen
+exit 1
+stderr contains error[E0407]:
+test ! -f "{{dir}}/git.log"
+same "{{dir}}/stale" "{{dir}}/p/typelisp.lock"
+sh cp "{{dir}}/expected" "{{dir}}/p/typelisp.lock"
+step pp-corrupt
+sh CCV_entry=$(dirname "$(find "{{dir}}/p/target/typelisp/cache" -name typelisp-cache-entry.txt)")
+sh rm "{{entry}}/src/lib.tl"
+exec sh "{{dir}}/trapped" "{{dir}}/bin" "{{native-dir}}/git.log" "{{compiler}}" fetch "{{dir}}/p/typelisp.pkg" {{host-target}} --offline
+exit 1
+stderr contains error[E0410]:
+stderr contains dependency `zcore` at commit {{rev}}: package cache entry is corrupt
+stderr contains --offline cannot fetch or repair it
+stderr not-contains https://
+exec sh "{{dir}}/trapped" "{{dir}}/bin" "{{native-dir}}/git.log" "{{compiler}}" check "{{dir}}/p/typelisp.pkg" {{host-target}} --frozen
+exit 1
+stderr contains error[E0410]:
+stderr contains --frozen cannot fetch or repair it
+test -d "{{entry}}"
+step pp-missing
+# A fresh copy of the package has a cold cache (no deletion, which Windows
+# may leave pending).
+sh mkdir -p "{{dir}}/q" && cp -R "{{dir}}/p/src" "{{dir}}/p/typelisp.pkg" "{{dir}}/p/typelisp.lock" "{{dir}}/q/"
+exec sh "{{dir}}/trapped" "{{dir}}/bin" "{{native-dir}}/git.log" "{{compiler}}" build "{{dir}}/q/typelisp.pkg" {{host-target}} --frozen
+exit 1
+stderr contains error[E0409]:
+stderr contains dependency `zcore` at commit {{rev}}: package cache entry is missing; --frozen cannot fetch or repair it
+test ! -d "{{dir}}/q/target/typelisp/cache/packages"
+exec sh "{{dir}}/trapped" "{{dir}}/bin" "{{native-dir}}/git.log" "{{compiler}}" fetch "{{dir}}/q/typelisp.pkg" {{host-target}} --offline
+exit 1
+stderr contains error[E0409]:
+stderr contains package cache entry is missing; --offline cannot fetch or repair it
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" doc --manifest-path "{{dir}}/q/typelisp.pkg" --offline
+exit 1
+stderr contains error[E0409]:
+stderr contains package cache entry is missing; --offline cannot fetch or repair it
+test ! -f "{{dir}}/git.log"
+same "{{dir}}/expected" "{{dir}}/q/typelisp.lock"
+
+case pp2
+file d/typelisp.pkg
+(package (name "pin_dep") (version "1") (kind staticlib))
+end-file
+file d/src/lib.tl
+(define (answer) : i64 42)
+end-file
+sh git -C "{{dir}}/d" init -q && git -C "{{dir}}/d" add .
+sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m "policy fixture"
+sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
+file -x gitconfig
+[url "{{dir}}/d"]
+    insteadOf = https://github.com/a/core.git
+end-file
+sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
+sh mkdir -p "{{dir}}/bin" && cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
+file -x p/typelisp.pkg
+(package (name "policy") (version "1") (kind bin)
+  (dependencies (zcore "https://github.com/a/core.git#rev={{rev}}")))
+end-file
+file p/src/main.tl
+(import zcore.src.lib as remote)
+(define (main) : i64 (remote.answer))
+end-file
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}} --dependency-context normal
+stderr empty
+sh mv "{{dir}}/p/typelisp.lock" "{{dir}}/expected"
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" fetch --offline --update-lock --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}}
+stderr empty
+same "{{dir}}/expected" "{{dir}}/p/typelisp.lock"
+test ! -f "{{dir}}/git.log"
+
+case pp3
+exec "{{compiler}}" fetch --frozen --offline --manifest-path "{{dir}}/missing/typelisp.pkg"
+exit 1
+stderr contains --offline cannot be combined with --frozen
+exec "{{compiler}}" fetch --offline --offline --manifest-path "{{dir}}/missing/typelisp.pkg"
+exit 1
+stderr contains --offline was provided more than once
+exec "{{compiler}}" build --locked --update-lock --manifest-path "{{dir}}/missing/typelisp.pkg"
+exit 1
+stderr contains package lock policy was provided more than once
+exec "{{compiler}}" check --update-lock --frozen --manifest-path "{{dir}}/missing/typelisp.pkg"
+exit 1
+stderr contains --frozen cannot be combined with --locked or --update-lock
+exec "{{compiler}}" test --frozen --manifest-path "{{dir}}/missing/typelisp.pkg"  --locked
+exit 1
+stderr contains --locked cannot be combined with --frozen
+file a.tl
+(define (main) : i64 0)
+end-file
+exec "{{compiler}}" check --offline "{{dir}}/a.tl"
+exit 1
+stderr contains are only valid in package mode
+
+# pp4: a local-only package without a lock needs no dependency worker under
+# --frozen; check and test succeed and create neither a lock nor a cache.
+case pp4
+file p/typelisp.pkg
+(package (name "local_only") (version "1") (kind bin))
+end-file
+file p/src/main.tl
+(import stdlib.io)
+(define (answer) : i64 0)
+(define (main) : i64 (answer))
+(test local-policy (unless (= (answer) 0) (io.panic "wrong")))
+end-file
+exec "{{compiler}}" check --frozen --manifest-path "{{dir}}/p/typelisp.pkg"
+exec "{{compiler}}" test --frozen --manifest-path "{{dir}}/p/typelisp.pkg"
+stderr contains ok local-policy
+test ! -e "{{dir}}/p/typelisp.lock"
+test ! -e "{{dir}}/p/target/typelisp/cache"

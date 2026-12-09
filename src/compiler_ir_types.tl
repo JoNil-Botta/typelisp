@@ -338,7 +338,9 @@
   compiler-ir-label-generation-arena-handle)
 
 ;; A generation in its own arena: `capacity` slots holding the current ids'
-;; descriptors, and an index over them.
+;; descriptors, and an index over them. Blocked on brands (#6620 class 2): the
+;; retired generation is a global-held owner, so its destroy stays raw until the
+;; branded chain #6450 / #6670 / #6671 can name it.
 (define (compiler-ir-label-generation-install! [capacity : i64]) : unit
   (let
     [retired : i64 compiler-ir-label-generation-arena-handle]
@@ -402,6 +404,8 @@
 ;; floor reset -- an id handed to the backend must still render -- so they are
 ;; bound in a dedicated arena that is created once and only grows. This follows
 ;; CONTRIBUTING.md's full-lifetime compiler arena ownership rule.
+;; DELIBERATE-RAW (#6620): a process-lifetime handle made on first use and never
+;; destroyed, so no scoped arena form fits it.
 (define compiler-ir-label-arena-handle : i64
   0)
 
@@ -551,7 +555,7 @@
 ;; backend must still render after every lowering/optimizer scratch arena is
 ;; dropped and after every intern floor reset, so the slots, the map and the
 ;; copies of the spellings live in a dedicated arena created once that only
-;; grows.
+;; grows. DELIBERATE-RAW (#6620): process-lifetime like the label arena.
 (define compiler-ir-symbol-arena-handle : i64
   0)
 
@@ -567,16 +571,14 @@
 (define (compiler-ir-symbol-seed!) : unit
   (if compiler-ir-symbol-seeded
     unit
-    (let
-      [previous-arena : i64 (arena.tl_arena_current)]
-      (unsafe
-        (arena.tl_arena_set (compiler-ir-symbol-arena)))
-      (set! compiler-ir-symbol-slots (__tl_make-array String 1024))
-      (set! compiler-ir-symbol-ids (ir_label_map.with-capacity 2048))
+    (begin
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle (compiler-ir-symbol-arena)))
+        (set! compiler-ir-symbol-slots (__tl_make-array String 1024))
+        (set! compiler-ir-symbol-ids (ir_label_map.with-capacity 2048)))
       (set! compiler-ir-symbol-count 0)
-      (set! compiler-ir-symbol-seeded true)
-      (unsafe
-        (arena.tl_arena_set previous-arena)))))
+      (set! compiler-ir-symbol-seeded true))))
 
 (define (compiler-ir-symbol [name : String]) : i64
   (compiler-ir-symbol-seed!)
@@ -608,22 +610,20 @@
   (let
     [index : i64 compiler-ir-symbol-count]
     [id : i64 (compiler-ir-symbol-domain-id-for-index index)]
-    [previous-arena : i64 (arena.tl_arena_current)]
-    (unsafe
-      (arena.tl_arena_set (compiler-ir-symbol-arena)))
-    (if (< index (array-length compiler-ir-symbol-slots))
-      unit
-      (compiler-ir-symbol-grow!))
-    (let
-      [owned : String (string.copy name)]
-      (set! (array-ref compiler-ir-symbol-slots index) owned)
-      (ir_label_map.insert-ref!
-        (&mut compiler-ir-symbol-ids)
-        (string.copy (& (array-ref compiler-ir-symbol-slots index)))
-        id))
+    (in-arena
+      (unsafe
+        (arena.from-raw-handle (compiler-ir-symbol-arena)))
+      (if (< index (array-length compiler-ir-symbol-slots))
+        unit
+        (compiler-ir-symbol-grow!))
+      (let
+        [owned : String (string.copy name)]
+        (set! (array-ref compiler-ir-symbol-slots index) owned)
+        (ir_label_map.insert-ref!
+          (&mut compiler-ir-symbol-ids)
+          (string.copy (& (array-ref compiler-ir-symbol-slots index)))
+          id)))
     (set! compiler-ir-symbol-count (+ index 1))
-    (unsafe
-      (arena.tl_arena_set previous-arena))
     id))
 
 ;: Number of distinct derived symbols interned so far. Dense indices cover

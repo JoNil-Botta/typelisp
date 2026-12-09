@@ -3871,8 +3871,18 @@
               (& prelude-modules)
               (& entry-modules))
             seen)]
-        [(Err diag) (Err diag)])]
-    [(Err diag) (Err diag)]))
+        [(Err diag)
+          (compiler-driver-load-failed
+            (compiler_load.compiler-load-session-take-load-diagnostics
+              (& compiler_load.compiler-load-active-session-state)
+              (__tl-box-place diag))
+            diag)])]
+    [(Err diag)
+      (compiler-driver-load-failed
+        (compiler_load.compiler-load-session-take-load-diagnostics
+          (& compiler_load.compiler-load-active-session-state)
+          (__tl-box-place diag))
+        diag)]))
 
 (define (compiler-driver-load-file-with-runtime
   [input-path : String]
@@ -3910,8 +3920,18 @@
               (& prelude-modules)
               (& entry-modules))
             seen)]
-        [(Err diag) (Err diag)])]
-    [(Err diag) (Err diag)]))
+        [(Err diag)
+          (compiler-driver-load-failed
+            (compiler_load.compiler-load-session-take-load-diagnostics
+              (& compiler_load.compiler-load-active-session-state)
+              (__tl-box-place diag))
+            diag)])]
+    [(Err diag)
+      (compiler-driver-load-failed
+        (compiler_load.compiler-load-session-take-load-diagnostics
+          (& compiler_load.compiler-load-active-session-state)
+          (__tl-box-place diag))
+        diag)]))
 
 (define (compiler-driver-load-runtime-prelude-cold-with-pools
   [load-state : (& compiler_load.CompilerLoadSessionState)]
@@ -4122,8 +4142,18 @@
                   (& prelude-modules)
                   (& entry-modules))
                 seen)]
-            [(Err diag) (Err diag)]))]
-      [(Err diag) (Err diag)])))
+            [(Err diag)
+              (compiler-driver-load-failed
+                (compiler_load.compiler-load-session-take-load-diagnostics
+                  load-state
+                  (__tl-box-place diag))
+                diag)]))]
+      [(Err diag)
+        (compiler-driver-load-failed
+          (compiler_load.compiler-load-session-take-load-diagnostics
+            load-state
+            (__tl-box-place diag))
+          diag)])))
 
 (define (compiler-driver-load-source-with-runtime-with-state-and-pools
   [load-state : (& compiler_load.CompilerLoadSessionState)]
@@ -4162,8 +4192,18 @@
               (& prelude-modules)
               (& entry-modules))
             seen)]
-        [(Err diag) (Err diag)])]
-    [(Err diag) (Err diag)]))
+        [(Err diag)
+          (compiler-driver-load-failed
+            (compiler_load.compiler-load-session-take-load-diagnostics
+              load-state
+              (__tl-box-place diag))
+            diag)])]
+    [(Err diag)
+      (compiler-driver-load-failed
+        (compiler_load.compiler-load-session-take-load-diagnostics
+          load-state
+          (__tl-box-place diag))
+        diag)]))
 
 (define (compiler-driver-load-source-with-runtime-with-pools
   [input-path : String]
@@ -4212,8 +4252,18 @@
               (& prelude-modules)
               (& entry-modules))
             seen)]
-        [(Err diag) (Err diag)])]
-    [(Err diag) (Err diag)]))
+        [(Err diag)
+          (compiler-driver-load-failed
+            (compiler_load.compiler-load-session-take-load-diagnostics
+              load-state
+              (__tl-box-place diag))
+            diag)])]
+    [(Err diag)
+      (compiler-driver-load-failed
+        (compiler_load.compiler-load-session-take-load-diagnostics
+          load-state
+          (__tl-box-place diag))
+        diag)]))
 
 (define (compiler-driver-apply-tli-hydrated-lowered-result!
   [load-state : (& compiler_load.CompilerLoadSessionState)]
@@ -5548,7 +5598,14 @@
             emit-entry
             cfgs)))]
     (compiler-driver-package-runtime-capture-frontend! scope)
-    loaded))
+    (match loaded
+      [(Err diag)
+        (compiler-driver-load-failed
+          (compiler_load.compiler-load-session-take-load-diagnostics
+            (& compiler_load.compiler-load-active-session-state)
+            (__tl-box-place diag))
+          diag)]
+      [(Ok decls paths modules seen) (Ok decls paths modules seen)])))
 
 (define (compiler-driver-package-runtime-load
   [scope : CompilerDriverPackageRuntimeScope]
@@ -5920,7 +5977,12 @@
             (& decls)
             (& paths))]
         (Ok decls owned-paths modules seen))]
-    [(Err diag) (Err diag)]))
+    [(Err diag)
+      (compiler-driver-load-failed
+        (compiler_load.compiler-load-session-take-load-diagnostics
+          (& compiler_load.compiler-load-active-session-state)
+          (__tl-box-place diag))
+        diag)]))
 
 (define (compiler-driver-ir-summary-line [name : String] [value : i64]) : String
   (str_cat.str-cat name " " (string.int->string value) "\n"))
@@ -6489,6 +6551,19 @@
 (define (compiler-driver-report-source-diagnostic
   [diag : compiler_diagnostic.CompilerDiagnostic]) : unit
   (events.report-error (compiler-driver-emit-or-render-source-diagnostic diag)))
+
+;; A load that reported several independent failures returns only the last
+;; one; `taken` is what the session handed over for it. Report the earlier ones
+;; here, in order, so the caller's ordinary report of the returned diagnostic
+;; completes the list.
+(define (compiler-driver-load-failed
+  [taken : compiler_diagnostic.CompilerDiagnosticList]
+  [diag : (Box compiler_diagnostic.CompilerDiagnostic)])
+  (:cold) : compiler_load.ResultCompilerLoadWithPaths
+  (for [index (iterator.range 0 (- taken.len 1))]
+    (compiler-driver-report-source-diagnostic
+      (compiler_diagnostic.compiler-diagnostic-list-get (& taken) index)))
+  (Err diag))
 
 (define (compiler-driver-emit-diagnostic-list-entry!
   [sources : (&mut compiler_diagnostic.CompilerDiagnosticSources)]

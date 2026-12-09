@@ -454,8 +454,6 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `extern:stdlib.fs/fs-win-create-directory` (unsafe-public-api, blocked). Applicability: G2. Issue: JoNil-Botta/typelisp#7468.
 
-- `extern:stdlib.fs/fs-win-create-file` (unsafe-public-api, blocked). Applicability: G2. Issue: JoNil-Botta/typelisp#7468.
-
 - `extern:stdlib.fs/fs-win-delete-file` (unsafe-public-api, blocked). Applicability: G2. Issue: JoNil-Botta/typelisp#7468.
 
 - `extern:stdlib.fs/fs-win-find-close` (unsafe-public-api, blocked). Applicability: G2. Issue: JoNil-Botta/typelisp#7468.

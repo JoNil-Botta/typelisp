@@ -1,7 +1,7 @@
 path	required	advisory	reason
 scripts/verify-package-native-tlci.sh	package-native-tlci-dependency-macros	@compiler	Runs local and verified remote code-bearing dependency catalog admission.
-src/package_cache_core.tl	stage2-cli-build-run-and-chooser-smoke,package-native-tlci-dependency-macros	@compiler	Cache admission and publish feed fetched dependencies before package loading.
-src/package_cache_inventory.tl	stage2-cli-build-run-and-chooser-smoke,package-native-tlci-dependency-macros	@compiler	Verifies the locked checkout before admitting a source root.
+src/package_cache_core.tl	stage2-cli-build-run-and-chooser-smoke,package-native-tlci-dependency-macros,stage2-build-package-must-use	@compiler	Cache admission and publish feed fetched dependencies before package loading.
+src/package_cache_inventory.tl	stage2-cli-build-run-and-chooser-smoke,package-native-tlci-dependency-macros,stage2-build-package-must-use	@compiler	Verifies the locked checkout before admitting a source root.
 src/git_checkout_inventory_core.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-cli-build-run-and-chooser-smoke,stage2-ssh-ipc-git-must-use	@compiler	Canonical codec consumed by cache admission and shared byte goldens.
 src/git_checkout_inventory_tests.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Shared inventory golden fixtures.
 tests/integration/git_checkout_inventory_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Cross-host inventory-v1 golden fixture driver.

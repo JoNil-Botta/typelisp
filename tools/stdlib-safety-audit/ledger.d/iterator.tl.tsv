@@ -1,0 +1,58 @@
+shared	linux
+decl	enum:stdlib.iterator/IntoNext	enum	stdlib/iterator.tl	51	1	ordinary	-	-	-
+decl	function:stdlib.iterator/into-iterator	function	stdlib/iterator.tl	67	1	ordinary	-	-	-
+decl	function:stdlib.iterator/into-next	function	stdlib/iterator.tl	80	1	ordinary	-	-	-
+decl	function:stdlib.iterator/range	function	stdlib/iterator.tl	57	1	ordinary	-	-	-
+decl	function:stdlib.iterator/range-inclusive	function	stdlib/iterator.tl	63	1	ordinary	-	-	-
+decl	struct:stdlib.iterator/I64Range	struct	stdlib/iterator.tl	38	1	ordinary	-	-	-
+decl	struct:stdlib.iterator/IntoIter	struct	stdlib/iterator.tl	44	1	ordinary	-	-	-
+operation	function:stdlib.iterator/into-iterator	surface:>
+operation	function:stdlib.iterator/into-iterator	surface:>=
+operation	function:stdlib.iterator/into-iterator	surface:if
+operation	function:stdlib.iterator/into-next	surface:+
+operation	function:stdlib.iterator/into-next	surface:=
+operation	function:stdlib.iterator/into-next	surface:begin
+operation	function:stdlib.iterator/into-next	surface:if
+reaches-operation	function:stdlib.iterator/into-iterator	surface:>
+reaches-operation	function:stdlib.iterator/into-iterator	surface:>=
+reaches-operation	function:stdlib.iterator/into-iterator	surface:if
+reaches-operation	function:stdlib.iterator/into-next	surface:+
+reaches-operation	function:stdlib.iterator/into-next	surface:=
+reaches-operation	function:stdlib.iterator/into-next	surface:begin
+reaches-operation	function:stdlib.iterator/into-next	surface:if
+scc	enum:stdlib.iterator/IntoNext	enum:stdlib.iterator/IntoNext
+scc	function:stdlib.iterator/into-iterator	function:stdlib.iterator/into-iterator
+scc	function:stdlib.iterator/into-next	function:stdlib.iterator/into-next
+scc	function:stdlib.iterator/range	function:stdlib.iterator/range
+scc	function:stdlib.iterator/range-inclusive	function:stdlib.iterator/range-inclusive
+scc	struct:stdlib.iterator/I64Range	struct:stdlib.iterator/I64Range
+scc	struct:stdlib.iterator/IntoIter	struct:stdlib.iterator/IntoIter
+shared	windows
+decl	enum:stdlib.iterator/IntoNext	enum	stdlib/iterator.tl	51	1	ordinary	-	-	-
+decl	function:stdlib.iterator/into-iterator	function	stdlib/iterator.tl	67	1	ordinary	-	-	-
+decl	function:stdlib.iterator/into-next	function	stdlib/iterator.tl	80	1	ordinary	-	-	-
+decl	function:stdlib.iterator/range	function	stdlib/iterator.tl	57	1	ordinary	-	-	-
+decl	function:stdlib.iterator/range-inclusive	function	stdlib/iterator.tl	63	1	ordinary	-	-	-
+decl	struct:stdlib.iterator/I64Range	struct	stdlib/iterator.tl	38	1	ordinary	-	-	-
+decl	struct:stdlib.iterator/IntoIter	struct	stdlib/iterator.tl	44	1	ordinary	-	-	-
+operation	function:stdlib.iterator/into-iterator	surface:>
+operation	function:stdlib.iterator/into-iterator	surface:>=
+operation	function:stdlib.iterator/into-iterator	surface:if
+operation	function:stdlib.iterator/into-next	surface:+
+operation	function:stdlib.iterator/into-next	surface:=
+operation	function:stdlib.iterator/into-next	surface:begin
+operation	function:stdlib.iterator/into-next	surface:if
+reaches-operation	function:stdlib.iterator/into-iterator	surface:>
+reaches-operation	function:stdlib.iterator/into-iterator	surface:>=
+reaches-operation	function:stdlib.iterator/into-iterator	surface:if
+reaches-operation	function:stdlib.iterator/into-next	surface:+
+reaches-operation	function:stdlib.iterator/into-next	surface:=
+reaches-operation	function:stdlib.iterator/into-next	surface:begin
+reaches-operation	function:stdlib.iterator/into-next	surface:if
+scc	enum:stdlib.iterator/IntoNext	enum:stdlib.iterator/IntoNext
+scc	function:stdlib.iterator/into-iterator	function:stdlib.iterator/into-iterator
+scc	function:stdlib.iterator/into-next	function:stdlib.iterator/into-next
+scc	function:stdlib.iterator/range	function:stdlib.iterator/range
+scc	function:stdlib.iterator/range-inclusive	function:stdlib.iterator/range-inclusive
+scc	struct:stdlib.iterator/I64Range	struct:stdlib.iterator/I64Range
+scc	struct:stdlib.iterator/IntoIter	struct:stdlib.iterator/IntoIter

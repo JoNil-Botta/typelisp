@@ -303,7 +303,9 @@
     (while (< (workers.len (& handles)) (- count 1))
       (match (thread.spawn-string
         (lambda () : String
-          (work)))
+          ;; run-queue publishes queue-*/watchdog before spawning and joins all workers before returning.
+          (unsafe
+            (work))))
         [(thread.ThreadStringSpawnOk handle)
           (workers.push-ref!
             (&mut handles)
@@ -661,11 +663,11 @@
         (let
           [command : child.ProcessCommand
             (child.command-from-argv-vec (string.copy exe) args)]
-          [raw : runtime.ProcessRuntimeCommand
-            (child.runtime-command (& command))]
+          [valid : bool (child.command-valid? (& command))]
+          [raw : runtime.ProcessRuntimeCommand (child.runtime-command command)]
           (when
             (or
-              (not (child.command-valid? (& command)))
+              (not valid)
               (runtime.maybe-string-info-present?
                 (&
                   (runtime.maybe-string-info

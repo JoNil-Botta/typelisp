@@ -375,6 +375,83 @@
               "package-lock transaction: injected failure changed lock"))
           (package-lock-transaction-test-cleanup root path collision))])))
 
+;; Stage write failure with a failing stage removal: the write error wins,
+;; and the removal is attempted (it removes a removable stage file).
+(cfg
+  test
+  (define (package-lock-stage-failed-test-expect
+    [result : package_lock_core.ResultPackageLockString]) : unit
+    (match result
+      [(Ok _)
+        (package-lock-transaction-test-fail
+          "package-lock stage failure: unexpectedly succeeded")]
+      [(Err message)
+        (if (and
+          (string.contains (& message) "stage-write")
+          (string.contains (& message) "injected write failure")
+          (not (string.contains (& message) "cleanup")))
+          unit
+          (package-lock-transaction-test-fail message))])))
+
+(cfg
+  test
+  (define (package-lock-stage-failed-test) : unit
+    (match (fs.try-create-temp-dir "typelisp package lock stage failure")
+      [(ErrIoString error)
+        (package-lock-transaction-test-fail (io.error-message error))]
+      [(OkIoString root)
+        (let
+          [stage-name : String "stage"]
+          [blocked-name : String "blocked"]
+          [inner-name : String "inner"]
+          [stage : String (fs.path-join (& root) (& stage-name))]
+          [blocked : String (fs.path-join (& root) (& blocked-name))]
+          [inner : String (fs.path-join (& blocked) (& inner-name))]
+          [contents : String "partial"]
+          (match (io.try-write-file
+            (& stage)
+            (byte_buf.str-as-bytes (& contents)))
+            [(ErrIoUnit error)
+              (package-lock-transaction-test-fail (io.error-message error))]
+            [(OkIoUnit) unit])
+          (package-lock-stage-failed-test-expect
+            (package_lock_core.package-lock-stage-failed
+              (string.copy stage)
+              "stage-write"
+              "injected write failure"))
+          (when
+            (io.file-exists? (string.copy stage))
+            (package-lock-transaction-test-fail
+              "package-lock stage failure: stage removal was not attempted"))
+          (match (fs.try-mkdir (& blocked))
+            [(ErrIoUnit error)
+              (package-lock-transaction-test-fail (io.error-message error))]
+            [(OkIoUnit) unit])
+          (match (io.try-write-file
+            (& inner)
+            (byte_buf.str-as-bytes (& contents)))
+            [(ErrIoUnit error)
+              (package-lock-transaction-test-fail (io.error-message error))]
+            [(OkIoUnit) unit])
+          (match (package_lock_core.package-lock-remove-stage
+            (string.copy blocked))
+            [(Ok _)
+              (package-lock-transaction-test-fail
+                "package-lock stage failure: blocked stage removal succeeded")]
+            [(Err message)
+              (unless
+                (string.contains (& message) "cleanup")
+                (package-lock-transaction-test-fail message))])
+          (package-lock-stage-failed-test-expect
+            (package_lock_core.package-lock-stage-failed
+              (string.copy blocked)
+              "stage-write"
+              "injected write failure"))
+          (fs.try-remove-file-if-exists (& inner))
+          (fs.try-remove-dir-if-exists (& blocked))
+          (fs.try-remove-dir-if-exists (& root))
+          unit)])))
+
 (define (package-lock-self-test-ok?) : bool
   (and
     (package-lock-valid-parse-ok?)
@@ -496,3 +573,7 @@
       "git ls-remote reported non-canonical commit for `refs/tags/v1`; expected a full lowercase hexadecimal object ID (40 or 64 digits)"))
     unit
     (io.panic "package-lock: ls-remote commit mismatch")))
+
+(test
+  package-lock-stage-failure-keeps-first-error
+  (package-lock-stage-failed-test))

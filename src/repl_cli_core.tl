@@ -754,8 +754,9 @@
             (let
               [options : cli_option.CliCompileOptions
                 (cli_option.cli-compile-options)]
+              ;; The run owns its own temp dir; this one holds only the source.
               [status : i64
-                (build_run_core.source-tool-run-source-in-temp
+                (build_run_core.source-tool-run-source
                   (owned_view.compiler-owned-shared-view source-path)
                   (build_run_core.source-tool-backend-target options.target)
                   options.stdlib-roots
@@ -764,8 +765,7 @@
                   options.opt-level
                   (Scalar)
                   (build_run_core.source-tool-link-inputs-empty)
-                  options.debug
-                  (owned_view.compiler-owned-shared-view temp-dir))]
+                  options.debug)]
               [file-result : io.ResultIoUnit
                 (repl-try-remove-file-if-exists source-path)]
               [dir-result : io.ResultIoUnit

@@ -95,7 +95,7 @@
     (let
       [bytes : (__tl_dyn-array u8) (io.c-string path)]
       (unsafe
-        (fs.fs-win-create-file
+        (io.windows-create-file
           (io.array-const-ptr bytes)
           0x80000000
           sharing

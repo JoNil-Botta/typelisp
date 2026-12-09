@@ -20,6 +20,7 @@ file discarded.tl
 (import compiler_eh_frame as eh)
 (import compiler_sframe_v3 as sframe)
 (import compiler_machine_x64 as x64)
+(import compiler_typecheck_core as tc)
 (import compiler_specialize as spec)
 
 (define (discard-evaluation [expr : (& ast.AstExpr)] [env : (& ctfe.CtfeEnv)])
@@ -89,6 +90,33 @@ file discarded.tl
 (define (discard-machine-check [instr : x64.MachineInstr])
   (x64.compiler-machine-x64-check instr)
   unit)
+(define (discard-macro-expansion [expand : (-> tc.ResultMacroExpand)])
+  (expand)
+  unit)
+
+(define (discard-compat-call [call : (-> tc.ResultMacroCompatCall)])
+  (call)
+  unit)
+
+(define (discard-splice-rebuild [rebuild : (-> tc.ResultMacroSpliceRebuild)])
+  (rebuild)
+  unit)
+
+(define (discard-materialized-import [materialize : (-> tc.ResultMacroMaterializeImport)])
+  (materialize)
+  unit)
+
+(define (discard-native-tlci [dispatch : (-> tc.MacroNativeStdlibTlciResult)])
+  (dispatch)
+  unit)
+
+(define (discard-direct-tlci [dispatch : (-> tc.MacroDirectStdlibTlciResult)])
+  (dispatch)
+  unit)
+
+(define (discard-splice-extension [extend : (-> tc.CompilerCtfeSpliceExtensionResult)])
+  (extend)
+  unit)
 
 (define (discard-specialized-program [program : (& ast.AstProgram)])
   (spec.compiler-specialize-program program)
@@ -110,6 +138,7 @@ file handled.tl
 (import compiler_object_elf as elf)
 (import compiler_sframe_v3 as sframe)
 (import compiler_machine_x64 as x64)
+(import compiler_typecheck_core as tc)
 (import compiler_specialize as spec)
 
 (define (acknowledge-evaluation [expr : (& ast.AstExpr)] [env : (& ctfe.CtfeEnv)])
@@ -168,6 +197,35 @@ file handled.tl
 (define (discard-sframe-rule-observation [observe : (-> sframe.CompilerSframeV3Rule)])
   (observe)
   unit)
+(define (check-compat-call [call : (-> tc.ResultMacroCompatCall)]) : i64
+  (match (call)
+    [(Ok _) 1]
+    [(No) 0]
+    [(Err _) -1]))
+
+(define (check-native-tlci [dispatch : (-> tc.MacroNativeStdlibTlciResult)]) : i64
+  (match (dispatch)
+    [(No) 0]
+    [(Shell) 1]
+    [(Value _) 2]
+    [(Err _) -1]))
+
+(define (check-direct-tlci [dispatch : (-> tc.MacroDirectStdlibTlciResult)]) : i64
+  (match (dispatch)
+    [(No) 0]
+    [(BoundFallback) 1]
+    [(Value _) 2]
+    [(PreparedEnv _) 3]
+    [(Err _) -1]))
+
+(define (acknowledge-splice-apply [apply : (-> tc.ResultMacroSpliceApply)])
+  (let [_applied (apply)]
+    unit))
+
+(define (check-splice-extension [extend : (-> tc.CompilerCtfeSpliceExtensionResult)]) : i64
+  (match (extend)
+    [(or (SemanticRejected) (CacheUnavailable)) 1]
+    [_ 0]))
 
 (define (check-specialized-program [program : (& ast.AstProgram)]) : i64
   (match (spec.compiler-specialize-program program)
@@ -201,9 +259,16 @@ stdout contains unused must-use value of type compiler_object_archive/ResultExpo
 stdout contains unused must-use value of type compiler_eh_frame/ResultCompilerEhFrameImage
 stdout contains unused must-use value of type compiler_sframe_v3/ResultCompilerSframeV3Bytes
 stdout contains unused must-use value of type compiler_machine_x64/MachineCheck
+stdout contains unused must-use value of type compiler_typecheck_core/ResultMacroExpand
+stdout contains unused must-use value of type compiler_typecheck_core/ResultMacroCompatCall
+stdout contains unused must-use value of type compiler_typecheck_core/ResultMacroSpliceRebuild
+stdout contains unused must-use value of type compiler_typecheck_core/ResultMacroMaterializeImport
+stdout contains unused must-use value of type compiler_typecheck_core/MacroNativeStdlibTlciResult
+stdout contains unused must-use value of type compiler_typecheck_core/MacroDirectStdlibTlciResult
+stdout contains unused must-use value of type compiler_typecheck_core/CompilerCtfeSpliceExtensionResult
 stdout contains unused must-use value of type compiler_specialize/ResultSpecProgram
 stdout contains unused must-use value of type compiler_specialize/ResultGenProgram
-stdout contains lint: 17 finding(s)
+stdout contains lint: 24 finding(s)
 stdout contains lint: 0 finding(s)
 stdout not-contains handled.tl:
 
@@ -231,9 +296,16 @@ stdout contains unused must-use value of type compiler_object_archive/ResultExpo
 stdout contains unused must-use value of type compiler_eh_frame/ResultCompilerEhFrameImage
 stdout contains unused must-use value of type compiler_sframe_v3/ResultCompilerSframeV3Bytes
 stdout contains unused must-use value of type compiler_machine_x64/MachineCheck
+stdout contains unused must-use value of type compiler_typecheck_core/ResultMacroExpand
+stdout contains unused must-use value of type compiler_typecheck_core/ResultMacroCompatCall
+stdout contains unused must-use value of type compiler_typecheck_core/ResultMacroSpliceRebuild
+stdout contains unused must-use value of type compiler_typecheck_core/ResultMacroMaterializeImport
+stdout contains unused must-use value of type compiler_typecheck_core/MacroNativeStdlibTlciResult
+stdout contains unused must-use value of type compiler_typecheck_core/MacroDirectStdlibTlciResult
+stdout contains unused must-use value of type compiler_typecheck_core/CompilerCtfeSpliceExtensionResult
 stdout contains unused must-use value of type compiler_specialize/ResultSpecProgram
 stdout contains unused must-use value of type compiler_specialize/ResultGenProgram
-stdout contains lint: 17 finding(s)
+stdout contains lint: 24 finding(s)
 stdout contains lint: 0 finding(s)
 stdout not-contains handled.tl:
 

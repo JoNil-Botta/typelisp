@@ -1,0 +1,7 @@
+# Strong `foo` in a COMDAT group with another signature, `bar`.
+	.section .text.foo,"axG",@progbits,bar,comdat
+	.globl	foo
+	.globl	bar
+foo:
+bar:
+	ret

@@ -1308,16 +1308,19 @@
     (process.command (io.arg 0) (process.args-single "read-input"))
     (byte_buf.to-string (byte_buf.from-array (__tl_make-array u8 262144)))))
 
-(define (check-stdin) : unit
+(define (stdin-status) : i64
   (match (process.start-contained (stdin-test-command))
     [(process.OkProcessChild child)
       (with
         ([owner child process.cleanup-process-child])
-        (test.assert-i64-eq
-          (process.result-status-or (process.wait (&mut owner)) -1)
-          17
-          "contained stdin writes the full payload and delivers EOF"))]
+        (process.result-status-or (process.wait (&mut owner)) -1))]
     [(process.ErrProcessChild error) (io.panic (process.error-message error))]))
+
+(define (check-stdin) : unit
+  (test.assert-i64-eq
+    (stdin-status)
+    17
+    "contained stdin writes the full payload and delivers EOF"))
 
 (cfg
   windows
@@ -1340,8 +1343,7 @@
   (not (any process-linux-test-hooks process-windows-test-hooks))
   (define (parallel-stdin-task) : i64
     (read-marker "parallel-start")
-    (check-stdin)
-    17))
+    (stdin-status)))
 
 (cfg
   (not (any process-linux-test-hooks process-windows-test-hooks))

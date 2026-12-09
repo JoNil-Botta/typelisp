@@ -2567,6 +2567,69 @@
     (when (string.eq path (& (array-ref sources index).path)) (return index)))
   -1)
 
+;; The first declaration index each non-root module owns. A stdlib bundle
+;; records this declaration's path as the module's one source path.
+(define (tli-extract-owner-first-indices [table : (& symbols.CompilerSymbols)])
+  (:cold) : i64_map.Map
+  (let
+    [out : i64_map.Map (i64_map.with-capacity 16)]
+    (for [index (iterator.range 0 (symbols.compiler-symbols-decl-count table))]
+      (let
+        [id : i64
+          (symbols.compiler-symbols-owner-module-id-at-index-or
+            table
+            index
+            (symbols.compiler-symbol-root-module-id))]
+        (unless
+          (or
+            (symbols.compiler-symbol-root-module-id? id)
+            (i64_map.contains? (& out) id))
+          (i64_map.insert-ref! (&mut out) id index))))
+    out))
+
+;; A program hydrates every function of a stdlib module under the module's one
+;; source path (`tli-hydrate-archive-fn-symbol-with-mode`), but lowering names
+;; each declaration after its own path. A generated instance can gain
+;; declarations from a later module (`(sort.vec String)` adds `sort!` to
+;; `stdlib.vector.generated.String`), so the sysroot lowers with these paths:
+;; each declaration of a module carries that module's recorded source path.
+(define (tli-extract-stdlib-owner-paths
+  [ctx : tc.TcContext]
+  [paths : (& ast.AstDeclPathList)])
+  (:cold) : ast.AstDeclPathList
+  (let
+    [table (tc.tc-context-symbols (& ctx))]
+    [decls : ast.AstDeclList
+      (match (tc.tc-context-program ctx)
+        [(Program decls) (deref decls)])]
+    [count : i64 (ast.ast-decl-list-len (& decls))]
+    [decl-paths : (__tl_dyn-array String)
+      (tli-extract-decl-paths-by-index
+        (& decls)
+        paths
+        (symbols.compiler-symbols-decl-count table))]
+    [firsts : i64_map.Map (tli-extract-owner-first-indices table)]
+    [out : ast.AstDeclPathList (ast.ast-decl-path-list-with-capacity count)]
+    [module-id : i64 (symbols.compiler-symbol-root-module-id)]
+    (for [index (iterator.range 0 count)]
+      (let
+        [owner : i64
+          (if (symbols.compiler-symbol-root-module-id? module-id)
+            (ast.ast-decl-path-list-owner-id paths index module-id)
+            module-id)]
+        [first : i64 (i64_map.get-value-or (& firsts) owner -1)]
+        (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+          (&mut out)
+          (if (>= first 0)
+            (string.copy (& (array-ref decl-paths first)))
+            (ast.ast-decl-path-list-get paths index ""))
+          (ast.ast-decl-path-list-owner-id paths index -1)
+          (ast.ast-decl-path-list-provenance-id paths index -1))
+        (match (ast.ast-decl-list-ref-borrowed (& decls) index)
+          [(Module next-module) (set! module-id next-module)]
+          [_ unit])))
+    out))
+
 (define (tli-extract-add-program-sources
   [table : (& symbols.CompilerSymbols)]
   [program : (& ast.AstProgram)]
@@ -2575,7 +2638,7 @@
   [include-stdlib? : bool])
   (:cold) : (__tl_dyn-array TliSource)
   (let
-    [seen : sym_i64_env.SymI64Env (sym_i64_env.sym-i64-empty)]
+    [firsts : i64_map.Map (tli-extract-owner-first-indices table)]
     [out : source_rows.Vec (source_rows.new)]
     [count : i64 (symbols.compiler-symbols-decl-count table)]
     [decl-paths : (__tl_dyn-array String)
@@ -2598,10 +2661,7 @@
             index
             (symbols.compiler-symbol-root-module-id))]
         (when
-          (and
-            (not (symbols.compiler-symbol-root-module-id? id))
-            (not (sym_i64_env.sym-i64-contains-id (& seen) id)))
-          (set! seen (sym_i64_env.sym-i64-bind-id seen id 1))
+          (= (i64_map.get-value-or (& firsts) id -1) index)
           (let
             [name : String (tli-extract-module-name id)]
             (when

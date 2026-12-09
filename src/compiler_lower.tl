@@ -140,12 +140,18 @@
   [store : (&mut store LowerNameStore)]
   [index : i64]
   [binding : LowerNameBinding]) : unit
+  ;; Every caller ensures `index` via `lower-name-store-ensure-index!`, so
+  ;; `segment-index` and `offset` are always in bounds.
   (let
     [segment-index : i64 (/ index 16)]
     [offset : i64 (- index (* segment-index 16))]
-    [segment : (__tl_dyn-array LowerNameBinding)
-      (lower-global-array-element-shared-view store.segments segment-index)]
-    (set! (array-ref segment offset) binding)))
+    (unsafe
+      (let
+        [segment-ptr : (MutPtr (__tl_dyn-array LowerNameBinding))
+          (ptr-offset (__tl_array-data store.segments) segment-index)]
+        [data-ptr : (MutPtr LowerNameBinding)
+          (ptr-read (ptr-cast segment-ptr : (Ptr (MutPtr LowerNameBinding))))]
+        (ptr-write! (ptr-offset data-ptr offset) binding)))))
 
 (define (lower-name-store-binding-at
   [store : (& store LowerNameStore)]
@@ -155,10 +161,13 @@
   (let
     [segment-index : i64 (/ index 16)]
     [offset : i64 (- index (* segment-index 16))]
-    [segment : (__tl_dyn-array LowerNameBinding)
-      (lower-global-array-element-shared-view store.segments segment-index)]
     (unsafe
-      (ptr-read (ptr-offset (__tl_array-data segment) offset)))))
+      (let
+        [segment-ptr : (MutPtr (__tl_dyn-array LowerNameBinding))
+          (ptr-offset (__tl_array-data store.segments) segment-index)]
+        [data-ptr : (Ptr LowerNameBinding)
+          (ptr-read (ptr-cast segment-ptr : (Ptr (Ptr LowerNameBinding))))]
+        (ptr-read (ptr-offset data-ptr offset))))))
 
 (define (lower-name-store-push!
   [store : (&mut store LowerNameStore)]
@@ -665,6 +674,9 @@
   (Disabled)
   (Enabled LowerModuleOwnershipTable))
 
+(defstruct LowerModuleOwnershipCell
+  (value LowerModuleOwnership))
+
 ;; The constructor inputs the state's initializers read, besides the directory
 ;; address.
 (defstruct CompilerLowerStateSeed
@@ -772,13 +784,82 @@
     (unobserved (ir.compiler-debug-bindings-empty))]
   [module-ownership-enabled : bool false]
   [module-ownership
-    : LowerModuleOwnership
-    (unobserved (LowerModuleOwnership.Disabled))]
+    : LowerModuleOwnershipCell
+    (unobserved (LowerModuleOwnershipCell (LowerModuleOwnership.Disabled)))]
   [debug-formals
     : ir.CompilerDebugFormals
     (unobserved ir.CompilerDebugFormals.None)]
   [program-has-in-arena : i64 (unobserved -1)]
   [profile : profile_state.CompilerProfileState (unobserved seed.profile-state)])
+
+;; Typed cell-box handles for hot fat schema fields so callers can borrow
+;; `(& T)` / `(&mut T)` directly from the directory's cell address without
+;; `ptr-read` copying the whole field onto the stack.
+(define (compiler-lower-state-active-global-name-cache-box
+  [state : CompilerLowerState]) : (Box LowerNameCache)
+  (unsafe
+    (ptr-read
+      (ptr-offset
+        (int->ptr (cast state.address : u64) : (Ptr (Box LowerNameCache)))
+        compiler-lower-state-active-global-name-cache-slot))))
+
+(define (compiler-lower-state-decls-global-type-cache-box
+  [state : CompilerLowerState]) : (Box LowerTypeCache)
+  (unsafe
+    (ptr-read
+      (ptr-offset
+        (int->ptr (cast state.address : u64) : (Ptr (Box LowerTypeCache)))
+        compiler-lower-state-decls-global-type-cache-slot))))
+
+(define (compiler-lower-state-rvo-early-return-functions-box
+  [state : CompilerLowerState]) : (Box lower_i64_i64_map.Map)
+  (unsafe
+    (ptr-read
+      (ptr-offset
+        (int->ptr
+          (cast state.address : u64)
+          : (Ptr (Box lower_i64_i64_map.Map)))
+        compiler-lower-state-rvo-early-return-functions-slot))))
+
+(define (compiler-lower-state-active-module-name-caches-box
+  [state : CompilerLowerState]) : (Box LowerModuleNameCacheStore)
+  (unsafe
+    (ptr-read
+      (ptr-offset
+        (int->ptr
+          (cast state.address : u64)
+          : (Ptr (Box LowerModuleNameCacheStore)))
+        compiler-lower-state-active-module-name-caches-slot))))
+
+(define (compiler-lower-state-alias-overlay-ids-box
+  [state : CompilerLowerState]) : (Box lower_i64_i64_map.Map)
+  (unsafe
+    (ptr-read
+      (ptr-offset
+        (int->ptr
+          (cast state.address : u64)
+          : (Ptr (Box lower_i64_i64_map.Map)))
+        compiler-lower-state-alias-overlay-ids-slot))))
+
+(define (compiler-lower-state-function-memo-storage-box
+  [state : CompilerLowerState]) : (Box CompilerLowerFunctionMemoStorage)
+  (unsafe
+    (ptr-read
+      (ptr-offset
+        (int->ptr
+          (cast state.address : u64)
+          : (Ptr (Box CompilerLowerFunctionMemoStorage)))
+        compiler-lower-state-function-memo-storage-slot))))
+
+(define (compiler-lower-state-module-ownership-box [state : CompilerLowerState]) : (Box
+    LowerModuleOwnershipCell)
+  (unsafe
+    (ptr-read
+      (ptr-offset
+        (int->ptr
+          (cast state.address : u64)
+          : (Ptr (Box LowerModuleOwnershipCell)))
+        compiler-lower-state-module-ownership-slot))))
 
 (define (compiler-lower-state-new-with-intern-state-and-profile-state
   [intern-state : ci.InternCompatState]
@@ -813,37 +894,44 @@
   (compiler-lower-state-set-module-ownership-enabled! state true)
   (compiler-lower-state-set-module-ownership!
     state
-    (LowerModuleOwnership.Enabled
-      (LowerModuleOwnershipTable
-        emit-module-inits
-        (lower_i64_i64_map.with-capacity 2048)
-        (lower_i64_i64_map.with-capacity 512)))))
+    (LowerModuleOwnershipCell
+      (LowerModuleOwnership.Enabled
+        (LowerModuleOwnershipTable
+          emit-module-inits
+          (lower_i64_i64_map.with-capacity 2048)
+          (lower_i64_i64_map.with-capacity 512))))))
 
 (define (compiler-lower-state-function-owner-module-id
   [state : CompilerLowerState]
   [symbol-id : i64]) : i64
   (if (not (compiler-lower-state-module-ownership-enabled state))
     -1
-    (match (compiler-lower-state-module-ownership state)
-      [(Disabled) -1]
-      [(Enabled table)
-        (lower_i64_i64_map.get-value-or
-          (& table.function-owners)
-          (ir.compiler-ir-symbol-id symbol-id)
-          -1)])))
+    (let
+      [ownership : (Box LowerModuleOwnershipCell)
+        (compiler-lower-state-module-ownership-box state)]
+      (match (& (__tl-project-field (__tl-box-place ownership) value))
+        [(Disabled) -1]
+        [(Enabled table)
+          (lower_i64_i64_map.get-value-or
+            (& table.function-owners)
+            (ir.compiler-ir-symbol-id symbol-id)
+            -1)]))))
 
 (define (compiler-lower-state-global-owner-module-id
   [state : CompilerLowerState]
   [symbol-id : i64]) : i64
   (if (not (compiler-lower-state-module-ownership-enabled state))
     -1
-    (match (compiler-lower-state-module-ownership state)
-      [(Disabled) -1]
-      [(Enabled table)
-        (lower_i64_i64_map.get-value-or
-          (& table.global-owners)
-          (ir.compiler-ir-symbol-id symbol-id)
-          -1)])))
+    (let
+      [ownership : (Box LowerModuleOwnershipCell)
+        (compiler-lower-state-module-ownership-box state)]
+      (match (& (__tl-project-field (__tl-box-place ownership) value))
+        [(Disabled) -1]
+        [(Enabled table)
+          (lower_i64_i64_map.get-value-or
+            (& table.global-owners)
+            (ir.compiler-ir-symbol-id symbol-id)
+            -1)]))))
 
 (define (lower-module-ownership-record-global-id!
   [state : CompilerLowerState]
@@ -851,16 +939,17 @@
   [owner-module-id : i64]) : unit
   (when
     (compiler-lower-state-module-ownership-enabled state)
-    (match (compiler-lower-state-module-ownership state)
-      [(Disabled) unit]
-      [(Enabled table)
-        (lower_i64_i64_map.insert-ref!
-          (&mut table.global-owners)
-          (ir.compiler-ir-symbol-id symbol-id)
-          owner-module-id)
-        (compiler-lower-state-set-module-ownership!
-          state
-          (LowerModuleOwnership.Enabled table))])))
+    (let
+      [ownership : (Box LowerModuleOwnershipCell)
+        (compiler-lower-state-module-ownership-box state)]
+      [ownership-ref (&mut (__tl-box-place ownership))]
+      (match ownership-ref.value
+        [(Disabled) unit]
+        [(Enabled table)
+          (lower_i64_i64_map.insert-ref!
+            (&mut table.global-owners)
+            (ir.compiler-ir-symbol-id symbol-id)
+            owner-module-id)]))))
 
 (define (lower-module-ownership-record-function-id!
   [state : CompilerLowerState]
@@ -868,16 +957,17 @@
   [owner-module-id : i64]) : unit
   (when
     (compiler-lower-state-module-ownership-enabled state)
-    (match (compiler-lower-state-module-ownership state)
-      [(Disabled) unit]
-      [(Enabled table)
-        (lower_i64_i64_map.insert-ref!
-          (&mut table.function-owners)
-          (ir.compiler-ir-symbol-id symbol-id)
-          owner-module-id)
-        (compiler-lower-state-set-module-ownership!
-          state
-          (LowerModuleOwnership.Enabled table))])))
+    (let
+      [ownership : (Box LowerModuleOwnershipCell)
+        (compiler-lower-state-module-ownership-box state)]
+      [ownership-ref (&mut (__tl-box-place ownership))]
+      (match ownership-ref.value
+        [(Disabled) unit]
+        [(Enabled table)
+          (lower_i64_i64_map.insert-ref!
+            (&mut table.function-owners)
+            (ir.compiler-ir-symbol-id symbol-id)
+            owner-module-id)]))))
 
 (define (lower-module-ownership-record-functions!
   [state : CompilerLowerState]
@@ -885,19 +975,20 @@
   [owner-module-id : i64]) : unit
   (when
     (and (compiler-lower-state-module-ownership-enabled state) (> funcs.len 0))
-    (match (compiler-lower-state-module-ownership state)
-      [(Disabled) unit]
-      [(Enabled table)
-        (for [index (iterator.range 0 funcs.len)]
-          (match (& (array-ref funcs.slots index))
-            [(ir.CompilerIrFunction.Function fn-name _ _ _ _ _ _)
-              (lower_i64_i64_map.insert-ref!
-                (&mut table.function-owners)
-                (ir.compiler-ir-symbol-id fn-name)
-                owner-module-id)]))
-        (compiler-lower-state-set-module-ownership!
-          state
-          (LowerModuleOwnership.Enabled table))])))
+    (let
+      [ownership : (Box LowerModuleOwnershipCell)
+        (compiler-lower-state-module-ownership-box state)]
+      [ownership-ref (&mut (__tl-box-place ownership))]
+      (match ownership-ref.value
+        [(Disabled) unit]
+        [(Enabled table)
+          (for [index (iterator.range 0 funcs.len)]
+            (match (& (array-ref funcs.slots index))
+              [(ir.CompilerIrFunction.Function fn-name _ _ _ _ _ _)
+                (lower_i64_i64_map.insert-ref!
+                  (&mut table.function-owners)
+                  (ir.compiler-ir-symbol-id fn-name)
+                  owner-module-id)]))]))))
 
 (define (lower-module-ownership-record-globals-range!
   [state : CompilerLowerState]
@@ -908,19 +999,20 @@
     (and
       (compiler-lower-state-module-ownership-enabled state)
       (< start globals.len))
-    (match (compiler-lower-state-module-ownership state)
-      [(Disabled) unit]
-      [(Enabled table)
-        (for [index (iterator.range start globals.len)]
-          (match (& (array-ref globals.slots index))
-            [(ir.CompilerIrGlobal.Global global-name _ _ _)
-              (lower_i64_i64_map.insert-ref!
-                (&mut table.global-owners)
-                (ir.compiler-ir-symbol-id global-name)
-                owner-module-id)]))
-        (compiler-lower-state-set-module-ownership!
-          state
-          (LowerModuleOwnership.Enabled table))])))
+    (let
+      [ownership : (Box LowerModuleOwnershipCell)
+        (compiler-lower-state-module-ownership-box state)]
+      [ownership-ref (&mut (__tl-box-place ownership))]
+      (match ownership-ref.value
+        [(Disabled) unit]
+        [(Enabled table)
+          (for [index (iterator.range start globals.len)]
+            (match (& (array-ref globals.slots index))
+              [(ir.CompilerIrGlobal.Global global-name _ _ _)
+                (lower_i64_i64_map.insert-ref!
+                  (&mut table.global-owners)
+                  (ir.compiler-ir-symbol-id global-name)
+                  owner-module-id)]))]))))
 
 ;; Emit an idempotent `() -> unit` startup wrapper `__tl_mod_init_<mod>` (with a
 ;; private 1-byte done guard) for every module that defines non-const
@@ -934,8 +1026,10 @@
   (when
     (compiler-lower-state-module-ownership-enabled lower-state)
     (let
+      [ownership : (Box LowerModuleOwnershipCell)
+        (compiler-lower-state-module-ownership-box lower-state)]
       [emit-inits? : bool
-        (match (compiler-lower-state-module-ownership lower-state)
+        (match (& (__tl-project-field (__tl-box-place ownership) value))
           [(Disabled) false]
           [(Enabled table) table.emit-module-inits])]
       (when
@@ -3790,13 +3884,13 @@
   (define (compiler-lower-profile-name-finish [state : CompilerLowerState]) : unit
     (let
       [address : u64 (compiler-lower-profile-intern-metrics-address state)]
-      [ids : lower_i64_i64_map.Map
-        (compiler-lower-state-alias-overlay-ids state)]
+      [ids-box : (Box lower_i64_i64_map.Map)
+        (compiler-lower-state-alias-overlay-ids-box state)]
       (compiler-lower-name-env-profile-emit! address)
       (compiler-lower-name-storage-profile-emit! address)
       (counters.profile-counter-live-row!
         "lower.alias_overlay.capacity_slots"
-        (lower_i64_i64_map.capacity (& ids)))
+        (lower_i64_i64_map.capacity (& (__tl-box-place ids-box))))
       (compiler-lower-name-cache-profile-emit! address)
       (compiler-lower-module-view-profile-emit! address))))
 
@@ -4622,11 +4716,9 @@
   (any compile-profile test)
   (define (lower-alias-overlay-growth-profile
     [state : CompilerLowerState]
+    [old-cap : i64]
     [next : (& next lower_i64_i64_map.Map)]) : unit
     (let
-      [old : lower_i64_i64_map.Map
-        (compiler-lower-state-alias-overlay-ids state)]
-      [old-cap : i64 (lower_i64_i64_map.capacity (& old))]
       [next-cap : i64 (lower_i64_i64_map.capacity next)]
       (when
         (> next-cap old-cap)
@@ -4812,8 +4904,9 @@
   (compiler-lower-state-structural-session
     (compiler-lower-state-from-name-cache cache)))
 
-(define (lower-name-cache-active-global [cache : (& cache LowerNameCache)]) : LowerNameCache
-  (compiler-lower-state-active-global-name-cache
+(define (lower-name-cache-active-global-box [cache : (& cache LowerNameCache)]) : (Box
+    LowerNameCache)
+  (compiler-lower-state-active-global-name-cache-box
     (compiler-lower-state-from-name-cache cache)))
 
 (define (lower-name-cache-global-lookup-logical-id
@@ -4821,25 +4914,34 @@
   [source-id : i64]
   [fallback : i64]) : i64
   (let
-    [global-cache : LowerNameCache (lower-name-cache-active-global cache)]
-    (lower-name-cache-lookup-logical-id (& global-cache) source-id fallback)))
+    [global-cache : (Box LowerNameCache)
+      (lower-name-cache-active-global-box cache)]
+    (lower-name-cache-lookup-logical-id
+      (& (__tl-box-place global-cache))
+      source-id
+      fallback)))
 
 (define (lower-name-cache-global-lookup-symbol-id
   [cache : (& cache LowerNameCache)]
   [source-id : i64]
   [fallback : i64]) : i64
   (let
-    [global-cache : LowerNameCache (lower-name-cache-active-global cache)]
-    (lower-name-cache-lookup-symbol-id (& global-cache) source-id fallback)))
+    [global-cache : (Box LowerNameCache)
+      (lower-name-cache-active-global-box cache)]
+    (lower-name-cache-lookup-symbol-id
+      (& (__tl-box-place global-cache))
+      source-id
+      fallback)))
 
 (define (lower-name-cache-global-resolve-module-path-id
   [cache : (& cache LowerNameCache)]
   [source-id : i64]
   [fallback : i64]) : i64
   (let
-    [global-cache : LowerNameCache (lower-name-cache-active-global cache)]
+    [global-cache : (Box LowerNameCache)
+      (lower-name-cache-active-global-box cache)]
     (lower-module-path-index-resolve-logical-id
-      (& global-cache)
+      (& (__tl-box-place global-cache))
       source-id
       fallback)))
 
@@ -4995,7 +5097,7 @@
   (lower-name-cache-overlay-ref lower-state (& names) module-id))
 
 (define (lower-module-name-cache-store-copy-prefix!
-  [source : (__tl_dyn-array LowerNameCache)]
+  [source : (& source (__tl_dyn-array LowerNameCache))]
   [destination : (&mut destination (__tl_dyn-array LowerNameCache))]
   [len : i64]) : unit
   (for [index (iterator.range 0 len)]
@@ -5003,7 +5105,8 @@
       (array-ref destination index)
       (owned_view.compiler-owned-element-view source index))))
 
-(define (lower-module-name-cache-store-grow [store : LowerModuleNameCacheStore]) : LowerModuleNameCacheStore
+(define (lower-module-name-cache-store-grow!
+  [store : (&mut store LowerModuleNameCacheStore)]) : unit
   (let
     [old-capacity : i64 (array-length store.values)]
     [next-capacity : i64
@@ -5013,85 +5116,104 @@
     [next-values : (__tl_dyn-array LowerNameCache)
       (__tl_make-array LowerNameCache next-capacity)]
     (lower-module-name-cache-store-copy-prefix!
-      store.values
+      (& store.values)
       (&mut next-values)
       store.len)
-    (set! store.values next-values)
-    store))
+    (set! store.values next-values)))
 
-(define (lower-module-name-cache-store-lookup
-  [store : LowerModuleNameCacheStore]
-  [module-id : i64]) : LowerMaybeModuleNameCache
-  (match (lower_i64_i64_map.get (& store.modules) module-id)
-    [(LookupFound slot)
-      (Some (lower-global-array-element-shared-view store.values slot))]
-    [(LookupMissing) (No)]))
+(define (lower-module-name-cache-store-lookup-slot
+  [store : (& LowerModuleNameCacheStore)]
+  [module-id : i64]) : i64
+  (lower_i64_i64_map.get-value-or (& store.modules) module-id -1))
 
-(define (lower-module-name-cache-store-insert
-  [store : LowerModuleNameCacheStore]
+(define (lower-module-name-cache-store-insert-slot!
+  [store : (&mut store LowerModuleNameCacheStore)]
   [module-id : i64]
-  [cache : LowerNameCache]) : LowerModuleNameCacheStore
+  [cache : LowerNameCache]) : i64
   (match (lower_i64_i64_map.get (& store.modules) module-id)
     [(LookupFound slot)
       (set! (array-ref store.values slot) cache)
-      store]
+      slot]
     [(LookupMissing)
+      (when
+        (>= store.len (array-length store.values))
+        (lower-module-name-cache-store-grow! store))
       (let
-        [ready : LowerModuleNameCacheStore
-          (if (>= store.len (array-length store.values))
-            (lower-module-name-cache-store-grow store)
-            store)]
-        [slot : i64 ready.len]
-        [modules : lower_i64_i64_map.Map ready.modules]
-        (begin
-          (set!
-            (array-ref ready.values slot)
-            (owned_view.compiler-owned-shared-view cache))
-          (lower_i64_i64_map.insert-ref! (&mut modules) module-id slot)
-          (cfg
-            (any compile-profile test)
-            (profile_state.compiler-profile-metrics-add!
-              (compiler-lower-profile-metrics-view
-                (compiler-lower-state-from-name-cache (& cache)))
-              compiler-lower-profile-module-name-cache-entries-metric
-              1))
-          (LowerModuleNameCacheStore modules ready.values (+ slot 1))))]))
+        [slot : i64 store.len]
+        (set! (array-ref store.values slot) cache)
+        (lower_i64_i64_map.insert-ref! (&mut store.modules) module-id slot)
+        (set! store.len (+ slot 1))
+        (cfg
+          (any compile-profile test)
+          (profile_state.compiler-profile-metrics-add!
+            (compiler-lower-profile-metrics-view
+              (compiler-lower-state-from-name-cache
+                (& (array-ref store.values slot))))
+            compiler-lower-profile-module-name-cache-entries-metric
+            1))
+        slot)]))
+
+(define (lower-active-module-name-cache-lookup-slot
+  [lower-state : CompilerLowerState]
+  [module-id : i64]) : i64
+  (let
+    [store-box : (Box LowerModuleNameCacheStore)
+      (compiler-lower-state-active-module-name-caches-box lower-state)]
+    [slot : i64
+      (lower-module-name-cache-store-lookup-slot
+        (& (__tl-box-place store-box))
+        module-id)]
+    (cfg
+      (any compile-profile test)
+      (begin
+        (profile_state.compiler-profile-metrics-add!
+          (compiler-lower-profile-metrics-view lower-state)
+          compiler-lower-profile-module-name-cache-lookups-metric
+          1)
+        (when
+          (>= slot 0)
+          (profile_state.compiler-profile-metrics-add!
+            (compiler-lower-profile-metrics-view lower-state)
+            compiler-lower-profile-module-name-cache-hits-metric
+            1))))
+    slot))
 
 (define (lower-active-module-name-cache-lookup
   [lower-state : CompilerLowerState]
   [module-id : i64]) : LowerMaybeModuleNameCache
   (let
-    [result : LowerMaybeModuleNameCache
-      (lower-module-name-cache-store-lookup
-        (compiler-lower-state-active-module-name-caches lower-state)
-        module-id)]
-    (begin
-      (cfg
-        (any compile-profile test)
-        (begin
-          (profile_state.compiler-profile-metrics-add!
-            (compiler-lower-profile-metrics-view lower-state)
-            compiler-lower-profile-module-name-cache-lookups-metric
-            1)
-          (match (& result)
-            [(Some _)
-              (profile_state.compiler-profile-metrics-add!
-                (compiler-lower-profile-metrics-view lower-state)
-                compiler-lower-profile-module-name-cache-hits-metric
-                1)]
-            [(No) unit])))
-      result)))
+    [slot : i64
+      (lower-active-module-name-cache-lookup-slot lower-state module-id)]
+    (if (>= slot 0)
+      (let
+        [store-box : (Box LowerModuleNameCacheStore)
+          (compiler-lower-state-active-module-name-caches-box lower-state)]
+        (Some
+          (owned_view.compiler-owned-element-view
+            (& (__tl-project-field (__tl-box-place store-box) values))
+            slot)))
+      (No))))
+
+(define (lower-active-module-name-cache-insert-slot!
+  [lower-state : CompilerLowerState]
+  [module-id : i64]
+  [cache : LowerNameCache]) : i64
+  (let
+    [store-box : (Box LowerModuleNameCacheStore)
+      (compiler-lower-state-active-module-name-caches-box lower-state)]
+    (lower-module-name-cache-store-insert-slot!
+      (&mut (__tl-box-place store-box))
+      module-id
+      cache)))
 
 (define (lower-active-module-name-cache-insert!
   [lower-state : CompilerLowerState]
   [module-id : i64]
   [cache : LowerNameCache]) : unit
-  (compiler-lower-state-set-active-module-name-caches!
-    lower-state
-    (lower-module-name-cache-store-insert
-      (compiler-lower-state-active-module-name-caches lower-state)
-      module-id
-      cache)))
+  (let
+    [_slot : i64
+      (lower-active-module-name-cache-insert-slot! lower-state module-id cache)]
+    unit))
 
 (define (lower-name-cache-with-module-id
   [cache : LowerNameCache]
@@ -5129,9 +5251,12 @@
       (match cache.parent
         [(None) (No)]
         [(Global)
-          (lower-name-cache-lookup-id-ref
-            (& (lower-name-cache-active-global cache))
-            source-id)]))))
+          (let
+            [global-cache : (Box LowerNameCache)
+              (lower-name-cache-active-global-box cache)]
+            (lower-name-cache-lookup-id-ref
+              (& (__tl-box-place global-cache))
+              source-id))]))))
 
 (define (lower-name-cache-lookup-id [cache : LowerNameCache] [source-id : i64]) : tc_core.TcMaybeString
   (lower-name-cache-lookup-id-ref (& cache) source-id))
@@ -5179,9 +5304,8 @@
   [fallback : i64]) : i64
   (let
     [intern-state : ci.InternCompatState (lower-name-cache-interns cache)]
-    [paths : LowerModulePathIndex cache.module-paths]
-    [edges : lower_i64_i64_map.Map paths.edges]
-    [terminals : lower_i64_i64_map.Map paths.terminals]
+    [edges (& cache.module-paths.edges)]
+    [terminals (& cache.module-paths.terminals)]
     [current : i64 source-id]
     [node : i64 0]
     [result : i64 fallback]
@@ -5195,12 +5319,12 @@
         [remainder : i64
           (ci.intern-compat-state-dotted-tail-id intern-state current)]
         [edge-key : i64 (csym.compiler-composite-pair-key-id node segment)]
-        [child : i64 (lower_i64_i64_map.get-value-or (& edges) edge-key -1)]
+        [child : i64 (lower_i64_i64_map.get-value-or edges edge-key -1)]
         (if (< child 0)
           (set! done true)
           (let
             [module-id : i64
-              (lower_i64_i64_map.get-value-or (& terminals) child -1)]
+              (lower_i64_i64_map.get-value-or terminals child -1)]
             (set! node child)
             (when
               (and (>= module-id 0) (>= remainder 0))
@@ -5449,44 +5573,51 @@
     8
     (* count 2)))
 
-(define (lower-type-cache-add
-  [cache : LowerTypeCache]
+(define (lower-type-cache-add-entry!
+  [ids : (&mut ids lower_i64_i64_map.Map)]
+  [values : (&mut values (__tl_dyn-array ast.AstType))]
+  [next : i64]
   [name-id : i64]
-  [ty : ast.AstType]) : LowerTypeCache
-  (match cache
-    [(No) (No)]
-    [(Some ids values next parent owner-address)
-      (match (lower_i64_i64_map.get (& ids) name-id)
-        [(LookupFound _) (Some ids values next parent owner-address)]
-        [(LookupMissing)
-          (set! (array-ref values next) ty)
-          (lower_i64_i64_map.insert-ref! (&mut ids) name-id next)
-          (Some ids values (+ next 1) parent owner-address)])]))
+  [ty : ast.AstType]) : i64
+  (match (lower_i64_i64_map.get ids name-id)
+    [(LookupFound _) next]
+    [(LookupMissing)
+      (set! (array-ref values next) ty)
+      (lower_i64_i64_map.insert-ref! ids name-id next)
+      (+ next 1)]))
 
-(define (lower-type-cache-from-env-into
+(define (lower-type-cache-from-env-build
   [env : tc_core.TcTypeEnv]
-  [cache : LowerTypeCache]) : LowerTypeCache
-  (match (tc_core.tc-type-env-spine-step env)
-    [(Done) cache]
-    [(Cache rest-env) (lower-type-cache-from-env-into rest-env cache)]
-    [(Bind name-id ty rest-env)
-      (lower-type-cache-from-env-into
-        rest-env
-        (lower-type-cache-add cache name-id ty))]))
+  [parent : LowerTypeParent]
+  [owner-address : i64]) : LowerTypeCache
+  (let
+    [count : i64 (lower-type-env-count env)]
+    [ids : lower_i64_i64_map.Map
+      (lower_i64_i64_map.with-capacity (lower-type-cache-capacity count))]
+    [values : (__tl_dyn-array ast.AstType) (__tl_make-array ast.AstType count)]
+    [next : i64 0]
+    [cur : tc_core.TcTypeEnv env]
+    [done : bool false]
+    (while (not done)
+      (match (tc_core.tc-type-env-spine-step cur)
+        [(Done) (set! done true)]
+        [(Cache rest-env) (set! cur rest-env)]
+        [(Bind name-id ty rest-env)
+          (set!
+            next
+            (lower-type-cache-add-entry!
+              (&mut ids)
+              (&mut values)
+              next
+              name-id
+              ty))
+          (set! cur rest-env)]))
+    (Some ids values next parent owner-address)))
 
 (define (lower-type-cache-from-env
   [lower-state : CompilerLowerState]
   [env : tc_core.TcTypeEnv]) : LowerTypeCache
-  (let
-    [count : i64 (lower-type-env-count env)]
-    (lower-type-cache-from-env-into
-      env
-      (Some
-        (lower_i64_i64_map.with-capacity (lower-type-cache-capacity count))
-        (__tl_make-array ast.AstType count)
-        0
-        (None)
-        lower-state.address))))
+  (lower-type-cache-from-env-build env (None) lower-state.address))
 
 ;; Build a small overlay type cache from `env` (the module-local type
 ;; bindings only). On a miss it falls through to the shared global cache
@@ -5495,16 +5626,7 @@
 (define (lower-type-cache-overlay
   [lower-state : CompilerLowerState]
   [env : tc_core.TcTypeEnv]) : LowerTypeCache
-  (let
-    [count : i64 (lower-type-env-count env)]
-    (lower-type-cache-from-env-into
-      env
-      (Some
-        (lower_i64_i64_map.with-capacity (lower-type-cache-capacity count))
-        (__tl_make-array ast.AstType count)
-        0
-        (Global)
-        lower-state.address))))
+  (lower-type-cache-from-env-build env (Global) lower-state.address))
 
 (define (lower-type-cache-lookup-id-ref
   [cache : (& LowerTypeCache)]
@@ -5528,12 +5650,14 @@
                   "typecheck: unbound name "
                   (string.copy display-name)))]
             [(Global)
-              (lower-type-cache-lookup-id-ref
-                (&
-                  (compiler-lower-state-decls-global-type-cache
-                    (compiler-lower-state-from-address owner-address)))
-                name-id
-                display-name)])))]))
+              (let
+                [global-cache : (Box LowerTypeCache)
+                  (compiler-lower-state-decls-global-type-cache-box
+                    (compiler-lower-state-from-address owner-address))]
+                (lower-type-cache-lookup-id-ref
+                  (& (__tl-box-place global-cache))
+                  name-id
+                  display-name))])))]))
 
 (define (lower-type-cache-lookup-id
   [cache : LowerTypeCache]
@@ -5699,14 +5823,6 @@
         source-id
         true))))
 
-;; The global layer of a module's type cache, without its module overlay.
-(define (lower-type-cache-global-view [cache : LowerTypeCache]) : LowerTypeCache
-  (match (& cache)
-    [(Some _ _ _ (Global) owner-address)
-      (compiler-lower-state-decls-global-type-cache
-        (compiler-lower-state-from-address owner-address))]
-    [_ cache]))
-
 (define (lower-lookup-structural-hygiene-type-id
   [ctx : tc_core.TcContext]
   [type-cache : (& LowerTypeCache)]
@@ -5764,12 +5880,14 @@
             (if (csym.compiler-symbol-root-module-id? module-id)
               (match type-cache
                 [(Some _ _ _ (Global) owner-address)
-                  (lower-type-cache-lookup-id-ref
-                    (&
-                      (compiler-lower-state-decls-global-type-cache
-                        (compiler-lower-state-from-address owner-address)))
-                    lookup-key-id
-                    (& source-name))]
+                  (let
+                    [global-cache : (Box LowerTypeCache)
+                      (compiler-lower-state-decls-global-type-cache-box
+                        (compiler-lower-state-from-address owner-address))]
+                    (lower-type-cache-lookup-id-ref
+                      (& (__tl-box-place global-cache))
+                      lookup-key-id
+                      (& source-name)))]
                 [_
                   (lower-type-cache-lookup-id-ref
                     type-cache
@@ -5876,12 +5994,14 @@
   [scope : LowerExprScope]
   [state : LowerState]
   [name-id : i64]) : tc_core.ResultTcType
-  (lower-lookup-type-id
-    scope.ctx
-    (& (lower-state-type-cache state))
-    scope.env
-    scope.type-env
-    name-id))
+  (let
+    [data : (Box LowerStateData) (lower-state-box state)]
+    (lower-lookup-type-id
+      scope.ctx
+      (& (__tl-project-field (__tl-box-place data) type-cache))
+      scope.env
+      scope.type-env
+      name-id)))
 
 (define (lower-lookup-type-id
   [ctx : tc_core.TcContext]
@@ -5928,10 +6048,11 @@
   ;; The lower state survives entry scratch and batch arena resets. Its map
   ;; backing must therefore live beside the state's other retained memo data.
   (let
-    [storage : CompilerLowerFunctionMemoStorage
-      (compiler-lower-function-memo-storage lower-state)]
+    [storage : (Box CompilerLowerFunctionMemoStorage)
+      (compiler-lower-state-function-memo-storage-box lower-state)]
     (unsafe
-      (arena.from-raw-handle storage.arena))))
+      (arena.from-raw-handle
+        (__tl-project-field (__tl-box-place storage) arena)))))
 
 ;; Only an insert that grows the table allocates, so only that insert needs
 ;; the retained arena; the rest skip the arena switch.
@@ -5948,36 +6069,42 @@
 
 ;; The overlay set is insert-only, so an empty table has no tombstones and
 ;; already has its full growth limit. Clearing costs its whole capacity, so
-;; skip it for a table that is already empty.
-(define (lower-alias-overlay-clear! [ids : (&mut ids lower_i64_i64_map.Map)]) : unit
-  (when (> ids.len 0) (lower_i64_i64_map.clear-ref! ids)))
+;; skip it for a table that is already empty; when non-empty, stage the 4-word
+;; header in a local so `clear-ref!` keeps its bounds-check-eliminated 8x
+;; unrolled clear loop.
+(define (lower-alias-overlay-clear-state! [lower-state : CompilerLowerState]) : unit
+  (let
+    [ids-box : (Box lower_i64_i64_map.Map)
+      (compiler-lower-state-alias-overlay-ids-box lower-state)]
+    (when
+      (> (__tl-project-field (__tl-box-place ids-box) len) 0)
+      (let
+        [ids : lower_i64_i64_map.Map
+          (compiler-lower-state-alias-overlay-ids lower-state)]
+        (lower_i64_i64_map.clear-ref! (&mut ids))
+        (compiler-lower-state-set-alias-overlay-ids! lower-state ids)))))
 
 (define (lower-alias-overlay-reset! [lower-state : CompilerLowerState]) : unit
-  (let
-    [ids : lower_i64_i64_map.Map
-      (compiler-lower-state-alias-overlay-ids lower-state)]
-    (begin
-      ;; The set is consulted only while constructing the current overlay.
-      ;; Keep its largest table for the next build instead of stranding every
-      ;; grown table in the lowering arena.
-      (lower-alias-overlay-clear! (&mut ids))
-      (cfg
-        (any compile-profile test)
-        (profile_state.compiler-profile-metrics-add!
-          (compiler-lower-profile-metrics-view lower-state)
-          compiler-lower-profile-alias-overlay-resets-metric
-          1)
-        unit)
-      (compiler-lower-state-set-alias-overlay-ids! lower-state ids)
-      (compiler-lower-state-set-alias-overlay-valid! lower-state true))))
+  ;; The set is consulted only while constructing the current overlay.
+  ;; Keep its largest table for the next build instead of stranding every
+  ;; grown table in the lowering arena.
+  (lower-alias-overlay-clear-state! lower-state)
+  (cfg
+    (any compile-profile test)
+    (profile_state.compiler-profile-metrics-add!
+      (compiler-lower-profile-metrics-view lower-state)
+      compiler-lower-profile-alias-overlay-resets-metric
+      1)
+    unit)
+  (compiler-lower-state-set-alias-overlay-valid! lower-state true))
 
 (define (lower-alias-overlay-contains?
   [lower-state : CompilerLowerState]
   [source-id : i64]) : bool
   (let
-    [ids : lower_i64_i64_map.Map
-      (compiler-lower-state-alias-overlay-ids lower-state)]
-    (match (lower_i64_i64_map.get (& ids) source-id)
+    [ids-box : (Box lower_i64_i64_map.Map)
+      (compiler-lower-state-alias-overlay-ids-box lower-state)]
+    (match (lower_i64_i64_map.get (& (__tl-box-place ids-box)) source-id)
       [(LookupFound _) true]
       [(LookupMissing) false])))
 
@@ -5986,56 +6113,85 @@
   [source-id : i64]
   [fallback : i64]) : i64
   (let
-    [ids : lower_i64_i64_map.Map
-      (compiler-lower-state-alias-overlay-ids lower-state)]
-    (lower_i64_i64_map.get-value-or (& ids) source-id fallback)))
+    [ids-box : (Box lower_i64_i64_map.Map)
+      (compiler-lower-state-alias-overlay-ids-box lower-state)]
+    (lower_i64_i64_map.get-value-or
+      (& (__tl-box-place ids-box))
+      source-id
+      fallback)))
 
 (define (lower-alias-overlay-record!
   [lower-state : CompilerLowerState]
   [source-id : i64]
   [logical-id : i64]) : unit
   (let
-    [ids : lower_i64_i64_map.Map
-      (compiler-lower-state-alias-overlay-ids lower-state)]
-    (begin
-      (lower-alias-overlay-insert! lower-state (&mut ids) source-id logical-id)
+    [ids-box : (Box lower_i64_i64_map.Map)
+      (compiler-lower-state-alias-overlay-ids-box lower-state)]
+    [_before-cap : i64
       (cfg
         (any compile-profile test)
-        (lower-alias-overlay-growth-profile lower-state (& ids))
-        unit)
-      (compiler-lower-state-set-alias-overlay-ids! lower-state ids))))
+        (lower_i64_i64_map.capacity (& (__tl-box-place ids-box)))
+        0)]
+    (lower-alias-overlay-insert!
+      lower-state
+      (&mut (__tl-box-place ids-box))
+      source-id
+      logical-id)
+    (cfg
+      (any compile-profile test)
+      (lower-alias-overlay-growth-profile
+        lower-state
+        _before-cap
+        (& (__tl-box-place ids-box)))
+      unit)))
 
 ;; Seed the overlay membership set from an existing base environment.
 (define (lower-alias-overlay-seed-from-env!
   [lower-state : CompilerLowerState]
   [names : LowerNameEnv]) : unit
   (let
-    [ids : lower_i64_i64_map.Map
-      (compiler-lower-state-alias-overlay-ids lower-state)]
-    [valid : bool true]
-    [cur : LowerNameEnv names]
-    (begin
-      (lower-alias-overlay-clear! (&mut ids))
-      (while (match (& cur)
-        [(Nil) false]
-        [_ true])
-        (match (lower-name-env-view (lower-global-shared-view cur))
-          [(Nil) unit]
-          [(Bind bind-id logical-id _ rest)
-            (if (< bind-id 0)
-              (set! valid false)
-              (lower-alias-overlay-insert!
-                lower-state
-                (&mut ids)
-                bind-id
-                logical-id))
-            (set! cur rest)]))
+    [ids-box : (Box lower_i64_i64_map.Map)
+      (compiler-lower-state-alias-overlay-ids-box lower-state)]
+    [_before-cap : i64
       (cfg
         (any compile-profile test)
-        (lower-alias-overlay-growth-profile lower-state (& ids))
-        unit)
-      (compiler-lower-state-set-alias-overlay-ids! lower-state ids)
-      (compiler-lower-state-set-alias-overlay-valid! lower-state valid))))
+        (lower_i64_i64_map.capacity (& (__tl-box-place ids-box)))
+        0)]
+    [valid : bool true]
+    (lower-alias-overlay-clear-state! lower-state)
+    (match (& names)
+      [(Nil) unit]
+      [(Inline bind-id logical-id _)
+        (if (< bind-id 0)
+          (set! valid false)
+          (lower-alias-overlay-insert!
+            lower-state
+            (&mut (__tl-box-place ids-box))
+            bind-id
+            logical-id))]
+      [(Dense store head _)
+        (let
+          [cursor : i64 head]
+          (while (>= cursor 0)
+            (let
+              [binding : LowerNameBinding
+                (lower-name-store-binding-at store cursor)]
+              (if (< binding.source-id 0)
+                (set! valid false)
+                (lower-alias-overlay-insert!
+                  lower-state
+                  (&mut (__tl-box-place ids-box))
+                  binding.source-id
+                  binding.logical-id))
+              (set! cursor binding.parent))))])
+    (cfg
+      (any compile-profile test)
+      (lower-alias-overlay-growth-profile
+        lower-state
+        _before-cap
+        (& (__tl-box-place ids-box)))
+      unit)
+    (compiler-lower-state-set-alias-overlay-valid! lower-state valid)))
 
 ;; Per-declaration memo of the import-alias logical symbol ID, live for exactly
 ;; one lower-name-env-from-import-aliases pass.
@@ -8787,14 +8943,19 @@
 (define (compiler-lower-function-memo-storage-ensure!
   [state : CompilerLowerState]) : unit
   (let
-    [storage : CompilerLowerFunctionMemoStorage
-      (compiler-lower-function-memo-storage state)]
-    (if (> (array-length storage.rtf-generations) 0)
+    [storage-box : (Box CompilerLowerFunctionMemoStorage)
+      (compiler-lower-state-function-memo-storage-box state)]
+    (if (>
+      (array-length
+        (__tl-project-field (__tl-box-place storage-box) rtf-generations))
+      0)
       unit
       (in-arena
         (unsafe
-          (arena.from-raw-handle storage.arena))
+          (arena.from-raw-handle
+            (__tl-project-field (__tl-box-place storage-box) arena)))
         (let
+          [storage (&mut (__tl-box-place storage-box))]
           [rtf-generations : (__tl_dyn-array i64)
             (__tl_make-array i64 tc-rtf-cap)]
           [rtf-ids : (__tl_dyn-array i64) (__tl_make-array i64 tc-rtf-cap)]
@@ -8820,8 +8981,7 @@
           (set! storage.variant-stamps variant-stamps)
           (set! storage.variant-keys variant-keys)
           (set! storage.variant-scrutinee-types variant-scrutinee-types)
-          (set! storage.variant-outcomes variant-outcomes)
-          (compiler-lower-function-memo-storage-set! state storage))))))
+          (set! storage.variant-outcomes variant-outcomes))))))
 
 (define (compiler-lower-function-state-ptr [state : CompilerLowerFunctionState]) : (MutPtr
     CompilerLowerFunctionStateData)
@@ -8840,10 +9000,18 @@
   [stack : LowerIdSet]) : CompilerLowerFunctionState
   (compiler-lower-function-memo-storage-ensure! owner)
   (let
-    [storage : CompilerLowerFunctionMemoStorage
-      (compiler-lower-function-memo-storage owner)]
-    [rtf-generation : i64 (+ storage.next-rtf-generation 1)]
-    [variant-generation : i64 (+ storage.next-variant-generation 1)]
+    [storage-box : (Box CompilerLowerFunctionMemoStorage)
+      (compiler-lower-state-function-memo-storage-box owner)]
+    [rtf-generation : i64
+      (+
+        (__tl-project-field (__tl-box-place storage-box) next-rtf-generation)
+        1)]
+    [variant-generation : i64
+      (+
+        (__tl-project-field
+          (__tl-box-place storage-box)
+          next-variant-generation)
+        1)]
     [cell : (__tl_dyn-array CompilerLowerFunctionStateData)
       (__tl_make-array CompilerLowerFunctionStateData 1)]
     [address : i64
@@ -8854,9 +9022,14 @@
               (__tl_array-data cell)
               : (Ptr CompilerLowerFunctionStateData))))
         : i64)]
-    (set! storage.next-rtf-generation rtf-generation)
-    (set! storage.next-variant-generation variant-generation)
-    (compiler-lower-function-memo-storage-set! owner storage)
+    (__tl-project-set-field
+      (__tl-box-place storage-box)
+      next-rtf-generation
+      rtf-generation)
+    (__tl-project-set-field
+      (__tl-box-place storage-box)
+      next-variant-generation
+      variant-generation)
     (set!
       (array-ref cell 0)
       (CompilerLowerFunctionStateData
@@ -11391,10 +11564,28 @@
     [(Unsafe inner) (lower-reach-global-decl-expr-box inner)]
     [_ -1]))
 
+(define (lower-reach-expr-with-module-owner
+  [pools : (& pools ast.AstNodePoolContext)]
+  [all-functions : (& all-functions lower_i64_i64_map.Map)]
+  [cache : (&mut cache LowerNameCache)]
+  [owner : i64]
+  [current : LowerReachState]
+  [expr : ast.AstExpr]) : LowerReachState
+  (if (= cache.module-id owner)
+    (lower-reach-expr pools all-functions cache current expr)
+    (let
+      [saved-module-id : i64 cache.module-id]
+      (set! cache.module-id owner)
+      (let
+        [next : LowerReachState
+          (lower-reach-expr pools all-functions cache current expr)]
+        (set! cache.module-id saved-module-id)
+        next))))
+
 (define (lower-reach-global-decls
   [pools : (& pools ast.AstNodePoolContext)]
   [all-functions : (& all-functions lower_i64_i64_map.Map)]
-  [names : LowerNameCache]
+  [names : (& LowerNameCache)]
   [state : LowerReachState]
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]
@@ -11403,8 +11594,10 @@
   (let
     [cursor : LowerDeclCursor (LowerDeclCursor 0 module-id)]
     [current : LowerReachState state]
-    [module-cache : LowerNameCache (lower-name-cache-active-global (& names))]
-    ;; Build a module's alias overlay lazily on its first Def initializer.
+    ;; -1 selects `active-global-name-cache`; >= 0 selects a slot in
+    ;; `active-module-name-caches`. Build a module's alias overlay lazily on its
+    ;; first Def initializer.
+    [module-cache-slot : i64 -1]
     [module-cache-ready : bool true]
     [decl-count : i64 (ast.ast-decl-list-len decls)]
     (while (< cursor.index decl-count)
@@ -11422,36 +11615,56 @@
               (unless
                 module-cache-ready
                 (set!
-                  module-cache
-                  (lower-reach-name-cache-for-module
+                  module-cache-slot
+                  (lower-reach-name-cache-slot-for-module
                     decls
-                    (& names)
+                    names
                     cursor.module-id))
                 (set! module-cache-ready true))
               (let
+                [owner-state : CompilerLowerState
+                  (lower-reach-state-owner current)]
                 [path : String (lower-decl-cursor-path paths cursor entry-path)]
                 [owner : i64
                   (lower-decl-owner-module-id
-                    (lower-reach-state-owner current)
+                    owner-state
                     paths
                     cursor.index
                     entry-path
                     (& path)
                     cursor.module-id)]
-                [decl-names : LowerNameCache
-                  (lower-name-cache-with-module-id
-                    (lower-global-shared-view module-cache)
-                    owner)]
                 [expr : ast.AstExpr
                   (ast.ast-node-pool-context-expr-get pools expr-box)]
                 (set!
                   current
-                  (lower-reach-expr
-                    pools
-                    all-functions
-                    (& decl-names)
-                    current
-                    expr)))))])
+                  (if (< module-cache-slot 0)
+                    (let
+                      [global-cache : (Box LowerNameCache)
+                        (compiler-lower-state-active-global-name-cache-box
+                          owner-state)]
+                      (lower-reach-expr-with-module-owner
+                        pools
+                        all-functions
+                        (&mut (__tl-box-place global-cache))
+                        owner
+                        current
+                        expr))
+                    (let
+                      [store-box : (Box LowerModuleNameCacheStore)
+                        (compiler-lower-state-active-module-name-caches-box
+                          owner-state)]
+                      (lower-reach-expr-with-module-owner
+                        pools
+                        all-functions
+                        (&mut
+                          (array-ref
+                            (__tl-project-field
+                              (__tl-box-place store-box)
+                              values)
+                            module-cache-slot))
+                        owner
+                        current
+                        expr)))))))])
       (+= cursor.index 1))
     current))
 
@@ -11660,19 +11873,22 @@
 ;; import aliases; module-owned declarations resolve through canonical
 ;; module-qualified keys in the shared global cache. Misses fall through to that
 ;; cache `lower-active-global-name-cache` (set by the prune body-index pass).
-;; Was O(modules x global-names): a fresh full cache was rebuilt per module.
-(define (lower-reach-name-cache-for-module
+;; Returns -1 for the root module (use `active-global-name-cache`) or the slot
+;; in `active-module-name-caches`.
+(define (lower-reach-name-cache-slot-for-module
   [decls : (& ast.AstDeclList)]
   [base-cache : (& LowerNameCache)]
-  [module-id : i64]) : LowerNameCache
+  [module-id : i64]) : i64
   (let
     [lower-state : CompilerLowerState
       (compiler-lower-state-from-name-cache base-cache)]
     (if (= module-id cbi.compiler-builtin-id-fix-empty)
-      (lower-name-cache-active-global base-cache)
-      (match (lower-active-module-name-cache-lookup lower-state module-id)
-        [(Some cache) cache]
-        [(No)
+      -1
+      (let
+        [existing : i64
+          (lower-active-module-name-cache-lookup-slot lower-state module-id)]
+        (if (>= existing 0)
+          existing
           (let
             [alias-only-names : LowerNameEnv
               (lower-name-env-with-import-aliases-in-module-cache
@@ -11685,11 +11901,10 @@
                 lower-state
                 (& alias-only-names)
                 module-id)]
-            (lower-active-module-name-cache-insert!
+            (lower-active-module-name-cache-insert-slot!
               lower-state
               module-id
-              (lower-global-shared-view cache))
-            cache)]))))
+              cache)))))))
 
 (define (lower-function-decl-count-one [decl : (& ast.AstDecl)]) : i64
   (match decl
@@ -11746,10 +11961,9 @@
     lower-state
     (lower-module-name-cache-store-empty))
   (let
-    [base-cache : LowerNameCache
-      (compiler-lower-state-active-global-name-cache lower-state)]
-    [module-cache : LowerNameCache
-      (compiler-lower-state-active-global-name-cache lower-state)]
+    [base-cache-box : (Box LowerNameCache)
+      (compiler-lower-state-active-global-name-cache-box lower-state)]
+    [module-cache-slot : i64 -1]
     ;; A module's cache is built at its first body: most prebuilt modules hold
     ;; only extern declarations and never need one.
     [module-cache-ready : bool true]
@@ -11765,10 +11979,10 @@
           (unless
             module-cache-ready
             (set!
-              module-cache
-              (lower-reach-name-cache-for-module
+              module-cache-slot
+              (lower-reach-name-cache-slot-for-module
                 decls
-                (& base-cache)
+                (& (__tl-box-place base-cache-box))
                 cursor.module-id))
             (set! module-cache-ready true))
           (let
@@ -11781,6 +11995,20 @@
                 entry-path
                 (& path)
                 cursor.module-id)]
+            [body-names : LowerNameCache
+              (if (< module-cache-slot 0)
+                (lower-name-cache-with-module-id
+                  (compiler-lower-state-active-global-name-cache lower-state)
+                  owner)
+                (let
+                  [store-box : (Box LowerModuleNameCacheStore)
+                    (compiler-lower-state-active-module-name-caches-box
+                      lower-state)]
+                  (lower-name-cache-with-module-id
+                    (owned_view.compiler-owned-element-view
+                      (& (__tl-project-field (__tl-box-place store-box) values))
+                      module-cache-slot)
+                    owner)))]
             (set!
               index
               (lower-function-body-index-add
@@ -11796,9 +12024,7 @@
                   owner
                   name
                   (lower-name-id-text lower-state name))
-                (lower-name-cache-with-module-id
-                  (lower-global-shared-view module-cache)
-                  owner)
+                body-names
                 (ast.ast-node-pool-context-expr-get pools body-id)
                 (ast.ast-decl-path-list-owner-id paths cursor.index owner))))]
         [_ unit])
@@ -13632,8 +13858,7 @@
 (define (lower-state-masked-preheader-cache [state : LowerState]) : LowerMaybeMaskedPreheaderCache
   (let
     [data : (Box LowerStateData) (lower-state-box state)]
-    [view : LowerStateData (deref data)]
-    view.masked-preheader-cache))
+    (__tl-project-field (__tl-box-place data) masked-preheader-cache)))
 
 (define (lower-masked-preheader-cache-set!
   [state : LowerState]
@@ -13661,13 +13886,13 @@
     [(No) (No)]
     [(Some cache)
       (let
-        [cache-data : LowerMaskedPreheaderCacheData (deref cache)]
-        [uniform-values : (__tl_dyn-array ir.CompilerIrValue)
-          cache-data.uniform-values]
-        [uniform-types : (__tl_dyn-array ast.AstType) cache-data.uniform-types]
-        [uniform-vectors : (__tl_dyn-array ir.CompilerIrValue)
-          cache-data.uniform-vectors]
-        [count : i64 cache-data.uniform-count]
+        [uniform-values
+          (& (__tl-project-field (__tl-box-place cache) uniform-values))]
+        [uniform-types
+          (& (__tl-project-field (__tl-box-place cache) uniform-types))]
+        [uniform-vectors
+          (& (__tl-project-field (__tl-box-place cache) uniform-vectors))]
+        [count : i64 (__tl-project-field (__tl-box-place cache) uniform-count)]
         (for [index (iterator.range 0 count)]
           (when
             (and
@@ -13679,7 +13904,8 @@
                 (& (array-ref uniform-types index))))
             (return
               (Some
-                (lower-global-array-element-shared-view uniform-vectors index)))))
+                (ir.compiler-ir-clone-value
+                  (& (array-ref uniform-vectors index)))))))
         (No))]))
 
 (define (lower-masked-preheader-uniform-add!
@@ -13718,15 +13944,15 @@
     [(No) (No)]
     [(Some cache)
       (let
-        [cache-data : LowerMaskedPreheaderCacheData (deref cache)]
-        [array-vars : (__tl_dyn-array i64) cache-data.array-vars]
-        [array-data : (__tl_dyn-array ir.CompilerIrValue) cache-data.array-data]
-        [count : i64 cache-data.array-count]
+        [array-vars (& (__tl-project-field (__tl-box-place cache) array-vars))]
+        [array-data (& (__tl-project-field (__tl-box-place cache) array-data))]
+        [count : i64 (__tl-project-field (__tl-box-place cache) array-count)]
         (for [index (iterator.range 0 count)]
           (when
             (= array-var (array-ref array-vars index))
             (return
-              (Some (lower-global-array-element-shared-view array-data index)))))
+              (Some
+                (ir.compiler-ir-clone-value (& (array-ref array-data index)))))))
         (No))]))
 
 (define (lower-masked-preheader-array-data-add!
@@ -14328,35 +14554,37 @@
       (return unit))
     (when
       (>= binding 0)
-      (match (lower-lookup-type-id
-        ctx
-        (& (lower-state-type-cache state))
-        env
-        type-env
-        root)
-        [(Ok ty)
-          (let
-            [resolved : ast.AstType
-              (tc_core.tc-type-strip-region (tc_core.tc-resolve-type ctx ty))]
-            [direct : bool
-              (>=
-                (tc_core.tc-move-direct-root-place
-                  (tc_core.tc-context-expr-bases ctx)
-                  (lower-clone-ast-expr (& place)))
-                0)]
-            (when
-              (if direct
-                (not
-                  (lower-borrow-place-value-reference?
-                    ctx
-                    (& (ast.clone-ast-type (& resolved)))))
-                (and
-                  (match resolved
-                    [(or (Ref _ _) (MutRef _ _)) false]
-                    [_ true])
-                  (lower-type-register-resident? ctx resolved)))
-              (set! (array-ref scan.facts.exposed binding) 1)))]
-        [(Err _) (set! scan.facts.complete false)]))))
+      (let
+        [data : (Box LowerStateData) (lower-state-box state)]
+        (match (lower-lookup-type-id
+          ctx
+          (& (__tl-project-field (__tl-box-place data) type-cache))
+          env
+          type-env
+          root)
+          [(Ok ty)
+            (let
+              [resolved : ast.AstType
+                (tc_core.tc-type-strip-region (tc_core.tc-resolve-type ctx ty))]
+              [direct : bool
+                (>=
+                  (tc_core.tc-move-direct-root-place
+                    (tc_core.tc-context-expr-bases ctx)
+                    (lower-clone-ast-expr (& place)))
+                  0)]
+              (when
+                (if direct
+                  (not
+                    (lower-borrow-place-value-reference?
+                      ctx
+                      (& (ast.clone-ast-type (& resolved)))))
+                  (and
+                    (match resolved
+                      [(or (Ref _ _) (MutRef _ _)) false]
+                      [_ true])
+                    (lower-type-register-resident? ctx resolved)))
+                (set! (array-ref scan.facts.exposed binding) 1)))]
+          [(Err _) (set! scan.facts.complete false)])))))
 
 (define (lower-exposure-walk-id!
   [scan : (&mut scan LowerExposureScan)]
@@ -15104,10 +15332,7 @@
     [data : (Box LowerStateData) (lower-state-box state)]
     [next-lambda : i64 (__tl-project-field (__tl-box-place data) next-lambda)]
     [intern-state : ci.InternCompatState
-      (compiler-lower-state-interns
-        (let
-          [name-cache (lower-box-field-shared-view data names)]
-          (compiler-lower-state-from-name-cache name-cache)))]
+      (compiler-lower-state-interns (lower-state-owner state))]
     [components : i64
       (ci.intern-compat-state-composite-pair-id
         (&mut intern-state)
@@ -15186,6 +15411,40 @@
         path-id))
     path-id))
 
+;; Update the boxed `CompilerSourceSpans` cell in place without re-boxing or
+;; taking a `*-shared-view` copy.
+(define (lower-state-spans-ptr [state : LowerState]) : (MutPtr
+    ir.CompilerSourceSpans)
+  (unsafe
+    (int->ptr
+      (ptr-read
+        (ptr-cast
+          (ptr-offset
+            (int->ptr state.address : (Ptr u8))
+            (comptime (offset-of (type LowerStateData) spans)))
+          : (Ptr u64)))
+      : (MutPtr ir.CompilerSourceSpans))))
+
+(define (lower-state-insert-instr-span!
+  [state : LowerState]
+  [function : ir.CompilerIrSymbolId]
+  [instr : (& ir.CompilerIrInstr)]
+  [path-id : i64]
+  [span : ast.AstSourceSpan]) : unit
+  (match (ir.compiler-source-spans-instr-key function instr)
+    [(No) unit]
+    [(Some key)
+      (let
+        [ptr : (MutPtr ir.CompilerSourceSpans) (lower-state-spans-ptr state)]
+        (unsafe
+          (ptr-write!
+            ptr
+            (ir.compiler-source-spans-insert-instr-entry-located
+              (ptr-read ptr)
+              key
+              path-id
+              span))))]))
+
 (define (lower-state-emit-at-expr
   [ctx : (& ctx tc_core.TcContext)]
   [state : LowerState]
@@ -15199,20 +15458,19 @@
     (let
       [_open : unit (lower-state-leave-terminated-block! state)]
       [data : (Box LowerStateData) (lower-state-box state)]
-      [next-spans : ir.CompilerSourceSpans
-        (match (lower-expression-location ctx state expr)
-          [(Some location)
-            (ir.compiler-source-spans-insert-instr-located
-              (lower-boxed-box-field-shared-view data spans)
-              (ir.compiler-ir-symbol-typed-id (deref data).function)
-              (& instr)
-              (lower-instruction-source-path-id state location.path-id)
-              location.span)]
-          [(No) (lower-boxed-box-field-shared-view data spans)])]
+      (match (lower-expression-location ctx state expr)
+        [(Some location)
+          (lower-state-insert-instr-span!
+            state
+            (ir.compiler-ir-symbol-typed-id
+              (__tl-project-field (__tl-box-place data) function))
+            (& instr)
+            (lower-instruction-source-path-id state location.path-id)
+            location.span)]
+        [(No) unit])
       (ir.compiler-ir-instr-builder-push!
         (&mut (__tl-project-field (__tl-box-place data) current-instrs))
         instr)
-      (__tl-project-set-field (__tl-box-place data) spans (box next-spans))
       state)
     (lower-state-emit state instr)))
 
@@ -15247,15 +15505,15 @@
               (&
                 (str_cat.str-cat
                   (str_cat.str-cat label-prefix ".")
-                  (string.int->string (- (deref data).next-label 1)))))]
-          [next-spans : ir.CompilerSourceSpans
-            (ir.compiler-source-spans-insert-instr-located
-              (lower-boxed-box-field-shared-view data spans)
-              (ir.compiler-ir-symbol-typed-id (deref data).function)
-              (& (BoundsCheck Unit Unit bounds-label))
-              (lower-instruction-source-path-id state location.path-id)
-              location.span)]
-          (__tl-project-set-field (__tl-box-place data) spans (box next-spans))
+                  (string.int->string
+                    (- (__tl-project-field (__tl-box-place data) next-label) 1)))))]
+          (lower-state-insert-instr-span!
+            state
+            (ir.compiler-ir-symbol-typed-id
+              (__tl-project-field (__tl-box-place data) function))
+            (& (BoundsCheck Unit Unit bounds-label))
+            (lower-instruction-source-path-id state location.path-id)
+            location.span)
           state)])))
 
 (define (lower-state-record-latest-bounds-check-at-expr
@@ -15270,38 +15528,41 @@
 (define (lower-state-finish-block [state : LowerState] [next-label : i64]) : LowerState
   (let
     [data : (Box LowerStateData) (lower-state-box state)]
-    [current-label : i64 (deref data).current-label]
+    [current-label : i64
+      (__tl-project-field (__tl-box-place data) current-label)]
     [current-instrs : ir.CompilerIrInstrBuilder
-      (lower-box-field-shared-view data current-instrs)]
+      (replace! (deref data).current-instrs (ir.compiler-ir-instr-builder-new))]
     (ir.compiler-ir-block-builder-push!
       (&mut (__tl-project-field (__tl-box-place data) blocks))
       (ir.CompilerIrBlock.Block
         current-label
         (ir.compiler-ir-instr-builder-to-seq current-instrs)))
     (__tl-project-set-field (__tl-box-place data) current-label next-label)
-    (__tl-project-set-field
-      (__tl-box-place data)
-      current-instrs
-      (ir.compiler-ir-instr-builder-new))
     state))
 
 (define (lower-state-build-blocks [state : LowerState]) : ir.CompilerIrBlockList
   (let
     [data : (Box LowerStateData) (lower-state-box state)]
+    [current-instrs : ir.CompilerIrInstrBuilder
+      (replace!
+        (deref data).current-instrs
+        (ir.compiler-ir-instr-builder-with-capacity 0))]
     [current-block : ir.CompilerIrBlock
       (Block
-        (deref data).current-label
-        (ir.compiler-ir-instr-builder-to-seq
-          (lower-box-field-shared-view data current-instrs)))]
-    [blocks : ir.CompilerIrBlockBuilder
-      (lower-box-field-shared-view data blocks)]
-    [next-blocks : ir.CompilerIrBlockBuilder
-      (ir.CompilerIrBlockBuilder blocks.slots blocks.len)]
-    (ir.compiler-ir-block-builder-push! (&mut next-blocks) current-block)
-    (if (__tl-project-field (__tl-box-place data) dead-blocks?)
-      (ir.compiler-ir-block-builder-to-list
-        (lower-reachable-blocks next-blocks))
-      (ir.compiler-ir-block-builder-to-list next-blocks))))
+        (__tl-project-field (__tl-box-place data) current-label)
+        (ir.compiler-ir-instr-builder-to-seq current-instrs))]
+    (ir.compiler-ir-block-builder-push!
+      (&mut (__tl-project-field (__tl-box-place data) blocks))
+      current-block)
+    (let
+      [next-blocks : ir.CompilerIrBlockBuilder
+        (replace!
+          (deref data).blocks
+          (ir.compiler-ir-block-builder-with-capacity 0))]
+      (if (__tl-project-field (__tl-box-place data) dead-blocks?)
+        (ir.compiler-ir-block-builder-to-list
+          (lower-reachable-blocks next-blocks))
+        (ir.compiler-ir-block-builder-to-list next-blocks)))))
 
 ;; Marks the block labelled `label` reached and queues it, once; returns the
 ;; new queue length.
@@ -15498,12 +15759,13 @@
   [func : ir.CompilerIrFunction]) : ir.CompilerIrFunctionSeq
   (let
     [data : (Box LowerStateData) (lower-state-box state)]
-    [functions : ir.CompilerIrFunctionBuilder
-      (lower-box-field-shared-view data functions)]
-    [out : ir.CompilerIrFunctionBuilder
-      (ir.CompilerIrFunctionBuilder functions.slots functions.len)]
-    (ir.compiler-ir-function-builder-push! (&mut out) func)
-    (ir.compiler-ir-function-builder-to-seq out)))
+    (ir.compiler-ir-function-builder-push!
+      (&mut (__tl-project-field (__tl-box-place data) functions))
+      func)
+    (ir.compiler-ir-function-builder-to-seq
+      (replace!
+        (deref data).functions
+        (ir.compiler-ir-function-builder-with-capacity 0)))))
 
 (define (lower-state-add-functions
   [state : LowerState]
@@ -17944,11 +18206,12 @@
     (lower-internal-structural-resolved-type? ret-ty)
     (lower-type-memory-sret-target? ctx ret-ty))
     (let
+      [data : (Box LowerStateData) (lower-state-box state)]
       [class : LowerCAbiAggregate
         (lower-internal-return-class-for-symbol
           ctx
           (lower-state-mode state)
-          (& (lower-state-names state))
+          (& (__tl-project-field (__tl-box-place data) names))
           (lower-state-current-function-id state)
           ret-ty)]
       (match (& class)
@@ -19934,10 +20197,11 @@
       (if (>= raw-name-id 0)
         (csym.compiler-symbols-lookup-type-id-or symbols raw-name-id fallback)
         fallback)]
-    [names : LowerNameCache (lower-state-names state)]
+    [data : (Box LowerStateData) (lower-state-box state)]
+    [names (& (__tl-project-field (__tl-box-place data) names))]
     [logical-id : i64
       (if (>= raw-name-id 0)
-        (lower-name-cache-resolve-logical-id (& names) raw-name-id raw-name-id)
+        (lower-name-cache-resolve-logical-id names raw-name-id raw-name-id)
         raw-name-id)]
     [logical-handle : i64
       (if (>= logical-id 0)
@@ -24507,9 +24771,10 @@
   (and
     (not (sym_i64_env.sym-i64-contains-id env name-id))
     (let
-      [names : LowerNameCache (lower-state-names state)]
+      [data : (Box LowerStateData) (lower-state-box state)]
+      [names (& (__tl-project-field (__tl-box-place data) names))]
       [resolved-id : i64
-        (lower-name-cache-resolve-logical-id (& names) name-id name-id)]
+        (lower-name-cache-resolve-logical-id names name-id name-id)]
       [handle : i64 (lower-top-level-value-handle-id ctx resolved-id)]
       (or
         (not (csym.compiler-symbols-handle-found? handle))
@@ -26831,43 +27096,46 @@
                       arg
                       expected)]
                   [_
-                    (match (lower-expr-result-type-fast
-                      scope
-                      (& (lower-state-type-cache state))
-                      (lower-state-function-state state)
-                      (& arg))
-                      [(Ok got)
-                        (match (lower-resolve-strip-region-borrowed
-                          scope.ctx
-                          (& got))
-                          [(Ref _ _) (Ok arg)]
-                          [(ast.AstType.String)
-                            (if (and
-                              (lower-str-ref-type? scope.ctx arg-ty)
-                              (match (& unspanned)
-                                [(or (Literal _) (Call _ _)) true]
-                                [_ false]))
-                              (Ok arg)
+                    (let
+                      [data : (Box LowerStateData) (lower-state-box state)]
+                      (match (lower-expr-result-type-fast
+                        scope
+                        (&
+                          (__tl-project-field (__tl-box-place data) type-cache))
+                        (lower-state-function-state state)
+                        (& arg))
+                        [(Ok got)
+                          (match (lower-resolve-strip-region-borrowed
+                            scope.ctx
+                            (& got))
+                            [(Ref _ _) (Ok arg)]
+                            [(ast.AstType.String)
+                              (if (and
+                                (lower-str-ref-type? scope.ctx arg-ty)
+                                (match (& unspanned)
+                                  [(or (Literal _) (Call _ _)) true]
+                                  [_ false]))
+                                (Ok arg)
+                                (tc_core.tc-call-effective-arg-expr
+                                  scope.ctx
+                                  scope.type-env
+                                  arg-id
+                                  arg
+                                  expected))]
+                            [_
                               (tc_core.tc-call-effective-arg-expr
                                 scope.ctx
                                 scope.type-env
                                 arg-id
                                 arg
-                                expected))]
-                          [_
-                            (tc_core.tc-call-effective-arg-expr
-                              scope.ctx
-                              scope.type-env
-                              arg-id
-                              arg
-                              expected)])]
-                      [(Err _)
-                        (tc_core.tc-call-effective-arg-expr
-                          scope.ctx
-                          scope.type-env
-                          arg-id
-                          arg
-                          expected)])])])]
+                                expected)])]
+                        [(Err _)
+                          (tc_core.tc-call-effective-arg-expr
+                            scope.ctx
+                            scope.type-env
+                            arg-id
+                            arg
+                            expected)]))])])]
           [_ (Ok arg)])])))
 
 (define (lower-call-arg-as
@@ -28728,6 +28996,8 @@
               (> fact 0)
               (return (Ok (tc_core.tc-checked-binary-fact-types fact))))))))
     (let
+      [data : (Box LowerStateData) (lower-state-box state)]
+      [type-cache (& (__tl-project-field (__tl-box-place data) type-cache))]
       [operand-expected : ast.AstType
         (tc_core.tc-type-without-regions
           (lower-resolve-type-borrowed ctx (& expr-ty)))]
@@ -28735,7 +29005,7 @@
         [(No)
           (match (lower-binop-types-from-fast
             scope
-            (& (lower-state-type-cache state))
+            type-cache
             (lower-state-function-state state)
             left-id
             right-id
@@ -28759,7 +29029,7 @@
               (try
                 (lower-binop-contextual-operand-fast
                   scope
-                  (& (lower-state-type-cache state))
+                  type-cache
                   (lower-state-function-state state)
                   left-id
                   (& left)
@@ -28768,7 +29038,7 @@
               (try
                 (lower-binop-contextual-operand-fast
                   scope
-                  (& (lower-state-type-cache state))
+                  type-cache
                   (lower-state-function-state state)
                   right-id
                   (& right)
@@ -28835,6 +29105,7 @@
           (tc_core.tc-unop-type op inner-ty))]
       [(Some operand-ty)
         (let
+          [data : (Box LowerStateData) (lower-state-box state)]
           [fast-ok? : bool
             (and
               (match (ast.ast-expr-unspan (& inner))
@@ -28842,7 +29113,7 @@
                 [_ true])
               (match (lower-expr-result-type-fast
                 scope
-                (& (lower-state-type-cache state))
+                (& (__tl-project-field (__tl-box-place data) type-cache))
                 (lower-state-function-state state)
                 (& inner))
                 [(Ok fast-ty)
@@ -29616,16 +29887,26 @@
   (match expr
     [(Spanned inner-box _)
       (let
-        [storage : CompilerLowerFunctionMemoStorage
-          (compiler-lower-function-memo-storage
+        [storage-box : (Box CompilerLowerFunctionMemoStorage)
+          (compiler-lower-state-function-memo-storage-box
             (compiler-lower-function-state-owner function-state))]
         [generation : i64
           (compiler-lower-function-state-rtf-generation function-state)]
         [slot : i64 (% inner-box tc-rtf-cap)]
-        (if (if (= (array-ref storage.rtf-generations slot) generation)
-          (= (array-ref storage.rtf-ids slot) inner-box)
-          false)
-          (Ok (lower-global-array-element-shared-view storage.rtf-types slot))
+        [hit? : bool
+          (let
+            [storage (& (__tl-box-place storage-box))]
+            (if (= (array-ref storage.rtf-generations slot) generation)
+              (= (array-ref storage.rtf-ids slot) inner-box)
+              false))]
+        (if hit?
+          (Ok
+            (unsafe
+              (ptr-read
+                (ptr-offset
+                  (__tl_array-data
+                    (__tl-project-field (__tl-box-place storage-box) rtf-types))
+                  slot))))
           (let
             [ty
               (match (lower-expr-result-type-fast
@@ -29644,6 +29925,7 @@
                       false)
                       [(Hit fact-ty) fact-ty]
                       [(Miss) (return (Err message))]))])]
+            [storage (&mut (__tl-box-place storage-box))]
             (set! (array-ref storage.rtf-generations slot) generation)
             (set! (array-ref storage.rtf-ids slot) inner-box)
             (set!
@@ -30020,43 +30302,47 @@
   [scope : LowerExprScope]
   [state : LowerState]
   [expr : (& ast.AstExpr)]) : tc_core.ResultTcType
-  (lower-expr-result-type-or-check-raw
-    scope
-    (& (lower-state-type-cache state))
-    (lower-state-function-state state)
-    expr))
+  (let
+    [data : (Box LowerStateData) (lower-state-box state)]
+    (lower-expr-result-type-or-check-raw
+      scope
+      (& (__tl-project-field (__tl-box-place data) type-cache))
+      (lower-state-function-state state)
+      expr)))
 
 (define (lower-index-result-type-or-check
   [scope : LowerExprScope]
   [state : LowerState]
   [index : (& ast.AstExpr)]) : tc_core.ResultTcType
-  (match (lower-index-result-type-fast
-    scope
-    (& (lower-state-type-cache state))
-    (lower-state-function-state state)
-    index)
-    [(Ok index-ty) (Ok index-ty)]
-    [(Err _)
-      (let
-        [index-ty : ast.AstType
-          (try
-            (lower-checked-type-or-query
-              scope.ctx
-              (lower-checked-type-key scope.ctx index)
-              (ast.AstMaybeType.Some (I64))
-              true
-              (lower-query-with-visible-lifetimes
-                scope.type-env
-                (tc_core.tc-expr-with-expected-or-actual
-                  scope.ctx
+  (let
+    [data : (Box LowerStateData) (lower-state-box state)]
+    (match (lower-index-result-type-fast
+      scope
+      (& (__tl-project-field (__tl-box-place data) type-cache))
+      (lower-state-function-state state)
+      index)
+      [(Ok index-ty) (Ok index-ty)]
+      [(Err _)
+        (let
+          [index-ty : ast.AstType
+            (try
+              (lower-checked-type-or-query
+                scope.ctx
+                (lower-checked-type-key scope.ctx index)
+                (ast.AstMaybeType.Some (I64))
+                true
+                (lower-query-with-visible-lifetimes
                   scope.type-env
-                  (lower-clone-ast-expr index)
-                  (I64)))))]
-        (if (lower-integer-type? (& index-ty))
-          (Ok
-            (tc_core.tc-type-without-regions
-              (tc_core.tc-resolve-type scope.ctx index-ty)))
-          (Err "lower: index result type is not fast-pathable")))]))
+                  (tc_core.tc-expr-with-expected-or-actual
+                    scope.ctx
+                    scope.type-env
+                    (lower-clone-ast-expr index)
+                    (I64)))))]
+          (if (lower-integer-type? (& index-ty))
+            (Ok
+              (tc_core.tc-type-without-regions
+                (tc_core.tc-resolve-type scope.ctx index-ty)))
+            (Err "lower: index result type is not fast-pathable")))])))
 
 (define (lower-ptr-addr-of-local-address
   [scope : LowerExprScope]
@@ -30117,6 +30403,7 @@
     [resolved-expected : ast.AstType
       (tc_core.tc-type-without-regions
         (tc_core.tc-resolve-type scope.ctx (ast.clone-ast-type expected-ty)))]
+    [data : (Box LowerStateData) (lower-state-box state)]
     [checked : tc_core.ResultTcType
       (if (and
         (lower-integer-type? (& resolved-expected))
@@ -30127,7 +30414,7 @@
           (ast.clone-ast-type (& resolved-expected)))
         (match (lower-expr-result-type-fast
           scope
-          (& (lower-state-type-cache state))
+          (& (__tl-project-field (__tl-box-place data) type-cache))
           (lower-state-function-state state)
           (& expr))
           [(Ok fast-ty)
@@ -30723,7 +31010,8 @@
   [done-id : i64]
   [body-id : i64]) : ResultLowerExpr
   (match (let
-    [type-cache (lower-state-type-cache state)]
+    [data : (Box LowerStateData) (lower-state-box state)]
+    [type-cache (& (__tl-project-field (__tl-box-place data) type-cache))]
     [function-state (lower-state-function-state state)]
     [expr (lower-context-expr-get scope.ctx source-id)]
     (lower-expr-result-type-or-check-raw scope type-cache function-state expr))
@@ -30852,11 +31140,12 @@
             (tc_core.tc-context-type-get scope.ctx ty-id))))]
     [(Call func-box args)
       (let
+        [data : (Box LowerStateData) (lower-state-box state)]
         [func : ast.AstExpr (lower-context-expr-get scope.ctx func-box)]
         (match (lower-call-result-type-fast
           scope
-          (& (lower-state-type-cache state))
-          (lower-state-function-state (lower-state-clone state))
+          (& (__tl-project-field (__tl-box-place data) type-cache))
+          (lower-state-function-state state)
           func
           args)
           [(Ok expr-ty) (lower-expr-with-type scope state expr origin expr-ty)]
@@ -30896,13 +31185,15 @@
         state
         exprs)]
     [_
-      (match (lower-expr-result-type-fast
-        scope
-        (& (lower-state-type-cache state))
-        (lower-state-function-state state)
-        (& expr))
-        [(Ok expr-ty) (lower-expr-with-type scope state expr origin expr-ty)]
-        [(Err _) (lower-expr-typechecked scope state expr expr-id origin)])]))
+      (let
+        [data : (Box LowerStateData) (lower-state-box state)]
+        (match (lower-expr-result-type-fast
+          scope
+          (& (__tl-project-field (__tl-box-place data) type-cache))
+          (lower-state-function-state state)
+          (& expr))
+          [(Ok expr-ty) (lower-expr-with-type scope state expr origin expr-ty)]
+          [(Err _) (lower-expr-typechecked scope state expr expr-id origin)]))]))
 
 (define (lower-expr
   [scope : LowerExprScope]
@@ -32814,10 +33105,11 @@
     [expected : ast.AstType
       (tc_core.tc-type-without-regions
         (tc_core.tc-resolve-type scope.ctx (ast.clone-ast-type expected-ty)))]
+    [data : (Box LowerStateData) (lower-state-box state)]
     [fast-checked : tc_core.ResultTcType
       (match (lower-expr-result-type-fast
         scope
-        (& (lower-state-type-cache state))
+        (& (__tl-project-field (__tl-box-place data) type-cache))
         (lower-state-function-state state)
         (& expr))
         [(Ok fast-ty)
@@ -40359,16 +40651,20 @@
                           source-id)]
                       [lowered-name : String
                         (if hygiene-global
-                          (match (lower-name-cache-lookup-id
-                            (lower-state-names state)
-                            source-key-id)
-                            [(Some logical-name) logical-name]
-                            [(No)
-                              (lower-hygiene-source-name-in-context-id
-                                (lower-state-owner state)
-                                scope.ctx
-                                scope.type-env
-                                raw-name)])
+                          (let
+                            [data : (Box LowerStateData)
+                              (lower-state-box state)]
+                            (match (lower-name-cache-lookup-id-ref
+                              (&
+                                (__tl-project-field (__tl-box-place data) names))
+                              source-key-id)
+                              [(Some logical-name) logical-name]
+                              [(No)
+                                (lower-hygiene-source-name-in-context-id
+                                  (lower-state-owner state)
+                                  scope.ctx
+                                  scope.type-env
+                                  raw-name)]))
                           (owned_view.compiler-owned-shared-view name))]
                       [name-id : i64 source-key-id]
                       [builtin-available : bool
@@ -40728,13 +41024,14 @@
   [origin : ast.AstExpr]) : ResultLowerExpr
   (if (= args.len 1)
     (let
+      [data : (Box LowerStateData) (lower-state-box state)]
       [arr : ast.AstExpr
         (tc_core.tc-context-expr-get
           scope.ctx
           (ast.ast-expr-list-get (& args) 0 0))]
       (match (lower-expr-result-type-fast
         scope
-        (& (lower-state-type-cache state))
+        (& (__tl-project-field (__tl-box-place data) type-cache))
         (lower-state-function-state state)
         (& arr))
         [(Ok arr-ty)
@@ -45407,21 +45704,23 @@
   [field-id : i64]
   [value : ast.AstExpr]
   [origin : ast.AstExpr]) : ResultLowerExpr
-  (match (match (lower-field-receiver-type-fast
-    scope
-    (& (lower-state-type-cache state))
-    (lower-state-function-state state)
-    (& receiver))
-    [(Ok receiver-ty) (tc_core.ResultTcType.Ok receiver-ty)]
-    [(Err _)
-      (match (lower-expr-result-type-or-check scope state receiver)
-        [(Ok receiver-ty) (tc_core.ResultTcType.Ok receiver-ty)]
-        ;; A raw-pointer `deref` has a type only as a field receiver.
-        [(Err _)
-          (tc_core.tc-field-receiver-type
-            scope.ctx
-            scope.type-env
-            (lower-global-shared-view receiver))])])
+  (match (let
+    [data : (Box LowerStateData) (lower-state-box state)]
+    (match (lower-field-receiver-type-fast
+      scope
+      (& (__tl-project-field (__tl-box-place data) type-cache))
+      (lower-state-function-state state)
+      (& receiver))
+      [(Ok receiver-ty) (tc_core.ResultTcType.Ok receiver-ty)]
+      [(Err _)
+        (match (lower-expr-result-type-or-check scope state receiver)
+          [(Ok receiver-ty) (tc_core.ResultTcType.Ok receiver-ty)]
+          ;; A raw-pointer `deref` has a type only as a field receiver.
+          [(Err _)
+            (tc_core.tc-field-receiver-type
+              scope.ctx
+              scope.type-env
+              (lower-global-shared-view receiver))])]))
     [(Ok receiver-ty)
       (if (ast.ast-tuple-set-field-id? field-id)
         (lower-tuple-set
@@ -71322,12 +71621,17 @@
       (if (sym_i64_env.sym-i64-contains-id env name-id)
         name-id
         (let
-          [names : LowerNameCache (lower-state-names state)]
-          (lower-name-cache-resolve-logical-id (& names) name-id name-id)))]
-    [early-returns : lower_i64_i64_map.Map
-      (compiler-lower-state-rvo-early-return-functions
+          [data : (Box LowerStateData) (lower-state-box state)]
+          (lower-name-cache-resolve-logical-id
+            (& (__tl-project-field (__tl-box-place data) names))
+            name-id
+            name-id)))]
+    [early-returns-box : (Box lower_i64_i64_map.Map)
+      (compiler-lower-state-rvo-early-return-functions-box
         (lower-state-owner state))]
-    (lower_i64_i64_map.contains? (& early-returns) logical-id)))
+    (lower_i64_i64_map.contains?
+      (& (__tl-box-place early-returns-box))
+      logical-id)))
 
 ;; Every function with a hidden result slot must return that slot on every
 ;; path (`compiler-ir-block-list-slot-return-violations`): callers may hand a
@@ -72553,8 +72857,8 @@
   [scrut-ty : (& ast.AstType)]
   [variant-name-id : i64]) : LowerVariantArmResolution
   (let
-    [storage : CompilerLowerFunctionMemoStorage
-      (compiler-lower-function-memo-storage
+    [storage-box : (Box CompilerLowerFunctionMemoStorage)
+      (compiler-lower-state-function-memo-storage-box
         (compiler-lower-function-state-owner function-state))]
     [generation : i64
       (compiler-lower-function-state-variant-generation function-state)]
@@ -72564,14 +72868,23 @@
         (*
           (/ variant-name-id lower-variant-arm-memo-cap)
           lower-variant-arm-memo-cap))]
-    (if (and
-      (= (array-ref storage.variant-stamps slot) generation)
-      (= (array-ref storage.variant-keys slot) variant-name-id)
-      (ast.ast-type-eq-with-pools?
-        (tc_core.tc-context-pools ctx)
-        (& (array-ref storage.variant-scrutinee-types slot))
-        scrut-ty))
-      (lower-global-array-element-shared-view storage.variant-outcomes slot)
+    [hit? : bool
+      (let
+        [storage (& (__tl-box-place storage-box))]
+        (and
+          (= (array-ref storage.variant-stamps slot) generation)
+          (= (array-ref storage.variant-keys slot) variant-name-id)
+          (ast.ast-type-eq-with-pools?
+            (tc_core.tc-context-pools ctx)
+            (& (array-ref storage.variant-scrutinee-types slot))
+            scrut-ty)))]
+    (if hit?
+      (unsafe
+        (ptr-read
+          (ptr-offset
+            (__tl_array-data
+              (__tl-project-field (__tl-box-place storage-box) variant-outcomes))
+            slot)))
       (let
         [result : LowerVariantArmResolution
           (lower-variant-arm-resolution-compute
@@ -72584,14 +72897,16 @@
           ;; must not pin a stale message across scrutinee types.
           [(FieldsErr _) unit]
           [_
-            (set! (array-ref storage.variant-stamps slot) generation)
-            (set! (array-ref storage.variant-keys slot) variant-name-id)
-            (set!
-              (array-ref storage.variant-scrutinee-types slot)
-              (ast.clone-ast-type scrut-ty))
-            (set!
-              (array-ref storage.variant-outcomes slot)
-              (owned_view.compiler-owned-shared-view result))])
+            (let
+              [storage (&mut (__tl-box-place storage-box))]
+              (set! (array-ref storage.variant-stamps slot) generation)
+              (set! (array-ref storage.variant-keys slot) variant-name-id)
+              (set!
+                (array-ref storage.variant-scrutinee-types slot)
+                (ast.clone-ast-type scrut-ty))
+              (set!
+                (array-ref storage.variant-outcomes slot)
+                (owned_view.compiler-owned-shared-view result)))])
         result))))
 
 ;; A shared borrow of an enum place as a match scrutinee: the place, the
@@ -73292,9 +73607,10 @@
                   Unsupported)]
               [else
                 (let
-                  [names : LowerNameCache (lower-state-names state)]
+                  [data : (Box LowerStateData) (lower-state-box state)]
+                  [names (& (__tl-project-field (__tl-box-place data) names))]
                   [lookup : i64
-                    (lower-name-cache-resolve-logical-id (& names) name name)]
+                    (lower-name-cache-resolve-logical-id names name name)]
                   [callable : bool
                     (and
                       (not (sym_i64_env.sym-i64-contains-id scope.env name))

@@ -99499,7 +99499,7 @@ i0.cont:
         (match (& opt-prog)
           [(Program _ fns _ _)
             (let
-              [count : i64 (ir.compiler-ir-function-seq-count (& fns))]
+              [count : i64 (ir.compiler-ir-function-seq-count fns)]
               (for [i (iterator.range 0 count)]
                 (match (& (array-ref fns.slots i))
                   [(Function fname _ _ _ _ _ _)

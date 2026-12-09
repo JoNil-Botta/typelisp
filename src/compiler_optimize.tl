@@ -113852,7 +113852,7 @@
               (and
                 (>= n 1)
                 (<= (- n 1) 24)
-                (opt-inline-instr-seq-ok-from? (& instrs) np 0 (- n 1))
+                (opt-inline-instr-seq-ok-from? instrs np 0 (- n 1))
                 (opt-inline-pure-blocks? blocks)))])
         false)]))
 
@@ -120996,7 +120996,7 @@
                             blocks
                             next
                             (- fuel 1))]
-                        [_ (opt-inline-value-constant? (& src))])]
+                        [_ (opt-inline-value-constant? src)])]
                     [_ false])])]))))))
 
 (define (opt-inline-caller-value-const? [v : (& ir.CompilerIrValue)]) : bool
@@ -121018,7 +121018,7 @@
   [args : (& args ir.CompilerIrCallArgs)]) : bool
   (match args
     [(Nil) true]
-    [(One value) (opt-inline-caller-value-const? (& value))]
+    [(One value) (opt-inline-caller-value-const? value)]
     [(Two pair)
       (and
         (opt-inline-caller-value-const? (& pair.first))
@@ -126368,19 +126368,19 @@
       disq
       (match (ir.compiler-ir-global-seq-borrow globals index)
         [(Global name ty value _)
-          (if (not (opt-integer-type? (& ty)))
+          (if (not (opt-integer-type? ty))
             map
             (match value
               [(I64 n)
                 (let
-                  [norm : i64 (opt-normalize-int-to-i64 n (& ty))]
+                  [norm : i64 (opt-normalize-int-to-i64 n ty)]
                   (if (or
                     (not
                       (or
                         (opt-const-globals-imm32-fits? norm)
                         (opt-bounds-dom-positive-power-of-two? norm)))
                     (opt_i64_i64_map.contains?
-                      (& disq)
+                      disq
                       (ir.compiler-ir-symbol-id name)))
                     map
                     (let
@@ -128416,7 +128416,7 @@
   [args : (& ir.CompilerIrCallArgs)]) : bool
   (match args
     [(Nil) false]
-    [(One v) (opt-const-global-subst-eligible? const-divisors (& v))]
+    [(One v) (opt-const-global-subst-eligible? const-divisors v)]
     [(Two pair)
       (or
         (opt-const-global-subst-eligible? const-divisors (& pair.first))
@@ -128445,7 +128445,7 @@
   [args : (& ir.CompilerIrCallArgs)]) : ir.CompilerIrCallArgs
   (match args
     [(Nil) (Nil)]
-    [(One v) (One (opt-const-global-subst-value const-divisors (& v)))]
+    [(One v) (One (opt-const-global-subst-value const-divisors v))]
     [(Two pair)
       (ir.compiler-ir-call-args-two
         (opt-const-global-subst-value const-divisors (& pair.first))

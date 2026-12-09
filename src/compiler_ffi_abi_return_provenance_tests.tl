@@ -3,7 +3,6 @@
 ;; through `typelisp header` in header_cli_core_tests.tl and
 ;; tests/cli/ffi-return-provenance.cases.
 (import stdlib.test)
-(import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
 (import compiler_ffi_abi_return_provenance as provenance)
 

@@ -16,7 +16,9 @@
 ;; storage, scratch/runtime allocation, runtime-handle-pinned storage (no
 ;; admitting capability exists yet), foreign or indirect call results,
 ;; integer-derived pointers, unchecked loads, mixed joins and unknown or
-;; unclassified evidence. Values join through branches, bindings, assignments,
+;; unclassified evidence. A form the evidence does not model (a pattern,
+;; lambda, loop or resource binder) rejects only the function that contains it,
+;; so it affects a root only through that root's direct-call closure. Values join through branches, bindings, assignments,
 ;; direct and tail calls and recursion to a bounded fixed point; exhausting the
 ;; bound rejects.
 ;;
@@ -178,6 +180,11 @@
 (define ffi-prov-rule-unknown : i64
   21)
 
+;; A form the evidence does not model (pattern, lambda or loop binders): reads
+;; inside it may resolve wrongly, so it rejects its whole function.
+(define ffi-prov-rule-unmodelled : i64
+  22)
+
 (define (ffi-prov-rule [operation : (& proof.PointerProofOperation)]) : i64
   (match operation
     [(Parameter _) ffi-prov-rule-param]
@@ -210,7 +217,7 @@
     [(Global _) ffi-prov-rule-global]
     [(StaticStorage) ffi-prov-rule-static]
     [(Scalar) ffi-prov-rule-scalar]
-    [(Unsupported) ffi-prov-rule-unknown]))
+    [(Unsupported) ffi-prov-rule-unmodelled]))
 
 (define (ffi-prov-rule-arg [operation : (& proof.PointerProofOperation)]) : i64
   (match operation
@@ -234,6 +241,8 @@
     [(ArrayData) "`array-data`"]
     [(or (ProgramArgv) (ProgramEnvp)) "program argument/environment pointer"]
     [(Global _) "global read"]
+    [(Unsupported)
+      "a form the pointer evidence does not model (match, lambda, loop or resource binder)"]
     [(or (TupleProjection _) (StructProjection _) (ArrayProjection)
          (BoxProjection))
       "aggregate projection"]
@@ -342,7 +351,7 @@
             (prov_ivec.push-ref!
               (&mut state.rules)
               (if (< pointer 0)
-                ffi-prov-rule-unknown
+                ffi-prov-rule-unmodelled
                 rule))
             (prov_ivec.push-ref! (&mut state.args) arg)
             (prov_ivec.push-ref! (&mut state.pointers) pointer)
@@ -578,7 +587,8 @@
           (ffi-prov-value ffi-prov-scalar))]
       [else (ffi-prov-reject ffi-prov-unknown use)])))
 
-;; A function's summary joins its body result with every `return` operand.
+;; A function's summary joins its body result with every `return` operand,
+;; and rejects when the function contains an unmodelled form.
 (define (ffi-prov-summarize [state : (& FfiProvState)]) : prov_value_vec.Vec
   (let
     [out : prov_value_vec.Vec (prov_value_vec.new)]
@@ -593,9 +603,10 @@
     (for [u (iterator.range 0 (prov_ivec.len (& state.rules)))]
       (let
         [owner : i64 (ffi-prov-get (& state.owners) u)]
+        [rule : i64 (ffi-prov-get (& state.rules) u)]
         (when
           (and
-            (= (ffi-prov-get (& state.rules) u) ffi-prov-rule-return)
+            (or (= rule ffi-prov-rule-return) (= rule ffi-prov-rule-unmodelled))
             (>= owner 0))
           (prov_value_vec.set-ref!
             (&mut out)
@@ -603,7 +614,9 @@
             (ffi-prov-join
               state
               (ffi-prov-value-at (& out) owner)
-              (ffi-prov-operand-value state u 0)
+              (if (= rule ffi-prov-rule-return)
+                (ffi-prov-operand-value state u 0)
+                (ffi-prov-reject ffi-prov-unknown u))
               u)))))
     out))
 
@@ -912,9 +925,8 @@
       (let
         [found : i64 -1]
         [matches : i64 0]
-        (for [i
-          (iterator.range 0 (ir.compiler-ir-extern-seq-count (& externs)))]
-          (match (ir.compiler-ir-extern-seq-borrow (& externs) i)
+        (for [i (iterator.range 0 (ir.compiler-ir-extern-seq-count externs))]
+          (match (ir.compiler-ir-extern-seq-borrow externs i)
             [(Extern function _ _ _ _ symbol _ defined _ _ _ _)
               (when
                 (and

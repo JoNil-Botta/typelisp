@@ -562,15 +562,47 @@ end
     "!65: C export `prov_pick`: raw-pointer result is not post-return safe: result may be the address of entry-local stack storage; witness: `ptr-addr-of` at fixture.tl:58:13 (call chain: __tl_c_export_pick__prov_pick -> pick -> omega)\n"
     "permuted witness"))
 
-;; Evidence capture fails closed on forms it does not model (here `match`),
-;; anywhere in the lowered program, so no pointer result can be proven.
+;; Poison reclaimed arena bytes so a diagnostic or table that still named the
+;; released lowering or evidence arenas would read 0xA5 garbage.
+(extern (tl_arena_poison_enable) : unit)
+
+(define (header-test-provenance-poisoned [source : String] [exports : (& str)]) : String
+  (tl_arena_poison_enable)
+  (header-test-output
+    source
+    exports
+    compiler_abi.CompilerRegTargetAbi.Linux
+    true))
+
+;; Only the export's own call closure counts: `match` and an imported stdlib
+;; module elsewhere in the program do not affect the pointer export.
 (test
-  header-provenance-fails-closed-without-evidence
+  header-provenance-ignores-unmodelled-forms-outside-the-export
+  (let
+    [out : String
+      (header-test-provenance-poisoned
+        "(import stdlib.string)\n(define (label [b : bool]) : String\n  (match b\n    [true \"yes\"]\n    [false (string.int->string 7)]))\n(define (count [b : bool])\n  (:export-symbol \"g_count\") : i64\n  (string.string-length (& (label b))))\n(define (keep [p : (Ptr i64)])\n  (:export-symbol \"g_keep\") : (Ptr i64)\n  p)"
+        "g_count g_keep")]
+    (test.assert-true (= (string.index-of-byte (& out) 0 33) -1) out)))
+
+;; An unmodelled form inside the export's call closure rejects it, naming the
+;; form and the chain that reaches it.
+(test
+  header-provenance-rejects-unmodelled-forms-in-the-export
   (header-test-eq
-    (header-test-output
-      "(define (f [p : (Ptr i64)] [b : bool])\n  (:export-symbol \"f\") : (Ptr i64)\n  (match b\n    [true p]\n    [false (ptr-null : (Ptr i64))]))"
-      "f"
-      compiler_abi.CompilerRegTargetAbi.Linux
-      true)
-    "!1: C export `f`: raw-pointer result is not post-return safe: result may be an unknown origin (no semantic evidence: pointer proof: unsupported semantic pointer operation)\n!3: pointer proof: unsupported semantic pointer operation\n"
-    "unproven evidence"))
+    (header-test-provenance-poisoned
+      "(define (pick [p : (Ptr i64)] [b : bool]) : (Ptr i64)\n  (match b\n    [true p]\n    [false (ptr-null : (Ptr i64))]))\n(define (f [p : (Ptr i64)] [n : i64])\n  (:export-symbol \"f\") : (Ptr i64)\n  (pick p (> n 0)))"
+      "f")
+    "!5: C export `f`: raw-pointer result is not post-return safe: result may be an unknown origin; witness: a form the pointer evidence does not model (match, lambda, loop or resource binder) at fixture.tl:2:3 (call chain: f -> pick)\n"
+    "unmodelled form"))
+
+;; A lowering failure after a successful typecheck rejects the pointer export
+;; and keeps the cause; its arenas are released before the report.
+(test
+  header-provenance-fails-closed-when-lowering-fails
+  (header-test-eq
+    (header-test-provenance-poisoned
+      "(define (h [t : (Tuple)]) : i64\n  0)\n(define (f [p : (Ptr i64)])\n  (:export-symbol \"f\") : (Ptr i64)\n  (begin\n    (h (tuple))\n    p))"
+      "f")
+    "!3: C export `f`: raw-pointer result is not post-return safe: result may be an unknown origin (no semantic evidence: lower: unsupported linux-x86_64 internal aggregate ABI for (Tuple ); tuple/fixed-array parameters and returns require a non-zero finite inline layout)\n!2: lower: unsupported linux-x86_64 internal aggregate ABI for (Tuple ); tuple/fixed-array parameters and returns require a non-zero finite inline layout\n"
+    "lowering failure"))

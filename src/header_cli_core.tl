@@ -109,6 +109,12 @@
       (let
         [lowered : lower.ResultCompilerLower
           (lower.lower-compiler-source-with-request path source (& request))]
+        ;; The lowering's arenas, released on every path once the verdicts
+        ;; and diagnostics no longer need them.
+        [owner-address : i64
+          (match (& lowered)
+            [(Ok _ _ owner) owner.address]
+            [(Err _) 0])]
         [diagnostics : cdiag.CompilerDiagnosticList
           (match (lower.lower-compiler-pointer-proof-result (& request) lowered)
             [(Err error)
@@ -123,16 +129,15 @@
                     (cdiag.compiler-diagnostic-message (& cause)))]
                 (cdiag.compiler-diagnostic-list-push! (&mut found) cause)
                 found)]
-            [(Ok program _ _ owner)
-              (let
-                [found : cdiag.CompilerDiagnosticList
-                  (provenance.ffi-abi-table-check-return-provenance
-                    (& table)
-                    (& program)
-                    input)]
-                (compiler_driver_core.compiler-driver-release-lower-arenas-after-emit!
-                  owner)
-                found)])]
+            [(Ok program _ _ _)
+              (provenance.ffi-abi-table-check-return-provenance
+                (& table)
+                (& program)
+                input)])]
+        (when
+          (!= owner-address 0)
+          (compiler_driver_core.compiler-driver-release-lower-arenas-after-emit!
+            (lower.compiler-lower-state-from-address owner-address)))
         (proof.pointer-proof-input-release! input)
         (if (> (cdiag.compiler-diagnostic-list-count diagnostics) 0)
           (Err diagnostics)

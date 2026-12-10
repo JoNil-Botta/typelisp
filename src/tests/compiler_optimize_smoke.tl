@@ -1726,6 +1726,8 @@
         (Var 0)
         (ir.compiler-ir-label "bounds_ok.1")
         (ir.compiler-ir-instr-seq-empty))
+      (irt.instr "%98 = load %1 : (* i64)")
+      (irt.instr "%99 = gep %98, %0 : i64")
       (ir.CompilerIrInstr.StorePtr store-ptr (I64 7) (I64)))))
 
 (define (smoke-object-bounds-self-test) : i64
@@ -1733,38 +1735,26 @@
     [object-array : ir.CompilerIrInstrSeq
       (ot.opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (opt.opt-bounds-facts-empty)
-        (Empty)
         (smoke-bounds-object-pair (Var 1) (I64 1) (I64)))]
     [object-string : ir.CompilerIrInstrSeq
       (ot.opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (opt.opt-bounds-facts-empty)
-        (Empty)
         (smoke-bounds-object-pair (Var 1) (I64 8) (U8)))]
     [object-mismatch : ir.CompilerIrInstrSeq
       (ot.opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (opt.opt-bounds-facts-empty)
-        (Empty)
         (smoke-bounds-object-pair (Var 2) (I64 1) (I64)))]
     [object-call : ir.CompilerIrInstrSeq
       (ot.opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (opt.opt-bounds-facts-empty)
-        (Empty)
         (smoke-bounds-object-call-barrier))]
     [object-store : ir.CompilerIrInstrSeq
       (ot.opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (opt.opt-bounds-facts-empty)
-        (Empty)
         (smoke-bounds-object-store-barrier (Var 10)))]
     [object-element-store : ir.CompilerIrInstrSeq
       (ot.opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (opt.opt-bounds-facts-empty)
-        (Empty)
         (smoke-bounds-object-store-barrier (Var 99)))]
     (cond
       [(not (= (ot.opt-count-bounds-instrs object-array) 1)) 1]

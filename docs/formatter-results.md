@@ -11,7 +11,7 @@ acknowledge recoverable failures.
 | `ResultFormatCst` | `parse-format-tokens-result`, `parse-format-source-result` | Rendering needs to propagate source parse errors. |
 | `ResultFormatParsedCst` | `fmt-parse-one-primary-result`, `fmt-parse-projection-suffix-result`, `fmt-parse-one-result` | Prefix and sequence parsing need errors from individual forms. |
 | `ResultFormatParsedCstList` | `fmt-parse-seq-result` | Delimited forms and the top-level parser need errors from nested forms. |
-| `ResultFormatParseSeqEnd` | `fmt-parse-seq-into-result` | The sequence parser uses the closing offset and propagates errors for malformed or unclosed sequences. |
+| `(result.result i64 FormatSourceError)`, shared with the lexer | `fmt-parse-seq-into-result` | The sequence parser uses the closing offset and propagates errors for malformed or unclosed sequences. |
 | `ResultFormatString` | `format-rules-render-source-width-result` | CLI, editor, and expansion consumers handle source errors before using rendered text. |
 | `ResultFmtConfig` | `fmt-config-from` | CLI dispatch reports invalid input and options. |
 

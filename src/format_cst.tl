@@ -6,6 +6,8 @@
 (import compiler_owned_view as owned_view)
 (import stdlib.string)
 (import format_tokens as tokens)
+(import stdlib.result)
+(import (result.result i64 tokens.FormatSourceError) as result_fmt_i64)
 
 (defenum FormatCst
   (Atom tokens.FormatToken)
@@ -47,11 +49,6 @@
 (defenum ResultFormatParsedCstList
   (:must-use)
   (Ok FormatParsedCstList)
-  (Err tokens.FormatSourceError))
-
-(defenum ResultFormatParseSeqEnd
-  (:must-use)
-  (Ok i64)
   (Err tokens.FormatSourceError))
 
 (define (format-cst-vec-copy-range!
@@ -111,7 +108,7 @@
   [idx : i64]
   [stop-tag : i64]
   [items : (&mut items FormatCstVec)])
-  (:cold) : ResultFormatParseSeqEnd
+  (:cold) : result_fmt_i64.Result
   (let
     [tag : i64 (tokens.format-token-tag (tokens.format-token-at stream idx))]
     (cond

@@ -634,6 +634,24 @@ effects on inactive lanes.
 numeric policy's closed backend/lane enums; ABI projection happens in the
 lowerer, so generic, Linux and Windows modes have identical widths.
 
+SPMD float square root (`__tl_float_sqrt`, `math.f64-sqrt`, `math.f32-sqrt`,
+`math.sqrt`) lowers to `VectorUnOp` with an optional `mask : CompilerIrMaybeValue`
+operand. Full unmasked gangs pass `(No)` and emit `sqrtps`/`sqrtpd` (SSE2) or
+`vsqrtps`/`vsqrtpd` (AVX2, AVX-512). Predicated tails in
+`lower-emit-vector-map-value` and masked control in `LowerMaskedEmitCtx` pass
+`(Some active-mask)`: AVX-512 emits EVEX zero-masked
+`vsqrtps`/`vsqrtpd src, dst{%k}{z}`, while AVX2 sanitizes inactive lanes via
+`vpand mask, src, dst` (SSE2 via `movdqa`/`pand`) to IEEE `+0.0` before
+`vsqrt*`/`sqrt*` so inactive negative or signaling-NaN operands (including
+computed expressions such as `sqrt(x - 1.0)`) never raise invalid-operation
+faults while active lanes preserve MXCSR rounding bit-for-bit. Equal-width
+float-bit reinterpretation (`f64<->u64`, `f32<->u32`) is a zero-instruction
+register reinterpretation in both direct and masked vector lowering, preserving
+every sign and NaN payload bit and keeping bit-based float classification
+(`nan?`, `finite?`, `infinite?`, `normal?`, `subnormal?`, `sign-bit?`,
+`signed-zero?`, `negative-zero?`, `positive-zero?`), `abs`, and `copy-sign`
+packed with zero per-lane calls.
+
 SIMD `foreach` plans address their array operands as sequence variables: a
 dynamic-array descriptor, or a native Slice register group (data pointer, then
 length). Fixed arrays reach the same plans through views, not a path of their

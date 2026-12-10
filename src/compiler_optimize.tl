@@ -3781,7 +3781,11 @@
       (opt-update-value-use! (& payload.lhs) ,update ,@contexts)
       (opt-update-value-use! (& payload.rhs) ,update ,@contexts)]
     [(ir.CompilerIrInstr.VectorUnOp payload)
-      (opt-update-value-use! (& payload.src) ,update ,@contexts)]
+      (opt-update-value-use! (& payload.src) ,update ,@contexts)
+      (match (& payload.mask)
+        [(ir.CompilerIrMaybeValue.No) unit]
+        [(ir.CompilerIrMaybeValue.Some mask)
+          (opt-update-value-use! mask ,update ,@contexts)])]
     [(ir.CompilerIrInstr.VectorPrefix payload)
       (opt-update-value-use! (& payload.src) ,update ,@contexts)
       (opt-update-value-use! (& payload.carry) ,update ,@contexts)]
@@ -9475,7 +9479,7 @@
       (Switch value = switch-case =)
       (TotalEnumSwitch value = switch-case = =)
       (VectorBinOp = binop value value = type)
-      (VectorUnOp = unop value = type)
+      (VectorUnOp = unop value maybe-value = type)
       (VectorPrefix = vector-prefix value value = type)
       (VectorCompare = binop value value = type)
       (Select = value value value = type)
@@ -74845,7 +74849,11 @@
               (if (= index (- last 1))
                 (+= stores 1)
                 (return 0))]
-            [(or (VectorBinOp _) (VectorUnOp _) (Mov _ _ _)) unit]
+            [(or (VectorBinOp _) (Mov _ _ _)) unit]
+            [(VectorUnOp payload-box)
+              (match (& (deref payload-box).mask)
+                [(No) unit]
+                [(Some _) (return 0)])]
             [_ (return 0)]))
         (if (and (>= loads 2) (= stores 1))
           4

@@ -61583,6 +61583,146 @@ done:
     (irt.instr "store_ptr %99, %3 : u64")
     (opt-scratch-test-return-zero)))
 
+;; Storing a candidate into a pointer loaded back out of a candidate (which may
+;; hold an outer address) must block as `store_outer`: MAY-derived != MUST-local.
+(define (opt-scratch-load-outer-ptr-store-escape-instrs) : ir.CompilerIrInstrSeq
+  (opt-test-instrs
+    (opt-scratch-test-alloc)
+    (irt.instr "store_ptr %1, %99 : u64")
+    (ir.CompilerIrInstr.Load 3 (Var 1) (U64))
+    (Call 2 cbi.compiler-builtin-id-tl-alloc (One (I64 16)) (U64))
+    (irt.instr "store_ptr %3, %2 : u64")
+    (opt-scratch-test-return-zero)))
+
+;; Non-SSA self-loop carrying a loop-allocated Box in `%4` across the backedge
+;; (issue #11149): `%4` is read before `%4 = mov %1`, so latch reset would free
+;; the next iteration's box.
+(define (opt-scratch-reset-non-ssa-self-loop-carried-blocks) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks
+    (ir.CompilerIrBlock.Block
+      (ir.compiler-ir-label "entry")
+      (opt-test-instrs
+        (Call 0 cbi.compiler-builtin-id-tl-alloc (One (I64 8)) (U64))
+        (irt.instr "%4 = mov %0 : u64")
+        (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "preheader"))))
+    (irt.block "preheader:
+           jump loop")
+    (ir.CompilerIrBlock.Block
+      (ir.compiler-ir-label "loop")
+      (opt-test-instrs
+        (irt.instr "%5 = load %4 : i64")
+        (Call 1 cbi.compiler-builtin-id-tl-alloc (One (I64 8)) (U64))
+        (irt.instr "store_ptr %1, %5 : i64")
+        (irt.instr "%4 = mov %1 : u64")
+        (irt.instr "branch true, loop, exit")))
+    (irt.block "exit:
+           return 0")))
+
+;; Non-SSA multi-block loop where one branch reads `%4` and another reassigns
+;; `%4` to a loop allocation: `%4` is live-in to the header across the backedge.
+(define (opt-scratch-reset-non-ssa-multiblock-carried-blocks) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks
+    (ir.CompilerIrBlock.Block
+      (ir.compiler-ir-label "entry")
+      (opt-test-instrs
+        (Call 0 cbi.compiler-builtin-id-tl-alloc (One (I64 8)) (U64))
+        (irt.instr "%4 = mov %0 : u64")
+        (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "preheader"))))
+    (irt.block "preheader:
+           jump loop")
+    (irt.block "loop:
+           branch true, dispatch, exit")
+    (irt.block "dispatch:
+           branch true, reader, writer")
+    (irt.block "reader:
+           %5 = load %4 : i64
+           jump latch")
+    (ir.CompilerIrBlock.Block
+      (ir.compiler-ir-label "writer")
+      (opt-test-instrs
+        (Call 1 cbi.compiler-builtin-id-tl-alloc (One (I64 8)) (U64))
+        (irt.instr "%4 = mov %1 : u64")
+        (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "latch"))))
+    (irt.block "latch:
+           jump loop")
+    (irt.block "exit:
+           return 0")))
+
+;; Non-SSA multi-def pointer `%4` that is initialized to outer `%0` at the
+;; header (so `%4` is NOT live-in to the header) and reassigned to a loop
+;; allocation only on one branch: storing `%2` through `%4` must still block
+;; as `store_outer` because `%4` is not MUST-local.
+(define (opt-scratch-reset-non-ssa-multidef-store-target-blocks) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks
+    (irt.block "entry:
+           jump preheader")
+    (irt.block "preheader:
+           jump loop")
+    (irt.block
+      "loop:
+           %4 = mov %0 : u64
+           branch true, then_blk, merge_blk")
+    (ir.CompilerIrBlock.Block
+      (ir.compiler-ir-label "then_blk")
+      (opt-test-instrs
+        (Call 1 cbi.compiler-builtin-id-tl-alloc (One (I64 8)) (U64))
+        (irt.instr "%4 = mov %1 : u64")
+        (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "merge_blk"))))
+    (ir.CompilerIrBlock.Block
+      (ir.compiler-ir-label "merge_blk")
+      (opt-test-instrs
+        (Call 2 cbi.compiler-builtin-id-tl-alloc (One (I64 8)) (U64))
+        (irt.instr "store_ptr %4, %2 : u64")
+        (irt.instr "branch true, loop, exit")))
+    (irt.block "exit:
+           return 0")))
+
+;; Positive control: non-SSA `%4` is overwritten with the fresh loop allocation
+;; before every use in the loop and never read outside it, so latch reset is safe.
+(define (opt-scratch-reset-non-ssa-killed-before-use-blocks) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks
+    (irt.block "entry:
+           %4 = mov 0 : u64
+           jump preheader")
+    (irt.block "preheader:
+           jump loop")
+    (ir.CompilerIrBlock.Block
+      (ir.compiler-ir-label "loop")
+      (opt-test-instrs
+        (Call 1 cbi.compiler-builtin-id-tl-alloc (One (I64 8)) (U64))
+        (irt.instr "%4 = mov %1 : u64")
+        (irt.instr "store_ptr %4, 7 : i64")
+        (irt.instr "%5 = load %4 : i64")
+        (irt.instr "branch true, loop, exit")))
+    (irt.block "exit:
+           return 0")))
+
+;; Nested-loop latch whose terminator branches into `body \ {header}`:
+;; `inner_hdr` is the sole latch of `outer_hdr`, so a reset placed before
+;; `inner_hdr`'s branch would free `%1` immediately before `inner_body` reads it.
+(define (opt-scratch-reset-nested-latch-in-body-blocks) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks
+    (irt.block "entry:
+           jump preheader")
+    (irt.block "preheader:
+           jump outer_hdr")
+    (irt.block "outer_hdr:
+           branch true, outer_body, exit")
+    (ir.CompilerIrBlock.Block
+      (ir.compiler-ir-label "outer_body")
+      (opt-test-instrs
+        (Call 1 cbi.compiler-builtin-id-tl-alloc (One (I64 8)) (U64))
+        (irt.instr "store_ptr %1, 41 : i64")
+        (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "inner_hdr"))))
+    (irt.block "inner_hdr:
+           branch true, inner_body, outer_hdr")
+    (irt.block
+      "inner_body:
+           %5 = load %1 : i64
+           jump inner_hdr")
+    (irt.block "exit:
+           return 0")))
+
 ;; A self loop whose exit reads its candidate: the reset would free it first.
 (define (opt-scratch-reset-self-loop-blocks [exit : ir.CompilerIrInstrSeq]) : ir.CompilerIrBlockList
   (ir.compiler-ir-blocks
@@ -61600,6 +61740,12 @@ done:
   (opt-scratch-reset-function
     (ast.ast-node-pool-reader-type-segment-bases)
     (opt-scratch-reset-test-function blocks)))
+
+(define (opt-scratch-reset-unchecked-rewrite [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrFunction
+  (match (opt.opt-scratch-reset-function-unchecked-rewrite
+    (ast.ast-node-pool-reader-type-segment-bases)
+    (& (opt-scratch-reset-test-function blocks)))
+    [(Result next _) next]))
 
 (define (opt-scratch-reset-call-count
   [func : (& func ir.CompilerIrFunction)]
@@ -61730,6 +61876,28 @@ done:
       (opt-scratch-scope-report-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-scratch-load-back-escape-instrs))]
+    [load-outer-ptr-store-escape : opt.OptScratchScopeReport
+      (opt-scratch-scope-report-instrs
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (opt-scratch-load-outer-ptr-store-escape-instrs))]
+    [reset-non-ssa-self-carried : ir.CompilerIrFunction
+      (opt-scratch-reset-unchecked-rewrite
+        (opt-scratch-reset-non-ssa-self-loop-carried-blocks))]
+    [reset-non-ssa-multiblock-carried : ir.CompilerIrFunction
+      (opt-scratch-reset-unchecked-rewrite
+        (opt-scratch-reset-non-ssa-multiblock-carried-blocks))]
+    [reset-non-ssa-multidef-store : ir.CompilerIrFunction
+      (opt-scratch-reset-unchecked-rewrite
+        (opt-scratch-reset-non-ssa-multidef-store-target-blocks))]
+    [reset-non-ssa-killed-ok : ir.CompilerIrFunction
+      (opt-scratch-reset-unchecked-rewrite
+        (opt-scratch-reset-non-ssa-killed-before-use-blocks))]
+    [reset-nested-latch-in-body : ir.CompilerIrFunction
+      (opt-scratch-reset-rewrite
+        (opt-scratch-reset-nested-latch-in-body-blocks))]
+    [reset-nested-latch-in-body-unchecked : ir.CompilerIrFunction
+      (opt-scratch-reset-unchecked-rewrite
+        (opt-scratch-reset-nested-latch-in-body-blocks))]
     [reset-live-out : ir.CompilerIrFunction
       (opt-scratch-reset-rewrite
         (opt-scratch-reset-self-loop-blocks
@@ -61846,6 +62014,23 @@ done:
         23]
       [(not (opt-scratch-reset-not-emitted? reset-live-out)) 24]
       [(not (opt-scratch-reset-emitted? reset-self-loop)) 25]
+      [(not
+          (opt-scratch-report-blocked?
+            (ast.ast-node-pool-reader-type-segment-bases)
+            load-outer-ptr-store-escape
+            2
+            48
+            "store_outer"))
+        26]
+      [(not (opt-scratch-reset-not-emitted? reset-non-ssa-self-carried)) 27]
+      [(not (opt-scratch-reset-not-emitted? reset-non-ssa-multiblock-carried))
+        28]
+      [(not (opt-scratch-reset-not-emitted? reset-non-ssa-multidef-store)) 29]
+      [(not (opt-scratch-reset-emitted? (& reset-non-ssa-killed-ok))) 30]
+      [(not (opt-scratch-reset-not-emitted? reset-nested-latch-in-body)) 31]
+      [(not
+          (opt-scratch-reset-not-emitted? reset-nested-latch-in-body-unchecked))
+        32]
       [else 42])))
 
 ;; --- identical function merging self-test ----------------------------------

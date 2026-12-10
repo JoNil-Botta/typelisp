@@ -10,6 +10,7 @@
 (import linker_coff_import_member_writer as imports)
 (import linker_coff_import_reader as coff)
 (import linker_coff_object_reader as cor)
+(import stdlib.byte_buf as buf)
 (import stdlib.byte_le as le)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -21,19 +22,40 @@
   (Library (index.ArArchive input))
   (Failed String))
 
-;; A library whose first member is the `/` linker member. LLVM writes a
-;; GNU-format archive (first index only) for COFF objects before LLVM 17; a
-;; Microsoft archive's second `/` member must agree entry for entry with the
-;; first. Every index name is 1..4096 bytes.
-(define (read
+;; Why one read of a library failed. A retained or index limit is
+;; `OverBudget`, which `read` may retry under the import-library budget.
+(defenum Refusal
+  (OverBudget String)
+  (Rejected String))
+
+;; One read of a library under `limits`.
+(defenum Attempt
+  (:lifetimes input)
+  (:must-use)
+  (Read (index.ArArchive input))
+  (Refused Refusal))
+
+(define (over-budget? [error : (& index.ArError)]) : bool
+  (match (& error.kind)
+    [(Container (RetainedLimit)) true]
+    [(Container (IndexLimit)) true]
+    [_ false]))
+
+(define (refusal [path : (& str)] [error : (& index.ArError)]) : Refusal
+  (if (over-budget? error)
+    (OverBudget (index.error-message path error))
+    (Rejected (index.error-message path error))))
+
+(define (attempt
   [path : (& str)]
   [raw : (& input str)]
-  [identity : ar.ArchiveIdentity]) : (CoffLibraryRead input)
+  [identity : ar.ArchiveIdentity]
+  [limits : ar.ArchiveLimits]) : (Attempt input)
   (let
     [profile (index.profile (MicrosoftCoff))]
-    (match (ar.scan raw identity (& profile) (archives.default-limits))
+    (match (ar.scan raw identity (& profile) limits)
       [(ScanFailed error)
-        (Failed (index.error-message path (& (index.container-error error))))]
+        (Refused (refusal path (& (index.container-error error))))]
       [(Scanned directory)
         (let
           [count (array-length directory.members)]
@@ -51,15 +73,16 @@
               (> count 0)
               (string.is-string-prefix-at raw (& archives.directory-name) 8))
             (return
-              (Failed
-                (index.diagnostic
-                  path
-                  -1
-                  -1
-                  8
-                  "COFF archive lacks a first linker member"))))
+              (Refused
+                (Rejected
+                  (index.diagnostic
+                    path
+                    -1
+                    -1
+                    8
+                    "COFF archive lacks a first linker member")))))
           (match (index.resolve directory dialect)
-            [(ReadFailed error) (Failed (index.error-message path (& error)))]
+            [(ReadFailed error) (Refused (refusal path (& error)))]
             [(ReadArchive library)
               (when
                 (>= library.second-index-member 0)
@@ -84,21 +107,73 @@
                     false)
                   (unless
                     check.ok
-                    (return (Failed (index.error-message path (& check.error)))))))
+                    (return (Refused (refusal path (& check.error)))))))
               (for [i (iterator.range 0 (array-length library.hints))]
                 (let
                   [hint (& (array-ref library.hints i))]
                   (when
                     (or (= hint.name-size 0) (> hint.name-size 4096))
                     (return
-                      (Failed
-                        (index.diagnostic
-                          path
-                          library.index-member
-                          i
-                          hint.name-offset
-                          "invalid COFF archive index symbol length"))))))
-              (Library library)]))])))
+                      (Refused
+                        (Rejected
+                          (index.diagnostic
+                            path
+                            library.index-member
+                            i
+                            hint.name-offset
+                            "invalid COFF archive index symbol length")))))))
+              (Read library)]))])))
+
+;; Every non-special member is a short import or one of an import library's
+;; three support objects: what the import-library writer produces.
+(define (import-only?
+  [raw : (& input str)]
+  [library : (& l (index.ArArchive input))]) : bool
+  (let
+    [support : i64 0]
+    [members (& library.directory.members)]
+    (for [i (iterator.range 0 (array-length members))]
+      (let
+        [m (& (array-ref members i))]
+        (unless
+          m.special
+          (let
+            [payload
+              (buf.to-array
+                (buf.from-bytes-range
+                  (buf.str-as-bytes raw)
+                  m.payload-offset
+                  m.payload-size))]
+            (match (classify (& payload) (ar.clone-archive-member-id (& m.id)))
+              [(ShortImport _) unit]
+              [(ImportDescriptor _) (+= support 1)]
+              [(NullImportDescriptor) (+= support 1)]
+              [(NullThunk _) (+= support 1)]
+              [_ (return false)])))))
+    (<= support 3)))
+
+;; A library whose first member is the `/` linker member. LLVM writes a
+;; GNU-format archive (first index only) for COFF objects before LLVM 17; a
+;; Microsoft archive's second `/` member must agree entry for entry with the
+;; first. Every index name is 1..4096 bytes. A library reads under the shared
+;; archive limits. One past their retained or index budget reads under
+;; `archives.import-library-limits` only when it is an import library, so the
+;; reader admits what the import-library writer can produce while an ordinary
+;; library keeps the shared budget.
+(define (read
+  [path : (& str)]
+  [raw : (& input str)]
+  [identity : ar.ArchiveIdentity]) : (CoffLibraryRead input)
+  (match (attempt path raw identity (archives.default-limits))
+    [(Read library) (Library library)]
+    [(Refused (Rejected why)) (Failed why)]
+    [(Refused (OverBudget why))
+      (match (attempt path raw identity (archives.import-library-limits))
+        [(Read library)
+          (if (import-only? raw (& library))
+            (Library library)
+            (Failed why))]
+        [(Refused _) (Failed why)])]))
 
 ;; One loaded member payload. Ordinary and bigobj objects share `Object`.
 ;; Microsoft and LLVM import libraries pair short imports with three

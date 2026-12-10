@@ -1,0 +1,1 @@
+{"path":"tests/integration/bit_length_loop.tl","owner":"decl-v1/6:define14:reference-bits","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"1E/1/1:(12/3:not1/1:(12/1:=1/1:(12/7:bit-and12/1:n1/1:(12/3:shl11/1:112/1:k2/1:)2/1:)11/1:02/1:)2/1:)","provenance":"editable-source","occurrence":0}

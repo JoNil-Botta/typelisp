@@ -1,0 +1,1 @@
+{"path":"benchmarks/json_parse/bench.tl","owner":"decl-v1/6:define15:jp-build-corpus","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"1/1/1:(12/1:&12/3:buf2/1:)","provenance":"editable-source","occurrence":0}

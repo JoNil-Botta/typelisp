@@ -1,0 +1,2 @@
+{"path":"src/ffi_header_core.tl","owner":"decl-v1/6:define15:ffi-header-type","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"0/1/1:(12/1:&12/4:name2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"src/ffi_header_core.tl","owner":"decl-v1/6:define15:ffi-header-type","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"0/1/1:(12/1:&12/4:name2/1:)","provenance":"editable-source","occurrence":1}

@@ -1,0 +1,1 @@
+{"path":"stdlib/process.tl","owner":"decl-v1/6:define24:env-vec-validation-error","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"0C/1/1:(12/3:not1/1:(12/1:=1/1:(12/8:svec.len1/1:(12/13:env-vec-names12/3:env2/1:)2/1:)1/1:(12/8:svec.len1/1:(12/14:env-vec-values12/3:env2/1:)2/1:)2/1:)2/1:)","provenance":"editable-source","occurrence":0}

@@ -1,0 +1,4 @@
+{"path":"tests/integration/git_checkout_unicode17/key_cases.tl","owner":"decl-v1/6:define14:assigned-cases","rule":"unknown-string-escape","kind":"tokens-v1","anchor":"2:\\x0/13/11:\"\\x00A\\x01\"","provenance":"editable-source","occurrence":0}
+{"path":"tests/integration/git_checkout_unicode17/key_cases.tl","owner":"decl-v1/6:define14:assigned-cases","rule":"unknown-string-escape","kind":"tokens-v1","anchor":"2:\\x0/13/11:\"\\x00A\\x01\"","provenance":"editable-source","occurrence":1}
+{"path":"tests/integration/git_checkout_unicode17/key_cases.tl","owner":"decl-v1/6:define14:assigned-cases","rule":"unknown-string-escape","kind":"tokens-v1","anchor":"2:\\x0/13/11:\"\\x00a\\x01\"","provenance":"editable-source","occurrence":0}
+{"path":"tests/integration/git_checkout_unicode17/key_cases.tl","owner":"decl-v1/6:define14:assigned-cases","rule":"unknown-string-escape","kind":"tokens-v1","anchor":"2:\\x0/13/11:\"\\x00a\\x01\"","provenance":"editable-source","occurrence":1}

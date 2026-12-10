@@ -6209,23 +6209,10 @@
 ;; parameter carries that parameter's constraint; two parameters never share a
 ;; class (the M-A entry reservation makes every used parameter live at point 0,
 ;; so they all interfere), and a class that merges a parameter with ordinary
-;; values inherits the constraint because the class has one home.
-;; WIN1 (fail-closed target gate). The schedule constraint above is ABI-neutral
-;; on paper -- it reads the argument registers out of the target ABI -- but the
-;; INVARIANT it removes is not. Dropping `is-param -> csr-only` also drops
-;; "no parameter is ever homed in a volatile register", and the Internal Windows
-;; volatile prefix is the six argument registers plus %rax/%r10/%r11, so on
-;; Windows the change is far more aggressive than on SysV:
-;;   * %r8 is Win64 ARGUMENT 2 (SysV argument 4) and sits at pool index 3
-;;     (SysV: index 8, last of the volatile prefix). It is also the backend's
-;;     fixed integer scratch register -- `compiler-reg-param-int-reg` refuses to
-;;     PIN a parameter there for that reason, and the shrink-wrap prefix guard
-;;     (compiler-backend-shrinkwrap-compare-value-ready?) records a Win64
-;;     miscompile of the shape "a large literal staged into %r8 before returning
-;;     the third argument from %r8".
-;; RSI/RDI's Internal volatility does not remove that fixed-scratch hazard.
-;; Windows retains its callee-saved-only entry rule; relaxing it requires a
-;; separate incoming-move scheduling proof and native bootstrap convergence.
+;; values inherits the constraint because the class has one home. Both ABIs use
+;; the same parallel-move entry scheduler and keep `%r8` last in the volatile
+;; pool, so simple-shape functions schedule volatile parameter homes on SysV
+;; and Win64 alike.
 (define (compiler-reg-param-entry-forbidden
   [type-segment-bases : i64]
   [representations : (& ir.CompilerIrRepresentationIndex)]
@@ -6234,7 +6221,6 @@
   [parents : (& parents (__tl_dyn-array i64))]
   [vars : i64]) : (__tl_dyn-array CompilerRegIdSeq)
   (if (or
-    (cabi.compiler-abi-windows? target-abi)
     (< params.len 1)
     (< vars 1)
     (not
@@ -29582,12 +29568,12 @@
         (set! (array-ref slots 0) cabi.compiler-reg-id-rax)
         (set! (array-ref slots 1) cabi.compiler-reg-id-rcx)
         (set! (array-ref slots 2) cabi.compiler-reg-id-rdx)
-        (set! (array-ref slots 3) cabi.compiler-reg-id-r8)
-        (set! (array-ref slots 4) cabi.compiler-reg-id-r9)
-        (set! (array-ref slots 5) cabi.compiler-reg-id-r10)
-        (set! (array-ref slots 6) cabi.compiler-reg-id-r11)
-        (set! (array-ref slots 7) cabi.compiler-reg-id-rsi)
-        (set! (array-ref slots 8) cabi.compiler-reg-id-rdi)
+        (set! (array-ref slots 3) cabi.compiler-reg-id-rsi)
+        (set! (array-ref slots 4) cabi.compiler-reg-id-rdi)
+        (set! (array-ref slots 5) cabi.compiler-reg-id-r9)
+        (set! (array-ref slots 6) cabi.compiler-reg-id-r10)
+        (set! (array-ref slots 7) cabi.compiler-reg-id-r11)
+        (set! (array-ref slots 8) cabi.compiler-reg-id-r8)
         (set! (array-ref slots 9) cabi.compiler-reg-id-r12)
         (set! (array-ref slots 10) cabi.compiler-reg-id-r13)
         (set! (array-ref slots 11) cabi.compiler-reg-id-r14)

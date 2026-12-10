@@ -1,0 +1,1 @@
+{"path":"tools/linux-stack-protection/identity-object.tl","owner":"decl-v1/6:define4:main","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"0/1/1:(12/3:not1/1:(12/1:=1/1:(12/12:io.arg-count2/1:)11/1:72/1:)2/1:)","provenance":"editable-source","occurrence":0}

@@ -1,0 +1,3 @@
+{"path":"src/reader_tests.tl","owner":"decl-v1/6:define24:result-with-intern-state","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"0/1/1:(12/1:&12/3:src2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"src/reader_tests.tl","owner":"decl-v1/6:define24:string-token-retains-id?","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"1/1/1:(12/1:&12/7:literal2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"src/reader_tests.tl","owner":"decl-v1/6:define24:string-token-retains-id?","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"1/1/1:(12/1:&12/7:literal2/1:)","provenance":"editable-source","occurrence":1}

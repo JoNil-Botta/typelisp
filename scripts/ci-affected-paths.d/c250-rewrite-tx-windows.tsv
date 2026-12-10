@@ -1,0 +1,3 @@
+path	required	advisory	reason
+src/rewrite_tx_windows.tl	stage2-native-integration-corpus-opt-levels	@compiler	Windows rooted effects of the rewrite transaction: guards, rooted reads, writes, renames and admission.
+tests/integration/manifest.d/c250-fmt-rewrite-tx-windows.manifest	stage2-native-integration-corpus-opt-levels	@corpus	Registers the fmt rewrite transaction suite on Windows at all three optimization levels.

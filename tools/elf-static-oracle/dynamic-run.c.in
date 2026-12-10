@@ -1,0 +1,18 @@
+/* A PIE whose raw entry calls libc through the PLT, takes a libc function's
+   address and reads `stdout` through the GOT, stores a function address in
+   data (R_X86_64_64 against .dynsym) and exits with a known status. No crt1:
+   ld.so runs libc's initializers. */
+#include <stdio.h>
+#include <stdlib.h>
+
+static int (*const volatile through_data)(const char *) = puts;
+static const char message[] = "dynamic image: data";
+
+__attribute__((force_align_arg_pointer, noreturn)) void _start(void) {
+    int (*volatile through_got)(const char *) = &puts;
+    puts("dynamic image: plt");
+    through_got("dynamic image: got");
+    through_data(message);
+    fflush(stdout);
+    exit(42);
+}

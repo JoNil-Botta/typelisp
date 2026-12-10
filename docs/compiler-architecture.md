@@ -86,6 +86,17 @@ Prebuilt `.tli` interfaces, their `.tlci` companion and the archive layout are
 specified in [prebuilt module interfaces](../docs/prebuilt-module-interfaces.md).
 File and package loads share module-identity validation and typed loader
 diagnostics under the [loader contract](compiler-invariants.md#cli).
+A load reports every independent failure in one pass: a malformed import is
+re-parsed with the recovery parser (within the normal error budget) and kept as
+incomplete, and an unresolved or missing import is diagnosed at its
+`(import ...)` form and skipped. The load then fails with its last diagnostic
+(a fatal error still wins and is appended last), and the session keeps all of
+them, in traversal order and de-duplicated, for the consumer of that failure:
+taking them with the returned diagnostic yields the list only when it ends with
+that diagnostic, and always clears it. `check` reports the whole list; the
+driver reports the earlier ones before the caller reports the returned one, so
+nothing partial is lowered. A recovered program never enters the
+parsed-program cache.
 Standalone backend target source helpers use the same executable prelude loader and
 retain declaration paths with their logical module column. Their borrowed
 `CompilerLowerRequest` carries roots, cfg names, session and executable policy; the

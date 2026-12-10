@@ -8,6 +8,7 @@
 (import compiler_backend_peephole as be_peephole)
 (import compiler_backend_simd as be_simd)
 (import compiler_backend_program_data as be_data)
+(import compiler_x64_mir_object as mir_obj)
 (import compiler_backend_runtime_prune as runtime_prune)
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_program_facts as be_facts)
@@ -31080,6 +31081,32 @@ tl_shared_object_init:
           crt-entry
           profile-state))]
     (Ok (text_buf.render buf))))
+
+(define (compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+  [backend-state : be_state.CompilerBackendState]
+  [pools : compiler_ast_types.AstNodePoolContext]
+  [program : compiler_ir_types.CompilerIrProgram]
+  [target : be_state.CompilerBackendTarget]
+  [mode : be_state.CompilerBackendMode]
+  [spans : compiler_ir_types.CompilerSourceSpans]
+  [emit-entry : bool]
+  [crt-entry : bool]
+  [profile-state : profile_state.CompilerProfileState]) : mir_obj.ResultMirObjectUnit
+  (let
+    [sink (mir_obj.mir-data-sink-attach! backend-state target)]
+    (mir_obj.mir-data-sink-detach-and-finish
+      backend-state
+      sink
+      (compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
+        backend-state
+        pools
+        program
+        target
+        mode
+        spans
+        emit-entry
+        crt-entry
+        profile-state))))
 
 ;; Last, over the final bodies of a closed image: identical functions share
 ;; one body (runtime_prune.fold-identical-functions).

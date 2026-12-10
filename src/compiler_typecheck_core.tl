@@ -127094,9 +127094,7 @@
       ;; A provenance path may sit in either lane of the session's table: a
       ;; hydrated dependency's physical path is interned as a generated name
       ;; when its `.tli` is opened after parsing (the inline-test preflight).
-      (if (or
-        (< provenance-id 0)
-        (>= provenance-id (array-length source-names.pool-slots)))
+      (if (not (ci.intern-renderable-id? provenance-id))
         -1
         (let
           [missing : i64 -2]
@@ -127107,12 +127105,17 @@
               missing)]
           (if (not (= cached missing))
             cached
-            (macro-dependency-catalog-slot-cache-store!
-              state
-              provenance-id
-              (cload.compiler-load-dependency-catalog-handle-slot-for-provenance-path
-                (tc-macro-walk-field state macro-dependency-catalog-handle)
-                (& (array-ref source-names.pool-slots provenance-id))))))))))
+            (let
+              [provenance-path : String
+                (ci.intern-source-name-session-str
+                  (& source-names)
+                  provenance-id)]
+              (macro-dependency-catalog-slot-cache-store!
+                state
+                provenance-id
+                (cload.compiler-load-dependency-catalog-handle-slot-for-provenance-path
+                  (tc-macro-walk-field state macro-dependency-catalog-handle)
+                  (& provenance-path))))))))))
 
 (define (macro-provider-caches-reset! [state : TcMacroState]) : unit
   (let
@@ -127141,9 +127144,7 @@
     [source-names : ci.InternSourceNameSession
       (ci.intern-source-name-session-handle-session
         (tc-context-source-names ctx))]
-    (if (or
-      (< provenance-id 0)
-      (>= provenance-id (array-length source-names.pool-slots)))
+    (if (not (ci.intern-renderable-id? provenance-id))
       (cload.compiler-load-provider-unknown)
       (let
         [state : TcMacroState (tc-context-macro-state ctx)]
@@ -127155,9 +127156,10 @@
         (if (not (= cached missing))
           cached
           (let
+            [provenance-path : String
+              (ci.intern-source-name-session-str (& source-names) provenance-id)]
             [provider : i64
-              (cload.compiler-load-provider-id-for-path
-                (& (array-ref source-names.pool-slots provenance-id)))]
+              (cload.compiler-load-provider-id-for-path (& provenance-path))]
             (if (tc_i64_i64_map.needs-grow? (&mut providers))
               (in-arena
                 (unsafe
@@ -129177,17 +129179,17 @@
       ;; Either lane of the session's table names a path (see
       ;; `macro-dependency-tlci-catalog-slot-for-declaration`).
       (when
-        (or
-          (< provenance-id 0)
-          (>= provenance-id (array-length source-names.pool-slots)))
+        (not (ci.intern-renderable-id? provenance-id))
         (return (Unavailable unavailable)))
       (let
+        [provenance-path : String
+          (ci.intern-source-name-session-str (& source-names) provenance-id)]
         [path : String
           (tli_hydrate.tli-hydrate-strip-stdlib-provenance-prefix
-            (& (array-ref source-names.pool-slots provenance-id)))]
+            (& provenance-path))]
         (match (tli_hydrate.tli-hydrated-macro-source-text
           (& entry)
-          (& (array-ref source-names.pool-slots provenance-id))
+          (& provenance-path)
           (cload.compiler-load-session-try-read-input-text (& path) true))
           [(ErrIoString _) (Unavailable unavailable)]
           [(OkIoString text)

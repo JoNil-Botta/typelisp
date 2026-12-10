@@ -2607,21 +2607,21 @@
           (ci.intern-profile-value
             right-address
             ci.intern-profile-source-record-capacity-metric)
-          (ci.intern-capacity)
-          "right reset restores fixed source record capacity")
+          4096
+          "right reset retains initial growable source segment capacity")
         (test.assert-i64-eq
           (ci.intern-profile-value
             right-address
             ci.intern-profile-source-map-resize-metric)
           0
-          "fixed source map reports zero resizes")
+          "initial source map reports zero resizes")
         (test.assert-true
           (>
             (ci.intern-profile-value
               right-address
               ci.intern-profile-record-reserved-bytes-metric)
             0)
-          "right owner restores fixed record reserved bytes")))))
+          "right owner retains initial segment record reserved bytes")))))
 
 (define (compiler-driver-load-runtime-prelude-cold
   [stdlib-roots : svec.Vec]

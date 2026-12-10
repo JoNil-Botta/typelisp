@@ -6,6 +6,7 @@
 (import linker_coff_library_reader as mslib)
 (import linker_coff_object_reader as cor)
 (import linker_pe_input as input)
+(import linker_coff_resolve_core as rc)
 (import linker_pe_imports as imp)
 (import linker_static_graph as graph)
 (import linker_gc_core as gc)
@@ -13,6 +14,7 @@
 (import stdlib.byte_buf as buf)
 (import stdlib.io)
 (import stdlib.string)
+(import stdlib.str_cat_runtime as cat)
 (import stdlib.iterator)
 (import stdlib.vector)
 (import stdlib.hashmap)
@@ -21,7 +23,6 @@
 (import (vector.vector Member core) as members)
 (import (vector.vector Library core) as files)
 (import (vector.vector Object core) as objects)
-(import (vector.vector String core) as paths)
 
 (defstruct Object
   (origin input.ObjectOrigin)
@@ -42,20 +43,18 @@
 
 (define (admit!
   [g : (&mut graph.Graph)]
-  [keys : (&mut names.Map)]
-  [libraries : (& paths.Vec)]
+  [policy : (&mut rc.Policy)]
   [inspect : (&mut Inspection)]
   [origin : input.ObjectOrigin]
   [raw : (__tl_dyn-array u8)]) : graph.Status
   (match (cor.read (& raw) (& (cor.default-limits)))
-    [(Object o) (admit-object! g keys libraries inspect origin raw o)]
+    [(Object o) (admit-object! g policy inspect origin raw o)]
     [(ShortImport) (Err "a short import object is not a linkable COFF object")]
     [(Failed e) (Err (cor.describe (& e)))]))
 
 (define (admit-object!
   [g : (&mut graph.Graph)]
-  [keys : (&mut names.Map)]
-  [libraries : (& paths.Vec)]
+  [policy : (&mut rc.Policy)]
   [inspect : (&mut Inspection)]
   [origin : input.ObjectOrigin]
   [raw : (__tl_dyn-array u8)]
@@ -70,8 +69,7 @@
       origin.member.ordinal
       ""
       first)
-    (try
-      (input.object! g keys (& raw) (& o) (& origin) inspect.enabled libraries))
+    (try (input.object! g policy (& raw) (& o) (& origin) inspect.enabled))
     (explain.close-input! (&mut g.explain) g.sections.len)
     (when
       inspect.enabled
@@ -100,19 +98,11 @@
   (files files.Vec)
   (members members.Vec)
   (index hints.Map)
-  (keys names.Map)
-  ;; Every archive on the link, as given, for /DEFAULTLIB checks.
-  (paths paths.Vec)
+  (policy rc.Policy)
   (bytes i64))
 
 (define (new) : Libraries
-  (Libraries
-    (files.new)
-    (members.new)
-    (hints.with-capacity 256)
-    (names.with-capacity 128)
-    (paths.new)
-    0))
+  (Libraries (files.new) (members.new) (hints.with-capacity 256) (rc.new) 0))
 
 (define (index! [libs : (&mut Libraries)] [path : (& str)] [raw : (& raw str)]) : graph.Status
   (let
@@ -153,7 +143,7 @@
 
 ;; Index one archive's bytes under `path`.
 (define (add-archive! [libs : (&mut Libraries)] [path : (& str)] [raw : String]) : graph.Status
-  (paths.push-ref! (&mut libs.paths) (string.copy path))
+  (rc.link-library! (&mut libs.policy) path)
   (let
     [size (string.string-length (& raw))]
     (when
@@ -274,8 +264,7 @@
       [(Object o)
         (match (admit-object!
           g
-          (&mut libs.keys)
-          (& libs.paths)
+          (&mut libs.policy)
           inspect
           (input.ObjectOrigin (ar.clone-archive-member-id (& m.id)) m.offset)
           raw
@@ -349,6 +338,194 @@
     [(Ok) (Ok)]
     [(Err _) (Err "reference to discarded COFF section")]))
 
+;; Define `name`, which a live reference from GC node `node` (or -1) needs:
+;; extract the archive member that defines it unless a weak external hid the
+;; name from archive search first, else bind its weak or /ALTERNATENAME
+;; alias, else provide a builtin. Every new definition that displaces a
+;; selected one is selected in its place.
+(define (define!
+  [g : (&mut graph.Graph)]
+  [libs : (&mut Libraries)]
+  [s : (&mut imp.State)]
+  [inspect : (&mut Inspection)]
+  [node : i64]
+  [name : (& str)]
+  [depth : i64]) : graph.Status
+  (when
+    (> depth rc.max-alias-depth)
+    (return
+      (Err
+        (cat.str-cat
+          "weak alias chain for "
+          (string.copy name)
+          " is cyclic or deeper than "
+          (string.int->string rc.max-alias-depth)))))
+  (let
+    [hint
+      (if (rc.searchable? (& libs.policy) name)
+        (hints.lookup-value-or
+          (hints.get-borrowed (& libs.index) name)
+          (SymbolHint -1 0 0))
+        (SymbolHint -1 0 0))]
+    [alias (rc.alias-of (& libs.policy) name)]
+    [first g.symbols.len]
+    ;; A loaded member that the index names only for a weak external.
+    [_
+      (when
+        (and
+          (>= hint.member 0)
+          (>= alias 0)
+          (array-ref libs.members.slots hint.member).loaded)
+        (set! hint.member -1))]
+    (cond
+      [(>= hint.member 0)
+        (let
+          [file (array-ref libs.members.slots hint.member).file]
+          [ordinal (array-ref libs.members.slots hint.member).id.ordinal]
+          (try (extract! g libs s inspect hint))
+          (explain.note!
+            (&mut g.explain)
+            explain.member-loaded
+            name
+            file
+            ordinal))]
+      [(>= alias 0) (try (bind-alias! g libs s inspect node name alias depth))]
+      [(string.eq name "_tls_index")
+        (let
+          [sec g.sections.len]
+          (imp.section! g ".data" input.data 4 4 (gc.Tls))
+          (try (imp.symbol! g (string.copy name) sec 0 true)))]
+      [else
+        (let
+          [section
+            (if (< node 0)
+              -1
+              (gc.subject (& g.gc) node))]
+          (match (imp.builtin! g s name)
+            [(Ok)
+              (explain.note!
+                (&mut g.explain)
+                explain.symbol-builtin
+                name
+                section
+                -1)]
+            [(Err why)
+              (explain.note!
+                (&mut g.explain)
+                explain.symbol-unresolved
+                name
+                section
+                -1)
+              (return (Err why))]))])
+    ;; Only the new symbols can have displaced a visited winner.
+    (unless
+      (names.is-empty? (& libs.policy.replaceable))
+      (for [i (iterator.range first g.symbols.len)]
+        (when
+          (and
+            (array-ref g.symbols.slots i).global
+            (names.contains-borrowed?
+              (& libs.policy.replaceable)
+              (& (array-ref g.symbols.slots i).name))
+            (= i (graph.winner g i)))
+          (try (select-symbol! g s (&mut libs.policy.replaceable) i node)))))
+    (try (graph.flush-roots! g))
+    (try (include! g libs s inspect))
+    ;; The archive index lists a weak external as a definition; a member
+    ;; extracted for it may bring only that alias.
+    (when
+      (and
+        (>= hint.member 0)
+        (< (graph.global g name) 0)
+        (>= (rc.alias-of (& libs.policy) name) 0))
+      (try
+        (bind-alias!
+          g
+          libs
+          s
+          inspect
+          node
+          name
+          (rc.alias-of (& libs.policy) name)
+          depth)))
+    (when
+      (< (graph.global g name) 0)
+      (when
+        (>= hint.member 0)
+        (let
+          [file (array-ref libs.members.slots hint.member).file]
+          (return
+            (missing-definition (& (array-ref libs.files.slots file).path) hint))))
+      (return (Err "archive member does not define requested symbol")))
+    (Ok)))
+
+;; Bind undefined `name` to its alias's definition, defining that first. The
+;; binding is a weak definition at the target's address, so a definition a
+;; later member brings still replaces it.
+(define (bind-alias!
+  [g : (&mut graph.Graph)]
+  [libs : (&mut Libraries)]
+  [s : (&mut imp.State)]
+  [inspect : (&mut Inspection)]
+  [node : i64]
+  [name : (& str)]
+  [alias : i64]
+  [depth : i64]) : graph.Status
+  (let
+    [tag (array-ref libs.policy.aliases.slots alias).symbol]
+    [target
+      (if (< tag 0)
+        (string.copy (& (array-ref libs.policy.aliases.slots alias).target))
+        (string.copy (& (array-ref g.symbols.slots tag).name)))]
+    [id
+      (if (< tag 0)
+        (graph.global g (& target))
+        (graph.winner g tag))]
+    (when
+      (< id 0)
+      (try (define! g libs s inspect node (& target) (+ depth 1)))
+      (set!
+        id
+        (if (< tag 0)
+          (graph.global g (& target))
+          (graph.winner g tag))))
+    (graph.add-symbol!
+      g
+      (graph.LinkSymbol
+        (string.copy name)
+        (array-ref g.symbols.slots id).section
+        (array-ref g.symbols.slots id).value
+        true
+        true
+        (array-ref g.symbols.slots id).tls
+        false
+        (array-ref g.symbols.slots id).info
+        (array-ref g.symbols.slots id).other
+        (array-ref g.symbols.slots id).size))))
+
+;; Root every /INCLUDE symbol admitted so far, defining it first, like the
+;; entry point. Members loaded for one may add more.
+(define (include!
+  [g : (&mut graph.Graph)]
+  [libs : (&mut Libraries)]
+  [s : (&mut imp.State)]
+  [inspect : (&mut Inspection)]) : graph.Status
+  (let
+    [name (rc.next-include! (&mut libs.policy))]
+    (while (> (string.string-length (& name)) 0)
+      (when
+        (< (graph.global g (& name)) 0)
+        (try (define! g libs s inspect -1 (& name) 0)))
+      (let
+        [id (graph.global g (& name))]
+        (when
+          (>= (array-ref g.symbols.slots id).section 0)
+          (graph.root! g (array-ref g.symbols.slots id).section (gc.Forced)))
+        (try (select-symbol! g s (&mut libs.policy.replaceable) id -1))
+        (try (graph.flush-roots! g)))
+      (set! name (rc.next-include! (&mut libs.policy))))
+    (Ok)))
+
 ;; Marking drives archive extraction: an unresolved relocation loads its
 ;; member, whose sections enter as typed roots before the walk continues.
 (define (select!
@@ -356,101 +533,36 @@
   [libs : (&mut Libraries)]
   [s : (&mut imp.State)]
   [inspect : (&mut Inspection)]) : graph.Status
+  ;; Ledger files follow `libs.files`, so a member names its archive.
+  (for [i (iterator.range 0 libs.files.len)]
+    (explain.file! (&mut g.explain) (& (array-ref libs.files.slots i).path)))
+  (try (graph.flush-roots! g))
   (let
-    [replaceable (names.with-capacity 8)]
-    ;; Ledger files follow `libs.files`, so a member names its archive.
-    (for [i (iterator.range 0 libs.files.len)]
-      (explain.file! (&mut g.explain) (& (array-ref libs.files.slots i).path)))
-    (try (graph.flush-roots! g))
-    (let
-      [start (graph.global g (& runtime.windows-process-entry))]
-      (when
-        (or (< start 0) (< (array-ref g.symbols.slots start).section 0))
-        (return (Err "missing _tl_start")))
-      (graph.root! g (array-ref g.symbols.slots start).section (gc.Entry))
-      (select-symbol! g s (&mut replaceable) start -1)
-      (try (graph.flush-roots! g)))
-    (let
-      [node (gc.next! (&mut g.gc))]
-      (while (>= node 0)
-        (try (coff-status (gc.expand! (&mut g.gc) node)))
-        (let
-          [e (array-ref g.sections.slots (gc.subject (& g.gc) node)).first-edge]
-          (while (>= e 0)
-            (let
-              [ref (array-ref g.edges.slots e).symbol]
-              [id (graph.winner g ref)]
-              (when
-                (< id 0)
-                (let
-                  [name (string.copy (& (array-ref g.symbols.slots ref).name))]
-                  [hint
-                    (hints.lookup-value-or
-                      (hints.get-borrowed (& libs.index) (& name))
-                      (SymbolHint -1 0 0))]
-                  [first g.symbols.len]
-                  (if (>= hint.member 0)
-                    (let
-                      [file (array-ref libs.members.slots hint.member).file]
-                      [ordinal
-                        (array-ref libs.members.slots hint.member).id.ordinal]
-                      (try (extract! g libs s inspect hint))
-                      (explain.note!
-                        (&mut g.explain)
-                        explain.member-loaded
-                        (& name)
-                        file
-                        ordinal))
-                    (if (string.eq (& name) "_tls_index")
-                      (let
-                        [sec g.sections.len]
-                        (imp.section! g ".data" input.data 4 4 (gc.Tls))
-                        (try (imp.symbol! g name sec 0 true)))
-                      (let
-                        [section (gc.subject (& g.gc) node)]
-                        (match (imp.builtin! g s (& name))
-                          [(Ok)
-                            (explain.note!
-                              (&mut g.explain)
-                              explain.symbol-builtin
-                              (& name)
-                              section
-                              -1)]
-                          [(Err why)
-                            (explain.note!
-                              (&mut g.explain)
-                              explain.symbol-unresolved
-                              (& name)
-                              section
-                              -1)
-                            (return (Err why))]))))
-                  ;; Only the new symbols can have displaced a visited winner.
-                  (unless
-                    (names.is-empty? (& replaceable))
-                    (for [i (iterator.range first g.symbols.len)]
-                      (when
-                        (and
-                          (array-ref g.symbols.slots i).global
-                          (names.contains-borrowed?
-                            (& replaceable)
-                            (& (array-ref g.symbols.slots i).name))
-                          (= i (graph.winner g i)))
-                        (try (select-symbol! g s (&mut replaceable) i node)))))
-                  (try (graph.flush-roots! g))
-                  (set! id (graph.winner g ref))
-                  (when
-                    (< id 0)
-                    (when
-                      (>= hint.member 0)
-                      (let
-                        [file (array-ref libs.members.slots hint.member).file]
-                        (return
-                          (missing-definition
-                            (& (array-ref libs.files.slots file).path)
-                            hint))))
-                    (return
-                      (Err "archive member does not define requested symbol")))))
-              (try (select-symbol! g s (&mut replaceable) id node))
-              (set! e (array-ref g.edges.slots e).next))))
-        (set! node (gc.next! (&mut g.gc)))))
-    (graph.gc-status (gc.finish! (&mut g.gc)))))
+    [start (graph.global g (& runtime.windows-process-entry))]
+    (when
+      (or (< start 0) (< (array-ref g.symbols.slots start).section 0))
+      (return (Err "missing _tl_start")))
+    (graph.root! g (array-ref g.symbols.slots start).section (gc.Entry))
+    (try (select-symbol! g s (&mut libs.policy.replaceable) start -1))
+    (try (graph.flush-roots! g)))
+  (try (include! g libs s inspect))
+  (let
+    [node (gc.next! (&mut g.gc))]
+    (while (>= node 0)
+      (try (coff-status (gc.expand! (&mut g.gc) node)))
+      (let
+        [e (array-ref g.sections.slots (gc.subject (& g.gc) node)).first-edge]
+        (while (>= e 0)
+          (let
+            [ref (array-ref g.edges.slots e).symbol]
+            [id (graph.winner g ref)]
+            (when
+              (< id 0)
+              (let
+                [name (string.copy (& (array-ref g.symbols.slots ref).name))]
+                (try (define! g libs s inspect node (& name) 0))
+                (set! id (graph.winner g ref))))
+            (try (select-symbol! g s (&mut libs.policy.replaceable) id node))
+            (set! e (array-ref g.edges.slots e).next))))
+      (set! node (gc.next! (&mut g.gc)))))
+  (graph.gc-status (gc.finish! (&mut g.gc))))

@@ -1,0 +1,320 @@
+#!/bin/sh
+# Invoked by verify-static-pe-link.sh with a host PE oracle (#7102). Each case
+# links one primary object and at most one archive with the internal PE linker
+# and with lld-link. Both must agree on failure, or on the dword the entry
+# point's (or its first callee's) `movl X(%rip), %eax` loads; Windows also
+# runs both images and checks their exit codes. The expected column is what
+# lld-link 23 produces; a mismatch prints both linkers' results.
+set -eu
+RUN=$1
+ORACLE="$RUN/oracle.exe"
+W="$RUN/coff-policy"
+rm -rf "$W"
+mkdir -p "$W"
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) windows=1;; *) windows=0;; esac
+LLD=$(command -v lld-link) || { echo 'COFF resolution policy oracle requires lld-link.' >&2; exit 127; }
+
+# asm NAME: assemble stdin into $W/NAME.obj.
+asm() {
+    cat > "$W/$1.s"
+    clang --target=x86_64-pc-windows-msvc -c "$W/$1.s" -o "$W/$1.obj"
+}
+
+# comdat NAME SELECTION SIZE VALUE [ENTRY]: `k` as a SELECTION COMDAT of SIZE
+# bytes starting with VALUE. ENTRY is the primary's entry code, if any.
+comdat() {
+    {
+        if [ -n "${5:-}" ]; then
+            printf '%s\n' .text .globl\ _tl_start _tl_start: "$5" ret
+        else
+            printf '%s\n' .text .globl\ pull pull: ret
+        fi
+        printf '.section .rdata$k,"dr",%s,k\n.globl k\nk: .long %s\n' "$2" "$4"
+        [ "$3" -le 4 ] || printf '.fill %s,1,0\n' $(($3 - 4))
+    } | asm "$1"
+}
+
+# The target of the first RIP-relative `movl` in the 16 bytes at $2.
+rip_load() {
+    llvm-objdump -d --no-show-raw-insn --start-address=$2 --stop-address=$(($2 + 16)) "$1" |
+        awk '!found && /movl/ && /# 0x/ { sub(/.*# /, ""); print $1; found = 1 }'
+}
+
+# The dword the entry point's first RIP-relative load reads, or its first
+# callee's when the entry only calls.
+loaded() {
+    base=$(llvm-readobj --file-headers "$1" | awk '$1 == "ImageBase:" { print $2 }')
+    entry=$(llvm-readobj --file-headers "$1" | awk '$1 == "AddressOfEntryPoint:" { print $2 }')
+    start=$((base + entry))
+    target=$(rip_load "$1" $start)
+    if [ -z "$target" ]; then
+        # An entry that only calls: read the callee's load.
+        callee=$(llvm-objdump -d --no-show-raw-insn --start-address=$start --stop-address=$((start + 16)) "$1" |
+            awk '!found && $2 ~ /^call/ { print $3; found = 1 }')
+        [ -z "$callee" ] || target=$(rip_load "$1" $((callee)))
+    fi
+    [ -n "$target" ] || { echo "$1: no RIP-relative load at the entry point" >&2; return 1; }
+    # `-s` dumps whole sections, 16 bytes a row; a dword may straddle rows.
+    llvm-objdump -s "$1" | awk -v want="$((target))" '
+        function hex(s,  n, i) {
+            s = tolower(s); n = 0
+            for (i = 1; i <= length(s); ++i) n = n * 16 + index("0123456789abcdef", substr(s, i, 1)) - 1
+            return n
+        }
+        /^ [0-9a-f]+ / {
+            at = hex($1); row = ""
+            for (i = 2; i <= 5 && $i ~ /^[0-9a-f]+$/; ++i) row = row $i
+            for (i = 0; i < length(row) / 2; ++i) if (at + i >= want && at + i < want + 4) bytes = bytes substr(row, 2 * i + 1, 2)
+        }
+        END {
+            if (length(bytes) != 8) exit 1
+            print hex(substr(bytes, 7, 2) substr(bytes, 5, 2) substr(bytes, 3, 2) substr(bytes, 1, 2))
+        }'
+}
+
+run_image() {
+    status=0
+    "$1" || status=$?
+    [ "$status" = "$2" ] || { echo "$1 exited $status, expected $2" >&2; exit 1; }
+}
+
+# check NAME EXPECTED PRIMARY [MEMBER...]: EXPECTED is a value or
+# `fail:TEXT`, which the internal linker's diagnostic must contain.
+check() {
+    name=$1 expected=$2 primary=$3
+    shift 3
+    lib=
+    if [ "$#" -gt 0 ]; then
+        lib="$W/$name.lib"
+        set -- $(for member in "$@"; do printf '%s ' "$W/$member.obj"; done)
+        llvm-ar rcs "$lib" "$@"
+    fi
+    ours=fail
+    if "$ORACLE" "$W/$primary.obj" "$W/$name.exe" $lib 2>"$W/$name.log"; then
+        ours=$(loaded "$W/$name.exe")
+    fi
+    reference=fail
+    if "$LLD" /nologo /entry:_tl_start /subsystem:console "/out:$W/$name.lld.exe" \
+        "$W/$primary.obj" $lib >"$W/$name.lld.log" 2>&1; then
+        reference=$(loaded "$W/$name.lld.exe")
+    fi
+    case "$expected" in
+        fail:*) [ "$reference" = fail ] ;;
+        *) [ "$reference" = "$expected" ] ;;
+    esac || { echo "$name: lld-link gave $reference, expected $expected" >&2; cat "$W/$name.lld.log" >&2; exit 1; }
+    case "$expected" in
+        fail:*)
+            [ "$ours" = fail ] || { echo "$name: linked, expected failure" >&2; exit 1; }
+            grep -F -- "${expected#fail:}" "$W/$name.log" >/dev/null ||
+                { echo "$name: unexpected diagnostic" >&2; cat "$W/$name.log" >&2; exit 1; }
+            ;;
+        *)
+            [ "$ours" = "$expected" ] || { echo "$name: loaded $ours, expected $expected" >&2; cat "$W/$name.log" >&2; exit 1; }
+            if [ "$windows" = 1 ]; then
+                run_image "$W/$name.exe" "$expected"
+                run_image "$W/$name.lld.exe" "$expected"
+            fi
+            ;;
+    esac
+}
+
+# Whether image $1 contains the little-endian dword spelled $2 (8 hex digits).
+has_dword() {
+    od -An -tx1 -v "$1" | tr -d ' \n' | grep -F "$(printf '%s' "$2" | sed 's/\(..\)\(..\)\(..\)\(..\)/\4\3\2\1/')" >/dev/null
+}
+
+load_k='movl k(%rip), %eax'
+# The entry's edges are visited newest first: with the call first, `k` is live
+# before the archive member's candidate arrives.
+call_then_k='call pull
+movl k(%rip), %eax'
+k_then_call='movl k(%rip), %eax
+call pull'
+
+# COMDAT selection.
+comdat any8 discard 8 1 "$k_then_call"
+comdat any16 discard 16 2
+comdat largest16 largest 16 4
+check any-any 1 any8 any16
+check any-largest-unreached 4 any8 largest16
+comdat any8-live discard 8 1 "$call_then_k"
+check any-largest-live 4 any8-live largest16
+comdat largest16-first largest 16 3 "$k_then_call"
+comdat any8-member discard 8 2
+check largest-any-smaller 3 largest16-first any8-member
+comdat largest8 largest 8 3 "$k_then_call"
+comdat largest8-member largest 8 5
+check largest-equal 3 largest8 largest8-member
+comdat nodup one_only 8 1 "$k_then_call"
+comdat nodup-member one_only 8 2
+check no-duplicates fail:'NODUPLICATES COMDAT defined twice' nodup nodup-member
+comdat same8 same_size 8 6 "$k_then_call"
+comdat same8-member same_size 8 7
+comdat same16-member same_size 16 7
+check same-size 6 same8 same8-member
+check same-size-differs fail:'SAME_SIZE COMDAT sizes differ' same8 same16-member
+comdat exact same_contents 8 9 "$k_then_call"
+comdat exact-member same_contents 8 9
+comdat exact-other same_contents 8 10
+check exact-match 9 exact exact-member
+check exact-match-differs fail:'EXACT_MATCH COMDAT contents differ' exact exact-other
+check selections-differ fail:'COMDAT selections differ: ANY and SAME_SIZE' any8 same8-member
+comdat newest newest 8 1 "$load_k"
+check newest fail:'unsupported COMDAT selection NEWEST (7)' newest
+
+# An associative chain follows its root; the losing root's chain is dropped.
+asm chain <<'ASM'
+.text
+.globl _tl_start
+_tl_start:
+    movl k(%rip), %eax
+    call pull
+    ret
+.section .rdata$k,"dr",discard,k
+.globl k
+k: .long 5
+.section .rdata$c1,"dr",associative,k
+c1: .long 0xc0ffee11
+.section .rdata$c2,"dr",associative,c1
+c2: .long 0xc0ffee22
+ASM
+asm chain-member <<'ASM'
+.text
+.globl pull
+pull: ret
+.section .rdata$k,"dr",discard,k
+.globl k
+k: .long 6
+.section .rdata$c3,"dr",associative,k
+c3: .long 0xc0ffee33
+ASM
+check associative-chain 5 chain chain-member
+for image in "$W/associative-chain.exe" "$W/associative-chain.lld.exe"; do
+    has_dword "$image" c0ffee22
+    if has_dword "$image" c0ffee33; then echo "$image kept a losing chain" >&2; exit 1; fi
+done
+
+# Weak externals never extract a member. A definition loaded for another
+# reason wins; a plain reference seen first still searches the archive. The
+# assembler binds a reference in the weak external's own object to its tag,
+# so `pull` in another member reads `d`.
+weak_primary() {
+    printf '%s\n' "$2" .text .globl\ _tl_start _tl_start: "$3" ret .weak\ d ".set d, $4" | asm "$1"
+}
+weak_primary weak '' 'call pull' dd
+asm reader <<'ASM'
+.text
+.globl pull
+pull:
+    movl d(%rip), %eax
+    ret
+ASM
+# `d` binds to its alias before the member that defines it loads.
+asm reader-late <<'ASM'
+.text
+.globl pull
+pull:
+    call other
+    movl d(%rip), %eax
+    ret
+ASM
+asm default <<'ASM'
+.section .rdata,"dr"
+.globl dd
+dd: .long 5
+ASM
+asm strong <<'ASM'
+.text
+.globl other
+other: ret
+.section .rdata,"dr"
+.globl d
+d: .long 6
+ASM
+check weak-alias 5 weak reader default strong
+check weak-overridden 6 weak reader-late default strong
+asm plain <<'ASM'
+.text
+.globl _tl_start
+_tl_start:
+    movl d(%rip), %eax
+    call pull
+    ret
+ASM
+asm weak-member <<'ASM'
+.text
+.globl pull
+pull: ret
+.weak d
+.set d, dd
+.section .rdata,"dr"
+dd: .long 5
+ASM
+# llvm-ar indexes a weak external as a definition: the first member the index
+# names for `d` is extracted.
+check plain-first 6 plain strong weak-member
+check plain-first-weak-member 5 plain weak-member strong
+weak_primary weak-cycle '' 'call pull' e
+asm reader-cycle <<'ASM'
+.text
+.globl pull
+pull:
+    movl d(%rip), %eax
+    ret
+.weak e
+.set e, d
+ASM
+check weak-cycle fail:'is cyclic or deeper than' weak-cycle reader-cycle
+asm weak-again <<'ASM'
+.text
+.globl pull
+pull: ret
+.weak d
+.set d, de
+.section .rdata,"dr"
+.globl de
+de: .long 7
+ASM
+check weak-duplicate fail:'weak externals name different aliases' weak weak-again default
+
+# Directives: /ALTERNATENAME after archive search, /INCLUDE roots,
+# /FAILIFMISMATCH pairs and /DEFAULTLIB in admission order.
+asm alternate <<'ASM'
+.section .drectve,"yni"
+.ascii " /alternatename:a=b"
+.text
+.globl _tl_start
+_tl_start:
+    movl a(%rip), %eax
+    ret
+ASM
+printf '%s\n' .section\ .rdata,\"dr\" .globl\ b 'b: .long 7' | asm b
+printf '%s\n' .section\ .rdata,\"dr\" .globl\ a 'a: .long 8' | asm a
+check alternate-name 7 alternate b
+check alternate-name-defined 8 alternate b a
+weak_primary include '.section .drectve,"yni"
+.ascii " /include:other"' 'call pull' dd
+check include 6 include reader default strong
+mismatch() {
+    printf '.section .drectve,"yni"\n.ascii " /failifmismatch:mode=%s"\n' "$1"
+}
+{ mismatch 1; printf '%s\n' .text .globl\ _tl_start _tl_start: "$k_then_call" ret; } | asm mismatch
+{ mismatch 1; printf '%s\n' .text .globl\ pull pull: ret; } | asm mismatch-same
+{ mismatch 2; printf '%s\n' .text .globl\ pull pull: ret; } | asm mismatch-other
+printf '%s\n' .section\ .rdata,\"dr\" .globl\ k 'k: .long 11' | asm k
+check failifmismatch 11 mismatch mismatch-same k
+check failifmismatch-differs fail:"/FAILIFMISMATCH: mismatch detected for 'mode'" mismatch mismatch-other k
+{
+    printf '.section .drectve,"yni"\n.ascii " /nodefaultlib:missing.lib"\n'
+    printf '%s\n' .text .globl\ _tl_start _tl_start: "$k_then_call" ret
+} | asm suppressed
+{
+    printf '.section .drectve,"yni"\n.ascii " /defaultlib:missing"\n'
+    printf '%s\n' .text .globl\ pull pull: ret
+} | asm wants-missing
+check default-library-suppressed 11 suppressed wants-missing k
+{
+    printf '.section .drectve,"yni"\n.ascii " /defaultlib:missing"\n'
+    printf '%s\n' .text .globl\ _tl_start _tl_start: "$load_k" ret
+} | asm default-library
+check default-library-missing fail:'names a library that is not on the link' default-library k

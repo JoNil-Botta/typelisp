@@ -131328,6 +131328,8 @@
               produced
               deferred-mark)]
           [_
+            (try
+              (macro-check-deferred-bool-operands ctx type-env deferred-mark -1))
             (Err
               (macro-diag-box
                 (MacroOutput)

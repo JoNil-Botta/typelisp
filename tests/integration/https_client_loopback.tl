@@ -1093,8 +1093,7 @@
         (match (send
           (&mut http-client)
           (&mut state)
-          (&
-            (str_cat.str-cat (origin "localhost" port) "/" dir "/challenge.txt")))
+          (& (file-url port (& dir) "challenge.txt")))
           [(HttpClientOk response)
             (client.response-abandon! (&mut http-client) response)
             161]
@@ -1368,10 +1367,9 @@
       [_ (fs.remove-file-status (& (string.append dir "/redirect.txt")))]
       unit)
     (unless (= r 42) (return r))
-    (io.write-file
+    (write-served
       (& (string.append dir "/challenge.txt"))
-      (buf.str-as-bytes
-        "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"tls\"\r\nContent-Length: 0\r\n\r\n"))
+      "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"tls\"\r\nContent-Length: 0\r\n\r\n")
     (set!
       r
       (run-peer

@@ -9,6 +9,7 @@
 (import stdlib.vector)
 (import (vector.vector String) as svec)
 (import compiler_driver_core as driver)
+(import compiler_allocation_profile as allocation_profile)
 (import compiler_ast_types as ast)
 (import compiler_lower as lower)
 (import compiler_lower_tests)
@@ -1240,7 +1241,8 @@
       (driver.compiler-driver-state-new-for-compile-with-load-session
         (compiler_load.compiler-load-session-state-new-with-paths
           false
-          (& paths)))]
+          (& paths))
+        (allocation_profile.compiler-allocation-profile-none))]
     [state-b : driver.CompilerDriverState
       (driver.compiler-driver-state-new-for-compile)]
     [a-enabled : bool
@@ -1306,7 +1308,8 @@
       (driver.compiler-driver-state-new-for-compile-with-load-session
         (compiler_load.compiler-load-session-state-new-with-paths
           false
-          (& paths)))]
+          (& paths))
+        (allocation_profile.compiler-allocation-profile-none))]
     [state-b : driver.CompilerDriverState
       (driver.compiler-driver-state-new-for-compile)]
     [first : String

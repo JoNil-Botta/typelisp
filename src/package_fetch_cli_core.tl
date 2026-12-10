@@ -29,6 +29,7 @@
   (options cli_option.CliCompileOptions))
 
 (defenum ResultFetchConfig
+  (:must-use)
   (Ok FetchConfig)
   (Err String))
 

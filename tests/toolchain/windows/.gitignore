@@ -1,0 +1,6 @@
+# Fake VS/SDK/xwin layouts: their .lib/.exe names are the fixture.
+!*.lib
+!*.Lib
+!*.exe
+!lld-link
+!llvm-lib

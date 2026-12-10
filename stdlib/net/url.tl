@@ -111,6 +111,7 @@
 
 ;: Result of parsing or resolving a URI reference.
 (defenum UriReferenceResult
+  (:must-use)
   (UriReferenceOk UriReference)
   (UriReferenceErr UrlError))
 
@@ -132,6 +133,7 @@
 
 ;: Result of parsing, validating or resolving an HTTP(S) URL.
 (defenum HttpUrlResult
+  (:must-use)
   (HttpUrlOk HttpUrl)
   (HttpUrlErr UrlError))
 
@@ -143,6 +145,7 @@
 
 ;: Normalized component text, or the first error inside the component.
 (defenum UrlTextResult
+  (:must-use)
   (UrlTextOk String)
   (UrlTextErr UrlError))
 
@@ -153,11 +156,13 @@
 
 ;: A parsed authority, or the first error inside it.
 (defenum UrlAuthorityResult
+  (:must-use)
   (UrlAuthorityOk UrlAuthority)
   (UrlAuthorityErr UrlError))
 
 ;: A port (-1 when absent), or the error at its first bad byte.
 (defenum UrlPortResult
+  (:must-use)
   (UrlPortOk i64)
   (UrlPortErr UrlError))
 

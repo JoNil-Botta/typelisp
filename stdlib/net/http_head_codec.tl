@@ -17,16 +17,19 @@
 
 ;: Recoverable request-head serialization result.
 (defenum HttpRequestSerializeResult
+  (:must-use)
   (HttpRequestSerializeOk http_types.HttpSerializedRequestHead)
   (HttpRequestSerializeErr http_types.HttpHeadError))
 
 ;: Internal checked-length result used before request output allocation.
 (defenum HttpLengthResult
+  (:must-use)
   (HttpLengthOk i64)
   (HttpLengthErr http_types.HttpHeadError))
 
 ;: Internal response status-line parse result.
 (defenum HttpStatusLineResult
+  (:must-use)
   (HttpStatusLineOk http_types.HttpStatus http_types.HttpReason)
   (HttpStatusLineErr http_types.HttpHeadError))
 
@@ -41,31 +44,37 @@
 
 ;: Result of applying one Content-Length field to framing state.
 (defenum HttpContentLengthResult
+  (:must-use)
   (HttpContentLengthOk HttpFramingState)
   (HttpContentLengthErr http_types.HttpHeadError))
 
 ;: Result of applying one Transfer-Encoding field to framing state.
 (defenum HttpTransferEncodingResult
+  (:must-use)
   (HttpTransferEncodingOk HttpFramingState)
   (HttpTransferEncodingErr http_types.HttpHeadError))
 
 ;: Result of validating one Connection field's option names.
 (defenum HttpConnectionFieldResult
+  (:must-use)
   (HttpConnectionFieldOk)
   (HttpConnectionFieldErr http_types.HttpHeadError))
 
 ;: Result of applying one parsed response field to framing state.
 (defenum HttpResponseFieldResult
+  (:must-use)
   (HttpResponseFieldOk HttpFramingState)
   (HttpResponseFieldErr http_types.HttpHeadError))
 
 ;: Result of selecting response body semantics after all framing fields parse.
 (defenum HttpResponsePlanResult
+  (:must-use)
   (HttpResponsePlanOk http_types.HttpResponseBodyPlan)
   (HttpResponsePlanErr http_types.HttpHeadError))
 
 ;: Result of collecting one Trailer declaration.
 (defenum HttpTrailerNamesResult
+  (:must-use)
   (HttpTrailerNamesOk http_types.HttpHeaderNameSet)
   (HttpTrailerNamesErr http_types.HttpHeadError))
 
@@ -88,22 +97,26 @@
 ;: One incremental feed outcome. `consumed` is relative to this feed call.
 ;: NeedInput threads the parser forward; Complete owns the checked head.
 (defenum HttpResponseFeedResult
+  (:must-use)
   (HttpResponseFeedNeedInput HttpResponseParser i64)
   (HttpResponseFeedComplete http_types.HttpResponseHead i64)
   (HttpResponseFeedErr http_types.HttpHeadError i64))
 
 ;: End-of-input outcome used to turn an incomplete head into a stable error.
 (defenum HttpResponseFinishResult
+  (:must-use)
   (HttpResponseFinishErr http_types.HttpHeadError)
   (HttpResponseFinishAlreadyComplete http_types.HttpHeadError))
 
 ;: Recoverable parser construction result, including invalid local limits.
 (defenum HttpResponseParserNewResult
+  (:must-use)
   (HttpResponseParserNewOk HttpResponseParser)
   (HttpResponseParserNewErr http_types.HttpHeadError))
 
 ;: Internal result of parsing one newly completed line exactly once.
 (defenum HttpParserLineResult
+  (:must-use)
   (HttpParserLineContinue)
   (HttpParserLineComplete http_types.HttpResponseBodyPlan)
   (HttpParserLineErr http_types.HttpHeadError))
@@ -1069,6 +1082,7 @@
 
 ;: Generic local request-validation result.
 (defenum HttpRequestValidationResult
+  (:must-use)
   (HttpRequestValidationOk)
   (HttpRequestValidationErr http_types.HttpHeadError))
 
@@ -1082,6 +1096,7 @@
 
 ;: Result of checking every caller-supplied request header.
 (defenum HttpRequestHeaderFactsResult
+  (:must-use)
   (HttpRequestHeaderFactsOk HttpRequestHeaderFacts)
   (HttpRequestHeaderFactsErr http_types.HttpHeadError))
 
@@ -1095,6 +1110,7 @@
 
 ;: Result of reconciling caller body intent with checked header facts.
 (defenum HttpPreparedRequestResult
+  (:must-use)
   (HttpPreparedRequestOk HttpPreparedRequest)
   (HttpPreparedRequestErr http_types.HttpHeadError))
 

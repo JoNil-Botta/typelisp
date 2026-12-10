@@ -673,6 +673,7 @@
         (string.contains asm-text "tl_oob_abort")
         (string.contains asm-text "tl_c_fn_null_abort")
         (string.contains asm-text "tl_panic_at")
+        (string.contains asm-text "tl_thread_init")
         (string.contains asm-text "_tl_stdlib_")
         (string.contains asm-text "_tl___tl_mod_init_stdlib_"))
         archive

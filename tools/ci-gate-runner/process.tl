@@ -141,7 +141,7 @@
 
 (define (archive-token? [line : (& line str)]) : bool
   (let
-    [prefixes : (Array String 9)
+    [prefixes : (Array String 10)
       (array
         "tl_oom_abort"
         "tl_region_abort"
@@ -150,6 +150,7 @@
         "tl_oob_abort_at"
         "tl_c_fn_null_abort"
         "tl_panic_at"
+        "tl_thread_init"
         "_tl_stdlib_"
         "_tl___tl_mod_init_stdlib_")]
     [length : i64 (string.string-length line)]
@@ -161,7 +162,7 @@
           (or (= first 't') (= first '_'))
           (let
             [index : i64 0]
-            (while (< index 9)
+            (while (< index 10)
               (when
                 (string.is-string-prefix-at
                   line

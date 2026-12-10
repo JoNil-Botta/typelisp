@@ -272,7 +272,7 @@ run_with_heartbeat_capture() {
     return "$heartbeat_status"
 }
 
-NL_STDLIB_ARCHIVE_REFERENCE='(^|[[:space:]])(tl_oom_abort|tl_region_abort|tl_windows_allocation_abort|tl_oob_abort|tl_oob_abort_at|tl_c_fn_null_abort|tl_panic_at|_tl_stdlib_|_tl___tl_mod_init_|tl_alloc$|tl_exit$)'
+NL_STDLIB_ARCHIVE_REFERENCE='(^|[[:space:]])(tl_oom_abort|tl_region_abort|tl_windows_allocation_abort|tl_oob_abort|tl_oob_abort_at|tl_c_fn_null_abort|tl_panic_at|tl_thread_init|_tl_stdlib_|_tl___tl_mod_init_|tl_alloc$|tl_exit$)'
 
 native_link_find_stdlib_archive() {
     _nl_asm=$1

@@ -11,6 +11,7 @@
 (import compiler_archive as archives)
 (import compiler_object_archive as object)
 (import linker_archive_core as ar)
+(import linker_coff_export_row as export_row)
 (import linker_coff_import_member_writer as imports)
 (import linker_coff_library_reader as mslib)
 (import stdlib.byte_buf as buf)
@@ -23,16 +24,6 @@
 (import (hashmap.hashmap String i64) as name_ranks)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as cat)
-
-;; One final export. `emitted-name` is the PE export-name-table spelling, ""
-;; for NONAME. kind: code=0, data=1, const=2. PRIVATE exports stay in the DLL
-;; contract (and its name table) but get no import member.
-(defstruct CoffExport
-  (public-name String)
-  (emitted-name String)
-  (ordinal i64)
-  (kind i64)
-  (private bool))
 
 (defenum ResultImportLibrary
   (:must-use)
@@ -62,7 +53,7 @@
 ;; its `__imp_` symbol; data imports only the `__imp_` symbol.
 (define (archive-totals
   [dll : (& str)]
-  [exports : (& e (__tl_dyn-array CoffExport))]) : archives.LayoutTotals
+  [exports : (& e (__tl_dyn-array export_row.CoffExport))]) : archives.LayoutTotals
   (let
     [dll-size (string.string-length dll)]
     [stem-size (string.string-length (& (dll-stem dll)))]
@@ -82,7 +73,7 @@
         (archives.member-size (imports.coff-import-null-thunk-bytes stem-size)))]
     (for [i (iterator.range 0 (array-length exports))]
       (let
-        [e : (& e CoffExport) (& (array-ref exports i))]
+        [e : (& e export_row.CoffExport) (& (array-ref exports i))]
         [name-size (string.string-length (& e.public-name))]
         (unless
           e.private
@@ -116,7 +107,7 @@
 ;; budget.
 (define (fits?
   [dll : (& str)]
-  [exports : (& e (__tl_dyn-array CoffExport))]
+  [exports : (& e (__tl_dyn-array export_row.CoffExport))]
   [limits : (& ar.ArchiveLimits)]) : bool
   (let
     [totals (archive-totals dll exports)]
@@ -127,7 +118,7 @@
         (string.string-length (& (dll-stem dll))))]
     (for [i (iterator.range 0 (array-length exports))]
       (let
-        [e : (& e CoffExport) (& (array-ref exports i))]
+        [e : (& e export_row.CoffExport) (& (array-ref exports i))]
         (unless
           e.private
           (+=
@@ -145,7 +136,7 @@
 ;; allocation.
 (define (validate
   [dll : (& str)]
-  [exports : (& e (__tl_dyn-array CoffExport))]
+  [exports : (& e (__tl_dyn-array export_row.CoffExport))]
   [limits : (& ar.ArchiveLimits)]) : ResultImportLibrary
   (unless
     (fits? dll exports limits)
@@ -157,7 +148,7 @@
     [emitted (name_ranks.with-capacity count)]
     (for [i (iterator.range 0 count)]
       (let
-        [e : (& e CoffExport) (& (array-ref exports i))]
+        [e : (& e export_row.CoffExport) (& (array-ref exports i))]
         (when
           (or (< e.ordinal 1) (> e.ordinal 65535))
           (return (export-error i "invalid ordinal")))
@@ -197,7 +188,7 @@
 ;; Each emitted name's zero-based position in the unsigned-byte sorted export
 ;; name table, PRIVATE names included: the loader's hint into the DLL's name
 ;; pointer table. (llvm-dlltool writes the DEF ordinal there instead.)
-(define (hints [exports : (& e (__tl_dyn-array CoffExport))]) : name_ranks.Map
+(define (hints [exports : (& e (__tl_dyn-array export_row.CoffExport))]) : name_ranks.Map
   (let
     [table (names.with-capacity (array-length exports))]
     (for [i (iterator.range 0 (array-length exports))]
@@ -219,7 +210,7 @@
 ;; Ordinal mode for NONAME; otherwise the first of exact, no-prefix and
 ;; undecorate whose transform reproduces the emitted name. EXPORTAS is
 ;; unsupported.
-(define (plan [ranks : (& r name_ranks.Map)] [e : (& e CoffExport)]) : imports.CoffImportPlan
+(define (plan [ranks : (& r name_ranks.Map)] [e : (& e export_row.CoffExport)]) : imports.CoffImportPlan
   (if (= (string.string-length (& e.emitted-name)) 0)
     (imports.CoffImportPlan
       (string.copy (& e.public-name))
@@ -337,14 +328,14 @@
           (Ok "")
           (Err "import library member count does not read back")))]))
 
-(define (write [dll : (& str)] [exports : (& e (__tl_dyn-array CoffExport))]) : ResultImportLibrary
+(define (write [dll : (& str)] [exports : (& e (__tl_dyn-array export_row.CoffExport))]) : ResultImportLibrary
   (write-with-limits dll exports (archives.import-library-limits)))
 
 ;; `limits` bounds the archive layout; the read-back keeps the reader's
 ;; import-library limits, which `validate` also admits the table against.
 (define (write-with-limits
   [dll : (& str)]
-  [exports : (& e (__tl_dyn-array CoffExport))]
+  [exports : (& e (__tl_dyn-array export_row.CoffExport))]
   [limits : ar.ArchiveLimits]) : ResultImportLibrary
   (match (validate dll exports (& limits))
     [(Err why) (return (Err why))]

@@ -7,7 +7,7 @@
 ;; (linker_coff_directive_reader). Every declaration is a partial constraint
 ;; on one public name: equal constraints coalesce and keep every origin; two
 ;; supplied unequal values fail with one diagnostic naming all origins. An
-;; export's `row` is the #7127 import-library record (linker_coff_import_library
+;; export's `row` is the #7127 import-library record (linker_coff_export_row
 ;; `CoffExport`); its `target` is a local symbol or a validated forwarder.
 ;;
 ;; Name policy: public, emitted, forwarder and DLL names are nonempty printable
@@ -26,8 +26,8 @@
 ;; Every RVA in it is an ADDR32NB relocation, so the ordinary GC walk roots
 ;; and extracts export targets and relocation writes their final RVAs.
 ;; `verify-image` reparses the finished image independently.
+(import linker_coff_export_row as export_row)
 (import linker_coff_directive_reader as drectve)
-(import linker_coff_import_library as implib)
 (import linker_gc_core as gc)
 (import linker_pe_def_reader as def)
 (import linker_pe_input as input)
@@ -127,7 +127,7 @@
 
 ;: `row.kind` is -1 for a local export until `bind!` resolves it.
 (defstruct Export
-  (row implib.CoffExport)
+  (row export_row.CoffExport)
   (target ExportTarget)
   (kind-constraint i64)
   (origins origin_vec.Vec))
@@ -975,7 +975,7 @@
         (set! resolved (Local local-target)))
       (Ok
         (Export
-          (implib.CoffExport
+          (export_row.CoffExport
             (string.copy public)
             (if (= noname 1)
               ""
@@ -1072,22 +1072,22 @@
           (replace!
             (array-ref exports.slots (- (array-ref slot o) 1))
             (Export
-              (implib.CoffExport "" "" 0 0 false)
+              (export_row.CoffExport "" "" 0 0 false)
               (Local "")
               unset
               (origin_vec.new))))))
     out))
 
 ;: The import-library rows (#7127) of a bound table.
-(define (rows [table : (& t ExportTable)]) : (__tl_dyn-array implib.CoffExport)
+(define (rows [table : (& t ExportTable)]) : (__tl_dyn-array export_row.CoffExport)
   (let
-    [out (__tl_make-array implib.CoffExport table.exports.len)]
+    [out (__tl_make-array export_row.CoffExport table.exports.len)]
     (for [i (iterator.range 0 table.exports.len)]
       (let
-        [r : (& t implib.CoffExport) (& (array-ref table.exports.slots i).row)]
+        [r : (& t export_row.CoffExport) (& (array-ref table.exports.slots i).row)]
         (set!
           (array-ref out i)
-          (implib.CoffExport
+          (export_row.CoffExport
             (string.copy (& r.public-name))
             (string.copy (& r.emitted-name))
             r.ordinal

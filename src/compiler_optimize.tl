@@ -137747,7 +137747,7 @@
                   (opt-scratch-root-list-add b-roots dst)
                   (if (opt-scratch-var-single-def? defs dst)
                     (opt-alias-bind b-facts dst (Unique 0))
-                    (opt-alias-mark-may-alias b-facts dst))
+                    (opt-alias-bind b-facts dst (MayAlias)))
                   b-blocker)])]
           [(NoAlloc)
             (match (opt-scratch-update-nonalloc-facts blocked instr)
@@ -137770,7 +137770,7 @@
                         alloc-count
                         known-bytes
                         next-roots
-                        (opt-alias-mark-may-alias next-facts dst)
+                        (opt-alias-bind next-facts dst (MayAlias))
                         next-blocker))]
                   [(None)
                     (State

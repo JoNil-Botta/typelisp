@@ -25,25 +25,14 @@
             [b : i64 (util.byte-at line i)]
             (if (or (util.is-blank-byte? b) (= b 58))
               (set! ok false)
-              (set! i (+ i 1)))))
+              (+= i 1))))
         ok))))
 
 (define (label-of [line : (& line str)]) : String
   (string.substring line 0 (- (string.string-length line) 1)))
 
-(define (svec-contains? [v : (& v svec.Vec)] [target : (& target str)]) : bool
-  (let
-    [n : i64 (svec.len v)]
-    [i : i64 0]
-    [found : bool false]
-    (while (and (not found) (< i n))
-      (if (string.eq (svec.get v i "") target)
-        (set! found true)
-        (set! i (+ i 1))))
-    found))
-
 (define (svec-add-unique! [v : (&mut v svec.Vec)] [item : (& item str)]) : unit
-  (when (not (svec-contains? v item)) (svec.push-ref! v (string.copy item))))
+  (when (not (util.svec-has? v item)) (svec.push-ref! v (string.copy item))))
 
 (define (line-matches-re? [line : (& line str)] [pat : (& pat str)]) : bool
   (let
@@ -94,7 +83,7 @@
             (bbc.byte-buf-builder-append-string (&mut out) line)
             (bbc.byte-buf-builder-push (&mut out) (cast 10 : u8))]
           [else unit]))
-      (set! i (+ i 1)))
+      (+= i 1))
     (if in-fn
       (AnalyzerResult true (bbc.byte-buf-builder-finish-string (& out)))
       (AnalyzerResult false ""))))
@@ -124,9 +113,9 @@
               (when
                 (and
                   (>= (svec.len (& words)) 2)
-                  (svec-contains? (& seen) (svec.get (& words) 1 "")))
-                (set! count (+ count 1)))))))
-      (set! i (+ i 1)))
+                  (util.svec-has? (& seen) (svec.get (& words) 1 "")))
+                (+= count 1))))))
+      (+= i 1))
     (string.int->string count)))
 
 (define (metric-fallthrough-jmps [lines : (& lines svec.Vec)]) : String
@@ -148,7 +137,7 @@
             (begin
               (when
                 (string.eq (label-of (& line)) (& target))
-                (set! count (+ count 1))
+                (+= count 1)
                 (set! pending false))
               (set! consumed true))
             (set! pending false)))
@@ -158,7 +147,7 @@
           (set!
             target
             (string.substring (& line) 8 (- (string.string-length (& line)) 8)))))
-      (set! i (+ i 1)))
+      (+= i 1))
     (string.int->string count)))
 
 (define (metric-jumps-into-jump-only-blocks [lines : (& lines svec.Vec)]) : String
@@ -189,12 +178,12 @@
                 (begin
                   (ivec.set-ref! (&mut at) k i)
                   (set! found true))
-                (set! k (+ k 1))))
+                (+= k 1)))
             (when
               (not found)
               (svec.push-ref! (&mut labels) lbl)
               (ivec.push-ref! (&mut at) i)))))
-      (set! i (+ i 1)))
+      (+= i 1))
     (let
       [k : i64 0]
       [ln : i64 (svec.len (& labels))]
@@ -203,7 +192,7 @@
           [lbl : String (svec.get (& labels) k "")]
           [idx : i64 (+ (ivec.get (& at) k 0) 1)]
           (while (and (< idx n) (is-label? (svec.get lines idx "")))
-            (set! idx (+ idx 1)))
+            (+= idx 1))
           (when
             (and
               (< idx n)
@@ -226,7 +215,7 @@
                       (regex.regex-match-line? (& re-dot) (svec.get lines j "")))
                     (svec-add-unique! (&mut solo) (& lbl))
                     unit))))))
-        (set! k (+ k 1))))
+        (+= k 1)))
     (let
       [count : i64 0]
       [k : i64 0]
@@ -245,10 +234,8 @@
                       (& line)
                       (+ sp 1)
                       (- (string.string-length (& line)) (+ sp 1)))]
-                  (when
-                    (svec-contains? (& solo) (& t))
-                    (set! count (+ count 1))))))))
-        (set! k (+ k 1)))
+                  (when (util.svec-has? (& solo) (& t)) (+= count 1)))))))
+        (+= k 1))
       (string.int->string count))))
 
 (define (metric-self-loop-jmps [lines : (& lines svec.Vec)]) : String
@@ -273,11 +260,9 @@
                     (& line)
                     8
                     (- (string.string-length (& line)) 8))]
-                (when
-                  (svec-contains? (& run) (& target))
-                  (set! count (+ count 1)))))
+                (when (util.svec-has? (& run) (& target)) (+= count 1))))
             (set! run (svec.new)))))
-      (set! i (+ i 1)))
+      (+= i 1))
     (string.int->string count)))
 
 (define (metric-store-then-cmp-same-slot [lines : (& lines svec.Vec)]) : String
@@ -316,11 +301,9 @@
                       (= (util.byte-at (& raw) (- rlen 1)) 44))
                       (string.substring (& raw) 0 (- rlen 1))
                       raw)]
-                  (when
-                    (svec-contains? (& stored) (& slot))
-                    (set! count (+ count 1))))))]
+                  (when (util.svec-has? (& stored) (& slot)) (+= count 1)))))]
           [else unit]))
-      (set! i (+ i 1)))
+      (+= i 1))
     (string.int->string count)))
 
 (define (metric-copy-chains-to-rax [lines : (& lines svec.Vec)]) : String
@@ -350,13 +333,13 @@
                 prev
                 (string.eq (& src) (& prev-dst))
                 (string.eq (& dst) "%rax"))
-              (set! count (+ count 1)))
+              (+= count 1))
             (set! prev true)
             (set! prev-dst dst))
           (begin
             (set! prev false)
             (set! prev-dst ""))))
-      (set! i (+ i 1)))
+      (+= i 1))
     (string.int->string count)))
 
 (define (metric-abort-staging-push-from-memory [lines : (& lines svec.Vec)]) : String
@@ -373,8 +356,8 @@
         (and
           (regex.regex-match-line? (& re-stage) (svec.get lines i ""))
           (regex.regex-match-line? (& re-push) (svec.get lines (- i 1) "")))
-        (set! count (+ count 1)))
-      (set! i (+ i 1)))
+        (+= count 1))
+      (+= i 1))
     (string.int->string count)))
 
 (define (norm-reg [r : (& r str)]) : String
@@ -413,14 +396,14 @@
         (or
           (util.is-blank-byte? (util.byte-at line i))
           (= (util.byte-at line i) 44)))
-        (set! i (+ i 1)))
+        (+= i 1))
       (let
         [start : i64 i]
         (while (and
           (< i n)
           (not (util.is-blank-byte? (util.byte-at line i)))
           (!= (util.byte-at line i) 44))
-          (set! i (+ i 1)))
+          (+= i 1))
         (when
           (> i start)
           (svec.push-ref! (&mut out) (string.substring line start (- i start))))))
@@ -493,9 +476,9 @@
           (and
             (> (string.string-length (& pending)) 0)
             (string.eq (& got) (& pending)))
-          (set! count (+ count 1)))
+          (+= count 1))
         (set! pending (literal-dst (& line) (& re-mov) (& re-xor))))
-      (set! i (+ i 1)))
+      (+= i 1))
     (string.int->string count)))
 
 (define (collect-prologue-csrs [lines : (& lines svec.Vec)]) : svec.Vec
@@ -524,7 +507,7 @@
                     (& line)
                     (+ pct 1)
                     (- (string.string-length (& line)) (+ pct 1)))))))))
-      (set! i (+ i 1)))
+      (+= i 1))
     out))
 
 (define (count-lines-fixed
@@ -537,8 +520,8 @@
     (while (< i n)
       (when
         (>= (util.index-of-str-from (svec.get lines i "") needle 0) 0)
-        (set! count (+ count 1)))
-      (set! i (+ i 1)))
+        (+= count 1))
+      (+= i 1))
     count))
 
 (define (count-lines-regex [lines : (& lines svec.Vec)] [pat : (& pat str)]) : i64
@@ -550,8 +533,8 @@
     (while (< i n)
       (when
         (regex.regex-match-line? (& prog) (svec.get lines i ""))
-        (set! count (+ count 1)))
-      (set! i (+ i 1)))
+        (+= count 1))
+      (+= i 1))
     count))
 
 (define (metric-csr-pushes [lines : (& lines svec.Vec)]) : String
@@ -569,8 +552,8 @@
         [pops : i64 (count-lines-fixed lines (& pop-pat))]
         (if (or (!= pushes pops) (> pushes 1))
           (set! err (str_cat.str-cat "unbalanced-" r))
-          (set! saved (+ saved pushes))))
-      (set! k (+ k 1)))
+          (+= saved pushes)))
+      (+= k 1))
     (if (> (string.string-length (& err)) 0)
       err
       (string.int->string saved))))
@@ -611,7 +594,7 @@
             (set! ymm false)
             (set! vz false)]
           [(and in-fn (regex.regex-match-line? (& re-size) (& line)))
-            (when (and ymm (not vz) (not helper)) (set! count (+ count 1)))
+            (when (and ymm (not vz) (not helper)) (+= count 1))
             (set! in-fn false)]
           [in-fn
             (when
@@ -621,7 +604,7 @@
               (regex.regex-match-line? (& re-vzeroupper) (& line))
               (set! vz true))]
           [else unit]))
-      (set! i (+ i 1)))
+      (+= i 1))
     (string.int->string count)))
 
 (define (metric-csr-pushes-parity [lines : (& lines svec.Vec)]) : String
@@ -694,10 +677,10 @@
               (and
                 (regex.regex-match-line? (& re-pat) (& cleaned))
                 (not (regex.regex-match-line? (& re-pop) (& cleaned))))
-              (set! mentions (+ mentions 1))))
-          (set! i (+ i 1)))
-        (when (<= mentions 1) (set! bad (+ bad 1))))
-      (set! k (+ k 1)))
+              (+= mentions 1)))
+          (+= i 1))
+        (when (<= mentions 1) (+= bad 1)))
+      (+= k 1))
     (string.int->string bad)))
 
 (define (first-stack-sub [lines : (& lines svec.Vec)]) : String
@@ -720,7 +703,7 @@
               found
               (string.substring (& line) (+ dlr 1) (- comma (+ dlr 1))))
             (set! done true))))
-      (set! i (+ i 1)))
+      (+= i 1))
     found))
 
 (define (metric-call-alignment
@@ -811,7 +794,7 @@
             (set!
               add-str
               (string.substring (& line) (+ dlr 1) (- comma (+ dlr 1)))))))
-      (set! i (+ i 1)))
+      (+= i 1))
     (if (or
       (= (string.string-length (& sub-str)) 0)
       (= (string.string-length (& add-str)) 0))
@@ -849,9 +832,7 @@
         [line : String (svec.get lines i "")]
         (if (regex.regex-match-line? (& re-rmw) (& line))
           (begin
-            (when
-              (regex.regex-match-line? (& re-load) (& prev))
-              (set! count (+ count 1)))
+            (when (regex.regex-match-line? (& re-load) (& prev)) (+= count 1))
             (set! pending true)
             (set! prev line))
           (begin
@@ -859,10 +840,10 @@
               pending
               (when
                 (regex.regex-match-line? (& re-store) (& line))
-                (set! count (+ count 1)))
+                (+= count 1))
               (set! pending false))
             (set! prev line))))
-      (set! i (+ i 1)))
+      (+= i 1))
     (string.int->string count)))
 
 (define (metric-frame-homed-fold-accumulators [lines : (& lines svec.Vec)]) : String
@@ -909,10 +890,10 @@
                 "^[[:space:]]+movq "
                 (string.copy (& acc))
                 ", [0-9]+\\(%rsp\\)$")))
-            (set! count (+ count 1))
+            (+= count 1)
             (set! state 0)]
           [else (set! state 0)]))
-      (set! i (+ i 1)))
+      (+= i 1))
     (string.int->string count)))
 
 (define (metric-memory-order [lines : (& lines svec.Vec)]) : String
@@ -937,7 +918,7 @@
           [(regex.regex-match-line? (& re-store) (& line))
             (bbc.byte-buf-builder-push (&mut out) (cast 83 : u8))]
           [else unit]))
-      (set! i (+ i 1)))
+      (+= i 1))
     (bbc.byte-buf-builder-finish-string (& out))))
 
 (define (metric-staged-index-copies [lines : (& lines svec.Vec)]) : String
@@ -970,16 +951,16 @@
                         "^[[:space:]]+addq "
                         (string.copy (& reg))
                         ", %r"))
-                    (set! count (+ count 1))]
+                    (+= count 1)]
                   [(line-matches-re?
                       (& cur)
                       (str_cat.str-cat
                         "^[[:space:]]+leaq \\(%r[a-z0-9]+,"
                         (string.copy (& reg))
                         ",[1248]\\), %r"))
-                    (set! count (+ count 1))]
+                    (+= count 1)]
                   [else unit]))))))
-      (set! i (+ i 1)))
+      (+= i 1))
     (string.int->string count)))
 
 (define (metric-cmov-under-cmp [lines : (& lines svec.Vec)]) : String
@@ -994,14 +975,14 @@
     (while (< i n)
       (when
         (regex.regex-match-line? (& re-cmov) (svec.get lines i ""))
-        (set! seen (+ seen 1))
+        (+= seen 1)
         (when
           (or
             (= i 0)
             (not
               (regex.regex-match-line? (& re-cmp) (svec.get lines (- i 1) ""))))
           (set! bad true)))
-      (set! i (+ i 1)))
+      (+= i 1))
     (if (or bad (= seen 0))
       "bad"
       "ok")))
@@ -1031,7 +1012,7 @@
                     (&mut got)
                     (string.substring (& line) m.start (- m.end m.start)))
                   (set! pos m.end)))))))
-      (set! i (+ i 1)))
+      (+= i 1))
     (string.int->string (svec.len (& got)))))
 
 (define (bare-reg [text : (& text str)]) : String
@@ -1045,7 +1026,7 @@
         (when
           (and (!= b 44) (!= b 40) (!= b 41))
           (bbc.byte-buf-builder-push (&mut out) (cast b : u8))))
-      (set! i (+ i 1)))
+      (+= i 1))
     (bbc.byte-buf-builder-finish-string (& out))))
 
 (define (offset-base [text : (& text str)]) : String
@@ -1120,10 +1101,10 @@
               (and
                 (string.eq (bare-reg (& f1)) (& word))
                 (string.eq (offset-base (& f2)) (& dest)))
-              (set! count (+ count 1)))
+              (+= count 1))
             (set! state 0)]
           [else unit]))
-      (set! i (+ i 1)))
+      (+= i 1))
     (string.int->string count)))
 
 ;; ------------------------------------------------------------------ windows
@@ -1148,7 +1129,7 @@
           [started (append-line! (&mut out) line)]
           [(util.ends-with? (& line) "__unroll_body:") (set! started true)]
           [else unit]))
-      (set! i (+ i 1)))
+      (+= i 1))
     (bbc.byte-buf-builder-finish-string (& out))))
 
 (define (window-labeled-block
@@ -1173,7 +1154,7 @@
               (>= (util.index-of-str-from (& line) suffix 0) 0))
             (set! started true)]
           [else unit]))
-      (set! i (+ i 1)))
+      (+= i 1))
     (bbc.byte-buf-builder-finish-string (& out))))
 
 ;; Through the function's `.seh_endproc`, or the end label that replaces it
@@ -1193,7 +1174,7 @@
         [line : String (svec.get lines i "")]
         (append-line! (&mut out) (string.copy (& line)))
         (when (regex.regex-match-line? (& re-end) (& line)) (set! done true)))
-      (set! i (+ i 1)))
+      (+= i 1))
     (bbc.byte-buf-builder-finish-string (& out))))
 
 (define (window-fast-self-loop
@@ -1232,7 +1213,7 @@
                 (set! inblk false)]
               [(util.starts-with? (& line) ".L") (set! inblk false)]
               [else unit]))))
-      (set! i (+ i 1)))
+      (+= i 1))
     (bbc.byte-buf-builder-finish-string (& out))))
 
 (define (window-fast-region
@@ -1271,7 +1252,7 @@
               (>= (util.index-of-str-from (& line) needle 0) 0)
               (set! hit true))]
           [else unit]))
-      (set! i (+ i 1)))
+      (+= i 1))
     (if done
       result
       (if (and inblk hit)
@@ -1290,7 +1271,7 @@
         [line : String (svec.get lines i "")]
         (when inblk (append-line! (&mut out) (string.copy (& line))))
         (when (regex.regex-match-line? (& prog) (& line)) (set! inblk true)))
-      (set! i (+ i 1)))
+      (+= i 1))
     (bbc.byte-buf-builder-finish-string (& out))))
 
 (define (window-symbol [lines : (& lines svec.Vec)] [label : (& label str)]) : String
@@ -1312,7 +1293,7 @@
           [inblk (append-line! (&mut out) (string.copy (& line)))]
           [(string.eq (& line) (& want)) (set! inblk true)]
           [else unit]))
-      (set! i (+ i 1)))
+      (+= i 1))
     (bbc.byte-buf-builder-finish-string (& out))))
 
 (define (window-from [lines : (& lines svec.Vec)] [re-pat : (& re-pat str)]) : String
@@ -1327,7 +1308,7 @@
         [line : String (svec.get lines i "")]
         (when (regex.regex-match-line? (& prog) (& line)) (set! inblk true))
         (when inblk (append-line! (&mut out) line)))
-      (set! i (+ i 1)))
+      (+= i 1))
     (bbc.byte-buf-builder-finish-string (& out))))
 
 (define (window-ranges [lines : (& lines svec.Vec)] [spec : (& spec str)]) : String
@@ -1361,7 +1342,7 @@
                 (regex.regex-match-line? (& prog-s) (& line))
                 (append-line! (&mut out) line)
                 (set! inblk true))))
-          (set! i (+ i 1)))
+          (+= i 1))
         (bbc.byte-buf-builder-finish-string (& out))))))
 
 (define (window-block-after
@@ -1384,7 +1365,7 @@
         (if (regex.regex-match-line? (& prog) (& line))
           (set! inblk true)
           (when inblk (append-line! (&mut out) line))))
-      (set! i (+ i 1)))
+      (+= i 1))
     (bbc.byte-buf-builder-finish-string (& out))))
 
 (define (window-call-args
@@ -1413,9 +1394,9 @@
               [j : i64 start]
               (while (<= j i)
                 (append-line! (&mut out) (svec.get lines j ""))
-                (set! j (+ j 1)))))
+                (+= j 1))))
           (set! done true)))
-      (set! i (+ i 1)))
+      (+= i 1))
     (bbc.byte-buf-builder-finish-string (& out))))
 
 (define (window-tl-code [lines : (& lines svec.Vec)]) : String
@@ -1430,7 +1411,7 @@
         (when
           (not (regex.regex-match-line? (& re-comment) (& line)))
           (append-line! (&mut out) line)))
-      (set! i (+ i 1)))
+      (+= i 1))
     (bbc.byte-buf-builder-finish-string (& out))))
 
 ;; Dispatchers

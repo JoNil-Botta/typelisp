@@ -1,0 +1,2 @@
+# #11177: a declaration macro's error under three nested declaration macros across modules is located in the file that wrote the failing call, not the outermost macro's.
+decls_diagnostic_origin_nested|check-fail|tests/safety/decls_diagnostic_origin_nested/caller.tl|tests/safety/decls_diagnostic_origin_nested/inner.tl:2:4|error[E0501]: typecheck: module-scope macro call does not name a macro: no-such

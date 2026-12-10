@@ -236,8 +236,8 @@
           (let
             [digit : i64 (% remaining 3)]
             (begin
-              (when (= digit 1) (set! definite (+ definite bit)))
-              (when (> digit 0) (set! possible (+ possible bit)))
+              (when (= digit 1) (+= definite bit))
+              (when (> digit 0) (+= possible bit))
               (set! bit (* bit 2))
               (set! remaining (/ remaining 3)))))
         (ModelFacts true definite possible)))))
@@ -316,9 +316,9 @@
                           a
                           b
                           c)))
-                    (set! c (+ c 1)))))
-              (set! b (+ b 1)))))
-        (set! a (+ a 1)))
+                    (+= c 1))))
+              (+= b 1))))
+        (+= a 1))
       ok)))
 
 (define (model-transfer-laws?) : bool
@@ -357,7 +357,7 @@
                               code
                               concrete))
                           (set! bad true)))))
-                  (set! concrete (+ concrete 1)))
+                  (+= concrete 1))
                 (set!
                   ok
                   (and
@@ -386,9 +386,9 @@
                             a
                             b
                             code)))))
-                  (set! b (+ b 1)))))
-            (set! code (+ code 1))))
-        (set! a (+ a 1)))
+                  (+= b 1))))
+            (+= code 1)))
+        (+= a 1))
       ok)))
 
 ;; The graph has a nondeterministic loop header with a zero-trip exit and two
@@ -502,9 +502,9 @@
                                     result.normal
                                     (bit-or result.normal target)))
                                 (set! result.failed true))]))))
-                    (set! arm (+ arm 1)))))
-              (set! state (+ state 1)))))
-        (set! fuel (+ fuel 1)))
+                    (+= arm 1))))
+              (+= state 1))))
+        (+= fuel 1))
       (set! result.complete (= visited result.header))
       result)))
 
@@ -582,9 +582,9 @@
                               (set!
                                 result.normal
                                 (model-join result.normal step.facts)))]))])))
-              (set! arm (+ arm 1)))
+              (+= arm 1))
             (set! changed (not (model-equal? before result.header)))))
-        (set! fuel (+ fuel 1)))
+        (+= fuel 1))
       (set! result.complete (not changed))
       result)))
 
@@ -597,7 +597,7 @@
         (when
           (model-state-member? states index)
           (set! ok (model-contains? facts (model-concrete index))))
-        (set! index (+ index 1)))
+        (+= index 1))
       ok)))
 
 (define (model-graph-agrees?
@@ -678,11 +678,11 @@
                           abstract.aborted.possible
                           abstract.failed
                           abstract.complete)))
-                    (set! checked (+ checked 1))
-                    (set! retained (+ retained 1))))
-                (set! right (+ right 1))))
-            (set! left (+ left 1))))
-        (set! initial (+ initial 1)))
+                    (+= checked 1)
+                    (+= retained 1)))
+                (+= right 1)))
+            (+= left 1)))
+        (+= initial 1))
       (and
         ok
         (model-require
@@ -813,7 +813,7 @@
     (begin
       (while (and ok (< index 16))
         (set! ok (= (model-concrete-id (model-concrete index)) index))
-        (set! index (+ index 1)))
+        (+= index 1))
       (model-require
         (and
           ok

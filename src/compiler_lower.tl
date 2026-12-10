@@ -298,6 +298,7 @@
     (lower-box-shared-view field-box)))
 
 (defenum LowerSpmdPackageSymbolRegistration
+  (:must-use)
   (New)
   (Existing)
   (Collision String))
@@ -360,6 +361,7 @@
   (type-cache LowerTypeCache))
 
 (defenum ResultLowerModuleLocalView
+  (:must-use)
   (Ok LowerModuleLocalView)
   (Err String))
 
@@ -398,6 +400,7 @@
   (Some String))
 
 (defenum LowerVariantArmResolution
+  (:must-use)
   (Missing String)
   (FieldsErr String)
   (Some String ast.AstType i64 ast.AstTypeList i64))
@@ -2602,6 +2605,7 @@
   (Masks LowerState ir.CompilerIrValue ir.CompilerIrValue))
 
 (defenum ResultLowerMaskedMatchMasks
+  (:must-use)
   (Ok LowerMaskedMatchMasks)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -2609,11 +2613,13 @@
   (Source LowerState ir.CompilerIrValue ast.AstType))
 
 (defenum ResultLowerMaskedEnumSource
+  (:must-use)
   (No)
   (Ok LowerMaskedEnumSource)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultLowerMaskedEnumEnv
+  (:must-use)
   (Ok LowerState sym_i64_env.SymI64Env tc_core.TcTypeEnv LowerIdSet)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -2650,6 +2656,7 @@
   (Plan LowerCaptureList i64))
 
 (defenum ResultLowerCapturePlan
+  (:must-use)
   (Ok LowerCapturePlan)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -2673,43 +2680,53 @@
   (Expr LowerState ir.CompilerIrValue ast.AstType))
 
 (defenum LowerMaybeSpmdCall
+  (:must-use)
   (No)
   (Some LowerExpr)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultLowerExpr
+  (:must-use)
   (Ok LowerExpr)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultLowerAstExpr
+  (:must-use)
   (Ok ast.AstExpr)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultLowerAstExprList
+  (:must-use)
   (Ok ast.AstExprList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultLowerSpmdInlineLetBindings
+  (:must-use)
   (Ok LowerSpmdInlineLetBindings)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultLowerSpmdInlineLetBindingsBuild
+  (:must-use)
   (Ok LowerSpmdInlineSubst LowerIdSet)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultLowerSpmdInlineSubst
+  (:must-use)
   (Ok LowerSpmdInlineSubst)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultLowerSpmdInlineHelper
+  (:must-use)
   (Ok LowerSpmdInlineHelper)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultLowerSpmdCallArgs
+  (:must-use)
   (Ok LowerState ir.CompilerIrSpmdCallArgSeq bool)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultLowerImportedSpmdSpecialization
+  (:must-use)
   (Ok ast.AstImportedSpmdSpecialization)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -2722,6 +2739,7 @@
   (selected ast.AstImportedSpmdSpecialization))
 
 (defenum ResultLowerArgs
+  (:must-use)
   (Ok LowerState ir.CompilerIrValueSeq)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -2758,10 +2776,12 @@
   (Arg LowerState ir.CompilerIrValue LowerMaybeArgWriteback))
 
 (defenum ResultLowerCallArg
+  (:must-use)
   (Ok LowerCallArg)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultLowerCallArgs
+  (:must-use)
   (Ok LowerState ir.CompilerIrValueSeq LowerArgWritebacks)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -2805,10 +2825,12 @@
   (source-start i64))
 
 (defenum ResultLowerState
+  (:must-use)
   (Ok LowerState)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum LowerMaybeDirectStore
+  (:must-use)
   (No)
   (Store LowerState)
   (Err (Box cdiag.CompilerDiagnostic)))
@@ -2825,11 +2847,13 @@
 ;; the untouched state back when the expression is not a direct call or
 ;; constructor that can write the slot.
 (defenum LowerSlotStore
+  (:must-use)
   (No LowerState)
   (Stored LowerState ir.CompilerIrValue)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultLowerEnv
+  (:must-use)
   (Ok LowerState sym_i64_env.SymI64Env tc_core.TcTypeEnv)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -2837,22 +2861,27 @@
 ;; decls), the module-local-only type env, and the module-local-only name env.
 ;; The local-only envs build small cache overlays over the shared global caches.
 (defenum ResultLowerModuleLocalEnv
+  (:must-use)
   (Ok tc_core.TcTypeEnv tc_core.TcTypeEnv LowerNameEnv)
   (Err String))
 
 (defenum ResultLowerModuleTypeEnvs
+  (:must-use)
   (Ok tc_core.TcTypeEnv tc_core.TcTypeEnv)
   (Err String))
 
 (defenum ResultLowerValue
+  (:must-use)
   (Ok ir.CompilerIrValue)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultLowerSize
+  (:must-use)
   (Ok i64)
   (Err String))
 
 (defenum ResultLowerFunction
+  (:must-use)
   (Ok ir.CompilerIrFunctionSeq ir.CompilerSourceSpans)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -2866,6 +2895,7 @@
   (spans ir.CompilerSourceSpans))
 
 (defenum ResultLowerDecls
+  (:must-use)
   (Ok (Box LowerDeclsSuccess))
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -2873,6 +2903,7 @@
   (Decl ir.CompilerIrGlobal ir.CompilerIrFunctionSeq ir.CompilerSourceSpans))
 
 (defenum ResultLowerDispatchDecl
+  (:must-use)
   (Ok (Box LowerDispatchDecl))
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -2886,6 +2917,7 @@
 ;;
 ;; optimizer and liveness data model stay unchanged.
 (defenum ResultCompilerLower
+  (:must-use)
   (Ok ir.CompilerIrProgram ir.CompilerSourceSpans CompilerLowerState)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -2943,6 +2975,7 @@
 ;; Consumers of semantic evidence accept this checked boundary, not an ordinary
 ;; ResultCompilerLower. Its program is immutable until analysis finishes.
 (defenum ResultCompilerLowerPointerProof
+  (:must-use)
   (Ok
     ir.CompilerIrProgram
     ir.CompilerSourceSpans
@@ -3261,21 +3294,6 @@
       (Inline source-id logical-id symbol-id)]
     [_ (lower-name-env-materialize-two names Nil)]))
 
-(define (lower-name-env-copy-into-pools
-  [_state : CompilerLowerState]
-  [names : LowerNameEnv]
-  [pools : ast.AstNodePoolContext]) : LowerNameEnv
-  (let
-    [base-arena : arena.Arena
-      (unsafe
-        (arena.from-raw-handle (ast.ast-node-pool-context-base-arena pools)))]
-    (in-arena
-      base-arena
-      (cfg
-        (any compile-profile test)
-        (lower-name-env-copy-active-profile _state names)
-        (lower-name-env-copy-active names)))))
-
 (define (lower-checked-dest-pools-commit!
   [lower-state : CompilerLowerState]
   [pools : ast.AstNodePoolContext]) : unit
@@ -3346,6 +3364,7 @@
   (Info i64 ast.AstType))
 
 (defenum ResultLowerFieldInfo
+  (:must-use)
   (Ok LowerFieldInfo)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -3361,6 +3380,7 @@
   (Fields LowerState ir.CompilerIrValue ir.CompilerIrValue ast.AstType))
 
 (defenum ResultLowerSliceViewSourceFields
+  (:must-use)
   (Ok LowerSliceViewSourceFields)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -3369,6 +3389,7 @@
   (Some i64 i64))
 
 (defenum ResultLowerStringValues
+  (:must-use)
   (Ok LowerState i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -3388,6 +3409,7 @@
   (Diverged LowerState))
 
 (defenum ResultLowerResourceBindings
+  (:must-use)
   (Ok LowerResourceBindings)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -3395,6 +3417,7 @@
   (Binding LowerState sym_i64_env.SymI64Env tc_core.TcTypeEnv i64))
 
 (defenum ResultLowerResourceCleanupBinding
+  (:must-use)
   (Ok LowerResourceCleanupBinding)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -3402,6 +3425,7 @@
   (Target i64 i64))
 
 (defenum ResultLowerLoopTarget
+  (:must-use)
   (Ok LowerLoopTarget)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -3627,7 +3651,8 @@
       compiler-lower-profile-start-intern-render-metric
       (ci.intern-profile-render-value
         (compiler-lower-profile-intern-metrics-address state)))
-    (profile.alloc-reset-peak)))
+    (profile_state.compiler-profile-state-peak-reset-runtime!
+      (compiler-lower-state-profile state))))
 
 (cfg
   compile-profile
@@ -4602,17 +4627,6 @@
     (any compile-profile test)
     `(lower-name-env-append-profile ,_state ,left ,right)
     `(lower-name-env-append ,left ,right)))
-
-(cfg
-  (any compile-profile test)
-  (define (lower-name-env-copy-active-profile
-    [state : CompilerLowerState]
-    [names : LowerNameEnv]) : LowerNameEnv
-    (match (& names)
-      [(Nil) Nil]
-      [(Inline source-id logical-id symbol-id)
-        (Inline source-id logical-id symbol-id)]
-      [_ (lower-name-env-materialize-two-profile state names Nil)])))
 
 ;; The generated hashmap grows at three-quarter occupancy. One-and-a-half
 ;; slots per potential entry leaves space below that limit after power-of-two
@@ -6220,7 +6234,7 @@
 (define (lower-name-env-bind-import-alias
   [lower-state : CompilerLowerState]
   [names : LowerNameEnv]
-  [alias : (& str)]
+  [unqualified? : bool]
   [source-id : i64]
   [logical-id : i64]
   [symbol-id : i64]) : LowerNameEnv
@@ -6232,7 +6246,7 @@
   ;; change resolution. A later reuse of the alias for a different logical ID
   ;; still binds and replaces the tracked value.
   (when
-    (not (string.eq alias ""))
+    (not unqualified?)
     (when
       (compiler-lower-state-alias-overlay-valid lower-state)
       (when
@@ -6288,7 +6302,7 @@
   (lower-name-env-bind-import-alias
     lower-state
     names
-    (& alias)
+    (string.eq (& alias) "")
     source-id
     logical-id
     symbol-id))
@@ -6300,7 +6314,7 @@
   [entry-path : (& str)]
   [decl-path : String]
   [provenance-id : i64]
-  [alias : (& str)]
+  [unqualified? : bool]
   [alias-id : i64]
   [module : String]
   [module-id : i64]
@@ -6319,7 +6333,7 @@
       (lower-name-env-add-import-alias-binding-base-symbol-id
         lower-state
         names
-        alias
+        unqualified?
         alias-id
         source-id
         logical-id
@@ -6349,7 +6363,7 @@
         (lower-name-env-bind-import-alias
           lower-state
           names
-          alias
+          unqualified?
           source-key-id
           logical-id
           symbol-id)))))
@@ -6357,7 +6371,7 @@
 (define (lower-name-env-add-import-alias-binding-base-symbol-id
   [lower-state : CompilerLowerState]
   [names : LowerNameEnv]
-  [alias : (& str)]
+  [unqualified? : bool]
   [alias-id : i64]
   [base-id : i64]
   [logical-id : i64]
@@ -6365,7 +6379,7 @@
   (lower-name-env-bind-import-alias
     lower-state
     names
-    alias
+    unqualified?
     ;; As above: the callee ignores the rendered key (`[_ : String]`); only
     ;; the composite key ID is consumed.
     (csym.compiler-symbol-module-key-id-by-id alias-id base-id)
@@ -6376,7 +6390,7 @@
   [names : LowerNameEnv]
   [base-cache : (& base-cache LowerNameCache)]
   [dedup-base : bool]
-  [alias : (& alias str)]
+  [importer-module-id : i64]
   [alias-id : i64]
   [base-id : i64]
   [logical-id : i64]
@@ -6384,18 +6398,28 @@
   (let
     [lower-state : CompilerLowerState
       (compiler-lower-state-from-name-cache base-cache)]
+    [unqualified? : bool (= alias-id cbi.compiler-builtin-id-fix-empty)]
     [source-id : i64
       (csym.compiler-symbol-module-key-id-by-id alias-id base-id)]
     (when
+      unqualified?
+      (let
+        [existing : i64
+          (lower-name-cache-lookup-logical-id
+            base-cache
+            (lower-module-name-key-id-by-id importer-module-id base-id)
+            -1)]
+        (when (and (>= existing 0) (!= existing logical-id)) (return names))))
+    (when
       (and
-        (string.eq alias "")
+        unqualified?
         dedup-base
         (lower-name-cache-contains-local-id? base-cache source-id))
       (return names))
     (lower-name-env-bind-import-alias
       lower-state
       names
-      alias
+      unqualified?
       source-id
       logical-id
       symbol-id)))
@@ -6429,7 +6453,7 @@
   [names : LowerNameEnv]
   [base-cache : (& base-cache LowerNameCache)]
   [dedup-base : bool]
-  [alias : (& alias str)]
+  [importer-module-id : i64]
   [alias-id : i64]
   [base-id : i64]
   [logical-id : i64]
@@ -6440,7 +6464,7 @@
     names
     base-cache
     dedup-base
-    alias
+    importer-module-id
     alias-id
     base-id
     logical-id
@@ -7678,7 +7702,7 @@
   [entry-path : (& str)]
   [decl-path : String]
   [provenance-id : i64]
-  [alias : (& str)]
+  [unqualified? : bool]
   [alias-id : i64]
   [module : String]
   [module-id : i64]
@@ -7694,7 +7718,7 @@
           (lower-name-env-add-import-alias-binding-base-symbol-id
             lower-state
             names
-            alias
+            unqualified?
             alias-id
             name
             logical-id
@@ -7717,7 +7741,7 @@
                 entry-path
                 decl-path
                 provenance-id
-                alias
+                unqualified?
                 alias-id
                 module
                 module-id
@@ -7729,7 +7753,7 @@
   [names : LowerNameEnv]
   [base-cache : (& base-cache LowerNameCache)]
   [dedup-base : bool]
-  [alias : (& alias str)]
+  [importer-module-id : i64]
   [alias-id : i64]
   [module : String]
   [module-id : i64]
@@ -7748,7 +7772,7 @@
             names
             base-cache
             dedup-base
-            alias
+            importer-module-id
             alias-id
             name
             logical-id
@@ -7771,7 +7795,7 @@
                 names
                 base-cache
                 dedup-base
-                alias
+                importer-module-id
                 alias-id
                 name
                 (lower-module-name-key-id-by-id module-id name)
@@ -7787,11 +7811,11 @@
   [names : LowerNameEnv]
   [target-module-id : i64]
   [alias-id : i64]
+  [unqualified? : bool]
   [path-aware : bool]) : LowerNameEnv
   (let
     [cur-names : LowerNameEnv names]
     [target-module : String (lower-name-id-text lower-state target-module-id)]
-    [alias : String (lower-name-id-text lower-state alias-id)]
     [_ensure : unit (lower-module-decl-index-ensure! lower-state decls)]
     [slot : i64 (lower-module-decl-index-slot lower-state target-module-id)]
     [starts : (__tl_dyn-array i64)
@@ -7830,7 +7854,7 @@
                     entry-path
                     decl-path
                     (ast.ast-decl-path-list-provenance-id (& paths) position -1)
-                    (& alias)
+                    unqualified?
                     alias-id
                     (lower-global-shared-view target-module)
                     target-module-id
@@ -7990,6 +8014,7 @@
   [base-cache : (& base-cache LowerNameCache)]
   [dedup-base : bool]
   [names : LowerNameEnv]
+  [importer-module-id : i64]
   [target-module-id : i64]
   [alias-id : i64]) : LowerNameEnv
   (let
@@ -8010,7 +8035,6 @@
         [end : i64 (array-ref ends slot)]
         [target-module : String
           (lower-name-id-text lower-state target-module-id)]
-        [alias : String (lower-name-id-text lower-state alias-id)]
         (for [j (iterator.range (array-ref starts slot) end)]
           (let
             [decl : ast.AstDecl
@@ -8029,7 +8053,7 @@
                     cur-names
                     base-cache
                     dedup-base
-                    alias
+                    importer-module-id
                     alias-id
                     (lower-global-shared-view target-module)
                     target-module-id
@@ -8063,7 +8087,7 @@
       (lower-name-env-bind-import-alias
         lower-state
         names
-        (lower-name-id-text lower-state alias-id)
+        (= alias-id cbi.compiler-builtin-id-fix-empty)
         alias-key
         logical-id
         symbol-id))))
@@ -8090,9 +8114,7 @@
       (lower-name-env-bind-import-alias
         (compiler-lower-state-from-name-cache base-cache)
         names
-        (lower-name-id-text
-          (compiler-lower-state-from-name-cache base-cache)
-          alias-id)
+        (= alias-id cbi.compiler-builtin-id-fix-empty)
         alias-key
         logical-id
         symbol-id))))
@@ -8159,6 +8181,7 @@
                   cur-names
                   target-module
                   (lower-import-alias-key-id cur-module-id alias)
+                  (= alias cbi.compiler-builtin-id-fix-empty)
                   path-aware)))]
           [_ unit])
         (match decl
@@ -8238,6 +8261,7 @@
                     base-cache
                     dedup-base
                     cur-names
+                    target-current-module-id
                     target-module
                     alias))]
               [_ unit])))
@@ -10767,6 +10791,22 @@
           module-id
           name
           (lower-name-id-text lower-state name)))]
+    [(or (DefEnum _ _ cleanup _) (DefEnumLifetimes _ _ _ cleanup _))
+      (match cleanup
+        [(Fn cleanup-name)
+          (Some
+            (lower-module-name-key-id-by-id
+              module-id
+              (ci.intern-syntax-id-value cleanup-name)))]
+        [(No) (No)])]
+    [(or (DefStruct _ _ _ cleanup _) (DefStructLifetimes _ _ _ _ cleanup _))
+      (match cleanup
+        [(Fn cleanup-name)
+          (Some
+            (lower-module-name-key-id-by-id
+              module-id
+              (ci.intern-syntax-id-value cleanup-name)))]
+        [(No) (No)])]
     [(Unsafe inner-box)
       (lower-function-logical-id-from-decl
         lower-state
@@ -12851,9 +12891,15 @@
         ret)]
     [(Extern decl-meta _ _ _ ty)
       (lower-used-types-add-type session pools used ty)]
-    [(or (DefEnum _ _ _ _) (DefEnumLifetimes _ _ _ _ _) (DefStruct _ _ _ _ _)
-         (DefStructLifetimes _ _ _ _ _ _))
-      used]
+    [(or (DefEnum _ name cleanup _) (DefEnumLifetimes _ name _ cleanup _))
+      (match cleanup
+        [(Fn _) (lower-used-type-name-add session used name)]
+        [(No) used])]
+    [(or (DefStruct _ name _ cleanup _)
+         (DefStructLifetimes _ name _ _ cleanup _))
+      (match cleanup
+        [(Fn _) (lower-used-type-name-add session used name)]
+        [(No) used])]
     [(Test _ body-box _ _)
       (lower-used-types-add-expr-id session pools used body-box)]
     [(Unsafe inner-box)
@@ -12936,7 +12982,7 @@
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]
   [entry-path : (& str)]
-  [module : String]
+  [_module : String]
   [module-id : i64]
   [all-functions : (& all-functions lower_i64_i64_map.Map)]
   [reachable : (& reachable lower_i64_i64_map.Map)]
@@ -12945,26 +12991,33 @@
   (let
     [cursor : LowerDeclCursor (LowerDeclCursor 0 module-id)]
     [current : lower_i64_i64_map.Map used]
-    [current-module : String module]
     (while (< cursor.index (ast.ast-decl-list-len decls))
       (let
         [decl : ast.AstDecl (lower-decl-cursor-row decls cursor)]
         (match (& decl)
-          [(Module next-module)
-            (set! cursor.module-id next-module)
-            (set!
-              current-module
-              (lower-name-id-text-for-session session next-module))]
+          [(Module next-module) (set! cursor.module-id next-module)]
           [_
             (let
               [path : String (lower-decl-cursor-path paths cursor entry-path)]
+              [logical-module-id : i64
+                (lower-decl-owner-module-id
+                  lower-state
+                  paths
+                  cursor.index
+                  entry-path
+                  (& path)
+                  cursor.module-id)]
               (when
                 (lower-runtime-decl-kept-by-reach-or-dispatch?
                   lower-state
                   entry-path
                   (& path)
-                  (& current-module)
-                  cursor.module-id
+                  (&
+                    (lower-decl-owner-module-name
+                      lower-state
+                      cursor.module-id
+                      logical-module-id))
+                  logical-module-id
                   all-functions
                   reachable
                   dispatch-variants
@@ -36069,6 +36122,7 @@
     false))
 
 (defenum ResultLowerCExportWrapper
+  (:must-use)
   (Ok ir.CompilerIrFunctionSeq ast.AstType)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -43435,6 +43489,7 @@
   (pending LowerPendingBounds))
 
 (defenum ResultLowerStorePlace
+  (:must-use)
   (Ok LowerState LowerStorePlace)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -49761,6 +49816,7 @@
 ;; i64 overflow before the first body effect.
 ;; One evaluated rank-2 bound in its own local, or the bound's diagnostic.
 (defenum LowerForeach2Bound
+  (:must-use)
   (Ok LowerState i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -56550,6 +56606,7 @@
   (start ir.CompilerIrValue))
 
 (defenum ResultLowerSpmdRange
+  (:must-use)
   (Ok LowerSpmdRange)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -63461,6 +63518,7 @@
           (Ok (lower-emit-splat call-state (& call-value) lanes (& call-ty))))])))
 
 (defenum LowerPreparedSpmdArgs
+  (:must-use)
   (Uniform)
   (Varying LowerState ir.CompilerIrSpmdCallArgSeq)
   (Err (Box cdiag.CompilerDiagnostic)))
@@ -65009,6 +65067,7 @@
         body-id)]))
 
 (defenum LowerForeachPlan
+  (:must-use)
   (NativeMap LowerVectorMapStoreList ast.AstType i64)
   (NativeMasked i64)
   (Scalar ir.CompilerSpmdReason)
@@ -65490,6 +65549,7 @@
   (Views LowerState sym_i64_env.SymI64Env tc_core.TcTypeEnv))
 
 (defenum ResultLowerSpmdArrayViews
+  (:must-use)
   (Ok LowerSpmdArrayViews)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -69277,6 +69337,7 @@
         false)]))
 
 (defenum ResultLowerMatchArm
+  (:must-use)
   (Ok LowerState LowerMatchCont)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -73355,6 +73416,7 @@
 ;; borrow's lifetime and the enum type, or None for any other scrutinee.
 ;; Invalid preserves the value and tail forms' original diagnostic.
 (defenum LowerBorrowedEnumScrutinee
+  (:must-use)
   (None)
   (Place i64 i64 ast.AstType)
   (Invalid String))
@@ -74173,22 +74235,6 @@
         [function : ir.CompilerIrSymbolId
           (ir.compiler-ir-symbol-typed-id
             (lower-state-current-function-id state))]
-        (match operation
-          [(Unsupported)
-            (pointer_proof.pointer-proof-input-fail-at!
-              input
-              "pointer proof: unsupported semantic pointer operation"
-              (lower-pointer-proof-source-path input state)
-              span)]
-          [(Assignment binding)
-            (when
-              (< binding 0)
-              (pointer_proof.pointer-proof-input-fail-at!
-                input
-                "pointer proof: assignment has no semantic binding"
-                (lower-pointer-proof-source-path input state)
-                span))]
-          [_ unit])
         (match (& expr)
           [(Let payload)
             (match payload
@@ -81005,80 +81051,24 @@
               (cfg
                 compile-profile
                 (compiler-lower-profile-start driver.lower-state))
-              (let
-                [detach-source? : bool
-                  (compiler-lower-checked-dest-pools-active? driver.lower-state)]
-                [source-compaction : ast.AstProgramCompaction
-                  (if detach-source?
-                    (ast.ast-program-compact-with-pools
-                      driver.pools
-                      (compiler-lower-checked-dest-pools-current
-                        driver.lower-state)
-                      (& specialized)
-                      false)
-                    (AstProgramCompaction specialized driver.pools))]
-                [source-pools : ast.AstNodePoolContext
-                  (match (& source-compaction)
-                    [(AstProgramCompaction _ out-pools)
-                      (lower-clone-ast-node-pool-context out-pools)])]
-                [source-program : ast.AstProgram
-                  (match source-compaction
-                    [(AstProgramCompaction out _) out])]
-                [source-entry-path : String
-                  (if detach-source?
-                    (lower-copy-string-into-pools entry-path source-pools)
-                    entry-path)]
-                [source-cache-scope : String
-                  (if detach-source?
-                    (lower-copy-string-into-pools cache-scope source-pools)
-                    cache-scope)]
-                [source-paths : ast.AstDeclPathList
-                  (if detach-source?
-                    (lower-copy-paths-into-pools specialized-paths source-pools)
-                    specialized-paths)]
-                [source-keep-plan : LowerDeclKeepPlan
-                  (if detach-source?
-                    (lower-decl-keep-plan-copy-into-pools
-                      reach-keep-plan
-                      source-pools)
-                    reach-keep-plan)]
-                [escaped-names : LowerNameEnv
-                  (if detach-source?
-                    (lower-name-env-copy-into-pools
-                      driver.lower-state
-                      names
-                      source-pools)
-                    names)]
-                [_clear-source-derived-caches : unit
-                  (if detach-source?
-                    (lower-clear-macro-expanded-source-caches-into-pools!
-                      driver.job-state
-                      source-pools)
-                    unit)]
-                [_commit-dest : unit
-                  (lower-checked-dest-pools-commit!
-                    driver.lower-state
-                    source-pools)]
-                [_capture-before-typecheck : unit
-                  (ci.intern-compat-state-capture-from-globals!
-                    (&mut intern-state))]
-                (lower-typecheck-clone-and-lower-with-source-names-and-intern-state
-                  (LowerDriverContext
-                    driver.lower-state
-                    driver.job-state
-                    driver.mode
-                    source-pools
-                    driver.source-names)
-                  load-state
-                  prefix-cache
-                  source-entry-path
-                  source-program
-                  source-paths
-                  source-keep-plan
-                  escaped-names
-                  stdlib-roots
-                  source-cache-scope
-                  intern-state))))]
+              (ci.intern-compat-state-capture-from-globals! (&mut intern-state))
+              (lower-typecheck-clone-and-lower-with-source-names-and-intern-state
+                (LowerDriverContext
+                  driver.lower-state
+                  driver.job-state
+                  driver.mode
+                  (lower-clone-ast-node-pool-context (& driver.pools))
+                  driver.source-names)
+                load-state
+                prefix-cache
+                entry-path
+                specialized
+                specialized-paths
+                reach-keep-plan
+                names
+                stdlib-roots
+                cache-scope
+                intern-state)))]
         [(Err diag)
           (begin
             (cfg

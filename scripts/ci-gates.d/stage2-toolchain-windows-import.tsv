@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-toolchain-windows-import	1133	linux	stage2 toolchain windows import	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/toolchain/windows-import.cases	linux-2	-	compiler,stdlib,corpus	Imports and discovers fake VS 2022, Windows SDK and xwin layouts through the toolchain CLI.

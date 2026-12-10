@@ -1,0 +1,57 @@
+/* A DSO with thread-local storage and unwind tables (#11280): an exported
+   __thread variable (general-dynamic, preemptible), file-local ones
+   (local-dynamic), a hidden one, an initial-exec one (DF_STATIC_TLS) and
+   .data.rel.ro, plus an _Unwind_Backtrace walk through its own
+   PT_GNU_EH_FRAME. */
+#include <unwind.h>
+
+__thread int lib_tls = 11;
+static __thread int lib_local[4] = {1, 2, 3, 4};
+static __thread long lib_zero[4];
+__attribute__((visibility("hidden"))) __thread int lib_hidden = 5;
+static __thread int lib_ie __attribute__((tls_model("initial-exec"))) = 3;
+
+int lib_value(void) { return 1; }
+/* Function addresses initialized at load time: .data.rel.ro. */
+int (*const lib_table[2])(void) = {lib_value, lib_value};
+
+int lib_get(void) {
+    return lib_tls + lib_local[3] + (int)lib_zero[3] + lib_hidden + lib_ie + lib_table[1]();
+}
+
+void lib_set(int v) {
+    lib_tls = v;
+    lib_local[3] = v;
+    lib_zero[3] = v;
+    lib_hidden = v;
+    lib_ie = v;
+}
+
+struct walk {
+    void *fn[32];
+    int n;
+};
+
+__attribute__((noinline)) int lib_inner(volatile int depth);
+__attribute__((noinline)) int lib_outer(volatile int depth);
+
+static _Unwind_Reason_Code step(struct _Unwind_Context *ctx, void *arg) {
+    struct walk *w = arg;
+    if (w->n < 32)
+        w->fn[w->n++] = _Unwind_FindEnclosingFunction((void *)_Unwind_GetIP(ctx));
+    return _URC_NO_REASON;
+}
+
+__attribute__((noinline)) int lib_inner(volatile int depth) {
+    struct walk w = {{0}, 0};
+    _Unwind_Backtrace(step, &w);
+    for (int i = 0; i + 1 < w.n; i++)
+        if (w.fn[i] == (void *)lib_inner && w.fn[i + 1] == (void *)lib_outer)
+            return depth + w.n;
+    return -1;
+}
+
+__attribute__((noinline)) int lib_outer(volatile int depth) { return lib_inner(depth + 1) + 1; }
+
+/* Frames walked from the caller's frame up to main and libc's start. */
+int lib_walk(void) { return lib_outer(0); }

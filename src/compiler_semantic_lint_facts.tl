@@ -345,7 +345,10 @@
   (declaration-origins (__tl_dyn-array CompilerSemanticFactIdentity))
   (declaration-origin-index fact_index.Map)
   (generated bool)
-  (sealed bool))
+  (sealed bool)
+  ;; The path the recorded declaration was checked at: a package build's
+  ;; package-owned path, otherwise the requested source.
+  (declaration-path String))
 
 (defstruct CompilerSemanticFactRecorder
   (address i64))
@@ -438,7 +441,8 @@
           (__tl_make-array CompilerSemanticFactIdentity 0)
           (fact_index.with-capacity 32)
           false
-          false))]
+          false
+          ""))]
     ;; The address names a handle to the one-element `cell`, so each event
     ;; borrows the data in place instead of copying the whole record.
     [slot : (__tl_dyn-array (__tl_dyn-array CompilerSemanticFactRecorderData))
@@ -800,6 +804,35 @@
       (< inner.end-line outer.end-line)
       (and (= inner.end-line outer.end-line) (<= inner.end-col outer.end-col)))))
 
+;; The source path of a fact expanded from `expansion-path` (or -1): an
+;; expansion of the recorded declaration's own (package-owned) path is the
+;; requested source.
+(define (compiler-semantic-fact-expansion-path
+  [data : (& CompilerSemanticFactRecorderData)]
+  [expansion-path : i64]) : String
+  (if (< expansion-path 0)
+    (string.copy (& data.current-path))
+    (let
+      [expanded : String (ci.intern-str expansion-path)]
+      (if (string.eq (& expanded) (& data.declaration-path))
+        (string.copy (& data.current-path))
+        (string.copy (& expanded))))))
+
+;; Whether the declaration checked at `path` belongs to the requested source.
+;; A package build checks package-owned paths; the declaration's provenance
+;; still names its source file, consulted only when the paths differ.
+(define (compiler-semantic-fact-recorder-requested?
+  [data : (& CompilerSemanticFactRecorderData)]
+  [ctx : tc.TcContext]
+  [path : (& str)]) : bool
+  (or
+    (string.eq (& data.request-path) path)
+    (let
+      [provenance : i64 (tc.tc-context-provider-provenance-id ctx)]
+      (and
+        (>= provenance 0)
+        (string.eq (& data.request-path) (& (ci.intern-str provenance)))))))
+
 (define (compiler-semantic-fact-recorder-declaration!
   [recorder : CompilerSemanticFactRecorder]
   [ctx : tc.TcContext]
@@ -815,13 +848,14 @@
         [data (&mut (array-ref data-slot 0))]
         [recording? : bool
           (and
-            (string.eq (& data.request-path) (& path))
+            (compiler-semantic-fact-recorder-requested? data ctx (& path))
             (match (ast.ast-decl-unwrapped (& decl))
               [(ast.AstDecl.DefMacro _ _ _ _ _) false]
               [_ true]))]
         (set! data.recording recording?)
         (when
           recording?
+          (set! data.declaration-path (string.copy (& path)))
           (set!
             data.initializer
             (match (ast.ast-decl-unwrapped (& decl))
@@ -850,14 +884,15 @@
           (set!
             data.recording
             (and
-              (string.eq (& data.request-path) (& path))
+              (compiler-semantic-fact-recorder-requested? data ctx (& path))
               (match (ast.ast-decl-unwrapped (& decl))
                 [(ast.AstDecl.DefMacro _ _ _ _ _) false]
                 [_ true])))]
         (in-arena
           data.owner
           (unless data.recording (return unit))
-          (set! data.current-path (string.copy (& path)))
+          (set! data.current-path (string.copy (& data.request-path)))
+          (set! data.declaration-path (string.copy (& path)))
           (set!
             data.initializer
             (match (ast.ast-decl-unwrapped (& decl))
@@ -2936,9 +2971,9 @@
                   (tc.tc-type-render
                     (tc.tc-type-strip-region (ast.clone-ast-type (& ty))))])]
             [path : String
-              (if (>= location.expansion-path 0)
-                (string.copy (ci.intern-str location.expansion-path))
-                (string.copy (& data.current-path)))]
+              (compiler-semantic-fact-expansion-path
+                data
+                location.expansion-path)]
             (CompilerSemanticExpressionFact
               expression
               fact-ty
@@ -3098,9 +3133,7 @@
             frame.scope
             (if report-argument?
               (string.copy (& (array-ref data.facts.expressions argument).path))
-              (if (>= frame.expansion-path 0)
-                (string.copy (ci.intern-str frame.expansion-path))
-                (string.copy (& data.current-path))))
+              (compiler-semantic-fact-expansion-path data frame.expansion-path))
             (if report-argument?
               (array-ref data.facts.expressions argument).span
               span)

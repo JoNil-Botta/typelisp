@@ -783,6 +783,7 @@ insn_resolve_reference() {
     : > "$_irr_dest/reasons"
     INSN_REF_RUN=
     INSN_REF_ATTEMPT=
+    INSN_REF_RUN_CONCLUSION=
     INSN_REF_PROVEN_BUILDABLE=no
     if ! insn_api "repos/$GITHUB_REPOSITORY/actions/workflows/$(basename "$SC_REFERENCE_WORKFLOW")/runs?event=push&branch=main&head_sha=$_irr_commit&per_page=50" \
         "$_irr_dest/runs.json"; then
@@ -802,6 +803,7 @@ insn_resolve_reference() {
     fi
     INSN_REF_RUN=$(printf '%s' "$_irr_sel" | cut -f1)
     _irr_runstatus=$(printf '%s' "$_irr_sel" | cut -f3)
+    INSN_REF_RUN_CONCLUSION=$(printf '%s' "$_irr_sel" | cut -f4)
     if ! insn_api "repos/$GITHUB_REPOSITORY/actions/runs/$INSN_REF_RUN/jobs?filter=all&per_page=100" \
         "$_irr_dest/jobs.json"; then
         INSN_REF_STATUS=api-error
@@ -1509,6 +1511,14 @@ insn_cmd_main_check() {
     insn_fetch_head_reference "$_icmc_c" "$_icmc_out" || insn_fail "main-check: $INSN_HEAD_ERR"
     _icmc_head_rec=$INSN_HEAD_REC
 
+    # A parent whose push run was cancelled (`measure` coalesces to the newest
+    # main commit) has no record: compare against the nearest first-parent
+    # ancestor whose run was not, under every skipped merge's declarations.
+    while insn_resolve_reference "$_icmc_p" "$_icmc_head_rec" "$_icmc_out/skipped-$_icmc_p" &&
+        [ "$INSN_REF_STATUS" != ok ] && [ "$INSN_REF_RUN_CONCLUSION" = cancelled ]; do
+        insn_log "main-check: the push run of $_icmc_p was cancelled; comparing with its parent"
+        _icmc_p=$(git rev-parse "$_icmc_p^1") || insn_fail "main-check: no ancestor before a cancelled run"
+    done
     # Resolve parent P's TypeLisp reference (wait if pending; allow pre-cutover legacy baseline).
     _icmc_waited=0
     while :; do
@@ -1566,31 +1576,33 @@ insn_cmd_main_check() {
         insn_fail "main-check: no usable parent insn-exec reference for $_icmc_p ($INSN_REF_STATUS)"
     fi
 
-    # Check declarations added by this merge commit.
+    # Check declarations added by each first-parent merge since the parent
+    # (more than one when coalesced parents were skipped); the range's
+    # allowance per metric is the sum of their declarations.
     _icmc_decl_parsed="$_icmc_out/decl-parsed.tsv"
-    : > "$_icmc_decl_parsed"
+    : > "$_icmc_out/decl-all.tsv"
     _icmc_decl_probs=
-    git diff --name-status -M "$_icmc_p" "$_icmc_c" -- "$INSN_DECL_DIR" > "$_icmc_out/declarations.diff"
-
-    if [ -s "$_icmc_out/declarations.diff" ]; then
+    for _icmc_m in $(git rev-list --first-parent "$_icmc_p..$_icmc_c"); do
+        git diff --name-status -M "$_icmc_m^1" "$_icmc_m" -- "$INSN_DECL_DIR" > "$_icmc_out/declarations.diff"
+        [ -s "$_icmc_out/declarations.diff" ] || continue
         _icmc_pr=
         _icmc_sel=
-        if insn_api "repos/$GITHUB_REPOSITORY/commits/$_icmc_c/pulls" "$_icmc_out/pulls.json"; then
-            _icmc_sel=$(sc_merged_prs "$_icmc_out/pulls.json" "$_icmc_c")
+        if insn_api "repos/$GITHUB_REPOSITORY/commits/$_icmc_m/pulls" "$_icmc_out/pulls.json"; then
+            _icmc_sel=$(sc_merged_prs "$_icmc_out/pulls.json" "$_icmc_m")
         fi
         if [ -z "$_icmc_sel" ] && insn_api "repos/$GITHUB_REPOSITORY/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100" "$_icmc_out/closed-pulls.json"; then
-            _icmc_sel=$(sc_merged_prs "$_icmc_out/closed-pulls.json" "$_icmc_c")
+            _icmc_sel=$(sc_merged_prs "$_icmc_out/closed-pulls.json" "$_icmc_m")
         fi
         if [ -n "$_icmc_sel" ] && [ "$(printf '%s\n' "$_icmc_sel" | wc -l | tr -d ' ')" -eq 1 ]; then
             _icmc_pr=$(printf '%s' "$_icmc_sel" | cut -f1)
         fi
         if [ -z "$_icmc_pr" ]; then
             # Fail closed: require GitHub PR attribution rather than trusting the filename alone.
-            _icmc_decl_probs="cannot attribute $INSN_DECL_DIR change on $_icmc_c to a single merged PR"
+            _icmc_decl_probs="cannot attribute $INSN_DECL_DIR change on $_icmc_m to a single merged PR"
         else
             _icmc_own="$INSN_DECL_DIR/pr-$_icmc_pr.tsv"
             _icmc_b_has_own=no
-            git cat-file -e "$_icmc_p:$_icmc_own" 2>/dev/null && _icmc_b_has_own=yes
+            git cat-file -e "$_icmc_m^1:$_icmc_own" 2>/dev/null && _icmc_b_has_own=yes
             _icmc_decl_probs=$(insn_declaration_diff_check "$_icmc_pr" "$_icmc_out/declarations.diff" "$_icmc_b_has_own") || true
             if [ -z "$_icmc_decl_probs" ] && [ -L "$_icmc_own" ]; then
                 _icmc_decl_probs="declaration file must not be a symlink: $_icmc_own"
@@ -1598,11 +1610,14 @@ insn_cmd_main_check() {
                 if ! _icmc_parsed=$(insn_declaration_parse "$_icmc_own" "$_icmc_valid_cases"); then
                     _icmc_decl_probs="malformed $_icmc_own: $_icmc_parsed"
                 else
-                    printf '%s\n' "$_icmc_parsed" > "$_icmc_decl_parsed"
+                    printf '%s\n' "$_icmc_parsed" >> "$_icmc_out/decl-all.tsv"
                 fi
             fi
         fi
-    fi
+        [ -z "$_icmc_decl_probs" ] || break
+    done
+    awk -F '\t' '{ s[$1] += $2 } END { for (m in s) printf "%s\t%.0f\n", m, s[m] }' \
+        "$_icmc_out/decl-all.tsv" | LC_ALL=C sort > "$_icmc_decl_parsed"
 
     _icmc_new=$(new_cases_between "$_icmc_eff_p" "$_icmc_valid_cases")
     _icmc_res="$_icmc_out/result.tsv"
@@ -2051,6 +2066,7 @@ self_test() {
         _mc_mode=ok
         _mc_head_a=100
         _mc_fb_calls=0
+        _mc_s=none
 
         insn_api() {
             case "$1" in
@@ -2070,6 +2086,16 @@ self_test() {
                     ;;
                 "repos/test/repo/actions/runs/100/jobs"*)
                     printf '{"jobs":[{"run_attempt":1,"name":"%s","status":"completed","conclusion":"success"}]}\n' "$SC_REFERENCE_JOB_NAME" > "$2"
+                    return 0
+                    ;;
+                # A coalesced commit: its run was cancelled before any job.
+                "repos/test/repo/actions/workflows/"*"head_sha=$_mc_s"*)
+                    printf '{"workflow_runs":[{"id":300,"run_number":3,"run_attempt":1,"status":"completed","conclusion":"cancelled","event":"push","head_branch":"main","head_sha":"%s","path":"%s","repository":{"full_name":"test/repo"},"head_repository":{"full_name":"test/repo"}}]}\n' "$_mc_s" "$SC_REFERENCE_WORKFLOW" > "$2"
+                    return 0
+                    ;;
+                "repos/test/repo/actions/runs/300/jobs"*) printf '{"jobs":[]}\n' > "$2"; return 0 ;;
+                "repos/test/repo/commits/$_mc_s/pulls")
+                    printf '[{"number":7,"merge_commit_sha":"%s","merged_at":"t","base":{"ref":"main"},"head":{"sha":"h"}}]\n' "$_mc_s" > "$2"
                     return 0
                     ;;
                 "repos/test/repo/actions/runs/100/artifacts"*)
@@ -2163,6 +2189,23 @@ self_test() {
         : > "$GITHUB_OUTPUT"
         insn_cmd_main_check_prepare >/dev/null 2>&1 || exit 1
         grep -qxF 'needs-tools=no' "$GITHUB_OUTPUT" || { echo "prepare pre-cutover wanted needs-tools=no" >&2; exit 1; }
+
+        # 10j. A coalesced range c -> s (run cancelled, declares +5 Ir on a) -> h:
+        # h is compared with c under s's declaration, measuring nothing.
+        git -c advice.detachedHead=false checkout -q "$_mc_c"
+        mkdir -p "$INSN_DECL_DIR"
+        printf 'benchmark/typelisp/a\t+5\tskipped merge\n' > "$INSN_DECL_DIR/pr-7.tsv"
+        git add "$INSN_DECL_DIR" && git commit -q -m skipped && _mc_s=$(git rev-parse HEAD)
+        git commit -q --allow-empty -m head
+        _mc_p=$_mc_c _mc_ptree=$_mc_ctree _mc_c=$(git rev-parse HEAD) _mc_ctree=$(git rev-parse 'HEAD^{tree}') _mc_mode=ok
+        rm -f "$SELF_TEST_DIR/mc-fb-calls"
+        _mc_head_a=105
+        (insn_cmd_main_check) >/dev/null 2>&1 || { echo "main-check refused a regression the skipped merge declared" >&2; exit 1; }
+        [ ! -f "$SELF_TEST_DIR/mc-fb-calls" ] || { echo "main-check measured a coalesced parent" >&2; exit 1; }
+        _mc_head_a=106
+        if (insn_cmd_main_check) >/dev/null 2>&1; then
+            echo "main-check passed an undeclared regression across a coalesced range" >&2; exit 1
+        fi
     ) || { echo "self-test main-check prepare/fallback failed" >&2; _st_status=1; }
 
     # 11. Unbuildable-base first-parent ancestor fallback (finalize-ci and main-check).

@@ -1,0 +1,2 @@
+name	globs	tracker
+legacy-text-asm	src/compiler_backend_peephole.tl,src/compiler_backend_runtime_prune.tl,src/compiler_linux_asm_reader.tl,src/compiler_linux_asm_debug.tl	#7055

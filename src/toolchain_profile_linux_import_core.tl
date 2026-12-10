@@ -5,10 +5,8 @@
 ;# by core.validate; support is never inherited from another mode.
 (import native_link_manifest_types as n)
 (import native_link_manifest_core as core)
-(import native_link_manifest_codec as codec)
-(import native_link_manifest_builder as builder)
 (import toolchain_profile_linux_import_types as t)
-(import stdlib.byte_buf)
+(import toolchain_profile_admit as admit)
 (import stdlib.clone)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -227,14 +225,6 @@
     [(= index 1) "ifunc"]
     [(= index 2) "constructors"]
     [else "unwind"]))
-
-(define (leaf [text : (& s str)]) : String
-  (let
-    [length : i64 (string.string-length text)]
-    [start : i64 0]
-    (for [i (iterator.range 0 length)]
-      (when (= (cast (string.string-ref text i) : i64) 47) (set! start (+ i 1))))
-    (string.substring text start (- length start))))
 
 (define (file-index [request : (& r t.LinuxImportRequest)] [id : (& s str)]) : i64
   (for [i (iterator.range 0 (array-length (& request.files)))]
@@ -538,7 +528,7 @@
         (when
           (< role first-tool-role)
           (let
-            [name : String (leaf (& file.relative))]
+            [name : String (admit.leaf (& file.relative))]
             (when
               (not (string.eq (& name) (& (role-leaf role musl))))
               (return
@@ -854,44 +844,6 @@
         "executables name an entry; relocatable and DSO modes use NoEntry")))
   (OkCheck))
 
-(define (capability-kinds) : (Array n.CapabilityKind 35)
-  (array
-    (n.ObjectInputs)
-    (n.ArchiveInputs)
-    (n.SharedInputs)
-    (n.ImportLibraryInputs)
-    (n.LibrarySearch)
-    (n.Groups)
-    (n.WholeArchive)
-    (n.StaticDynamicPreference)
-    (n.DefaultLibraries)
-    (n.Directives)
-    (n.Exports)
-    (n.DefinitionFiles)
-    (n.VersionMaps)
-    (n.Resources)
-    (n.Tls)
-    (n.Ifunc)
-    (n.Constructors)
-    (n.Unwind)
-    (n.Dwarf)
-    (n.CodeView)
-    (n.Relocations)
-    (n.DelayLoad)
-    (n.ExternalArguments)
-    (n.RuntimeHelpers)
-    (n.SystemImports)
-    (n.OutputRelocatable)
-    (n.OutputFreestandingStatic)
-    (n.OutputStatic)
-    (n.OutputStaticPie)
-    (n.OutputPie)
-    (n.OutputArchive)
-    (n.OutputElfDso)
-    (n.OutputPeDll)
-    (n.OutputImportLibrary)
-    (n.OutputDynamic)))
-
 ;; Evidence row `k` is supported in a mode only when the row names that mode
 ;; and one of its cited files is a row of that mode; evidence is never copied
 ;; across modes.
@@ -1002,7 +954,7 @@
       [identities : (__tl_dyn-array String) (__tl_make-array String 1)]
       [capabilities : (__tl_dyn-array n.CapabilityRow)
         (__tl_make-array n.CapabilityRow 35)]
-      [kinds : (Array n.CapabilityKind 35) (capability-kinds)]
+      [kinds : (Array n.CapabilityKind 35) (admit.capability-kinds)]
       [evidence : (Array n.CapabilitySupport 4)
         (array
           (mode-evidence request support mode 0)
@@ -1120,70 +1072,20 @@
         capabilities
         (clone.deep support.hardening)))))
 
-;; Admit one mode profile through the common validator against a minimal
-;; manifest carrying only the explicit v1 controls. Validation encodes the
-;; profile once; that frame and the manifest's checked digest are the result.
 (define (admit-profile [profile : n.NativeToolchainProfile] [mode : i64]) : ModeResult
   (let
-    [limits : core.NativeLinkLimits (core.default-limits)]
-    [events : builder.NativeEventBuilder (builder.event-builder 32)]
-    [output : n.NativeOutputKind (mode-output mode)]
-    (builder.append-profile-controls!
-      (&mut events)
-      (& profile)
-      (& output)
-      (& limits))
-    (when
-      (= mode 5)
-      (builder.append!
-        (&mut events)
-        (n.ProfileRowOrigin
-          (string.copy (& profile.id))
-          "soname"
-          (cast 0 : u64))
-        (n.Control
-          (n.SonameControl
-            (str_cat.str-cat "lib" (string.copy (& profile.id)) ".so")))))
-    (match (builder.finish
-      events
-      (& profile)
-      (mode-output mode)
-      "toolchain-profile-import"
-      (__tl_make-array n.LogicalRoot 0)
-      (n.HermeticInputs)
-      (& limits))
-      [(builder.BuildRejected text)
-        (ErrMode
-          (t.LinuxImportError (t.ProfileInvalid) "profile.controls" text))]
-      [(builder.BuiltManifest manifest)
-        (let
-          [input : n.NativeLinkSemanticInput
-            (n.NativeLinkSemanticInput manifest profile)]
-          [frame : byte_buf.ByteBuf (byte_buf.new)]
-          [validation : core.NativeLinkValidation
-            (core.validate-into!
-              (& input)
-              (& limits)
-              (codec.RetainProfileFrame (&mut frame)))]
-          (when
-            (not validation.ok)
-            (return
-              (ErrMode
-                (t.LinuxImportError
-                  (t.ProfileInvalid)
-                  (if (> validation.count 0)
-                    (clone.deep (array-ref validation.diagnostics 0).field)
-                    "profile")
-                  (if (> validation.count 0)
-                    (clone.deep (array-ref validation.diagnostics 0).detail)
-                    "profile validation incomplete")))))
-          (OkMode
-            (t.LinuxModeOutcome
-              (mode-kind mode)
-              (t.ModeProfile
-                (clone.deep input.profile)
-                (byte_buf.to-array frame)
-                (clone.deep input.manifest.profile.content)))))])))
+    [soname : String
+      (if (= mode 5)
+        (str_cat.str-cat "lib" (string.copy (& profile.id)) ".so")
+        "")]
+    (match (admit.admit profile (mode-output mode) soname)
+      [(admit.AdmitRejected field detail)
+        (ErrMode (t.LinuxImportError (t.ProfileInvalid) field detail))]
+      [(admit.Admitted admitted frame identity)
+        (OkMode
+          (t.LinuxModeOutcome
+            (mode-kind mode)
+            (t.ModeProfile admitted frame identity)))])))
 
 (define (import-mode
   [request : (& r t.LinuxImportRequest)]

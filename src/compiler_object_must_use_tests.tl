@@ -237,6 +237,22 @@
         (MustUseDecision "test_cli_core" "ResultTlTestInlineCheck" true)
         (MustUseDecision "test_cli_core" "TlTestChildOutcome" true)
         (MustUseDecision "test_cli_core" "InlineCombinedLoad" true)
+        (MustUseDecision "compiler_check_core" "ResultCompilerCheck" true)
+        (MustUseDecision
+          "compiler_check_core"
+          "ResultCompilerCheckWithPaths"
+          true)
+        (MustUseDecision
+          "compiler_check_core"
+          "ResultCompilerCheckOverlay"
+          true)
+        (MustUseDecision
+          "compiler_check_core"
+          "ResultCompilerCheckOverlayPackage"
+          true)
+        (MustUseDecision "check_cli_core" "ResultSelfhostCheckConfig" true)
+        (MustUseDecision "header_cli_core" "ResultHeaderConfig" true)
+        (MustUseDecision "package_fetch_cli_core" "ResultFetchConfig" true)
         ;; Exclusions: observations and option matches, not failures.
         (MustUseDecision "cache_cli_core" "CacheDirectory" false)
         (MustUseDecision "cli_option_core" "CliOptionMatch" false))]

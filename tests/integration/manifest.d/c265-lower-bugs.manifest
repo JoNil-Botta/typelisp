@@ -1,0 +1,6 @@
+# Lowering correctness regressions for #10831 (non-root type-level :cleanup
+# reachability) and #10696 (named module local function beats flat generated import).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c265_non_root_type_cleanup|all|0,2|tests/integration/c265_lower_bugs/cleanup_main.tl|42|-|-|cleanup_inner.tl cleanup_outer.tl|-
+c265_named_module_flat_import_shadow|all|0,2|tests/integration/c265_lower_bugs/flat_import_shadow_main.tl|42|-|-|flat_import_shadow_gen.tl flat_import_shadow_m.tl|-

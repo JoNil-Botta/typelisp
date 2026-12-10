@@ -41,6 +41,7 @@
 
 ;: The failure carries the fatal TLS alert description and its reason.
 (defenum Verification
+  (:must-use)
   (Verified VerifiedLeaf)
   (Rejected i64 Rejection))
 
@@ -232,7 +233,7 @@
               [(RsaEncryption key)
                 (if (= cv.algorithm 0x0804)
                   (match (rsa_verify.verify-pss-sha256
-                    (& key)
+                    key
                     (buf.as-bytes (& message))
                     (buf.as-bytes (& cv.signature)))
                     [(rsa_verify.RsaVerifyOk) 0]

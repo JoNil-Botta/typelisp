@@ -2350,8 +2350,7 @@
   ;; branches to (`lower-state-leave-terminated-block!`): building the
   ;; function's blocks then drops the unreachable ones.
   (dead-blocks? bool)
-  (terminated? bool)
-  (has-exposure-scopes? bool))
+  (terminated? bool))
 
 ;; The carrier is the cell's address, so it is Copy (the sym_i64_env idiom):
 ;; every holder already shared the one cell through the box, and the explicit
@@ -2434,7 +2433,6 @@
           -1
           -1
           -1
-          false
           false
           false)))))
 
@@ -14921,23 +14919,13 @@
           -1)))
     (match scan
       [(LowerExposureScan _ _ facts _)
-        (let
-          [has-scopes? : bool
-            (and
-              facts.complete
-              (not (lower_i64_i64_map.is-empty? (& facts.scopes))))]
-          [data : (Box LowerStateData) (lower-state-box state)]
-          (__tl-project-set-field
-            (__tl-box-place data)
-            has-exposure-scopes?
-            has-scopes?)
-          (lower-exposure-seed-env! state (& facts) scope.env -1 false)
-          (unsafe
-            (set!
-              (deref
-                (compiler-lower-function-state-ptr
-                  (lower-state-function-state state))).facts.address-exposure
-              facts)))])))
+        (lower-exposure-seed-env! state (& facts) scope.env -1 false)
+        (unsafe
+          (set!
+            (deref
+              (compiler-lower-function-state-ptr
+                (lower-state-function-state state))).facts.address-exposure
+            facts))])))
 
 (define (lower-exposure-seed-env!
   [state : LowerState]
@@ -14984,20 +14972,27 @@
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
   [inner-id : i64]) : unit
-  (unless
-    (unsafe
-      (deref (int->ptr state.address : (Ptr LowerStateData))).has-exposure-scopes?)
-    (return unit))
   (let
-    [facts : LowerAddressExposure
+    [func-view : (Ptr CompilerLowerFunctionStateData)
+      (compiler-lower-function-state-view (lower-state-function-state state))]
+    (unless
       (unsafe
-        (deref
-          (compiler-lower-function-state-view
-            (lower-state-function-state state))).facts.address-exposure)]
-    [scope : i64 (lower_i64_i64_map.get-value-or (& facts.scopes) inner-id -1)]
-    (when
-      (>= scope 0)
-      (lower-exposure-seed-env! state (& facts) env scope true))))
+        (= (deref func-view).facts.address-exposure-mode 1))
+      (return unit))
+    (let
+      [scopes : lower_i64_i64_map.Map
+        (unsafe
+          (deref func-view).facts.address-exposure.scopes)]
+      (when (lower_i64_i64_map.is-empty? (& scopes)) (return unit))
+      (let
+        [scope : i64 (lower_i64_i64_map.get-value-or (& scopes) inner-id -1)]
+        (when
+          (>= scope 0)
+          (let
+            [facts : LowerAddressExposure
+              (unsafe
+                (deref func-view).facts.address-exposure)]
+            (lower-exposure-seed-env! state (& facts) env scope true)))))))
 
 (define (lower-state-pattern-place [state : LowerState] [var-id : i64]) : i64
   (let

@@ -157,7 +157,7 @@ jobs:
           "$RUNNER_TEMP/dwarf-tools/llvm-dwarfdump" --version
 
       - name: Install Linux external link conformance tools
-        if: runner.os == 'Linux' && contains(format(',{0},', steps.plan.outputs.gates), ',stage2-native-integration-corpus,')
+        if: runner.os == 'Linux' && (contains(format(',{0},', steps.plan.outputs.gates), ',stage2-native-integration-corpus,') || contains(format(',{0},', steps.plan.outputs.gates), ',stage2-elf-dynamic-image-oracle,'))
         shell: bash
         run: |
           apt_get() {
@@ -166,7 +166,8 @@ jobs:
               -o Acquire::AllowDowngradeToInsecureRepositories=false "$@"
           }
           # musl, lld, LLVM binutils and Clang for the real-tool external link
-          # plan runs (tests/integration/manifest.d/external-link-plan.manifest).
+          # plan runs (tests/integration/manifest.d/external-link-plan.manifest)
+          # and the dynamic image oracle's ld.lld reference links.
           # Versioned packages only: unversioned llvm-* names on PATH switch
           # other gates (the ELF object oracle's llvm-readobj) to LLVM 18.
           if ! apt_get -y --no-install-recommends install musl-tools lld-18 llvm-18 clang-18; then

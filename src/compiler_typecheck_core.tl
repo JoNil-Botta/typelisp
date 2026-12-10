@@ -3482,6 +3482,7 @@
 (define (tc-job-state-reset-file-state! [state : TcJobState]) : unit
   (tc-job-state-reset-advisories! state)
   (tc-job-state-reset-derived-caches! state)
+  (tc-job-state-set-opaque-program! state 0)
   (tc-module-decl-index-reset! (tc-job-state-macro-state state))
   (tc-inlay-hints-reset-for-state! (tc-job-state-inlay-hints state))
   (tc-unused-unsafe-tracking-clear! (tc-job-state-unused-unsafe state))
@@ -125430,7 +125431,10 @@
       ;; storage declaration.  Keep the runtime policy for every nested shape
       ;; while validating the element recursively.
       (tc-source-type-policy-ok ctx (& (ast.ty-node-get elem)))]
-    [_ (tc-source-type-policy-ok ctx ty)]))
+    ;; A top-level macro type operand may name a foreign opaque aggregate,
+    ;; matching `(type T)`: CTFE gates representation queries and post-macro
+    ;; source policy checks any generated runtime storage (#8735).
+    [_ (tc-source-type-policy-ok-at ctx ty true)]))
 
 (define (macro-type-arg
   [ctx : TcContext]
@@ -141304,6 +141308,7 @@
         (macro-dependency-catalog-slot-cache-reset!
           (tc-job-state-macro-state job-state))
         (macro-provider-caches-reset! (tc-job-state-macro-state job-state))
+        (tc-job-state-set-opaque-program! job-state 0)
         ;; Snapshot this load session's exact intern-owned module trust set before
         ;; macro dispatch. Another job may reset or replace its own provenance
         ;; carrier without changing this walk's routing decisions.
@@ -149709,6 +149714,7 @@
       (if preserve-lazy-imports
         unit
         (tc-lazy-import-stubs-reset-for-job! job-state))
+      (tc-job-state-set-opaque-program! job-state 0)
       (tc-reset-shared-macro-and-job-caches! job-state macro-state))))
 
 (define (compiler-typecheck-reset-file-state-for-job! [job-state : TcJobState]) : unit

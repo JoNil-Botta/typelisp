@@ -186,51 +186,59 @@
     (string.eq reg exclude1)
     (string.eq reg exclude2)))
 
+(define (compiler-backend-vector-temp-unsaved-callee?
+  [backend-state : be_state.CompilerBackendState]
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [home : i64]) : bool
+  (let
+    [index : i64 (compiler_abi.compiler-abi-register-vector-family-index home)]
+    (and
+      (be_state.compiler-backend-current-fn-win64? backend-state)
+      (>= index 6)
+      (< index 16)
+      (not
+        (be_operand.compiler-backend-callee-needs-save?
+          backend-state
+          assignments
+          (compiler_abi.compiler-abi-xmm-register-id index))))))
+
 (define (compiler-backend-vector-temp-zmm-iter
   [backend-state : be_state.CompilerBackendState]
-  [starts : (__tl_dyn-array i64)]
-  [ends : (__tl_dyn-array i64)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [vars : i64]
-  [point : i64]
   [exclude0 : (& str)]
   [exclude1 : (& str)]
   [exclude2 : (& str)]
-  [role : String]
-  [candidates : (__tl_dyn-array i64)]
-  [i : i64]) : be_state.ResultBackendReg
-  (if (>= i (array-length candidates))
-    (Err (str_cat.str-cat "backend: no free AVX-512 vector temp for " role))
+  [allow-unsaved-callee : bool]
+  [candidates : (& (__tl_dyn-array i64))]) : i64
+  (for [i (iterator.range 0 (array-length candidates))]
     (let
       [home : i64 (array-ref candidates i)]
-      [reg : String (be_operand.compiler-backend-vector-home-to-zmm home)]
-      (if (and
-        (not
-          (compiler-backend-vector-temp-zmm-excluded?
-            reg
-            exclude0
-            exclude1
-            exclude2))
-        (not
-          (be_operand.compiler-backend-plan-uses-reg?
-            backend-state
-            assignments
-            home)))
-        (Ok reg)
-        (compiler-backend-vector-temp-zmm-iter
-          backend-state
-          starts
-          ends
-          assignments
-          vars
-          point
-          exclude0
-          exclude1
-          exclude2
-          role
-          candidates
-          (+ i 1))))))
+      (when
+        (and
+          (not
+            (compiler-backend-vector-temp-zmm-excluded?
+              (& (be_operand.compiler-backend-vector-home-to-zmm home))
+              exclude0
+              exclude1
+              exclude2))
+          (not
+            (be_operand.compiler-backend-plan-uses-reg?
+              backend-state
+              assignments
+              home))
+          (or
+            allow-unsaved-callee
+            (not
+              (compiler-backend-vector-temp-unsaved-callee?
+                backend-state
+                assignments
+                home))))
+        (return home))))
+  -1)
 
+;; Win64 keeps xmm6..xmm15 callee-saved, but the prologue saves only the
+;; plan's homes. A temp prefers a register that is volatile or already saved;
+;; an unsaved callee-saved one is bracketed by an emergency save instead.
 (define (compiler-backend-vector-temp-zmm
   [backend-state : be_state.CompilerBackendState]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -238,24 +246,42 @@
   [exclude1 : (& str)]
   [exclude2 : (& str)]
   [role : String]) : be_state.ResultBackendReg
-  (compiler-backend-vector-temp-zmm-iter
-    backend-state
-    (be_state.compiler-backend-function-scratch-i64-array
-      (be_state.compiler-backend-state-function-state backend-state)
-      be_state.compiler-backend-scratch-i64-array-scavenge-starts)
-    (be_state.compiler-backend-function-scratch-i64-array
-      (be_state.compiler-backend-state-function-state backend-state)
-      be_state.compiler-backend-scratch-i64-array-scavenge-ends)
-    assignments
-    0
-    (be_state.compiler-backend-function-state-emission-point
-      (be_state.compiler-backend-state-function-state backend-state))
-    exclude0
-    exclude1
-    exclude2
-    role
-    (compiler-backend-vector-temp-candidates)
-    0))
+  (let
+    [candidates : (__tl_dyn-array i64)
+      (compiler-backend-vector-temp-candidates)]
+    [saved : i64
+      (compiler-backend-vector-temp-zmm-iter
+        backend-state
+        assignments
+        exclude0
+        exclude1
+        exclude2
+        false
+        (& candidates))]
+    [home : i64
+      (if (>= saved 0)
+        saved
+        (compiler-backend-vector-temp-zmm-iter
+          backend-state
+          assignments
+          exclude0
+          exclude1
+          exclude2
+          true
+          (& candidates)))]
+    (cond
+      [(< home 0)
+        (Err (str_cat.str-cat "backend: no free AVX-512 vector temp for " role))]
+      [else
+        (when
+          (compiler-backend-vector-temp-unsaved-callee?
+            backend-state
+            assignments
+            home)
+          (be_operand.compiler-backend-emergency-add-id!
+            (be_state.compiler-backend-state-function-state backend-state)
+            home))
+        (Ok (be_operand.compiler-backend-vector-home-to-zmm home))])))
 
 (define (compiler-backend-function-state-rax-forward-pending-var
   [backend-state : be_state.CompilerBackendState]) : i64

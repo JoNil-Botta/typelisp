@@ -289,6 +289,7 @@
     (lower-box-shared-view field-box)))
 
 (defenum LowerSpmdPackageSymbolRegistration
+  (:must-use)
   (New)
   (Existing)
   (Collision String))
@@ -2830,6 +2831,7 @@
 ;; the untouched state back when the expression is not a direct call or
 ;; constructor that can write the slot.
 (defenum LowerSlotStore
+  (:must-use)
   (No LowerState)
   (Stored LowerState ir.CompilerIrValue)
   (Err (Box cdiag.CompilerDiagnostic)))
@@ -49479,6 +49481,7 @@
 ;; i64 overflow before the first body effect.
 ;; One evaluated rank-2 bound in its own local, or the bound's diagnostic.
 (defenum LowerForeach2Bound
+  (:must-use)
   (Ok LowerState i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -63184,6 +63187,7 @@
           (Ok (lower-emit-splat call-state (& call-value) lanes (& call-ty))))])))
 
 (defenum LowerPreparedSpmdArgs
+  (:must-use)
   (Uniform)
   (Varying LowerState ir.CompilerIrSpmdCallArgSeq)
   (Err (Box cdiag.CompilerDiagnostic)))
@@ -64739,6 +64743,7 @@
         body)]))
 
 (defenum LowerForeachPlan
+  (:must-use)
   (NativeMap LowerVectorMapStoreList ast.AstType i64)
   (NativeMasked i64)
   (Scalar ir.CompilerSpmdReason)
@@ -73046,6 +73051,7 @@
 ;; borrow's lifetime and the enum type, or None for any other scrutinee.
 ;; Invalid preserves the value and tail forms' original diagnostic.
 (defenum LowerBorrowedEnumScrutinee
+  (:must-use)
   (None)
   (Place ast.AstExpr i64 ast.AstType)
   (Invalid String))

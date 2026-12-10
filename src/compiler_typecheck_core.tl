@@ -139697,11 +139697,12 @@
       (& left)
       (& right))))
 
-;; `tc-selected-representative`, noting where its scan ended for `resolved`:
-;; at the match, or where `resolved` becomes the next representative.
+;; `tc-selected-representative` of `resolved` (structural `hash`), noting
+;; where its scan ended: at the match, or where it becomes the next one.
 (define (tc-selected-representative-noting!
   [table : (&mut table TcSelectedTypeTable)]
-  [resolved : ast.AstType]) : i64
+  [resolved : ast.AstType]
+  [hash : i64]) : i64
   (tc-selected-shallow-reserve! (&mut table.memo))
   (let
     [slot : i64 (tc-selected-shallow-slot (& table.memo) (& resolved))]
@@ -139711,7 +139712,8 @@
         0
         (array-ref table.memo.values (- entry 1)))]
     [_matched : unit (when (< start 0) (return (- -1 start)))]
-    [found : i64 (tc-selected-representative-scan table (& resolved) start)]
+    [found : i64
+      (tc-selected-representative-scan table (& resolved) hash start)]
     [end : i64
       (if (>= found 0)
         (- -1 found)
@@ -139724,10 +139726,10 @@
 (define (tc-selected-representative-scan
   [table : (& table TcSelectedTypeTable)]
   [resolved : (& resolved ast.AstType)]
+  [hash : i64]
   [start : i64]) : i64
   (let
     [address : i64 (tc-type-walk-table)]
-    [hash : i64 (tc-selected-hash-type address resolved)]
     [bucket-cap : i64 (array-length table.bucket-heads)]
     [use-bucket? : bool
       (and
@@ -139805,32 +139807,28 @@
     (set! table.bucket-heads heads)
     (set! table.bucket-tails tails)))
 
-;; Files the new representative `rep` in its structural-hash bucket, last.
+;; Files the new representative `rep` (structural `hash`) in its bucket, last.
 (define (tc-selected-representative-file!
   [table : (&mut table TcSelectedTypeTable)]
-  [rep : i64]) : unit
-  (let
-    [hash : i64
-      (tc-selected-hash-type
-        (tc-type-walk-table)
-        (& (array-ref table.representatives rep)))]
-    (set! (array-ref table.representative-hashes rep) hash)
-    (set! (array-ref table.representative-next rep) 0)
-    (if (= hash tc-selected-hash-poison)
-      (set! table.poisoned? true)
-      (unless
-        table.poisoned?
-        (when
-          (>= (+ rep 1) (array-length table.bucket-heads))
-          (tc-selected-representative-buckets-grow! table rep))
-        (let
-          [slot : i64
-            (tc-selected-hash-slot hash (- (array-length table.bucket-heads) 1))]
-          [tail : i64 (array-ref table.bucket-tails slot)]
-          (if (= tail 0)
-            (set! (array-ref table.bucket-heads slot) (+ rep 1))
-            (set! (array-ref table.representative-next (- tail 1)) (+ rep 1)))
-          (set! (array-ref table.bucket-tails slot) (+ rep 1)))))))
+  [rep : i64]
+  [hash : i64]) : unit
+  (set! (array-ref table.representative-hashes rep) hash)
+  (set! (array-ref table.representative-next rep) 0)
+  (if (= hash tc-selected-hash-poison)
+    (set! table.poisoned? true)
+    (unless
+      table.poisoned?
+      (when
+        (>= (+ rep 1) (array-length table.bucket-heads))
+        (tc-selected-representative-buckets-grow! table rep))
+      (let
+        [slot : i64
+          (tc-selected-hash-slot hash (- (array-length table.bucket-heads) 1))]
+        [tail : i64 (array-ref table.bucket-tails slot)]
+        (if (= tail 0)
+          (set! (array-ref table.bucket-heads slot) (+ rep 1))
+          (set! (array-ref table.representative-next (- tail 1)) (+ rep 1)))
+        (set! (array-ref table.bucket-tails slot) (+ rep 1))))))
 
 (define (tc-selected-representative-hash-slot
   [ty : (& ast.AstType)]
@@ -140073,7 +140071,11 @@
             (array-ref table.memo.values (- entry 1)))]
         (if (< start 0)
           (- -1 start)
-          (tc-selected-representative-scan table (& resolved) start)))]
+          (tc-selected-representative-scan
+            table
+            (& resolved)
+            (tc-selected-hash-type (tc-type-walk-table) (& resolved))
+            start)))]
     (if (>= rep 0)
       (array-ref table.representative-indices rep)
       (match (typed.typed-type-add! store lease resolved)
@@ -140133,6 +140135,7 @@
         [_room : unit (tc-selected-shallow-reserve! (&mut table.raw))]
         ;; Set for a record type not seen before.
         [resolved : ast.AstType ast.AstType.Never]
+        [hash : i64 0]
         [primitive? : bool false]
         ;; The record's type is read in place through a view of the store,
         ;; which ends here, before a referent is indexed (that can add
@@ -140173,10 +140176,15 @@
                       ctx
                       (& table.arena-regions)
                       (tc-resolve-type-ref ctx (& ty))))]
+                [_hash : unit
+                  (set!
+                    hash
+                    (tc-selected-hash-type (tc-type-walk-table) (& resolved)))]
                 [rep : i64
                   (tc-selected-representative-noting!
                     table
-                    (tc-global-shared-view resolved))]
+                    (tc-global-shared-view resolved)
+                    hash)]
                 (set! primitive? (tc-selected-primitive-type? (& ty)))
                 (tc-selected-shallow-put!
                   (&mut table.raw)
@@ -140325,7 +140333,7 @@
                 fresh.cleanup?))
             (set! (array-ref table.representative-indices found) index)
             (set! (array-ref table.representatives found) resolved)
-            (tc-selected-representative-file! table found)
+            (tc-selected-representative-file! table found hash)
             (set! table.representative-count (+ found 1))))
         (when
           (>= count (array-length cells))

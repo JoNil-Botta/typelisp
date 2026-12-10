@@ -55404,12 +55404,22 @@
             [(Nil) (ast.ast-decl-path-list-new)])]
         (match (tc-global-shared-view decl)
           [(Module next-module)
-            (tc-source-decl-list-policy-diagnostic-in-module
-              ctx
-              rest
-              rest-paths
-              fallback-path
-              next-module)]
+            (let
+              [skip : i64
+                (macro-hydrated-inert-run-length
+                  (tc-context-expr-bases ctx)
+                  (& rest)
+                  (& rest-paths)
+                  0
+                  (ast.ast-decl-list-len (& rest))
+                  next-module
+                  (tc-tli-hydrated-module-provenance-id ctx next-module))]
+              (tc-source-decl-list-policy-diagnostic-in-module
+                ctx
+                (tc-decl-list-drop rest skip)
+                (tc-decl-path-list-drop rest-paths skip)
+                fallback-path
+                next-module))]
           [(ModuleBody target-module body-box)
             (let
               [prev-provider : i64 (tc-context-provider-id ctx)]
@@ -106173,6 +106183,14 @@
     false
     (tli_hydrate.tli-hydrated-facts-module-hydrated? (& facts) module-id)))
 
+(define (tc-tli-hydrated-module-provenance-id
+  [ctx : TcContext]
+  [module-id : i64]) : i64
+  (tc-with-tli-facts
+    [facts ctx]
+    -1
+    (tli_hydrate.tli-hydrated-facts-module-provenance-id (& facts) module-id)))
+
 (define (tc-tli-cleanup-link-symbol [ctx : TcContext] [ty : (& ast.AstType)]) : i64
   (match (ast.ast-aggregate-type-key (tc-context-type-bases ctx) ty)
     [(Some key)
@@ -137711,6 +137729,34 @@
       (macro-hydrated-decl-inert-kind? expr-bases (& (deref inner-box)))]
     [_ false]))
 
+;; The rows of `decls` from `start` (before `limit`) that a prebuilt `.tli`
+;; projected for `module-id` with `provenance-id` (-1: not hydrated) and the
+;; expander passes through unchanged. The interface was written from source
+;; this compiler build already checked and expanded under the same cfg, so the
+;; source-policy pass and the expansion walk both pass this run over without
+;; visiting each row. The provenance keeps out source rows that claim the
+;; module id, such as a root declaring `(module stdlib.string)`.
+(define (macro-hydrated-inert-run-length
+  [expr-bases : i64]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)]
+  [start : i64]
+  [limit : i64]
+  [module-id : i64]
+  [provenance-id : i64]) : i64
+  (let
+    [index : i64 start]
+    (while (and
+      (>= provenance-id 0)
+      (< index limit)
+      (= (ast.ast-decl-path-list-owner-id paths index -1) module-id)
+      (= (ast.ast-decl-path-list-provenance-id paths index -1) provenance-id)
+      (macro-hydrated-decl-inert-kind?
+        expr-bases
+        (ast.ast-decl-list-ref-borrowed decls index)))
+      (+= index 1))
+    (- index start)))
+
 ;; The pre-expansion CTFE prescan records two whole-program facts in the macro
 ;; state:
 ;; - `ctfe-needs-metadata`: the program contains a `(type T)` literal
@@ -139495,6 +139541,36 @@
       (tc-global-shared-view next-paths))
     (MacroSegmentedProgramFlatView next-out next-paths)))
 
+;; The length of the run after the current `.tli`-hydrated module marker that
+;; `macro-hydrated-inert-run-length` accepts. The run stays inside the marker's
+;; segment of the walk's input program, where no splice, output scope or
+;; generated key can start, so the walk shares it without visiting each row.
+(define (macro-segmented-program-hydrated-run-length
+  [walk-state : TcJobState]
+  [expr-bases : i64]
+  [module-id : i64]
+  [provenance-id : i64]) : i64
+  (when (< provenance-id 0) (return 0))
+  (let
+    [data : MacroSegmentedProgramViewData
+      (macro-segmented-program-normalize-head! walk-state)]
+    [node : MacroProgramSegmentNodeData
+      (macro-program-segment-node-data data.head)]
+    [len : i64 (ast.ast-decl-list-len (& node.decls))]
+    [end : i64 (+ data.cursor data.queue-len)]
+    (if (!= node.expansion-generation 0)
+      0
+      (macro-hydrated-inert-run-length
+        expr-bases
+        (& node.decls)
+        (& node.paths)
+        (+ data.cursor 1)
+        (if (< len end)
+          len
+          end)
+        module-id
+        provenance-id))))
+
 (define (macro-live-prescan-refresh-after-splice!
   [macro-state : TcMacroState]
   [next-decls : ast.AstDeclList]) : unit
@@ -139795,6 +139871,18 @@
               (match (& decl)
                 [(Module next-module)
                   (let
+                    [hydrated-provenance-id : i64
+                      (if cur-can-share
+                        (tc-tli-hydrated-module-provenance-id
+                          cur-ctx
+                          next-module)
+                        -1)]
+                    [run : i64
+                      (macro-segmented-program-hydrated-run-length
+                        walk-state
+                        (tc-context-expr-bases cur-ctx)
+                        next-module
+                        hydrated-provenance-id)]
                     [shared : MacroSegmentedProgramFlatView
                       (macro-expand-decls-share-current
                         walk-state
@@ -139805,6 +139893,20 @@
                         decl-provenance-id)]
                     (set! out-rev shared.decls)
                     (set! out-paths-rev shared.paths)
+                    ;; A hydrated module's inert run shares row by row here,
+                    ;; past the per-declaration walk.
+                    (for [_ (iterator.range 0 run)]
+                      (let
+                        [row : MacroSegmentedProgramFlatView
+                          (macro-expand-decls-share-current
+                            walk-state
+                            out-rev
+                            out-paths-rev
+                            (macro-segmented-program-current-path walk-state)
+                            next-module
+                            hydrated-provenance-id)]
+                        (set! out-rev row.decls)
+                        (set! out-paths-rev row.paths)))
                     (set! cur-module (tc-env-key-name-text next-module))
                     (set! cur-module-id next-module))]
                 [_

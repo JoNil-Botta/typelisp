@@ -1217,6 +1217,7 @@
   (emitted (__tl_dyn-array bool))
   (hydrated-module-count i64)
   (any-fn-program-shadow bool)
+  ;; Module id -> the provenance id of the rows its interface projected.
   (hydrated-modules tli_i64_map.Map)
   (fn-summary-slots tli_i64_map.Map)
   (fn-summary-by-link-slots tli_i64_map.Map)
@@ -1283,6 +1284,11 @@
   [facts : (& TliHydratedFacts)]
   [module-id : i64]) : bool
   (tli_i64_map.contains? (& facts.hydrated-modules) module-id))
+
+(define (tli-hydrated-facts-module-provenance-id
+  [facts : (& TliHydratedFacts)]
+  [module-id : i64]) : i64
+  (tli_i64_map.get-value-or (& facts.hydrated-modules) module-id -1))
 
 (define (tli-hydrated-facts-fn-summary-slot
   [facts : (& TliHydratedFacts)]
@@ -2966,7 +2972,7 @@
     (in-arena
       (unsafe
         (arena.from-raw-handle facts.owner-arena))
-      (tli_i64_map.insert-ref! (&mut facts.hydrated-modules) mod-id slot-index)
+      (tli_i64_map.insert-ref! (&mut facts.hydrated-modules) mod-id prov-id)
       (tli-hydrate-record-call-sets! facts record))
     (tli-hydrate-push-decl!
       decls

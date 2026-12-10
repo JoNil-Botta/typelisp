@@ -1,0 +1,2 @@
+{"path":"src/main.tl","owner":"decl-v1/6:define12:cli-dispatch","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"0/3/1:[1/1:(12/3:not1/1:(12/1:=12/5:count11/1:32/1:)2/1:)1/1:(12/19:cli-print-help-text1/1:(12/19:schema.command-help13/6:\"help\"2/1:)11/1:12/1:)4/1:]","provenance":"editable-source","occurrence":0}
+{"path":"src/main.tl","owner":"decl-v1/6:define15:cli-run-command","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"1T/1/1:(12/3:not1/1:(12/1:=12/6:status11/1:02/1:)2/1:)","provenance":"editable-source","occurrence":0}

@@ -1,0 +1,1 @@
+{"path":"tests/integration/mut_to_immut_reborrow_call.tl","owner":"decl-v1/6:define17:reborrow-explicit","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"0/1/1:(12/1:&12/5:world2/1:)","provenance":"editable-source","occurrence":0}

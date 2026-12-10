@@ -1,0 +1,1 @@
+{"path":"tests/integration/thread_local_word.tl","owner":"decl-v1/6:define4:main","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"0C/1/1:(12/3:not1/1:(12/1:=1/1:(12/9:read-word2/1:)11/1:02/1:)2/1:)","provenance":"editable-source","occurrence":0}

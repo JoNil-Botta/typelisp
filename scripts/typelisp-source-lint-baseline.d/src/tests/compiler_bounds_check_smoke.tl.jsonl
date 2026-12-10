@@ -1,0 +1,1 @@
+{"path":"src/tests/compiler_bounds_check_smoke.tl","owner":"decl-v1/6:define4:main","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"1C/1/1:(12/3:not1/1:(12/1:=12/12:symbol-count11/1:12/1:)2/1:)","provenance":"editable-source","occurrence":0}

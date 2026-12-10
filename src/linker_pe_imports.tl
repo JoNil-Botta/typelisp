@@ -102,7 +102,11 @@
         [_
           (set! s.needs-host true)
           (return
-            (Err (cat.str-cat "unresolved external: " (string.copy name))))])]
+            (Err
+              (graph.fail!
+                g
+                (graph.UndefinedSymbol)
+                (cat.str-cat "unresolved external: " (string.copy name)))))])]
     (add!
       g
       s

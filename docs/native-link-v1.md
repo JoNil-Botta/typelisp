@@ -43,9 +43,15 @@ u32, is no smaller, and matches file alignment below the v1 x64 4 KiB page.
 Export ordinals are PE-only; ELF visibility requests reject on PE.
 
 `NativeToolchainProfile` declares runtime/floor, target/ABI, output set, logical
-roots and files, ordered startup/end/default/runtime file schedule, runtime
-contracts, entry/startup/image/interpreter/debug policies, system-import map,
-34 closed capability rows and nine hardening rows. Every capability must occur
+roots and files, ordered startup/end/default/runtime file schedule, tool rows
+(role, logical root, relative path of the real file, size and SHA-256), ordered
+default search roots (a declared root and an optional relative directory),
+runtime contracts, entry/startup/image/interpreter/debug policies,
+system-import map, 35 closed capability rows and nine hardening rows. The
+output set includes the non-PIE dynamic executable (`DynamicExecutable`,
+capability `OutputDynamic`), which needs an interpreter like a PIE executable.
+Tool rows are keyed by id; search roots keep their search order, and a C-runtime
+plan renders them as `-L` after the manifest's own. Every capability must occur
 exactly once. Unknown versions, schema/helper identities, duplicate set keys,
 missing runtime contracts and incompatible target/output/debug/CRT policies
 reject. Each runtime family must select its dedicated v1 runtime contract;
@@ -147,10 +153,12 @@ retain order and duplicates. A profile identity is SHA-256 over its kind-2
 canonical frame; the profile contains no circular self-digest. A semantic
 fingerprint hashes the complete validated kind-3 frame.
 
-Schema version 1 accepts extension version 0 only. #8195's IFUNC contract,
+The profile schema is version 2 (tool rows, search roots and the non-PIE
+dynamic output); the manifest schema stays version 1. Both accept extension
+version 0 only. #8195's IFUNC contract,
 final ELF loader policy, SFrame dialect and Windows fiber/CET runtime records
 require an explicit version/extension design; no extra bytes or capability
-proof are silently attached to v1.
+proof are silently attached to the current versions.
 
 ## Bounds and diagnostics
 

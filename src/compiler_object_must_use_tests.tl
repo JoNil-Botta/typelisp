@@ -153,7 +153,6 @@
           "compiler_eh_frame"
           "ResultCompilerEhFrameHeaderBytes"
           true)
-        (MustUseDecision "compiler_eh_frame" "ResultCompilerEhFrameHeader" true)
         (MustUseDecision "compiler_eh_frame" "ResultCompilerEhFrameRows" true)
         (MustUseDecision
           "compiler_eh_frame"
@@ -169,10 +168,6 @@
           "ResultCompilerSframeV3Bytes"
           true)
         (MustUseDecision "compiler_sframe_v3" "ResultCompilerSframeV3Rule" true)
-        (MustUseDecision
-          "compiler_sframe_v3"
-          "ResultCompilerSframeV3RowIndex"
-          true)
         (MustUseDecision
           "compiler_sframe_v3"
           "ResultCompilerSframeV3RowPlan"

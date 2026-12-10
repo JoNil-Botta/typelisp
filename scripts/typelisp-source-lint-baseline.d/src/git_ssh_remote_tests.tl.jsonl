@@ -1,0 +1,4 @@
+{"path":"src/git_ssh_remote_tests.tl","owner":"decl-v1/6:define23:git-ssh-test-error-code","rule":"covered-match-arm","kind":"tokens-v1","anchor":"0/3/1:[12/1:_11/1:04/1:]","provenance":"editable-source","occurrence":0}
+{"path":"src/git_ssh_remote_tests.tl","owner":"decl-v1/6:define24:git-ssh-test-syntax-code","rule":"covered-match-arm","kind":"tokens-v1","anchor":"0/3/1:[12/1:_11/1:04/1:]","provenance":"editable-source","occurrence":0}
+{"path":"src/git_ssh_remote_tests.tl","owner":"decl-v1/6:define27:git-ssh-test-host-kind-code","rule":"covered-match-arm","kind":"tokens-v1","anchor":"0/3/1:[12/1:_11/1:04/1:]","provenance":"editable-source","occurrence":0}
+{"path":"src/git_ssh_remote_tests.tl","owner":"decl-v1/6:define27:git-ssh-test-path-kind-code","rule":"covered-match-arm","kind":"tokens-v1","anchor":"0/3/1:[12/1:_11/1:04/1:]","provenance":"editable-source","occurrence":0}

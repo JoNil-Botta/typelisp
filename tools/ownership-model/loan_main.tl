@@ -114,7 +114,7 @@
             (with-arena
               scratch
               (single-case? initial exclusive borrowed accessed action retained))))
-        (set! code (+ code 1)))
+        (+= code 1))
       (and ok (= code 576)))))
 
 (define (reborrow-controls?) : bool
@@ -247,7 +247,7 @@
                   "ownership-loan-model three-loan mismatch: mode={}"
                   mode)
                 (return false)))
-            (set! mode (+ mode 1)))))
+            (+= mode 1))))
       true)))
 
 (define (main) : i64

@@ -34,5 +34,7 @@ build	--worker-stdlib-env	internal: passes the captured stdlib fallback to the p
 build	--worker-invocation	internal: passes the parent invocation path bindings to the package worker
 build	--worker-tools	internal: passes resolved native tools to the package worker
 build	--worker-tool-env	internal: passes a captured native tool environment entry to the package worker
+build	--worker-lint	internal: passes the artifact package's resolved lint package, manifest, remap and baseline binding to the package worker
+build	--worker-lint-rule	internal: passes one resolved non-default rule level of the artifact package's lint policy to the package worker
 build	--version	handled by the root CLI, not a build option
 run	--direct	internal: bypasses the manifest path when the driver re-enters itself

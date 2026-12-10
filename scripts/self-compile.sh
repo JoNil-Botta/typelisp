@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 set -eu
 
-# self-compile.sh - the main-relative self_compile gate (#9307, D-C15-9307).
+# self-compile.sh - the main-relative self_compile gate (#9307).
 #
 # self_compile/compile_cli_opt1 is the Cachegrind Ir of the fixpoint compiler
 # compiling src/main.tl at opt1. Its absolute value depends on the host, so no
@@ -107,7 +107,7 @@ sc_validate_seconds TYPELISP_SELF_COMPILE_RETRY_DELAY "$SC_RETRY_DELAY"
 SC_WAIT_SECONDS=$(sc_decimal "$SC_WAIT_SECONDS")
 SC_POLL_SECONDS=$(sc_decimal "$SC_POLL_SECONDS")
 SC_RETRY_DELAY=$(sc_decimal "$SC_RETRY_DELAY")
-[ "$SC_WAIT_SECONDS" -le 1800 ] || sc_fail "TYPELISP_SELF_COMPILE_WAIT_SECONDS may not exceed 1800 (D-C15)"
+[ "$SC_WAIT_SECONDS" -le 1800 ] || sc_fail "TYPELISP_SELF_COMPILE_WAIT_SECONDS may not exceed 1800"
 case "$SC_TOLERANCE_PPM" in
     "" | *[!0-9]*) sc_fail "TYPELISP_IR_SELF_COMPILE_TOLERANCE_PPM must be a non-negative integer: $SC_TOLERANCE_PPM" ;;
 esac
@@ -802,8 +802,8 @@ sc_cmd_check() {
             ;;
     esac
     case "$_scc_routing" in
-        non-routine) sc_annotate warning "own or declared cost above +5000 ppm: non-routine, needs a council disposition" ;;
-        explain-improvement) sc_annotate warning "improvement beyond -5000 ppm: both reviewers must explain its source" ;;
+        non-routine) sc_annotate warning "own or declared cost above +5000 ppm: non-routine, reviewers assess its source" ;;
+        explain-improvement) sc_annotate warning "improvement beyond -5000 ppm: the PR must explain its source" ;;
     esac
     return "$_scc_rc"
 }

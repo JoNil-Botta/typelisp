@@ -252,7 +252,7 @@
                       (model.Event.Leave model.Owner.Inner)
                       (model.Event.Reinitialize model.Owner.Outer)))
                   (set! (array-ref points (+ offset 1)) (Point 2 1))))
-              (set! index (+ index 1)))))
+              (+= index 1))))
         (when
           (> operations 0)
           (begin
@@ -335,9 +335,9 @@
                             (= got.cleanup.index 0))
                           (return false)))
                       (set! (array-ref covered index) true)
-                      (set! next (+ next 1))))
-                  (set! index (+ index 1)))))
-            (set! event (+ event 1)))))
+                      (+= next 1)))
+                  (+= index 1))))
+            (+= event 1))))
       (= next expected.count))))
 
 (define (failure-point?
@@ -382,7 +382,7 @@
       (while (< index (array-length covered))
         (begin
           (set! (array-ref covered index) false)
-          (set! index (+ index 1))))
+          (+= index 1)))
       (while (<
         choice
         (if (< family 3)
@@ -443,12 +443,12 @@
                         (return false))]
                     [_ (return false)]))]
               [_ (return false)])
-            (set! choice (+ choice 1)))))
+            (+= choice 1))))
       (set! index 0)
       (while (< index (array-length covered))
         (begin
           (unless (array-ref covered index) (return false))
-          (set! index (+ index 1))))
+          (+= index 1)))
       (if all-valid?
         (begin
           (set! index 0)
@@ -457,7 +457,7 @@
               (unless
                 (= (array-ref actual.failure-kinds index) 0)
                 (return false))
-              (set! index (+ index 1))))
+              (+= index 1)))
           (match actual.result
             [(core.OwnershipResult.Ok) true]
             [_ false]))
@@ -476,7 +476,7 @@
                 "ownership-cleanup-cfg-crosscheck mismatch: graph={}"
                 family)
               (return 1)))
-          (set! family (+ family 1))))
+          (+= family 1)))
       (io.println
         "ownership-cleanup-cfg-crosscheck-v1: graphs=5 paths=16 passed")
       0)))
@@ -594,8 +594,8 @@
                               (& (array-ref path.events event))
                               operation))
                           (return false))
-                        (set! event (+ event 1))))
-                    (set! index (+ index 1)))))
+                        (+= event 1)))
+                    (+= index 1))))
               (match (& node.terminator)
                 [(core.OwnershipTerminator.Goto target)
                   (set! block target.index)]
@@ -618,7 +618,7 @@
                         (= choice 0))
                         yes.index
                         no.index))
-                    (set! branches (+ branches 1)))]
+                    (+= branches 1))]
                 [(core.OwnershipTerminator.Return operands)
                   (return
                     (and
@@ -637,7 +637,7 @@
                         [(model.Event.Exit) true]
                         [_ false])))]
                 [_ (return false)])))
-          (set! steps (+ steps 1))))
+          (+= steps 1)))
       false)))
 
 (define (observation-schema?
@@ -659,7 +659,7 @@
               point
               (array-length (array-ref body.blocks block).instructions)
               1))
-          (set! block (+ block 1))))
+          (+= block 1)))
       (unless
         (and
           (= (array-ref actual.offsets block) point)
@@ -675,5 +675,5 @@
             (when
               (or (< kinds 0) (> kinds 7) (!= (bit-and kinds 2) 0))
               (return false))
-            (set! point (+ point 1)))))
+            (+= point 1))))
       true)))

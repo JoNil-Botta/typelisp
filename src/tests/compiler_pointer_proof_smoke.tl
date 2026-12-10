@@ -278,6 +278,28 @@
         [(Holder.H g) (set! r g)])
       r)))")
 
+(define (proof-smoke-unsupported-recorded? [input : proof.PointerProofInput]) : bool
+  (let
+    [found : bool false]
+    (for [index (iterator.range 0 (proof.pointer-proof-input-use-count input))]
+      (let
+        [use : proof.PointerProofUse
+          (proof-smoke-use input (proof.PointerProofRef input.control index))]
+        (match use.operation
+          [(Unsupported)
+            (when
+              (and
+                (string.eq (& use.path) "unsupported-proof.tl")
+                (match use.span
+                  [(Some _) true]
+                  [(No) false]))
+              (set! found true))]
+          [_ unit])))
+    found))
+
+;; An unmodelled form does not abort the whole input: it is recorded, with its
+;; source, as an `Unsupported` occurrence of its function, which every
+;; consumer must reject for that function.
 (define (proof-smoke-unsupported
   [mode : lower.CompilerLowerMode]
   [source : String]) : unit
@@ -295,23 +317,14 @@
       [(Err error)
         (let
           [message : diagnostic.CompilerDiagnostic (deref error)]
-          (unless
-            (and
-              (string.eq
-                (diagnostic.compiler-diagnostic-path (& message))
-                "unsupported-proof.tl")
-              (string.eq
-                (diagnostic.compiler-diagnostic-message (& message))
-                "pointer proof: unsupported semantic pointer operation"))
-            (begin
-              (io.println
-                "{}"
-                (diagnostic.compiler-diagnostic-render (& message)))
-              (io.panic
-                "pointer-proof smoke: unsupported producer lacks source rejection"))))]
+          (io.println "{}" (diagnostic.compiler-diagnostic-render (& message)))
+          (io.panic
+            "pointer-proof smoke: unmodelled form aborted the whole input"))]
       [_
-        (io.panic
-          "pointer-proof smoke: unclassified pointer producer was admitted")])
+        (unless
+          (proof-smoke-unsupported-recorded? input)
+          (io.panic
+            "pointer-proof smoke: unmodelled form lacks a sourced Unsupported occurrence"))])
     (proof-smoke-release-lower! (& lowered))
     (proof.pointer-proof-input-release! input)))
 

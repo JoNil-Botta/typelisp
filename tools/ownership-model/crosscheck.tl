@@ -162,8 +162,8 @@
                     (and
                       (array-ref expected-readable place)
                       (model.model-ready? next (model.model-place place))))
-                  (set! place (+ place 1)))))))
-        (set! concrete (+ concrete 1)))
+                  (+= place 1))))))
+        (+= concrete 1))
       (match (core.ownership-transfer! body (&mut state) (& instruction) 0 0)
         [(core.OwnershipResult.Ok)
           (begin
@@ -176,7 +176,7 @@
                   (=
                     (core.ownership-state-readable? (array-ref state place))
                     (array-ref expected-readable place)))
-                (set! place (+ place 1)))))]
+                (+= place 1))))]
         [(core.OwnershipResult.Err failure)
           (set!
             ok
@@ -232,8 +232,8 @@
               (set!
                 ok
                 (crosscheck-transfer-case? (& body) abstract-index code -1))
-              (set! checked (+ checked 1))
-              (set! code (+ code 1)))
+              (+= checked 1)
+              (+= code 1))
             ;; Source-to-destination Move is separately tested on every ordered
             ;; disjoint scalar leaf pair. Model Move clears the source and
             ;; model Initialize sets the destination, independent of core code.
@@ -250,10 +250,10 @@
                         abstract-index
                         (+ 6 (array-ref leaves source))
                         (array-ref leaves dest)))
-                    (set! checked (+ checked 1)))
-                  (set! dest (+ dest 1))))
-              (set! source (+ source 1)))))
-        (set! abstract-index (+ abstract-index 1)))
+                    (+= checked 1))
+                  (+= dest 1)))
+              (+= source 1))))
+        (+= abstract-index 1))
       (and ok (= checked 2916)))))
 
 (define (crosscheck-transfers?) : bool
@@ -371,7 +371,7 @@
                       (not
                         (model.model-ready? step.value model.ModelPlace.Tail)))
                     (set! witness true)))))))
-        (set! state (+ state 1)))
+        (+= state 1))
       witness)))
 
 (define (crosscheck-graph-in-arena?
@@ -430,7 +430,7 @@
               (model.model-ready?
                 (model.model-concrete state)
                 model.ModelPlace.Root))))
-        (set! state (+ state 1)))
+        (+= state 1))
       (match (core.ownership-check (& body) (core.ownership-default-limits))
         [(core.OwnershipResult.Ok) (set! matches expected)]
         [(core.OwnershipResult.Err failure)
@@ -483,9 +483,9 @@
               (and
                 (crosscheck-graph? 15 left right false)
                 (crosscheck-graph? 15 left right true)))
-            (set! checked (+ checked 2))
-            (set! right (+ right 1))))
-        (set! left (+ left 1)))
+            (+= checked 2)
+            (+= right 1)))
+        (+= left 1))
       (and ok (= checked 28800)))))
 
 (define (main) : i64

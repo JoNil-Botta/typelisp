@@ -136,7 +136,6 @@
   (svec.push-ref! (&mut g.good) "\n")
   (svec.push-ref! (&mut g.bad) "\n"))
 
-;; Append to the invalid twin only.
 ;; What every family's program declares after its imports: the arena-poison
 ;; hook and the `report` line the driver reads back.
 (define (emit-report-prelude! [g : (&mut g GenState)]) : unit
@@ -203,6 +202,7 @@
         (set! start (+ end 1))))
     lines))
 
+;; Append to the invalid twin only.
 (define (emit-bad! [g : (&mut g GenState)] [text : String]) : unit
   (svec.push-ref! (&mut g.bad) text)
   (svec.push-ref! (&mut g.bad) "\n"))

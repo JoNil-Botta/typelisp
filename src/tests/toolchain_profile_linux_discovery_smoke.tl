@@ -1,6 +1,7 @@
-;; Real-driver discovery: import the host's /usr/bin/gcc and /usr/bin/clang
-;; through the bounded probe runner, twice each, and check the discovered
-;; request is complete, glibc-consistent and byte-identical across runs.
+;; Real-driver discovery: import the host's /usr/bin/gcc and /usr/bin/clang,
+;; each only when installed, through the bounded probe runner, twice each,
+;; and check the discovered request is complete, glibc-consistent and
+;; byte-identical across runs.
 (import toolchain_profile_probe as probe)
 (import toolchain_profile_linux_discovery as discovery)
 (import toolchain_profile_linux_discovery_types as d)
@@ -162,7 +163,7 @@
   (str_cat.str-cat
     " "
     root
-    "/libexec/collect2 --build-id \"--hash-style=gnu\" -m elf_x86_64 -dynamic-linker"
+    "/bin1/collect2 --build-id \"--hash-style=gnu\" -m elf_x86_64 -dynamic-linker"
     " /lib64/ld-linux-x86-64.so.2 "
     mode
     " -o "
@@ -419,6 +420,9 @@
     (fs.remove-dir-status (& locked)))
   (remove-fake-root))
 
+(define (installed? [path : (& str)]) : bool
+  (= (fs.file-kind-status path) fs.fs-file-kind-regular-code))
+
 (define (main) : i64
   (when
     (env.var-exists? "TYPELISP_PROBE_FIXTURE")
@@ -438,8 +442,13 @@
     (fs.mkdir-status (& scratch))
     (check-fake-gcc)
     (check-scratch-safety)
-    (check-driver "/usr/bin/gcc" (d.DialectGcc) "gcc")
-    (check-driver "/usr/bin/clang" (d.DialectClang) "clang")
+    ;; Real drivers are opt-in: each runs only when the host installs it.
+    (when
+      (installed? "/usr/bin/gcc")
+      (check-driver "/usr/bin/gcc" (d.DialectGcc) "gcc"))
+    (when
+      (installed? "/usr/bin/clang")
+      (check-driver "/usr/bin/clang" (d.DialectClang) "clang"))
     (test.assert-true
       (= (dir-entries (& scratch)) 0)
       "discovery leaves scratch empty")

@@ -5623,7 +5623,9 @@
         [lifetimes : ast.AstLifetimeList
           (ast.ast-lifetime-cons 71 (& (ast.ast-lifetime-list-new)))]
         [nominal : ast.AstType
-          (StructArgs (opt-test-symbol "retained") (box lifetimes))]
+          (StructArgs
+            (opt-test-symbol "retained")
+            (ast.ast-lifetime-list-intern-with-pools (& job) (& lifetimes)))]
         [array : ast.AstType (ast.ast-ty-array-with-pools job (& nominal) 4)]
         [boxed : ast.AstType (ast.ast-ty-box-with-pools job (& array))]
         [reference : ast.AstType (ast.ast-ty-ref-with-pools job 71 (& boxed))]
@@ -16031,11 +16033,182 @@
       [(opt.opt-callgraph-has-edge? (& graph) a main) false]
       [else true])))
 
+;; IR-text names are symbols in the test intern table.
+(define (opt-cold-infer-test-cold?
+  [functions : (& functions ir.CompilerIrFunctionSeq)]
+  [name : String]) : bool
+  (let
+    [symbol : i64 (opt-test-symbol name)]
+    (for [slot (iterator.range 0 functions.len)]
+      (match (ir.compiler-ir-function-seq-borrow functions slot)
+        [(Function found _ _ _ _ _ cold?)
+          (when (ir.compiler-ir-symbol-eq? found symbol) (return cold?))]))
+    false))
+
+;; `c` is hand-cold. Its straight-line callee `b` and b's callees `lonely` and
+;; `spin` become cold. `self` is its own hot caller, `leaf` keeps hot caller
+;; `a`, `address_taken` is pinned by the `fn@` operand in `main`, and `looped`
+;; and `inner` are called inside loops of cold callers.
+(define (compiler-optimize-cold-infer-ok?) : bool
+  (match (irt.program
+    "function @main() -> i64 vars 3 {
+     entry:
+       %0 = call a() : i64
+       %1 = call c(0) : i64
+       %2 = mov fn@address_taken : i64
+       return %0
+     }
+     function @a() -> i64 vars 1 {
+     entry:
+       %0 = call leaf() : i64
+       return %0
+     }
+     function @c(n=%0:i64) -> i64 vars 4 cold {
+     entry:
+       %1 = call b() : i64
+       %2 = call leaf() : i64
+       %3 = call address_taken() : i64
+       jump head
+     head:
+       %3 = call looped() : i64
+       branch %0, head, exit
+     exit:
+       return %1
+     }
+     function @b() -> i64 vars 3 {
+     entry:
+       %0 = call self() : i64
+       %1 = call lonely() : i64
+       %2 = call spin(1) : i64
+       return %1
+     }
+     function @self() -> i64 vars 1 {
+     entry:
+       %0 = call self() : i64
+       return %0
+     }
+     function @spin(n=%0:i64) -> i64 vars 2 {
+     entry:
+       jump head
+     head:
+       %1 = call inner() : i64
+       branch %0, head, exit
+     exit:
+       return 0
+     }
+     function @lonely() -> i64 vars 0 {
+     entry:
+       return 0
+     }
+     function @leaf() -> i64 vars 0 {
+     entry:
+       return 0
+     }
+     function @inner() -> i64 vars 0 {
+     entry:
+       return 0
+     }
+     function @looped() -> i64 vars 0 {
+     entry:
+       return 0
+     }
+     function @address_taken() -> i64 vars 0 {
+     entry:
+       return 0
+     }")
+    [(Program globals functions externs _)
+      (let
+        [out : ir.CompilerIrFunctionSeq
+          (opt.opt-infer-cold-functions (& globals) (& externs) functions)]
+        (and
+          (opt-cold-infer-test-cold? (& out) "c")
+          (opt-cold-infer-test-cold? (& out) "b")
+          (opt-cold-infer-test-cold? (& out) "lonely")
+          (opt-cold-infer-test-cold? (& out) "spin")
+          (not (opt-cold-infer-test-cold? (& out) "main"))
+          (not (opt-cold-infer-test-cold? (& out) "a"))
+          (not (opt-cold-infer-test-cold? (& out) "self"))
+          (not (opt-cold-infer-test-cold? (& out) "inner"))
+          (not (opt-cold-infer-test-cold? (& out) "leaf"))
+          (not (opt-cold-infer-test-cold? (& out) "looped"))
+          (not (opt-cold-infer-test-cold? (& out) "address_taken"))))]))
+
+;; A plain callee reached only from cold `c` becomes cold, but an SPMD kernel at
+;; the same site stays hot: cold size code generation never runs a kernel.
+(define (compiler-optimize-cold-infer-spmd-ok?) : bool
+  (let
+    [kernel : i64 (opt-test-symbol "kernel")]
+    [abi : ir.CompilerIrSpmdPrivateAbi
+      (ir.CompilerIrSpmdPrivateAbi
+        (ir.CompilerIrSpmdPrivateAbiSchema.V1)
+        kernel
+        (ir.CompilerIrSpmdBackend.Avx2)
+        4
+        (ir.CompilerIrSpmdPrivateParamSeq
+          (__tl_make-array ir.CompilerIrSpmdPrivateParam 0)
+          0)
+        (ir.CompilerIrSpmdPrivateIndex.None)
+        (ir.CompilerIrSpmdPrivateResult.Unit))]
+    [c-body : ir.CompilerIrInstrSeq
+      (opt-test-instrs
+        (ir.CompilerIrInstr.SpmdCall
+          (box
+            (ir.CompilerIrInstrSpmdCallPayload
+              kernel
+              (ir.CompilerIrSpmdBackend.Avx2)
+              4
+              (ir.CompilerIrValue.Bool true)
+              (ir.CompilerIrSpmdCallArgSeq
+                (__tl_make-array ir.CompilerIrSpmdCallArg 0)
+                0)
+              (ir.CompilerIrSpmdCallResult.Unit)
+              (ir.CompilerIrSpmdCallOrigin.Private (box abi)))))
+        (ir.CompilerIrInstr.Call 0 (opt-test-symbol "plain") Nil (I64))
+        (irt.instr "return 0"))]
+    [functions : ir.CompilerIrFunctionSeq (ir.compiler-ir-function-seq-empty)]
+    (set!
+      functions
+      (ir.compiler-ir-function-seq-prepend
+        (& (opt-test-function-named "kernel" (opt-callgraph-return-instrs)))
+        (& functions)))
+    (set!
+      functions
+      (ir.compiler-ir-function-seq-prepend
+        (& (opt-test-function-named "plain" (opt-callgraph-return-instrs)))
+        (& functions)))
+    (set!
+      functions
+      (ir.compiler-ir-function-seq-prepend
+        (&
+          (match (opt-test-function-named "c" c-body)
+            [(Function name params ret frame blocks abi _)
+              (Function name params ret frame blocks abi true)]))
+        (& functions)))
+    (set!
+      functions
+      (ir.compiler-ir-function-seq-prepend
+        (&
+          (opt-test-function-named
+            "main"
+            (opt-callgraph-call-instrs (opt-test-symbol "c"))))
+        (& functions)))
+    (let
+      [out : ir.CompilerIrFunctionSeq
+        (opt.opt-infer-cold-functions
+          (& (ir.compiler-ir-global-seq-empty))
+          (& (ir.compiler-ir-extern-seq-empty))
+          functions)]
+      (and
+        (opt-cold-infer-test-cold? (& out) "plain")
+        (not (opt-cold-infer-test-cold? (& out) "kernel"))))))
+
 (define (compiler-optimize-callgraph-self-test) : i64
   (cond
     [(not (compiler-optimize-callgraph-acyclic-ok?)) 1]
     [(not (compiler-optimize-callgraph-recursive-ok?)) 2]
     [(not (compiler-optimize-callgraph-sorted-rows-ok?)) 3]
+    [(not (compiler-optimize-cold-infer-ok?)) 4]
+    [(not (compiler-optimize-cold-infer-spmd-ok?)) 5]
     [else 42]))
 
 (define (opt-inline-frame-params) : ir.CompilerIrParamSeq

@@ -2176,6 +2176,74 @@
           "path `target/dev` is outside the committed checkout inventory"))
       (io.panic "build: fetched dependency link confinement smoke failed"))))
 
+;; Fetched dependencies may not pass raw linker arguments in any scope; local
+;; ones still may (#11198).
+(cfg
+  test
+  (define (build-package-graph-test-args-error
+    [scope : i64]
+    [provenance : build.BuildPackageSourceProvenance]) : String
+    (build-package-graph-test-link-error
+      (build-package-graph-test-link-node
+        (str_cat.str-cat (fs.current-dir) "/typelisp.pkg")
+        "fetched"
+        (load.CompilerPkgLink
+          (build-package-graph-test-link-set
+            ""
+            ""
+            (if (= scope 0)
+              "-o"
+              ""))
+          (build-package-graph-test-link-set
+            ""
+            ""
+            (if (= scope 1)
+              "-o"
+              ""))
+          (build-package-graph-test-link-set
+            ""
+            ""
+            (if (= scope 2)
+              "-o"
+              "")))
+        provenance))))
+
+(test
+  build-package-graph-link-fetched-args-rejected
+  (let
+    [all : String
+      (build-package-graph-test-args-error
+        0
+        (Fetched "fetched" (fs.current-dir) (events.CacheRemote "" false)))]
+    [linux : String
+      (build-package-graph-test-args-error
+        1
+        (Fetched "fetched" (fs.current-dir) (events.CacheRemote "" false)))]
+    [windows : String
+      (build-package-graph-test-args-error
+        2
+        (Fetched "fetched" (fs.current-dir) (events.CacheRemote "" false)))]
+    [local : String (build-package-graph-test-args-error 0 (Local))]
+    [policy : String
+      "; only the root package and local path dependencies may pass raw linker arguments"]
+    (unless
+      (and
+        (string.contains (& all) "error[E0404]:")
+        (string.contains
+          (& all)
+          (&
+            (str_cat.str-cat
+              "build: fetched dependency `fetched` declares raw linker arguments in `(link (args ...))`"
+              (string.copy (& policy)))))
+        (string.contains
+          (& linux)
+          "declares raw linker arguments in `(link (linux-args ...))`")
+        (string.contains
+          (& windows)
+          "declares raw linker arguments in `(link (windows-args ...))`")
+        (string.eq (& local) ""))
+      (io.panic "build: fetched dependency raw link args were not rejected"))))
+
 (test
   package-native-environment-fingerprint-is-private
   (let

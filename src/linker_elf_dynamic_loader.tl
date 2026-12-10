@@ -118,7 +118,7 @@
     (when
       (match (& event.payload)
         [(native.FileInput path) (shared-object-file? path)]
-        [(native.ProfileFileInput _ path) (shared-object-file? path)]
+        [(native.ProfileFileInput _ path _) (shared-object-file? path)]
         [(native.LibraryLookup _) true]
         [_ false])
       (return true)))

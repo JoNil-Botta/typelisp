@@ -24,7 +24,7 @@
       (= (array-length (&mut items)) 3)
       (= (array-length empty) 0)
       (= (length texts) 2)
-      (= (__tl_string_length (array-ref texts 1)) 0)
+      (= (length (array-ref texts 1)) 0)
       (= initial-middle 0)
       (= (length zii) 4)
       (= (+ (array-ref items 0) (array-ref items 2)) 42))

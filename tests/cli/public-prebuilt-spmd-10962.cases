@@ -1,0 +1,73 @@
+# Prebuilt stdlib SPMD inlining diagnostics and top-level and/or extraction
+# (#10962). Run by scripts/verify-public-tools.sh.
+do none
+target -
+opt -
+
+# A foreach call to a stdlib wrapper whose compact body calls a non-inlinable
+# same-module helper must report E0214 ("foreach calls with varying arguments
+# are not supported"), never E0200 ("slash-qualified name ...").
+case prebuilt-spmd-non-inlinable-e0214
+file repro.tl
+(import stdlib.math as math)
+(define (main) : i64
+  (let
+    [xs : (Array f64 4) (array 1.2 2.7 -1.2 -2.7)]
+    [out : (Array f64 4) (array 0.0 0.0 0.0 0.0)]
+    (foreach ([i : i64 0 4])
+      (set! (array-ref out i) (math.f64-mul-add (array-ref xs i) 2.0 1.0)))
+    0))
+end-file
+step prebuilt-check
+run check "{{dir}}/repro.tl"
+exit nonzero
+stderr contains error[E0214]: typecheck: foreach calls with varying arguments are not supported
+stderr not-contains E0200
+stderr not-contains slash-qualified
+step source-check
+run check --no-prebuilt-stdlib "{{dir}}/repro.tl"
+exit nonzero
+stderr contains error[E0214]
+stderr not-contains E0200
+stderr not-contains slash-qualified
+
+# Stdlib functions with top-level `and` / `or` bodies export compact SPMD
+# bodies and run inside foreach against the prebuilt stdlib sysroot.
+case prebuilt-spmd-top-level-and-or
+file and_or.tl
+(import stdlib.byte_reader as br)
+(import stdlib.idna_unicode12 as idna)
+(define (main) : i64
+  (let
+    [starts : (Array i64 4) (array -1 0 7 8)]
+    [cps : (Array i64 4) (array -1 65 55296 1114111)]
+    [range-ok : (Array i64 4) (array 0 0 0 0)]
+    [scalar-ok : (Array i64 4) (array 0 0 0 0)]
+    (foreach ([i : i64 0 4])
+      (begin
+        (set!
+          (array-ref range-ok i)
+          (if (br.range-present? 10 (array-ref starts i) 3) 1 0))
+        (set!
+          (array-ref scalar-ok i)
+          (if (idna.valid-scalar? (array-ref cps i)) 1 0))))
+    (if (and
+          (= (array-ref range-ok 0) 0)
+          (= (array-ref range-ok 1) 1)
+          (= (array-ref range-ok 2) 1)
+          (= (array-ref range-ok 3) 0)
+          (= (array-ref scalar-ok 0) 0)
+          (= (array-ref scalar-ok 1) 1)
+          (= (array-ref scalar-ok 2) 0)
+          (= (array-ref scalar-ok 3) 1))
+      42
+      1)))
+end-file
+step prebuilt-run
+run run "{{dir}}/and_or.tl"
+exit 42
+stderr empty
+step source-check
+run check --no-prebuilt-stdlib "{{dir}}/and_or.tl"
+exit 0
+stderr empty

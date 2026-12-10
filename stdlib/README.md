@@ -305,18 +305,24 @@ zero scope). Complete address/port/scope tuples deduplicate in first-occurrence
 order. At most eight server inputs and six suffixes are accepted explicitly;
 suffix wire lengths total at most 256 bytes. Linux parsing accepts `nameserver`
 with canonical IP literals (port 53/scope 0), and the last `search` or `domain`
-directive. Empty `search` clears the list. Suffix order and rooted identity are
-preserved. No server or search suffix is inferred when none is supplied.
+directive. Empty `search` clears the list, and `search .` (the root domain, as
+written by systemd-resolved) adds no suffix. Suffix order and rooted identity
+are preserved. No server or search suffix is inferred when none is supplied.
 Timeouts are 1..30000 monotonic milliseconds, default 1000; Linux options,
 `LOCALDOMAIN` and `RES_OPTIONS` cannot change them or search policy.
 
 Each file is bounded to 1 MiB, each line to 8192 bytes excluding CRLF, hosts
-input to 4096 records, 16 aliases per record and 16384 input name bindings
-(including duplicates). Supported malformed input and exceeded bounds fail
-the entire replacement with source path identity, one-based line, byte offset
-and category. Unsupported resolv.conf directives/options are ignored, retaining
-the first 64 location/category diagnostics plus a total count, without copying
-input text. Comments (`#`, also `;` in resolv.conf), tabs, CRLF and missing final
+input to 16384 input name bindings (including duplicates); hosts lines after
+the 4096th record are not read. Exceeding one of the other bounds fails the
+entire replacement with source path identity, one-based line, byte offset and
+category. A malformed
+line never does: hosts lines with an invalid address, names outside DNS name
+syntax (such as `my_host`) and names after the 17th on a line are skipped, and
+a malformed resolv.conf `nameserver`/`domain` directive, an invalid `search`
+token, or a server/suffix over its cap is skipped with a `ConfigSkippedEntry`
+diagnostic. Unsupported resolv.conf directives/options are likewise ignored;
+the first 64 location/category diagnostics are retained plus a total count,
+without copying input text. Comments (`#`, also `;` in resolv.conf), tabs, CRLF and missing final
 newlines are accepted. Hosts lookup ignores rootedness, deduplicates exact IP
 values and returns IPv6 then IPv4, each in network-byte order. `localhost?` and
 `localhost-addresses` represent reserved loopback policy separately from hosts;

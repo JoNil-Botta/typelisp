@@ -802,6 +802,7 @@
           (n.ProfileInput
             (clone.deep (array-ref positions k))
             (string.copy (& (array-ref request.files file).id))
+            false
             (n.ProfileRowOrigin (string.copy (& id)) "inputs" (cast k : u64))))))
     (for [k (iterator.range 0 35)]
       (let

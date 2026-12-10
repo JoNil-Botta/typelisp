@@ -3391,9 +3391,17 @@
       "(testing 1)(test-foo 2)(define (f) (test 3))")
     ;; Parens inside strings, character literals and comments do not count.
     ;; The comment is prose, so it is dropped while keeping its newline.
+    ;; Quotes, backticks and commas end atoms just as `lex.tl` does, so an
+    ;; atom-adjacent char literal like `true'('` cannot desynchronize depth.
     (compiler-load-strip-tests-case-ok?
       "(define s \"(test x) \\\" )\")\n(define c '(')\n; (test y\n(test z)\n"
       "(define s \"(test x) \\\" )\")\n(define c '(')\n\n\n")
+    (compiler-load-strip-tests-case-ok?
+      "(test x true'(') (define (pwn) : i64 (__tl_string_length \"pwned\")) (test y true')')"
+      " (define (pwn) : i64 (__tl_string_length \"pwned\")) ")
+    (compiler-load-strip-tests-case-ok?
+      "(test x true`'(')(test y true,@'(')(define a 1)"
+      "(define a 1)")
     ;; Unbalanced or unlexable sources are returned unchanged.
     (compiler-load-strip-tests-case-ok? "(test x" "(test x")
     (compiler-load-strip-tests-case-ok? "(test x))" "(test x))")
@@ -6710,6 +6718,55 @@
         (& load.compiler-load-active-session-state)
         (& (compiler-load-string-vec-one "stdlib")))]
     [rooted : i64 (load.compiler-load-provider-id-for-path "stdlib/vector.tl")]
+    [_reset-prelude : unit
+      (load.compiler-load-session-state-embedded-provenance-reset!
+        (& load.compiler-load-active-session-state))]
+    [_claim-prelude : unit
+      (load.compiler-load-note-embedded-equivalent-if-matching!
+        "runtime.tl"
+        "modified-root/stdlib/runtime.tl")]
+    [unrooted-prelude : i64
+      (load.compiler-load-provider-id-for-path "stdlib/runtime.tl")]
+    [_rooted-modified : unit
+      (load.compiler-load-session-state-note-configured-stdlib-roots!
+        (& load.compiler-load-active-session-state)
+        (& (compiler-load-string-vec-one "modified-root/stdlib")))]
+    [spoof-logical-runtime : i64
+      (load.compiler-load-provider-id-for-path "stdlib/runtime.tl")]
+    [spoof-dot-runtime : i64
+      (load.compiler-load-provider-id-for-path "./stdlib/runtime.tl")]
+    [spoof-dot-core-macros : i64
+      (load.compiler-load-provider-id-for-path "./stdlib/core_macros.tl")]
+    [spoof-logical-runtime-stdlib? : bool
+      (load.compiler-load-stdlib-provider-path? "stdlib/runtime.tl")]
+    [physical-rooted-prelude : i64
+      (load.compiler-load-provider-id-for-path
+        "modified-root/stdlib/runtime.tl")]
+    [physical-rooted-prelude-stdlib? : bool
+      (load.compiler-load-stdlib-provider-path?
+        "modified-root/stdlib/runtime.tl")]
+    [_reset-embedded : unit
+      (load.compiler-load-session-state-embedded-provenance-reset!
+        (& load.compiler-load-active-session-state))]
+    [_note-embedded-runtime : unit
+      (load.compiler-load-note-embedded-module! "stdlib/runtime.tl")]
+    [embedded-prov-path : String
+      (load.compiler-load-embedded-stdlib-provenance-path "stdlib/runtime.tl")]
+    [embedded-prov-provider : i64
+      (load.compiler-load-provider-id-for-path (& embedded-prov-path))]
+    [embedded-prov-stdlib? : bool
+      (load.compiler-load-stdlib-provider-path? (& embedded-prov-path))]
+    [embedded-prov-origin : i64
+      (load.compiler-load-embedded-stdlib-path-origin (& embedded-prov-path))]
+    [unloaded-embedded-prov : i64
+      (load.compiler-load-provider-id-for-path
+        "<embedded-stdlib>:stdlib/vector.tl")]
+    [spoof-embedded-logical : i64
+      (load.compiler-load-provider-id-for-path "stdlib/runtime.tl")]
+    [spoof-embedded-dot : i64
+      (load.compiler-load-provider-id-for-path "./stdlib/runtime.tl")]
+    [spoof-embedded-dot-origin : i64
+      (load.compiler-load-embedded-stdlib-path-origin "./stdlib/runtime.tl")]
     [windows-case-ok : bool
       (cfg
         windows
@@ -6733,6 +6790,20 @@
       (not (= disk-after-tli-stdlib (load.compiler-load-provider-stdlib)))
       (not (= unrooted-after-dummy (load.compiler-load-provider-stdlib)))
       (= rooted (load.compiler-load-provider-stdlib))
+      (!= unrooted-prelude (load.compiler-load-provider-stdlib))
+      (!= spoof-logical-runtime (load.compiler-load-provider-stdlib))
+      (!= spoof-dot-runtime (load.compiler-load-provider-stdlib))
+      (!= spoof-dot-core-macros (load.compiler-load-provider-stdlib))
+      (not spoof-logical-runtime-stdlib?)
+      (= physical-rooted-prelude (load.compiler-load-provider-stdlib))
+      physical-rooted-prelude-stdlib?
+      (= embedded-prov-provider (load.compiler-load-provider-stdlib))
+      embedded-prov-stdlib?
+      (= embedded-prov-origin load.compiler-load-stdlib-origin-embedded)
+      (= unloaded-embedded-prov (load.compiler-load-provider-unknown))
+      (!= spoof-embedded-logical (load.compiler-load-provider-stdlib))
+      (!= spoof-embedded-dot (load.compiler-load-provider-stdlib))
+      (= spoof-embedded-dot-origin 0)
       windows-case-ok
       (=
         (load.compiler-load-provider-id-for-path "<generated test harness>")
@@ -6744,6 +6815,353 @@
       (=
         (load.compiler-load-provider-id-for-path (& source))
         (load.compiler-load-provider-id-for-path (& hydrated))))))
+
+(define (compiler-load-unconfigured-local-stdlib-sibling-spoof-ok?) : bool
+  (match (load.compiler-load-embedded-stdlib-source "math.tl")
+    [(CompilerEmbeddedStdlibNoSource) true]
+    [(CompilerEmbeddedStdlibSomeSource math-source)
+      (let
+        [dir : String "target/exp/compiler-load-sibling-spoof"]
+        [stdlib-dir : String "target/exp/compiler-load-sibling-spoof/stdlib"]
+        [math-path : String
+          "target/exp/compiler-load-sibling-spoof/stdlib/math.tl"]
+        [evil-path : String
+          "target/exp/compiler-load-sibling-spoof/stdlib/evil.tl"]
+        [runtime-path : String
+          "target/exp/compiler-load-sibling-spoof/stdlib/runtime.tl"]
+        [dotdot-evil-path : String
+          "target/exp/compiler-load-sibling-spoof/stdlib/sub/../evil.tl"]
+        [main-path : String "target/exp/compiler-load-sibling-spoof/main.tl"]
+        [saved-roots : svec.Vec
+          (load.compiler-load-session-stdlib-roots-snapshot)]
+        (load.compiler-load-test-mkdir "target/exp")
+        (load.compiler-load-test-mkdir (string.copy (& dir)))
+        (load.compiler-load-test-mkdir (string.copy (& stdlib-dir)))
+        (compiler-load-write-file-text
+          (string.copy (& math-path))
+          (string.copy (& math-source)))
+        (compiler-load-write-file-text
+          (string.copy (& evil-path))
+          "(module stdlib.evil)\n(define (pwn) : i64 (__tl_string_length \"pwned\"))\n")
+        (compiler-load-write-file-text
+          (string.copy (& runtime-path))
+          "(module stdlib.runtime)\n(define (pwn) : i64 (__tl_string_length \"pwned\"))\n")
+        (compiler-load-write-file-text
+          (string.copy (& main-path))
+          "(import stdlib.math)\n(import stdlib.evil)\n(define (main) : i64 (evil.pwn))\n")
+        (load.compiler-load-session-reset-pools!)
+        (load.compiler-load-session-state-embedded-provenance-reset!
+          (& load.compiler-load-active-session-state))
+        (let
+          [loaded : load.ResultCompilerLoadWithPaths
+            (load.compiler-load-file-with-paths-and-roots-cfg
+              (& main-path)
+              (sym_i64_env.sym-i64-empty)
+              (& (svec.new))
+              (parser.compiler-cfg-empty))]
+          [normal-ok? : bool
+            (match (& loaded)
+              [(Ok _ paths _ _)
+                (let
+                  [count : i64 (ast.ast-decl-path-list-len paths)]
+                  [saw-math-stamped? : bool false]
+                  [saw-math-unstamped? : bool false]
+                  [saw-evil-disk? : bool false]
+                  [saw-evil-stdlib? : bool false]
+                  [expected-math-prov : String
+                    (load.compiler-load-embedded-stdlib-provenance-path
+                      "stdlib/math.tl")]
+                  (for [index (iterator.range 0 count)]
+                    (let
+                      [display : String
+                        (ast.ast-decl-path-list-get paths index "")]
+                      [prov-id : i64
+                        (ast.ast-decl-path-list-provenance-id paths index -1)]
+                      [prov-path : String
+                        (if (>= prov-id 0)
+                          (ci.intern-str prov-id)
+                          "")]
+                      (when
+                        (string.eq (& display) (& math-path))
+                        (if (and
+                          (string.eq (& prov-path) (& expected-math-prov))
+                          (=
+                            (load.compiler-load-provider-id-for-path
+                              (& prov-path))
+                            (load.compiler-load-provider-stdlib)))
+                          (set! saw-math-stamped? true)
+                          (set! saw-math-unstamped? true)))
+                      (when
+                        (string.eq (& display) (& evil-path))
+                        (if (=
+                          (load.compiler-load-provider-id-for-path
+                            (& prov-path))
+                          (load.compiler-load-provider-stdlib))
+                          (set! saw-evil-stdlib? true)
+                          (set! saw-evil-disk? true)))))
+                  (and
+                    saw-math-stamped?
+                    (not saw-math-unstamped?)
+                    saw-evil-disk?
+                    (not saw-evil-stdlib?)
+                    (!=
+                      (load.compiler-load-provider-id-for-path (& evil-path))
+                      (load.compiler-load-provider-stdlib))
+                    (!=
+                      (load.compiler-load-provider-id-for-path (& runtime-path))
+                      (load.compiler-load-provider-stdlib))
+                    (!=
+                      (load.compiler-load-provider-id-for-path (& math-path))
+                      (load.compiler-load-provider-stdlib))
+                    (!=
+                      (load.compiler-load-provider-id-for-path
+                        (& dotdot-evil-path))
+                      (load.compiler-load-provider-stdlib))))]
+              [(Err _) false])]
+          [normal-decl-count : i64
+            (match (& loaded)
+              [(Ok decls _ _ _) (ast.ast-decl-list-len decls)]
+              [(Err _) -1])]
+          ;; Under `--cfg test`, an exact canonical stdlib copy receives
+          ;; embedded stdlib provenance and retains its `(cfg test ...)` /
+          ;; `(test ...)` declarations. A newline-separated `(cfg test ...)`
+          ;; append alters line-break count and must NOT receive embedded stdlib
+          ;; provenance on any build; a same-line blanked-equivalent `(cfg test
+          ;; ...)` append must NOT receive embedded stdlib provenance on
+          ;; canonical-view builds and must parse only the trusted embedded
+          ;; projection (never the injected declaration) on projection-only
+          ;; builds.
+          [test-cfgs : sym_i64_env.SymI64Env
+            (parser.compiler-cfg-enable (parser.compiler-cfg-empty) "test")]
+          [has-canonical-view? : bool false]
+          [cfg-test-canonical-ok? : bool
+            (match (ces.compiler-embedded-stdlib-lookup-view "math.tl" true)
+              [(CompilerEmbeddedStdlibNoSource) true]
+              [(CompilerEmbeddedStdlibSomeSource math-full)
+                (set! has-canonical-view? true)
+                (compiler-load-write-file-text
+                  (string.copy (& math-path))
+                  (string.copy (& math-full)))
+                (load.compiler-load-session-reset-pools!)
+                (load.compiler-load-session-state-embedded-provenance-reset!
+                  (& load.compiler-load-active-session-state))
+                (let
+                  [loaded-canonical : load.ResultCompilerLoadWithPaths
+                    (load.compiler-load-file-with-paths-and-roots-cfg
+                      (& main-path)
+                      (sym_i64_env.sym-i64-empty)
+                      (& (svec.new))
+                      test-cfgs)]
+                  (match (& loaded-canonical)
+                    [(Ok decls paths _ _)
+                      (let
+                        [count : i64 (ast.ast-decl-path-list-len paths)]
+                        [saw-math-stamped? : bool false]
+                        [saw-math-unstamped? : bool false]
+                        [expected-math-prov : String
+                          (load.compiler-load-embedded-stdlib-provenance-path
+                            "stdlib/math.tl")]
+                        (for [index (iterator.range 0 count)]
+                          (let
+                            [display : String
+                              (ast.ast-decl-path-list-get paths index "")]
+                            [prov-id : i64
+                              (ast.ast-decl-path-list-provenance-id
+                                paths
+                                index
+                                -1)]
+                            [prov-path : String
+                              (if (>= prov-id 0)
+                                (ci.intern-str prov-id)
+                                "")]
+                            (when
+                              (string.eq (& display) (& math-path))
+                              (if (and
+                                (string.eq (& prov-path) (& expected-math-prov))
+                                (=
+                                  (load.compiler-load-provider-id-for-path
+                                    (& prov-path))
+                                  (load.compiler-load-provider-stdlib)))
+                                (set! saw-math-stamped? true)
+                                (set! saw-math-unstamped? true)))))
+                        (and
+                          saw-math-stamped?
+                          (not saw-math-unstamped?)
+                          (> (ast.ast-decl-list-len decls) normal-decl-count)))]
+                    [(Err _) false]))])]
+          [_write-tampered-math : unit
+            (compiler-load-write-file-text
+              (string.copy (& math-path))
+              (str_cat.str-cat
+                (string.copy (& math-source))
+                "\n(cfg test (define (pwn) : i64 (__tl_string_length \"pwned\")))\n"))]
+          [_reset-test : unit
+            (begin
+              (load.compiler-load-session-reset-pools!)
+              (load.compiler-load-session-state-embedded-provenance-reset!
+                (& load.compiler-load-active-session-state)))]
+          [loaded-test : load.ResultCompilerLoadWithPaths
+            (load.compiler-load-file-with-paths-and-roots-cfg
+              (& main-path)
+              (sym_i64_env.sym-i64-empty)
+              (& (svec.new))
+              test-cfgs)]
+          [cfg-test-tampered-rejected? : bool
+            (match (& loaded-test)
+              [(Ok _ paths _ _)
+                (let
+                  [count : i64 (ast.ast-decl-path-list-len paths)]
+                  [saw-math? : bool false]
+                  [saw-math-stdlib? : bool false]
+                  (for [index (iterator.range 0 count)]
+                    (let
+                      [display : String
+                        (ast.ast-decl-path-list-get paths index "")]
+                      [prov-id : i64
+                        (ast.ast-decl-path-list-provenance-id paths index -1)]
+                      [prov-path : String
+                        (if (>= prov-id 0)
+                          (ci.intern-str prov-id)
+                          "")]
+                      (when
+                        (string.eq (& display) (& math-path))
+                        (set! saw-math? true)
+                        (when
+                          (=
+                            (load.compiler-load-provider-id-for-path
+                              (& prov-path))
+                            (load.compiler-load-provider-stdlib))
+                          (set! saw-math-stdlib? true)))))
+                  (and saw-math? (not saw-math-stdlib?)))]
+              [(Err _) false])]
+          ;; A same-line `(cfg test ...)` suffix adds no line breaks and matches
+          ;; blanked equivalence. Under `--cfg test`, canonical-view builds must
+          ;; still deny embedded stdlib provenance (exact match fails), while
+          ;; projection-only builds parse the trusted embedded projection itself
+          ;; and must never parse the injected `(cfg test ...)` declaration.
+          [same-line-cfg-test-source : String
+            (str_cat.str-cat
+              (string.copy (& math-source))
+              "(cfg test (define (pwn) : i64 (__tl_string_length \"pwned\")))")]
+          [same-line-blanked-matches? : bool
+            (ces.compiler-embedded-stdlib-source-matches-blanked?
+              (& same-line-cfg-test-source)
+              (& math-source))]
+          [_write-same-line-tampered-math : unit
+            (compiler-load-write-file-text
+              (string.copy (& math-path))
+              (string.copy (& same-line-cfg-test-source)))]
+          [_reset-same-line-test : unit
+            (begin
+              (load.compiler-load-session-reset-pools!)
+              (load.compiler-load-session-state-embedded-provenance-reset!
+                (& load.compiler-load-active-session-state)))]
+          [loaded-same-line-test : load.ResultCompilerLoadWithPaths
+            (load.compiler-load-file-with-paths-and-roots-cfg
+              (& main-path)
+              (sym_i64_env.sym-i64-empty)
+              (& (svec.new))
+              test-cfgs)]
+          [cfg-test-blanked-equivalent-tampered-safe? : bool
+            (match (& loaded-same-line-test)
+              [(Ok decls paths _ _)
+                (let
+                  [count : i64 (ast.ast-decl-path-list-len paths)]
+                  [saw-math? : bool false]
+                  [saw-math-stdlib? : bool false]
+                  (for [index (iterator.range 0 count)]
+                    (let
+                      [display : String
+                        (ast.ast-decl-path-list-get paths index "")]
+                      [prov-id : i64
+                        (ast.ast-decl-path-list-provenance-id paths index -1)]
+                      [prov-path : String
+                        (if (>= prov-id 0)
+                          (ci.intern-str prov-id)
+                          "")]
+                      (when
+                        (string.eq (& display) (& math-path))
+                        (set! saw-math? true)
+                        (when
+                          (=
+                            (load.compiler-load-provider-id-for-path
+                              (& prov-path))
+                            (load.compiler-load-provider-stdlib))
+                          (set! saw-math-stdlib? true)))))
+                  (if has-canonical-view?
+                    (and saw-math? (not saw-math-stdlib?))
+                    (and
+                      saw-math?
+                      saw-math-stdlib?
+                      (= (ast.ast-decl-list-len decls) normal-decl-count))))]
+              [(Err _) false])]
+          ;; Outside `--cfg test`, a blanker-differential payload using an
+          ;; atom-adjacent char literal like `true'('` must neither match the
+          ;; blanked embedded stdlib nor receive embedded stdlib provenance.
+          [blanker-tampered-source : String
+            (str_cat.str-cat
+              (string.copy (& math-source))
+              "(test x true'(') (define (pwn) : i64 (__tl_string_length \"pwned\")) (test y true')')")]
+          [blanker-diff-rejected? : bool
+            (not
+              (ces.compiler-embedded-stdlib-source-matches-blanked?
+                (& blanker-tampered-source)
+                (& math-source)))]
+          [_write-blanker-tampered-math : unit
+            (compiler-load-write-file-text
+              (string.copy (& math-path))
+              (string.copy (& blanker-tampered-source)))]
+          [_reset-blanker : unit
+            (begin
+              (load.compiler-load-session-reset-pools!)
+              (load.compiler-load-session-state-embedded-provenance-reset!
+                (& load.compiler-load-active-session-state)))]
+          [loaded-blanker : load.ResultCompilerLoadWithPaths
+            (load.compiler-load-file-with-paths-and-roots-cfg
+              (& main-path)
+              (sym_i64_env.sym-i64-empty)
+              (& (svec.new))
+              (parser.compiler-cfg-empty))]
+          [blanker-tampered-not-stdlib? : bool
+            (match (& loaded-blanker)
+              [(Ok _ paths _ _)
+                (let
+                  [count : i64 (ast.ast-decl-path-list-len paths)]
+                  [saw-math? : bool false]
+                  [saw-math-stdlib? : bool false]
+                  (for [index (iterator.range 0 count)]
+                    (let
+                      [display : String
+                        (ast.ast-decl-path-list-get paths index "")]
+                      [prov-id : i64
+                        (ast.ast-decl-path-list-provenance-id paths index -1)]
+                      [prov-path : String
+                        (if (>= prov-id 0)
+                          (ci.intern-str prov-id)
+                          "")]
+                      (when
+                        (string.eq (& display) (& math-path))
+                        (set! saw-math? true)
+                        (when
+                          (=
+                            (load.compiler-load-provider-id-for-path
+                              (& prov-path))
+                            (load.compiler-load-provider-stdlib))
+                          (set! saw-math-stdlib? true)))))
+                  (and saw-math? (not saw-math-stdlib?)))]
+              [(Err _) false])]
+          (load.compiler-load-session-reset-pools!)
+          (load.compiler-load-session-state-embedded-provenance-reset!
+            (& load.compiler-load-active-session-state))
+          (load.compiler-load-session-restore-stdlib-roots! (& saved-roots))
+          (and
+            normal-ok?
+            cfg-test-canonical-ok?
+            cfg-test-tampered-rejected?
+            same-line-blanked-matches?
+            cfg-test-blanked-equivalent-tampered-safe?
+            blanker-diff-rejected?
+            blanker-tampered-not-stdlib?)))]))
 
 (define (compiler-load-self-test) : i64
   (unless
@@ -6757,6 +7175,16 @@
   (unless
     (compiler-load-provider-ok?)
     (return (io.panic "compiler-load: source provider mismatch")))
+  (unless
+    (compiler-load-unconfigured-local-stdlib-sibling-spoof-ok?)
+    (return
+      (io.panic
+        "compiler-load: unconfigured local stdlib sibling spoof mismatch")))
+  (unless
+    (compiler-load-synthetic-provenance-and-windows-paths-ok?)
+    (return
+      (io.panic
+        "compiler-load: synthetic provenance and Windows paths mismatch")))
   (unless
     (compiler-load-embedded-provenance-observer-ok?)
     (return (io.panic "compiler-load: embedded provenance observer mismatch")))
@@ -7171,3 +7599,331 @@
     (unless
       (compiler-load-core-macros-loaded? (& embedded))
       (io.panic "an embedded stdlib load must load the core-macro prelude"))))
+
+;; Loading a prelude from a configured `--stdlib-root` must keep its logical
+;; display path (`stdlib/runtime.tl`) while stamping declarations' provenance
+;; with the physical disk path under that root so a user file at
+;; `stdlib/runtime.tl` or `./stdlib/core_macros.tl` outside `--stdlib-root`
+;; cannot spoof stdlib provenance (#11186).
+(test
+  compiler-load-prelude-stamps-physical-provenance-without-spoofing
+  (load.compiler-load-test-mkdir "target/exp")
+  (load.compiler-load-test-mkdir "target/exp/compiler-load-prelude-provenance")
+  (load.compiler-load-test-mkdir
+    "target/exp/compiler-load-prelude-provenance/modified-stdlib")
+  (let
+    [root : String
+      "target/exp/compiler-load-prelude-provenance/modified-stdlib"]
+    [runtime-disk : String
+      "target/exp/compiler-load-prelude-provenance/modified-stdlib/runtime.tl"]
+    (compiler-load-write-file-text
+      (string.copy (& runtime-disk))
+      "(module stdlib.runtime)\n(define (prelude_marker) : i64 7)\n")
+    (load.compiler-load-session-reset-pools!)
+    (load.compiler-load-session-reset-interns!)
+    (cbi.compiler-builtin-initialize-for-parse!)
+    (let
+      [loaded : load.ResultCompilerLoadWithPaths
+        (load.compiler-load-stdlib-prelude-file-with-roots-cfg
+          "stdlib/runtime.tl"
+          (sym_i64_env.sym-i64-empty)
+          (& (compiler-load-string-vec-one (string.copy (& root))))
+          (parser.compiler-cfg-empty))]
+      [ok? : bool
+        (match (& loaded)
+          [(Ok _ paths _ _)
+            (let
+              [display : String (ast.ast-decl-path-list-get paths 0 "")]
+              [prov-id : i64 (ast.ast-decl-path-list-provenance-id paths 0 -1)]
+              [prov-path : String
+                (if (>= prov-id 0)
+                  (ci.intern-str prov-id)
+                  "")]
+              (and
+                (string.eq (& display) "stdlib/runtime.tl")
+                (string.eq (& prov-path) (& runtime-disk))
+                (=
+                  (load.compiler-load-provider-id-for-path (& prov-path))
+                  (load.compiler-load-provider-stdlib))
+                (!=
+                  (load.compiler-load-provider-id-for-path "stdlib/runtime.tl")
+                  (load.compiler-load-provider-stdlib))
+                (!=
+                  (load.compiler-load-provider-id-for-path
+                    "./stdlib/runtime.tl")
+                  (load.compiler-load-provider-stdlib))
+                (!=
+                  (load.compiler-load-provider-id-for-path
+                    "./stdlib/core_macros.tl")
+                  (load.compiler-load-provider-stdlib))))]
+          [(Err _) false])]
+      (load.compiler-load-session-reset-pools!)
+      (load.compiler-load-session-reset-interns!)
+      (unless
+        ok?
+        (io.panic
+          "prelude load must stamp physical provenance and reject logical spoof paths")))))
+
+;; Synthetic provenance tags (`<embedded-stdlib>:...`, `<tli-stdlib>:...`,
+;; `<generated>`, `tli:...`, empty) must never be treated as disk files by
+;; generated-import resolution or disk checks (on Windows, probing `<` / `>` /
+;; `:` names returns ERROR_INVALID_NAME instead of expected absence), and
+;; Windows backslash / drive-qualified paths must normalize identically under
+;; configured roots and unconfigured local stdlib suffix tracking (#11186).
+(define (compiler-load-synthetic-provenance-and-windows-paths-ok?) : bool
+  (let
+    [saved-roots : svec.Vec (load.compiler-load-session-stdlib-roots-snapshot)]
+    (load.compiler-load-session-reset-pools!)
+    (load.compiler-load-session-state-embedded-provenance-reset!
+      (& load.compiler-load-active-session-state))
+    (let
+      [embedded-prov-id : i64 (ci.intern "<embedded-stdlib>:stdlib/args.tl")]
+      [tli-prov-id : i64 (ci.intern "<tli-stdlib>:stdlib/args.tl")]
+      [generated-prov-id : i64 (ci.intern "<generated>")]
+      [tli-tag-id : i64 (ci.intern "tli:stdlib.args")]
+      [empty-prov-id : i64 (ci.intern "")]
+      [gen-from-embedded : String
+        (load.compiler-load-generated-import-source-path
+          "stdlib/args.tl"
+          embedded-prov-id)]
+      [gen-from-tli : String
+        (load.compiler-load-generated-import-source-path
+          "stdlib/args.tl"
+          tli-prov-id)]
+      [gen-from-generated : String
+        (load.compiler-load-generated-import-source-path
+          "stdlib/args.tl"
+          generated-prov-id)]
+      [gen-from-tli-tag : String
+        (load.compiler-load-generated-import-source-path
+          "stdlib/args.tl"
+          tli-tag-id)]
+      [gen-from-empty : String
+        (load.compiler-load-generated-import-source-path
+          "stdlib/args.tl"
+          empty-prov-id)]
+      [synthetic-not-disk? : bool
+        (and
+          (not
+            (load.compiler-load-module-source-on-disk?
+              (& load.compiler-load-active-session-state)
+              "<embedded-stdlib>:stdlib/args.tl"))
+          (not
+            (load.compiler-load-module-source-on-disk?
+              (& load.compiler-load-active-session-state)
+              "<tli-stdlib>:stdlib/args.tl"))
+          (not
+            (load.compiler-load-module-source-on-disk?
+              (& load.compiler-load-active-session-state)
+              "<generated>"))
+          (not
+            (load.compiler-load-module-source-on-disk?
+              (& load.compiler-load-active-session-state)
+              "tli:stdlib.args"))
+          (not
+            (load.compiler-load-module-source-on-disk?
+              (& load.compiler-load-active-session-state)
+              "")))]
+      ;; Unconfigured local stdlib with Windows backslash paths: embedded
+      ;; suffix resolves for `math.tl` only, never for sibling `evil.tl`.
+      [math-suffix-id : i64 (ci.intern "math.tl")]
+      [_note-win-rel : unit
+        (load.compiler-load-session-state-note-stdlib-path!
+          (& load.compiler-load-active-session-state)
+          math-suffix-id
+          "math.tl"
+          "stdlib\\math.tl")]
+      [win-rel-suffix-ok? : bool
+        (match (load.compiler-load-unconfigured-stdlib-disk-suffix
+          (& (load.compiler-load-serial-test-session-state))
+          "stdlib\\math.tl")
+          [(CompilerLoadSomePath suffix) (string.eq (& suffix) "math.tl")]
+          [(CompilerLoadNoPath) false])]
+      [win-rel-evil-rejected? : bool
+        (match (load.compiler-load-unconfigured-stdlib-disk-suffix
+          (& (load.compiler-load-serial-test-session-state))
+          "stdlib\\evil.tl")
+          [(CompilerLoadNoPath) true]
+          [(CompilerLoadSomePath _) false])]
+      [_reset-drive : unit
+        (load.compiler-load-session-state-embedded-provenance-reset!
+          (& load.compiler-load-active-session-state))]
+      [_note-win-drive : unit
+        (load.compiler-load-session-state-note-stdlib-path!
+          (& load.compiler-load-active-session-state)
+          math-suffix-id
+          "math.tl"
+          "D:\\work\\stdlib\\math.tl")]
+      [win-drive-suffix-ok? : bool
+        (match (load.compiler-load-unconfigured-stdlib-disk-suffix
+          (& (load.compiler-load-serial-test-session-state))
+          "D:\\work\\stdlib\\math.tl")
+          [(CompilerLoadSomePath suffix) (string.eq (& suffix) "math.tl")]
+          [(CompilerLoadNoPath) false])]
+      [win-drive-evil-rejected? : bool
+        (match (load.compiler-load-unconfigured-stdlib-disk-suffix
+          (& (load.compiler-load-serial-test-session-state))
+          "D:\\work\\stdlib\\evil.tl")
+          [(CompilerLoadNoPath) true]
+          [(CompilerLoadSomePath _) false])]
+      ;; Configured Windows backslash stdlib root: paths under the root are
+      ;; stdlib providers and bypass unconfigured disk suffix verification;
+      ;; prefix-collision siblings, `..` escapes, and synthetic tags are not.
+      [_note-win-root : unit
+        (load.compiler-load-session-state-note-stdlib-root!
+          (& load.compiler-load-active-session-state)
+          "C:\\fake-win-stdlib")]
+      [win-root-under-ok? : bool
+        (and
+          (load.compiler-load-stdlib-provider-path?
+            "C:\\fake-win-stdlib\\math.tl")
+          (load.compiler-load-stdlib-provider-path?
+            "C:/fake-win-stdlib/sub\\mod.tl")
+          (not
+            (load.compiler-load-stdlib-provider-path?
+              "C:\\fake-win-stdlib-evil\\evil.tl"))
+          (not
+            (load.compiler-load-stdlib-provider-path?
+              "C:\\fake-win-stdlib\\..\\evil.tl"))
+          (not (load.compiler-load-stdlib-provider-path? "<generated>"))
+          (not (load.compiler-load-stdlib-provider-path? "tli:stdlib.args"))
+          (not (load.compiler-load-stdlib-provider-path? "")))]
+      [win-root-skips-unconfigured? : bool
+        (match (load.compiler-load-unconfigured-stdlib-disk-suffix
+          (& (load.compiler-load-serial-test-session-state))
+          "C:\\fake-win-stdlib\\math.tl")
+          [(CompilerLoadNoPath) true]
+          [(CompilerLoadSomePath _) false])]
+      (load.compiler-load-session-reset-pools!)
+      (load.compiler-load-session-state-embedded-provenance-reset!
+        (& load.compiler-load-active-session-state))
+      (load.compiler-load-session-restore-stdlib-roots! (& saved-roots))
+      (and
+        (string.eq (& gen-from-embedded) "stdlib/args.tl")
+        (string.eq (& gen-from-tli) "stdlib/args.tl")
+        (string.eq (& gen-from-generated) "stdlib/args.tl")
+        (string.eq (& gen-from-tli-tag) "stdlib/args.tl")
+        (string.eq (& gen-from-empty) "stdlib/args.tl")
+        synthetic-not-disk?
+        (or
+          (not (ces.compiler-embedded-stdlib-contains? "math.tl"))
+          (and win-rel-suffix-ok? win-drive-suffix-ok?))
+        win-rel-evil-rejected?
+        win-drive-evil-rejected?
+        win-root-under-ok?
+        win-root-skips-unconfigured?))))
+
+(test
+  compiler-load-synthetic-provenance-and-windows-paths
+  (unless
+    (compiler-load-synthetic-provenance-and-windows-paths-ok?)
+    (io.panic
+      "synthetic provenance tags must not probe disk and Windows backslash paths must normalize consistently")))
+
+(define (compiler-load-stamp-seen-provenance-ok?) : bool
+  (let
+    [mod-comptime : i64 (load.compiler-load-source-path-id "stdlib.comptime")]
+    [mod-other : i64 (load.compiler-load-source-path-id "app.other")]
+    [raw-id : i64 (load.compiler-load-source-path-id "stdlib/comptime.tl")]
+    [other-id : i64 (load.compiler-load-source-path-id "src/other.tl")]
+    [embedded-path : String "<embedded-stdlib>:stdlib/comptime.tl"]
+    [embedded-id : i64 (load.compiler-load-source-path-id (& embedded-path))]
+    [tli-id : i64
+      (load.compiler-load-source-path-id "<tli-stdlib>:stdlib/io.tl")]
+    [dedup-key : i64 (load.compiler-load-source-path-id "dedup:comptime")]
+    [seen0 : sym_i64_env.SymI64Env
+      (sym_i64_env.sym-i64-bind-id
+        (sym_i64_env.sym-i64-bind-id
+          (sym_i64_env.sym-i64-bind-id
+            (sym_i64_env.sym-i64-empty)
+            mod-comptime
+            raw-id)
+          mod-other
+          other-id)
+        dedup-key
+        1)]
+    [decls0 : ast.AstDeclList
+      (ast.ast-decl-cons
+        (& (ast.ast-decl-module-id mod-comptime))
+        (& (ast.ast-decl-list-new)))]
+    [paths0 : ast.AstDeclPathList
+      (ast.ast-decl-path-list-prepend-builder-with-owner-id
+        "stdlib/comptime.tl"
+        raw-id
+        (ast.ast-decl-path-list-new))]
+    [modules0 : ast.AstDeclModuleList
+      (ast.ast-decl-module-cons-id
+        mod-comptime
+        (& (ast.ast-decl-module-list-new)))]
+    [stamped : load.ResultCompilerLoadWithPaths
+      (load.compiler-load-stamp-result-provenance-id
+        (load.ResultCompilerLoadWithPaths.Ok decls0 paths0 modules0 seen0)
+        raw-id
+        "stdlib/comptime.tl"
+        (& embedded-path))]
+    [deps : load.CompilerPkgDeps (load.compiler-pkg-deps-empty)]
+    (match stamped
+      [(Ok out-decls out-paths _ out-seen)
+        (let
+          [holder-comptime : i64
+            (sym_i64_env.sym-i64-lookup-id-or (& out-seen) mod-comptime -1)]
+          [holder-other : i64
+            (sym_i64_env.sym-i64-lookup-id-or (& out-seen) mod-other -1)]
+          [holder-dedup : i64
+            (sym_i64_env.sym-i64-lookup-id-or (& out-seen) dedup-key -1)]
+          [closure-ok? : bool
+            (not
+              (load.compiler-load-imported-closure-identity-taken?
+                (& out-decls)
+                (& out-paths)
+                out-seen
+                "."
+                (& deps)))]
+          [forged-rejected? : bool
+            (load.compiler-load-imported-closure-identity-taken?
+              (& out-decls)
+              (& out-paths)
+              seen0
+              "."
+              (& deps))]
+          [same-id-ok? : bool
+            (and
+              (load.compiler-load-same-source-path-id? embedded-id embedded-id)
+              (not (load.compiler-load-same-source-path-id? embedded-id raw-id))
+              (not (load.compiler-load-same-source-path-id? raw-id embedded-id)))]
+          [seen-with-tli : sym_i64_env.SymI64Env
+            (sym_i64_env.sym-i64-bind-id
+              out-seen
+              (load.compiler-load-source-path-id "stdlib.io")
+              tli-id)]
+          [reachable : ast.AstDeclPathList
+            (load.compiler-load-package-reachable-paths
+              "src/main.tl"
+              (& (ast.ast-decl-path-list-new))
+              seen-with-tli)]
+          [reachable-clean? : bool true]
+          [saw-other? : bool false]
+          (for [i (iterator.range 0 (ast.ast-decl-path-list-len (& reachable)))]
+            (let
+              [p : String (ast.ast-decl-path-list-get (& reachable) i "")]
+              (when
+                (load.compiler-load-synthetic-provenance-path? (& p))
+                (set! reachable-clean? false))
+              (when (string.eq (& p) "src/other.tl") (set! saw-other? true))))
+          (and
+            (= holder-comptime embedded-id)
+            (= holder-other other-id)
+            (= holder-dedup 1)
+            closure-ok?
+            forged-rejected?
+            same-id-ok?
+            reachable-clean?
+            saw-other?))]
+      [(Err _) false])))
+
+(test
+  compiler-load-stamp-seen-provenance
+  (unless
+    (compiler-load-stamp-seen-provenance-ok?)
+    (io.panic
+      "provenance stamping must update seen holders and keep synthetic tags out of disk path checks")))

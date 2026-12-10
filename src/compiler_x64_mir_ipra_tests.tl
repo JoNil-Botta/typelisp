@@ -194,9 +194,59 @@
         "48|%r10|%r11|8|%xmm11"
         "    movups (%r10), %xmm11\n    movups %xmm11, 8(%r11)\n"
         state)]
+    [sym2 : String
+      (be_scalar.compiler-backend-copy-thunk-register
+        "24|%rax|%rdx|0|%xmm2-5"
+        "    movups (%rax), %xmm2\n"
+        state)]
+    [sym3 : String
+      (be_scalar.compiler-backend-copy-thunk-register
+        "32|%rax|%rdx|0|%xmm2-5"
+        "    movups (%rax), %xmm2\n"
+        state)]
+    [sym4 : String
+      (be_scalar.compiler-backend-copy-thunk-register
+        "48|%rax|%rdx|0|%xmm2-5"
+        "    movups (%rax), %xmm2\n"
+        state)]
+    [sym5 : String
+      (be_scalar.compiler-backend-copy-thunk-register
+        "64|%rax|%rdx|0|%xmm2-5"
+        "    movups (%rax), %xmm2\n"
+        state)]
+    [sym6 : String
+      (be_scalar.compiler-backend-copy-thunk-register
+        "bad|%rax|%rdx|0|%xmm2-5"
+        "    movups (%rax), %xmm2\n"
+        state)]
     [acc-ok : x64_ipra.MirIpraClobberAcc
       (x64_ipra.mir-ipra-scan-text-standalone
         "    call tl_copy_chunks_0\n    call tl_copy_chunks_1\n    ret\n"
+        false
+        state)]
+    [acc-rot-24 : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
+        "    call tl_copy_chunks_2\n    ret\n"
+        false
+        state)]
+    [acc-rot-32 : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
+        "    call tl_copy_chunks_3\n    ret\n"
+        false
+        state)]
+    [acc-rot-48 : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
+        "    call tl_copy_chunks_4\n    ret\n"
+        false
+        state)]
+    [acc-rot-64 : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
+        "    call tl_copy_chunks_5\n    ret\n"
+        false
+        state)]
+    [acc-rot-bad : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
+        "    call tl_copy_chunks_6\n    ret\n"
         false
         state)]
     [acc-oob : x64_ipra.MirIpraClobberAcc
@@ -207,7 +257,12 @@
     (test.assert-true
       (and
         (string.eq (& sym0) "tl_copy_chunks_0")
-        (string.eq (& sym1) "tl_copy_chunks_1"))
+        (string.eq (& sym1) "tl_copy_chunks_1")
+        (string.eq (& sym2) "tl_copy_chunks_2")
+        (string.eq (& sym3) "tl_copy_chunks_3")
+        (string.eq (& sym4) "tl_copy_chunks_4")
+        (string.eq (& sym5) "tl_copy_chunks_5")
+        (string.eq (& sym6) "tl_copy_chunks_6"))
       "copy-thunk registration names match sequential ids")
     (test.assert-true
       (and
@@ -215,6 +270,22 @@
         (= acc-ok.gp 0)
         (= acc-ok.xmm (bit-or (shl 1 2) (shl 1 11))))
       "copy-thunk calls resolve exact pre-recorded XMM bitmasks with 0 GP clobbers")
+    (test.assert-true
+      (and
+        (not acc-rot-24.fail-closed?)
+        (= acc-rot-24.gp 0)
+        (= acc-rot-24.xmm 4)
+        (not acc-rot-32.fail-closed?)
+        (= acc-rot-32.gp 0)
+        (= acc-rot-32.xmm 12)
+        (not acc-rot-48.fail-closed?)
+        (= acc-rot-48.gp 0)
+        (= acc-rot-48.xmm 28)
+        (not acc-rot-64.fail-closed?)
+        (= acc-rot-64.gp 0)
+        (= acc-rot-64.xmm 60)
+        acc-rot-bad.fail-closed?)
+      "rotating %xmm2-5 copy-thunk keys resolve exact XMM bitmasks by byte count and fail closed on malformed size")
     (test.assert-true
       acc-oob.fail-closed?
       "unknown copy-thunk index fails closed")))

@@ -102382,7 +102382,7 @@ i0.cont:
         (opt.opt-inline-callee-summaries-reset!))]))
 
 ;; ZERO-FILL: a zero-push loop into a fresh `with-capacity` vector becomes
-;; `zeroed(s, n, n)` and its loop exits at once; a nonzero element, a user
+;; `zeroed(s, n)` and its loop exits at once; a nonzero element, a user
 ;; module, another effect in the body, or a live counter keeps what it needs.
 (define (opt-zero-fill-test-text
   [module : String]
@@ -102439,13 +102439,13 @@ i0.cont:
         (opt-zero-fill-test-text (string.copy (& vec)) "0" "" "%9"))]
     (test.assert-true
       (and
-        (string.contains (& fired) "/zeroed([sret arg 0] %5, %1, %1)")
+        (string.contains (& fired) "/zeroed([sret arg 0] %5, %1)")
         (not (string.contains (& fired) "/push-ref!(%7"))
         (string.contains (& fired) "jump exit"))
       "zero push loop becomes zeroed and exits")
     (test.assert-true
       (and
-        (string.contains (& live) "/zeroed([sret arg 0] %5, %1, %1)")
+        (string.contains (& live) "/zeroed([sret arg 0] %5, %1)")
         (string.contains (& live) "branch %10, body, exit"))
       "a counter read after the loop keeps the loop")
     (for [text

@@ -115199,14 +115199,14 @@
     functions))
 
 ;; ZERO-FILL. Pushing zero `n` times into the vector `(with-capacity n)` just
-;; built makes `(zeroed n n)`: the same length, capacity and zero slots. Before
+;; built makes `(zeroed n)`: the same length, capacity and zero slots. Before
 ;; inlining, on the exact lowered shape
 ;;   E: call M/with-capacity([sret] s, n), then moves; jump H
 ;;   H: c = lt i, n : i64; branch c, B, X                  (preds: E and B)
 ;;   B: moves, call M/push-ref!(v, 0), i = i + 1; jump H   (pred: H)
 ;; (`v` from `s`; `i` set only to 0 in E and in B; `n` constant or defined at
 ;; most once; M a `stdlib.vector.generated` module with all three callees) the
-;; build becomes `zeroed(s, n, n)`, the push a unit move, and H exits at once if
+;; build becomes `zeroed(s, n)`, the push a unit move, and H exits at once if
 ;; nothing outside H and B reads their defs. Anything else there refuses.
 (defstruct OptZeroFillDefs
   (count (__tl_dyn-array i64))
@@ -115224,7 +115224,7 @@
     2))
 
 ;; `value` after its single-def moves: a var id, -10 - k for a constant k >= 0
-;; (a zero float or `false` reads as 0), or -1.
+;; (a zero float, `false` or a cast of zero reads as 0), or -1.
 (define (opt-zero-fill-value
   [seq : (& ir.CompilerIrBlockSeq)]
   [defs : (& OptZeroFillDefs)]
@@ -115240,6 +115240,11 @@
             (bit-and at 4294967295))
             [(Mov _ source _)
               (opt-zero-fill-value seq defs (& source) (- depth 1))]
+            ;; A numeric cast keeps zero bits zero; any other value changes.
+            [(Cast _ source _ _)
+              (if (= (opt-zero-fill-value seq defs (& source) (- depth 1)) -10)
+                -10
+                var)]
             [_ var]))
         var)]
     [(I64 number)
@@ -115276,7 +115281,7 @@
         -1)]
     [_ -1]))
 
-;; Whether `instrs` ends `jump H` and, from `from` on, holds only moves, B's
+;; Whether `instrs` ends `jump H` and, from `from` on, holds only moves, casts, B's
 ;; push at `skip` and one `sum = counter + 1`, and one def of `counter`: as 0
 ;; in E (no `skip`), as a move of that sum in B.
 (define (opt-zero-fill-tail?
@@ -115319,6 +115324,7 @@
                 (= (opt-zero-fill-def-count defs dst) 1)
                 (or (and (= a counter) (= b -11)) (and (= b counter) (= a -11)))))
             (set! sum dst))]
+        [(Cast dst _ _ _) (set! ok (and ok (!= dst counter)))]
         [_ (set! ok (and ok (= index skip)))]))
     (and ok (= counter-defs 1) (!= sum -2))))
 
@@ -115483,23 +115489,11 @@
                 header-label
                 counter))
             (match (ir.compiler-ir-instr-seq-ref entry-instrs build-index)
-              [(Call dst _ (Sret values slot) ty)
-                (let
-                  [args : (__tl_dyn-array ir.CompilerIrValue)
-                    (__tl_make-array ir.CompilerIrValue 3)]
-                  (set!
-                    (array-ref args 0)
-                    (ir.compiler-ir-clone-value (& (array-ref values 0))))
-                  (set!
-                    (array-ref args 1)
-                    (ir.compiler-ir-clone-value (& (array-ref values 1))))
-                  (set!
-                    (array-ref args 2)
-                    (ir.compiler-ir-clone-value (& (array-ref values 1))))
-                  (ir.compiler-ir-instr-seq-set!
-                    (&mut entry-instrs)
-                    build-index
-                    (Call dst zeroed (ir.CompilerIrCallArgs.Sret args slot) ty)))]
+              [(Call dst _ args ty)
+                (ir.compiler-ir-instr-seq-set!
+                  (&mut entry-instrs)
+                  build-index
+                  (Call dst zeroed args ty))]
               [_ unit])
             (match (ir.compiler-ir-instr-seq-ref body-instrs push-index)
               [(Call dst _ _ ty)

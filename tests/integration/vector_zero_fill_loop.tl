@@ -96,11 +96,11 @@
     (when (= (bytes-counter -2) 0) (set! score (+ score 1000)))
     (when (= (nonzero 3) 3) (set! score (+ score 10000)))
     (when (= (user-module 4) 8) (set! score (+ score 100000)))
-    ;; `zeroed` clamps its count to the capacity.
+    ;; `zeroed` of a negative count is empty with capacity 1.
     (when
       (and
-        (= (iv.len (& (iv.zeroed 2 5))) 2)
-        (= (iv.capacity (& (iv.zeroed 2 5))) 2))
+        (= (iv.len (& (iv.zeroed -3))) 0)
+        (= (iv.capacity (& (iv.zeroed -3))) 1))
       (set! score (+ score 1000000)))
     (if (= score 1111115)
       42

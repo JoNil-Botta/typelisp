@@ -282,11 +282,31 @@
   [start : i64]
   [end : i64]
   [kind : ArErrorKind]) : i64
+  (unless check.ok (return start))
+  (when (>= start end) (fail! check kind end (cast 0 : u64)) (return start))
+  ;; One bulk search over the span. Each inspected byte still costs one work
+  ;; unit, so an exhausted budget fails at the byte a byte scan would stop at.
   (let
-    [at : i64 start]
-    (while (and (< at end) (charge! check 1 at))
-      (when (= (string.string-ref data at) '\0') (return at))
-      (+= at 1))
+    [found : i64 (string.index-of-byte data start (cast 0 : u8))]
+    [stop : i64
+      (if (or (< found 0) (>= found end))
+        end
+        found)]
+    [span : i64
+      (if (< stop end)
+        (+ (- stop start) 1)
+        (- end start))]
+    (when
+      (> span check.work-left)
+      (fail!
+        check
+        (Container (WorkLimit))
+        (+ start check.work-left)
+        (cast 1 : u64))
+      (set! check.work-left 0)
+      (return start))
+    (-= check.work-left span)
+    (when (< stop end) (return stop))
     (fail! check kind end (cast 0 : u64))
     start))
 

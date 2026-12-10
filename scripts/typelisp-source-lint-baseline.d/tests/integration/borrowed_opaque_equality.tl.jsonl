@@ -1,0 +1,1 @@
+{"path":"tests/integration/borrowed_opaque_equality.tl","owner":"decl-v1/6:define18:plain-field-write?","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"1/1/1:(12/3:not1/1:(12/1:=12/5:value1/1:(12/5:begin1/1:(12/4:set!12/12:value.second11/2:132/1:)12/5:value2/1:)2/1:)2/1:)","provenance":"editable-source","occurrence":0}

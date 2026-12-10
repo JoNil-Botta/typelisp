@@ -1,0 +1,1 @@
+{"path":"src/linker_elf_version_codec.tl","owner":"decl-v1/6:define17:validate-indices!","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"2/3/1:[12/7:is-base5/1::12/4:bool1/1:(12/3:not1/1:(12/1:=1/1:(12/7:bit-and12/12:record.flags12/9:flag-base2/1:)11/1:02/1:)2/1:)4/1:]","provenance":"editable-source","occurrence":0}

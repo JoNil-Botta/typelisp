@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-loader-partial-diagnostics	1133	all	stage2 loader partial diagnostics	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/loader-partial-diagnostics.cases	linux-2	windows-2	compiler,stdlib,corpus	Checks that one load reports every independent import failure in order and that check, build and run fail on a partial load.

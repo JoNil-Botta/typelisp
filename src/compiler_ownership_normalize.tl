@@ -1378,25 +1378,29 @@
   (normalize-note-edge! state from to false true))
 
 ;; A read of `from` (a place of a split binding) redirected to the binding's
-;; definition value `root`: the read keeps its own place, whose type spells the
-;; binding's lifetime names, and takes its regions from `root`, whose type is
-;; the binding's (`normalize-region-edges` relates regions by name).
+;; definition value `source-place`: a whole-place read flows directly from
+;; `source-place` so covariant lifetime coercions keep `source-place`'s own
+;; shape and outer node instead of falling back to bidirectional matching
+;; (#11144); a projected field read keeps `from`'s place when its lifetime
+;; names exist in `source-place`'s root.
 (define (normalize-note-redirect!
   [state : (&mut state NormalizeState)]
   [from : i64]
-  [root : i64]
+  [source-place : i64]
   [to : i64]) : NormalizeUnit
   (let
-    [count : i64 state.flow-count]
+    [root : i64 (normalize-place-root (& state) source-place)]
     (when
       (!= (normalize-reference-kind (& state) root) 0)
-      (try (normalize-note-edge! state from to false false))
-      (when
-        (> state.flow-count count)
-        (set!
-          (array-ref state.flow-from count)
-          (normalize-place-root (& state) root))))
-    (Ok unit)))
+      (if (< (own.ownership-parent (& (array-ref state.body.places from))) 0)
+        (try (normalize-note-edge! state source-place to false false))
+        (let
+          [count : i64 state.flow-count]
+          (try (normalize-note-edge! state from to false false))
+          (when
+            (> state.flow-count count)
+            (set! (array-ref state.flow-from count) root))))))
+  (Ok unit))
 
 ;; `to` (a reborrow made through the reference `from`) must not outlive the
 ;; loans `from` holds: they stay live while `to` is.
@@ -1527,6 +1531,17 @@
   (ArenaEnd typed.TypedBinderId bool)
   ;; The atomic arena owner gains thread users (its marker is set).
   (ThreadUsers typed.TypedBinderId)
+  ;; A thread handle of the atomic arena owner (second) was lost (when first ==
+  ;; second) or may still be live (first != second: conditional mark on the
+  ;; owner's unjoined marker).
+  (ThreadUsersIfLive (Box NormalizeBinderPair))
+  ;; Track a local/`with`/pattern binder (first) holding a thread handle of
+  ;; atomic arena owner (second): kind 0 tracks exits and `set!` overwrites,
+  ;; kind 1 (`with` whose cleanup joins param 0) tracks `set!` overwrites only.
+  (TrackThreadUser (Box NormalizeBinderPairKind))
+  ;; Track an evaluated call operand holding a thread handle of atomic arena
+  ;; owner across later-operand early exits (`normalize-operands!`).
+  (TrackOperandThreadUser typed.TypedBinderId)
   ;; The first binder is released before the atomic arena owner (the second)
   ;; is: the owner's thread-users marker, or a thread handle, is empty.
   (RequireReleased (Box NormalizeBinderPair))
@@ -1635,6 +1650,27 @@
       (Ok
         (NormalizeOperation.ThreadUsers
           (typed.TypedBinderId (normalize-handle-copy id.handle))))]
+    [(typed.TypedOperation.ThreadUsersIfLive checked owner)
+      (Ok
+        (NormalizeOperation.ThreadUsersIfLive
+          (box
+            (NormalizeBinderPair
+              (typed.TypedBinderId (normalize-handle-copy checked.handle))
+              (typed.TypedBinderId (normalize-handle-copy owner.handle))))))]
+    [(typed.TypedOperation.TrackThreadUser user owner exit-joined?)
+      (Ok
+        (NormalizeOperation.TrackThreadUser
+          (box
+            (NormalizeBinderPairKind
+              (typed.TypedBinderId (normalize-handle-copy user.handle))
+              (typed.TypedBinderId (normalize-handle-copy owner.handle))
+              (if exit-joined?
+                1
+                0)))))]
+    [(typed.TypedOperation.TrackOperandThreadUser owner)
+      (Ok
+        (NormalizeOperation.TrackOperandThreadUser
+          (typed.TypedBinderId (normalize-handle-copy owner.handle))))]
     [(typed.TypedOperation.RequireReleased checked owner)
       (Ok
         (NormalizeOperation.RequireReleased
@@ -1772,7 +1808,12 @@
   ;; `block * 4294967296 + instruction`, unlike an invalidation the body makes.
   (storage-ends (__tl_dyn-array i64))
   ;; The arena lender lane (`normalize-lenders!`), Clear without a site.
-  (lenders OwnershipNormalizedLenders))
+  (lenders OwnershipNormalizedLenders)
+  ;; Binder handle indices of atomic arena owners whose unjoined-thread or
+  ;; channel-send marker receives a reachable `Assign` in `body` (after
+  ;; `normalize-resolve-mark-live!`). Empty when no such marker exists.
+  (unjoined-thread-binders (__tl_dyn-array i64))
+  (channel-thread-binders (__tl_dyn-array i64)))
 
 (defstruct NormalizeState
   (body own.OwnershipBody)
@@ -2028,6 +2069,16 @@
   ;; empty at entry, set when a value of the owner's region crosses threads.
   (thread-owners (__tl_dyn-array i64))
   (thread-markers (__tl_dyn-array i64))
+  ;; Atomic arena owner places with an unjoined-thread marker: a scalar local,
+  ;; empty at entry, set when a spawned thread handle of the owner's region is
+  ;; dropped, overwritten while live, or transferred without proof of a join.
+  (unjoined-owners (__tl_dyn-array i64))
+  (unjoined-markers (__tl_dyn-array i64))
+  ;; Conditional unjoined-thread marks (`normalize-mark-live!`): block, checked
+  ;; handle place, and unjoined marker place, resolved in place before checking.
+  (unjoined-mark-blocks (__tl_dyn-array i64))
+  (unjoined-mark-checked (__tl_dyn-array i64))
+  (unjoined-mark-markers (__tl_dyn-array i64))
   ;; Places of structs discharged only whole that a part moved out of, each
   ;; with a scalar local, empty at entry, set by such a part move and cleared
   ;; when the struct (or a place holding it) moves out whole: moving every
@@ -4217,9 +4268,348 @@
         (normalize-push! state.thread-markers marker)
         (Ok marker)))))
 
+;; The unjoined-thread marker of atomic arena owner `owner`, made on first use.
+(define (normalize-unjoined-marker!
+  [state : (&mut state NormalizeState)]
+  [owner : i64]) : NormalizeInt
+  (let
+    [index : i64 0]
+    [found : i64 -1]
+    (while (and (< found 0) (< index (array-length state.unjoined-owners)))
+      (when
+        (= (array-ref state.unjoined-owners index) owner)
+        (set! found (array-ref state.unjoined-markers index)))
+      (set! index (+ index 1)))
+    (if (>= found 0)
+      (Ok found)
+      (let
+        [source : own.OwnershipSource
+          (try (normalize-source-copy-at! state 0 owner))]
+        [marker : i64 (try (normalize-local! state 1 false (& source)))]
+        (try (normalize-charge! state 0 2 0))
+        (normalize-push! state.unjoined-owners owner)
+        (normalize-push! state.unjoined-markers marker)
+        (Ok marker)))))
+
+;; Record a conditional unjoined-thread mark (`checked` -> `marker`) and emit
+;; a no-op `KillLoans` placeholder on `marker` (a fresh synthetic scalar local
+;; with no loans). Once the CFG and instruction layout are finalized,
+;; `normalize-resolve-mark-live!` solves the initialization-state fixpoint and
+;; promotes every reachable site where `checked` may still be live to `Assign`
+;; in place, keeping `OwnershipOperation` unchanged.
+(define (normalize-mark-live!
+  [state : (&mut state NormalizeState)]
+  [block : i64]
+  [checked : i64]
+  [marker : i64]
+  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (try (normalize-charge! state 0 3 0))
+  (normalize-push! state.unjoined-mark-blocks block)
+  (normalize-push! state.unjoined-mark-checked checked)
+  (normalize-push! state.unjoined-mark-markers marker)
+  (normalize-emit!
+    state
+    block
+    (own.OwnershipOperation.KillLoans (normalize-place-id state marker))
+    source))
+
+;; Resolve recorded conditional unjoined-thread marks (`normalize-mark-live!`):
+;; solve the initialization-only forward fixpoint on the finalized CFG and
+;; replace each placeholder `KillLoans marker` where `checked` may still be
+;; initialized (bit 2 set) with `Assign marker` in place. Unfired placeholders
+;; stay `KillLoans marker`, which is a no-op since `marker` has no loans.
+(define (normalize-resolve-mark-live! [state : (&mut state NormalizeState)]) : NormalizeUnit
+  (let
+    [mark-count : i64 (array-length state.unjoined-mark-blocks)]
+    (when (= mark-count 0) (return (Ok unit)))
+    (unless
+      (own.ownership-result-ok?
+        (&
+          (own.ownership-validate
+            (& state.body)
+            (own.OwnershipLimits
+              state.limits.core.max-nodes
+              state.limits.core.max-state-cells
+              state.limits.core.max-work))))
+      (return (Ok unit)))
+    (let
+      [blocks : i64 (array-length state.body.blocks)]
+      [places : i64 (array-length state.body.places)]
+      [words : i64 (own.ownership-state-words places)]
+      [limit : i64 state.limits.core.max-work]
+      [work : i64 0]
+      [counts : (__tl_dyn-array i64) (__tl_make-array i64 (+ blocks 1))]
+      [order : (__tl_dyn-array i64) (__tl_make-array i64 mark-count)]
+      [fill : (__tl_dyn-array i64) (__tl_make-array i64 blocks)]
+      [mark-instr : (__tl_dyn-array i64) (__tl_make-array i64 mark-count)]
+      [fired : (__tl_dyn-array bool) (__tl_make-array bool mark-count)]
+      [index : i64 0]
+      [b : i64 0]
+      (unless
+        (and
+          (own.ownership-charge! (&mut work) limit (+ blocks mark-count))
+          (own.ownership-product-charge! (&mut work) limit places 6)
+          (own.ownership-product-charge! (&mut work) limit blocks 4)
+          (own.ownership-product-charge! (&mut work) limit blocks words))
+        (return (Err (normalize-err-resource))))
+      (while (< index mark-count)
+        (let
+          [blk : i64 (array-ref state.unjoined-mark-blocks index)]
+          (when
+            (or (< blk 0) (>= blk blocks))
+            (return
+              (Err
+                (normalize-err-structural
+                  "ownership normalization: invalid unjoined mark block"))))
+          (set! (array-ref counts (+ blk 1)) (+ (array-ref counts (+ blk 1)) 1)))
+        (set! index (+ index 1)))
+      (while (< b blocks)
+        (set!
+          (array-ref counts (+ b 1))
+          (+ (array-ref counts (+ b 1)) (array-ref counts b)))
+        (set! (array-ref fill b) (array-ref counts b))
+        (set! b (+ b 1)))
+      (set! index 0)
+      (while (< index mark-count)
+        (let
+          [blk : i64 (array-ref state.unjoined-mark-blocks index)]
+          (set! (array-ref order (array-ref fill blk)) index)
+          (set! (array-ref fill blk) (+ (array-ref fill blk) 1)))
+        (set! index (+ index 1)))
+      ;; Locate each placeholder instruction in its block in emission order.
+      (set! b 0)
+      (while (< b blocks)
+        (let
+          [cursor : i64 (array-ref counts b)]
+          [end : i64 (array-ref counts (+ b 1))]
+          (when
+            (< cursor end)
+            (let
+              [instrs : (& state (__tl_dyn-array own.OwnershipInstruction))
+                (& (array-ref state.body.blocks b).instructions)]
+              [len : i64 (array-length instrs)]
+              [j : i64 0]
+              (while (< j len)
+                (let
+                  [kill-place : i64
+                    (match (& (array-ref instrs j).operation)
+                      [(own.OwnershipOperation.KillLoans place) place.index]
+                      [_ -1])]
+                  (when
+                    (and
+                      (>= kill-place 0)
+                      (normalize-i64-member?
+                        (& state.unjoined-markers)
+                        kill-place))
+                    (when
+                      (or
+                        (>= cursor end)
+                        (!=
+                          (array-ref
+                            state.unjoined-mark-markers
+                            (array-ref order cursor))
+                          kill-place))
+                      (return
+                        (Err
+                          (normalize-err-structural
+                            "ownership normalization: unjoined mark placeholder mismatch"))))
+                    (set! (array-ref mark-instr (array-ref order cursor)) j)
+                    (set! cursor (+ cursor 1))))
+                (set! j (+ j 1)))
+              (when
+                (!= cursor end)
+                (return
+                  (Err
+                    (normalize-err-structural
+                      "ownership normalization: missing unjoined mark placeholder")))))))
+        (set! b (+ b 1)))
+      ;; Solve the initialization-only forward fixpoint over `state.body`.
+      (let
+        [place-index : own.OwnershipPlaceIndex
+          (own.ownership-place-index (& state.body))]
+        [rpo : (__tl_dyn-array i64)
+          (own.ownership-reverse-postorder (& state.body))]
+        [inputs : (__tl_dyn-array i64) (__tl_make-array i64 (* blocks words))]
+        [row : (__tl_dyn-array i64) (__tl_make-array i64 words)]
+        [reached : (__tl_dyn-array bool) (__tl_make-array bool blocks)]
+        [queued : (__tl_dyn-array bool) (__tl_make-array bool blocks)]
+        [pending : i64 1]
+        (set! index 0)
+        (while (< index places)
+          (own.ownership-state-put!
+            (&mut inputs)
+            (* state.body.entry.index words)
+            index
+            (if (array-ref
+              state.body.locals
+              (array-ref state.body.places index).local.index).parameter?
+              2
+              1))
+          (set! index (+ index 1)))
+        (set! (array-ref reached state.body.entry.index) true)
+        (set! (array-ref queued state.body.entry.index) true)
+        (while (> pending 0)
+          (let
+            [step : i64 0]
+            (while (< step (array-length rpo))
+              (let
+                [block-id : i64 (array-ref rpo step)]
+                (set! step (+ step 1))
+                (when
+                  (array-ref queued block-id)
+                  (set! pending (- pending 1))
+                  (set! (array-ref queued block-id) false)
+                  (unless
+                    (and
+                      (own.ownership-charge! (&mut work) limit 1)
+                      (own.ownership-charge! (&mut work) limit words))
+                    (return (Err (normalize-err-resource))))
+                  (let
+                    [w : i64 0]
+                    [base : i64 (* block-id words)]
+                    (while (< w words)
+                      (set! (array-ref row w) (array-ref inputs (+ base w)))
+                      (set! w (+ w 1))))
+                  (let
+                    [block : (& state own.OwnershipBlock)
+                      (& (array-ref state.body.blocks block-id))]
+                    [instr-count : i64 (array-length block.instructions)]
+                    [j : i64 0]
+                    [mcur : i64 (array-ref counts block-id)]
+                    [mend : i64 (array-ref counts (+ block-id 1))]
+                    (while (< j instr-count)
+                      (unless
+                        (own.ownership-charge! (&mut work) limit 1)
+                        (return (Err (normalize-err-resource))))
+                      (when
+                        (and
+                          (< mcur mend)
+                          (= (array-ref mark-instr (array-ref order mcur)) j))
+                        (let
+                          [entry : i64 (array-ref order mcur)]
+                          [checked : i64
+                            (array-ref state.unjoined-mark-checked entry)]
+                          (when
+                            (!=
+                              (bit-and
+                                (own.ownership-state-get (& row) 0 checked)
+                                2)
+                              0)
+                            (set! (array-ref fired entry) true)))
+                        (set! mcur (+ mcur 1)))
+                      (match (own.ownership-initialization-effects!
+                        (& state.body)
+                        (& place-index)
+                        (&mut row)
+                        (& (array-ref block.instructions j))
+                        block-id
+                        j
+                        (&mut work)
+                        limit)
+                        [(own.OwnershipResult.Ok) unit]
+                        [(own.OwnershipResult.Err _)
+                          (return (Err (normalize-err-resource)))])
+                      (set! j (+ j 1)))
+                    (let
+                      [succ0 : i64 -1]
+                      [succ1 : i64 -1]
+                      [edge : i64 0]
+                      (match (& block.terminator)
+                        [(own.OwnershipTerminator.Goto target)
+                          (set! succ0 target.index)]
+                        [(own.OwnershipTerminator.Branch _ yes no)
+                          (set! succ0 yes.index)
+                          (set! succ1 no.index)]
+                        [_ unit])
+                      (while (< edge 2)
+                        (let
+                          [target : i64
+                            (if (= edge 0)
+                              succ0
+                              succ1)]
+                          (when
+                            (>= target 0)
+                            (unless
+                              (own.ownership-charge! (&mut work) limit words)
+                              (return (Err (normalize-err-resource))))
+                            (let
+                              [changed? : bool (not (array-ref reached target))]
+                              [tbase : i64 (* target words)]
+                              [w : i64 0]
+                              (while (< w words)
+                                (let
+                                  [prior : i64 (array-ref inputs (+ tbase w))]
+                                  [joined : i64
+                                    (own.ownership-state-join
+                                      prior
+                                      (array-ref row w))]
+                                  (when
+                                    (!= joined prior)
+                                    (set! (array-ref inputs (+ tbase w)) joined)
+                                    (set! changed? true)))
+                                (set! w (+ w 1)))
+                              (set! (array-ref reached target) true)
+                              (when
+                                (and changed? (not (array-ref queued target)))
+                                (set! pending (+ pending 1))
+                                (set! (array-ref queued target) true)))))
+                        (set! edge (+ edge 1))))))))))
+        ;; Promote every fired placeholder to `Assign marker` in place.
+        (set! index 0)
+        (while (< index mark-count)
+          (when
+            (array-ref fired index)
+            (let
+              [blk : i64 (array-ref state.unjoined-mark-blocks index)]
+              [at : i64 (array-ref mark-instr index)]
+              [marker : i64 (array-ref state.unjoined-mark-markers index)]
+              [op : own.OwnershipOperation
+                (own.OwnershipOperation.Assign
+                  (normalize-place-id state marker))]
+              (set!
+                (array-ref (array-ref state.body.blocks blk).instructions at).operation
+                op)))
+          (set! index (+ index 1)))
+        (Ok unit)))))
+
+;; Track a thread-handle/spawn-result binder `place` for atomic arena owner's
+;; unjoined-thread `marker`: `kind` 11 marks on scope exits and `set!`
+;; overwrites; `kind` 12 (`with` whose cleanup joins param 0) marks on `set!`
+;; overwrites only.
+(define (normalize-track-thread-user!
+  [state : (&mut state NormalizeState)]
+  [place : i64]
+  [marker : i64]
+  [kind : i64]) : NormalizeUnit
+  (let
+    [index : i64 0]
+    (while (< index state.owner-count)
+      (when
+        (and
+          (= (array-ref state.owner-kinds index) kind)
+          (= (array-ref state.owner-places index) place)
+          (= (array-ref state.owner-markers index) marker))
+        (return (Ok unit)))
+      (set! index (+ index 1)))
+    (try (normalize-charge! state 0 4 0))
+    (if (< state.owner-count (array-length state.owner-places))
+      (begin
+        (set! (array-ref state.owner-places state.owner-count) place)
+        (set! (array-ref state.owner-kinds state.owner-count) kind)
+        (set! (array-ref state.owner-depths state.owner-count) state.loop-depth)
+        (set! (array-ref state.owner-markers state.owner-count) marker))
+      (begin
+        (normalize-push! state.owner-places place)
+        (normalize-push! state.owner-kinds kind)
+        (normalize-push! state.owner-depths state.loop-depth)
+        (normalize-push! state.owner-markers marker)))
+    (set! state.owner-count (+ state.owner-count 1))
+    (Ok unit)))
+
 ;; Before atomic arena owner `owner` is destroyed or rewound: `user` is the
-;; owner itself (its thread-users marker must be clear, exit 6) or a thread
-;; handle holding its region (it must have been joined, exit 7).
+;; owner itself (its channel-send marker must be clear, exit 6, and its
+;; unjoined-thread marker must be clear, exit 12) or a thread handle holding
+;; its region (it must have been joined, exit 7).
 (define (normalize-release-check!
   [state : (&mut state NormalizeState)]
   [block : i64]
@@ -4248,6 +4638,24 @@
     (set!
       (array-ref state.exit-arenas (- (array-length state.exit-arenas) 1))
       owner)
+    (when
+      hidden?
+      (let
+        [unjoined : i64 (try (normalize-unjoined-marker! state owner))]
+        (try
+          (normalize-exit-check!
+            state
+            block
+            user
+            unjoined
+            0
+            12
+            (own.OwnershipOperation.RequireEmpty
+              (normalize-place-id state unjoined))
+            source))
+        (set!
+          (array-ref state.exit-arenas (- (array-length state.exit-arenas) 1))
+          owner)))
     (Ok unit)))
 
 ;; The `ArenaEnd` that the cleanup of `with` owner `place` is, after that
@@ -4314,6 +4722,14 @@
                 (array-ref state.instruction-counts block)
                 place))
             (try (normalize-cleanup-arena-end! state block place source))]
+          ;; A tracked thread handle or spawn result leaving scope: if still
+          ;; live (not definitely empty), mark its atomic arena's unjoined
+          ;; marker so the arena cannot later be released.
+          [(= (array-ref state.owner-kinds index) 11)
+            (try (normalize-mark-live! state block place marker source))]
+          ;; A `with` thread handle whose cleanup provably joins param 0:
+          ;; tracked for `set!` overwrites only, joined at scope exit.
+          [(= (array-ref state.owner-kinds index) 12) unit]
           ;; A box, array or tuple owner has no cleanup function of its own:
           ;; each part that moved out took its share, so it is discharged
           ;; once its owning parts are empty, whether it moved whole or part
@@ -5712,6 +6128,26 @@
                 value.block
                 dest
                 (& node.source))))
+          ;; Overwriting a live tracked thread handle drops it unjoined.
+          (when
+            (and assign? (> (array-length w.state.unjoined-owners) 0))
+            (let
+              [tracked : i64 0]
+              (while (< tracked w.state.owner-count)
+                (when
+                  (and
+                    (let
+                      [kind : i64 (array-ref w.state.owner-kinds tracked)]
+                      (or (= kind 11) (= kind 12)))
+                    (= (array-ref w.state.owner-places tracked) dest))
+                  (try
+                    (normalize-mark-live!
+                      w.state
+                      value.block
+                      dest
+                      (array-ref w.state.owner-markers tracked)
+                      (& node.source))))
+                (set! tracked (+ tracked 1)))))
           ;; Moving an owner's value into another owner, or into a move-aware
           ;; owner whose exits clean what it still holds, transfers its
           ;; obligation; into any other binder loses it.
@@ -9485,7 +9921,7 @@
                   (& node.source))))))
         (set! index (+ index 1))))
     (when
-      (and normalize-body-has-cleanup? (!= w.state.owner-count owner-mark))
+      (!= w.state.owner-count owner-mark)
       (set! w.state.owner-count owner-mark))
     ;; Reservations the evaluated operands made are never activated, and a
     ;; store's receiver formed before the exit is never reserved. An implicit
@@ -9956,6 +10392,59 @@
         (normalize-push! state.effect-globals global)))
     (Ok unit)))
 
+;; Binder handle indices of atomic arena owners whose marker in
+;; `owners`/`markers` receives an `Assign` in any block reachable from entry
+;; (after `normalize-resolve-mark-live!` has promoted every live conditional
+;; mark). O(1) when `markers` is empty.
+(define (normalize-live-marker-owners
+  [state : (& state NormalizeState)]
+  [owners : (& owners (__tl_dyn-array i64))]
+  [markers : (& markers (__tl_dyn-array i64))]) : (__tl_dyn-array i64)
+  (let
+    [out : (__tl_dyn-array i64) (normalize-no-i64s)]
+    [count : i64 (array-length markers)]
+    (when (= count 0) (return out))
+    (let
+      [rpo : (__tl_dyn-array i64)
+        (own.ownership-reverse-postorder (& state.body))]
+      [assigned : (__tl_dyn-array bool) (__tl_make-array bool count)]
+      [step : i64 0]
+      (while (< step (array-length rpo))
+        (let
+          [instrs : (& state (__tl_dyn-array own.OwnershipInstruction))
+            (& (array-ref state.body.blocks (array-ref rpo step)).instructions)]
+          [j : i64 0]
+          (while (< j (array-length instrs))
+            (match (& (array-ref instrs j).operation)
+              [(own.OwnershipOperation.Assign place)
+                (let
+                  [m : i64 0]
+                  (while (< m count)
+                    (when
+                      (= (array-ref markers m) place.index)
+                      (set! (array-ref assigned m) true))
+                    (set! m (+ m 1))))]
+              [_ unit])
+            (set! j (+ j 1))))
+        (set! step (+ step 1)))
+      (let
+        [m : i64 0]
+        (while (< m count)
+          (when
+            (array-ref assigned m)
+            (let
+              [owner-place : i64 (array-ref owners m)]
+              [bi : i64 0]
+              (while (< bi state.binder-count)
+                (when
+                  (= (array-ref state.binders bi).place owner-place)
+                  (normalize-push!
+                    out
+                    (array-ref state.binders bi).handle.index))
+                (set! bi (+ bi 1)))))
+          (set! m (+ m 1))))
+      out)))
+
 ;; The records of the global binders some loan borrows (a module value or a
 ;; part of one): only such a global can conflict with a call's effect on it.
 (define (normalize-borrowed-globals [state : (& state NormalizeState)]) : (__tl_dyn-array
@@ -10253,11 +10742,14 @@
              (NormalizeOperation.Invalidate _) (NormalizeOperation.EndBrand _)
              (NormalizeOperation.ArenaEnd _ _)
              (NormalizeOperation.ThreadUsers _)
+             (NormalizeOperation.ThreadUsersIfLive _)
+             (NormalizeOperation.TrackThreadUser _)
              (NormalizeOperation.RequireReleased _)
              (NormalizeOperation.RequireUnheld _))
           (= count 0)]
         [(or (NormalizeOperation.Initialize _) (NormalizeOperation.Assign _)
-             (NormalizeOperation.Unary _))
+             (NormalizeOperation.Unary _)
+             (NormalizeOperation.TrackOperandThreadUser _))
           (= count 1)]
         [(NormalizeOperation.Binary _) (= count 2)]
         [(NormalizeOperation.If) (= count 3)]
@@ -10367,6 +10859,76 @@
           [marker : i64 (try (normalize-thread-marker! w.state owner))]
           (normalize-emit-op! Assign w.state block marker (& node.source))
           (normalize-value! w.state block node.type (& node.source)))]
+      [(NormalizeOperation.ThreadUsersIfLive pair-box)
+        (let
+          [pair : (& pair-box NormalizeBinderPair) (& (deref pair-box))]
+          [checked : i64
+            (try
+              (normalize-binder!
+                w
+                (typed.TypedBinderId
+                  (typed.typed-handle-copy (& pair.checked.handle)))))]
+          [owner : i64
+            (try
+              (normalize-binder!
+                w
+                (typed.TypedBinderId
+                  (typed.typed-handle-copy (& pair.owner.handle)))))]
+          [marker : i64 (try (normalize-unjoined-marker! w.state owner))]
+          (if (= checked owner)
+            (normalize-emit-op! Assign w.state block marker (& node.source))
+            (try
+              (normalize-mark-live!
+                w.state
+                block
+                checked
+                marker
+                (& node.source))))
+          (normalize-value! w.state block node.type (& node.source)))]
+      [(NormalizeOperation.TrackThreadUser pair-box)
+        (let
+          [pair : (& pair-box NormalizeBinderPairKind) (& (deref pair-box))]
+          [user : i64
+            (try
+              (normalize-binder!
+                w
+                (typed.TypedBinderId
+                  (typed.typed-handle-copy (& pair.checked.handle)))))]
+          [owner : i64
+            (try
+              (normalize-binder!
+                w
+                (typed.TypedBinderId
+                  (typed.typed-handle-copy (& pair.arena.handle)))))]
+          [marker : i64 (try (normalize-unjoined-marker! w.state owner))]
+          (try
+            (normalize-track-thread-user!
+              w.state
+              user
+              marker
+              (if (= pair.kind 0)
+                11
+                12)))
+          (normalize-value! w.state block node.type (& node.source)))]
+      [(NormalizeOperation.TrackOperandThreadUser owner-binder)
+        (unless
+          (= (array-length node.children) 1)
+          (return (normalize-value-type-error)))
+        (let
+          [value : NormalizeValue
+            (try (normalize-walk-child! w (& node) 0 block depth))]
+          (when
+            (and (!= value.type 13) (>= value.place 0))
+            (let
+              [owner : i64
+                (try
+                  (normalize-binder!
+                    w
+                    (typed.TypedBinderId
+                      (typed.typed-handle-copy (& owner-binder.handle)))))]
+              [marker : i64 (try (normalize-unjoined-marker! w.state owner))]
+              (try (normalize-track-thread-user! w.state value.place marker 11))))
+          (Ok value))]
       ;; Exit 9 (destroy), 10 (rewind) or 11 (an `:invalidate` call): the
       ;; owner must be empty here.
       [(NormalizeOperation.RequireUnheld pair-box)
@@ -11130,11 +11692,13 @@
     [_ -1]))
 
 ;; The root place an operation copies or moves into as a whole (the
-;; destination is a root), or -1; `source` receives the source's root.
+;; destination is a root), or -1; `source` receives the source's root and
+;; `source-place` receives the exact source place.
 (define (normalize-whole-transfer-target
   [state : (& state NormalizeState)]
   [operation : (& operation own.OwnershipOperation)]
-  [source : (&mut source i64)]) : i64
+  [source : (&mut source i64)]
+  [source-place : (&mut source-place i64)]) : i64
   (match operation
     [(or (own.OwnershipOperation.Copy from to)
          (own.OwnershipOperation.Move from to))
@@ -11142,6 +11706,7 @@
         (own.ownership-parent (& (array-ref state.body.places to.index)))
         0)
         (begin
+          (set! (deref source-place) from.index)
           (set! (deref source) (normalize-place-root state from.index))
           to.index)
         -1)]
@@ -11236,9 +11801,92 @@
                   (set! row (+ row 1))))))))
       out)))
 
+;; Whether redirecting a projected read `from` of reassigned root `place` to
+;; reaching definition `source` (with root `root`) preserves every lifetime
+;; position: `place`'s shape and `source`'s shape must match positionally
+;; (same length and same lifetime name at every index), and every lifetime name
+;; in `from`'s shape must exist in `root`'s shape (#11144).
+(define (normalize-projected-redirect-ok?
+  [shapes : (& shapes NormalizeShapes)]
+  [place : i64]
+  [from : i64]
+  [source : i64]
+  [root : i64]) : bool
+  (let
+    [place-shape : i64 (array-ref shapes.place-shapes place)]
+    [from-shape : i64 (array-ref shapes.place-shapes from)]
+    [source-shape : i64 (array-ref shapes.place-shapes source)]
+    [root-shape : i64 (array-ref shapes.place-shapes root)]
+    (if (or
+      (< place-shape 0)
+      (< from-shape 0)
+      (< source-shape 0)
+      (< root-shape 0))
+      false
+      (let
+        [place-len : i64 (array-ref shapes.lens.items place-shape)]
+        [source-len : i64 (array-ref shapes.lens.items source-shape)]
+        [same-pos? : bool
+          (cond
+            [(!= place-len source-len) false]
+            [(or (= place-shape source-shape) (= place-len 0)) true]
+            [(and
+                (normalize-shape-flat? shapes place-shape)
+                (normalize-shape-flat? shapes source-shape))
+              (let
+                [place-first : i64
+                  (array-ref shapes.flat-first.items place-shape)]
+                [source-first : i64
+                  (array-ref shapes.flat-first.items source-shape)]
+                [k : i64 0]
+                [ok : bool true]
+                (while (and ok (< k place-len))
+                  (when
+                    (!=
+                      (array-ref shapes.flat-names.items (+ place-first k))
+                      (array-ref shapes.flat-names.items (+ source-first k)))
+                    (set! ok false))
+                  (set! k (+ k 1)))
+                ok)]
+            [(and
+                (not (normalize-shape-flat? shapes place-shape))
+                (not (normalize-shape-flat? shapes source-shape)))
+              (let
+                [place-root : i64 (normalize-shape-root shapes place-shape)]
+                [source-root : i64 (normalize-shape-root shapes source-shape)]
+                (and
+                  (>= place-root 0)
+                  (>= source-root 0)
+                  (=
+                    (array-ref shapes.node-canon.items place-root)
+                    (array-ref shapes.node-canon.items source-root))))]
+            [else false])]
+        (if (not same-pos?)
+          false
+          (let
+            [from-count : i64
+              (normalize-shape-name-count shapes from-shape false)]
+            [root-count : i64
+              (normalize-shape-name-count shapes root-shape false)]
+            [i : i64 0]
+            (while (< i from-count)
+              (let
+                [name : i64 (normalize-shape-name-at shapes from-shape false i)]
+                [found : bool false]
+                [j : i64 0]
+                (while (and (not found) (< j root-count))
+                  (when
+                    (= (normalize-shape-name-at shapes root-shape false j) name)
+                    (set! found true))
+                  (set! j (+ j 1)))
+                (unless found (return false)))
+              (set! i (+ i 1)))
+            true))))))
+
 ;; `keep` names the places to split (the lender lane's); empty splits all.
 (define (normalize-split-reassigned!
   [state : (&mut state NormalizeState)]
+  [shapes : (& shapes NormalizeShapes)]
   [keep : (& keep (__tl_dyn-array bool))]
   [alt-start : (&mut alt-start (__tl_dyn-array i64))]
   [alt-count : (&mut alt-count (__tl_dyn-array i64))]
@@ -11246,11 +11894,12 @@
   (let
     [blocks : i64 (array-length state.body.blocks)]
     [places : i64 (array-length state.body.places)]
-    ;; Definitions: (place, block, index, value) in block order.
+    ;; Definitions: (place, block, index, value, source-place) in block order.
     [def-place : (__tl_dyn-array i64) (normalize-no-i64s)]
     [def-block : (__tl_dyn-array i64) (normalize-no-i64s)]
     [def-index : (__tl_dyn-array i64) (normalize-no-i64s)]
     [def-value : (__tl_dyn-array i64) (normalize-no-i64s)]
+    [def-source : (__tl_dyn-array i64) (normalize-no-i64s)]
     [def-total : (__tl_dyn-array i64) (__tl_make-array i64 places)]
     [flow-total : (__tl_dyn-array i64) (__tl_make-array i64 places)]
     [opaque : (__tl_dyn-array bool) (__tl_make-array bool places)]
@@ -11300,8 +11949,13 @@
                   (array-ref state.body.blocks block).instructions
                   index).operation)]
             [value : i64 -1]
+            [source-place : i64 -1]
             [target : i64
-              (normalize-whole-transfer-target (& state) operation (&mut value))]
+              (normalize-whole-transfer-target
+                (& state)
+                operation
+                (&mut value)
+                (&mut source-place))]
             (when
               (and
                 (>= target 0)
@@ -11310,6 +11964,7 @@
               (__tl_array-push! def-block block)
               (__tl_array-push! def-index index)
               (__tl_array-push! def-value value)
+              (__tl_array-push! def-source source-place)
               (set!
                 (array-ref def-total target)
                 (+ (array-ref def-total target) 1))))
@@ -11335,12 +11990,14 @@
             (try
               (normalize-split-place!
                 state
+                shapes
                 place
                 (& transfers)
                 (& def-place)
                 (& def-block)
                 (& def-index)
                 (& def-value)
+                (& def-source)
                 alt-start
                 alt-count
                 alt-places)))
@@ -11406,12 +12063,14 @@
 ;; definitions' values.
 (define (normalize-split-place!
   [state : (&mut state NormalizeState)]
+  [shapes : (& shapes NormalizeShapes)]
   [place : i64]
   [transfers : (& transfers NormalizeTransfers)]
   [def-place : (& def-place (__tl_dyn-array i64))]
   [def-block : (& def-block (__tl_dyn-array i64))]
   [def-index : (& def-index (__tl_dyn-array i64))]
   [def-value : (& def-value (__tl_dyn-array i64))]
+  [def-source : (& def-source (__tl_dyn-array i64))]
   [alt-start : (&mut alt-start (__tl_dyn-array i64))]
   [alt-count : (&mut alt-count (__tl_dyn-array i64))]
   [alt-places : (&mut alt-places (__tl_dyn-array i64))]) : NormalizeUnit
@@ -11485,19 +12144,44 @@
                       def-index
                       b
                       i)]
+                  [from-place : i64 (array-ref state.flow-from-place edge)]
+                  [projected? : bool
+                    (>=
+                      (own.ownership-parent
+                        (& (array-ref state.body.places from-place)))
+                      0)]
+                  [redirect-ok? : bool true]
                   [r : i64 0]
                   (set! matched true)
                   (when (= (array-length reaching) 0) (set! unreached true))
-                  (while (< r (array-length reaching))
-                    (try
-                      (normalize-note-redirect!
-                        state
-                        (array-ref state.flow-from-place edge)
-                        (array-ref
-                          def-value
-                          (array-ref defs (array-ref reaching r)))
-                        (array-ref state.flow-to-place edge)))
-                    (set! r (+ r 1))))
+                  (when
+                    projected?
+                    (while (and redirect-ok? (< r (array-length reaching)))
+                      (let
+                        [def-idx : i64 (array-ref defs (array-ref reaching r))]
+                        (unless
+                          (normalize-projected-redirect-ok?
+                            shapes
+                            place
+                            from-place
+                            (array-ref def-source def-idx)
+                            (array-ref def-value def-idx))
+                          (set! redirect-ok? false)))
+                      (set! r (+ r 1))))
+                  (if (not redirect-ok?)
+                    (set! unreached true)
+                    (begin
+                      (set! r 0)
+                      (while (< r (array-length reaching))
+                        (try
+                          (normalize-note-redirect!
+                            state
+                            from-place
+                            (array-ref
+                              def-source
+                              (array-ref defs (array-ref reaching r)))
+                            (array-ref state.flow-to-place edge)))
+                        (set! r (+ r 1))))))
                 (set! read (array-ref transfers.next (- read 1))))
               (when
                 (and matched (not unreached))
@@ -15782,6 +16466,7 @@
       (try
         (normalize-split-reassigned!
           state
+          shapes
           (& (normalize-no-bools))
           (&mut alt-start)
           (&mut alt-count)
@@ -18825,14 +19510,33 @@
       [one : (__tl_dyn-array i64) (__tl_make-array i64 words)]
       [keep : (__tl_dyn-array bool) (__tl_make-array bool w.state.place-count)]
       [split? : bool false]
+      [shapes : NormalizeShapes
+        (try (normalize-compute-shapes! w return-type true))]
+      [_charged : unit (try (normalize-shapes-charge! w.state (& shapes)))]
+      ;; C3: an arena allocation's Region head is no view in the lane.
+      [_c3 : unit
+        (let
+          [at : i64 0]
+          (while (< at w.state.place-count)
+            (let
+              [shape : i64 (array-ref shapes.place-shapes at)]
+              [record : i64 (array-ref w.state.place-typed at)]
+              (when
+                (and
+                  (>= shape 0)
+                  (>= record 0)
+                  (< record (array-length input.heads))
+                  (>= (array-ref input.heads record) 0))
+                (set! (array-ref shapes.views.items shape) false)))
+            (set! at (+ at 1))))]
       (try
         (normalize-lender-rows!
           w
           (& input)
+          (& shapes)
           (& seeds)
           (& seeded)
           (& allocations)
-          return-type
           uses
           words
           (&mut rows)
@@ -18856,6 +19560,7 @@
           (while (< at (array-ref w.state.instruction-counts index))
             (let
               [value : i64 -1]
+              [source-place : i64 -1]
               [target : i64
                 (normalize-whole-transfer-target
                   (& w.state)
@@ -18863,7 +19568,8 @@
                     (array-ref
                       (array-ref w.state.body.blocks index).instructions
                       at).operation)
-                  (&mut value))]
+                  (&mut value)
+                  (&mut source-place))]
               (when
                 (and
                   (>= target 0)
@@ -18887,6 +19593,7 @@
           (try
             (normalize-split-reassigned!
               w.state
+              (& shapes)
               (& keep)
               (&mut alt-start)
               (&mut alt-count)
@@ -18896,10 +19603,10 @@
           (normalize-lender-rows!
             w
             (& input)
+            (& shapes)
             (& seeds)
             (& seeded)
             (& allocations)
-            return-type
             uses
             words
             (&mut rows)
@@ -19584,10 +20291,10 @@
 (define (normalize-lender-rows!
   [w : (&mut w (NormalizeWalk s st l i))]
   [input : (& input OwnershipNormalizeArena)]
+  [shapes : (& shapes NormalizeShapes)]
   [seeds : (& seeds (__tl_dyn-array i64))]
   [seeded : (& seeded (__tl_dyn-array i64))]
   [allocations : (& allocations NormalizeI64s)]
-  [return-type : i64]
   [uses : i64]
   [words : i64]
   [rows : (&mut rows (__tl_dyn-array i64))]
@@ -19596,50 +20303,31 @@
   [passed-lender : (&mut passed-lender i64)]) : NormalizeUnit
   (let
     [index : i64 0]
-    [shapes : NormalizeShapes
-      (try (normalize-compute-shapes! w return-type true))]
-    [_charged : unit (try (normalize-shapes-charge! w.state (& shapes)))]
-    [nodes : NormalizeNodes (normalize-build-nodes (& w.state) (& shapes) true)]
-    ;; C3: an arena allocation's Region head is no view in the lane. C4: a
-    ;; bare arena owner (no lifetime position) has a nameless node.
-    [_c3c4 : unit
+    [nodes : NormalizeNodes (normalize-build-nodes (& w.state) shapes true)]
+    ;; C4: a bare arena owner (no lifetime position) has a nameless node.
+    [_c4 : unit
       (while (< index w.state.place-count)
-        (let
-          [shape : i64 (array-ref shapes.place-shapes index)]
-          [record : i64 (array-ref w.state.place-typed index)]
-          (when
-            (and
-              (>= shape 0)
-              (>= record 0)
-              (< record (array-length input.heads))
-              (>= (array-ref input.heads record) 0))
-            (set! (array-ref shapes.views.items shape) false))
-          (when
-            (and
-              (<
-                (own.ownership-parent (& (array-ref w.state.body.places index)))
-                0)
-              (< (array-ref w.state.region-roots index) 0)
-              (= (array-ref nodes.place-count index) 0)
-              (> (bit-and (normalize-lender-flag (& w.state) input index) 4) 0))
-            (set! (array-ref nodes.place-first index) nodes.keys.len)
-            (set! (array-ref nodes.place-count index) 1)
-            (normalize-node-add! (&mut nodes) index -1)))
+        (when
+          (and
+            (<
+              (own.ownership-parent (& (array-ref w.state.body.places index)))
+              0)
+            (< (array-ref w.state.region-roots index) 0)
+            (= (array-ref nodes.place-count index) 0)
+            (> (bit-and (normalize-lender-flag (& w.state) input index) 4) 0))
+          (set! (array-ref nodes.place-first index) nodes.keys.len)
+          (set! (array-ref nodes.place-count index) 1)
+          (normalize-node-add! (&mut nodes) index -1))
         (set! index (+ index 1)))]
     [edges : NormalizeRegionEdges
       (normalize-region-edges
         (& w.state)
-        (& shapes)
+        shapes
         (& nodes)
         (- w.state.limits.work w.state.work)
         (- w.state.limits.records w.state.records))]
     [_extra : unit
-      (normalize-lender-edges!
-        (& w.state)
-        input
-        (& shapes)
-        (& nodes)
-        (&mut edges))]
+      (normalize-lender-edges! (& w.state) input shapes (& nodes) (&mut edges))]
     ;; Selecting an arena lends its storage to the allocation. The
     ;; allocation never lends its contents back to the selecting handle.
     [_allocated : unit
@@ -19650,13 +20338,13 @@
             [owner : (__tl_dyn-array i64)
               (normalize-outer-nodes
                 (& w.state)
-                (& shapes)
+                shapes
                 (& nodes)
                 (array-ref allocations.items index))]
             [result : (__tl_dyn-array i64)
               (normalize-outer-nodes
                 (& w.state)
-                (& shapes)
+                shapes
                 (& nodes)
                 (array-ref allocations.items (+ index 1)))]
             [from : i64 0]
@@ -19699,20 +20387,9 @@
         true
         (normalize-clone-i64-array seeded))]
     [bits : NormalizeWords
-      (normalize-region-loans!
-        w.state
-        (& shapes)
-        (& nodes)
-        (& edges)
-        words
-        true)]
+      (normalize-region-loans! w.state shapes (& nodes) (& edges) words true)]
     [own-bits : NormalizeWords
-      (normalize-lender-own-bits!
-        w.state
-        (& shapes)
-        (& nodes)
-        (&mut edges)
-        words)]
+      (normalize-lender-own-bits! w.state shapes (& nodes) (&mut edges) words)]
     (set! w.state.origin-places places)
     (set! w.state.origin-loans loans)
     (match bits
@@ -19731,7 +20408,7 @@
           (while (< index w.state.place-count)
             (normalize-place-rows-or!
               (& w.state)
-              (& shapes)
+              shapes
               (& nodes)
               (& bits)
               (& nodes)
@@ -19746,7 +20423,7 @@
             (try
               (normalize-lender-passed!
                 w.state
-                (& shapes)
+                shapes
                 (& nodes)
                 (& edges)
                 (& bits)
@@ -20399,6 +21076,7 @@
         (try (normalize-shapes-charge! w.state (& shapes)))
         (try (normalize-solve-origins! w.state (& shapes))))
       (normalize-trim-instructions! w.state)
+      (try (normalize-resolve-mark-live! w.state))
       (Ok lenders))))
 
 (define (ownership-normalize-with-products-boxed!
@@ -20500,7 +21178,7 @@
           (rep 2 0)
           (rep 7 (normalize-no-i64s))
           (normalize-no-sources)
-          (rep 6 (normalize-no-i64s))
+          (rep 11 (normalize-no-i64s))
           (__tl_make-array NormalizeDeferredReceiver 0)
           0
           (rep 7 (normalize-no-i64s))
@@ -20536,6 +21214,16 @@
               (normalize-borrowed-globals (& state))]
             [mutable-views : (__tl_dyn-array i64)
               (normalize-mutable-views (& state))]
+            [unjoined-thread-binders : (__tl_dyn-array i64)
+              (normalize-live-marker-owners
+                (& state)
+                (& state.unjoined-owners)
+                (& state.unjoined-markers))]
+            [channel-thread-binders : (__tl_dyn-array i64)
+              (normalize-live-marker-owners
+                (& state)
+                (& state.thread-owners)
+                (& state.thread-markers))]
             [storage-ends : (__tl_dyn-array i64)
               (__tl_make-array i64 state.retired-blocks.len)]
             [ended : i64 0]
@@ -20560,7 +21248,9 @@
                 borrowed-globals
                 mutable-views
                 storage-ends
-                lenders)))]
+                lenders
+                unjoined-thread-binders
+                channel-thread-binders)))]
         ;; The core's own bounds and unsupported shapes are this route's
         ;; limits, not the program's: such a body is unsupported here.
         [(own.OwnershipResult.Err failure)

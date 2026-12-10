@@ -1,0 +1,4 @@
+# Cross-module aggregate lambda capture snapshot layout regression (#11300).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c265_11300_lambda_capture_layout|all|0,1,2|tests/integration/c265_11300_lambda_capture_layout/main.tl|42|-|-|pm.tl leaf.tl|-

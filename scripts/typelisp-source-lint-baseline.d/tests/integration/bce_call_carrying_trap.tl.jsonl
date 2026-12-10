@@ -1,0 +1,2 @@
+{"path":"tests/integration/bce_call_carrying_trap.tl","owner":"decl-v1/6:define9:walk-fast","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"1T/1/1:(12/4:&mut12/5:marks2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"tests/integration/bce_call_carrying_trap.tl","owner":"decl-v1/6:define9:walk-slow","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"1T/1/1:(12/4:&mut12/5:marks2/1:)","provenance":"editable-source","occurrence":0}

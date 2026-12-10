@@ -3,10 +3,15 @@
 ;; DEF ordinal into a named import's hint; this writer uses the name-table
 ;; position, so those two bytes per named short member are the only difference.
 (import compiler_archive as archives)
+(import compiler_assemble_windows_x64 as coff_asm)
+(import compiler_backend_state as target)
+(import compiler_object_archive as summary)
 (import linker_archive_core as ar)
 (import linker_coff_import_library as implib)
+(import linker_coff_import_member_writer as imports)
 (import linker_coff_library_reader as mslib)
 (import stdlib.byte_buf)
+(import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.sort)
 (import stdlib.string)
@@ -250,23 +255,24 @@
           (implib.CoffExport (string.copy (& name)) name (+ i 1) 0 false))))
     rows))
 
-;; The largest code-only table admitted under `limits`. 65533 exports exceed
-;; the u16 member space under any limits.
-(define (largest-admitted [limits : (& ar.ArchiveLimits)]) : i64
-  (let
-    [lo : i64 0]
-    [hi : i64 65533]
-    (while (> (- hi lo) 1)
-      (let
-        [mid (/ (+ lo hi) 2)]
-        (if (implib.fits? "wide.dll" (& (code-only mid)) limits)
-          (set! lo mid)
-          (set! hi mid))))
-    lo))
+;; The largest library the import-library budget retains (#11281): the whole
+;; u16 member space, every index symbol, the longest DLL basename and the
+;; shared index-name budget. One more retained byte is not admitted.
+(define (worst-totals [long-retained : i64]) : archives.LayoutTotals
+  (archives.LayoutTotals
+    65535
+    (+ imports.coff-import-max-name 1)
+    long-retained
+    0
+    archives.import-library-max-symbols
+    summary.max-name-bytes
+    0))
 
-;; A kernel32-sized table writes and reads back (every hint included). The
-;; largest table the archive limits admit encodes and reads back; one more
-;; export is rejected by `validate` before any member is built.
+;; A kernel32-sized table writes and reads back (every hint included).
+;; Import libraries have their own budget, so the member writer's 65532
+;; exports (the u16 member space) is the limit: a code-only table at it
+;; encodes and reads back, and one more export is rejected by `validate`
+;; before any member is built. The shared default budget admits neither.
 (define (size-tests) : unit
   (match (implib.write "wide.dll" (& (wide 2000)))
     [(Ok bytes)
@@ -275,24 +281,109 @@
         "2000-export library")]
     [(Err why) (test.assert-true false why)])
   (let
-    [limits (archives.default-limits)]
-    [largest (largest-admitted (& limits))]
+    [limit imports.coff-import-max-exports]
+    [table (code-only limit)]
     (test.assert-true
-      (> largest 2000)
-      "default limits admit a kernel32-sized table")
-    (match (implib.write "wide.dll" (& (code-only largest)))
-      [(Ok _) unit]
+      (not (implib.fits? "wide.dll" (& table) (& (archives.default-limits))))
+      "the shared default budget does not admit the largest table")
+    (match (implib.write "wide.dll" (& table))
+      [(Ok bytes)
+        (match (mslib.read "wide.lib" (& bytes) (ar.ArchiveIdentity 0 0))
+          [(Library library)
+            (test.assert-i64-eq
+              (array-length library.hints)
+              (+ 3 (* 2 limit))
+              "every index symbol of the largest table reads back")
+            (test.assert-i64-eq
+              (array-length library.directory.members)
+              (+ limit 5)
+              "both linker members, the support objects and every import")]
+          [(Failed why) (test.assert-true false why)])]
       [(Err why) (test.assert-true false why)])
-    (match (implib.write "wide.dll" (& (code-only (+ largest 1))))
-      [(Ok _) (test.assert-true false "one export past the archive limits")]
+    (match (implib.write "wide.dll" (& (code-only (+ limit 1))))
+      [(Ok _)
+        (test.assert-true false "one export past the import library limit")]
       [(Err why)
         (test.assert-string-eq
           (& why)
           "export table exceeds import library limits"
-          "archive limit diagnostic")])))
+          "import library limit diagnostic")]))
+  (let
+    [limits (archives.import-library-limits)]
+    [fit (archives.long-name-retained imports.coff-import-max-name)]
+    (test.assert-true
+      (archives.admits? (& (worst-totals fit)) true (& limits))
+      "the import-library budget retains the largest library")
+    (test.assert-true
+      (not (archives.admits? (& (worst-totals (+ fit 1))) true (& limits)))
+      "one retained byte past the largest library")))
+
+;; An ordinary object library keeps the shared budget (#11281): 40000
+;; objects with two index symbols each need about 9.6 MiB of reader storage.
+;; They read under the import-library budget but are not an import library,
+;; so the reader rejects them as before.
+(define (object-only-library) : String
+  (let
+    [obj : summary.Object
+      (match (coff_asm.assemble-windows-x64-object
+        ".text\n.globl f\nf: ret\n"
+        true)
+        [(Ok obj) obj]
+        [(Err why) (io.panic why)])]
+    [count : i64 40000]
+    [rows (__tl_make-array summary.Member count)]
+    (for [m (iterator.range 0 count)]
+      (let
+        [exports (summary.empty-summary)]
+        [stem (cat.str-cat "f" (string.int->string m))]
+        (for [i (iterator.range 0 2)]
+          (match (summary.record-export!
+            (&mut exports)
+            (& (cat.str-cat (string.copy (& stem)) "_" (string.int->string i)))
+            i)
+            [(Ok) unit]
+            [(Err why) (io.panic why)]))
+        (set!
+          (array-ref rows m)
+          (summary.Member
+            (cat.str-cat (string.copy (& stem)) ".obj")
+            (target.CompilerBackendTarget.Windows)
+            (summary.Object (string.copy (& obj.bytes)) exports)))))
+    (match (archives.encode-import-library
+      rows
+      (archives.import-library-limits))
+      [(Ok bytes) (byte_buf.to-string bytes)]
+      [(Err why) (io.panic why)])))
+
+(define (object-budget-tests) : unit
+  (let
+    [bytes (object-only-library)]
+    [id (ar.ArchiveIdentity 0 0)]
+    (match (mslib.attempt "objects.lib" (& bytes) id (archives.default-limits))
+      [(Refused (OverBudget _)) unit]
+      [_ (test.assert-true false "object library within the shared budget")])
+    (match (mslib.attempt
+      "objects.lib"
+      (& bytes)
+      id
+      (archives.import-library-limits))
+      [(Read _) unit]
+      [(Refused _)
+        (test.assert-true false "object library past the import-library budget")])
+    (match (mslib.read "objects.lib" (& bytes) id)
+      [(Library _)
+        (test.assert-true
+          false
+          "object library admitted past the shared budget")]
+      [(Failed why)
+        (test.assert-true
+          (string.contains (& why) "storage limit")
+          (cat.str-cat "shared-budget diagnostic: " why))])))
 
 (test coff-import-library-llvm-oracle (llvm-oracle-tests))
 
 (test coff-import-library-rejections (rejection-tests))
 
 (test coff-import-library-size (size-tests))
+
+(test coff-import-library-object-budget (object-budget-tests))

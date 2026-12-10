@@ -1156,6 +1156,11 @@
   ;; The facts' `arena-call-sets` slot of the summary's call set, else -1.
   (arena-call-set i64)
   (global-writes (__tl_dyn-array TliHydratedGlobalWrite))
+  ;; The globals a spawned-task check sees the function write and read.
+  (spawn-writes (__tl_dyn-array TliHydratedGlobalWrite))
+  (spawn-reads (__tl_dyn-array TliHydratedGlobalWrite))
+  ;; The facts' `arena-call-sets` slot of the summary's spawn call set, else -1.
+  (spawn-call-set i64)
   (link-symbol-id i64)
   (call-memory i64)
   (call-clean u8)
@@ -2468,14 +2473,18 @@
   false)
 
 (define (tli-hydrate-copy-global-writes
-  [rows : (& (__tl_dyn-array TliHydratedGlobalWrite))]) : (__tl_dyn-array
-    TliHydratedGlobalWrite)
-  (let
-    [out : (__tl_dyn-array TliHydratedGlobalWrite)
-      (__tl_make-array TliHydratedGlobalWrite (array-length (deref rows)))]
-    (for [i (iterator.range 0 (array-length out))]
-      (set! (array-ref out i) (array-ref (deref rows) i)))
-    out))
+  [sets : (& (__tl_dyn-array (__tl_dyn-array TliHydratedGlobalWrite)))]
+  [set : i64]) : (__tl_dyn-array TliHydratedGlobalWrite)
+  (if (< set 0)
+    (__tl_make-array TliHydratedGlobalWrite 0)
+    (let
+      [out : (__tl_dyn-array TliHydratedGlobalWrite)
+        (__tl_make-array
+          TliHydratedGlobalWrite
+          (array-length (array-ref (deref sets) set)))]
+      (for [i (iterator.range 0 (array-length out))]
+        (set! (array-ref out i) (array-ref (array-ref (deref sets) set) i)))
+      out)))
 
 ;; `record-index` is the owning module's multi-catalog gid; with `fn-index` it
 ;; names the row whose compact body O2 / SPMD hydration decodes on demand.
@@ -2491,11 +2500,6 @@
   (let
     [extra-len : i64 (array-length summary.arena-arg-store-extra)]
     [extra-copy : (__tl_dyn-array i64) (__tl_make-array i64 extra-len)]
-    [w-copy : (__tl_dyn-array TliHydratedGlobalWrite)
-      (if (< summary.global-write-set 0)
-        (__tl_make-array TliHydratedGlobalWrite 0)
-        (tli-hydrate-copy-global-writes
-          (& (array-ref (deref write-sets) summary.global-write-set))))]
     (for [i (iterator.range 0 extra-len)]
       (set!
         (array-ref extra-copy i)
@@ -2507,7 +2511,12 @@
       (if (< summary.arena-call-set 0)
         -1
         (+ call-set-base summary.arena-call-set))
-      w-copy
+      (tli-hydrate-copy-global-writes write-sets summary.global-write-set)
+      (tli-hydrate-copy-global-writes write-sets summary.spawn-write-set)
+      (tli-hydrate-copy-global-writes write-sets summary.spawn-read-set)
+      (if (< summary.spawn-call-set 0)
+        -1
+        (+ call-set-base summary.spawn-call-set))
       link-symbol-id
       summary.call-memory
       summary.call-clean

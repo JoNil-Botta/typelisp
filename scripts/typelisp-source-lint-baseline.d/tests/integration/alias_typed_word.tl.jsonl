@@ -1,0 +1,1 @@
+{"path":"tests/integration/alias_typed_word.tl","owner":"decl-v1/6:define13:atw-scan-ints","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"2/1/1:(12/3:not1/1:(12/1:=1/1:(12/11:atw-byte-at12/4:text12/1:n12/1:i2/1:)11/2:102/1:)2/1:)","provenance":"editable-source","occurrence":0}

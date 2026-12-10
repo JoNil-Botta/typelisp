@@ -6924,10 +6924,13 @@
               [(Err _) -1])]
           ;; Under `--cfg test`, an exact canonical stdlib copy receives
           ;; embedded stdlib provenance and retains its `(cfg test ...)` /
-          ;; `(test ...)` declarations, while appending a `(cfg test ...)` block
-          ;; must NOT receive embedded stdlib provenance on canonical-view
-          ;; builds and must never parse the injected `(cfg test ...)` block on
-          ;; projection-only builds.
+          ;; `(test ...)` declarations. A newline-separated `(cfg test ...)`
+          ;; append alters line-break count and must NOT receive embedded stdlib
+          ;; provenance on any build; a same-line blanked-equivalent `(cfg test
+          ;; ...)` append must NOT receive embedded stdlib provenance on
+          ;; canonical-view builds and must parse only the trusted embedded
+          ;; projection (never the injected declaration) on projection-only
+          ;; builds.
           [test-cfgs : sym_i64_env.SymI64Env
             (parser.compiler-cfg-enable (parser.compiler-cfg-empty) "test")]
           [has-canonical-view? : bool false]
@@ -7005,6 +7008,62 @@
               test-cfgs)]
           [cfg-test-tampered-rejected? : bool
             (match (& loaded-test)
+              [(Ok _ paths _ _)
+                (let
+                  [count : i64 (ast.ast-decl-path-list-len paths)]
+                  [saw-math? : bool false]
+                  [saw-math-stdlib? : bool false]
+                  (for [index (iterator.range 0 count)]
+                    (let
+                      [display : String
+                        (ast.ast-decl-path-list-get paths index "")]
+                      [prov-id : i64
+                        (ast.ast-decl-path-list-provenance-id paths index -1)]
+                      [prov-path : String
+                        (if (>= prov-id 0)
+                          (ci.intern-str prov-id)
+                          "")]
+                      (when
+                        (string.eq (& display) (& math-path))
+                        (set! saw-math? true)
+                        (when
+                          (=
+                            (load.compiler-load-provider-id-for-path
+                              (& prov-path))
+                            (load.compiler-load-provider-stdlib))
+                          (set! saw-math-stdlib? true)))))
+                  (and saw-math? (not saw-math-stdlib?)))]
+              [(Err _) false])]
+          ;; A same-line `(cfg test ...)` suffix adds no line breaks and matches
+          ;; blanked equivalence. Under `--cfg test`, canonical-view builds must
+          ;; still deny embedded stdlib provenance (exact match fails), while
+          ;; projection-only builds parse the trusted embedded projection itself
+          ;; and must never parse the injected `(cfg test ...)` declaration.
+          [same-line-cfg-test-source : String
+            (str_cat.str-cat
+              (string.copy (& math-source))
+              "(cfg test (define (pwn) : i64 (__tl_string_length \"pwned\")))")]
+          [same-line-blanked-matches? : bool
+            (ces.compiler-embedded-stdlib-source-matches-blanked?
+              (& same-line-cfg-test-source)
+              (& math-source))]
+          [_write-same-line-tampered-math : unit
+            (compiler-load-write-file-text
+              (string.copy (& math-path))
+              (string.copy (& same-line-cfg-test-source)))]
+          [_reset-same-line-test : unit
+            (begin
+              (load.compiler-load-session-reset-pools!)
+              (load.compiler-load-session-state-embedded-provenance-reset!
+                (& load.compiler-load-active-session-state)))]
+          [loaded-same-line-test : load.ResultCompilerLoadWithPaths
+            (load.compiler-load-file-with-paths-and-roots-cfg
+              (& main-path)
+              (sym_i64_env.sym-i64-empty)
+              (& (svec.new))
+              test-cfgs)]
+          [cfg-test-blanked-equivalent-tampered-safe? : bool
+            (match (& loaded-same-line-test)
               [(Ok decls paths _ _)
                 (let
                   [count : i64 (ast.ast-decl-path-list-len paths)]
@@ -7033,6 +7092,7 @@
                     (and saw-math? (not saw-math-stdlib?))
                     (and
                       saw-math?
+                      saw-math-stdlib?
                       (= (ast.ast-decl-list-len decls) normal-decl-count))))]
               [(Err _) false])]
           ;; Outside `--cfg test`, a blanker-differential payload using an
@@ -7098,6 +7158,8 @@
             normal-ok?
             cfg-test-canonical-ok?
             cfg-test-tampered-rejected?
+            same-line-blanked-matches?
+            cfg-test-blanked-equivalent-tampered-safe?
             blanker-diff-rejected?
             blanker-tampered-not-stdlib?)))]))
 

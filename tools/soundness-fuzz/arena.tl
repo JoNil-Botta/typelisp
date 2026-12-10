@@ -86,7 +86,7 @@
 
 ;; A canary read: one hit, and the value read joins the accumulator.
 (define (m-canary! [m : (&mut m AModel)] [x : i64]) : unit
-  (when m.live (set! m.hits (+ m.hits 1)) (set! m.acc (pmix m.acc x))))
+  (when m.live (+= m.hits 1) (set! m.acc (pmix m.acc x))))
 
 (define (m-return! [m : (&mut m AModel)] [value : i64]) : unit
   (when m.live (set! m.ret value) (set! m.live false)))
@@ -628,24 +628,7 @@
   (gen.emit! g "(import stdlib.arena)")
   (gen.emit! g "(import stdlib.clone)")
   (gen.emit! g "(import stdlib.string)")
-  (gen.emit! g "")
-  (gen.emit! g "(extern (tl_arena_poison_enable) : unit)")
-  (gen.emit! g "")
-  (gen.emit! g "(define (write-str [s : (& s str)]) : unit")
-  (gen.emit! g "  (let [len : i64 (runtime.string-length s)]")
-  (gen.emit! g "    (unsafe (runtime.os-write 1 (string-data s) len))")
-  (gen.emit! g "    unit))")
-  (gen.emit! g "")
-  (gen.emit! g "(define (report [out : i64] [hits : i64]) : unit")
-  (gen.emit!
-    g
-    "  (let [s1 : String (runtime.int-to-string out)] [s2 : String (runtime.int-to-string hits)]")
-  (gen.emit! g "    (write-str \"out=\")")
-  (gen.emit! g "    (write-str (& s1))")
-  (gen.emit! g "    (write-str \" hits=\")")
-  (gen.emit! g "    (write-str (& s2))")
-  (gen.emit! g "    (write-str \"\\n\")))")
-  (gen.emit! g "")
+  (gen.emit-report-prelude! g)
   (gen.emit! g "(define canary-hits : i64 0)")
   (gen.emit! g "")
   (gen.emit! g "(define (canary [want : i64] [got : i64]) : i64")
@@ -787,24 +770,9 @@
             (if m.live
               (+ m.acc 9)
               m.ret)))
-        (set! hits (+ hits m.hits)))
+        (+= hits m.hits))
       (+= j 1))
-    (gen.emit! g "(define (main) : i64")
-    (gen.emit! g "  (tl_arena_poison_enable)")
-    (gen.emit! g "  (let [out : i64 0]")
-    (set! j 0)
-    (while (< j nscen)
-      (gen.emit!
-        g
-        (str_cat.str-cat
-          "    (set! out (mix out (sc"
-          (gen.num j)
-          " "
-          (gen.num (array-ref ks j))
-          ")))"))
-      (+= j 1))
-    (gen.emit! g "    (report out canary-hits)")
-    (gen.emit! g "    0))")
+    (gen.emit-main! g (& ks) nscen "canary-hits")
     (str_cat.str-cat "out=" (gen.num out) " hits=" (gen.num hits))))
 
 (define (generate [state : gen.GenState]) : gen.Case

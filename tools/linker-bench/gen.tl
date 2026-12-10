@@ -2306,9 +2306,9 @@
             (% (+ (- obj-tag 1) (% w g-count)) p.num-comdat-groups)
             (% (+ obj-tag w) p.num-comdat-groups))]
         (set! acc (bit-xor acc (ro-word obj-tag wi1)))
-        (set! acc (+ acc (ro-word obj-tag wi2)))
+        (+= acc (ro-word obj-tag wi2))
         (set! acc (bit-xor acc (ro-word obj-tag wi3)))
-        (set! acc (+ acc (data-word obj-tag di4)))
+        (+= acc (data-word obj-tag di4))
         (set! acc (bit-xor acc (data-word obj-tag di5)))
         ;; TLS update & xor
         (let

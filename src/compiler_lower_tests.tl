@@ -1469,6 +1469,105 @@
         [(No) false])
       "same-file MacroExpansion keeps the outer ReSpan view span")))
 
+(define (lower-test-function-has-instr-span-at-line?
+  [program : (& ir.CompilerIrProgram)]
+  [spans : (& ir.CompilerSourceSpans)]
+  [name : String]
+  [want-line : i64]) : bool
+  (match program
+    [(ir.CompilerIrProgram.Program _ functions _ _)
+      (let
+        [found : bool false]
+        (match (lower-test-function-seq-find functions name)
+          [(LowerTestMaybeFunction.No) false]
+          [(LowerTestMaybeFunction.Some func)
+            (match func
+              [(ir.CompilerIrFunction.Function fname _ _ _ blocks _ _)
+                (let
+                  [dense : ir.CompilerIrBlockSeq
+                    (ir.compiler-ir-block-list-seq blocks)]
+                  (for [b (iterator.range 0 dense.len)]
+                    (match (ir.compiler-ir-block-seq-ref dense b)
+                      [(ir.CompilerIrBlock.Block _ instructions)
+                        (for [i
+                          (iterator.range
+                            0
+                            (ir.compiler-ir-instr-seq-count instructions))]
+                          (let
+                            [instr : ir.CompilerIrInstr
+                              (ir.compiler-ir-instr-seq-ref instructions i)]
+                            (match (ir.compiler-source-spans-lookup-instr
+                              spans
+                              (ir.compiler-ir-symbol-typed-id fname)
+                              (& instr))
+                              [(Some span)
+                                (when
+                                  (=
+                                    (ast.ast-source-span-start-line span)
+                                    want-line)
+                                  (set! found true))]
+                              [(No) unit])))]))
+                  found)])]))]))
+
+(test
+  compiler-lower-expr-id-preserves-foreach-and-sret-spans
+  (let
+    [foreach-src : String
+      "(define (f [a : i64] [b : i64] [dst : (&mut (Array i64 4))]) : unit\n  (foreach ([i : i64 0 (/ a b)])\n    (set! (array-ref dst i) i)))\n(define (main) : i64 0)"]
+    [foreach-ok : bool
+      (match (lower.lower-compiler-source foreach-src)
+        [(lower.ResultCompilerLower.Ok program spans lower-owner)
+          (let
+            [ok : bool
+              (lower-test-function-has-instr-span-at-line?
+                (& program)
+                (& spans)
+                "f"
+                2)]
+            (lower.compiler-lower-arena-state-release!
+              (lower.compiler-lower-state-arenas lower-owner))
+            ok)]
+        [(lower.ResultCompilerLower.Err _) false])]
+    [expected-src : String
+      "(define (sv [arr : (Array i64 4)] [a : i64] [b : i64]) : unit\n  (let [_s (slice-view (& arr)\n    (/ a b)\n    4)]\n    unit))\n(define (main) : i64 0)"]
+    [expected-ok : bool
+      (match (lower.lower-compiler-source expected-src)
+        [(lower.ResultCompilerLower.Ok program spans lower-owner)
+          (let
+            [ok : bool
+              (lower-test-function-has-instr-span-at-line?
+                (& program)
+                (& spans)
+                "sv"
+                3)]
+            (lower.compiler-lower-arena-state-release!
+              (lower.compiler-lower-state-arenas lower-owner))
+            ok)]
+        [(lower.ResultCompilerLower.Err _) false])]
+    [sret-src : String
+      "(defstruct Big (a i64) (b i64) (c i64))\n(define (mk-big [a : i64] [b : i64]) : Big\n  (if (> a 0)\n    (Big (/ a b) 2 3)\n    (Big 1 2 3)))\n(define (main) : i64 0)"]
+    [sret-ok : bool
+      (match (lower.lower-compiler-source sret-src)
+        [(lower.ResultCompilerLower.Ok program spans lower-owner)
+          (let
+            [ok : bool
+              (lower-test-function-has-instr-span-at-line?
+                (& program)
+                (& spans)
+                "mk-big"
+                4)]
+            (lower.compiler-lower-arena-state-release!
+              (lower.compiler-lower-state-arenas lower-owner))
+            ok)]
+        [(lower.ResultCompilerLower.Err _) false])]
+    (test.assert-true
+      foreach-ok
+      "foreach upper-bound division preserves its source span")
+    (test.assert-true
+      expected-ok
+      "lower-expr-expected-id preserves division span in slice-view index")
+    (test.assert-true sret-ok "sret return preserves division span")))
+
 (test
   compiler-lower-typecheck-error-transport
   (let
@@ -1565,13 +1664,18 @@
             (& (ast.ast-resource-binding-list-new)))))]
     (and
       (compiler-lower-maybe-span-start-ok?
-        (lower.lower-ast-expr-span pools (& (Binary (Add) plain spanned-inner)))
+        (lower.lower-expr-id-span
+          pools
+          (ast.ast-node-pool-context-expr-push
+            pools
+            (Binary (Add) plain spanned-inner)))
         17
         5)
       (compiler-lower-maybe-span-start-ok?
-        (lower.lower-ast-expr-span
+        (lower.lower-expr-id-span
           pools
-          (&
+          (ast.ast-node-pool-context-expr-push
+            pools
             (SpmdCompact
               (box
                 (ast.AstSpmdCompact.Compact
@@ -1587,31 +1691,42 @@
         17
         5)
       (compiler-lower-maybe-span-start-ok?
-        (lower.lower-ast-expr-span
+        (lower.lower-expr-id-span
           pools
-          (& (Call plain (ast.clone-ast-expr-list (& items)))))
+          (ast.ast-node-pool-context-expr-push
+            pools
+            (Call plain (ast.clone-ast-expr-list (& items)))))
         17
         5)
       (compiler-lower-maybe-span-start-ok?
-        (lower.lower-ast-expr-span pools (& (If plain plain spanned-inner)))
+        (lower.lower-expr-id-span
+          pools
+          (ast.ast-node-pool-context-expr-push
+            pools
+            (If plain plain spanned-inner)))
         17
         5)
       (compiler-lower-maybe-span-start-ok?
-        (lower.lower-ast-expr-span
+        (lower.lower-expr-id-span
           pools
-          (& (Let (box (ast.AstLet.Let bindings plain)))))
+          (ast.ast-node-pool-context-expr-push
+            pools
+            (Let (box (ast.AstLet.Let bindings plain)))))
         17
         5)
       (compiler-lower-maybe-span-start-ok?
-        (lower.lower-ast-expr-span
+        (lower.lower-expr-id-span
           pools
-          (& (Match (box (ast.AstMatch.Match plain arms)))))
+          (ast.ast-node-pool-context-expr-push
+            pools
+            (Match (box (ast.AstMatch.Match plain arms)))))
         17
         5)
       (compiler-lower-maybe-span-start-ok?
-        (lower.lower-ast-expr-span
+        (lower.lower-expr-id-span
           pools
-          (&
+          (ast.ast-node-pool-context-expr-push
+            pools
             (WithResource
               (box
                 (ast.AstWithResource.WithResource
@@ -1620,9 +1735,10 @@
         17
         5)
       (compiler-lower-maybe-span-start-ok?
-        (lower.lower-ast-expr-span
+        (lower.lower-expr-id-span
           pools
-          (&
+          (ast.ast-node-pool-context-expr-push
+            pools
             (SpmdScan
               (box
                 (ast.AstSpmdScan.Scan
@@ -1639,7 +1755,9 @@
         17
         5)
       (compiler-lower-maybe-span-start-ok?
-        (lower.lower-ast-expr-span pools (& (Syscall items)))
+        (lower.lower-expr-id-span
+          pools
+          (ast.ast-node-pool-context-expr-push pools (Syscall items)))
         17
         5))))
 

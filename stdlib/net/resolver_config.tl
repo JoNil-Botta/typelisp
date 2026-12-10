@@ -1,8 +1,10 @@
 ;# Complete bounded resolver snapshots, with no DNS, socket, cache, or live state.
 ;# These are immutable-by-API owned values: constructors publish a replacement,
 ;# accessors borrow it, and no operation mutates a published snapshot.
-;# Administrative input errors fail the whole replacement. Unknown resolv.conf
-;# directives are ignored with at most 64 retained diagnostics plus a count.
+;# A malformed line or entry never fails the whole system snapshot: it is
+;# skipped, and only whole-input bounds (file size, line length, hosts binding
+;# count) fail the replacement; hosts lines after the 4096th are not read. Ignored resolv.conf directives and
+;# entries keep at most 64 retained diagnostics plus a count.
 (import stdlib.byte_buf)
 (import stdlib.clone)
 (import stdlib.net.dns_name)
@@ -22,8 +24,6 @@
 (defenum ConfigErrorKind
   (ConfigFileTooLarge)
   (ConfigLineTooLong)
-  (ConfigTooManyRecords)
-  (ConfigTooManyAliases)
   (ConfigTooManyBindings)
   (ConfigTooManyServers)
   (ConfigTooManySuffixes)
@@ -90,9 +90,11 @@
   (slots (__tl_dyn-array ip.IpAddr))
   (len i64))
 
-;: Unsupported directives are diagnosed without copying their input tokens.
+;: Ignored directives and skipped malformed entries are diagnosed without
+;: copying their input tokens.
 (defenum ConfigDiagnosticKind
-  (ConfigUnsupportedDirective))
+  (ConfigUnsupportedDirective)
+  (ConfigSkippedEntry ConfigErrorKind))
 
 ;: Source, location and category of an ignored directive.
 (defstruct ConfigDiagnostic
@@ -360,6 +362,10 @@
 
 ;: Parse a complete hosts byte snapshot. Bounds count input records/bindings,
 ;: including duplicates, before sorting or deduplication can reduce them.
+;: Like other hosts-file readers, a line with an unparseable address is
+;: skipped, as is each name outside the DNS name syntax (such as `my_host`),
+;: and names after the 17th on one line; none of these fail the snapshot.
+;: Records after the 4096th are not read, so a large hosts file is truncated.
 (define (parse-hosts [input : (& input bytes)]) : HostsSnapshotResult
   (match (validate-source input (ConfigHosts))
     [(ConfigInvalid error) (return (HostsSnapshotErr error))]
@@ -387,42 +393,16 @@
           (when
             (> records 4096)
             (return
-              (HostsSnapshotErr
-                (error-at (ConfigHosts) line cursor (ConfigTooManyRecords)))))
+              (HostsSnapshotOk (finish-hosts (ParsedHosts bindings count)))))
           (let
             [address-end : i64 (token-end input cursor content)]
             (match (parse-address input cursor address-end)
-              [(IpErr error)
-                (return
-                  (HostsSnapshotErr
-                    (error-at
-                      (ConfigHosts)
-                      line
-                      (+ cursor error.offset)
-                      (ConfigInvalidAddress error.kind))))]
+              [(IpErr _) unit]
               [(IpOk address)
                 (set! cursor (skip-space input address-end content))
-                (when
-                  (= cursor content)
-                  (return
-                    (HostsSnapshotErr
-                      (error-at
-                        (ConfigHosts)
-                        line
-                        cursor
-                        (ConfigMalformedDirective)))))
                 (let
                   [names : i64 0]
-                  (while (< cursor content)
-                    (when
-                      (>= names 17)
-                      (return
-                        (HostsSnapshotErr
-                          (error-at
-                            (ConfigHosts)
-                            line
-                            cursor
-                            (ConfigTooManyAliases)))))
+                  (while (and (< cursor content) (< names 17))
                     (when
                       (>= count 16384)
                       (return
@@ -439,14 +419,7 @@
                           input
                           cursor
                           (- name-end cursor)))
-                        [(DnsNameErr error)
-                          (return
-                            (HostsSnapshotErr
-                              (error-at
-                                (ConfigHosts)
-                                line
-                                (+ cursor error.offset)
-                                (ConfigInvalidName error.kind))))]
+                        [(DnsNameErr _) unit]
                         [(DnsNameOk name)
                           (set!
                             (array-ref bindings count)
@@ -770,8 +743,86 @@
           (set! index (+ index 1)))
         (ResolverConfigOk (finish-config builder)))]))
 
-;: Parse the Linux strict subset from two injected byte snapshots. A supported
-;: malformed directive fails; an unknown directive yields one bounded diagnostic.
+;: Record one ignored resolv.conf directive or entry without copying its text.
+;: The count includes diagnostics omitted after the 64-entry cap.
+(define (ignore!
+  [builder : (&mut builder ConfigBuilder)]
+  [line : i64]
+  [offset : i64]
+  [kind : ConfigDiagnosticKind]) : unit
+  (when
+    (< builder.diagnostic-len 64)
+    (set!
+      (array-ref builder.diagnostics builder.diagnostic-len)
+      (ConfigDiagnostic (ConfigResolv) line offset kind))
+    (set! builder.diagnostic-len (+ builder.diagnostic-len 1)))
+  (set! builder.ignored-directives (+ builder.ignored-directives 1)))
+
+;: Skip one malformed resolv.conf entry, keeping its structured location.
+(define (skip-entry!
+  [builder : (&mut builder ConfigBuilder)]
+  [error : ConfigError]) : unit
+  (ignore! builder error.line error.offset (ConfigSkippedEntry error.kind)))
+
+;: Add one `nameserver` value, or skip the directive when it is malformed.
+(define (add-system-server!
+  [builder : (&mut builder ConfigBuilder)]
+  [input : (& input bytes)]
+  [line : i64]
+  [start : i64]
+  [end : i64]) : unit
+  (let
+    [value-end : i64 (token-end input start end)]
+    (if (or (= start end) (!= (skip-space input value-end end) end))
+      (ignore!
+        builder
+        line
+        start
+        (ConfigSkippedEntry (ConfigMalformedDirective)))
+      (match (parse-address input start value-end)
+        [(IpErr error)
+          (ignore!
+            builder
+            line
+            (+ start error.offset)
+            (ConfigSkippedEntry (ConfigInvalidAddress error.kind)))]
+        [(IpOk address)
+          (match (add-server!
+            builder
+            (Nameserver address 53 0)
+            (ConfigResolv)
+            line
+            start)
+            [(ConfigInvalid error) (skip-entry! builder error)]
+            [(ConfigValid) unit])]))))
+
+;: Add one search suffix token. A lone `.` names the root domain, which adds
+;: no suffix (systemd-resolved writes `search .`); any other unusable token is
+;: skipped with a diagnostic while the remaining tokens still apply.
+(define (add-system-suffix!
+  [builder : (&mut builder ConfigBuilder)]
+  [input : (& input bytes)]
+  [line : i64]
+  [start : i64]
+  [end : i64]) : unit
+  (unless
+    (and (= (- end start) 1) (= (byte_buf.bytes-ref input start) 46))
+    (match (dns_name.parse-bytes
+      (byte_buf.bytes-slice-view input start (- end start)))
+      [(DnsNameErr error)
+        (ignore!
+          builder
+          line
+          (+ start error.offset)
+          (ConfigSkippedEntry (ConfigInvalidName error.kind)))]
+      [(DnsNameOk name)
+        (match (add-suffix! builder name (ConfigResolv) line start)
+          [(ConfigInvalid error) (skip-entry! builder error)]
+          [(ConfigValid) unit])])))
+
+;: Parse the Linux subset from two injected byte snapshots. A malformed
+;: supported directive or entry is skipped with a diagnostic, as is an unknown
+;: directive; only whole-input bounds fail the replacement.
 ;: Last search/domain wins, including an empty search list. No ambient defaults.
 (define (parse-linux
   [hosts-input : (& hosts-input bytes)]
@@ -806,108 +857,58 @@
                 (set! cursor (skip-space resolv-input keyword-end content))
                 (cond
                   [(string.eq (& keyword) "nameserver")
-                    (let
-                      [value-end : i64 (token-end resolv-input cursor content)]
-                      (when
-                        (or
-                          (= cursor content)
-                          (!=
-                            (skip-space resolv-input value-end content)
-                            content))
-                        (return
-                          (ResolverConfigErr
-                            (error-at
-                              (ConfigResolv)
-                              line
-                              cursor
-                              (ConfigMalformedDirective)))))
-                      (match (parse-address resolv-input cursor value-end)
-                        [(IpErr error)
-                          (return
-                            (ResolverConfigErr
-                              (error-at
-                                (ConfigResolv)
-                                line
-                                (+ cursor error.offset)
-                                (ConfigInvalidAddress error.kind))))]
-                        [(IpOk address)
-                          (match (add-server!
-                            (&mut builder)
-                            (Nameserver address 53 0)
-                            (ConfigResolv)
-                            line
-                            cursor)
-                            [(ConfigInvalid error)
-                              (return (ResolverConfigErr error))]
-                            [(ConfigValid) unit])]))]
-                  [(or
-                    (string.eq (& keyword) "search")
-                    (string.eq (& keyword) "domain"))
+                    (add-system-server!
+                      (&mut builder)
+                      resolv-input
+                      line
+                      cursor
+                      content)]
+                  [(string.eq (& keyword) "search")
                     (set! builder.suffix-len 0)
-                    (when
-                      (and (string.eq (& keyword) "domain") (= cursor content))
-                      (return
-                        (ResolverConfigErr
-                          (error-at
-                            (ConfigResolv)
-                            line
-                            cursor
-                            (ConfigMalformedDirective)))))
                     (while (< cursor content)
                       (let
                         [value-end : i64
                           (token-end resolv-input cursor content)]
-                        (match (dns_name.parse-bytes
-                          (byte_buf.bytes-slice-view
-                            resolv-input
-                            cursor
-                            (- value-end cursor)))
-                          [(DnsNameErr error)
-                            (return
-                              (ResolverConfigErr
-                                (error-at
-                                  (ConfigResolv)
-                                  line
-                                  (+ cursor error.offset)
-                                  (ConfigInvalidName error.kind))))]
-                          [(DnsNameOk name)
-                            (match (add-suffix!
-                              (&mut builder)
-                              name
-                              (ConfigResolv)
-                              line
-                              cursor)
-                              [(ConfigInvalid error)
-                                (return (ResolverConfigErr error))]
-                              [(ConfigValid) unit])])
+                        (add-system-suffix!
+                          (&mut builder)
+                          resolv-input
+                          line
+                          cursor
+                          value-end)
                         (set!
                           cursor
-                          (skip-space resolv-input value-end content))
-                        (when
-                          (and
-                            (string.eq (& keyword) "domain")
-                            (< cursor content))
-                          (return
-                            (ResolverConfigErr
-                              (error-at
-                                (ConfigResolv)
-                                line
-                                cursor
-                                (ConfigMalformedDirective)))))))]
+                          (skip-space resolv-input value-end content))))]
+                  [(string.eq (& keyword) "domain")
+                    (let
+                      [value-end : i64 (token-end resolv-input cursor content)]
+                      [extra : i64 (skip-space resolv-input value-end content)]
+                      (cond
+                        [(= cursor content)
+                          (ignore!
+                            (&mut builder)
+                            line
+                            cursor
+                            (ConfigSkippedEntry (ConfigMalformedDirective)))]
+                        [(< extra content)
+                          (ignore!
+                            (&mut builder)
+                            line
+                            extra
+                            (ConfigSkippedEntry (ConfigMalformedDirective)))]
+                        [else
+                          (set! builder.suffix-len 0)
+                          (add-system-suffix!
+                            (&mut builder)
+                            resolv-input
+                            line
+                            cursor
+                            value-end)]))]
                   [else
-                    (when
-                      (< builder.diagnostic-len 64)
-                      (set!
-                        (array-ref builder.diagnostics builder.diagnostic-len)
-                        (ConfigDiagnostic
-                          (ConfigResolv)
-                          line
-                          directive-offset
-                          (ConfigUnsupportedDirective)))
-                      (set! builder.diagnostic-len (+ builder.diagnostic-len 1)))
-                    (set!
-                      builder.ignored-directives
-                      (+ builder.ignored-directives 1))])))
+                    (ignore!
+                      (&mut builder)
+                      line
+                      directive-offset
+                      (ConfigUnsupportedDirective))])))
             (set!
               start
               (if (< end length)
@@ -959,7 +960,8 @@
   (byte_buf.check-range snapshot.diagnostic-len index 1)
   (& (array-ref snapshot.diagnostics index)))
 
-;: Total ignored directives, including diagnostics omitted after the cap.
+;: Total ignored directives and skipped entries, including diagnostics omitted
+;: after the cap.
 (define (ignored-directive-count [snapshot : (& snapshot ResolverConfig)]) : i64
   snapshot.ignored-directives)
 

@@ -3,10 +3,14 @@
 (import external_link_plan as plan)
 (import external_link_plan_c as cplan)
 (import external_link_plan_test_support as support)
+(import native_link_manifest_builder as builder)
+(import stdlib.clone)
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.str_cat)
 (import stdlib.test)
+(import stdlib.vector)
+(import (vector.vector String) as svec)
 
 (include-bin
   plans-golden
@@ -292,3 +296,149 @@
             false)))
       "tool-mismatch"
       "a driver whose identity differs from the profile row is rejected")))
+
+;; The direct-ld argv one required hardening row renders.
+(define (hardening-argv [feature : n.HardeningFeature] [helper : (& str)]) : String
+  (let
+    [step : plan.ExternalStep
+      (plan.new-step
+        (plan.LinkerTool)
+        (&
+          (plan.ExternalToolBinding
+            (plan.GnuLd)
+            "/usr/bin/ld"
+            (n.UnspecifiedContent)))
+        (& (__tl_make-array plan.ExternalToolBinding 0))
+        (& (__tl_make-array plan.ExternalEnvRow 0))
+        (& (__tl_make-array n.NativeRootBinding 0))
+        0
+        "")]
+    [text : String ""]
+    (match (plan.hardening!
+      (&mut step)
+      (&
+        (n.HardeningRow
+          feature
+          (n.Required)
+          "typelisp.native-link.hardening.v1"
+          (string.copy helper)))
+      (& (n.PieExecutable))
+      0)
+      [(ExternalFine)
+        (for [i (iterator.range 0 (svec.len (& step.argv)))]
+          (set! text (str_cat.str-cat text " " (svec.get (& step.argv) i ""))))]
+      [(ExternalReject _) (set! text "rejected")])
+    text))
+
+(test
+  external-link-elf-hardening-contracts-render-their-z-rows
+  (test.assert-true
+    (string.eq
+      (& (hardening-argv (n.Relro) n.elf-full-relro-contract))
+      " -z relro -z now")
+    "full RELRO renders -z relro -z now")
+  (test.assert-true
+    (string.eq
+      (& (hardening-argv (n.Relro) n.elf-hardening-contract))
+      " -z relro")
+    "RELRO renders -z relro")
+  (test.assert-true
+    (string.eq
+      (& (hardening-argv (n.NonExecutableStack) n.elf-hardening-contract))
+      " -z noexecstack")
+    "a non-executable stack renders -z noexecstack"))
+
+;; `input` with an as-needed runtime row `libgcc_s.so.1` (root `gcc`) before
+;; its end files, in both the profile schedule and the manifest.
+(define (with-as-needed-runtime [input : n.NativeLinkSemanticInput]) : n.NativeLinkSemanticInput
+  (let
+    [profile : n.NativeToolchainProfile (clone.deep input.profile)]
+    [origin : n.NativeLinkProvenance
+      (n.ProfileRowOrigin (clone.deep profile.id) "runtime" (cast 0 : u64))]
+    [path : n.NativePathRef
+      (n.NativePathRef
+        "gcc"
+        "libgcc_s.so.1"
+        (n.SharedObjectFile)
+        (n.ExactContent (support.identity 5)))]
+    [files : i64 (array-length (& profile.files))]
+    [inputs : (__tl_dyn-array n.ProfileInput)
+      (__tl_make-array n.ProfileInput (+ files 1))]
+    [all-files : (__tl_dyn-array n.ProfileFile)
+      (__tl_make-array n.ProfileFile (+ files 1))]
+    [next : i64 0]
+    [events : builder.NativeEventBuilder (builder.event-builder 64)]
+    [placed : bool false]
+    (for [i (iterator.range 0 files)]
+      (set! (array-ref all-files i) (clone.deep (array-ref profile.files i))))
+    (set!
+      (array-ref all-files files)
+      (n.ProfileFile "libgcc-s" (clone.deep path)))
+    (for [i (iterator.range 0 files)]
+      (when
+        (and
+          (not placed)
+          (match (array-ref profile.inputs i).position
+            [(n.EndInput) true]
+            [_ false]))
+        (set!
+          (array-ref inputs next)
+          (n.ProfileInput (n.RuntimeInput) "libgcc-s" true (clone.deep origin)))
+        (set! next (+ next 1))
+        (set! placed true))
+      (set! (array-ref inputs next) (clone.deep (array-ref profile.inputs i)))
+      (set! next (+ next 1)))
+    (set! profile.files all-files)
+    (set! profile.inputs inputs)
+    (set! placed false)
+    (for [i (iterator.range 0 (array-length (& input.manifest.events)))]
+      (let
+        [event : (& input n.NativeLinkEvent)
+          (& (array-ref input.manifest.events i))]
+        (when
+          (and
+            (not placed)
+            (match (& event.payload)
+              [(n.ProfileFileInput (n.EndInput) _ _) true]
+              [_ false]))
+          (builder.append!
+            (&mut events)
+            (clone.deep origin)
+            (n.ProfileFileInput (n.RuntimeInput) (clone.deep path) true))
+          (set! placed true))
+        (builder.append!
+          (&mut events)
+          (clone.deep event.provenance)
+          (clone.deep event.payload))))
+    (support.finish events profile (n.PieExecutable) (support.c-roots))))
+
+(test
+  external-link-plan-as-needed-profile-input-renders-its-state
+  (let
+    [input : n.NativeLinkSemanticInput
+      (with-as-needed-runtime
+        (support.c-input
+          false
+          (n.PieExecutable)
+          (& (support.fake-seals (n.ExactContent (support.identity 5))))
+          (support.no-profile-tools)
+          false))]
+    [text : String
+      (support.result-text
+        (&
+          (cplan.render
+            (&
+              (support.request
+                input
+                (support.fake-c-bindings)
+                (support.sealed-tool (plan.GnuLd) "/usr/bin/ld" 1)
+                (support.no-tools)
+                (support.no-env)
+                "/private/work/app")))))]
+    (test.assert-true
+      (string.contains
+        (& text)
+        "arg --as-needed\narg /sysroot/gcc/libgcc_s.so.1\narg --no-as-needed\n")
+      (str_cat.str-cat
+        "an as-needed row is bracketed:\n"
+        (string.copy (& text))))))

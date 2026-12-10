@@ -315,7 +315,8 @@
   [session : (&mut probe.ProbeSession)]
   [context : (& Context)]
   [mode : d.LinuxOutputMode]
-  [linker-path : (& str)]) : ResultPlan
+  [linker-path : (& str)]
+  [programs : (& svec.Vec)]) : ResultPlan
   (let
     [object : String (fs.path-join (& context.scratch) (& probe-object-name))]
     [output : String (fs.path-join (& context.scratch) (& probe-output-name))]
@@ -356,7 +357,8 @@
                   (parse.wrapper-error
                     (& context.dialect)
                     (& program)
-                    linker-path)]
+                    linker-path
+                    programs)]
                 (if (> (string.string-length (& wrapper)) 0)
                   (OkPlan (unsupported-plan mode (& wrapper)) (string.copy ""))
                   (match (parse.link-args
@@ -592,7 +594,8 @@
           session
           context
           (replace! (array-ref modes i) (d.ModeRelocatable))
-          (& linker-path))
+          (& linker-path)
+          (& programs))
           [(ErrPlan message) (return (fail (& message)))]
           [(OkPlan plan named)
             (when
@@ -641,7 +644,11 @@
                 (discovered-tool (& assembler))
                 (discovered-tool (& linker))
                 (discovered-tool (& archiver))
-                plans))])))))
+                plans
+                (d.DiscoveryMetrics
+                  provenance.probes
+                  provenance.output-bytes
+                  provenance.elapsed-ms)))])))))
 
 ;; ---- canonical text --------------------------------------------------------
 (define (file-text [file : (& d.DiscoveredFile)]) : String

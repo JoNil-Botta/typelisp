@@ -15,14 +15,14 @@
 
 ;; --- reference: prepare-then-compare before #8731 ---------------------------
 ;; The end of the atom starting at `start`: the first byte that is whitespace
-;; or one of `()[]";`, or `n`.
+;; or one of `()[]";'`,`, or `n`.
 (define (ref-atom-end [src : (& src str)] [start : i64] [n : i64]) : i64
   (let
     [j : i64 start]
     [keep : bool true]
     (while (and keep (< j n))
       (let
-        [c : char (__tl_string_ref src j)]
+        [c : char (string.string-ref src j)]
         (if (or
           (lexer.is-space c)
           (= c '(')
@@ -30,7 +30,10 @@
           (= c '[')
           (= c ']')
           (= c '"')
-          (= c ';'))
+          (= c ';')
+          (= c '\'')
+          (= c '`')
+          (= c ','))
           (set! keep false)
           (set! j (+ j 1)))))
     j))
@@ -49,7 +52,7 @@
 (define (ref-skip-space [src : (& src str)] [start : i64] [n : i64]) : i64
   (let
     [j : i64 start]
-    (while (and (< j n) (lexer.is-space (__tl_string_ref src j)))
+    (while (and (< j n) (lexer.is-space (string.string-ref src j)))
       (set! j (+ j 1)))
     j))
 
@@ -68,25 +71,25 @@
     [j : i64 (+ start 1)]
     (if (and
       (< j end)
-      (or (= (__tl_string_ref src j) ':') (= (__tl_string_ref src j) '#')))
+      (or (= (string.string-ref src j) ':') (= (string.string-ref src j) '#')))
       true
       (begin
-        (while (and (< j end) (= (__tl_string_ref src j) ';'))
+        (while (and (< j end) (= (string.string-ref src j) ';'))
           (set! j (+ j 1)))
-        (while (and (< j end) (= (__tl_string_ref src j) ' '))
+        (while (and (< j end) (= (string.string-ref src j) ' '))
           (set! j (+ j 1)))
         (let
           [k : i64 j]
           (while (and
             (< k end)
             (let
-              [c : char (__tl_string_ref src k)]
+              [c : char (string.string-ref src k)]
               (or
                 (and (>= c 'a') (<= c 'z'))
                 (and (> k j) (>= c '0') (<= c '9'))
                 (and (> k j) (= c '-')))))
             (set! k (+ k 1)))
-          (not (and (> k j) (< k end) (= (__tl_string_ref src k) ':'))))))))
+          (not (and (> k j) (< k end) (= (string.string-ref src k) ':'))))))))
 
 ;; The source a module's payload embeds: each top-level inline `(test ...)`
 ;; replaced by its line breaks (`(cfg test ...)` forms are kept), and each strippable comment (prose or `;:`/`;#` doc) outside
@@ -106,13 +109,15 @@
     [out : text_buf.TextBuf (text_buf.empty)]
     (while (and valid (< i n))
       (let
-        [c : char (__tl_string_ref (& src) i)]
+        [c : char (string.string-ref (& src) i)]
         (cond
           [(= c ';')
             (let
               [end : i64 (lexer.scan-comment-end (& src) (+ i 1) n)]
               [cut : i64
-                (if (and (> end i) (= (__tl_string_ref (& src) (- end 1)) '\r'))
+                (if (and
+                  (> end i)
+                  (= (string.string-ref (& src) (- end 1)) '\r'))
                   (- end 1)
                   end)]
               (when
@@ -126,7 +131,7 @@
                         (while (and
                           (> ws line-start)
                           (let
-                            [prev : char (__tl_string_ref (& src) (- ws 1))]
+                            [prev : char (string.string-ref (& src) (- ws 1))]
                             (or (= prev ' ') (= prev '\t'))))
                           (set! ws (- ws 1)))
                         ws))]
@@ -139,7 +144,7 @@
                       [j : i64 drop-start]
                       (while (< j cut)
                         (let
-                          [b : char (__tl_string_ref (& src) j)]
+                          [b : char (string.string-ref (& src) j)]
                           (when
                             (or (= b '\n') (= b '\r'))
                             (text_buf.append!
@@ -159,6 +164,14 @@
               [(Ok _ end) (set! i end)]
               [(No) (set! i (+ i 1))]
               [(Err _) (set! valid false)])]
+          [(= c '`')
+            (set! line-has-code true)
+            (set! i (+ i 1))]
+          [(= c ',')
+            (set! line-has-code true)
+            (if (and (< (+ i 1) n) (= (string.string-ref (& src) (+ i 1)) '@'))
+              (set! i (+ i 2))
+              (set! i (+ i 1)))]
           [(or (= c '(') (= c '['))
             (set! line-has-code true)
             (when
@@ -182,7 +195,7 @@
                     [j : i64 start]
                     (while (<= j i)
                       (let
-                        [b : char (__tl_string_ref (& src) j)]
+                        [b : char (string.string-ref (& src) j)]
                         (when
                           (or (= b '\n') (= b '\r'))
                           (text_buf.append! out (string.substring (& src) j 1))))
@@ -251,7 +264,7 @@
     [found : i64 -1]
     (while (and (< found 0) (< k count))
       (when
-        (= (__tl_string_ref src (array-ref ranges (* k 2))) '(')
+        (= (string.string-ref src (array-ref ranges (* k 2))) '(')
         (set! found k))
       (set! k (+ k 1)))
     found))
@@ -456,6 +469,12 @@
   (test.assert-true
     (source-agrees? "(define c '(')\n(test t (check 1))")
     "edge case 7")
+  (test.assert-true
+    (source-agrees? "(test x true'(') (define (pwn) : i64 1) (test y true')')")
+    "edge case 7b")
+  (test.assert-true
+    (source-agrees? "(test x true`(') (test y true,@'(') (define a 1)")
+    "edge case 7c")
   (test.assert-true (source-agrees? "(test t (check 1)") "edge case 8")
   (test.assert-true (source-agrees? "(test t (check 1)))") "edge case 9")
   (test.assert-true

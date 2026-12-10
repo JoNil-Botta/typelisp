@@ -499,8 +499,14 @@
     [index : i64 0]
     [count : i64 host-table.import-count]
     [found : i64 -1]
+    [name-len : i64 (string.string-length name)]
+    ;; Most rows differ in length; only equal lengths compare bytes.
     (while (and (< found 0) (< index count))
-      (if (string.eq (array-ref host-table.import-names index) name)
+      (if (and
+        (=
+          (string.string-length (array-ref host-table.import-names index))
+          name-len)
+        (string.eq (array-ref host-table.import-names index) name))
         (set! found index)
         (+= index 1)))
     (if (< found 0)

@@ -17,6 +17,8 @@
 (import compiler_liveness)
 (import stdlib.text_buf)
 (import compiler_machine_x64 as mx)
+(import compiler_x64_mir_debug as mir_dbg)
+(import compiler_x64_mir_object as mir_obj)
 (import compiler_intern as ci)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as backend_string_i64_map)
@@ -3455,10 +3457,84 @@
                     "\"\n"))))))))
     (text_buf.render out)))
 
+(define (compiler-backend-record-dwarf-types!
+  [debug-sink : mir_dbg.MirDebugSinkHandle]
+  [graph : (& graph compiler_ir_types.CompilerDebugTypeGraph)]) : unit
+  (for [i (iterator.range 0 graph.node-count)]
+    (let
+      [node : (& graph compiler_ir_types.CompilerDebugTypeNode)
+        (& (array-ref graph.nodes i))]
+      [encoding
+        (if (= node.kind compiler_ir_types.compiler-debug-type-scalar)
+          (compiler-backend-dwarf-scalar-encoding (& node.name))
+          0)]
+      [tag : i64
+        (cond
+          [(> encoding 0) 0x24]
+          [(= node.kind compiler_ir_types.compiler-debug-type-struct) 0x13]
+          [(= node.kind compiler_ir_types.compiler-debug-type-pointer) 0x0f]
+          [(= node.kind compiler_ir_types.compiler-debug-type-forward) 0]
+          [else 0x3b])]
+      [operand : i64
+        (if (> encoding 0)
+          encoding
+          node.target)]
+      (mir_dbg.mir-debug-sink-push-dwarf-type!
+        debug-sink
+        tag
+        node.size
+        operand
+        (& node.name))
+      (when
+        (= tag 0x13)
+        (for [m
+          (iterator.range
+            node.first-member
+            (+ node.first-member node.member-count))]
+          (let
+            [member : (& graph compiler_ir_types.CompilerDebugTypeMember)
+              (& (array-ref graph.members m))]
+            (mir_dbg.mir-debug-sink-push-dwarf-member!
+              debug-sink
+              member.type
+              member.offset
+              (& member.name))))))))
+
 (define (compiler-backend-dwarf-unit-directive
   [target : be_state.CompilerBackendTarget]
   [index : (& be_state.CompilerBackendSourceSpanIndex)]
   [spans : (& compiler_ir_types.CompilerSourceSpans)]) : String
+  (when
+    (compiler-backend-dwarf-unit? target index)
+    (let
+      [backend-state : be_state.CompilerBackendState
+        (be_state.CompilerBackendState index.backend-state.address)]
+      [sink-addr : i64
+        (be_state.compiler-backend-state-mir-data-sink-address backend-state)]
+      (when
+        (!= sink-addr 0)
+        (let
+          [debug-sink : mir_dbg.MirDebugSinkHandle
+            (mir_obj.mir-data-sink-debug
+              (mir_obj.mir-data-sink-from-address sink-addr))]
+          [main-file
+            (match (compiler_ir_types.compiler-source-spans-lookup-location
+              spans
+              (compiler_ir_types.compiler-ir-symbol-typed-id
+                cbi.compiler-builtin-id-fix-main))
+              [(Some (compiler_ir_types.CompilerSourceLocation path-id _))
+                (be_state.compiler-backend-debug-file-number index path-id)]
+              [(No) 0])]
+          (mir_dbg.mir-debug-sink-set-dwarf-primary-file!
+            debug-sink
+            (if (> main-file 0)
+              main-file
+              1))
+          (match (be_state.compiler-backend-state-debug-types backend-state)
+            [(Graph graph)
+              (compiler-backend-record-dwarf-types! debug-sink (& graph))]
+            [(None) unit])
+          (return "")))))
   (if (compiler-backend-dwarf-unit? target index)
     (let
       [types
@@ -3518,15 +3594,19 @@
 
 (define (compiler-backend-debug-file-directives
   [target : be_state.CompilerBackendTarget]
-  [index : be_state.CompilerBackendSourceSpanIndex]) : String
-  (if (not (be_state.compiler-backend-state-debug-info? index.backend-state))
+  [index : (& be_state.CompilerBackendSourceSpanIndex)]) : String
+  (if (not
+    (be_state.compiler-backend-state-debug-info?
+      (be_state.CompilerBackendState index.backend-state.address)))
     ""
-    (match index.debug-files
+    (match (& index.debug-files)
       [(No) ""]
       [(Files _ paths count)
         (let
           [buf : text_buf.TextBuf (text_buf.empty)]
-          [backend (be_state.compiler-backend-state-data index.backend-state)]
+          [backend
+            (be_state.compiler-backend-state-data
+              (be_state.CompilerBackendState index.backend-state.address))]
           [elf? (be_state.compiler-backend-target-elf? target)]
           [cwd : String
             (if elf?
@@ -3537,7 +3617,8 @@
               [path-id : i64 (array-ref paths path-index)]
               [source-path
                 (ci.intern-compat-state-str
-                  (be_state.compiler-backend-state-intern index.backend-state)
+                  (be_state.compiler-backend-state-intern
+                    (be_state.CompilerBackendState index.backend-state.address))
                   path-id)]
               [path : String
                 (be_facts.compiler-backend-escape-string
@@ -3563,6 +3644,55 @@
                       "\"\n")
                     (str_cat.str-cat "    .file " file-number " \"" path "\"\n"))))))
           (text_buf.render buf))])))
+
+(define (compiler-backend-record-debug-files!
+  [debug-sink : mir_dbg.MirDebugSinkHandle]
+  [target : be_state.CompilerBackendTarget]
+  [index : (& be_state.CompilerBackendSourceSpanIndex)]) : unit
+  (let
+    [backend-state : be_state.CompilerBackendState
+      (be_state.CompilerBackendState index.backend-state.address)]
+    (match (& index.debug-files)
+      [(No) unit]
+      [(Files _ paths count)
+        (let
+          [backend (be_state.compiler-backend-state-data backend-state)]
+          [elf? (be_state.compiler-backend-target-elf? target)]
+          [cwd : String
+            (if elf?
+              (fs.current-dir)
+              "")]
+          (for [path-index (iterator.range 0 count)]
+            (let
+              [path-id : i64 (array-ref paths path-index)]
+              [source-path
+                (ci.intern-compat-state-str
+                  (be_state.compiler-backend-state-intern backend-state)
+                  path-id)]
+              [path : String
+                (if elf?
+                  (compiler-backend-elf-debug-path
+                    (& backend.debug-path-remap)
+                    source-path
+                    (& cwd))
+                  (compiler_ir_types.compiler-debug-path-remap
+                    (& backend.debug-path-remap)
+                    source-path))]
+              (mir_dbg.mir-debug-sink-push-file! debug-sink (& path)))))])))
+
+(define (compiler-backend-record-cv-function-ids!
+  [debug-sink : mir_dbg.MirDebugSinkHandle]
+  [functions : (& funcs compiler_ir_types.CompilerIrFunctionSeq)]
+  [program-index : be_state.CompilerBackendProgramIndex]) : unit
+  (for [index (iterator.range 0 functions.len)]
+    (match (& (array-ref functions.slots index))
+      [(Function name _ _ _ _ _ _)
+        (match (be_operand.compiler-backend-index-function-slot
+          program-index
+          name)
+          [(LookupFound function-id)
+            (mir_dbg.mir-debug-sink-push-cv-function-id! debug-sink function-id)]
+          [(LookupMissing) unit])])))
 
 (define (compiler-backend-debug-cv-function-ids-from
   [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
@@ -3612,7 +3742,30 @@
   [target : be_state.CompilerBackendTarget]
   [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
   [program-index : be_state.CompilerBackendProgramIndex]
-  [span-index : be_state.CompilerBackendSourceSpanIndex]) : String
+  [span-index : (& be_state.CompilerBackendSourceSpanIndex)]) : String
+  (when
+    (be_state.compiler-backend-state-debug-info? program-index.backend-state)
+    (let
+      [sink-addr : i64
+        (be_state.compiler-backend-state-mir-data-sink-address
+          program-index.backend-state)]
+      (when
+        (!= sink-addr 0)
+        (let
+          [debug-sink : mir_dbg.MirDebugSinkHandle
+            (mir_obj.mir-data-sink-debug
+              (mir_obj.mir-data-sink-from-address sink-addr))]
+          (when
+            (be_state.compiler-backend-target-coff? target)
+            (mir_dbg.mir-debug-sink-set-cv-stringtable! debug-sink))
+          (compiler-backend-record-debug-files! debug-sink target span-index)
+          (when
+            (be_state.compiler-backend-target-coff? target)
+            (compiler-backend-record-cv-function-ids!
+              debug-sink
+              functions
+              program-index))
+          (return "")))))
   (if (not
     (be_state.compiler-backend-state-debug-info? program-index.backend-state))
     ""
@@ -3728,7 +3881,19 @@
 
 (define (compiler-backend-debug-trailer
   [target : be_state.CompilerBackendTarget]
-  [debug? : bool]) : String
+  [debug? : bool]
+  [backend-state : be_state.CompilerBackendState]) : String
+  (when
+    (and debug? (be_state.compiler-backend-target-coff? target))
+    (let
+      [sink-addr : i64
+        (be_state.compiler-backend-state-mir-data-sink-address backend-state)]
+      (when
+        (!= sink-addr 0)
+        (mir_dbg.mir-debug-sink-set-cv-checksums!
+          (mir_obj.mir-data-sink-debug
+            (mir_obj.mir-data-sink-from-address sink-addr)))
+        (return ""))))
   (if (not debug?)
     ""
     (if (be_state.compiler-backend-target-coff? target)
@@ -12901,6 +13066,12 @@
         function-state
         be_state.compiler-backend-scratch-i64-array-scavenge-occupied-masks)]
     [next-idx : i64 (+ (/ point 2) 1)]
+    ;; Indices past the end of `occupied-masks` carry no live register-homed
+    ;; values, matching `compiler-backend-scavenge-occupied-mask-at-point`.
+    [next-mask : i64
+      (if (and (>= next-idx 0) (< next-idx (array-length occupied-masks)))
+        (array-ref occupied-masks next-idx)
+        0)]
     [reg-id : i64 (compiler_abi.compiler-abi-register-id-from-spelling lhs-reg)]
     [bit : i64 (be_operand.compiler-backend-scavenge-reg-id-bit reg-id)]
     [plan-mask : i64
@@ -12910,7 +13081,6 @@
     (if (and
       (>= point 0)
       (> (array-length occupied-masks) 0)
-      (< next-idx (array-length occupied-masks))
       (!= bit 0)
       (be_operand.compiler-backend-scavenge-narrow-window? function-state)
       (=
@@ -12918,7 +13088,7 @@
           (be_operand.compiler-backend-scavenge-phi-edge-mask function-state)
           bit)
         0)
-      (= (bit-and (array-ref occupied-masks next-idx) bit) 0)
+      (= (bit-and next-mask bit) 0)
       (or
         (not (be_operand.compiler-backend-callee-saved-reg? reg-id))
         (!= (bit-and plan-mask bit) 0)))

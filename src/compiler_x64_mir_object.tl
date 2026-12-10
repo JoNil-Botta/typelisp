@@ -9,6 +9,7 @@
 (import compiler_linux_asm_reader as reader)
 (import compiler_linux_asm_symbols as sym)
 (import compiler_object_archive as archive)
+(import compiler_x64_mir_debug as mir_dbg)
 (import stdlib.arena)
 (import stdlib.byte_buf)
 (import stdlib.byte_buf_core as buf)
@@ -65,7 +66,8 @@
   (has-default-data-global bool)
   (raw-bytes buf.ByteBufBuilder)
   (items data_items.Vec)
-  (units data_units.Vec))
+  (units data_units.Vec)
+  (debug mir_dbg.MirDebugSinkHandle))
 
 (defstruct MirDataSinkHandle
   (address i64))
@@ -76,7 +78,8 @@
   (legacy-asm String)
   (raw-bytes buf.ByteBufBuilder)
   (items data_items.Vec)
-  (units data_units.Vec))
+  (units data_units.Vec)
+  (debug mir_dbg.MirDebugUnit))
 
 (defenum ResultMirObjectUnit
   (:must-use)
@@ -120,7 +123,8 @@
         false
         (buf.byte-buf-builder-with-capacity 4096)
         (data_items.new)
-        (data_units.new)))
+        (data_units.new)
+        (mir_dbg.mir-debug-sink-new home)))
     (MirDataSinkHandle
       (cast
         (unsafe
@@ -164,6 +168,10 @@
 (define (mir-data-sink-raw-len [handle : MirDataSinkHandle]) : i64
   (unsafe
     (deref (mir-data-sink-ptr handle)).raw-bytes.len))
+
+(define (mir-data-sink-debug [handle : MirDataSinkHandle]) : mir_dbg.MirDebugSinkHandle
+  (unsafe
+    (deref (mir-data-sink-ptr handle)).debug))
 
 (define (mir-data-sink-append-raw-str-range!
   [handle : MirDataSinkHandle]
@@ -381,6 +389,8 @@
         [raw : buf.ByteBufBuilder (deref ptr).raw-bytes]
         [items : data_items.Vec (deref ptr).items]
         [units : data_units.Vec (deref ptr).units]
+        [debug : mir_dbg.MirDebugUnit
+          (mir_dbg.mir-debug-sink-finish (deref ptr).debug)]
         (set! (deref ptr).raw-bytes (buf.byte-buf-builder-new))
         (set! (deref ptr).items (data_items.new))
         (set! (deref ptr).units (data_units.new))
@@ -390,7 +400,8 @@
           legacy-text
           raw
           items
-          units)))))
+          units
+          debug)))))
 
 (define (mir-object-unit-from-legacy-text [coff : bool] [legacy-asm : String]) : MirObjectUnit
   (MirObjectUnit
@@ -399,7 +410,8 @@
     legacy-asm
     (buf.byte-buf-builder-new)
     (data_items.new)
-    (data_units.new)))
+    (data_units.new)
+    (mir_dbg.mir-debug-unit-empty)))
 
 (define (from-legacy-target
   [target : be_state.CompilerBackendTarget]
@@ -586,6 +598,8 @@
   [archive? : bool]) : archive.ResultObject
   (let
     [parser (reader.new-reader)]
+    (try
+      (mir_dbg.apply-pre-parse-linux! (&mut parser.debug) (& object-unit.debug)))
     (when
       (> (string.string-length (& object-unit.legacy-asm)) 0)
       (try (reader.parse-final! (&mut parser) (& object-unit.legacy-asm))))
@@ -599,9 +613,18 @@
   [archive? : bool]) : archive.ResultObject
   (let
     [parser (reader.new-windows-reader)]
+    (try
+      (mir_dbg.apply-pre-parse-windows!
+        (&mut parser.image)
+        (&mut parser.codeview)
+        (& object-unit.debug)))
     (when
       (> (string.string-length (& object-unit.legacy-asm)) 0)
       (try (reader.parse-final! (&mut parser) (& object-unit.legacy-asm))))
+    (try
+      (mir_dbg.apply-post-parse-windows!
+        (&mut parser.codeview)
+        (& object-unit.debug)))
     (try (mir-emit-all-data! (&mut parser.image) object-unit))
     (windows_asm.assemble-windows-image
       (&mut parser.image)

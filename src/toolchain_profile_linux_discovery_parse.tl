@@ -351,26 +351,41 @@
           (LinkArgsOk exact))])))
 
 ;: Admit the emitted program as this dialect's linker. GCC emits its
-;: `collect2` wrapper: with the plugin disabled and no wrapper-only rows it
-;: forwards the same argv to the separately resolved linker. Clang must name
-;: the resolved linker path itself. Empty means admitted.
+;: `collect2` wrapper: it must live in one of the driver-reported program
+;: directories, and with the plugin disabled and no wrapper-only rows it
+;: forwards the same argv to the separately resolved linker, whose admitted
+;: rows the importer translation checks one by one. Clang must name the
+;: resolved linker path itself. Empty means admitted.
 (define (wrapper-error
   [dialect : (& d.LinuxDriverDialect)]
   [program : (& str)]
-  [linker-path : (& str)]) : String
+  [linker-path : (& str)]
+  [programs : (& svec.Vec)]) : String
   (cond
     [(not (has-prefix? program "/")) "link program is not an absolute path"]
     [(= (string.string-length linker-path) 0) "linker is unresolved"]
     [else
       (match dialect
         [(DialectGcc)
-          (if (string.eq (& (fs.basename program)) "collect2")
-            ""
-            "GCC link program is not the collect2 wrapper")]
+          (cond
+            [(not (string.eq (& (fs.basename program)) "collect2"))
+              "GCC link program is not the collect2 wrapper"]
+            [(not (program-dir? (& (fs.dirname program)) programs))
+              "collect2 is outside the driver program directories"]
+            [else ""])]
         [(DialectClang)
           (if (string.eq program linker-path)
             ""
             "Clang link program is not the resolved linker")])]))
+
+;: Whether `dir` is, after lexical normalization, one of `programs`.
+(define (program-dir? [dir : (& str)] [programs : (& svec.Vec)]) : bool
+  (let
+    [wanted : String (fs.path-normalize dir)]
+    (any? [i (iterator.range 0 (svec.len programs))]
+      (string.eq
+        (& wanted)
+        (& (fs.path-normalize (& (svec.get programs i ""))))))))
 
 ;: The `-dynamic-linker` operand of a link command, or empty.
 (define (dynamic-loader [tokens : (& svec.Vec)]) : String

@@ -242,33 +242,30 @@
 
 (def-normalize-grown normalize-grown-bools bool)
 
-;; Unit, Bool, I8/I16/I32/I64, U8/U16/U32/U64, F32/F64, Char, Never.
-;; Never (13) denotes an exit and never receives a storage place.
-(define (normalize-type-code [ty : (& ty ast.AstType)]) : NormalizeInt
+;; Unit, Bool, I8/I16/I32/I64, U8/U16/U32/U64, F32/F64, Char, Never; -1 for
+;; any other type. Never (13) denotes an exit and never receives a storage
+;; place.
+(define (normalize-type-code [ty : (& ty ast.AstType)]) : i64
   (match ty
-    [(ast.AstType.Unit) (Ok 0)]
-    [(ast.AstType.Bool) (Ok 1)]
-    [(ast.AstType.I8) (Ok 2)]
-    [(ast.AstType.I16) (Ok 3)]
-    [(ast.AstType.I32) (Ok 4)]
-    [(ast.AstType.I64) (Ok 5)]
-    [(ast.AstType.U8) (Ok 6)]
-    [(ast.AstType.U16) (Ok 7)]
-    [(ast.AstType.U32) (Ok 8)]
-    [(ast.AstType.U64) (Ok 9)]
-    [(ast.AstType.F32) (Ok 10)]
-    [(ast.AstType.F64) (Ok 11)]
-    [(ast.AstType.Char) (Ok 12)]
-    [(ast.AstType.Never) (Ok 13)]
+    [(ast.AstType.Unit) 0]
+    [(ast.AstType.Bool) 1]
+    [(ast.AstType.I8) 2]
+    [(ast.AstType.I16) 3]
+    [(ast.AstType.I32) 4]
+    [(ast.AstType.I64) 5]
+    [(ast.AstType.U8) 6]
+    [(ast.AstType.U16) 7]
+    [(ast.AstType.U32) 8]
+    [(ast.AstType.U64) 9]
+    [(ast.AstType.F32) 10]
+    [(ast.AstType.F64) 11]
+    [(ast.AstType.Char) 12]
+    [(ast.AstType.Never) 13]
     ;; A region tag on a primitive (read through a reference) is dropped, as
     ;; the graph drops one on any Copy value (`tc-selected-canonical-type`).
     [(ast.AstType.Region _ inner)
       (normalize-type-code (& (ast.ty-node-get inner)))]
-    [_
-      (Err
-        (box
-          (OwnershipNormalizeFailure.Unsupported
-            "ownership normalization: nonprimitive canonical type")))]))
+    [_ -1]))
 
 ;; The typechecker's ownership class for one typed type record, indexed by the
 ;; record's handle index. Records whose canonical types are equal share `key`.
@@ -572,9 +569,11 @@
   [id : typed.TypedTypeId]) : NormalizeInt
   (match (typed.typed-type-get! w.store w.lease id)
     [(typed.TypedTypeResult.Ok ty)
-      (match (normalize-type-code ty)
-        [(Ok code) (Ok code)]
-        [(Err _) (normalize-value-type! w id.handle.index)])]
+      (let
+        [code : i64 (normalize-type-code ty)]
+        (if (>= code 0)
+          (Ok code)
+          (normalize-value-type! w id.handle.index)))]
     [(typed.TypedTypeResult.Err error) (Err (normalize-err-typed error))]))
 
 ;; Whether record `id` of this body was given a body type before.
@@ -2317,17 +2316,6 @@
                 (set! record-serial record.handle.serial)]
               ;; ArenaScope (as Sequence) takes this arm.
               [_ unit])
-            (when
-              (< record-index 0)
-              (return
-                (Ok
-                  (NormalizeHeader
-                    (typed.TypedTypeId (normalize-handle-copy node.type.handle))
-                    (typed.TypedOriginId
-                      (normalize-handle-copy node.origin.handle))
-                    operation
-                    node.child-count
-                    expression))))
             (NormalizeHeader
               (typed.TypedTypeId (normalize-handle-copy node.type.handle))
               (typed.TypedOriginId (normalize-handle-copy node.origin.handle))
@@ -2336,6 +2324,7 @@
               expression))]
         [(typed.TypedNodeResult.Err error)
           (return (Err (normalize-err-typed error)))])]
+    (when (< record-index 0) (return (Ok header)))
     (Ok
       (NormalizeHeader
         header.type
@@ -3576,7 +3565,6 @@
         block)]
     [value : NormalizeValue
       (try (normalize-execute! w (& node) active (+ depth 1)))]
-    (normalize-note-typed! w.state value.place node.typed)
     (try (normalize-retain-node! w.state node value.place))
     (Ok value)))
 

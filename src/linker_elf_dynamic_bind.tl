@@ -68,7 +68,8 @@
 ;; (`section` > 0) or referenced (`section` 0): either makes an executable
 ;; definition of that name dynamic, and a definition at a copied symbol's
 ;; address is exported with the copy. `symbol` is the DSO's .dynsym index,
-;; `section` its st_shndx and `value` its st_value.
+;; `section` its st_shndx, `value` its st_value and `version` the name of
+;; the version defining it, "" when unversioned or the base version.
 (defstruct Provider
   (name String)
   (dso i64)
@@ -79,7 +80,8 @@
   (protected bool)
   (symbol i64)
   (section i64)
-  (value i64))
+  (value i64)
+  (version String))
 
 ;; A DSO definition at the address of copied `symbol` other than the copied
 ;; one (a weak alias such as `environ` of `__environ`): exported at the copy.
@@ -246,27 +248,47 @@
 ;; selection bound to that row becomes a definition row; every default or
 ;; protected global of its .dynsym a row that makes an executable definition
 ;; of its name dynamic.
+;; The version defining .dynsym row `symbol` of `object`: "" when it is
+;; unversioned or the base version.
+(define (definition-version
+  [object : (& o (dso.DsoObject input))]
+  [symbol : i64]) : String
+  (let
+    [check : dso.DsoCheck
+      (dso.new-check
+        (&
+          (dso.DsoReadRequest
+            (elf.clone-elf-identity (& object.identity))
+            (dso.default-limits))))]
+    [span : elf.ElfSpan (dso.version-name! object symbol (&mut check))]
+    (if check.ok
+      (input.span-name object.bytes (& span))
+      "")))
+
 (define (provider-row
   [name : String]
   [row : i64]
   [defined : bool]
-  [s : (& elf.ElfSymbol)]
+  [object : (& o (dso.DsoObject input))]
   [symbol : i64]) : Provider
-  (Provider
-    name
-    row
-    defined
-    (symbol-provider-kind (& s.symbol-type))
-    (cast s.size : i64)
-    (match s.binding
-      [(elf.Weak) true]
-      [_ false])
-    (match s.visibility
-      [(elf.Protected) true]
-      [_ false])
-    symbol
-    s.raw-section
-    (cast s.value : i64)))
+  (let
+    [s : (& o elf.ElfSymbol) (& (array-ref object.symbols symbol))]
+    (Provider
+      name
+      row
+      defined
+      (symbol-provider-kind (& s.symbol-type))
+      (cast s.size : i64)
+      (match s.binding
+        [(elf.Weak) true]
+        [_ false])
+      (match s.visibility
+        [(elf.Protected) true]
+        [_ false])
+      symbol
+      s.raw-section
+      (cast s.value : i64)
+      (definition-version object symbol))))
 
 (define (add-selected-providers!
   [out : (&mut provider_vec.Vec)]
@@ -290,7 +312,7 @@
                 (string.copy (& binding.reference))
                 row
                 true
-                (& (array-ref object.symbols symbol))
+                object
                 symbol)))]
         [_ unit])))
   (for [i (iterator.range 1 (array-length object.symbols))]
@@ -306,7 +328,12 @@
             [_ false]))
         (provider_vec.push-ref!
           out
-          (provider-row (input.span-name object.bytes (& s.name)) row false s i))))))
+          (provider-row
+            (input.span-name object.bytes (& s.name))
+            row
+            false
+            object
+            i))))))
 
 ;; A parsed VERSION map as exports: with `local: *` in any node its exact-name
 ;; global scope is the export records; without, every default global but the

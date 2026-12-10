@@ -1923,21 +1923,165 @@
 (define compiler-error-budget-default : i64
   50)
 
-(define (compiler-diagnostic-parse-budget-summary [reported : i64])
+;; The accepted `--max-errors` range; there is deliberately no unlimited value.
+(define compiler-error-budget-max : i64
+  1000000)
+
+;; One compiled root's error budget. The cell lives with its compiler job:
+;; `limit` is the job's configured `--max-errors`, and each root starts again
+;; with its own `budget`. A budget of -1 (a semantic query, or a job no root
+;; has begun) never trips. `unchecked` stays -1 unless typecheck stopped early.
+(defstruct CompilerErrorBudgetData
+  (limit i64)
+  (budget i64)
+  (remaining i64)
+  (suppressed i64)
+  (unchecked i64))
+
+(defstruct CompilerErrorBudget
+  (address i64))
+
+(define (compiler-error-budget-new) : CompilerErrorBudget
+  (let
+    [cell : (__tl_dyn-array CompilerErrorBudgetData)
+      (__tl_make-array CompilerErrorBudgetData 1)]
+    (set!
+      (array-ref cell 0)
+      (CompilerErrorBudgetData compiler-error-budget-default -1 -1 0 -1))
+    (CompilerErrorBudget
+      (cast
+        (unsafe
+          (ptr->int
+            (ptr-cast (__tl_array-data cell) : (Ptr CompilerErrorBudgetData))))
+        : i64))))
+
+(define (compiler-error-budget-data [budget : CompilerErrorBudget]) : CompilerErrorBudgetData
+  (unsafe
+    (ptr-read
+      (int->ptr (cast budget.address : u64) : (Ptr CompilerErrorBudgetData)))))
+
+(define (compiler-error-budget-data-set!
+  [budget : CompilerErrorBudget]
+  [data : CompilerErrorBudgetData]) : unit
+  (unsafe
+    (ptr-write!
+      (int->ptr (cast budget.address : u64) : (MutPtr CompilerErrorBudgetData))
+      data)))
+
+(define (compiler-error-budget-limit [budget : CompilerErrorBudget]) : i64
+  (compiler-error-budget-data budget).limit)
+
+(define (compiler-error-budget-set-limit!
+  [budget : CompilerErrorBudget]
+  [limit : i64]) : unit
+  (let
+    [data : CompilerErrorBudgetData (compiler-error-budget-data budget)]
+    (set! data.limit limit)
+    (compiler-error-budget-data-set! budget data)))
+
+;; Start a root with `root-budget` errors, before it parses anything.
+(define (compiler-error-budget-begin!
+  [budget : CompilerErrorBudget]
+  [root-budget : i64]) : unit
+  (compiler-error-budget-data-set!
+    budget
+    (CompilerErrorBudgetData
+      (compiler-error-budget-limit budget)
+      root-budget
+      root-budget
+      0
+      -1)))
+
+;; Count one reported error; true when that spent the budget.
+(define (compiler-error-budget-spend! [budget : CompilerErrorBudget]) : bool
+  (let
+    [data : CompilerErrorBudgetData (compiler-error-budget-data budget)]
+    (if (<= data.remaining 0)
+      false
+      (begin
+        (set! data.remaining (- data.remaining 1))
+        (compiler-error-budget-data-set! budget data)
+        (= data.remaining 0)))))
+
+(define (compiler-error-budget-note-suppressed! [budget : CompilerErrorBudget]) : unit
+  (let
+    [data : CompilerErrorBudgetData (compiler-error-budget-data budget)]
+    (set! data.suppressed (+ data.suppressed 1))
+    (compiler-error-budget-data-set! budget data)))
+
+(define (compiler-error-budget-trip!
+  [budget : CompilerErrorBudget]
+  [unchecked : i64]) : unit
+  (let
+    [data : CompilerErrorBudgetData (compiler-error-budget-data budget)]
+    (set! data.unchecked unchecked)
+    (compiler-error-budget-data-set! budget data)))
+
+(define (compiler-error-budget-suppressed [budget : CompilerErrorBudget]) : i64
+  (compiler-error-budget-data budget).suppressed)
+
+(define (compiler-error-budget-unchecked [budget : CompilerErrorBudget]) : i64
+  (compiler-error-budget-data budget).unchecked)
+
+(define (compiler-diagnostic-budget-summary-new [message : String])
   (:cold) : CompilerDiagnostic
   (compiler-diagnostic-new
-    (str_cat.str-cat
-      "aborting after "
-      (string.int->string reported)
-      " errors; the rest of the file was not parsed")
+    message
     CompilerDiagnosticError
     (CompilerDiagnosticSomeString "E0900")
     (CompilerDiagnosticSomeString "driver")
     (CompilerDiagnosticSpan "" 0 0 0 0)
     (CompilerDiagnosticSomeString
-      "fix the reported errors and check this file again")
+      "fix the errors above, or raise the limit with --max-errors <N> (1 to 1000000)")
     (compiler-diagnostic-label-list-empty)
     (compiler-diagnostic-note-list-empty)))
+
+(define (compiler-diagnostic-parse-budget-summary [reported : i64])
+  (:cold) : CompilerDiagnostic
+  (compiler-diagnostic-budget-summary-new
+    (str_cat.str-cat
+      "aborting after "
+      (string.int->string reported)
+      " errors; the rest of the file was not parsed")))
+
+;; The trailer of a root whose budget left declarations unreported.
+(define (compiler-diagnostic-typecheck-budget-summary
+  [budget : CompilerErrorBudget])
+  (:cold) : CompilerDiagnostic
+  (compiler-diagnostic-budget-summary-new
+    (str_cat.str-cat
+      "aborting after "
+      (string.int->string (compiler-error-budget-data budget).budget)
+      " errors; "
+      (string.int->string (compiler-error-budget-unchecked budget))
+      " later declarations were not checked")))
+
+;; Apply a root's budget once to its source-ordered `diagnostics`: keep the
+;; first `budget` errors and end with the E0900 trailer when anything was left
+;; out. Each dropped error counts as one more unchecked declaration. Exactly
+;; `budget` errors with nothing left out end without a trailer.
+(define (compiler-error-budget-apply!
+  [budget : CompilerErrorBudget]
+  [diagnostics : (&mut diagnostics CompilerDiagnosticList)])
+  (:cold) : unit
+  (let
+    [data : CompilerErrorBudgetData (compiler-error-budget-data budget)]
+    [dropped : i64 (- diagnostics.len data.budget)]
+    (when
+      (and (>= data.budget 0) (or (> dropped 0) (>= data.unchecked 0)))
+      (when
+        (> dropped 0)
+        (set! diagnostics.len data.budget)
+        (compiler-error-budget-trip!
+          budget
+          (+
+            dropped
+            (if (< data.unchecked 0)
+              0
+              data.unchecked))))
+      (compiler-diagnostic-list-push!
+        diagnostics
+        (compiler-diagnostic-typecheck-budget-summary budget)))))
 
 (define (compiler-diagnostic-budget-summary? [diag : (& CompilerDiagnostic)]) : bool
   (match (& diag.code)

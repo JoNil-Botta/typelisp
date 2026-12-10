@@ -187,6 +187,23 @@
     (or (<= class tbss) (= class tdata))
     (!= class abort-rows)))
 
+;; The allocated notes an image drops: dropping `.note.gnu.property` never
+;; claims a property, and the loader ignores crt1's `.note.ABI-tag`.
+(define (dropped-note? [name : (& str)]) : bool
+  (let
+    [notes : (Array String 2) (array ".note.gnu.property" ".note.ABI-tag")]
+    (any? [i (iterator.range 0 2)]
+      (string.eq name (& (array-ref notes i))))))
+
+;; Read-only data flags (SHF_MERGE 16, SHF_STRINGS 32): plain SHF_ALLOC,
+;; mergeable constants of any entry size, kept unmerged, or mergeable byte
+;; strings.
+(define (rodata-flags? [flags : i64] [entry-size : u64]) : bool
+  (or
+    (= flags 2)
+    (and (= flags 18) (> entry-size (cast 0 : u64)))
+    (and (= flags 50) (= entry-size (cast 1 : u64)))))
+
 (define (storage [s : (& elf.ElfSection)] [name : (& str)] [strip-debug : bool]) : i64
   (let
     [flags : i64
@@ -232,15 +249,10 @@
           (<= s.alignment (cast 8 : u64)))
           sframe
           -1)]
-      ;; Dropping the note never claims a property, and nothing in a static
-      ;; TypeLisp image consumes these notes.
-      [(string.eq name ".note.gnu.property") 0]
+      [(dropped-note? name) 0]
       [(= (bit-and flags 2) 0) 0]
       [(and (= flags 6) (= s.section-type 1)) code]
-      [(and
-          (or (= flags 2) (and (= flags 50) (= s.entry-size (cast 1 : u64))))
-          (= s.section-type 1))
-        rodata]
+      [(and (rodata-flags? flags s.entry-size) (= s.section-type 1)) rodata]
       [(and
           (= flags 130)
           (= s.section-type 1)
@@ -1337,6 +1349,38 @@
         (Ok))]))
 
 (cfg test (import stdlib.test))
+
+;; Allocated notes other than the two dropped ones stay unsupported.
+(cfg
+  test
+  (test
+    dropped-notes
+    (test.assert-bool-eq (dropped-note? ".note.ABI-tag") true "crt1 ABI tag")
+    (test.assert-bool-eq
+      (dropped-note? ".note.gnu.property")
+      true
+      "GNU properties")
+    (test.assert-bool-eq
+      (dropped-note? ".note.gnu.build-id")
+      false
+      "build ID note")
+    (test.assert-bool-eq (dropped-note? ".note.ABI") false "name prefix")))
+
+;; Mergeable constants such as `.rodata.cst4` are read-only data; wide
+;; mergeable strings and a zero-entry-size SHF_MERGE section are not.
+(cfg
+  test
+  (test
+    rodata-merge-flags
+    (let
+      [flags : (Array i64 7) (array 2 18 18 18 50 50 3)]
+      [sizes : (Array i64 7) (array 0 4 16 0 1 2 0)]
+      [want : (Array bool 7) (array true true true false true false false)]
+      (for [i (iterator.range 0 7)]
+        (test.assert-bool-eq
+          (rodata-flags? (array-ref flags i) (cast (array-ref sizes i) : u64))
+          (array-ref want i)
+          (cat.str-cat "rodata flags row " (string.int->string i)))))))
 
 ;; Array types need their GNU ld names, and array names need their types.
 (cfg

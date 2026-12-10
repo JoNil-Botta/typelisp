@@ -748,10 +748,8 @@
   ;; One job-owned non-fatal channel is shared with lowering and codegen by
   ;; the compiler driver. Its payload arena remains lazy for ordinary jobs.
   (advisory-sink cdiag.CompilerAdvisorySink)
+  (error-budget cdiag.CompilerErrorBudget)
   (semantic-observer TcSemanticObserver)
-  ;; Lazily allocated TcSelectedCertificateStoreData cell (zero when unused):
-  ;; the ownership-certificate tables reused across this job's file boundaries.
-  (selected-certificate-store-address i64)
   (parser-control i64)
   ;; Lazy completed variance answers; cold state stays out of hot resolution views.
   (variance-cache-address i64)
@@ -1089,8 +1087,8 @@
           0
           0
           (cdiag.compiler-advisory-sink-new)
+          (cdiag.compiler-error-budget-new)
           (TcSemanticObserver 0)
-          0
           0
           0
           0
@@ -1147,6 +1145,9 @@
 
 (define (tc-job-state-advisory-sink [state : TcJobState]) : cdiag.CompilerAdvisorySink
   (tc-job-state-field state advisory-sink cdiag.CompilerAdvisorySink))
+
+(define (tc-job-state-error-budget [state : TcJobState]) : cdiag.CompilerErrorBudget
+  (tc-job-state-field state error-budget cdiag.CompilerErrorBudget))
 
 (define (tc-job-state-reset-advisories! [state : TcJobState]) : unit
   (cdiag.compiler-advisory-sink-reset! (tc-job-state-advisory-sink state)))
@@ -3584,24 +3585,6 @@
 (define (tc-serial-job-state-reset-if-ready!) : unit
   (tc-job-state-reset-file-state! (array-ref tc-serial-job-state-cell 0)))
 
-(defstruct TcSelectedCertificate
-  (module i64)
-  (name i64)
-  (expression i64)
-  (body ownership.OwnershipBodyId)
-  (expr-pool u64)
-  (type-pool u64)
-  (pool-owner i64)
-  (type-stamp ast.AstTypePoolStamp)
-  (intern-table i64)
-  (intern-generation i64)
-  ;; Zero: an explicitly checked body lowered by the ordinary lowerer.
-  (address u64))
-
-(defenum TcSelectedLookup
-  (Legacy)
-  (Err String))
-
 (defenum TcSelectedAdmission
   (Ok bool)
   (Err String))
@@ -3636,16 +3619,6 @@
   (selected-source-path String)
   (selected-lowering? bool)
   (selected-ready? bool)
-  (selected-failed? bool)
-  (selected-certificates (__tl_dyn-array TcSelectedCertificate))
-  (selected-certificate-count i64)
-  (selected-certificate-index tc_i64_i64_map.Map)
-  (selected-retained-records i64)
-  ;; Cumulative retained-copy and exact-witness reconstruction/comparison work.
-  ;; Inference/normalization has a separate checked per-body work budget; this
-  ;; counter does not claim to account for unsupported legacy analysis.
-  (selected-certificate-work i64)
-  (selected-retained-bytes i64)
   ;; The module and expression of each view read or copied where a write
   ;; through the view made it a mutable view (`mutable-views` of a normalized
   ;; body): lowering binds it to the viewed storage.
@@ -6582,71 +6555,18 @@
         expected
         source
         sink)]
-    ;; A comparison of move-only values (strings, aggregates) reads both
-    ;; operands through shared borrows, as Rust's `PartialEq::eq(&a, &b)`.
     [(ast.AstExpr.Binary op left-id right-id)
-      (if (and
-        (match (& sink)
-          [(TcSelectedSink.Capture _ _ _) true]
-          [_ false])
-        (match op
-          [(ast.AstBinOp.Eq) true]
-          [(ast.AstBinOp.Ne) true]
-          [(ast.AstBinOp.Lt) true]
-          [(ast.AstBinOp.Le) true]
-          [(ast.AstBinOp.Gt) true]
-          [(ast.AstBinOp.Ge) true]
-          [_ false])
-        (match (tc-expr-id ctx env left-id)
-          [(ResultTcType.Ok ty) (not (tc-type-copyable-ref? ctx (& ty)))]
-          [(ResultTcType.Err _) false]))
-        (match (tc-infer-adapt-result
-          ctx
-          env
-          (tc-clone-ast-maybe-type (& expected))
-          false
-          (tc-infer-binary-actual
-            ctx
-            env
-            op
-            (tc-context-expr-get ctx left-id)
-            (tc-context-expr-get ctx right-id)))
-          [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]
-          [(ResultTcType.Ok ty)
-            (tc-infer-selected-form-typed
-              ctx
-              env
-              ty
-              146
-              (tc-selected-ids2 left-id right-id)
-              (tc-selected-ids2 0 0)
-              syntax
-              source
-              sink)])
-        (match expected
-          [(ast.AstMaybeType.Some want)
-            (tc-infer-selected-binary
-              ctx
-              env
-              expr
-              syntax
-              op
-              left-id
-              right-id
-              want
-              source
-              sink)]
-          [(ast.AstMaybeType.No)
-            (tc-infer-selected-binary-plain
-              ctx
-              env
-              expr
-              syntax
-              op
-              left-id
-              right-id
-              source
-              sink)]))]
+      (tc-infer-selected-binary
+        ctx
+        env
+        expr
+        syntax
+        op
+        left-id
+        right-id
+        expected
+        source
+        sink)]
     [(ast.AstExpr.If condition then-branch else-branch)
       (tc-infer-selected-if
         ctx
@@ -29205,13 +29125,6 @@
         ""
         false
         false
-        false
-        (__tl_make-array TcSelectedCertificate 0)
-        0
-        (tc_i64_i64_map.with-capacity 1)
-        0
-        0
-        0
         (__tl_make-array i64 0)
         (__tl_make-array i64 0)
         false
@@ -29330,66 +29243,11 @@
 (define (tc-selected-lowering-finish! [state : TcBodyState]) : unit
   (let
     [data : TcBodyStateData (tc-body-state-data-value state)]
-    (set! data.selected-ready? (not data.selected-failed?))
+    (set! data.selected-ready? true)
     (tc-body-state-data-set! state data)))
 
-(define (tc-selected-certificate-charge!
-  [state : TcBodyState]
-  [records : i64]
-  [work : i64]
-  [bytes : i64]) : ResultTcUnit
-  (let
-    [data : TcBodyStateData (tc-body-state-data-value state)]
-    (if (and
-      (not data.selected-failed?)
-      (>= records 0)
-      (>= work 0)
-      (>= bytes 0)
-      (<= records (- 4194304 data.selected-retained-records))
-      (<= work (- 67108864 data.selected-certificate-work))
-      (<= bytes (- 67108864 data.selected-retained-bytes)))
-      (begin
-        (set!
-          data.selected-retained-records
-          (+ data.selected-retained-records records))
-        (set!
-          data.selected-certificate-work
-          (+ data.selected-certificate-work work))
-        (set!
-          data.selected-retained-bytes
-          (+ data.selected-retained-bytes bytes))
-        (tc-body-state-data-set! state data)
-        ResultTcUnit.Ok)
-      (begin
-        (set! data.selected-failed? true)
-        (set! data.selected-ready? false)
-        (tc-body-state-data-set! state data)
-        (ResultTcUnit.Err
-          "typecheck: retained ownership certificate budget exhausted")))))
-
-;; A DynArray append reallocates its exact length, so permanent publication
-;; uses reserved slots and a separate published count. Never expose slack rows.
-;; Job-owned ownership-certificate tables. A file's certificates are dead once
-;; its lowering ends, so they live in an arena of their own that the driver
-;; destroys at each file boundary (`tc-job-state-release-selected-file-storage!`):
-;; neither the tables nor the smaller ones they outgrew stay in the job's
-;; lifetime arena, which would hold them for every later batch entry. At most
-;; one body owns the tables at a time: a body that finds them owned grows
-;; private tables as before.
-(defstruct TcSelectedCertificateStoreData
-  (owner u64)
-  (certificates (__tl_dyn-array TcSelectedCertificate))
-  (index tc_i64_i64_map.Map)
-  ;; The arena holding `certificates` and `index`; 0 once a file boundary
-  ;; destroyed it, when the next owner starts fresh tables.
-  (arena i64))
-
-(define (tc-job-state-selected-certificate-store-address [state : TcJobState]) : i64
-  (tc-job-state-field state selected-certificate-store-address i64))
-
-;; File boundary: no body of the finished file reads its certificates again,
-;; and the next file's stamp kills every holds-memo entry, so both arenas go.
-;; Job retirement releases them too.
+;; File boundary: the next file's stamp kills every holds-memo entry and
+;; variance cache, so both arenas go. Job retirement releases them too.
 (define (tc-job-state-release-selected-file-storage! [state : TcJobState]) : unit
   (let
     [resolution : TcTypeResolutionCacheState
@@ -29418,393 +29276,7 @@
         [cache : TcVarianceCache (tc-state-cell-read address TcVarianceCache)]
         (unsafe
           (ptr-write! slot 0)
-          (arena.tl_arena_destroy cache.owner)))))
-  (let
-    [address : i64 (tc-job-state-selected-certificate-store-address state)]
-    (when
-      (> address 0)
-      (let
-        [store : TcSelectedCertificateStoreData
-          (tc-state-cell-read address TcSelectedCertificateStoreData)]
-        [storage : i64 store.arena]
-        (set! store.owner (cast 0 : u64))
-        (set! store.arena 0)
-        (tc-state-cell-write! address TcSelectedCertificateStoreData store)
-        (when
-          (> storage 0)
-          (unsafe
-            (arena.tl_arena_destroy storage)))))))
-
-;; The arena of the job's certificate tables when `data`'s body owns them
-;; (growth must stay there), else 0 (private tables grow where they live).
-(define (tc-selected-certificate-store-arena
-  [state : TcBodyState]
-  [data : (& data TcBodyStateData)]) : i64
-  (let
-    [address : i64
-      (tc-job-state-selected-certificate-store-address state.job-state)]
-    (if (> address 0)
-      (let
-        [store : TcSelectedCertificateStoreData
-          (tc-state-cell-read address TcSelectedCertificateStoreData)]
-        (if (= store.owner data.selected-owner)
-          store.arena
-          0))
-      0)))
-
-;; A body about to publish its first certificate adopts the job's tables when
-;; no other body owns them. The job's store cell is allocated in the job
-;; owner's arena (publication's precondition); a file's tables start in a
-;; fresh arena of their own, sized for a typical file's bodies.
-(define tc-selected-certificate-initial-capacity : i64
-  256)
-
-(define (tc-selected-certificate-reserve! [state : TcBodyState]) : ResultTcUnit
-  (let
-    [_adopt : unit
-      (let
-        [first : TcBodyStateData (tc-body-state-data-value state)]
-        (when
-          (and
-            (= first.selected-certificate-count 0)
-            (= (array-length first.selected-certificates) 0))
-          (let
-            [data : TcBodyStateData (tc-body-state-data-value state)]
-            [job : TcJobState state.job-state]
-            [address : i64
-              (tc-job-state-selected-certificate-store-address job)]
-            [store : TcSelectedCertificateStoreData
-              (if (= address 0)
-                (TcSelectedCertificateStoreData
-                  (cast 0 : u64)
-                  (__tl_make-array TcSelectedCertificate 0)
-                  (tc_i64_i64_map.with-capacity 0)
-                  0)
-                (tc-state-cell-read address TcSelectedCertificateStoreData))]
-            (when
-              (= store.owner (cast 0 : u64))
-              (if (> store.arena 0)
-                (tc_i64_i64_map.clear-ref! (&mut store.index))
-                (let
-                  [storage : i64 (arena.tl_arena_make_small)]
-                  (set! store.arena storage)
-                  (in-arena
-                    (unsafe
-                      (arena.from-raw-handle storage))
-                    (set!
-                      store.certificates
-                      (__tl_make-array
-                        TcSelectedCertificate
-                        tc-selected-certificate-initial-capacity))
-                    (set!
-                      store.index
-                      (tc_i64_i64_map.with-capacity
-                        tc-selected-certificate-initial-capacity)))))
-              (set! store.owner data.selected-owner)
-              (set!
-                data.selected-certificates
-                (tc-global-shared-view store.certificates))
-              (set!
-                data.selected-certificate-index
-                (tc-global-shared-view store.index))
-              (if (= address 0)
-                (let
-                  [cell : (__tl_dyn-array TcSelectedCertificateStoreData)
-                    (__tl_make-array TcSelectedCertificateStoreData 1)]
-                  (set! (array-ref cell 0) store)
-                  (let
-                    [state : TcJobState job]
-                    [address : i64
-                      (cast
-                        (unsafe
-                          (ptr->int
-                            (ptr-cast
-                              (__tl_array-data cell)
-                              : (Ptr TcSelectedCertificateStoreData))))
-                        : i64)]
-                    (unsafe
-                      (ptr-write!
-                        (ptr-cast
-                          (ptr-offset
-                            (int->ptr (cast state.address : u64) : (Ptr u8))
-                            (comptime
-                              (offset-of
-                                (type TcJobStateData)
-                                selected-certificate-store-address)))
-                          : (MutPtr i64))
-                        address))))
-                (tc-state-cell-write!
-                  address
-                  TcSelectedCertificateStoreData
-                  store))
-              (tc-body-state-data-set! state data)))))]
-    [current : TcBodyStateData (tc-body-state-data-value state)]
-    [capacity : i64 (array-length current.selected-certificates)]
-    [count : i64 current.selected-certificate-count]
-    (unless
-      (and (>= count 0) (<= count capacity) (<= capacity 65536))
-      (return
-        (ResultTcUnit.Err "typecheck: malformed ownership certificate storage")))
-    ;; The declaration index has geometric storage too. Reserve its next
-    ;; allocation and rehash visits before insert-ref! can trigger growth.
-    (when
-      (>=
-        current.selected-certificate-index.len
-        current.selected-certificate-index.growth-limit)
-      (let
-        [slots : i64 (array-length current.selected-certificate-index.slots)]
-        (match (tc-selected-certificate-charge! state (* 2 slots) (* 4 slots) 0)
-          [(ResultTcUnit.Ok) unit]
-          [(ResultTcUnit.Err message) (return (ResultTcUnit.Err message))])))
-    (when (< count capacity) (return ResultTcUnit.Ok))
-    (when
-      (>= capacity 65536)
-      (return
-        (ResultTcUnit.Err "typecheck: ownership certificate table exhausted")))
-    (let
-      [next : i64
-        (if (= capacity 0)
-          16
-          (if (> capacity 32768)
-            65536
-            (* 2 capacity)))]
-      [_charge : unit
-        (match (tc-selected-certificate-charge! state next (+ next count) 0)
-          [(ResultTcUnit.Ok) unit]
-          [(ResultTcUnit.Err message) (return (ResultTcUnit.Err message))])]
-      [data : TcBodyStateData (tc-body-state-data-value state)]
-      [storage : i64 (tc-selected-certificate-store-arena state (& data))]
-      [slots : (__tl_dyn-array TcSelectedCertificate)
-        (if (> storage 0)
-          (in-arena
-            (unsafe
-              (arena.from-raw-handle storage))
-            (__tl_make-array TcSelectedCertificate next))
-          (__tl_make-array TcSelectedCertificate next))]
-      [index : i64 0]
-      (while (< index count)
-        (set!
-          (array-ref slots index)
-          (array-ref data.selected-certificates index))
-        (set! index (+ index 1)))
-      (set! data.selected-certificates slots)
-      (tc-body-state-data-set! state data)
-      ResultTcUnit.Ok)))
-
-;; Call only in the job owner's arena. Publication is the final step after a
-;; body is admitted. Legacy is explicit migration state, never an error path;
-;; final source cutover must remove it when every source form is represented.
-(define (tc-selected-certificate-publish!
-  [ctx : TcContext]
-  [name : i64]
-  [expression : i64]
-  [lease : (& lease (typed.TypedBodyLease intern))]
-  [address : u64]) : ResultTcUnit
-  (let
-    [state : TcBodyState (tc-context-body-state ctx)]
-    [_charge : unit
-      (match (tc-selected-certificate-charge! state 1 1 0)
-        [(ResultTcUnit.Ok) unit]
-        [(ResultTcUnit.Err error) (return (ResultTcUnit.Err error))])]
-    [before : TcBodyStateData (tc-body-state-data-value state)]
-    [key : i64 (tc-module-name-id-by-id (tc-context-module-id ctx) name)]
-    [old : i64
-      (tc_i64_i64_map.get-value-or (& before.selected-certificate-index) key -1)]
-    [_capacity : unit
-      (when
-        (< old 0)
-        (match (tc-selected-certificate-reserve! state)
-          [(ResultTcUnit.Ok) unit]
-          [(ResultTcUnit.Err message) (return (ResultTcUnit.Err message))]))]
-    [data : TcBodyStateData (tc-body-state-data-value state)]
-    [stamp : ast.AstTypePoolStamp
-      (match (ast.ast-node-pool-context-type-stamp (& lease.pools))
-        [(ast.AstMaybeTypePoolStamp.Some stamp) stamp]
-        [(ast.AstMaybeTypePoolStamp.No)
-          (return
-            (ResultTcUnit.Err
-              "typecheck: stale source pool at ownership publication"))])]
-    [entry : TcSelectedCertificate
-      (TcSelectedCertificate
-        (tc-context-module-id ctx)
-        name
-        expression
-        (typed.typed-body-copy (& lease.body))
-        lease.pools.expr-pool
-        lease.pools.type-pool
-        lease.pools.owner-arena
-        stamp
-        (ci.intern-compat-state-table-id lease.intern-state)
-        (ci.intern-compat-state-generation lease.intern-state)
-        address)]
-    (unless
-      (and
-        data.selected-lowering?
-        (not data.selected-ready?)
-        (= lease.body.owner data.selected-owner)
-        (<= lease.body.revision data.selected-revision)
-        (< data.selected-certificate-count 65536))
-      (return
-        (ResultTcUnit.Err
-          "typecheck: invalid ownership certificate publication phase")))
-    (if (>= old 0)
-      (begin
-        (unless
-          (< old data.selected-certificate-count)
-          (return
-            (ResultTcUnit.Err "typecheck: invalid ownership certificate index")))
-        (set! (array-ref data.selected-certificates old) entry))
-      (let
-        [storage : i64 (tc-selected-certificate-store-arena state (& data))]
-        ;; The index grows where its table lives.
-        (if (> storage 0)
-          (in-arena
-            (unsafe
-              (arena.from-raw-handle storage))
-            (tc_i64_i64_map.insert-ref!
-              (&mut data.selected-certificate-index)
-              key
-              data.selected-certificate-count))
-          (tc_i64_i64_map.insert-ref!
-            (&mut data.selected-certificate-index)
-            key
-            data.selected-certificate-count))
-        (set!
-          (array-ref data.selected-certificates data.selected-certificate-count)
-          entry)
-        (set!
-          data.selected-certificate-count
-          (+ data.selected-certificate-count 1))))
-    (tc-body-state-data-set! state data)
-    (let
-      [data : TcBodyStateData (tc-body-state-data-value state)]
-      [address : i64
-        (tc-job-state-selected-certificate-store-address state.job-state)]
-      (when
-        (> address 0)
-        (let
-          [store : TcSelectedCertificateStoreData
-            (tc-state-cell-read address TcSelectedCertificateStoreData)]
-          (when
-            (= store.owner data.selected-owner)
-            (set! store.certificates data.selected-certificates)
-            (set! store.index data.selected-certificate-index)
-            (tc-state-cell-write! address TcSelectedCertificateStoreData store)))))
-    ResultTcUnit.Ok))
-
-(define (tc-selected-certificate-session?
-  [ctx : TcContext]
-  [data : (& data TcBodyStateData)]
-  [entry : (& entry TcSelectedCertificate)]) : bool
-  (let
-    [pools : ast.AstNodePoolContext (tc-context-pools ctx)]
-    [intern-state : ci.InternCompatState
-      (ci.intern-compat-state-capture-active)]
-    (and
-      data.selected-lowering?
-      data.selected-ready?
-      (not data.selected-failed?)
-      (= entry.body.owner data.selected-owner)
-      (> entry.body.revision 0)
-      (<= entry.body.revision data.selected-revision)
-      (= entry.expr-pool pools.expr-pool)
-      (= entry.type-pool pools.type-pool)
-      (= entry.pool-owner pools.owner-arena)
-      (ast.ast-node-pool-context-type-stamp-valid?
-        (& pools)
-        (& entry.type-stamp))
-      (= entry.intern-table (ci.intern-compat-state-table-id (& intern-state)))
-      (=
-        entry.intern-generation
-        (ci.intern-compat-state-generation (& intern-state))))))
-
-(define (tc-selected-certificate-lookup
-  [ctx : TcContext]
-  [name : i64]
-  [params : (& params ast.AstParamList)]
-  [ret : (& ret ast.AstType)]
-  [expression : i64]) : TcSelectedLookup
-  (let
-    [state : TcBodyState (tc-context-body-state ctx)]
-    [_charge : unit
-      (match (tc-selected-certificate-charge! state 0 1 0)
-        [(ResultTcUnit.Ok) unit]
-        [(ResultTcUnit.Err error) (return (TcSelectedLookup.Err error))])]
-    [data : TcBodyStateData (tc-body-state-data-value state)]
-    [key : i64 (tc-module-name-id-by-id (tc-context-module-id ctx) name)]
-    [index : i64
-      (tc_i64_i64_map.get-value-or (& data.selected-certificate-index) key -1)]
-    (unless
-      (and (>= index 0) (< index data.selected-certificate-count))
-      (return (TcSelectedLookup.Err "lower: missing checked source body entry")))
-    (let
-      [entry : (& data TcSelectedCertificate)
-        (& (array-ref data.selected-certificates index))]
-      (unless
-        (and
-          (= entry.name name)
-          (= entry.module (tc-context-module-id ctx))
-          (= entry.expression expression)
-          (tc-selected-certificate-session? ctx (& data) entry))
-        (return (TcSelectedLookup.Err "lower: stale checked source body entry")))
-      TcSelectedLookup.Legacy)))
-
-;; The checked clone handoff is the sole post-check producer of named runtime
-;; declarations. Register those appended declarations explicitly; a missing
-;; ordinary source entry is never interpreted as generated or as Legacy.
-;; Publish explicit Legacy lowering entries for the function declarations in
-;; [start, end) of `decls`, whose bodies this job does not re-check: generated
-;; declarations appended after checking, and a hydrated prelude surface prefix
-;; (its bodies were checked when the surface was produced, and its published
-;; typecheck facts stand in for them). Lowering then takes the same Legacy
-;; route the unhydrated prelude takes. Module markers before `start` are
-;; walked so every entry is keyed by its own module.
-(define (tc-selected-register-legacy-decl-range!
-  [ctx : TcContext]
-  [decls : (& decls ast.AstDeclList)]
-  [start : i64]
-  [end : i64]) : ResultTcUnit
-  (let
-    [body-state : TcBodyState (tc-context-body-state ctx)]
-    [intern-state : ci.InternCompatState
-      (ci.intern-compat-state-capture-active)]
-    [index : i64 0]
-    [module : i64 cbi.compiler-builtin-id-fix-empty]
-    (unless
-      (and (>= start 0) (<= start end) (<= end (ast.ast-decl-list-len decls)))
-      (return (ResultTcUnit.Err "lower: invalid legacy-body declaration range")))
-    (while (< index end)
-      (begin
-        (match (tc-selected-certificate-charge! body-state 0 1 0)
-          [(ResultTcUnit.Ok) unit]
-          [(ResultTcUnit.Err message) (return (ResultTcUnit.Err message))])
-        (match (ast.ast-decl-unwrapped
-          (& (ast.ast-decl-list-get decls index (ast.ast-decl-fallback))))
-          [(ast.AstDecl.Module next) (set! module next)]
-          [(ast.AstDecl.DefFn _ name _ _ body _)
-            (when
-              (>= index start)
-              (let
-                [decl-ctx : TcContext
-                  (tc-context-with-module-id
-                    ctx
-                    (tc-env-key-name-text module)
-                    module)]
-                (match (tc-selected-body-lease! decl-ctx (& intern-state))
-                  [(TcSelectedBodyLeaseResult.Err error)
-                    (return (ResultTcUnit.Err (tc-selected-error error)))]
-                  [(TcSelectedBodyLeaseResult.Ok lease)
-                    (match (tc-selected-publish-legacy
-                      decl-ctx
-                      name
-                      body
-                      (& lease))
-                      [(ResultTcUnit.Ok) unit]
-                      [(ResultTcUnit.Err message)
-                        (return (ResultTcUnit.Err message))])])))]
-          [_ unit])
-        (set! index (+ index 1))))
-    ResultTcUnit.Ok))
+          (arena.tl_arena_destroy cache.owner))))))
 
 ;; The path MIR diagnostics of a body name: its declaration's file, or
 ;; `<generated>` for a declaration a module macro produced (its spans and
@@ -39158,18 +38630,12 @@
   [is-unsafe : bool]) : TcTypeEnv
   (if (and
     import-unqualified
-    (let
-      [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols (& ctx))]
-      [decl-index : i64
-        (csym.compiler-symbols-module-own-value-decl-index
-          symbols
-          importer-module-id
-          name-id)]
-      (and
-        (>= decl-index 0)
-        (or
-          (csym.compiler-symbol-root-module-id? importer-module-id)
-          (not (csym.compiler-symbols-decl-generated? symbols decl-index))))))
+    (>=
+      (csym.compiler-symbols-module-own-value-decl-index
+        (tc-context-symbols (& ctx))
+        importer-module-id
+        name-id)
+      0))
     env
     (begin
       (tc-unqualified-import-note-value!
@@ -45465,6 +44931,26 @@
             env
             token-id
             region-marker-id)]))))
+
+;; `rewind-safe!` trusts the generation recorded for a phase token's variable,
+;; so storing another phase into it in place would rewind past values the
+;; checker still treats as live (#10947). USE names the store.
+(define (tc-arena-phase-token-store-ok
+  [env : TcTypeEnv]
+  [name : i64]
+  [use : String]) : ResultTcUnit
+  (if (< name 0)
+    Ok
+    (match (tc-arena-phase-token-region-active env name)
+      [(Some _)
+        (Err
+          (tc-kind-message
+            (ArenaOwnership)
+            (str_cat.str-cat
+              "typecheck: cannot "
+              use
+              " an active arena phase token; bind a new `arena.phase` instead")))]
+      [(No) Ok])))
 
 (define (tc-arena-phase-token-owner-active-scan
   [env : TcTypeEnv]
@@ -54965,9 +54451,10 @@
   [allow : i64]) : ResultTcUnit
   (match expr
     ;; The common nodes walk their children in place, without a child list.
-    [(or (Spanned inner-box _) (StructGet inner-box _) (Unary _ inner-box)
-         (Set _ inner-box) (Borrow _ _ inner-box) (Try inner-box)
-         (Return inner-box))
+    ;; A macro expansion is checked as the code it expands to (#11395).
+    [(or (Spanned inner-box _) (MacroExpansion inner-box _ _)
+         (StructGet inner-box _) (Unary _ inner-box) (Set _ inner-box)
+         (Borrow _ _ inner-box) (Try inner-box) (Return inner-box))
       (tc-source-expr-spmd-broadcast-scope-ok
         expr-bases
         (ast.ast-expr-segment-bases-get expr-bases inner-box)
@@ -54993,9 +54480,7 @@
         0
         allow
         allow)]
-    [(or (Literal _) (Var _) (ForOwnedState _) (ForOwnedStep _)
-         (MacroExpansion _ _ _))
-      Ok]
+    [(or (Literal _) (Var _) (Quote _) (Quasiquote _)) Ok]
     [(Lambda _)
       (tc-source-expr-children-spmd-broadcast-scope-ok
         expr-bases
@@ -60459,44 +59944,33 @@
                 (= kind (csym.compiler-symbol-kind-extern)))
                 (let
                   [decl-index : i64 (csym.compiler-symbol-handle-index handle)]
+                  [owner-mid : i64
+                    (csym.compiler-symbols-owner-module-id-at-index-or
+                      (tc-context-symbols symbols-ctx)
+                      decl-index
+                      (tc-context-module-id ctx))]
+                  [owner-module : String (tc-env-key-name-text owner-mid)]
+                  [owner-ctx : TcContext
+                    (if (= owner-mid (tc-context-module-id ctx))
+                      ctx
+                      (tc-context-with-module-id ctx (& owner-module) owner-mid))]
                   [decl : ast.AstDecl
                     (try
                       (csym.compiler-symbols-decl-at-index
                         (tc-context-symbols symbols-ctx)
                         decl-index))]
-                  [ty : ast.AstType (try (tc-top-decl-type ctx decl))]
+                  [ty : ast.AstType (try (tc-top-decl-type owner-ctx decl))]
                   (match (& ty)
                     [(Func _ _)
                       (let
-                        [owner-mid : i64
-                          (csym.compiler-symbols-owner-module-id-at-index-or
-                            (tc-context-symbols symbols-ctx)
-                            decl-index
-                            cbi.compiler-builtin-id-fix-empty)]
-                        [owner-ctx : TcContext
-                          (tc-context-with-module-id
-                            ctx
-                            (tc-env-key-name-text owner-mid)
-                            owner-mid)]
                         [empty-env : TcTypeEnv
                           (tc-empty-env-with-job-state
                             (tc-context-job-state ctx))]
-                        [check-ty : ast.AstType
-                          (if (= owner-mid (tc-context-module-id ctx))
-                            (ast.clone-ast-type (& ty))
-                            (match (csym.compiler-symbols-decl-at-index
-                              (tc-context-symbols symbols-ctx)
-                              decl-index)
-                              [(Ok od)
-                                (match (tc-top-decl-type owner-ctx od)
-                                  [(Ok ot) ot]
-                                  [(Err _) (ast.clone-ast-type (& ty))])]
-                              [(Err _) (ast.clone-ast-type (& ty))]))]
                         (if (tc-thread-safe-spawn-value-forbidden?
                           owner-ctx
                           empty-env
                           variant-name
-                          (& check-ty))
+                          (& ty))
                           (Err
                             (tc-kind-message
                               (ThreadSafety)
@@ -62553,18 +62027,6 @@
     [(TcSelectedBinOpResult.Ok types _ _ _) (ResultTcBinOpTypes.Ok types)]
     [(TcSelectedBinOpResult.Err message _) (ResultTcBinOpTypes.Err message)]))
 
-(define (tc-infer-binary-actual
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [op : ast.AstBinOp]
-  [left : ast.AstExpr]
-  [right : ast.AstExpr]) : ResultTcType
-  (match (tc-binop-expr-types ctx env op left right)
-    [(ResultTcBinOpTypes.Err message) (Err message)]
-    [(ResultTcBinOpTypes.Ok types)
-      (match types
-        [(TcBinOpTypes _ _ ty) (Ok ty)])]))
-
 ;; Retain only literal payload and metadata during syntax classification. This
 ;; performs no type inference. Its leased payload is published only after the
 ;; canonical literal validation/narrowing selects the operand type.
@@ -62669,6 +62131,34 @@
         (typed.TypedOperation.Literal literal)
         (tc-selected-no-occurrences)
         sink)]))
+
+(define (tc-selected-probe-start
+  [attempt? : bool]
+  [sink : (TcSelectedSink store lease intern bind)]) : (TcSelectedProbeStart
+    store
+    lease
+    intern
+    bind)
+  (match sink
+    [(TcSelectedSink.Query)
+      (TcSelectedProbeStart.Ok TcSelectedProbe.Query TcSelectedSink.Query)]
+    [(TcSelectedSink.Capture store lease bindings)
+      (if attempt?
+        (match (typed.typed-attempt-begin!
+          store
+          lease
+          typed.TypedMode.Executable)
+          [(typed.TypedAttemptResult.Err error)
+            (TcSelectedProbeStart.Err
+              (tc-selected-error error)
+              (TcSelectedSink.Capture store lease bindings))]
+          [(typed.TypedAttemptResult.Ok attempt)
+            (TcSelectedProbeStart.Ok
+              (TcSelectedProbe.Attempt attempt bindings.len)
+              (TcSelectedSink.Capture store lease bindings))])
+        (TcSelectedProbeStart.Ok
+          TcSelectedProbe.Query
+          (TcSelectedSink.Capture store lease bindings)))]))
 
 (define (tc-selected-probe-finish
   [probe : TcSelectedProbe]
@@ -62901,26 +62391,7 @@
               [(ResultTcType.Err message)
                 (TcSelectedBinOpResult.Err message next)]
               [(ResultTcType.Ok left-ty)
-                (match (let
-                  [sink : (TcSelectedSink store lease intern bind) next]
-                  (match sink
-                    [(TcSelectedSink.Query)
-                      (TcSelectedProbeStart.Ok
-                        TcSelectedProbe.Query
-                        TcSelectedSink.Query)]
-                    [(TcSelectedSink.Capture store lease bindings)
-                      (match (typed.typed-attempt-begin!
-                        store
-                        lease
-                        typed.TypedMode.Executable)
-                        [(typed.TypedAttemptResult.Err error)
-                          (TcSelectedProbeStart.Err
-                            (tc-selected-error error)
-                            (TcSelectedSink.Capture store lease bindings))]
-                        [(typed.TypedAttemptResult.Ok attempt)
-                          (TcSelectedProbeStart.Ok
-                            (TcSelectedProbe.Attempt attempt bindings.len)
-                            (TcSelectedSink.Capture store lease bindings))])]))
+                (match (tc-selected-probe-start true next)
                   [(TcSelectedProbeStart.Err message ready)
                     (TcSelectedBinOpResult.Err message ready)]
                   [(TcSelectedProbeStart.Ok probe ready)
@@ -63785,6 +63256,10 @@
       (tc-checked-expr-type-fact-hit-type ctx fact erase-regions?))
     TcBodyTypeFact.Miss))
 
+;; A comparison of move-only values (strings, aggregates) reads both operands
+;; through shared borrows, as Rust's `PartialEq::eq(&a, &b)`: a captured
+;; comparison selects its operands in an attempt and, when the left operand is
+;; not Copy, discards them for the borrowing form 146.
 (define (tc-infer-selected-binary-plain
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -63793,43 +63268,94 @@
   [op : ast.AstBinOp]
   [left-id : i64]
   [right-id : i64]
+  [expected : ast.AstMaybeType]
   [source : ownership.OwnershipSource]
   [sink : (TcSelectedSink store lease intern bind)]) : (TcSelectedResult
     store
     lease
     intern
     bind)
-  (match (tc-infer-selected-binop-types
-    ctx
-    env
-    op
-    (tc-context-expr-get ctx left-id)
-    (tc-context-expr-get ctx right-id)
-    (typed.TypedSyntax.Source left-id)
-    (typed.TypedSyntax.Source right-id)
-    (& source)
+  (match (tc-selected-probe-start
+    (match (& op)
+      [(or (Eq) (Ne) (Lt) (Le) (Gt) (Ge)) true]
+      [_ false])
     sink)
-    [(TcSelectedBinOpResult.Err message next)
-      (TcSelectedResult.Err message next)]
-    [(TcSelectedBinOpResult.Ok types left-child right-child next)
-      (match types
-        [(TcBinOpTypes left-ty right-ty result-ty)
-          (tc-checked-binary-fact-record!
-            ctx
-            (& expr)
-            (& op)
-            0
-            (& left-ty)
-            (& right-ty)
-            (& result-ty))
-          (tc-selected-publish-binary
-            (ResultTcType.Ok result-ty)
-            syntax
-            source
-            op
-            left-child
-            right-child
-            next)])]))
+    [(TcSelectedProbeStart.Err message ready)
+      (TcSelectedResult.Err message ready)]
+    [(TcSelectedProbeStart.Ok probe started)
+      (match (tc-infer-selected-binop-types
+        ctx
+        env
+        op
+        (tc-context-expr-get ctx left-id)
+        (tc-context-expr-get ctx right-id)
+        (typed.TypedSyntax.Source left-id)
+        (typed.TypedSyntax.Source right-id)
+        (& source)
+        started)
+        [(TcSelectedBinOpResult.Err message next)
+          (tc-selected-probe-finish
+            probe
+            false
+            (TcSelectedResult.Err message next))]
+        [(TcSelectedBinOpResult.Ok types left-child right-child next)
+          (match types
+            [(TcBinOpTypes left-ty right-ty result-ty)
+              (cond
+                [(and
+                    (match (& probe)
+                      [(TcSelectedProbe.Attempt _ _) true]
+                      [_ false])
+                    (not (tc-type-copyable-ref? ctx (& left-ty))))
+                  (match (tc-selected-probe-finish
+                    probe
+                    false
+                    (TcSelectedResult.Ok
+                      ast.AstType.Unit
+                      TcSelectedOccurrence.Unrepresented
+                      next))
+                    [(TcSelectedResult.Err message after)
+                      (TcSelectedResult.Err message after)]
+                    [(TcSelectedResult.Ok _ _ after)
+                      (match (tc-infer-adapt-result
+                        ctx
+                        env
+                        expected
+                        false
+                        (ResultTcType.Ok result-ty))
+                        [(ResultTcType.Err message)
+                          (TcSelectedResult.Err message after)]
+                        [(ResultTcType.Ok ty)
+                          (tc-infer-selected-form-typed
+                            ctx
+                            env
+                            ty
+                            146
+                            (tc-selected-ids2 left-id right-id)
+                            (tc-selected-ids2 0 0)
+                            syntax
+                            source
+                            after)])])]
+                [else
+                  (tc-checked-binary-fact-record!
+                    ctx
+                    (& expr)
+                    (& op)
+                    0
+                    (& left-ty)
+                    (& right-ty)
+                    (& result-ty))
+                  (tc-selected-probe-finish
+                    probe
+                    true
+                    (tc-selected-publish-binary
+                      (ResultTcType.Ok result-ty)
+                      syntax
+                      source
+                      op
+                      left-child
+                      right-child
+                      next))])])])]))
 
 (define (tc-binop-contextual-operand-type
   [op : ast.AstBinOp]
@@ -63914,7 +63440,7 @@
   [op : ast.AstBinOp]
   [left-id : i64]
   [right-id : i64]
-  [expected : ast.AstType]
+  [expected : ast.AstMaybeType]
   [source : ownership.OwnershipSource]
   [sink : (TcSelectedSink store lease intern bind)]) : (TcSelectedResult
     store
@@ -63924,9 +63450,14 @@
   (let
     [literal-right? : bool
       (tc-integer-literal-expr? ctx (tc-context-expr-get ctx right-id))]
-    [operand-expected : ast.AstType
-      (tc-type-without-regions (tc-resolve-type-ref ctx (& expected)))]
-    (match (tc-binop-contextual-operand-type op operand-expected)
+    ;; A unit result types no operator's operands.
+    [want : ast.AstType
+      (match (& expected)
+        [(ast.AstMaybeType.Some ty) (ast.clone-ast-type ty)]
+        [(ast.AstMaybeType.No) ast.AstType.Unit])]
+    (match (tc-binop-contextual-operand-type
+      op
+      (tc-type-without-regions (tc-resolve-type-ref ctx (& want))))
       [(ast.AstMaybeType.No)
         (tc-infer-selected-binary-plain
           ctx
@@ -63936,25 +63467,11 @@
           op
           left-id
           right-id
+          expected
           source
           sink)]
       [(ast.AstMaybeType.Some operand-ty)
-        (match (match sink
-          [(TcSelectedSink.Query)
-            (TcSelectedProbeStart.Ok TcSelectedProbe.Query TcSelectedSink.Query)]
-          [(TcSelectedSink.Capture store lease bindings)
-            (match (typed.typed-attempt-begin!
-              store
-              lease
-              typed.TypedMode.Executable)
-              [(typed.TypedAttemptResult.Err error)
-                (TcSelectedProbeStart.Err
-                  (tc-selected-error error)
-                  (TcSelectedSink.Capture store lease bindings))]
-              [(typed.TypedAttemptResult.Ok attempt)
-                (TcSelectedProbeStart.Ok
-                  (TcSelectedProbe.Attempt attempt bindings.len)
-                  (TcSelectedSink.Capture store lease bindings))])])
+        (match (tc-selected-probe-start true sink)
           [(TcSelectedProbeStart.Err message ready)
             (TcSelectedResult.Err message ready)]
           [(TcSelectedProbeStart.Ok probe started)
@@ -63991,8 +63508,7 @@
                       (tc-global-shared-view right-ty))
                       [(ResultTcType.Ok result-ty)
                         (let
-                          [expected-tag
-                            (tc-checked-binary-scalar-tag (& expected))]
+                          [expected-tag (tc-checked-binary-scalar-tag (& want))]
                           (when
                             (> expected-tag 0)
                             (tc-checked-binary-fact-record!
@@ -64007,12 +63523,10 @@
                           probe
                           true
                           (tc-selected-publish-binary
-                            (if (tc-type-compatible-ref?
-                              (& expected)
-                              (& result-ty))
+                            (if (tc-type-compatible-ref? (& want) (& result-ty))
                               (ResultTcType.Ok
                                 (tc-contextual-result-type-inline
-                                  expected
+                                  want
                                   result-ty))
                               (ResultTcType.Ok result-ty))
                             syntax
@@ -64040,6 +63554,7 @@
                               op
                               left-id
                               right-id
+                              expected
                               source
                               after)])])]
                   [(TcSelectedResult.Err message ready)
@@ -74773,6 +74288,12 @@
         want)]
     [(No) init-ty]))
 
+;; The environment a `let`'s bindings extend, for the macro expander's walk.
+;; Whether an initializer's region escapes the binding is judged only by
+;; `tc-let-binding-apply` on the expanded `let`: this plain typing reads a
+;; move-only value through a reference as a view, where the selected `let`
+;; takes the owned value (a move out of the reference, E0208), so judging it
+;; here would report a macro-bearing body's move as an escape (#11250).
 (define (tc-let-bindings-at
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -74813,7 +74334,6 @@
                 ctx
                 env
                 (tc-global-shared-view init)))]
-          [_ (try (tc-ensure-reference-value-can-bind env (& init-ty)))]
           (tc-let-bindings-at
             ctx
             (tc-bind-initialized-value-id
@@ -89113,6 +88633,17 @@
     mutable
     (tc-global-shared-view place-expr))
     [(Ok place)
+      (when
+        mutable
+        (try
+          (tc-arena-phase-token-store-ok
+            env
+            (match (ast.ast-expr-unspan-with-segment-bases
+              expr-bases
+              (& place-expr))
+              [(Var name) name]
+              [_ -1])
+            "mutably borrow")))
       (let
         [resolved-lifetime : ast.AstBorrowLifetime
           (match lifetime
@@ -99125,6 +98656,7 @@
               (ResultTcUnit.Err (tc-region-store-escape-error "assignment")))]))
       (return (ResultTcUnit.Err message))]
     [(ResultTcUnit.Ok) unit])
+  (try (tc-arena-phase-token-store-ok env name "assign to"))
   (tc-arena-store-note-tagged!
     ctx
     (tc-arena-store-expr-node ctx (& value))
@@ -111186,6 +110718,9 @@
   (macro-expression-observed bool)
   (macro-expression-rewalking-pending bool)
   (macro-expression-capture-roots MacroPendingOperands)
+  ;; See `macro-bool-operand-deferred?`.
+  (macro-bool-operands-main-checked bool)
+  (macro-deferred-bool-operands ast.AstExprList)
   ;; Count of scratch forms expanded with no expected type, so lazy
   ;; expected-type providers retry if a macro synthesized a scratch form.
   (scratch-without-expected-count i64)
@@ -111340,6 +110875,8 @@
     false
     false
     (MacroPendingOperands.Unchecked)
+    false
+    (ast.ast-expr-list-with-capacity 0)
     0
     false
     false
@@ -126693,15 +126230,114 @@
           fallback-module
           fallback-module-id
           expected))
-      arg)))
+      arg
+      -1)))
+
+;; The main typecheck gives an `if` condition the verdict a `bool` operand
+;; check would (`tc-type-compatible-ref?`). In code it checks as written (see
+;; `macro-bool-operands-main-checked`), and outside another macro's operand,
+;; which its transformer may move under new binders, the check waits for the
+;; expansion, which may make the operand one.
+(define (macro-bool-operand-deferred?
+  [ctx : TcContext]
+  [resolved-expected : (& resolved-expected ast.AstType)]) : bool
+  (let
+    [state : TcMacroState (tc-context-macro-state ctx)]
+    (and
+      (tc-type-eq-ref resolved-expected (& (Bool)))
+      (tc-macro-walk-field state macro-bool-operands-main-checked)
+      (= (tc-macro-walk-field state macro-expression-operand-depth) 0))))
+
+(define (macro-defer-bool-operand! [ctx : TcContext] [arg-id : i64]) : ResultMacroCheck
+  (let
+    [state : TcMacroState (tc-context-macro-state ctx)]
+    [ids : ast.AstExprList
+      (tc-macro-walk-field state macro-deferred-bool-operands)]
+    ;; The list outlives the scratch arenas a nested expansion opens.
+    (unsafe
+      (in-arena
+        (arena.from-raw-handle (tc-macro-state-owner-arena state))
+        (ast.ast-expr-list-push (&mut ids) arg-id)))
+    (tc-macro-walk-set! state macro-deferred-bool-operands ids)
+    ResultMacroCheck.Ok))
+
+;; The operand a caller-origin marker at ID wraps, or -1.
+(define (macro-caller-origin-operand [ctx : TcContext] [id : i64]) : i64
+  (match (tc-context-expr-get ctx id)
+    [(Spanned inner _) (macro-caller-origin-operand ctx inner)]
+    [(MacroExpansion captured _ _) captured]
+    [_ -1]))
+
+;; How often operand ARG (or INNER, its unspanned node), under its marker, is
+;; the condition of an `if` reached from ROOT through `if` and span nodes; 2
+;; when such a walk reaches it in another position.
+(define (macro-if-condition-uses
+  [ctx : TcContext]
+  [root : i64]
+  [arg : i64]
+  [inner : i64]) : i64
+  (let
+    [origin : i64 (macro-caller-origin-operand ctx root)]
+    (if (or (= origin arg) (= origin inner))
+      2
+      (match (tc-context-expr-get ctx root)
+        [(Spanned next _) (macro-if-condition-uses ctx next arg inner)]
+        [(If cond-id then-id else-id)
+          (let
+            [cond-origin : i64 (macro-caller-origin-operand ctx cond-id)]
+            (+
+              (if (or (= cond-origin arg) (= cond-origin inner))
+                1
+                (macro-if-condition-uses ctx cond-id arg inner))
+              (macro-if-condition-uses ctx then-id arg inner)
+              (macro-if-condition-uses ctx else-id arg inner)))]
+        [_ 0]))))
+
+;; Drop the operands deferred since MARK, checking each one that the macro's
+;; output EXPANDED (-1 when it failed), read before the rewalk rebuilds it,
+;; does not make exactly one `if` condition.
+(define (macro-check-deferred-bool-operands
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [mark : i64]
+  [expanded : i64]) : ResultMacroCheck
+  (let
+    [state : TcMacroState (tc-context-macro-state ctx)]
+    [ids : ast.AstExprList
+      (tc-macro-walk-field state macro-deferred-bool-operands)]
+    [kept : ast.AstExprList
+      (tc-macro-walk-field state macro-deferred-bool-operands)]
+    (ast.ast-expr-list-truncate! (&mut kept) mark)
+    (tc-macro-walk-set! state macro-deferred-bool-operands kept)
+    (for [index (iterator.range mark ids.len)]
+      (let
+        [arg-id : i64 (ast.ast-expr-list-get (& ids) index -1)]
+        [inner : i64
+          (match (tc-context-expr-get ctx arg-id)
+            [(Spanned inner _) inner]
+            [_ arg-id])]
+        (unless
+          (and
+            (>= expanded 0)
+            (= (macro-if-condition-uses ctx expanded arg-id inner) 1))
+          (try
+            (macro-check-operand-with-resolved
+              ctx
+              env
+              (& (Bool))
+              (tc-context-expr-get ctx arg-id)
+              -1)))))
+    ResultMacroCheck.Ok))
 
 ;; Operand check for a param whose signature type is already resolved;
 ;; callers that resolve once for several checks use this entry directly.
+;; ARG-ID is the operand's node, or -1 where the check must not wait.
 (define (macro-check-operand-with-resolved
   [ctx : TcContext]
   [env : TcTypeEnv]
   [resolved-expected : (& resolved-expected ast.AstType)]
-  [arg : ast.AstExpr]) : ResultMacroCheck
+  [arg : ast.AstExpr]
+  [arg-id : i64]) : ResultMacroCheck
   (cond
     [(tc-macro-expr-clause-type? resolved-expected)
       (let
@@ -126723,6 +126359,8 @@
           (& arg)
           (macro-clause-operand-mismatch-message
             (ast.clone-ast-type resolved-expected))))]
+    [(and (>= arg-id 0) (macro-bool-operand-deferred? ctx resolved-expected))
+      (macro-defer-bool-operand! ctx arg-id)]
     [else
       (let
         [resolved-expected : ast.AstType (ast.clone-ast-type resolved-expected)]
@@ -126816,7 +126454,12 @@
         (tc-context-expr-get ctx (ast.ast-expr-list-get args index 0))]
       [_
         (try
-          (macro-check-operand-with-resolved ctx env (& resolved-expected) head))]
+          (macro-check-operand-with-resolved
+            ctx
+            env
+            (& resolved-expected)
+            head
+            (ast.ast-expr-list-get args index 0)))]
       (macro-check-variadic-operands-resolved-at
         ctx
         env
@@ -127607,7 +127250,8 @@
                     ctx
                     type-env
                     (& resolved-expected)
-                    (tc-global-shared-view arg-expr)))]
+                    (tc-global-shared-view arg-expr)
+                    arg-id))]
               [record-caller-origin : bool
                 (not (macro-private-place-bridge-name? macro-name))]
               [node : i64
@@ -131828,7 +131472,9 @@
   [definition-path-id : i64]
   [pools : ast.AstNodePoolContext]
   [expanded : i64]
-  [produced : ast.AstType]) : ResultMacroExpr
+  [produced : ast.AstType]
+  [deferred-mark : i64]) : ResultMacroExpr
+  (try (macro-check-deferred-bool-operands ctx type-env deferred-mark expanded))
   (unless
     (tc-macro-produced-type-compatible? ctx ret produced)
     (return
@@ -131924,23 +131570,36 @@
               tc-macro-transformer-run-count
               (+ tc-macro-transformer-run-count 1))
             unit)]
+        [deferred-mark : i64
+          (tc-macro-walk-field
+            (tc-context-macro-state ctx)
+            macro-deferred-bool-operands).len]
         [value
-          (try
-            (macro-eval-transformer
-              ctx
-              type-env
-              (tc-global-shared-view decls)
-              definition-module
-              definition-module-id
-              macro-name-id
-              declaration-id
-              macro-name
-              params
-              (tc-global-shared-view ret)
-              body
-              args
-              depth
-              (tc-global-shared-view call-expr)))]
+          (match (macro-eval-transformer
+            ctx
+            type-env
+            (tc-global-shared-view decls)
+            definition-module
+            definition-module-id
+            macro-name-id
+            declaration-id
+            macro-name
+            params
+            (tc-global-shared-view ret)
+            body
+            args
+            depth
+            (tc-global-shared-view call-expr))
+            [(Ok value) value]
+            ;; An operand check would have preceded the failure.
+            [(Err diag)
+              (try
+                (macro-check-deferred-bool-operands
+                  ctx
+                  type-env
+                  deferred-mark
+                  -1))
+              (return (Err diag))])]
         (match value
           [(Expr expanded produced)
             (macro-expand-call-rewalk
@@ -131958,7 +131617,8 @@
               definition-path-id
               (tc-context-type-pools ctx)
               expanded
-              produced)]
+              produced
+              deferred-mark)]
           [(CapturedExpr expanded produced pools)
             (ast.ast-node-pool-context-adopt-newer!
               (tc-context-pools-live ctx)
@@ -131979,8 +131639,11 @@
               definition-path-id
               pools
               expanded
-              produced)]
+              produced
+              deferred-mark)]
           [_
+            (try
+              (macro-check-deferred-bool-operands ctx type-env deferred-mark -1))
             (Err
               (macro-diag-box
                 (MacroOutput)
@@ -135539,6 +135202,18 @@
            (SpmdProgramIndex) (SpmdProgramCount) (Quote _) (Quasiquote _)
            (Unquote _) (UnquoteSplicing _))
         (Ok (ast.ast-node-push expr))]
+      ;; A `comptime` body is evaluated rather than typechecked.
+      [(Comptime _)
+        (let
+          [state : TcMacroState (tc-context-macro-state ctx)]
+          [saved : bool
+            (tc-macro-walk-field state macro-bool-operands-main-checked)]
+          (tc-macro-walk-set! state macro-bool-operands-main-checked false)
+          (let
+            [result : ResultMacroExpr
+              (macro-expand-expr-children ctx env (& decls) depth view expr)]
+            (tc-macro-walk-set! state macro-bool-operands-main-checked saved)
+            result))]
       [_ (macro-expand-expr-children ctx env (& decls) depth view expr)])))
 
 (define (macro-expand-module-call-position
@@ -135657,6 +135332,18 @@
                 (and
                   saved-escape-rewound
                   (tc-env-has-marker-id? global-env (tc-region-marker-id)))))]
+          ;; The main typecheck checks this body once, as written, unless it is
+          ;; comptime-only or has a comptime parameter.
+          [saved-main-checked : bool
+            (tc-macro-walk-field macro-state macro-bool-operands-main-checked)]
+          [_main-checked : unit
+            (tc-macro-walk-set!
+              macro-state
+              macro-bool-operands-main-checked
+              (not
+                (or
+                  (ast.ast-decl-comptime-only? (& decl))
+                  (parser.ast-param-list-has-comptime? (& params)))))]
           [params-env : TcTypeEnv (tc-bind-plain-params ctx global-env params)]
           [resolved-ret : ast.AstType (tc-resolve-type-ref ctx (& ret))]
           [body-env : TcTypeEnv
@@ -135678,6 +135365,10 @@
               (set! tc-atomic-arena-owner-seen? saved-atomic)
               (set! tc-ordinary-arena-owner-seen? saved-ordinary)
               (set! tc-escape-rewound-region-seen? saved-escape-rewound)
+              (tc-macro-walk-set!
+                macro-state
+                macro-bool-operands-main-checked
+                saved-main-checked)
               (tc-macro-scratch-without-expected-restore!
                 macro-state
                 scratch-mark))]
@@ -143217,18 +142908,9 @@
     (tc-check-fn-params-from-types-at ctx params types (+ index 1) out)))
 
 ;; Named scalar/control bodies are checked while their inference lease is live.
-;; Successful results alone are retained for direct CFG emission. Anonymous
-;; consumers below remain validation-only until they gain declaration identity.
-(define (tc-selected-budget-min [left : i64] [right : i64]) : i64
-  (if (< left right)
-    left
-    right))
-
 (define (tc-selected-prepare-named-in-scratch
   [ctx : TcContext]
-  [name : i64]
   [params : (& params ast.AstParamList)]
-  [ret : (& ret ast.AstType)]
   [expression : i64]
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
@@ -143239,23 +142921,6 @@
     [data : TcBodyStateData (tc-body-state-data-value body-state)]
     [limits : ownership_normalize.OwnershipNormalizeLimits
       (ownership_normalize.ownership-normalize-default-limits)]
-    (when
-      data.selected-lowering?
-      (set!
-        limits.records
-        (tc-selected-budget-min
-          limits.records
-          (- 4194304 data.selected-retained-records)))
-      (set!
-        limits.work
-        (tc-selected-budget-min
-          limits.work
-          (- 67108864 data.selected-certificate-work)))
-      (set!
-        limits.source-bytes
-        (tc-selected-budget-min
-          limits.source-bytes
-          (- 67108864 data.selected-retained-bytes))))
     (match (tc-selected-normalize-body ctx store lease root return-type limits)
       [(ownership_normalize.OwnershipNormalizeResult.Err failure)
         (let
@@ -143354,21 +143019,11 @@
                       (tc_i64_i64_map.get-value-or (& facts) body-id 0)))
                   (unsafe
                     (set! (deref ptr).param-facts facts))))))
-          (cond
-            [(not data.selected-lowering?) (TcSelectedAdmission.Ok true)]
-            ;; Checked here; the ordinary lowerer emits the body. Its entry
-            ;; records that lowering route, never a different ownership
-            ;; verdict.
-            [else
-              (match (tc-selected-publish-legacy ctx name expression lease)
-                [(ResultTcUnit.Ok) (TcSelectedAdmission.Ok true)]
-                [(ResultTcUnit.Err message) (TcSelectedAdmission.Err message)])]))])))
+          (TcSelectedAdmission.Ok true))])))
 
 (define (tc-selected-prepare-named-body
   [ctx : TcContext]
-  [name : i64]
   [params : (& params ast.AstParamList)]
-  [ret : (& ret ast.AstType)]
   [expression : i64]
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
@@ -143383,32 +143038,12 @@
         [(TcSelectedOccurrence.Selected id)
           (tc-selected-prepare-named-in-scratch
             ctx
-            name
             params
-            ret
             expression
             store
             lease
             id
             return-type)])]))
-
-(define (tc-selected-publish-legacy
-  [ctx : TcContext]
-  [name : i64]
-  [expression : i64]
-  [lease : (& lease (typed.TypedBodyLease intern))]) : ResultTcUnit
-  (if (tc-selected-lowering? (tc-context-body-state ctx))
-    (in-arena
-      (unsafe
-        (arena.from-raw-handle
-          (tc-job-state-field (tc-context-job-state ctx) owner-arena i64)))
-      (tc-selected-certificate-publish!
-        ctx
-        name
-        expression
-        lease
-        (cast 0 : u64)))
-    ResultTcUnit.Ok))
 
 (define (tc-selected-consume-body
   [store : (&mut store typed.TypedStore)]
@@ -148307,9 +147942,7 @@
                     body)
                   (match (tc-selected-prepare-named-body
                     ctx
-                    name
                     (& params)
-                    (& ret)
                     body-box
                     (&mut store)
                     lease
@@ -149232,15 +148865,6 @@
   (cfg
     compile-profile
     (compiler-tc-decl-profile-reset (tc-context-job-state ctx)))
-  (when
-    (tc-selected-lowering? (tc-context-body-state ctx))
-    (match (tc-selected-register-legacy-decl-range! ctx (& decls) 0 count)
-      [(ResultTcUnit.Ok) unit]
-      [(ResultTcUnit.Err message)
-        (return
-          (ResultCompilerTypecheck.Err
-            (box
-              (cdiag.compiler-diagnostic-list-single (tc-diag-at-start message)))))]))
   (tc-check-decls-with-paths-in-module
     ctx
     top-env
@@ -149898,6 +149522,8 @@
           (cdiag.compiler-diagnostic-list-single
             (tc-diag-at-start "typecheck: internal decls walk"))))]
     [done : bool false]
+    [budget : cdiag.CompilerErrorBudget
+      (tc-job-state-error-budget (tc-context-job-state ctx))]
     (while (not done)
       (match (ast.ast-decl-list-step cur-decls)
         [(Nil)
@@ -150111,8 +149737,9 @@
                         (match checked
                           [(Ok) false]
                           [(Err message)
-                            (unless
-                              tc-poison-observed
+                            (if tc-poison-observed
+                              (cdiag.compiler-error-budget-note-suppressed!
+                                budget)
                               (cdiag.compiler-diagnostic-list-push!
                                 (&mut diagnostics)
                                 (tc-typecheck-diag-with-rest-path
@@ -150124,6 +149751,17 @@
                             true])]
                       (set! cur-decls rest)
                       (set! cur-paths rest-paths)
+                      (when
+                        (and
+                          failed?
+                          (not tc-poison-observed)
+                          (cdiag.compiler-error-budget-spend! budget)
+                          (> (ast.ast-decl-list-len (& cur-decls)) 0))
+                        ;; Leave through the end-of-list arm.
+                        (cdiag.compiler-error-budget-trip!
+                          budget
+                          (ast.ast-decl-list-len (& cur-decls)))
+                        (set! cur-decls (ast.ast-decl-list-new)))
                       (if (or failed? tc-poison-observed)
                         (begin
                           (set!

@@ -1,4 +1,4 @@
 path	required	advisory	reason
 src/tests/lsp_frame_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
 src/tests/lsp_position_edit_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
-src/lsp_frame_core.tl	ci-affected-selector-self-test,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4,stage2-public-tool-corpora	@compiler	The public-tool runner invokes a structural guard that directly reads this source.
+src/lsp_frame_core.tl	ci-affected-selector-self-test,cli-help-surface,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4,stage2-public-tool-corpora	@compiler	The public-tool runner invokes a structural guard that directly reads this source; the CLI help-surface guard reads its lsp option table.

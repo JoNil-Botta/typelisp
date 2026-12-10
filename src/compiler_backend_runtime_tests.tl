@@ -406,7 +406,7 @@
       (test.assert-true
         (compiler-backend-runtime-test-contains?
           (& linux-min-functions)
-          "tl_thread_init:\n    movq $4096, %rsi\n    xorq %rdi, %rdi\n    movq $3, %rdx\n    movq $0x22, %r10\n    movq $-1, %r8\n    xorq %r9, %r9\n    movq $9, %rax\n    syscall")
+          "tl_thread_init:\n    movl $4096, %esi\n    xorl %edi, %edi\n    movl $3, %edx\n    movl $0x22, %r10d\n    movq $-1, %r8\n    xorl %r9d, %r9d\n    movl $9, %eax\n    syscall")
         "Linux thread initialization mmap passes fd -1")
       (test.assert-true
         (and
@@ -470,7 +470,7 @@
           "disabled Linux reset debug emits no arena-debug hooks"))
       (let
         [text : String
-          (runtime_linux.compiler-backend-runtime-linux-aligned-alloc-functions-base
+          (runtime_linux.compiler-backend-runtime-linux-alloc-functions-base
             false
             false)]
         (test.assert-true
@@ -502,10 +502,10 @@
           "disabled Windows allocator debug emits no arena-debug hooks"))
       (test.assert-true
         (and
-          (= (string.string-length (& linux-ordinary-alloc)) 7315)
-          (= (hash.string-key (& linux-ordinary-alloc)) 1026944384)
-          (= (string.string-length (& linux-profile-ordinary-alloc)) 13948)
-          (= (hash.string-key (& linux-profile-ordinary-alloc)) 614218927)
+          (= (string.string-length (& linux-ordinary-alloc)) 7653)
+          (= (hash.string-key (& linux-ordinary-alloc)) 2024673371)
+          (= (string.string-length (& linux-profile-ordinary-alloc)) 13653)
+          (= (hash.string-key (& linux-profile-ordinary-alloc)) 1263184419)
           (= (string.string-length (& windows-ordinary-alloc)) 13900)
           (= (hash.string-key (& windows-ordinary-alloc)) 1070032323)
           (= (string.string-length (& windows-profile-ordinary-alloc)) 20573)
@@ -611,25 +611,25 @@
             ".globl tl_alloc_aligned")
           (compiler-backend-runtime-test-contains?
             (& linux-full-functions)
-            "cmpq $4096, %rsi")
+            "leaq -1(%rsi), %r11\n    cmpq $4095, %r11")
           (compiler-backend-runtime-test-contains?
             (& windows-full-functions)
             "cmpq $4096, %rdx")
           (compiler-backend-runtime-test-contains?
             (& linux-full-functions)
-            "testq %rdi, %rdi\n    js .L_tl_alloc_aligned_abort")
+            "testq %rdi, %rdi\n    js .L_tl_alloc_abort")
           (compiler-backend-runtime-test-contains?
             (& windows-full-functions)
             "testq %rcx, %rcx\n    js .L_tl_alloc_aligned_win_abort")
           (compiler-backend-runtime-test-contains?
             (& linux-full-functions)
-            "addq $7, %rdi\n    jc .L_tl_alloc_aligned_abort\n    jo .L_tl_alloc_aligned_abort")
+            "cmpq $1, %rdi\n    adcq $7, %rdi\n    andq $-8, %rdi")
           (compiler-backend-runtime-test-contains?
             (& windows-full-functions)
             "addq $7, %rcx\n    jc .L_tl_alloc_aligned_win_abort\n    jo .L_tl_alloc_aligned_win_abort")
           (compiler-backend-runtime-test-contains?
             (& linux-full-functions)
-            ".L_tl_alloc_aligned_atomic_cas:")
+            "jmp .L_tl_alloc_slow")
           (compiler-backend-runtime-test-contains?
             (& windows-full-functions)
             ".L_tl_alloc_aligned_win_atomic_cas:"))
@@ -637,7 +637,7 @@
       (test.assert-true
         (compiler-backend-runtime-test-contains?
           (& linux-full-functions)
-          ".L_tl_arena_mmap:\n    movq $3, %rdx\n    movq $0x22, %r10\n    movq $-1, %r8\n    xorq %r9, %r9\n    movq $9, %rax\n    syscall")
+          ".L_tl_arena_mmap:\n    movl $3, %edx\n    movl $0x22, %r10d\n    movq $-1, %r8\n    xorl %r9d, %r9d\n    movl $9, %eax\n    syscall")
         "Linux arena mmap passes fd -1")
       (test.assert-true
         (compiler-backend-runtime-test-contains?
@@ -748,7 +748,7 @@
           (test.assert-true
             (compiler-backend-runtime-test-contains?
               (& linux-full-functions)
-              "lock cmpxchgq %rcx, 48(%r9)")
+              "lock cmpxchgq %rsi, 48(%r8)")
             "debug mode preserves the atomic 1/3 lock protocol"))
         unit)
       (test.assert-true

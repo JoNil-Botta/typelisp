@@ -3,8 +3,8 @@
 Published diagnostic codes are append-only. Never change the meaning of an
 existing number or reuse a retired number. The executable registry lives in
 `src/compiler_diagnostic.tl`. Each row has a detailed entry in
-`src/explain_cli_core.tl` or, for package and source-tool workflows,
-`src/diagnostic_explain_workflows.tl`. Its registry test in `src/cli_core_tests.tl` rejects
+`src/diagnostic_explain_catalog.txt`, which `src/explain_cli_core.tl` embeds
+compressed and decodes on lookup. Its registry test in `src/cli_core_tests.tl` rejects
 missing prose, while `src/compiler_diagnostic_tests.tl` rejects empty and
 duplicate rows.
 
@@ -71,7 +71,7 @@ duplicate rows.
 | E0408 | package | package lock transaction failed | package lock | `build-load-package-lock` read arm and `build-write-package-lock` commit arm | detailed |
 | E0409 | package | cannot admit package cache entry | package cache | Git checkout cache setup, staging and finalization; an absent package manifest in a checkout; missing prebuilt interface, archive or companion | detailed |
 | E0410 | package | package cache integrity failure | package cache | Commit identity, checkout confinement, corrupt cache recovery and package interface/companion validation | detailed |
-| E0900 | driver | error limit reached | compiler driver | `compiler-diagnostic-parse-budget-summary` | detailed |
+| E0900 | driver | error limit reached | compiler driver | `compiler-diagnostic-parse-budget-summary`, `compiler-diagnostic-typecheck-budget-summary` | detailed |
 | E0701 | specialization | invalid specialization argument | specializer | spec-rewrite-specialized-args-at | detailed |
 | E0702 | specialization | compile-time value used as runtime storage | specializer | spec-ctfe-value-to-expr-with-owner and substitution of variables, writes and addresses | detailed |
 | E0703 | specialization | invalid generated declaration identity | generated declaration normalization | gen-incompatible-diag, generated key evaluation, registration and metadata validation | detailed |
@@ -100,7 +100,7 @@ codes, `E02..` codes are typecheck codes, and `E03..` codes are loader codes.
 `E04..` codes belong to the package workflow. `E05..` codes belong to macro expansion and compile-time evaluation.
 `E06..` codes belong to the public source tools, `E07..` to specialization
 and native code emission, `E08..` to native linking, and `E0900` to the
-driver’s parse error limit.
+driver’s per-root error limit (`--max-errors`).
 
 Native link codes classify the cause, never host text. The host linker's
 name, status and output, and the file system's reason for a failed write,

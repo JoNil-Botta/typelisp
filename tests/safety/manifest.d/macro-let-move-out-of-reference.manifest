@@ -1,0 +1,8 @@
+# Safety corpus cases: a `let` initializer that moves a move-only value out of a reference keeps the
+# hand verdict (E0208) when a macro wraps it or appears anywhere in the body (#11250); wrapped valid
+# moves, Copy reads and borrows still run.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+macro_let_wrapped_move_out_of_ref_reject|check-fail|tests/safety/macro_let_wrapped_move_out_of_ref_reject.tl|tests/safety/macro_let_wrapped_move_out_of_ref_reject.tl:18:12|error[E0208]: typecheck: cannot move a `Box2` out of a shared reference; `Box2` is not Copy
+macro_let_body_macro_move_out_of_ref_reject|check-fail|tests/safety/macro_let_body_macro_move_out_of_ref_reject.tl|tests/safety/macro_let_body_macro_move_out_of_ref_reject.tl:18:8|error[E0208]: typecheck: cannot move a `Box2` out of a shared reference; `Box2` is not Copy
+macro_let_wrapped_deref_mut_move_out_reject|check-fail|tests/safety/macro_let_wrapped_deref_mut_move_out_reject.tl|tests/safety/macro_let_wrapped_deref_mut_move_out_reject.tl:18:12|error[E0208]: typecheck: cannot move a `Pair` out of a mutable reference; `Pair` is not Copy
+macro_let_wrapped_move_ok|run-exit|tests/safety/macro_let_wrapped_move_ok.tl|21|-

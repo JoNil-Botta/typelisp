@@ -564,6 +564,18 @@ sc_job_latest() {
     [ -z "$_sjl_result" ] || printf '%s\n' "$_sjl_result" | tr -d '\r'
 }
 
+# sc_run_coalesced RUN_CONCLUSION JOBS_JSON  ->  succeeds when a cancelled run
+# never started its `measure` job (no such job, or its latest instance has no
+# start or no steps): `measure` coalesces to the newest main commit, so a merge
+# burst cancels the pending runs it supersedes. A measurement that started and
+# was then cancelled or timed out is not coalesced.
+sc_run_coalesced() {
+    [ "$1" = cancelled ] || return 1
+    jq -e --arg name "$SC_REFERENCE_JOB_NAME" '[.jobs[] | select(.name == $name)]
+        | sort_by(.run_attempt) | last
+        | . == null or .started_at == null or ((.steps // []) | length) == 0' "$2" >/dev/null 2>&1
+}
+
 # sc_reference_poll_delay STATUS WAITED WAIT_LIMIT INTERVAL
 #   Print the next sleep duration, or return 1 when polling should stop.
 #   The limit is measured from the first lookup. Only a running reference is
@@ -1109,7 +1121,8 @@ sc_account_valid() {
 # workflow: yes when the commit's tree carries the reference workflow.
 # account:  complete when its ledger run produced a verified complete account.
 # entry:    present, pending, zero-run (confirmed empty listing), missing, or
-#           listed (in the reviewed gap list, reconstructed by this ledger).
+#           listed (in the reviewed gap list, or its push run was coalesced:
+#           reconstructed by this ledger).
 # checkpoint: yes when the reviewed checkpoint file names this commit.
 # Prints `base<TAB>anchor|account|checkpoint<TAB>commit` followed by one
 # `gap<TAB>commit` per merge to apply (`listed<TAB>commit` for a listed one),
@@ -1265,8 +1278,8 @@ sc_list_reference_runs() {
 #   Locate the newest push-to-main run of the reference workflow for COMMIT,
 #   require JOB (in that run's latest attempt) to be completed, and download
 #   ARTIFACT. Sets SC_RUN_STATUS to ok, queued, in_progress, absent, rejected or
-#   api-error, SC_RUN_ID and SC_RUN_ATTEMPT, SC_JOB_CONCLUSION, and appends
-#   reasons to DEST/reasons.
+#   api-error, SC_RUN_ID and SC_RUN_ATTEMPT, SC_RUN_COALESCED (yes when
+#   sc_run_coalesced), SC_JOB_CONCLUSION, and appends reasons to DEST/reasons.
 sc_fetch_run_artifact() {
     _sfra_kind=$1
     _sfra_commit=$2
@@ -1277,6 +1290,7 @@ sc_fetch_run_artifact() {
     : > "$_sfra_dest/reasons"
     SC_RUN_ID=
     SC_RUN_ATTEMPT=
+    SC_RUN_COALESCED=no
     SC_JOB_CONCLUSION=
     if ! _sfra_runs=$(sc_list_reference_runs "$_sfra_commit" "$_sfra_dest/runs.json"); then
         SC_RUN_STATUS=api-error
@@ -1310,6 +1324,9 @@ sc_fetch_run_artifact() {
         SC_RUN_STATUS=api-error
         echo "$_sfra_kind: the jobs listing of run $SC_RUN_ID is not valid JSON" >> "$_sfra_dest/reasons"
         return 0
+    fi
+    if sc_run_coalesced "$(printf '%s' "$_sfra_sel" | cut -f4)" "$_sfra_dest/jobs.json"; then
+        SC_RUN_COALESCED=yes
     fi
     SC_RUN_ATTEMPT=$(printf '%s' "$_sfra_jobstate" | cut -f1)
     _sfra_jobstatus=$(printf '%s' "$_sfra_jobstate" | cut -f2)

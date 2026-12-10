@@ -6518,8 +6518,8 @@
   (:cold) : ResultCompilerCheckWithSemanticIndex
   (match parsed
     [(Fatal diagnostics)
-      ;; Fatal also covers reader failures. The parser stops at the limit
-      ;; even at EOF, where it omits the truncation summary.
+      ;; Fatal also covers reader failures; at the limit the parser stopped
+      ;; before the end of the file.
       (let
         [parser-budget-exhausted : bool
           (>=

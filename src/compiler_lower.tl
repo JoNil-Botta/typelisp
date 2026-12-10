@@ -2469,6 +2469,9 @@
   ;; Gather `source[i + offsets[program-index]]` without materializing a
   ;; logical-index array. The backend forms the i64 index lanes directly.
   (GatherLaneOffset i64 i64)
+  ;; Gather `source[index-plan]` where `index-plan` is a computed varying i64
+  ;; plan spilled into a gang-sized frame scratch and checked in lane order.
+  (GatherComputed i64 (Box LowerVectorMapValue))
   ;; A dynamic array indexed by `(program-index)`. Unlike `Array`, this source
   ;; repeats the same lane vector for every foreach gang.
   (LaneArray i64)
@@ -2486,10 +2489,15 @@
   ;; Zero-cost in the packed loop; lowers through `lower-bitcast-value` in the
   ;; scalar tail.
   (Bitcast ast.AstType (Box LowerVectorMapValue))
-  ;; A `let` binding: the staged value is evaluated first, for its loads and
-  ;; checks, then the value. A read of the binding is the staged plan itself,
-  ;; which the emitter's value cache resolves to the staged result (#7541).
-  (Stage (Box LowerVectorMapValue) (Box LowerVectorMapValue)))
+  ;; Integer lane conversion admitted by `compiler_spmd_numeric_policy`.
+  ;; Equal-width conversions reinterpret the packed register; width-changing
+  ;; conversions materialize the source lanes at their true type first.
+  (Cast ast.AstType (Box LowerVectorMapValue))
+  ;; A `let` binding: the staged value is evaluated first (at its own declared
+  ;; lane type), for its loads and checks, then the value. A read of the binding
+  ;; is the staged plan itself, which the emitter's value cache resolves to the
+  ;; staged result (#7541).
+  (Stage ast.AstType (Box LowerVectorMapValue) (Box LowerVectorMapValue)))
 
 (defenum LowerMaybeVectorMapValue
   (No)
@@ -2500,6 +2508,8 @@
     [(Array id) (Array id)]
     [(Gather source indexes) (Gather source indexes)]
     [(GatherLaneOffset source offsets) (GatherLaneOffset source offsets)]
+    [(GatherComputed source index-plan)
+      (GatherComputed source (box (lower-clone-vector-map-value index-plan)))]
     [(LaneArray id) (LaneArray id)]
     [(Uniform value) (Uniform (ir.compiler-ir-clone-value value))]
     [(BroadcastArray id value)
@@ -2523,18 +2533,28 @@
       (Bitcast
         (ast.clone-ast-type from-ty)
         (box (lower-clone-vector-map-value src)))]
-    [(Stage staged value)
+    [(Cast from-ty src)
+      (Cast
+        (ast.clone-ast-type from-ty)
+        (box (lower-clone-vector-map-value src)))]
+    [(Stage staged-ty staged value)
       (Stage
+        (ast.clone-ast-type staged-ty)
         (box (lower-clone-vector-map-value staged))
         (box (lower-clone-vector-map-value value)))]))
 
-;; One binding frame in `LowerVectorMapLocals`: interned symbol ID, planned
-;; value, and the previous entry index for that name (`-1` when unbound in
-;; outer scopes) so scope exit restores shadowing in O(1).
+;; One binding frame in `LowerVectorMapLocals`: interned symbol ID, lane type,
+;; planned value, and the previous entry index for that name (`-1` when unbound
+;; in outer scopes) so scope exit restores shadowing in O(1).
 (defstruct LowerVectorMapLocalEntry
   (name i64)
+  (ty ast.AstType)
   (value LowerVectorMapValue)
   (prev-index i64))
+
+(defstruct LowerVectorMapStaged
+  (ty ast.AstType)
+  (value LowerVectorMapValue))
 
 ;; Indexed scoped `let` bindings of a direct-map value. `index` maps each live
 ;; interned symbol ID to its newest entry index in `entries[0, count)`, while
@@ -10227,16 +10247,87 @@
 (defstruct LowerSpmdBitcastCheck
   (can-to-bits bool)
   (can-from-bits bool)
+  (same-module bool)
   (cost i64)
   (has-bitcast bool))
+
+(define (lower-bitcast-caller-unshadowed?
+  [caller-env : sym_i64_env.SymI64Env]
+  [caller-type-env : tc_core.TcTypeEnv]
+  [caller-shadowed : (& LowerIdSet)]
+  [name : i64]) : bool
+  (and
+    (not (lower-id-set-contains? caller-shadowed name))
+    (not (lower-spmd-name-locally-bound? caller-env caller-type-env name))))
+
+(define (lower-bitcast-global-fixed-array?
+  [ctx : tc_core.TcContext]
+  [env : tc_core.TcTypeEnv]
+  [bound : (& LowerIdSet)]
+  [caller-env : sym_i64_env.SymI64Env]
+  [caller-type-env : tc_core.TcTypeEnv]
+  [caller-shadowed : (& LowerIdSet)]
+  [expr : (& ast.AstExpr)]) : bool
+  (match (ast.ast-expr-unspan-with-segment-bases
+    (tc_core.tc-context-expr-bases ctx)
+    expr)
+    [(Var name)
+      (if (or
+        (lower-id-set-contains? bound name)
+        (not
+          (lower-bitcast-caller-unshadowed?
+            caller-env
+            caller-type-env
+            caller-shadowed
+            name)))
+        false
+        (match (lower-spmd-inline-helper-name-id ctx env bound expr)
+          [(Ok resolved-name lookup-id)
+            (if (or
+              (string.eq resolved-name "")
+              (not
+                (lower-bitcast-caller-unshadowed?
+                  caller-env
+                  caller-type-env
+                  caller-shadowed
+                  lookup-id)))
+              false
+              (let
+                [handle : i64
+                  (csym.compiler-symbols-lookup-value-id-or
+                    (tc_core.tc-context-symbols ctx)
+                    lookup-id
+                    (csym.compiler-symbols-missing-handle))]
+                (if (csym.compiler-symbols-handle-found? handle)
+                  (match (csym.compiler-symbols-decl-at-index
+                    (tc_core.tc-context-symbols ctx)
+                    (csym.compiler-symbol-handle-index handle))
+                    [(Ok (Def _ _ (Some (Array elem _)) _))
+                      (lower-spmd-primitive-scalar-type?
+                        (& (tc_core.tc-context-type-get ctx elem)))]
+                    [_ false])
+                  false)))]
+          [(Err _) false]))]
+    [_ false]))
 
 (define (lower-bitcast-body-ok-id?
   [ctx : tc_core.TcContext]
   [chk : (&mut chk LowerSpmdBitcastCheck)]
   [env : tc_core.TcTypeEnv]
   [bound : (& LowerIdSet)]
+  [caller-env : sym_i64_env.SymI64Env]
+  [caller-type-env : tc_core.TcTypeEnv]
+  [caller-shadowed : (& LowerIdSet)]
   [id : i64]) : bool
-  (lower-bitcast-body-ok? ctx chk env bound (& (lower-context-expr-get ctx id))))
+  (lower-bitcast-body-ok?
+    ctx
+    chk
+    env
+    bound
+    caller-env
+    caller-type-env
+    caller-shadowed
+    (& (lower-context-expr-get ctx id))))
 
 ;; Validate a pure float-bitcast helper body for scalar `foreach` inlining:
 ;; whitelist pure forms, require every `Var` to be bound by params/`let`s,
@@ -10247,6 +10338,9 @@
   [chk : (&mut chk LowerSpmdBitcastCheck)]
   [env : tc_core.TcTypeEnv]
   [bound : (& LowerIdSet)]
+  [caller-env : sym_i64_env.SymI64Env]
+  [caller-type-env : tc_core.TcTypeEnv]
+  [caller-shadowed : (& LowerIdSet)]
   [expr : (& ast.AstExpr)]) : bool
   (let
     [u : ast.AstExpr
@@ -10258,23 +10352,100 @@
         (and
           (lower-spmd-primitive-scalar-type?
             (& (tc_core.tc-context-type-get ctx ty-id)))
-          (lower-bitcast-body-ok-id? ctx chk env bound inner))]
+          (lower-bitcast-body-ok-id?
+            ctx
+            chk
+            env
+            bound
+            caller-env
+            caller-type-env
+            caller-shadowed
+            inner))]
       [_
         (set! chk.cost (+ chk.cost 1))
         (when (> chk.cost lower-spmd-inline-node-limit) (return false))
         (match (& u)
           [(Literal _) true]
           [(Var name) (lower-id-set-contains? bound name)]
-          [(Unary _ inner) (lower-bitcast-body-ok-id? ctx chk env bound inner)]
+          [(Unary _ inner)
+            (lower-bitcast-body-ok-id?
+              ctx
+              chk
+              env
+              bound
+              caller-env
+              caller-type-env
+              caller-shadowed
+              inner)]
           [(Binary _ l r)
             (and
-              (lower-bitcast-body-ok-id? ctx chk env bound l)
-              (lower-bitcast-body-ok-id? ctx chk env bound r))]
+              (lower-bitcast-body-ok-id?
+                ctx
+                chk
+                env
+                bound
+                caller-env
+                caller-type-env
+                caller-shadowed
+                l)
+              (lower-bitcast-body-ok-id?
+                ctx
+                chk
+                env
+                bound
+                caller-env
+                caller-type-env
+                caller-shadowed
+                r))]
+          [(ArrayRef base-id index-id)
+            (and
+              chk.same-module
+              (lower-bitcast-global-fixed-array?
+                ctx
+                env
+                bound
+                caller-env
+                caller-type-env
+                caller-shadowed
+                (& (lower-context-expr-get ctx base-id)))
+              (lower-bitcast-body-ok-id?
+                ctx
+                chk
+                env
+                bound
+                caller-env
+                caller-type-env
+                caller-shadowed
+                index-id))]
           [(If c t e)
             (and
-              (lower-bitcast-body-ok-id? ctx chk env bound c)
-              (lower-bitcast-body-ok-id? ctx chk env bound t)
-              (lower-bitcast-body-ok-id? ctx chk env bound e))]
+              (lower-bitcast-body-ok-id?
+                ctx
+                chk
+                env
+                bound
+                caller-env
+                caller-type-env
+                caller-shadowed
+                c)
+              (lower-bitcast-body-ok-id?
+                ctx
+                chk
+                env
+                bound
+                caller-env
+                caller-type-env
+                caller-shadowed
+                t)
+              (lower-bitcast-body-ok-id?
+                ctx
+                chk
+                env
+                bound
+                caller-env
+                caller-type-env
+                caller-shadowed
+                e))]
           [(Let let-box)
             (match let-box
               [(Let bindings body-id)
@@ -10297,11 +10468,27 @@
                               (return false))]
                           [(No) unit])
                         (unless
-                          (lower-bitcast-body-ok-id? ctx chk ne (& nb) init-id)
+                          (lower-bitcast-body-ok-id?
+                            ctx
+                            chk
+                            ne
+                            (& nb)
+                            caller-env
+                            caller-type-env
+                            caller-shadowed
+                            init-id)
                           (return false))
                         (set! nb (lower-id-set-insert-ref (& nb) name))
                         (set! ne (tc_core.tc-bind-id ne name (Unit)))]))
-                  (lower-bitcast-body-ok-id? ctx chk ne (& nb) body-id))])]
+                  (lower-bitcast-body-ok-id?
+                    ctx
+                    chk
+                    ne
+                    (& nb)
+                    caller-env
+                    caller-type-env
+                    caller-shadowed
+                    body-id))])]
           [(Call func-id args)
             (when (!= args.len 1) (return false))
             (let
@@ -10324,6 +10511,9 @@
                 chk
                 env
                 bound
+                caller-env
+                caller-type-env
+                caller-shadowed
                 (ast.ast-expr-list-get (& args) 0 0)))]
           [_ false])])))
 
@@ -10394,7 +10584,14 @@
               (lower-spmd-helper-type-env helper-ctx type-env)]
             [bound : LowerIdSet (lower-id-set-empty)]
             [chk : LowerSpmdBitcastCheck
-              (LowerSpmdBitcastCheck can-to-bits can-from-bits 0 false)]
+              (LowerSpmdBitcastCheck
+                can-to-bits
+                can-from-bits
+                (=
+                  (tc_core.tc-context-module-id helper-ctx)
+                  (tc_core.tc-context-module-id ctx))
+                0
+                false)]
             (for [i (iterator.range 0 (ast.ast-param-list-len (& params)))]
               (match (ast.ast-param-list-get
                 (& params)
@@ -10414,6 +10611,9 @@
                 (&mut chk)
                 helper-env
                 (& bound)
+                env
+                type-env
+                shadowed
                 (& body))
               chk.has-bitcast)
               (Some
@@ -30005,24 +30205,6 @@
           (Ok index-ty)
           (Err "lower: index result type is not fast-pathable"))))))
 
-(define (lower-index-result-type-fast
-  [scope : LowerExprScope]
-  [type-cache : (& LowerTypeCache)]
-  [function-state : CompilerLowerFunctionState]
-  [index : (& ast.AstExpr)]) : tc_core.ResultTcType
-  ;; The type checker contextually adopts i64 for a bare integer index. Do not
-  ;; let the syntax-only result cache reintroduce the default i32 type and a
-  ;; narrowing/sign-extension pair after that checked decision.
-  (if (tc_core.tc-integer-literal-expr? scope.ctx (lower-clone-ast-expr index))
-    (Ok (I64))
-    (let
-      [index-ty : ast.AstType
-        (try
-          (lower-expr-result-type-fast scope type-cache function-state index))]
-      (if (lower-integer-type? (& index-ty))
-        (Ok index-ty)
-        (Err "lower: index result type is not fast-pathable")))))
-
 (define (lower-unary-result-type-fast
   [scope : LowerExprScope]
   [type-cache : (& LowerTypeCache)]
@@ -30157,31 +30339,6 @@
           type-cache
           function-state
           semantic)])))
-
-(define (lower-field-receiver-type-fast
-  [scope : LowerExprScope]
-  [type-cache : (& LowerTypeCache)]
-  [function-state : CompilerLowerFunctionState]
-  [receiver : (& ast.AstExpr)]) : tc_core.ResultTcType
-  (match (ast.ast-expr-unspan receiver)
-    [(BoxGet ptr-box)
-      (let
-        [ptr-ty : ast.AstType
-          (try
-            (lower-expr-result-type-fast-id
-              scope
-              type-cache
-              function-state
-              ptr-box))]
-        (match (lower-resolve-strip-region-borrowed scope.ctx (& ptr-ty))
-          [(or (Ptr inner-ty) (MutPtr inner-ty) (Box inner-ty))
-            (Ok
-              (lower-projected-result-type-fast
-                scope.ctx
-                ptr-ty
-                (tc_core.tc-context-type-get scope.ctx inner-ty)))]
-          [_ (Err "lower: field receiver deref is not fast-pathable")]))]
-    [_ (lower-expr-result-type-fast scope type-cache function-state receiver)]))
 
 (define (lower-struct-get-result-type-fast
   [scope : LowerExprScope]
@@ -30761,35 +30918,6 @@
                     scope.type-env
                     (lower-context-expr-get scope.ctx index-id)
                     (I64)))))]
-          (if (lower-integer-type? (& index-ty))
-            (Ok
-              (tc_core.tc-type-without-regions
-                (tc_core.tc-resolve-type scope.ctx index-ty)))
-            (Err "lower: index result type is not fast-pathable")))])))
-
-(define (lower-index-result-type-or-check
-  [scope : LowerExprScope]
-  [state : LowerState]
-  [index : (& ast.AstExpr)]) : tc_core.ResultTcType
-  (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (match (lower-index-result-type-fast
-      scope
-      (& (__tl-project-field (__tl-box-place data) type-cache))
-      (lower-state-function-state state)
-      index)
-      [(Ok index-ty) (Ok index-ty)]
-      [(Err _)
-        (let
-          [index-ty : ast.AstType
-            (try
-              (lower-query-with-visible-lifetimes
-                scope.type-env
-                (tc_core.tc-expr-with-expected-or-actual
-                  scope.ctx
-                  scope.type-env
-                  (lower-clone-ast-expr index)
-                  (I64))))]
           (if (lower-integer-type? (& index-ty))
             (Ok
               (tc_core.tc-type-without-regions
@@ -49475,6 +49603,11 @@
               (lower-mode-simd? (lower-state-mode state))
               (lower-type-i64? (ast.clone-ast-type (& index-ty))))
             (let
+              [reduce-type-env : tc_core.TcTypeEnv
+                (tc_core.tc-bind-id
+                  type-env
+                  index-id
+                  (ast.clone-ast-type (& index-ty)))]
               [sse2-split-plan : LowerMaybeVectorReduce
                 (if (lower-mode-sse2? (lower-state-mode state))
                   (match (& split)
@@ -49483,7 +49616,7 @@
                         ctx
                         (lower-state-mode state)
                         env
-                        type-env
+                        reduce-type-env
                         op
                         index
                         (ast.clone-ast-type (& acc-ty))
@@ -49501,7 +49634,7 @@
                     ctx
                     (lower-state-mode state)
                     env
-                    type-env
+                    reduce-type-env
                     op
                     index
                     (ast.clone-ast-type (& acc-ty))
@@ -53532,48 +53665,72 @@
     [_ (No)]))
 
 (define (lower-simple-vector-map-gather-value
-  [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
+  [mctx : (& LowerSimpleVectorMapCtx)]
   [index : (& index str)]
   [dst-elem : (& dst-elem ast.AstType)]
-  [value : (& ast.AstExpr)]) : LowerMaybeVectorMapValue
+  [value : (& ast.AstExpr)]
+  [locals : (&mut locals LowerVectorMapLocals)]) : LowerMaybeVectorMapValue
   (match value
     [(ArrayRef source-box indexes-box)
       (let
+        [ctx : tc_core.TcContext (lower-spmd-scope-ctx (& mctx.scope))]
+        [env : sym_i64_env.SymI64Env (lower-spmd-scope-env (& mctx.scope))]
+        [type-env : tc_core.TcTypeEnv
+          (lower-spmd-scope-type-env (& mctx.scope))]
         [source : ast.AstExpr (lower-context-expr-get ctx source-box)]
         [indexes : ast.AstExpr (lower-context-expr-get ctx indexes-box)]
-        (match (lower-contiguous-sequence-var ctx env type-env source)
-          [(Some source-var source-elem)
-            (match (lower-array-ref-var-for-index
-              ctx
-              env
-              type-env
-              (& indexes)
-              index)
-              [(Some indexes-var indexes-elem)
-                (if (and
-                  (tc_core.tc-type-eq source-elem (ast.clone-ast-type dst-elem))
-                  (tc_core.tc-type-eq indexes-elem (I64)))
-                  (Some (Gather source-var indexes-var))
-                  (No))]
-              [(No)
-                (match (lower-simple-vector-map-gather-lane-offset-var
-                  ctx
-                  env
-                  type-env
-                  index
-                  indexes)
-                  [(Some offsets-var offsets-elem)
-                    (if (and
-                      (tc_core.tc-type-eq
-                        source-elem
-                        (ast.clone-ast-type dst-elem))
-                      (tc_core.tc-type-eq offsets-elem (I64)))
-                      (Some (GatherLaneOffset source-var offsets-var))
-                      (No))]
-                  [(No) (No)])])]
-          [(No) (No)]))]
+        (if (lower-vector-shuffle-value-type? dst-elem)
+          (match (lower-contiguous-sequence-var ctx env type-env source)
+            [(Some source-var source-elem)
+              (if (tc_core.tc-type-eq source-elem (ast.clone-ast-type dst-elem))
+                (let
+                  [index-shadowed? : bool
+                    (lower-vector-map-locals-shadows-name? locals index)]
+                  (match (if index-shadowed?
+                    (LowerMaybeArrayVar.No)
+                    (lower-array-ref-var-for-index
+                      ctx
+                      env
+                      type-env
+                      (& indexes)
+                      index))
+                    [(Some indexes-var indexes-elem)
+                      (if (tc_core.tc-type-eq indexes-elem (I64))
+                        (Some (Gather source-var indexes-var))
+                        (No))]
+                    [(No)
+                      (match (if index-shadowed?
+                        (LowerMaybeArrayVar.No)
+                        (lower-simple-vector-map-gather-lane-offset-var
+                          ctx
+                          env
+                          type-env
+                          index
+                          (lower-clone-ast-expr (& indexes))))
+                        [(Some offsets-var offsets-elem)
+                          (if (tc_core.tc-type-eq offsets-elem (I64))
+                            (Some (GatherLaneOffset source-var offsets-var))
+                            (No))]
+                        [(No)
+                          (match (lower-simple-vector-map-value
+                            mctx
+                            index
+                            (& (I64))
+                            indexes
+                            locals)
+                            [(Some index-plan)
+                              (if (=
+                                (bit-and
+                                  (lower-vector-map-value-flags (& index-plan))
+                                  4)
+                                0)
+                                (Some
+                                  (GatherComputed source-var (box index-plan)))
+                                (No))]
+                            [(No) (No)])])]))
+                (No))]
+            [(No) (No)])
+          (No)))]
     [_ (No)]))
 
 (define (lower-vector-shuffle-value-type? [ty : (& ty ast.AstType)]) : bool
@@ -53585,15 +53742,25 @@
 ;; suppressed by the existing predicated vector machinery. Gather and
 ;; broadcast plans need their own ordered gang-tail treatment and remain a
 ;; focused diagnostic instead of silently changing to one-lane semantics.
-(define (lower-vector-shuffle-operand-plan? [plan : (& LowerVectorMapValue)]) : bool
+(define (lower-vector-shuffle-operand-plan?
+  [plan : (& LowerVectorMapValue)]
+  [expected-ty : (& ast.AstType)]) : bool
   (match plan
     [(or (Array _) (Uniform _) (LaneIndex) (LaneCount)) true]
-    [(or (Stage staged value) (BinOp _ staged value))
+    [(Stage staged-ty staged value)
       (and
-        (lower-vector-shuffle-operand-plan? (deref staged))
-        (lower-vector-shuffle-operand-plan? (deref value)))]
-    [(UnOp _ src) (lower-vector-shuffle-operand-plan? (deref src))]
-    [(Bitcast _ src) (lower-vector-shuffle-operand-plan? (deref src))]
+        (tc_core.tc-type-eq
+          (ast.clone-ast-type staged-ty)
+          (ast.clone-ast-type expected-ty))
+        (lower-vector-shuffle-operand-plan? (deref staged) expected-ty)
+        (lower-vector-shuffle-operand-plan? (deref value) expected-ty))]
+    [(BinOp _ staged value)
+      (and
+        (lower-vector-shuffle-operand-plan? (deref staged) expected-ty)
+        (lower-vector-shuffle-operand-plan? (deref value) expected-ty))]
+    [(UnOp _ src) (lower-vector-shuffle-operand-plan? (deref src) expected-ty)]
+    [(Bitcast from-ty src)
+      (lower-vector-shuffle-operand-plan? (deref src) from-ty)]
     [_ false]))
 
 ;; Bitmask flags for a LowerVectorMapValue / LowerVectorMapStoreList:
@@ -53601,13 +53768,16 @@
 (define (lower-vector-map-value-flags [plan : (& LowerVectorMapValue)]) : i64
   (match plan
     [(or (Gather _ _) (GatherLaneOffset _ _)) 3]
+    [(GatherComputed _ index-plan)
+      (bit-or 3 (lower-vector-map-value-flags index-plan))]
     [(Shuffle _ _) 5]
     [(or (BroadcastArray _ _) (LaneArray _) (LaneIndex) (LaneCount)) 1]
-    [(or (Stage staged value) (BinOp _ staged value))
+    [(or (Stage _ staged value) (BinOp _ staged value))
       (bit-or
         (lower-vector-map-value-flags staged)
         (lower-vector-map-value-flags value))]
-    [(or (UnOp _ src) (Bitcast _ src)) (lower-vector-map-value-flags src)]
+    [(or (UnOp _ src) (Bitcast _ src) (Cast _ src))
+      (lower-vector-map-value-flags src)]
     [_ 0]))
 
 (define (lower-vector-map-store-list-flags
@@ -53656,6 +53826,7 @@
           entries
           (LowerVectorMapLocalEntry
             entry.name
+            (ast.clone-ast-type (& entry.ty))
             (lower-clone-vector-map-value (& entry.value))
             entry.prev-index))))
     (LowerVectorMapLocals
@@ -53668,17 +53839,18 @@
   [locals : (& locals LowerVectorMapLocals)]) : i64
   locals.count)
 
-;; Bind NAME to VALUE as the newest visible entry in LOCALS, recording any
-;; shadowed entry index on the undo trail.
+;; Bind NAME to VALUE (of lane type TY) as the newest visible entry in LOCALS,
+;; recording any shadowed entry index on the undo trail.
 (define (lower-vector-map-locals-bind!
   [locals : (&mut locals LowerVectorMapLocals)]
   [name : i64]
+  [ty : ast.AstType]
   [value : LowerVectorMapValue]) : unit
   (let
     [prev-index : i64 (lower_i64_i64_map.get-value-or (& locals.index) name -1)]
     [entry-index : i64 locals.count]
     [entry : LowerVectorMapLocalEntry
-      (LowerVectorMapLocalEntry name value prev-index)]
+      (LowerVectorMapLocalEntry name ty value prev-index)]
     (if (< entry-index (__tl_array-length locals.entries))
       (set! (array-ref locals.entries entry-index) entry)
       (__tl_array-push! locals.entries entry))
@@ -53707,10 +53879,12 @@
             (lower_i64_i64_map.remove-ref! (&mut locals.index) name)
             unit))))))
 
-;; The plan a `let` bound NAME to, or `No` outside every binding.
+;; The plan a `let` bound NAME to when its lane type matches EXPECTED-TY, or
+;; `No` outside every matching binding.
 (define (lower-vector-map-local-lookup
   [locals : (& locals LowerVectorMapLocals)]
-  [name : i64]) : LowerMaybeVectorMapValue
+  [name : i64]
+  [expected-ty : (& ast.AstType)]) : LowerMaybeVectorMapValue
   (if (= locals.count 0)
     (No)
     (let
@@ -53718,16 +53892,59 @@
         (lower_i64_i64_map.get-value-or (& locals.index) name -1)]
       (if (< slot-index 0)
         (No)
-        (Some
-          (lower-clone-vector-map-value
-            (& (array-ref locals.entries slot-index).value)))))))
+        (let
+          [entry : (& locals LowerVectorMapLocalEntry)
+            (& (array-ref locals.entries slot-index))]
+          (if (tc_core.tc-type-eq
+            (ast.clone-ast-type (& entry.ty))
+            (ast.clone-ast-type expected-ty))
+            (Some (lower-clone-vector-map-value (& entry.value)))
+            (No)))))))
+
+;; True when any active `let` binding in LOCALS shadows NAME (such as the
+;; enclosing `foreach` loop index).
+(define (lower-vector-map-locals-shadows-name?
+  [locals : (& locals LowerVectorMapLocals)]
+  [name : (& str)]) : bool
+  (if (= locals.count 0)
+    false
+    (let
+      [found : bool false]
+      [i : i64 0]
+      (while (and (not found) (< i locals.count))
+        (if (string.eq
+          (tc_core.tc-env-key-name-text (array-ref locals.entries i).name)
+          name)
+          (set! found true)
+          (+= i 1)))
+      found)))
+
+(define (lower-spmd-sequence-alias-name
+  [ctx : tc_core.TcContext]
+  [expr : (& ast.AstExpr)]) : i64
+  (match (ast.ast-expr-unspan-with-segment-bases
+    (tc_core.tc-context-expr-bases ctx)
+    expr)
+    [(Var name) name]
+    [(Ann inner-box _)
+      (lower-spmd-sequence-alias-name
+        ctx
+        (& (lower-context-expr-get ctx inner-box)))]
+    [(Borrow mutable _ inner-box)
+      (if mutable
+        -1
+        (lower-spmd-sequence-alias-name
+          ctx
+          (& (lower-context-expr-get ctx inner-box))))]
+    [_ -1]))
 
 ;; A `let` in a direct-map value, such as an inlined helper's argument staging
-;; (#7541). Each binding is planned in order, in the map's element type, then
-;; the body with the bindings as lane locals. The plan stages every binding
-;; ahead of the body in binding order, so each is evaluated once, before the
-;; body, whether the body reads it or not. Each binding must declare the map's
-;; element type so its initializer is not re-typed.
+;; (#7541). Each scalar lane binding is planned in order at its own lane type,
+;; then the body with the bindings as lane locals. Immutable sequence aliases
+;; (from inlined helper sequence arguments) extend the sequence scope without
+;; staging. The plan stages every lane binding ahead of the body in binding
+;; order, so each is evaluated once, before the body, whether the body reads it
+;; or not.
 (define (lower-simple-vector-map-let
   [mctx : (& LowerSimpleVectorMapCtx)]
   [index : (& str)]
@@ -53744,8 +53961,8 @@
       (lower-clone-spmd-numeric-context (& mctx.numeric-context))]
     [checkpoint : i64 (lower-vector-map-locals-checkpoint locals)]
     [n : i64 (ast.ast-let-binding-list-len bindings)]
-    [staged-list : (__tl_dyn-array LowerVectorMapValue)
-      (__tl_make-array LowerVectorMapValue 0)]
+    [staged-list : (__tl_dyn-array LowerVectorMapStaged)
+      (__tl_make-array LowerVectorMapStaged 0)]
     [ok : bool true]
     [cur-ctx : LowerSimpleVectorMapCtx
       (LowerSimpleVectorMapCtx (LowerSpmdScope ctx env type-env) mode nc)]
@@ -53757,39 +53974,101 @@
           at
           (ast.ast-let-binding-fallback))
           [(Binding name maybe-ty init-box)
-            (match maybe-ty
-              [(Some declared)
-                (let
-                  [binding-ty : ast.AstType
-                    (tc_core.tc-type-without-regions
-                      (tc_core.tc-resolve-type ctx declared))]
-                  (if (tc_core.tc-type-eq
-                    (ast.clone-ast-type (& binding-ty))
-                    (ast.clone-ast-type dst-elem))
-                    (match (lower-simple-vector-map-value
-                      (& cur-ctx)
-                      index
-                      dst-elem
-                      (lower-context-expr-get ctx init-box)
-                      locals)
-                      [(Some staged)
-                        (lower-vector-map-locals-bind!
-                          locals
-                          name
-                          (lower-clone-vector-map-value (& staged)))
-                        (__tl_array-push! staged-list staged)
-                        (set!
+            (let
+              [init : ast.AstExpr (lower-context-expr-get ctx init-box)]
+              [resolved-ty : ast.AstMaybeType (No)]
+              [aliased? : bool false]
+              (match maybe-ty
+                [(Some declared)
+                  (set!
+                    resolved-ty
+                    (Some
+                      (tc_core.tc-type-without-regions
+                        (tc_core.tc-resolve-type ctx declared))))]
+                [(No)
+                  (let
+                    [alias-name : i64
+                      (lower-spmd-sequence-alias-name ctx (& init))]
+                    (if (and
+                      (>= alias-name 0)
+                      (match (lower-contiguous-sequence-var
+                        ctx
+                        env
+                        type-env
+                        (Var alias-name))
+                        [(Some _ _) true]
+                        [(No) false]))
+                      (let
+                        [src-var-id : i64
+                          (sym_i64_env.sym-i64-lookup-id-or
+                            env
+                            alias-name
+                            (csym.compiler-symbols-missing-handle))]
+                        (match (tc_core.tc-lookup-id type-env alias-name)
+                          [(Ok src-ty)
+                            (set! aliased? true)
+                            (set!
+                              env
+                              (sym_i64_env.sym-i64-bind-id env name src-var-id))
+                            (set!
+                              type-env
+                              (tc_core.tc-bind-id type-env name src-ty))
+                            (set!
+                              cur-ctx
+                              (LowerSimpleVectorMapCtx
+                                (LowerSpmdScope ctx env type-env)
+                                mode
+                                nc))]
+                          [(Err _) (set! ok false)]))
+                      (match (lower-query-with-visible-lifetimes
+                        type-env
+                        (tc_core.tc-expr
+                          ctx
                           type-env
-                          (tc_core.tc-bind-id type-env name binding-ty))
-                        (set!
-                          cur-ctx
-                          (LowerSimpleVectorMapCtx
-                            (LowerSpmdScope ctx env type-env)
-                            mode
-                            nc))]
-                      [(No) (set! ok false)])
-                    (set! ok false)))]
-              [(No) (set! ok false)])])))
+                          (lower-clone-ast-expr (& init))))
+                        [(Ok inferred)
+                          (set!
+                            resolved-ty
+                            (Some
+                              (tc_core.tc-type-without-regions
+                                (tc_core.tc-resolve-type ctx inferred))))]
+                        [(Err _) (set! ok false)])))])
+              (unless
+                (or aliased? (not ok))
+                (match resolved-ty
+                  [(Some binding-ty)
+                    (if (>
+                      (lower-simd-lanes-for-elem-type mode (& binding-ty))
+                      0)
+                      (match (lower-simple-vector-map-value
+                        (& cur-ctx)
+                        index
+                        (& binding-ty)
+                        init
+                        locals)
+                        [(Some staged)
+                          (lower-vector-map-locals-bind!
+                            locals
+                            name
+                            (ast.clone-ast-type (& binding-ty))
+                            (lower-clone-vector-map-value (& staged)))
+                          (__tl_array-push!
+                            staged-list
+                            (LowerVectorMapStaged
+                              (ast.clone-ast-type (& binding-ty))
+                              staged))
+                          (set!
+                            type-env
+                            (tc_core.tc-bind-id type-env name binding-ty))
+                          (set!
+                            cur-ctx
+                            (LowerSimpleVectorMapCtx
+                              (LowerSpmdScope ctx env type-env)
+                              mode
+                              nc))]
+                        [(No) (set! ok false)])
+                      (set! ok false))]
+                  [(No) (set! ok false)])))])))
     (let
       [result : LowerMaybeVectorMapValue
         (if ok
@@ -53802,12 +54081,15 @@
             [i : i64 (__tl_array-length staged-list)]
             (while (> i 0)
               (-= i 1)
-              (set!
-                acc
-                (Stage
-                  (box
-                    (lower-clone-vector-map-value (& (array-ref staged-list i))))
-                  (box acc))))
+              (let
+                [item : (& staged-list LowerVectorMapStaged)
+                  (& (array-ref staged-list i))]
+                (set!
+                  acc
+                  (Stage
+                    (ast.clone-ast-type (& item.ty))
+                    (box (lower-clone-vector-map-value (& item.value)))
+                    (box acc)))))
             (Some acc))]
         [(No) (No)]))))
 
@@ -53940,18 +54222,44 @@
                     ctx
                     type-env
                     (lower-clone-ast-expr (& inner))))
-                  [(Ok source-ty)
-                    (if (tc_core.tc-type-eq
-                      (tc_core.tc-type-without-regions
-                        (tc_core.tc-resolve-type ctx source-ty))
-                      target-ty)
-                      (lower-simple-vector-map-value
-                        mctx
-                        index
-                        dst-elem
-                        inner
-                        locals)
-                      (No))]
+                  [(Ok raw-source-ty)
+                    (let
+                      [source-ty : ast.AstType
+                        (tc_core.tc-type-without-regions
+                          (tc_core.tc-resolve-type ctx raw-source-ty))]
+                      (cond
+                        [(tc_core.tc-type-eq
+                            (ast.clone-ast-type (& source-ty))
+                            (ast.clone-ast-type (& target-ty)))
+                          (lower-simple-vector-map-value
+                            mctx
+                            index
+                            dst-elem
+                            inner
+                            locals)]
+                        [(and
+                            (>
+                              (lower-simd-lanes-for-elem-type
+                                mode
+                                (& source-ty))
+                              0)
+                            (spmd_numeric.compiler-spmd-numeric-decision-supported?
+                              (spmd_numeric.compiler-spmd-numeric-conversion-decision
+                                (ast.clone-ast-type (& source-ty))
+                                (ast.clone-ast-type (& target-ty))
+                                (lower-clone-spmd-numeric-context
+                                  (& mctx.numeric-context))
+                                (lower-spmd-numeric-backend mode))))
+                          (match (lower-simple-vector-map-value
+                            mctx
+                            index
+                            (& source-ty)
+                            inner
+                            locals)
+                            [(Some inner-plan)
+                              (Some (Cast source-ty (box inner-plan)))]
+                            [(No) (No)])]
+                        [else (No)]))]
                   [(Err _) (No)])
                 (No))]))]
       ;; `__tl_float_sqrt`, or a helper that is only that call (stdlib
@@ -53994,34 +54302,30 @@
                 [(No) (No)])))
           (No))]
       [(ArrayRef _ _)
-        (match (lower-array-ref-var-for-index
-          ctx
-          env
-          type-env
-          (& unspanned)
-          index)
+        (match (if (lower-vector-map-locals-shadows-name? locals index)
+          (LowerMaybeArrayVar.No)
+          (lower-array-ref-var-for-index ctx env type-env (& unspanned) index))
           [(Some array-var array-elem)
             (if (tc_core.tc-type-eq array-elem (ast.clone-ast-type dst-elem))
               (Some (Array array-var))
               (No))]
           [(No)
-            (match (if (lower-mode-sse2? mode)
-              (LowerMaybeVectorMapValue.No)
-              (lower-simple-vector-map-gather-value
-                ctx
-                env
-                type-env
-                index
-                dst-elem
-                (& unspanned)))
+            (match (lower-simple-vector-map-lane-array-value
+              ctx
+              env
+              type-env
+              (ast.clone-ast-type dst-elem)
+              (lower-clone-ast-expr (& unspanned)))
               [(Some plan) (Some plan)]
               [(No)
-                (lower-simple-vector-map-lane-array-value
-                  ctx
-                  env
-                  type-env
-                  (ast.clone-ast-type dst-elem)
-                  unspanned)])])]
+                (if (lower-mode-sse2? mode)
+                  (LowerMaybeVectorMapValue.No)
+                  (lower-simple-vector-map-gather-value
+                    mctx
+                    index
+                    dst-elem
+                    (& unspanned)
+                    locals))])])]
       [(SpmdShuffle value-box lane-box)
         (let
           [source : ast.AstExpr (lower-context-expr-get ctx value-box)]
@@ -54052,8 +54356,12 @@
                       locals)
                       [(Some selector-plan)
                         (if (and
-                          (lower-vector-shuffle-operand-plan? (& source-plan))
-                          (lower-vector-shuffle-operand-plan? (& selector-plan)))
+                          (lower-vector-shuffle-operand-plan?
+                            (& source-plan)
+                            dst-elem)
+                          (lower-vector-shuffle-operand-plan?
+                            (& selector-plan)
+                            (& (I64))))
                           (Some (Shuffle (box source-plan) (box selector-plan)))
                           (No))]
                       [(No) (No)]))]
@@ -54065,12 +54373,14 @@
           [lane : ast.AstExpr (lower-context-expr-get ctx lane-box)]
           (match (lower-simple-spmd-broadcast-lane ctx env type-env lane)
             [(Some lane-value)
-              (match (lower-array-ref-var-for-index
-                ctx
-                env
-                type-env
-                (& source)
-                index)
+              (match (if (lower-vector-map-locals-shadows-name? locals index)
+                (LowerMaybeArrayVar.No)
+                (lower-array-ref-var-for-index
+                  ctx
+                  env
+                  type-env
+                  (& source)
+                  index))
                 [(Some array-var array-elem)
                   (if (tc_core.tc-type-eq
                     array-elem
@@ -54098,7 +54408,7 @@
           (Some (LaneCount))
           (No))]
       [(Var name)
-        (match (lower-vector-map-local-lookup locals name)
+        (match (lower-vector-map-local-lookup locals name dst-elem)
           [(Some bound) (Some bound)]
           [(No)
             (if (string.eq (tc_core.tc-env-key-name-text name) index)
@@ -54202,12 +54512,14 @@
     [(or (GatherLaneOffset _ _) (LaneArray _) (Uniform _) (LaneIndex)
          (LaneCount))
       (lower-array-var-set-empty)]
-    [(or (Shuffle lhs rhs) (Stage lhs rhs) (BinOp _ lhs rhs))
+    [(GatherComputed _ index-plan)
+      (lower-vector-map-value-array-vars (deref index-plan))]
+    [(or (Shuffle lhs rhs) (Stage _ lhs rhs) (BinOp _ lhs rhs))
       (lower-array-var-set-merge
         (lower-vector-map-value-array-vars (deref lhs))
         (lower-vector-map-value-array-vars (deref rhs)))]
-    [(UnOp _ src) (lower-vector-map-value-array-vars (deref src))]
-    [(Bitcast _ src) (lower-vector-map-value-array-vars (deref src))]))
+    [(or (UnOp _ src) (Bitcast _ src) (Cast _ src))
+      (lower-vector-map-value-array-vars (deref src))]))
 
 (define (lower-vector-map-value-uses-array?
   [plan : (& LowerVectorMapValue)]
@@ -54217,13 +54529,17 @@
       (= found array-var)]
     [(or (Gather source indexes) (GatherLaneOffset source indexes))
       (or (= source array-var) (= indexes array-var))]
-    [(or (Shuffle source selector) (Stage source selector)
+    [(GatherComputed source index-plan)
+      (or
+        (= source array-var)
+        (lower-vector-map-value-uses-array? (deref index-plan) array-var))]
+    [(or (Shuffle source selector) (Stage _ source selector)
          (BinOp _ source selector))
       (or
         (lower-vector-map-value-uses-array? (deref source) array-var)
         (lower-vector-map-value-uses-array? (deref selector) array-var))]
-    [(UnOp _ src) (lower-vector-map-value-uses-array? (deref src) array-var)]
-    [(Bitcast _ src) (lower-vector-map-value-uses-array? (deref src) array-var)]
+    [(or (UnOp _ src) (Bitcast _ src) (Cast _ src))
+      (lower-vector-map-value-uses-array? (deref src) array-var)]
     [_ false]))
 
 (define (lower-vector-map-store-list-empty) : LowerVectorMapStoreList
@@ -54295,6 +54611,55 @@
           unit]))
     arrays))
 
+(define (lower-vector-map-value-has-computed-gather?
+  [plan : (& LowerVectorMapValue)]) : bool
+  (match plan
+    [(GatherComputed _ _) true]
+    [(or (Shuffle lhs rhs) (Stage _ lhs rhs) (BinOp _ lhs rhs))
+      (or
+        (lower-vector-map-value-has-computed-gather? (deref lhs))
+        (lower-vector-map-value-has-computed-gather? (deref rhs)))]
+    [(or (UnOp _ src) (Bitcast _ src) (Cast _ src))
+      (lower-vector-map-value-has-computed-gather? (deref src))]
+    [_ false]))
+
+;; `Cast` and cross-type `Stage` bindings exist to evaluate computed varying i64
+;; gather indices (#8405), not general direct-map lane conversions (#7162).
+;; Require every top-level value plan (outside `GatherComputed` index subplans
+;; and `let` bindings staged ahead of a `GatherComputed`) to remain cast-free
+;; and homogeneous in `elem-ty`.
+(define (lower-vector-map-value-valid-top-level?
+  [plan : (& LowerVectorMapValue)]
+  [elem-ty : (& ast.AstType)]) : bool
+  (match plan
+    [(Cast _ _) false]
+    [(GatherComputed _ index-plan)
+      (= (bit-and (lower-vector-map-value-flags (deref index-plan)) 4) 0)]
+    [(Stage staged-ty staged value)
+      (and
+        (lower-vector-map-value-valid-top-level? (deref value) elem-ty)
+        (or
+          (and
+            (tc_core.tc-type-eq
+              (ast.clone-ast-type staged-ty)
+              (ast.clone-ast-type elem-ty))
+            (lower-vector-map-value-valid-top-level? (deref staged) elem-ty))
+          (and
+            (lower-vector-map-value-has-computed-gather? (deref value))
+            (= (bit-and (lower-vector-map-value-flags (deref staged)) 4) 0))))]
+    [(BinOp _ lhs rhs)
+      (and
+        (lower-vector-map-value-valid-top-level? (deref lhs) elem-ty)
+        (lower-vector-map-value-valid-top-level? (deref rhs) elem-ty))]
+    [(Shuffle source selector)
+      (and
+        (lower-vector-map-value-valid-top-level? (deref source) elem-ty)
+        (lower-vector-map-value-valid-top-level? (deref selector) (& (I64))))]
+    [(UnOp _ src) (lower-vector-map-value-valid-top-level? (deref src) elem-ty)]
+    [(Bitcast from-ty src)
+      (lower-vector-map-value-valid-top-level? (deref src) from-ty)]
+    [_ true]))
+
 (define (lower-simple-vector-map-store
   [mctx : (& LowerSimpleVectorMapCtx)]
   [index : (& str)]
@@ -54329,10 +54694,14 @@
                         value
                         (&mut locals))
                         [(Some value-plan)
-                          (Some
-                            (LowerVectorMapStore dst-var value-plan)
-                            dst-elem
-                            lanes)]
+                          (if (lower-vector-map-value-valid-top-level?
+                            (& value-plan)
+                            (& dst-elem))
+                            (Some
+                              (LowerVectorMapStore dst-var value-plan)
+                              dst-elem
+                              lanes)
+                            (No))]
                         [(No) (No)]))
                     (No)))]
               [(No) (No)])
@@ -54620,11 +54989,15 @@
                       value
                       (&mut locals))
                       [(Some value-plan)
-                        (Value
-                          value-plan
-                          (lower-simple-vector-reduce-op op)
-                          elem
-                          lanes)]
+                        (if (lower-vector-map-value-valid-top-level?
+                          (& value-plan)
+                          (& elem))
+                          (Value
+                            value-plan
+                            (lower-simple-vector-reduce-op op)
+                            elem
+                            lanes)
+                          (No (ReductionValueShape)))]
                       [(No) (No (ReductionValueShape))]))
                   (No
                     (if (<= lanes 0)
@@ -55693,7 +56066,7 @@
               [_ (return (Err (lower-err "lower: invalid scalar reduce load")))])])]
       [(Value value-plan)
         (match (lower-emit-vector-map-value
-          (& (LowerVectorMapSite scope.ctx base-index-var lanes))
+          (& (lower-vector-map-site scope.ctx base-index-var lanes))
           s
           elem-ty
           value-plan
@@ -56198,18 +56571,27 @@
           elem-ty))]
     [(No _) (Err (lower-err "lower: missing vector scan plan"))]))
 
-;; Plans of this shape use the gang index only for contiguous array loads.
-;; Point those loads at the first element of the group, allowing the copies
-;; to address the other gangs with displacements.
-(define (lower-reduce-group-relative? [plan : (& LowerVectorMapValue)]) : bool
+;; Plans of this shape use the gang index only for contiguous array loads of
+;; the reduction's own element width. Point those loads at the first element of
+;; the group, allowing the copies to address the other gangs with displacements.
+(define (lower-reduce-group-relative?
+  [plan : (& LowerVectorMapValue)]
+  [elem-ty : (& ast.AstType)]) : bool
   (match plan
     [(or (Array _) (LaneArray _) (Uniform _) (LaneIndex) (LaneCount)) true]
-    [(or (BinOp _ left right) (Stage left right))
+    [(Stage staged-ty left right)
       (and
-        (lower-reduce-group-relative? (deref left))
-        (lower-reduce-group-relative? (deref right)))]
-    [(UnOp _ src) (lower-reduce-group-relative? (deref src))]
-    [(Bitcast _ src) (lower-reduce-group-relative? (deref src))]
+        (=
+          (lower-vector-map-scalar-lane-bytes staged-ty)
+          (lower-vector-map-scalar-lane-bytes elem-ty))
+        (lower-reduce-group-relative? (deref left) staged-ty)
+        (lower-reduce-group-relative? (deref right) elem-ty))]
+    [(BinOp _ left right)
+      (and
+        (lower-reduce-group-relative? (deref left) elem-ty)
+        (lower-reduce-group-relative? (deref right) elem-ty))]
+    [(UnOp _ src) (lower-reduce-group-relative? (deref src) elem-ty)]
+    [(Bitcast from-ty src) (lower-reduce-group-relative? (deref src) from-ty)]
     [_ false]))
 
 ;; Four full gangs share the same bounds proof. Each recurrence updates its
@@ -56317,7 +56699,7 @@
           rebased-cache
           (lower-clone-vector-map-value-cache preheader-cache))
         (when
-          (lower-reduce-group-relative? value-plan)
+          (lower-reduce-group-relative? value-plan elem-ty)
           (for [i (iterator.range 0 preheader-cache.count)]
             (match (& (array-ref preheader-cache.keys i))
               [(ArrayData _)
@@ -56363,7 +56745,7 @@
                 elem-ty))]
           [(Value value-plan)
             (match (lower-emit-vector-map-value
-              (& (LowerVectorMapSite ctx gang-index kernel.lanes))
+              (& (lower-vector-map-site ctx gang-index kernel.lanes))
               s
               elem-ty
               value-plan
@@ -56705,7 +57087,7 @@
             (& elem-ty)))]
       [(Value value-plan)
         (match (lower-emit-vector-map-value
-          (& (LowerVectorMapSite scope.ctx scaffold.index-var kernel.lanes))
+          (& (lower-vector-map-site scope.ctx scaffold.index-var kernel.lanes))
           s
           (& elem-ty)
           value-plan
@@ -57147,6 +57529,33 @@
 ;; literals and already-bound scalar vars for `Uniform`; safe SPMD rejects
 ;; mutation of bindings declared outside the body, so these materializations
 ;; dominate both the full vector loop and its masked AVX-512 tail.
+(define (lower-vector-map-scalar-lane-bytes [ty : (& ast.AstType)]) : i64
+  (match ty
+    [(or (I8) (U8)) 1]
+    [(or (I16) (U16)) 2]
+    [(or (I32) (U32) (F32)) 4]
+    [(or (I64) (U64) (F64)) 8]
+    [_ 0]))
+
+;; Copy only loop-invariant `ArrayData` base-pointer entries when emitting a
+;; sub-plan at a different lane width or piece offset, so lane-dependent splats
+;; and vector loads never collide across widths or pieces.
+(define (lower-vector-map-value-cache-array-data-only
+  [cache : (& LowerVectorMapValueCache)]) : LowerVectorMapValueCache
+  (let
+    [out : LowerVectorMapValueCache (lower-vector-map-value-cache-empty)]
+    (for [index (iterator.range 0 cache.count)]
+      (match (& (array-ref cache.keys index))
+        [(ArrayData array-var)
+          (set!
+            out
+            (lower-vector-map-value-cache-add
+              out
+              (ArrayData array-var)
+              (ir.compiler-ir-clone-value (& (array-ref cache.values index)))))]
+        [_ unit]))
+    out))
+
 (define (lower-vector-map-preheader-cache-leaves
   [state : LowerState]
   [lanes : i64]
@@ -57185,7 +57594,39 @@
     ;; i64 shape, and the dynamic emitter reads their cached array bases.
     [(Shuffle source _)
       (lower-vector-map-preheader-cache-leaves state lanes elem-ty source cache)]
-    [(or (Stage first second) (BinOp _ first second))
+    [(GatherComputed _ index-plan)
+      (if (= (lower-vector-map-scalar-lane-bytes elem-ty) 8)
+        (lower-vector-map-preheader-cache-leaves
+          state
+          lanes
+          (& (I64))
+          index-plan
+          cache)
+        (Emit state Unit cache))]
+    [(Stage staged-ty first second)
+      (if (=
+        (lower-vector-map-scalar-lane-bytes staged-ty)
+        (lower-vector-map-scalar-lane-bytes elem-ty))
+        (match (lower-vector-map-preheader-cache-leaves
+          state
+          lanes
+          staged-ty
+          first
+          cache)
+          [(Emit next-state _ next-cache)
+            (lower-vector-map-preheader-cache-leaves
+              next-state
+              lanes
+              elem-ty
+              second
+              next-cache)])
+        (lower-vector-map-preheader-cache-leaves
+          state
+          lanes
+          elem-ty
+          second
+          cache))]
+    [(BinOp _ first second)
       (match (lower-vector-map-preheader-cache-leaves
         state
         lanes
@@ -57203,6 +57644,12 @@
       (lower-vector-map-preheader-cache-leaves state lanes elem-ty src cache)]
     [(Bitcast from-ty src)
       (lower-vector-map-preheader-cache-leaves state lanes from-ty src cache)]
+    [(Cast from-ty src)
+      (if (=
+        (lower-vector-map-scalar-lane-bytes from-ty)
+        (lower-vector-map-scalar-lane-bytes elem-ty))
+        (lower-vector-map-preheader-cache-leaves state lanes from-ty src cache)
+        (Emit state Unit cache))]
     [_ (Emit state Unit cache)]))
 
 (define (lower-vector-map-preheader-cache-array-data
@@ -57321,7 +57768,7 @@
                   lanes
                   (I64))]))])]
     [(LaneCount) (lower-emit-splat state (& (I64 lanes)) lanes (& (I64)))]
-    [(Stage staged value)
+    [(Stage _ staged value)
       (match (lower-emit-shuffle-selector-plan
         state
         index
@@ -57565,7 +58012,29 @@
 (defstruct LowerVectorMapSite
   (ctx tc_core.TcContext)
   (index-var i64)
-  (lanes i64))
+  (lanes i64)
+  (gang-index-var i64)
+  (gang-lanes i64)
+  (lane-offset i64))
+
+(define (lower-vector-map-site
+  [ctx : tc_core.TcContext]
+  [index-var : i64]
+  [lanes : i64]) : LowerVectorMapSite
+  (LowerVectorMapSite ctx index-var lanes index-var lanes 0))
+
+(define (lower-vector-map-site-piece
+  [site : (& LowerVectorMapSite)]
+  [piece-index-var : i64]
+  [piece-lanes : i64]
+  [offset : i64]) : LowerVectorMapSite
+  (LowerVectorMapSite
+    (lower-clone-tc-context (& site.ctx))
+    piece-index-var
+    piece-lanes
+    site.gang-index-var
+    site.gang-lanes
+    (+ site.lane-offset offset)))
 
 (defenum LowerVectorMapEmitTarget
   (Vector LowerVectorMapEmitMode)
@@ -57592,6 +58061,8 @@
   [table-var : i64]
   [index-var : i64]
   [lanes : i64]
+  [gang-lanes : i64]
+  [lane-offset : i64]
   [elem-ty : (& ast.AstType)]
   [emit-mode : (& LowerVectorMapEmitMode)]
   [lane-offset? : bool]) : LowerExpr
@@ -57619,11 +58090,22 @@
               s
               table-len
               (lower-sequence-len-value s table-var))
-            (set! s (lower-emit-bounds-check s (I64 (- lanes 1)) table-len))))
+            (set!
+              s
+              (lower-emit-bounds-check s (I64 (- gang-lanes 1)) table-len))))
         (lower-spmd-bind-value!
           s
           table-data
           (lower-sequence-data-pointer-value s table-var))
+        (when
+          (and lane-offset? (> lane-offset 0))
+          (let
+            [shifted-ptr : ir.CompilerIrValue Unit]
+            (lower-spmd-bind-value!
+              s
+              shifted-ptr
+              (lower-emit-gep s (& table-data) (I64 lane-offset) (& (I64))))
+            (set! table-data shifted-ptr)))
         (match (lower-emit-gather-checks
           s
           (& table-data)
@@ -57640,6 +58122,398 @@
               lane-offset?
               lanes
               (ast.clone-ast-type elem-ty))]))]))
+
+;; Emit `plan` across `map-site.lanes / piece-lanes` narrower vector pieces of
+;; type `piece-ty`. When `scratch-opt` is `Some`, each piece vector is spilled
+;; contiguously into that frame scratch buffer.
+(define (lower-emit-vector-map-pieces
+  [map-site : (& LowerVectorMapSite)]
+  [state : LowerState]
+  [piece-ty : (& ast.AstType)]
+  [piece-lanes : i64]
+  [plan : (& LowerVectorMapValue)]
+  [emit-mode : (& LowerVectorMapEmitMode)]
+  [scratch-opt : (& ir.CompilerIrMaybeValue)]
+  [cache : (& LowerVectorMapValueCache)]) : LowerState
+  (let
+    [s : LowerState state]
+    [pieces : i64 (/ map-site.lanes piece-lanes)]
+    [piece-base-cache : LowerVectorMapValueCache
+      (lower-vector-map-value-cache-array-data-only cache)]
+    (for [piece (iterator.range 0 pieces)]
+      (let
+        [offset : i64 (* piece piece-lanes)]
+        [piece-index-var : i64 map-site.index-var]
+        (when
+          (> offset 0)
+          (let
+            [pv : i64 (lower-fresh-var-id s)]
+            (set!
+              s
+              (lower-state-emit
+                s
+                (BinOp pv Add (Var map-site.index-var) (I64 offset) (I64))))
+            (set! piece-index-var pv)))
+        (let
+          [piece-site : LowerVectorMapSite
+            (lower-vector-map-site-piece
+              map-site
+              piece-index-var
+              piece-lanes
+              offset)]
+          (match (lower-emit-vector-map-value
+            (& piece-site)
+            s
+            piece-ty
+            plan
+            (& (Vector (lower-clone-vector-map-emit-mode emit-mode)))
+            (lower-clone-vector-map-value-cache (& piece-base-cache)))
+            [(Emit piece-state piece-vec _)
+              (set!
+                s
+                (match scratch-opt
+                  [(Some scratch)
+                    (lower-emit-vector-store-data
+                      piece-state
+                      (ir.compiler-ir-clone-value scratch)
+                      (I64 offset)
+                      piece-vec
+                      piece-lanes
+                      piece-ty)]
+                  [(No) piece-state]))]))))
+    s))
+
+;; Convert `lanes` scalar elements from `src-buf` (`from-ty`) into `dst-buf`
+;; (`dst-ty`) in logical-lane order.
+(define (lower-emit-scratch-cast-lanes
+  [state : LowerState]
+  [src-buf : (& ir.CompilerIrValue)]
+  [dst-buf : (& ir.CompilerIrValue)]
+  [lanes : i64]
+  [from-ty : (& ast.AstType)]
+  [dst-ty : (& ast.AstType)]) : LowerState
+  (let
+    [s : LowerState state]
+    (for [lane (iterator.range 0 lanes)]
+      (let
+        [src-ptr : ir.CompilerIrValue Unit]
+        [src-val : ir.CompilerIrValue Unit]
+        [cast-val : ir.CompilerIrValue Unit]
+        [dst-ptr : ir.CompilerIrValue Unit]
+        (lower-spmd-bind-value!
+          s
+          src-ptr
+          (lower-emit-gep s src-buf (I64 lane) from-ty))
+        (lower-spmd-bind-value! s src-val (lower-emit-load s src-ptr from-ty))
+        (lower-spmd-bind-value!
+          s
+          cast-val
+          (lower-emit-cast s src-val from-ty (ast.clone-ast-type dst-ty)))
+        (lower-spmd-bind-value!
+          s
+          dst-ptr
+          (lower-emit-gep s dst-buf (I64 lane) dst-ty))
+        (set!
+          s
+          (lower-state-emit
+            s
+            (StorePtr dst-ptr cast-val (ast.clone-ast-type dst-ty))))))
+    s))
+
+;; Evaluate `plan` (`from-ty`) lane-by-lane over `0..map-site.lanes` (only
+;; called from full-gang `Cast` / cross-type `Stage`, since `has-gather?`
+;; forces the scalar tail loop instead of `Predicated`). When `dst-buf-opt` is
+;; `Some`, casts each value to `dst-ty` and stores it.
+(define (lower-emit-vector-map-scalar-lanes
+  [map-site : (& LowerVectorMapSite)]
+  [state : LowerState]
+  [from-ty : (& ast.AstType)]
+  [dst-ty : (& ast.AstType)]
+  [plan : (& LowerVectorMapValue)]
+  [dst-buf-opt : (& ir.CompilerIrMaybeValue)]) : LowerState
+  (let
+    [s : LowerState state]
+    (for [lane (iterator.range 0 map-site.lanes)]
+      (let
+        [cur-var : i64 map-site.index-var]
+        [src-val : ir.CompilerIrValue Unit]
+        (when
+          (> lane 0)
+          (let
+            [cv : i64 (lower-fresh-var-id s)]
+            (set!
+              s
+              (lower-state-emit
+                s
+                (BinOp cv Add (Var map-site.index-var) (I64 lane) (I64))))
+            (set! cur-var cv)))
+        (match (lower-emit-vector-map-value
+          map-site
+          s
+          from-ty
+          plan
+          (& (Scalar cur-var (I64 map-site.gang-lanes)))
+          (lower-vector-map-value-cache-empty))
+          [(Emit next-s val _)
+            (set! s next-s)
+            (set! src-val val)])
+        (match dst-buf-opt
+          [(Some dst-buf)
+            (let
+              [cast-val : ir.CompilerIrValue Unit]
+              [dst-ptr : ir.CompilerIrValue Unit]
+              (lower-spmd-bind-value!
+                s
+                cast-val
+                (lower-emit-cast s src-val from-ty (ast.clone-ast-type dst-ty)))
+              (lower-spmd-bind-value!
+                s
+                dst-ptr
+                (lower-emit-gep s dst-buf (I64 lane) dst-ty))
+              (set!
+                s
+                (lower-state-emit
+                  s
+                  (StorePtr dst-ptr cast-val (ast.clone-ast-type dst-ty)))))]
+          [(No) unit])))
+    s))
+
+;; Evaluate `index-plan` (an `i64` vector-map plan) into a fresh gang-sized
+;; `i64` frame scratch buffer (`map-site.lanes` qwords) so computed gathers
+;; reuse `lower-emit-gather-checks` and `lower-emit-gather-load`.
+(define (lower-emit-vector-map-i64-scratch
+  [map-site : (& LowerVectorMapSite)]
+  [state : LowerState]
+  [index-plan : (& LowerVectorMapValue)]
+  [emit-mode : (& LowerVectorMapEmitMode)]
+  [cache : LowerVectorMapValueCache]) : LowerVectorMapCachedEmit
+  (let
+    [lanes : i64 map-site.lanes]
+    [i64-lanes : i64
+      (lower-simd-lanes-for-elem-type (lower-state-mode state) (& (I64)))]
+    [s : LowerState state]
+    [scratch : ir.CompilerIrValue Unit]
+    (lower-spmd-bind-value!
+      s
+      scratch
+      (lower-reserve-inline-words s lanes (& (I64))))
+    (when
+      (= i64-lanes lanes)
+      (return
+        (match (lower-emit-vector-map-value
+          map-site
+          s
+          (& (I64))
+          index-plan
+          (& (Vector (lower-clone-vector-map-emit-mode emit-mode)))
+          cache)
+          [(Emit idx-state idx-vec next-cache)
+            (Emit
+              (lower-emit-vector-store-data
+                idx-state
+                (ir.compiler-ir-clone-value (& scratch))
+                (I64 0)
+                idx-vec
+                lanes
+                (& (I64)))
+              scratch
+              next-cache)])))
+    (match index-plan
+      [(Cast from-ty inner)
+        (when
+          (=
+            (lower-simd-lanes-for-elem-type (lower-state-mode s) from-ty)
+            lanes)
+          (match (lower-emit-vector-map-value
+            map-site
+            s
+            from-ty
+            inner
+            (& (Vector (lower-clone-vector-map-emit-mode emit-mode)))
+            cache)
+            [(Emit src-state src-vec next-cache)
+              (let
+                [src-slots : i64
+                  (lower-inline-storage-slot-count
+                    (* lanes (lower-vector-map-scalar-lane-bytes from-ty)))]
+                [src-buf : ir.CompilerIrValue Unit]
+                (set! s src-state)
+                (lower-spmd-bind-value!
+                  s
+                  src-buf
+                  (lower-reserve-inline-words s src-slots (& (U64))))
+                (set!
+                  s
+                  (lower-emit-vector-store-data
+                    s
+                    (ir.compiler-ir-clone-value (& src-buf))
+                    (I64 0)
+                    src-vec
+                    lanes
+                    from-ty))
+                (set!
+                  s
+                  (lower-emit-scratch-cast-lanes
+                    s
+                    (& src-buf)
+                    (& scratch)
+                    lanes
+                    from-ty
+                    (& (I64))))
+                (return (Emit s scratch next-cache)))]))]
+      [_ unit])
+    (Emit
+      (lower-emit-vector-map-pieces
+        map-site
+        s
+        (& (I64))
+        i64-lanes
+        index-plan
+        emit-mode
+        (& (Some (ir.compiler-ir-clone-value (& scratch))))
+        (& cache))
+      scratch
+      cache)))
+
+;; Emit a vector `Cast` from `from-ty` to `elem-ty`. Equal-width integer casts
+;; reinterpret the packed register at zero cost; width-changing casts convert
+;; through a frame scratch without reading past `map-site.lanes`.
+(define (lower-emit-vector-map-cast
+  [map-site : (& LowerVectorMapSite)]
+  [state : LowerState]
+  [from-ty : (& ast.AstType)]
+  [elem-ty : (& ast.AstType)]
+  [src : (& LowerVectorMapValue)]
+  [emit-mode : (& LowerVectorMapEmitMode)]
+  [cache : LowerVectorMapValueCache]) : LowerVectorMapCachedEmit
+  (match emit-mode
+    [(Predicated _ _) (Emit state Unit cache)]
+    [(Full)
+      (let
+        [from-bytes : i64 (lower-vector-map-scalar-lane-bytes from-ty)]
+        [dst-bytes : i64 (lower-vector-map-scalar-lane-bytes elem-ty)]
+        (when
+          (= from-bytes dst-bytes)
+          (return
+            (lower-emit-vector-map-value
+              map-site
+              state
+              from-ty
+              src
+              (& (Vector (Full)))
+              cache)))
+        (let
+          [s : LowerState state]
+          [lanes : i64 map-site.lanes]
+          [dst-slots : i64
+            (lower-inline-storage-slot-count (* lanes dst-bytes))]
+          [dst-buf : ir.CompilerIrValue Unit]
+          [from-lanes : i64
+            (lower-simd-lanes-for-elem-type (lower-state-mode s) from-ty)]
+          (lower-spmd-bind-value!
+            s
+            dst-buf
+            (lower-reserve-inline-words s dst-slots (& (U64))))
+          (set!
+            s
+            (if (< from-lanes lanes)
+              (let
+                [src-slots : i64
+                  (lower-inline-storage-slot-count (* lanes from-bytes))]
+                [src-buf : ir.CompilerIrValue Unit]
+                (lower-spmd-bind-value!
+                  s
+                  src-buf
+                  (lower-reserve-inline-words s src-slots (& (U64))))
+                (lower-emit-scratch-cast-lanes
+                  (lower-emit-vector-map-pieces
+                    map-site
+                    s
+                    from-ty
+                    from-lanes
+                    src
+                    emit-mode
+                    (& (Some (ir.compiler-ir-clone-value (& src-buf))))
+                    (& cache))
+                  (& src-buf)
+                  (& dst-buf)
+                  lanes
+                  from-ty
+                  elem-ty))
+              (lower-emit-vector-map-scalar-lanes
+                map-site
+                s
+                from-ty
+                elem-ty
+                src
+                (& (Some (ir.compiler-ir-clone-value (& dst-buf)))))))
+          (match (lower-emit-vector-load-data s dst-buf (I64 0) lanes elem-ty)
+            [(Expr load-s vec _) (Emit load-s vec cache)])))]))
+
+;; Evaluate a `let`-staged plan at its own lane type `staged-ty` before the body,
+;; preserving call-by-value evaluation order and checks even when `staged-ty`
+;; has a different lane width from `map-site.lanes`.
+(define (lower-emit-vector-map-stage
+  [map-site : (& LowerVectorMapSite)]
+  [state : LowerState]
+  [staged-ty : (& ast.AstType)]
+  [staged : (& LowerVectorMapValue)]
+  [emit-mode : (& LowerVectorMapEmitMode)]
+  [cache : LowerVectorMapValueCache]) : LowerVectorMapCachedEmit
+  (let
+    [lanes : i64 map-site.lanes]
+    [staged-lanes : i64
+      (lower-simd-lanes-for-elem-type (lower-state-mode state) staged-ty)]
+    (when
+      (= staged-lanes lanes)
+      (return
+        (lower-emit-vector-map-value
+          map-site
+          state
+          staged-ty
+          staged
+          (& (Vector (lower-clone-vector-map-emit-mode emit-mode)))
+          cache)))
+    (match emit-mode
+      [(Predicated _ _) (Emit state Unit cache)]
+      [(Full)
+        (match staged
+          [(Cast from-ty inner)
+            (when
+              (=
+                (lower-simd-lanes-for-elem-type
+                  (lower-state-mode state)
+                  from-ty)
+                lanes)
+              (return
+                (lower-emit-vector-map-value
+                  map-site
+                  state
+                  from-ty
+                  inner
+                  (& (Vector (Full)))
+                  cache)))]
+          [_ unit])
+        (Emit
+          (if (< staged-lanes lanes)
+            (lower-emit-vector-map-pieces
+              map-site
+              state
+              staged-ty
+              staged-lanes
+              staged
+              emit-mode
+              (& (No))
+              (& cache))
+            (lower-emit-vector-map-scalar-lanes
+              map-site
+              state
+              staged-ty
+              staged-ty
+              staged
+              (& (No))))
+          Unit
+          cache)])))
 
 (define (lower-vector-map-finish-leaf
   [emitted : LowerExpr]
@@ -57713,6 +58587,8 @@
                 indexes-var
                 map-site.index-var
                 map-site.lanes
+                map-site.gang-lanes
+                map-site.lane-offset
                 elem-ty
                 emit-mode
                 false)]
@@ -57742,6 +58618,8 @@
                 offsets-var
                 map-site.index-var
                 map-site.lanes
+                map-site.gang-lanes
+                map-site.lane-offset
                 elem-ty
                 emit-mode
                 true)]
@@ -57760,7 +58638,7 @@
                       lane-var
                       Sub
                       (Var cur-idx)
-                      (Var map-site.index-var)
+                      (Var map-site.gang-index-var)
                       (I64)))
                   offsets-var
                   (Var lane-var)
@@ -57781,6 +58659,73 @@
                           elem-ty)])]))])
           leaf-key
           cache)]
+      [(GatherComputed source-var index-plan)
+        (match target
+          [(Vector emit-mode)
+            (match emit-mode
+              [(Predicated _ _) (Emit state Unit cache)]
+              [(Full)
+                (match (lower-emit-vector-map-i64-scratch
+                  map-site
+                  state
+                  index-plan
+                  emit-mode
+                  cache)
+                  [(Emit idx-state scratch next-cache)
+                    (let
+                      [s : LowerState idx-state]
+                      [source-len : ir.CompilerIrValue Unit]
+                      [source-data : ir.CompilerIrValue Unit]
+                      [zero-var : i64 0]
+                      (lower-spmd-bind-value!
+                        s
+                        source-len
+                        (lower-sequence-len-value s source-var))
+                      (lower-spmd-bind-value!
+                        s
+                        source-data
+                        (lower-sequence-data-pointer-value s source-var))
+                      (match (lower-state-alloc-var s)
+                        [(Alloc alloc-s var)
+                          (set!
+                            s
+                            (lower-state-emit alloc-s (Mov var (I64 0) (I64))))
+                          (set! zero-var var)])
+                      (match (lower-emit-gather-checks
+                        s
+                        (& scratch)
+                        zero-var
+                        map-site.lanes
+                        (& source-len)
+                        false)
+                        [(Expr checked-state _ _)
+                          (match (lower-emit-gather-load
+                            checked-state
+                            source-data
+                            scratch
+                            (I64 0)
+                            false
+                            map-site.lanes
+                            (ast.clone-ast-type elem-ty))
+                            [(Expr gather-state gather-val _)
+                              (Emit gather-state gather-val next-cache)])]))])])]
+          [(Scalar _ _)
+            (match (lower-emit-vector-map-value
+              map-site
+              state
+              (& (I64))
+              index-plan
+              target
+              cache)
+              [(Emit idx-state idx-val idx-cache)
+                (match (lower-emit-scalar-sequence-load
+                  ctx
+                  idx-state
+                  source-var
+                  idx-val
+                  elem-ty)
+                  [(Expr load-state load-val _)
+                    (Emit load-state load-val idx-cache)])])])]
       [(LaneArray array-var)
         (lower-vector-map-finish-leaf
           (match target
@@ -57788,12 +58733,12 @@
               (let
                 [last
                   (match emit-mode
-                    [(Full) (Expr state (I64 (- map-site.lanes 1)) (I64))]
+                    [(Full) (Expr state (I64 (- map-site.gang-lanes 1)) (I64))]
                     [(Predicated _ _)
                       (match (lower-vector-map-active-lanes
                         state
-                        map-site.index-var
-                        map-site.lanes
+                        map-site.gang-index-var
+                        map-site.gang-lanes
                         emit-mode)
                         [(Expr count-state active-lanes _)
                           (lower-emit-binop
@@ -57812,7 +58757,7 @@
                             last-lane
                             array-len)
                           array-var
-                          (I64 0)
+                          (I64 map-site.lane-offset)
                           map-site.lanes
                           elem-ty
                           emit-mode)])]))]
@@ -57821,7 +58766,7 @@
                 state
                 Sub
                 (Var cur-idx)
-                (Var map-site.index-var)
+                (Var map-site.gang-index-var)
                 (I64))
                 [(Expr lane-state lane-index _)
                   (lower-emit-scalar-sequence-load
@@ -57849,14 +58794,14 @@
             [(Vector emit-mode)
               (match (lower-vector-map-active-lanes
                 state
-                map-site.index-var
-                map-site.lanes
+                map-site.gang-index-var
+                map-site.gang-lanes
                 emit-mode)
                 [(Expr count-state active-lanes _)
                   (lower-emit-spmd-broadcast-array
                     ctx
                     count-state
-                    map-site.index-var
+                    map-site.gang-index-var
                     array-var
                     (ir.compiler-ir-clone-value lane)
                     active-lanes
@@ -57866,7 +58811,7 @@
               (match (lower-emit-binop
                 (lower-emit-spmd-broadcast-lane-check state lane active-lanes)
                 Add
-                (Var map-site.index-var)
+                (Var map-site.gang-index-var)
                 (ir.compiler-ir-clone-value lane)
                 (I64))
                 [(Expr idx-state source-idx _)
@@ -57881,13 +58826,30 @@
       [(LaneIndex)
         (lower-vector-map-finish-leaf
           (match target
-            [(Vector _) (lower-emit-lane-id state map-site.lanes elem-ty)]
+            [(Vector _)
+              (match (lower-emit-lane-id state map-site.lanes elem-ty)
+                [(Expr lane-state lane-val lane-ty)
+                  (if (= map-site.lane-offset 0)
+                    (Expr lane-state lane-val lane-ty)
+                    (match (lower-emit-splat
+                      lane-state
+                      (& (I64 map-site.lane-offset))
+                      map-site.lanes
+                      elem-ty)
+                      [(Expr offset-state offset-val _)
+                        (lower-emit-vector-binop
+                          offset-state
+                          Add
+                          lane-val
+                          offset-val
+                          map-site.lanes
+                          (ast.clone-ast-type elem-ty))]))])]
             [(Scalar cur-idx _)
               (lower-emit-binop
                 state
                 Sub
                 (Var cur-idx)
-                (Var map-site.index-var)
+                (Var map-site.gang-index-var)
                 (ast.clone-ast-type elem-ty))])
           leaf-key
           cache)]
@@ -57897,11 +58859,14 @@
             [(Vector _)
               (lower-emit-splat
                 state
-                (& (I64 map-site.lanes))
+                (& (I64 map-site.gang-lanes))
                 map-site.lanes
                 elem-ty)]
             [(Scalar _ _)
-              (Expr state (I64 map-site.lanes) (ast.clone-ast-type elem-ty))])
+              (Expr
+                state
+                (I64 map-site.gang-lanes)
+                (ast.clone-ast-type elem-ty))])
           leaf-key
           cache)]
       [(Shuffle source selector)
@@ -57961,7 +58926,7 @@
                             (BinOp
                               source-index-var
                               Add
-                              (Var map-site.index-var)
+                              (Var map-site.gang-index-var)
                               selector-value
                               (I64)))
                           elem-ty
@@ -57971,14 +58936,24 @@
                               source-index-var
                               (ir.compiler-ir-clone-value active-lanes)))
                           selector-cache)])])])])]
-      [(Stage staged value)
-        (match (lower-emit-vector-map-value
-          map-site
-          state
-          elem-ty
-          staged
-          target
-          cache)
+      [(Stage staged-ty staged value)
+        (match (match target
+          [(Vector emit-mode)
+            (lower-emit-vector-map-stage
+              map-site
+              state
+              staged-ty
+              staged
+              emit-mode
+              cache)]
+          [(Scalar _ _)
+            (lower-emit-vector-map-value
+              map-site
+              state
+              staged-ty
+              staged
+              target
+              cache)])
           [(Emit staged-state _ staged-cache)
             (lower-emit-vector-map-value
               map-site
@@ -58097,6 +59072,32 @@
                   src-value
                   (ast.clone-ast-type from-ty)
                   (ast.clone-ast-type elem-ty))
+                  [(Expr s v _) (Emit s v src-cache)])])])]
+      [(Cast from-ty src)
+        (match target
+          [(Vector emit-mode)
+            (lower-emit-vector-map-cast
+              map-site
+              state
+              from-ty
+              elem-ty
+              src
+              emit-mode
+              cache)]
+          [(Scalar _ _)
+            (match (lower-emit-vector-map-value
+              map-site
+              state
+              from-ty
+              src
+              target
+              cache)
+              [(Emit src-state src-value src-cache)
+                (match (lower-emit-cast
+                  src-state
+                  src-value
+                  from-ty
+                  (ast.clone-ast-type elem-ty))
                   [(Expr s v _) (Emit s v src-cache)])])])])))
 
 (define (lower-avx2-broadcast-tail-map-body
@@ -58145,7 +59146,7 @@
       (match (lower-vector-map-store-list-ref (& stores) store-index)
         [(LowerVectorMapStore dst-array value-plan)
           (match (lower-emit-vector-map-value
-            (& (LowerVectorMapSite ctx index-var lanes))
+            (& (lower-vector-map-site ctx index-var lanes))
             s
             (& elem-ty)
             value-plan
@@ -63043,7 +64044,7 @@
           (Ok
             (Expr
               (lower-emit-vector-map-stores
-                (LowerVectorMapSite binding.scope.ctx index-var lanes)
+                (lower-vector-map-site binding.scope.ctx index-var lanes)
                 mask-state
                 stores
                 elem-ty
@@ -63210,7 +64211,7 @@
             s
             (lower-state-emit
               (lower-emit-vector-map-stores
-                (LowerVectorMapSite binding.scope.ctx index-var lanes)
+                (lower-vector-map-site binding.scope.ctx index-var lanes)
                 s
                 stores
                 elem-ty
@@ -63373,6 +64374,11 @@
     [mode : CompilerLowerMode (lower-state-mode state)]
     [ctx : tc_core.TcContext binding.scope.ctx]
     [body : ast.AstExpr (lower-context-expr-get ctx body-id)]
+    [index-type-env : tc_core.TcTypeEnv
+      (tc_core.tc-bind-id
+        binding.scope.type-env
+        binding.index-id
+        (ast.clone-ast-type (& index-ty)))]
     (when
       (or
         (not (lower-mode-simd? mode))
@@ -63386,7 +64392,7 @@
       ctx
       mode
       binding.scope.env
-      binding.scope.type-env
+      index-type-env
       (string.copy index)
       (lower-clone-ast-expr (& body)))
       [(Some stores elem-ty lanes) (NativeMap stores elem-ty lanes)]
@@ -63409,11 +64415,6 @@
               binding.scope
               (lower-state-function-state state)
               mode)]
-          [index-type-env : tc_core.TcTypeEnv
-            (tc_core.tc-bind-id
-              binding.scope.type-env
-              binding.index-id
-              (ast.clone-ast-type (& index-ty)))]
           [facts : LowerMaskedVectorFacts
             (lower-masked-vector-facts
               (& analysis)
@@ -73880,41 +74881,6 @@
   (top-env tc_core.TcTypeEnv)
   (mode CompilerLowerMode))
 
-(define (lower-checked-named-function
-  [pass : LowerDeclPassContext]
-  [declaration-name : i64]
-  [body-id : i64]
-  [type-cache : LowerTypeCache]
-  [logical-name : i64]
-  [cold? : bool]
-  [params : ast.AstParamList]
-  [ret : (& ast.AstType)]
-  [body : ast.AstExpr]
-  [written : tc_core.TcBodyParamWriteFact]
-  [spans : ir.CompilerSourceSpans]
-  [names : LowerNameCache]) : ResultLowerFunction
-  (match (tc_core.tc-selected-certificate-lookup
-    pass.ctx
-    declaration-name
-    (& params)
-    ret
-    body-id)
-    [(tc_core.TcSelectedLookup.Err message)
-      (ResultLowerFunction.Err (lower-err message))]
-    [(tc_core.TcSelectedLookup.Legacy)
-      (lower-function-escaping-with-context
-        pass
-        type-cache
-        logical-name
-        cold?
-        params
-        ret
-        body
-        body-id
-        written
-        spans
-        names)]))
-
 (define (lower-function-escaping-with-context
   [pass : LowerDeclPassContext]
   [type-cache : LowerTypeCache]
@@ -75691,9 +76657,29 @@
       original)
     result))
 
+;; Return the lowering module view for a foreign defdispatch variant's defining
+;; module, reusing the active cached view when present or building one on top
+;; of the global top-level environment.
+(define (lower-dispatch-variant-module-view
+  [lower-state : CompilerLowerState]
+  [ctx : tc_core.TcContext]
+  [global-top-env : tc_core.TcTypeEnv]
+  [owner-module : (& owner-module str)]
+  [owner-module-id : i64]) : ResultLowerModuleLocalView
+  (match (lower-active-module-local-view-lookup lower-state owner-module-id)
+    [(Some view) (Ok view)]
+    [(No)
+      (lower-module-local-view-build
+        lower-state
+        ctx
+        global-top-env
+        owner-module
+        owner-module-id)]))
+
 (define (lower-dispatch-lower-variant
   [ctx : tc_core.TcContext]
   [top-env : tc_core.TcTypeEnv]
+  [global-top-env : tc_core.TcTypeEnv]
   [type-cache : LowerTypeCache]
   [dispatch-symbol : i64]
   [variant : ast.AstDispatchVariant]
@@ -75714,21 +76700,56 @@
         [handle : i64
           (tc_core.tc-dispatch-variant-handle ctx module-id variant-name)]
         (if (csym.compiler-symbols-handle-found? handle)
-          (match (csym.compiler-symbols-decl-at-index
-            (tc_core.tc-context-symbols ctx)
-            (csym.compiler-symbol-handle-index handle))
-            [(Ok decl)
-              (lower-dispatch-lower-variant-decl
-                ctx
-                top-env
-                type-cache
-                internal-name
-                isa
-                decl
-                spans
-                names
-                mode)]
-            [(Err message) (Err (lower-err message))])
+          (let
+            [decl-index : i64 (csym.compiler-symbol-handle-index handle)]
+            (match (csym.compiler-symbols-decl-at-index
+              (tc_core.tc-context-symbols ctx)
+              decl-index)
+              [(Ok decl)
+                (let
+                  [owner-module-id : i64
+                    (csym.compiler-symbols-owner-module-id-at-index-or
+                      (tc_core.tc-context-symbols ctx)
+                      decl-index
+                      module-id)]
+                  (if (= owner-module-id module-id)
+                    (lower-dispatch-lower-variant-decl
+                      ctx
+                      top-env
+                      type-cache
+                      internal-name
+                      isa
+                      decl
+                      spans
+                      names
+                      mode)
+                    (let
+                      [lower-state : CompilerLowerState
+                        (compiler-lower-state-from-name-cache (& names))]
+                      [owner-module : String
+                        (lower-name-id-text lower-state owner-module-id)]
+                      (match (lower-dispatch-variant-module-view
+                        lower-state
+                        ctx
+                        global-top-env
+                        (& owner-module)
+                        owner-module-id)
+                        [(Ok view)
+                          (lower-dispatch-lower-variant-decl
+                            (tc_core.tc-context-with-module-id
+                              ctx
+                              (& owner-module)
+                              owner-module-id)
+                            view.local-top-env
+                            view.type-cache
+                            internal-name
+                            isa
+                            decl
+                            spans
+                            view.name-cache
+                            mode)]
+                        [(Err message) (Err (lower-err message))]))))]
+              [(Err message) (Err (lower-err message))]))
           (Err
             (lower-err
               (str_cat.str-cat
@@ -75739,6 +76760,7 @@
 
 (define (lower-dispatch-lower-variants-from
   [pass : LowerDeclPassContext]
+  [global-top-env : tc_core.TcTypeEnv]
   [type-cache : LowerTypeCache]
   [dispatch-symbol : i64]
   [variants : (& variants ast.AstDispatchVariantList)]
@@ -75752,6 +76774,7 @@
     (match (lower-dispatch-lower-variant
       pass.ctx
       pass.top-env
+      global-top-env
       (lower-global-shared-view type-cache)
       dispatch-symbol
       (ast.ast-dispatch-variant-list-get
@@ -75770,6 +76793,7 @@
             (& lowered-functions))
           (lower-dispatch-lower-variants-from
             pass
+            global-top-env
             type-cache
             dispatch-symbol
             variants
@@ -75783,6 +76807,7 @@
 (define (lower-dispatch-lower-variants
   [ctx : tc_core.TcContext]
   [top-env : tc_core.TcTypeEnv]
+  [global-top-env : tc_core.TcTypeEnv]
   [type-cache : LowerTypeCache]
   [dispatch-symbol : i64]
   [variants : (& variants ast.AstDispatchVariantList)]
@@ -75792,6 +76817,7 @@
   [mode : CompilerLowerMode]) : ResultLowerFunction
   (lower-dispatch-lower-variants-from
     (LowerDeclPassContext ctx top-env mode)
+    global-top-env
     type-cache
     dispatch-symbol
     (& variants)
@@ -75803,6 +76829,7 @@
 
 (define (lower-dispatch-decl
   [pass : LowerDeclPassContext]
+  [global-top-env : tc_core.TcTypeEnv]
   [type-cache : LowerTypeCache]
   [name-id : i64]
   [variants : ast.AstDispatchVariantList]
@@ -75849,6 +76876,7 @@
           (match (lower-dispatch-lower-variants
             decl-ctx
             pass.top-env
+            global-top-env
             type-cache
             logical-symbol
             variants
@@ -77125,19 +78153,18 @@
                             (cfg
                               compile-profile
                               (compiler-lower-profile-detail-start lower-state))
-                            (match (lower-checked-named-function
+                            (match (lower-function-escaping-with-context
                               (LowerDeclPassContext
                                 decl-ctx
                                 cur-local-top-env
                                 pass.mode)
-                              name
-                              body-box
                               (lower-global-shared-view cur-type-cache)
                               function-symbol
                               (ast.ast-decl-meta-cold? (& decl-meta))
                               (lower-global-shared-view params)
                               (& ret)
                               (lower-global-shared-view body)
+                              body-box
                               (tc_core.tc-body-param-write-fact
                                 (tc_core.tc-context-body-state decl-ctx)
                                 body-box)
@@ -77332,6 +78359,7 @@
                             pass.ctx
                             cur-local-top-env
                             pass.mode)
+                          pass.top-env
                           (lower-global-shared-view cur-type-cache)
                           name
                           variants
@@ -79044,7 +80072,8 @@
   [paths : ast.AstDeclPathList]
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
-  [cache-scope : String]) : ResultCompilerLower
+  [cache-scope : String]
+  [post-expand : (-> tc_core.ResultMacroExpand tc_core.ResultMacroExpand)]) : ResultCompilerLower
   (let
     [intern-state : ci.InternCompatState driver.intern-state]
     (compiler-lower-state-use-intern-state-and-source-names!
@@ -79142,7 +80171,7 @@
                 embedded-stdlib-tlci
                 (embedded_tlci.compiler-embedded-stdlib-tlci-group-cache-scope-enter!))
               (let
-                [macro-result : tc_core.ResultMacroExpand
+                [expanded-result : tc_core.ResultMacroExpand
                   (tc_core.macro-expand-program-with-paths-and-pools-roots-cfg-and-source-names-and-job-state-and-intern-state
                     (lower-global-shared-view driver.load-state)
                     (lower-global-shared-view pre-macro.program)
@@ -79153,6 +80182,8 @@
                     (lower-global-shared-view stdlib-roots)
                     cfgs
                     (ci.intern-global-shared-view intern-state))]
+                [macro-result : tc_core.ResultMacroExpand
+                  (post-expand expanded-result)]
                 (ci.intern-compat-state-capture-from-globals!
                   (&mut intern-state))
                 (let
@@ -79176,6 +80207,10 @@
                             (tc_core.macro-expand-program-structurally-changed?
                               (tc_core.tc-job-state-macro-state
                                 driver.job-state))]
+                          ;; Retaining the source program also drops what
+                          ;; POST-EXPAND changed; the test harness, the one
+                          ;; caller that changes it, panics before reaching
+                          ;; here with checked pools active.
                           [retain-macro-source? : bool
                             (and detach-before-macro? (not macro-changed?))]
                           [detach-load-pools? : bool
@@ -79387,7 +80422,8 @@
   [mode : CompilerLowerMode]
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
-  [cache-scope : String]) : ResultCompilerLower
+  [cache-scope : String]
+  [post-expand : (-> tc_core.ResultMacroExpand tc_core.ResultMacroExpand)]) : ResultCompilerLower
   (lower-driver-run-program
     (lower-driver-context-serial
       lower-state
@@ -79398,7 +80434,8 @@
     paths
     stdlib-roots
     cfgs
-    cache-scope))
+    cache-scope
+    post-expand))
 
 (define (lower-compiler-program-with-decl-paths-mode-cache
   [entry-path : String]
@@ -79420,7 +80457,8 @@
         mode
         stdlib-roots
         cfgs
-        cache-scope))))
+        cache-scope
+        tc_api.typecheck-post-expand-keep))))
 
 (define (lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
   [lower-state : CompilerLowerState]
@@ -79454,7 +80492,8 @@
     paths
     stdlib-roots
     cfgs
-    cache-scope))
+    cache-scope
+    tc_api.typecheck-post-expand-keep))
 
 (define (lower-compiler-program-with-decl-paths-mode-cache-and-pools
   [entry-path : String]
@@ -79476,7 +80515,8 @@
         paths
         stdlib-roots
         cfgs
-        cache-scope))))
+        cache-scope
+        tc_api.typecheck-post-expand-keep))))
 
 (define (lower-compiler-source [src : (& str)]) : ResultCompilerLower
   (lower-compiler-source-with-path "<source>" src))
@@ -79708,7 +80748,8 @@
               (ast.ast-decl-path-list-with-modules paths (& modules))
               (svec.clone-vec (& context.stdlib-roots))
               (lower-clone-sym-i64-env (& context.cfgs))
-              (string.copy (& context.cache-scope)))]
+              (string.copy (& context.cache-scope))
+              tc_api.typecheck-post-expand-keep)]
           [(Err diagnostic) (Err diagnostic)])]
       ;; No checked context escapes this boundary: successful IR and spans own
       ;; their escaped data, and failures already live in the caller's arena.

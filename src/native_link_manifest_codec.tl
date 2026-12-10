@@ -237,7 +237,10 @@
 (defenum ProfileFrameOutput
   (:lifetimes r)
   (DiscardProfileFrame)
-  (RetainProfileFrame (&mut r byte_buf.ByteBuf)))
+  (RetainProfileFrame (&mut r byte_buf.ByteBuf))
+  ;; The caller built a reserved profile from compiled-in constants. Tests pin
+  ;; those records to their golden digests, so validation binds the digest.
+  (TrustReservedProfile))
 
 (define (profile-identity-into!
   [profile : (& p n.NativeToolchainProfile)]
@@ -251,7 +254,7 @@
         [identity (digest-frame (byte_buf.as-bytes (& frame)))]
         (match output
           [(RetainProfileFrame slot) (set! (deref slot) frame)]
-          [(DiscardProfileFrame) unit])
+          [_ unit])
         identity)]))
 
 (define (profile-identity

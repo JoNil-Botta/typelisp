@@ -381,6 +381,20 @@
         (graph.Status.Err "expected image and PDB paths"))]
     [(string.eq (io.arg 1) "--pdb") (codeview-lines true false)]
     [(string.eq (io.arg 1) "--msf-checks") (msf_checks.run)]
+    ;; A dynamic-base executable, so the Windows loader rebases its image.
+    [(string.eq (io.arg 1) "--dynamic")
+      (let
+        [exports (ex.empty)]
+        (match (linker.link-with-exports
+          (io.arg 2)
+          (& (process.args-empty))
+          0
+          false
+          (reloc.Dynamic)
+          (&mut exports)).result
+          [(Failed e) (graph.Status.Err e.message)]
+          [(NeedsHost e) (graph.Status.Err e)]
+          [(Linked image) (write-image (& image) (io.arg 3))]))]
     [else
       (let
         [libs (process.args-empty)]

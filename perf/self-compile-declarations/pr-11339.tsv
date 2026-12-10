@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	-4428.669	Loan conflict candidates are filtered by accessed local before the overlap test, so the ownership loan check skips loans of other locals; CI own cost -524,346,666 Ir (M(T) 117,873,909,108 vs M(B) 118,398,255,774 in-place fallback, run 48525480118); no work skipped

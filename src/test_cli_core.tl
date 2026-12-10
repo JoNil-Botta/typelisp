@@ -428,10 +428,6 @@
   -1)
 (define tltest-runtime-import-alias-id-cache : i64
   -1)
-(define tltest-expr-var-id-cache : i64
-  -1)
-(define tltest-expr-set-var-id-cache : i64
-  -1)
 
 (define (tltest-synthetic-ids-current?)
   (:cold) : bool
@@ -447,8 +443,6 @@
     (set!
       tltest-runtime-import-alias-id-cache
       (ci.intern-generated-name "__tl_test_runtime"))
-    (set! tltest-expr-var-id-cache (ci.intern "expr-var"))
-    (set! tltest-expr-set-var-id-cache (ci.intern "expr-set-var"))
     (set! tltest-synthetic-id-generation (ci.intern-generation))
     (set! tltest-synthetic-id-table-id (ci.intern-active-table-id))))
 
@@ -637,7 +631,7 @@
 (define (tltest-cli-options)
   (:cold) : String
   (str_cat.str-cat
-    "--stdlib-root <dir> --cfg <name> --target <target> --debug|-g|--backtrace --opt-level <0|1|2|s> -Os
+    "--stdlib-root <dir> --max-errors <n> --cfg <name> --target <target> --debug|-g|--backtrace --opt-level <0|1|2|s> -Os
      --check --list --filter <substring> --exact <name> --include-ignored
      --include-slow --shuffle --seed <u64> --backend-mode <mode>
      --manifest-path <file> --batch <file> --combined --prefix-cache-stats
@@ -783,6 +777,7 @@
           [(Some _) true]
           [(No) false]))
       (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) false))
+    (driver.compiler-driver-use-error-limit! options.paths.max-errors)
     (when
       (and
         invocation.execution.in-process
@@ -1145,11 +1140,19 @@
   [mode : lower.CompilerLowerMode]
   [roots : cli_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
-  [cache-scope : String])
+  [cache-scope : String]
+  [inline-harness? : bool])
   (:cold) : lower.ResultCompilerLower
   (tc_core.tc-job-state-set-parser-control!
     (tc_core.tc-serial-job-state)
     (parser.compiler-parse-control-from-cfg cfgs))
+  ;; Lowering retains the unexpanded source program, dropping what the prune
+  ;; changed, when checked destination pools are active and no macro changed it.
+  (when
+    (and
+      inline-harness?
+      (lower.compiler-lower-checked-dest-pools-active? lower-state))
+    (io.panic "test harness: checked lowering pools would drop the prune"))
   (lower.lower-compiler-program-with-decl-paths-mode-cache-and-state
     lower-state
     entry-path
@@ -1158,7 +1161,10 @@
     mode
     roots
     cfgs
-    cache-scope))
+    cache-scope
+    (if inline-harness?
+      tltest-prune-expanded
+      compiler_typecheck_api.typecheck-post-expand-keep)))
 
 ;; Generated runtime, main and combined harness declarations are not physically
 ;; present in any source file, so their provenance lane names the synthetic
@@ -1678,12 +1684,6 @@
           names
           (csym.compiler-symbol-name-id-key leaf-id))))))
 
-(define (tltest-generated-comptime-decl? [decl : (& ast.AstDecl)])
-  (:cold) : bool
-  (match (ast.ast-decl-generated-meta decl)
-    [(Some _ _ _ _) true]
-    [(No) false]))
-
 (define (tltest-reach-mark-string-snapshot-runtime
   [names : tltest_name_map.Map])
   (:cold) : tltest_name_map.Map
@@ -1692,25 +1692,9 @@
   ;; synthesize a String snapshot or source substring call.
   (tltest-reach-mark-name-id names cbi.compiler-builtin-id-runtime-substring))
 
-;; Generated-module imports and declaration macro calls resolve owner-written
-;; `eq-<name>`/`hash-<name>` hooks by reflection after pruning. Mark a sentinel
-;; so those hooks and their callees survive pruning.
-(define (tltest-reach-mark-owner-eq-hash-hooks [names : tltest_name_map.Map])
-  (:cold) : tltest_name_map.Map
-  (tltest-reach-mark-name-id names (ci.intern "__tl-owner-eq-hash")))
-
-;: Return whether NAME-ID spells an owner equality or hash hook.
-(define (tltest-owner-eq-hash-hook-name? [name-id : i64])
-  (:cold) : bool
-  (let
-    [name : String (ci.intern-str name-id)]
-    (or
-      (string.is-string-prefix-at (& name) "eq-" 0)
-      (string.is-string-prefix-at (& name) "hash-" 0))))
-
-;; Harness pruning runs before macro expansion expands `with-scratch`,
-;; `with-escape`, or `clone.deep` into calls to owner-written `clone-<name>`
-;; hooks. Mark a sentinel so those hooks and their callees survive pruning.
+;; Typechecking resolves the clone-out of `with-scratch`, `with-escape` and
+;; `clone.deep` to owner-written `clone-<name>` hooks after harness pruning.
+;; Mark a sentinel so those hooks and their callees survive pruning.
 (define (tltest-reach-mark-clone-out-hooks [names : tltest_name_map.Map])
   (:cold) : tltest_name_map.Map
   (tltest-reach-mark-name-id names (ci.intern "__tl-clone-out")))
@@ -1775,65 +1759,6 @@
     (ast.ast-expr-child-ids (ast.ast-node-get node-id))
     names))
 
-;; A String literal names a declaration like a source name: mark it with its
-;; first and last dot components, the possible owner and the bare leaf runtime
-;; declarations use (`"lib.helper"`, `"alias.helper"`).
-(define (tltest-reach-mark-literal-name
-  [session : cis.InternStructuralSessionHandle]
-  [names : tltest_name_map.Map]
-  [string-id : i64])
-  (:cold) : tltest_name_map.Map
-  (let
-    [text : String (ci.intern-str string-id)]
-    [dot : u8 (cast '.' : u8)]
-    [first-dot : i64 (string.index-of-byte (& text) 0 dot)]
-    [last-dot : i64 first-dot]
-    [next-dot : i64 first-dot]
-    [marked : tltest_name_map.Map
-      (tltest-reach-mark-source-name session names string-id)]
-    (if (< first-dot 0)
-      marked
-      (begin
-        (while (>= next-dot 0)
-          (set! last-dot next-dot)
-          (set! next-dot (string.index-of-byte (& text) (+ last-dot 1) dot)))
-        (tltest-reach-mark-name-id
-          (tltest-reach-mark-name-id
-            marked
-            (ci.intern (string.substring (& text) 0 first-dot)))
-          (ci.intern
-            (string.substring
-              (& text)
-              (+ last-dot 1)
-              (- (string.string-length (& text)) (+ last-dot 1)))))))))
-
-;; Macro expansion runs after harness pruning, so a declaration a macro names
-;; through `(comptime.expr-var "name")` or `expr-set-var` is marked here like a
-;; reference. A computed name is not known before expansion (#11196).
-(define (tltest-reach-mark-expr-var-literal
-  [session : cis.InternStructuralSessionHandle]
-  [func : i64]
-  [args : (& args ast.AstExprList)]
-  [names : tltest_name_map.Map])
-  (:cold) : tltest_name_map.Map
-  (if (> (ast.ast-expr-list-len args) 0)
-    (match (ast.ast-expr-unspan
-      (& (ast.ast-node-get (ast.ast-expr-list-get args 0 -1))))
-      [(Literal (String string-id))
-        (match (ast.ast-expr-unspan (& (ast.ast-node-get func)))
-          [(Var name)
-            (let
-              [leaf : i64 (tltest-reach-name-dot-leaf-id session name)]
-              (tltest-synthetic-ids-refresh!)
-              (if (or
-                (= leaf tltest-expr-var-id-cache)
-                (= leaf tltest-expr-set-var-id-cache))
-                (tltest-reach-mark-literal-name session names string-id)
-                names))]
-          [_ names])]
-      [_ names])
-    names))
-
 (define (tltest-reach-mark-expr
   [session : cis.InternStructuralSessionHandle]
   [node-id : i64]
@@ -1847,10 +1772,7 @@
     [(Call func args)
       (let
         [called-names : tltest_name_map.Map
-          (tltest-reach-mark-expr
-            session
-            func
-            (tltest-reach-mark-expr-var-literal session func (& args) names))]
+          (tltest-reach-mark-expr session func names)]
         [runtime-names : tltest_name_map.Map
           (match (ast.ast-expr-unspan (& (ast.ast-node-get func)))
             [(Var name)
@@ -1911,22 +1833,6 @@
         (tltest-reach-mark-source-name session names name))]
     [_ (tltest-reach-mark-children session node-id names)]))
 
-(define (tltest-reach-mark-tests
-  [session : cis.InternStructuralSessionHandle]
-  [tests : (& (__tl_dyn-array InlineTest))]
-  [names : tltest_name_map.Map])
-  (:cold) : tltest_name_map.Map
-  (let
-    [result : tltest_name_map.Map names]
-    [count : i64 (array-length tests)]
-    (for [i (iterator.range 0 count)]
-      (let
-        [body : i64
-          (match (& (array-ref tests i))
-            [(Case _ _ _ _ _ b _ _ _ _ _ _) b])]
-        (set! result (tltest-reach-mark-expr session body result))))
-    result))
-
 (define (tltest-runtime-string-helper-impl-name-id? [name-id : i64])
   (:cold) : bool
   (or
@@ -1939,22 +1845,34 @@
     (= name-id cbi.compiler-builtin-id-runtime-string-concat5)
     (= name-id cbi.compiler-builtin-id-eq)))
 
-(define (tltest-reach-mark-runtime-helper-root
+;; The generated harness `main`, test functions and file runners.
+(define (tltest-harness-root-name-id? [name-id : i64])
+  (:cold) : bool
+  (or
+    (= name-id (tltest-main-id))
+    (and
+      (>= name-id 0)
+      (< name-id (ci.intern-capacity))
+      (string.is-string-prefix-at (& (ci.intern-str name-id)) "__tl_inline_" 0))))
+
+(define (tltest-reach-mark-root
   [decl : ast.AstDecl]
   [names : tltest_name_map.Map])
   (:cold) : tltest_name_map.Map
   (match decl
     [(or (DefFn _ name _ _ _ _) (Extern _ name _ _ _))
-      (if (tltest-runtime-string-helper-impl-name-id? name)
+      (if (or
+        (tltest-runtime-string-helper-impl-name-id? name)
+        (tltest-harness-root-name-id? name))
         (tltest-reach-mark-name-id names name)
         names)]
     [(Unsafe inner-box)
       (let
         [inner : ast.AstDecl (deref inner-box)]
-        (tltest-reach-mark-runtime-helper-root inner names))]
+        (tltest-reach-mark-root inner names))]
     [_ names]))
 
-(define (tltest-reach-mark-runtime-helper-roots
+(define (tltest-reach-mark-roots
   [decls : (& ast.AstDeclList)]
   [names : tltest_name_map.Map])
   (:cold) : tltest_name_map.Map
@@ -1968,7 +1886,7 @@
             decls
             i
             (ast.ast-decl-module-id cbi.compiler-builtin-id-fix-empty))]
-        (set! result (tltest-reach-mark-runtime-helper-root decl result))))
+        (set! result (tltest-reach-mark-root decl result))))
     result))
 
 (define (tltest-reach-mark-test-harness-runtime [names : tltest_name_map.Map])
@@ -1992,33 +1910,46 @@
     (tltest-runtime-suite-finish-id)))
 
 (define (tltest-reach-mark-struct-cleanup
+  [session : cis.InternStructuralSessionHandle]
   [cleanup : ast.AstStructCleanup]
   [names : tltest_name_map.Map])
   (:cold) : tltest_name_map.Map
   (match cleanup
     [(Fn name)
-      (tltest-reach-mark-name-id names (ci.intern-syntax-id-value name))]
+      (tltest-reach-mark-source-name
+        session
+        names
+        (ci.intern-syntax-id-value name))]
     [(No) names]))
 
 (define (tltest-reach-mark-enum-cleanup
+  [session : cis.InternStructuralSessionHandle]
   [cleanup : ast.AstEnumCleanup]
   [names : tltest_name_map.Map])
   (:cold) : tltest_name_map.Map
   (match cleanup
     [(Fn name)
-      (tltest-reach-mark-name-id names (ci.intern-syntax-id-value name))]
+      (tltest-reach-mark-source-name
+        session
+        names
+        (ci.intern-syntax-id-value name))]
     [(No) names]))
 
 (define (tltest-reach-mark-field-cleanup
+  [session : cis.InternStructuralSessionHandle]
   [cleanup : ast.AstFieldCleanup]
   [names : tltest_name_map.Map])
   (:cold) : tltest_name_map.Map
   (match cleanup
     [(Fn name)
-      (tltest-reach-mark-name-id names (ci.intern-syntax-id-value name))]
+      (tltest-reach-mark-source-name
+        session
+        names
+        (ci.intern-syntax-id-value name))]
     [_ names]))
 
 (define (tltest-reach-mark-field-cleanups
+  [session : cis.InternStructuralSessionHandle]
   [fields : ast.AstFieldDefList]
   [names : tltest_name_map.Map])
   (:cold) : tltest_name_map.Map
@@ -2028,10 +1959,11 @@
       index
       (ast.ast-field-def-fallback))
       [(Def _ _ cleanup _)
-        (set! names (tltest-reach-mark-field-cleanup cleanup names))]))
+        (set! names (tltest-reach-mark-field-cleanup session cleanup names))]))
   names)
 
 (define (tltest-reach-mark-variant-payload-cleanups
+  [session : cis.InternStructuralSessionHandle]
   [cleanups : ast.AstVariantPayloadCleanupList]
   [names : tltest_name_map.Map])
   (:cold) : tltest_name_map.Map
@@ -2044,11 +1976,15 @@
       [(Fn name)
         (set!
           names
-          (tltest-reach-mark-name-id names (ci.intern-syntax-id-value name)))]
+          (tltest-reach-mark-source-name
+            session
+            names
+            (ci.intern-syntax-id-value name)))]
       [_ unit]))
   names)
 
 (define (tltest-reach-mark-variant-cleanups
+  [session : cis.InternStructuralSessionHandle]
   [variants : ast.AstVariantDefList]
   [names : tltest_name_map.Map])
   (:cold) : tltest_name_map.Map
@@ -2058,47 +1994,54 @@
       index
       (ast.ast-variant-def-fallback))
       [(Def _ _ cleanups)
-        (set! names (tltest-reach-mark-variant-payload-cleanups cleanups names))]))
+        (set!
+          names
+          (tltest-reach-mark-variant-payload-cleanups session cleanups names))]))
   names)
 
+;; Whether the marks so far reach DECL. Values and private functions become
+;; live once their name is marked (a `clone-` helper also once clone-out is);
+;; every other declaration is walked unconditionally.
+(define (tltest-reach-decl-live?
+  [session : cis.InternStructuralSessionHandle]
+  [decl : (& ast.AstDecl)]
+  [names : (& names tltest_name_map.Map)]
+  [clone-out-id : i64])
+  (:cold) : bool
+  (match decl
+    [(Def _ name _ _) (tltest-reachable-name-marked? session names name)]
+    [(DefFn _ name _ _ _ metadata)
+      (match (ast.ast-fn-metadata-export metadata)
+        [(Export _) true]
+        [(No)
+          (or
+            (tltest-reachable-name-marked? session names name)
+            (and
+              (tltest-reachable-name-marked? session names clone-out-id)
+              (string.is-string-prefix-at (& (ci.intern-str name)) "clone-" 0)))])]
+    [(Unsafe inner-box)
+      (tltest-reach-decl-live? session inner-box names clone-out-id)]
+    [_ true]))
+
+;; Mark what a live declaration (tltest-reach-decl-live?) references.
 (define (tltest-reach-mark-decl
   [session : cis.InternStructuralSessionHandle]
   [decl : ast.AstDecl]
   [names : tltest_name_map.Map])
   (:cold) : tltest_name_map.Map
   (match decl
-    [(Def decl-meta name _ expr)
-      (if (tltest-reachable-name-marked? session names name)
-        (tltest-reach-mark-expr session expr names)
-        names)]
-    [(DefFn decl-meta name _ _ body metadata)
-      (match (ast.ast-fn-metadata-export (& metadata))
-        [(Export _)
-          (tltest-reach-mark-expr
-            session
-            body
-            (tltest-reach-mark-name-id names name))]
-        [(No)
-          (if (tltest-reachable-name-marked? session names name)
-            (tltest-reach-mark-expr session body names)
-            (if (or
-              (and
-                (tltest-reachable-name-marked?
-                  session
-                  names
-                  (ci.intern "__tl-clone-out"))
-                (string.is-string-prefix-at (& (ci.intern-str name)) "clone-" 0))
-              (and
-                (tltest-reachable-name-marked?
-                  session
-                  names
-                  (ci.intern "__tl-owner-eq-hash"))
-                (tltest-owner-eq-hash-hook-name? name)))
-              (tltest-reach-mark-expr
-                session
-                body
-                (tltest-reach-mark-name-id names name))
-              names))])]
+    [(Def _ _ _ expr) (tltest-reach-mark-expr session expr names)]
+    [(DefFn _ name _ _ body metadata)
+      (tltest-reach-mark-expr
+        session
+        body
+        (match (ast.ast-fn-metadata-export (& metadata))
+          [(Export _) (tltest-reach-mark-name-id names name)]
+          ;; A clone helper live only through clone-out marks its own name.
+          [(No)
+            (if (tltest-reachable-name-marked? session (& names) name)
+              names
+              (tltest-reach-mark-name-id names name))]))]
     [(DefDispatch _ _ variants)
       ;; Dispatch declarations survive harness pruning even when uncalled.
       ;; Typechecking needs every variant; the fixpoint follows their bodies.
@@ -2118,21 +2061,7 @@
     ;; Keep their targets and let the fixpoint follow initializer/body deps.
     [(Import _ (Spec (ModuleItem item) _ _ _ _))
       (tltest-reach-mark-name-id names item)]
-    ;; A top-level declaration macro call stays unexpanded here and is always
-    ;; kept (tltest-reachable-runtime-decl?). Its arguments are the caller's
-    ;; references: a constant named only by `(gen-slots first ...)` must survive
-    ;; pruning, or the expansion reads an unbound name.
-    ;; A generated-module import such as `(eq.eq T)`, `(hash.hash T)` or a
-    ;; collection family, and a declaration macro call such as
-    ;; `(hash.gen T)` or `(eq.gen T)`, resolve nominal owner hooks by
-    ;; module-value reflection during expansion, after pruning.
-    [(or (Import _ (Spec (Macro body _) _ _ _ _))
-         (Import _ (Spec (MacroDecls body _) _ _ _ _)))
-      (tltest-reach-mark-expr
-        session
-        body
-        (tltest-reach-mark-clone-out-hooks
-          (tltest-reach-mark-owner-eq-hash-hooks names)))]
+    ;; Typechecking still checks macro bodies after expansion.
     [(DefMacro _ _ _ _ body) (tltest-reach-mark-expr session body names)]
     [(Unsafe inner-box)
       (let
@@ -2141,75 +2070,65 @@
     [(or (DefStruct _ _ _ cleanup fields)
          (DefStructLifetimes _ _ _ _ cleanup fields))
       (tltest-reach-mark-field-cleanups
+        session
         fields
-        (tltest-reach-mark-struct-cleanup cleanup names))]
+        (tltest-reach-mark-struct-cleanup session cleanup names))]
     [(or (DefEnum _ _ cleanup variants)
          (DefEnumLifetimes _ _ _ cleanup variants))
       (tltest-reach-mark-variant-cleanups
+        session
         variants
-        (tltest-reach-mark-enum-cleanup cleanup names))]
+        (tltest-reach-mark-enum-cleanup session cleanup names))]
     [_ names]))
 
-(define (tltest-reach-mark-decls-from
-  [session : cis.InternStructuralSessionHandle]
-  [decls : (& ast.AstDeclList)]
-  [names : tltest_name_map.Map])
-  (:cold) : tltest_name_map.Map
-  (let
-    [result : tltest_name_map.Map names]
-    [count : i64 (ast.ast-decl-list-len decls)]
-    (for [i (iterator.range 0 count)]
-      (let
-        [decl : ast.AstDecl
-          (ast.ast-decl-list-get
-            decls
-            i
-            (ast.ast-decl-module-id cbi.compiler-builtin-id-fix-empty))]
-        (set! result (tltest-reach-mark-decl session decl result))))
-    result))
-
-;; Iterate the reachability marker to a fixpoint. The reachable-name set only
-;; ever grows (marking is monotonic and dedup'd), so a pass that adds no new
-;; names means we have converged and can stop. `fuel` (the decl count) stays as
-;; a safety bound, but convergence normally takes only a handful of passes
-;; rather than `fuel` full-program walks.
 (define (tltest-reach-fixed
   [session : cis.InternStructuralSessionHandle]
   [decls : (& ast.AstDeclList)]
-  [fuel : i64]
   [names : tltest_name_map.Map])
   (:cold) : tltest_name_map.Map
+  ;; Marking only adds names and a declaration's walk reads none of them, so
+  ;; each declaration is walked once, on the first pass that finds it live. A
+  ;; pass that marks nothing new has converged.
   (let
-    [remaining : i64 fuel]
     [result : tltest_name_map.Map names]
+    [count : i64 (ast.ast-decl-list-len decls)]
+    [walked : (__tl_dyn-array bool) (__tl_make-array bool count)]
+    [clone-out-id : i64 (ci.intern "__tl-clone-out")]
     [done : bool false]
-    (while (and (not done) (> remaining 0))
+    (while (not done)
       (let
         [before : i64 (tltest_name_map.len (& result))]
-        (set! result (tltest-reach-mark-decls-from session decls result))
-        (if (= (tltest_name_map.len (& result)) before)
-          (set! done true)
-          (-= remaining 1))))
+        (for [i (iterator.range 0 count)]
+          (when
+            (not (array-ref walked i))
+            (let
+              [decl : ast.AstDecl
+                (ast.ast-decl-list-get
+                  decls
+                  i
+                  (ast.ast-decl-module-id cbi.compiler-builtin-id-fix-empty))]
+              (when
+                (tltest-reach-decl-live?
+                  session
+                  (& decl)
+                  (& result)
+                  clone-out-id)
+                (set! (array-ref walked i) true)
+                (set! result (tltest-reach-mark-decl session decl result))))))
+        (set! done (= (tltest_name_map.len (& result)) before))))
     result))
 
 (define (tltest-reachable-names
   [session : cis.InternStructuralSessionHandle]
-  [decls : (& ast.AstDeclList)]
-  [tests : (& (__tl_dyn-array InlineTest))])
+  [decls : (& ast.AstDeclList)])
   (:cold) : tltest_name_map.Map
-  (let
-    [decl-count : i64 (ast.ast-decl-list-len decls)]
-    (tltest-reach-fixed
-      session
+  (tltest-reach-fixed
+    session
+    decls
+    (tltest-reach-mark-roots
       decls
-      decl-count
-      (tltest-reach-mark-runtime-helper-roots
-        decls
-        (tltest-reach-mark-test-harness-runtime
-          (tltest-reach-mark-tests
-            session
-            tests
-            (tltest_name_map.with-capacity 64)))))))
+      (tltest-reach-mark-test-harness-runtime
+        (tltest_name_map.with-capacity 64)))))
 
 (define (tltest-reachable-runtime-decl?
   [session : cis.InternStructuralSessionHandle]
@@ -2228,10 +2147,11 @@
       (tltest-reachable-runtime-decl? session inner-box names)]
     [_ true]))
 
-;; Keep every TLI-hydrated `Extern` across harness pruning: prebuilt `.tlci`
-;; macros do not carry source AST bodies for reachability scanning, so their
-;; expansions can reference any stdlib or prebuilt-package extern. Hydrated
-;; externs carry no bodies, so keeping them adds no lowering or codegen work.
+;; Keep every TLI-hydrated `Extern` across harness pruning: prebuilt stdlib
+;; and package objects call them without a source body to walk, and the backend
+;; emits a runtime routine such as `tl_profile_alloc_total` only while its
+;; extern is declared. Hydrated externs carry no bodies, so keeping them adds no
+;; lowering or codegen work.
 (define (tltest-tli-hydrated-extern-decl?
   [decl : (& ast.AstDecl)]
   [decl-path : (& decl-path str)]
@@ -2264,21 +2184,20 @@
         decl-prov-id)]
     [_ false]))
 
-(define (tltest-prune-runtime-decls-in
+;; Keep the declarations the generated harness `main`, tests and file runners
+;; reach. Pruning runs on the expanded program (tltest-prune-expanded), so a
+;; name a macro computes and a module it imports while expanding are seen.
+(define (tltest-prune-runtime-decls
   [session : cis.InternStructuralSessionHandle]
   [decls : ast.AstDeclList]
-  [paths : ast.AstDeclPathList]
-  [target-path : (& target-path str)]
-  [keep-all-generated? : bool]
-  [names : (& tltest_name_map.Map)]
-  [out-decls : ast.AstDeclList]
-  [out-paths : ast.AstDeclPathList])
+  [paths : ast.AstDeclPathList])
   (:cold) : InlineRuntimeDecls
   (let
+    [names : tltest_name_map.Map (tltest-reachable-names session (& decls))]
     [cur-decls : ast.AstDeclList decls]
     [cur-paths : ast.AstDeclPathList paths]
-    [result-decls : ast.AstDeclList out-decls]
-    [result-paths : ast.AstDeclPathList out-paths]
+    [result-decls : ast.AstDeclList (ast.ast-decl-list-new)]
+    [result-paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
     [origins : parser.CompilerParseDeclOriginAliasVec
       (parser.compiler-parse-decl-origin-alias-vec-with-capacity
         (ast.ast-decl-list-len (& cur-decls)))]
@@ -2303,26 +2222,14 @@
                     (& cur-paths)
                     0
                     decl-owner-id)]
-                ;; Keep imported generated helpers: macro-expanded bodies can
-                ;; reference them in ways the lightweight source reachability walk
-                ;; cannot always see. Local generated helpers and ordinary imported
-                ;; functions/values still go through reachability pruning so tiny
-                ;; inline harnesses stay small. In combined mode any file in the
-                ;; chunk may also be imported by another file in the chunk.
                 (when
                   (or
-                    (tltest-reachable-runtime-decl? session (& decl) names)
+                    (tltest-reachable-runtime-decl? session (& decl) (& names))
                     (tltest-tli-hydrated-extern-decl?
                       (& decl)
                       (& decl-path)
                       decl-owner-id
-                      decl-prov-id)
-                    (and
-                      (or
-                        keep-all-generated?
-                        (not
-                          (tltest-owned-test-path? target-path (& decl-path))))
-                      (tltest-generated-comptime-decl? (& decl))))
+                      decl-prov-id))
                   (parser.compiler-parse-decl-origin-alias-vec-push-key-slot!
                     (&mut origins)
                     (ast.ast-decl-list-len (& result-decls))
@@ -2344,25 +2251,35 @@
       (& origins))
     (Decls result-decls result-paths)))
 
-(define (tltest-prune-runtime-decls
-  [session : cis.InternStructuralSessionHandle]
-  [source : (& source str)]
-  [decls : ast.AstDeclList]
+;; The post-expansion step of a harness typecheck or lowering (#11196, #11204).
+(define (tltest-prune-expanded [result : tc_core.ResultMacroExpand])
+  (:cold) : tc_core.ResultMacroExpand
+  (match result
+    [(Ok (Program decls) paths)
+      (match (tltest-prune-runtime-decls
+        (tltest-active-structural-session)
+        (deref decls)
+        paths)
+        [(Decls kept kept-paths) (Ok (ast.ast-program kept) kept-paths)])]
+    [(Err diag) (Err diag)]))
+
+;; Typecheck a harness program, pruned after macro expansion.
+(define (tltest-typecheck-harness
+  [program : ast.AstProgram]
   [paths : ast.AstDeclPathList]
-  [tests : (& (__tl_dyn-array InlineTest))])
-  (:cold) : InlineRuntimeDecls
-  (let
-    [names : tltest_name_map.Map
-      (tltest-reachable-names session (& decls) tests)]
-    (tltest-prune-runtime-decls-in
-      session
-      decls
-      paths
-      (& (compiler_load.compiler-load-normalize-path source))
-      false
-      (& names)
-      (ast.ast-decl-list-new)
-      (ast.ast-decl-path-list-new))))
+  [roots : cli_svec.Vec]
+  [cfgs : sym_i64_env.SymI64Env]
+  [cache-scope : String])
+  (:cold) : tc_core.ResultCompilerTypecheck
+  (tc_core.tc-typecheck-checked-result-summary
+    (compiler_typecheck_api.typecheck-compiler-request-checked-with-post-expand
+      (compiler_typecheck_api.typecheck-request-serial
+        program
+        paths
+        roots
+        cfgs
+        cache-scope)
+      tltest-prune-expanded)))
 
 (define (tltest-build-file-harness
   [source : (& str)]
@@ -2370,32 +2287,22 @@
   [paths : (& ast.AstDeclPathList)]
   [invocation : (& TestInvocation)])
   (:cold) : InlineHarness
-  (let
-    [session : cis.InternStructuralSessionHandle
-      (tltest-active-structural-session)]
-    (match (tltest-collect-file source decls paths invocation)
-      [(Collect runtime-decls runtime-paths tests)
-        (match (tltest-prune-runtime-decls
-          session
-          source
-          runtime-decls
-          runtime-paths
-          (& tests))
-          [(Decls pruned-decls pruned-paths)
-            (let
-              [count : i64 (array-length tests)]
-              (Harness
-                (ast.ast-program
-                  (tltest-with-test-decls
-                    (& pruned-decls)
-                    (& tests)
-                    (tltest-main-decls (& tests))))
-                (tltest-with-test-paths
-                  (& pruned-paths)
-                  (& tests)
-                  (tltest-main-paths source))
-                count
-                tests))])])))
+  (match (tltest-collect-file source decls paths invocation)
+    [(Collect runtime-decls runtime-paths tests)
+      (let
+        [count : i64 (array-length tests)]
+        (Harness
+          (ast.ast-program
+            (tltest-with-test-decls
+              (& runtime-decls)
+              (& tests)
+              (tltest-main-decls (& tests))))
+          (tltest-with-test-paths
+            (& runtime-paths)
+            (& tests)
+            (tltest-main-paths source))
+          count
+          tests))]))
 
 ;; Standalone tltest runs serially. Keep the active-session capture at this
 ;; outer adapter; every reachability predicate below it receives and validates
@@ -2468,44 +2375,37 @@
         [count : i64 (array-length tests)]
         (if (= count 0)
           (ResultTlTestInlineCheck.Ok)
-          (match (tltest-prune-runtime-decls
-            (tltest-active-structural-session)
-            source
-            runtime-decls
-            runtime-paths
-            (& tests))
-            [(Decls pruned-decls pruned-paths)
-              (let
-                [cache-scope : String
-                  (compiler_load.compiler-load-prelude-cache-key
-                    cache-scope-prefix
-                    (& roots)
-                    cfgs)]
-                (match (compiler_typecheck_api.typecheck-compiler-program-with-paths-cache
-                  (ast.ast-program
-                    (tltest-with-test-decls
-                      (& pruned-decls)
-                      (& tests)
-                      (ast.ast-decl-list-new)))
-                  (tltest-with-test-paths
-                    (& pruned-paths)
-                    (& tests)
-                    (ast.ast-decl-path-list-new))
-                  roots
-                  cfgs
-                  cache-scope)
-                  [(ResultCompilerTypecheck.Ok _) (ResultTlTestInlineCheck.Ok)]
-                  [(ResultCompilerTypecheck.Err diag)
-                    (ResultTlTestInlineCheck.Err
-                      (if (events.machine?)
-                        (begin
-                          (driver.compiler-driver-emit-diagnostics!
-                            (& (__tl-box-place diag)))
-                          "")
-                        (tltest-render-source-diagnostic
-                          source
-                          diagnostic-source
-                          (cdiag.compiler-diagnostic-list-first (deref diag)))))]))])))]))
+          (let
+            [cache-scope : String
+              (compiler_load.compiler-load-prelude-cache-key
+                cache-scope-prefix
+                (& roots)
+                cfgs)]
+            (match (tltest-typecheck-harness
+              (ast.ast-program
+                (tltest-with-test-decls
+                  (& runtime-decls)
+                  (& tests)
+                  (ast.ast-decl-list-new)))
+              (tltest-with-test-paths
+                (& runtime-paths)
+                (& tests)
+                (ast.ast-decl-path-list-new))
+              roots
+              cfgs
+              cache-scope)
+              [(ResultCompilerTypecheck.Ok _) (ResultTlTestInlineCheck.Ok)]
+              [(ResultCompilerTypecheck.Err diag)
+                (ResultTlTestInlineCheck.Err
+                  (if (events.machine?)
+                    (begin
+                      (driver.compiler-driver-emit-diagnostics!
+                        (& (__tl-box-place diag)))
+                      "")
+                    (tltest-render-source-diagnostic
+                      source
+                      diagnostic-source
+                      (cdiag.compiler-diagnostic-list-first (deref diag)))))]))))]))
 
 (define (tltest-inline-stdlib-source?
   [source : (& source str)]
@@ -2660,6 +2560,8 @@
       (+= i 1))
     found))
 
+;; Test code is loaded with `--cfg test`, so an `--extra-tli` module whose
+;; source is readable loads from that source instead of its bundle.
 (define (tltest-open-stdlib-tli-for-session!
   [entry-path : (& str)]
   [allow-prebuilt : bool]
@@ -2673,7 +2575,7 @@
     [load-state : compiler_load.CompilerLoadSessionState
       (compiler_load.compiler-load-serial-test-session-state)]
     (if (and allow-prebuilt (not (tltest-stdlib-source-path? entry-path)))
-      (driver.compiler-driver-open-tli-catalog-for-session!
+      (match (driver.compiler-driver-open-tli-catalog-for-session!
         (& load-state)
         entry-path
         target
@@ -2681,6 +2583,13 @@
         (tltest-stdlib-tli-cfgs cfgs)
         opt-level
         require-archive)
+        [(Ok)
+          (compiler_load.compiler-load-session-state-tli-prefer-readable-sources!
+            (& load-state)
+            entry-path
+            stdlib-roots)
+          tli_cli.ResultTliCatalogOpen.Ok]
+        [(Err msg) (tli_cli.ResultTliCatalogOpen.Err msg)])
       (begin
         (driver.compiler-driver-clear-last-hydrated-archive-path!)
         (compiler_load.compiler-load-session-state-tli-release! (& load-state))
@@ -2999,7 +2908,7 @@
       paths
       (tltest-cfgs target invocation))
       [(Decls decls harness-paths)
-        (compiler_typecheck_api.typecheck-compiler-program-with-paths-cache
+        (tltest-typecheck-harness
           (ast.ast-program decls)
           harness-paths
           roots
@@ -5577,7 +5486,8 @@
         (tltest-harness-lower-mode target backend-mode)
         roots
         compile-cfgs
-        scope)
+        scope
+        inline-harness)
         [(Ok ir spans lower-state)
           (let
             [hydrated-ir : ir.CompilerIrProgram
@@ -6296,6 +6206,9 @@
     (compiler_load.compiler-load-session-cache-enable!)
     (compiler_load.compiler-load-session-program-cache-disable!)
     (tc_core.tc-serial-job-state-set! (tc_core.TcJobState entry-job.address))
+    (driver.compiler-driver-inherit-error-limit!
+      (tc_core.tc-serial-job-state)
+      parent-job)
     (unsafe
       (ast.ast-node-pool-context-install! pools))
     (TlTestEntry owner parent-load parent-default parent-job)))
@@ -6525,7 +6438,8 @@
   [cli-options : cli_option.CliCompileOptions]
   [resolved : compiler_load.ResolvedCompilerConfig]
   [test-mode : TestMode]
-  [invocation : (&mut TestInvocation)]) : i64
+  [invocation : (&mut TestInvocation)])
+  (:cold) : i64
   (let
     [manifest (& source-set.manifest)]
     [manifest-dir (& source-set.manifest-dir)]
@@ -7524,181 +7438,164 @@
                 (tltest-source-has-inline-tests? (& source)))
               (return 1))))))
     (let
-      [session : cis.InternStructuralSessionHandle
-        (tltest-active-structural-session)]
-      [reachable : tltest_name_map.Map
-        (tltest-reachable-names session (& runtime-decls) (& all-tests))]
-      (match (tltest-prune-runtime-decls-in
-        session
-        runtime-decls
-        runtime-paths
-        ""
-        true
-        (& reachable)
-        (ast.ast-decl-list-new)
-        (ast.ast-decl-path-list-new))
-        [(Decls harness-decls harness-paths)
+      [harness-decls : ast.AstDeclList runtime-decls]
+      [harness-paths : ast.AstDeclPathList runtime-paths]
+      [runner-ids : (__tl_dyn-array i64) (__tl_make-array i64 file-count)]
+      [harness-path : String "<combined test harness>"]
+      [pruned-key : i64
+        (parser.compiler-parse-decl-list-storage-key (& harness-decls))]
+      [pruned-offset : i64 harness-decls.offset]
+      [pruned-count : i64 (ast.ast-decl-list-len (& harness-decls))]
+      ;; Each collected test is defined in its original module.
+      (for [index (iterator.range 0 total-tests)]
+        (match (& (array-ref all-tests index))
+          [(Case _ path module-id provenance _ body _ private-id _ _ _ _)
+            (ast.ast-decl-list-push
+              (&mut harness-decls)
+              (ast.ast-decl-module-id module-id))
+            (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+              (&mut harness-paths)
+              (string.copy path)
+              module-id
+              provenance)
+            (ast.ast-decl-list-push
+              (&mut harness-decls)
+              (ast.ast-decl-def-fn-id
+                private-id
+                (ast.ast-param-list-new)
+                (Unit)
+                body))
+            (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+              (&mut harness-paths)
+              (string.copy path)
+              module-id
+              provenance)]))
+      ;; Switch to root module and import stdlib.runtime for suite helpers.
+      (ast.ast-decl-list-push
+        (&mut harness-decls)
+        (ast.ast-decl-module-id (tltest-empty-name-id)))
+      (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+        (&mut harness-paths)
+        (string.copy (& harness-path))
+        cbi.compiler-builtin-id-fix-empty
+        (tltest-generated-harness-provenance-id))
+      (ast.ast-decl-list-push (&mut harness-decls) (tltest-runtime-import))
+      (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+        (&mut harness-paths)
+        (string.copy (& harness-path))
+        cbi.compiler-builtin-id-fix-empty
+        (tltest-generated-harness-provenance-id))
+      ;; Emit one runner function per file in the batch.
+      (for [f (iterator.range 0 file-count)]
+        (let
+          [file-tests : (__tl_dyn-array InlineTest)
+            (__tl_make-array InlineTest 0)]
+          [file-source : String (cli_svec.get paths f "")]
+          [t : i64 (array-ref file-heads f)]
+          (while (>= t 0)
+            (__tl_array-push!
+              file-tests
+              (clone-inline-test (& (array-ref all-tests t))))
+            (set! t (array-ref next-tests t)))
+          (tltest-shuffle-tests! (&mut file-tests) invocation)
           (let
-            [runner-ids : (__tl_dyn-array i64) (__tl_make-array i64 file-count)]
-            [harness-path : String "<combined test harness>"]
-            [pruned-key : i64
-              (parser.compiler-parse-decl-list-storage-key (& harness-decls))]
-            [pruned-offset : i64 harness-decls.offset]
-            [pruned-count : i64 (ast.ast-decl-list-len (& harness-decls))]
-            ;; Each collected test is defined in its original module.
-            (for [index (iterator.range 0 total-tests)]
-              (match (& (array-ref all-tests index))
-                [(Case _ path module-id provenance _ body _ private-id _ _ _ _)
-                  (ast.ast-decl-list-push
-                    (&mut harness-decls)
-                    (ast.ast-decl-module-id module-id))
-                  (ast.ast-decl-path-list-push-with-owner-and-provenance-id
-                    (&mut harness-paths)
-                    (string.copy path)
-                    module-id
-                    provenance)
-                  (ast.ast-decl-list-push
-                    (&mut harness-decls)
-                    (ast.ast-decl-def-fn-id
-                      private-id
-                      (ast.ast-param-list-new)
-                      (Unit)
-                      body))
-                  (ast.ast-decl-path-list-push-with-owner-and-provenance-id
-                    (&mut harness-paths)
-                    (string.copy path)
-                    module-id
-                    provenance)]))
-            ;; Switch to root module and import stdlib.runtime for suite helpers.
+            [runner-id : i64
+              (ci.intern-generated-name
+                (& (str_cat.str-cat "__tl_inline_file_" (string.int->string f))))]
+            (set! (array-ref runner-ids f) runner-id)
             (ast.ast-decl-list-push
               (&mut harness-decls)
-              (ast.ast-decl-module-id (tltest-empty-name-id)))
-            (ast.ast-decl-path-list-push-with-owner-and-provenance-id
-              (&mut harness-paths)
-              (string.copy (& harness-path))
-              cbi.compiler-builtin-id-fix-empty
-              (tltest-generated-harness-provenance-id))
-            (ast.ast-decl-list-push
-              (&mut harness-decls)
-              (tltest-runtime-import))
-            (ast.ast-decl-path-list-push-with-owner-and-provenance-id
-              (&mut harness-paths)
-              (string.copy (& harness-path))
-              cbi.compiler-builtin-id-fix-empty
-              (tltest-generated-harness-provenance-id))
-            ;; Emit one runner function per file in the batch.
-            (for [f (iterator.range 0 file-count)]
-              (let
-                [file-tests : (__tl_dyn-array InlineTest)
-                  (__tl_make-array InlineTest 0)]
-                [file-source : String (cli_svec.get paths f "")]
-                [t : i64 (array-ref file-heads f)]
-                (while (>= t 0)
-                  (__tl_array-push!
-                    file-tests
-                    (clone-inline-test (& (array-ref all-tests t))))
-                  (set! t (array-ref next-tests t)))
-                (tltest-shuffle-tests! (&mut file-tests) invocation)
-                (let
-                  [runner-id : i64
-                    (ci.intern-generated-name
-                      (&
-                        (str_cat.str-cat
-                          "__tl_inline_file_"
-                          (string.int->string f))))]
-                  (set! (array-ref runner-ids f) runner-id)
-                  (ast.ast-decl-list-push
-                    (&mut harness-decls)
-                    (ast.ast-decl-def-fn-id
-                      runner-id
-                      (ast.ast-param-list-new)
-                      (I64)
-                      (tltest-file-runner-expr (& file-tests)))))
-                (set! (array-ref per-file-tests f) file-tests)
-                (ast.ast-decl-path-list-push-with-owner-and-provenance-id
-                  (&mut harness-paths)
-                  file-source
-                  cbi.compiler-builtin-id-fix-empty
-                  (tltest-generated-harness-provenance-id))))
-            (ast.ast-decl-list-push
-              (&mut harness-decls)
-              (tltest-combined-main-decl (& runner-ids) file-count))
-            (ast.ast-decl-path-list-push-with-owner-and-provenance-id
-              (&mut harness-paths)
-              (string.copy (& harness-path))
-              cbi.compiler-builtin-id-fix-empty
-              (tltest-generated-harness-provenance-id))
-            (tltest-decl-list-origins-follow!
-              (& harness-decls)
-              pruned-key
-              pruned-offset
-              pruned-count)
-            (let
-              [lower-state : lower.CompilerLowerState
-                (lower.compiler-lower-state-new)]
-              [status : i64
-                (match (tltest-add-protocol
-                  (ast.ast-program harness-decls)
-                  harness-paths
+              (ast.ast-decl-def-fn-id
+                runner-id
+                (ast.ast-param-list-new)
+                (I64)
+                (tltest-file-runner-expr (& file-tests)))))
+          (set! (array-ref per-file-tests f) file-tests)
+          (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+            (&mut harness-paths)
+            file-source
+            cbi.compiler-builtin-id-fix-empty
+            (tltest-generated-harness-provenance-id))))
+      (ast.ast-decl-list-push
+        (&mut harness-decls)
+        (tltest-combined-main-decl (& runner-ids) file-count))
+      (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+        (&mut harness-paths)
+        (string.copy (& harness-path))
+        cbi.compiler-builtin-id-fix-empty
+        (tltest-generated-harness-provenance-id))
+      (tltest-decl-list-origins-follow!
+        (& harness-decls)
+        pruned-key
+        pruned-offset
+        pruned-count)
+      (let
+        [lower-state : lower.CompilerLowerState
+          (lower.compiler-lower-state-new)]
+        [status : i64
+          (match (tltest-add-protocol
+            (ast.ast-program harness-decls)
+            harness-paths
+            cfgs)
+            [(Decls compiled-decls compiled-paths)
+              (match (tltest-lower-harness
+                lower-state
+                (string.copy first-source)
+                (ast.ast-program compiled-decls)
+                compiled-paths
+                (tltest-harness-lower-mode backend-target backend-mode)
+                (cli_svec.clone-vec effective-roots)
+                cfgs
+                (compiler_load.compiler-load-prelude-cache-key
+                  "typecheck-prefix-test-cli"
+                  effective-roots
                   cfgs)
-                  [(Decls compiled-decls compiled-paths)
-                    (match (tltest-lower-harness
-                      lower-state
-                      (string.copy first-source)
-                      (ast.ast-program compiled-decls)
-                      compiled-paths
-                      (tltest-harness-lower-mode backend-target backend-mode)
-                      (cli_svec.clone-vec effective-roots)
-                      cfgs
-                      (compiler_load.compiler-load-prelude-cache-key
-                        "typecheck-prefix-test-cli"
-                        effective-roots
-                        cfgs))
-                      [(Err diag)
+                true)
+                [(Err diag)
+                  (io.print-error
+                    (str_cat.str-cat
+                      "test: --combined diagnostic: "
+                      (driver.compiler-driver-render-source-diagnostic
+                        (tltest-harness-compile-diagnostic (deref diag)))
+                      "\n"))
+                  2]
+                [(Ok ir spans lowered-state)
+                  (let
+                    [hydrated-ir : ir.CompilerIrProgram
+                      (tltest-hydrate-and-finish-tli-serial! ir opt-level)]
+                    [link-inputs : build_run_core.SourceToolLinkInputs
+                      (build_run_core.source-tool-link-inputs-with-hydrated-archives
+                        (build_run_core.clone-source-tool-link-inputs
+                          (& invocation.compiler.package-link-inputs)))]
+                    (match (build_run_core.source-tool-link-program
+                      (build_run_core.SourceToolLinkRequest
+                        (string.copy first-source)
+                        (Lowered hydrated-ir spans lowered-state true)
+                        backend-target
+                        opt-level
+                        backend-mode
+                        invocation.compiler.debug
+                        link-inputs
+                        (build_run_core.SourceToolTempFiles
+                          (string.copy (& files.dir))
+                          (string.copy (& files.asm))
+                          (string.copy (& files.obj))
+                          (string.copy (& files.bin)))
+                        "test: failed to write assembly artifact"))
+                      [(Ok) 0]
+                      [(Err msg)
                         (io.print-error
-                          (str_cat.str-cat
-                            "test: --combined diagnostic: "
-                            (driver.compiler-driver-render-source-diagnostic
-                              (tltest-harness-compile-diagnostic (deref diag)))
-                            "\n"))
-                        2]
-                      [(Ok ir spans lowered-state)
-                        (let
-                          [hydrated-ir : ir.CompilerIrProgram
-                            (tltest-hydrate-and-finish-tli-serial! ir opt-level)]
-                          [link-inputs : build_run_core.SourceToolLinkInputs
-                            (build_run_core.source-tool-link-inputs-with-hydrated-archives
-                              (build_run_core.clone-source-tool-link-inputs
-                                (& invocation.compiler.package-link-inputs)))]
-                          (match (build_run_core.source-tool-link-program
-                            (build_run_core.SourceToolLinkRequest
-                              (string.copy first-source)
-                              (Lowered hydrated-ir spans lowered-state true)
-                              backend-target
-                              opt-level
-                              backend-mode
-                              invocation.compiler.debug
-                              link-inputs
-                              (build_run_core.SourceToolTempFiles
-                                (string.copy (& files.dir))
-                                (string.copy (& files.asm))
-                                (string.copy (& files.obj))
-                                (string.copy (& files.bin)))
-                              "test: failed to write assembly artifact"))
-                            [(Ok) 0]
-                            [(Err msg)
-                              (io.print-error
-                                (cdiag.compiler-diagnostic-tool-message
-                                  (TestHarness)
-                                  (str_cat.str-cat
-                                    "test: --combined link error: "
-                                    msg
-                                    "\n")))
-                              3]))])])]
-              (lower.compiler-lower-state-reset! lower-state)
-              (lower.compiler-lower-arena-state-release!
-                (lower.compiler-lower-state-arenas lower-state))
-              status))]))))
+                          (cdiag.compiler-diagnostic-tool-message
+                            (TestHarness)
+                            (str_cat.str-cat
+                              "test: --combined link error: "
+                              msg
+                              "\n")))
+                        3]))])])]
+        (lower.compiler-lower-state-reset! lower-state)
+        (lower.compiler-lower-arena-state-release!
+          (lower.compiler-lower-state-arenas lower-state))
+        status))))
 
 (define (tltest-combined-compile-in-entry
   [paths : (& cli_svec.Vec)]

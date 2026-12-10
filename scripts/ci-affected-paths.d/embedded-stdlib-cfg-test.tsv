@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/embedded-stdlib-cfg-test.cases	stage2-embedded-stdlib-cfg-test	@corpus	Embedded stdlib cfg test cases.

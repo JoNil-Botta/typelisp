@@ -468,33 +468,22 @@
             (+= k 1))
           (not (and (> k j) (< k end) (= (__tl_string_ref src k) ':'))))))))
 
-;; What the top-level form whose `(` precedes `start` is: 1 an inline
-;; `(test ...)`, 2 a `(cfg test ...)` (blanked only with exactly one body), 0
-;; anything else.
-(define (compiler-embedded-stdlib-inline-test-head
+;; Whether the top-level form whose `(` precedes `start` is an inline
+;; `(test ...)`.
+(define (compiler-embedded-stdlib-inline-test-head?
   [src : (& src str)]
   [start : i64]
-  [n : i64]) : i64
+  [n : i64]) : bool
   (let
     [head : i64 (compiler-embedded-stdlib-skip-space src start n)]
-    [head-end : i64 (compiler-embedded-stdlib-atom-end src head n)]
-    (cond
-      [(compiler-embedded-stdlib-atom-is? src head head-end "test") 1]
-      [(compiler-embedded-stdlib-atom-is? src head head-end "cfg")
-        (let
-          [predicate : i64 (compiler-embedded-stdlib-skip-space src head-end n)]
-          (if (compiler-embedded-stdlib-atom-is?
-            src
-            predicate
-            (compiler-embedded-stdlib-atom-end src predicate n)
-            "test")
-            2
-            0))]
-      [else 0])))
+    (compiler-embedded-stdlib-atom-is?
+      src
+      head
+      (compiler-embedded-stdlib-atom-end src head n)
+      "test")))
 
 ;; What the payload drops from a source, as byte ranges whose line breaks
-;; alone are kept: each top-level inline test, every `(test ...)` form and
-;; every `(cfg test BODY)` form with exactly one body (#8713); and each
+;; alone are kept: each top-level inline `(test ...)` form (#8713); and each
 ;; non-directive comment (prose or `;:`/`;#` doc) outside those forms along
 ;; with its immediately preceding horizontal whitespace before its line break.
 (defenum CompilerEmbeddedStdlibTestRanges
@@ -538,8 +527,7 @@
     [line-has-code : bool false]
     [depth : i64 0]
     [start : i64 -1]
-    [kind : i64 0]
-    [elements : i64 0]
+    [in-test : bool false]
     [valid : bool true]
     [ranges : (__tl_dyn-array i64) (__tl_make-array i64 16)]
     [count : i64 0]
@@ -551,14 +539,10 @@
             (set! line-has-code true)
             (if (= c '\'')
               (match (lexer.apostrophe-char-literal-result src i n)
-                [(Ok _ end)
-                  (when (= depth 1) (+= elements 1))
-                  (set! i end)]
+                [(Ok _ end) (set! i end)]
                 [(No) (+= i 1)]
                 [(Err _) (set! valid false)])
-              (begin
-                (when (= depth 1) (+= elements 1))
-                (set! i (compiler-embedded-stdlib-atom-end src (+ i 1) n))))]
+              (set! i (compiler-embedded-stdlib-atom-end src (+ i 1) n)))]
           [(lexer.is-space c)
             (let
               [j : i64 i]
@@ -578,7 +562,7 @@
                   end)]
               (when
                 (and
-                  (or (= depth 0) (= kind 0))
+                  (not in-test)
                   (compiler-embedded-stdlib-prose-comment? src i cut))
                 (let
                   [drop-start : i64
@@ -606,20 +590,17 @@
               (set! i end))]
           [(= c '"')
             (set! line-has-code true)
-            (when (= depth 1) (+= elements 1))
             (match (lexer.scan-str-end-result src (+ i 1) n)
               [(Ok end) (set! i (+ end 1))]
               [(Err _) (set! valid false)])]
           [(or (= c '(') (= c '['))
             (set! line-has-code true)
-            (when (= depth 1) (+= elements 1))
             (when
               (and (= depth 0) (= c '('))
               (set! start i)
               (set!
-                kind
-                (compiler-embedded-stdlib-inline-test-head src (+ i 1) n))
-              (set! elements 0))
+                in-test
+                (compiler-embedded-stdlib-inline-test-head? src (+ i 1) n)))
             (+= depth 1)
             (+= i 1)]
           [else
@@ -629,21 +610,23 @@
               [(< depth 0) (set! valid false)]
               [(and (= depth 0) (>= start 0))
                 (when
-                  (or (= kind 1) (and (= kind 2) (= elements 3)))
+                  in-test
                   (set!
                     ranges
                     (compiler-embedded-stdlib-ranges-push ranges count start i))
                   (+= count 1))
-                (set! start -1)]
+                (set! start -1)
+                (set! in-test false)]
               [else unit])
             (+= i 1)])))
     (if (and valid (= depth 0))
       (Ranges ranges count)
       (Unscannable))))
 
-;; The source a module's payload embeds. Each top-level inline test is
-;; replaced by the line breaks it contained: every `(test ...)` form and every
-;; `(cfg test BODY)` form with exactly one body. Each non-directive comment
+;; The source a module's payload embeds. Each top-level inline `(test ...)` is
+;; replaced by the line breaks it contained. `(cfg test ...)` forms are kept,
+;; top-level and nested alike, so the consumer's cfg selects both (#11236).
+;; Each non-directive comment
 ;; (prose, `;:` or `;#` doc) outside those forms is dropped along with its
 ;; immediately preceding horizontal whitespace while keeping `\r`/`\n` line
 ;; breaks; `name:` directives (`lint-allow:`, `doctest-exit:`, etc.) are kept

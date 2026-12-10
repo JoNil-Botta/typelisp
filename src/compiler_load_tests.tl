@@ -3331,7 +3331,8 @@
     [(Err _) false]))
 
 ;; `include-str-lzss` of a `.tl` source blanks its top-level inline tests to
-;; their line breaks; any other path is compressed exactly (#8713).
+;; their line breaks and keeps `(cfg test ...)` definitions (#11236); any
+;; other path is compressed exactly (#8713).
 (define (compiler-load-include-str-lzss-source-ok?) : bool
   (compiler-load-write-file-text
     "target/cl_include_lzss_source.tl"
@@ -3355,7 +3356,7 @@
         (compiler-load-first-lzss-def?
           decls
           "source"
-          "(define a : i64 1)\n\n\n\n(define b : i64 3)\n")]
+          "(define a : i64 1)\n\n\n(cfg test (define helper : i64 2))\n(define b : i64 3)\n")]
       [(Err _) false])
     (match (compiler-load-file-with-paths
       "target/cl_include_lzss_text_entry.tl"
@@ -3367,18 +3368,19 @@
 (define (compiler-load-strip-tests-case-ok? [source : String] [want : String]) : bool
   (string.eq (ces.compiler-embedded-stdlib-payload-source source) want))
 
-;; The inline-test blanking rule: top-level `(test ...)` and one-body
-;; `(cfg test ...)` forms only, line breaks kept, lexer-exact strings,
-;; character literals and comments, and malformed input left unchanged.
+;; The inline-test blanking rule: top-level `(test ...)` forms only, line
+;; breaks kept, lexer-exact strings, character literals and comments, and
+;; malformed input left unchanged.
 (define (compiler-load-strip-inline-tests-ok?) : bool
   (and
     (compiler-load-strip-tests-case-ok?
       "(define a 1)\n(test t\n  (check a))\n(define b 2)\n"
       "(define a 1)\n\n\n(define b 2)\n")
+    ;; `(cfg test ...)` stays for the consumer's cfg to select, matching the
+    ;; expression-level `(cfg test ...)` forms that may name it (#11236).
     (compiler-load-strip-tests-case-ok?
       "(cfg\r\n  test\r\n  (define h 1))\r\n(define b 2)"
-      "\r\n\r\n\r\n(define b 2)")
-    ;; A second body is the non-test branch, so the form is kept.
+      "(cfg\r\n  test\r\n  (define h 1))\r\n(define b 2)")
     (compiler-load-strip-tests-case-ok?
       "(cfg test (define a 1) (define a 2))"
       "(cfg test (define a 1) (define a 2))")
@@ -3425,10 +3427,10 @@
     (compiler-load-strip-tests-case-ok?
       "(define a\n  ;; inside a kept form\n  1)"
       "(define a\n\n  1)")
-    ;; A kept two-body `(cfg test ...)` keeps its comments whole.
+    ;; `(cfg test ...)` is an ordinary kept form, so its prose is cut too.
     (compiler-load-strip-tests-case-ok?
       "(cfg test (define a 1) ; note\n  (define a 2))"
-      "(cfg test (define a 1) ; note\n  (define a 2))")
+      "(cfg test (define a 1)\n  (define a 2))")
     (compiler-load-strip-tests-case-ok?
       ";; before\n(test t ; inside\n  (check))\n;; after\n"
       "\n\n\n\n")

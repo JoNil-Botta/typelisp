@@ -449,6 +449,88 @@
             (return false)))
         true))))
 
+;; One expected header field: its name, file offset, width and value.
+(defstruct Field
+  (name String)
+  (at i64)
+  (width i64)
+  (value i64))
+
+(define (field [name : (& str)] [at : i64] [width : i64] [value : i64]) : Field
+  (Field (string.copy name) at width value))
+
+(define (read-field [out : (& (__tl_dyn-array u8))] [at : i64] [width : i64]) : i64
+  (cond
+    [(= width 2) (le.read-u16 out at)]
+    [(= width 4) (le.read-u32 out at)]
+    [else (le.read-u64 out at)]))
+
+;; The one header diagnostic: the field, where it is, what it holds and what
+;; the layout requires. Values are integers, so the quote is bounded.
+(define (header-failure
+  [name : (& str)]
+  [at : i64]
+  [found : i64]
+  [expected : (& str)]) : graph.Status
+  (Err
+    (format.format
+      "invalid PE header {} at +{:#x}: found {:#x}, expected {}"
+      (string.copy name)
+      at
+      found
+      (string.copy expected))))
+
+;; The first field of `fields` whose bytes differ from its value.
+(define (fields? [out : (& (__tl_dyn-array u8))] [fields : (& r (Slice Field))]) : graph.Status
+  (for [i (iterator.range 0 (array-length fields))]
+    (let
+      [f : (& r Field) (& (array-ref fields i))]
+      [found (read-field out f.at f.width)]
+      (unless
+        (= found f.value)
+        (return
+          (header-failure
+            (& f.name)
+            f.at
+            found
+            (& (format.format "{:#x}" f.value)))))))
+  (Ok))
+
+;; Reproducibility policy: no DOS stub program (the DOS header is zero apart
+;; from its magic and `e_lfanew`), a zero timestamp and checksum, no linker
+;; version, and fixed version, stack and heap fields. The rebasing profile is
+;; one of two coherent characteristics pairs.
+(define (fixed-header-fields) : (Array Field 25)
+  (let
+    [o layout.optional]
+    [pe layout.pe]
+    (array
+      (field "e_magic" 0 2 0x5a4d)
+      (field "e_lfanew" 60 4 pe)
+      (field "Signature" pe 4 0x4550)
+      (field "Machine" (+ pe 4) 2 0x8664)
+      (field "TimeDateStamp" (+ pe 8) 4 0)
+      (field "PointerToSymbolTable" (+ pe 12) 4 0)
+      (field "NumberOfSymbols" (+ pe 16) 4 0)
+      (field "SizeOfOptionalHeader" (+ pe 20) 2 240)
+      (field "Magic" o 2 0x20b)
+      (field "LinkerVersion" (+ o 2) 2 0)
+      (field "ImageBase" (+ o 24) 8 layout.base-va)
+      (field "SectionAlignment" (+ o 32) 4 4096)
+      (field "FileAlignment" (+ o 36) 4 512)
+      (field "OperatingSystemVersion" (+ o 40) 4 6)
+      (field "ImageVersion" (+ o 44) 4 0)
+      (field "SubsystemVersion" (+ o 48) 4 6)
+      (field "Win32VersionValue" (+ o 52) 4 0)
+      (field "CheckSum" (+ o 64) 4 0)
+      (field "Subsystem" (+ o 68) 2 3)
+      (field "SizeOfStackReserve" (+ o 72) 8 runtime.windows-stack-reserve)
+      (field "SizeOfStackCommit" (+ o 80) 8 4096)
+      (field "SizeOfHeapReserve" (+ o 88) 8 1048576)
+      (field "SizeOfHeapCommit" (+ o 96) 8 4096)
+      (field "LoaderFlags" (+ o 104) 4 0)
+      (field "NumberOfRvaAndSizes" (+ o 108) 4 16))))
+
 (define (read-layout!
   [out : (& out (__tl_dyn-array u8))]
   [entry : i64]
@@ -456,54 +538,52 @@
   (let
     [n (array-length out)]
     [o layout.optional]
+    [fixed (fixed-header-fields)]
     (unless
-      (and
-        (>= n layout.table)
-        (= (le.read-u16 out 0) 0x5a4d)
-        (= (le.read-u32 out 60) layout.pe)
-        (= (le.read-u32 out layout.pe) 0x4550)
-        (= (le.read-u16 out (+ layout.pe 4)) 0x8664)
-        (= (le.read-u16 out (+ layout.pe 20)) 240)
-        ;; One coherent rebasing profile: `verify` checks which one, and
-        ;; IMAGE_FILE_DLL against the export table.
-        (or
-          (and
-            (= (bit-and (le.read-u16 out (+ layout.pe 22)) 0xdfff) 0x22)
-            (= (le.read-u16 out (+ o 70)) 0x160))
-          (and
-            (= (bit-and (le.read-u16 out (+ layout.pe 22)) 0xdfff) 0x23)
-            (= (le.read-u16 out (+ o 70)) 0x100)))
-        (= (le.read-u32 out (+ layout.pe 8)) 0)
-        (= (le.read-u64 out (+ layout.pe 12)) 0)
-        (= (le.read-u16 out (+ o 2)) 0)
-        (= (le.read-u32 out (+ o 40)) 6)
-        (= (le.read-u32 out (+ o 44)) 0)
-        (= (le.read-u32 out (+ o 48)) 6)
-        (= (le.read-u32 out (+ o 52)) 0)
-        (= (le.read-u32 out (+ o 64)) 0)
-        (= (le.read-u64 out (+ o 80)) 4096)
-        (= (le.read-u64 out (+ o 88)) 1048576)
-        (= (le.read-u64 out (+ o 96)) 4096)
-        (= (le.read-u32 out (+ o 104)) 0)
-        (= (le.read-u16 out o) 0x20b)
-        (= (le.read-u64 out (+ o 24)) layout.base-va)
-        (= (le.read-u32 out (+ o 32)) 4096)
-        (= (le.read-u32 out (+ o 36)) 512)
-        (= (le.read-u16 out (+ o 68)) 3)
-        (= (le.read-u64 out (+ o 72)) runtime.windows-stack-reserve)
-        (= (le.read-u32 out (+ o 108)) 16))
-      (return (Err "invalid PE32+ console headers")))
+      (>= n layout.table)
+      (return (header-failure "length" 0 n ">= 0x148")))
+    (for [at (iterator.range 2 60)]
+      (unless
+        (= (le.byte-le-at out at) 0)
+        (return (header-failure "DOS header" at (le.byte-le-at out at) "0x0"))))
+    (try (fields? out (& fixed)))
+    ;; One coherent rebasing profile: `verify` checks which one, and
+    ;; IMAGE_FILE_DLL against the export table.
+    (unless
+      (or
+        (and
+          (= (bit-and (le.read-u16 out (+ layout.pe 22)) 0xdfff) 0x22)
+          (= (le.read-u16 out (+ o 70)) 0x160))
+        (and
+          (= (bit-and (le.read-u16 out (+ layout.pe 22)) 0xdfff) 0x23)
+          (= (le.read-u16 out (+ o 70)) 0x100)))
+      (return
+        (header-failure
+          "Characteristics"
+          (+ layout.pe 22)
+          (le.read-u16 out (+ layout.pe 22))
+          "a rebasing profile coherent with DllCharacteristics")))
     (let
       [count (le.read-u16 out (+ layout.pe 6))]
       [image : i64 4096]
       [file (imp.align (+ layout.table (* count 40)) 512)]
       [previous : i64 0]
       (unless
-        (and
-          (<= count layout.class-count)
-          (<= file n)
-          (= file (le.read-u32 out (+ o 60))))
-        (return (Err "invalid PE section table")))
+        (<= count layout.class-count)
+        (return
+          (header-failure
+            "NumberOfSections"
+            (+ layout.pe 6)
+            count
+            "one per present section class")))
+      (unless
+        (and (<= file n) (= file (le.read-u32 out (+ o 60))))
+        (return
+          (header-failure
+            "SizeOfHeaders"
+            (+ o 60)
+            (le.read-u32 out (+ o 60))
+            (& (format.format "{:#x}" file)))))
       (for [i (iterator.range 0 count)]
         (let
           [at (+ layout.table (* 40 i))]
@@ -515,7 +595,20 @@
             (+= c 1))
           (when
             (> c layout.class-count)
-            (return (Err "unknown or unordered PE section")))
+            (return
+              (header-failure
+                (& (format.format "section {} Name" i))
+                at
+                (le.read-u64 out at)
+                "a known section after the previous one")))
+          (when
+            (= size 0)
+            (return
+              (header-failure
+                (& (format.format "section {} VirtualSize" i))
+                (+ at 8)
+                size
+                "nonzero")))
           (let
             [raw
               (if (= c input.bss)
@@ -525,17 +618,48 @@
               (if (= c input.bss)
                 0
                 file)]
+            [name (string.copy (& (array-ref layout.section-names c)))]
+            [expected : (Array Field 6)
+              (array
+                (field
+                  (& (format.format "{} VirtualAddress" name))
+                  (+ at 12)
+                  4
+                  image)
+                (field
+                  (& (format.format "{} SizeOfRawData" name))
+                  (+ at 16)
+                  4
+                  raw)
+                (field
+                  (& (format.format "{} PointerToRawData" name))
+                  (+ at 20)
+                  4
+                  pos)
+                (field
+                  (& (format.format "{} PointerToRelocations" name))
+                  (+ at 24)
+                  8
+                  0)
+                (field
+                  (& (format.format "{} NumberOfRelocations" name))
+                  (+ at 32)
+                  4
+                  0)
+                (field
+                  (& (format.format "{} Characteristics" name))
+                  (+ at 36)
+                  4
+                  (array-ref layout.permissions c)))]
+            (try (fields? out (& expected)))
             (unless
-              (and
-                (> size 0)
-                (= (le.read-u32 out (+ at 12)) image)
-                (= (le.read-u32 out (+ at 16)) raw)
-                (= (le.read-u32 out (+ at 20)) pos)
-                (= (le.read-u64 out (+ at 24)) 0)
-                (= (le.read-u32 out (+ at 32)) 0)
-                (= (le.read-u32 out (+ at 36)) (array-ref layout.permissions c))
-                (reader.range-present? n pos raw))
-              (return (Err "invalid PE section extent or permissions")))
+              (reader.range-present? n pos raw)
+              (return
+                (header-failure
+                  (& (format.format "{} raw data" name))
+                  (+ at 20)
+                  pos
+                  "inside the file")))
             (set!
               (array-ref (deref sections) c)
               (layout.Span size image pos raw (+ 1 i) 0))
@@ -543,28 +667,36 @@
             (+= file raw)
             (set! previous c))))
       (unless
-        (and
-          (= file n)
-          (=
-            (le.read-u32 out (+ o 4))
-            (array-ref (deref sections) input.code).raw-size)
-          (=
-            (le.read-u32 out (+ o 8))
-            (-
-              n
-              (+
-                (le.read-u32 out (+ o 60))
-                (array-ref (deref sections) input.code).raw-size)))
-          (=
-            (le.read-u32 out (+ o 12))
-            (array-ref (deref sections) input.bss).size)
-          (=
-            (le.read-u32 out (+ o 20))
-            (array-ref (deref sections) input.code).rva)
-          (= image (le.read-u32 out (+ o 56)))
-          (= entry (le.read-u32 out (+ o 16)))
-          (contains? (& (array-ref (deref sections) input.code)) entry 1))
-        (return (Err "invalid image length or entry RVA"))))
+        (= file n)
+        (return
+          (header-failure "file length" 0 n (& (format.format "{:#x}" file)))))
+      (let
+        [code (array-ref (deref sections) input.code)]
+        [derived : (Array Field 6)
+          (array
+            (field "SizeOfCode" (+ o 4) 4 code.raw-size)
+            (field
+              "SizeOfInitializedData"
+              (+ o 8)
+              4
+              (- n (+ (le.read-u32 out (+ o 60)) code.raw-size)))
+            (field
+              "SizeOfUninitializedData"
+              (+ o 12)
+              4
+              (array-ref (deref sections) input.bss).size)
+            (field "AddressOfEntryPoint" (+ o 16) 4 entry)
+            (field "BaseOfCode" (+ o 20) 4 code.rva)
+            (field "SizeOfImage" (+ o 56) 4 image))]
+        (try (fields? out (& derived)))
+        (unless
+          (contains? code entry 1)
+          (return
+            (header-failure
+              "AddressOfEntryPoint"
+              (+ o 16)
+              entry
+              "an RVA inside .text")))))
     (Ok)))
 
 (define (verify

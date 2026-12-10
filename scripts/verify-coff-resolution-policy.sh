@@ -14,6 +14,18 @@ mkdir -p "$W"
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) windows=1;; *) windows=0;; esac
 without_reference=
 LLD=$(command -v lld-link) || { echo 'COFF resolution policy oracle requires lld-link.' >&2; exit 127; }
+# Every link and image run is bounded, so a tool that loops fails its case
+# instead of hanging the lane. GNU timeout exits 124, or 137 after the kill.
+LIMIT=120
+WATCHDOG=$(command -v timeout) && "$WATCHDOG" --version 2>/dev/null | grep -F coreutils >/dev/null ||
+    { echo 'COFF resolution policy oracle requires coreutils timeout.' >&2; exit 127; }
+
+# timed_out LABEL STATUS: fail the case if STATUS is the watchdog's.
+timed_out() {
+    case "$2" in
+        124 | 137) echo "$1 timed out after $LIMIT seconds" >&2; exit 1 ;;
+    esac
+}
 
 # asm NAME: assemble stdin into $W/NAME.obj.
 asm() {
@@ -75,7 +87,8 @@ loaded() {
 
 run_image() {
     status=0
-    "$1" || status=$?
+    "$WATCHDOG" -k 5 "$LIMIT" "$1" || status=$?
+    timed_out "$1" "$status"
     [ "$status" = "$2" ] || { echo "$1 exited $status, expected $2" >&2; exit 1; }
 }
 
@@ -91,17 +104,19 @@ check() {
         llvm-ar rcs "$lib" "$@"
     fi
     ours=fail
-    if "$ORACLE" "$W/$primary.obj" "$W/$name.exe" $lib 2>"$W/$name.log"; then
-        ours=$(loaded "$W/$name.exe")
-    fi
+    status=0
+    "$WATCHDOG" -k 5 "$LIMIT" "$ORACLE" "$W/$primary.obj" "$W/$name.exe" $lib 2>"$W/$name.log" || status=$?
+    timed_out "$name: internal PE link" "$status"
+    [ "$status" != 0 ] || ours=$(loaded "$W/$name.exe")
     if [ -z "$without_reference" ]; then
         reference=fail
         # Dash options and relative paths: MSYS rewrites `/option` and an
         # embedded POSIX path into Windows paths.
-        if (cd "$W" && "$LLD" -nologo -entry:_tl_start -subsystem:console "-out:$name.lld.exe" \
-            "$primary.obj" ${lib:+"$name.lib"}) >"$W/$name.lld.log" 2>&1; then
-            reference=$(loaded "$W/$name.lld.exe")
-        fi
+        status=0
+        (cd "$W" && exec "$WATCHDOG" -k 5 "$LIMIT" "$LLD" -nologo -entry:_tl_start -subsystem:console \
+            "-out:$name.lld.exe" "$primary.obj" ${lib:+"$name.lib"}) >"$W/$name.lld.log" 2>&1 || status=$?
+        timed_out "$name: lld-link" "$status"
+        [ "$status" != 0 ] || reference=$(loaded "$W/$name.lld.exe")
         case "$expected" in
             fail:*) [ "$reference" = fail ] ;;
             *) [ "$reference" = "$expected" ] ;;

@@ -433,7 +433,6 @@
 
 ;; Pure-string equivalent of `cygpath -m`, including MSYS2 `/tmp`, `/dev/null`,
 ;; `/<drive>/...`, and virtual root prefixes (`/usr/`, `/bin/`, `/etc/`, `/var/`).
-;; Host-independent so `--self-test` verifies every mapping on Linux as well.
 (define (msys-path-to-windows
   [path : (& path str)]
   [root : (& root str)]

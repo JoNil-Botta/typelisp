@@ -58,10 +58,10 @@
   4194304)
 
 (defmacro (coff-import-len [s : Expr]) : Expr
-  `(__tl_string_length ,s))
+  `(string.string-length ,s))
 
 (defmacro (coff-import-char [s : Expr] [i : Expr]) : Expr
-  `(__tl_string_ref ,s ,i))
+  `(string.string-ref ,s ,i))
 
 (define (coff-import-valid-name? [s : (& s str)] [allow-dot : bool]) : bool
   (let

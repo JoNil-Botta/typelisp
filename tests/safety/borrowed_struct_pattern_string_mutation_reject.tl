@@ -8,4 +8,4 @@
     (match (& items)
       [(array (Label text _) _)
         (set! (array-ref items 0) (Label "changed" 2))
-        (__tl_string_length text)])))
+        (length text)])))

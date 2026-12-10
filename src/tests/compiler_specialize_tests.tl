@@ -218,7 +218,7 @@
         "enumargs_"
         (ast.ast-nominal-name-id-display name)
         "_"
-        (spec-lifetime-list-key (deref lifetimes)))]
+        (spec-lifetime-list-key (& (ast.ty-node-lifetimes lifetimes))))]
     [(Struct name)
       (str_cat.str-cat "struct_" (ast.ast-nominal-name-id-display name))]
     [(StructArgs name lifetimes)
@@ -226,14 +226,14 @@
         "structargs_"
         (ast.ast-nominal-name-id-display name)
         "_"
-        (spec-lifetime-list-key (deref lifetimes)))]
+        (spec-lifetime-list-key (& (ast.ty-node-lifetimes lifetimes))))]
     [(Var name) (str_cat.str-cat "var_" (spec_ci.intern-str name))]
     [(VarArgs name lifetimes)
       (str_cat.str-cat
         "varargs_"
         (spec_ci.intern-str name)
         "_"
-        (spec-lifetime-list-key (deref lifetimes)))]))
+        (spec-lifetime-list-key (& (ast.ty-node-lifetimes lifetimes))))]))
 
 (define (spec-value-key [value : (& ctfe.CompilerCtfeValue)]) : String
   (match value

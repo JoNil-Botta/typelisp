@@ -1,0 +1,7 @@
+path	required	advisory	reason
+tests/integration/spmd_compact_destination_oob_trap.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/spmd_compact_overflow_trap.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/spmd_scan_negative_start_trap.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/spmd_scan_short_output_trap.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/spmd_shuffle_lane1_trap.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/spmd_shuffle_negative_trap.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Declared primary source or suite member in the reviewed fixture inventories.

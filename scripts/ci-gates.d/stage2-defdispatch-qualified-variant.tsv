@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-defdispatch-qualified-variant	1134	all	stage2 defdispatch qualified variant	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/defdispatch-qualified-variant.cases	linux-2	windows-2	compiler,stdlib,corpus	Checks that hand-written defdispatch variants resolve import-qualified and aliased names as ordinary value references.

@@ -1,0 +1,104 @@
+# A hand-written defdispatch variant resolves as an ordinary value reference
+# in the declaring module (#11263): an import-qualified, aliased, or
+# nested-module function names its declaration, and an unresolved qualified
+# variant is still a clean typecheck diagnostic.
+do none
+opt -
+target -
+
+case qualified-variant-builds-and-runs
+file mb.tl
+(define (dv [x : i64]) : i64
+  (* x 5))
+end-file
+file main.tl
+(import mb)
+
+(defdispatch dv (scalar mb.dv))
+
+(define (main) : i64
+  (dv 1))
+end-file
+run check "{{dir}}/main.tl"
+stdout contains Type checking passed!
+run run "{{dir}}/main.tl"
+exit 5
+
+case aliased-qualified-variant-builds-and-runs
+file mb.tl
+(define (dv [x : i64]) : i64
+  (* x 5))
+
+(define (dv-wide [x : i64]) : i64
+  (* x 5))
+end-file
+file main.tl
+(import mb as m)
+
+(defdispatch dv (scalar m.dv) (avx2 m.dv-wide))
+
+(define (main) : i64
+  (dv 1))
+end-file
+run check "{{dir}}/main.tl"
+stdout contains Type checking passed!
+run run "{{dir}}/main.tl"
+exit 5
+
+case nested-module-variants-build-and-run
+file lib/mb.tl
+(define (dv [x : i64]) : i64
+  (* x 5))
+end-file
+file main.tl
+(import lib.mb)
+(import lib.mb as g)
+
+(defdispatch dv (scalar lib.mb.dv))
+
+(defdispatch dw (scalar g.dv))
+
+(define (main) : i64
+  (+ (dv 1) (dw 0)))
+end-file
+run check "{{dir}}/main.tl"
+stdout contains Type checking passed!
+run run "{{dir}}/main.tl"
+exit 5
+
+case unknown-qualified-variant-is-a-diagnostic
+file mb.tl
+(define (dv [x : i64]) : i64
+  (* x 5))
+end-file
+file main.tl
+(import mb)
+
+(defdispatch dv (scalar mb.nope))
+
+(define (main) : i64
+  (dv 1))
+end-file
+run check "{{dir}}/main.tl"
+exit 1
+stderr contains error[E0200]: typecheck: unknown defdispatch variant mb.nope
+run build "{{dir}}/main.tl" -o "{{dir}}/main{{exe}}"
+exit 1
+stderr contains error[E0200]: typecheck: unknown defdispatch variant mb.nope
+
+case unknown-qualifier-variant-is-a-diagnostic
+file mb.tl
+(define (dv [x : i64]) : i64
+  (* x 5))
+end-file
+file main.tl
+(import mb)
+
+(defdispatch dv (scalar zz.dv))
+
+(define (main) : i64
+  (dv 1))
+end-file
+run check "{{dir}}/main.tl"
+exit 1
+stderr contains error[E0200]: typecheck: unknown defdispatch variant zz.dv

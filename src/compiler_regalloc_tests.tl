@@ -22781,3 +22781,370 @@
   (test.assert-true
     (compiler-reg-incr-mov-near-binop-alu-prefer-rhs-ok?)
     "Mov inserted within 3 original instrs of commutative i64 BinOp invalidates moves/alu-prefer-rhs reuse"))
+
+;; ---------------------------------------------------------------------------
+;; #10676 Part A (pressure-spill loop chain un-coalesce guard) and
+;; Part B (M-B2 same-value stack-slot sharing + loop-redef soundness).
+;; ---------------------------------------------------------------------------
+(cfg
+  test
+  (define (compiler-reg-pressure-guard-loop-func) : ir.CompilerIrFunction
+    (irt.func
+      "function @pressure_guard_loop(n=%0:i64) -> i64 vars 10 {
+       entry:
+         %1 = mov 7 : i64
+         %2 = mov 0 : i64
+         jump header
+       header:
+         %3 = phi [%1, entry], [%8, latch] : i64
+         %4 = phi [%2, entry], [%9, latch] : i64
+         jump body
+       body:
+         %5 = bit_xor %3, 1 : i64
+         %6 = add %5, 3 : i64
+         %7 = bit_xor %6, 5 : i64
+         jump latch
+       latch:
+         %8 = mov %7 : i64
+         %9 = add %4, 1 : i64
+         %1 = lt %9, %0 : i64
+         branch %1, header, exit
+       exit:
+         return %7
+       }")))
+
+(cfg
+  test
+  (define (compiler-reg-pressure-guard-splits-loop-chain-ok?) : bool
+    (let
+      [func : ir.CompilerIrFunction (compiler-reg-pressure-guard-loop-func)]
+      [types : reg.CompilerRegVarTypes
+        (compiler-reg-coalesce-test-i64-types 10)]
+      [liveness : live.CompilerFunctionLiveness
+        (live.compiler-live-analyze-function-edge-precise (& func))]
+      [sel : reg.CompilerRegIntervalSelection
+        (reg.compiler-reg-live-interval-selection (& func) (& liveness))]
+      [idx : reg.CompilerRegIntervalIndex
+        (match sel
+          [(Selection _ i) i])]
+      [raw : reg.CompilerRegSpillWeightsRaw
+        (reg.compiler-reg-function-spill-weights-raw (& func))]
+      [empty-set : live.CompilerLiveI64Set (live.compiler-live-set-empty)]
+      [moves : reg.CompilerRegMoveSeq
+        (let
+          [builder : reg.CompilerRegMoveBuilder
+            (reg.compiler-reg-move-builder-empty)]
+          ;; Coalesce chain: %3 -> %5 -> %6 -> %7 -> %8 -> %3.
+          ;; %5 and %6 are single-block non-phi loop temps in `body`;
+          ;; %3 (phi), %7 (live-out to latch/exit), %8 (phi input) are carries.
+          (reg.compiler-reg-move-list-add! (&mut builder) 3 5 false true)
+          (reg.compiler-reg-move-list-add! (&mut builder) 5 6 false true)
+          (reg.compiler-reg-move-list-add! (&mut builder) 6 7 false true)
+          (reg.compiler-reg-move-list-add! (&mut builder) 7 8 false true)
+          (reg.compiler-reg-move-list-add! (&mut builder) 8 3 false true)
+          (reg.compiler-reg-move-builder-finish builder))]
+      [pass1-parents : (__tl_dyn-array i64) (__tl_make-array i64 10)]
+      [spilled-table : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-make 10)]
+      [reg-table : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-make 10)]
+      (for [i (iterator.range 0 10)]
+        (set! (array-ref pass1-parents i) i))
+      (set! (array-ref pass1-parents 5) 3)
+      (set! (array-ref pass1-parents 6) 3)
+      (set! (array-ref pass1-parents 7) 3)
+      (set! (array-ref pass1-parents 8) 3)
+      (for [v (iterator.range 3 9)]
+        (when
+          (!= v 4)
+          (set!
+            spilled-table
+            (reg.compiler-reg-assignment-table-insert spilled-table v (Spill 0)))
+          (set!
+            reg-table
+            (reg.compiler-reg-assignment-table-insert reg-table v (Register 9)))))
+      (let
+        [spilled-guard : reg.CompilerRegCoalesceCrossingGuard
+          (reg.compiler-reg-coalesce-pressure-guard-build-from-spills
+            (& func)
+            (& idx)
+            types
+            (& empty-set)
+            (& empty-set)
+            (& empty-set)
+            (& raw.depths)
+            (& pass1-parents)
+            spilled-table
+            10)]
+        [reg-guard : reg.CompilerRegCoalesceCrossingGuard
+          (reg.compiler-reg-coalesce-pressure-guard-build-from-spills
+            (& func)
+            (& idx)
+            types
+            (& empty-set)
+            (& empty-set)
+            (& empty-set)
+            (& raw.depths)
+            (& pass1-parents)
+            reg-table
+            10)]
+        [split-map : reg.CompilerRegCoalesceMap
+          (reg.compiler-reg-coalesce-map-build
+            (& moves)
+            (& idx)
+            types
+            (& empty-set)
+            10
+            (& (__tl_make-array i64 0))
+            (&mut spilled-guard))]
+        [r3 : i64
+          (reg.compiler-reg-coalesce-map-root-from-parents
+            (& split-map.parents)
+            3)]
+        [r5 : i64
+          (reg.compiler-reg-coalesce-map-root-from-parents
+            (& split-map.parents)
+            5)]
+        [r6 : i64
+          (reg.compiler-reg-coalesce-map-root-from-parents
+            (& split-map.parents)
+            6)]
+        [r7 : i64
+          (reg.compiler-reg-coalesce-map-root-from-parents
+            (& split-map.parents)
+            7)]
+        (and
+          ;; Register-homed class produces empty guard.
+          (= (array-length reg-guard.spans-call) 0)
+          ;; Spilled class separates single-block locals (%5,%6) from carries (%3,%7)
+          ;; while keeping same-block locals (%5,%6) coalesced together.
+          (> (array-length spilled-guard.spans-call) 0)
+          (= r5 r6)
+          (!= r5 r3)
+          (!= r5 r7))))))
+
+(cfg
+  test
+  (define (compiler-reg-color-sv-rotated-exit-ok?) : bool
+    (let
+      [blocks : ir.CompilerIrBlockList
+        (irt.blocks
+          "entry:
+             %4 = mov 7 : i64
+             jump header
+           header:
+             %0 = phi [%3, latch], [%4, entry] : i64
+             jump body
+           body:
+             %1 = mul %0, 3 : i64
+             %2 = add %1, 5 : i64
+             %3 = mov %2 : i64
+             jump latch
+           latch:
+             branch %3, header, exit
+           exit:
+             return %2")]
+      [intervals : reg.CompilerRegIntervalSeq
+        (compiler-reg-color-witness-chain-intervals)]
+      [coloring : reg.CompilerRegColoring
+        (compiler-reg-color-stack-slots
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (Plan
+            (compiler-reg-color-spill-sharing-assignments 5)
+            (live.compiler-live-set-empty)
+            intervals
+            (compiler-reg-color-spill-sharing-types 5)
+            (reg.compiler-reg-call-split-empty))
+          (live.compiler-live-set-empty)
+          (ir.compiler-ir-param-seq-empty)
+          blocks
+          5
+          5
+          (live.compiler-live-set-empty))]
+      (match coloring
+        [(Remap remap slots _ _ _)
+          (and
+            (= slots 1)
+            (= (array-ref remap 0) (array-ref remap 2))
+            (= (array-ref remap 0) (array-ref remap 3))
+            (= (array-ref remap 0) (array-ref remap 4)))]
+        [(None) false]))))
+
+(cfg
+  test
+  (define (compiler-reg-color-sv-two-copies-and-redef-ok?) : bool
+    (let
+      [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+      ;; Positive: two overlapping Mov copies %1, %2 of single-def %0 where
+      ;; def-pt[%0] is strictly outside both ep-segs[%1] and ep-segs[%2].
+      [pos-blocks : ir.CompilerIrBlockList
+        (irt.blocks
+          "entry:
+             %0 = mov 11 : i64
+             %1 = mov %0 : i64
+             %2 = mov %0 : i64
+             %3 = add %1, %2 : i64
+             return %3")]
+      [pos-intervals : reg.CompilerRegIntervalSeq
+        (reg.compiler-reg-interval-seq-prepend
+          (reg.CompilerRegInterval 0 0 10)
+          (&
+            (reg.compiler-reg-interval-seq-prepend
+              (reg.CompilerRegInterval 1 2 10)
+              (&
+                (reg.compiler-reg-interval-seq-prepend
+                  (reg.CompilerRegInterval 2 4 10)
+                  (&
+                    (reg.compiler-reg-interval-seq-prepend
+                      (reg.CompilerRegInterval 3 6 10)
+                      (& (reg.compiler-reg-interval-seq-empty)))))))))]
+      [pos-coloring : reg.CompilerRegColoring
+        (compiler-reg-color-stack-slots
+          tsb
+          (Plan
+            (compiler-reg-color-spill-sharing-assignments 4)
+            (live.compiler-live-set-empty)
+            pos-intervals
+            (compiler-reg-color-spill-sharing-types 4)
+            (reg.compiler-reg-call-split-empty))
+          (live.compiler-live-set-empty)
+          (ir.compiler-ir-param-seq-empty)
+          pos-blocks
+          4
+          4
+          (live.compiler-live-set-empty))]
+      ;; Negative: single-def %2 in loop with single-def %1 = mov %2 live-in to
+      ;; header (read in header AFTER %2 is redefined on next iteration).
+      ;; def-pt[%2] falls inside ep-segs[%1], so %1 and %2 MUST keep separate slots.
+      [lr-elig : (__tl_dyn-array bool) (__tl_make-array bool 4)]
+      [lr-phi : (__tl_dyn-array bool) (__tl_make-array bool 4)]
+      [lr-tys : (__tl_dyn-array ast.AstType) (__tl_make-array ast.AstType 4)]
+      (for [i (iterator.range 0 4)]
+        (set! (array-ref lr-elig i) true)
+        (set! (array-ref lr-tys i) (I64)))
+      (let
+        [sd-redef-blocks : ir.CompilerIrBlockList
+          (irt.blocks
+            "entry:
+               %0 = mov 1 : i64
+               jump header
+             header:
+               %2 = add %0, 1 : i64
+               %3 = add %1, %2 : i64
+               %1 = mov %2 : i64
+               branch %3, header, exit
+             exit:
+               return %1")]
+        [sd-live : live.CompilerFunctionLiveness
+          (live.compiler-live-analyze-blocks-edge-precise (& sd-redef-blocks) 4)]
+        [sd-segs : (__tl_dyn-array reg.CompilerRegIntervalSeq)
+          (reg.compiler-reg-color-scalar-ep-segments
+            (& sd-redef-blocks)
+            4
+            (& sd-live)
+            (& lr-elig))]
+        [sd-sv : (__tl_dyn-array i64)
+          (reg.compiler-reg-color-scalar-sv-roots
+            tsb
+            (& sd-redef-blocks)
+            4
+            (& lr-elig)
+            (& lr-tys)
+            (& sd-segs)
+            (& lr-phi))]
+        [sd-intervals : reg.CompilerRegIntervalSeq
+          (reg.compiler-reg-interval-seq-prepend
+            (reg.CompilerRegInterval 0 0 12)
+            (&
+              (reg.compiler-reg-interval-seq-prepend
+                (reg.CompilerRegInterval 1 2 12)
+                (&
+                  (reg.compiler-reg-interval-seq-prepend
+                    (reg.CompilerRegInterval 2 4 12)
+                    (&
+                      (reg.compiler-reg-interval-seq-prepend
+                        (reg.CompilerRegInterval 3 6 12)
+                        (& (reg.compiler-reg-interval-seq-empty)))))))))]
+        [sd-coloring : reg.CompilerRegColoring
+          (compiler-reg-color-stack-slots
+            tsb
+            (Plan
+              (compiler-reg-color-spill-sharing-assignments 4)
+              (live.compiler-live-set-empty)
+              sd-intervals
+              (compiler-reg-color-spill-sharing-types 4)
+              (reg.compiler-reg-call-split-empty))
+            (live.compiler-live-set-empty)
+            (ir.compiler-ir-param-seq-empty)
+            sd-redef-blocks
+            4
+            4
+            (live.compiler-live-set-empty))]
+        ;; Negative: type mismatch (i64 vs i32) and ineligible var refused.
+        [tm-tys : (__tl_dyn-array ast.AstType) (__tl_make-array ast.AstType 4)]
+        [tm-elig : (__tl_dyn-array bool) (__tl_make-array bool 4)]
+        (for [i (iterator.range 0 4)]
+          (set! (array-ref tm-tys i) (I64))
+          (set! (array-ref tm-elig i) true))
+        (set! (array-ref tm-tys 1) (I32))
+        (set! (array-ref tm-elig 2) false)
+        (let
+          [tm-blocks : ir.CompilerIrBlockList
+            (irt.blocks
+              "entry:
+                 %0 = mov 11 : i64
+                 %1 = mov %0 : i64
+                 %2 = mov %0 : i64
+                 %3 = add %1, %2 : i64
+                 return %3")]
+          [pos-live : live.CompilerFunctionLiveness
+            (live.compiler-live-analyze-blocks-edge-precise (& tm-blocks) 4)]
+          [pos-segs : (__tl_dyn-array reg.CompilerRegIntervalSeq)
+            (reg.compiler-reg-color-scalar-ep-segments
+              (& tm-blocks)
+              4
+              (& pos-live)
+              (& lr-elig))]
+          [tm-sv : (__tl_dyn-array i64)
+            (reg.compiler-reg-color-scalar-sv-roots
+              tsb
+              (& tm-blocks)
+              4
+              (& tm-elig)
+              (& tm-tys)
+              (& pos-segs)
+              (& lr-phi))]
+          [pos-ok? : bool
+            (match pos-coloring
+              [(Remap r _ _ _ _)
+                (and
+                  (= (array-ref r 0) (array-ref r 1))
+                  (= (array-ref r 0) (array-ref r 2)))]
+              [(None) false])]
+          [sd-ok? : bool
+            (match sd-coloring
+              [(Remap r _ _ _ _)
+                (and
+                  (!= (array-ref sd-sv 1) 2)
+                  (!= (array-ref r 1) (array-ref r 2)))]
+              [(None) false])]
+          (and
+            pos-ok?
+            sd-ok?
+            ;; Type mismatch (%1 is i32, %0 is i64) and ineligible (%2) refused.
+            (= (array-ref tm-sv 1) 1)
+            (= (array-ref tm-sv 2) 2)))))))
+
+(cfg
+  test
+  (test
+    regalloc-10676-pressure-guard-and-sv-slot-sharing
+    (test.assert-true
+      (compiler-reg-pressure-guard-splits-loop-chain-ok?)
+      "pressure-spill retry guard splits single-block loop temps from phi carries")
+    (test.assert-true
+      (compiler-reg-color-sv-rotated-exit-ok?)
+      "M-B2 same-value slot sharing merges rotated-loop exit live-out and backedge Mov")
+    (test.assert-true
+      (compiler-reg-color-sv-two-copies-and-redef-ok?)
+      "M-B2 same-value shares verified multi-copies and refuses loop-redef, type mismatch, and ineligible vars")))

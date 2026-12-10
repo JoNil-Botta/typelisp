@@ -5817,7 +5817,11 @@
 
 (define (compiler-ctfe-float-mul-add-ok?) : bool
   (let
-    [env : ctfe.CtfeEnv (ctfe.ctfe-env-empty)]
+    [unadmitted : ctfe.CtfeEnv (ctfe.ctfe-env-empty)]
+    [env : ctfe.CtfeEnv
+      (ctfe.ctfe-env-with-private-intrinsic-provider
+        (ctfe.ctfe-env-empty)
+        (ctfe.ctfe-provider-admitted))]
     [fma-fn : i64 (ast.ast-node-push (Var (ci.intern "__tl_float_mul_add")))]
     [x64 : i64 (ast.ast-node-push (Literal (Float "1.0000000009313226")))]
     [neg-one : i64 (ast.ast-node-push (Literal (Float "-1.0")))]
@@ -5907,13 +5911,21 @@
         (ctfe.ctfe-fuel-limit))
         [(Err _) true]
         [(Ok _ _) false])]
+    [ok-unadmitted-reject : bool
+      (match (ctfe.compiler-ctfe-eval
+        (& (ctfe.ctfe-ast-get (& unadmitted) call64-cancel))
+        (& unadmitted)
+        (ctfe.ctfe-fuel-limit))
+        [(Err _) true]
+        [(Ok _ _) false])]
     (and
       ok-f64-cancel
       ok-f64-dec
       ok-f64-neg0
       ok-f32-cancel
       ok-overflow
-      ok-mismatch)))
+      ok-mismatch
+      ok-unadmitted-reject)))
 
 (define (compiler-ctfe-self-test) : i64
   (begin

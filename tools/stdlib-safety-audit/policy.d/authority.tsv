@@ -19,6 +19,7 @@ authority	surface:__tl_box-take	parser/dispatch,parser/expression	-	-	compiler-p
 authority	surface:__tl_bytes-mut-view	typechecker/slice-view	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	builtin	typecheck	src/compiler_typecheck_core.tl
 authority	surface:__tl_bytes-view	typechecker/slice-view	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	builtin	typecheck	src/compiler_typecheck_core.tl
 authority	surface:__tl_float_from_bits	builtin/fixed	-	private-fallback	compiler-private	unassessed	unavailable	stdlib/math.tl	E0201 (ordinary, forged, qualified, foreach); E0304 (selected import)	-	-	#11186	-	private-fallback	unshadowed-call,foreach:unavailable	src/compiler_builtin_ids.tl
+authority	surface:__tl_float_mul_add	builtin/fixed	-	private-fallback	compiler-private	safe	unavailable	stdlib/math.tl	E0201 (ordinary, forged, qualified, foreach); E0304 (selected import)	-	-	-	-	private-fallback	unshadowed-call,foreach:unavailable	src/compiler_builtin_ids.tl
 authority	surface:__tl_float_sqrt	builtin/fixed	-	private-fallback	compiler-private	unassessed	unavailable	stdlib/math.tl	E0201 (ordinary, forged, qualified, foreach); E0304 (selected import)	-	-	#11186	-	private-fallback	unshadowed-call,foreach:unavailable	src/compiler_builtin_ids.tl
 authority	surface:__tl_float_to_bits	builtin/fixed	-	private-fallback	compiler-private	unassessed	unavailable	stdlib/math.tl	E0201 (ordinary, forged, qualified, foreach); E0304 (selected import)	-	-	#11186	-	private-fallback	unshadowed-call,foreach:unavailable	src/compiler_builtin_ids.tl
 authority	surface:__tl_make-array	parser/dispatch,parser/expression	-	-	compiler-private	unassessed	unassessed	src/compiler_parse_core.tl	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
@@ -82,4 +83,3 @@ authority	surface:tuple	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expressi
 authority	surface:unsafe	builtin/ctfe,lsp/hover/lsp-builtin-hover,lsp/keyword,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 authority	surface:while	builtin/ctfe,lsp/hover/lsp-builtin-hover,lsp/keyword,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 authority-columns	id	sites	unsafe_call	private_fallback	class	safety	ordinary_source	spec	diagnostic	risk	obligation	issue	decision	category	availability	owner
-missing-id	surface:__tl_float_mul_add

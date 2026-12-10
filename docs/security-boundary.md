@@ -7,7 +7,7 @@ This report describes the obligations a conforming TypeLisp implementation owes 
 | Question | Current disposition |
 |---|---|
 | Is the report consistent with this checkout? | The `trusted-boundary-report` gate regenerates it, resolves its marked evidence references, and compares the bytes. |
-| Does every applicable operation and safe wrapper have a reviewed disposition? | **Incomplete.** 83 of 84 distinct observed operations match the surface policy. Unreviewed owners remain. Blocked proofs remain. Submitted proofs await substantive review. Other production roots remain unassessed. |
+| Does every applicable operation and safe wrapper have a reviewed disposition? | **Incomplete.** 84 of 84 distinct observed operations match the surface policy. Unreviewed owners remain. Blocked proofs remain. Submitted proofs await substantive review. Other production roots remain unassessed. |
 | Is the language ready for safety stabilization? | **Blocked.** Complete dispositions, resolved findings, substantive witnesses and passing gates for both supported hosts are required. |
 
 | Required input | Coverage in this report |
@@ -48,6 +48,7 @@ Identities in the [checked policy](../tools/public-language-surface/policy.tsv):
 | `surface:CFunc` | public | conditional | conditional | parse | foreign-call / An indirect call must obey its declared ABI, pointer mode and unsafe effect. | [builtin/ctfe,lsp/hover/lsp-builtin-hover,lsp/type,parser/dispatch,parser/type](../src/compiler_parse_core.tl) |
 | `surface:__tl_array-data` | compiler-private | unsafe | unassessed | parse | borrow-escape / Keep array backing storage live and prevent reallocation or conflicting access. | [parser/dispatch,parser/expression,typechecker/unsafe-context/tc-array-data-type](../src/compiler_parse_core.tl) |
 | `surface:__tl_float_from_bits` | compiler-private | unassessed | unavailable | unshadowed-call,foreach:unavailable | - / - | [builtin/fixed](../src/compiler_builtin_ids.tl) |
+| `surface:__tl_float_mul_add` | compiler-private | safe | unavailable | unshadowed-call,foreach:unavailable | - / - | [builtin/fixed](../src/compiler_builtin_ids.tl) |
 | `surface:__tl_float_sqrt` | compiler-private | unassessed | unavailable | unshadowed-call,foreach:unavailable | - / - | [builtin/fixed](../src/compiler_builtin_ids.tl) |
 | `surface:__tl_float_to_bits` | compiler-private | unassessed | unavailable | unshadowed-call,foreach:unavailable | - / - | [builtin/fixed](../src/compiler_builtin_ids.tl) |
 | `surface:__tl_string_eq` | compiler-private | unassessed | unavailable | unshadowed-call,foreach:unavailable | - / - | [builtin/ctfe,builtin/fixed](../src/compiler_builtin_ids.tl) |
@@ -154,7 +155,7 @@ Disposition coverage in this import closure is incomplete. Unreviewed owners rem
 
 Unresolved call sites remain. Some owners have unresolved sites. Some owners have blocked call closures. The ledger's `unresolved-call` and `blocked-call-closure` records list them. An unresolved site key is a per-owner ordinal (`unknown#N`) or names a candidate declaration.
 
-Distinct observed operations without a matching surface ID: 1. `surface:__tl_float_mul_add`
+Distinct observed operations without a matching surface ID: 0.
 
 The ledger's `proof` and `evidence` records carry the contracts, risk classes and witness selectors for each owner. A proof group covers every configuration with a listed graph profile or shared section.
 

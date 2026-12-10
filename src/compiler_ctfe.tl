@@ -10983,7 +10983,9 @@
                   (ctfe-eval-error
                     expr
                     "compile-time square root is not supported; use __tl_float_sqrt at runtime")]
-                [(cbi.compiler-builtin-typecheck-float-mul-add-id? lookup-id)
+                [(and
+                    private-admitted?
+                    (cbi.compiler-builtin-typecheck-float-mul-add-id? lookup-id))
                   (ctfe-eval-float-mul-add-call args expr env fuel)]
                 [else
                   (ctfe-unsupported-call expr raw-name raw-id call-name call-id)]))]))]

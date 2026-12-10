@@ -211,6 +211,17 @@
   (Off)
   (Forbidden))
 
+;: The contract a Linux profile names to require ELF linker hardening rows
+;: it attests: `Relro` (`-z relro`) and `NonExecutableStack`
+;: (`-z noexecstack`).
+(define elf-hardening-contract : String
+  "typelisp.elf-linker-hardening.v1")
+
+;: The contract a Linux profile names to require full RELRO: a `Relro` row
+;: with immediate binding (`-z relro -z now`).
+(define elf-full-relro-contract : String
+  "typelisp.elf-linker-full-relro.v1")
+
 (defstruct HardeningRow
   (feature HardeningFeature)
   (requirement HardeningRequirement)
@@ -244,7 +255,8 @@
   (ForcedUndefined String)
   (RetainedRoot RetentionKind String)
   (DefaultLibrary DefaultLibraryAction String)
-  (ProfileFileInput InputPosition NativePathRef)
+  ;; The bool is the input's as-needed state (`ProfileInput.as-needed`).
+  (ProfileFileInput InputPosition NativePathRef bool)
   (RuntimeRoot String)
   (Directive NativeDirective)
   (Export NativeExport)
@@ -351,9 +363,12 @@
   (id String)
   (path NativePathRef))
 
+;: `as-needed` marks a shared object that records DT_NEEDED only when it
+;: resolves a reference (GNU ld/lld `--as-needed`); never set on another kind.
 (defstruct ProfileInput
   (position InputPosition)
   (file-id String)
+  (as-needed bool)
   (provenance NativeLinkProvenance))
 
 (defstruct SystemImport

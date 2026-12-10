@@ -104,14 +104,19 @@
     "default library name")
   (test.assert-true
     (payload?
-      (n.ProfileFileInput (n.StartupInput) (path "a"))
-      (n.ProfileFileInput (n.EndInput) (path "a")))
+      (n.ProfileFileInput (n.StartupInput) (path "a") false)
+      (n.ProfileFileInput (n.EndInput) (path "a") false))
     "profile input position")
   (test.assert-true
     (payload?
-      (n.ProfileFileInput (n.StartupInput) (path "a"))
-      (n.ProfileFileInput (n.StartupInput) (path "b")))
+      (n.ProfileFileInput (n.StartupInput) (path "a") false)
+      (n.ProfileFileInput (n.StartupInput) (path "b") false))
     "profile file")
+  (test.assert-true
+    (payload?
+      (n.ProfileFileInput (n.DefaultInput) (path "a") false)
+      (n.ProfileFileInput (n.DefaultInput) (path "a") true))
+    "profile input as-needed state")
   (test.assert-true
     (payload? (n.RuntimeRoot "a") (n.RuntimeRoot "b"))
     "runtime root")

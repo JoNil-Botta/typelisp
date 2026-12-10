@@ -6,7 +6,6 @@
 (import lint_config_schema as lint_schema)
 (import lint_baseline_cli as baseline)
 (import lint_policy_core as lint_policy)
-(import build_cli_core as build)
 (import build_run_core as build_run)
 (import cli_option_core as cli)
 (import compiler_load as load)
@@ -1164,9 +1163,9 @@
       (cli.cli-args
         "config show"
         (str_cat.str-cat
-          (build.build-package-cli-options)
+          (build_run.build-package-cli-options)
           " "
-          (build.build-link-cli-options)
+          (build_run.build-link-cli-options)
           " --format <human|json> --verbose --deps-only --lint --deprecated-string-concat --redundant-function-name --redundant-begin --manual-result-propagation --name-case --check --baseline <file> --generate-baseline <file> --baseline-ratchet <report|stale>")
         (+ start 1)
         count)]
@@ -1204,7 +1203,7 @@
             (config-set-once manifest-path (&mut args) "--manifest-path"))]
         [(string.eq (& args.name) "-o")
           (set! out-path (config-set-once out-path (&mut args) "-o"))]
-        [(build.build-link-option! (&mut link) (& args)) unit]
+        [(build_run.build-link-option! (&mut link) (& args)) unit]
         [(cli.cli-flag? (& args.arg))
           (config-show-fail! (&mut args) "unknown option")]
         [(string.eq (& source) "") (set! source (string.copy (& args.arg)))]
@@ -1326,11 +1325,11 @@
                         (& directory)
                         (& options))]
                     [link-inputs : build_run.SourceToolLinkInputs
-                      (build.build-package-manifest-link-inputs
+                      (build_run.build-package-manifest-link-inputs
                         (& manifest.link)
                         (& directory)
                         (&
-                          (build.build-package-link-owner
+                          (build_run.build-package-link-owner
                             (& (config-redact (& manifest.name) false))
                             (& (config-redact (& path) false))))
                         (build_run.source-tool-backend-target

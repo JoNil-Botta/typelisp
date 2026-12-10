@@ -542,7 +542,8 @@
           (& nodes)
           (build_string_i64_map.with-capacity 4)
           (& (build_string_i64_map.with-capacity 4))
-          (& options))
+          (& options)
+          false)
           [(Err _) false]
           [(Ok pass)
             (let
@@ -898,7 +899,8 @@
         (build-package-rollback-test-path dir "r")
         (build-package-rollback-test-path dir "f")
         (build-package-rollback-test-path dir "i")
-        (build-package-rollback-test-path dir "t")))))
+        (build-package-rollback-test-path dir "t")
+        (build-package-rollback-test-path dir "l")))))
 
 (cfg
   test
@@ -1509,7 +1511,8 @@
               (More worker (box (Empty)))
               0
               1
-              1)
+              1
+              false)
               [(Ok _)
                 (io.panic "package scheduler accepted the invalid worker")]
               [(Err failure)

@@ -200,6 +200,13 @@
         (when
           (graph.section-live? g s)
           (when
+            (= s.class input.tdata)
+            (return
+              (Err
+                (cat.str-cat
+                  "initialized TLS is not written into a static image: "
+                  (string.copy (& s.name))))))
+          (when
             (or (<= s.class 0) (>= s.class (array-length p.ranges)))
             (return
               (Err

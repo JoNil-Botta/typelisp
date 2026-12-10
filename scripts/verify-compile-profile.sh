@@ -308,9 +308,35 @@ assert_intern_storage_schema_in() {
             source_map_live = value["intern.source_map.live"]
             canonical_map_live = value["intern.canonical_map.live"]
             if (source_live <= 0 || generated_live < canonical_map_live || source_live != source_map_live) exit 1
-            if (value["intern.records.source_capacity"] != 262144 || value["intern.records.generated_capacity"] != 262144 || value["intern.source_map.capacity"] != 262144 || value["intern.canonical_map.capacity"] != 262144) exit 1
-            if (value["intern.records.source_resizes"] != 0 || value["intern.records.generated_resizes"] != 0 || value["intern.source_map.resizes"] != 0 || value["intern.canonical_map.resizes"] != 0) exit 1
-            if (value["intern.records.reserved_bytes"] <= 0 || value["intern.source_map.reserved_bytes"] <= 0 || value["intern.canonical_map.reserved_bytes"] <= 0) exit 1
+            source_cap = value["intern.records.source_capacity"]
+            gen_cap = value["intern.records.generated_capacity"]
+            source_resizes = value["intern.records.source_resizes"]
+            gen_resizes = value["intern.records.generated_resizes"]
+            source_map_cap = value["intern.source_map.capacity"]
+            canonical_map_cap = value["intern.canonical_map.capacity"]
+            source_map_resizes = value["intern.source_map.resizes"]
+            canonical_map_resizes = value["intern.canonical_map.resizes"]
+            if (source_cap < source_live || source_cap < 4096 || source_cap > 262144) exit 1
+            p = 4096; while (p < source_cap) p *= 2; if (p != source_cap) exit 1
+            if (source_cap > 4096 ? source_resizes <= 0 : source_resizes != 0) exit 1
+            if (generated_live == 0) {
+                if (gen_cap != 0 && (gen_cap < 1024 || gen_cap > 262144 || (gen_cap % 1024) != 0)) exit 1
+            } else {
+                if (gen_cap < generated_live || gen_cap <= 0 || gen_cap > 262144 || (gen_cap % 1024) != 0) exit 1
+            }
+            if (gen_cap > 1024 ? gen_resizes <= 0 : gen_resizes != 0) exit 1
+            if (source_map_cap < source_map_live || source_map_cap < 8192 || source_map_cap > 262144) exit 1
+            p = 8192; while (p < source_map_cap) p *= 2; if (p != source_map_cap) exit 1
+            if (source_map_cap > 8192 ? source_map_resizes <= 0 : source_map_resizes != 0) exit 1
+            if (canonical_map_live == 0 && canonical_map_cap == 0) {
+                if (canonical_map_resizes != 0 || value["intern.canonical_map.reserved_bytes"] != 0) exit 1
+            } else {
+                if (canonical_map_cap < canonical_map_live || canonical_map_cap < 512 || canonical_map_cap > 262144) exit 1
+                p = 512; while (p < canonical_map_cap) p *= 2; if (p != canonical_map_cap) exit 1
+                if (canonical_map_cap > 512 ? canonical_map_resizes <= 0 : canonical_map_resizes != 0) exit 1
+                if (value["intern.canonical_map.reserved_bytes"] <= 0) exit 1
+            }
+            if (value["intern.records.reserved_bytes"] <= 0 || value["intern.source_map.reserved_bytes"] <= 0) exit 1
             if (value["intern.source_map.probes_total"] < value["intern.source_map.probe_max"] || value["intern.canonical_map.probes_total"] < value["intern.canonical_map.probe_max"]) exit 1
         }
     ' "$_iss_file"; then

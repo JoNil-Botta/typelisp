@@ -1,0 +1,4 @@
+path	required	advisory	reason
+src/linker_elf_static_unwind.tl	stage2-elf-dynamic-image-oracle	-	The merged .eh_frame and .eh_frame_hdr search table the dynamic image writes (#11280).
+src/linker_elf_static_input.tl	stage2-elf-dynamic-image-oracle	-	Input classes of the dynamic image TLS template and unwind tables (#11280).
+src/linker_elf_image_validate.tl	stage2-elf-dynamic-image-oracle	-	The validator every dynamic image passes before the writer returns it (#11280).

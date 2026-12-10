@@ -3751,7 +3751,11 @@
   (callback (-> i64 TcContext TcTypeEnv TcSemanticEvent unit))
   (active-context TcContext)
   (source-path String)
-  (discard-only bool))
+  (discard-only bool)
+  ;; The last provenance a source-limited observer compared against its
+  ;; source, and whether it was a different file.
+  (provenance i64)
+  (provenance-skips bool))
 
 (define (tc-semantic-observer-new
   [context : i64]
@@ -3769,7 +3773,9 @@
           callback
           (TcContext 0 (TcJobState 0) 0 0 0 0 0)
           ""
-          false)))
+          false
+          -1
+          true)))
     (TcSemanticObserver
       (cast
         (unsafe
@@ -3831,8 +3837,13 @@
       [data (tc-state-cell-read observer.address TcSemanticObserverData)]
       (string.eq (& data.source-path) ""))))
 
+;; Whether a source-limited observer skips the declaration checked at `path`
+;; in `ctx`. A package build checks package-owned paths; the declaration's
+;; provenance still names its source file. It is compared only when the paths
+;; differ, once per run of declarations from the same provenance.
 (define (tc-semantic-observer-skips-source?
   [observer : TcSemanticObserver]
+  [ctx : TcContext]
   [path : (& path str)]) : bool
   (and
     (!= observer.address 0)
@@ -3840,7 +3851,28 @@
       [data (tc-state-cell-read observer.address TcSemanticObserverData)]
       (and
         (not (string.eq (& data.source-path) ""))
-        (not (string.eq (& data.source-path) path))))))
+        (not (string.eq (& data.source-path) path))
+        (let
+          [provenance : i64 (tc-context-provider-provenance-id ctx)]
+          (cond
+            [(< provenance 0) true]
+            [(= provenance data.provenance) data.provenance-skips]
+            [else
+              (let
+                [skips : bool
+                  (not
+                    (string.eq
+                      (& data.source-path)
+                      (& (ci.intern-str provenance))))]
+                (unsafe
+                  (let
+                    [cell
+                      (int->ptr
+                        (cast observer.address : u64)
+                        : (MutPtr TcSemanticObserverData))]
+                    (set! (deref cell).provenance provenance)
+                    (set! (deref cell).provenance-skips skips)))
+                skips)]))))))
 
 (define (tc-semantic-observer-send!
   [observer : TcSemanticObserver]
@@ -127094,9 +127126,7 @@
       ;; A provenance path may sit in either lane of the session's table: a
       ;; hydrated dependency's physical path is interned as a generated name
       ;; when its `.tli` is opened after parsing (the inline-test preflight).
-      (if (or
-        (< provenance-id 0)
-        (>= provenance-id (array-length source-names.pool-slots)))
+      (if (not (ci.intern-renderable-id? provenance-id))
         -1
         (let
           [missing : i64 -2]
@@ -127107,12 +127137,17 @@
               missing)]
           (if (not (= cached missing))
             cached
-            (macro-dependency-catalog-slot-cache-store!
-              state
-              provenance-id
-              (cload.compiler-load-dependency-catalog-handle-slot-for-provenance-path
-                (tc-macro-walk-field state macro-dependency-catalog-handle)
-                (& (array-ref source-names.pool-slots provenance-id))))))))))
+            (let
+              [provenance-path : String
+                (ci.intern-source-name-session-str
+                  (& source-names)
+                  provenance-id)]
+              (macro-dependency-catalog-slot-cache-store!
+                state
+                provenance-id
+                (cload.compiler-load-dependency-catalog-handle-slot-for-provenance-path
+                  (tc-macro-walk-field state macro-dependency-catalog-handle)
+                  (& provenance-path))))))))))
 
 (define (macro-provider-caches-reset! [state : TcMacroState]) : unit
   (let
@@ -127141,9 +127176,7 @@
     [source-names : ci.InternSourceNameSession
       (ci.intern-source-name-session-handle-session
         (tc-context-source-names ctx))]
-    (if (or
-      (< provenance-id 0)
-      (>= provenance-id (array-length source-names.pool-slots)))
+    (if (not (ci.intern-renderable-id? provenance-id))
       (cload.compiler-load-provider-unknown)
       (let
         [state : TcMacroState (tc-context-macro-state ctx)]
@@ -127155,9 +127188,10 @@
         (if (not (= cached missing))
           cached
           (let
+            [provenance-path : String
+              (ci.intern-source-name-session-str (& source-names) provenance-id)]
             [provider : i64
-              (cload.compiler-load-provider-id-for-path
-                (& (array-ref source-names.pool-slots provenance-id)))]
+              (cload.compiler-load-provider-id-for-path (& provenance-path))]
             (if (tc_i64_i64_map.needs-grow? (&mut providers))
               (in-arena
                 (unsafe
@@ -129177,17 +129211,17 @@
       ;; Either lane of the session's table names a path (see
       ;; `macro-dependency-tlci-catalog-slot-for-declaration`).
       (when
-        (or
-          (< provenance-id 0)
-          (>= provenance-id (array-length source-names.pool-slots)))
+        (not (ci.intern-renderable-id? provenance-id))
         (return (Unavailable unavailable)))
       (let
+        [provenance-path : String
+          (ci.intern-source-name-session-str (& source-names) provenance-id)]
         [path : String
           (tli_hydrate.tli-hydrate-strip-stdlib-provenance-prefix
-            (& (array-ref source-names.pool-slots provenance-id)))]
+            (& provenance-path))]
         (match (tli_hydrate.tli-hydrated-macro-source-text
           (& entry)
-          (& (array-ref source-names.pool-slots provenance-id))
+          (& provenance-path)
           (cload.compiler-load-session-try-read-input-text (& path) true))
           [(ErrIoString _) (Unavailable unavailable)]
           [(OkIoString text)
@@ -149007,7 +149041,10 @@
                   [observer : TcSemanticObserver
                     (tc-context-semantic-observer decl-ctx)]
                   [skip-observation? : bool
-                    (tc-semantic-observer-skips-source? observer (& decl-path))]
+                    (tc-semantic-observer-skips-source?
+                      observer
+                      decl-ctx
+                      (& decl-path))]
                   (when
                     skip-observation?
                     (tc-context-set-semantic-observer!

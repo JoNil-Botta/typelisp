@@ -1,0 +1,8 @@
+path	required	advisory	reason
+src/compiler_tli_codec.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by the compile manifest.
+src/compiler_tli_extract.tl	stage2-selfhost-compile-manifest,stage2-codegen-target-parity	@compiler	Checked interface extraction.
+src/compiler_tli_extract_tests.tl	stage2-inline-typelisp-tests	@compiler	Checked interface extraction and wire round trip.
+src/compiler_tli_hydrate_tests.tl	stage2-inline-typelisp-tests,package-native-tlci-dependency-macros	@compiler	Checked interface hydration and multi-bundle package tests; direct input in verify-package-native-tlci.sh.
+src/compiler_tli_types.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by the compile manifest.
+src/tests/compiler_tlci_native_producer_smoke.tl	stage2-cli-host-action-smoke,ci-affected-selector-self-test,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4,stage2-public-tool-corpora	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
+src/tests/compiler_tlci_native_source_owners.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.

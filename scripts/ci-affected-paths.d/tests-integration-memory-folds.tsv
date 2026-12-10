@@ -1,0 +1,24 @@
+path	required	advisory	reason
+tests/integration/global_aggregate_storage_*.tl	compiler-arena-debug-native-matrix	@corpus	The arena debug runner constructs these three source paths and checks instrumented global stores.
+tests/integration/alias_global_shift.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/alias_row_overflow.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/alias_typed_word.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/array_field_store_growth.tl	stage2-safety-corpus	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/extern_data_memory.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/extern_data_places.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/extern_data_places_direct.tl	stage2-native-link-generated-programs	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/gep_copy_sib_shape.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/gep_load_cmp_spilled_stage.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/gep_value_direct.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/global_add_mem_fold.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/global_cell_writer_loop_reads.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/global_cmp_mem_fold.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/global_cursor_guarded.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/global_cursor_helper.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/global_handle_cse.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/global_len_fold.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/inline_array_field_store_growth.tl	stage2-safety-corpus	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/mem_dest_rmw_fold.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/raw_pointer_field_place.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/rmw_mem_operand_fold.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/static_scalar_array_globals.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Declared primary source or suite member in the reviewed fixture inventories.

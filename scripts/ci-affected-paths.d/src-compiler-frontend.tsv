@@ -1,0 +1,26 @@
+path	required	advisory	reason
+src/tests/compiler_symbols_smoke.tl	integration-manifest-validator-self-tests,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Direct fixture input in verify-integration-manifest-validator.sh.
+src/tests/compiler_typecheck_reverse_mixed_smoke.tl	integration-manifest-validator-self-tests	@compiler	Direct fixture input in verify-integration-manifest-validator.sh.
+src/tests/compiler_typecheck_smoke.tl	stage2-compile-profile-verifier,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Direct fixture input in verify-compile-profile.sh.
+src/compiler_ast_types.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_check_core.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_dependency_trace.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_diagnostic.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_intern.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly,stage2-ownership-model	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_load.tl	stage2-selfhost-compile-manifest,stage2-inline-typelisp-tests	@compiler	Direct tracked input named by its owning verifier or compile manifest. Its must-use declarations are checked by an inline gate.
+src/compiler_module_name.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_parse_core.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly,stage2-must-use-metadata-and-abi-codegen	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_semantic_index.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_semantic_lint_facts.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_state_schema.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_symbols.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly,stage2-must-use-metadata-and-abi-codegen	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_typecheck_core.tl	stage2-selfhost-compile-manifest,stage2-must-use-metadata-and-abi-codegen	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/tests/compiler_ast_types_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
+src/tests/compiler_bounds_check_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
+src/tests/compiler_check_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
+src/tests/compiler_load_decls_nil_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
+src/tests/compiler_load_includes.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
+src/tests/compiler_load_lazy_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
+src/tests/compiler_macro_diagnostic_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
+src/tests/compiler_parse_smoke.tl	build-invariance-batch-reuse-self-tests,stage2-opt1-opt2-build-invariance,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in lib-build-invariance-batch.sh and the reviewed fixture inventories.
+src/tests/compiler_typecheck_reflection_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.

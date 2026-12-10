@@ -209,6 +209,7 @@
 
 ;: Result of validating one standalone field line.
 (defenum HttpFieldLineResult
+  (:must-use)
   (HttpFieldLineOk HttpHeaderField)
   (HttpFieldLineErr HttpHeadError))
 
@@ -221,11 +222,13 @@
 
 ;: Allocation-free validation result for a borrowed field line.
 (defenum HttpFieldLinePartsResult
+  (:must-use)
   (HttpFieldLinePartsOk HttpFieldLineParts)
   (HttpFieldLinePartsErr HttpHeadError))
 
 ;: Result of validating one already-typed field without copying its bytes.
 (defenum HttpTypedFieldResult
+  (:must-use)
   (HttpTypedFieldOk)
   (HttpTypedFieldErr HttpHeadError))
 

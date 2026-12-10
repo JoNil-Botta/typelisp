@@ -344,19 +344,5 @@
 (define (set-symbol-global! [table : (&mut Table)] [id : i64]) : unit
   (set! (array-ref table.entries.slots id).binding 1))
 
-(define (set-symbol-local! [table : (&mut Table)] [id : i64]) : unit
-  (set! (array-ref table.entries.slots id).binding 0))
-
-(define (set-symbol-hidden! [table : (&mut Table)] [id : i64]) : unit
-  (set! (array-ref table.entries.slots id).visibility 2))
-
 (define (set-symbol-type! [table : (&mut Table)] [id : i64] [kind : i64]) : unit
   (set! (array-ref table.entries.slots id).kind kind))
-
-(define (set-symbol-size!
-  [table : (&mut Table)]
-  [id : i64]
-  [size : Expression]
-  [origin : Position]) : unit
-  (set! (array-ref table.entries.slots id).size size)
-  (set! (array-ref table.entries.slots id).size-origin origin))

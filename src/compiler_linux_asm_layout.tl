@@ -644,25 +644,6 @@
       (buf.byte-buf-builder-append-array-range (&mut s.raw) src start count))
     (Ok unit)))
 
-(define (emit-data-str! [image : (&mut img Image)] [text : (& text str)]) : Status
-  (let
-    [s : (&mut img Section) (&mut (array-ref image.items.slots image.current))]
-    [count : i64 (string.string-length text)]
-    (when (= s.ty 8) (return (Err "string in NOBITS section")))
-    (when
-      (> count 0)
-      (buf.byte-buf-builder-reserve (&mut s.raw) count)
-      (let
-        [old-len : i64 s.raw.len]
-        (unsafe
-          (string.str-copy-bytes-into
-            (string-data text)
-            (ptr-cast (__tl_array-data s.raw.slots) : (MutPtr u8))
-            old-len
-            count))
-        (set! s.raw.len (+ old-len count))))
-    (Ok unit)))
-
 (define (emit-data-le! [image : (&mut img Image)] [value : i64] [width : i64]) : Status
   (let
     [s : (&mut img Section) (&mut (array-ref image.items.slots image.current))]

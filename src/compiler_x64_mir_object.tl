@@ -37,10 +37,7 @@
   (Label String)
   (Alias String String i64)
   (Global String)
-  (Local String)
-  (Hidden String)
   (TypeObject String)
-  (SizeConst String i64)
   (Common String i64 i64)
   (Bytes i64 i64)
   (Zero i64)
@@ -258,26 +255,6 @@
       home
       (mir-data-sink-push-item-in-home! ptr (Global (string.copy name))))))
 
-(define (mir-data-sink-push-local!
-  [handle : MirDataSinkHandle]
-  [name : (& str)]) : unit
-  (let
-    [ptr : (MutPtr MirDataSinkData) (mir-data-sink-ptr handle)]
-    [home : arena.Arena (mir-data-sink-home-arena ptr)]
-    (in-arena
-      home
-      (mir-data-sink-push-item-in-home! ptr (Local (string.copy name))))))
-
-(define (mir-data-sink-push-hidden!
-  [handle : MirDataSinkHandle]
-  [name : (& str)]) : unit
-  (let
-    [ptr : (MutPtr MirDataSinkData) (mir-data-sink-ptr handle)]
-    [home : arena.Arena (mir-data-sink-home-arena ptr)]
-    (in-arena
-      home
-      (mir-data-sink-push-item-in-home! ptr (Hidden (string.copy name))))))
-
 (define (mir-data-sink-push-type-object!
   [handle : MirDataSinkHandle]
   [name : (& str)]) : unit
@@ -287,17 +264,6 @@
     (in-arena
       home
       (mir-data-sink-push-item-in-home! ptr (TypeObject (string.copy name))))))
-
-(define (mir-data-sink-push-size-const!
-  [handle : MirDataSinkHandle]
-  [name : (& str)]
-  [size : i64]) : unit
-  (let
-    [ptr : (MutPtr MirDataSinkData) (mir-data-sink-ptr handle)]
-    [home : arena.Arena (mir-data-sink-home-arena ptr)]
-    (in-arena
-      home
-      (mir-data-sink-push-item-in-home! ptr (SizeConst (string.copy name) size)))))
 
 (define (mir-data-sink-push-common!
   [handle : MirDataSinkHandle]
@@ -535,30 +501,11 @@
             [id : i64 (sym.named! (&mut image.table) name)]
             (when (< id 0) (return (Err "invalid symbol name")))
             (sym.set-symbol-global! (&mut image.table) id))]
-        [(Local name)
-          (let
-            [id : i64 (sym.named! (&mut image.table) name)]
-            (when (< id 0) (return (Err "invalid symbol name")))
-            (sym.set-symbol-local! (&mut image.table) id))]
-        [(Hidden name)
-          (let
-            [id : i64 (sym.named! (&mut image.table) name)]
-            (when (< id 0) (return (Err "invalid symbol name")))
-            (sym.set-symbol-hidden! (&mut image.table) id))]
         [(TypeObject name)
           (let
             [id : i64 (sym.named! (&mut image.table) name)]
             (when (< id 0) (return (Err "invalid symbol name")))
             (sym.set-symbol-type! (&mut image.table) id 1))]
-        [(SizeConst name size)
-          (let
-            [id : i64 (sym.named! (&mut image.table) name)]
-            [at : sym.Position
-              (asm.position
-                (& (array-ref image.items.slots image.current))
-                image.current)]
-            (when (< id 0) (return (Err "invalid symbol name")))
-            (sym.set-symbol-size! (&mut image.table) id (sym.constant size) at))]
         [(Common name size alignment)
           (let
             [id : i64 (sym.named! (&mut image.table) name)]

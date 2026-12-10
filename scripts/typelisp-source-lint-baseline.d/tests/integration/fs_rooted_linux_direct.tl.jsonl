@@ -1,0 +1,1 @@
+{"path":"tests/integration/fs_rooted_linux_direct.tl","owner":"decl-v1/6:define4:main","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"1CT/1/1:(12/3:not1/1:(12/1:=1/1:(12/35:rooted.linux-rooted-test-call-count12/41:rooted.fs-linux-rooted-syscall-kind-close2/1:)11/1:22/1:)2/1:)","provenance":"editable-source","occurrence":0}

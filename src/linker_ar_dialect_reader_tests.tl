@@ -872,3 +872,127 @@
                 [_ (test.assert-true false "revision is part of identity")])]
             [_ (test.assert-true false "new revision rejected")]))]
       [_ (test.assert-true false "identity fixture")])))
+
+(define (nul-check [work : i64]) : ar.ArCheck
+  (ar.ArCheck
+    true
+    (ar.ArError (BadName) (identity) -1 -1 0 (cast 0 : u64))
+    work
+    0))
+
+;; Expect what a one-byte-per-unit scan of [start, end) leaves behind.
+(define (expect-nul-end
+  [data : (& str)]
+  [start : i64]
+  [end : i64]
+  [work : i64]
+  [result : i64]
+  [ok : bool]
+  [failure : i64]
+  [offset : i64]
+  [value : i64]
+  [work-left : i64]
+  [label : (& str)]) : unit
+  (let
+    [check : ar.ArCheck (nul-check work)]
+    [at : i64 (ar.nul-end! (&mut check) data start end (UnterminatedSymbol))]
+    (test.assert-i64-eq at result (cat.str-cat "nul-end result: " label))
+    (test.assert-bool-eq check.ok ok (cat.str-cat "nul-end ok: " label))
+    (test.assert-i64-eq
+      check.work-left
+      work-left
+      (cat.str-cat "nul-end work: " label))
+    (unless
+      ok
+      (test.assert-i64-eq
+        (code check.error.kind)
+        failure
+        (cat.str-cat "nul-end kind: " label))
+      (test.assert-i64-eq
+        check.error.offset
+        offset
+        (cat.str-cat "nul-end offset: " label))
+      (test.assert-i64-eq
+        (cast check.error.value : i64)
+        value
+        (cat.str-cat "nul-end value: " label)))))
+
+;; A byte scan charges start, start + 1, ... and stops at the first unit it
+;; cannot pay: with `work` units left it fails at byte start + work, value 1.
+(test
+  ar-dialects-nul-end-charges-each-inspected-byte
+  (let
+    ;; "xabcde" NUL "gh": the only NUL is byte 6 of 9.
+    [data : String
+      (buf.to-string
+        (buf.push
+          (buf.push (buf.push (buf.from-string "xabcde") (cast 0 : u8)) 103)
+          104))]
+    [start : i64 1]
+    [nul : i64 6]
+    [inspected : i64 (+ (- nul start) 1)]
+    (expect-nul-end
+      (& data)
+      start
+      9
+      100
+      nul
+      true
+      0
+      0
+      0
+      (- 100 inspected)
+      "found")
+    (expect-nul-end (& data) start 9 inspected nul true 0 0 0 0 "exact budget")
+    (expect-nul-end
+      (& data)
+      start
+      9
+      3
+      start
+      false
+      107
+      (+ start 3)
+      1
+      0
+      "budget ends mid-name")
+    (expect-nul-end
+      (& data)
+      start
+      9
+      (- inspected 1)
+      start
+      false
+      107
+      nul
+      1
+      0
+      "budget ends on the NUL")
+    (expect-nul-end (& data) start 9 0 start false 107 start 1 0 "no budget")
+    ;; The NUL at 6 lies past end 5: bytes 1..4 are paid, then the span fails.
+    (expect-nul-end
+      (& data)
+      start
+      5
+      100
+      start
+      false
+      10
+      5
+      0
+      96
+      "no NUL before end")
+    (expect-nul-end
+      (& data)
+      start
+      5
+      2
+      start
+      false
+      107
+      (+ start 2)
+      1
+      0
+      "no NUL before end, budget ends first")
+    (expect-nul-end (& data) 8 9 100 8 false 10 9 0 99 "no NUL in tail")
+    (expect-nul-end (& data) 5 5 100 5 false 10 5 0 100 "empty span")))

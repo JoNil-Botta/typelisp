@@ -1241,13 +1241,17 @@
 
 ;: Reset the failure marker before a generated test case runs.
 (define (runtime-test-case-begin!) : unit
-  (set! runtime-test-case-failed false))
+  (runtime-test-output-lock!)
+  (set! runtime-test-case-failed false)
+  (runtime-test-output-unlock!))
 
 ;: Record an assertion diagnostic, or abort outside a generated test suite.
 (define (runtime-test-assertion-failure! [message : String]) : unit
   (if runtime-test-suite-active
     (begin
+      (runtime-test-output-lock!)
       (set! runtime-test-case-failed true)
+      (runtime-test-output-unlock!)
       (runtime-test-write-output! (& message)))
     (begin
       (abort-write message)
@@ -1255,10 +1259,14 @@
 
 ;: Finish the current case and return whether any assertion failed.
 (define (runtime-test-case-finish!) : bool
-  (if runtime-test-case-failed
-    (set! runtime-test-failed-count (+ runtime-test-failed-count 1))
-    unit)
-  runtime-test-case-failed)
+  (runtime-test-output-lock!)
+  (let
+    [failed : bool runtime-test-case-failed]
+    (runtime-test-output-unlock!)
+    (if failed
+      (set! runtime-test-failed-count (+ runtime-test-failed-count 1))
+      unit)
+    failed))
 
 ;: Shared finish path. `include-skips` keeps the shipped one-argument runtime
 ;: entry point source-compatible with bootstrap compilers while the current

@@ -10,4 +10,4 @@
         [(Label label) label])]
     (begin
       (set! label (Label "after"))
-      (__tl_string_length saved))))
+      (length saved))))

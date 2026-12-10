@@ -1,0 +1,8 @@
+# Safety corpus cases: C254 / #11253 arena-store 7-layer signature-bucket DAG,
+# hydrated Extern function bucketing, and opaque-field declaration provenance.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+arena_store_disjoint_ret_and_extern_ok|run-exit|tests/safety/arena_store_disjoint_ret_and_extern_ok.tl|42|-
+arena_store_same_ret_callback_reject|check-fail|tests/safety/arena_store_same_ret_callback_reject.tl|-|error[E0205]: typecheck: cannot call `call-bool` here: it allocates in the active arena and may store an allocation into a global
+arena_store_omitted_ret_lambda_reject|check-fail|tests/safety/arena_store_omitted_ret_lambda_reject.tl|-|error[E0205]: typecheck: cannot call `call-check` here: it allocates in the active arena and may store an allocation into a global
+arena_store_matching_extern_callback_reject|check-fail|tests/safety/arena_store_matching_extern_callback_reject.tl|-|error[E0205]: typecheck: cannot call `call-append` here: it allocates in the active arena and may store an allocation through this argument

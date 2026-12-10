@@ -447,7 +447,9 @@
       (ipa-emit-store-slot! out nv ctx-addr slot (ir.CompilerIrValue.Var w) ty))))
 
 ;; ---------------------------------------------------------------------------
-;; Phase 1: Deterministic Tarjan SCC over eligible functions (0..ecount-1)
+;; Phase 1: SCCs over eligible functions (0..ecount-1). The direct-call graph
+;; is built here in sorted, deduplicated CSR rows; `scc-of-graph` (the
+;; optimizer's `opt-scc-compute`) partitions it.
 ;; ---------------------------------------------------------------------------
 (defstruct IpaSccGraph
   (scc-of (__tl_dyn-array i64)) ;; indexed by eligible id 0..ecount-1
@@ -473,7 +475,9 @@
   [fn-id-to-idx : (& ipa_i64_map.Map)]
   [fn-elig-idx : (& (__tl_dyn-array i64))]
   [elig-fn : (& (__tl_dyn-array i64))]
-  [ecount : i64]) : IpaSccGraph
+  [ecount : i64]
+  [scc-of-graph
+    : (-> i64 (__tl_dyn-array i64) (__tl_dyn-array i64) (__tl_dyn-array i64))]) : IpaSccGraph
   (let
     [edge-off : (__tl_dyn-array i64) (__tl_make-array i64 (+ ecount 1))]
     [edge-dst : (__tl_dyn-array i64) (__tl_make-array i64 (+ (* ecount 2) 4))]
@@ -520,86 +524,28 @@
                                     (when
                                       (!= (array-ref seen eg) stamp)
                                       (set! (array-ref seen eg) stamp)
-                                      (ipa-arr-push! i64 edge-dst edge-len eg)))))))))]))])])))
+                                      (ipa-arr-push! i64 edge-dst edge-len eg)
+                                      ;; Keep the row sorted.
+                                      (let
+                                        [at : i64 (- edge-len 1)]
+                                        (while (and
+                                          (> at (array-ref edge-off ef))
+                                          (> (array-ref edge-dst (- at 1)) eg))
+                                          (set!
+                                            (array-ref edge-dst at)
+                                            (array-ref edge-dst (- at 1)))
+                                          (-= at 1))
+                                        (set! (array-ref edge-dst at) eg))))))))))]))])])))
     (set! (array-ref edge-off ecount) edge-len)
-    ;; Iterative Tarjan SCC over 0..ecount-1.
     (let
-      [index-of : (__tl_dyn-array i64) (__tl_make-array i64 ecount)]
-      [lowlink : (__tl_dyn-array i64) (__tl_make-array i64 ecount)]
-      [on-stack : (__tl_dyn-array bool) (__tl_make-array bool ecount)]
-      [tstack : (__tl_dyn-array i64) (__tl_make-array i64 ecount)]
-      [ttop : i64 0]
-      [cnode : (__tl_dyn-array i64) (__tl_make-array i64 ecount)]
-      [cedge : (__tl_dyn-array i64) (__tl_make-array i64 ecount)]
-      [ctop : i64 0]
-      [next-idx : i64 0]
-      [scc-of : (__tl_dyn-array i64) (__tl_make-array i64 ecount)]
+      [scc-of : (__tl_dyn-array i64) (scc-of-graph ecount edge-off edge-dst)]
       [scc-size : (__tl_dyn-array i64) (__tl_make-array i64 ecount)]
       [scc-count : i64 0]
-      (for [i (iterator.range 0 ecount)]
-        (set! (array-ref index-of i) -1)
-        (set! (array-ref scc-of i) -1))
-      (for [start (iterator.range 0 ecount)]
-        (when
-          (< (array-ref index-of start) 0)
-          (set! (array-ref index-of start) next-idx)
-          (set! (array-ref lowlink start) next-idx)
-          (+= next-idx 1)
-          (set! (array-ref tstack ttop) start)
-          (+= ttop 1)
-          (set! (array-ref on-stack start) true)
-          (set! (array-ref cnode 0) start)
-          (set! (array-ref cedge 0) (array-ref edge-off start))
-          (set! ctop 1)
-          (while (> ctop 0)
-            (let
-              [u : i64 (array-ref cnode (- ctop 1))]
-              [e : i64 (array-ref cedge (- ctop 1))]
-              (if (< e (array-ref edge-off (+ u 1)))
-                (begin
-                  (set! (array-ref cedge (- ctop 1)) (+ e 1))
-                  (let
-                    [v : i64 (array-ref edge-dst e)]
-                    (cond
-                      [(< (array-ref index-of v) 0)
-                        (set! (array-ref index-of v) next-idx)
-                        (set! (array-ref lowlink v) next-idx)
-                        (+= next-idx 1)
-                        (set! (array-ref tstack ttop) v)
-                        (+= ttop 1)
-                        (set! (array-ref on-stack v) true)
-                        (set! (array-ref cnode ctop) v)
-                        (set! (array-ref cedge ctop) (array-ref edge-off v))
-                        (+= ctop 1)]
-                      [(and
-                          (array-ref on-stack v)
-                          (< (array-ref index-of v) (array-ref lowlink u)))
-                        (set! (array-ref lowlink u) (array-ref index-of v))]
-                      [else unit])))
-                (begin
-                  (-= ctop 1)
-                  (when
-                    (> ctop 0)
-                    (let
-                      [pu : i64 (array-ref cnode (- ctop 1))]
-                      (when
-                        (< (array-ref lowlink u) (array-ref lowlink pu))
-                        (set! (array-ref lowlink pu) (array-ref lowlink u)))))
-                  (when
-                    (= (array-ref lowlink u) (array-ref index-of u))
-                    (let
-                      [sz : i64 0]
-                      [done? : bool false]
-                      (while (and (not done?) (> ttop 0))
-                        (-= ttop 1)
-                        (let
-                          [w : i64 (array-ref tstack ttop)]
-                          (set! (array-ref on-stack w) false)
-                          (set! (array-ref scc-of w) scc-count)
-                          (+= sz 1)
-                          (when (= w u) (set! done? true))))
-                      (set! (array-ref scc-size scc-count) sz)
-                      (+= scc-count 1)))))))))
+      (for [e (iterator.range 0 ecount)]
+        (let
+          [sid : i64 (array-ref scc-of e)]
+          (set! (array-ref scc-size sid) (+ (array-ref scc-size sid) 1))
+          (when (>= sid scc-count) (set! scc-count (+ sid 1)))))
       (IpaSccGraph scc-of scc-count scc-size has-self))))
 
 ;; ---------------------------------------------------------------------------
@@ -3054,7 +3000,9 @@
   [functions : ir.CompilerIrFunctionSeq]
   [library-mode? : bool]
   [trace? : bool]
-  [build-cfg-loops : (-> (& ir.CompilerIrBlockList) IpaCfgLoops)]) : ir.CompilerIrFunctionSeq
+  [build-cfg-loops : (-> (& ir.CompilerIrBlockList) IpaCfgLoops)]
+  [scc-of-graph
+    : (-> i64 (__tl_dyn-array i64) (__tl_dyn-array i64) (__tl_dyn-array i64))]) : ir.CompilerIrFunctionSeq
   (when (or library-mode? (<= functions.len 0)) (return functions))
   (let
     [n : i64 functions.len]
@@ -3153,7 +3101,8 @@
             (& fn-id-to-idx)
             (& plan.fn-elig-idx)
             (& elig-fn)
-            ecount)]
+            ecount
+            scc-of-graph)]
         [scc-off : (__tl_dyn-array i64)
           (__tl_make-array i64 (+ scc.scc-count 1))]
         [scc-cur : (__tl_dyn-array i64) (__tl_make-array i64 scc.scc-count)]

@@ -232,7 +232,10 @@
   (or
     (string.eq name "typelisp.runtime.v1")
     (if (= (target-index (& p.target)) 0)
-      (string.eq name "typelisp.linux-syscalls.v1")
+      (or
+        (string.eq name "typelisp.linux-syscalls.v1")
+        (string.eq name n.elf-hardening-contract)
+        (string.eq name n.elf-full-relro-contract))
       (string.eq name "typelisp.windows-system-imports.v1"))
     (match p.runtime
       [(n.CompilerFreestanding) (string.eq name "typelisp.compiler-startup.v1")]
@@ -736,12 +739,27 @@
       [(n.Required) true]
       [_ false])
     (check-id! v (& row.helper-id) "hardening.helper-id" event)
-    (diagnose!
-      v
-      (UnsupportedCapability)
-      "hardening.helper-id"
-      event
-      "v1 runtime contracts do not attest required hardening; a dedicated admitted feature contract is required")))
+    (when
+      (not (elf-hardening-attested? row))
+      (diagnose!
+        v
+        (UnsupportedCapability)
+        "hardening.helper-id"
+        event
+        "v1 runtime contracts do not attest required hardening; a dedicated admitted feature contract is required"))))
+
+;; The ELF linker hardening contracts attest only what the linker itself
+;; sets: RELRO (partial or full) and a non-executable stack. Whether the
+;; contract is selected is checked against the profile's identities.
+(define (elf-hardening-attested? [row : (& r n.HardeningRow)]) : bool
+  (match row.feature
+    [(n.Relro)
+      (or
+        (string.eq (& row.helper-id) n.elf-hardening-contract)
+        (string.eq (& row.helper-id) n.elf-full-relro-contract))]
+    [(n.NonExecutableStack)
+      (string.eq (& row.helper-id) n.elf-hardening-contract)]
+    [_ false]))
 
 (define (capability-supported?
   [v : (&mut v NativeLinkValidation)]
@@ -1147,13 +1165,27 @@
             "profile.inputs.file-id"
             -1
             "ordered input references unknown file")
-          (input-file!
-            v
-            m
-            p
-            (& (array-ref p.files file).path)
-            "profile.inputs.file"
-            -1))))
+          (begin
+            (input-file!
+              v
+              m
+              p
+              (& (array-ref p.files file).path)
+              "profile.inputs.file"
+              -1)
+            (when
+              (and
+                (array-ref p.inputs i).as-needed
+                (not
+                  (match (array-ref p.files file).path.kind
+                    [(n.SharedObjectFile) true]
+                    [_ false])))
+              (diagnose!
+                v
+                (InvalidIdentity)
+                "profile.inputs.as-needed"
+                -1
+                "only a shared object input is as-needed"))))))
     (for [i (iterator.range 0 (array-length (& p.runtime-identities)))]
       (when (< v.work-left 0) (return indices))
       (check-id!
@@ -1933,6 +1965,7 @@
   [start : i64]
   [position : (& i n.InputPosition)]
   [path : (& f n.NativePathRef)]
+  [as-needed : bool]
   [event : i64]) : i64
   (for [i (iterator.range start (array-length indices))]
     (scan-step v 1 event)
@@ -1941,7 +1974,8 @@
       (when
         (and
           (>= file 0)
-          (same-position? position (& (array-ref p.inputs i).position)))
+          (same-position? position (& (array-ref p.inputs i).position))
+          (= as-needed (array-ref p.inputs i).as-needed))
         (let
           [candidate : (& p n.NativePathRef) (& (array-ref p.files file).path)]
           (scan-step
@@ -2015,7 +2049,7 @@
           ordinal
           "suppress-all has an empty library name"))
       (require-capability! v p (n.DefaultLibraries) ordinal)]
-    [(n.ProfileFileInput position path)
+    [(n.ProfileFileInput position path as-needed)
       (input-file! v m p (& path) "event.profile-input" ordinal)
       (let
         [selected : i64
@@ -2026,6 +2060,7 @@
             (deref profile-cursor)
             (& position)
             (& path)
+            as-needed
             ordinal)]
         (if (>= selected 0)
           (set! (deref profile-cursor) (+ selected 1))

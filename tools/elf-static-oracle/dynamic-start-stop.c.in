@@ -1,0 +1,12 @@
+/* A PIE reading the first word of the C-identifier section `mysec` through a
+   weak `__start_mysec`: the image defines GNU's start symbol (#11290), so the
+   exit status is 7 rather than the 99 of an undefined weak symbol. */
+#include <stdlib.h>
+
+__attribute__((used, section("mysec"))) static int first = 7;
+extern int __start_mysec[] __attribute__((weak));
+
+__attribute__((force_align_arg_pointer, noreturn)) void _start(void) {
+    int *volatile start = __start_mysec;
+    exit(start ? *start : 99);
+}

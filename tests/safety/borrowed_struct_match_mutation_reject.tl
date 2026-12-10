@@ -9,4 +9,4 @@
       [(Label text _)
         (begin
           (set! label (Label "other" 3))
-          (__tl_string_length text))])))
+          (length text))])))

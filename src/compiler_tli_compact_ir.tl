@@ -148,19 +148,34 @@
     [(ast.AstType.EnumArgs key lives-box)
       (tli.TliType.EnumArgs
         (tli-compact-nominal-name-from-ast interns key)
-        (tli-compact-lifetimes-from-ast interns (& (deref lives-box))))]
+        (tli-compact-lifetimes-from-ast
+          interns
+          (&
+            (ast.ast-lifetime-list-from-store
+              (ast.ast-node-pool-context-type-segment-bases (& pools))
+              lives-box))))]
     [(ast.AstType.Struct key)
       (tli.TliType.Struct (tli-compact-nominal-name-from-ast interns key))]
     [(ast.AstType.StructArgs key lives-box)
       (tli.TliType.StructArgs
         (tli-compact-nominal-name-from-ast interns key)
-        (tli-compact-lifetimes-from-ast interns (& (deref lives-box))))]
+        (tli-compact-lifetimes-from-ast
+          interns
+          (&
+            (ast.ast-lifetime-list-from-store
+              (ast.ast-node-pool-context-type-segment-bases (& pools))
+              lives-box))))]
     [(ast.AstType.Var key)
       (tli.TliType.Var (tli-compact-nominal-name-from-ast interns key))]
     [(ast.AstType.VarArgs key lives-box)
       (tli.TliType.VarArgs
         (tli-compact-nominal-name-from-ast interns key)
-        (tli-compact-lifetimes-from-ast interns (& (deref lives-box))))]
+        (tli-compact-lifetimes-from-ast
+          interns
+          (&
+            (ast.ast-lifetime-list-from-store
+              (ast.ast-node-pool-context-type-segment-bases (& pools))
+              lives-box))))]
     [(ast.AstType.Ptr elem-id)
       (let
         [et : ast.AstType (ast.ast-node-pool-context-type-get pools elem-id)]
@@ -274,21 +289,27 @@
     [(tli.TliType.Enum name)
       (ast.AstType.Enum (tli-compact-nominal-name-to-ast name))]
     [(tli.TliType.EnumArgs name lives)
-      (ast.ast-ty-enum-args
+      (ast.AstType.EnumArgs
         (tli-compact-nominal-name-to-ast name)
-        (tli-compact-lifetimes-to-ast lives))]
+        (ast.ast-lifetime-list-intern-with-pools
+          (& pools)
+          (& (tli-compact-lifetimes-to-ast lives))))]
     [(tli.TliType.Struct name)
       (ast.AstType.Struct (tli-compact-nominal-name-to-ast name))]
     [(tli.TliType.StructArgs name lives)
-      (ast.ast-ty-struct-args
+      (ast.AstType.StructArgs
         (tli-compact-nominal-name-to-ast name)
-        (tli-compact-lifetimes-to-ast lives))]
+        (ast.ast-lifetime-list-intern-with-pools
+          (& pools)
+          (& (tli-compact-lifetimes-to-ast lives))))]
     [(tli.TliType.Var name)
       (ast.AstType.Var (tli-compact-nominal-name-to-ast name))]
     [(tli.TliType.VarArgs name lives)
-      (ast.ast-ty-var-args
+      (ast.AstType.VarArgs
         (tli-compact-nominal-name-to-ast name)
-        (tli-compact-lifetimes-to-ast lives))]
+        (ast.ast-lifetime-list-intern-with-pools
+          (& pools)
+          (& (tli-compact-lifetimes-to-ast lives))))]
     [(tli.TliType.Ptr elem)
       (ast.AstType.Ptr (tli-compact-type-id-to-ast pools (& (deref elem))))]
     [(tli.TliType.MutPtr elem)

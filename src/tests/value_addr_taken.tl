@@ -542,14 +542,15 @@
       [func (fact-function mode)]
       [blocks (opt.opt-function-blocks func)]
       [_install (taint! 8 (& blocks))]
-      [sites : opt.OptPureCallTable
-        (Cons
-          (opt.OptPureCallEntry
-            (sink-symbol)
-            (ir.CompilerIrCallArgs.One (Var 0))
-            3)
-          (box (Nil)))]
-      [out (opt.opt-pure-call-sites-seed sites 3 (Nil))]
+      [sites : opt.OptPureCallTable (opt.opt-pure-call-table-empty)]
+      [out : opt.OptPureCallTable (opt.opt-pure-call-table-empty)]
+      (opt.opt-pure-call-table-push!
+        (&mut sites)
+        (opt.OptPureCallEntry
+          (sink-symbol)
+          (ir.CompilerIrCallArgs.One (Var 0))
+          3))
+      (opt.opt-pure-call-sites-seed! (& sites) 3 (&mut out))
       (test.assert-true
         (= (opt.opt-pure-call-sites-empty? (& out)) (or (= mode 1) (= mode 3)))
         "seeded pre-inline arguments/results obey their own admission gate"))))
@@ -568,14 +569,15 @@
       [defs : (__tl_dyn-array i64) (__tl_make-array i64 8)]
       [env (imap.with-capacity 1)]
       [changed : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+      [empty-sites : opt.OptPureCallTable (opt.opt-pure-call-table-empty)]
       (for [id (iterator.range 0 8)]
         (set! (array-ref defs id) 1))
       (match (opt.opt-pure-call-block
         (& (call-memory))
         (& defs)
-        (& (Nil))
+        (& empty-sites)
         (&mut env)
-        (Nil)
+        (opt.opt-pure-call-table-empty)
         (& (irt.instrs "%3 = call sink(%0) : i64"))
         (&mut changed))
         [(Out _ table)
@@ -625,9 +627,12 @@
                 (set! (array-ref xs 1) (Var 1))
                 (set! (array-ref xs 2) (Var 0))
                 (Array xs))])]
-        [sites : opt.OptPureCallTable
-          (Cons (opt.OptPureCallEntry (sink-symbol) args 3) (box (Nil)))]
-        [out (opt.opt-pure-call-sites-seed sites 3 (Nil))]
+        [sites : opt.OptPureCallTable (opt.opt-pure-call-table-empty)]
+        [out : opt.OptPureCallTable (opt.opt-pure-call-table-empty)]
+        (opt.opt-pure-call-table-push!
+          (&mut sites)
+          (opt.OptPureCallEntry (sink-symbol) args 3))
+        (opt.opt-pure-call-sites-seed! (& sites) 3 (&mut out))
         (test.assert-true
           (=
             (opt.opt-pure-call-sites-empty? (& out))

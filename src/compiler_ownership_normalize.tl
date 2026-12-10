@@ -13233,7 +13233,7 @@
             shapes
             variances
             name
-            (& (deref lifetimes))
+            (& (ast.ty-node-lifetimes lifetimes))
             inv?))]
       [(ast.AstType.VarArgs _ lifetimes)
         (try
@@ -13241,7 +13241,7 @@
             shapes
             variances
             -1
-            (& (deref lifetimes))
+            (& (ast.ty-node-lifetimes lifetimes))
             true))]
       [(ast.AstType.Tuple elems)
         (try
@@ -13710,7 +13710,7 @@
           variances
           start
           name
-          (& (deref lifetimes))
+          (& (ast.ty-node-lifetimes lifetimes))
           inv?
           outer)]
       [(ast.AstType.VarArgs _ lifetimes)
@@ -13719,7 +13719,7 @@
           variances
           start
           -1
-          (& (deref lifetimes))
+          (& (ast.ty-node-lifetimes lifetimes))
           true
           outer)]
       [(ast.AstType.Tuple elems)
@@ -14567,6 +14567,21 @@
       (set! index (+ index 1)))
     -1))
 
+;; No nodes, for `places` roots and `calls` call instances.
+(define (normalize-nodes-empty [places : i64] [calls : i64]) : NormalizeNodes
+  (NormalizeNodes
+    (normalize-i64s)
+    (normalize-i64s)
+    (__tl_make-array i64 places)
+    (__tl_make-array i64 places)
+    (__tl_make-array i64 calls)
+    (__tl_make-array i64 calls)
+    0
+    0
+    -1
+    (__tl_make-array bool places)
+    (normalize-filled-i64s places -1)))
+
 ;; With `share?` a parameter's signature lifetimes are the universal nodes
 ;; every parameter and the return share; without it each parameter has nodes
 ;; of its own and only the return's are universal.
@@ -14576,18 +14591,7 @@
   [share? : bool]) : NormalizeNodes
   (let
     [nodes : NormalizeNodes
-      (NormalizeNodes
-        (normalize-i64s)
-        (normalize-i64s)
-        (__tl_make-array i64 state.place-count)
-        (__tl_make-array i64 state.place-count)
-        (__tl_make-array i64 state.call-sigs.len)
-        (__tl_make-array i64 state.call-sigs.len)
-        0
-        0
-        -1
-        (__tl_make-array bool state.place-count)
-        (normalize-filled-i64s state.place-count -1))]
+      (normalize-nodes-empty state.place-count state.call-sigs.len)]
     [index : i64 0]
     (while (< index state.binder-count)
       (when
@@ -16488,16 +16492,26 @@
         ;; An exhausted first graph fails the body before the second is built.
         [_first : unit
           (when edges.exhausted (return (Err (normalize-err-resource))))]
+        ;; Only reborrows and dereferences read where a place points
+        ;; (`pointed`); without them the second graph has no nodes.
+        [aim? : bool
+          (or
+            (> (array-length state.reborrow-loans) 0)
+            (> (array-length state.deref-places) 0))]
         [aim-nodes : NormalizeNodes
-          (normalize-build-nodes (& state) shapes false)]
+          (if aim?
+            (normalize-build-nodes state shapes false)
+            (normalize-nodes-empty state.place-count state.call-sigs.len))]
         ;; One allowance: the second graph gets what the first left.
         [aim-edges : NormalizeRegionEdges
-          (normalize-region-edges
-            (& state)
-            shapes
-            (& aim-nodes)
-            (- state.limits.work (+ state.work edges.from.len edges.work))
-            (- state.limits.records (+ state.records edges.records)))]
+          (if aim?
+            (normalize-region-edges
+              state
+              shapes
+              (& aim-nodes)
+              (- state.limits.work (+ state.work edges.from.len edges.work))
+              (- state.limits.records (+ state.records edges.records)))
+            (normalize-region-edges-empty 0 0))]
         [count : i64 (+ nodes.keys.len aim-nodes.keys.len)]
         [words : i64 (/ (+ width 63) 64)]
         (unless
@@ -16529,14 +16543,16 @@
                 words
                 true))]
           [aimed : (__tl_dyn-array i64)
-            (try
-              (normalize-region-loans!
-                state
-                shapes
-                (& aim-nodes)
-                (& aim-edges)
-                words
-                false))]
+            (if aim?
+              (try
+                (normalize-region-loans!
+                  state
+                  shapes
+                  (& aim-nodes)
+                  (& aim-edges)
+                  words
+                  false))
+              (normalize-no-i64s))]
           ;; Per place: the loans of all its root's regions (a use), and of
           ;; the region its outer reference names (where it points), as
           ;; packed rows of `words` words.
@@ -16711,8 +16727,8 @@
 ;; and the universal nodes its type names; for the exit holder, every
 ;; universal node. Place `place`'s row of `live` gets the loans of those nodes
 ;; (rows of `bits`), and its row of `pointed` the loans of the nodes
-;; `normalize-outer-nodes` names (rows of `aimed`, over `aim-nodes`). Each
-;; node's row is ORed in directly; OR needs no node list.
+;; `normalize-outer-nodes` names (rows of `aimed`, over `aim-nodes`). A use's
+;; nodes' rows are ORed in directly; OR needs no node list.
 (define (normalize-place-rows-or!
   [state : (& state NormalizeState)]
   [shapes : (& shapes NormalizeShapes)]
@@ -16744,44 +16760,15 @@
           live
           row)
         (normalize-key-rows-or! nodes shapes root shape bits words live row)))
-    (cond
-      ;; A reference of the body's own points by its outer node.
-      [(>= (normalize-outer-node state aim-nodes place) 0)
-        (normalize-row-or!
-          aimed
-          (normalize-outer-node state aim-nodes place)
-          words
-          pointed
-          row)]
-      [(or (< shape 0) (= (array-ref shapes.lens.items shape) 0))
-        (normalize-key-rows-or!
-          aim-nodes
-          shapes
-          root
-          shape
-          aimed
-          words
-          pointed
-          row)]
-      [else
-        (let
-          [node : i64
-            (normalize-node-of
-              aim-nodes
-              shapes
-              root
-              (normalize-shape-first shapes shape))]
-          (if (>= node 0)
-            (normalize-row-or! aimed node words pointed row)
-            (normalize-key-rows-or!
-              aim-nodes
-              shapes
-              root
-              shape
-              aimed
-              words
-              pointed
-              row)))])))
+    (when
+      (> aim-nodes.keys.len 0)
+      (let
+        [targets : (__tl_dyn-array i64)
+          (normalize-outer-nodes state shapes aim-nodes place)]
+        [at : i64 0]
+        (while (< at (array-length targets))
+          (normalize-row-or! aimed (array-ref targets at) words pointed row)
+          (set! at (+ at 1)))))))
 
 ;; OR node `node`'s loan row (of `words` words) into the row at `row` of `out`.
 (define (normalize-row-or!

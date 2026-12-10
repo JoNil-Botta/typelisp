@@ -35,13 +35,18 @@
     (identity-count i64)
     (nesting-limit? bool)
     (name-offsets name_offsets.Vec)
-    (selection (__tl_dyn-array identity.SurfaceIdentitySelection))))
+    (selection (__tl_dyn-array identity.SurfaceIdentitySelection))
+    ;; The segment bases of the type pool whose list ids written types carry.
+    (type-bases i64)))
 
 (defstruct SurfaceAstReader
   (cursor byte_reader.ByteReader)
   (structural-session cis.InternStructuralSessionHandle)
   (identity-remap (__tl_dyn-array i64))
-  (c-function-signatures (__tl_dyn-array ast.AstTypeList)))
+  (c-function-signatures (__tl_dyn-array ast.AstTypeList))
+  ;; The type pool cell read types intern their lists into; 0 before the pools
+  ;; are decoded selects the installed pool.
+  (type-pool u64))
 
 (define surface-ast-max-count : i64
   8388608)
@@ -66,7 +71,8 @@
         identity-count
         false
         (name_offsets.with-capacity 0)
-        (__tl_make-array identity.SurfaceIdentitySelection 0)))))
+        (__tl_make-array identity.SurfaceIdentitySelection 0)
+        (ast.ast-node-pool-reader-type-segment-bases)))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -197,7 +203,8 @@
         byte_reader.unlimited-work)
       structural-session
       identity-remap
-      c-function-signatures)))
+      c-function-signatures
+      0)))
 
 (define (surface-ast-reader-valid? [reader : (& reader SurfaceAstReader)])
   (:cold) : bool
@@ -423,6 +430,19 @@
       (set! (array-ref slots index) (surface-ast-read-name! reader)))
     (ast.AstLifetimeList slots count)))
 
+;; A type's lifetime list, interned into the pool the types are decoded into.
+(define (surface-ast-read-type-lifetimes!
+  [reader : (&mut reader SurfaceAstReader)])
+  (:cold) : i64
+  (let
+    [items : ast.AstLifetimeList (surface-ast-read-lifetime-list! reader)]
+    (if (= reader.type-pool 0)
+      (ast.ast-lifetime-list-intern (& items))
+      (ast.ast-type-pool-list-intern!
+        (ast.ast-type-pool-cell-cursor reader.type-pool)
+        (& items.slots)
+        items.len))))
+
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (surface-ast-write-type-list!
@@ -510,21 +530,30 @@
       [(EnumArgs name lifetimes)
         (surface-ast-write-i64! out 28)
         (surface-ast-write-name! out context name)
-        (surface-ast-write-lifetime-list! out context (& (deref lifetimes)))]
+        (surface-ast-write-lifetime-list!
+          out
+          context
+          (& (ast.ast-lifetime-list-from-store context.type-bases lifetimes)))]
       [(Struct name)
         (surface-ast-write-i64! out 29)
         (surface-ast-write-name! out context name)]
       [(StructArgs name lifetimes)
         (surface-ast-write-i64! out 30)
         (surface-ast-write-name! out context name)
-        (surface-ast-write-lifetime-list! out context (& (deref lifetimes)))]
+        (surface-ast-write-lifetime-list!
+          out
+          context
+          (& (ast.ast-lifetime-list-from-store context.type-bases lifetimes)))]
       [(Var name)
         (surface-ast-write-i64! out 31)
         (surface-ast-write-name! out context name)]
       [(VarArgs name lifetimes)
         (surface-ast-write-i64! out 32)
         (surface-ast-write-name! out context name)
-        (surface-ast-write-lifetime-list! out context (& (deref lifetimes)))]
+        (surface-ast-write-lifetime-list!
+          out
+          context
+          (& (ast.ast-lifetime-list-from-store context.type-bases lifetimes)))]
       [(CFunc signature mode)
         (surface-ast-write-i64! out 38)
         (surface-ast-write-i64! out signature)
@@ -586,17 +615,17 @@
       [(= tag 28)
         (EnumArgs
           (surface-ast-read-name! reader)
-          (box (surface-ast-read-lifetime-list! reader)))]
+          (surface-ast-read-type-lifetimes! reader))]
       [(= tag 29) (Struct (surface-ast-read-name! reader))]
       [(= tag 30)
         (StructArgs
           (surface-ast-read-name! reader)
-          (box (surface-ast-read-lifetime-list! reader)))]
+          (surface-ast-read-type-lifetimes! reader))]
       [(= tag 31) (Var (surface-ast-read-name! reader))]
       [(= tag 32)
         (VarArgs
           (surface-ast-read-name! reader)
-          (box (surface-ast-read-lifetime-list! reader)))]
+          (surface-ast-read-type-lifetimes! reader))]
       [(= tag 38)
         (let
           [signature : i64 (surface-ast-read-i64! reader)]

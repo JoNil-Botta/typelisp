@@ -477,6 +477,7 @@
 
 ;: The outcome of a check that produces no value.
 (defenum TlsWireCheck
+  (:must-use)
   (TlsWireOk)
   (TlsWireErr TlsWireError))
 
@@ -807,6 +808,7 @@
 
 ;: The result of `decode-record-header`.
 (defenum TlsRecordHeaderResult
+  (:must-use)
   (TlsRecordHeaderOk TlsRecordHeader)
   (TlsRecordHeaderErr TlsWireError))
 
@@ -879,6 +881,7 @@
 ;: One step of `record-reader-next!`: `consumed` input bytes were taken, and a
 ;: record is `TlsRecordComplete` when they finished one.
 (defenum TlsRecordStep
+  (:must-use)
   (TlsRecordNeedMore i64)
   (TlsRecordComplete i64 TlsRecordHeader)
   (TlsRecordFailed TlsWireError))
@@ -1076,6 +1079,7 @@
 
 ;: The result of `decode-inner-plaintext`.
 (defenum TlsInnerPlaintextResult
+  (:must-use)
   (TlsInnerPlaintextOk TlsInnerPlaintext)
   (TlsInnerPlaintextErr TlsWireError))
 
@@ -1144,6 +1148,7 @@
 ;: with a body of `body-length` bytes, readable through
 ;: `handshake-reader-message`, or a need for more records.
 (defenum TlsHandshakeNext
+  (:must-use)
   (TlsHandshakeReady i64 i64)
   (TlsHandshakeNeedMore)
   (TlsHandshakeFailed TlsWireError))
@@ -1720,6 +1725,7 @@
 
 ;: A decoded extension block, or its failure.
 (defenum TlsExtensionsResult
+  (:must-use)
   (TlsExtensionsOk (__tl_dyn-array TlsExtension))
   (TlsExtensionsErr TlsWireError))
 
@@ -1916,21 +1922,25 @@
 ;; --- extension bodies -------------------------------------------------------------------
 ;: A decoded integer field, or its failure.
 (defenum TlsCodeResult
+  (:must-use)
   (TlsCodeOk i64)
   (TlsCodeErr TlsWireError))
 
 ;: A decoded list of integer codes, or its failure.
 (defenum TlsCodesResult
+  (:must-use)
   (TlsCodesOk (__tl_dyn-array i64))
   (TlsCodesErr TlsWireError))
 
 ;: A decoded opaque field, or its failure.
 (defenum TlsBytesResult
+  (:must-use)
   (TlsBytesOk byte_buf.ByteBuf)
   (TlsBytesErr TlsWireError))
 
 ;: A decoded list of opaque items, or its failure.
 (defenum TlsBytesListResult
+  (:must-use)
   (TlsBytesListOk (__tl_dyn-array byte_buf.ByteBuf))
   (TlsBytesListErr TlsWireError))
 
@@ -2125,11 +2135,13 @@
 
 ;: The result of `decode-key-share-client-hello`.
 (defenum TlsKeySharesResult
+  (:must-use)
   (TlsKeySharesOk (__tl_dyn-array TlsKeyShareEntry))
   (TlsKeySharesErr TlsWireError))
 
 ;: The result of `decode-key-share-server-hello`.
 (defenum TlsKeyShareResult
+  (:must-use)
   (TlsKeyShareOk TlsKeyShareEntry)
   (TlsKeyShareErr TlsWireError))
 
@@ -2294,6 +2306,7 @@
 
 ;: The result of `decode-client-hello`.
 (defenum TlsClientHelloResult
+  (:must-use)
   (TlsClientHelloOk TlsClientHello)
   (TlsClientHelloErr TlsWireError))
 
@@ -2374,6 +2387,7 @@
 
 ;: The result of `decode-server-hello`.
 (defenum TlsServerHelloResult
+  (:must-use)
   (TlsServerHelloOk TlsServerHello)
   (TlsServerHelloErr TlsWireError))
 
@@ -2483,6 +2497,7 @@
 
 ;: The result of `decode-certificate-request`.
 (defenum TlsCertificateRequestResult
+  (:must-use)
   (TlsCertificateRequestOk TlsCertificateRequest)
   (TlsCertificateRequestErr TlsWireError))
 
@@ -2547,6 +2562,7 @@
 
 ;: The result of `decode-certificate`.
 (defenum TlsCertificateResult
+  (:must-use)
   (TlsCertificateOk TlsCertificate)
   (TlsCertificateErr TlsWireError))
 
@@ -2660,6 +2676,7 @@
 
 ;: The result of `decode-certificate-verify`.
 (defenum TlsCertificateVerifyResult
+  (:must-use)
   (TlsCertificateVerifyOk TlsCertificateVerify)
   (TlsCertificateVerifyErr TlsWireError))
 
@@ -2716,6 +2733,7 @@
 
 ;: The result of `decode-new-session-ticket`.
 (defenum TlsNewSessionTicketResult
+  (:must-use)
   (TlsNewSessionTicketOk TlsNewSessionTicket)
   (TlsNewSessionTicketErr TlsWireError))
 
@@ -2802,6 +2820,7 @@
 
 ;: The result of `decode-alert`.
 (defenum TlsAlertResult
+  (:must-use)
   (TlsAlertOk TlsAlert)
   (TlsAlertErr TlsWireError))
 

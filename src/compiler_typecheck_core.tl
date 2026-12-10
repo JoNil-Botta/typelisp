@@ -47846,7 +47846,9 @@
     [data : (MutPtr TcLazyImportStateData)
       (tc-lazy-import-state-ptr lazy-state)]
     (unsafe
-      (tc-top-env-resolution-inputs-changed!)
+      (tc-top-env-resolution-inputs-changed-by!
+        macro-state
+        (tc-import-alias-name-bits alias-id target-module-id))
       (macro-alias-index-invalidate! macro-state)
       (if (< (deref data).record-count tc-lazy-import-stub-capacity)
         (let
@@ -106094,7 +106096,11 @@
   ;; Child-id scratch of the uniform hygiene and expansion rebuild loops. Nested
   ;; walks extend and cut it back, and it grows only in the job's owner arena,
   ;; so it outlives every scratch scope a nested expansion opens.
-  (macro-walk-child-ids ast.AstExprList))
+  (macro-walk-child-ids ast.AstExprList)
+  ;; Which type names each recent resolution generation can have rebound; see
+  ;; `tc-top-env-resolution-inputs-changed-by!`.
+  (resolution-change-generations (__tl_dyn-array i64))
+  (resolution-change-name-bits (__tl_dyn-array i64)))
 
 ;; Cold compile-profile census of the five independently reclaimed macro owner
 ;; classes. Sample only at generation handoffs and the final detach boundary;
@@ -106236,7 +106242,9 @@
     0
     false
     false
-    (ast.ast-expr-list-with-capacity 0)))
+    (ast.ast-expr-list-with-capacity 0)
+    (__tl_make-array i64 tc-resolution-change-window)
+    (__tl_make-array i64 tc-resolution-change-window)))
 
 (defmacro (tc-macro-walk-field [state : Expr] [field : Expr]) : Expr
   `(unsafe
@@ -130579,7 +130587,11 @@
   ;; (bare only for the entry module), and the target's macros, which existed
   ;; before this import and so missed the generated-delta replay, are
   ;; published to the importer too (#10604).
-  (tc-top-env-resolution-inputs-changed!)
+  (tc-top-env-resolution-inputs-changed-by!
+    (tc-context-macro-state ctx)
+    (match (ast.ast-decl-list-step decls)
+      [(Cons decl _) (macro-decl-type-name-bits (& decl))]
+      [(Nil) -1]))
   (match (ast.ast-decl-list-step decls)
     [(Cons decl _)
       (match decl
@@ -133318,6 +133330,165 @@
         (macro-decl-type-resolution-relevant? decl)
         (macro-decls-type-resolution-relevant? rest))]))
 
+;; Type names whose lookup a resolution-input change can affect, summarized as
+;; 64 bits over the hashes of their dot-separated text segments: a type name
+;; `a.b.T` sets the bits of `a`, `b` and `T`. A change that binds `T` in some
+;; module, or a module or alias `a`, sets a bit the name also sets, so the name
+;; is affected only if its bits meet the change's. -1 stands for every name: a
+;; name outside the intern table, or a change that binds a set of names it
+;; does not spell out (an unaliased import surface, a new walk).
+(define tc-resolution-change-window : i64
+  64)
+
+(define (tc-resolution-text-name-bits [text : (& text str)]) : i64
+  (let
+    [count : i64 (string.string-length text)]
+    [bits : i64 0]
+    [h : i64 1469598103]
+    (for [index (iterator.range 0 (+ count 1))]
+      (let
+        [byte : i64
+          (if (< index count)
+            (cast (string.string-ref text index) : i64)
+            46)]
+        (if (= byte 46)
+          (begin
+            (set!
+              bits
+              (bit-or bits (shl 1 (bit-and (bit-xor h (shr h 29)) 63))))
+            (set! h 1469598103))
+          (set! h (+ (* h 1099511) byte)))))
+    bits))
+
+(define (tc-resolution-name-bits [name-id : i64]) : i64
+  (if (tc-env-key-has-name-id? name-id)
+    (tc-resolution-text-name-bits (& (ci.intern-str name-id)))
+    -1))
+
+(define (tc-resolution-name-bits-or [left : i64] [right : i64]) : i64
+  (if (or (= left -1) (= right -1))
+    -1
+    (bit-or left right)))
+
+;; An aliased import binds the alias to its target module; an unaliased one
+;; binds every name of the target's surface.
+(define (tc-import-alias-name-bits [alias : i64] [target-module : i64]) : i64
+  (if (= alias cbi.compiler-builtin-id-fix-empty)
+    -1
+    (tc-resolution-name-bits-or
+      (tc-resolution-name-bits alias)
+      (tc-resolution-name-bits target-module))))
+
+;; The type names a spliced declaration can bind, per
+;; `macro-decl-type-resolution-relevant?`: a nominal type, a module row, or an
+;; import alias (with a selected item).
+(define (macro-decl-type-name-bits [decl : (& decl ast.AstDecl)]) : i64
+  (match decl
+    [(or (DefEnum _ name _ _) (DefEnumLifetimes _ name _ _ _)
+         (DefStruct _ name _ _ _) (DefStructLifetimes _ name _ _ _ _)
+         (Module name))
+      (tc-resolution-name-bits name)]
+    [(ModuleBody name body-box)
+      (tc-resolution-name-bits-or
+        (tc-resolution-name-bits name)
+        (macro-decls-type-name-bits (& (deref body-box))))]
+    [(Import _ (Spec kind path (Some target-module) (Some alias) _))
+      (tc-resolution-name-bits-or
+        (tc-resolution-name-bits-or
+          (tc-import-alias-name-bits alias target-module)
+          (tc-resolution-text-name-bits path))
+        (match kind
+          [(ModuleItem item) (tc-resolution-name-bits item)]
+          [_ 0]))]
+    [(Import _ _) -1]
+    [(Unsafe inner-box) (macro-decl-type-name-bits (& (deref inner-box)))]
+    [_ 0]))
+
+(define (macro-decls-type-name-bits [decls : (& ast.AstDeclList)]) : i64
+  (match (ast.ast-decl-list-step decls)
+    [(Nil) 0]
+    [(Cons decl rest)
+      (tc-resolution-name-bits-or
+        (macro-decl-type-name-bits (& decl))
+        (macro-decls-type-name-bits (& rest)))]))
+
+;; Advance the resolution generation, recording which type names it rebinds.
+(define (tc-top-env-resolution-inputs-changed-by!
+  [state : TcMacroState]
+  [name-bits : i64]) : unit
+  (tc-top-env-resolution-inputs-changed!)
+  (let
+    [generation : i64 tc-top-env-resolution-generation]
+    [slot : i64 (bit-and generation (- tc-resolution-change-window 1))]
+    (set!
+      (array-ref (tc-macro-walk-field state resolution-change-generations) slot)
+      generation)
+    (set!
+      (array-ref (tc-macro-walk-field state resolution-change-name-bits) slot)
+      name-bits)))
+
+;; The names the generations after `since` can have rebound, or -1 when one of
+;; them is unrecorded here (older than the window, or advanced elsewhere).
+(define (tc-top-env-resolution-changed-name-bits
+  [state : TcMacroState]
+  [since : i64]) : i64
+  (let
+    [current : i64 tc-top-env-resolution-generation]
+    [generations : (__tl_dyn-array i64)
+      (tc-macro-walk-field state resolution-change-generations)]
+    [name-bits : (__tl_dyn-array i64)
+      (tc-macro-walk-field state resolution-change-name-bits)]
+    [bits : i64 0]
+    (if (or (<= since 0) (>= (- current since) tc-resolution-change-window))
+      -1
+      (begin
+        (for [generation (iterator.range (+ since 1) (+ current 1))]
+          (let
+            [slot : i64 (bit-and generation (- tc-resolution-change-window 1))]
+            (set!
+              bits
+              (if (= (array-ref generations slot) generation)
+                (tc-resolution-name-bits-or bits (array-ref name-bits slot))
+                -1))))
+        bits))))
+
+;; The type names a signature looks up, following the same children as
+;; `tc-type-rebuild-resolves-to-itself?`; every other form resolves to itself.
+(define (tc-type-name-bits [ty : (& ty ast.AstType)]) : i64
+  (match ty
+    [(Func args ret)
+      (tc-resolution-name-bits-or
+        (tc-type-list-name-bits (& (deref args)))
+        (tc-type-name-bits (& (ast.ty-node-get ret))))]
+    [(CFunc signature _) (tc-type-name-bits (& (ast.ty-node-get signature)))]
+    [(Tuple elems) (tc-type-list-name-bits (& (deref elems)))]
+    [(or (Array elem _) (DynArray elem) (Slice elem) (Box elem) (Ptr elem)
+         (MutPtr elem))
+      (tc-type-name-bits (& (ast.ty-node-get elem)))]
+    [(or (Ref _ inner) (MutRef _ inner) (Region _ inner) (Invalidate _ inner))
+      (tc-type-name-bits (& (ast.ty-node-get inner)))]
+    [(or (VarArgs name _) (Var name)) (tc-resolution-name-bits name)]
+    [_ 0]))
+
+(define (tc-type-names-unaffected?
+  [changed-bits : i64]
+  [ty : (& ty ast.AstType)]) : bool
+  (and (!= changed-bits -1) (= (bit-and changed-bits (tc-type-name-bits ty)) 0)))
+
+(define (tc-type-list-name-bits [types : (& ast.AstTypeList)]) : i64
+  (let
+    [bits : i64 0]
+    (for [index (iterator.range 0 (ast.ast-type-list-len types))]
+      (set!
+        bits
+        (tc-resolution-name-bits-or
+          bits
+          (tc-type-name-bits
+            (&
+              (ast.ty-node-get
+                (ast.ast-type-list-get types index (ast.ast-type-id-fallback))))))))
+    bits))
+
 ;; A splice updates symbols before it updates the type env. Final
 ;; nominal/scalar bindings cannot change; only signatures that still contain
 ;; Var/VarArgs nodes are candidates. Every cache records that candidate set at
@@ -133345,6 +133516,10 @@
     [generation : i64 tc-top-env-resolution-generation]
     [read-index : i64 0]
     [write-index : i64 0]
+    [changed-bits : i64
+      (tc-top-env-resolution-changed-name-bits
+        (tc-context-macro-state ctx)
+        (array-ref sidecar stamp-slot))]
     (when (= (array-ref sidecar stamp-slot) generation) (return count))
     (while (< read-index count)
       (let
@@ -133377,9 +133552,14 @@
                 ;; again, so resolving it would rebuild the type it already
                 ;; is. Ask that cheaper question first; such an entry stays a
                 ;; candidate exactly as an unchanged re-resolution keeps it.
-                (if (tc-type-resolves-to-itself?
-                  binding-ctx
-                  (tc-global-shared-view before))
+                ;; Before either, a signature none of whose names the
+                ;; generations since the stamp can have rebound still
+                ;; resolves as it did then: to itself.
+                (if (or
+                  (tc-type-names-unaffected? changed-bits (& before))
+                  (tc-type-resolves-to-itself?
+                    binding-ctx
+                    (tc-global-shared-view before)))
                   (begin
                     (cfg
                       compile-profile
@@ -133693,7 +133873,9 @@
   (match plan
     [(Extend base-env splice)
       (if (macro-decls-type-resolution-relevant? splice)
-        (tc-top-env-resolution-inputs-changed!)
+        (tc-top-env-resolution-inputs-changed-by!
+          (tc-context-macro-state ctx)
+          (macro-decls-type-name-bits (& splice)))
         unit)
       (let
         [carry-module : String (string.copy (& module))]
@@ -135044,7 +135226,8 @@
     ;; of megabytes of obsolete persistent-env bindings.
     [cur-materialize-seen : sym_i64_env.SymI64Env initial-materialize-seen]
     ;; A new walk resolves over a new program: no earlier stamp may hold.
-    [_resolution-inputs : unit (tc-top-env-resolution-inputs-changed!)]
+    [_resolution-inputs : unit
+      (tc-top-env-resolution-inputs-changed-by! (tc-context-macro-state ctx) -1)]
     [walk-state : TcJobState (tc-context-job-state ctx)]
     [macro-state : TcMacroState (tc-job-state-macro-state walk-state)]
     [cur-module : String module]

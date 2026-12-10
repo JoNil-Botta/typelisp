@@ -4575,13 +4575,9 @@
 (cfg
   test
   ;; Win64 zero-clobber pins: params 0/1 keep %rcx/%rdx. Param 2's incoming
-  ;; register (%r8) is excluded from the legacy pin set, but M-A (RC1) makes it
-  ;; a greedy candidate: it takes the first callee-saved home instead of being
-  ;; stack-homed.
-  ;; WIN1: R3S-1's entry-copy schedule constraint is answered EMPTY for every
-  ;; non-Linux ABI (compiler-reg-param-entry-forbidden), so a Windows parameter
-  ;; class stays callee-saved-only.
-  ;; The companion test below pins that refusal directly.
+  ;; register (%r8) is excluded from the legacy pin set, so M-A (RC1) +
+  ;; param-entry scheduling lets greedy place this non-call-spanning param in
+  ;; a caller-saved non-REX home instead of forcing a callee-saved register.
   (define (compiler-reg-scalar-windows-param-registers-ok?) : bool
     (match (reg.compiler-reg-plan-function-scalar-for-abi
       Windows
@@ -4597,9 +4593,13 @@
           (reg.compiler-reg-location-register?
             (& (reg.compiler-reg-assignment-lookup assignments 1))
             cabi.compiler-reg-id-rdx)
-          (reg.compiler-reg-location-register?
-            (& (reg.compiler-reg-assignment-lookup assignments 2))
-            cabi.compiler-reg-id-r12))])))
+          (match (reg.compiler-reg-assignment-lookup assignments 2)
+            [(Some (Register home))
+              (cabi.compiler-abi-caller-saved-gp-register?
+                Windows
+                (Internal)
+                home)]
+            [_ false]))])))
 
 (cfg
   test
@@ -4712,32 +4712,72 @@
 
 (cfg
   test
-  ;; WIN1: the entry-copy schedule constraint is Linux-only. The SAME seven i64
-  ;; parameters that produce a full constraint on SysV must answer the legacy
-  ;; EMPTY array on Win64, so alloc-one! keeps every Windows parameter class
-  ;; callee-saved-only and Windows codegen is byte-identical to the compiler
-  ;; before the constraint existed.
-  (define (compiler-reg-param-entry-forbidden-refuses-windows-ok?) : bool
+  ;; Win64 Internal param-entry scheduling: positions 0-5 arrive in
+  ;; %rcx/%rdx/%r8/%r9/%rsi/%rdi and position 6 on the stack. Each row forbids
+  ;; only later incoming argument registers so non-call-spanning params (esp.
+  ;; position 2 in %r8) can take caller-saved homes without CSR pushes.
+  (define (compiler-reg-param-entry-forbidden-windows-ok?) : bool
     (let
       [coalesce : reg.CompilerRegCoalesceMap
         (compiler-reg-test-identity-coalesce 7)]
+      [rows : (__tl_dyn-array reg.CompilerRegIdSeq)
+        (reg.compiler-reg-param-entry-forbidden
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& (ir.compiler-ir-representation-index-empty))
+          Windows
+          (& (compiler-reg-entry-forbidden-i64-params-7))
+          coalesce.parents
+          7)]
       (and
-        (=
-          (array-length
-            (reg.compiler-reg-param-entry-forbidden
-              (ast.ast-node-pool-reader-type-segment-bases)
-              (& (ir.compiler-ir-representation-index-empty))
-              Windows
-              (& (compiler-reg-entry-forbidden-i64-params-7))
-              coalesce.parents
-              7))
-          0)
-        (>
-          (array-length
-            (compiler-reg-entry-forbidden-rows
-              7
-              (compiler-reg-entry-forbidden-i64-params-7)))
-          0)))))
+        (= (array-length rows) 7)
+        (not
+          (compiler-reg-entry-forbidden-row-has?
+            (& rows)
+            0
+            cabi.compiler-reg-id-rcx))
+        (compiler-reg-entry-forbidden-row-has?
+          (& rows)
+          0
+          cabi.compiler-reg-id-rdx)
+        (compiler-reg-entry-forbidden-row-has?
+          (& rows)
+          0
+          cabi.compiler-reg-id-r8)
+        (compiler-reg-entry-forbidden-row-has?
+          (& rows)
+          0
+          cabi.compiler-reg-id-rsi)
+        (compiler-reg-entry-forbidden-row-has?
+          (& rows)
+          0
+          cabi.compiler-reg-id-rdi)
+        (not
+          (compiler-reg-entry-forbidden-row-has?
+            (& rows)
+            2
+            cabi.compiler-reg-id-r8))
+        (compiler-reg-entry-forbidden-row-has?
+          (& rows)
+          2
+          cabi.compiler-reg-id-r9)
+        (compiler-reg-entry-forbidden-row-has?
+          (& rows)
+          2
+          cabi.compiler-reg-id-rsi)
+        (compiler-reg-entry-forbidden-row-has?
+          (& rows)
+          2
+          cabi.compiler-reg-id-rdi)
+        (not
+          (compiler-reg-entry-forbidden-row-has?
+            (& rows)
+            5
+            cabi.compiler-reg-id-rdi))
+        (not
+          (compiler-reg-entry-forbidden-row-has?
+            (& rows)
+            6
+            cabi.compiler-reg-id-rdi))))))
 
 (cfg
   test
@@ -4919,6 +4959,10 @@
 
 (cfg
   test
+  ;; With Win64 param-entry scheduling enabled (matching SysV above), unpinned
+  ;; leaf float params a (%xmm0) and b (%xmm1) take caller-saved XMM homes
+  ;; (%xmm3/%xmm4) instead of forcing callee-saved %xmm6/%xmm7 saves, while
+  ;; avoiding later incoming arg register %xmm2.
   (define (compiler-reg-scalar-win64-float-param-registers-ok?) : bool
     (match (reg.compiler-reg-plan-function-scalar-for-abi
       Windows
@@ -4930,10 +4974,10 @@
           (not (live.compiler-live-set-contains? ineligible 2))
           (reg.compiler-reg-location-register?
             (& (reg.compiler-reg-assignment-lookup assignments 0))
-            (cabi.compiler-abi-xmm-register-id 6))
+            (cabi.compiler-abi-xmm-register-id 3))
           (reg.compiler-reg-location-register?
             (& (reg.compiler-reg-assignment-lookup assignments 1))
-            (cabi.compiler-abi-xmm-register-id 7))
+            (cabi.compiler-abi-xmm-register-id 4))
           (reg.compiler-reg-location-register?
             (& (reg.compiler-reg-assignment-lookup assignments 2))
             (cabi.compiler-abi-xmm-register-id 2)))])))
@@ -12843,9 +12887,31 @@
                     [(Some tail-home)
                       (match (reg.compiler-reg-assignment-lookup call-homes var)
                         [(Some call-home)
-                          (reg.compiler-reg-location-eq?
-                            (& tail-home)
-                            (& call-home))]
+                          (or
+                            (reg.compiler-reg-location-eq?
+                              (& tail-home)
+                              (& call-home))
+                            ;; On Win64, param 2 arrives in unpinned %r8 so the
+                            ;; tail forwarder (no return var in %rax) takes %rax
+                            ;; while the ordinary call takes another volatile.
+                            (and
+                              (= abi 1)
+                              (= var 2)
+                              (match tail-home
+                                [(Register th)
+                                  (match call-home
+                                    [(Register ch)
+                                      (and
+                                        (cabi.compiler-abi-caller-saved-gp-register?
+                                          target
+                                          (Internal)
+                                          th)
+                                        (cabi.compiler-abi-caller-saved-gp-register?
+                                          target
+                                          (Internal)
+                                          ch))]
+                                    [_ false])]
+                                [_ false])))]
                         [(No) false])]
                     [(No) false])
                   "stack tail forwarders preserve the ordinary-call register homes"))])]))))
@@ -13261,6 +13327,21 @@
       (reg.compiler-reg-id-seq-contains-ref?
         (& (reg.compiler-reg-greedy-integer-pool-for-abi Windows))
         cabi.compiler-reg-id-rdi)
+      (<
+        (reg.compiler-reg-id-seq-index-of-ref
+          (& (reg.compiler-reg-greedy-integer-pool-for-abi Windows))
+          cabi.compiler-reg-id-rsi
+          0)
+        (reg.compiler-reg-id-seq-index-of-ref
+          (& (reg.compiler-reg-greedy-integer-pool-for-abi Windows))
+          cabi.compiler-reg-id-r9
+          0))
+      (=
+        (reg.compiler-reg-id-seq-index-of-ref
+          (& (reg.compiler-reg-greedy-integer-pool-for-abi Windows))
+          cabi.compiler-reg-id-r8
+          0)
+        8)
       ;; The scalar zero-call extension is the older three-register subset.
       ;; Keep ABI/result registers out of this legacy subset.
       (= (reg.compiler-reg-id-seq-count zero-call-callers) 3)
@@ -16387,7 +16468,7 @@
     (cfg test (compiler-reg-scalar-linux-param-registers-ok?) true)
     (cfg test (compiler-reg-scalar-windows-param-registers-ok?) true)
     (cfg test (compiler-reg-param-entry-forbidden-ok?) true)
-    (cfg test (compiler-reg-param-entry-forbidden-refuses-windows-ok?) true)
+    (cfg test (compiler-reg-param-entry-forbidden-windows-ok?) true)
     (cfg test (compiler-reg-param-entry-forbidden-mixed-float-ok?) true)
     (cfg test (compiler-reg-param-entry-forbidden-refuses-memory-ok?) true)
     (cfg test (compiler-reg-scalar-float-param-registers-ok?) true)
@@ -22700,3 +22781,370 @@
   (test.assert-true
     (compiler-reg-incr-mov-near-binop-alu-prefer-rhs-ok?)
     "Mov inserted within 3 original instrs of commutative i64 BinOp invalidates moves/alu-prefer-rhs reuse"))
+
+;; ---------------------------------------------------------------------------
+;; #10676 Part A (pressure-spill loop chain un-coalesce guard) and
+;; Part B (M-B2 same-value stack-slot sharing + loop-redef soundness).
+;; ---------------------------------------------------------------------------
+(cfg
+  test
+  (define (compiler-reg-pressure-guard-loop-func) : ir.CompilerIrFunction
+    (irt.func
+      "function @pressure_guard_loop(n=%0:i64) -> i64 vars 10 {
+       entry:
+         %1 = mov 7 : i64
+         %2 = mov 0 : i64
+         jump header
+       header:
+         %3 = phi [%1, entry], [%8, latch] : i64
+         %4 = phi [%2, entry], [%9, latch] : i64
+         jump body
+       body:
+         %5 = bit_xor %3, 1 : i64
+         %6 = add %5, 3 : i64
+         %7 = bit_xor %6, 5 : i64
+         jump latch
+       latch:
+         %8 = mov %7 : i64
+         %9 = add %4, 1 : i64
+         %1 = lt %9, %0 : i64
+         branch %1, header, exit
+       exit:
+         return %7
+       }")))
+
+(cfg
+  test
+  (define (compiler-reg-pressure-guard-splits-loop-chain-ok?) : bool
+    (let
+      [func : ir.CompilerIrFunction (compiler-reg-pressure-guard-loop-func)]
+      [types : reg.CompilerRegVarTypes
+        (compiler-reg-coalesce-test-i64-types 10)]
+      [liveness : live.CompilerFunctionLiveness
+        (live.compiler-live-analyze-function-edge-precise (& func))]
+      [sel : reg.CompilerRegIntervalSelection
+        (reg.compiler-reg-live-interval-selection (& func) (& liveness))]
+      [idx : reg.CompilerRegIntervalIndex
+        (match sel
+          [(Selection _ i) i])]
+      [raw : reg.CompilerRegSpillWeightsRaw
+        (reg.compiler-reg-function-spill-weights-raw (& func))]
+      [empty-set : live.CompilerLiveI64Set (live.compiler-live-set-empty)]
+      [moves : reg.CompilerRegMoveSeq
+        (let
+          [builder : reg.CompilerRegMoveBuilder
+            (reg.compiler-reg-move-builder-empty)]
+          ;; Coalesce chain: %3 -> %5 -> %6 -> %7 -> %8 -> %3.
+          ;; %5 and %6 are single-block non-phi loop temps in `body`;
+          ;; %3 (phi), %7 (live-out to latch/exit), %8 (phi input) are carries.
+          (reg.compiler-reg-move-list-add! (&mut builder) 3 5 false true)
+          (reg.compiler-reg-move-list-add! (&mut builder) 5 6 false true)
+          (reg.compiler-reg-move-list-add! (&mut builder) 6 7 false true)
+          (reg.compiler-reg-move-list-add! (&mut builder) 7 8 false true)
+          (reg.compiler-reg-move-list-add! (&mut builder) 8 3 false true)
+          (reg.compiler-reg-move-builder-finish builder))]
+      [pass1-parents : (__tl_dyn-array i64) (__tl_make-array i64 10)]
+      [spilled-table : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-make 10)]
+      [reg-table : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-make 10)]
+      (for [i (iterator.range 0 10)]
+        (set! (array-ref pass1-parents i) i))
+      (set! (array-ref pass1-parents 5) 3)
+      (set! (array-ref pass1-parents 6) 3)
+      (set! (array-ref pass1-parents 7) 3)
+      (set! (array-ref pass1-parents 8) 3)
+      (for [v (iterator.range 3 9)]
+        (when
+          (!= v 4)
+          (set!
+            spilled-table
+            (reg.compiler-reg-assignment-table-insert spilled-table v (Spill 0)))
+          (set!
+            reg-table
+            (reg.compiler-reg-assignment-table-insert reg-table v (Register 9)))))
+      (let
+        [spilled-guard : reg.CompilerRegCoalesceCrossingGuard
+          (reg.compiler-reg-coalesce-pressure-guard-build-from-spills
+            (& func)
+            (& idx)
+            types
+            (& empty-set)
+            (& empty-set)
+            (& empty-set)
+            (& raw.depths)
+            (& pass1-parents)
+            spilled-table
+            10)]
+        [reg-guard : reg.CompilerRegCoalesceCrossingGuard
+          (reg.compiler-reg-coalesce-pressure-guard-build-from-spills
+            (& func)
+            (& idx)
+            types
+            (& empty-set)
+            (& empty-set)
+            (& empty-set)
+            (& raw.depths)
+            (& pass1-parents)
+            reg-table
+            10)]
+        [split-map : reg.CompilerRegCoalesceMap
+          (reg.compiler-reg-coalesce-map-build
+            (& moves)
+            (& idx)
+            types
+            (& empty-set)
+            10
+            (& (__tl_make-array i64 0))
+            (&mut spilled-guard))]
+        [r3 : i64
+          (reg.compiler-reg-coalesce-map-root-from-parents
+            (& split-map.parents)
+            3)]
+        [r5 : i64
+          (reg.compiler-reg-coalesce-map-root-from-parents
+            (& split-map.parents)
+            5)]
+        [r6 : i64
+          (reg.compiler-reg-coalesce-map-root-from-parents
+            (& split-map.parents)
+            6)]
+        [r7 : i64
+          (reg.compiler-reg-coalesce-map-root-from-parents
+            (& split-map.parents)
+            7)]
+        (and
+          ;; Register-homed class produces empty guard.
+          (= (array-length reg-guard.spans-call) 0)
+          ;; Spilled class separates single-block locals (%5,%6) from carries (%3,%7)
+          ;; while keeping same-block locals (%5,%6) coalesced together.
+          (> (array-length spilled-guard.spans-call) 0)
+          (= r5 r6)
+          (!= r5 r3)
+          (!= r5 r7))))))
+
+(cfg
+  test
+  (define (compiler-reg-color-sv-rotated-exit-ok?) : bool
+    (let
+      [blocks : ir.CompilerIrBlockList
+        (irt.blocks
+          "entry:
+             %4 = mov 7 : i64
+             jump header
+           header:
+             %0 = phi [%3, latch], [%4, entry] : i64
+             jump body
+           body:
+             %1 = mul %0, 3 : i64
+             %2 = add %1, 5 : i64
+             %3 = mov %2 : i64
+             jump latch
+           latch:
+             branch %3, header, exit
+           exit:
+             return %2")]
+      [intervals : reg.CompilerRegIntervalSeq
+        (compiler-reg-color-witness-chain-intervals)]
+      [coloring : reg.CompilerRegColoring
+        (compiler-reg-color-stack-slots
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (Plan
+            (compiler-reg-color-spill-sharing-assignments 5)
+            (live.compiler-live-set-empty)
+            intervals
+            (compiler-reg-color-spill-sharing-types 5)
+            (reg.compiler-reg-call-split-empty))
+          (live.compiler-live-set-empty)
+          (ir.compiler-ir-param-seq-empty)
+          blocks
+          5
+          5
+          (live.compiler-live-set-empty))]
+      (match coloring
+        [(Remap remap slots _ _ _)
+          (and
+            (= slots 1)
+            (= (array-ref remap 0) (array-ref remap 2))
+            (= (array-ref remap 0) (array-ref remap 3))
+            (= (array-ref remap 0) (array-ref remap 4)))]
+        [(None) false]))))
+
+(cfg
+  test
+  (define (compiler-reg-color-sv-two-copies-and-redef-ok?) : bool
+    (let
+      [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+      ;; Positive: two overlapping Mov copies %1, %2 of single-def %0 where
+      ;; def-pt[%0] is strictly outside both ep-segs[%1] and ep-segs[%2].
+      [pos-blocks : ir.CompilerIrBlockList
+        (irt.blocks
+          "entry:
+             %0 = mov 11 : i64
+             %1 = mov %0 : i64
+             %2 = mov %0 : i64
+             %3 = add %1, %2 : i64
+             return %3")]
+      [pos-intervals : reg.CompilerRegIntervalSeq
+        (reg.compiler-reg-interval-seq-prepend
+          (reg.CompilerRegInterval 0 0 10)
+          (&
+            (reg.compiler-reg-interval-seq-prepend
+              (reg.CompilerRegInterval 1 2 10)
+              (&
+                (reg.compiler-reg-interval-seq-prepend
+                  (reg.CompilerRegInterval 2 4 10)
+                  (&
+                    (reg.compiler-reg-interval-seq-prepend
+                      (reg.CompilerRegInterval 3 6 10)
+                      (& (reg.compiler-reg-interval-seq-empty)))))))))]
+      [pos-coloring : reg.CompilerRegColoring
+        (compiler-reg-color-stack-slots
+          tsb
+          (Plan
+            (compiler-reg-color-spill-sharing-assignments 4)
+            (live.compiler-live-set-empty)
+            pos-intervals
+            (compiler-reg-color-spill-sharing-types 4)
+            (reg.compiler-reg-call-split-empty))
+          (live.compiler-live-set-empty)
+          (ir.compiler-ir-param-seq-empty)
+          pos-blocks
+          4
+          4
+          (live.compiler-live-set-empty))]
+      ;; Negative: single-def %2 in loop with single-def %1 = mov %2 live-in to
+      ;; header (read in header AFTER %2 is redefined on next iteration).
+      ;; def-pt[%2] falls inside ep-segs[%1], so %1 and %2 MUST keep separate slots.
+      [lr-elig : (__tl_dyn-array bool) (__tl_make-array bool 4)]
+      [lr-phi : (__tl_dyn-array bool) (__tl_make-array bool 4)]
+      [lr-tys : (__tl_dyn-array ast.AstType) (__tl_make-array ast.AstType 4)]
+      (for [i (iterator.range 0 4)]
+        (set! (array-ref lr-elig i) true)
+        (set! (array-ref lr-tys i) (I64)))
+      (let
+        [sd-redef-blocks : ir.CompilerIrBlockList
+          (irt.blocks
+            "entry:
+               %0 = mov 1 : i64
+               jump header
+             header:
+               %2 = add %0, 1 : i64
+               %3 = add %1, %2 : i64
+               %1 = mov %2 : i64
+               branch %3, header, exit
+             exit:
+               return %1")]
+        [sd-live : live.CompilerFunctionLiveness
+          (live.compiler-live-analyze-blocks-edge-precise (& sd-redef-blocks) 4)]
+        [sd-segs : (__tl_dyn-array reg.CompilerRegIntervalSeq)
+          (reg.compiler-reg-color-scalar-ep-segments
+            (& sd-redef-blocks)
+            4
+            (& sd-live)
+            (& lr-elig))]
+        [sd-sv : (__tl_dyn-array i64)
+          (reg.compiler-reg-color-scalar-sv-roots
+            tsb
+            (& sd-redef-blocks)
+            4
+            (& lr-elig)
+            (& lr-tys)
+            (& sd-segs)
+            (& lr-phi))]
+        [sd-intervals : reg.CompilerRegIntervalSeq
+          (reg.compiler-reg-interval-seq-prepend
+            (reg.CompilerRegInterval 0 0 12)
+            (&
+              (reg.compiler-reg-interval-seq-prepend
+                (reg.CompilerRegInterval 1 2 12)
+                (&
+                  (reg.compiler-reg-interval-seq-prepend
+                    (reg.CompilerRegInterval 2 4 12)
+                    (&
+                      (reg.compiler-reg-interval-seq-prepend
+                        (reg.CompilerRegInterval 3 6 12)
+                        (& (reg.compiler-reg-interval-seq-empty)))))))))]
+        [sd-coloring : reg.CompilerRegColoring
+          (compiler-reg-color-stack-slots
+            tsb
+            (Plan
+              (compiler-reg-color-spill-sharing-assignments 4)
+              (live.compiler-live-set-empty)
+              sd-intervals
+              (compiler-reg-color-spill-sharing-types 4)
+              (reg.compiler-reg-call-split-empty))
+            (live.compiler-live-set-empty)
+            (ir.compiler-ir-param-seq-empty)
+            sd-redef-blocks
+            4
+            4
+            (live.compiler-live-set-empty))]
+        ;; Negative: type mismatch (i64 vs i32) and ineligible var refused.
+        [tm-tys : (__tl_dyn-array ast.AstType) (__tl_make-array ast.AstType 4)]
+        [tm-elig : (__tl_dyn-array bool) (__tl_make-array bool 4)]
+        (for [i (iterator.range 0 4)]
+          (set! (array-ref tm-tys i) (I64))
+          (set! (array-ref tm-elig i) true))
+        (set! (array-ref tm-tys 1) (I32))
+        (set! (array-ref tm-elig 2) false)
+        (let
+          [tm-blocks : ir.CompilerIrBlockList
+            (irt.blocks
+              "entry:
+                 %0 = mov 11 : i64
+                 %1 = mov %0 : i64
+                 %2 = mov %0 : i64
+                 %3 = add %1, %2 : i64
+                 return %3")]
+          [pos-live : live.CompilerFunctionLiveness
+            (live.compiler-live-analyze-blocks-edge-precise (& tm-blocks) 4)]
+          [pos-segs : (__tl_dyn-array reg.CompilerRegIntervalSeq)
+            (reg.compiler-reg-color-scalar-ep-segments
+              (& tm-blocks)
+              4
+              (& pos-live)
+              (& lr-elig))]
+          [tm-sv : (__tl_dyn-array i64)
+            (reg.compiler-reg-color-scalar-sv-roots
+              tsb
+              (& tm-blocks)
+              4
+              (& tm-elig)
+              (& tm-tys)
+              (& pos-segs)
+              (& lr-phi))]
+          [pos-ok? : bool
+            (match pos-coloring
+              [(Remap r _ _ _ _)
+                (and
+                  (= (array-ref r 0) (array-ref r 1))
+                  (= (array-ref r 0) (array-ref r 2)))]
+              [(None) false])]
+          [sd-ok? : bool
+            (match sd-coloring
+              [(Remap r _ _ _ _)
+                (and
+                  (!= (array-ref sd-sv 1) 2)
+                  (!= (array-ref r 1) (array-ref r 2)))]
+              [(None) false])]
+          (and
+            pos-ok?
+            sd-ok?
+            ;; Type mismatch (%1 is i32, %0 is i64) and ineligible (%2) refused.
+            (= (array-ref tm-sv 1) 1)
+            (= (array-ref tm-sv 2) 2)))))))
+
+(cfg
+  test
+  (test
+    regalloc-10676-pressure-guard-and-sv-slot-sharing
+    (test.assert-true
+      (compiler-reg-pressure-guard-splits-loop-chain-ok?)
+      "pressure-spill retry guard splits single-block loop temps from phi carries")
+    (test.assert-true
+      (compiler-reg-color-sv-rotated-exit-ok?)
+      "M-B2 same-value slot sharing merges rotated-loop exit live-out and backedge Mov")
+    (test.assert-true
+      (compiler-reg-color-sv-two-copies-and-redef-ok?)
+      "M-B2 same-value shares verified multi-copies and refuses loop-redef, type mismatch, and ineligible vars")))

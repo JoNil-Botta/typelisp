@@ -11435,7 +11435,7 @@ of the call agrees, with a machine-applicable
 edit that passes `r`). Each is suppressible with `;; lint-allow: <rule-id>` or a project
 `(lint (rule <rule-id> allow))`. `lint --baseline <file>` grandfathers
 recorded findings by a portable identity; the repository's own gate keeps its
-remaining debt in `scripts/typelisp-source-lint-baseline.jsonl`.
+remaining debt in per-source shards under `scripts/typelisp-source-lint-baseline.d/`.
 `--name-case` enables four independently suppressible rules:
 `global-name-case` for kebab-case top-level values,
 `function-name-case` for kebab-case functions, dispatch functions, and macros,

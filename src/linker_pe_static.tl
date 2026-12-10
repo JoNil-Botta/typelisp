@@ -146,7 +146,7 @@
     [p (try (layout.plan! g reserve?))]
     [entry
       (layout.rva g (& p) (graph.global g (& runtime.windows-process-entry)))]
-    [claim (layout.TlsClaim 0 0 0 0 0)]
+    [claim (layout.TlsClaim 0 0 0 0)]
     [sites (reloc.new)]
     (try (layout.relocate! g (& p) (&mut sites)))
     (when
@@ -176,7 +176,6 @@
           (layout.TlsClaim
             (layout.rva g (& p) tls.directory)
             (layout.rva g (& p) tls.index)
-            p.tls-init
             (shl bits 20)
             (if (> cb.size 0)
               (+
@@ -219,6 +218,9 @@
                 (& sec.bytes)
                 0
                 sec.size))))
+        ;; The raw template spans the whole `.tls` section, zero tail included,
+        ;; and SizeOfZeroFill stays 0 as MSVC and lld emit it: the section's raw
+        ;; size covers its virtual size, so the zero bytes are in the file.
         (when
           tls.synthesize
           (let
@@ -228,13 +230,9 @@
                 (& (array-ref p.sections input.rodata))
                 claim.address)]
             (le.set-u64! (&mut out) at (+ layout.base-va r.rva))
-            (le.set-u64!
-              (&mut out)
-              (+ at 8)
-              (+ layout.base-va r.rva claim.initialized))
+            (le.set-u64! (&mut out) (+ at 8) (+ layout.base-va r.rva r.size))
             (le.set-u64! (&mut out) (+ at 16) (+ layout.base-va claim.index))
             (le.set-u64! (&mut out) (+ at 24) claim.first-callback)
-            (le.set-u32! (&mut out) (+ at 32) (- r.size claim.initialized))
             (le.set-u32! (&mut out) (+ at 36) claim.alignment)))
         (bytes.byte-buf-builder-copy-array-range-into
           (&mut out)
@@ -350,9 +348,6 @@
   (NeedsHost String)
   (Failed graph.Failure))
 
-(define (unclassified [message : String]) : graph.Failure
-  (graph.Failure (graph.Invariant) message))
-
 ;; An unresolved import marks the state for a host linker. Any input a user's
 ;; native library brings may still link through the host linker, as it did
 ;; before the internal linker took it.
@@ -412,7 +407,8 @@
       [result : ResultLink
         (match (image! (&mut g) (& s) inspect.enabled (reloc.Fixed))
           [(Ok image) (Linked image)]
-          [(Err message) (link-failure (& s) natives (unclassified message))])]
+          [(Err message)
+            (link-failure (& s) natives (graph.failed (& g) message))])]
       (Explained
         result
         (if explain?
@@ -509,13 +505,15 @@
     [g (graph.new)]
     [_ (explain.set-enabled! (&mut g.explain) explain?)]
     [resolved (resolve-graph! object libraries s (&mut inspect) (&mut g))]
-    ;; Public --debug never gains a host fallback from a graph limit, so a
-    ;; resolution failure stays a hard internal failure here unless a user's
-    ;; native library is on the link (`debug-failure`).
+    ;; Public --debug never gains a host fallback from a graph limit. A
+    ;; resolution failure keeps the kind its decision site recorded; no PE
+    ;; graph site records `Capacity`, which `debug-failure` reserves for PDB
+    ;; limits, so it stays a hard failure here unless a user's native library
+    ;; is on the link.
     (match (& resolved)
       [(Err message)
         (render! rendered explain? (& g) (& resolved))
-        (return (Err (unclassified (string.copy message))))]
+        (return (Err (graph.failed (& g) (string.copy message))))]
       [(Ok) unit])
     (let
       [request
@@ -523,13 +521,13 @@
           [(Ok record) (CodeView record)]
           [(Err message)
             (render! rendered explain? (& g) (& resolved))
-            (return (Err (unclassified message)))])]
+            (return (Err (graph.failed (& g) message)))])]
       [image
         (match (image! (&mut g) s true (reloc.Fixed))
           [(Ok image) image]
           [(Err message)
             (render! rendered explain? (& g) (& resolved))
-            (return (Err (unclassified message)))])]
+            (return (Err (graph.failed (& g) message)))])]
       ;; As in `link`, the ledger renders after layout, from the graph the
       ;; selection now owns, so it keeps the import and TLS roots.
       [_

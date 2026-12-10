@@ -5,8 +5,9 @@
 (import stdlib.clone)
 (import stdlib.eq)
 
+;: Version 2 adds per-mode evidence, default search roots and tool rows.
 (define linux-import-schema-version : u32
-  (cast 1 : u32))
+  (cast 2 : u32))
 
 (defenum LinuxRuntime
   (LinuxGlibc)
@@ -86,10 +87,12 @@
   (ConstructorEvidence)
   (UnwindEvidence))
 
-;; Supported rows cite the selected files that carry the evidence.
+;; Supported rows cite the selected files that carry the evidence and name
+;; the modes it holds for; it never extends to another mode.
 (defstruct LinuxEvidenceRow
   (kind LinuxEvidenceKind)
   (support n.CapabilitySupport)
+  (modes (__tl_dyn-array LinuxModeKind))
   (file-ids (__tl_dyn-array String)))
 
 (defstruct LinuxImportRequest
@@ -105,6 +108,7 @@
   (files (__tl_dyn-array LinuxImportFile))
   (modes (__tl_dyn-array LinuxImportMode))
   (evidence (__tl_dyn-array LinuxEvidenceRow))
+  (search-roots (__tl_dyn-array n.ProfileSearchRoot))
   (debug n.DebugPolicy))
 
 (defenum LinuxObservedKind
@@ -127,17 +131,8 @@
   (roots (__tl_dyn-array n.NativeRootBinding))
   (observations (__tl_dyn-array LinuxFileObservation)))
 
-(defstruct LinuxToolIdentity
-  (id String)
-  (role LinuxFileRole)
-  (root-id String)
-  (relative String)
-  (size u64)
-  (content n.ContentIdentity))
-
 (defenum LinuxUnsupportedReason
-  (DeclaredUnsupported n.CapabilityReason)
-  (NoSchemaOutputKind))
+  (DeclaredUnsupported n.CapabilityReason))
 
 (defenum LinuxModeStatus
   (ModeProfile n.NativeToolchainProfile (__tl_dyn-array u8) n.ContentIdentity)
@@ -147,9 +142,9 @@
   (kind LinuxModeKind)
   (status LinuxModeStatus))
 
+;: Every mode profile carries the tool rows.
 (defstruct LinuxImportResult
-  (modes (__tl_dyn-array LinuxModeOutcome))
-  (tools (__tl_dyn-array LinuxToolIdentity)))
+  (modes (__tl_dyn-array LinuxModeOutcome)))
 
 (defenum LinuxImportReason
   (UnknownSchemaVersion)

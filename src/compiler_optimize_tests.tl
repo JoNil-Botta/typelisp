@@ -1923,14 +1923,10 @@
         (opt-test-addr-of-bound (ir.compiler-ir-block-list-view own))
         (& own))]
     (for [index (iterator.range 0 count)]
-      (match (opt.opt-copy-instr
+      (opt.opt-copy-instr!
         (&mut (ir.compiler-ir-instr-rewrite-new))
-        (replace! state (opt.opt-copy-env-empty))
-        (& (array-ref instrs.slots index)))
-        [(Result next-state rewritten)
-          (set! (array-ref instrs.slots index) rewritten)
-          (set! state next-state)
-          unit]))))
+        (&mut state)
+        (&mut (array-ref instrs.slots index))))))
 
 (define (opt-bounds-instrs!
   [type-segment-bases : i64]
@@ -1988,20 +1984,20 @@
     [builder : ir.CompilerIrInstrBuilder
       (ir.compiler-ir-instr-builder-with-capacity count)]
     (for [index (iterator.range 0 count)]
-      (match (opt.opt-load-cse-dispatch
-        (&mut rw)
-        type-segment-bases
-        (&mut no-canon)
-        hs
-        false
-        sources
-        call-memory
-        cells
-        next-state
-        (ir.compiler-ir-instr-seq-ref instrs index))
-        [(Result after-state new-instr)
-          (set! next-state after-state)
-          (ir.compiler-ir-instr-builder-push! (&mut builder) new-instr)]))
+      (let
+        [instr : ir.CompilerIrInstr (ir.compiler-ir-instr-seq-ref instrs index)]
+        (opt.opt-load-cse-dispatch!
+          (&mut rw)
+          type-segment-bases
+          (&mut no-canon)
+          (& hs)
+          false
+          (& sources)
+          call-memory
+          (& cells)
+          (&mut next-state)
+          (&mut instr))
+        (ir.compiler-ir-instr-builder-push! (&mut builder) instr)))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
 (define (opt-load-cse-instrs
@@ -2161,16 +2157,12 @@
         (opt-test-addr-of-bound (ir.compiler-ir-block-list-view own))
         (& own))]
     [hs (opt.opt-load-header-set-empty)]
-    [dead-kinds (opt.opt-load-kinds-empty)]
-    [load-kinds (opt.opt-load-kinds-empty)]
     [tables : opt.OptBlockExprTables (opt.opt-block-expr-tables-new)]
     (opt.optimize-block-hs-with-kinds
       profile-state
       pools
       type-segment-bases
       hs
-      dead-kinds
-      (& load-kinds)
       (__tl_make-array i64 0)
       (&mut tables)
       block)))
@@ -61583,6 +61575,146 @@ done:
     (irt.instr "store_ptr %99, %3 : u64")
     (opt-scratch-test-return-zero)))
 
+;; Storing a candidate into a pointer loaded back out of a candidate (which may
+;; hold an outer address) must block as `store_outer`: MAY-derived != MUST-local.
+(define (opt-scratch-load-outer-ptr-store-escape-instrs) : ir.CompilerIrInstrSeq
+  (opt-test-instrs
+    (opt-scratch-test-alloc)
+    (irt.instr "store_ptr %1, %99 : u64")
+    (ir.CompilerIrInstr.Load 3 (Var 1) (U64))
+    (Call 2 cbi.compiler-builtin-id-tl-alloc (One (I64 16)) (U64))
+    (irt.instr "store_ptr %3, %2 : u64")
+    (opt-scratch-test-return-zero)))
+
+;; Non-SSA self-loop carrying a loop-allocated Box in `%4` across the backedge
+;; (issue #11149): `%4` is read before `%4 = mov %1`, so latch reset would free
+;; the next iteration's box.
+(define (opt-scratch-reset-non-ssa-self-loop-carried-blocks) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks
+    (ir.CompilerIrBlock.Block
+      (ir.compiler-ir-label "entry")
+      (opt-test-instrs
+        (Call 0 cbi.compiler-builtin-id-tl-alloc (One (I64 8)) (U64))
+        (irt.instr "%4 = mov %0 : u64")
+        (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "preheader"))))
+    (irt.block "preheader:
+           jump loop")
+    (ir.CompilerIrBlock.Block
+      (ir.compiler-ir-label "loop")
+      (opt-test-instrs
+        (irt.instr "%5 = load %4 : i64")
+        (Call 1 cbi.compiler-builtin-id-tl-alloc (One (I64 8)) (U64))
+        (irt.instr "store_ptr %1, %5 : i64")
+        (irt.instr "%4 = mov %1 : u64")
+        (irt.instr "branch true, loop, exit")))
+    (irt.block "exit:
+           return 0")))
+
+;; Non-SSA multi-block loop where one branch reads `%4` and another reassigns
+;; `%4` to a loop allocation: `%4` is live-in to the header across the backedge.
+(define (opt-scratch-reset-non-ssa-multiblock-carried-blocks) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks
+    (ir.CompilerIrBlock.Block
+      (ir.compiler-ir-label "entry")
+      (opt-test-instrs
+        (Call 0 cbi.compiler-builtin-id-tl-alloc (One (I64 8)) (U64))
+        (irt.instr "%4 = mov %0 : u64")
+        (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "preheader"))))
+    (irt.block "preheader:
+           jump loop")
+    (irt.block "loop:
+           branch true, dispatch, exit")
+    (irt.block "dispatch:
+           branch true, reader, writer")
+    (irt.block "reader:
+           %5 = load %4 : i64
+           jump latch")
+    (ir.CompilerIrBlock.Block
+      (ir.compiler-ir-label "writer")
+      (opt-test-instrs
+        (Call 1 cbi.compiler-builtin-id-tl-alloc (One (I64 8)) (U64))
+        (irt.instr "%4 = mov %1 : u64")
+        (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "latch"))))
+    (irt.block "latch:
+           jump loop")
+    (irt.block "exit:
+           return 0")))
+
+;; Non-SSA multi-def pointer `%4` that is initialized to outer `%0` at the
+;; header (so `%4` is NOT live-in to the header) and reassigned to a loop
+;; allocation only on one branch: storing `%2` through `%4` must still block
+;; as `store_outer` because `%4` is not MUST-local.
+(define (opt-scratch-reset-non-ssa-multidef-store-target-blocks) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks
+    (irt.block "entry:
+           jump preheader")
+    (irt.block "preheader:
+           jump loop")
+    (irt.block
+      "loop:
+           %4 = mov %0 : u64
+           branch true, then_blk, merge_blk")
+    (ir.CompilerIrBlock.Block
+      (ir.compiler-ir-label "then_blk")
+      (opt-test-instrs
+        (Call 1 cbi.compiler-builtin-id-tl-alloc (One (I64 8)) (U64))
+        (irt.instr "%4 = mov %1 : u64")
+        (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "merge_blk"))))
+    (ir.CompilerIrBlock.Block
+      (ir.compiler-ir-label "merge_blk")
+      (opt-test-instrs
+        (Call 2 cbi.compiler-builtin-id-tl-alloc (One (I64 8)) (U64))
+        (irt.instr "store_ptr %4, %2 : u64")
+        (irt.instr "branch true, loop, exit")))
+    (irt.block "exit:
+           return 0")))
+
+;; Positive control: non-SSA `%4` is overwritten with the fresh loop allocation
+;; before every use in the loop and never read outside it, so latch reset is safe.
+(define (opt-scratch-reset-non-ssa-killed-before-use-blocks) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks
+    (irt.block "entry:
+           %4 = mov 0 : u64
+           jump preheader")
+    (irt.block "preheader:
+           jump loop")
+    (ir.CompilerIrBlock.Block
+      (ir.compiler-ir-label "loop")
+      (opt-test-instrs
+        (Call 1 cbi.compiler-builtin-id-tl-alloc (One (I64 8)) (U64))
+        (irt.instr "%4 = mov %1 : u64")
+        (irt.instr "store_ptr %4, 7 : i64")
+        (irt.instr "%5 = load %4 : i64")
+        (irt.instr "branch true, loop, exit")))
+    (irt.block "exit:
+           return 0")))
+
+;; Nested-loop latch whose terminator branches into `body \ {header}`:
+;; `inner_hdr` is the sole latch of `outer_hdr`, so a reset placed before
+;; `inner_hdr`'s branch would free `%1` immediately before `inner_body` reads it.
+(define (opt-scratch-reset-nested-latch-in-body-blocks) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks
+    (irt.block "entry:
+           jump preheader")
+    (irt.block "preheader:
+           jump outer_hdr")
+    (irt.block "outer_hdr:
+           branch true, outer_body, exit")
+    (ir.CompilerIrBlock.Block
+      (ir.compiler-ir-label "outer_body")
+      (opt-test-instrs
+        (Call 1 cbi.compiler-builtin-id-tl-alloc (One (I64 8)) (U64))
+        (irt.instr "store_ptr %1, 41 : i64")
+        (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "inner_hdr"))))
+    (irt.block "inner_hdr:
+           branch true, inner_body, outer_hdr")
+    (irt.block
+      "inner_body:
+           %5 = load %1 : i64
+           jump inner_hdr")
+    (irt.block "exit:
+           return 0")))
+
 ;; A self loop whose exit reads its candidate: the reset would free it first.
 (define (opt-scratch-reset-self-loop-blocks [exit : ir.CompilerIrInstrSeq]) : ir.CompilerIrBlockList
   (ir.compiler-ir-blocks
@@ -61600,6 +61732,12 @@ done:
   (opt-scratch-reset-function
     (ast.ast-node-pool-reader-type-segment-bases)
     (opt-scratch-reset-test-function blocks)))
+
+(define (opt-scratch-reset-unchecked-rewrite [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrFunction
+  (match (opt.opt-scratch-reset-function-unchecked-rewrite
+    (ast.ast-node-pool-reader-type-segment-bases)
+    (& (opt-scratch-reset-test-function blocks)))
+    [(Result next _) next]))
 
 (define (opt-scratch-reset-call-count
   [func : (& func ir.CompilerIrFunction)]
@@ -61730,6 +61868,28 @@ done:
       (opt-scratch-scope-report-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-scratch-load-back-escape-instrs))]
+    [load-outer-ptr-store-escape : opt.OptScratchScopeReport
+      (opt-scratch-scope-report-instrs
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (opt-scratch-load-outer-ptr-store-escape-instrs))]
+    [reset-non-ssa-self-carried : ir.CompilerIrFunction
+      (opt-scratch-reset-unchecked-rewrite
+        (opt-scratch-reset-non-ssa-self-loop-carried-blocks))]
+    [reset-non-ssa-multiblock-carried : ir.CompilerIrFunction
+      (opt-scratch-reset-unchecked-rewrite
+        (opt-scratch-reset-non-ssa-multiblock-carried-blocks))]
+    [reset-non-ssa-multidef-store : ir.CompilerIrFunction
+      (opt-scratch-reset-unchecked-rewrite
+        (opt-scratch-reset-non-ssa-multidef-store-target-blocks))]
+    [reset-non-ssa-killed-ok : ir.CompilerIrFunction
+      (opt-scratch-reset-unchecked-rewrite
+        (opt-scratch-reset-non-ssa-killed-before-use-blocks))]
+    [reset-nested-latch-in-body : ir.CompilerIrFunction
+      (opt-scratch-reset-rewrite
+        (opt-scratch-reset-nested-latch-in-body-blocks))]
+    [reset-nested-latch-in-body-unchecked : ir.CompilerIrFunction
+      (opt-scratch-reset-unchecked-rewrite
+        (opt-scratch-reset-nested-latch-in-body-blocks))]
     [reset-live-out : ir.CompilerIrFunction
       (opt-scratch-reset-rewrite
         (opt-scratch-reset-self-loop-blocks
@@ -61846,6 +62006,23 @@ done:
         23]
       [(not (opt-scratch-reset-not-emitted? reset-live-out)) 24]
       [(not (opt-scratch-reset-emitted? reset-self-loop)) 25]
+      [(not
+          (opt-scratch-report-blocked?
+            (ast.ast-node-pool-reader-type-segment-bases)
+            load-outer-ptr-store-escape
+            2
+            48
+            "store_outer"))
+        26]
+      [(not (opt-scratch-reset-not-emitted? reset-non-ssa-self-carried)) 27]
+      [(not (opt-scratch-reset-not-emitted? reset-non-ssa-multiblock-carried))
+        28]
+      [(not (opt-scratch-reset-not-emitted? reset-non-ssa-multidef-store)) 29]
+      [(not (opt-scratch-reset-emitted? (& reset-non-ssa-killed-ok))) 30]
+      [(not (opt-scratch-reset-not-emitted? reset-nested-latch-in-body)) 31]
+      [(not
+          (opt-scratch-reset-not-emitted? reset-nested-latch-in-body-unchecked))
+        32]
       [else 42])))
 
 ;; --- identical function merging self-test ----------------------------------
@@ -62247,10 +62424,7 @@ done:
         blocks)]
     [seq : ir.CompilerIrInstrSeq instrs]
     [words : opt.OptExprTable (opt.opt-expr-table-new)]
-    (opt.opt-load-copy-instr-seq-rewrite!
-      type-segment-bases
-      hs
-      true
+    [load-state : opt.OptLoadCseState
       (opt.opt-load-cse-state-with-caps-and-facts
         (profile_state.compiler-profile-state-metrics
           (profile_state.compiler-profile-state-new))
@@ -62258,7 +62432,12 @@ done:
           (ir.compiler-ir-instr-seq-count seq))
         (opt.opt-load-cse-kinds-cap-for-size
           (ir.compiler-ir-instr-seq-count seq))
-        (opt.opt-alias-seed-params type-segment-bases (& params)))
+        (opt.opt-alias-seed-params type-segment-bases (& params)))]
+    (opt.opt-load-copy-instr-seq-rewrite!
+      type-segment-bases
+      hs
+      true
+      (&mut load-state)
       (&mut words)
       (opt.compiler-opt-global-shared-view seq))
     seq))
@@ -63032,45 +63211,52 @@ done:
         (profile_state.compiler-profile-state-new))]
     [key0 : opt.OptLoadKey (Raw (Var 0) (I64) false)]
     [key1 : opt.OptLoadKey (Raw (Var 1) (I64) false)]
-    [table1 : opt.OptLoadTable
-      (opt.opt-load-table-bind
+    [table1 : opt.OptLoadTable (opt.opt-load-table-empty)]
+    [_bind1 : unit
+      (opt.opt-load-table-bind!
         (& profile-state)
         (ast.ast-node-pool-reader-type-segment-bases)
-        (opt.opt-load-table-empty)
+        (&mut table1)
         1
         (opt.opt-load-key-clone (& key0))
         (Var 10)
         0)]
-    [table2 : opt.OptLoadTable
-      (opt.opt-load-table-bind
+    [table2 : opt.OptLoadTable table1]
+    [_bind2 : unit
+      (opt.opt-load-table-bind!
         (& profile-state)
         (ast.ast-node-pool-reader-type-segment-bases)
-        table1
+        (&mut table2)
         1
         (opt.opt-load-key-clone (& key1))
         (Var 11)
         0)]
     [table-updated : opt.OptLoadTable
-      (opt.opt-load-table-bind
+      (opt.opt-load-table-clone
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& table2))]
+    [_bind-updated : unit
+      (opt.opt-load-table-bind!
         (& profile-state)
         (ast.ast-node-pool-reader-type-segment-bases)
-        (opt.opt-load-table-clone
-          (ast.ast-node-pool-reader-type-segment-bases)
-          (& table2))
+        (&mut table-updated)
         1
         (opt.opt-load-key-clone (& key0))
         (Var 12)
         0)]
     [kinds1 : opt.OptLoadPtrKinds
-      (opt.opt-load-kinds-bind
+      (opt.opt-load-kinds-empty-with-cap (& profile-state) 1)]
+    [_kbind1 : unit
+      (opt.opt-load-kinds-bind!
         (& profile-state)
-        (opt.opt-load-kinds-empty-with-cap (& profile-state) 1)
+        (&mut kinds1)
         1
         (OptLoadLocElement true false))]
-    [kinds2 : opt.OptLoadPtrKinds
-      (opt.opt-load-kinds-bind
+    [kinds2 : opt.OptLoadPtrKinds kinds1]
+    [_kbind2 : unit
+      (opt.opt-load-kinds-bind!
         (& profile-state)
-        kinds1
+        (&mut kinds2)
         2
         (OptLoadLocElement true false))]
     [field-ok : opt.OptLoadLocKind
@@ -89922,8 +90108,7 @@ exit:
     [(Some _) false]))
 
 (define (opt-alias-facts-len [facts : (& facts opt.OptAliasFacts)]) : i64
-  (match facts
-    [(Facts map) (opt_i64_i64_map.len map)]))
+  (opt_i64_i64_map.len (& facts.map)))
 
 (define (opt-dead-store-instr-seq
   [type-segment-bases : i64]
@@ -91062,13 +91247,12 @@ exit:
             (opt.ResultCompilerOptimizeVerify.Err "probe"))))
       "ordinary builds skip the rotation postcheck")
     (test.assert-true
-      (not
-        (opt.opt-verify-ok?
-          (&
-            (opt.opt-verify-post
-              "preheaders"
-              (opt.ResultCompilerOptimizeVerify.Err "probe")))))
-      "ordinary builds retain rejecting checks")
+      (opt.opt-verify-ok?
+        (&
+          (opt.opt-verify-post
+            "preheaders"
+            (opt.ResultCompilerOptimizeVerify.Err "probe"))))
+      "ordinary builds skip the preheaders postcheck")
     (opt.compiler-opt-debug-leave! previous)
     (let
       [previous : opt.CompilerOptDebugScope
@@ -91081,7 +91265,312 @@ exit:
                 "rotate_ssa"
                 (opt.ResultCompilerOptimizeVerify.Err "probe")))))
         "--verify-ir runs the rotation postcheck")
+      (test.assert-true
+        (not
+          (opt.opt-verify-ok?
+            (&
+              (opt.opt-verify-post
+                "preheaders"
+                (opt.ResultCompilerOptimizeVerify.Err "probe")))))
+        "--verify-ir runs the preheaders postcheck")
       (opt.compiler-opt-debug-leave! previous))))
+
+(test
+  ssa-construct-refuses-unreachable-block
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [reps : ir.CompilerIrRepresentationIndex
+      (ir.compiler-ir-representation-index-empty)]
+    [multi-unreach : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "ssa_unreach_multi")
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        1
+        (irt.blocks
+          "entry:
+             %0 = mov 1 : i64
+             %0 = mov 2 : i64
+             return %0
+           dead:
+             return %0")
+        Ordinary
+        false)]
+    [ctx : opt.OptCfgContext
+      (opt.opt-cfg-context-build (opt.opt-function-blocks (& multi-unreach)))]
+    (match (opt.opt-ssa-construct-function-from-context-and-representations-result
+      bases
+      (& reps)
+      (ir.clone-compiler-ir-function (& multi-unreach))
+      (& ctx)
+      true)
+      [(Result out _ verdict)
+        (test.assert-true
+          (match verdict
+            [(Refused) true]
+            [_ false])
+          "unreachable block with invalid renamed use causes multi-def SSA construction to roll back")
+        (test.assert-true
+          (opt.opt-function-eq bases (& out) (& multi-unreach))
+          "refused unreachable multi-def function returns unchanged")])))
+
+(test
+  ssa-construct-accepts-empty-unreachable-block
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [reps : ir.CompilerIrRepresentationIndex
+      (ir.compiler-ir-representation-index-empty)]
+    [multi-unreach : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "ssa_unreach_empty")
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        1
+        (irt.blocks
+          "entry:
+             %0 = mov 1 : i64
+             %0 = mov 2 : i64
+             return %0
+           dead:")
+        Ordinary
+        false)]
+    [ctx : opt.OptCfgContext
+      (opt.opt-cfg-context-build (opt.opt-function-blocks (& multi-unreach)))]
+    (match (opt.opt-ssa-construct-function-from-context-and-representations-result
+      bases
+      (& reps)
+      (ir.clone-compiler-ir-function (& multi-unreach))
+      (& ctx)
+      true)
+      [(Result out _ verdict)
+        (test.assert-true
+          (match verdict
+            [(Accepted) true]
+            [_ false])
+          "empty unreachable block still allows multi-def SSA construction to commit")
+        (test.assert-true
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
+          "committed SSA function with empty unreachable block verifies")
+        (test.assert-true
+          (not (opt.opt-function-eq bases (& out) (& multi-unreach)))
+          "multi-def vars in reachable blocks are renamed to SSA")])))
+
+(test
+  global-addr-sret-prod-matches-verify-ir
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+    [session : cis.InternStructuralSessionHandle
+      (cis.InternStructuralSessionHandle 0)]
+    [raw : ir.CompilerIrProgram
+      (irt.program
+        "global @ok_inline : SretValue = runtime-init@__global_init_ok_inline inline 24 8
+         function @__global_init_ok_inline(out=%0:u64) -> u64 vars 2 abi return-storage internal-leading arg 0 bytes 24 align 8 output SretValue result u64 params (u64) source (-> SretValue) cold {
+         entry:
+           return %0
+         }
+         function @make(out=%0:u64) -> u64 vars 2 abi return-storage internal-leading arg 0 bytes 24 align 8 output SretValue result u64 params (u64) source (-> SretValue) {
+         entry:
+           store_ptr %0, 7 : i64
+           return %0
+         }
+         function @main() -> i64 vars 9 {
+         entry:
+           %0 = mov &@ok_inline : u64
+           %1 = call make([sret arg 0] %0) : u64
+           %2 = mov 0 : i64
+           %3 = mov 0 : i64
+           jump loop
+         loop:
+           %4 = lt %3, 10 : i64
+           branch %4, body, done
+         body:
+           %5 = load %1 : i64
+           %6 = add %2, %5 : i64
+           %2 = mov %6 : i64
+           %7 = add %3, 1 : i64
+           %3 = mov %7 : i64
+           jump loop
+         done:
+           return %2
+         }")]
+    [program : ir.CompilerIrProgram (opt-tailrec-array-authorize pools raw)]
+    [prev-prod : opt.CompilerOptDebugScope
+      (opt.compiler-opt-debug-enter! session false "" false)]
+    [prod : opt.CompilerOptimizedProgram
+      (with-test-inline-mode
+        (opt.optimize-program
+          (ir.clone-compiler-ir-program (& program))
+          (ir.compiler-source-spans-empty)
+          (opt.optimize-request pools 2)))]
+    [_leave-prod : unit (opt.compiler-opt-debug-leave! prev-prod)]
+    [prev-ver : opt.CompilerOptDebugScope
+      (opt.compiler-opt-debug-enter! session false "" true)]
+    [ver : opt.CompilerOptimizedProgram
+      (with-test-inline-mode
+        (opt.optimize-program
+          program
+          (ir.compiler-source-spans-empty)
+          (opt.optimize-request pools 2)))]
+    [_leave-ver : unit (opt.compiler-opt-debug-leave! prev-ver)]
+    (match prod
+      [(Program prod-prog _)
+        (match ver
+          [(Program ver-prog _)
+            (test.assert-true
+              (opt.opt-verify-ok? (& (opt.opt-verify-program (& prod-prog))))
+              "prod -O2 GlobalAddr sret program verifies")
+            (test.assert-true
+              (opt.opt-verify-ok? (& (opt.opt-verify-program (& ver-prog))))
+              "--verify-ir -O2 GlobalAddr sret program verifies")
+            (match prod-prog
+              [(Program _ prod-fns _ _)
+                (match ver-prog
+                  [(Program _ ver-fns _ _)
+                    (test.assert-i64-eq
+                      prod-fns.len
+                      ver-fns.len
+                      "prod and --verify-ir emit the same function count")
+                    (for [i (iterator.range 0 prod-fns.len)]
+                      (test.assert-true
+                        (opt.opt-function-eq
+                          bases
+                          (ir.compiler-ir-function-seq-borrow (& prod-fns) i)
+                          (ir.compiler-ir-function-seq-borrow (& ver-fns) i))
+                        "prod -O2 and --verify-ir -O2 match on GlobalAddr sret program"))])])])])))
+
+(test
+  ssa-construct-return-storage-tailcall-and-return-loops
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+    [reps : ir.CompilerIrRepresentationIndex
+      (ir.compiler-ir-representation-index-empty)]
+    [session : cis.InternStructuralSessionHandle
+      (cis.InternStructuralSessionHandle 0)]
+    [raw : ir.CompilerIrProgram
+      (irt.program
+        "function @mix(out=%0:u64, x=%1:i64) -> u64 vars 2 abi return-storage internal-leading arg 0 bytes 24 align 8 output SretValue result u64 params (u64 i64) source (-> i64 SretValue) {
+         entry:
+           store_ptr %0, %1 : i64
+           return %0
+         }
+         function @tail_loop(out=%0:u64, x=%1:i64) -> u64 vars 5 abi return-storage internal-leading arg 0 bytes 24 align 8 output SretValue result u64 params (u64 i64) source (-> i64 SretValue) cold {
+         entry__ssa_entry:
+           jump entry
+         entry:
+           %2 = lt %1, 0 : i64
+           branch %2, loop, exit
+         loop:
+           %3 = sub %1, 1 : i64
+           %0 = mov %0 : u64
+           %1 = mov %3 : i64
+           jump entry
+         exit:
+           tailcall mix(%0, %1) : u64
+         }
+         function @ret_loop(out=%0:u64, x=%1:i64) -> u64 vars 5 abi return-storage internal-leading arg 0 bytes 24 align 8 output SretValue result u64 params (u64 i64) source (-> i64 SretValue) {
+         entry__ssa_entry:
+           jump entry
+         entry:
+           %2 = lt %1, 0 : i64
+           branch %2, loop, exit
+         loop:
+           %3 = sub %1, 1 : i64
+           %0 = mov %0 : u64
+           %1 = mov %3 : i64
+           jump entry
+         exit:
+           store_ptr %0, %1 : i64
+           return %0
+         }")]
+    (match raw
+      [(Program _ fns _ _)
+        (let
+          [tail-fn (ir.compiler-ir-function-seq-borrow (& fns) 1)]
+          [ret-fn (ir.compiler-ir-function-seq-borrow (& fns) 2)]
+          [tail-ctx : opt.OptCfgContext
+            (opt.opt-cfg-context-build (opt.opt-function-blocks tail-fn))]
+          [ret-ctx : opt.OptCfgContext
+            (opt.opt-cfg-context-build (opt.opt-function-blocks ret-fn))]
+          [prev-prod : opt.CompilerOptDebugScope
+            (opt.compiler-opt-debug-enter! session false "" false)]
+          [tail-prod : opt.OptSsaConstructResult
+            (opt.opt-ssa-construct-function-from-context-and-representations-result
+              bases
+              (& reps)
+              (ir.clone-compiler-ir-function tail-fn)
+              (& tail-ctx)
+              true)]
+          [ret-prod : opt.OptSsaConstructResult
+            (opt.opt-ssa-construct-function-from-context-and-representations-result
+              bases
+              (& reps)
+              (ir.clone-compiler-ir-function ret-fn)
+              (& ret-ctx)
+              true)]
+          [_leave-prod : unit (opt.compiler-opt-debug-leave! prev-prod)]
+          [prev-ver : opt.CompilerOptDebugScope
+            (opt.compiler-opt-debug-enter! session false "" true)]
+          [tail-ver : opt.OptSsaConstructResult
+            (opt.opt-ssa-construct-function-from-context-and-representations-result
+              bases
+              (& reps)
+              (ir.clone-compiler-ir-function tail-fn)
+              (& tail-ctx)
+              true)]
+          [ret-ver : opt.OptSsaConstructResult
+            (opt.opt-ssa-construct-function-from-context-and-representations-result
+              bases
+              (& reps)
+              (ir.clone-compiler-ir-function ret-fn)
+              (& ret-ctx)
+              true)]
+          [_leave-ver : unit (opt.compiler-opt-debug-leave! prev-ver)]
+          (match tail-prod
+            [(Result prod-out _ prod-verdict)
+              (match tail-ver
+                [(Result ver-out _ ver-verdict)
+                  (test.assert-true
+                    (match prod-verdict
+                      [(Accepted) true]
+                      [_ false])
+                    "prod accepts SSA on return-storage tailcall loop")
+                  (test.assert-true
+                    (match ver-verdict
+                      [(Accepted) true]
+                      [_ false])
+                    "--verify-ir accepts SSA on return-storage tailcall loop")
+                  (test.assert-true
+                    (not (opt.opt-function-eq bases (& prod-out) tail-fn))
+                    "return-storage tailcall loop is renamed to SSA")
+                  (test.assert-true
+                    (opt.opt-function-eq bases (& prod-out) (& ver-out))
+                    "prod and --verify-ir SSA match on return-storage tailcall loop")
+                  (test.assert-true
+                    (opt.opt-verify-ok?
+                      (& (opt.opt-verify-function (& prod-out))))
+                    "committed return-storage tailcall loop verifies")])])
+          (match ret-prod
+            [(Result prod-out _ prod-verdict)
+              (match ret-ver
+                [(Result ver-out _ ver-verdict)
+                  (test.assert-true
+                    (match prod-verdict
+                      [(Refused) true]
+                      [_ false])
+                    "prod refuses SSA on return-storage loop whose return uses hidden phi")
+                  (test.assert-true
+                    (match ver-verdict
+                      [(Refused) true]
+                      [_ false])
+                    "--verify-ir refuses SSA on return-storage loop whose return uses hidden phi")
+                  (test.assert-true
+                    (opt.opt-function-eq bases (& prod-out) ret-fn)
+                    "prod rolls back refused return-storage loop unchanged")
+                  (test.assert-true
+                    (opt.opt-function-eq bases (& prod-out) (& ver-out))
+                    "prod and --verify-ir rollback match on return-storage return loop")])]))])))
 
 (test
   full-verifier-pass-mutation-coverage
@@ -95421,56 +95910,51 @@ i0.cont:
       "dense header set poisons String var with earlier-block AddrOf out of header class")
     (let
       [table : opt.OptExprTable (opt.opt-expr-table-new)]
-      [r0 : opt.OptCseResult
-        (opt.opt-slice-word-cse-instr
-          type-segment-bases
-          (& hs-dense)
-          table
-          (ir.CompilerIrInstr.Mov
-            0
-            (ir.CompilerIrValue.String (box "hello"))
-            (ast.AstType.String)))]
-      [t1 : opt.OptExprTable
-        (match r0
-          [(Result next _) next])]
-      [r1 : opt.OptCseResult
-        (opt.opt-slice-word-cse-instr
-          type-segment-bases
-          (& hs-dense)
-          t1
-          (ir.CompilerIrInstr.Word
-            2
-            (ir.CompilerIrValue.Var 0)
-            1
-            (ast.AstType.I64)))]
-      [t2 : opt.OptExprTable
-        (match r1
-          [(Result next _) next])]
-      [r2 : opt.OptCseResult
-        (opt.opt-slice-word-cse-instr
-          type-segment-bases
-          (& hs-dense)
-          t2
-          (ir.CompilerIrInstr.StorePtr
-            (ir.CompilerIrValue.Var 1)
-            (ir.CompilerIrValue.I64 99)
-            (ast.AstType.I64)))]
-      [t3 : opt.OptExprTable
-        (match r2
-          [(Result next _) next])]
-      [r3 : opt.OptCseResult
-        (opt.opt-slice-word-cse-instr
-          type-segment-bases
-          (& hs-dense)
-          t3
-          (ir.CompilerIrInstr.Word
-            3
-            (ir.CompilerIrValue.Var 0)
-            1
-            (ast.AstType.I64)))]
+      [i0 : ir.CompilerIrInstr
+        (ir.CompilerIrInstr.Mov
+          0
+          (ir.CompilerIrValue.String (box "hello"))
+          (ast.AstType.String))]
+      [i1 : ir.CompilerIrInstr
+        (ir.CompilerIrInstr.Word
+          2
+          (ir.CompilerIrValue.Var 0)
+          1
+          (ast.AstType.I64))]
+      [i2 : ir.CompilerIrInstr
+        (ir.CompilerIrInstr.StorePtr
+          (ir.CompilerIrValue.Var 1)
+          (ir.CompilerIrValue.I64 99)
+          (ast.AstType.I64))]
+      [i3 : ir.CompilerIrInstr
+        (ir.CompilerIrInstr.Word
+          3
+          (ir.CompilerIrValue.Var 0)
+          1
+          (ast.AstType.I64))]
+      (opt.opt-slice-word-cse-instr!
+        type-segment-bases
+        (& hs-dense)
+        (&mut table)
+        (&mut i0))
+      (opt.opt-slice-word-cse-instr!
+        type-segment-bases
+        (& hs-dense)
+        (&mut table)
+        (&mut i1))
+      (opt.opt-slice-word-cse-instr!
+        type-segment-bases
+        (& hs-dense)
+        (&mut table)
+        (&mut i2))
+      (opt.opt-slice-word-cse-instr!
+        type-segment-bases
+        (& hs-dense)
+        (&mut table)
+        (&mut i3))
       (test.assert-true
-        (match r3
-          [(Result _ (Word 3 (Var 0) 1 _)) true]
+        (match (& i3)
+          [(Word 3 (Var 0) 1 _) true]
           [_ false])
         "opt-slice-word-cse-instr does not reuse Word across StorePtr on earlier-block AddrOf String"))))
 

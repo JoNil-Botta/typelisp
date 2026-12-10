@@ -1,0 +1,1 @@
+{"path":"tests/integration/fs_rooted_linux_native.tl","owner":"decl-v1/6:define18:scenario-exclusive","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"2T/3/1:[1/1:(12/3:not1/1:(12/1:=12/11:create-code11/1:02/1:)2/1:)1/1:(12/4:set!12/6:status1/1:(12/1:+11/2:2012/11:create-code2/1:)2/1:)4/1:]","provenance":"editable-source","occurrence":0}

@@ -4,8 +4,8 @@
   (total i64)
   (hits i64))
 
-;; (a) Loop-invariant >6-word callee with mixed scalar, float, thin &mut, and
-;; borrowed slice params, plus an early-return fast path exercising NCD unpack
+;; (a) Loop-invariant >6-word callee with mixed i64, f64, thin &mut, and
+;; borrowed slice params (bias/scale are runtime values so they pack too), plus an early-return fast path exercising NCD unpack
 ;; placement (cold-arm params stay unloaded on the fast path).
 (define (loop-worker
   [xs : (& (Slice i64))]
@@ -44,18 +44,20 @@
   [ys : (& (Slice i64))]
   [out : (&mut (Slice i64))]
   [st : (&mut PackAccState)]
+  [bias : i64]
+  [scale : f64]
   [n : i64]) : i64
   (let
     [acc : i64 0]
     [i : i64 0]
     (while (< i n)
-      (set! acc (+ acc (loop-worker xs ys out st 7 2.0 i (% i 2))))
+      (set! acc (+ acc (loop-worker xs ys out st bias scale i (% i 2))))
       (set! i (+ i 1)))
     (when
       (> n 100)
-      (set! acc (+ acc (loop-worker xs ys out st 7 2.0 0 1)))
-      (set! acc (+ acc (loop-worker xs ys out st 7 2.0 1 1)))
-      (set! acc (+ acc (loop-worker xs ys out st 7 2.0 2 1))))
+      (set! acc (+ acc (loop-worker xs ys out st bias scale 0 1)))
+      (set! acc (+ acc (loop-worker xs ys out st bias scale 1 1)))
+      (set! acc (+ acc (loop-worker xs ys out st bias scale 2 1))))
     acc))
 
 ;; (b) Self-recursive >6-word callee with phi-return tail recursion on its
@@ -115,16 +117,26 @@
     [zs : (Array i64 4) (array 5 6 7 8)]
     [out : (Array i64 4) (array 0 0 0 0)]
     [st : PackAccState (PackAccState 0 0)]
-    [r1 : i64 (run-loop-pack (& xs) (& ys) (&mut out) (&mut st) 4)]
+    [r1 : i64
+      (run-loop-pack
+        (& xs)
+        (& ys)
+        (&mut out)
+        (&mut st)
+        (+ seed 6)
+        (cast (+ seed 1) : f64)
+        4)]
     [r2 : i64 (tree-scan (& xs) (& ys) (& zs) 3 5 3 0)]
     [r3 : i64 (mutual-even (& xs) (& ys) (& zs) 11 4 0)]
     ;; Expected for seed == 1 (1 argv entry):
     ;; xs = [2, 2, 3, 4], ys = [10, 20, 30, 40], zs = [5, 6, 7, 8]
+    ;; bias = seed+6 = 7, scale = seed+1 = 2.0
     ;; r1: i=0 (mode 0): 2+7=9 (hits=1)
     ;;     i=1 (mode 1): 2*3+20+7+2=35 (out[1]=35, total=35)
     ;;     i=2 (mode 0): 3+7=10 (hits=2)
     ;;     i=3 (mode 1): 4*3+40+7+2=61 (out[3]=61, total=96)
     ;;     r1 = 115, st.total = 96, st.hits = 2, out[1]+out[3] = 96
+    ;;     (in general r1 = 108 + 7*seed, st.total = 92 + 4*seed)
     ;; r2: tree-scan(depth=0, acc) = acc + 2 + 10 + 3 = acc + 15
     ;;     tree-scan(depth=1, acc) = tree-scan(0, (acc+2+20+3)+6+5) = acc + 51
     ;;     tree-scan(depth=2, acc) = h0=acc+3+30+3=acc+36; loop: tree-scan(0,h0)=acc+51;
@@ -141,10 +153,10 @@
     ;;     mutual-odd(4,a)=mutual-even(3,a+5)=a+75
     ;;     mutual-even(4,0): mid=mutual-odd(3,2)=30; tail=mutual-odd(2,30+10)=49
     (if (and
-      (= r1 (+ 114 seed))
-      (= st.total 96)
+      (= r1 (+ 108 (* seed 7)))
+      (= st.total (+ 92 (* seed 4)))
       (= st.hits 2)
-      (= (+ (array-ref out 1) (array-ref out 3)) 96)
+      (= (+ (array-ref out 1) (array-ref out 3)) st.total)
       (= r2 (+ 222 (* seed 3)))
       (= r3 (+ 48 seed)))
       42

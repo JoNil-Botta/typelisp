@@ -1,0 +1,1 @@
+{"path":"src/compiler_backend_div_magic.tl","owner":"decl-v1/6:define48:compiler-backend-unsigned-divisor-round-up-magic","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"2/3/1:[12/9:needs-inc5/1::12/4:bool1/1:(12/3:not1/1:(12/1:=12/3:rem1/1:(12/4:cast11/1:05/1::12/3:u642/1:)2/1:)2/1:)4/1:]","provenance":"editable-source","occurrence":0}

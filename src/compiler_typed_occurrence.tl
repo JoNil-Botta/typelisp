@@ -464,6 +464,22 @@
   ;; to another thread (a channel send, a spawned closure's capture): the owner
   ;; has users it cannot see. No child, and the result is unit.
   (ThreadUsers TypedBinderId)
+  ;; A thread handle or spawn result for atomic arena owner (second binder) was
+  ;; lost (when checked == owner, unconditionally) or may still be live at this
+  ;; point (checked != owner: conditional mark on the owner's unjoined marker).
+  ;; No child, and the result is unit.
+  (ThreadUsersIfLive TypedBinderId TypedBinderId)
+  ;; Registers a local, `with`, or pattern binder (first) holding a thread
+  ;; handle or spawn result of atomic arena owner (second). When the third flag
+  ;; is false, every scope exit leaving it and every `set!` overwriting it marks
+  ;; the owner's unjoined marker if live; when true (a `with` binding whose
+  ;; cleanup provably joins param 0), only `set!` overwrites mark the owner.
+  ;; No child, and the result is unit.
+  (TrackThreadUser TypedBinderId TypedBinderId bool)
+  ;; Wraps a call argument holding a thread handle of atomic arena owner (one
+  ;; child, same type) so a later operand's early exit marks the owner's
+  ;; unjoined marker if the evaluated temporary is still live.
+  (TrackOperandThreadUser TypedBinderId)
   ;; Before a safe destroy or rewind of an atomic arena owner (the second
   ;; binder), the first must be released: the owner itself when it has no
   ;; thread users left, or a live thread handle holding its region when it was
@@ -1426,6 +1442,18 @@
   (set! (array-ref store.binders binder.handle.index).owned? true)
   (TypedResult.Ok unit))
 
+;; Updates the diagnostic name of synthetic binder `binder` while its body is
+;; open (`tc-selected-atomic-owner-binder!`).
+(define (typed-binder-name-note!
+  [store : (&mut store TypedStore)]
+  [lease : (& lease (TypedBodyLease intern))]
+  [binder : (& binder TypedBinderId)]
+  [name : i64]) : TypedResult
+  (try (typed-charge! store lease 1))
+  (try (typed-binder-ok store binder))
+  (set! (array-ref store.binders binder.handle.index).name name)
+  (TypedResult.Ok unit))
+
 ;; Whether `binder` owns the value it holds: a parameter, initialized by its
 ;; caller's move, or a local noted so (`typed-binder-own-note!`). A binder
 ;; that is neither may be a view.
@@ -1677,26 +1705,20 @@
         [(TypedOperation.Primitive primitive)
           (= count (typed-primitive-arity primitive))]
         [(TypedOperation.Borrow _) (= count 1)]
-        [(TypedOperation.Invalidate id)
+        [(or (TypedOperation.Invalidate id) (TypedOperation.EndBrand id)
+             (TypedOperation.ArenaEnd id _) (TypedOperation.ThreadUsers id))
           (try (typed-binder-ok store id))
           (= count 0)]
-        [(TypedOperation.EndBrand id)
-          (try (typed-binder-ok store id))
-          (= count 0)]
-        [(TypedOperation.ArenaEnd id _)
-          (try (typed-binder-ok store id))
-          (= count 0)]
-        [(TypedOperation.ThreadUsers id)
-          (try (typed-binder-ok store id))
-          (= count 0)]
-        [(TypedOperation.RequireReleased checked owner)
+        [(or (TypedOperation.ThreadUsersIfLive checked owner)
+             (TypedOperation.TrackThreadUser checked owner _)
+             (TypedOperation.RequireReleased checked owner)
+             (TypedOperation.RequireUnheld checked owner _))
           (try (typed-binder-ok store checked))
           (try (typed-binder-ok store owner))
           (= count 0)]
-        [(TypedOperation.RequireUnheld checked arena _)
-          (try (typed-binder-ok store checked))
-          (try (typed-binder-ok store arena))
-          (= count 0)]
+        [(TypedOperation.TrackOperandThreadUser owner)
+          (try (typed-binder-ok store owner))
+          (= count 1)]
         [(TypedOperation.Match _) (>= count 2)]
         [(TypedOperation.Arm) (= count 2)]
         [(TypedOperation.Pattern pattern)

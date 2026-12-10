@@ -140890,13 +140890,18 @@
         [_ indirect])]
     [(Err _) indirect]))
 
-;; The entries of the call keyed `key` with effect-graph node `callee` (none
-;; when negative): each global the callee may assign, or may still be found
-;; to while the graph grows (a probe).
+;; The entries keyed `key` (a call, class or owner) with effect-graph node
+;; `callee` (none when negative): each global the callee may assign, or may
+;; still be found to while the graph grows (a probe). Each lane takes one
+;; column: the key, global binder, callee, global node and pending flag.
 (define (tc-selected-global-writes-add!
   [ctx : TcContext]
   [state : (MutPtr TcGlobalCallEffects)]
-  [out : (&mut out ownership_normalize.OwnershipNormalizeGlobalWrites)]
+  [keys : (&mut keys (__tl_dyn-array i64))]
+  [entry-binders : (&mut entry-binders (__tl_dyn-array i64))]
+  [callees : (&mut callees (__tl_dyn-array i64))]
+  [entry-globals : (&mut entry-globals (__tl_dyn-array i64))]
+  [pending : (&mut pending (__tl_dyn-array bool))]
   [key : i64]
   [callee : i64]
   [binders : (& binders (__tl_dyn-array i64))]
@@ -140920,15 +140925,11 @@
               0)]
           (when
             (or known? growing?)
-            (tc-selected-i64s-push! (&mut out.calls) key)
-            (tc-selected-i64s-push!
-              (&mut out.binders)
-              (array-ref binders global))
-            (tc-selected-i64s-push! (&mut out.callees) callee)
-            (tc-selected-i64s-push!
-              (&mut out.globals)
-              (array-ref globals global))
-            (tc-selected-bools-push! (&mut out.pending?) (not known?))))
+            (__tl_array-push! keys key)
+            (__tl_array-push! entry-binders (array-ref binders global))
+            (__tl_array-push! callees callee)
+            (__tl_array-push! entry-globals (array-ref globals global))
+            (__tl_array-push! pending (not known?))))
         (set! global (+ global 1))))))
 
 ;; The effect-graph node of the safe spawn at occurrence `index` (-1 when the
@@ -141012,7 +141013,11 @@
         (tc-selected-global-writes-add!
           ctx
           state
-          (&mut out)
+          (&mut out.calls)
+          (&mut out.binders)
+          (&mut out.callees)
+          (&mut out.globals)
+          (&mut out.pending?)
           (- -2 index)
           (let
             [syntax : i64
@@ -141080,7 +141085,11 @@
           (tc-selected-global-writes-add!
             ctx
             state
-            (&mut out)
+            (&mut out.calls)
+            (&mut out.binders)
+            (&mut out.callees)
+            (&mut out.globals)
+            (&mut out.pending?)
             index
             callee
             (& binders)
@@ -141098,79 +141107,36 @@
                 (& (array-ref table.representatives index))))]
           (when
             (csym.compiler-symbols-handle-found? handle)
-            (let
-              [cleanup : i64 (csym.compiler-symbol-handle-index handle)]
-              [global : i64 0]
-              [growing? : bool false]
-              (tc-global-call-effects-collect! ctx state cleanup false)
-              (set! growing? (tc-global-effects-growing? state))
-              (while (< global (array-length globals))
-                (let
-                  [known? : bool
-                    (>
-                      (effect_words.len
-                        (&
-                          (tc-global-effect-witness!
-                            state
-                            cleanup
-                            (array-ref globals global))))
-                      0)]
-                  (when
-                    (or known? growing?)
-                    (tc-selected-i64s-push! (&mut out.cleanup-keys) key)
-                    (tc-selected-i64s-push!
-                      (&mut out.cleanup-binders)
-                      (array-ref binders global))
-                    (tc-selected-i64s-push! (&mut out.cleanup-callees) cleanup)
-                    (tc-selected-i64s-push!
-                      (&mut out.cleanup-globals)
-                      (array-ref globals global))
-                    (tc-selected-bools-push!
-                      (&mut out.cleanup-pending?)
-                      (not known?))))
-                (set! global (+ global 1))))))
+            (tc-selected-global-writes-add!
+              ctx
+              state
+              (&mut out.cleanup-keys)
+              (&mut out.cleanup-binders)
+              (&mut out.cleanup-callees)
+              (&mut out.cleanup-globals)
+              (&mut out.cleanup-pending?)
+              key
+              (csym.compiler-symbol-handle-index handle)
+              (& binders)
+              (& globals))))
         (set! index (+ index 1)))
       (set! index 0)
       (while (< index (array-length owners))
-        (let
-          [cleanup : i64
-            (tc-global-effect-expr-node
-              ctx
-              (array-ref owner-exprs index)
-              indirect)]
-          (when
-            (>= cleanup 0)
-            (tc-global-call-effects-collect! ctx state cleanup false)
-            (let
-              [global : i64 0]
-              [growing? : bool (tc-global-effects-growing? state)]
-              (while (< global (array-length globals))
-                (let
-                  [known? : bool
-                    (>
-                      (effect_words.len
-                        (&
-                          (tc-global-effect-witness!
-                            state
-                            cleanup
-                            (array-ref globals global))))
-                      0)]
-                  (when
-                    (or known? growing?)
-                    (tc-selected-i64s-push!
-                      (&mut out.owners)
-                      (array-ref owners index))
-                    (tc-selected-i64s-push!
-                      (&mut out.owner-binders)
-                      (array-ref binders global))
-                    (tc-selected-i64s-push! (&mut out.owner-callees) cleanup)
-                    (tc-selected-i64s-push!
-                      (&mut out.owner-globals)
-                      (array-ref globals global))
-                    (tc-selected-bools-push!
-                      (&mut out.owner-pending?)
-                      (not known?))))
-                (set! global (+ global 1))))))
+        (tc-selected-global-writes-add!
+          ctx
+          state
+          (&mut out.owners)
+          (&mut out.owner-binders)
+          (&mut out.owner-callees)
+          (&mut out.owner-globals)
+          (&mut out.owner-pending?)
+          (array-ref owners index)
+          (tc-global-effect-expr-node
+            ctx
+            (array-ref owner-exprs index)
+            indirect)
+          (& binders)
+          (& globals))
         (set! index (+ index 1)))
       out)))
 
@@ -141227,7 +141193,7 @@
 ;; Normalize a selected body. Only a body some loan of which borrows a module
 ;; value can conflict with a call's effect on a global (#7904), so only such
 ;; a body asks the global effect graph, and is normalized again with the
-;; global writes its calls and cleanups make.
+;; global writes its calls and cleanups make, if any.
 ;; A certified body's mutable views are noted for lowering
 ;; (`tc-selected-mutable-view?`).
 (define (tc-selected-normalize-body
@@ -141266,16 +141232,19 @@
                     (& again)
                     (& output.borrowed-globals)
                     false)]
-                (ownership_normalize.ownership-normalize-with-products!
-                  store
-                  lease
-                  root
-                  return-type
-                  again.classes
-                  again.products
-                  again.variances
-                  writes
-                  limits))
+                ;; Without a write the inputs are the first pass's.
+                (if (tc-selected-global-writes-none? (& writes))
+                  (ownership_normalize.OwnershipNormalizeResult.Ok output)
+                  (ownership_normalize.ownership-normalize-with-products!
+                    store
+                    lease
+                    root
+                    return-type
+                    again.classes
+                    again.products
+                    again.variances
+                    writes
+                    limits)))
               (ownership_normalize.OwnershipNormalizeResult.Ok output))]
           ;; An ownership error the first pass finds may come after a call that
           ;; assigns a borrowed global: normalized again with every global's
@@ -141294,12 +141263,7 @@
                     (& again)
                     (& none)
                     true)]
-                (if (=
-                  (+
-                    (array-length writes.calls)
-                    (array-length writes.cleanup-keys)
-                    (array-length writes.owners))
-                  0)
+                (if (tc-selected-global-writes-none? (& writes))
                   (ownership_normalize.OwnershipNormalizeResult.Err failure)
                   (match (ownership_normalize.ownership-normalize-with-products!
                     store
@@ -141347,6 +141311,16 @@
               (tc-body-state-data-set! (tc-context-body-state ctx) data))))]
       [_ unit])
     result))
+
+;; Whether no call, cleanup or owner of the body may write a global.
+(define (tc-selected-global-writes-none?
+  [writes : (& writes ownership_normalize.OwnershipNormalizeGlobalWrites)]) : bool
+  (=
+    (+
+      (array-length writes.calls)
+      (array-length writes.cleanup-keys)
+      (array-length writes.owners))
+    0))
 
 ;; Whether the source expression `expr-id` of the module being lowered reads
 ;; or copies a mutable view: a view a write goes through, which shares the

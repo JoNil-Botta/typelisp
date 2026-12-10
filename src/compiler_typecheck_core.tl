@@ -60453,44 +60453,33 @@
                 (= kind (csym.compiler-symbol-kind-extern)))
                 (let
                   [decl-index : i64 (csym.compiler-symbol-handle-index handle)]
+                  [owner-mid : i64
+                    (csym.compiler-symbols-owner-module-id-at-index-or
+                      (tc-context-symbols symbols-ctx)
+                      decl-index
+                      (tc-context-module-id ctx))]
+                  [owner-module : String (tc-env-key-name-text owner-mid)]
+                  [owner-ctx : TcContext
+                    (if (= owner-mid (tc-context-module-id ctx))
+                      ctx
+                      (tc-context-with-module-id ctx (& owner-module) owner-mid))]
                   [decl : ast.AstDecl
                     (try
                       (csym.compiler-symbols-decl-at-index
                         (tc-context-symbols symbols-ctx)
                         decl-index))]
-                  [ty : ast.AstType (try (tc-top-decl-type ctx decl))]
+                  [ty : ast.AstType (try (tc-top-decl-type owner-ctx decl))]
                   (match (& ty)
                     [(Func _ _)
                       (let
-                        [owner-mid : i64
-                          (csym.compiler-symbols-owner-module-id-at-index-or
-                            (tc-context-symbols symbols-ctx)
-                            decl-index
-                            cbi.compiler-builtin-id-fix-empty)]
-                        [owner-ctx : TcContext
-                          (tc-context-with-module-id
-                            ctx
-                            (tc-env-key-name-text owner-mid)
-                            owner-mid)]
                         [empty-env : TcTypeEnv
                           (tc-empty-env-with-job-state
                             (tc-context-job-state ctx))]
-                        [check-ty : ast.AstType
-                          (if (= owner-mid (tc-context-module-id ctx))
-                            (ast.clone-ast-type (& ty))
-                            (match (csym.compiler-symbols-decl-at-index
-                              (tc-context-symbols symbols-ctx)
-                              decl-index)
-                              [(Ok od)
-                                (match (tc-top-decl-type owner-ctx od)
-                                  [(Ok ot) ot]
-                                  [(Err _) (ast.clone-ast-type (& ty))])]
-                              [(Err _) (ast.clone-ast-type (& ty))]))]
                         (if (tc-thread-safe-spawn-value-forbidden?
                           owner-ctx
                           empty-env
                           variant-name
-                          (& check-ty))
+                          (& ty))
                           (Err
                             (tc-kind-message
                               (ThreadSafety)

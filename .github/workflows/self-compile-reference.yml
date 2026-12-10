@@ -53,7 +53,7 @@ permissions:
   actions: read
   pull-requests: read
 
-# One run per commit, never cancelled: every main commit needs its reference.
+# One run per commit; a started run is never cancelled.
 concurrency:
   group: self-compile-reference-${{ github.event_name }}-${{ github.sha }}
   cancel-in-progress: false
@@ -61,6 +61,17 @@ concurrency:
 jobs:
   measure:
     name: Self-compile reference (Linux)
+    # Main's references keep up with merge bursts: one push measurement runs
+    # and only the newest waits, so a burst cancels the pending runs it
+    # supersedes before they start (a job that started is never cancelled).
+    # PR gates walk past or measure such a commit in place; the next run's
+    # main-check measures and checks it exactly and its ledger rebuilds its
+    # entry (sc_ledger_walk_line in scripts/self-compile.sh). A re-run
+    # (attempt > 1) of an older commit takes its own group, so it never
+    # cancels HEAD's pending measurement.
+    concurrency:
+      group: self-compile-reference-measure-${{ github.event_name == 'push' && github.run_attempt == '1' && github.ref || github.sha }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

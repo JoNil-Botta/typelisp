@@ -104,6 +104,12 @@
   (Ok ast.AstProgram ast.AstDeclPathList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
+(define (typecheck-post-expand-keep [result : tc_core.ResultMacroExpand])
+  (:cold) : tc_core.ResultMacroExpand
+  result)
+
+;; POST-EXPAND sees the expanded program before specialization: a test harness
+;; prunes it to what its tests reach (#11196); other callers keep it whole.
 (define (typecheck-compiler-generate-and-expand!
   [load-state : load.CompilerLoadSessionState]
   [job-state : tc_core.TcJobState]
@@ -112,7 +118,8 @@
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
-  [intern-state : (&mut ci.InternCompatState)])
+  [intern-state : (&mut ci.InternCompatState)]
+  [post-expand : (-> tc_core.ResultMacroExpand tc_core.ResultMacroExpand)])
   (:cold) : tc_core.ResultMacroExpand
   (tc_core.tc-spmd-inline-helper-stack-reset-for-job! job-state)
   (tc_core.tc-macro-call-site-state-reset!
@@ -133,7 +140,7 @@
     (match generated-result
       [(Ok generated generated-paths)
         (let
-          [macro-result : tc_core.ResultMacroExpand
+          [expanded : tc_core.ResultMacroExpand
             (tc_core.macro-expand-program-with-paths-and-pools-roots-cfg-with-load-state-and-job-state-and-intern-state
               load-state
               job-state
@@ -143,6 +150,7 @@
               stdlib-roots
               cfgs
               (owned_view.compiler-owned-reference-shared-view intern-state))]
+          [macro-result : tc_core.ResultMacroExpand (post-expand expanded)]
           (ast.ast-node-pool-context-capture-writes! pools)
           (ci.intern-compat-state-capture-from-globals! intern-state)
           macro-result)]
@@ -223,7 +231,8 @@
         stdlib-roots
         (typecheck-compiler-source-language-cfgs)
         pools
-        (&mut intern-state))
+        (&mut intern-state)
+        typecheck-post-expand-keep)
         [(Ok expanded expanded-paths) (Ok expanded expanded-paths)]
         [(Err diag) (Err diag)])]
     (unsafe
@@ -239,6 +248,14 @@
 ;; normalize generated declarations, specialize if needed, and typecheck once.
 ;; Summary and checked callers use the same owner publication and pool guards.
 (define (typecheck-compiler-request-checked [request : TypecheckRequest])
+  (:cold) : tc_core.ResultCompilerTypecheckChecked
+  (typecheck-compiler-request-checked-with-post-expand
+    request
+    typecheck-post-expand-keep))
+
+(define (typecheck-compiler-request-checked-with-post-expand
+  [request : TypecheckRequest]
+  [post-expand : (-> tc_core.ResultMacroExpand tc_core.ResultMacroExpand)])
   (:cold) : tc_core.ResultCompilerTypecheckChecked
   (let
     [saved-selection : ast.AstPoolSelection (ast.ast-pool-selection-save)]
@@ -285,7 +302,8 @@
                 (owned_view.compiler-owned-shared-view stdlib-roots)
                 cfgs
                 pools
-                (&mut intern-state))
+                (&mut intern-state)
+                post-expand)
                 [(Ok expanded expanded-paths)
                   (match (typecheck-compiler-specialize-expanded!
                     expanded

@@ -8,8 +8,9 @@
 ;; backtick/`*`/`_`/`[` with no valid closer) is emitted literally (escaped),
 ;; never dropped.
 ;;
-;; Reuses the doc HTML/anchor rendering helpers through doc_site_doc_bridge.tl.
-(import doc_site_doc_bridge as doc_bridge)
+;; Reuses the doc HTML/anchor rendering helpers of doc_html.tl and doc_render.tl.
+(import doc_render)
+(import doc_html)
 (import stdlib.string)
 (import stdlib.byte_buf)
 (import stdlib.vector)
@@ -711,7 +712,7 @@
 
 ;: HTML-escape the single character at `idx` (reuses the doc_html entity escaper).
 (define (md-escape-char [text : (& text str)] [idx : i64]) : String
-  (doc_bridge.bridge-doc-html-escape (string.substring text idx 1)))
+  (doc_html.doc-html-escape (string.substring text idx 1)))
 
 ;: Render a well-formed `[label](url)` link given the `[` at `lbracket`, the `]`
 ;: at `jclose`, and the `)` at `kclose`. Label and URL are HTML-escaped.
@@ -722,10 +723,10 @@
   [kclose : i64]) : String
   (let
     [label : String
-      (doc_bridge.bridge-doc-html-escape
+      (doc_html.doc-html-escape
         (string.substring text (+ lbracket 1) (- jclose (+ lbracket 1))))]
     [url : String
-      (doc_bridge.bridge-doc-html-escape
+      (doc_html.doc-html-escape
         (string.substring text (+ jclose 2) (- kclose (+ jclose 2))))]
     (str_cat.str-cat "<a href=\"" url "\">" label "</a>")))
 
@@ -750,7 +751,7 @@
                     (str_cat.str-cat
                       out
                       "<code>"
-                      (doc_bridge.bridge-doc-html-escape
+                      (doc_html.doc-html-escape
                         (string.substring (& text) (+ i 1) (- j (+ i 1))))
                       "</code>"))
                   (set! i (+ j 1)))
@@ -767,7 +768,7 @@
                     (str_cat.str-cat
                       out
                       "<em>"
-                      (doc_bridge.bridge-doc-html-escape
+                      (doc_html.doc-html-escape
                         (string.substring (& text) (+ i 1) (- j (+ i 1))))
                       "</em>"))
                   (set! i (+ j 1)))
@@ -814,12 +815,12 @@
 (define (md-render-heading [level : i64] [text : String]) : String
   (let
     [level-text : String (string.int->string level)]
-    [anchor : String (doc_bridge.bridge-doc-render-anchor text)]
+    [anchor : String (doc_render.doc-render-anchor text)]
     (str_cat.str-cat
       "<h"
       (string.copy (& level-text))
       " id=\""
-      (doc_bridge.bridge-doc-html-escape anchor)
+      (doc_html.doc-html-escape anchor)
       "\">"
       (md-render-inline text)
       "</h"
@@ -871,7 +872,7 @@
   (str_cat.str-cat "<ol>\n" (md-render-list-items items) "</ol>\n"))
 
 (define (md-render-code-fence [lang : String] [meta : String] [body : String]) : String
-  (doc_bridge.bridge-doc-html-code-block-with-info lang meta body))
+  (doc_html.doc-html-code-block-with-info lang meta body))
 
 (define (md-render-table-header-cells-from [cells : svec.Vec] [index : i64]) : String
   (if (>= index (svec.len (& cells)))
@@ -968,7 +969,7 @@
         [(Heading _ text)
           (svec.push-ref!
             (&mut seen)
-            (doc_bridge.bridge-doc-render-anchor (string.copy text)))]
+            (doc_render.doc-render-anchor (string.copy text)))]
         [_ unit])
       (+= i 1))
     (set! i 0)
@@ -998,7 +999,7 @@
                     out
                     (str_cat.str-cat
                       "<a id=\""
-                      (doc_bridge.bridge-doc-html-escape alias)
+                      (doc_html.doc-html-escape alias)
                       "\"></a>\n")))))]
           [_ unit])
         (set! out (byte_buf.append-string out (md-render-block block)))
@@ -1055,7 +1056,7 @@
         html
         (str_cat.str-cat
           "<h1 id=\""
-          (doc_bridge.bridge-doc-render-anchor "Title `x`")
+          (doc_render.doc-render-anchor "Title `x`")
           "\">Title <code>x</code></h1>\n"
           ""
           ""))

@@ -79044,7 +79044,8 @@
   [paths : ast.AstDeclPathList]
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
-  [cache-scope : String]) : ResultCompilerLower
+  [cache-scope : String]
+  [post-expand : (-> tc_core.ResultMacroExpand tc_core.ResultMacroExpand)]) : ResultCompilerLower
   (let
     [intern-state : ci.InternCompatState driver.intern-state]
     (compiler-lower-state-use-intern-state-and-source-names!
@@ -79142,7 +79143,7 @@
                 embedded-stdlib-tlci
                 (embedded_tlci.compiler-embedded-stdlib-tlci-group-cache-scope-enter!))
               (let
-                [macro-result : tc_core.ResultMacroExpand
+                [expanded-result : tc_core.ResultMacroExpand
                   (tc_core.macro-expand-program-with-paths-and-pools-roots-cfg-and-source-names-and-job-state-and-intern-state
                     (lower-global-shared-view driver.load-state)
                     (lower-global-shared-view pre-macro.program)
@@ -79153,6 +79154,8 @@
                     (lower-global-shared-view stdlib-roots)
                     cfgs
                     (ci.intern-global-shared-view intern-state))]
+                [macro-result : tc_core.ResultMacroExpand
+                  (post-expand expanded-result)]
                 (ci.intern-compat-state-capture-from-globals!
                   (&mut intern-state))
                 (let
@@ -79176,6 +79179,10 @@
                             (tc_core.macro-expand-program-structurally-changed?
                               (tc_core.tc-job-state-macro-state
                                 driver.job-state))]
+                          ;; Retaining the source program also drops what
+                          ;; POST-EXPAND changed; the test harness, the one
+                          ;; caller that changes it, panics before reaching
+                          ;; here with checked pools active.
                           [retain-macro-source? : bool
                             (and detach-before-macro? (not macro-changed?))]
                           [detach-load-pools? : bool
@@ -79387,7 +79394,8 @@
   [mode : CompilerLowerMode]
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
-  [cache-scope : String]) : ResultCompilerLower
+  [cache-scope : String]
+  [post-expand : (-> tc_core.ResultMacroExpand tc_core.ResultMacroExpand)]) : ResultCompilerLower
   (lower-driver-run-program
     (lower-driver-context-serial
       lower-state
@@ -79398,7 +79406,8 @@
     paths
     stdlib-roots
     cfgs
-    cache-scope))
+    cache-scope
+    post-expand))
 
 (define (lower-compiler-program-with-decl-paths-mode-cache
   [entry-path : String]
@@ -79420,7 +79429,8 @@
         mode
         stdlib-roots
         cfgs
-        cache-scope))))
+        cache-scope
+        tc_api.typecheck-post-expand-keep))))
 
 (define (lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
   [lower-state : CompilerLowerState]
@@ -79454,7 +79464,8 @@
     paths
     stdlib-roots
     cfgs
-    cache-scope))
+    cache-scope
+    tc_api.typecheck-post-expand-keep))
 
 (define (lower-compiler-program-with-decl-paths-mode-cache-and-pools
   [entry-path : String]
@@ -79476,7 +79487,8 @@
         paths
         stdlib-roots
         cfgs
-        cache-scope))))
+        cache-scope
+        tc_api.typecheck-post-expand-keep))))
 
 (define (lower-compiler-source [src : (& str)]) : ResultCompilerLower
   (lower-compiler-source-with-path "<source>" src))
@@ -79708,7 +79720,8 @@
               (ast.ast-decl-path-list-with-modules paths (& modules))
               (svec.clone-vec (& context.stdlib-roots))
               (lower-clone-sym-i64-env (& context.cfgs))
-              (string.copy (& context.cache-scope)))]
+              (string.copy (& context.cache-scope))
+              tc_api.typecheck-post-expand-keep)]
           [(Err diagnostic) (Err diagnostic)])]
       ;; No checked context escapes this boundary: successful IR and spans own
       ;; their escaped data, and failures already live in the caller's arena.

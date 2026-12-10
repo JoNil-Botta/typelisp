@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/compile_profile_nested_child_peak.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.

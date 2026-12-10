@@ -17937,7 +17937,8 @@
         mode
         (svec.new)
         (lower.lower-source-language-cfgs)
-        (tc_core.tc-prefix-default-cache-scope)))))
+        (tc_core.tc-prefix-default-cache-scope)
+        tc_api.typecheck-post-expand-keep))))
 
 (define (lower-compiler-program-with-path
   [path : String]

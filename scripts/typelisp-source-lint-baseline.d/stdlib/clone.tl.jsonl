@@ -1,0 +1,1 @@
+{"path":"stdlib/clone.tl","owner":"decl-v1/8:defmacro11:clone-value","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"1TCT/1/1:(12/2:if1/1:(12/9:string-eq1/1:(12/9:type-kind1/1:(12/31:comptime.reference-element-type12/11:source-type2/1:)2/1:)13/5:\"box\"2/1:)12/5:false12/4:true2/1:)","provenance":"editable-source","occurrence":0}

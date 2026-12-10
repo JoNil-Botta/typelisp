@@ -1,0 +1,1 @@
+{"path":"tests/integration/macro_layout_literal.tl","owner":"decl-v1/6:define4:main","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"1/1/1:(12/3:not1/1:(12/1:=1/1:(12/10:other-size2/1:)1/1:(12/10:alias-size2/1:)2/1:)2/1:)","provenance":"editable-source","occurrence":0}

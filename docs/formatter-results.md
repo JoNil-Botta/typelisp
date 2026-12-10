@@ -14,7 +14,6 @@ acknowledge recoverable failures.
 | `ResultFormatParseSeqEnd` | `fmt-parse-seq-into-result` | The sequence parser uses the closing offset and propagates errors for malformed or unclosed sequences. |
 | `ResultFormatString` | `format-rules-render-source-width-result` | CLI, editor, and expansion consumers handle source errors before using rendered text. |
 | `ResultFmtConfig` | `fmt-config-from` | CLI dispatch reports invalid input and options. |
-| `ResultFmtWrite` | `fmt-try-write-formatted-file` | The CLI reports a destination write failure and returns a failing status. |
 
 `parse-format-tokens-result` ignores the final cursor only after the
 sequence succeeds. The parse error still propagates through `try`.

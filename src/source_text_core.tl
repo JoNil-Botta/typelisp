@@ -16,6 +16,7 @@
 (import stdlib.iterator)
 (import stdlib.io)
 (import stdlib.string)
+(import stdlib.str_cat_runtime as str_cat)
 
 (define (source-text-space? [c : char])
   (:cold) : bool
@@ -235,6 +236,13 @@
     text
     suffix
     (- (string.string-length text) (string.string-length suffix))))
+
+;; `text` followed by a newline unless it already ends with one.
+(define (ensure-trailing-newline [text : String])
+  (:cold) : String
+  (if (ends-with? (& text) "\n")
+    text
+    (str_cat.str-cat text "\n")))
 
 ;; End of the line starting at `start`: the index of the next `\n` or `\r`, or
 ;; the length of `text` when the last line is unterminated.

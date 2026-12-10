@@ -38,6 +38,7 @@
 (import (vector.vector doc_render.DocModule core) as doc_module_vec)
 (import doc_html)
 (import doc_local_site)
+(import doc_site_search_asset as search_asset)
 (import doc_test)
 (import doc_expand)
 (import compiler_load)
@@ -180,15 +181,6 @@
           (doc_render.DocModule.Module label docs))))
     (Ok modules)))
 
-(define (doc-path-set-new)
-  (:cold) : doc_path_map.Map
-  (doc_path_map.with-capacity 64))
-
-(defenum ResultDocModulesAdded
-  (:must-use)
-  (Ok)
-  (Err String))
-
 (define (doc-extract-loaded-file [path : (& str)])
   (:cold) : doc_extract.ResultDocExtraction
   (match (compiler_load.compiler-load-canonical-source path)
@@ -206,32 +198,28 @@
                   "doc: cannot read resolved source: "
                   (io.error-message error)))))))]))
 
-(define (doc-modules-from-paths-into
-  [paths : ast.AstDeclPathList]
-  [seen : (&mut seen doc_path_map.Map)]
-  [modules : (&mut modules doc_module_vec.Vec)])
-  (:cold) : ResultDocModulesAdded
-  (match (ast.ast-decl-path-list-step paths)
-    [(Nil) Ok]
-    [(Cons path rest)
-      (when
-        (doc_path_map.insert-if-absent-ref! seen (string.copy (& path)) 1)
-        (let
-          [docs : doc_extract.DocExtraction
-            (try (doc-extract-loaded-file (& path)))]
-          (doc_module_vec.push-ref!
-            modules
-            (doc_render.DocModule.Module path docs))))
-      (doc-modules-from-paths-into rest seen modules)]))
-
 (define (doc-modules-from-paths [paths : ast.AstDeclPathList])
   (:cold) : ResultDocModules
   (let
     [modules : doc_module_vec.Vec (doc_module_vec.new)]
-    [seen : doc_path_map.Map (doc-path-set-new)]
-    (match (doc-modules-from-paths-into paths (&mut seen) (&mut modules))
-      [(Ok) (Ok modules)]
-      [(Err message) (Err message)])))
+    [seen : doc_path_map.Map (doc_path_map.with-capacity 64)]
+    (while true
+      (match (ast.ast-decl-path-list-step paths)
+        [(Nil) (break)]
+        [(Cons path rest)
+          (when
+            (doc_path_map.insert-if-absent-ref!
+              (&mut seen)
+              (string.copy (& path))
+              1)
+            (let
+              [docs : doc_extract.DocExtraction
+                (try (doc-extract-loaded-file (& path)))]
+              (doc_module_vec.push-ref!
+                (&mut modules)
+                (doc_render.DocModule.Module path docs))))
+          (set! paths rest)]))
+    (Ok modules)))
 
 (define (doc-generated-modules-from-source-paths
   [load-state : (& compiler_load.CompilerLoadSessionState)]
@@ -241,7 +229,7 @@
   [stdlib-roots : (& doc_svec.Vec)])
   (:cold) : doc_expand.ResultDocSourceExpansion
   (let
-    [seen : doc_path_map.Map (doc-path-set-new)]
+    [seen : doc_path_map.Map (doc_path_map.with-capacity 64)]
     [modules : doc_module_vec.Vec (doc_module_vec.new)]
     (while true
       (match (ast.ast-decl-path-list-step paths)
@@ -423,7 +411,9 @@
         (if (events.machine?)
           (driver.compiler-driver-report-source-diagnostic (deref diag))
           (io.print-error
-            (cdiag.compiler-diagnostic-render-tool-source (deref diag))))
+            (str_cat.str-cat
+              (cdiag.compiler-diagnostic-render-tool-source (deref diag))
+              "\n")))
         1])))
 
 (define (doc-ensure-directory [path : String])
@@ -668,7 +658,7 @@
     [status : i64
       (doc-write-text
         (& (fs.path-join (& files.dir) "typelisp-docs.js"))
-        (doc_local_site.doc-local-site-search-client)
+        (search_asset.doc-site-search-client)
         "javascript"
         (& files.package))]
     (unless (= status 0) (return status)))
@@ -1059,7 +1049,8 @@
         (events.report-error
           (& (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message)))])
     (io.print-error
-      (package_source_core.package-source-render-tool-failure failure)))
+      (source_text.ensure-trailing-newline
+        (package_source_core.package-source-render-tool-failure failure))))
   1)
 
 (define (doc-generate-package
@@ -1302,36 +1293,25 @@
         batch-list
         prefix-stats))))
 
-(define (doc-test-files-from
-  [input-paths : (& input-paths doc_svec.Vec)]
-  [stdlib-roots : doc_svec.Vec]
-  [print-headers : bool]
-  [status : i64])
-  (:cold) : i64
-  (for [index (iterator.range 0 (doc_svec.len (& input-paths)))]
-    (let
-      [input-path : String (doc_svec.get (& input-paths) index "")]
-      [file-status : i64
-        (begin
-          (if print-headers
-            (cli_option.cli-tool-write-report
-              (string.concat3-borrowed "--- " input-path "\n"))
-            unit)
-          (doc-test-file input-path (doc_svec.clone-vec stdlib-roots)))]
-      (set!
-        status
-        (if (= status 0)
-          file-status
-          status))))
-  status)
-
 (define (doc-test-files
   [input-paths : (& input-paths doc_svec.Vec)]
-  [stdlib-roots : doc_svec.Vec]
-  [print-headers : bool]
-  [status : i64])
+  [stdlib-roots : doc_svec.Vec])
   (:cold) : i64
-  (doc-test-files-from input-paths stdlib-roots print-headers status))
+  (let
+    [print-headers : bool (> (doc_svec.len input-paths) 1)]
+    [status : i64 0]
+    (for [index (iterator.range 0 (doc_svec.len input-paths))]
+      (let
+        [input-path : String (doc_svec.get input-paths index "")]
+        (when
+          print-headers
+          (cli_option.cli-tool-write-report
+            (string.concat3-borrowed "--- " input-path "\n")))
+        (let
+          [file-status : i64
+            (doc-test-file input-path (doc_svec.clone-vec stdlib-roots))]
+          (when (= status 0) (set! status file-status)))))
+    status))
 
 (define (doc-test-package-files-from
   [input-paths : doc_svec.Vec]
@@ -1651,28 +1631,12 @@
           config.stdlib-bindings
           options)))))
 
-(define (doc-invalid-args)
+(define (doc-usage-error [message : (& str)])
   (:cold) : i64
   (events.report-error
     (cdiag.compiler-diagnostic-tool-message
       (ToolUsage)
-      "doc: expected input and output paths\n"))
-  1)
-
-(define (doc-invalid-load-args)
-  (:cold) : i64
-  (events.report-error
-    (cdiag.compiler-diagnostic-tool-message
-      (ToolUsage)
-      "doc: expected --load input and output paths\n"))
-  1)
-
-(define (doc-invalid-html-args)
-  (:cold) : i64
-  (events.report-error
-    (cdiag.compiler-diagnostic-tool-message
-      (ToolUsage)
-      "doc: expected --html input and output paths\n"))
+      (str_cat.str-cat message "\n")))
   1)
 
 (define (doc-run-explicit-default
@@ -1683,7 +1647,7 @@
   (match output-path
     [(Some out)
       (if (doc_svec.is-empty? (& input-paths))
-        (doc-invalid-args)
+        (doc-usage-error "doc: expected input and output paths")
         (doc-generate-loaded-file
           (doc_svec.get (& input-paths) 0 "")
           out
@@ -1697,25 +1661,15 @@
             (doc_svec.get (& input-paths) 1 ""))
           (if (> path-count 2)
             (doc-generate-module-graph-from-input-paths input-paths)
-            (doc-invalid-args))))]))
+            (doc-usage-error "doc: expected input and output paths"))))]))
 
-(define (doc-command-kind-load [value : String])
+(define (doc-command-kind [value : (& str)])
   (:cold) : i64
-  (if (or (string.eq value "--load") (string.eq value "load"))
-    3
-    0))
-
-(define (doc-command-kind-html [value : String])
-  (:cold) : i64
-  (if (or (string.eq value "--html") (string.eq value "html"))
-    2
-    (doc-command-kind-load value)))
-
-(define (doc-command-kind [value : String])
-  (:cold) : i64
-  (if (or (string.eq value "--test") (string.eq value "test"))
-    1
-    (doc-command-kind-html value)))
+  (cond
+    [(or (string.eq value "--test") (string.eq value "test")) 1]
+    [(or (string.eq value "--html") (string.eq value "html")) 2]
+    [(or (string.eq value "--load") (string.eq value "load")) 3]
+    [else 0]))
 
 (define (doc-message-command-kind) : i64
   (if (< (io.arg-count) 3)
@@ -1724,9 +1678,9 @@
       [first : String (io.arg 2)]
       (if (string.eq (& first) "--message-format")
         (if (> (io.arg-count) 4)
-          (doc-command-kind (io.arg 4))
+          (doc-command-kind (& (io.arg 4)))
           0)
-        (doc-command-kind first)))))
+        (doc-command-kind (& first))))))
 
 (define (doc-message-cli-options) : String
   (match (doc-message-command-kind)
@@ -1760,11 +1714,7 @@
         (if prefix-stats
           (tc.tc-prefix-snapshot-cache-clear!)
           unit)
-        (doc-test-files
-          input-paths
-          stdlib-roots
-          (> (doc_svec.len (& input-paths)) 1)
-          0))]
+        (doc-test-files (& input-paths) stdlib-roots))]
     (when
       prefix-stats
       (build_run_core.source-tool-stderr-write
@@ -1785,12 +1735,7 @@
             (doc-test-run-inputs input-paths stdlib-roots prefix-stats))]
         [(Package manifest-path has-manifest options)
           (doc-test-package manifest-path has-manifest options)])]
-    [(Err message)
-      (events.report-error
-        (cdiag.compiler-diagnostic-tool-message
-          (ToolUsage)
-          (str_cat.str-cat message "\n")))
-      1]
+    [(Err message) (doc-usage-error (& message))]
     [(ReadError message)
       (events.report-error
         (cdiag.compiler-diagnostic-tool-message
@@ -1809,12 +1754,12 @@
         (+ base 1)
         (- count 1)
         (cli_option.cli-argv (- count 1)))
-      (doc-invalid-html-args))))
+      (doc-usage-error "doc: expected --html input and output paths"))))
 
 (define (doc-main-load [base : i64] [count : i64])
   (:cold) : i64
   (if (< count (+ base 3))
-    (doc-invalid-load-args)
+    (doc-usage-error "doc: expected --load input and output paths")
     (let
       [input : String (cli_option.cli-argv (+ base 1))]
       [output : String (cli_option.cli-argv (+ base 2))]
@@ -1826,12 +1771,7 @@
           (cli_option.cli-compile-option! (&mut options) (&mut args))
           (cli_option.cli-args-fail-arg! (&mut args) "doc: unknown argument ")))
       (if args.failed
-        (begin
-          (events.report-error
-            (cdiag.compiler-diagnostic-tool-message
-              (ToolUsage)
-              (str_cat.str-cat args.error "\n")))
-          1)
+        (doc-usage-error (& args.error))
         (let
           [resolved : compiler_load.ResolvedCompilerConfig
             (compiler_load.compiler-resolve-source-config (& options))]
@@ -1864,12 +1804,7 @@
               viewer
               options
               no-deps?))])]
-    [(Err message)
-      (events.report-error
-        (cdiag.compiler-diagnostic-tool-message
-          (ToolUsage)
-          (str_cat.str-cat message "\n")))
-      1]))
+    [(Err message) (doc-usage-error (& message))]))
 
 (define (doc-main-dispatch [kind : i64] [base : i64] [count : i64])
   (:cold) : i64
@@ -1885,6 +1820,6 @@
   (if (< count (+ start 1))
     (doc-main-default start count)
     (doc-main-dispatch
-      (doc-command-kind (cli_option.cli-argv start))
+      (doc-command-kind (& (cli_option.cli-argv start)))
       start
       count)))

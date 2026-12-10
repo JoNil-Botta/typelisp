@@ -1,26 +1,26 @@
 {
   "linux-profile.in": {
-    "bytes": 14870,
-    "sha256": "78d28a968cd5e509626fe48585e79ccb5300542d335821f8f885bb9506fde0a3"
+    "bytes": 15236,
+    "sha256": "3bb0b6a972671f4e1c7045ecc78847a7cc6313a57e4749a23126b93a2beca5dd"
   },
   "linux-manifest.in": {
     "bytes": 9937,
-    "sha256": "633f4a2305ca82c1424baa9eb18588b23e3a41eef6b40d69e6c2f4655eab7d68"
+    "sha256": "cdf3012430b749271c867050116af34ceb03ad3f127a63f4ad2bab7566b958d8"
   },
   "linux-input.in": {
-    "bytes": 24811,
-    "sha256": "63b17d53820d16a8b8a31103ad7811acb9c7051222ead502de3ccd38e9a37489"
+    "bytes": 25177,
+    "sha256": "34cffe2c18608748571e5d1c37fbb4adfc6ff0818c3f0d46f8f6362f22edca49"
   },
   "windows-profile.in": {
-    "bytes": 23849,
-    "sha256": "9830fd564bbcbe4204c420e63a2122aba3bf753ebf70f046eb7faa3ea44c3cf3"
+    "bytes": 24215,
+    "sha256": "ec7069f1127f1ed66bc816073dee5f7022470260c9d6ddc9869625797e12ec2c"
   },
   "windows-manifest.in": {
     "bytes": 10953,
-    "sha256": "1b91f8c364ce06926bb7af5e37279844fc3085278c66c2c15436f403502f5713"
+    "sha256": "c1d78c1263865cd1cec860d448d9ece18ca36f269cecd7190dfb45aa22746f85"
   },
   "windows-input.in": {
-    "bytes": 34806,
-    "sha256": "5bb4478b2d094a78962ea8bffa24515fbb33ccde9bdec5ce633c14322645ac85"
+    "bytes": 35172,
+    "sha256": "267f9a3621e121e542b662762a1de8a782bb5a69dc950ce9cdb5b0aea3de5906"
   }
 }

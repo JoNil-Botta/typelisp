@@ -244,3 +244,51 @@
     (test.assert-true
       (not (string.eq (& (reason-of (& (cplan.render (& archive))))) "planned"))
       "link requirements are never archive members")))
+
+(test
+  external-link-plan-profile-tool-rows
+  (let
+    [planned : plan.ExternalPlanResult
+      (cplan.render
+        (&
+          (support.c-request
+            false
+            (n.DynamicExecutable)
+            (support.sealed-tool (plan.GccDriver) "/usr/bin/gcc" 4)
+            (support.one-tool
+              (support.sealed-tool (plan.GnuLd) "/usr/bin/ld.bfd" 1))
+            false)))]
+    (match (& planned)
+      [(plan.ExternalPlanned step)
+        (test.assert-true
+          (any? [i (iterator.range 0 step.input-count)]
+            (and
+              (string.eq (& (array-ref step.inputs i).root-id) "tools")
+              (string.eq (& (array-ref step.inputs i).relative) "ld.bfd")
+              (= (array-ref step.inputs i).size 1)))
+          "the profile's linker row is revalidated beneath its bound root")]
+      [_ (test.assert-true false "non-PIE dynamic plan expected")])
+    (expect-reason
+      (cplan.render
+        (&
+          (support.c-request
+            false
+            (n.DynamicExecutable)
+            (support.sealed-tool (plan.GccDriver) "/usr/bin/gcc" 4)
+            (support.one-tool
+              (support.sealed-tool (plan.GnuLd) "/usr/bin/ld" 1))
+            false)))
+      "tool-mismatch"
+      "a linker other than the profile's sealed file is rejected")
+    (expect-reason
+      (cplan.render
+        (&
+          (support.c-request
+            false
+            (n.DynamicExecutable)
+            (support.sealed-tool (plan.GccDriver) "/usr/bin/gcc" 9)
+            (support.one-tool
+              (support.sealed-tool (plan.GnuLd) "/usr/bin/ld.bfd" 1))
+            false)))
+      "tool-mismatch"
+      "a driver whose identity differs from the profile row is rejected")))

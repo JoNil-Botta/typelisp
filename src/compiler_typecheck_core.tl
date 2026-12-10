@@ -146531,30 +146531,6 @@
   [mask : i64]) : i64
   (bit-and (* (ast.ty-node-hash-value ty) 2654435761) mask))
 
-(define (tc-ast-type-id-list-shallow-eq? [a : i64] [b : i64]) : bool
-  (if (!= (ast.ty-node-list-len a) (ast.ty-node-list-len b))
-    false
-    (let
-      [i : i64 0]
-      (while (< i (ast.ty-node-list-len a))
-        (unless
-          (= (ast.ty-node-list-get a i) (ast.ty-node-list-get b i))
-          (return false))
-        (+= i 1))
-      true)))
-
-(define (tc-ast-lifetime-list-shallow-eq?
-  [a : (& a ast.AstLifetimeList)]
-  [b : (& b ast.AstLifetimeList)]) : bool
-  (if (!= a.len b.len)
-    false
-    (let
-      [i : i64 0]
-      (while (< i a.len)
-        (unless (= (array-ref a.slots i) (array-ref b.slots i)) (return false))
-        (+= i 1))
-      true)))
-
 (define (tc-ast-type-shallow-eq-ref?
   [a : (& a ast.AstType)]
   [b : (& b ast.AstType)]) : bool
@@ -146582,25 +146558,18 @@
           [_ false])]
       [(Func a-args a-ret)
         (match b
-          [(Func b-args b-ret)
-            (and
-              (= a-ret b-ret)
-              (tc-ast-type-id-list-shallow-eq? a-args b-args))]
+          [(Func b-args b-ret) (and (= a-ret b-ret) (= a-args b-args))]
           [_ false])]
       [(Tuple a-elems)
         (match b
-          [(Tuple b-elems) (tc-ast-type-id-list-shallow-eq? a-elems b-elems)]
+          [(Tuple b-elems) (= a-elems b-elems)]
           [_ false])]
       [(or (EnumArgs a-name a-ls) (StructArgs a-name a-ls)
            (VarArgs a-name a-ls))
         (match b
           [(or (EnumArgs b-name b-ls) (StructArgs b-name b-ls)
                (VarArgs b-name b-ls))
-            (and
-              (= a-name b-name)
-              (tc-ast-lifetime-list-shallow-eq?
-                (& (ast.ty-node-lifetimes a-ls))
-                (& (ast.ty-node-lifetimes b-ls))))]
+            (and (= a-name b-name) (= a-ls b-ls))]
           [_ false])]
       [_ true])))
 

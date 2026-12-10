@@ -3270,21 +3270,6 @@
       (Inline source-id logical-id symbol-id)]
     [_ (lower-name-env-materialize-two names Nil)]))
 
-(define (lower-name-env-copy-into-pools
-  [_state : CompilerLowerState]
-  [names : LowerNameEnv]
-  [pools : ast.AstNodePoolContext]) : LowerNameEnv
-  (let
-    [base-arena : arena.Arena
-      (unsafe
-        (arena.from-raw-handle (ast.ast-node-pool-context-base-arena pools)))]
-    (in-arena
-      base-arena
-      (cfg
-        (any compile-profile test)
-        (lower-name-env-copy-active-profile _state names)
-        (lower-name-env-copy-active names)))))
-
 (define (lower-checked-dest-pools-commit!
   [lower-state : CompilerLowerState]
   [pools : ast.AstNodePoolContext]) : unit
@@ -4577,17 +4562,6 @@
     (any compile-profile test)
     `(lower-name-env-append-profile ,_state ,left ,right)
     `(lower-name-env-append ,left ,right)))
-
-(cfg
-  (any compile-profile test)
-  (define (lower-name-env-copy-active-profile
-    [state : CompilerLowerState]
-    [names : LowerNameEnv]) : LowerNameEnv
-    (match (& names)
-      [(Nil) Nil]
-      [(Inline source-id logical-id symbol-id)
-        (Inline source-id logical-id symbol-id)]
-      [_ (lower-name-env-materialize-two-profile state names Nil)])))
 
 ;; The generated hashmap grows at three-quarter occupancy. One-and-a-half
 ;; slots per potential entry leaves space below that limit after power-of-two
@@ -80796,80 +80770,24 @@
               (cfg
                 compile-profile
                 (compiler-lower-profile-start driver.lower-state))
-              (let
-                [detach-source? : bool
-                  (compiler-lower-checked-dest-pools-active? driver.lower-state)]
-                [source-compaction : ast.AstProgramCompaction
-                  (if detach-source?
-                    (ast.ast-program-compact-with-pools
-                      driver.pools
-                      (compiler-lower-checked-dest-pools-current
-                        driver.lower-state)
-                      (& specialized)
-                      false)
-                    (AstProgramCompaction specialized driver.pools))]
-                [source-pools : ast.AstNodePoolContext
-                  (match (& source-compaction)
-                    [(AstProgramCompaction _ out-pools)
-                      (lower-clone-ast-node-pool-context out-pools)])]
-                [source-program : ast.AstProgram
-                  (match source-compaction
-                    [(AstProgramCompaction out _) out])]
-                [source-entry-path : String
-                  (if detach-source?
-                    (lower-copy-string-into-pools entry-path source-pools)
-                    entry-path)]
-                [source-cache-scope : String
-                  (if detach-source?
-                    (lower-copy-string-into-pools cache-scope source-pools)
-                    cache-scope)]
-                [source-paths : ast.AstDeclPathList
-                  (if detach-source?
-                    (lower-copy-paths-into-pools specialized-paths source-pools)
-                    specialized-paths)]
-                [source-keep-plan : LowerDeclKeepPlan
-                  (if detach-source?
-                    (lower-decl-keep-plan-copy-into-pools
-                      reach-keep-plan
-                      source-pools)
-                    reach-keep-plan)]
-                [escaped-names : LowerNameEnv
-                  (if detach-source?
-                    (lower-name-env-copy-into-pools
-                      driver.lower-state
-                      names
-                      source-pools)
-                    names)]
-                [_clear-source-derived-caches : unit
-                  (if detach-source?
-                    (lower-clear-macro-expanded-source-caches-into-pools!
-                      driver.job-state
-                      source-pools)
-                    unit)]
-                [_commit-dest : unit
-                  (lower-checked-dest-pools-commit!
-                    driver.lower-state
-                    source-pools)]
-                [_capture-before-typecheck : unit
-                  (ci.intern-compat-state-capture-from-globals!
-                    (&mut intern-state))]
-                (lower-typecheck-clone-and-lower-with-source-names-and-intern-state
-                  (LowerDriverContext
-                    driver.lower-state
-                    driver.job-state
-                    driver.mode
-                    source-pools
-                    driver.source-names)
-                  load-state
-                  prefix-cache
-                  source-entry-path
-                  source-program
-                  source-paths
-                  source-keep-plan
-                  escaped-names
-                  stdlib-roots
-                  source-cache-scope
-                  intern-state))))]
+              (ci.intern-compat-state-capture-from-globals! (&mut intern-state))
+              (lower-typecheck-clone-and-lower-with-source-names-and-intern-state
+                (LowerDriverContext
+                  driver.lower-state
+                  driver.job-state
+                  driver.mode
+                  (lower-clone-ast-node-pool-context (& driver.pools))
+                  driver.source-names)
+                load-state
+                prefix-cache
+                entry-path
+                specialized
+                specialized-paths
+                reach-keep-plan
+                names
+                stdlib-roots
+                cache-scope
+                intern-state)))]
         [(Err diag)
           (begin
             (cfg

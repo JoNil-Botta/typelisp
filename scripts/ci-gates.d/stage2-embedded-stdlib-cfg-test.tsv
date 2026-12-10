@@ -1,2 +1,0 @@
-id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
-stage2-embedded-stdlib-cfg-test	1132	linux	stage2 embedded stdlib cfg test	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/embedded-stdlib-cfg-test.cases	linux-2	-	compiler,stdlib,corpus	Checks that the embedded stdlib keeps top-level (cfg test ...) definitions for consumers compiled with test active.

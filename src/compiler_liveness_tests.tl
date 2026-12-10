@@ -784,6 +784,22 @@
           (live.clone-compiler-live-i64-set (& (array-ref full 6)))
           (live.clone-compiler-live-i64-set (& (array-ref sparse 2))))))))
 
+(define (compiler-live-float-mul-add-use-def-ok?) : bool
+  (let
+    [instr : ir.CompilerIrInstr
+      (irt.instr "%9 = float_mul_add %2, %5, %7 : f64")]
+    [uses : live.CompilerLiveI64Set (live.compiler-live-instr-uses (& instr))]
+    [defs : live.CompilerLiveI64Set (live.compiler-live-instr-defs (& instr))]
+    [ids : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    [count : i64 (live.compiler-live-instr-use-ids-into! (& instr) (&mut ids))]
+    (and
+      (live.compiler-live-set-eq? defs (live.compiler-live-set1 9))
+      (= count 3)
+      (live.compiler-live-set-contains? uses 2)
+      (live.compiler-live-set-contains? uses 5)
+      (live.compiler-live-set-contains? uses 7)
+      (not (live.compiler-live-set-contains? uses 9)))))
+
 (define (compiler-live-self-test) : i64
   (if (and
     (compiler-live-set-ops-ok?)
@@ -794,6 +810,7 @@
     (compiler-live-memory-use-def-ok?)
     (compiler-live-store-owned-use-def-ok?)
     (compiler-live-vector-mask-use-def-ok?)
+    (compiler-live-float-mul-add-use-def-ok?)
     (compiler-live-straight-ok?)
     (compiler-live-branch-ok?)
     (compiler-live-phi-ok?)

@@ -7,7 +7,7 @@ This report describes the obligations a conforming TypeLisp implementation owes 
 | Question | Current disposition |
 |---|---|
 | Is the report consistent with this checkout? | The `trusted-boundary-report` gate regenerates it, resolves its marked evidence references, and compares the bytes. |
-| Does every applicable operation and safe wrapper have a reviewed disposition? | **Incomplete.** 83 of 83 distinct observed operations match the surface policy. Unreviewed owners remain. Blocked proofs remain. Submitted proofs await substantive review. Other production roots remain unassessed. |
+| Does every applicable operation and safe wrapper have a reviewed disposition? | **Incomplete.** 83 of 84 distinct observed operations match the surface policy. Unreviewed owners remain. Blocked proofs remain. Submitted proofs await substantive review. Other production roots remain unassessed. |
 | Is the language ready for safety stabilization? | **Blocked.** Complete dispositions, resolved findings, substantive witnesses and passing gates for both supported hosts are required. |
 
 | Required input | Coverage in this report |
@@ -154,7 +154,7 @@ Disposition coverage in this import closure is incomplete. Unreviewed owners rem
 
 Unresolved call sites remain. Some owners have unresolved sites. Some owners have blocked call closures. The ledger's `unresolved-call` and `blocked-call-closure` records list them. An unresolved site key is a per-owner ordinal (`unknown#N`) or names a candidate declaration.
 
-Distinct observed operations without a matching surface ID: 0.
+Distinct observed operations without a matching surface ID: 1. `surface:__tl_float_mul_add`
 
 The ledger's `proof` and `evidence` records carry the contracts, risk classes and witness selectors for each owner. A proof group covers every configuration with a listed graph profile or shared section.
 
@@ -4804,7 +4804,7 @@ Effect classification distinguishes reads, writes, control flow and calls. The f
          (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _) (VectorUnOp _)
          (VectorPrefix _) (VectorReduce _ _ _ _ _) (VectorCompare _)
          (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _) (Select _)
-         (TailMask _ _ _ _) (Pack _ _ _) (Word _ _ _ _))
+         (FloatMulAdd _) (TailMask _ _ _ _) (Pack _ _ _) (Word _ _ _ _))
       Pure]
     [(or (Load _ _ _) (VectorLoad _ _ _ _ _) (PredicatedLoad _) (GatherLoad _)
          (EntryArgc _) (EntryArgv _) (EntryEnvp _))
@@ -4845,13 +4845,14 @@ Effect classification distinguishes reads, writes, control flow and calls. The f
          (Bitcast _ _ _ _) (UnOp _ _ _ _) (Phi _ _ _) (LaneId _ _ _)
          (Splat _ _ _ _) (VectorUnOp _) (VectorPrefix _)
          (VectorReduce _ _ _ _ _) (VectorCompare _) (MaskBinOp _ _ _ _ _)
-         (MaskNot _ _ _) (MaskReduce _ _ _ _) (Select _) (TailMask _ _ _ _)
-         (Load _ _ _) (StoreOwned _ _ _) (VectorLoad _ _ _ _ _)
-         (PredicatedLoad _) (GatherLoad _) (EntryArgc _) (EntryArgv _)
-         (EntryEnvp _) (CpuId _ _ _ _) (Xgetbv _ _) (Alloc _ _) (StorePtr _ _ _)
-         (CopyBytes _ _ _) (Store _ _ _) (VectorStore _) (PredicatedStore _)
-         (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Return _) (Pack _ _ _)
-         (Word _ _ _ _) (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+         (MaskNot _ _ _) (MaskReduce _ _ _ _) (Select _) (FloatMulAdd _)
+         (TailMask _ _ _ _) (Load _ _ _) (StoreOwned _ _ _)
+         (VectorLoad _ _ _ _ _) (PredicatedLoad _) (GatherLoad _) (EntryArgc _)
+         (EntryArgv _) (EntryEnvp _) (CpuId _ _ _ _) (Xgetbv _ _) (Alloc _ _)
+         (StorePtr _ _ _) (CopyBytes _ _ _) (Store _ _ _) (VectorStore _)
+         (PredicatedStore _) (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _)
+         (Return _) (Pack _ _ _) (Word _ _ _ _) (Switch _ _ _ _)
+         (TotalEnumSwitch _ _ _ _ _))
       None]))
 ```
 

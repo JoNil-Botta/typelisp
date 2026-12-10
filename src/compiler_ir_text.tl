@@ -769,6 +769,12 @@
                 on-false
                 lanes
                 (ir-text-typed! cur)))))]
+      [(string.eq op "float_mul_add")
+        (let
+          [a : ir.CompilerIrValue (ir-text-value! cur)]
+          [b : ir.CompilerIrValue (ir-text-comma-value! cur)]
+          [c : ir.CompilerIrValue (ir-text-comma-value! cur)]
+          (ir.ir-instr-float-mul-add dst a b c (ir-text-typed! cur)))]
       [(string.eq op "vector_load")
         (let
           [base : ir.CompilerIrValue (ir-text-value! cur)]

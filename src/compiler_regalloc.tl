@@ -2137,6 +2137,30 @@
                 unit)]
             [_ unit])
           unit))]
+    [(FloatMulAdd payload)
+      (let
+        [dst : i64 payload.dst]
+        (when
+          (and (>= dst 0) (< dst (array-length defs)))
+          (set! (array-ref defs dst) 1))
+        (match (& payload.a)
+          [(Var var)
+            (when
+              (and (>= var 0) (< var (array-length uses)))
+              (set! (array-ref uses var) 1))]
+          [_ unit])
+        (match (& payload.b)
+          [(Var var)
+            (when
+              (and (>= var 0) (< var (array-length uses)))
+              (set! (array-ref uses var) 1))]
+          [_ unit])
+        (match (& payload.c)
+          [(Var var)
+            (when
+              (and (>= var 0) (< var (array-length uses)))
+              (set! (array-ref uses var) 1))]
+          [_ unit]))]
     [_ unit]))
 
 (define (compiler-reg-destructive-shape-seq!
@@ -2264,6 +2288,56 @@
             uses
             eligible))
         unit)]
+    [(FloatMulAdd payload)
+      (let
+        [dst : i64 payload.dst]
+        (cond
+          [(compiler-reg-destructive-value-candidate?
+              (& payload.a)
+              dst
+              anchors
+              defs
+              uses
+              eligible)
+            (compiler-reg-destructive-add-value-tie!
+              (& payload.a)
+              dst
+              moves
+              anchors
+              defs
+              uses
+              eligible)]
+          [(compiler-reg-destructive-value-candidate?
+              (& payload.b)
+              dst
+              anchors
+              defs
+              uses
+              eligible)
+            (compiler-reg-destructive-add-value-tie!
+              (& payload.b)
+              dst
+              moves
+              anchors
+              defs
+              uses
+              eligible)]
+          [(compiler-reg-destructive-value-candidate?
+              (& payload.c)
+              dst
+              anchors
+              defs
+              uses
+              eligible)
+            (compiler-reg-destructive-add-value-tie!
+              (& payload.c)
+              dst
+              moves
+              anchors
+              defs
+              uses
+              eligible)]
+          [else unit]))]
     [_ unit]))
 
 (define (compiler-reg-destructive-tie-lhs-first!
@@ -11559,6 +11633,21 @@
                 [_ unit])
               unit)))
         unit)]
+    [(FloatMulAdd payload)
+      (let
+        [dst : i64 payload.dst]
+        (match (& payload.a)
+          [(Var a-var)
+            (compiler-reg-copy-hints-add-move! hints parents a-var dst)]
+          [_ unit])
+        (match (& payload.b)
+          [(Var b-var)
+            (compiler-reg-copy-hints-add-move! hints parents b-var dst)]
+          [_ unit])
+        (match (& payload.c)
+          [(Var c-var)
+            (compiler-reg-copy-hints-add-move! hints parents c-var dst)]
+          [_ unit]))]
     [_ unit]))
 
 (define (compiler-reg-copy-hints-from-binops-seq!

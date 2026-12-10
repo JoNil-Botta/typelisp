@@ -220,6 +220,10 @@
             "tl_tlci_call_macro_entry")
           (id compiler-builtin-id-tl-private-float-sqrt 296 "__tl_float_sqrt")
           (id
+            compiler-builtin-id-tl-private-float-mul-add
+            329
+            "__tl_float_mul_add")
+          (id
             compiler-builtin-id-tl-private-float-to-bits
             297
             "__tl_float_to_bits")
@@ -2195,6 +2199,10 @@
   (compiler-builtin-refresh!)
   (= name-id compiler-builtin-id-tl-private-float-sqrt))
 
+(define (compiler-builtin-lower-float-mul-add-id? [name-id : i64]) : bool
+  (compiler-builtin-refresh!)
+  (= name-id compiler-builtin-id-tl-private-float-mul-add))
+
 (define (compiler-builtin-lower-float-to-bits-id? [name-id : i64]) : bool
   (compiler-builtin-refresh!)
   (= name-id compiler-builtin-id-tl-private-float-to-bits))
@@ -2221,9 +2229,10 @@
       compiler-builtin-id-tl-private-string-ref
       compiler-builtin-id-tl-private-string-eq
       compiler-builtin-id-tl-private-string-to-int)
-    (compiler-builtin-id-any3?
+    (compiler-builtin-id-any4?
       name-id
       compiler-builtin-id-tl-private-float-sqrt
+      compiler-builtin-id-tl-private-float-mul-add
       compiler-builtin-id-tl-private-float-to-bits
       compiler-builtin-id-tl-private-float-from-bits)))
 
@@ -2257,6 +2266,9 @@
 
 (define (compiler-builtin-typecheck-float-sqrt-id? [name-id : i64]) : bool
   (compiler-builtin-lower-float-sqrt-id? name-id))
+
+(define (compiler-builtin-typecheck-float-mul-add-id? [name-id : i64]) : bool
+  (compiler-builtin-lower-float-mul-add-id? name-id))
 
 (define (compiler-builtin-typecheck-float-bitcast-id? [name-id : i64]) : bool
   (compiler-builtin-lower-float-bitcast-id? name-id))

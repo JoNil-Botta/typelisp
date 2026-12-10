@@ -10983,9 +10983,92 @@
                   (ctfe-eval-error
                     expr
                     "compile-time square root is not supported; use __tl_float_sqrt at runtime")]
+                [(cbi.compiler-builtin-typecheck-float-mul-add-id? lookup-id)
+                  (ctfe-eval-float-mul-add-call args expr env fuel)]
                 [else
                   (ctfe-unsupported-call expr raw-name raw-id call-name call-id)]))]))]
     [_ (ctfe-unsupported-form expr)]))
+
+;; Evaluate `__tl_float_mul_add` through the exact integer-arithmetic reference
+;; routine (`stdlib.math.math-fma-bits`), never via host `a * b + c`.
+(define (ctfe-eval-float-mul-add-call
+  [args : (& ast.AstExprList)]
+  [expr : (& ast.AstExpr)]
+  [env : CtfeEnv]
+  [fuel : i64]) : ResultCtfe
+  (if (= args.len 3)
+    (let
+      [arg0 : ast.AstExpr (ctfe-expr-arg args 0 env)]
+      [arg1 : ast.AstExpr (ctfe-expr-arg args 1 env)]
+      [arg2 : ast.AstExpr (ctfe-expr-arg args 2 env)]
+      (match (compiler-ctfe-eval (& arg0) (& env) fuel)
+        [(Err d) (Err d)]
+        [(Ok v0 f1)
+          (match v0
+            [(F64 a)
+              (match (compiler-ctfe-eval (& arg1) (& env) f1)
+                [(Err d) (Err d)]
+                [(Ok v1 f2)
+                  (match v1
+                    [(F64 b)
+                      (match (compiler-ctfe-eval (& arg2) (& env) f2)
+                        [(Err d) (Err d)]
+                        [(Ok v2 f3)
+                          (match v2
+                            [(F64 c)
+                              (ctfe-float-result
+                                (cfloat.compiler-float-f64-mul-add a b c)
+                                false
+                                expr
+                                f3)]
+                            [_
+                              (ctfe-eval-error
+                                expr
+                                "typecheck: __tl_float_mul_add operands must have the same float type")])])]
+                    [_
+                      (ctfe-eval-error
+                        expr
+                        "typecheck: __tl_float_mul_add operands must have the same float type")])])]
+            [(F32 a)
+              (let
+                [want-f32 : ast.AstMaybeType (ast.AstMaybeType.Some (F32))]
+                (match (ctfe-eval-expected (& arg1) (& env) f1 (& want-f32))
+                  [(Err d) (Err d)]
+                  [(Ok v1 f2)
+                    (match v1
+                      [(F32 b)
+                        (match (ctfe-eval-expected
+                          (& arg2)
+                          (& env)
+                          f2
+                          (& want-f32))
+                          [(Err d) (Err d)]
+                          [(Ok v2 f3)
+                            (match v2
+                              [(F32 c)
+                                (ctfe-float-result
+                                  (cfloat.compiler-float-f32-mul-add-as-f64
+                                    a
+                                    b
+                                    c)
+                                  true
+                                  expr
+                                  f3)]
+                              [_
+                                (ctfe-eval-error
+                                  expr
+                                  "typecheck: __tl_float_mul_add operands must have the same float type")])])]
+                      [_
+                        (ctfe-eval-error
+                          expr
+                          "typecheck: __tl_float_mul_add operands must have the same float type")])]))]
+            [_
+              (ctfe-eval-error
+                expr
+                "typecheck: __tl_float_mul_add expects f64 or f32")])]))
+    (ctfe-eval-error
+      expr
+      "typecheck: __tl_float_mul_add expects exactly three arguments")))
 
 ;; Shared "unsupported compile-time form" diagnostic for ordinary calls.
 (define (ctfe-unsupported-form [expr : (& ast.AstExpr)]) : ResultCtfe

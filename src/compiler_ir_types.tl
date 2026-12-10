@@ -1201,6 +1201,13 @@
   (lanes i64)
   (ty ast.AstType))
 
+(defstruct CompilerIrInstrFloatMulAddPayload
+  (dst i64)
+  (a CompilerIrValue)
+  (b CompilerIrValue)
+  (c CompilerIrValue)
+  (ty ast.AstType))
+
 (defstruct CompilerIrInstrVectorStorePayload
   (base CompilerIrValue)
   (index CompilerIrValue)
@@ -1497,6 +1504,7 @@
   (VectorPrefix (Box CompilerIrInstrVectorPrefixPayload))
   (VectorCompare (Box CompilerIrInstrVectorComparePayload))
   (Select (Box CompilerIrInstrSelectPayload))
+  (FloatMulAdd (Box CompilerIrInstrFloatMulAddPayload))
   (PredicatedLoad (Box CompilerIrInstrPredicatedLoadPayload))
   (GatherLoad (Box CompilerIrInstrGatherLoadPayload))
   (VectorShuffle (Box CompilerIrInstrVectorShufflePayload))
@@ -1589,6 +1597,14 @@
   [ty : ast.AstType]) : CompilerIrInstr
   (Select
     (box (CompilerIrInstrSelectPayload dst mask on-true on-false lanes ty))))
+
+(define (ir-instr-float-mul-add
+  [dst : i64]
+  [a : CompilerIrValue]
+  [b : CompilerIrValue]
+  [c : CompilerIrValue]
+  [ty : ast.AstType]) : CompilerIrInstr
+  (FloatMulAdd (box (CompilerIrInstrFloatMulAddPayload dst a b c ty))))
 
 (define (ir-instr-vector-store
   [base : CompilerIrValue]
@@ -1988,6 +2004,7 @@
     [(VectorPrefix payload) payload.dst]
     [(VectorCompare payload) payload.dst]
     [(Select payload) payload.dst]
+    [(FloatMulAdd payload) payload.dst]
     [(PredicatedLoad payload) payload.dst]
     [(GatherLoad payload) payload.dst]
     [(VectorShuffle payload) payload.dst]
@@ -2022,6 +2039,7 @@
       (if (= payload.lanes 0)
         (Some payload.ty)
         (No))]
+    [(FloatMulAdd (box payload)) (Some payload.ty)]
     [(SpmdCall (box (fields result)))
       (match result
         [(Unit) (No)]
@@ -2622,6 +2640,10 @@
         (compiler-ir-use-step value ,mask mask ,@tail)
         (compiler-ir-use-step value ,vector on-true ,@tail)
         (compiler-ir-use-step value ,vector on-false ,@tail)]
+      [(compiler_ir_types.CompilerIrInstr.FloatMulAdd (box (fields a b c)))
+        (compiler-ir-use-step value ,scalar a ,@tail)
+        (compiler-ir-use-step value ,scalar b ,@tail)
+        (compiler-ir-use-step value ,scalar c ,@tail)]
       [(compiler_ir_types.CompilerIrInstr.VectorLoad _ base index _ _)
         (compiler-ir-use-step value ,address base ,@tail)
         (compiler-ir-use-step value ,scalar index ,@tail)]
@@ -2930,6 +2952,14 @@
           (compiler-ir-map-use value ,vector on-true ,@use-tail)
           (compiler-ir-map-use value ,vector on-false ,@use-tail)
           lanes
+          (compiler-ir-map-field ty ,@type-tail))]
+      [(compiler_ir_types.CompilerIrInstr.FloatMulAdd
+          (box (fields dst a b c ty)))
+        (ir-instr-float-mul-add
+          (compiler-ir-map-field dst ,@def-tail)
+          (compiler-ir-map-use value ,scalar a ,@use-tail)
+          (compiler-ir-map-use value ,scalar b ,@use-tail)
+          (compiler-ir-map-use value ,scalar c ,@use-tail)
           (compiler-ir-map-field ty ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.VectorLoad dst base index lanes ty)
         (compiler_ir_types.CompilerIrInstr.VectorLoad
@@ -3343,6 +3373,10 @@
       (compiler-ir-value-push-var-id! out (& payload.mask))
       (compiler-ir-value-push-var-id! out (& payload.on-true))
       (compiler-ir-value-push-var-id! out (& payload.on-false))]
+    [(FloatMulAdd payload)
+      (compiler-ir-value-push-var-id! out (& payload.a))
+      (compiler-ir-value-push-var-id! out (& payload.b))
+      (compiler-ir-value-push-var-id! out (& payload.c))]
     [(VectorStore payload)
       (compiler-ir-value-push-var-id! out (& payload.base))
       (compiler-ir-value-push-var-id! out (& payload.index))
@@ -3737,6 +3771,10 @@
       (compiler-ir-use-borrowed-push! out vars? (Mask) (& payload.mask))
       (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.on-true))
       (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.on-false))]
+    [(FloatMulAdd payload)
+      (compiler-ir-use-borrowed-push! out vars? (Scalar) (& payload.a))
+      (compiler-ir-use-borrowed-push! out vars? (Scalar) (& payload.b))
+      (compiler-ir-use-borrowed-push! out vars? (Scalar) (& payload.c))]
     [(VectorStore payload)
       (compiler-ir-use-borrowed-push! out vars? (Address) (& payload.base))
       (compiler-ir-use-borrowed-push! out vars? (Scalar) (& payload.index))
@@ -4026,6 +4064,7 @@
     [(compiler_ir_types.CompilerIrInstr.MaskNot _ _ _) unit]
     [(compiler_ir_types.CompilerIrInstr.MaskReduce _ _ _ _) unit]
     [(compiler_ir_types.CompilerIrInstr.Select _) unit]
+    [(compiler_ir_types.CompilerIrInstr.FloatMulAdd _) unit]
     [(compiler_ir_types.CompilerIrInstr.VectorLoad _ _ _ _ _) unit]
     [(compiler_ir_types.CompilerIrInstr.VectorStore _) unit]
     [(compiler_ir_types.CompilerIrInstr.PredicatedStore _) unit]
@@ -6772,6 +6811,7 @@
     [(CompilerIrInstr.MaskNot _ _ _) false]
     [(CompilerIrInstr.MaskReduce _ _ _ _) false]
     [(CompilerIrInstr.Select _) false]
+    [(CompilerIrInstr.FloatMulAdd _) false]
     [(CompilerIrInstr.VectorLoad _ _ _ _ _) false]
     [(CompilerIrInstr.VectorStore _) false]
     [(CompilerIrInstr.PredicatedStore _) false]
@@ -8370,6 +8410,13 @@
         (deref (& payload.on-false))
         payload.lanes
         (ast.clone-ast-type (& payload.ty)))]
+    [(FloatMulAdd payload)
+      (ir-instr-float-mul-add
+        payload.dst
+        (compiler-ir-clone-value (& payload.a))
+        (compiler-ir-clone-value (& payload.b))
+        (compiler-ir-clone-value (& payload.c))
+        (ast.clone-ast-type (& payload.ty)))]
     [(VectorLoad dst base index lanes ty)
       (VectorLoad dst base index lanes (ast.clone-ast-type ty))]
     [(VectorStore payload)
@@ -9634,6 +9681,17 @@
         (string.int->string lanes)
         " : "
         (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
+    [(FloatMulAdd (box (fields dst a b c ty)))
+      (str_cat.str-cat
+        (compiler-ir-dst-render dst)
+        "float_mul_add "
+        (compiler-ir-value-render a)
+        ", "
+        (compiler-ir-value-render b)
+        ", "
+        (compiler-ir-value-render c)
+        " : "
+        (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
     [(VectorLoad dst base index lanes ty)
       (str_cat.str-cat
         (compiler-ir-dst-render dst)
@@ -10392,7 +10450,7 @@
          (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _) (VectorUnOp _)
          (VectorPrefix _) (VectorReduce _ _ _ _ _) (VectorCompare _)
          (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _) (Select _)
-         (TailMask _ _ _ _) (Pack _ _ _) (Word _ _ _ _))
+         (FloatMulAdd _) (TailMask _ _ _ _) (Pack _ _ _) (Word _ _ _ _))
       Pure]
     [(or (Load _ _ _) (VectorLoad _ _ _ _ _) (PredicatedLoad _) (GatherLoad _)
          (EntryArgc _) (EntryArgv _) (EntryEnvp _))
@@ -10489,13 +10547,14 @@
          (Bitcast _ _ _ _) (UnOp _ _ _ _) (Phi _ _ _) (LaneId _ _ _)
          (Splat _ _ _ _) (VectorUnOp _) (VectorPrefix _)
          (VectorReduce _ _ _ _ _) (VectorCompare _) (MaskBinOp _ _ _ _ _)
-         (MaskNot _ _ _) (MaskReduce _ _ _ _) (Select _) (TailMask _ _ _ _)
-         (Load _ _ _) (StoreOwned _ _ _) (VectorLoad _ _ _ _ _)
-         (PredicatedLoad _) (GatherLoad _) (EntryArgc _) (EntryArgv _)
-         (EntryEnvp _) (CpuId _ _ _ _) (Xgetbv _ _) (Alloc _ _) (StorePtr _ _ _)
-         (CopyBytes _ _ _) (Store _ _ _) (VectorStore _) (PredicatedStore _)
-         (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Return _) (Pack _ _ _)
-         (Word _ _ _ _) (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+         (MaskNot _ _ _) (MaskReduce _ _ _ _) (Select _) (FloatMulAdd _)
+         (TailMask _ _ _ _) (Load _ _ _) (StoreOwned _ _ _)
+         (VectorLoad _ _ _ _ _) (PredicatedLoad _) (GatherLoad _) (EntryArgc _)
+         (EntryArgv _) (EntryEnvp _) (CpuId _ _ _ _) (Xgetbv _ _) (Alloc _ _)
+         (StorePtr _ _ _) (CopyBytes _ _ _) (Store _ _ _) (VectorStore _)
+         (PredicatedStore _) (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _)
+         (Return _) (Pack _ _ _) (Word _ _ _ _) (Switch _ _ _ _)
+         (TotalEnumSwitch _ _ _ _ _))
       None]))
 
 ;; Source provenance side table for the lowered IR. Kept OUTSIDE
@@ -12780,6 +12839,12 @@
         index
         (& payload.ty))]
     [(CallIndirectC payload)
+      (compiler-ir-representation-collect-one-type!
+        type-segment-bases
+        false
+        index
+        (& payload.ty))]
+    [(FloatMulAdd payload)
       (compiler-ir-representation-collect-one-type!
         type-segment-bases
         false

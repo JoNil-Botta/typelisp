@@ -21158,7 +21158,7 @@
         [arg : ast.AstExpr (tc-context-expr-get ctx id)]
         [want : ast.AstMaybeType
           (cond
-            [(and (= arm 8) (> index 0))
+            [(and (or (= arm 8) (= arm 23)) (> index 0))
               (ast.AstMaybeType.Some (ast.clone-ast-type (& carried)))]
             [(or
                 (= arm 13)
@@ -73980,6 +73980,10 @@
                 (cbi.compiler-builtin-c-fn-check-id? name-id)
                 (not (tc-source-value-bound-id? ctx env name-id)))
               22]
+            [(and
+                (cbi.compiler-builtin-typecheck-float-mul-add-id? name-id)
+                (tc-private-intrinsic-unshadowed-id? ctx env name-id))
+              23]
             [(>= (tc-cpu-query-spelling-kind name-id) 0)
               (let
                 [cpu-kind : i64 (tc-cpu-query-kind ctx env raw-name name-id)]
@@ -74138,7 +74142,7 @@
         (let
           [arity : i64
             (cond
-              [(= arm 4) 3]
+              [(or (= arm 4) (= arm 23)) 3]
               [(or
                   (= arm 3)
                   (= arm 6)
@@ -74169,6 +74173,10 @@
               (tc-err-type
                 (ArityMismatch)
                 "typecheck: c-fn-check expects exactly one argument")]
+            [(= arm 23)
+              (tc-err-type
+                (ArityMismatch)
+                "typecheck: __tl_float_mul_add expects exactly three arguments")]
             [else
               (Err
                 (tc-call-fixed-arity-message
@@ -74289,6 +74297,45 @@
                     (& arg)
                     "typecheck: __tl_float_from_bits expects u64 or u32"))])))]
       [(= arm 22) (tc-c-fn-check-call ctx actual)]
+      [(= arm 23)
+        (let
+          [resolved : ast.AstType
+            (tc-type-strip-region (tc-resolve-type ctx actual))]
+          (if (= index 0)
+            (match resolved
+              [(F64) (Ok (F64))]
+              [(F32) (Ok (F32))]
+              [_
+                (Err
+                  (tc-ctx-locate-error
+                    ctx
+                    (& arg)
+                    "typecheck: __tl_float_mul_add expects f64 or f32"))])
+            (match (& carried)
+              [(F64)
+                (match resolved
+                  [(F64) (Ok (F64))]
+                  [_
+                    (Err
+                      (tc-ctx-locate-error
+                        ctx
+                        (& arg)
+                        "typecheck: __tl_float_mul_add operands must have the same float type"))])]
+              [(F32)
+                (match resolved
+                  [(F32) (Ok (F32))]
+                  [_
+                    (Err
+                      (tc-ctx-locate-error
+                        ctx
+                        (& arg)
+                        "typecheck: __tl_float_mul_add operands must have the same float type"))])]
+              [_
+                (Err
+                  (tc-ctx-locate-error
+                    ctx
+                    (& arg)
+                    "typecheck: __tl_float_mul_add expects f64 or f32"))])))]
       [(and (>= arm 24) (<= arm 28))
         (tc-cpu-query-operand-type (= arm 28) index actual)]
       [(= arm 32)

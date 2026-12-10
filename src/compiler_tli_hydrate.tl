@@ -581,6 +581,7 @@
     (string.eq name "compiler-backtrace")
     (string.eq name "compiler-build-identity")
     (string.eq name "compiler-reborrow-bound")
+    (string.eq name "compiler-float-mul-add-intrinsic")
     (string.eq name "embedded-stdlib-tlci")
     (string.eq name "fs-rooted-linux-test-hooks")
     (string.eq name "rooted-windows-test")

@@ -8050,6 +8050,41 @@
       "(define (__tl_float_sqrt [value : i64]) : i64 value)
 (define (main) : i64 (__tl_float_sqrt 4))")))
 
+(define (compiler-typecheck-float-mul-add-tests-ok?) : bool
+  (and
+    (compiler-typecheck-ok?
+      "(define (fma64 [a : f64] [b : f64] [c : f64]) : f64 (__tl_float_mul_add a b c))
+(define (fma32 [a : f32] [b : f32] [c : f32]) : f32 (__tl_float_mul_add a b c))
+(define (main) : i64
+  (let
+    [r64 : f64 (comptime (__tl_float_mul_add 1.0000000009313226 1.0000000009313226 -1.0))]
+    [r32 : f32 (comptime (__tl_float_mul_add (cast 1.00006103515625 : f32) (cast 1.00006103515625 : f32) (cast -1.0 : f32)))]
+    (if (= (fma64 2.0 3.0 4.0) 10.0)
+      (if (= (fma32 (cast 2.0 : f32) (cast 3.0 : f32) (cast 4.0 : f32)) (cast 10.0 : f32))
+        (if (> r64 0.0)
+          (if (> r32 (cast 0.0 : f32)) 0 1)
+          1)
+        1)
+      1)))")
+    (compiler-typecheck-error-ok?
+      "(define (main) : i64 (__tl_float_mul_add 2 3 4))"
+      "typecheck: __tl_float_mul_add expects f64 or f32")
+    (compiler-typecheck-error-ok?
+      "(define (main) : f64 (__tl_float_mul_add 2.0 3.0))"
+      "typecheck: __tl_float_mul_add expects exactly three arguments")
+    (compiler-typecheck-error-ok?
+      "(define (main) : f64 (__tl_float_mul_add 2.0 3.0 4.0 5.0))"
+      "typecheck: __tl_float_mul_add expects exactly three arguments")
+    (compiler-typecheck-error-ok?
+      "(define (main) : f64 (__tl_float_mul_add 2.0 (cast 3.0 : f32) 4.0))"
+      "typecheck: __tl_float_mul_add operands must have the same float type")
+    (compiler-typecheck-error-ok?
+      "(define (main) : f32 (__tl_float_mul_add (cast 2.0 : f32) (cast 3.0 : f32) (cast 4.0 : f64)))"
+      "typecheck: __tl_float_mul_add operands must have the same float type")
+    (compiler-typecheck-ok?
+      "(define (__tl_float_mul_add [a : i64] [b : i64] [c : i64]) : i64 (+ (* a b) c))
+(define (main) : i64 (__tl_float_mul_add 2 3 4))")))
+
 (define (compiler-typecheck-float-bitcast-tests-ok?) : bool
   (and
     (compiler-typecheck-stdlib-ok?
@@ -10440,6 +10475,9 @@
   (if (compiler-typecheck-float-sqrt-tests-ok?)
     unit
     (io.panic "typecheck: float sqrt intrinsic tests failed"))
+  (if (compiler-typecheck-float-mul-add-tests-ok?)
+    unit
+    (io.panic "typecheck: float mul-add intrinsic tests failed"))
   (if (compiler-typecheck-float-bitcast-tests-ok?)
     unit
     (io.panic "typecheck: float bitcast intrinsic tests failed"))

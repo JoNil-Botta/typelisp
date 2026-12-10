@@ -5,6 +5,7 @@
 ;; inline-test gate.
 (import stdlib.iterator)
 (import compiler_ctfe as ctfe)
+(import compiler_float as cfloat)
 (import stdlib.arena)
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as cbi)
@@ -5806,6 +5807,114 @@
             (io.panic
               "Expected the must-use finding on the unacknowledged CTFE result")))))))
 
+(define (compiler-ctfe-expr-list3 [a : i64] [b : i64] [c : i64]) : ast.AstExprList
+  (ast.ast-expr-cons
+    a
+    (&
+      (ast.ast-expr-cons
+        b
+        (& (ast.ast-expr-cons c (& (ast.ast-expr-list-new))))))))
+
+(define (compiler-ctfe-float-mul-add-ok?) : bool
+  (let
+    [env : ctfe.CtfeEnv (ctfe.ctfe-env-empty)]
+    [fma-fn : i64 (ast.ast-node-push (Var (ci.intern "__tl_float_mul_add")))]
+    [x64 : i64 (ast.ast-node-push (Literal (Float "1.0000000009313226")))]
+    [neg-one : i64 (ast.ast-node-push (Literal (Float "-1.0")))]
+    [call64-cancel : i64
+      (ast.ast-node-push
+        (Call fma-fn (compiler-ctfe-expr-list3 x64 x64 neg-one)))]
+    [call64-dec : i64
+      (ast.ast-node-push
+        (Call
+          fma-fn
+          (compiler-ctfe-expr-list3
+            (ast.ast-node-push (Literal (Float "0.1")))
+            (ast.ast-node-push (Literal (Float "10.0")))
+            neg-one)))]
+    [call64-neg0 : i64
+      (ast.ast-node-push
+        (Call
+          fma-fn
+          (compiler-ctfe-expr-list3
+            (ast.ast-node-push (Literal (Float "-0.0")))
+            (ast.ast-node-push (Literal (Float "5.0")))
+            (ast.ast-node-push (Literal (Float "-0.0"))))))]
+    [x32 : i64
+      (ast.ast-expr-cast
+        (ast.ast-node-push (Literal (Float "1.00006103515625")))
+        (& (F32)))]
+    [neg-one32 : i64 (ast.ast-expr-cast neg-one (& (F32)))]
+    [call32-cancel : i64
+      (ast.ast-node-push
+        (Call fma-fn (compiler-ctfe-expr-list3 x32 x32 neg-one32)))]
+    [call-overflow : i64
+      (ast.ast-node-push
+        (Call
+          fma-fn
+          (compiler-ctfe-expr-list3
+            (ast.ast-node-push (Literal (Float "1.7976931348623157e308")))
+            (ast.ast-node-push (Literal (Float "2.0")))
+            (ast.ast-node-push (Literal (Float "0.0"))))))]
+    [call-mismatch : i64
+      (ast.ast-node-push
+        (Call fma-fn (compiler-ctfe-expr-list3 x64 x32 neg-one)))]
+    [ok-f64-cancel : bool
+      (match (ctfe.compiler-ctfe-eval
+        (& (ctfe.ctfe-ast-get (& env) call64-cancel))
+        (& env)
+        (ctfe.ctfe-fuel-limit))
+        [(Ok (F64 actual) _)
+          (= (cfloat.compiler-float-f64-bits actual) 0x3e20000000200000)]
+        [_ false])]
+    [ok-f64-dec : bool
+      (match (ctfe.compiler-ctfe-eval
+        (& (ctfe.ctfe-ast-get (& env) call64-dec))
+        (& env)
+        (ctfe.ctfe-fuel-limit))
+        [(Ok (F64 actual) _)
+          (= (cfloat.compiler-float-f64-bits actual) 0x3c90000000000000)]
+        [_ false])]
+    [ok-f64-neg0 : bool
+      (match (ctfe.compiler-ctfe-eval
+        (& (ctfe.ctfe-ast-get (& env) call64-neg0))
+        (& env)
+        (ctfe.ctfe-fuel-limit))
+        [(Ok (F64 actual) _)
+          (= (cfloat.compiler-float-f64-bits actual) 0x8000000000000000)]
+        [_ false])]
+    [ok-f32-cancel : bool
+      (match (ctfe.compiler-ctfe-eval
+        (& (ctfe.ctfe-ast-get (& env) call32-cancel))
+        (& env)
+        (ctfe.ctfe-fuel-limit))
+        [(Ok (F32 actual) _)
+          (=
+            (cfloat.compiler-float-f32-bits-from-f64 actual)
+            (cast 0x39000100 : u32))]
+        [_ false])]
+    [ok-overflow : bool
+      (match (ctfe.compiler-ctfe-eval
+        (& (ctfe.ctfe-ast-get (& env) call-overflow))
+        (& env)
+        (ctfe.ctfe-fuel-limit))
+        [(Err _) true]
+        [(Ok _ _) false])]
+    [ok-mismatch : bool
+      (match (ctfe.compiler-ctfe-eval
+        (& (ctfe.ctfe-ast-get (& env) call-mismatch))
+        (& env)
+        (ctfe.ctfe-fuel-limit))
+        [(Err _) true]
+        [(Ok _ _) false])]
+    (and
+      ok-f64-cancel
+      ok-f64-dec
+      ok-f64-neg0
+      ok-f32-cancel
+      ok-overflow
+      ok-mismatch)))
+
 (define (compiler-ctfe-self-test) : i64
   (begin
     (cbi.compiler-builtin-initialize-for-parse!)
@@ -5849,6 +5958,7 @@
     (unless (compiler-ctfe-env-arena-ok?) (return 1))
     (unless (compiler-ctfe-generated-dotted-suffix-id-ok?) (return 1))
     (unless (compiler-ctfe-lzss-roundtrip-ok?) (return 1))
+    (unless (compiler-ctfe-float-mul-add-ok?) (return 1))
     (cfg
       test
       (unless (compiler-ctfe-comptime-structural-fields-ok?) (return 1))

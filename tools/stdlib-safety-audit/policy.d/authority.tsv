@@ -82,3 +82,4 @@ authority	surface:tuple	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expressi
 authority	surface:unsafe	builtin/ctfe,lsp/hover/lsp-builtin-hover,lsp/keyword,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 authority	surface:while	builtin/ctfe,lsp/hover/lsp-builtin-hover,lsp/keyword,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 authority-columns	id	sites	unsafe_call	private_fallback	class	safety	ordinary_source	spec	diagnostic	risk	obligation	issue	decision	category	availability	owner
+missing-id	surface:__tl_float_mul_add

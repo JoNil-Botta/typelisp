@@ -16964,6 +16964,356 @@
       (be_operand.compiler-backend-scavenge-xmm-reg dst exclude 0 "%xmm2" state)
       (be_operand.compiler-backend-scavenge-reg dst exclude 0 "%r8" state))))
 
+(define (compiler-backend-float-mul-add-scratch
+  [dst : i64]
+  [ex1 : (& str)]
+  [ex2 : (& str)]
+  [ex3 : (& str)]
+  [backend-state : be_state.CompilerBackendState]) : String
+  (let
+    [homes : (__tl_dyn-array String) (__tl_make-array String 3)]
+    [n : i64 0]
+    (when
+      (not (string.eq ex1 ""))
+      (set! (array-ref homes n) (string.copy ex1))
+      (+= n 1))
+    (when
+      (not (string.eq ex2 ""))
+      (set! (array-ref homes n) (string.copy ex2))
+      (+= n 1))
+    (when
+      (not (string.eq ex3 ""))
+      (set! (array-ref homes n) (string.copy ex3))
+      (+= n 1))
+    (compiler-backend-float-select-scratch dst (& homes) n backend-state)))
+
+(define (compiler-backend-float-mul-add-asm
+  [form : (& str)]
+  [sfx : (& str)]
+  [op0 : (& str)]
+  [op1 : (& str)]
+  [dst-reg : (& str)]) : String
+  (str_cat.str-cat "    vfmadd" form sfx " " op0 ", " op1 ", " dst-reg "\n"))
+
+;; Emit one scalar FMA3 instruction (`vfmadd213`, `vfmadd132`, or `vfmadd231`)
+;; for `dst = a * b + c`. Chooses the destructive form that reuses `dst-reg`
+;; without copying whenever `a`, `b`, or `c` already resides in `dst-reg`, and
+;; folds a memory/constant operand into the r/m slot (`op0`) when possible.
+(define (compiler-backend-emit-float-mul-add
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [dst : i64]
+  [a : compiler_ir_types.CompilerIrValue]
+  [b : compiler_ir_types.CompilerIrValue]
+  [c : compiler_ir_types.CompilerIrValue]
+  [ty : compiler_ast_types.AstType]
+  [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
+  (unless
+    (be_operand.compiler-backend-float-type? (& ty))
+    (return (backend-err "backend: float_mul_add requires f64 or f32")))
+  (let
+    [sfx : String (compiler-backend-float-suffix (& ty))]
+    [dst-home : String
+      (compiler-backend-var-register-home backend-state assignments dst)]
+    [dst-is-reg? : bool
+      (be_operand.compiler-backend-string-prefix-at? dst-home "%xmm" 0)]
+    [ra : String
+      (compiler-backend-float-value-register backend-state assignments (& a))]
+    [rb : String
+      (compiler-backend-float-value-register backend-state assignments (& b))]
+    [rc : String
+      (compiler-backend-float-value-register backend-state assignments (& c))]
+    [op-a : String
+      (compiler-backend-float-select-source-operand
+        assignments
+        (& a)
+        (& ty)
+        backend-state)]
+    [op-b : String
+      (compiler-backend-float-select-source-operand
+        assignments
+        (& b)
+        (& ty)
+        backend-state)]
+    [op-c : String
+      (compiler-backend-float-select-source-operand
+        assignments
+        (& c)
+        (& ty)
+        backend-state)]
+    [dst-reg : String
+      (if dst-is-reg?
+        dst-home
+        (compiler-backend-float-mul-add-scratch
+          dst
+          (& ra)
+          (& rb)
+          (& rc)
+          backend-state))]
+    [body-asm : String
+      (cond
+        [(string.eq dst-reg ra)
+          ;; `a` is already in `dst-reg`: compute `dst-reg = dst-reg * b + c`.
+          (cond
+            [(and (not (string.eq rb "")) (not (string.eq op-c "")))
+              (compiler-backend-float-mul-add-asm
+                "213"
+                (& sfx)
+                (& op-c)
+                (& rb)
+                (& dst-reg))]
+            [(and (not (string.eq rc "")) (not (string.eq op-b "")))
+              (compiler-backend-float-mul-add-asm
+                "132"
+                (& sfx)
+                (& op-b)
+                (& rc)
+                (& dst-reg))]
+            [(not (string.eq op-c ""))
+              (let
+                [b-reg : String
+                  (compiler-backend-float-mul-add-scratch
+                    dst
+                    (& dst-reg)
+                    (& rc)
+                    ""
+                    backend-state)]
+                [load-b
+                  (try
+                    (be_operand.compiler-backend-emit-load-float-value
+                      assignments
+                      b
+                      ty
+                      (string.copy (& b-reg))
+                      backend-state))]
+                (str_cat.str-cat
+                  load-b
+                  (compiler-backend-float-mul-add-asm
+                    "213"
+                    (& sfx)
+                    (& op-c)
+                    (& b-reg)
+                    (& dst-reg))))]
+            [else
+              (return
+                (backend-err
+                  "backend: float_mul_add operand is not addressable"))])]
+        [(string.eq dst-reg rb)
+          ;; `b` is already in `dst-reg`: compute `dst-reg = a * dst-reg + c`.
+          (cond
+            [(and (not (string.eq ra "")) (not (string.eq op-c "")))
+              (compiler-backend-float-mul-add-asm
+                "213"
+                (& sfx)
+                (& op-c)
+                (& ra)
+                (& dst-reg))]
+            [(and (not (string.eq rc "")) (not (string.eq op-a "")))
+              (compiler-backend-float-mul-add-asm
+                "132"
+                (& sfx)
+                (& op-a)
+                (& rc)
+                (& dst-reg))]
+            [(not (string.eq op-c ""))
+              (let
+                [a-reg : String
+                  (compiler-backend-float-mul-add-scratch
+                    dst
+                    (& dst-reg)
+                    (& rc)
+                    ""
+                    backend-state)]
+                [load-a
+                  (try
+                    (be_operand.compiler-backend-emit-load-float-value
+                      assignments
+                      a
+                      ty
+                      (string.copy (& a-reg))
+                      backend-state))]
+                (str_cat.str-cat
+                  load-a
+                  (compiler-backend-float-mul-add-asm
+                    "213"
+                    (& sfx)
+                    (& op-c)
+                    (& a-reg)
+                    (& dst-reg))))]
+            [else
+              (return
+                (backend-err
+                  "backend: float_mul_add operand is not addressable"))])]
+        [(string.eq dst-reg rc)
+          ;; `c` is already in `dst-reg`: compute `dst-reg = a * b + dst-reg`.
+          (cond
+            [(and (not (string.eq ra "")) (not (string.eq op-b "")))
+              (compiler-backend-float-mul-add-asm
+                "231"
+                (& sfx)
+                (& op-b)
+                (& ra)
+                (& dst-reg))]
+            [(and (not (string.eq rb "")) (not (string.eq op-a "")))
+              (compiler-backend-float-mul-add-asm
+                "231"
+                (& sfx)
+                (& op-a)
+                (& rb)
+                (& dst-reg))]
+            [(not (string.eq op-b ""))
+              (let
+                [a-reg : String
+                  (compiler-backend-float-mul-add-scratch
+                    dst
+                    (& dst-reg)
+                    (& rb)
+                    ""
+                    backend-state)]
+                [load-a
+                  (try
+                    (be_operand.compiler-backend-emit-load-float-value
+                      assignments
+                      a
+                      ty
+                      (string.copy (& a-reg))
+                      backend-state))]
+                (str_cat.str-cat
+                  load-a
+                  (compiler-backend-float-mul-add-asm
+                    "231"
+                    (& sfx)
+                    (& op-b)
+                    (& a-reg)
+                    (& dst-reg))))]
+            [else
+              (return
+                (backend-err
+                  "backend: float_mul_add operand is not addressable"))])]
+        [else
+          ;; `dst-reg` is distinct from `ra`, `rb`, and `rc`.
+          (cond
+            [(and (not (string.eq rb "")) (not (string.eq op-c "")))
+              (let
+                [load-a
+                  (try
+                    (be_operand.compiler-backend-emit-load-float-value
+                      assignments
+                      a
+                      ty
+                      (string.copy (& dst-reg))
+                      backend-state))]
+                (str_cat.str-cat
+                  load-a
+                  (compiler-backend-float-mul-add-asm
+                    "213"
+                    (& sfx)
+                    (& op-c)
+                    (& rb)
+                    (& dst-reg))))]
+            [(and (not (string.eq ra "")) (not (string.eq op-c "")))
+              (let
+                [load-b
+                  (try
+                    (be_operand.compiler-backend-emit-load-float-value
+                      assignments
+                      b
+                      ty
+                      (string.copy (& dst-reg))
+                      backend-state))]
+                (str_cat.str-cat
+                  load-b
+                  (compiler-backend-float-mul-add-asm
+                    "213"
+                    (& sfx)
+                    (& op-c)
+                    (& ra)
+                    (& dst-reg))))]
+            [(and (not (string.eq ra "")) (not (string.eq op-b "")))
+              (let
+                [load-c
+                  (try
+                    (be_operand.compiler-backend-emit-load-float-value
+                      assignments
+                      c
+                      ty
+                      (string.copy (& dst-reg))
+                      backend-state))]
+                (str_cat.str-cat
+                  load-c
+                  (compiler-backend-float-mul-add-asm
+                    "231"
+                    (& sfx)
+                    (& op-b)
+                    (& ra)
+                    (& dst-reg))))]
+            [(and (not (string.eq rc "")) (not (string.eq op-b "")))
+              (let
+                [load-a
+                  (try
+                    (be_operand.compiler-backend-emit-load-float-value
+                      assignments
+                      a
+                      ty
+                      (string.copy (& dst-reg))
+                      backend-state))]
+                (str_cat.str-cat
+                  load-a
+                  (compiler-backend-float-mul-add-asm
+                    "132"
+                    (& sfx)
+                    (& op-b)
+                    (& rc)
+                    (& dst-reg))))]
+            [(not (string.eq op-c ""))
+              (let
+                [load-a
+                  (try
+                    (be_operand.compiler-backend-emit-load-float-value
+                      assignments
+                      a
+                      ty
+                      (string.copy (& dst-reg))
+                      backend-state))]
+                [b-reg : String
+                  (compiler-backend-float-mul-add-scratch
+                    dst
+                    (& dst-reg)
+                    ""
+                    ""
+                    backend-state)]
+                [load-b
+                  (try
+                    (be_operand.compiler-backend-emit-load-float-value
+                      assignments
+                      b
+                      ty
+                      (string.copy (& b-reg))
+                      backend-state))]
+                (str_cat.str-cat
+                  load-a
+                  load-b
+                  (compiler-backend-float-mul-add-asm
+                    "213"
+                    (& sfx)
+                    (& op-c)
+                    (& b-reg)
+                    (& dst-reg))))]
+            [else
+              (return
+                (backend-err
+                  "backend: float_mul_add operand is not addressable"))])])]
+    (if dst-is-reg?
+      (Ok body-asm)
+      (Ok
+        (str_cat.str-cat
+          body-asm
+          (be_operand.compiler-backend-emit-store-float-var
+            assignments
+            dst
+            dst-reg
+            ty
+            backend-state))))))
+
 (define (compiler-backend-emit-unop
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]

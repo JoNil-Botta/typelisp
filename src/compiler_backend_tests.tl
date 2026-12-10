@@ -11690,6 +11690,33 @@ high:
         (asm-has? out-both "    addq $40, %rsp\n    popq %rbx\n"))
       "Win64 intra-tails never splits mismatched movq/addq epilogues on either block")))
 
+;; The -O2 plan shares a 22-byte cross-function tail but keeps the short
+;; epilogue tails (under 19 bytes) inline.
+(test
+  peephole-outline-speed-tails-threshold
+  (let
+    [stores : String
+      "    movq %rax, 8(%rbx)\n    movq %rax, 16(%rbx)\n    movq %rax, 24(%rbx)\n    movq %rax, 32(%rbx)\n    movq %rax, 40(%rbx)\n    popq %rbx\n    ret\n"]
+    [long : String
+      (be_peephole.compiler-backend-machine-outline
+        (str_cat.str-cat
+          "long_a:\n    movl $1, %eax\n"
+          stores
+          "long_b:\n    movl $2, %eax\n"
+          stores)
+        false
+        false)]
+    [short : String
+      (be_peephole.compiler-backend-machine-outline
+        (str_cat.str-cat
+          "short_a:\n    movl $1, %eax\n    popq %rbx\n    popq %r12\n    ret\n"
+          "short_b:\n    movl $2, %eax\n    popq %rbx\n    popq %r12\n    ret\n")
+        false
+        false)]
+    (test.assert-true
+      (and (asm-has? long "jmp .L_tl_tail_") (asm-lacks? short ".L_tl_tail_"))
+      "speed plans share only cross-function tails of at least 19 bytes")))
+
 (test
   peephole-outline-win64-no-prologue-jump-in
   (let

@@ -1,0 +1,95 @@
+/* A PIE with thread-local storage and unwind tables (#11280): initialized and
+   zeroed __thread data (.tdata, .tbss, one over-aligned), a variable of a
+   GNU-linked DSO reached by initial-exec access, a second thread that must
+   see the TLS template's initial values, and an _Unwind_Backtrace walk whose
+   frames resolve through PT_GNU_EH_FRAME. No crt1: ld.so runs libc's
+   initializers. Exits 42 when every check holds. */
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unwind.h>
+
+extern __thread int prov_tls;
+int prov_tls_get(void);
+
+__thread int counter = 5;
+__thread long table[4] = {1, 2, 3, 4};
+static __thread long scratch[8];
+static __thread char aligned[64] __attribute__((aligned(64)));
+static char *volatile aligned_at;
+
+static int failures;
+
+static void check(int ok, const char *what) {
+    if (!ok) {
+        printf("dynamic tls: FAIL %s\n", what);
+        failures++;
+    }
+}
+
+static void *thread_main(void *arg) {
+    (void)arg;
+    check(counter == 5, "thread .tdata");
+    check(table[3] == 4, "thread .tdata array");
+    check(scratch[7] == 0, "thread .tbss");
+    aligned_at = aligned;
+    check(((unsigned long)aligned_at & 63) == 0, "thread .tbss alignment");
+    check(prov_tls == 7, "thread initial-exec import");
+    counter = 9;
+    scratch[7] = 9;
+    return NULL;
+}
+
+struct walk {
+    void *fn[32];
+    int n;
+};
+
+__attribute__((noinline)) int unwind_inner(volatile int depth);
+__attribute__((noinline)) int unwind_middle(volatile int depth);
+__attribute__((noinline)) int unwind_outer(volatile int depth);
+
+/* The raw entry has no CFI terminator, so the walk stops at unwind_outer. */
+static _Unwind_Reason_Code step(struct _Unwind_Context *ctx, void *arg) {
+    struct walk *w = arg;
+    void *fn = _Unwind_FindEnclosingFunction((void *)_Unwind_GetIP(ctx));
+    if (w->n < 32)
+        w->fn[w->n++] = fn;
+    return fn == (void *)unwind_outer || w->n == 32 ? _URC_NORMAL_STOP : _URC_NO_REASON;
+}
+
+__attribute__((noinline)) int unwind_inner(volatile int depth) {
+    struct walk w = {{0}, 0};
+    _Unwind_Backtrace(step, &w);
+    for (int i = 0; i + 2 < w.n; i++)
+        if (w.fn[i] == (void *)unwind_inner && w.fn[i + 1] == (void *)unwind_middle &&
+            w.fn[i + 2] == (void *)unwind_outer)
+            return depth;
+    return -1;
+}
+
+__attribute__((noinline)) int unwind_middle(volatile int depth) {
+    return unwind_inner(depth + 1) + 1;
+}
+
+__attribute__((noinline)) int unwind_outer(volatile int depth) {
+    return unwind_middle(depth + 1) + 1;
+}
+
+__attribute__((force_align_arg_pointer, noreturn)) void _start(void) {
+    pthread_t thread;
+    counter = 6;
+    table[3] = 8;
+    scratch[7] = 3;
+    prov_tls = 8;
+    check(prov_tls_get() == 8, "initial-exec import aliases the DSO's block");
+    aligned_at = aligned;
+    check(((unsigned long)aligned_at & 63) == 0, ".tbss alignment");
+    check(pthread_create(&thread, NULL, thread_main, NULL) == 0, "pthread_create");
+    check(pthread_join(thread, NULL) == 0, "pthread_join");
+    check(counter == 6 && table[3] == 8 && scratch[7] == 3, "TLS is per thread");
+    check(unwind_outer(0) == 4, "unwind through PT_GNU_EH_FRAME");
+    puts(failures ? "dynamic tls: failed" : "dynamic tls: ok");
+    fflush(stdout);
+    exit(failures ? 1 : 42);
+}

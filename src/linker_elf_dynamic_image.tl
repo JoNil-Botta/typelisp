@@ -12,13 +12,17 @@
 ;; this writer: a TypeLisp-only link has a static loader plan and never gets
 ;; PT_INTERP or DT_NEEDED.
 ;;
-;; Addresses equal file offsets from 0. The image carries no .eh_frame,
-;; PT_GNU_EH_FRAME, .sframe, PT_GNU_SFRAME or PT_TLS yet: inputs with unwind
-;; tables, SFrame, TLS or TypeLisp's static tables are rejected, never dropped.
+;; Addresses equal file offsets from 0. The static writer's merged .eh_frame
+;; with its .eh_frame_hdr search table (PT_GNU_EH_FRAME) and merged .sframe
+;; (PT_GNU_SFRAME) follow .rodata; the TLS template (.tdata, .tbss; PT_TLS)
+;; and .data.rel.ro open the writable segment inside PT_GNU_RELRO. Inputs with
+;; TypeLisp's static tables are rejected, never dropped.
 (import linker_static_graph as graph)
 (import linker_gc_core as gc)
 (import linker_elf_static_input as input)
 (import linker_elf_static_layout as layout)
+(import linker_elf_static_unwind as unwind)
+(import linker_elf_static_sframe as sframe)
 (import linker_elf_dynamic_bind as bind)
 (import linker_elf_dynamic_image_got as relaxation)
 (import linker_elf_dynamic_loader as loader)
@@ -67,18 +71,30 @@
   9)
 (define rodata : i64
   10)
-(define dynamic-section : i64
+(define eh-frame-hdr : i64
   11)
-(define got : i64
+(define eh-frame : i64
   12)
-(define got-plt : i64
+(define sframe-table : i64
   13)
-(define data : i64
+(define tdata : i64
   14)
-(define bss : i64
+(define tbss : i64
   15)
-(define section-kinds : i64
+(define relro-data : i64
   16)
+(define dynamic-section : i64
+  17)
+(define got : i64
+  18)
+(define got-plt : i64
+  19)
+(define data : i64
+  20)
+(define bss : i64
+  21)
+(define section-kinds : i64
+  22)
 
 ;; Relocation types.
 (define r-64 : i64
@@ -91,6 +107,12 @@
   7)
 (define r-relative : i64
   8)
+(define r-dtpmod64 : i64
+  16)
+(define r-dtpoff64 : i64
+  17)
+(define r-tpoff64 : i64
+  18)
 
 (define (section-name [kind : i64]) : String
   (match kind
@@ -105,10 +127,16 @@
     [8 ".plt"]
     [9 ".text"]
     [10 ".rodata"]
-    [11 ".dynamic"]
-    [12 ".got"]
-    [13 ".got.plt"]
-    [14 ".data"]
+    [11 ".eh_frame_hdr"]
+    [12 ".eh_frame"]
+    [13 ".sframe"]
+    [14 ".tdata"]
+    [15 ".tbss"]
+    [16 ".data.rel.ro"]
+    [17 ".dynamic"]
+    [18 ".got"]
+    [19 ".got.plt"]
+    [20 ".data"]
     [_ ".bss"]))
 
 (define (section-type [kind : i64]) : i64
@@ -120,16 +148,19 @@
     [5 1879048190]
     [6 4]
     [7 4]
-    [11 6]
+    [13 1879048180]
     [15 8]
+    [17 6]
+    [21 8]
     [_ 1]))
 
-;; SHF_WRITE 1, SHF_ALLOC 2, SHF_EXECINSTR 4, SHF_INFO_LINK 64.
+;; SHF_WRITE 1, SHF_ALLOC 2, SHF_EXECINSTR 4, SHF_INFO_LINK 64, SHF_TLS 1024.
 (define (section-flags [kind : i64]) : i64
   (cond
     [(= kind rela-plt) 66]
     [(or (= kind plt) (= kind text)) 6]
-    [(>= kind dynamic-section) 3]
+    [(or (= kind tdata) (= kind tbss)) 1027]
+    [(>= kind relro-data) 3]
     [else 2]))
 
 (define (entry-size [kind : i64]) : i64
@@ -139,9 +170,9 @@
     [6 24]
     [7 24]
     [8 16]
-    [11 16]
-    [12 8]
-    [13 8]
+    [17 16]
+    [18 8]
+    [19 8]
     [_ 0]))
 
 (defstruct ImageSection
@@ -216,13 +247,35 @@
   ;; The copy space's alignment: the largest copied symbol's.
   (copy-align i64)
   (relative i64)
-  (symbolic i64))
+  (symbolic i64)
+  ;; TLS GOT words after the ordinary slots: per symbol the initial-exec
+  ;; word and the general-dynamic pair (-1 when absent), the module's
+  ;; local-dynamic pair (-1 when absent), the word count and their
+  ;; DTPMOD64/DTPOFF64/TPOFF64 rows.
+  (tls-ie (__tl_dyn-array i64))
+  (tls-gd (__tl_dyn-array i64))
+  (tls-ld i64)
+  (tls-words i64)
+  (tls-relocs i64))
 
 (define (got-kind? [kind : i64]) : bool
   (or (= kind 9) (= kind 41) (= kind 42)))
 
 (define (patched-class? [class : i64]) : bool
-  (or (= class input.code) (= class input.rodata) (= class input.data)))
+  (or
+    (= class input.code)
+    (= class input.rodata)
+    (= class input.data)
+    (= class input.tdata)))
+
+;; Classes whose bytes the image copies: the patched ones and the merged
+;; unwind and SFrame tables, which their planners already relocated.
+(define (copied-class? [class : i64]) : bool
+  (or
+    (patched-class? class)
+    (= class input.unwind)
+    (= class input.unwind-index)
+    (= class input.sframe)))
 
 (define (filled [n : i64] [value : i64]) : (__tl_dyn-array i64)
   (let
@@ -272,6 +325,11 @@
         0
         16
         0
+        0
+        (filled n -1)
+        (filled n -1)
+        -1
+        0
         0)]
     (for [i (iterator.range 0 (array-length p.dynsym))]
       (set! (array-ref s.row (array-ref p.dynsym i)) (+ i 1)))
@@ -288,6 +346,29 @@
                 [target : i64 (array-ref s.canonical edge.symbol)]
                 [form : i64 (bind.edge-form p e)]
                 (cond
+                  [(= form bind.form-none) unit]
+                  [(= form bind.form-tls-ie)
+                    (when
+                      (< (array-ref s.tls-ie target) 0)
+                      (set! (array-ref s.tls-ie target) s.tls-words)
+                      (+= s.tls-words 1)
+                      (+= s.tls-relocs 1))]
+                  [(= form bind.form-tls-gd)
+                    (when
+                      (< (array-ref s.tls-gd target) 0)
+                      (set! (array-ref s.tls-gd target) s.tls-words)
+                      (+= s.tls-words 2)
+                      (+=
+                        s.tls-relocs
+                        (if (bind.dynsym? p target)
+                          2
+                          1)))]
+                  [(= form bind.form-tls-ld)
+                    (when
+                      (< s.tls-ld 0)
+                      (set! s.tls-ld s.tls-words)
+                      (+= s.tls-words 2)
+                      (+= s.tls-relocs 1))]
                   [(got-kind? edge.kind)
                     (when
                       (and
@@ -557,12 +638,17 @@
 ;; Section ranges in file order: `start` and `end` are offsets, `alignment`
 ;; the section alignment, and for .bss `end` is its memory end.
 (defstruct Layout
-  (ranges (Array layout.Range 16))
+  (ranges (Array layout.Range 22))
   (headers i64)
+  ;; The writable segment's first byte, where PT_GNU_RELRO starts.
+  (writable-start i64)
   (relro-end i64)
   (file-end i64)
   (copy-start i64)
-  (arrays (Array layout.Range 3)))
+  (arrays (Array layout.Range 3))
+  ;; The TLS template (PT_TLS): .tdata's start to .tbss's memory end, aligned
+  ;; to the larger alignment of the two.
+  (tls layout.Range))
 
 (define (table!
   [l : (&mut Layout)]
@@ -608,13 +694,15 @@
         (Ok end)]
       [(Err why) (Err why)])))
 
-;; Read-only tables after the program headers, then text, read-only data and
-;; the writable segment: .dynamic, .got and .got.plt (PT_GNU_RELRO, ending on
-;; a page with RELRO), then .data with the constructor arrays first and .bss
-;; with the copy space last.
+;; Read-only tables after the program headers, then text, the read-only
+;; segment (.rodata, .eh_frame_hdr, .eh_frame, .sframe) and the writable
+;; segment. PT_GNU_RELRO covers the writable segment's head, ending on a page
+;; with RELRO: the TLS template (.tdata, then .tbss, which takes no load
+;; space), .data.rel.ro, .dynamic, .got and .got.plt. .data follows with the
+;; constructor arrays first, then .bss with the copy space last.
 (define (place!
   [g : (&mut r graph.Graph)]
-  [sizes : (& (Array i64 16))]
+  [sizes : (& (Array i64 22))]
   [headers : i64]
   [relro : bool]
   [copy-size : i64]
@@ -622,13 +710,16 @@
   (let
     [l : Layout
       (Layout
-        (make-array layout.Range 16)
+        (make-array layout.Range 22)
         headers
         0
         0
         0
-        (make-array layout.Range 3))]
-    [aligns : (Array i64 16) (array 1 8 8 1 2 8 8 8 16 1 1 8 8 8 1 1)]
+        0
+        (make-array layout.Range 3)
+        (layout.Range 0 0 0))]
+    [aligns : (Array i64 22)
+      (array 1 8 8 1 2 8 8 8 16 1 1 4 8 8 1 1 8 8 8 8 1 1)]
     [cursor : i64 (+ 64 (* 56 headers))]
     (for [kind (iterator.range 0 (+ rela-plt 1))]
       (set!
@@ -647,63 +738,156 @@
       (match (class! g (&mut l) text input.code cursor)
         [(Ok end) end]
         [(Err why) (return (Err why))]))
-    (set!
-      cursor
-      (match (class! g (&mut l) rodata input.rodata (align cursor page))
-        [(Ok end) end]
-        [(Err why) (return (Err why))]))
     (set! cursor (align cursor page))
-    (for [kind (iterator.range dynamic-section (+ got-plt 1))]
+    (for [k (iterator.range 0 4)]
       (set!
         cursor
-        (table!
+        (match (class!
+          g
           (&mut l)
-          kind
-          cursor
-          (array-ref sizes kind)
-          (array-ref aligns kind))))
-    (set!
-      l.relro-end
-      (if relro
-        (align cursor page)
-        cursor))
-    (let
-      [p : layout.Plan
-        (layout.Plan
-          (make-array layout.Range 12)
-          (make-array layout.Range 3)
-          0
-          0
-          (__tl_make-array layout.DebugSection 0))]
-      [a : i64 (class-alignment g input.data)]
-      [start : i64 (align l.relro-end a)]
-      [end : i64
-        (match (layout.place-data! g (&mut p) start)
+          (array-ref (array rodata eh-frame-hdr eh-frame sframe-table) k)
+          (array-ref
+            (array input.rodata input.unwind-index input.unwind input.sframe)
+            k)
+          cursor)
           [(Ok end) end]
-          [(Err why) (return (Err why))])]
-      (set! (array-ref l.ranges data) (layout.Range start end a))
-      (set! l.arrays p.arrays)
-      (set! l.file-end end)
+          [(Err why) (return (Err why))])))
+    (set! cursor (align cursor page))
+    (set! l.writable-start cursor)
+    (let
+      [tls-align : i64
+        (max-i64 (class-alignment g input.tdata) (class-alignment g input.tbss))]
       (set!
         cursor
-        (match (class! g (&mut l) bss input.bss end)
+        (match (class! g (&mut l) tdata input.tdata (align cursor tls-align))
           [(Ok end) end]
           [(Err why) (return (Err why))]))
-      (set! l.copy-start (align cursor copy-align))
-      (when
-        (> copy-size 0)
+      (let
+        [tls-end : i64
+          (match (class! g (&mut l) tbss input.tbss cursor)
+            [(Ok end) end]
+            [(Err why) (return (Err why))])]
         (set!
-          (array-ref l.ranges bss)
-          (layout.Range
-            (array-ref l.ranges bss).start
-            (+ l.copy-start copy-size)
-            (if (< (array-ref l.ranges bss).alignment copy-align)
-              copy-align
-              (array-ref l.ranges bss).alignment))))
-      (when
-        (> (array-ref l.ranges bss).end layout.max-image)
-        (return (Err "dynamic image exceeds layout limit")))
-      (Ok l))))
+          l.tls
+          (layout.Range (array-ref l.ranges tdata).start tls-end tls-align))))
+    (let
+      [placed : (__tl_dyn-array bool) (__tl_make-array bool g.sections.len)]
+      [a : i64 1]
+      (for [i (iterator.range 0 g.sections.len)]
+        (let
+          [sec : (& r graph.LinkSection) (& (array-ref g.sections.slots i))]
+          (when
+            (and (graph.section-live? g sec) (relro-data? sec))
+            (set! (array-ref placed i) true)
+            (when (> sec.alignment a) (set! a sec.alignment)))))
+      (let
+        [start : i64 (align cursor a)]
+        (set! cursor start)
+        (for [i (iterator.range 0 g.sections.len)]
+          (when
+            (array-ref placed i)
+            (set!
+              cursor
+              (match (layout.place! g i cursor)
+                [(Ok end) end]
+                [(Err why) (return (Err why))]))))
+        (set! (array-ref l.ranges relro-data) (layout.Range start cursor a)))
+      (for [kind (iterator.range dynamic-section (+ got-plt 1))]
+        (set!
+          cursor
+          (table!
+            (&mut l)
+            kind
+            cursor
+            (array-ref sizes kind)
+            (array-ref aligns kind))))
+      (set!
+        l.relro-end
+        (if relro
+          (align cursor page)
+          cursor))
+      (let
+        [p : layout.Plan
+          (layout.Plan
+            (make-array layout.Range 12)
+            (make-array layout.Range 3)
+            0
+            0
+            (__tl_make-array layout.DebugSection 0))]
+        [a : i64 (class-alignment g input.data)]
+        [start : i64 (align l.relro-end a)]
+        ;; `.data` as `layout.place-data!` places it, less .data.rel.ro.
+        [end : i64
+          (match (layout.place-arrays! g (&mut p) (&mut placed) start)
+            [(Ok arrays-end)
+              (match (layout.place-sections! g input.data (& placed) arrays-end)
+                [(Ok end) end]
+                [(Err why) (return (Err why))])]
+            [(Err why) (return (Err why))])]
+        (set! (array-ref l.ranges data) (layout.Range start end a))
+        (set! l.arrays p.arrays)
+        (set! l.file-end end)
+        (set!
+          cursor
+          (match (class! g (&mut l) bss input.bss end)
+            [(Ok end) end]
+            [(Err why) (return (Err why))]))
+        (set! l.copy-start (align cursor copy-align))
+        (when
+          (> copy-size 0)
+          (set!
+            (array-ref l.ranges bss)
+            (layout.Range
+              (array-ref l.ranges bss).start
+              (+ l.copy-start copy-size)
+              (if (< (array-ref l.ranges bss).alignment copy-align)
+                copy-align
+                (array-ref l.ranges bss).alignment))))
+        (when
+          (> (array-ref l.ranges bss).end layout.max-image)
+          (return (Err "dynamic image exceeds layout limit")))
+        (Ok l)))))
+
+(define (max-i64 [a : i64] [b : i64]) : i64
+  (if (> a b)
+    a
+    b))
+
+;; The output section that holds an input section.
+(define (output-kind [section : (& graph.LinkSection)]) : i64
+  (let
+    [class : i64 section.class]
+    (cond
+      [(= class input.code) text]
+      [(= class input.rodata) rodata]
+      [(relro-data? section) relro-data]
+      [(= class input.data) data]
+      [(= class input.tdata) tdata]
+      [(= class input.tbss) tbss]
+      [(= class input.unwind) eh-frame]
+      [(= class input.unwind-index) eh-frame-hdr]
+      [(= class input.sframe) sframe-table]
+      [else bss])))
+
+;; Whether live TLS sections hold any bytes: a PT_TLS template.
+(define (tls-template? [g : (& r graph.Graph)]) : bool
+  (any? [i (iterator.range 0 g.sections.len)]
+    (let
+      [sec : (& r graph.LinkSection) (& (array-ref g.sections.slots i))]
+      (and
+        (or (= sec.class input.tdata) (= sec.class input.tbss))
+        (> sec.size 0)
+        (graph.section-live? g sec)))))
+
+;; GNU ld's `.data.rel.ro` and `.data.rel.ro.*` (with `.data.rel.ro.local*`):
+;; data written only by dynamic relocations, protected by PT_GNU_RELRO.
+(define (relro-data? [s : (& graph.LinkSection)]) : bool
+  (and
+    (= s.class input.data)
+    (string.is-string-prefix-at (& s.name) ".data.rel.ro" 0)
+    (let
+      [n : i64 (string.string-length (& s.name))]
+      (or (= n 12) (= (string.char-at (& s.name) 12) '.')))))
 
 (define (range-size [l : (& Layout)] [kind : i64]) : i64
   (- (array-ref l.ranges kind).end (array-ref l.ranges kind).start))
@@ -745,6 +929,229 @@
   (le.set-u32! out place (bit-and value 4294967295))
   (Ok))
 
+;; A 32-bit TLS offset field.
+(define (set-tls32!
+  [out : (&mut (__tl_dyn-array u8))]
+  [place : i64]
+  [value : i64]) : graph.Status
+  (when
+    (or (< value -2147483648) (> value 2147483647))
+    (return (Err "dynamic image: TLS offset out of range")))
+  (le.set-u32! out place (bit-and value 4294967295))
+  (Ok))
+
+;; A symbol address's offset from the thread pointer (x86-64 variant II: the
+;; executable's block ends at the thread pointer, rounded to its alignment).
+(define (tp-offset [l : (& Layout)] [address : i64]) : i64
+  (- (- address l.tls.start) (align (- l.tls.end l.tls.start) l.tls.alignment)))
+
+(define (tls-got-address [l : (& Layout)] [s : (& Slots)] [word : i64]) : i64
+  (got-address l (+ s.got-symbols.len word)))
+
+;; Whether `out` holds `pattern` at `at`; -1 matches any byte.
+(define (bytes-at?
+  [out : (& (__tl_dyn-array u8))]
+  [at : i64]
+  [pattern : (& (Slice i64))]) : bool
+  (all? [i (iterator.range 0 (length pattern))]
+    (or
+      (< (array-ref pattern i) 0)
+      (= (array-ref pattern i) (cast (array-ref out (+ at i)) : i64)))))
+
+(define (put-bytes!
+  [out : (&mut (__tl_dyn-array u8))]
+  [at : i64]
+  [bytes : (& (Slice i64))]) : unit
+  (for [i (iterator.range 0 (length bytes))]
+    (set! (array-ref out (+ at i)) (cast (array-ref bytes i) : u8))))
+
+(define (relax-error [edge : (& r graph.LinkEdge)] [model : (& str)]) : graph.Status
+  (Err
+    (cat.str-cat
+      "dynamic image: "
+      (string.copy model)
+      " TLS sequence at offset "
+      (string.int->string edge.offset)
+      " is not the gcc/clang code sequence the relaxation rewrites")))
+
+;; General-dynamic to local-exec (`le`) or initial-exec: the 16 bytes of
+;; `data16 lea x@tlsgd(%rip),%rdi; data16 data16 rex64 call __tls_get_addr`
+;; (or `data16 rex64 call *__tls_get_addr@GOTPCREL(%rip)`) become
+;; `mov %fs:0,%rax; lea x@tpoff(%rax),%rax` or
+;; `mov %fs:0,%rax; add x@gottpoff(%rip),%rax`.
+(define (relax-gd!
+  [out : (&mut (__tl_dyn-array u8))]
+  [section : (& r graph.LinkSection)]
+  [edge : (& r graph.LinkEdge)]
+  [le : bool]
+  [value : i64]) : graph.Status
+  (let
+    [start : i64 (- (+ section.offset edge.offset) 4)]
+    (unless
+      (and
+        (>= edge.offset 4)
+        (<= (+ edge.offset 12) section.size)
+        (= edge.addend -4)
+        (bytes-at? out start (& (array 102 72 141 61)))
+        (or
+          (bytes-at? out (+ start 8) (& (array 102 102 72 232)))
+          (bytes-at? out (+ start 8) (& (array 102 72 255 21)))))
+      (return (relax-error edge "general-dynamic")))
+    (put-bytes! out start (& (array 100 72 139 4 37 0 0 0 0 72)))
+    (if le
+      (begin
+        (put-bytes! out (+ start 10) (& (array 141 128)))
+        (set-tls32! out (+ start 12) value))
+      (begin
+        (put-bytes! out (+ start 10) (& (array 3 5)))
+        (set-pc32! out (+ start 12) (- value (+ start 16)))))))
+
+;; Local-dynamic to local-exec: `lea x@tlsld(%rip),%rdi; call
+;; __tls_get_addr` (12 bytes) or its `call *GOT` form (13 bytes) becomes
+;; `mov %fs:0,%rax` behind data16 prefixes.
+(define (relax-ld!
+  [out : (&mut (__tl_dyn-array u8))]
+  [section : (& r graph.LinkSection)]
+  [edge : (& r graph.LinkEdge)]) : graph.Status
+  (let
+    [start : i64 (- (+ section.offset edge.offset) 3)]
+    (unless
+      (and
+        (>= edge.offset 3)
+        (<= (+ edge.offset 9) section.size)
+        (= edge.addend -4)
+        (bytes-at? out start (& (array 72 141 61))))
+      (return (relax-error edge "local-dynamic")))
+    (cond
+      [(= (cast (array-ref out (+ start 7)) : i64) 232)
+        (put-bytes! out start (& (array 102 102 102 100 72 139 4 37 0 0 0 0)))
+        (Ok)]
+      [(and
+        (<= (+ edge.offset 10) section.size)
+        (bytes-at? out (+ start 7) (& (array 255 21))))
+        (put-bytes!
+          out
+          start
+          (& (array 102 102 102 102 100 72 139 4 37 0 0 0 0)))
+        (Ok)]
+      [else (relax-error edge "local-dynamic")])))
+
+;; Initial-exec to local-exec: `mov x@gottpoff(%rip),%reg` becomes
+;; `mov $x@tpoff,%reg` and `add x@gottpoff(%rip),%reg` becomes
+;; `add $x@tpoff,%reg`.
+(define (relax-ie!
+  [out : (&mut (__tl_dyn-array u8))]
+  [section : (& r graph.LinkSection)]
+  [edge : (& r graph.LinkEdge)]
+  [value : i64]) : graph.Status
+  (let
+    [place : i64 (+ section.offset edge.offset)]
+    [ok : bool (and (>= edge.offset 3) (= edge.addend -4))]
+    [rex : i64
+      (if ok
+        (cast (array-ref out (- place 3)) : i64)
+        0)]
+    [op : i64
+      (if ok
+        (cast (array-ref out (- place 2)) : i64)
+        0)]
+    [modrm : i64
+      (if ok
+        (cast (array-ref out (- place 1)) : i64)
+        0)]
+    (unless
+      (and
+        ok
+        (or (= rex 72) (= rex 76))
+        (or (= op 139) (= op 3))
+        (= (bit-and modrm 199) 5))
+      (return (relax-error edge "initial-exec")))
+    (set!
+      (array-ref out (- place 3))
+      (cast
+        (if (= rex 76)
+          73
+          72)
+        : u8))
+    (set!
+      (array-ref out (- place 2))
+      (cast
+        (if (= op 139)
+          199
+          129)
+        : u8))
+    (set!
+      (array-ref out (- place 1))
+      (cast (bit-or 192 (bit-and (shr modrm 3) 7)) : u8))
+    (set-tls32! out place value)))
+
+;; One TLS edge by its planned model.
+(define (patch-tls!
+  [out : (&mut (__tl_dyn-array u8))]
+  [s : (& Slots)]
+  [l : (& Layout)]
+  [section : (& r graph.LinkSection)]
+  [edge : (& r graph.LinkEdge)]
+  [form : i64]
+  [target : i64]
+  [value : i64]) : graph.Status
+  (let
+    [place : i64 (+ section.offset edge.offset)]
+    [kind : i64 edge.kind]
+    [tpoff : i64 (tp-offset l value)]
+    [dtpoff : i64 (- value l.tls.start)]
+    (cond
+      [(= form bind.form-tls-dtpoff)
+        (if (= kind 17)
+          (begin
+            (le.set-u64! out place (+ dtpoff edge.addend))
+            (Ok))
+          (set-tls32! out place (+ dtpoff edge.addend)))]
+      [(and (= form bind.form-tls-le) (= kind 18))
+        (le.set-u64! out place (+ tpoff edge.addend))
+        (Ok)]
+      [(and (= form bind.form-tls-le) (or (= kind 23) (= kind 21)))
+        (set-tls32! out place (+ tpoff edge.addend))]
+      [(and (= form bind.form-tls-le) (= kind 22))
+        (relax-ie! out section edge tpoff)]
+      [(and (= form bind.form-tls-le) (= kind 19))
+        (relax-gd! out section edge true tpoff)]
+      [(and (= form bind.form-tls-le) (= kind 20)) (relax-ld! out section edge)]
+      [(and (= form bind.form-tls-ie) (= kind 22))
+        (set-pc32!
+          out
+          place
+          (-
+            (+ (tls-got-address l s (array-ref s.tls-ie target)) edge.addend)
+            place))]
+      [(and (= form bind.form-tls-ie) (= kind 19))
+        (relax-gd!
+          out
+          section
+          edge
+          false
+          (tls-got-address l s (array-ref s.tls-ie target)))]
+      [(and (= form bind.form-tls-gd) (= kind 19))
+        (set-pc32!
+          out
+          place
+          (-
+            (+ (tls-got-address l s (array-ref s.tls-gd target)) edge.addend)
+            place))]
+      [(and (= form bind.form-tls-ld) (= kind 20))
+        (set-pc32!
+          out
+          place
+          (- (+ (tls-got-address l s s.tls-ld) edge.addend) place))]
+      [else
+        (Err
+          (cat.str-cat
+            "dynamic image: TLS relocation type "
+            (string.int->string kind)
+            " in "
+            (string.copy (& section.name))
+            " has no planned model"))])))
+
 ;; Apply one edge of a placed section by its planned form.
 (define (patch!
   [out : (&mut (__tl_dyn-array u8))]
@@ -764,7 +1171,12 @@
     [place : i64 (+ section.offset edge.offset)]
     [value : i64 (address-of g s l target)]
     [width : i64
-      (if (or (= edge.kind 1) (= edge.kind 24) (= edge.kind 25))
+      (if (or
+        (= edge.kind 1)
+        (= edge.kind 24)
+        (= edge.kind 25)
+        (= edge.kind 17)
+        (= edge.kind 18))
         8
         4)]
     (unless
@@ -772,6 +1184,10 @@
       (return (Err "dynamic image: relocation field outside its section")))
     (cond
       [(= edge.kind 0) (Ok)]
+      ;; A relaxed TLS sequence's `__tls_get_addr` call, already rewritten.
+      [(= form bind.form-none) (Ok)]
+      [(>= form bind.form-tls-le)
+        (patch-tls! out s l section edge form target value)]
       [(= edge.kind 1)
         (cond
           [(= form bind.form-relative)
@@ -885,16 +1301,37 @@
     [2
       (layout.Range
         (array-ref l.ranges rodata).start
-        (array-ref l.ranges rodata).end
+        (array-ref l.ranges sframe-table).end
         page)]
-    [_
-      (layout.Range
-        (array-ref l.ranges dynamic-section).start
-        (array-ref l.ranges bss).end
-        page)]))
+    [_ (layout.Range l.writable-start (array-ref l.ranges bss).end page)]))
+
+;; Segment types the loader plan does not list: PT_TLS, PT_GNU_EH_FRAME and
+;; PT_GNU_SFRAME, present when the image has the matching tables.
+(define pt-tls : i64
+  7)
+(define pt-gnu-eh-frame : i64
+  1685382480)
+(define pt-gnu-sframe : i64
+  1685382484)
+
+;; The content segments in header order, as (kind, type, flags); a section
+;; with no bytes has none.
+(define content-kinds : (Array i64 3)
+  (array tdata eh-frame-hdr sframe-table))
+
+(define (content-range [l : (& Layout)] [k : i64]) : layout.Range
+  (if (= k 0)
+    l.tls
+    (array-ref l.ranges (array-ref content-kinds k))))
+
+(define (content-type [k : i64]) : i64
+  (match k
+    [0 pt-tls]
+    [1 pt-gnu-eh-frame]
+    [_ pt-gnu-sframe]))
 
 ;; A PT_LOAD with nothing in it (no read-only data, say) is left out, as
-;; GNU ld does.
+;; GNU ld does. The content segments follow the loader plan's.
 (define (segments-of [plan : (& loader.LoaderPlan)] [l : (& Layout)]) : (__tl_dyn-array
     ImageSegment)
   (let
@@ -903,14 +1340,42 @@
     (for [i (iterator.range 0 (array-length all))]
       (unless (empty-load? (& (array-ref all i))) (+= kept 1)))
     (let
-      [out : (__tl_dyn-array ImageSegment) (__tl_make-array ImageSegment kept)]
+      [out : (__tl_dyn-array ImageSegment)
+        (__tl_make-array ImageSegment (+ kept (content-count l)))]
       [at : i64 0]
       (for [i (iterator.range 0 (array-length all))]
         (unless
           (empty-load? (& (array-ref all i)))
           (set! (array-ref out at) (array-ref all i))
           (+= at 1)))
+      (for [k (iterator.range 0 3)]
+        (let
+          [r : layout.Range (content-range l k)]
+          [size : i64 (- r.end r.start)]
+          (when
+            (> size 0)
+            (set!
+              (array-ref out at)
+              (ImageSegment
+                (bit-or (shl (content-type k) 3) loader.pf-r)
+                r.start
+                r.start
+                (if (= k 0)
+                  (range-size l tdata)
+                  size)
+                size
+                r.alignment))
+            (+= at 1))))
       out)))
+
+(define (content-count [l : (& Layout)]) : i64
+  (let
+    [n : i64 0]
+    (for [k (iterator.range 0 3)]
+      (let
+        [r : layout.Range (content-range l k)]
+        (when (> r.end r.start) (+= n 1))))
+    n))
 
 (define (empty-load? [s : (& ImageSegment)]) : bool
   (and (= (loader.segment-type s.segment) loader.pt-load) (= s.memory-size 0)))
@@ -921,7 +1386,7 @@
     [n : i64 (array-length plan.segments)]
     [out : (__tl_dyn-array ImageSegment) (__tl_make-array ImageSegment n)]
     [loads : i64 0]
-    [headers : i64 n]
+    [headers : i64 (+ n (content-count l))]
     (for [k (iterator.range 0 4)]
       (let
         [r : layout.Range (load-range l k)]
@@ -936,10 +1401,7 @@
             [(= kind loader.pt-interp) (array-ref l.ranges interp)]
             [(= kind loader.pt-dynamic) (array-ref l.ranges dynamic-section)]
             [(= kind loader.pt-gnu-relro)
-              (layout.Range
-                (array-ref l.ranges dynamic-section).start
-                l.relro-end
-                1)]
+              (layout.Range l.writable-start l.relro-end 1)]
             [(= kind loader.pt-load) (load-range l loads)]
             [else (layout.Range 0 0 16)])]
         [memory : i64 (- r.end r.start)]
@@ -1071,21 +1533,15 @@
     (let
       [class : i64 (array-ref g.sections.slots i).class]
       (when
-        (and (> class 0) (< class input.backtrace-map))
+        (or
+          (and (> class 0) (< class input.backtrace-map))
+          (= class input.tdata))
         (graph.root! g i (gc.RetainAll)))))
   (graph.mark! g))
 
-;; Inputs the dynamic image cannot carry yet fail closed rather than being
-;; dropped: unwind tables (.eh_frame), SFrame (.sframe), TLS and TypeLisp's
-;; static tables.
+;; TypeLisp's static tables fail closed rather than being dropped.
 (define (unsupported-reason [class : i64]) : String
   (cond
-    [(= class input.unwind)
-      "unwind tables are not written into a dynamic image yet (no .eh_frame or PT_GNU_EH_FRAME); compile with -fno-asynchronous-unwind-tables"]
-    [(= class input.sframe)
-      "SFrame is not written into a dynamic image yet (no .sframe or PT_GNU_SFRAME); compile with -fno-asynchronous-unwind-tables"]
-    [(= class input.tbss)
-      "TLS is not written into a dynamic image yet (no PT_TLS)"]
     [(or
         (= class input.abort-rows)
         (= class input.backtrace-map)
@@ -1103,10 +1559,7 @@
         (and
           (> (string.string-length (& why)) 0)
           (> s.size 0)
-          (or
-            (= s.class input.unwind)
-            (= s.class input.sframe)
-            (graph.section-live? g s)))
+          (graph.section-live? g s))
         (return
           (Err
             (cat.str-cat "dynamic image: " (string.copy (& s.name)) ": " why))))))
@@ -1149,12 +1602,32 @@
     (match (reject-tables g)
       [(Ok) unit]
       [(Err why) (return (Err why))])
-    (match (bind.plan g policy providers true)
-      [(Ok p)
-        (match (write! g (& p) providers selection plan executable entry-name)
-          [(Ok written) (validated written plan)]
-          [(Err why) (Err why)])]
-      [(Err why) (Err why)])))
+    ;; The static writer's merged unwind and SFrame tables, sized before
+    ;; layout and relocated once the code is placed.
+    (let
+      [frames : unwind.Prepared
+        (match (unwind.prepare! g)
+          [(Ok f) f]
+          [(Err why) (return (fail why))])]
+      [tables : sframe.Prepared
+        (match (sframe.prepare! g)
+          [(Ok t) t]
+          [(Err why) (return (fail why))])]
+      (match (bind.plan g policy providers true)
+        [(Ok p)
+          (match (write!
+            g
+            (& p)
+            providers
+            selection
+            plan
+            executable
+            entry-name
+            (& frames)
+            tables)
+            [(Ok written) (validated written plan)]
+            [(Err why) (Err why)])]
+        [(Err why) (Err why)]))))
 
 ;; The written bytes pass #7447's independent validator under the policy the
 ;; loader plan states, or the image is not returned.
@@ -1203,7 +1676,9 @@
   [selection : (& r select.DsoSelection)]
   [plan : (& loader.LoaderPlan)]
   [executable : bool]
-  [entry-name : (& str)]) : ImageResult
+  [entry-name : (& str)]
+  [frames : (& unwind.Prepared)]
+  [tables : sframe.Prepared]) : ImageResult
   (let
     [s : Slots (plan-slots g p providers)]
     [rows : (__tl_dyn-array Row) (rows-of g p providers)]
@@ -1275,7 +1750,9 @@
           plan
           executable
           entry-name
-          undefined)))))
+          undefined
+          frames
+          tables)))))
 
 (define (write-tables!
   [g : (&mut r graph.Graph)]
@@ -1289,7 +1766,9 @@
   [plan : (& loader.LoaderPlan)]
   [executable : bool]
   [entry-name : (& str)]
-  [undefined : i64]) : ImageResult
+  [undefined : i64]
+  [frames : (& unwind.Prepared)]
+  [tables : sframe.Prepared]) : ImageResult
   (let
     [needed : i64 selection.needed.len]
     [count : i64 (array-length rows)]
@@ -1390,7 +1869,9 @@
               (& index)
               (& hash)
               (& version-bytes)
-              verneed-count)))))))
+              verneed-count
+              frames
+              tables)))))))
 
 (define (emit!
   [g : (&mut r graph.Graph)]
@@ -1407,16 +1888,31 @@
   [index : (& (__tl_dyn-array i64))]
   [hash : (& (__tl_dyn-array u8))]
   [version-bytes : (& versions.VersionBytes)]
-  [verneed-count : i64]) : ImageResult
+  [verneed-count : i64]
+  [frames : (& unwind.Prepared)]
+  [tables : sframe.Prepared]) : ImageResult
   (let
     [needed : i64 selection.needed.len]
     [count : i64 (array-length rows)]
     [nplt : i64 s.plt-symbols.len]
-    [relocations : i64 (+ (+ s.relative s.symbolic) (copy-relocations p))]
+    [relocations : i64
+      (+ (+ (+ s.relative s.symbolic) (copy-relocations p)) s.tls-relocs)]
+    [contents : i64
+      (+
+        (+
+          (if (tls-template? g)
+            1
+            0)
+          (if (>= frames.header 0)
+            1
+            0))
+        (if (>= tables.section 0)
+          1
+          0))]
     ;; DT_NEEDED rows, the loader's rows, the table tags and the three
     ;; constructor arrays with their sizes, then DT_NULL.
     [dynamic-rows : i64 (+ (+ needed (array-length loader-table.entries)) 24)]
-    [sizes : (Array i64 16) (make-array i64 16)]
+    [sizes : (Array i64 22) (make-array i64 22)]
     (set!
       (array-ref sizes interp)
       (if executable
@@ -1435,7 +1931,7 @@
         (* (+ nplt 1) 16)
         0))
     (set! (array-ref sizes dynamic-section) (* (+ dynamic-rows 1) 16))
-    (set! (array-ref sizes got) (* s.got-symbols.len 8))
+    (set! (array-ref sizes got) (* (+ s.got-symbols.len s.tls-words) 8))
     (set!
       (array-ref sizes got-plt)
       (if (> nplt 0)
@@ -1446,7 +1942,7 @@
         (match (place!
           g
           (& sizes)
-          (array-length plan.segments)
+          (+ (array-length plan.segments) contents)
           plan.relro
           s.copy-size
           s.copy-align)
@@ -1456,6 +1952,18 @@
         (match (entry-of g executable entry-name)
           [(Ok at) at]
           [(Err why) (return (Err why))])]
+      [_
+        (unless
+          (= (content-count (& l)) contents)
+          (return (fail "content segments differ from their plan")))]
+      [_
+        (match (unwind.relocate! g (array-ref l.ranges text).start 0 frames)
+          [(Ok) unit]
+          [(Err why) (return (fail why))])]
+      [_
+        (match (sframe.relocate! g (array-ref l.ranges text).start 0 tables)
+          [(Ok) unit]
+          [(Err why) (return (fail why))])]
       [present : (__tl_dyn-array i64) (__tl_make-array i64 section-kinds)]
       [shown : i64 1]
       (for [kind (iterator.range 0 section-kinds)]
@@ -1487,17 +1995,14 @@
                 [copied (array-ref present bss)]
                 [(= sym.section graph.absolute) 65521]
                 [else
-                  (let
-                    [class : i64 (array-ref g.sections.slots sym.section).class]
-                    (array-ref
-                      present
-                      (cond
-                        [(= class input.code) text]
-                        [(= class input.rodata) rodata]
-                        [(= class input.data) data]
-                        [else bss])))])]
+                  (array-ref
+                    present
+                    (output-kind (& (array-ref g.sections.slots sym.section))))])]
+            ;; An STT_TLS definition's value is its offset in the template.
             [value : i64
               (cond
+                [(and row.defined (= (bit-and row.info 15) 6))
+                  (- (address-of g s (& l) symbol) l.tls.start)]
                 [row.defined (address-of g s (& l) symbol)]
                 [(and
                     (bind.canonical-plt? p symbol)
@@ -1553,6 +2058,57 @@
 
 (define (by-symbol [s : (& Slots)] [symbol : i64]) : i64
   (array-ref s.row symbol))
+
+;; The TLS GOT words: an initial-exec word holds the thread-pointer offset
+;; (R_X86_64_TPOFF64), a general-dynamic pair the module and the offset in its
+;; block (DTPMOD64, DTPOFF64; the offset written in place for a locally bound
+;; symbol), and the local-dynamic pair this module (DTPMOD64) and 0.
+(define (tls-slots!
+  [out : (&mut (__tl_dyn-array u8))]
+  [rows : (&mut reloc_vec.Vec)]
+  [g : (& r graph.Graph)]
+  [p : (& r bind.Plan)]
+  [s : (& Slots)]
+  [l : (& Layout)]
+  [dynsym-index : (& (__tl_dyn-array i64))]) : graph.Status
+  (for [target (iterator.range 0 g.symbols.len)]
+    (let
+      [ie : i64 (array-ref s.tls-ie target)]
+      [gd : i64 (array-ref s.tls-gd target)]
+      [dynamic : bool (bind.dynsym? p target)]
+      [symbol : i64
+        (if dynamic
+          (array-ref dynsym-index (by-symbol s target))
+          0)]
+      [offset : i64
+        (if dynamic
+          0
+          (- (address-of g s l target) l.tls.start))]
+      (when
+        (>= ie 0)
+        (reloc_vec.push-ref!
+          rows
+          (DynamicRelocation (tls-got-address l s ie) r-tpoff64 symbol offset)))
+      (when
+        (>= gd 0)
+        (reloc_vec.push-ref!
+          rows
+          (DynamicRelocation (tls-got-address l s gd) r-dtpmod64 symbol 0))
+        (if dynamic
+          (reloc_vec.push-ref!
+            rows
+            (DynamicRelocation
+              (tls-got-address l s (+ gd 1))
+              r-dtpoff64
+              symbol
+              0))
+          (le.set-u64! out (tls-got-address l s (+ gd 1)) offset)))))
+  (when
+    (>= s.tls-ld 0)
+    (reloc_vec.push-ref!
+      rows
+      (DynamicRelocation (tls-got-address l s s.tls-ld) r-dtpmod64 0 0)))
+  (Ok))
 
 (define (finish!
   [g : (&mut r graph.Graph)]
@@ -1691,7 +2247,7 @@
             (when
               (and
                 (graph.section-live? g section)
-                (patched-class? section.class))
+                (copied-class? section.class))
               (when
                 (> (array-length section.bytes) 0)
                 (for [j (iterator.range 0 section.size)]
@@ -1699,7 +2255,10 @@
                     (array-ref out (+ section.offset j))
                     (array-ref section.bytes j))))
               (let
-                [e : i64 section.first-edge]
+                [e : i64
+                  (if (patched-class? section.class)
+                    section.first-edge
+                    -1)]
                 (while (>= e 0)
                   (match (patch!
                     (&mut out)
@@ -1762,6 +2321,9 @@
                   r-copy
                   (array-ref dynsym-index (+ (+ (array-length p.dynsym) i) 1))
                   0)))))
+        ;; TLS GOT words, after the ordinary slots, with their rows after the
+        ;; other symbolic rows.
+        (try (tls-slots! (&mut out) (&mut symbolic) g p s l dynsym-index))
         ;; PLT, .got.plt and JUMP_SLOT rows.
         (when
           (> s.plt-symbols.len 0)
@@ -1836,9 +2398,35 @@
               (&mut n)
               dynamic.dt-needed
               (array-ref table.names (+ 2 k)).offset))
-          (for [i (iterator.range 0 (array-length loader-table.entries))]
-            (set! (array-ref rows n) (array-ref loader-table.entries i))
-            (+= n 1))
+          ;; A shared object with initial-exec TLS access says DF_STATIC_TLS.
+          (let
+            [static-tls : bool
+              (and
+                (not executable)
+                (any? [i (iterator.range 0 (array-length s.tls-ie))]
+                  (>= (array-ref s.tls-ie i) 0)))]
+            [flagged : bool false]
+            (for [i (iterator.range 0 (array-length loader-table.entries))]
+              (let
+                [entry : dynamic.DynamicEntry
+                  (array-ref loader-table.entries i)]
+                (if (and static-tls (= entry.tag dynamic.dt-flags))
+                  (begin
+                    (set!
+                      (array-ref rows n)
+                      (dynamic.DynamicEntry
+                        entry.tag
+                        (bit-or entry.value dynamic.df-static-tls)))
+                    (set! flagged true))
+                  (set! (array-ref rows n) entry))
+                (+= n 1)))
+            (when
+              (and static-tls (not flagged))
+              (dynamic-row
+                (&mut rows)
+                (&mut n)
+                dynamic.dt-flags
+                (cast dynamic.df-static-tls : i64))))
           (for [kind (iterator.range 0 3)]
             (let
               [r : layout.Range (array-ref l.arrays kind)]

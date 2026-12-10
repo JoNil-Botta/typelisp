@@ -113963,31 +113963,8 @@
 ;; inside blocks, never blocks.
 (define (opt-thread-final-scalar-lit? [value : (& ir.CompilerIrValue)]) : bool
   (match value
-    [(or (I64 _) (Bool _) (Char _)) true]
+    [(or (I64 _) (Bool _) (Char _) (F64 _)) true]
     [_ false]))
-
-(define (opt-thread-final-phi-trivial?
-  [dst : i64]
-  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]) : bool
-  (if (<= inputs.len 1)
-    true
-    (let
-      [seen-var : i64 -1]
-      [has-seen? : bool false]
-      (for [k (iterator.range 0 inputs.len)]
-        (let
-          [input (ir.compiler-ir-phi-input-seq-borrow inputs k)]
-          (match (& input.value)
-            [(Var v)
-              (unless
-                (= v dst)
-                (if (not has-seen?)
-                  (begin
-                    (set! seen-var v)
-                    (set! has-seen? true))
-                  (when (!= v seen-var) (return false))))]
-            [_ (return false)])))
-      true)))
 
 ;; Bitmask: bit 0 = SCCP candidate, bit 1 = cfg-simplify candidate (trivial phi
 ;; or same-target/literal branch).
@@ -114007,7 +113984,11 @@
                   (match (ir.compiler-ir-instr-seq-borrow instrs slot)
                     [(Phi dst inputs ty)
                       (when
-                        (opt-thread-final-phi-trivial? dst inputs)
+                        (or
+                          (<= inputs.len 1)
+                          (match (opt-phi-uniform-value inputs dst)
+                            [(Some _) true]
+                            [(No) false]))
                         (set! flags (bit-or flags 3)))
                       (when
                         (or
@@ -114073,6 +114054,7 @@
               false)))
         (let
           [context : OptCfgContext (opt-cfg-context-build-borrowed blocks)]
+          [sccp-simplified? : bool false]
           [sccp-result : OptBlockListPassResult
             (if sccp-candidate?
               (match (opt-sccp-analyze-with-frame
@@ -114094,32 +114076,21 @@
                             type-segment-bases
                             blocks
                             (& rewritten)))]
+                      (set! sccp-simplified? true)
                       (Result rewritten changed?))
-                    (if cfg-candidate?
-                      (let
-                        [simplified : ir.CompilerIrBlockList
-                          (opt-cfg-simplify-blocks blocks)]
-                        [changed? : bool
-                          (not
-                            (opt-block-list-eq
-                              type-segment-bases
-                              blocks
-                              (& simplified)))]
-                        (Result simplified changed?))
-                      (Result (ir.compiler-ir-block-list-empty) false)))])
-              (if cfg-candidate?
-                (let
-                  [simplified : ir.CompilerIrBlockList
-                    (opt-cfg-simplify-blocks blocks)]
-                  [changed? : bool
-                    (not
-                      (opt-block-list-eq
-                        type-segment-bases
-                        blocks
-                        (& simplified)))]
-                  (Result simplified changed?))
-                (Result (ir.compiler-ir-block-list-empty) false)))]
-          (match sccp-result
+                    (Result (ir.compiler-ir-block-list-empty) false))])
+              (Result (ir.compiler-ir-block-list-empty) false))]
+          [folded-result : OptBlockListPassResult
+            (if (and (not sccp-simplified?) cfg-candidate?)
+              (let
+                [simplified : ir.CompilerIrBlockList
+                  (opt-cfg-simplify-blocks blocks)]
+                [changed? : bool
+                  (not
+                    (opt-block-list-eq type-segment-bases blocks (& simplified)))]
+                (Result simplified changed?))
+              sccp-result)]
+          (match folded-result
             [(Result sccp-blocks folded-changed)
               (if folded-changed
                 (let

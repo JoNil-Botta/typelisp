@@ -6380,12 +6380,57 @@
   (CommittedWarning String)
   (NotCommitted String))
 
+;; `value` (non-negative) as exactly `width` lowercase hex digits. The work
+;; depends only on `width`, never on `value`.
+(define (compiler-driver-publish-hex [value : i64] [width : i64]) : String
+  (let
+    [digits : String "0123456789abcdef"]
+    [text : String ""]
+    [rest : i64 value]
+    [index : i64 0]
+    (while (< index width)
+      (set!
+        text
+        (str_cat.str-cat (string.substring (& digits) (% rest 16) 1) text))
+      (set! rest (/ rest 16))
+      (set! index (+ index 1)))
+    text))
+
+;; Create the stage directory `<dir>/.typelisp-compile-<pid>-<attempt>`,
+;; retrying the next attempt while the name exists.
+(define (compiler-driver-publish-stage-dir-loop
+  [dir : (& str)]
+  [pid : (& str)]
+  [attempt : i64]) : io.ResultIoString
+  (if (>= attempt fs.fs-temp-attempt-limit)
+    (ErrIoString (io.error-from-status dir fs.fs-status-already-exists))
+    (let
+      [path : String
+        (fs.path-join
+          dir
+          (&
+            (str_cat.str-cat
+              ".typelisp-compile-"
+              pid
+              "-"
+              (compiler-driver-publish-hex attempt 2))))]
+      [status : i64 (fs.mkdir-status (& path))]
+      (cond
+        [(= status io.io-status-ok) (OkIoString path)]
+        [(= status fs.fs-status-already-exists)
+          (compiler-driver-publish-stage-dir-loop dir pid (+ attempt 1))]
+        [else (ErrIoString (io.error-from-status (& path) status))]))))
+
 ;; A compile output is written into a private directory created beside its
 ;; destination, so it shares the destination's filesystem, and then renamed
 ;; over the destination. The directory is named from the process id and a
-;; retry counter local to its creation. Nothing writes the destination itself.
+;; retry counter, each at a fixed width, so the work to name and create it
+;; (and every later path built from it) never depends on the process id.
+;; Nothing writes the destination itself.
 (define (compiler-driver-publish-stage-dir [path : (& str)]) : io.ResultIoString
-  (fs.try-create-temp-dir-in (& (fs.dirname path)) ".typelisp-compile"))
+  (let
+    [pid : String (compiler-driver-publish-hex (fs.process-id) 16)]
+    (compiler-driver-publish-stage-dir-loop (& (fs.dirname path)) (& pid) 0)))
 
 (define (compiler-driver-publish-stage-path [dir : (& str)] [path : (& str)]) : String
   (fs.path-join dir (& (fs.basename path))))

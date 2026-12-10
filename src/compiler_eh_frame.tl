@@ -29,8 +29,6 @@
   1)
 (define compiler-eh-frame-header-size : i64
   12)
-(define compiler-eh-frame-record-alignment : i64
-  8)
 
 ;; DWARF register numbers admitted in CFA operands.  x86-64 assigns 0-16 to
 ;; the general registers and RIP and higher numbers to vector, x87, segment and
@@ -70,8 +68,6 @@
   14)
 (define compiler-eh-frame-error-output-limit : i64
   15)
-(define compiler-eh-frame-error-header : i64
-  16)
 (define compiler-eh-frame-error-header-order : i64
   17)
 
@@ -152,10 +148,6 @@
   (bytes (__tl_dyn-array u8))
   (rows (__tl_dyn-array CompilerEhFrameRow)))
 
-(defstruct CompilerEhFrameHeader
-  (eh-frame-address i64)
-  (rows (__tl_dyn-array CompilerEhFrameRow)))
-
 (defenum ResultCompilerEhFrameImage
   (:must-use)
   (Err CompilerEhFrameError)
@@ -173,11 +165,6 @@
   (Err CompilerEhFrameError)
   (NoHeader)
   (Ok (__tl_dyn-array u8)))
-
-(defenum ResultCompilerEhFrameHeader
-  (:must-use)
-  (Err CompilerEhFrameError)
-  (Ok CompilerEhFrameHeader))
 
 (defenum ResultCompilerEhFrameRows
   (:must-use)
@@ -1684,104 +1671,3 @@
               (byte_le.push-u32! (&mut out) location)
               (byte_le.push-u32! (&mut out) fde)))
           (Ok (byte_buf_core.byte-buf-builder-finish-array (& out))))])))
-
-;; Decode a version-1 search header at `header-address`: the eh_frame pointer
-;; against its own field, each row against the header start.  The table must
-;; be strictly sorted by initial location and fill the section exactly.  A
-;; decoded row's range is unknown to the header and reported as 0.
-(define (compiler-eh-frame-decode-header
-  [bytes : (& bytes (__tl_dyn-array u8))]
-  [header-address : i64]
-  [limits : (& limits CompilerEhFrameLimits)]) : ResultCompilerEhFrameHeader
-  (let
-    [length : i64 (array-length bytes)]
-    (when
-      (not (compiler-eh-frame-limits-valid? limits))
-      (return
-        (Err
-          (compiler-eh-frame-header-error
-            compiler-eh-frame-error-invalid-limits
-            -1
-            "eh_frame_hdr: invalid codec limits"))))
-    (when
-      (> length limits.max-input-bytes)
-      (return
-        (Err
-          (compiler-eh-frame-header-error
-            compiler-eh-frame-error-input-limit
-            0
-            "eh_frame_hdr: input byte limit exceeded"))))
-    (when
-      (not (compiler-eh-frame-address? header-address))
-      (return
-        (Err
-          (compiler-eh-frame-header-error
-            compiler-eh-frame-error-address
-            -1
-            "eh_frame_hdr: section address outside the supported range"))))
-    (when
-      (< length compiler-eh-frame-header-size)
-      (return
-        (Err
-          (compiler-eh-frame-header-error
-            compiler-eh-frame-error-truncated
-            length
-            "eh_frame_hdr: truncated header"))))
-    (when
-      (or
-        (!= (byte_le.byte-le-at bytes 0) compiler-eh-frame-header-version)
-        (!= (byte_le.byte-le-at bytes 1) compiler-eh-frame-pe-pcrel-sdata4)
-        (!= (byte_le.byte-le-at bytes 2) compiler-eh-frame-pe-udata4)
-        (!= (byte_le.byte-le-at bytes 3) compiler-eh-frame-pe-datarel-sdata4))
-      (return
-        (Err
-          (compiler-eh-frame-header-error
-            compiler-eh-frame-error-header
-            0
-            "eh_frame_hdr: only version 1 with pcrel|sdata4, udata4 and datarel|sdata4 is admitted"))))
-    (let
-      [count : i64 (byte_le.read-u32 bytes 8)]
-      (when
-        (> count limits.max-records)
-        (return
-          (Err
-            (compiler-eh-frame-header-error
-              compiler-eh-frame-error-record-limit
-              8
-              "eh_frame_hdr: FDE count exceeds the record limit"))))
-      (when
-        (!= length (+ compiler-eh-frame-header-size (* count 8)))
-        (return
-          (Err
-            (compiler-eh-frame-header-error
-              compiler-eh-frame-error-header
-              8
-              "eh_frame_hdr: table size does not match the FDE count"))))
-      (let
-        [rows : (__tl_dyn-array CompilerEhFrameRow)
-          (__tl_make-array CompilerEhFrameRow count)]
-        (for [index (iterator.range 0 count)]
-          (let
-            [at : i64 (+ compiler-eh-frame-header-size (* index 8))]
-            [location : i64
-              (+ header-address (compiler-eh-frame-read-i32 bytes at))]
-            (when
-              (and
-                (> index 0)
-                (<= location (array-ref rows (- index 1)).initial-location))
-              (return
-                (Err
-                  (compiler-eh-frame-header-error
-                    compiler-eh-frame-error-header-order
-                    at
-                    "eh_frame_hdr: table is not strictly sorted by initial location"))))
-            (set!
-              (array-ref rows index)
-              (CompilerEhFrameRow
-                location
-                0
-                (+ header-address (compiler-eh-frame-read-i32 bytes (+ at 4)))))))
-        (Ok
-          (CompilerEhFrameHeader
-            (+ (+ header-address 4) (compiler-eh-frame-read-i32 bytes 4))
-            rows))))))

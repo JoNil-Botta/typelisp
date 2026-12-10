@@ -1,0 +1,1 @@
+{"path":"stdlib/net/http_redirect_chain.tl","owner":"decl-v1/6:define17:plan-owner-follow","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"0/1/1:(12/1:&12/7:factory2/1:)","provenance":"editable-source","occurrence":0}

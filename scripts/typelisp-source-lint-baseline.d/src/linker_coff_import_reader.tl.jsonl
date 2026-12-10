@@ -1,0 +1,2 @@
+{"path":"src/linker_coff_import_reader.tl","owner":"decl-v1/6:define10:string-end","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"1/1/1:(12/3:not1/1:(12/1:=1/1:(12/9:array-ref12/4:data12/2:at2/1:)11/1:02/1:)2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"src/linker_coff_import_reader.tl","owner":"decl-v1/6:define4:read","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"6/1/1:(12/3:not1/1:(12/1:=12/4:mode11/1:02/1:)2/1:)","provenance":"editable-source","occurrence":0}

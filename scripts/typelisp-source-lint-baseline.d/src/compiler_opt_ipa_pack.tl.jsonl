@@ -1,0 +1,6 @@
+{"path":"src/compiler_opt_ipa_pack.tl","owner":"decl-v1/6:define20:ipa-clone-emit-block","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"1/1/1:(12/1:&12/7:blk-mat2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"src/compiler_opt_ipa_pack.tl","owner":"decl-v1/6:define20:ipa-clone-emit-block","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"2/1/1:(12/1:&12/7:blk-mat2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"src/compiler_opt_ipa_pack.tl","owner":"decl-v1/6:define21:ipa-mint-clone-symbol","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"1/1/1:(12/1:&12/9:used-syms2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"src/compiler_opt_ipa_pack.tl","owner":"decl-v1/6:define21:ipa-mint-clone-symbol","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"3/1/1:(12/1:&12/9:used-syms2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"src/compiler_opt_ipa_pack.tl","owner":"decl-v1/6:define23:ipa-analyze-mutual-scc!","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"5/1/1:(12/1:&12/4:plan2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"src/compiler_opt_ipa_pack.tl","owner":"decl-v1/6:define26:ipa-commit-single-fn-plan!","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"1/1/1:(12/1:&12/4:plan2/1:)","provenance":"editable-source","occurrence":0}

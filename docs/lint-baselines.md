@@ -62,13 +62,13 @@ The decoder requires canonical bytes, known rule IDs, dense ordinals and in-root
 
 ## Repository baseline
 
-The repository lint gate (`scripts/check-tl-lint.sh`) records existing findings of default rules in `scripts/typelisp-source-lint-baseline.jsonl` (package `typelisp`, root the repository). A gate chunk with no baseline rows still fails on every finding as with `--check`. A chunk with rows checks against its own rows and fails on any `new` or `ambiguous-or-unbaselineable` finding, so a new finding in any file fails. Matched rows may only shrink. After fixing debt, regenerate the artifact from the same source set and commit the smaller file:
+The repository lint gate (`scripts/check-tl-lint.sh`) records existing findings of default rules under `scripts/typelisp-source-lint-baseline.d/` (package `typelisp`, root the repository). The rows of each source live in their own shard named after its repository path, `scripts/typelisp-source-lint-baseline.d/<path>.jsonl` (for example `src/main.tl.jsonl`), without the artifact header and in canonical order; a source without debt has no shard. A change to one source's debt touches only that source's shard, so concurrent changes to different sources never edit the same file. The gates assemble a chunk's artifact from its sources' shards (`lint_baseline_select` in `scripts/lib-lint-baseline.sh`) before passing it to `--baseline`. A gate chunk with no baseline rows still fails on every finding as with `--check`. A chunk with rows checks against its own rows and fails on any `new` or `ambiguous-or-unbaselineable` finding, so a new finding in any file fails. Matched rows may only shrink. After fixing debt, regenerate the baseline from the same source set and commit the changed shards:
 
 ```sh
 TYPELISP_LINT_BASELINE_GENERATE=1 TYPELISP_LINT_WORKERS=2 scripts/check-tl-lint.sh
 ```
 
-Generation lints each chunk twice, for the host and for the other CI target (Windows on Linux, Linux on Windows), and unions the two artifacts, so a Linux regeneration keeps the debt in Windows `cfg` declarations. Each host matches its own rows and reports the other host's rows as `stale`; the lint gates fail only on `new` or `ambiguous-or-unbaselineable` findings, so these never fail a gate.
+Generation lints each chunk twice, for the host and for the other CI target (Windows on Linux, Linux on Windows), and unions the two artifacts, so a Linux regeneration keeps the debt in Windows `cfg` declarations. It then rewrites the shard directory: rows a source no longer produces on either target are dropped, and a shard left with no rows is deleted. Each host matches its own rows and reports the other host's rows as `stale`; the lint gates fail only on `new` or `ambiguous-or-unbaselineable` findings, so these never fail a gate.
 
 Never regenerate to admit a new finding. Fix it or add a narrow `;; lint-allow: <rule-id>` with a reason instead. `scripts/lint-apply-fixes.sh` applies the machine-applicable fixes from saved `lint --message-format json` output to selected paths.
 

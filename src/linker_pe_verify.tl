@@ -613,10 +613,10 @@
           imports
           code
           thunk))
+      ;; TLS first: it names a directory VA missing from the planned sites,
+      ;; which `relocations?` then proves `.reloc` covers exactly.
+      (try (tls? out (& sections) tls relocations))
       (try (relocations? out (& sections) relocations))
-      (unless
-        (tls? out (& sections) tls)
-        (return (Err "invalid PE static TLS directory")))
       (unless
         (=
           (!= (bit-and (le.read-u16 out (+ layout.pe 22)) 0x2000) 0)
@@ -663,21 +663,48 @@
       (return (Err "invalid PE base relocation directory")))
     (reloc.verify out r.file r.size (& (layout.extents ss)) planned)))
 
+;; A sorted RVA set's membership.
+(define (site? [sites : (& (__tl_dyn-array i64))] [rva : i64]) : bool
+  (let
+    [low : i64 0]
+    [high (array-length sites)]
+    (while (< low high)
+      (let
+        [mid (/ (+ low high) 2)]
+        (if (< (array-ref sites mid) rva)
+          (set! low (+ mid 1))
+          (set! high mid))))
+    (and (< low (array-length sites)) (= (array-ref sites low) rva))))
+
+(define (tls-failure [field : (& str)]) : graph.Status
+  (Err
+    (format.format "invalid PE static TLS directory: {}" (string.copy field))))
+
+;; With a dynamic base every directory VA field and callback row is a
+;; registered DIR64 site, so `relocations?` proves `.reloc` covers it.
 (define (tls?
   [out : (& (__tl_dyn-array u8))]
   [ss : (& ss (Array layout.Span 12))]
-  [claim : (& layout.TlsClaim)]) : bool
+  [claim : (& layout.TlsClaim)]
+  [planned : (& reloc.Table)]) : graph.Status
   (let
     [address claim.address]
     [t : (& ss layout.Span) (& (array-ref (deref ss) input.tls))]
     [cb : (& ss layout.Span) (& (array-ref (deref ss) input.callbacks))]
     [ro : (& ss layout.Span) (& (array-ref (deref ss) input.rodata))]
+    [dynamic?
+      (match (& planned.rebase)
+        [(Dynamic) true]
+        [(Fixed) false])]
     (when
       (= address 0)
-      (return (and (= t.size 0) (= cb.size 0) (directory? out 9 0 0))))
+      (return
+        (if (and (= t.size 0) (= cb.size 0) (directory? out 9 0 0))
+          (Ok)
+          (tls-failure "TLS sections without a directory"))))
     (unless
       (and (directory? out 9 address 40) (contains? ro address 40))
-      (return false))
+      (return (tls-failure "data directory entry")))
     (let
       [at (file-at ro address)]
       [index (- (le.read-u64 out (+ at 16)) layout.base-va)]
@@ -686,30 +713,64 @@
         (and
           (> t.size 0)
           (= (le.read-u64 out at) (+ layout.base-va t.rva))
-          (= (le.read-u64 out (+ at 8)) (+ layout.base-va t.rva t.size))
-          (= (le.read-u32 out (+ at 32)) 0)
-          (= (le.read-u32 out (+ at 36)) claim.alignment)
-          (= callbacks claim.first-callback)
+          (= claim.end (- (le.read-u64 out (+ at 8)) layout.base-va))
+          (> claim.end t.rva)
+          (<= claim.end (+ t.rva t.size)))
+        (return (tls-failure "raw data bounds")))
+      (unless
+        (= (le.read-u32 out (+ at 32)) 0)
+        (return (tls-failure "SizeOfZeroFill")))
+      (unless
+        (= (le.read-u32 out (+ at 36)) claim.alignment)
+        (return (tls-failure "Characteristics")))
+      (unless
+        (and
           (= index claim.index)
           (= (% index 4) 0)
           (or
             (contains? (& (array-ref (deref ss) input.data)) index 4)
             (contains? (& (array-ref (deref ss) input.bss)) index 4)))
-        (return false))
-      (if (= cb.size 0)
-        (= callbacks 0)
-        (let
-          [rva (- callbacks layout.base-va)]
-          (unless (and (= (% rva 8) 0) (contains? cb rva 8)) (return false))
-          (while (contains? cb rva 8)
-            (let
-              [v (le.read-u64 out (file-at cb rva))]
-              (when (= v 0) (return (= (+ rva 8) (+ cb.rva cb.size))))
-              (unless
-                (contains?
-                  (& (array-ref (deref ss) input.code))
-                  (- v layout.base-va)
-                  1)
-                (return false))
-              (+= rva 8)))
-          false)))))
+        (return (tls-failure "AddressOfIndex")))
+      (unless
+        (or
+          (not dynamic?)
+          (and
+            (site? (& planned.sites) address)
+            (site? (& planned.sites) (+ address 8))
+            (site? (& planned.sites) (+ address 16))
+            (or (= callbacks 0) (site? (& planned.sites) (+ address 24)))))
+        (return (tls-failure "VA field without a base relocation")))
+      (unless
+        (= callbacks claim.first-callback)
+        (return (tls-failure "AddressOfCallBacks")))
+      (when
+        (= cb.size 0)
+        (return
+          (if (= callbacks 0)
+            (Ok)
+            (tls-failure "AddressOfCallBacks"))))
+      (let
+        [rva (- callbacks layout.base-va)]
+        (unless
+          (and (= (% rva 8) 0) (contains? cb rva 8))
+          (return (tls-failure "AddressOfCallBacks")))
+        (while (contains? cb rva 8)
+          (let
+            [v (le.read-u64 out (file-at cb rva))]
+            (when
+              (= v 0)
+              (return
+                (if (= (+ rva 8) (+ cb.rva cb.size))
+                  (Ok)
+                  (tls-failure "callback array terminator"))))
+            (unless
+              (contains?
+                (& (array-ref (deref ss) input.code))
+                (- v layout.base-va)
+                1)
+              (return (tls-failure "callback outside .text")))
+            (unless
+              (or (not dynamic?) (site? (& planned.sites) rva))
+              (return (tls-failure "callback without a base relocation")))
+            (+= rva 8)))
+        (tls-failure "unterminated callback array")))))

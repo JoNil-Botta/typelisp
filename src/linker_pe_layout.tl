@@ -66,11 +66,13 @@
   (size i64)
   (file-size i64))
 
+;; `end` is the RVA EndAddressOfRawData names.
 (defstruct TlsClaim
   (address i64)
   (index i64)
   (alignment i64)
-  (first-callback i64))
+  (first-callback i64)
+  (end i64))
 
 (define (spans) : (Array Span 12)
   (make-array Span 12))

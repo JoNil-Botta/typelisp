@@ -1,0 +1,1 @@
+{"path":"tests/integration/unit_struct_fields.tl","owner":"decl-v1/6:define4:main","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"1C/1/1:(12/3:not1/1:(12/2:!=1/1:(12/4:tick2/1:)1/1:(12/4:tick2/1:)2/1:)2/1:)","provenance":"editable-source","occurrence":0}

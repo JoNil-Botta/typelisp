@@ -1,0 +1,68 @@
+owner	class	disposition	preconditions	postconditions	caller_obligations	issue
+function:stdlib.process/apply-capture-limits	safe-wrapper	blocked	A start result and validated capture limits.	Attaches both limits to a started child, or cleans the child up and returns a spawn failure. A start error passes through.	-	JoNil/typelisp#7469
+function:stdlib.process/args-append	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/args-cons	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/args-copy-into	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/args-from-string-vec	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/args-ref	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/capture-sizes	safe-wrapper	blocked	A live runtime-issued child authority. Fabricated or consumed tokens are rejected by the runtime registry.	Waits for, terminates, measures or releases the child once and maps its status or failure into a structured result.	-	JoNil/typelisp#7469
+function:stdlib.process/clone-process-command	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/clone-process-env-list	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/clone-process-env-policy	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/clone-process-error	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/clone-process-maybe-string	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/clone-process-string-list	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/command-argv	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/command-env	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/command-env-policy	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/command-executable	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/command-from-argv-vec	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/command-with-arg	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/command-with-args	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/command-with-args-vec	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/command-with-argv-vec	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/command-with-env	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/command-with-env-vec	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/command-with-exact-env	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/command-with-exact-env-vec	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/env-cons	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/env-copy-into	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/env-name-ref	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/env-step	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/env-value-ref	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/env-vec-append!	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/env-vec-new	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/env-vec-to-list	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/env-vec-to-list-fill	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/env-vec-valid?	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/env-vec-validation-error	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/env-vec-validation-error-from	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/env-vec-with-capacity	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/inherit	safe-wrapper	blocked	An owned command. On Linux the process keeps a waitable SIGCHLD disposition and leaves the wait status of runtime-owned children to this runtime.	Validates the command, then spawns from the argument vector without a shell or returns a structured error. A start returns a runtime-issued child authority.	-	JoNil/typelisp#7469
+function:stdlib.process/output	safe-wrapper	blocked	An owned command. On Linux the process keeps a waitable SIGCHLD disposition and leaves the wait status of runtime-owned children to this runtime.	Validates the command, then spawns from the argument vector without a shell or returns a structured error. A start returns a runtime-issued child authority.	-	JoNil/typelisp#7469
+function:stdlib.process/output-mask-shared-writes	safe-wrapper	blocked	An owned command. On Linux the process keeps a waitable SIGCHLD disposition and leaves the wait status of runtime-owned children to this runtime.	Validates the command, then spawns from the argument vector without a shell or returns a structured error. A start returns a runtime-issued child authority.	-	JoNil/typelisp#7469
+function:stdlib.process/output-stderr	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/output-stdout	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/output-with-creation-mask	safe-wrapper	blocked	An owned command. On Linux the process keeps a waitable SIGCHLD disposition and leaves the wait status of runtime-owned children to this runtime.	Validates the command, then spawns from the argument vector without a shell or returns a structured error. A start returns a runtime-issued child authority.	-	JoNil/typelisp#7469
+function:stdlib.process/process-checked-count-add	safe-wrapper	blocked	Two builder element counts.	Returns their sum when both are nonnegative and within the process storage cap. Otherwise panics before any allocation.	-	JoNil/typelisp#7469
+function:stdlib.process/process-child-authority-cleanup	safe-wrapper	blocked	A live runtime-issued child authority. Fabricated or consumed tokens are rejected by the runtime registry.	Waits for, terminates, measures or releases the child once and maps its status or failure into a structured result.	-	JoNil/typelisp#7469
+function:stdlib.process/result-output-eq?	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/result-stderr-nonempty?	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/run	safe-wrapper	blocked	An owned command. On Linux the process keeps a waitable SIGCHLD disposition and leaves the wait status of runtime-owned children to this runtime.	Validates the command, then spawns from the argument vector without a shell or returns a structured error. A start returns a runtime-issued child authority.	-	JoNil/typelisp#7469
+function:stdlib.process/runtime-args	safe-wrapper	blocked	Command, argument or environment values that stay live for the call.	Converts the command, arguments or environment rows into the runtime record handed to the host spawn path.	-	JoNil/typelisp#7469
+function:stdlib.process/runtime-args-from	safe-wrapper	blocked	Command, argument or environment values that stay live for the call.	Converts the command, arguments or environment rows into the runtime record handed to the host spawn path.	-	JoNil/typelisp#7469
+function:stdlib.process/runtime-command	safe-wrapper	blocked	Command, argument or environment values that stay live for the call.	Converts the command, arguments or environment rows into the runtime record handed to the host spawn path.	-	JoNil/typelisp#7469
+function:stdlib.process/runtime-command-env	safe-wrapper	blocked	Command, argument or environment values that stay live for the call.	Converts the command, arguments or environment rows into the runtime record handed to the host spawn path.	-	JoNil/typelisp#7469
+function:stdlib.process/runtime-env	safe-wrapper	blocked	Command, argument or environment values that stay live for the call.	Converts the command, arguments or environment rows into the runtime record handed to the host spawn path.	-	JoNil/typelisp#7469
+function:stdlib.process/runtime-env-from	safe-wrapper	blocked	Command, argument or environment values that stay live for the call.	Converts the command, arguments or environment rows into the runtime record handed to the host spawn path.	-	JoNil/typelisp#7469
+function:stdlib.process/start	safe-wrapper	blocked	An owned command. On Linux the process keeps a waitable SIGCHLD disposition and leaves the wait status of runtime-owned children to this runtime.	Validates the command, then spawns from the argument vector without a shell or returns a structured error. A start returns a runtime-issued child authority.	-	JoNil/typelisp#7469
+function:stdlib.process/start-bounded	safe-wrapper	blocked	An owned command. On Linux the process keeps a waitable SIGCHLD disposition and leaves the wait status of runtime-owned children to this runtime.	Validates the command, then spawns from the argument vector without a shell or returns a structured error. A start returns a runtime-issued child authority.	-	JoNil/typelisp#7469
+function:stdlib.process/start-contained	safe-wrapper	blocked	An owned command. On Linux the process keeps a waitable SIGCHLD disposition and leaves the wait status of runtime-owned children to this runtime.	Validates the command, then spawns from the argument vector without a shell or returns a structured error. A start returns a runtime-issued child authority.	-	JoNil/typelisp#7469
+function:stdlib.process/start-test-harness	unsafe-public-api	blocked	A validated owned command and capture limits.	Prepares the parent channel for the reserved child and starts it with bounded capture, or returns a structured error.	The channel must be a live coordinator-owned harness ParentChannel that is not attached to another child, and must stay open until the child is waited or released.	JoNil/typelisp#7469
+function:stdlib.process/string-step	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
+function:stdlib.process/terminate-and-wait	safe-wrapper	blocked	A live runtime-issued child authority. Fabricated or consumed tokens are rejected by the runtime registry.	Waits for, terminates, measures or releases the child once and maps its status or failure into a structured result.	-	JoNil/typelisp#7469
+function:stdlib.process/terminate-and-wait-capture	safe-wrapper	blocked	A live runtime-issued child authority. Fabricated or consumed tokens are rejected by the runtime registry.	Waits for, terminates, measures or releases the child once and maps its status or failure into a structured result.	-	JoNil/typelisp#7469
+function:stdlib.process/test-env-dense-api	safe-wrapper	blocked	-	Inline test body for dense environment storage.	-	JoNil/typelisp#7469
+function:stdlib.process/wait	safe-wrapper	blocked	A live runtime-issued child authority. Fabricated or consumed tokens are rejected by the runtime registry.	Waits for, terminates, measures or releases the child once and maps its status or failure into a structured result.	-	JoNil/typelisp#7469
+function:stdlib.process/wait-for	safe-wrapper	blocked	A live runtime-issued child authority. Fabricated or consumed tokens are rejected by the runtime registry.	Waits for, terminates, measures or releases the child once and maps its status or failure into a structured result.	-	JoNil/typelisp#7469
+function:stdlib.process/wait-for-capture	safe-wrapper	blocked	A live runtime-issued child authority. Fabricated or consumed tokens are rejected by the runtime registry.	Waits for, terminates, measures or releases the child once and maps its status or failure into a structured result.	-	JoNil/typelisp#7469

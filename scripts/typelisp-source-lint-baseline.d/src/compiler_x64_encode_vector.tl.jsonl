@@ -1,0 +1,1 @@
+{"path":"src/compiler_x64_encode_vector.tl","owner":"decl-v1/6:define13:form-matches?","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"0/1/1:(12/3:not1/1:(12/1:=1/1:(12/4:cast12/16:form.fields.mask5/1::12/3:i642/1:)11/1:32/1:)2/1:)","provenance":"editable-source","occurrence":0}

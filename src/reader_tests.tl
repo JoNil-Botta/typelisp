@@ -121,10 +121,10 @@
                               [(Sym second-text _)
                                 (and
                                   (=
-                                    (reader.symbol-id first-text)
+                                    (ci.intern-syntax-id-value first-text)
                                     (ci.intern-id-value first-id))
                                   (=
-                                    (reader.symbol-id second-text)
+                                    (ci.intern-syntax-id-value second-text)
                                     (ci.intern-id-value second-id)))]
                               [_ false])]
                           [_ false])]

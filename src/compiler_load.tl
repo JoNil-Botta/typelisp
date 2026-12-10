@@ -698,6 +698,40 @@
   (CompilerLoadProgramAdmissionEmpty)
   (CompilerLoadProgramAdmissionFull CompilerLoadProgramCacheKey))
 
+;; A program the top-level load in progress parsed (#10495). One load reaches
+;; a shared source once per importer, and both walkers parse before their
+;; seen-module check, so each source is parsed once per load and reused. The
+;; program points into the load's node pools (named by their base arena, with
+;; the pool length after the parse), so the table is emptied when the depth-0
+;; frame exits and whenever the pools are reset. Typecheck rewrites parsed
+;; nodes in place (dotted fields, bare variants, macro hygiene), so the
+;; declarations of one parse reach at most one consumer that keeps them
+;; (`claimed`); a consumer that finds the module already loaded only reads it.
+(defenum CompilerLoadParsedProgramSlot
+  (CompilerLoadParsedProgramEmpty)
+  (CompilerLoadParsedProgram CompilerLoadProgramCacheKey i64 i64 ast.AstProgram))
+
+(defstruct CompilerLoadParsedPrograms
+  (slots (__tl_dyn-array CompilerLoadParsedProgramSlot))
+  (claimed (__tl_dyn-array bool))
+  ;; Source path id -> index of its latest slot.
+  (by-path load_i64_i64_map.Map)
+  (len i64))
+
+(defenum CompilerLoadParsedProgramUse
+  (CompilerLoadParsedProgramParse)
+  (CompilerLoadParsedProgramReuse ast.AstProgram))
+
+;; Who asks for a parsed program: a surface summary only reads it; a loading
+;; frame (`loads`) keeps its declarations unless the module it names, from
+;; `path` and the module fallback, is already in `seen`.
+(defstruct CompilerLoadParsedProgramConsumer
+  (loads bool)
+  (path String)
+  (seen sym_i64_env.SymI64Env)
+  (module-fallback String)
+  (module-fallback-id i64))
+
 (define compiler-load-program-cache-capacity : i64
   256)
 (define compiler-load-local-program-cache-node-limit : i64
@@ -1053,7 +1087,18 @@
   (embedded-provenance-owner-arena (__tl_dyn-array i64))
   (source-provider (__tl_dyn-array CompilerLoadSourceProvider))
   (tli-catalog-ptr (__tl_dyn-array i64))
-  (package-graph-inputs (__tl_dyn-array CompilerLoadPackageGraphInputs)))
+  (package-graph-inputs (__tl_dyn-array CompilerLoadPackageGraphInputs))
+  ;; Independent failures of the top-level load in progress, in traversal
+  ;; order: recovered parse diagnostics and unknown-import diagnostics. The
+  ;; depth-0 frame empties it and fails with the last one (or its fatal error,
+  ;; appended).
+  (partial-diagnostics (__tl_dyn-array cdiag.CompilerDiagnosticList))
+  ;; The deduplicated list of the last depth-0 load that failed that way, kept
+  ;; for `compiler-load-session-take-load-diagnostics`.
+  (load-diagnostics (__tl_dyn-array cdiag.CompilerDiagnosticList))
+  ;; Programs parsed by the top-level load in progress; see
+  ;; CompilerLoadParsedProgramSlot. Slot storage lives in `owner-arena`.
+  (parsed-programs (__tl_dyn-array CompilerLoadParsedPrograms)))
 
 ;; Per-source traversal data stays explicit without widening the hot recursive
 ;; declaration-loader call for each independently owned field.
@@ -1213,7 +1258,10 @@
         (compiler-load-session-state-i64-cell 0)
         (compiler-load-source-provider-cell)
         (compiler-load-tli-ptr-cell)
-        (__tl_make-array CompilerLoadPackageGraphInputs.Absent))]
+        (__tl_make-array CompilerLoadPackageGraphInputs.Absent)
+        (__tl_make-array (cdiag.compiler-diagnostic-list-empty))
+        (__tl_make-array (cdiag.compiler-diagnostic-list-empty))
+        (__tl_make-array (compiler-load-parsed-programs-empty)))]
     [cell : (__tl_dyn-array CompilerLoadSessionState) (__tl_make-array initial)]
     [address : u64
       (unsafe
@@ -3506,6 +3554,295 @@
     (& compiler-load-active-session-state)
     key))
 
+(define (compiler-load-parsed-programs-empty) : CompilerLoadParsedPrograms
+  (CompilerLoadParsedPrograms
+    (__tl_make-array CompilerLoadParsedProgramSlot 0)
+    (__tl_make-array bool 0)
+    (load_i64_i64_map.new)
+    0))
+
+(define (compiler-load-session-state-parsed-programs-clear!
+  [state : (& CompilerLoadSessionState)]) : unit
+  (let
+    [table : CompilerLoadParsedPrograms
+      (owned_view.compiler-owned-element-view state.parsed-programs 0)]
+    (set! table.len 0)
+    (load_i64_i64_map.clear-ref! (&mut table.by-path))
+    (owned_view.compiler-owned-cell-set! state.parsed-programs 0 table)))
+
+;; Only a load inside a frame that the session program cache does not serve
+;; shares parsed programs; a source provider must see every read.
+(define (compiler-load-session-state-parsed-programs-serve?
+  [state : (& CompilerLoadSessionState)]
+  [cache-current : bool]) : bool
+  (and
+    (> (array-ref state.surface-summary-load-depth 0) 0)
+    (not (compiler-load-session-state-source-provider-active? state))
+    (not
+      (and
+        cache-current
+        (compiler-load-session-state-cache-enabled? state)
+        (compiler-load-session-state-program-cache-enabled? state)))))
+
+(define (compiler-load-session-state-parsed-program-index
+  [state : (& CompilerLoadSessionState)]
+  [key : (& key CompilerLoadProgramCacheKey)]
+  [pools : ast.AstNodePoolContext]) : i64
+  (let
+    [table : CompilerLoadParsedPrograms
+      (owned_view.compiler-owned-element-view state.parsed-programs 0)]
+    (match (load_i64_i64_map.get (& table.by-path) key.path-id)
+      [(LookupFound index)
+        (match (& (array-ref table.slots index))
+          [(CompilerLoadParsedProgram slot-key slot-pool slot-len _)
+            (if (and
+              (= slot-pool (ast.ast-node-pool-context-base-arena pools))
+              (<= slot-len (ast.ast-node-pool-context-expr-len pools))
+              (compiler-load-program-cache-key-equal? (& slot-key) key))
+              index
+              -1)]
+          [(CompilerLoadParsedProgramEmpty) -1])]
+      [(LookupMissing) -1])))
+
+;; Whether `consumer` keeps the declarations of `program`: a loading frame
+;; does unless the module the program names is already loaded.
+(define (compiler-load-parsed-program-reader) : CompilerLoadParsedProgramConsumer
+  (CompilerLoadParsedProgramConsumer
+    false
+    ""
+    (sym_i64_env.sym-i64-empty)
+    ""
+    cbi.compiler-builtin-id-fix-empty))
+
+(define (compiler-load-parsed-program-keeps-decls?
+  [consumer : (& CompilerLoadParsedProgramConsumer)]
+  [program : (& ast.AstProgram)]
+  [stdlib-roots : (& svec.Vec)]) : bool
+  (if consumer.loads
+    (let
+      [module-fallback : CompilerLoadModuleFallback
+        (compiler-load-module-fallback-from-roots
+          (& consumer.path)
+          stdlib-roots
+          (string.copy (& consumer.module-fallback))
+          consumer.module-fallback-id)]
+      (match program
+        [(Program decls-box)
+          (match (compiler-load-decls-module-id-with-fallback
+            (string.copy (& consumer.path))
+            decls-box
+            module-fallback.module
+            module-fallback.module-id)
+            [(Ok _ module-name-id)
+              (not
+                (sym_i64_env.sym-i64-contains-id
+                  (& consumer.seen)
+                  module-name-id))]
+            [(Err _) false])]))
+    false))
+
+;; A copy of a parsed program. Declaration spans are keyed by the storage of
+;; their list, so the copy aliases the original's.
+(define (compiler-load-parsed-program-copy [program : (& ast.AstProgram)]) : ast.AstProgram
+  (let
+    [copy : ast.AstProgram (ast.clone-ast-program program)]
+    (match program
+      [(Program decls-box)
+        (match (& copy)
+          [(Program copy-box)
+            (parser.compiler-parse-decl-origin-register-list-aliases!
+              copy-box
+              0
+              decls-box)])])
+    copy))
+
+;; Records a program parsed for `key`, `claimed` when its parser keeps its
+;; declarations.
+(define (compiler-load-session-state-parsed-program-record!
+  [state : (& CompilerLoadSessionState)]
+  [key : CompilerLoadProgramCacheKey]
+  [pools : ast.AstNodePoolContext]
+  [program : (& ast.AstProgram)]
+  [claimed : bool]) : unit
+  (let
+    [table : CompilerLoadParsedPrograms
+      (owned_view.compiler-owned-element-view state.parsed-programs 0)]
+    [index : i64 table.len]
+    ;; Slot storage outlives every load, so it grows in the session's owner
+    ;; arena and is reused by the next load.
+    (in-arena
+      (unsafe
+        (arena.from-raw-handle state.owner-arena))
+      (when
+        (>= index (array-length table.slots))
+        (let
+          [capacity : i64
+            (if (< index 64)
+              64
+              (* index 2))]
+          [slots : (__tl_dyn-array CompilerLoadParsedProgramSlot)
+            (__tl_make-array CompilerLoadParsedProgramSlot capacity)]
+          [flags : (__tl_dyn-array bool) (__tl_make-array bool capacity)]
+          (for [old (iterator.range 0 index)]
+            (set!
+              (array-ref slots old)
+              (owned_view.compiler-owned-element-view table.slots old))
+            (set! (array-ref flags old) (array-ref table.claimed old)))
+          (set! table.slots slots)
+          (set! table.claimed flags)))
+      (load_i64_i64_map.insert-ref! (&mut table.by-path) key.path-id index))
+    (set!
+      (array-ref table.slots index)
+      (CompilerLoadParsedProgram
+        key
+        (ast.ast-node-pool-context-base-arena pools)
+        (ast.ast-node-pool-context-expr-len pools)
+        (compiler-load-parsed-program-copy program)))
+    (set! (array-ref table.claimed index) claimed)
+    (set! table.len (+ index 1))
+    (owned_view.compiler-owned-cell-set! state.parsed-programs 0 table)))
+
+;; A shared parse runs in three steps, so no borrow of the session state spans
+;; the parse, which may reach it: look up the program this load parsed for
+;; the source, parse on a miss, and record what was parsed. A reader always
+;; reuses a recorded program; a frame that keeps declarations reuses it only
+;; while no other has claimed them, and parses its own copy otherwise.
+(define (compiler-load-session-state-parsed-program-lookup
+  [state : (& CompilerLoadSessionState)]
+  [serve : bool]
+  [key : (& key CompilerLoadProgramCacheKey)]
+  [pools : ast.AstNodePoolContext]
+  [consumer : (& CompilerLoadParsedProgramConsumer)]
+  [stdlib-roots : (& svec.Vec)]) : CompilerLoadParsedProgramUse
+  (let
+    [index : i64
+      (if serve
+        (compiler-load-session-state-parsed-program-index state key pools)
+        -1)]
+    [table : CompilerLoadParsedPrograms
+      (owned_view.compiler-owned-element-view state.parsed-programs 0)]
+    (when
+      (>= index 0)
+      (match (& (array-ref table.slots index))
+        [(CompilerLoadParsedProgram _ _ _ program)
+          (let
+            [keeps : bool
+              (compiler-load-parsed-program-keeps-decls?
+                consumer
+                program
+                stdlib-roots)]
+            (unless
+              (and keeps (array-ref table.claimed index))
+              (when keeps (set! (array-ref table.claimed index) true))
+              (return
+                (CompilerLoadParsedProgramReuse
+                  (compiler-load-parsed-program-copy program)))))]
+        [(CompilerLoadParsedProgramEmpty) unit]))
+    (CompilerLoadParsedProgramParse)))
+
+;; Records a successful parse of a source this load has not recorded yet.
+(define (compiler-load-session-state-parsed-program-note!
+  [state : (& CompilerLoadSessionState)]
+  [serve : bool]
+  [key : CompilerLoadProgramCacheKey]
+  [pools : ast.AstNodePoolContext]
+  [parsed : (& parser.ResultAstProgramDiagnostic)]
+  [consumer : (& CompilerLoadParsedProgramConsumer)]
+  [stdlib-roots : (& svec.Vec)]) : unit
+  (match parsed
+    [(Ok program)
+      (when
+        (and
+          serve
+          (<
+            (compiler-load-session-state-parsed-program-index
+              state
+              (& key)
+              pools)
+            0))
+        (compiler-load-session-state-parsed-program-record!
+          state
+          key
+          pools
+          program
+          (compiler-load-parsed-program-keeps-decls?
+            consumer
+            program
+            stdlib-roots)))]
+    [(Err _) unit]))
+
+;; A shared parse into `pools`, through the session program cache when
+;; `cache-current`. Failures are left to the caller to recover.
+(define (compiler-load-session-state-parse-shared
+  [state : (& CompilerLoadSessionState)]
+  [serve : bool]
+  [cache-current : bool]
+  [kind : CompilerLoadProgramSourceKind]
+  [path : (& str)]
+  [path-id : i64]
+  [source : (& str)]
+  [cfgs : sym_i64_env.SymI64Env]
+  [pools : ast.AstNodePoolContext]
+  [consumer : (& CompilerLoadParsedProgramConsumer)]
+  [stdlib-roots : (& svec.Vec)]) : parser.ResultAstProgramDiagnostic
+  (let
+    [embedded : bool
+      (match (& kind)
+        [(CompilerLoadProgramEmbedded) true]
+        [(CompilerLoadProgramFile) false])]
+    [key : CompilerLoadProgramCacheKey
+      (CompilerLoadProgramCacheKey kind path-id cfgs)]
+    (match (compiler-load-session-state-parsed-program-lookup
+      state
+      serve
+      (& key)
+      pools
+      consumer
+      stdlib-roots)
+      [(CompilerLoadParsedProgramReuse program)
+        (parser.ResultAstProgramDiagnostic.Ok program)]
+      [(CompilerLoadParsedProgramParse)
+        (let
+          [parsed : parser.ResultAstProgramDiagnostic
+            (cond
+              [(and embedded cache-current)
+                (compiler-load-parse-embedded-source-diagnostic-session-id-with-pools
+                  state
+                  (string.copy path)
+                  path-id
+                  source
+                  cfgs
+                  pools)]
+              [embedded
+                (compiler-load-parse-source-diagnostic-escaping-with-pools
+                  (string.copy path)
+                  source
+                  cfgs
+                  pools)]
+              [cache-current
+                (compiler-load-parse-file-diagnostic-session-id-with-pools
+                  state
+                  (string.copy path)
+                  path-id
+                  stdlib-roots
+                  cfgs
+                  pools)]
+              [else
+                (compiler-load-parse-file-diagnostic-detached-with-pools
+                  state
+                  (string.copy path)
+                  cfgs
+                  pools)])]
+          (compiler-load-session-state-parsed-program-note!
+            state
+            serve
+            key
+            pools
+            (& parsed)
+            consumer
+            stdlib-roots)
+          parsed)])))
+
 (define (compiler-load-session-state-program-admission-fill!
   [state : (& state CompilerLoadSessionState)]
   [index : i64]) : unit
@@ -4046,9 +4383,11 @@
         compiler-load-default-session-state
         0))))
 
-;; Drop the local stdlib tree and the sources settled for the current load.
+;; Drop the local stdlib tree, the sources settled for the current load and
+;; the programs it parsed.
 (define (compiler-load-session-state-load-resolution-reset!
   [state : (& state CompilerLoadSessionState)]) : unit
+  (compiler-load-session-state-parsed-programs-clear! state)
   (owned_view.compiler-owned-cell-set!
     state.embedded-stdlib-provenance.resolved-embedded
     0
@@ -8719,6 +9058,318 @@
   (compiler-load-session-state-surface-summary-load-exit!
     (& compiler-load-active-session-state)))
 
+;; Partial loads (#7906). A walker that recovers from an independent failure
+;; reports it here and keeps returning `Ok`; the depth-0 program frame turns a
+;; non-empty buffer into `Err` with its last diagnostic. A module that loaded
+;; incompletely may keep its path-dedup bit and surface summary: the bits live
+;; in the `seen` env dropped with that `Err`, and summaries reset at the next
+;; depth-0 load.
+(define (compiler-load-session-state-partial-count
+  [state : (& CompilerLoadSessionState)]) : i64
+  (cdiag.compiler-diagnostic-list-count
+    (& (owned_view.compiler-owned-element-view state.partial-diagnostics 0))))
+
+(define (compiler-load-session-state-partial-report!
+  [state : (& CompilerLoadSessionState)]
+  [diag : cdiag.CompilerDiagnostic])
+  (:cold) : unit
+  (let
+    [diagnostics : cdiag.CompilerDiagnosticList
+      (owned_view.compiler-owned-element-view state.partial-diagnostics 0)]
+    (cdiag.compiler-diagnostic-list-push! (&mut diagnostics) diag)
+    (owned_view.compiler-owned-cell-set!
+      state.partial-diagnostics
+      0
+      diagnostics)))
+
+;; A module reached twice (a diamond, or a re-parse of a module whose earlier
+;; load was incomplete) reports each failure once.
+(define (compiler-load-partial-diagnostic-same?
+  [left : (& cdiag.CompilerDiagnostic)]
+  [right : (& cdiag.CompilerDiagnostic)])
+  (:cold) : bool
+  (and
+    (cdiag.compiler-diagnostic-span-eq? (& left.primary) (& right.primary))
+    (cdiag.compiler-diagnostic-maybe-string-eq? (& left.code) (& right.code))
+    (string.eq left.message right.message)))
+
+(define (compiler-load-partial-diagnostics-dedup
+  [diagnostics : (& cdiag.CompilerDiagnosticList)])
+  (:cold) : cdiag.CompilerDiagnosticList
+  (let
+    [out : cdiag.CompilerDiagnosticList (cdiag.compiler-diagnostic-list-empty)]
+    (for [index (iterator.range 0 diagnostics.len)]
+      (let
+        [diag : cdiag.CompilerDiagnostic
+          (cdiag.compiler-diagnostic-list-get diagnostics index)]
+        (when
+          (not
+            (any? [kept (iterator.range 0 out.len)]
+              (compiler-load-partial-diagnostic-same?
+                (& (cdiag.compiler-diagnostic-list-get (& out) kept))
+                (& diag))))
+          (cdiag.compiler-diagnostic-list-push! (&mut out) diag))))
+    out))
+
+;; Both lists are rebuilt in the stable session owner: a load's arena may be
+;; retired before the next load reports, and the state must never keep a
+;; handle into a destroyed generation.
+(define (compiler-load-session-state-partial-store!
+  [state : (& CompilerLoadSessionState)]
+  [kept : (& cdiag.CompilerDiagnosticList)])
+  (:cold) : unit
+  (in-arena
+    (unsafe
+      (arena.from-raw-handle state.owner-arena))
+    (let
+      [copy : cdiag.CompilerDiagnosticList
+        (cdiag.compiler-diagnostic-list-empty)]
+      (for [index (iterator.range 0 kept.len)]
+        (cdiag.compiler-diagnostic-list-push!
+          (&mut copy)
+          (cdiag.compiler-diagnostic-copy-ref
+            (& (cdiag.compiler-diagnostic-list-get kept index)))))
+      (owned_view.compiler-owned-cell-set!
+        state.partial-diagnostics
+        0
+        (cdiag.compiler-diagnostic-list-empty))
+      (owned_view.compiler-owned-cell-set! state.load-diagnostics 0 copy))))
+
+;; Ends a depth-0 program load that reported failures. The load fails with the
+;; last deduplicated diagnostic, or with its fatal error appended after them;
+;; the whole list is kept until a consumer takes it.
+(define (compiler-load-session-state-partial-finish
+  [state : (& CompilerLoadSessionState)]
+  [loaded : ResultCompilerLoadWithPaths])
+  (:cold) : ResultCompilerLoadWithPaths
+  (let
+    [diagnostics : cdiag.CompilerDiagnosticList
+      (compiler-load-partial-diagnostics-dedup
+        (& (owned_view.compiler-owned-element-view state.partial-diagnostics 0)))]
+    [result : ResultCompilerLoadWithPaths
+      (match loaded
+        [(Ok _ _ _ _)
+          (Err
+            (box
+              (cdiag.compiler-diagnostic-list-get
+                (& diagnostics)
+                (- diagnostics.len 1))))]
+        [(Err diag)
+          (unless
+            (compiler-load-partial-diagnostic-same?
+              (&
+                (cdiag.compiler-diagnostic-list-get
+                  (& diagnostics)
+                  (- diagnostics.len 1)))
+              (__tl-box-place diag))
+            (cdiag.compiler-diagnostic-list-push!
+              (&mut diagnostics)
+              (cdiag.compiler-diagnostic-copy-ref (__tl-box-place diag))))
+          (Err diag)])]
+    (compiler-load-session-state-partial-store! state (& diagnostics))
+    result))
+
+;; The depth-0 program frame's result: a load that reported failures fails.
+;; The programs the load parsed are dropped with its frame.
+(define (compiler-load-session-state-partial-load-exit
+  [state : (& CompilerLoadSessionState)]
+  [loaded : ResultCompilerLoadWithPaths]) : ResultCompilerLoadWithPaths
+  (compiler-load-session-state-parsed-programs-clear! state)
+  (if (> (compiler-load-session-state-partial-count state) 0)
+    (compiler-load-session-state-partial-finish state loaded)
+    loaded))
+
+;; Takes the failures of the session's last partial load when `diag` -- the
+;; diagnostic a load just failed with -- is the last of them, in traversal
+;; order without duplicates; otherwise `diag` alone, since that list belongs
+;; to an earlier load nobody took it from. Either way the kept list is gone.
+(define (compiler-load-session-take-load-diagnostics
+  [state : (& CompilerLoadSessionState)]
+  [diag : (& cdiag.CompilerDiagnostic)])
+  (:cold) : cdiag.CompilerDiagnosticList
+  (let
+    [kept : cdiag.CompilerDiagnosticList
+      (owned_view.compiler-owned-element-view state.load-diagnostics 0)]
+    [taken : cdiag.CompilerDiagnosticList
+      (if (and
+        (> kept.len 0)
+        (compiler-load-partial-diagnostic-same?
+          (& (cdiag.compiler-diagnostic-list-get (& kept) (- kept.len 1)))
+          diag))
+        kept
+        (cdiag.compiler-diagnostic-list-single
+          (cdiag.clone-compiler-diagnostic diag)))]
+    (owned_view.compiler-owned-cell-set!
+      state.load-diagnostics
+      0
+      (cdiag.compiler-diagnostic-list-empty))
+    taken))
+
+;; Reports an unresolved or unreadable import at the import form; the
+;; importer's walk then continues.
+(define (compiler-load-session-state-partial-report-import!
+  [state : (& CompilerLoadSessionState)]
+  [importer-path : (& str)]
+  [span : ast.AstSourceSpan]
+  [kind : cdiag.CompilerLoadKind]
+  [message : String])
+  (:cold) : unit
+  (compiler-load-session-state-partial-report!
+    state
+    (cdiag.compiler-diagnostic-load
+      kind
+      (cdiag.compiler-diagnostic-from-ast-span
+        (string.copy importer-path)
+        span
+        message))))
+
+;; A failure reported below an import carries that import form as an
+;; "imported here" span, as a failure returned through it does.
+(define (compiler-load-session-state-partial-imported-here
+  [state : (& CompilerLoadSessionState)]
+  [mark : i64]
+  [importer-path : (& str)]
+  [span : (& ast.AstSourceSpan)]
+  [loaded : ResultCompilerLoadWithPaths]) : ResultCompilerLoadWithPaths
+  (when
+    (> (compiler-load-session-state-partial-count state) mark)
+    (compiler-load-session-state-partial-label-import!
+      state
+      mark
+      importer-path
+      (ast.clone-ast-source-span span)))
+  loaded)
+
+(define (compiler-load-partial-imported-here
+  [mark : i64]
+  [importer-path : (& str)]
+  [span : (& ast.AstSourceSpan)]
+  [loaded : ResultCompilerLoadWithPaths]) : ResultCompilerLoadWithPaths
+  (compiler-load-session-state-partial-imported-here
+    (& compiler-load-active-session-state)
+    mark
+    importer-path
+    span
+    loaded))
+
+(define (compiler-load-session-state-partial-label-import!
+  [state : (& CompilerLoadSessionState)]
+  [mark : i64]
+  [importer-path : (& str)]
+  [span : ast.AstSourceSpan])
+  (:cold) : unit
+  (let
+    [diagnostics : cdiag.CompilerDiagnosticList
+      (owned_view.compiler-owned-element-view state.partial-diagnostics 0)]
+    [origin : cdiag.CompilerDiagnosticSpan
+      (cdiag.compiler-diagnostic-primary-span
+        (&
+          (cdiag.compiler-diagnostic-from-ast-span
+            (string.copy importer-path)
+            span
+            "")))]
+    [label : cdiag.CompilerDiagnosticMaybeString
+      (cdiag.CompilerDiagnosticSomeString "imported here")]
+    [labeled : cdiag.CompilerDiagnosticList
+      (cdiag.compiler-diagnostic-list-empty)]
+    (for [index (iterator.range 0 diagnostics.len)]
+      (let
+        [diag : cdiag.CompilerDiagnostic
+          (cdiag.compiler-diagnostic-list-get (& diagnostics) index)]
+        (cdiag.compiler-diagnostic-list-push!
+          (&mut labeled)
+          (if (< index mark)
+            diag
+            (cdiag.compiler-diagnostic-with-secondary-if-new
+              diag
+              (& origin)
+              (& label))))))
+    (owned_view.compiler-owned-cell-set! state.partial-diagnostics 0 labeled)))
+
+;; An import whose load failed because its source exists neither on disk nor
+;; in the embedded stdlib is reported at the import form, and true is
+;; returned so the importer's walk continues. `skip` keeps the failure fatal.
+(define (compiler-load-session-state-partial-report-missing-import?
+  [state : (& CompilerLoadSessionState)]
+  [skip : bool]
+  [importer-path : (& str)]
+  [span : ast.AstSourceSpan]
+  [resolved : (& str)])
+  (:cold) : bool
+  (if (or
+    skip
+    (compiler-load-module-source-on-disk? state resolved)
+    (match (compiler-load-embedded-stdlib-source-for-path
+      (& (string.copy resolved)))
+      [(CompilerEmbeddedStdlibSomeSource _) true]
+      [(CompilerEmbeddedStdlibNoSource) false]))
+    false
+    (begin
+      (compiler-load-session-state-partial-report-import!
+        state
+        importer-path
+        span
+        SourceRead
+        (str_cat.str-cat
+          "compiler-load: cannot read import "
+          (string.copy resolved)))
+      true)))
+
+;; A file whose fast parse failed is parsed again with the recovery parser,
+;; within the ordinary error budget. Malformed top-level forms are reported and
+;; dropped and the module is kept as incomplete. The recovered program is never
+;; cached. When the recovery parse finds nothing to report, the original
+;; failure stands.
+(define (compiler-load-session-state-recover-source-program
+  [state : (& CompilerLoadSessionState)]
+  [path : (& str)]
+  [source : (& str)]
+  [failure : (Box cdiag.CompilerDiagnostic)]
+  [cfgs : sym_i64_env.SymI64Env]
+  [pools : ast.AstNodePoolContext])
+  (:cold) : parser.ResultAstProgramDiagnostic
+  (let
+    [recovered : parser.ResultAstProgramRecovery
+      (parser.parse-ast-source-recovery-diagnostic-with-cfg-and-pools
+        (string.copy path)
+        source
+        cfgs
+        pools
+        cdiag.compiler-error-budget-default)]
+    [program-diagnostics : (Tuple ast.AstProgram cdiag.CompilerDiagnosticList)
+      (match recovered
+        [(Parsed program diagnostics) (tuple program (deref diagnostics))]
+        [(Fatal diagnostics)
+          (tuple (ast.ast-program (ast.ast-decl-list-new)) (deref diagnostics))])]
+    [diagnostics : cdiag.CompilerDiagnosticList
+      (tuple-ref program-diagnostics 1)]
+    (if (= diagnostics.len 0)
+      (Err failure)
+      (begin
+        (for [index (iterator.range 0 diagnostics.len)]
+          (compiler-load-session-state-partial-report!
+            state
+            (cdiag.compiler-diagnostic-list-get (& diagnostics) index)))
+        (Ok (tuple-ref program-diagnostics 0))))))
+
+(define (compiler-load-session-state-recover-file-program
+  [state : (& CompilerLoadSessionState)]
+  [path : (& str)]
+  [failure : (Box cdiag.CompilerDiagnostic)]
+  [cfgs : sym_i64_env.SymI64Env]
+  [pools : ast.AstNodePoolContext])
+  (:cold) : parser.ResultAstProgramDiagnostic
+  (match (compiler-load-session-state-try-read-source-text state path)
+    [(OkIoString source)
+      (compiler-load-session-state-recover-source-program
+        state
+        path
+        (& source)
+        failure
+        cfgs
+        pools)]
+    [(ErrIoString _) (Err failure)]))
+
 (define (compiler-load-session-state-surface-summaries
   [state : (& state CompilerLoadSessionState)]) : CompilerLoadSurfaceSummaryList
   (compiler-load-global-array-element-shared-view state.surface-summaries 0))
@@ -9074,24 +9725,38 @@
     [parse-cfgs : sym_i64_env.SymI64Env cfgs]
     [source-path-id : i64 parse-identity.source-path-id]
     [fallback-id : i64 parse-identity.module-fallback-id]
+    [serve : bool
+      (compiler-load-session-state-parsed-programs-serve? load-state true)]
+    [consumer : CompilerLoadParsedProgramConsumer
+      (compiler-load-parsed-program-reader)]
     (match (if (compiler-load-module-source-on-disk? load-state path)
-      (compiler-load-parse-file-diagnostic-session-id-with-pools
+      (compiler-load-session-state-parse-shared
         load-state
-        (string.copy path)
+        serve
+        true
+        CompilerLoadProgramFile
+        path
         source-path-id
-        stdlib-roots
+        (& "")
         parse-cfgs
-        pools)
+        pools
+        (& consumer)
+        stdlib-roots)
       (match (compiler-load-embedded-stdlib-source-for-path
         (& (string.copy path)))
         [(CompilerEmbeddedStdlibSomeSource source)
-          (compiler-load-parse-embedded-source-diagnostic-session-id-with-pools
+          (compiler-load-session-state-parse-shared
             load-state
-            (string.copy path)
+            serve
+            true
+            CompilerLoadProgramEmbedded
+            path
             source-path-id
             (& source)
             parse-cfgs
-            pools)]
+            pools
+            (& consumer)
+            stdlib-roots)]
         [(CompilerEmbeddedStdlibNoSource)
           (parser.ResultAstProgramDiagnostic.Err
             (compiler-load-source-read-diagnostic (& path)))]))
@@ -12649,35 +13314,43 @@
                           preload-demand
                           stdlib-roots)
                         false)]
-                    (match (if preload-skip
-                      (ResultCompilerLoadWithPaths.Ok
-                        (ast.ast-decl-list-new)
-                        (ast.ast-decl-path-list-new)
-                        (ast.ast-decl-module-list-new)
-                        seen)
-                      (if tli-hit
-                        (compiler-load-session-state-tli-hydrate-module!
-                          (& traversal.load-state)
-                          (& import-path)
-                          seen
-                          stdlib-roots
-                          cfgs
-                          pools)
-                        (compiler-load-file-with-paths-and-roots-expect-cfg-root-import-with-state-and-pools
-                          (owned_view.compiler-owned-shared-view
-                            traversal.load-state)
-                          (& (string.copy resolved))
-                          resolved-id
-                          seen
-                          stdlib-roots
-                          kind
-                          (string.copy import-path)
-                          expected-module
-                          (& (string.copy import-root))
-                          cfgs
-                          pools
-                          (string.copy importer-source-module)
-                          importer-source-module-id)))
+                    [partial-mark : i64
+                      (compiler-load-session-state-partial-count
+                        (& traversal.load-state))]
+                    (match (compiler-load-session-state-partial-imported-here
+                      (& traversal.load-state)
+                      partial-mark
+                      (& importer-path)
+                      span
+                      (if preload-skip
+                        (ResultCompilerLoadWithPaths.Ok
+                          (ast.ast-decl-list-new)
+                          (ast.ast-decl-path-list-new)
+                          (ast.ast-decl-module-list-new)
+                          seen)
+                        (if tli-hit
+                          (compiler-load-session-state-tli-hydrate-module!
+                            (& traversal.load-state)
+                            (& import-path)
+                            seen
+                            stdlib-roots
+                            cfgs
+                            pools)
+                          (compiler-load-file-with-paths-and-roots-expect-cfg-root-import-with-state-and-pools
+                            (owned_view.compiler-owned-shared-view
+                              traversal.load-state)
+                            (& (string.copy resolved))
+                            resolved-id
+                            seen
+                            stdlib-roots
+                            kind
+                            (string.copy import-path)
+                            expected-module
+                            (& (string.copy import-root))
+                            cfgs
+                            pools
+                            (string.copy importer-source-module)
+                            importer-source-module-id))))
                       [(Ok
                           imported-decls
                           imported-paths
@@ -12708,7 +13381,12 @@
                                 (compiler-load-selected-item-present-or-pending?
                                   kind
                                   validated-module
-                                  (& imported-decls))))
+                                  (& imported-decls))
+                                ;; A failed import may have dropped it.
+                                (>
+                                  (compiler-load-session-state-partial-count
+                                    (& traversal.load-state))
+                                  0)))
                             (return
                               (Err
                                 (box
@@ -12817,20 +13495,39 @@
                                       rest-seen))))]
                             [(Err diag) (Err diag)]))]
                       [(Err diag)
-                        (let
-                          [origin : cdiag.CompilerDiagnostic
-                            (cdiag.compiler-diagnostic-from-ast-span
-                              importer-path
-                              (ast.clone-ast-source-span span)
-                              "")]
-                          (Err
-                            (box
-                              (cdiag.compiler-diagnostic-with-secondary
-                                (__tl-box-place diag)
-                                (cdiag.compiler-diagnostic-primary-span
-                                  (& origin))
-                                (cdiag.CompilerDiagnosticSomeString
-                                  "imported here")))))]))]
+                        (if (compiler-load-session-state-partial-report-missing-import?
+                          (& traversal.load-state)
+                          tli-hit
+                          (& importer-path)
+                          (ast.clone-ast-source-span span)
+                          (& resolved))
+                          (compiler-load-decls-with-module-and-roots-cfg-root-with-pools
+                            traversal
+                            rest
+                            (string.copy importer-path)
+                            importer-module
+                            importer-module-id
+                            importer-source-module
+                            importer-source-module-id
+                            seen
+                            stdlib-roots
+                            import-root
+                            cfgs
+                            pools)
+                          (let
+                            [origin : cdiag.CompilerDiagnostic
+                              (cdiag.compiler-diagnostic-from-ast-span
+                                importer-path
+                                (ast.clone-ast-source-span span)
+                                "")]
+                            (Err
+                              (box
+                                (cdiag.compiler-diagnostic-with-secondary
+                                  (__tl-box-place diag)
+                                  (cdiag.compiler-diagnostic-primary-span
+                                    (& origin))
+                                  (cdiag.CompilerDiagnosticSomeString
+                                    "imported here"))))))]))]
                 [(ManifestError diag)
                   (Err
                     (box
@@ -12849,14 +13546,25 @@
                               (ast.clone-ast-source-span span))))
                         (& (cdiag.CompilerDiagnosticSomeString "imported here")))))]
                 [(Err message)
-                  (Err
-                    (box
-                      (cdiag.compiler-diagnostic-load
-                        ImportResolution
-                        (cdiag.compiler-diagnostic-from-ast-span
-                          importer-path
-                          (ast.clone-ast-source-span span)
-                          message))))]))]
+                  (compiler-load-session-state-partial-report-import!
+                    (& traversal.load-state)
+                    (& importer-path)
+                    (ast.clone-ast-source-span span)
+                    ImportResolution
+                    message)
+                  (compiler-load-decls-with-module-and-roots-cfg-root-with-pools
+                    traversal
+                    rest
+                    (string.copy importer-path)
+                    importer-module
+                    importer-module-id
+                    importer-source-module
+                    importer-source-module-id
+                    seen
+                    stdlib-roots
+                    import-root
+                    cfgs
+                    pools)]))]
           [(IncludeStr name include-path)
             (let
               [expanded
@@ -13334,7 +14042,7 @@
               [(Err diag) (Err diag)]))])]
     (compiler-load-session-state-surface-summary-load-exit! load-state)
     (if (= entry-depth 0)
-      (match loaded
+      (match (compiler-load-session-state-partial-load-exit load-state loaded)
         [(Ok decls paths modules loaded-seen)
           (let
             [_
@@ -14396,23 +15104,42 @@
               [else
                 (compiler-load-parse-context-name-id source-module-fallback)])]
           [parse-cfgs : sym_i64_env.SymI64Env cfgs]
+          [serve : bool
+            (compiler-load-session-state-parsed-programs-serve?
+              load-state
+              cache-current)]
+          [consumer : CompilerLoadParsedProgramConsumer
+            (CompilerLoadParsedProgramConsumer
+              true
+              (string.copy path)
+              seen
+              (string.copy module-id-fallback)
+              parse-identity.module-fallback-id)]
           (if (compiler-load-module-source-on-disk? load-state (& path))
             (let
               [program
                 (try
-                  (if cache-current
-                    (compiler-load-parse-file-diagnostic-session-id-with-pools
-                      load-state
-                      (string.copy path)
-                      source-path-id
-                      stdlib-roots
-                      parse-cfgs
-                      pools)
-                    (compiler-load-parse-file-diagnostic-detached-with-pools
-                      load-state
-                      (string.copy path)
-                      parse-cfgs
-                      pools)))]
+                  (match (compiler-load-session-state-parse-shared
+                    load-state
+                    serve
+                    cache-current
+                    CompilerLoadProgramFile
+                    (& path)
+                    source-path-id
+                    (& "")
+                    parse-cfgs
+                    pools
+                    (& consumer)
+                    stdlib-roots)
+                    [(Ok program)
+                      (parser.ResultAstProgramDiagnostic.Ok program)]
+                    [(Err failure)
+                      (compiler-load-session-state-recover-file-program
+                        load-state
+                        (& path)
+                        failure
+                        parse-cfgs
+                        pools)]))]
               (compiler-load-bind-path-dedup
                 (compiler-load-program-with-paths-and-roots-expect-cfg-root-fallback-with-pools
                   load-state
@@ -14442,19 +15169,28 @@
                           load-state
                           (& (string.copy path))
                           true)
-                        (if cache-current
-                          (compiler-load-parse-embedded-source-diagnostic-session-id-with-pools
-                            load-state
-                            (string.copy path)
-                            source-path-id
-                            (& (string.copy source))
-                            parse-cfgs
-                            pools)
-                          (compiler-load-parse-source-diagnostic-escaping-with-pools
-                            (string.copy path)
-                            (& source)
-                            parse-cfgs
-                            pools))))]
+                        (match (compiler-load-session-state-parse-shared
+                          load-state
+                          serve
+                          cache-current
+                          CompilerLoadProgramEmbedded
+                          (& path)
+                          source-path-id
+                          (& source)
+                          parse-cfgs
+                          pools
+                          (& consumer)
+                          stdlib-roots)
+                          [(Ok program)
+                            (parser.ResultAstProgramDiagnostic.Ok program)]
+                          [(Err failure)
+                            (compiler-load-session-state-recover-source-program
+                              load-state
+                              (& path)
+                              (& source)
+                              failure
+                              parse-cfgs
+                              pools)])))]
                   (compiler-load-bind-path-dedup
                     (compiler-load-program-with-paths-and-roots-expect-cfg-root-fallback-with-pools
                       load-state
@@ -15832,53 +16568,62 @@
                           stdlib-roots)
                         false)]
                     [dep-tli-mod-id : i64 -1]
-                    (match (cond
-                      [preload-skip
-                        (ResultCompilerLoadWithPaths.Ok
-                          (ast.ast-decl-list-new)
-                          (ast.ast-decl-path-list-new)
-                          (ast.ast-decl-module-list-new)
-                          seen)]
-                      [tli-hit
-                        (compiler-load-session-state-tli-hydrate-module!
-                          (& (compiler-load-serial-test-session-state))
-                          (& import-path)
-                          seen
-                          stdlib-roots
-                          cfgs
-                          preload-pools)]
-                      [package-externs
-                        (match (compiler-load-package-dependency-import!
-                          (string.copy resolved)
-                          resolved-id
-                          seen
-                          stdlib-roots
-                          source-expected-module
-                          cfgs
-                          (string.copy fallback)
-                          (& (string.copy fallback))
-                          preload-pools)
-                          [(Ok d p m s mod-id)
-                            (set! dep-tli-mod-id mod-id)
-                            (ResultCompilerLoadWithPaths.Ok d p m s)]
-                          [(Err diag) (ResultCompilerLoadWithPaths.Err diag)])]
-                      [else
-                        (compiler-load-package-file-with-paths-and-roots-expect-cache-current-fallback
-                          (string.copy resolved)
-                          resolved-id
-                          seen
-                          stdlib-roots
-                          expected-module
-                          true
-                          (& (string.copy manifest-dir))
-                          deps
-                          cfgs
-                          true
-                          (string.copy fallback)
-                          (string.copy source-fallback)
-                          (if (string.eq source-fallback importer-source-module)
-                            importer-source-module-id
-                            -1))])
+                    [partial-mark : i64
+                      (compiler-load-session-state-partial-count
+                        (& compiler-load-active-session-state))]
+                    (match (compiler-load-partial-imported-here
+                      partial-mark
+                      (& importer-path)
+                      span
+                      (cond
+                        [preload-skip
+                          (ResultCompilerLoadWithPaths.Ok
+                            (ast.ast-decl-list-new)
+                            (ast.ast-decl-path-list-new)
+                            (ast.ast-decl-module-list-new)
+                            seen)]
+                        [tli-hit
+                          (compiler-load-session-state-tli-hydrate-module!
+                            (& (compiler-load-serial-test-session-state))
+                            (& import-path)
+                            seen
+                            stdlib-roots
+                            cfgs
+                            preload-pools)]
+                        [package-externs
+                          (match (compiler-load-package-dependency-import!
+                            (string.copy resolved)
+                            resolved-id
+                            seen
+                            stdlib-roots
+                            source-expected-module
+                            cfgs
+                            (string.copy fallback)
+                            (& (string.copy fallback))
+                            preload-pools)
+                            [(Ok d p m s mod-id)
+                              (set! dep-tli-mod-id mod-id)
+                              (ResultCompilerLoadWithPaths.Ok d p m s)]
+                            [(Err diag) (ResultCompilerLoadWithPaths.Err diag)])]
+                        [else
+                          (compiler-load-package-file-with-paths-and-roots-expect-cache-current-fallback
+                            (string.copy resolved)
+                            resolved-id
+                            seen
+                            stdlib-roots
+                            expected-module
+                            true
+                            (& (string.copy manifest-dir))
+                            deps
+                            cfgs
+                            true
+                            (string.copy fallback)
+                            (string.copy source-fallback)
+                            (if (string.eq
+                              source-fallback
+                              importer-source-module)
+                              importer-source-module-id
+                              -1))]))
                       [(Ok
                           imported-decls
                           imported-paths
@@ -15937,7 +16682,12 @@
                                 (compiler-load-selected-item-present-or-pending?
                                   kind
                                   validated-module
-                                  (& imported-decls))))
+                                  (& imported-decls))
+                                ;; A failed import may have dropped it.
+                                (>
+                                  (compiler-load-session-state-partial-count
+                                    (& compiler-load-active-session-state))
+                                  0)))
                             (return
                               (Err
                                 (box
@@ -16045,7 +16795,28 @@
                                         (& after-modules))
                                       rest-seen))))]
                             [(Err diag) (Err diag)]))]
-                      [(Err diag) (Err diag)]))]
+                      [(Err diag)
+                        (if (compiler-load-session-state-partial-report-missing-import?
+                          (& compiler-load-active-session-state)
+                          (or tli-hit package-externs)
+                          (& importer-path)
+                          (ast.clone-ast-source-span span)
+                          (& resolved))
+                          (compiler-load-package-decls-with-module-and-roots
+                            (& rest)
+                            importer-scan-decls
+                            (string.copy importer-path)
+                            importer-path-id
+                            importer-module
+                            importer-module-id
+                            (& (string.copy importer-source-module))
+                            importer-source-module-id
+                            seen
+                            stdlib-roots
+                            (string.copy manifest-dir)
+                            deps
+                            cfgs)
+                          (Err diag))]))]
                 [(ManifestError diag)
                   (Err
                     (box
@@ -16064,14 +16835,26 @@
                               (ast.clone-ast-source-span span))))
                         (& (cdiag.CompilerDiagnosticSomeString "imported here")))))]
                 [(Err message)
-                  (Err
-                    (box
-                      (cdiag.compiler-diagnostic-load
-                        ImportResolution
-                        (cdiag.compiler-diagnostic-from-ast-span
-                          importer-path
-                          (ast.clone-ast-source-span span)
-                          message))))]))]
+                  (compiler-load-session-state-partial-report-import!
+                    (& compiler-load-active-session-state)
+                    (& importer-path)
+                    (ast.clone-ast-source-span span)
+                    ImportResolution
+                    message)
+                  (compiler-load-package-decls-with-module-and-roots
+                    (& rest)
+                    importer-scan-decls
+                    (string.copy importer-path)
+                    importer-path-id
+                    importer-module
+                    importer-module-id
+                    (& (string.copy importer-source-module))
+                    importer-source-module-id
+                    seen
+                    stdlib-roots
+                    (string.copy manifest-dir)
+                    deps
+                    cfgs)]))]
           [(IncludeStr name include-path)
             (let
               [expanded
@@ -16243,6 +17026,69 @@
                   rest-seen)]
               [(Err diag) (Err diag)])]))]))
 
+;; The package walker's shared parse: into the active pools, reaching the
+;; session state as the walker does, borrowed only to look up and record.
+(define (compiler-load-package-parse-shared
+  [serve : bool]
+  [cache-current : bool]
+  [kind : CompilerLoadProgramSourceKind]
+  [path : (& str)]
+  [path-id : i64]
+  [source : (& str)]
+  [cfgs : sym_i64_env.SymI64Env]
+  [consumer : (& CompilerLoadParsedProgramConsumer)]
+  [stdlib-roots : (& svec.Vec)]) : parser.ResultAstProgramDiagnostic
+  (let
+    [embedded : bool
+      (match (& kind)
+        [(CompilerLoadProgramEmbedded) true]
+        [(CompilerLoadProgramFile) false])]
+    [key : CompilerLoadProgramCacheKey
+      (CompilerLoadProgramCacheKey kind path-id cfgs)]
+    (match (compiler-load-session-state-parsed-program-lookup
+      (& compiler-load-active-session-state)
+      serve
+      (& key)
+      (ast.ast-node-pool-context-capture-active)
+      consumer
+      stdlib-roots)
+      [(CompilerLoadParsedProgramReuse program)
+        (parser.ResultAstProgramDiagnostic.Ok program)]
+      [(CompilerLoadParsedProgramParse)
+        (let
+          [parsed : parser.ResultAstProgramDiagnostic
+            (cond
+              [(and embedded cache-current)
+                (compiler-load-parse-embedded-source-diagnostic-session-id
+                  (string.copy path)
+                  path-id
+                  source
+                  cfgs)]
+              [embedded
+                (compiler-load-parse-source-diagnostic-escaping
+                  (string.copy path)
+                  source
+                  cfgs)]
+              [cache-current
+                (compiler-load-parse-file-diagnostic-session-id
+                  (string.copy path)
+                  path-id
+                  stdlib-roots
+                  cfgs)]
+              [else
+                (compiler-load-parse-file-diagnostic-escaping
+                  (string.copy path)
+                  cfgs)])]
+          (compiler-load-session-state-parsed-program-note!
+            (& compiler-load-active-session-state)
+            serve
+            key
+            (ast.ast-node-pool-context-capture-active)
+            (& parsed)
+            consumer
+            stdlib-roots)
+          parsed)])))
+
 (define (compiler-load-package-program-with-paths-and-roots-expect-fallback
   [path : (& str)]
   [program : ast.AstProgram]
@@ -16375,7 +17221,9 @@
               [(Err diag) (Err diag)]))])]
     (compiler-load-surface-summary-load-exit!)
     (if (= entry-depth 0)
-      (match loaded
+      (match (compiler-load-session-state-partial-load-exit
+        (& compiler-load-active-session-state)
+        loaded)
         [(Ok decls paths modules loaded-seen)
           (let
             [_
@@ -16445,21 +17293,54 @@
         [(string.eq source-module-fallback module-id-fallback)
           module-id-fallback-id]
         [else (compiler-load-parse-context-name-id source-module-fallback)])]
+    [serve : bool
+      (compiler-load-session-state-parsed-programs-serve?
+        (& compiler-load-active-session-state)
+        cache-current)]
+    [consumer : CompilerLoadParsedProgramConsumer
+      (CompilerLoadParsedProgramConsumer
+        true
+        (string.copy path)
+        seen
+        (string.copy module-id-fallback)
+        parse-identity.module-fallback-id)]
     (if (compiler-load-module-source-on-disk?
       (& compiler-load-active-session-state)
       (& path))
       (let
         [program
           (try
-            (if cache-current
-              (compiler-load-parse-file-diagnostic-session-id
-                (string.copy path)
-                source-path-id
-                stdlib-roots
-                parse-cfgs)
-              (compiler-load-parse-file-diagnostic-escaping
-                (string.copy path)
-                parse-cfgs)))]
+            (match (compiler-load-package-parse-shared
+              serve
+              cache-current
+              CompilerLoadProgramFile
+              (& path)
+              source-path-id
+              (& "")
+              parse-cfgs
+              (& consumer)
+              stdlib-roots)
+              [(Ok program) (parser.ResultAstProgramDiagnostic.Ok program)]
+              [(Err failure)
+                (match (compiler-load-session-try-read-source-text (& path))
+                  [(OkIoString source)
+                    ;; Publish the recovered nodes as the escaping parse does.
+                    (let
+                      [pools : ast.AstNodePoolContext
+                        (ast.ast-node-pool-context-capture-active)]
+                      [recovered : parser.ResultAstProgramDiagnostic
+                        (compiler-load-session-state-recover-source-program
+                          (& compiler-load-active-session-state)
+                          (& path)
+                          (& source)
+                          failure
+                          parse-cfgs
+                          pools)]
+                      (unsafe
+                        (ast.ast-node-pool-context-install! pools))
+                      recovered)]
+                  [(ErrIoString _)
+                    (parser.ResultAstProgramDiagnostic.Err failure)])]))]
         (compiler-load-package-program-with-paths-and-roots-expect-fallback
           (& (string.copy path))
           program
@@ -16482,16 +17363,33 @@
               (try
                 (begin
                   (compiler-load-note-embedded-module! (& (string.copy path)))
-                  (if cache-current
-                    (compiler-load-parse-embedded-source-diagnostic-session-id
-                      (string.copy path)
-                      source-path-id
-                      (& (string.copy source))
-                      parse-cfgs)
-                    (compiler-load-parse-source-diagnostic-escaping
-                      (string.copy path)
-                      (& source)
-                      parse-cfgs))))]
+                  (match (compiler-load-package-parse-shared
+                    serve
+                    cache-current
+                    CompilerLoadProgramEmbedded
+                    (& path)
+                    source-path-id
+                    (& source)
+                    parse-cfgs
+                    (& consumer)
+                    stdlib-roots)
+                    [(Ok program)
+                      (parser.ResultAstProgramDiagnostic.Ok program)]
+                    [(Err failure)
+                      (let
+                        [pools : ast.AstNodePoolContext
+                          (ast.ast-node-pool-context-capture-active)]
+                        [recovered : parser.ResultAstProgramDiagnostic
+                          (compiler-load-session-state-recover-source-program
+                            (& compiler-load-active-session-state)
+                            (& path)
+                            (& source)
+                            failure
+                            parse-cfgs
+                            pools)]
+                        (unsafe
+                          (ast.ast-node-pool-context-install! pools))
+                        recovered)])))]
             (compiler-load-package-program-with-paths-and-roots-expect-fallback
               (& (string.copy path))
               program

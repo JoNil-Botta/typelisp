@@ -94,6 +94,7 @@
       [else Unspecified])))
 
 (defenum Snapshot
+  (:must-use)
   (Missing)
   (Bytes String)
   (Error))
@@ -150,6 +151,7 @@
   (semantic-skipped strings.Vec))
 
 (defenum Prepared
+  (:must-use)
   (Ok Run)
   (Err String))
 

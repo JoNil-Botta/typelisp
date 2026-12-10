@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-crypto-must-use	74	all	stage2 crypto must-use	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/crypto-must-use.cases	linux-2	windows-2	compiler,stdlib,corpus	Checks crypto and SSH result markers and unmarked error controls through source stdlib.

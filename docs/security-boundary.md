@@ -41,21 +41,31 @@ The ledger producer resolves calls and declaration identities for its checked ro
 
 ### Source operations
 
-Identities in the [checked policy](../tools/public-language-surface/policy.tsv): 732. 673 have unassessed safety. 7 compiler-private fallback names are reachable from ordinary source. The table includes classified safety rows and private fallbacks. For every other ID, the policy supplies its compiler spelling, defining sites and ordinary-source classification.
+Identities in the [checked policy](../tools/public-language-surface/policy.tsv): 766. 673 have unassessed safety. 7 compiler-private fallback names are reachable from ordinary source. The table includes classified safety rows and private fallbacks. For every other ID, the policy supplies its compiler spelling, defining sites and ordinary-source classification.
 
 | Surface ID | Class | Safety | Ordinary source | Evidenced route or target | Risk and obligation | Defining sites |
 |---|---|---|---|---|---|---|
-| `surface:CFunc` | public | conditional | conditional | parse | foreign-call / An indirect call must obey its declared ABI, pointer mode and unsafe effect. | [builtin/ctfe,lsp/type,parser/dispatch,parser/type](../src/compiler_parse_core.tl) |
+| `surface:CFunc` | public | conditional | conditional | parse | foreign-call / An indirect call must obey its declared ABI, pointer mode and unsafe effect. | [builtin/ctfe,lsp/hover/lsp-builtin-hover,lsp/type,parser/dispatch,parser/type](../src/compiler_parse_core.tl) |
 | `surface:__tl_array-data` | compiler-private | unsafe | unassessed | parse | borrow-escape / Keep array backing storage live and prevent reallocation or conflicting access. | [parser/dispatch,parser/expression,typechecker/unsafe-context/tc-array-data-type](../src/compiler_parse_core.tl) |
 | `surface:__tl_float_from_bits` | compiler-private | unassessed | reachable | unshadowed-call,foreach:reachable | - / - | [builtin/fixed](../src/compiler_builtin_ids.tl) |
 | `surface:__tl_float_sqrt` | compiler-private | unassessed | reachable | unshadowed-call,foreach:reachable | - / - | [builtin/fixed](../src/compiler_builtin_ids.tl) |
 | `surface:__tl_float_to_bits` | compiler-private | unassessed | reachable | unshadowed-call,foreach:reachable | - / - | [builtin/fixed](../src/compiler_builtin_ids.tl) |
+| `surface:__tl_shared_call_value` | compiler-private | safe | conditional | comptime | - / - | [ctfe/generated/ctfe-expr-shared-call1-node-with-pools](../src/compiler_ctfe.tl) |
+| `surface:__tl_shared_scope_value` | compiler-private | safe | conditional | comptime | - / - | [ctfe/generated/ctfe-expr-shared-let-scope-node](../src/compiler_ctfe.tl) |
 | `surface:__tl_string_eq` | compiler-private | unassessed | reachable | unshadowed-call,foreach:unavailable | - / - | [builtin/ctfe,builtin/fixed](../src/compiler_builtin_ids.tl) |
 | `surface:__tl_string_length` | compiler-private | unassessed | reachable | unshadowed-call,foreach:unavailable | - / - | [builtin/ctfe,builtin/fixed](../src/compiler_builtin_ids.tl) |
 | `surface:__tl_string_ref` | compiler-private | unassessed | reachable | unshadowed-call,foreach:unavailable | - / - | [builtin/ctfe,builtin/fixed](../src/compiler_builtin_ids.tl) |
 | `surface:__tl_string_to_int` | compiler-private | unassessed | reachable | unshadowed-call,foreach:unavailable | - / - | [builtin/ctfe,builtin/fixed](../src/compiler_builtin_ids.tl) |
+| `surface:abort-exit` | stdlib | safe | conditional | linux-x86_64+cfg:compiler-backtrace,windows-x86_64+cfg:compiler-backtrace | - / - | [stdlib/runtime.tl/linux-x86_64+cfg,stdlib/runtime.tl/windows-x86_64+cfg](../stdlib/runtime.tl) |
 | `surface:abort-site-word` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | runtime-diagnostic / Supply a valid diagnostic site record for the runtime ABI and keep referenced diagnostic data readable. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:abort-write-address` | stdlib | safe | conditional | linux-x86_64+cfg:compiler-backtrace,windows-x86_64+cfg:compiler-backtrace | - / - | [stdlib/runtime.tl/linux-x86_64+cfg,stdlib/runtime.tl/windows-x86_64+cfg](../stdlib/runtime.tl) |
+| `surface:abort-write-backtrace` | stdlib | safe | conditional | linux-x86_64+cfg:compiler-backtrace,windows-x86_64+cfg:compiler-backtrace | - / - | [stdlib/runtime.tl/linux-x86_64+cfg,stdlib/runtime.tl/windows-x86_64+cfg](../stdlib/runtime.tl) |
+| `surface:abort-write-hex` | stdlib | safe | conditional | linux-x86_64+cfg:compiler-backtrace,windows-x86_64+cfg:compiler-backtrace | - / - | [stdlib/runtime.tl/linux-x86_64+cfg,stdlib/runtime.tl/windows-x86_64+cfg](../stdlib/runtime.tl) |
 | `surface:abort-write-site` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | runtime-diagnostic / Supply a valid diagnostic site record for the runtime ABI and keep referenced diagnostic data readable. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:arena-debug-destroy-abort` | stdlib | safe | conditional | linux-x86_64+cfg:compiler-arena-debug,windows-x86_64+cfg:compiler-arena-debug | - / - | [stdlib/runtime.tl/linux-x86_64+cfg,stdlib/runtime.tl/windows-x86_64+cfg](../stdlib/runtime.tl) |
+| `surface:arena-debug-pool-install-abort` | stdlib | safe | conditional | linux-x86_64+cfg:compiler-arena-debug,windows-x86_64+cfg:compiler-arena-debug | - / - | [stdlib/runtime.tl/linux-x86_64+cfg,stdlib/runtime.tl/windows-x86_64+cfg](../stdlib/runtime.tl) |
+| `surface:arena-debug-protect-abort` | stdlib | safe | conditional | linux-x86_64+cfg:compiler-arena-debug,windows-x86_64+cfg:compiler-arena-debug | - / - | [stdlib/runtime.tl/linux-x86_64+cfg,stdlib/runtime.tl/windows-x86_64+cfg](../stdlib/runtime.tl) |
+| `surface:arena-debug-reset-abort` | stdlib | safe | conditional | linux-x86_64+cfg:compiler-arena-debug,windows-x86_64+cfg:compiler-arena-debug | - / - | [stdlib/runtime.tl/linux-x86_64+cfg,stdlib/runtime.tl/windows-x86_64+cfg](../stdlib/runtime.tl) |
 | `surface:array-zero` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | memory-write / Provide a live writable range with a representable end. Large ranges must be fresh storage from the immediately preceding allocation. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
 | `surface:atomic-add!` | public | unsafe | conditional | unshadowed-call | atomic-memory / Provide live naturally aligned storage of the supported width with appropriate read or write access for the operation. | [builtin/unsafe-call](../src/compiler_builtin_ids.tl) |
 | `surface:atomic-cas!` | public | unsafe | conditional | unshadowed-call | atomic-memory / Provide live naturally aligned storage of the supported width with appropriate read or write access for the operation. | [builtin/unsafe-call](../src/compiler_builtin_ids.tl) |
@@ -72,11 +82,26 @@ Identities in the [checked policy](../tools/public-language-surface/policy.tsv):
 | `surface:atomic-i64-store-ptr!` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | atomic-memory / Provide live naturally aligned storage of the supported width with appropriate read or write access for the operation. | [builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
 | `surface:atomic-load` | public | unsafe | conditional | unshadowed-call | atomic-memory / Provide live naturally aligned storage of the supported width with appropriate read or write access for the operation. | [builtin/unsafe-call](../src/compiler_builtin_ids.tl) |
 | `surface:atomic-store!` | public | unsafe | conditional | unshadowed-call | atomic-memory / Provide live naturally aligned storage of the supported width with appropriate read or write access for the operation. | [builtin/unsafe-call](../src/compiler_builtin_ids.tl) |
-| `surface:c-fn-check` | public | safe | unassessed | unassessed | - / - | [builtin/fixed,lsp/builtin](../src/compiler_builtin_ids.tl) |
-| `surface:cast` | public | conditional | conditional | parse | function-address / Preserve function lifetime, ABI and calling convention when extracting an address. | [builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression](../src/compiler_parse_core.tl) |
-| `surface:deref` | public | conditional | conditional | parse | field-projection / For a raw receiver, validate the address, lifetime, alignment and access to the projected field. | [lsp/builtin,parser/dispatch,parser/expression](../src/compiler_parse_core.tl) |
+| `surface:backtrace-c-string-eq?` | stdlib | unsafe | conditional | linux-x86_64+cfg:compiler-backtrace,windows-x86_64+cfg:compiler-backtrace | memory-read / The pointer must address a live NUL-terminated byte string. | [stdlib/runtime.tl/linux-x86_64+cfg/unsafe,stdlib/runtime.tl/windows-x86_64+cfg/unsafe](../stdlib/runtime.tl) |
+| `surface:backtrace-env-entry-value` | stdlib | unsafe | conditional | linux-x86_64+cfg:compiler-backtrace,windows-x86_64+cfg:compiler-backtrace | memory-read / The entry must address a live NUL-terminated environment string. | [stdlib/runtime.tl/linux-x86_64+cfg/unsafe,stdlib/runtime.tl/windows-x86_64+cfg/unsafe](../stdlib/runtime.tl) |
+| `surface:backtrace-env-value` | stdlib | safe | conditional | linux-x86_64+cfg:compiler-backtrace,windows-x86_64+cfg:compiler-backtrace | - / - | [stdlib/runtime.tl/linux-x86_64+cfg,stdlib/runtime.tl/windows-x86_64+cfg](../stdlib/runtime.tl) |
+| `surface:backtrace-map-find` | stdlib | unsafe | conditional | linux-x86_64+cfg:compiler-backtrace,windows-x86_64+cfg:compiler-backtrace | memory-read / The map pointer and row count must describe the live backtrace map section. | [stdlib/runtime.tl/linux-x86_64+cfg/unsafe,stdlib/runtime.tl/windows-x86_64+cfg/unsafe](../stdlib/runtime.tl) |
+| `surface:backtrace-map-word` | stdlib | unsafe | conditional | linux-x86_64+cfg:compiler-backtrace,windows-x86_64+cfg:compiler-backtrace | memory-read / Every pointer argument must address live, initialized backtrace data covering each word the helper reads. | [stdlib/runtime.tl/linux-x86_64+cfg/unsafe,stdlib/runtime.tl/windows-x86_64+cfg/unsafe](../stdlib/runtime.tl) |
+| `surface:backtrace-mode` | stdlib | safe | conditional | linux-x86_64+cfg:compiler-backtrace,windows-x86_64+cfg:compiler-backtrace | - / - | [stdlib/runtime.tl/linux-x86_64+cfg,stdlib/runtime.tl/windows-x86_64+cfg](../stdlib/runtime.tl) |
+| `surface:backtrace-render-addresses` | stdlib | unsafe | conditional | linux-x86_64+cfg:compiler-backtrace,windows-x86_64+cfg:compiler-backtrace | memory-read / Every pointer argument must address live, initialized backtrace data covering each word the helper reads. | [stdlib/runtime.tl/linux-x86_64+cfg/unsafe,stdlib/runtime.tl/windows-x86_64+cfg/unsafe](../stdlib/runtime.tl) |
+| `surface:backtrace-row-valid?` | stdlib | unsafe | conditional | linux-x86_64+cfg:compiler-backtrace,windows-x86_64+cfg:compiler-backtrace | memory-read / Every pointer argument must address live, initialized backtrace data covering each word the helper reads. | [stdlib/runtime.tl/linux-x86_64+cfg/unsafe,stdlib/runtime.tl/windows-x86_64+cfg/unsafe](../stdlib/runtime.tl) |
+| `surface:backtrace-runtime-path?` | stdlib | unsafe | conditional | linux-x86_64+cfg:compiler-backtrace,windows-x86_64+cfg:compiler-backtrace | memory-read / Every pointer argument must address live, initialized backtrace data covering each word the helper reads. | [stdlib/runtime.tl/linux-x86_64+cfg/unsafe,stdlib/runtime.tl/windows-x86_64+cfg/unsafe](../stdlib/runtime.tl) |
+| `surface:backtrace-string-range-valid?` | stdlib | safe | conditional | linux-x86_64+cfg:compiler-backtrace,windows-x86_64+cfg:compiler-backtrace | - / - | [stdlib/runtime.tl/linux-x86_64+cfg,stdlib/runtime.tl/windows-x86_64+cfg](../stdlib/runtime.tl) |
+| `surface:backtrace-write-frame` | stdlib | unsafe | conditional | linux-x86_64+cfg:compiler-backtrace,windows-x86_64+cfg:compiler-backtrace | memory-read / Every pointer argument must address live, initialized backtrace data covering each word the helper reads. | [stdlib/runtime.tl/linux-x86_64+cfg/unsafe,stdlib/runtime.tl/windows-x86_64+cfg/unsafe](../stdlib/runtime.tl) |
+| `surface:backtrace-write-repeat` | stdlib | safe | conditional | linux-x86_64+cfg:compiler-backtrace,windows-x86_64+cfg:compiler-backtrace | - / - | [stdlib/runtime.tl/linux-x86_64+cfg,stdlib/runtime.tl/windows-x86_64+cfg](../stdlib/runtime.tl) |
+| `surface:c-fn-check` | public | safe | unassessed | unassessed | - / - | [builtin/fixed,lsp/builtin,lsp/hover/lsp-builtin-hover](../src/compiler_builtin_ids.tl) |
+| `surface:cast` | public | conditional | conditional | parse | function-address / Preserve function lifetime, ABI and calling convention when extracting an address. | [builtin/ctfe,lsp/hover/lsp-builtin-hover,lsp/keyword,parser/dispatch,parser/expression](../src/compiler_parse_core.tl) |
+| `surface:core-macros-user-clause-fold` | stdlib | safe | conditional | linux-x86_64+cfg:test,windows-x86_64+cfg:test | - / - | [stdlib/core_macros.tl/linux-x86_64+cfg,stdlib/core_macros.tl/windows-x86_64+cfg](../stdlib/core_macros.tl) |
+| `surface:core-macros-user-fold` | stdlib | safe | conditional | linux-x86_64+cfg:test,windows-x86_64+cfg:test | - / - | [stdlib/core_macros.tl/linux-x86_64+cfg,stdlib/core_macros.tl/windows-x86_64+cfg](../stdlib/core_macros.tl) |
+| `surface:core-macros-user-if-fold` | stdlib | safe | conditional | linux-x86_64+cfg:test,windows-x86_64+cfg:test | - / - | [stdlib/core_macros.tl/linux-x86_64+cfg,stdlib/core_macros.tl/windows-x86_64+cfg](../stdlib/core_macros.tl) |
+| `surface:deref` | public | conditional | conditional | parse | field-projection / For a raw receiver, validate the address, lifetime, alignment and access to the projected field. | [lsp/builtin,lsp/hover/lsp-builtin-hover,parser/dispatch,parser/expression](../src/compiler_parse_core.tl) |
 | `surface:div-abort-at` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | runtime-diagnostic / Supply a valid diagnostic site record for the runtime ABI and keep referenced diagnostic data readable. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
-| `surface:int->ptr` | public | unsafe | conditional | parse | pointer-representation / Establish provenance, alignment, address validity and access rights before use. | [builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression](../src/compiler_parse_core.tl) |
+| `surface:int->ptr` | public | unsafe | conditional | parse | pointer-representation / Establish provenance, alignment, address validity and access rights before use. | [builtin/ctfe,lsp/builtin,lsp/hover/lsp-builtin-hover,parser/dispatch,parser/expression](../src/compiler_parse_core.tl) |
 | `surface:mem-copy-fwd` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | memory-copy / Provide readable and writable live byte ranges and account for forward order if they overlap. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
 | `surface:mem-fill8` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | memory-write / Provide aligned live writable storage for all count times eight bytes without address overflow. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
 | `surface:oob-abort-at` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | runtime-diagnostic / Supply a valid diagnostic site record for the runtime ABI and keep referenced diagnostic data readable. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
@@ -84,27 +109,36 @@ Identities in the [checked policy](../tools/public-language-surface/policy.tsv):
 | `surface:panic-abort-at` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | runtime-diagnostic / Supply a valid diagnostic site record for the runtime ABI and keep referenced diagnostic data readable. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
 | `surface:program-argv` | public | unsafe | conditional | unshadowed-call | process-entry / Respect the target process-entry pointer bounds, lifetime, terminator and mutability. | [builtin/ctfe,builtin/unsafe-call,lsp/builtin,typechecker/process-entry](../src/compiler_typecheck_core.tl) |
 | `surface:program-envp` | public | unsafe | conditional | unshadowed-call | process-entry / Respect the target process-entry pointer bounds, lifetime, terminator and mutability. | [builtin/ctfe,builtin/unsafe-call,lsp/builtin,typechecker/process-entry](../src/compiler_typecheck_core.tl) |
-| `surface:ptr->int` | public | unsafe | conditional | parse | pointer-representation / Preserve address provenance and lifetime if the integer is converted back. | [builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression](../src/compiler_parse_core.tl) |
+| `surface:ptr->int` | public | unsafe | conditional | parse | pointer-representation / Preserve address provenance and lifetime if the integer is converted back. | [builtin/ctfe,lsp/builtin,lsp/hover/lsp-builtin-hover,parser/dispatch,parser/expression](../src/compiler_parse_core.tl) |
 | `surface:ptr-addr-of` | public | unsafe | conditional | parse | borrow-escape / Keep the addressed place live and enforce its aliasing and mutability constraints. | [builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,typechecker/unsafe-context/tc-ptr-addr-of-expr](../src/compiler_parse_core.tl) |
 | `surface:ptr-arg` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | pointer-representation / Keep the passed pointer valid for its native consumer. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
-| `surface:ptr-cast` | public | unsafe | conditional | parse | pointer-representation / Preserve provenance and establish alignment, mutability and extent for subsequent uses. | [builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression](../src/compiler_parse_core.tl) |
-| `surface:ptr-null` | public | safe | conditional | parse | - / - | [builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression](../src/compiler_parse_core.tl) |
-| `surface:ptr-null?` | public | safe | conditional | parse | - / - | [builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression](../src/compiler_parse_core.tl) |
-| `surface:ptr-offset` | public | unsafe | conditional | parse | pointer-arithmetic / Keep the resulting element address within the intended live allocation before use. | [builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,typechecker/unsafe-context/tc-infer-selected-ptr-offset](../src/compiler_parse_core.tl) |
-| `surface:ptr-read` | public | unsafe | conditional | parse | memory-read / The pointer must be live, initialized and aligned for the complete pointee. | [builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,typechecker/unsafe-context/tc-infer-selected-ptr-read](../src/compiler_parse_core.tl) |
-| `surface:ptr-write!` | public | unsafe | conditional | parse | memory-write / Provide exclusive live writable storage aligned and sized for the pointee. | [builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,typechecker/unsafe-context/tc-infer-selected-ptr-write](../src/compiler_parse_core.tl) |
+| `surface:ptr-cast` | public | unsafe | conditional | parse | pointer-representation / Preserve provenance and establish alignment, mutability and extent for subsequent uses. | [builtin/ctfe,lsp/builtin,lsp/hover/lsp-builtin-hover,parser/dispatch,parser/expression](../src/compiler_parse_core.tl) |
+| `surface:ptr-null` | public | safe | conditional | parse | - / - | [builtin/ctfe,lsp/builtin,lsp/hover/lsp-builtin-hover,parser/dispatch,parser/expression](../src/compiler_parse_core.tl) |
+| `surface:ptr-null?` | public | safe | conditional | parse | - / - | [builtin/ctfe,lsp/builtin,lsp/hover/lsp-builtin-hover,parser/dispatch,parser/expression](../src/compiler_parse_core.tl) |
+| `surface:ptr-offset` | public | unsafe | conditional | parse | pointer-arithmetic / Keep the resulting element address within the intended live allocation before use. | [builtin/ctfe,lsp/builtin,lsp/hover/lsp-builtin-hover,parser/dispatch,parser/expression,typechecker/unsafe-context/tc-infer-selected-ptr-offset](../src/compiler_parse_core.tl) |
+| `surface:ptr-read` | public | unsafe | conditional | parse | memory-read / The pointer must be live, initialized and aligned for the complete pointee. | [builtin/ctfe,lsp/builtin,lsp/hover/lsp-builtin-hover,parser/dispatch,parser/expression,typechecker/unsafe-context/tc-infer-selected-ptr-read](../src/compiler_parse_core.tl) |
+| `surface:ptr-write!` | public | unsafe | conditional | parse | memory-write / Provide exclusive live writable storage aligned and sized for the pointee. | [builtin/ctfe,lsp/builtin,lsp/hover/lsp-builtin-hover,parser/dispatch,parser/expression,typechecker/unsafe-context/tc-infer-selected-ptr-write](../src/compiler_parse_core.tl) |
 | `surface:runtime-arena-set` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | arena-lifetime / Install a valid live arena and restore the previous thread-local arena before retirement. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:runtime-backtrace-frame-pointer` | stdlib | safe | conditional | linux-x86_64+cfg:compiler-backtrace | - / - | [stdlib/runtime.tl/linux-x86_64+cfg](../stdlib/runtime.tl) |
+| `surface:runtime-backtrace-map-begin` | stdlib | safe | conditional | linux-x86_64+cfg:compiler-backtrace,windows-x86_64+cfg:compiler-backtrace | - / - | [stdlib/runtime.tl/linux-x86_64+cfg,stdlib/runtime.tl/windows-x86_64+cfg](../stdlib/runtime.tl) |
+| `surface:runtime-backtrace-map-end` | stdlib | safe | conditional | linux-x86_64+cfg:compiler-backtrace,windows-x86_64+cfg:compiler-backtrace | - / - | [stdlib/runtime.tl/linux-x86_64+cfg,stdlib/runtime.tl/windows-x86_64+cfg](../stdlib/runtime.tl) |
+| `surface:runtime-backtrace-stack-high` | stdlib | safe | conditional | linux-x86_64+cfg:compiler-backtrace | - / - | [stdlib/runtime.tl/linux-x86_64+cfg](../stdlib/runtime.tl) |
+| `surface:runtime-backtrace-stack-low` | stdlib | safe | conditional | linux-x86_64+cfg:compiler-backtrace | - / - | [stdlib/runtime.tl/linux-x86_64+cfg](../stdlib/runtime.tl) |
+| `surface:runtime-backtrace-string-begin` | stdlib | safe | conditional | linux-x86_64+cfg:compiler-backtrace,windows-x86_64+cfg:compiler-backtrace | - / - | [stdlib/runtime.tl/linux-x86_64+cfg,stdlib/runtime.tl/windows-x86_64+cfg](../stdlib/runtime.tl) |
+| `surface:runtime-backtrace-string-end` | stdlib | safe | conditional | linux-x86_64+cfg:compiler-backtrace,windows-x86_64+cfg:compiler-backtrace | - / - | [stdlib/runtime.tl/linux-x86_64+cfg,stdlib/runtime.tl/windows-x86_64+cfg](../stdlib/runtime.tl) |
 | `surface:runtime-copy-bytes!` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | memory-copy / Provide live readable source and writable destination for the byte count and obey the memcpy overlap contract. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
 | `surface:runtime-test-suite-begin-with-output!` | stdlib | unsafe | conditional | linux-x86_64,windows-x86_64 | memory-write / Pass zero to retain stderr output or provide a live writable mapping of the stated nonnegative byte capacity. Keep the mapping writable until the harness seals the buffer. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:runtime-windows-capture-stack-back-trace` | stdlib | unsafe | conditional | windows-x86_64+cfg:compiler-backtrace | memory-write / frames must be writable for count entries and hash must be null or writable. | [stdlib/runtime.tl/windows-x86_64+cfg/unsafe](../stdlib/runtime.tl) |
+| `surface:runtime-windows-get-environment-strings` | stdlib | safe | conditional | windows-x86_64+cfg:compiler-backtrace | - / - | [stdlib/runtime.tl/windows-x86_64+cfg](../stdlib/runtime.tl) |
 | `surface:runtime-windows-write-file` | stdlib | unsafe | unassessed | windows-x86_64 | host-call / Supply a valid Windows handle, readable buffer, writable count and the required ABI. | [stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
-| `surface:set!` | public | conditional | conditional | parse | field-projection / For a raw field store, ensure the projected field is live, writable and correctly aligned. | [builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression](../src/compiler_parse_core.tl) |
+| `surface:set!` | public | conditional | conditional | parse | field-projection / For a raw field store, ensure the projected field is live, writable and correctly aligned. | [builtin/ctfe,lsp/hover/lsp-builtin-hover,lsp/keyword,parser/dispatch,parser/expression](../src/compiler_parse_core.tl) |
 | `surface:shift-abort-at` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | runtime-diagnostic / Supply a valid diagnostic site record for the runtime ABI and keep referenced diagnostic data readable. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
 | `surface:str-view` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | borrow-escape / Keep the backing text live and select an in-bounds byte range for the view. | [builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
 | `surface:string-concat` | transitional | conditional | unassessed | linux-x86_64,windows-x86_64 | memory-read / For the raw runtime route, each byte range must be live and initialized and all lengths and sums representable. | [builtin/ctfe,builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
 | `surface:string-concat3` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | memory-read / For the raw runtime route, each byte range must be live and initialized and all lengths and sums representable. | [builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
 | `surface:string-concat4` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | memory-read / For the raw runtime route, each byte range must be live and initialized and all lengths and sums representable. | [builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
 | `surface:string-concat5` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | memory-read / For the raw runtime route, each byte range must be live and initialized and all lengths and sums representable. | [builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
-| `surface:string-data` | public | unsafe | conditional | parse | borrow-escape / Keep the string backing storage live for every access through the returned pointer. | [builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,typechecker/unsafe-context/tc-string-data-type](../src/compiler_parse_core.tl) |
+| `surface:string-data` | public | unsafe | conditional | parse | borrow-escape / Keep the string backing storage live for every access through the returned pointer. | [builtin/ctfe,lsp/builtin,lsp/hover/lsp-builtin-hover,parser/dispatch,parser/expression,typechecker/unsafe-context/tc-string-data-type](../src/compiler_parse_core.tl) |
 | `surface:string-from-bytes` | public | unsafe | conditional | parse | memory-read / Provide a live initialized buffer covering the supplied byte length. | [builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,typechecker/unsafe-context/tc-string-from-bytes-type](../src/compiler_parse_core.tl) |
 | `surface:substring` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | memory-read / The source must remain initialized and readable for the full selected byte range. | [builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
 | `surface:syscall` | public | unsafe | conditional | unshadowed-call | host-call / Observe the target syscall ABI and uphold each kernel argument and buffer contract. | [builtin/ctfe,builtin/unsafe-call,lsp/builtin,typechecker/process-entry,typechecker/unsafe-context/tc-builtin-start,typechecker/unsafe-context/tc-syscall-type](../src/compiler_typecheck_core.tl) |
@@ -2788,6 +2822,140 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `function:stdlib.net.ip/range-has-dot?` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
 
+- `function:stdlib.process/apply-capture-limits` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/args-append` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/args-cons` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/args-copy-into` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/args-from-string-vec` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/args-ref` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/capture-sizes` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/clone-process-command` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/clone-process-env-list` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/clone-process-env-policy` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/clone-process-error` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/clone-process-maybe-string` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/clone-process-string-list` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/command-argv` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/command-env` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/command-env-policy` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/command-executable` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/command-from-argv-vec` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/command-with-arg` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/command-with-args` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/command-with-args-vec` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/command-with-argv-vec` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/command-with-env` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/command-with-env-vec` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/command-with-exact-env` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/command-with-exact-env-vec` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/env-cons` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/env-copy-into` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/env-name-ref` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/env-step` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/env-value-ref` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/env-vec-append!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/env-vec-new` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/env-vec-to-list` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/env-vec-to-list-fill` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/env-vec-valid?` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/env-vec-validation-error` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/env-vec-validation-error-from` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/env-vec-with-capacity` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/inherit` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/output` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/output-mask-shared-writes` (safe-wrapper, blocked). Applicability: G3. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/output-stderr` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/output-stdout` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/output-with-creation-mask` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/process-checked-count-add` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/process-child-authority-cleanup` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/result-output-eq?` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/result-stderr-nonempty?` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/run` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/runtime-args` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/runtime-args-from` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/runtime-command` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/runtime-command-env` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/runtime-env` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/runtime-env-from` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/start` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/start-bounded` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/start-contained` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/start-test-harness` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/string-step` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/terminate-and-wait` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/terminate-and-wait-capture` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/test-env-dense-api` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/wait` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/wait-for` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
+- `function:stdlib.process/wait-for-capture` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
+
 - `function:stdlib.profile/alloc-live` (safe-wrapper, submitted). Applicability: G1.
 
 - `function:stdlib.profile/alloc-peak` (safe-wrapper, submitted). Applicability: G1.
@@ -4182,17 +4350,17 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `macro:stdlib.vector.generated.String/set!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 
-- `macro:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#10494.
+- `macro:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 
-- `macro:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/set!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#10494.
+- `macro:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/set!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 
 - `macro:stdlib.vector.generated.core.i64/push!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 
 - `macro:stdlib.vector.generated.core.i64/set!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 
-- `macro:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#10494.
+- `macro:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 
-- `macro:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/set!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#10494.
+- `macro:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/set!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 
 - `macro:stdlib.vector.generated.i64/pop!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 

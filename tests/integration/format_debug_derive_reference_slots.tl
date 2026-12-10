@@ -49,14 +49,18 @@
   (let
     [sink (fmt.formatter-writer 0 record)]
     (set! written "")
-    (point.debug-root (& p) (&mut sink) (context depth))
+    (let
+      [_point-result (point.debug-root (& p) (&mut sink) (context depth))]
+      unit)
     (string.eq written expected)))
 
 (define (mutable-depth? [p : (&mut a Point)]) : bool
   (let
     [sink (fmt.formatter-writer 0 record)]
     (set! written "")
-    (mutable-point.debug-root (& p) (&mut sink) (context 1))
+    (let
+      [_mutable-result (mutable-point.debug-root (& p) (&mut sink) (context 1))]
+      unit)
     (fmt.debug-registration-call!
       (type (&mut a Point))
       p
@@ -70,9 +74,15 @@
   (let
     [sink (fmt.formatter-writer 0 record)]
     (set! written "")
-    (text.debug-root (& s) (&mut sink) (context 1))
-    (shared.debug-root (& r) (&mut sink) (context 2))
-    (exclusive.debug-root (& w) (&mut sink) (context 2))
+    (let
+      [_text-result (text.debug-root (& s) (&mut sink) (context 1))]
+      unit)
+    (let
+      [_shared-result (shared.debug-root (& r) (&mut sink) (context 2))]
+      unit)
+    (let
+      [_exclusive-result (exclusive.debug-root (& w) (&mut sink) (context 2))]
+      unit)
     (and
       (string.eq written "\"abc\"[65][66]")
       (string.eq (fmt.format "{:?}" (Item s)) "Item { label: \"abc\" }"))))
@@ -84,7 +94,10 @@
     [sink (fmt.formatter-writer 0 record)]
     [c : (Choice a) (Hold two)]
     (set! written "")
-    (boxed.debug-root (& holder.stored) (&mut sink) (context 2))
+    (let
+      [_boxed-result
+        (boxed.debug-root (& holder.stored) (&mut sink) (context 2))]
+      unit)
     (and
       (string.eq (fmt.format "{:?}" items) "[17, 17]")
       (string.eq written "17")

@@ -18814,7 +18814,7 @@
       (lower-supported-reference-struct-args-with-stack?
         ctx
         name
-        (deref lifetimes)
+        (ast.ty-node-lifetimes lifetimes)
         (& (lower-id-set-empty)))]
     [(Enum name)
       (lower-supported-reference-enum-args-with-stack?
@@ -18826,7 +18826,7 @@
       (lower-supported-reference-enum-args-with-stack?
         ctx
         name
-        (deref lifetimes)
+        (ast.ty-node-lifetimes lifetimes)
         (& (lower-id-set-empty)))]
     [_ false]))
 
@@ -19054,7 +19054,7 @@
               (lower-supported-reference-struct-args-with-stack?
                 ctx
                 name
-                (deref lifetimes)
+                (ast.ty-node-lifetimes lifetimes)
                 stack)]
             [(Enum name)
               (lower-supported-reference-enum-args-with-stack?
@@ -19066,7 +19066,7 @@
               (lower-supported-reference-enum-args-with-stack?
                 ctx
                 name
-                (deref lifetimes)
+                (ast.ty-node-lifetimes lifetimes)
                 stack)]
             [_ false]))])))
 
@@ -28188,7 +28188,7 @@
       (match (tc_core.tc-lifetime-subst-from-nominal-args-id
         ctx
         enum-id
-        (deref lifetimes))
+        (& (ast.ty-node-lifetimes lifetimes)))
         [(Ok subst) (tc_core.tc-lifetime-subst-type-list subst fields)]
         [(Err _) fields])]
     [_ fields]))
@@ -28376,7 +28376,7 @@
         (match (tc_core.tc-lifetime-subst-from-nominal-args-id
           ctx
           struct-id
-          (deref lifetimes))
+          (& (ast.ty-node-lifetimes lifetimes)))
           [(Ok subst) (tc_core.tc-lifetime-subst-type-list subst field-types)]
           [(Err _) field-types])]
       [_ field-types])))
@@ -29908,7 +29908,7 @@
             (tc_core.tc-struct-field-type-with-args-id
               ctx
               struct-name
-              (deref lifetimes)
+              (ast.ty-node-lifetimes lifetimes)
               field))]
         (Ok (lower-projected-result-type-fast ctx receiver-ty field-ty)))]
     [(or (Ref _ referent) (MutRef _ referent))

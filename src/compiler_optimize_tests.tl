@@ -5575,7 +5575,9 @@
         [lifetimes : ast.AstLifetimeList
           (ast.ast-lifetime-cons 71 (& (ast.ast-lifetime-list-new)))]
         [nominal : ast.AstType
-          (StructArgs (opt-test-symbol "retained") (box lifetimes))]
+          (StructArgs
+            (opt-test-symbol "retained")
+            (ast.ast-lifetime-list-intern-with-pools (& job) (& lifetimes)))]
         [array : ast.AstType (ast.ast-ty-array-with-pools job (& nominal) 4)]
         [boxed : ast.AstType (ast.ast-ty-box-with-pools job (& array))]
         [reference : ast.AstType (ast.ast-ty-ref-with-pools job 71 (& boxed))]

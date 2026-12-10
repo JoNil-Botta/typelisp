@@ -8539,26 +8539,6 @@
     (= (ast.ast-type-list-len a) (ast.ast-type-list-len b))
     (opt-type-list-eq-at type-segment-bases a b)))
 
-(define (opt-lifetime-list-eq-at
-  [a : (& a ast.AstLifetimeList)]
-  [b : (& b ast.AstLifetimeList)]) : bool
-  (for [index (iterator.range 0 (ast.ast-lifetime-list-len a))]
-    (unless
-      (=
-        (ast.ast-lifetime-list-get a index (ast.ast-lifetime-fallback))
-        (ast.ast-lifetime-list-get b index (ast.ast-lifetime-fallback)))
-      (return false))
-    unit)
-  true)
-
-(define (opt-lifetime-list-eq
-  [a : (& ast.AstLifetimeList)]
-  [b : (& ast.AstLifetimeList)]) : bool
-  (and
-    (= (ast.ast-lifetime-list-len a) (ast.ast-lifetime-list-len b))
-    (opt-lifetime-list-eq-at a b)))
-
-;; Equal variants must also agree on scalar fields and recursively on type ids.
 (define (opt-type-eq
   [type-segment-bases : i64]
   [a : (& ast.AstType)]
@@ -8663,18 +8643,15 @@
         [_ false])]
     [(EnumArgs name args)
       (match b
-        [(EnumArgs other other-args)
-          (and (= name other) (opt-lifetime-list-eq args other-args))]
+        [(EnumArgs other other-args) (and (= name other) (= args other-args))]
         [_ false])]
     [(StructArgs name args)
       (match b
-        [(StructArgs other other-args)
-          (and (= name other) (opt-lifetime-list-eq args other-args))]
+        [(StructArgs other other-args) (and (= name other) (= args other-args))]
         [_ false])]
     [(VarArgs name args)
       (match b
-        [(VarArgs other other-args)
-          (and (= name other) (opt-lifetime-list-eq args other-args))]
+        [(VarArgs other other-args) (and (= name other) (= args other-args))]
         [_ false])]
     [(I32)
       (match b
@@ -8862,21 +8839,19 @@
   (opt-type-list-hash-at type-segment-bases types 0))
 
 (define (opt-lifetime-list-hash-at
-  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [type-segment-bases : i64]
+  [lifetimes : i64]
   [index : i64]) : i64
-  (if (>= index (ast.ast-lifetime-list-len lifetimes))
+  (if (>= index (ast.ast-type-list-store-len type-segment-bases lifetimes))
     (hash.i64 0)
     (let
       [head : i64
-        (ast.ast-lifetime-list-get lifetimes index (ast.ast-lifetime-fallback))]
+        (ast.ast-type-list-store-get type-segment-bases lifetimes index)]
       (hash.combine
         1
         (hash.combine
           (hash.i64 head)
-          (opt-lifetime-list-hash-at lifetimes (+ index 1)))))))
-
-(define (opt-lifetime-list-hash [lifetimes : (& ast.AstLifetimeList)]) : i64
-  (opt-lifetime-list-hash-at lifetimes 0))
+          (opt-lifetime-list-hash-at type-segment-bases lifetimes (+ index 1)))))))
 
 (define (opt-type-hash [type-segment-bases : i64] [ty : (& ast.AstType)]) : i64
   (match ty
@@ -8995,21 +8970,21 @@
         30
         (hash.combine
           (hash.i64 name)
-          (opt-lifetime-list-hash (& (deref lifetimes)))))]
+          (opt-lifetime-list-hash-at type-segment-bases lifetimes 0)))]
     [(Struct name) (hash.combine 31 (hash.i64 name))]
     [(StructArgs name lifetimes)
       (hash.combine
         32
         (hash.combine
           (hash.i64 name)
-          (opt-lifetime-list-hash (& (deref lifetimes)))))]
+          (opt-lifetime-list-hash-at type-segment-bases lifetimes 0)))]
     [(Var name) (hash.combine 33 (hash.i64 name))]
     [(VarArgs name lifetimes)
       (hash.combine
         34
         (hash.combine
           (hash.i64 name)
-          (opt-lifetime-list-hash (& (deref lifetimes)))))]))
+          (opt-lifetime-list-hash-at type-segment-bases lifetimes 0)))]))
 
 (define (opt-maybe-value-eq
   [a : (& ir.CompilerIrMaybeValue)]

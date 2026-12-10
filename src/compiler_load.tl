@@ -541,14 +541,14 @@
         (ast.clone-ast-type ty))]
     [(CompilerLoadSurfaceStructSignature lifetimes repr cleanup markers fields)
       (CompilerLoadSurfaceStructSignature
-        (ast.clone-ast-lifetime-list lifetimes)
+        (ast.ast-lifetime-list-copy lifetimes)
         (ast.ast-struct-repr-copy repr)
         cleanup
         markers
         (ast.clone-ast-field-def-list fields))]
     [(CompilerLoadSurfaceEnumSignature lifetimes cleanup markers variants)
       (CompilerLoadSurfaceEnumSignature
-        (ast.clone-ast-lifetime-list lifetimes)
+        (ast.ast-lifetime-list-copy lifetimes)
         cleanup
         markers
         (ast.clone-ast-variant-def-list variants))]

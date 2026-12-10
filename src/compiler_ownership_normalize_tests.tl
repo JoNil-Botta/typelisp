@@ -1476,7 +1476,7 @@
           variances
           lender?
           name
-          (& (deref lifetimes))
+          (& (ast.ty-node-lifetimes lifetimes))
           inv?
           out
           outer)]
@@ -1485,7 +1485,7 @@
           variances
           lender?
           -1
-          (& (deref lifetimes))
+          (& (ast.ty-node-lifetimes lifetimes))
           true
           out
           outer)]
@@ -2687,7 +2687,7 @@
       (match (norm.normalize-shape-add!
         (&mut many)
         (& variances)
-        (ast.AstType.VarArgs 0 (box lifetimes)))
+        (ast.AstType.VarArgs 0 (ast.ast-lifetime-list-intern (& lifetimes))))
         [(norm.NormalizeInt.Ok id)
           (while (and ok (< pass 200))
             (match (norm.normalize-shape-universal-add! (&mut many) id)

@@ -13233,7 +13233,7 @@
             shapes
             variances
             name
-            (& (deref lifetimes))
+            (& (ast.ty-node-lifetimes lifetimes))
             inv?))]
       [(ast.AstType.VarArgs _ lifetimes)
         (try
@@ -13241,7 +13241,7 @@
             shapes
             variances
             -1
-            (& (deref lifetimes))
+            (& (ast.ty-node-lifetimes lifetimes))
             true))]
       [(ast.AstType.Tuple elems)
         (try
@@ -13710,7 +13710,7 @@
           variances
           start
           name
-          (& (deref lifetimes))
+          (& (ast.ty-node-lifetimes lifetimes))
           inv?
           outer)]
       [(ast.AstType.VarArgs _ lifetimes)
@@ -13719,7 +13719,7 @@
           variances
           start
           -1
-          (& (deref lifetimes))
+          (& (ast.ty-node-lifetimes lifetimes))
           true
           outer)]
       [(ast.AstType.Tuple elems)

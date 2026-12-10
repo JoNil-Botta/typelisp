@@ -232,18 +232,33 @@
     [(EnumArgs nominal lives)
       (tli.TliType.EnumArgs
         (tli-extract-nominal-name roots nominal)
-        (tli-extract-lifetimes (& (__tl-box-place lives))))]
+        (tli-extract-lifetimes
+          (&
+            (ast.ast-lifetime-list-from-store
+              (ast.ast-node-pool-context-type-segment-bases
+                (& (tc.tc-context-pools ctx)))
+              lives))))]
     [(Struct nominal)
       (tli.TliType.Struct (tli-extract-nominal-name roots nominal))]
     [(StructArgs nominal lives)
       (tli.TliType.StructArgs
         (tli-extract-nominal-name roots nominal)
-        (tli-extract-lifetimes (& (__tl-box-place lives))))]
+        (tli-extract-lifetimes
+          (&
+            (ast.ast-lifetime-list-from-store
+              (ast.ast-node-pool-context-type-segment-bases
+                (& (tc.tc-context-pools ctx)))
+              lives))))]
     [(Var nominal) (tli.TliType.Var (tli-extract-nominal-name roots nominal))]
     [(VarArgs nominal lives)
       (tli.TliType.VarArgs
         (tli-extract-nominal-name roots nominal)
-        (tli-extract-lifetimes (& (__tl-box-place lives))))]
+        (tli-extract-lifetimes
+          (&
+            (ast.ast-lifetime-list-from-store
+              (ast.ast-node-pool-context-type-segment-bases
+                (& (tc.tc-context-pools ctx)))
+              lives))))]
     [(Func params ret)
       (tli.TliType.Func
         (tli-extract-types-in ctx roots (& (__tl-box-place params)))

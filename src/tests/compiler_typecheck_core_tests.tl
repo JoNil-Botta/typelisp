@@ -4693,7 +4693,9 @@
               (tc_core.tc-context-structural-session ctx)
               name)
             name
-            (deref lifetimes))]
+            (ast.ast-lifetime-list-from-store
+              (ast.ast-node-pool-context-type-segment-bases (& pools))
+              lifetimes))]
         [(Var name)
           (tc_core.tc-resolve-type-name
             ctx
@@ -6964,11 +6966,11 @@
           (match (ast.ty-node-get (ast.ast-type-list-get (& renamed) 0 -1))
             [(StructArgs _ args)
               (let
-                [ok : bool (= 128 (ast.ast-lifetime-list-len (& (deref args))))]
+                [ok : bool (= 128 (ast.ty-node-list-len args))]
                 (for [i (iterator.range 0 128)]
                   (unless
                     (=
-                      (ast.ast-lifetime-list-get (& (deref args)) i -1)
+                      (ast.ty-node-list-get args i)
                       (if (= i 127)
                         128
                         i))

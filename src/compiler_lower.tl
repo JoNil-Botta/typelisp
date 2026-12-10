@@ -792,75 +792,6 @@
   [program-has-in-arena : i64 (unobserved -1)]
   [profile : profile_state.CompilerProfileState (unobserved seed.profile-state)])
 
-;; Typed cell-box handles for hot fat schema fields so callers can borrow
-;; `(& T)` / `(&mut T)` directly from the directory's cell address without
-;; `ptr-read` copying the whole field onto the stack.
-(define (compiler-lower-state-active-global-name-cache-box
-  [state : CompilerLowerState]) : (Box LowerNameCache)
-  (unsafe
-    (ptr-read
-      (ptr-offset
-        (int->ptr (cast state.address : u64) : (Ptr (Box LowerNameCache)))
-        compiler-lower-state-active-global-name-cache-slot))))
-
-(define (compiler-lower-state-decls-global-type-cache-box
-  [state : CompilerLowerState]) : (Box LowerTypeCache)
-  (unsafe
-    (ptr-read
-      (ptr-offset
-        (int->ptr (cast state.address : u64) : (Ptr (Box LowerTypeCache)))
-        compiler-lower-state-decls-global-type-cache-slot))))
-
-(define (compiler-lower-state-rvo-early-return-functions-box
-  [state : CompilerLowerState]) : (Box lower_i64_i64_map.Map)
-  (unsafe
-    (ptr-read
-      (ptr-offset
-        (int->ptr
-          (cast state.address : u64)
-          : (Ptr (Box lower_i64_i64_map.Map)))
-        compiler-lower-state-rvo-early-return-functions-slot))))
-
-(define (compiler-lower-state-active-module-name-caches-box
-  [state : CompilerLowerState]) : (Box LowerModuleNameCacheStore)
-  (unsafe
-    (ptr-read
-      (ptr-offset
-        (int->ptr
-          (cast state.address : u64)
-          : (Ptr (Box LowerModuleNameCacheStore)))
-        compiler-lower-state-active-module-name-caches-slot))))
-
-(define (compiler-lower-state-alias-overlay-ids-box
-  [state : CompilerLowerState]) : (Box lower_i64_i64_map.Map)
-  (unsafe
-    (ptr-read
-      (ptr-offset
-        (int->ptr
-          (cast state.address : u64)
-          : (Ptr (Box lower_i64_i64_map.Map)))
-        compiler-lower-state-alias-overlay-ids-slot))))
-
-(define (compiler-lower-state-function-memo-storage-box
-  [state : CompilerLowerState]) : (Box CompilerLowerFunctionMemoStorage)
-  (unsafe
-    (ptr-read
-      (ptr-offset
-        (int->ptr
-          (cast state.address : u64)
-          : (Ptr (Box CompilerLowerFunctionMemoStorage)))
-        compiler-lower-state-function-memo-storage-slot))))
-
-(define (compiler-lower-state-module-ownership-box [state : CompilerLowerState]) : (Box
-    LowerModuleOwnershipCell)
-  (unsafe
-    (ptr-read
-      (ptr-offset
-        (int->ptr
-          (cast state.address : u64)
-          : (Ptr (Box LowerModuleOwnershipCell)))
-        compiler-lower-state-module-ownership-slot))))
-
 (define (compiler-lower-state-new-with-intern-state-and-profile-state
   [intern-state : ci.InternCompatState]
   [profile-state : profile_state.CompilerProfileState]
@@ -29911,12 +29842,9 @@
               false))]
         (if hit?
           (Ok
-            (unsafe
-              (ptr-read
-                (ptr-offset
-                  (__tl_array-data
-                    (__tl-project-field (__tl-box-place storage-box) rtf-types))
-                  slot))))
+            (lower-global-array-element-shared-view
+              (__tl-project-field (__tl-box-place storage-box) rtf-types)
+              slot))
           (let
             [ty
               (match (lower-expr-result-type-fast
@@ -73086,12 +73014,9 @@
             (& (array-ref storage.variant-scrutinee-types slot))
             scrut-ty)))]
     (if hit?
-      (unsafe
-        (ptr-read
-          (ptr-offset
-            (__tl_array-data
-              (__tl-project-field (__tl-box-place storage-box) variant-outcomes))
-            slot)))
+      (lower-global-array-element-shared-view
+        (__tl-project-field (__tl-box-place storage-box) variant-outcomes)
+        slot)
       (let
         [result : LowerVariantArmResolution
           (lower-variant-arm-resolution-compute

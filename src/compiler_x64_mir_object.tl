@@ -9,6 +9,7 @@
 (import compiler_linux_asm_reader as reader)
 (import compiler_linux_asm_symbols as sym)
 (import compiler_object_archive as archive)
+(import compiler_x64_encode_operands as op)
 (import stdlib.arena)
 (import stdlib.byte_buf)
 (import stdlib.byte_buf_core as buf)
@@ -58,6 +59,110 @@
 
 (import (vector.vector MirDataUnit core) as data_units)
 
+;; Compact 16-byte typed x86-64 MIR instruction for direct binary emission.
+;; Every opcode below is live-constructed by `compiler_x64_mir_leaf` and
+;; live-encoded by `mir-emit-instr!`.
+(define mir-op-mov-rr : i64
+  0)
+(define mir-op-mov-ri : i64
+  1)
+(define mir-op-mov-zx : i64
+  2)
+(define mir-op-mov-sx : i64
+  3)
+(define mir-op-load : i64
+  4)
+(define mir-op-store-r : i64
+  5)
+(define mir-op-store-i : i64
+  6)
+(define mir-op-lea-sym : i64
+  7)
+(define mir-op-lea-idx : i64
+  8)
+(define mir-op-alu-rr : i64
+  9)
+(define mir-op-alu-ri : i64
+  10)
+(define mir-op-imul-rr : i64
+  11)
+(define mir-op-imul-ri : i64
+  12)
+(define mir-op-shift-imm : i64
+  13)
+(define mir-op-shift-cl : i64
+  14)
+(define mir-op-neg : i64
+  15)
+(define mir-op-not : i64
+  16)
+(define mir-op-cmp-rr : i64
+  17)
+(define mir-op-cmp-ri : i64
+  18)
+(define mir-op-test-rr : i64
+  19)
+(define mir-op-test-ri : i64
+  20)
+(define mir-op-setcc : i64
+  21)
+(define mir-op-cmovcc : i64
+  22)
+(define mir-op-jmp : i64
+  23)
+(define mir-op-jcc : i64
+  24)
+(define mir-op-ret : i64
+  25)
+(define mir-op-load-sym : i64
+  26)
+(define mir-alu-add : i64
+  0)
+(define mir-alu-sub : i64
+  1)
+(define mir-alu-and : i64
+  2)
+(define mir-alu-or : i64
+  3)
+(define mir-alu-xor : i64
+  4)
+(define mir-shift-shl : i64
+  0)
+(define mir-shift-shr : i64
+  1)
+(define mir-shift-sar : i64
+  2)
+(define mir-shift-ror : i64
+  3)
+(define mir-no-reg : i64
+  255)
+
+(defstruct MirInstr
+  (op u8)
+  (width u8)
+  (cc u8)
+  (dst u8)
+  (src1 u8)
+  (src2 u8)
+  (scale u8)
+  (flags u8)
+  (imm i64))
+
+(import (vector.vector MirInstr core) as mir_instrs)
+(import (vector.vector i64 core) as mir_i64s)
+(import (vector.vector String core) as mir_strings)
+
+(defstruct MirFunctionUnit
+  (symbol String)
+  (function-section bool)
+  (align i64)
+  (instr-start i64)
+  (instr-len i64)
+  (block-start i64)
+  (block-count i64))
+
+(import (vector.vector MirFunctionUnit core) as mir_fn_units)
+
 (defstruct MirDataSinkData
   (home-arena i64)
   (coff bool)
@@ -65,7 +170,11 @@
   (has-default-data-global bool)
   (raw-bytes buf.ByteBufBuilder)
   (items data_items.Vec)
-  (units data_units.Vec))
+  (units data_units.Vec)
+  (fn-instrs mir_instrs.Vec)
+  (fn-block-starts mir_i64s.Vec)
+  (fn-syms mir_strings.Vec)
+  (fn-units mir_fn_units.Vec))
 
 (defstruct MirDataSinkHandle
   (address i64))
@@ -76,7 +185,11 @@
   (legacy-asm String)
   (raw-bytes buf.ByteBufBuilder)
   (items data_items.Vec)
-  (units data_units.Vec))
+  (units data_units.Vec)
+  (fn-instrs mir_instrs.Vec)
+  (fn-block-starts mir_i64s.Vec)
+  (fn-syms mir_strings.Vec)
+  (fn-units mir_fn_units.Vec))
 
 (defenum ResultMirObjectUnit
   (:must-use)
@@ -120,7 +233,11 @@
         false
         (buf.byte-buf-builder-with-capacity 4096)
         (data_items.new)
-        (data_units.new)))
+        (data_units.new)
+        (mir_instrs.new)
+        (mir_i64s.new)
+        (mir_strings.new)
+        (mir_fn_units.new)))
     (MirDataSinkHandle
       (cast
         (unsafe
@@ -370,6 +487,126 @@
           (set! (deref ptr).has-default-data-global true)
           true)))))
 
+(defstruct MirFnBuilder
+  (instrs mir_instrs.Vec)
+  (block-starts mir_i64s.Vec)
+  (syms mir_strings.Vec))
+
+(define (mir-fn-builder-new) : MirFnBuilder
+  (MirFnBuilder (mir_instrs.new) (mir_i64s.new) (mir_strings.new)))
+
+(define (mir-fn-builder-push-instr!
+  [b : (&mut MirFnBuilder)]
+  [op : i64]
+  [width : i64]
+  [cc : i64]
+  [dst : i64]
+  [src1 : i64]
+  [src2 : i64]
+  [scale : i64]
+  [flags : i64]
+  [imm : i64]) : unit
+  (mir_instrs.push-ref!
+    (&mut b.instrs)
+    (MirInstr
+      (cast op : u8)
+      (cast width : u8)
+      (cast cc : u8)
+      (cast dst : u8)
+      (cast src1 : u8)
+      (cast src2 : u8)
+      (cast scale : u8)
+      (cast flags : u8)
+      imm)))
+
+(define (mir-fn-builder-begin-block! [b : (&mut MirFnBuilder)]) : unit
+  (mir_i64s.push-ref! (&mut b.block-starts) b.instrs.len))
+
+(define (mir-fn-builder-intern-sym! [b : (&mut MirFnBuilder)] [name : (& str)]) : i64
+  (let
+    [idx : i64 b.syms.len]
+    (mir_strings.push-ref! (&mut b.syms) (string.copy name))
+    idx))
+
+(define (mir-instr-written-reg [ins : MirInstr]) : i64
+  (let
+    [opcode : i64 (cast ins.op : i64)]
+    (cond
+      [(or
+          (= opcode mir-op-store-r)
+          (= opcode mir-op-store-i)
+          (= opcode mir-op-cmp-rr)
+          (= opcode mir-op-cmp-ri)
+          (= opcode mir-op-test-rr)
+          (= opcode mir-op-test-ri)
+          (= opcode mir-op-jmp)
+          (= opcode mir-op-jcc)
+          (= opcode mir-op-ret))
+        -1]
+      [else (cast ins.dst : i64)])))
+
+(define (mir-fn-builder-clobber-gp [b : (& MirFnBuilder)]) : i64
+  (let
+    [mask : i64 0]
+    (for [i (iterator.range 0 b.instrs.len)]
+      (let
+        [r : i64 (mir-instr-written-reg (array-ref b.instrs.slots i))]
+        (when (and (>= r 0) (< r 16)) (set! mask (bit-or mask (shl 1 r))))))
+    mask))
+
+(define (mir-fn-builder-commit!
+  [handle : MirDataSinkHandle]
+  [symbol : (& str)]
+  [function-section : bool]
+  [align : i64]
+  [b : (& MirFnBuilder)]) : unit
+  (let
+    [ptr : (MutPtr MirDataSinkData) (mir-data-sink-ptr handle)]
+    [home : arena.Arena (mir-data-sink-home-arena ptr)]
+    (in-arena
+      home
+      (unsafe
+        (let
+          [dst-instrs : mir_instrs.Vec (deref ptr).fn-instrs]
+          [dst-blocks : mir_i64s.Vec (deref ptr).fn-block-starts]
+          [dst-syms : mir_strings.Vec (deref ptr).fn-syms]
+          [dst-units : mir_fn_units.Vec (deref ptr).fn-units]
+          [instr-base : i64 dst-instrs.len]
+          [block-base : i64 dst-blocks.len]
+          [sym-base : i64 dst-syms.len]
+          [fn-sym : String (string.copy symbol)]
+          (for [i (iterator.range 0 b.syms.len)]
+            (mir_strings.push-ref!
+              (&mut dst-syms)
+              (string.copy (& (array-ref b.syms.slots i)))))
+          (for [i (iterator.range 0 b.block-starts.len)]
+            (mir_i64s.push-ref!
+              (&mut dst-blocks)
+              (+ instr-base (array-ref b.block-starts.slots i))))
+          (for [i (iterator.range 0 b.instrs.len)]
+            (let
+              [ins : MirInstr (array-ref b.instrs.slots i)]
+              (when
+                (or
+                  (= (cast ins.op : i64) mir-op-lea-sym)
+                  (= (cast ins.op : i64) mir-op-load-sym))
+                (set! ins.imm (+ sym-base ins.imm)))
+              (mir_instrs.push-ref! (&mut dst-instrs) ins)))
+          (mir_fn_units.push-ref!
+            (&mut dst-units)
+            (MirFunctionUnit
+              fn-sym
+              function-section
+              align
+              instr-base
+              b.instrs.len
+              block-base
+              b.block-starts.len))
+          (set! (deref ptr).fn-instrs dst-instrs)
+          (set! (deref ptr).fn-block-starts dst-blocks)
+          (set! (deref ptr).fn-syms dst-syms)
+          (set! (deref ptr).fn-units dst-units))))))
+
 (define (mir-data-sink-finish
   [handle : MirDataSinkHandle]
   [legacy-buf : text_buf.TextBuf]) : MirObjectUnit
@@ -381,16 +618,28 @@
         [raw : buf.ByteBufBuilder (deref ptr).raw-bytes]
         [items : data_items.Vec (deref ptr).items]
         [units : data_units.Vec (deref ptr).units]
+        [fn-instrs : mir_instrs.Vec (deref ptr).fn-instrs]
+        [fn-block-starts : mir_i64s.Vec (deref ptr).fn-block-starts]
+        [fn-syms : mir_strings.Vec (deref ptr).fn-syms]
+        [fn-units : mir_fn_units.Vec (deref ptr).fn-units]
         (set! (deref ptr).raw-bytes (buf.byte-buf-builder-new))
         (set! (deref ptr).items (data_items.new))
         (set! (deref ptr).units (data_units.new))
+        (set! (deref ptr).fn-instrs (mir_instrs.new))
+        (set! (deref ptr).fn-block-starts (mir_i64s.new))
+        (set! (deref ptr).fn-syms (mir_strings.new))
+        (set! (deref ptr).fn-units (mir_fn_units.new))
         (MirObjectUnit
           (deref ptr).coff
           (deref ptr).prune-optional-literals
           legacy-text
           raw
           items
-          units)))))
+          units
+          fn-instrs
+          fn-block-starts
+          fn-syms
+          fn-units)))))
 
 (define (mir-object-unit-from-legacy-text [coff : bool] [legacy-asm : String]) : MirObjectUnit
   (MirObjectUnit
@@ -399,7 +648,14 @@
     legacy-asm
     (buf.byte-buf-builder-new)
     (data_items.new)
-    (data_units.new)))
+    (data_units.new)
+    (mir_instrs.new)
+    (mir_i64s.new)
+    (mir_strings.new)
+    (mir_fn_units.new)))
+
+(define (mir-object-unit-function-count [object-unit : (& MirObjectUnit)]) : i64
+  object-unit.fn-units.len)
 
 (define (from-legacy-target
   [target : be_state.CompilerBackendTarget]
@@ -581,6 +837,477 @@
                   entry))))))))
   (Ok unit))
 
+(define (mir-emit-op0! [image : (&mut asm.Image)] [name : (& str)]) : asm.Status
+  (let
+    [ops : (Array op.Operand 4)
+      (array
+        (op.empty-operand)
+        (op.empty-operand)
+        (op.empty-operand)
+        (op.empty-operand))]
+    (asm.emit-encoded! image name (& ops) 0)))
+
+(define (mir-emit-op1!
+  [image : (&mut asm.Image)]
+  [name : (& str)]
+  [a : op.Operand]) : asm.Status
+  (let
+    [ops : (Array op.Operand 4)
+      (array a (op.empty-operand) (op.empty-operand) (op.empty-operand))]
+    (asm.emit-encoded! image name (& ops) 1)))
+
+(define (mir-emit-op2!
+  [image : (&mut asm.Image)]
+  [name : (& str)]
+  [a : op.Operand]
+  [b : op.Operand]) : asm.Status
+  (let
+    [ops : (Array op.Operand 4)
+      (array a b (op.empty-operand) (op.empty-operand))]
+    (asm.emit-encoded! image name (& ops) 2)))
+
+(define (mir-emit-op3!
+  [image : (&mut asm.Image)]
+  [name : (& str)]
+  [a : op.Operand]
+  [b : op.Operand]
+  [c : op.Operand]) : asm.Status
+  (let
+    [ops : (Array op.Operand 4) (array a b c (op.empty-operand))]
+    (asm.emit-encoded! image name (& ops) 3)))
+
+(define (mir-alu-name [alu : i64] [width : i64]) : String
+  (cond
+    [(= alu mir-alu-add)
+      (cond
+        [(= width 1) "addb"]
+        [(= width 2) "addw"]
+        [(= width 4) "addl"]
+        [else "addq"])]
+    [(= alu mir-alu-sub)
+      (cond
+        [(= width 1) "subb"]
+        [(= width 2) "subw"]
+        [(= width 4) "subl"]
+        [else "subq"])]
+    [(= alu mir-alu-and)
+      (cond
+        [(= width 1) "andb"]
+        [(= width 2) "andw"]
+        [(= width 4) "andl"]
+        [else "andq"])]
+    [(= alu mir-alu-or)
+      (cond
+        [(= width 1) "orb"]
+        [(= width 2) "orw"]
+        [(= width 4) "orl"]
+        [else "orq"])]
+    [else
+      (cond
+        [(= width 1) "xorb"]
+        [(= width 2) "xorw"]
+        [(= width 4) "xorl"]
+        [else "xorq"])]))
+
+(define (mir-shift-name [kind : i64] [width : i64]) : String
+  (cond
+    [(= kind mir-shift-shl)
+      (cond
+        [(= width 1) "shlb"]
+        [(= width 2) "shlw"]
+        [(= width 4) "shll"]
+        [else "shlq"])]
+    [(= kind mir-shift-shr)
+      (cond
+        [(= width 1) "shrb"]
+        [(= width 2) "shrw"]
+        [(= width 4) "shrl"]
+        [else "shrq"])]
+    [(= kind mir-shift-sar)
+      (cond
+        [(= width 1) "sarb"]
+        [(= width 2) "sarw"]
+        [(= width 4) "sarl"]
+        [else "sarq"])]
+    [else (cond [(= width 4) "rorl"] [else "rorq"])]))
+
+(define (mir-setcc-name [cc : i64]) : String
+  (match cc
+    [2 "setb"]
+    [3 "setae"]
+    [4 "sete"]
+    [5 "setne"]
+    [6 "setbe"]
+    [7 "seta"]
+    [12 "setl"]
+    [13 "setge"]
+    [14 "setle"]
+    [_ "setg"]))
+
+(define (mir-cmovcc-name [cc : i64]) : String
+  (match cc
+    [2 "cmovbq"]
+    [3 "cmovaeq"]
+    [4 "cmoveq"]
+    [5 "cmovneq"]
+    [6 "cmovbeq"]
+    [7 "cmovaq"]
+    [12 "cmovlq"]
+    [13 "cmovgeq"]
+    [14 "cmovleq"]
+    [_ "cmovgq"]))
+
+(define (mir-emit-load-mem!
+  [image : (&mut asm.Image)]
+  [mem : op.Operand]
+  [dst : i64]
+  [width : i64]
+  [signed-flag : i64]) : asm.Status
+  (cond
+    [(= width 8) (mir-emit-op2! image "movq" mem (op.reg-operand dst 8))]
+    [(= width 4)
+      (if (!= signed-flag 0)
+        (mir-emit-op2! image "movslq" mem (op.reg-operand dst 8))
+        (mir-emit-op2! image "movl" mem (op.reg-operand dst 4)))]
+    [(= width 2)
+      (if (!= signed-flag 0)
+        (mir-emit-op2! image "movswq" mem (op.reg-operand dst 8))
+        (mir-emit-op2! image "movzwl" mem (op.reg-operand dst 4)))]
+    [else
+      (if (!= signed-flag 0)
+        (mir-emit-op2! image "movsbq" mem (op.reg-operand dst 8))
+        (mir-emit-op2! image "movzbl" mem (op.reg-operand dst 4)))]))
+
+(define (mir-emit-instr!
+  [image : (&mut asm.Image)]
+  [ins : (& MirInstr)]
+  [block-labels : (& (__tl_dyn-array i64))]
+  [fn-syms : (& mir_strings.Vec)]) : asm.Status
+  (let
+    [opcode : i64 (cast ins.op : i64)]
+    [width : i64 (cast ins.width : i64)]
+    [cc : i64 (cast ins.cc : i64)]
+    [dst : i64 (cast ins.dst : i64)]
+    [src1 : i64 (cast ins.src1 : i64)]
+    [src2 : i64 (cast ins.src2 : i64)]
+    [scale : i64 (cast ins.scale : i64)]
+    [flags : i64 (cast ins.flags : i64)]
+    [imm : i64 ins.imm]
+    (cond
+      [(= opcode mir-op-mov-rr)
+        (if (= width 4)
+          (mir-emit-op2!
+            image
+            "movl"
+            (op.reg-operand src1 4)
+            (op.reg-operand dst 4))
+          (mir-emit-op2!
+            image
+            "movq"
+            (op.reg-operand src1 8)
+            (op.reg-operand dst 8)))]
+      [(= opcode mir-op-mov-ri)
+        (cond
+          [(and (= imm 0) (= flags 0))
+            (mir-emit-op2!
+              image
+              "xorl"
+              (op.reg-operand dst 4)
+              (op.reg-operand dst 4))]
+          [(and (>= imm 0) (<= imm 4294967295))
+            (mir-emit-op2!
+              image
+              "movl"
+              (op.imm-operand imm)
+              (op.reg-operand dst 4))]
+          [(and (>= imm (- 0 2147483648)) (<= imm 2147483647))
+            (mir-emit-op2!
+              image
+              "movq"
+              (op.imm-operand imm)
+              (op.reg-operand dst 8))]
+          [else
+            (mir-emit-op2!
+              image
+              "movabsq"
+              (op.imm-operand imm)
+              (op.reg-operand dst 8))])]
+      [(= opcode mir-op-mov-zx)
+        (if (= width 1)
+          (mir-emit-op2!
+            image
+            "movzbl"
+            (op.reg-operand src1 1)
+            (op.reg-operand dst 4))
+          (mir-emit-op2!
+            image
+            "movzwl"
+            (op.reg-operand src1 2)
+            (op.reg-operand dst 4)))]
+      [(= opcode mir-op-mov-sx)
+        (cond
+          [(= width 1)
+            (mir-emit-op2!
+              image
+              "movsbq"
+              (op.reg-operand src1 1)
+              (op.reg-operand dst 8))]
+          [(= width 2)
+            (mir-emit-op2!
+              image
+              "movswq"
+              (op.reg-operand src1 2)
+              (op.reg-operand dst 8))]
+          [else
+            (mir-emit-op2!
+              image
+              "movslq"
+              (op.reg-operand src1 4)
+              (op.reg-operand dst 8))])]
+      [(= opcode mir-op-load)
+        (mir-emit-load-mem! image (op.mem-base-disp src1 imm) dst width flags)]
+      [(= opcode mir-op-load-sym)
+        (mir-emit-load-mem!
+          image
+          (op.mem-rip-sym (string.copy (& (array-ref fn-syms.slots imm))))
+          dst
+          width
+          flags)]
+      [(= opcode mir-op-store-r)
+        (let
+          [mem (op.mem-base-disp src1 imm)]
+          (cond
+            [(= width 8)
+              (mir-emit-op2! image "movq" (op.reg-operand src2 8) mem)]
+            [(= width 4)
+              (mir-emit-op2! image "movl" (op.reg-operand src2 4) mem)]
+            [(= width 2)
+              (mir-emit-op2! image "movw" (op.reg-operand src2 2) mem)]
+            [else (mir-emit-op2! image "movb" (op.reg-operand src2 1) mem)]))]
+      [(= opcode mir-op-store-i)
+        (let
+          [mem (op.mem-base-disp src1 0)]
+          (cond
+            [(= width 8) (mir-emit-op2! image "movq" (op.imm-operand imm) mem)]
+            [(= width 4) (mir-emit-op2! image "movl" (op.imm-operand imm) mem)]
+            [(= width 2) (mir-emit-op2! image "movw" (op.imm-operand imm) mem)]
+            [else (mir-emit-op2! image "movb" (op.imm-operand imm) mem)]))]
+      [(= opcode mir-op-lea-sym)
+        (mir-emit-op2!
+          image
+          "leaq"
+          (op.mem-rip-sym (string.copy (& (array-ref fn-syms.slots imm))))
+          (op.reg-operand dst 8))]
+      [(= opcode mir-op-lea-idx)
+        (mir-emit-op2!
+          image
+          "leaq"
+          (if (= src2 mir-no-reg)
+            (op.mem-base-disp src1 imm)
+            (op.mem-sib-disp src1 src2 scale imm))
+          (op.reg-operand dst 8))]
+      [(= opcode mir-op-alu-rr)
+        (mir-emit-op2!
+          image
+          (mir-alu-name cc width)
+          (op.reg-operand src1 width)
+          (op.reg-operand dst width))]
+      [(= opcode mir-op-alu-ri)
+        (mir-emit-op2!
+          image
+          (mir-alu-name cc width)
+          (op.imm-operand imm)
+          (op.reg-operand dst width))]
+      [(= opcode mir-op-imul-rr)
+        (mir-emit-op2!
+          image
+          (cond [(= width 2) "imulw"] [(= width 4) "imull"] [else "imulq"])
+          (op.reg-operand src1 width)
+          (op.reg-operand dst width))]
+      [(= opcode mir-op-imul-ri)
+        (mir-emit-op3!
+          image
+          (cond [(= width 2) "imulw"] [(= width 4) "imull"] [else "imulq"])
+          (op.imm-operand imm)
+          (op.reg-operand src1 width)
+          (op.reg-operand dst width))]
+      [(= opcode mir-op-shift-imm)
+        (mir-emit-op2!
+          image
+          (mir-shift-name cc width)
+          (op.imm-operand imm)
+          (op.reg-operand dst width))]
+      [(= opcode mir-op-shift-cl)
+        (mir-emit-op2!
+          image
+          (mir-shift-name cc width)
+          (op.reg-operand 1 1)
+          (op.reg-operand dst width))]
+      [(= opcode mir-op-neg)
+        (mir-emit-op1! image "negq" (op.reg-operand dst 8))]
+      [(= opcode mir-op-not)
+        (mir-emit-op1! image "notq" (op.reg-operand dst 8))]
+      [(= opcode mir-op-cmp-rr)
+        (mir-emit-op2!
+          image
+          (cond
+            [(= width 1) "cmpb"]
+            [(= width 2) "cmpw"]
+            [(= width 4) "cmpl"]
+            [else "cmpq"])
+          (op.reg-operand src2 width)
+          (op.reg-operand src1 width))]
+      [(= opcode mir-op-cmp-ri)
+        (mir-emit-op2!
+          image
+          (cond
+            [(= width 1) "cmpb"]
+            [(= width 2) "cmpw"]
+            [(= width 4) "cmpl"]
+            [else "cmpq"])
+          (op.imm-operand imm)
+          (op.reg-operand src1 width))]
+      [(= opcode mir-op-test-rr)
+        (mir-emit-op2!
+          image
+          (cond
+            [(= width 1) "testb"]
+            [(= width 2) "testw"]
+            [(= width 4) "testl"]
+            [else "testq"])
+          (op.reg-operand src2 width)
+          (op.reg-operand src1 width))]
+      [(= opcode mir-op-test-ri)
+        (mir-emit-op2!
+          image
+          (cond
+            [(= width 1) "testb"]
+            [(= width 2) "testw"]
+            [(= width 4) "testl"]
+            [else "testq"])
+          (op.imm-operand imm)
+          (op.reg-operand src1 width))]
+      [(= opcode mir-op-setcc)
+        (mir-emit-op1! image (mir-setcc-name cc) (op.reg-operand dst 1))]
+      [(= opcode mir-op-cmovcc)
+        (mir-emit-op2!
+          image
+          (mir-cmovcc-name cc)
+          (op.reg-operand src1 8)
+          (op.reg-operand dst 8))]
+      [(= opcode mir-op-jmp)
+        (asm.emit-branch-direct! image 0xeb (array-ref block-labels imm))]
+      [(= opcode mir-op-jcc)
+        (asm.emit-branch-direct! image (+ 0x70 cc) (array-ref block-labels imm))]
+      [(= opcode mir-op-ret) (mir-emit-op0! image "ret")]
+      [else (Err "mir: unsupported instruction opcode")])))
+
+(define (mir-select-function-section!
+  [image : (&mut asm.Image)]
+  [fn-unit : (& MirFunctionUnit)]) : asm.Status
+  (if (not fn-unit.function-section)
+    (asm.select-section! image ".text" 0 0 0 -1 "")
+    (if image.coff
+      (let
+        [key-id : i64 (sym.named! (&mut image.table) (& fn-unit.symbol))]
+        (when (< key-id 0) (return (Err "missing COMDAT key")))
+        (asm.select-coff-section! image ".text" 1 4 1 key-id))
+      (let
+        [name : String
+          (str_cat.str-cat ".text." (mir-unquote-symbol (& fn-unit.symbol)))]
+        (asm.select-elf-section! image (& name) 1 6)))))
+
+(define (mir-emit-function!
+  [image : (&mut asm.Image)]
+  [fn-idx : i64]
+  [object-unit : (& MirObjectUnit)]
+  [fn-unit : (& MirFunctionUnit)]) : asm.Status
+  (try (mir-select-function-section! image fn-unit))
+  (when (> fn-unit.align 1) (try (asm.emit-align! image fn-unit.align)))
+  (let
+    [fn-id : i64 (sym.named! (&mut image.table) (& fn-unit.symbol))]
+    (when (< fn-id 0) (return (Err "invalid function symbol")))
+    (sym.set-symbol-global! (&mut image.table) fn-id)
+    (unless image.coff (sym.set-symbol-type! (&mut image.table) fn-id 2))
+    (try (asm.define-label-id! image fn-id))
+    (let
+      [bcount : i64 fn-unit.block-count]
+      [i-end : i64 (+ fn-unit.instr-start fn-unit.instr-len)]
+      [block-labels : (__tl_dyn-array i64)
+        (__tl_make-array
+          i64
+          (if (> bcount 0)
+            bcount
+            0))]
+      (when
+        (> bcount 0)
+        (for [b (iterator.range 0 bcount)]
+          (set! (array-ref block-labels b) -1))
+        (for [k (iterator.range fn-unit.instr-start i-end)]
+          (let
+            [ins : MirInstr (array-ref object-unit.fn-instrs.slots k)]
+            [op-code : i64 (cast ins.op : i64)]
+            (when
+              (or (= op-code mir-op-jmp) (= op-code mir-op-jcc))
+              (let
+                [target : i64 ins.imm]
+                (when
+                  (or (< target 0) (>= target bcount))
+                  (return (Err "mir: invalid branch block target")))
+                (when
+                  (< (array-ref block-labels target) 0)
+                  (let
+                    [lbl : String
+                      (string.concat4-borrowed
+                        ".Lmir_f"
+                        (& (string.int->string fn-idx))
+                        "_b"
+                        (& (string.int->string target)))]
+                    (set!
+                      (array-ref block-labels target)
+                      (sym.intern! (&mut image.table) (& lbl))))))))))
+      (for [b (iterator.range 0 bcount)]
+        (when
+          (>= (array-ref block-labels b) 0)
+          (try (asm.define-label-id! image (array-ref block-labels b))))
+        (let
+          [lo : i64
+            (array-ref
+              object-unit.fn-block-starts.slots
+              (+ fn-unit.block-start b))]
+          [hi : i64
+            (if (< (+ b 1) bcount)
+              (array-ref
+                object-unit.fn-block-starts.slots
+                (+ fn-unit.block-start (+ b 1)))
+              i-end)]
+          (for [k (iterator.range lo hi)]
+            (try
+              (mir-emit-instr!
+                image
+                (& (array-ref object-unit.fn-instrs.slots k))
+                (& block-labels)
+                (& object-unit.fn-syms)))))))
+    (unless
+      image.coff
+      (sym.set-symbol-size!
+        (&mut image.table)
+        fn-id
+        (asm.current-position image)))
+    (Ok unit)))
+
+(define (mir-emit-all-functions!
+  [image : (&mut img asm.Image)]
+  [object-unit : (& u MirObjectUnit)]) : asm.Status
+  (for [i (iterator.range 0 object-unit.fn-units.len)]
+    (try
+      (mir-emit-function!
+        image
+        i
+        object-unit
+        (& (array-ref object-unit.fn-units.slots i)))))
+  (Ok unit))
+
 (define (mir-object-unit-assemble-linux
   [object-unit : (& MirObjectUnit)]
   [archive? : bool]) : archive.ResultObject
@@ -589,6 +1316,7 @@
     (when
       (> (string.string-length (& object-unit.legacy-asm)) 0)
       (try (reader.parse-final! (&mut parser) (& object-unit.legacy-asm))))
+    (try (mir-emit-all-functions! (&mut parser.image) object-unit))
     (try (mir-emit-all-data! (&mut parser.image) object-unit))
     (try
       (asm.select-section! (&mut parser.image) ".note.GNU-stack" 0 0 0 -1 ""))
@@ -602,6 +1330,7 @@
     (when
       (> (string.string-length (& object-unit.legacy-asm)) 0)
       (try (reader.parse-final! (&mut parser) (& object-unit.legacy-asm))))
+    (try (mir-emit-all-functions! (&mut parser.image) object-unit))
     (try (mir-emit-all-data! (&mut parser.image) object-unit))
     (windows_asm.assemble-windows-image
       (&mut parser.image)

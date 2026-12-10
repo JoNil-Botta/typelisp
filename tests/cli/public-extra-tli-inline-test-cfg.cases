@@ -61,3 +61,37 @@ step check-inline-test-against-interface
 run compile consumer.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli producer.tli -o consumer.s
 exit 0
 stderr empty
+
+# Mixed: the bundle-only `wrap` imports `helper`, whose source is readable from
+# the consumer. `helper` stays served by the bundle with `wrap`, as on main.
+case extra-tli-inline-test-interface-only-imports-readable
+file src/helper.tl
+(define (base) : i64 1)
+end-file
+file src/wrap.tl
+(import helper)
+(define (twice) : i64 (* 2 (helper.base)))
+end-file
+file src/producer.tl
+(import wrap)
+(define (main) : i64 (wrap.twice))
+end-file
+file out/helper.tl
+(define (base) : i64 1)
+end-file
+file out/consumer.tl
+(import helper)
+(import wrap)
+(import stdlib.test)
+(test uses-wrap (test.assert-i64-eq (+ (wrap.twice) (helper.base)) 3 "twice"))
+(define (main) : i64 (wrap.twice))
+end-file
+cwd {{dir}}/out
+step emit-bundle
+run compile "{{dir}}/src/producer.tl" --emit-tli --target {{host-target}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/out/producer.tli"
+exit 0
+stderr empty
+step check-inline-test-against-mixed-bundle
+run compile consumer.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli producer.tli -o consumer.s
+exit 0
+stderr empty

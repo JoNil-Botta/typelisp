@@ -506,6 +506,21 @@
                 ": "
                 (string.copy (& error.detail)))))])]))
 
+;; The plan's default search rows as ` root:relative` pairs.
+(define (search-text [plan : (& discovery_import.ImportPlan)]) : String
+  (let
+    [out : String ""]
+    (for [i (iterator.range 0 (array-length (& plan.request.search-roots)))]
+      (set!
+        out
+        (str_cat.str-cat
+          out
+          " "
+          (string.copy (& (array-ref plan.request.search-roots i).root-id))
+          ":"
+          (string.copy (& (array-ref plan.request.search-roots i).relative)))))
+    out))
+
 (define (profile? [result : (& t.LinuxImportResult)] [mode : i64]) : bool
   (match (& (array-ref result.modes mode).status)
     [(ModeProfile _ _ _) true]
@@ -710,6 +725,12 @@
       (test.assert-true
         (string.eq (& (hardening-of (& result) 2 3)) "off")
         "no -z noexecstack row leaves the stack row off")
+      ;; /usr/lib lies outside the multiarch sysroot: a pinned search root.
+      (test.assert-true
+        (string.eq
+          (& (search-text (& plan)))
+          " compiler-runtime: sysroot: search-1:")
+        (str_cat.str-cat "Ubuntu -L directories: " (search-text (& plan))))
       (remove-tree (& root)))))
 
 (cfg

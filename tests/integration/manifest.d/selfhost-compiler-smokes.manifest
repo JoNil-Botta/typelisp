@@ -1,7 +1,7 @@
 # Native integration cases: self-hosted compiler smoke drivers and suites.
 # Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
 
-cli_common_option|all|-|src/tests/cli_common_option_smoke.tl|42|-|-|cli_option_core.tl compiler_builtin_ids.tl compiler_cfg_core.tl compiler_intern.tl compiler_owned_view.tl compiler_profile_counters.tl compiler_target_cfg_core.tl sym_i64_env.tl stdlib/io.tl stdlib/string.tl stdlib/vector.tl|-
+cli_common_option|all|-|src/tests/cli_common_option_smoke.tl|42|-|-|cli_option_core.tl host_fs_link.tl compiler_builtin_ids.tl compiler_cfg_core.tl compiler_intern.tl compiler_owned_view.tl compiler_profile_counters.tl compiler_target_cfg_core.tl sym_i64_env.tl stdlib/io.tl stdlib/string.tl stdlib/vector.tl|-
 compiler_load_includes|all|-|src/tests/compiler_load_includes.tl|42|-|-|compiler_load_tests.tl compiler_ast_types_tests.tl compiler_intern_tests.tl|-
 format_cst_integration|all|-|src/tests/format_cst_integration.tl|42|-|-|format_cst.tl format_tokens.tl stdlib/io.tl stdlib/string.tl format_tests.tl|-
 format_rules_integration|all|-|src/tests/format_rules_integration.tl|42|-|-|format_cst.tl format_render_buf.tl format_rules.tl format_tokens.tl stdlib/io.tl stdlib/string.tl stdlib/text_buf_family.tl stdlib/text_buf.tl format_tests.tl|-

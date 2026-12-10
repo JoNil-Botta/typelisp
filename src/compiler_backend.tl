@@ -28998,15 +28998,25 @@
                   (match (mir_leaf.mir-try-emit-leaf-function!
                     type-segment-bases
                     target
+                    plan
                     program-index
                     (& func)
-                    scratch)
+                    scratch
+                    ipra-ctx-addr
+                    (if ipra-enabled?
+                      si
+                      -1)
+                    (>
+                      (compiler_ir_types.compiler-source-spans-instr-count
+                        (& spans))
+                      0))
                     [(Some clobber)
                       (when
                         scc-needs-scan?
                         (let
                           [gp : i64 (bit-and clobber 0xffff)]
                           [xmm : i64 (bit-and (shr clobber 16) 0xffff)]
+                          [fc? : bool (!= (bit-and (shr clobber 32) 1) 0)]
                           (if streaming?
                             (x64_ipra.mir-ipra-record-function-summary!
                               ipra-ctx-addr
@@ -29014,10 +29024,11 @@
                               si
                               gp
                               xmm
-                              false)
+                              fc?)
                             (begin
                               (set! scc-acc.gp (bit-or scc-acc.gp gp))
-                              (set! scc-acc.xmm (bit-or scc-acc.xmm xmm))))))
+                              (set! scc-acc.xmm (bit-or scc-acc.xmm xmm))
+                              (when fc? (set! scc-acc.fail-closed? true))))))
                       (continue)]
                     [(None) unit]))
                 (cond
@@ -31289,13 +31300,32 @@ tl_shared_object_init:
         coff?
         (be_state.compiler-backend-state-archive-runtime? backend-state))
         asm
-        (runtime_prune.prune-with-ranges!
-          asm
-          (if cold-outline?
-            compiler-backend-cold-outline-count
-            0)
-          (&mut compiler-backend-cold-outline-starts)
-          (&mut compiler-backend-cold-outline-ends)))]
+        (let
+          [sink-addr : i64
+            (be_state.compiler-backend-state-mir-data-sink-address
+              backend-state)]
+          [mir-refs : String
+            (if (!= sink-addr 0)
+              (mir_obj.mir-data-sink-fn-syms-ref-line
+                (mir_obj.mir-data-sink-from-address sink-addr))
+              "")]
+          [mir-refs-len : i64 (string.string-length (& mir-refs))]
+          [pruned : String
+            (runtime_prune.prune-with-ranges!
+              (if (> mir-refs-len 0)
+                (str_cat.str-cat asm mir-refs)
+                asm)
+              (if cold-outline?
+                compiler-backend-cold-outline-count
+                0)
+              (&mut compiler-backend-cold-outline-starts)
+              (&mut compiler-backend-cold-outline-ends))]
+          (if (> mir-refs-len 0)
+            (string.substring
+              (& pruned)
+              0
+              (- (string.string-length (& pruned)) mir-refs-len))
+            pruned)))]
     (cond
       [cold-outline?
         (let

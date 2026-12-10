@@ -1394,3 +1394,234 @@
         [_rm3 (fs.remove-file-status mir-obj-path)]
         [_rm4 (fs.remove-file-status txt-obj-path)]
         unit))))
+
+(test
+  mir-framed-calls-phi-alloc-tailcall-and-win64-seh-parity
+  (let
+    [src
+      "(define g_counter : i64 5)
+(define (cold-helper [x : i64]) (:cold) : i64
+  (set! g_counter (+ g_counter x))
+  (+ g_counter 1))
+(define (sum8 [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64] [h : i64]) (:cold) : i64
+  (+ (+ (+ a b) (+ c d)) (+ (+ e f) (+ g h))))
+(define (tail-swap8 [n : i64] [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64]) : i64
+  (if (<= n 0)
+    (sum8 a b c d e f g 3)
+    (tail-swap8 (- n 1) b c d e f g a)))
+(define (phi-loop [n : i64]) (:cold) : i64
+  (let [a : i64 1] [b : i64 2] [i : i64 0]
+    (while (< i n)
+      (let [na : i64 b] [nb : i64 (+ a b)]
+        (set! a na)
+        (set! b nb)
+        (set! i (+ i 1))))
+    (if (= (bit-and a 1) 0) (+ a 3) (+ b 1))))
+(define (mutate-ptr [p : (&mut i64)] [delta : i64]) (:cold) : i64
+  (let [cur : i64 (deref p)]
+    (set! (deref p) (+ cur delta))
+    (deref p)))
+(define (alloc-and-call [x : i64]) (:cold) : i64
+  (let [local : i64 x]
+    (let [r : i64 (mutate-ptr (&mut local) 7)]
+      (+ r local))))
+(define (live-across-calls [x : i64]) : i64
+  (let [a : i64 (+ x 1)]
+    [b : i64 (+ x 2)]
+    [c : i64 (+ x 3)]
+    [d : i64 (+ x 4)]
+    [e : i64 (+ x 5)]
+    [f : i64 (+ x 6)]
+    [r1 : i64 (cold-helper a)]
+    [r2 : i64 (tail-swap8 3 a b c d e f r1)]
+    [r3 : i64 (phi-loop 6)]
+    [r4 : i64 (alloc-and-call b)]
+    (bit-and (+ r1 (+ r2 (+ r3 (+ r4 (+ c (+ d (+ e f))))))) 127)))
+(define (main) : i64
+  (live-across-calls 4))
+"]
+    (for [opt-lvl (iterator.range 1 3)]
+      (let
+        [mir-elf-bytes : String ""]
+        [txt-elf-bytes : String ""]
+        (match (backend.compiler-backend-lower-source-for-target
+          (string.copy (& src))
+          (be_state.CompilerBackendTarget.Linux))
+          [(Ok prog spans owner)
+            (match (opt.optimize-program-with-spans-and-level
+              (& prog)
+              spans
+              opt-lvl)
+              [(Program opt-prog opt-spans)
+                (let
+                  [pools (ast.ast-node-pool-reader-context-current)]
+                  [ps (profile_state.compiler-profile-state-new)]
+                  [bs-mir
+                    (be_state.compiler-backend-state-new
+                      (ci.intern-compat-state-capture-active))]
+                  (be_state.compiler-backend-state-set-opt-level!
+                    bs-mir
+                    opt-lvl)
+                  (let
+                    [mir-lin
+                      (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                        bs-mir
+                        pools
+                        opt-prog
+                        (be_state.CompilerBackendTarget.Linux)
+                        (be_state.CompilerBackendMode.Scalar)
+                        opt-spans
+                        true
+                        false
+                        ps)
+                        [(Ok u) u]
+                        [(Err _) (io.panic "linux mir framed emit failed")])]
+                    [fn-cnt
+                      (mir_obj.mir-object-unit-function-count (& mir-lin))]
+                    [obj-mir
+                      (unwrap-object
+                        (mir_obj.mir-object-unit-assemble (& mir-lin) false))]
+                    (test.assert-true
+                      (>= fn-cnt 6)
+                      "framed/calling/phi/alloc/tailcall functions must route through MIR")
+                    (set! mir-elf-bytes obj-mir.bytes)
+                    (lower.compiler-lower-arena-state-release!
+                      (lower.compiler-lower-state-arenas owner))))])]
+          [(Err diag) (io.panic (deref diag).message)])
+        (match (backend.compiler-backend-lower-source-for-target
+          (string.copy (& src))
+          (be_state.CompilerBackendTarget.Linux))
+          [(Ok prog spans owner)
+            (match (opt.optimize-program-with-spans-and-level
+              (& prog)
+              spans
+              opt-lvl)
+              [(Program opt-prog opt-spans)
+                (let
+                  [pools (ast.ast-node-pool-reader-context-current)]
+                  [ps (profile_state.compiler-profile-state-new)]
+                  [bs-txt
+                    (be_state.compiler-backend-state-new
+                      (ci.intern-compat-state-capture-active))]
+                  (be_state.compiler-backend-state-set-opt-level!
+                    bs-txt
+                    opt-lvl)
+                  (let
+                    [txt-out
+                      (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+                        bs-txt
+                        pools
+                        opt-prog
+                        (be_state.CompilerBackendTarget.Linux)
+                        (be_state.CompilerBackendMode.Scalar)
+                        opt-spans
+                        true
+                        false
+                        ps)
+                        [(Ok b) b]
+                        [(Err _) (io.panic "linux legacy framed emit failed")])]
+                    [obj-txt
+                      (unwrap-object
+                        (linux_asm.assemble-linux-x64-object (& txt-out) false))]
+                    (set! txt-elf-bytes obj-txt.bytes)
+                    (lower.compiler-lower-arena-state-release!
+                      (lower.compiler-lower-state-arenas owner))))])]
+          [(Err diag) (io.panic (deref diag).message)])
+        (match (backend.compiler-backend-lower-source-for-target
+          (string.copy (& src))
+          (be_state.CompilerBackendTarget.Windows))
+          [(Ok prog spans owner)
+            (match (opt.optimize-program-with-spans-and-level
+              (& prog)
+              spans
+              opt-lvl)
+              [(Program opt-prog opt-spans)
+                (let
+                  [pools (ast.ast-node-pool-reader-context-current)]
+                  [ps (profile_state.compiler-profile-state-new)]
+                  [bs-win
+                    (be_state.compiler-backend-state-new
+                      (ci.intern-compat-state-capture-active))]
+                  (be_state.compiler-backend-state-set-opt-level!
+                    bs-win
+                    opt-lvl)
+                  (let
+                    [mir-win
+                      (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                        bs-win
+                        pools
+                        opt-prog
+                        (be_state.CompilerBackendTarget.Windows)
+                        (be_state.CompilerBackendMode.Scalar)
+                        opt-spans
+                        true
+                        false
+                        ps)
+                        [(Ok u) u]
+                        [(Err _) (io.panic "windows mir framed emit failed")])]
+                    [win-cnt
+                      (mir_obj.mir-object-unit-function-count (& mir-win))]
+                    [obj-win
+                      (unwrap-object
+                        (mir_obj.mir-object-unit-assemble (& mir-win) false))]
+                    (test.assert-true
+                      (>= win-cnt 6)
+                      "Win64 framed/calling fns must route through MIR")
+                    (test.assert-true
+                      (string.contains (& obj-win.bytes) ".pdata")
+                      "Win64 framed COFF64 must emit .pdata")
+                    (test.assert-true
+                      (string.contains (& obj-win.bytes) ".xdata")
+                      "Win64 framed COFF64 must emit .xdata")
+                    (lower.compiler-lower-arena-state-release!
+                      (lower.compiler-lower-state-arenas owner))))])]
+          [(Err diag) (io.panic (deref diag).message)])
+        (when
+          (cfg linux true false)
+          (let
+            [_mk (fs.mkdir-status "target")]
+            [_mk2 (fs.mkdir-status "target/exp")]
+            [_mk3 (fs.mkdir-status "target/exp/c288")]
+            [mir-o "target/exp/c288/framed_mir.o"]
+            [txt-o "target/exp/c288/framed_txt.o"]
+            [mir-bin "target/exp/c288/framed_mir.bin"]
+            [txt-bin "target/exp/c288/framed_txt.bin"]
+            (match (io.try-write-file
+              mir-o
+              (buf.str-as-bytes (& mir-elf-bytes)))
+              [(OkIoUnit) unit]
+              [(ErrIoUnit e) (io.panic (io.error-message e))])
+            (match (io.try-write-file
+              txt-o
+              (buf.str-as-bytes (& txt-elf-bytes)))
+              [(OkIoUnit) unit]
+              [(ErrIoUnit e) (io.panic (io.error-message e))])
+            (match (elf_link.link
+              mir-o
+              ""
+              mir-bin
+              (elf_link.compiler-link-origins)
+              true)
+              [(Linked) unit]
+              [(Failed f) (io.panic f.message)])
+            (match (elf_link.link
+              txt-o
+              ""
+              txt-bin
+              (elf_link.compiler-link-origins)
+              true)
+              [(Linked) unit]
+              [(Failed f) (io.panic f.message)])
+            (let
+              [mir-rc (run-and-exit-code mir-bin)]
+              [txt-rc (run-and-exit-code txt-bin)]
+              (test.assert-i64-eq
+                mir-rc
+                txt-rc
+                "framed/calling MIR binary exit code must match legacy"))
+            (let
+              [_r1 (fs.remove-file-status mir-bin)]
+              [_r2 (fs.remove-file-status txt-bin)]
+              [_r3 (fs.remove-file-status mir-o)]
+              [_r4 (fs.remove-file-status txt-o)]
+              unit)))))))

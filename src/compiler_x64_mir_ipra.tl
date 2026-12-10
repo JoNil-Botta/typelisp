@@ -1040,3 +1040,36 @@
         (when
           fail-closed?
           (ptr-write! (ptr-offset (deref ctx).scc-fail scc) true))))))
+
+;; Look up a direct callee symbol's IPRA clobber mask in the active stream fold
+;; context. Returns -1 to fail closed, 0 for a same-SCC callee, or
+;; bit-or(gp & 0xffff, (xmm & 0xffff) << 16).
+(define (mir-ipra-lookup-callee-clobber
+  [ctx-addr : i64]
+  [sym : (& str)]
+  [current-scc : i64]) : i64
+  (when (= ctx-addr 0) (return -1))
+  (unsafe
+    (let
+      [ctx : (Ptr MirIpraStreamFoldCtx)
+        (int->ptr (cast ctx-addr : u64) : (Ptr MirIpraStreamFoldCtx))]
+      [syms : backend_string_i64_map.Map (ptr-read (deref ctx).sym-to-fn)]
+      (match (backend_string_i64_map.get-borrowed (& syms) sym)
+        [(LookupFound ci)
+          (cond
+            [(and
+                (>= current-scc 0)
+                (= (ptr-read (ptr-offset (deref ctx).scc-id ci)) current-scc))
+              0]
+            [(ptr-read (ptr-offset (deref ctx).emitted-known ci))
+              (bit-or
+                (bit-and
+                  (ptr-read (ptr-offset (deref ctx).emitted-gp ci))
+                  65535)
+                (shl
+                  (bit-and
+                    (ptr-read (ptr-offset (deref ctx).emitted-xmm ci))
+                    65535)
+                  16))]
+            [else -1])]
+        [(LookupMissing) -1]))))

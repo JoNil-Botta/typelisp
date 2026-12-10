@@ -1662,7 +1662,7 @@
     11
     12
     (Var 1)
-    (ir.compiler-ir-clone-value (& offset))
+    offset
     (ast.clone-ast-type (& slot-ty))
     (Var 0)
     (ir.compiler-ir-label "bounds_ok.0")
@@ -1829,8 +1829,8 @@
   [both-edges-enter : bool]) : ir.CompilerIrBlockList
   (ir.compiler-ir-blocks
     (smoke-rotated-bce-entry
-      (ir.compiler-ir-clone-value (& start))
-      (ir.compiler-ir-clone-value (& guard-bound))
+      start
+      guard-bound
       (ir.clone-compiler-ir-bin-op (& op)))
     (smoke-rotated-bce-body start check-bound)
     (smoke-rotated-bce-latch guard-bound op both-edges-enter)

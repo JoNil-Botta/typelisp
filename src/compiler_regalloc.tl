@@ -272,7 +272,7 @@
     [(Spill offset) (Spill offset)]
     [(SpillPair off0 off1) (SpillPair off0 off1)]
     [(RematLoad name) (RematLoad name)]
-    [(Remat inner) (Remat (ir.compiler-ir-clone-value inner))]))
+    [(Remat inner) (Remat inner)]))
 
 (define (clone-compiler-reg-id-seq [value : (& value CompilerRegIdSeq)]) : CompilerRegIdSeq
   (let
@@ -2722,7 +2722,7 @@
             [(RegisterPair lo hi) (Some (RegisterPair lo hi))]
             [(SpillPair off0 off1) (Some (SpillPair off0 off1))]
             [(RematLoad sym) (Some (RematLoad sym))]
-            [(Remat val) (Some (Remat (ir.compiler-ir-clone-value (& val))))]))))))
+            [(Remat val) (Some (Remat val))]))))))
 
 (define (compiler-reg-assignment-table-assigned?
   [assignments : CompilerRegAssignmentTable]
@@ -35625,10 +35625,7 @@
           (when
             (not (= (array-ref present i) 0))
             (match (owned_view.compiler-owned-element-view items i)
-              [(Remat value)
-                (set!
-                  (array-ref items i)
-                  (Remat (ir.compiler-ir-clone-value (& value))))]
+              [(Remat value) (set! (array-ref items i) (Remat value))]
               [_ unit]))
           (set! i (+ i 1)))
         (Plan

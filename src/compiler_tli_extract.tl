@@ -2006,8 +2006,11 @@
               : i64)]
           [_ (cast bits : i64)]))]
     [(Bool value) (tli.TliConst.Bool value)]
-    [(String value) (tli.TliConst.String (string.copy value))]
-    [(or (Bytes value) (StaticArray value)) (tli-extract-bytes value)]
+    [(String value)
+      (tli.TliConst.String
+        (string.copy (& (ir.compiler-ir-payload-text value))))]
+    [(or (Bytes value) (StaticArray value))
+      (tli-extract-bytes (& (ir.compiler-ir-payload-text value)))]
     [_ (tli.TliConst.None)]))
 
 (define (tli-extract-macro-params

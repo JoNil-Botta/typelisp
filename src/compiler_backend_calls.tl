@@ -9613,7 +9613,7 @@
             ;; still require the typed narrowing path unless they are 8 bytes.
             (if (if (string.eq dst-home "")
               false
-              (match (& src)
+              (match src
                 [(Var _) true]
                 [_
                   (=

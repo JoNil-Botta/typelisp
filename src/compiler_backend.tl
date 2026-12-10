@@ -13952,10 +13952,7 @@
             (compiler-backend-emit-mov-step
               ctx
               fallthrough
-              (Mov
-                dst
-                (compiler_ir_types.compiler-ir-clone-value (& lhs))
-                (compiler_ast_types.clone-ast-type (& ty)))
+              (Mov dst lhs (compiler_ast_types.clone-ast-type (& ty)))
               dst
               lhs
               ty
@@ -22342,7 +22339,7 @@
               (when
                 (or (= t ot) (= f ot))
                 (let
-                  [c2 (compiler_ir_types.compiler-ir-clone-value c)]
+                  [c2 c]
                   [t2 (cond [(= t ot) nt] [else t])]
                   [f2 (cond [(= f ot) nt] [else f])]
                   (set! (array-ref io k) (Branch c2 t2 f2))))]
@@ -22350,7 +22347,7 @@
               (when
                 (or (= t ot) (= f ot))
                 (let
-                  [c2 (compiler_ir_types.compiler-ir-clone-value c)]
+                  [c2 c]
                   [t2 (cond [(= t ot) nt] [else t])]
                   [f2 (cond [(= f ot) nt] [else f])]
                   (set! (array-ref io k) (TotalEnumBranch c2 t2 f2))))]
@@ -24591,9 +24588,7 @@
                                 (Call
                                   dst
                                   cbi.compiler-builtin-id-tl-alloc-zeroed
-                                  (One
-                                    (compiler_ir_types.compiler-ir-clone-value
-                                      size))
+                                  (One size)
                                   (U64)))
                               (set! j (+ j 2))]
                             [_ (set! j (+ j 1))])

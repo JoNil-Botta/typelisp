@@ -357,3 +357,121 @@ step source-unsafe-return-borrow-reject
 run compile "{{dir}}/use/neg_borrow.tl" --target {{host-target}} -o "{{dir}}/neg_b.s"
 exit nonzero
 stderr contains error[E0222]: typecheck: cannot call `observe` while global `lu.g` is borrowed: it may assign `lu.g`
+
+# A lambda row whose indirect call is inside `(unsafe (in-arena (deref a) ...))`
+# is skipped by both `arena-graph` (explicit `in-arena` with safe args) and
+# `spawn` (`unsafe`), yet `routed` preserves it so E0222 stays enforced on both
+# routes.
+case lambda-unsafe-in-arena-indirect-borrow-extra-tli
+file lib/ua.tl
+(import stdlib.arena)
+
+(define (maker) : (-> (& arena.Arena) (-> bool bool) bool)
+  (lambda ([a : (& a arena.Arena)] [f : (-> bool bool)]) : bool
+    (unsafe (in-arena (deref a) (f true)))))
+end-file
+file lib/root.tl
+(import ua)
+
+(define (main) : i64 0)
+end-file
+file use/neg.tl
+(import stdlib.arena)
+(import ua)
+
+(defstruct Cell (value i64))
+
+(define g : Cell (Cell 1))
+
+(define (boom! [b : bool]) : bool
+  (set! g (Cell 2))
+  b)
+
+(define (observe [c : (& c Cell)]) : i64
+  (let
+    [s (arena.make)]
+    ((ua.maker) (& s) boom!))
+  c.value)
+
+(define (main) : i64
+  (observe (& g)))
+end-file
+step emit-ua-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/ua.tli"
+exit 0
+stderr empty
+step prebuilt-lambda-unsafe-in-arena-borrow
+run compile "{{dir}}/use/neg.tl" --extra-tli "{{dir}}/ua.tli" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains error[E0222]: typecheck: cannot call `observe` while global `g` is borrowed: it may assign `g`
+step source-lambda-unsafe-in-arena-borrow
+sh cp "{{dir}}/lib/ua.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/neg.tl" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains error[E0222]: typecheck: cannot call `observe` while global `g` is borrowed: it may assign `g`
+
+# A non-escaping function directly called by a lambda of another signature does
+# not receive `tli-fn-spawn-callback` and does not join its own signature's
+# spawn bucket; calling a safe callback of that signature inside `ti.spawn`
+# passes on both routes while calling the lambda's signature still rejects.
+case spawn-non-escaping-callee-in-lambda-extra-tli
+file lib/ns.tl
+(define g : i64 0)
+
+(define (writer! [x : i64]) : unit
+  (set! g x))
+
+(define other : (-> bool unit)
+  (lambda ([b : bool]) : unit (writer! 1)))
+
+(define (noop [x : i64]) : unit
+  unit)
+
+(define safe-cb : (-> i64 unit) noop)
+end-file
+file lib/root.tl
+(import ns)
+
+(define (main) : i64 0)
+end-file
+file use/ok.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import ns)
+
+(define (main) : i64
+  (match (ti.spawn (lambda () : i64 (ns.safe-cb 1) 0))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+file use/neg.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import ns)
+
+(define (main) : i64
+  (match (ti.spawn (lambda () : i64 (ns.other true) 0))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+step emit-ns-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/ns.tli"
+exit 0
+stderr empty
+step prebuilt-spawn-non-escaping-callee-accept
+run compile "{{dir}}/use/ok.tl" --extra-tli "{{dir}}/ns.tli" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0
+stderr empty
+step prebuilt-spawn-other-lambda-reject
+run compile "{{dir}}/use/neg.tl" --extra-tli "{{dir}}/ns.tli" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `g` without synchronization
+step source-spawn-non-escaping-callee-accept
+sh cp "{{dir}}/lib/ns.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/ok.tl" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0
+stderr empty
+step source-spawn-other-lambda-reject
+run compile "{{dir}}/use/neg.tl" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `g` without synchronization

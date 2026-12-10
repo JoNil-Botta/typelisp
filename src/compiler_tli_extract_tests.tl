@@ -795,3 +795,42 @@
       (bit-and lam-row.summary.effect-flags tli.tli-fn-spawn-callback)
       0
       "unsafe-only lambda row clears spawn-callback")))
+
+;; Direct call from a lambda of another signature does not mark the callee as
+;; `tli-fn-spawn-callback`, while a lambda calling a function value inside
+;; `(unsafe (in-arena ...))` still sets `tli-fn-has-indirect-effects`.
+(test
+  tli-routed-indirect-and-non-escaping-spawn-callee
+  (let
+    [row : tli.TliModuleRecord
+      (extract-fixture-module
+        (string.copy
+          "(module fixture)
+(import stdlib.arena)
+(define counter : i64 0)
+(define (writer! [x : i64]) : unit (set! counter x))
+(define other : (-> bool unit)
+  (lambda ([b : bool]) : unit (writer! 1)))
+(define (maker) : (-> (& arena.Arena) (-> bool bool) bool)
+  (lambda ([a : (& a arena.Arena)] [f : (-> bool bool)]) : bool
+    (unsafe (in-arena (deref a) (f true)))))
+"))]
+    [writer-row (extract-fixture-fn (& row) "writer!")]
+    [other-lam (extract-fixture-fn (& row) "<lambda fixture 0>")]
+    [maker-lam (extract-fixture-fn (& row) "<lambda fixture 1>")]
+    (test.assert-i64-eq
+      (bit-and writer-row.summary.effect-flags tli.tli-fn-spawn-callback)
+      0
+      "non-escaping callee of lambda clears spawn-callback")
+    (test.assert-i64-eq
+      (bit-and other-lam.summary.effect-flags tli.tli-fn-spawn-callback)
+      tli.tli-fn-spawn-callback
+      "lambda calling writer! still sets spawn-callback")
+    (test.assert-i64-eq
+      (bit-and other-lam.summary.effect-flags tli.tli-fn-has-indirect-effects)
+      0
+      "direct-only lambda clears has-indirect-effects")
+    (test.assert-i64-eq
+      (bit-and maker-lam.summary.effect-flags tli.tli-fn-has-indirect-effects)
+      tli.tli-fn-has-indirect-effects
+      "unsafe in-arena indirect call in lambda sets has-indirect-effects")))

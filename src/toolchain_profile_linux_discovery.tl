@@ -18,6 +18,7 @@
 ;# the embedded probe object. Every Clang probe passes `--no-default-config`;
 ;# GCC link plans pass `-fno-use-linker-plugin`.
 (import toolchain_profile_probe as probe)
+(import toolchain_profile_host as host)
 (import toolchain_profile_linux_discovery_types as d)
 (import toolchain_profile_linux_discovery_parse as parse)
 (import stdlib.byte_buf)
@@ -219,20 +220,6 @@
     [(QueryRejected _) (parse.TextErr "driver rejected a fixed query")]
     [(QueryErr message) (parse.TextErr message)]))
 
-(define (to-array [values : (& svec.Vec)]) : (__tl_dyn-array String)
-  (let
-    [n : i64 (svec.len values)]
-    [out : (__tl_dyn-array String) (__tl_make-array String n)]
-    (for [i (iterator.range 0 n)]
-      (set! (array-ref out i) (svec.get values i "")))
-    out))
-
-(define (regular-file? [path : (& str)]) : bool
-  (match (fs.try-file-metadata path)
-    [(OkFsMetadata metadata)
-      (fs.file-kind-regular? (fs.metadata-kind metadata))]
-    [(ErrFsMetadata _) false]))
-
 ;: A resolved tool's pinned identity, or why it is unsupported.
 (defenum ToolPin
   (ToolPinned probe.PinnedExecutable)
@@ -266,7 +253,7 @@
               [candidate : String
                 (fs.path-join (& (svec.get (& dirs) i "")) reported)]
               (when
-                (regular-file? (& candidate))
+                (host.regular-file? (& candidate))
                 (match (fs.file-identity (& candidate))
                   [(ErrFsFileIdentity _)
                     (return
@@ -411,22 +398,6 @@
   (ErrLinuxDiscovery
     (string.substring text 1 (- (string.string-length text) 1))))
 
-;: Create the probe object with a create-new open, which fails on any
-;: existing path, a symlink included, instead of following or truncating it.
-(define (write-probe-object [path : (& str)]) : bool
-  (match (io.file-open path (OpenWriteCreateNew))
-    [(ErrIoFile _) false]
-    [(OkIoFile handle)
-      (let
-        [image : String (probe-object-bytes)]
-        [written : bool
-          (match (io.file-write (& handle) (byte_buf.str-as-bytes (& image)))
-            [(OkIoUnit) true]
-            [(ErrIoUnit _) false])]
-        (match (io.file-close handle)
-          [(OkIoUnit) written]
-          [(ErrIoUnit _) false]))]))
-
 (define (removed? [result : io.ResultIoUnit]) : bool
   (match result
     [(OkIoUnit) true]
@@ -511,8 +482,9 @@
           [session : probe.ProbeSession opened]
           [context : Context
             (Context dialect (string.copy private) env-names env-values)]
-          (if (write-probe-object
-            (& (fs.path-join private (& probe-object-name))))
+          (if (host.write-new
+            (& (fs.path-join private (& probe-object-name)))
+            (& (probe-object-bytes)))
             (discover-with (&mut session) (& context) driver)
             (fail "the probe object could not be created")))])))
 
@@ -636,7 +608,7 @@
             (& loader)
             ;; A reported path counts only when it names a regular file.
             (&
-              (if (regular-file? (& nonshared))
+              (if (host.regular-file? (& nonshared))
                 (string.copy (& nonshared))
                 (string.copy "libc_nonshared.a"))))]
         (when
@@ -664,31 +636,17 @@
                 sysroot
                 runtime
                 loader
-                (to-array (& programs))
-                (to-array (& libraries))
+                (host.to-array (& programs))
+                (host.to-array (& libraries))
                 (discovered-tool (& assembler))
                 (discovered-tool (& linker))
                 (discovered-tool (& archiver))
                 plans))])))))
 
 ;; ---- canonical text --------------------------------------------------------
-(define (quoted [text : (& str)]) : String
-  (let
-    [out : text_buf.TextBuf (text_buf.empty)]
-    (text_buf.append! out "\"")
-    (for [i (iterator.range 0 (string.string-length text))]
-      (let
-        [c : char (string.string-ref text i)]
-        (when
-          (or (string.char-eq c '"') (string.char-eq c '\\'))
-          (text_buf.append! out "\\"))
-        (text_buf.append-char! out c)))
-    (text_buf.append! out "\"")
-    (text_buf.render out)))
-
 (define (file-text [file : (& d.DiscoveredFile)]) : String
   (str_cat.str-cat
-    (quoted (& file.path))
+    (host.quoted (& file.path))
     " size "
     (string.int->string file.size)
     " sha256 "
@@ -699,13 +657,13 @@
     [(ToolResolved file)
       (str_cat.str-cat "tool " role " " (file-text file) "\n")]
     [(ToolUnsupported reason)
-      (str_cat.str-cat "tool " role " unsupported " (quoted reason) "\n")]))
+      (str_cat.str-cat "tool " role " unsupported " (host.quoted reason) "\n")]))
 
 (define (runtime-text [runtime : (& d.LinuxRuntimeFamily)]) : String
   (match runtime
     [(RuntimeGlibc) "glibc"]
     [(RuntimeMusl) "musl"]
-    [(RuntimeUnknown reason) (str_cat.str-cat "unknown " (quoted reason))]))
+    [(RuntimeUnknown reason) (str_cat.str-cat "unknown " (host.quoted reason))]))
 
 ;: Canonical text of one plan.
 (define (plan-text [plan : (& d.DiscoveredLinkPlan)]) : String
@@ -722,12 +680,12 @@
       "plan "
       (d.mode-name (& plan.mode))
       " unsupported "
-      (quoted (& plan.reason))
+      (host.quoted (& plan.reason))
       "\n")))
 
 (define (arg-text [arg : (& d.LinkArg)]) : String
   (match arg
-    [(LinkLiteral text) (str_cat.str-cat "  arg " (quoted text) "\n")]
+    [(LinkLiteral text) (str_cat.str-cat "  arg " (host.quoted text) "\n")]
     [(LinkCallerObjects) (string.copy "  objects\n")]
     [(LinkCallerOutput) (string.copy "  output\n")]))
 
@@ -756,32 +714,32 @@
       (str_cat.str-cat "driver " (file-text (& request.driver)) "\n"))
     (text_buf.append!
       out
-      (str_cat.str-cat "target " (quoted (& request.target-triple)) "\n"))
+      (str_cat.str-cat "target " (host.quoted (& request.target-triple)) "\n"))
     (text_buf.append!
       out
-      (str_cat.str-cat "version " (quoted (& request.driver-version)) "\n"))
+      (str_cat.str-cat "version " (host.quoted (& request.driver-version)) "\n"))
     (text_buf.append!
       out
-      (str_cat.str-cat "sysroot " (quoted (& request.sysroot)) "\n"))
+      (str_cat.str-cat "sysroot " (host.quoted (& request.sysroot)) "\n"))
     (text_buf.append!
       out
       (str_cat.str-cat "runtime " (runtime-text (& request.runtime)) "\n"))
     (text_buf.append!
       out
-      (str_cat.str-cat "loader " (quoted (& request.loader)) "\n"))
+      (str_cat.str-cat "loader " (host.quoted (& request.loader)) "\n"))
     (for [i (iterator.range 0 (array-length request.program-dirs))]
       (text_buf.append!
         out
         (str_cat.str-cat
           "program-dir "
-          (quoted (& (array-ref request.program-dirs i)))
+          (host.quoted (& (array-ref request.program-dirs i)))
           "\n")))
     (for [i (iterator.range 0 (array-length request.library-dirs))]
       (text_buf.append!
         out
         (str_cat.str-cat
           "library-dir "
-          (quoted (& (array-ref request.library-dirs i)))
+          (host.quoted (& (array-ref request.library-dirs i)))
           "\n")))
     (text_buf.append! out (tool-text "assembler" (& request.assembler)))
     (text_buf.append! out (tool-text "linker" (& request.linker)))

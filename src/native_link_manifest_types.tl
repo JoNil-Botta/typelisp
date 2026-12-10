@@ -1,8 +1,14 @@
 ;# Native-link v1 semantic records, consumed next by #7421/#7368 and the
-;# object/link pipeline. Operational paths and tools belong to Invocation only.
+;# object/link pipeline. Operational paths and tool locations belong to
+;# Invocation only; a profile names its tools by logical root and digest.
 ;# Adding a field or variant changes the wire schema and requires a version
 ;# decision, golden update, validation and a named consumer.
 (import stdlib.clone)
+
+;: Version 2 adds tool rows, default search roots and the non-PIE dynamic
+;: executable output.
+(define profile-schema-version : u32
+  (cast 2 : u32))
 
 (defenum NativeTarget
   (LinuxX86_64)
@@ -18,6 +24,7 @@
   (StaticExecutable)
   (StaticPieExecutable)
   (PieExecutable)
+  (DynamicExecutable)
   (StaticArchive)
   (ElfSharedObject)
   (PeDll)
@@ -314,6 +321,7 @@
   (OutputStatic)
   (OutputStaticPie)
   (OutputPie)
+  (OutputDynamic)
   (OutputArchive)
   (OutputElfDso)
   (OutputPeDll)
@@ -352,6 +360,28 @@
   (symbol String)
   (dll String))
 
+(defenum ProfileToolRole
+  (AssemblerRole)
+  (ArchiverRole)
+  (LinkerRole)
+  (DriverRole))
+
+;: A tool the profile was imported with: the real file beneath a logical root
+;: (never a symlink), its exact size and SHA-256.
+(defstruct ProfileTool
+  (id String)
+  (role ProfileToolRole)
+  (root-id String)
+  (relative String)
+  (size u64)
+  (content ContentIdentity))
+
+;: A default library search directory beneath a logical root, in search
+;: order; an empty `relative` names the root itself.
+(defstruct ProfileSearchRoot
+  (root-id String)
+  (relative String))
+
 (defstruct NativeToolchainProfile
   (schema-version u32)
   (extension-version u32)
@@ -366,6 +396,8 @@
   (roots (__tl_dyn-array LogicalRoot))
   (files (__tl_dyn-array ProfileFile))
   (inputs (__tl_dyn-array ProfileInput))
+  (tools (__tl_dyn-array ProfileTool))
+  (search-roots (__tl_dyn-array ProfileSearchRoot))
   (runtime-identities (__tl_dyn-array String))
   (entry EntryPolicy)
   (startup StartupPolicy)
@@ -423,6 +455,10 @@
 (clone.gen-clone ProfileFile)
 
 (clone.gen-clone ProfileInput)
+
+(clone.gen-clone ProfileTool)
+
+(clone.gen-clone ProfileSearchRoot)
 
 (clone.gen-clone NativeToolchainProfile)
 

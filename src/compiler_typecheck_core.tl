@@ -130424,7 +130424,7 @@
 (define (tc-macro-module-local-env-id
   [ctx : TcContext]
   [top-env : TcTypeEnv]
-  [module : String]
+  [module : (& str)]
   [module-id : i64]) : ResultTcEnv
   (let
     [state : TcMacroState (tc-context-macro-state ctx)]
@@ -134735,12 +134735,9 @@
   [decl : ast.AstDecl]
   [cfgs : sym_i64_env.SymI64Env]
   [path : String]) : ResultMacroDeclExpansion
-  (match (let
-    [top-env : TcTypeEnv env]
-    [module : String (string.copy (& module))]
-    (if (= module-id cbi.compiler-builtin-id-fix-empty)
-      (ResultTcEnv.Ok top-env)
-      (tc-macro-module-local-env-id ctx top-env module module-id)))
+  (match (if (= module-id cbi.compiler-builtin-id-fix-empty)
+    (ResultTcEnv.Ok env)
+    (tc-macro-module-local-env-id ctx env (& module) module-id))
     [(Ok local-env)
       (macro-expand-decl-with-path-generational
         ctx
@@ -135082,12 +135079,8 @@
     (while (not done)
       (begin
         (cfg compile-profile (compiler-tc-walk-decl-sample-flush!))
-        (match (if (macro-segmented-program-empty? walk-state)
-          (ast.AstDeclListStep.Nil)
-          (ast.AstDeclListStep.Cons
-            (macro-segmented-program-current-decl walk-state)
-            (ast.ast-decl-list-new)))
-          [(Nil)
+        (cond
+          [(macro-segmented-program-empty? walk-state)
             (let
               [final-decls : ast.AstDeclList
                 (macro-decl-list-reverse (tc-global-shared-view out-rev))]
@@ -135121,8 +135114,10 @@
                       (& output-deferred)
                       cfgs)))
                 (set! done true)))]
-          [(Cons decl _rest)
+          [else
             (let
+              [decl : ast.AstDecl
+                (macro-segmented-program-current-decl walk-state)]
               [_close-output-scopes : unit
                 (macro-decl-output-scopes-close!
                   (&mut output-scopes)

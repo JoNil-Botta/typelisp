@@ -18,6 +18,7 @@
 (import native_link_manifest_core as core)
 (import native_link_manifest_types as n)
 (import stdlib.byte_buf)
+(import stdlib.clone)
 (import stdlib.crypto_sha256 as sha)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -667,6 +668,44 @@
     (or observed.hashed (not hash?))
     (shape-ok? (& seal.shape) observed)
     (digest-ok? (& seal.content) observed)))
+
+;: The seals of every file and tool row a sealed profile names, in profile
+;: order: files then tools. An object or shared object must be ELF and an
+;: archive an archive; every row keeps its sealed content, a tool its size.
+(define (profile-seals [profile : (& p n.NativeToolchainProfile)]) : (__tl_dyn-array
+    ToolchainFileSeal)
+  (let
+    [files : i64 (array-length (& profile.files))]
+    [out : (__tl_dyn-array ToolchainFileSeal)
+      (__tl_make-array
+        ToolchainFileSeal
+        (+ files (array-length (& profile.tools))))]
+    (for [i (iterator.range 0 files)]
+      (let
+        [path : (& p n.NativePathRef) (& (array-ref profile.files i).path)]
+        (set!
+          (array-ref out i)
+          (ToolchainFileSeal
+            (string.copy (& path.root-id))
+            (string.copy (& path.relative))
+            (match path.kind
+              [(or (n.ObjectFile) (n.SharedObjectFile)) (ElfFile)]
+              [(n.StaticArchiveFile) (ArchiveFile)]
+              [_ (AnyFile)])
+            -1
+            (clone.deep path.content)))))
+    (for [i (iterator.range 0 (array-length (& profile.tools)))]
+      (let
+        [tool : (& p n.ProfileTool) (& (array-ref profile.tools i))]
+        (set!
+          (array-ref out (+ files i))
+          (ToolchainFileSeal
+            (string.copy (& tool.root-id))
+            (string.copy (& tool.relative))
+            (ElfFile)
+            (cast tool.size : i64)
+            (n.ExactContent (clone.deep tool.content))))))
+    out))
 
 ;: Acquire, read and check every row beneath its bound root. A row is hashed
 ;: in full when it declares a digest or `hash-all?` asks; otherwise only its

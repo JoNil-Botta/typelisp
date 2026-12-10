@@ -1019,69 +1019,17 @@
               [_ unit]))
           n)])))
 
-;; Write the distinct used var ids of `instr` into `out`, returning the count,
-;; or -1 when its uses do not fit (caller falls back to compiler-live-instr-uses).
-;; Decodes all common 0/1/2-operand IR instructions directly to avoid calling
-;; `compiler-ir-instr-short-var-uses` (sret struct) across modules.
-(define (compiler-live-instr-use-ids-into!
+;; Out-of-line slow path for variable-arity and rare instructions so the hot
+;; 0/1/2-operand path in `compiler-live-instr-use-ids-into!` stays a leaf
+;; function with zero callee-saved register pushes and zero stack frame.
+(define (compiler-live-instr-use-ids-slow-into!
   [instr : (& ir.CompilerIrInstr)]
   [out : (&mut out (__tl_dyn-array i64))]) : i64
   (let
     [cap : i64 (array-length out)]
     (match instr
-      [(or (Alloc _ _) (Jump _) (LaneId _ _ _) (EntryArgc _) (EntryArgv _)
-           (EntryEnvp _))
-        0]
-      [(AddrOf _ src _storage-words)
-        (if (< src 0)
-          0
-          (if (< cap 1)
-            -1
-            (begin
-              (set! (array-ref out 0) src)
-              1)))]
-      [(or (Mov _ src _) (Cast _ src _ _) (UnOp _ _ src _) (Word _ src _ _)
-           (Store _ src _) (Bitcast _ src _ _) (Splat _ src _ _) (Xgetbv _ src)
-           (Load _ src _) (Branch src _ _) (Switch src _ _ _)
-           (TotalEnumSwitch src _ _ _ _) (TotalEnumBranch src _ _)
-           (VectorReduce _ _ src _ _) (MaskNot _ src _) (MaskReduce _ _ src _))
-        (match src
-          [(Var id)
-            (if (< id 0)
-              0
-              (if (< cap 1)
-                -1
-                (begin
-                  (set! (array-ref out 0) id)
-                  1)))]
-          [_ 0])]
-      [(or (BinOp _ _ a b _) (Gep _ a b _) (StorePtr a b _) (StoreOwned a b _)
-           (VectorLoad _ a b _ _) (BoundsCheck a b _) (TailMask _ a b _)
-           (CpuId _ a b _) (CopyBytes a b _) (MaskBinOp _ _ a b _))
-        (compiler-live-use-ids-push-pair!
-          out
-          (match a
-            [(Var id) id]
-            [_ -1])
-          (match b
-            [(Var id) id]
-            [_ -1]))]
-      [(Return maybe-value)
-        (match maybe-value
-          [(Some value)
-            (match value
-              [(Var id)
-                (if (< id 0)
-                  0
-                  (if (< cap 1)
-                    -1
-                    (begin
-                      (set! (array-ref out 0) id)
-                      1)))]
-              [_ 0])]
-          [(No) 0])]
       [(or (Call _ _ args _) (TailCall _ args _) (Syscall _ args))
-        (compiler-live-use-ids-call-args-into! (& args) out)]
+        (compiler-live-use-ids-call-args-into! args out)]
       [(Pack _ words _)
         (let
           [count : i64 words.len]
@@ -1121,6 +1069,74 @@
                   n
                   (compiler-live-use-ids-push! out n (array-ref out index))))
               n)))])))
+
+;; Write the distinct used var ids of `instr` into `out`, returning the count,
+;; or -1 when its uses do not fit (caller falls back to compiler-live-instr-uses).
+;; Decodes all common 0/1/2-operand IR instructions directly as a leaf function
+;; (no non-tail calls) and tail-calls the slow path only for variable-arity ops.
+(define (compiler-live-instr-use-ids-into!
+  [instr : (& ir.CompilerIrInstr)]
+  [out : (&mut out (__tl_dyn-array i64))]) : i64
+  (let
+    [cap : i64 (array-length out)]
+    (match instr
+      [(or (Alloc _ _) (Jump _) (LaneId _ _ _) (EntryArgc _) (EntryArgv _)
+           (EntryEnvp _))
+        0]
+      [(or (AddrOf _ src _) (Mov _ (Var src) _) (Cast _ (Var src) _ _)
+           (UnOp _ _ (Var src) _) (Word _ (Var src) _ _) (Store _ (Var src) _)
+           (Bitcast _ (Var src) _ _) (Splat _ (Var src) _ _)
+           (Xgetbv _ (Var src)) (Load _ (Var src) _) (Branch (Var src) _ _)
+           (Switch (Var src) _ _ _) (TotalEnumSwitch (Var src) _ _ _ _)
+           (TotalEnumBranch (Var src) _ _) (VectorReduce _ _ (Var src) _ _)
+           (MaskNot _ (Var src) _) (MaskReduce _ _ (Var src) _)
+           (Return (Some (Var src))))
+        (if (< src 0)
+          0
+          (if (< cap 1)
+            -1
+            (begin
+              (set! (array-ref out 0) src)
+              1)))]
+      [(or (Mov _ _ _) (Cast _ _ _ _) (UnOp _ _ _ _) (Word _ _ _ _)
+           (Store _ _ _) (Bitcast _ _ _ _) (Splat _ _ _ _) (Xgetbv _ _)
+           (Load _ _ _) (Branch _ _ _) (Switch _ _ _ _)
+           (TotalEnumSwitch _ _ _ _ _) (TotalEnumBranch _ _ _)
+           (VectorReduce _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _)
+           (Return _))
+        0]
+      [(or (BinOp _ _ a b _) (Gep _ a b _) (StorePtr a b _) (StoreOwned a b _)
+           (VectorLoad _ a b _ _) (BoundsCheck a b _) (TailMask _ a b _)
+           (CpuId _ a b _) (CopyBytes a b _) (MaskBinOp _ _ a b _))
+        (let
+          [first : i64
+            (match a
+              [(Var id) id]
+              [_ -1])]
+          [second : i64
+            (match b
+              [(Var id) id]
+              [_ -1])]
+          (if (>= first 0)
+            (if (< cap 1)
+              -1
+              (begin
+                (set! (array-ref out 0) first)
+                (if (and (>= second 0) (!= second first))
+                  (if (< cap 2)
+                    -1
+                    (begin
+                      (set! (array-ref out 1) second)
+                      2))
+                  1)))
+            (if (>= second 0)
+              (if (< cap 1)
+                -1
+                (begin
+                  (set! (array-ref out 0) second)
+                  1))
+              0)))]
+      [_ (compiler-live-instr-use-ids-slow-into! instr out)])))
 
 ;; Edge-precise counterpart of compiler-live-instr-use-ids-into!: a phi's inputs
 ;; are edge uses, so the phi point itself uses nothing.

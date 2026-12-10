@@ -23,6 +23,7 @@
 ;#   than requested, `-6` zero progress, `-7` one byte of progress with an
 ;#   empty buffer handed back, `-(100 + k)` failed with kind `k`.
 ;# - wait: `0` ready, `1` not ready, `2` interrupted, `100 + k` failed.
+(import stdlib.atomic)
 (import stdlib.byte_buf)
 (import stdlib.local_ipc)
 (import stdlib.string)
@@ -41,8 +42,8 @@
   (__tl_make-array i64 (* fake-capacity slot-count)))
 
 ;: Fakes created so far. A context is valid exactly when it is below this.
-(define fake-count : i64
-  0)
+(define fake-count : atomic.AtomicI64Buffer
+  (atomic.i64-buffer 1))
 
 ;: Virtual monotonic clock in milliseconds; negative makes the clock unavailable.
 (define slot-clock : i64
@@ -210,7 +211,7 @@
 (define (slot-index [context : i64] [slot : i64]) : i64
   (if (and
     (>= context 0)
-    (< context fake-count)
+    (< context (atomic.atomic-i64-load (& fake-count) 0))
     (>= slot 0)
     (< slot slot-count))
     (+ (* context slot-count) slot)
@@ -539,11 +540,10 @@
 ;: canceled, first handle 7, peer facts 41/42/43/44, empty queues.
 (define (new) : i64
   (let
-    [context : i64 fake-count]
+    [context : i64 (atomic.atomic-i64-fetch-add! (& fake-count) 0 1)]
     (if (>= context fake-capacity)
       (string.tl_oob_abort)
       unit)
-    (set! fake-count (+ context 1))
     (put! context slot-clock 1000)
     (put! context slot-cancel-after-now-calls -1)
     (put! context slot-min-slice 1000000)

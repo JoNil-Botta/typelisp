@@ -16,7 +16,7 @@
   owner.leaf.value)
 
 (defmacro (field-type-code [place : Expr]) : i64
-  (if (__tl_string_eq (type-kind (expr-type place)) "i64")
+  (if (string-eq (type-kind (expr-type place)) "i64")
     (expr-int 42)
     (expr-int 0)))
 

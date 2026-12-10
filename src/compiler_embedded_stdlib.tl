@@ -145,7 +145,7 @@
     (set! i (shl words 3))
     (while (< i n)
       (let
-        [byte : u64 (cast (__tl_string_ref src i) : u64)]
+        [byte : u64 (cast (string.string-ref src i) : u64)]
         (set!
           a
           (*
@@ -380,12 +380,19 @@
 (define (compiler-embedded-stdlib-suffix-at [index : i64]) : String
   (payload.compiler-embedded-stdlib-payload-suffix-at index))
 
-;; Whether `c` ends an atom: whitespace or one of `()[]";`. Most source bytes
-;; are letters, past `;`, so they take the two-compare branch.
+;; Whether `c` ends an atom: whitespace or one of `()[]";'`,`. Most source
+;; bytes are letters, past `;`, so they take the three-compare branch.
 (define (compiler-embedded-stdlib-delimiter? [c : char]) : bool
   (if (> c ';')
-    (or (= c '[') (= c ']'))
-    (or (lexer.is-space c) (= c '(') (= c ')') (= c '"') (= c ';'))))
+    (or (= c '[') (= c ']') (= c '`'))
+    (or
+      (lexer.is-space c)
+      (= c '(')
+      (= c ')')
+      (= c '"')
+      (= c ';')
+      (= c '\'')
+      (= c ','))))
 
 ;; The end of the atom starting at `start`: the first delimiter, or `n`.
 (define (compiler-embedded-stdlib-atom-end
@@ -396,7 +403,7 @@
     [j : i64 start]
     [keep : bool true]
     (while (and keep (< j n))
-      (if (compiler-embedded-stdlib-delimiter? (__tl_string_ref src j))
+      (if (compiler-embedded-stdlib-delimiter? (string.string-ref src j))
         (set! keep false)
         (+= j 1)))
     j))
@@ -420,7 +427,7 @@
     [j : i64 start]
     [keep : bool true]
     (while (and keep (< j n))
-      (if (lexer.is-space (__tl_string_ref src j))
+      (if (lexer.is-space (string.string-ref src j))
         (+= j 1)
         (set! keep false)))
     j))
@@ -448,25 +455,25 @@
     [j : i64 (+ start 1)]
     (if (and
       (< j end)
-      (or (= (__tl_string_ref src j) ':') (= (__tl_string_ref src j) '#')))
+      (or (= (string.string-ref src j) ':') (= (string.string-ref src j) '#')))
       true
       (begin
-        (while (and (< j end) (= (__tl_string_ref src j) ';'))
+        (while (and (< j end) (= (string.string-ref src j) ';'))
           (+= j 1))
-        (while (and (< j end) (= (__tl_string_ref src j) ' '))
+        (while (and (< j end) (= (string.string-ref src j) ' '))
           (+= j 1))
         (let
           [k : i64 j]
           (while (and
             (< k end)
             (let
-              [c : char (__tl_string_ref src k)]
+              [c : char (string.string-ref src k)]
               (or
                 (and (>= c 'a') (<= c 'z'))
                 (and (> k j) (>= c '0') (<= c '9'))
                 (and (> k j) (= c '-')))))
             (+= k 1))
-          (not (and (> k j) (< k end) (= (__tl_string_ref src k) ':'))))))))
+          (not (and (> k j) (< k end) (= (string.string-ref src k) ':'))))))))
 
 ;; What the top-level form whose `(` precedes `start` is: 1 an inline
 ;; `(test ...)`, 2 a `(cfg test ...)` (blanked only with exactly one body), 0
@@ -545,26 +552,18 @@
     [count : i64 0]
     (while (and valid (< i n))
       (let
-        [c : char (__tl_string_ref src i)]
+        [c : char (string.string-ref src i)]
         (cond
           [(not (compiler-embedded-stdlib-delimiter? c))
             (set! line-has-code true)
-            (if (= c '\'')
-              (match (lexer.apostrophe-char-literal-result src i n)
-                [(Ok _ end)
-                  (when (= depth 1) (+= elements 1))
-                  (set! i end)]
-                [(No) (+= i 1)]
-                [(Err _ _) (set! valid false)])
-              (begin
-                (when (= depth 1) (+= elements 1))
-                (set! i (compiler-embedded-stdlib-atom-end src (+ i 1) n))))]
+            (when (= depth 1) (+= elements 1))
+            (set! i (compiler-embedded-stdlib-atom-end src (+ i 1) n))]
           [(lexer.is-space c)
             (let
               [j : i64 i]
-              (while (and (< j n) (lexer.is-space (__tl_string_ref src j)))
+              (while (and (< j n) (lexer.is-space (string.string-ref src j)))
                 (when
-                  (= (__tl_string_ref src j) '\n')
+                  (= (string.string-ref src j) '\n')
                   (set! line-start (+ j 1))
                   (set! line-has-code false))
                 (+= j 1))
@@ -573,7 +572,7 @@
             (let
               [end : i64 (compiler-embedded-stdlib-comment-end src (+ i 1) n)]
               [cut : i64
-                (if (and (> end i) (= (__tl_string_ref src (- end 1)) '\r'))
+                (if (and (> end i) (= (string.string-ref src (- end 1)) '\r'))
                   (- end 1)
                   end)]
               (when
@@ -589,7 +588,7 @@
                         (while (and
                           (> ws line-start)
                           (let
-                            [prev : char (__tl_string_ref src (- ws 1))]
+                            [prev : char (string.string-ref src (- ws 1))]
                             (or (= prev ' ') (= prev '\t'))))
                           (-= ws 1))
                         ws))]
@@ -610,6 +609,22 @@
             (match (lexer.scan-str-end-result src (+ i 1) n)
               [(Ok end) (set! i (+ end 1))]
               [(Err _) (set! valid false)])]
+          [(= c '\'')
+            (set! line-has-code true)
+            (match (lexer.apostrophe-char-literal-result src i n)
+              [(Ok _ end)
+                (when (= depth 1) (+= elements 1))
+                (set! i end)]
+              [(No) (+= i 1)]
+              [(Err _ _) (set! valid false)])]
+          [(= c '`')
+            (set! line-has-code true)
+            (+= i 1)]
+          [(= c ',')
+            (set! line-has-code true)
+            (if (and (< (+ i 1) n) (= (string.string-ref src (+ i 1)) '@'))
+              (+= i 2)
+              (+= i 1))]
           [(or (= c '(') (= c '['))
             (set! line-has-code true)
             (when (= depth 1) (+= elements 1))
@@ -695,7 +710,7 @@
                 (string.substring (& src) start (- end start))))
             (for [j (iterator.range start end)]
               (let
-                [b : char (__tl_string_ref (& src) j)]
+                [b : char (string.string-ref (& src) j)]
                 (when
                   (compiler-embedded-stdlib-omission-retains-byte? b)
                   (text_buf.append! out (string.substring (& src) j 1)))))
@@ -769,7 +784,7 @@
     [breaks : i64 0]
     (for [j (iterator.range 0 n)]
       (let
-        [b : char (__tl_string_ref text j)]
+        [b : char (string.string-ref text j)]
         (when (compiler-embedded-stdlib-omission-retains-byte? b) (+= breaks 1))))
     breaks))
 
@@ -849,11 +864,11 @@
               (set! ok false))
             (while (and ok (<= j end))
               (let
-                [b : char (__tl_string_ref src j)]
+                [b : char (string.string-ref src j)]
                 (when
                   (compiler-embedded-stdlib-omission-retains-byte? b)
                   (if (< at m)
-                    (if (= (__tl_string_ref blanked at) b)
+                    (if (= (string.string-ref blanked at) b)
                       (+= at 1)
                       (set! ok false))
                     (set! ok false))))

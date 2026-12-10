@@ -2797,7 +2797,8 @@
       (match ty
         [(VarArgs name lifetimes-box)
           (let
-            [lifetimes : ast.AstLifetimeList (deref lifetimes-box)]
+            [lifetimes : ast.AstLifetimeList
+              (ast.ty-node-lifetimes lifetimes-box)]
             (and
               (= name (ci.intern expected-name))
               (= (ast.ast-lifetime-list-len (& lifetimes)) expected-count)

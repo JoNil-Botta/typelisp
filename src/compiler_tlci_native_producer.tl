@@ -2045,19 +2045,18 @@
 (define (native-template-type-var-args-payload
   [context : (& context TlciNativeSourceContext)]
   [name : i64]
-  [lifetimes : (& lifetimes ast.AstLifetimeList)])
+  [bases : i64]
+  [lifetimes : i64])
   (:cold) : EmbeddedNativePayloadResult
   (if (not (ci.intern-renderable-id? name))
     EmbeddedNativePayloadUnrenderable
     (let
       [payload : String (native-intern-str context name)]
-      (for [index (iterator.range 0 (ast.ast-lifetime-list-len lifetimes))]
+      (for [index
+        (iterator.range 0 (ast.ast-type-list-store-len bases lifetimes))]
         (let
           [lifetime-id : i64
-            (ast.ast-lifetime-list-get
-              lifetimes
-              index
-              (ast.ast-lifetime-fallback))]
+            (ast.ast-type-list-store-get bases lifetimes index)]
           (when
             (not (ci.intern-renderable-id? lifetime-id))
             (return EmbeddedNativePayloadUnrenderable))
@@ -2175,18 +2174,16 @@
     ;; internal `(unquote T)` VarArgs sentinel. Mirror interpreted quote
     ;; evaluation by pushing either the direct type operand or a computed
     ;; let-bound type value. Refs #5606.
-    [(VarArgs name lifetimes-box)
+    [(VarArgs name lifetimes)
       (let
-        [lifetimes lifetimes-box]
+        [bases : i64
+          (ast.ast-node-pool-context-type-segment-bases (& context.pools))]
         (if (and (>= context.unquote-id 0) (= name context.unquote-id))
           (let
-            [valid : bool (= (ast.ast-lifetime-list-len lifetimes) 1)]
+            [valid : bool (= (ast.ast-type-list-store-len bases lifetimes) 1)]
             [operand-name : i64
               (if valid
-                (ast.ast-lifetime-list-get
-                  lifetimes
-                  0
-                  (ast.ast-lifetime-fallback))
+                (ast.ast-type-list-store-get bases lifetimes 0)
                 -1)]
             [param : i64
               (if valid
@@ -2213,12 +2210,13 @@
                   "0")
                 1)))
           (let
-            [count : i64 (ast.ast-lifetime-list-len lifetimes)]
+            [count : i64 (ast.ast-type-list-store-len bases lifetimes)]
             (if (= count 0)
               (native-fallback-opened "template-type:var-args-empty")
               (match (native-template-type-var-args-payload
                 context
                 name
+                bases
                 lifetimes)
                 [(EmbeddedNativePayloadUnrenderable) -1]
                 [(EmbeddedNativePayloadOk payload)

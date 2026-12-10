@@ -41,21 +41,19 @@ The ledger producer resolves calls and declaration identities for its checked ro
 
 ### Source operations
 
-Identities in the [checked policy](../tools/public-language-surface/policy.tsv): 766. 673 have unassessed safety. 7 compiler-private fallback names are reachable from ordinary source. The table includes classified safety rows and private fallbacks. For every other ID, the policy supplies its compiler spelling, defining sites and ordinary-source classification.
+Identities in the [checked policy](../tools/public-language-surface/policy.tsv): 764. 673 have unassessed safety. 0 compiler-private fallback names are reachable from ordinary source. The table includes classified safety rows and private fallbacks. For every other ID, the policy supplies its compiler spelling, defining sites and ordinary-source classification.
 
 | Surface ID | Class | Safety | Ordinary source | Evidenced route or target | Risk and obligation | Defining sites |
 |---|---|---|---|---|---|---|
 | `surface:CFunc` | public | conditional | conditional | parse | foreign-call / An indirect call must obey its declared ABI, pointer mode and unsafe effect. | [builtin/ctfe,lsp/hover/lsp-builtin-hover,lsp/type,parser/dispatch,parser/type](../src/compiler_parse_core.tl) |
 | `surface:__tl_array-data` | compiler-private | unsafe | unassessed | parse | borrow-escape / Keep array backing storage live and prevent reallocation or conflicting access. | [parser/dispatch,parser/expression,typechecker/unsafe-context/tc-array-data-type](../src/compiler_parse_core.tl) |
-| `surface:__tl_float_from_bits` | compiler-private | unassessed | reachable | unshadowed-call,foreach:reachable | - / - | [builtin/fixed](../src/compiler_builtin_ids.tl) |
-| `surface:__tl_float_sqrt` | compiler-private | unassessed | reachable | unshadowed-call,foreach:reachable | - / - | [builtin/fixed](../src/compiler_builtin_ids.tl) |
-| `surface:__tl_float_to_bits` | compiler-private | unassessed | reachable | unshadowed-call,foreach:reachable | - / - | [builtin/fixed](../src/compiler_builtin_ids.tl) |
-| `surface:__tl_shared_call_value` | compiler-private | safe | conditional | comptime | - / - | [ctfe/generated/ctfe-expr-shared-call1-node-with-pools](../src/compiler_ctfe.tl) |
-| `surface:__tl_shared_scope_value` | compiler-private | safe | conditional | comptime | - / - | [ctfe/generated/ctfe-expr-shared-let-scope-node](../src/compiler_ctfe.tl) |
-| `surface:__tl_string_eq` | compiler-private | unassessed | reachable | unshadowed-call,foreach:unavailable | - / - | [builtin/ctfe,builtin/fixed](../src/compiler_builtin_ids.tl) |
-| `surface:__tl_string_length` | compiler-private | unassessed | reachable | unshadowed-call,foreach:unavailable | - / - | [builtin/ctfe,builtin/fixed](../src/compiler_builtin_ids.tl) |
-| `surface:__tl_string_ref` | compiler-private | unassessed | reachable | unshadowed-call,foreach:unavailable | - / - | [builtin/ctfe,builtin/fixed](../src/compiler_builtin_ids.tl) |
-| `surface:__tl_string_to_int` | compiler-private | unassessed | reachable | unshadowed-call,foreach:unavailable | - / - | [builtin/ctfe,builtin/fixed](../src/compiler_builtin_ids.tl) |
+| `surface:__tl_float_from_bits` | compiler-private | unassessed | unavailable | unshadowed-call,foreach:unavailable | - / - | [builtin/fixed](../src/compiler_builtin_ids.tl) |
+| `surface:__tl_float_sqrt` | compiler-private | unassessed | unavailable | unshadowed-call,foreach:unavailable | - / - | [builtin/fixed](../src/compiler_builtin_ids.tl) |
+| `surface:__tl_float_to_bits` | compiler-private | unassessed | unavailable | unshadowed-call,foreach:unavailable | - / - | [builtin/fixed](../src/compiler_builtin_ids.tl) |
+| `surface:__tl_string_eq` | compiler-private | unassessed | unavailable | unshadowed-call,foreach:unavailable | - / - | [builtin/ctfe,builtin/fixed](../src/compiler_builtin_ids.tl) |
+| `surface:__tl_string_length` | compiler-private | unassessed | unavailable | unshadowed-call,foreach:unavailable | - / - | [builtin/ctfe,builtin/fixed](../src/compiler_builtin_ids.tl) |
+| `surface:__tl_string_ref` | compiler-private | unassessed | unavailable | unshadowed-call,foreach:unavailable | - / - | [builtin/ctfe,builtin/fixed](../src/compiler_builtin_ids.tl) |
+| `surface:__tl_string_to_int` | compiler-private | unassessed | unavailable | unshadowed-call,foreach:unavailable | - / - | [builtin/ctfe,builtin/fixed](../src/compiler_builtin_ids.tl) |
 | `surface:abort-exit` | stdlib | safe | conditional | linux-x86_64+cfg:compiler-backtrace,windows-x86_64+cfg:compiler-backtrace | - / - | [stdlib/runtime.tl/linux-x86_64+cfg,stdlib/runtime.tl/windows-x86_64+cfg](../stdlib/runtime.tl) |
 | `surface:abort-site-word` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | runtime-diagnostic / Supply a valid diagnostic site record for the runtime ABI and keep referenced diagnostic data readable. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
 | `surface:abort-write-address` | stdlib | safe | conditional | linux-x86_64+cfg:compiler-backtrace,windows-x86_64+cfg:compiler-backtrace | - / - | [stdlib/runtime.tl/linux-x86_64+cfg,stdlib/runtime.tl/windows-x86_64+cfg](../stdlib/runtime.tl) |

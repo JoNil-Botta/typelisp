@@ -4176,7 +4176,9 @@
             (compiler-driver-profile-note-prelude-hydration! profile-state)
             (compiler_load.ResultCompilerLoadWithPaths.Ok
               decls
-              paths
+              (compiler_load.compiler-load-session-state-stamp-embedded-prelude-paths!
+                load-state
+                paths)
               modules
               seen)]))
       (compiler-driver-load-runtime-prelude-ordinary-with-state-and-pools

@@ -8,8 +8,10 @@ names, member payloads and the index symbol set with it. Named imports differ
 only in the short member's hint: LLVM writes the DEF ordinal there; this
 writer writes the export's position in the sorted name table. The
 `stage2-coff-import-lib-oracle` gate (`scripts/verify-coff-import-lib.sh`) also
-compares `tools/coff-import-lib` output for `example.def` with the installed
-`llvm-dlltool` through `llvm-readobj`, `llvm-nm` and `llvm-ar`.
+checks that `tools/coff-import-lib` rejects `example.def`'s `CONSTANT` with the
+`.def` reader's diagnostic (#7223), and compares its output for the rest of the
+file with the installed `llvm-dlltool` through `llvm-readobj`, `llvm-nm` and
+`llvm-ar`.
 
 | Artifact | SHA-256 |
 | --- | --- |

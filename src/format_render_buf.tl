@@ -22,10 +22,6 @@
   (len i64)
   (line-comment bool))
 
-(define (fmt-render-buf-new)
-  (:cold) : FmtRenderBuf
-  (FmtRenderBuf (__tl_make-array u8 1024) 0 false))
-
 (define (fmt-render-buf-reserve [buf : (&mut buf FmtRenderBuf)] [needed : i64])
   (:cold) : unit
   (let

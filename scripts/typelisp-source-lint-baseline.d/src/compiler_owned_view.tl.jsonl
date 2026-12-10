@@ -1,0 +1,1 @@
+{"path":"src/compiler_owned_view.tl","owner":"decl-v1/8:defmacro36:compiler-owned-reference-shared-view","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"1EC/1/1:(12/2:if1/1:(12/9:string.eq12/14:reference-kind13/9:\"mut-ref\"2/1:)12/5:false12/4:true2/1:)","provenance":"editable-source","occurrence":0}

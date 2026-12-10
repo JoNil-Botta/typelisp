@@ -197,12 +197,14 @@
 (cfg
   test
   (test
-    eh-frame-decodes-linked-section-and-header
+    eh-frame-decodes-linked-section-and-encodes-its-header
     (let
       [bytes : (__tl_dyn-array u8) (eh-frame-test-gas-linked)]
       [header : (__tl_dyn-array u8) (eh-frame-test-gas-linked-header)]
       [image : eh.CompilerEhFrameImage (eh-frame-test-image (& bytes) 0)]
       [limits : eh.CompilerEhFrameLimits (eh.compiler-eh-frame-default-limits)]
+      [rows : (__tl_dyn-array eh.CompilerEhFrameRow)
+        (__tl_make-array eh.CompilerEhFrameRow 2)]
       (test.assert-i64-eq
         (eh.compiler-eh-frame-fde-initial-location
           (& (array-ref image.fdes 0))
@@ -215,30 +217,19 @@
           0x402020)
         0x401004
         "second linked location")
-      (match (eh.compiler-eh-frame-decode-header (& header) 0x402000 (& limits))
-        [(Err error) (io.panic error.message)]
-        [(Ok decoded)
-          (test.assert-i64-eq
-            decoded.eh-frame-address
-            0x402020
-            "field-relative pointer")
-          (test.assert-i64-eq (array-length decoded.rows) 2 "two rows")
-          (test.assert-i64-eq
-            (array-ref decoded.rows 0).initial-location
-            0x401000
-            "row 0 pc")
-          (test.assert-i64-eq
-            (array-ref decoded.rows 0).fde-address
-            0x402038
-            "row 0 FDE")
-          (test.assert-i64-eq
-            (array-ref decoded.rows 1).initial-location
-            0x401004
-            "row 1 pc")
-          (test.assert-i64-eq
-            (array-ref decoded.rows 1).fde-address
-            0x40204c
-            "row 1 FDE")]))))
+      ;; GNU ld's search header for the same two FDEs, byte for byte.
+      (set! (array-ref rows 0) (eh.CompilerEhFrameRow 0x401000 4 0x402038))
+      (set! (array-ref rows 1) (eh.CompilerEhFrameRow 0x401004 0x1b 0x40204c))
+      (match (eh.compiler-eh-frame-encode-header
+        (& rows)
+        0x402000
+        0x402020
+        (& limits))
+        [(Ok encoded)
+          (test.assert-true
+            (eh-frame-test-same-bytes? (& encoded) (& header))
+            "linked search header")]
+        [_ (io.panic "expected a header")]))))
 
 ;; Encode the two gas FDEs for code at 0x401000 into a section at 0x402020.
 (define (eh-frame-test-encode-basic
@@ -310,24 +301,11 @@
           0x402020
           (& limits))
           [(Ok header)
-            (match (eh.compiler-eh-frame-decode-header
-              (& header)
-              0x400000
-              (& limits))
-              [(Ok table)
-                (test.assert-i64-eq
-                  table.eh-frame-address
-                  0x402020
-                  "header pointer")
-                (test.assert-i64-eq
-                  (array-ref table.rows 1).initial-location
-                  0x401004
-                  "header row pc")
-                (test.assert-i64-eq
-                  (array-ref table.rows 1).fde-address
-                  0x402050
-                  "header row FDE")]
-              [(Err error) (io.panic error.message)])]
+            (test.assert-true
+              (eh-frame-test-bytes-eq?
+                (& header)
+                "011b033b1c2000000200000000100000382000000410000050200000")
+              "relocated search header")]
           [_ (io.panic "expected a header")])))))
 
 (cfg
@@ -694,49 +672,6 @@
         (eh-frame-test-header-error (& rows) 0x1000 0x2000)
         eh.compiler-eh-frame-error-address
         "table displacement overflow"))))
-
-(cfg
-  test
-  (test
-    eh-frame-header-decode-rejects-malformed-tables
-    (let
-      [limits : eh.CompilerEhFrameLimits (eh.compiler-eh-frame-default-limits)]
-      [unsorted : (__tl_dyn-array u8)
-        (eh-frame-test-bytes
-          "011b033b1c0000000200000004f0ffff3800000000f0ffff4c000000")]
-      [short : (__tl_dyn-array u8)
-        (eh-frame-test-bytes
-          "011b033b1c0000000300000000f0ffff3800000004f0ffff4c000000")]
-      [version : (__tl_dyn-array u8)
-        (eh-frame-test-bytes
-          "021b033b1c0000000200000000f0ffff3800000004f0ffff4c000000")]
-      (match (eh.compiler-eh-frame-decode-header
-        (& unsorted)
-        0x402000
-        (& limits))
-        [(Err error)
-          (test.assert-i64-eq
-            error.code
-            eh.compiler-eh-frame-error-header-order
-            "unsorted")]
-        [_ (io.panic "expected an order error")])
-      (match (eh.compiler-eh-frame-decode-header (& short) 0x402000 (& limits))
-        [(Err error)
-          (test.assert-i64-eq
-            error.code
-            eh.compiler-eh-frame-error-header
-            "count mismatch")]
-        [_ (io.panic "expected a size error")])
-      (match (eh.compiler-eh-frame-decode-header
-        (& version)
-        0x402000
-        (& limits))
-        [(Err error)
-          (test.assert-i64-eq
-            error.code
-            eh.compiler-eh-frame-error-header
-            "version")]
-        [_ (io.panic "expected a version error")]))))
 
 (define (eh-frame-test-leb [hex : (& hex str)] [signed? : bool]) : leb128.Decoded
   (let

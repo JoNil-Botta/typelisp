@@ -1009,3 +1009,610 @@ step source-other-return
 run compile "{{dir}}/use/other_ret.tl" --target {{host-target}} -o "{{dir}}/other_ret.s"
 exit 0
 stderr empty
+
+# A spawned task that calls a prebuilt function reading a global another
+# function writes stays E0217 on both routes: the row lists the globals the
+# function reads, directly or through a callee, and a lambda callback row the
+# globals its bucket reads. A read of a global nothing writes stays accepted
+# (#11179).
+case spawn-global-read-extra-tli
+file lib/rd.tl
+(define counter : i64 0)
+
+(define limit : i64 5)
+
+(define (bump! [x : i64]) : i64
+  (set! counter x)
+  x)
+
+(define (peek) : i64 counter)
+
+(define (relay) : i64 (peek))
+
+(define (peeker) : (-> i64)
+  (lambda () : i64 counter))
+
+(define (call [f : (-> i64)]) : i64 (f))
+
+(define (get-limit) : i64 limit)
+end-file
+file lib/root.tl
+(import rd)
+
+(define (main) : i64 0)
+end-file
+file use/direct.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import rd)
+
+(define (main) : i64
+  (rd.bump! 3)
+  (match (ti.spawn (lambda () : i64 (rd.peek)))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+file use/relay.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import rd)
+
+(define (main) : i64
+  (match (ti.spawn (lambda () : i64 (rd.relay)))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+file use/lam.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import rd)
+
+(define (main) : i64
+  (match (ti.spawn (lambda () : i64 (rd.call (rd.peeker))))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+file use/ok.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import rd)
+
+(define (main) : i64
+  (match (ti.spawn (lambda () : i64 (rd.get-limit)))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+step emit-read-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/rd.tli"
+exit 0
+stderr empty
+step prebuilt-direct-read
+run compile "{{dir}}/use/direct.tl" --extra-tli "{{dir}}/rd.tli" --target {{host-target}} -o "{{dir}}/direct.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot read mutable global `counter` without synchronization
+step prebuilt-callee-read
+run compile "{{dir}}/use/relay.tl" --extra-tli "{{dir}}/rd.tli" --target {{host-target}} -o "{{dir}}/relay.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot read mutable global `counter` without synchronization
+step prebuilt-lambda-read
+run compile "{{dir}}/use/lam.tl" --extra-tli "{{dir}}/rd.tli" --target {{host-target}} -o "{{dir}}/lam.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot read mutable global `counter` without synchronization
+step prebuilt-unwritten-read
+run compile "{{dir}}/use/ok.tl" --extra-tli "{{dir}}/rd.tli" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0
+stderr empty
+step source-direct-read
+sh cp "{{dir}}/lib/rd.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct.tl" --target {{host-target}} -o "{{dir}}/direct.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot read mutable global `counter` without synchronization
+step source-callee-read
+run compile "{{dir}}/use/relay.tl" --target {{host-target}} -o "{{dir}}/relay.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot read mutable global `counter` without synchronization
+step source-lambda-read
+run compile "{{dir}}/use/lam.tl" --target {{host-target}} -o "{{dir}}/lam.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot read mutable global `counter` without synchronization
+step source-unwritten-read
+run compile "{{dir}}/use/ok.tl" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0
+stderr empty
+
+# A spawned task that calls a prebuilt function whose global write sits in
+# `unsafe` code, a block or an `unsafe` definition, stays accepted on both
+# routes: the row lists the writes a spawned-task check sees, as from source.
+case spawn-unsafe-write-extra-tli
+file lib/us.tl
+(define counter : i64 0)
+
+(unsafe
+  (define (poke!) : i64
+    (set! counter 1)
+    1))
+
+(define (safe-call) : i64
+  (unsafe
+    (poke!)))
+
+(define (safe-block) : i64
+  (unsafe
+    (set! counter 2))
+  2)
+end-file
+file lib/root.tl
+(import us)
+
+(define (main) : i64 0)
+end-file
+file use/call.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import us)
+
+(define (main) : i64
+  (match (ti.spawn (lambda () : i64 (us.safe-call)))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+file use/block.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import us)
+
+(define (main) : i64
+  (match (ti.spawn (lambda () : i64 (us.safe-block)))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+step emit-unsafe-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/us.tli"
+exit 0
+stderr empty
+step prebuilt-unsafe-definition
+run compile "{{dir}}/use/call.tl" --extra-tli "{{dir}}/us.tli" --target {{host-target}} -o "{{dir}}/call.s"
+exit 0
+stderr empty
+step prebuilt-unsafe-block
+run compile "{{dir}}/use/block.tl" --extra-tli "{{dir}}/us.tli" --target {{host-target}} -o "{{dir}}/block.s"
+exit 0
+stderr empty
+step source-unsafe-definition
+sh cp "{{dir}}/lib/us.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/call.tl" --target {{host-target}} -o "{{dir}}/call.s"
+exit 0
+stderr empty
+step source-unsafe-block
+run compile "{{dir}}/use/block.tl" --target {{host-target}} -o "{{dir}}/block.s"
+exit 0
+stderr empty
+
+# A call through a function value reaches only the callbacks of its parameter
+# and return types on both routes: a library's `(-> bool)` call reaches
+# neither its own escaping `(-> i64)` writer nor a consumer's, and a `(-> bool)`
+# writer stays E0217 (#11168).
+case spawn-return-type-bucket-extra-tli
+file a/sig.tl
+(define counter : i64 0)
+
+(define (bump!) : i64
+  (set! counter 1)
+  1)
+
+(define (bumper) : (-> i64) bump!)
+
+(define (run [f : (-> bool)]) : bool (f))
+end-file
+file a/root.tl
+(import sig)
+
+(define (main) : i64 0)
+end-file
+file b/sigb.tl
+(define counter : i64 0)
+
+(define (flag!) : bool
+  (set! counter 1)
+  true)
+
+(define (flagger) : (-> bool) flag!)
+
+(define (run [f : (-> bool)]) : bool (f))
+end-file
+file b/root.tl
+(import sigb)
+
+(define (main) : i64 0)
+end-file
+file use/ok.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import sig)
+
+(define user-count : i64 0)
+
+(define (user-bump!) : i64
+  (set! user-count 1)
+  1)
+
+(define saved : (-> i64) user-bump!)
+
+(define (main) : i64
+  (match (ti.spawn
+    (lambda () : i64
+      (if (sig.run (lambda () : bool true))
+        0
+        1)))
+    [(ti.I64SpawnOk h) (+ (saved) (ti.join-value-or (ti.join h) 1))]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+file use/neg.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import sigb)
+
+(define (main) : i64
+  (match (ti.spawn
+    (lambda () : i64
+      (if (sigb.run (lambda () : bool true))
+        0
+        1)))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+step emit-sig-tli
+run compile "{{dir}}/a/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/sig.tli"
+exit 0
+stderr empty
+step emit-sigb-tli
+run compile "{{dir}}/b/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/sigb.tli"
+exit 0
+stderr empty
+step prebuilt-other-return
+run compile "{{dir}}/use/ok.tl" --extra-tli "{{dir}}/sig.tli" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0
+stderr empty
+step prebuilt-same-return
+run compile "{{dir}}/use/neg.tl" --extra-tli "{{dir}}/sigb.tli" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `counter` without synchronization
+step source-other-return
+sh cp "{{dir}}/a/sig.tl" "{{dir}}/b/sigb.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/ok.tl" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0
+stderr empty
+step source-same-return
+run compile "{{dir}}/use/neg.tl" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `counter` without synchronization
+
+# A consumer callback a library stores and calls later stays E0217 on both
+# routes when it writes a global: kept in a struct field and called from a
+# spawned path, or captured by a returned closure. The row's spawn call set
+# names the signature of each such call (#11168).
+case spawn-stored-callback-extra-tli
+file lib/hold.tl
+(defstruct Holder (f (-> i64)))
+
+(define (make [f : (-> i64)]) : Holder (Holder f))
+
+(define (fire [h : Holder]) : i64 (h.f))
+
+(define (wrap [f : (-> i64)]) : (-> i64)
+  (lambda () : i64 (f)))
+end-file
+file lib/root.tl
+(import hold)
+
+(define (main) : i64 0)
+end-file
+file use/field.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import hold)
+
+(define counter : i64 0)
+
+(define (bump!) : i64
+  (set! counter 1)
+  1)
+
+(define (main) : i64
+  (match (ti.spawn (lambda () : i64 (hold.fire (hold.make bump!))))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+file use/closure.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import hold)
+
+(define counter : i64 0)
+
+(define (bump!) : i64
+  (set! counter 1)
+  1)
+
+(define (main) : i64
+  (match (ti.spawn
+    (lambda () : i64
+      (let
+        [g : (-> i64) (hold.wrap bump!)]
+        (g))))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+step emit-hold-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/hold.tli"
+exit 0
+stderr empty
+step prebuilt-stored-field
+run compile "{{dir}}/use/field.tl" --extra-tli "{{dir}}/hold.tli" --target {{host-target}} -o "{{dir}}/field.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `counter` without synchronization
+step prebuilt-returned-closure
+run compile "{{dir}}/use/closure.tl" --extra-tli "{{dir}}/hold.tli" --target {{host-target}} -o "{{dir}}/closure.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `counter` without synchronization
+step source-stored-field
+sh cp "{{dir}}/lib/hold.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/field.tl" --target {{host-target}} -o "{{dir}}/field.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `counter` without synchronization
+step source-returned-closure
+run compile "{{dir}}/use/closure.tl" --target {{host-target}} -o "{{dir}}/closure.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `counter` without synchronization
+
+# A prebuilt lambda that writes or reads a global inside an explicit
+# `in-arena` stays E0217 on both routes: the row's spawn writes and reads
+# follow the spawn graph, which keeps every call and access in an arena scope.
+case spawn-in-arena-lambda-access-extra-tli
+file lib/cb_ia.tl
+(import stdlib.arena)
+
+(define counter : i64 0)
+
+(define (maker) : (-> (& arena.Arena) bool)
+  (lambda ([a : (& a arena.Arena)]) : bool
+    (in-arena (deref a) (set! counter 1))
+    true))
+
+(define (peeker) : (-> (& arena.Arena) i64)
+  (lambda ([a : (& a arena.Arena)]) : i64
+    (in-arena (deref a) counter)))
+
+(define (run [f : (-> (& arena.Arena) bool)]) : bool
+  (let
+    [s (arena.make)]
+    (f (& s))))
+
+(define (run-i [f : (-> (& arena.Arena) i64)]) : i64
+  (let
+    [s (arena.make)]
+    (f (& s))))
+end-file
+file lib/root.tl
+(import cb_ia)
+
+(define (main) : i64 0)
+end-file
+file use/w.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import cb_ia)
+
+(define (main) : i64
+  (match (ti.spawn
+    (lambda () : i64
+      (if (cb_ia.run (cb_ia.maker))
+        0
+        1)))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+file use/r.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import cb_ia)
+
+(define (main) : i64
+  (match (ti.spawn (lambda () : i64 (cb_ia.run-i (cb_ia.peeker))))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+step emit-in-arena-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/ia.tli"
+exit 0
+stderr empty
+step prebuilt-in-arena-lambda-write
+run compile "{{dir}}/use/w.tl" --extra-tli "{{dir}}/ia.tli" --target {{host-target}} -o "{{dir}}/w.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `counter` without synchronization
+step prebuilt-in-arena-lambda-read
+run compile "{{dir}}/use/r.tl" --extra-tli "{{dir}}/ia.tli" --target {{host-target}} -o "{{dir}}/r.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot read mutable global `counter` without synchronization
+step source-in-arena-lambda-write
+sh cp "{{dir}}/lib/cb_ia.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/w.tl" --target {{host-target}} -o "{{dir}}/w.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `counter` without synchronization
+step source-in-arena-lambda-read
+run compile "{{dir}}/use/r.tl" --target {{host-target}} -o "{{dir}}/r.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot read mutable global `counter` without synchronization
+
+# A call to an applied or let-bound lambda reaches its signature bucket, and a
+# row keeps that bucket: a row reaching it is not a call of every callback, so
+# an unrelated writer leaves it accepted, as from source (#11168).
+case spawn-applied-lambda-bucket-extra-tli
+file lib/cb_ap.tl
+(define counter : i64 0)
+
+(define (maker) : (-> i64 i64)
+  (lambda ([x : i64]) : i64
+    (set! counter x)
+    x))
+
+(define (flip [b : bool]) : bool
+  ((lambda ([c : bool]) : bool (not c)) b))
+
+(define (flip-twice [b : bool]) : bool
+  (let
+    [f (lambda ([c : bool]) : bool (not c))]
+    (f (f b))))
+
+(define (step [x : i64]) : i64
+  ((lambda ([y : i64]) : i64 (+ y 1)) x))
+end-file
+file lib/root.tl
+(import cb_ap)
+
+(define (main) : i64 0)
+end-file
+file use/ok.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import cb_ap)
+
+(define (main) : i64
+  (match (ti.spawn
+    (lambda () : i64 (if (and (cb_ap.flip false) (cb_ap.flip-twice true)) 0 1)))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+file use/neg.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import cb_ap)
+
+(define (main) : i64
+  (match (ti.spawn (lambda () : i64 (cb_ap.step 0)))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+step emit-applied-lambda-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/ap.tli"
+exit 0
+stderr empty
+step prebuilt-applied-lambda-other-bucket
+run compile "{{dir}}/use/ok.tl" --extra-tli "{{dir}}/ap.tli" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0
+step prebuilt-applied-lambda-same-bucket
+run compile "{{dir}}/use/neg.tl" --extra-tli "{{dir}}/ap.tli" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `counter` without synchronization
+step source-applied-lambda-other-bucket
+sh cp "{{dir}}/lib/cb_ap.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/ok.tl" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0
+step source-applied-lambda-same-bucket
+run compile "{{dir}}/use/neg.tl" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `counter` without synchronization
+
+# A library row reaching a prebuilt row's call through a function value keeps
+# that call's signature when it is extracted in turn, so an unrelated
+# escaping writer leaves the task accepted, as from source: through a stdlib
+# formatter writer, and through two user interfaces.
+case spawn-prebuilt-call-signature-extra-tli
+file lib/lfw.tl
+(import stdlib.format)
+
+(define (sink [c : i64] [s : String]) : i64 0)
+
+(define (go [n : i64]) : i64
+  (let
+    [f (format.formatter-writer 0 sink)]
+    (format.formatter-write-string! (&mut f) "x")
+    n))
+end-file
+file lib/root.tl
+(import lfw)
+
+(define (main) : i64 0)
+end-file
+file a/la.tl
+(define (run [f : (-> bool unit)]) : unit (f true))
+end-file
+file a/root.tl
+(import la)
+
+(define (main) : i64 0)
+end-file
+file b/lb.tl
+(import la)
+
+(define (go [f : (-> bool unit)]) : unit (la.run f))
+end-file
+file b/root.tl
+(import lb)
+
+(define (main) : i64 0)
+end-file
+file use/fmt.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import lfw)
+
+(define g : i64 0)
+
+(define (w [x : i64]) : unit (set! g x))
+
+(define keep : (-> i64 unit) w)
+
+(define (touch) : unit (set! keep w))
+
+(define (main) : i64
+  (match (ti.spawn (lambda () : i64 (lfw.go 3)))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+file use/chain.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import lb)
+
+(define g : i64 0)
+
+(define (w [x : i64]) : unit (set! g x))
+
+(define keep : (-> i64 unit) w)
+
+(define (touch) : unit (set! keep w))
+
+(define (main) : i64
+  (match (ti.spawn
+    (lambda () : i64
+      (lb.go (lambda ([b : bool]) : unit unit))
+      0))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+step emit-formatter-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/fw.tli"
+exit 0
+stderr empty
+step emit-chain-a-tli
+run compile "{{dir}}/a/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/a.tli"
+exit 0
+stderr empty
+step emit-chain-b-tli
+run compile "{{dir}}/b/root.tl" --extra-tli "{{dir}}/a.tli" --emit-tli --target {{host-target}} -o "{{dir}}/b.tli"
+exit 0
+stderr empty
+step prebuilt-formatter-writer
+run compile "{{dir}}/use/fmt.tl" --extra-tli "{{dir}}/fw.tli" --target {{host-target}} -o "{{dir}}/fmt.s"
+exit 0
+step prebuilt-chain
+run compile "{{dir}}/use/chain.tl" --extra-tli "{{dir}}/a.tli" --extra-tli "{{dir}}/b.tli" --target {{host-target}} -o "{{dir}}/chain.s"
+exit 0
+step source-formatter-writer
+sh cp "{{dir}}/lib/lfw.tl" "{{dir}}/a/la.tl" "{{dir}}/b/lb.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/fmt.tl" --target {{host-target}} -o "{{dir}}/fmt.s"
+exit 0
+step source-chain
+run compile "{{dir}}/use/chain.tl" --target {{host-target}} -o "{{dir}}/chain.s"
+exit 0

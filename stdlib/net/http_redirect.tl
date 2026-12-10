@@ -77,6 +77,7 @@
 
 ;: Result of associating provenance with a checked request.
 (defenum HttpRedirectRequestResult
+  (:must-use)
   (HttpRedirectRequestOk HttpRedirectRequest)
   (HttpRedirectProvenanceMismatch))
 
@@ -275,6 +276,7 @@
 
 ;: The outcome of applying redirect policy once.
 (defenum HttpRedirectResult
+  (:must-use)
   (HttpDoNotRedirect HttpRedirectNonFollow)
   (HttpRedirectRejected HttpRedirectError)
   (HttpRedirectFreshExchange HttpRedirectExchange))
@@ -522,10 +524,8 @@
           [(match disclosure
               [(HttpRedirectDiscloseField permitted origin)
                 (and
-                  (http.header-name-eq
-                    name
-                    (http.header-name-bytes (& permitted)))
-                  (url.http-origin-eq? destination (& origin)))]
+                  (http.header-name-eq name (http.header-name-bytes permitted))
+                  (url.http-origin-eq? destination origin))]
               [_ false])
             (HttpRedirectKeepAudited (HttpRedirectRetainedByDisclosure))]
           [else (HttpRedirectRemove (HttpRedirectRemovedCrossOrigin))])]
@@ -557,6 +557,7 @@
 
 ;: Checked wire head and the metadata needed to finish the redirect decision.
 (defenum HttpRedirectRebuild
+  (:must-use)
   (HttpRedirectRebuilt
     http.HttpHeaders
     (__tl_dyn-array HttpRedirectProvenance)

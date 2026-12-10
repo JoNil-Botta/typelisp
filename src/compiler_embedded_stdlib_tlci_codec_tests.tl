@@ -274,8 +274,8 @@
     [payload : (__tl_dyn-array u8) (tlci-codec-test-envelope)]
     (when (not (tlci-codec-test-model-validation-ok?)) (return 1))
     (when (not (tlci-codec-test-frames-ok?)) (return 2))
-    ;; A wrong marker, a bad frame count, an unwritable group range and a
-    ;; re-hashed but corrupted index are all rejected.
+    ;; A wrong marker, a bad frame count and an unwritable group range are all
+    ;; rejected, and the build-time verifier rejects a corrupted index hash.
     (let
       [broken : (__tl_dyn-array u8) (tlci-codec-test-copy (& payload))]
       (set! (array-ref broken 0) (cast 88 : u8))
@@ -291,7 +291,17 @@
     (let
       [broken : (__tl_dyn-array u8) (tlci-codec-test-copy (& payload))]
       (tlci.tlci-set-u64! (&mut broken) 60 12345)
-      (when (not (tlci-codec-test-rejects? (& broken) 268435456)) (return 6)))
+      (when (tlci-codec-test-rejects? (& broken) 268435456) (return 6))
+      (match (frames.compiler-embedded-stdlib-tlci-frames-expand
+        (& broken)
+        268435456)
+        [(Ok _) (return 6)]
+        [(Err message)
+          (unless
+            (string.eq
+              (& message)
+              "embedded stdlib tlci frames: index hash mismatch")
+            (return 6))]))
     ;; The first group's raw length must not exceed the group's bytes.
     (let
       [broken : (__tl_dyn-array u8) (tlci-codec-test-copy (& payload))]

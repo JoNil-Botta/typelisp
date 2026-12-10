@@ -74,6 +74,21 @@
 (define (tli-sysroot-options-explicit? [options : (& cli.TliSysrootOptions)]) : bool
   (> (string.string-length (& options.explicit-root)) 0))
 
+;; Neither `--sysroot` nor the environment names a sysroot, so discovery looks
+;; beside the running compiler image.
+(define (tli-sysroot-automatic? [options : (& cli.TliSysrootOptions)]) : bool
+  (and
+    (not options.disabled)
+    (not (tli-sysroot-options-explicit? options))
+    (= (string.string-length (& options.environment-root)) 0)))
+
+;; A sysroot found beside the compiler image belongs to that installation; one
+;; named on the command line or in the environment is checked like any input.
+(define (tli-sysroot-trust [options : (& cli.TliSysrootOptions)]) : tli_codec.TliTrust
+  (if (tli-sysroot-automatic? options)
+    tli_codec.TliTrust.Owned
+    tli_codec.TliTrust.Lazy))
+
 ;; Return true when `text` differs from `expected` once inline tests are
 ;; blanked, matching the loader's embedded-stdlib equivalence.
 (define (tli-sysroot-text-overrides-expected?
@@ -464,7 +479,10 @@
                   archive-path
                   "\n")))
             (return Inactive)))
-        (match (tli-sysroot-directory (& bundle-path) (& triple) false)
+        (match (tli-sysroot-directory
+          (& bundle-path)
+          (& triple)
+          (tli-sysroot-trust options))
           [(Err message)
             (if explicit?
               (Error
@@ -712,7 +730,7 @@
           bytes
           (& build)
           triple
-          true)
+          tli_codec.TliTrust.Verify)
           [(Err failure)
             (TliOpenNonStdlibDir.ErrIntegrity
               (str_cat.str-cat
@@ -1246,7 +1264,7 @@
   [manifest-dir : (& str)]
   [package-name : (& str)]
   [package-version : (& str)]) : ResultTliSpmdCallables
-  (match (tlci.tlci-parse-image bytes)
+  (match (tlci.tlci-parse-image bytes true)
     [(Err message)
       (tli-package-companion-error
         tlci-path
@@ -1601,7 +1619,8 @@
                                     (io.error-message error)))))]
                           [(OkIoString contents)
                             (match (tlci.tlci-parse-image
-                              (& (tlci.tlci-string->bytes (& contents))))
+                              (& (tlci.tlci-string->bytes (& contents)))
+                              true)
                               [(Err message)
                                 (return
                                   (ResultTliPackageCatalogOpen.Err
@@ -1680,10 +1699,7 @@
     [environment : String (string.copy (& options.environment-root))]
     [triple : String (tli-sysroot-target-triple target)]
     [exe : String
-      (if (and
-        (not options.disabled)
-        (= (string.string-length (& options.explicit-root)) 0)
-        (= (string.string-length (& environment)) 0))
+      (if (tli-sysroot-automatic? options)
         (string.copy (& options.image-path))
         "")]
     (tli-sysroot-resolve
@@ -1892,7 +1908,7 @@
 (define (tli-sysroot-directory
   [path : (& path str)]
   [triple : (& triple str)]
-  [verify-content? : bool]) : TliSysrootDirectory
+  [trust : tli_codec.TliTrust]) : TliSysrootDirectory
   (match (tli-inspect-read-file path)
     [(Err error) (Err error)]
     [(Ok bytes)
@@ -1902,7 +1918,7 @@
           bytes
           (& build)
           triple
-          verify-content?)
+          trust)
           [(Err error) (Err (tli-sysroot-decode-message (& error)))]
           [(Ok directory)
             (if (= (bit-and directory.flags tli.tli-is-stdlib-bundle) 0)
@@ -1921,7 +1937,9 @@
           (match (tli-sysroot-directory
             (& path)
             (& triple)
-            (tli-sysroot-options-explicit? options))
+            (if (tli-sysroot-options-explicit? options)
+              tli_codec.TliTrust.Verify
+              (tli-sysroot-trust options)))
             [(Err error) error]
             [(Ok directory)
               (let
@@ -1951,7 +1969,10 @@
       (io.print-error (str_cat.str-cat message "\n"))
       1]
     [(Path path triple)
-      (match (tli-sysroot-directory (& path) (& triple) true)
+      (match (tli-sysroot-directory
+        (& path)
+        (& triple)
+        tli_codec.TliTrust.Verify)
         [(Err error)
           (io.print-error (str_cat.str-cat "inspect: " path ": " error "\n"))
           1]

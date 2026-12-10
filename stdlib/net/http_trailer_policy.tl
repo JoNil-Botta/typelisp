@@ -69,22 +69,26 @@
 
 ;: Checked custom policy construction result.
 (defenum HttpTrailerPolicyNewResult
+  (:must-use)
   (HttpTrailerPolicyNewOk HttpTrailerPolicy)
   (HttpTrailerPolicyNewErr HttpTrailerError))
 
 ;: Functional policy extension result.
 (defenum HttpTrailerPolicyAddResult
+  (:must-use)
   (HttpTrailerPolicyAddOk HttpTrailerPolicy)
   (HttpTrailerPolicyAddErr HttpTrailerError))
 
 ;: Allocation-free validation result for an ordered typed trailer collection.
 (defenum HttpTrailerValidationResult
+  (:must-use)
   (HttpTrailerValidationOk)
   (HttpTrailerValidationErr HttpTrailerError))
 
 ;: Shared eligibility, sensitivity, and multiplicity result for one field in
 ;: an ordered trailer collection.
 (defenum HttpTrailerFieldDispositionResult
+  (:must-use)
   (HttpTrailerFieldDispositionOk http_types.HttpHeaderSensitivity)
   (HttpTrailerFieldDispositionErr HttpTrailerError))
 

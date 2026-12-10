@@ -3917,6 +3917,16 @@
         production-pass
         next-state))))
 
+;; An empty graph whose root manifest already counts as seen.
+(define (build-package-graph-initial-state [root-path : String])
+  (:cold) : BuildPackageGraphState
+  (BuildPackageGraphState
+    (build-string-index-map-put
+      (build_string_i64_map.with-capacity 32)
+      root-path
+      1)
+    (build-package-graph-node-vec-with-capacity 4)))
+
 (define (build-package-dependency-graph
   [paths : (& cli_option.CompilerInvocationPaths)]
   [manifest-path : String]
@@ -3927,12 +3937,7 @@
     [root-path : String (build-package-normalize-manifest-path manifest-path)]
     [root-dir : String (load.compiler-load-dirname root-path)]
     [initial : BuildPackageGraphState
-      (BuildPackageGraphState
-        (build-string-index-map-put
-          (build_string_i64_map.with-capacity 32)
-          root-path
-          1)
-        (build-package-graph-node-vec-with-capacity 4))]
+      (build-package-graph-initial-state root-path)]
     ;; Normal aliases enter first, so a package that a normal and a test-only
     ;; alias both request is one production node built once.
     [production
@@ -4311,6 +4316,25 @@
                 false))))
         (-= index 1)))
     (Ok out)))
+
+;; A binary's whole native link plan: the root manifest's `(link ...)` inputs,
+;; then its `extern` link metadata, then the dependency section. The dependency
+;; section keeps each package's raw arguments.
+(define (build-package-effective-link-inputs
+  [manifest-inputs : (& build_run_core.SourceToolLinkInputs)]
+  [metadata-inputs : (& build_run_core.SourceToolLinkInputs)]
+  [dep-inputs : (& build_run_core.SourceToolLinkInputs)])
+  (:cold) : build_run_core.SourceToolLinkInputs
+  (build_run_core.clone-source-tool-link-inputs
+    (&
+      (build_run_core.source-tool-link-inputs-merge-with
+        (&
+          (build_run_core.source-tool-link-inputs-merge-with
+            (& (build_run_core.clone-source-tool-link-inputs manifest-inputs))
+            metadata-inputs
+            true))
+        (& (build_run_core.clone-source-tool-link-inputs dep-inputs))
+        false))))
 
 (define (build-package-catalog-dep-root
   [manifest-dir : (& str)]
@@ -9280,22 +9304,11 @@
                     (build_run_core.source-tool-link-inputs-from-decls
                       (& decls)
                       (& paths))]
-                  ;; The dependency section keeps each package's raw arguments.
                   [effective-link-inputs : build_run_core.SourceToolLinkInputs
-                    (build_run_core.clone-source-tool-link-inputs
-                      (&
-                        (build_run_core.source-tool-link-inputs-merge-with
-                          (&
-                            (build_run_core.source-tool-link-inputs-merge-with
-                              (&
-                                (build_run_core.clone-source-tool-link-inputs
-                                  (& request.manifest-link-inputs)))
-                              (& metadata-link-inputs)
-                              true))
-                          (&
-                            (build_run_core.clone-source-tool-link-inputs
-                              (& request.dep-link-inputs)))
-                          false)))]
+                    (build-package-effective-link-inputs
+                      (& request.manifest-link-inputs)
+                      (& metadata-link-inputs)
+                      (& request.dep-link-inputs))]
                   [crt-entry : bool
                     (and
                       request.emit-entry

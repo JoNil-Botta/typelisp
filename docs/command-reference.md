@@ -26,6 +26,7 @@ Commands:
     typelisp inspect        Inspect a TypeLisp comptime image
     typelisp lint           Lint source files or a package
     typelisp lsp            Start stdio LSP diagnostics server
+    typelisp metadata       Print the package graph as one versioned JSON document
     typelisp new            Scaffold a new package directory
     typelisp repl           Start minimal stdio REPL
     typelisp run            Compile, link, and run a source file or package
@@ -537,6 +538,28 @@ Initialization options:
     target                         linux-x86_64 or windows-x86_64 (default: server host)
     cfg                            Array of compile-time cfg predicate names
     Fields may be direct or nested under initializationOptions.typelisp.
+```
+
+## typelisp metadata
+
+```text
+Usage:
+    typelisp metadata [--manifest-path <typelisp.pkg>] [--target <target>] [--profile <name>|--release] [--cfg <name>]...
+
+Summary:
+    Print one JSON document (schema_version 1) on stdout: packages with
+    sources, exact commits and planned artifacts, declared edges with their
+    activation, the effective configuration with origins, and the ordered
+    production native-link plan from manifest declarations. Reads the
+    manifest, typelisp.lock, and the package cache only; nothing is fetched,
+    written, built, or run.
+
+Options:
+    --manifest-path <file>         Defaults to nearest typelisp.pkg upward
+    --target <target>              linux-x86_64 or windows-x86_64 (default host)
+    --profile <name>               Package profile (default dev)
+    --release                      Select the release profile
+    --cfg <name>                   Add a compile-time cfg flag
 ```
 
 ## typelisp new

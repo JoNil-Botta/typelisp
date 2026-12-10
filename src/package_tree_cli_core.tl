@@ -37,7 +37,9 @@
   (remote String)
   (identity String)
   (commit String)
-  (status String))
+  (status String)
+  ;; The dependency's admitted typelisp.pkg, or "" when it was not read.
+  (manifest-path String))
 
 (import (vector.vector TreeEdge core) as tree_edges)
 
@@ -132,7 +134,7 @@
   [identity : String]
   [commit : String]
   [status : String]) : TreeEdge
-  (TreeEdge (string.copy alias) "" "" source remote identity commit status))
+  (TreeEdge (string.copy alias) "" "" source remote identity commit status ""))
 
 ;; Read an active dependency's manifest for its package name. A missing file
 ;; stays an unresolved record; an invalid one reports its diagnostic.
@@ -146,6 +148,7 @@
       [(Ok manifest)
         (set! edge.name (string.copy (& manifest.name)))
         (set! edge.package (str_cat.str-cat manifest.name " " manifest.version))
+        (set! edge.manifest-path (string.copy manifest-path))
         (set! edge.status "active")]
       [(Err failure)
         (build.build-package-print-failure failure)

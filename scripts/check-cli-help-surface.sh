@@ -44,6 +44,7 @@ format fmt
 header header
 inspect inspect
 lint lint
+package_metadata metadata
 package_tree tree
 repl repl
 run run

@@ -1,0 +1,340 @@
+# `typelisp metadata`: the versioned JSON package snapshot (gate
+# stage2-public-tool-cli-transcripts-2). Refs #8339.
+# pm1 local/remote/unresolved/inactive sources, alias deduplication versus
+# distinct commits, the checked consumer, subdirectory invariance, and a Git
+# trap with a filesystem snapshot proving the query is read-only; pm2 the
+# native-link plan against the real build's ordered sidecar; pm3 effective
+# configuration origins against `config show`; pm4 an empty graph, escaping,
+# redaction and stdout; pm5 invalid input.
+# Short case/step names preserve the Windows staging-path budget.
+do none
+target -
+opt -
+file git-stub.tl
+(import stdlib.io)
+(import stdlib.env)
+(import stdlib.byte_buf)
+(define (main) : i64
+  (io.write-file
+    (& (env.var-value "TYPELISP_TEST_GIT_LOG"))
+    (byte_buf.str-as-bytes "git called\n"))
+  91)
+end-file
+file meta-fixtures
+set -eu
+"$1" build ../git-stub.tl --target "$2" --opt-level 0 -o "git$3" 2> stub.stderr ||
+    { cat stub.stderr >&2; exit 1; }
+if [ -s stub.stderr ]; then
+    cat stub.stderr >&2
+    exit 1
+fi
+rm stub.stderr
+end-file
+prepare meta-fixtures
+file consumer.jq
+# The reference consumer every case runs: the schema version it understands,
+# unique package and edge ids, and every edge endpoint, root and target id
+# resolving to a package.
+.schema_version == 1
+and .command == "metadata"
+and .native_link.scope == "manifest"
+and ([.packages[].id] as $ids
+  | ($ids | length) == ($ids | unique | length)
+  and (.root | IN($ids[]))
+  and ([.edges[].id] | length) == ([.edges[].id] | unique | length)
+  and all(.edges[]; (.from | IN($ids[])) and (.to | IN($ids[])))
+  and all(.packages[]; .id as $p | all(.targets[]; .id | startswith($p + "#"))))
+end-file
+
+case pm1
+sh case "{{host-target}}" in linux-x86_64) CCV_other=windows-x86_64 ;; *) CCV_other=linux-x86_64 ;; esac
+file d/typelisp.pkg
+(package (name "pin_dep") (version "1") (kind staticlib))
+end-file
+file d/src/lib.tl
+(define (answer) : i64 42)
+end-file
+sh git -C "{{dir}}/d" init -q && git -C "{{dir}}/d" add .
+sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m "meta fixture"
+sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
+sh printf '(define (answer) : i64 43)\n' > "{{dir}}/d/src/lib.tl" && git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -a -m "second"
+sh CCV_rev2=$(git -C "{{dir}}/d" rev-parse HEAD)
+file -x gitconfig
+[url "{{dir}}/d"]
+    insteadOf = https://github.com/a/core.git
+end-file
+sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
+sh mkdir -p "{{dir}}/bin" && cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
+file util/typelisp.pkg
+(package (name "util") (version "0.2.0") (kind staticlib))
+end-file
+file util/src/lib.tl
+(define (two) : i64 2)
+end-file
+file -x p/typelisp.pkg
+(package (name "app") (version "1") (kind bin)
+  (dependencies
+    (util "../util")
+    (util2 "../util")
+    (helper "../util" (context test))
+    (winonly "../winx" (targets {{other}}))
+    (zcore "https://github.com/a/core.git#rev={{rev}}")
+    (znew "https://github.com/a/core.git#rev={{rev2}}")))
+end-file
+file p/src/main.tl
+(define (main) : i64 0)
+end-file
+step pm-fetch
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}}
+stdout empty
+stderr empty
+# A missing local dependency and an unlocked remote join after the fetch.
+file -x p/typelisp.pkg
+(package (name "app") (version "1") (kind bin)
+  (dependencies
+    (util "../util")
+    (util2 "../util")
+    (helper "../util" (context test))
+    (gone "../gone")
+    (winonly "../winx" (targets {{other}}))
+    (zcore "https://github.com/a/core.git#rev={{rev}}")
+    (znew "https://github.com/a/core.git#rev={{rev2}}")
+    (later (github "a/core" (tag "v1")))))
+end-file
+file summary
+#!/bin/sh
+# Path-free facts: each package and edge in document order.
+jq -r '(.packages[] | "pkg \(.id | sub("^path:.*/(?<n>[^/]+)/$"; "path:\(.n)")) \(.availability) \(.name) \(.version) \(.commit) targets=\([.targets[].kind] | join(","))"),
+  (.edges[] | "edge \(.id) -> \(.to | sub("^path:.*/(?<n>[^/]+)/$"; "path:\(.n)")) normal=\(.normal.active) test=\(.test.active) \(.status)"),
+  "complete \(.native_link.complete) target \(.target)"' "$1" | tr -d '\r'
+end-file
+file -x expected-summary
+pkg root available app 1 null targets=bin
+pkg path:util available util 0.2.0 null targets=staticlib
+pkg path:gone unresolved: no typelisp.pkg in the dependency directory null null null targets=
+pkg git:https://github.com/a/core.git@{{rev}} available pin_dep 1 {{rev}} targets=staticlib
+pkg git:https://github.com/a/core.git@{{rev2}} available pin_dep 1 {{rev2}} targets=staticlib
+pkg git:https://github.com/a/core.git#tag=v1 unresolved: no typelisp.lock row null null null targets=
+pkg path:winx inactive null null null targets=
+edge root/util -> path:util normal=true test=true active
+edge root/util2 -> path:util normal=true test=true active
+edge root/helper -> path:util normal=false test=true active
+edge root/gone -> path:gone normal=true test=true unresolved: no typelisp.pkg in the dependency directory
+edge root/winonly -> path:winx normal=false test=false omitted: targets {{other}}, inactive for {{host-target}}
+edge root/zcore -> git:https://github.com/a/core.git@{{rev}} normal=true test=true active
+edge root/znew -> git:https://github.com/a/core.git@{{rev2}} normal=true test=true active
+edge root/later -> git:https://github.com/a/core.git#tag=v1 normal=true test=true unresolved: no typelisp.lock row
+complete false target {{host-target}}
+end-file
+file snapshot
+# Every file under the package, the cache, and the dependencies with size and
+# mtime, and every directory.
+{ for root in "$@"; do find "$root" -type f -printf '%p %s %T@\n' -o -type d -printf '%p/\n'; done | LC_ALL=C sort; } > "$SNAPSHOT_OUT"
+end-file
+file -x trapped
+#!/bin/sh
+# Run with Git trapped: any Git invocation logs and fails.
+PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" exec "$@"
+end-file
+sh SNAPSHOT_OUT="{{dir}}/before" sh "{{dir}}/snapshot" "{{dir}}/p" "{{dir}}/util" "{{dir}}/d"
+step pm-query
+exec sh "{{dir}}/trapped" "{{compiler}}" metadata --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}}
+stderr empty
+sh cp "{{stdout}}" "{{dir}}/m1.json"
+sh test "$(wc -l < "{{dir}}/m1.json")" -eq 1
+sh cd "{{work}}" && jq -e -f consumer.jq "{{dir}}/m1.json" > /dev/null
+sh sh "{{dir}}/summary" "{{dir}}/m1.json" > "{{dir}}/actual-summary"
+same "{{dir}}/expected-summary" "{{dir}}/actual-summary"
+# One archive per production package: three aliases of `util` link it once,
+# and the distinct commits of one remote twice.
+sh jq -e '.native_link.entries | length == 3 and all(.[]; .kind == "archive")' "{{dir}}/m1.json" > /dev/null
+step pm-subdir
+cwd {{dir}}/p/src
+exec sh "{{dir}}/trapped" "{{compiler}}" metadata --target {{host-target}}
+stderr empty
+sh cp "{{stdout}}" "{{dir}}/m2.json"
+cwd {{dir}}/p
+exec sh "{{dir}}/trapped" "{{compiler}}" metadata --manifest-path typelisp.pkg --target {{host-target}}
+same "{{dir}}/m2.json" "{{stdout}}"
+cwd {{dir}}
+sh sh "{{dir}}/summary" "{{dir}}/m2.json" > "{{dir}}/actual-summary2"
+same "{{dir}}/expected-summary" "{{dir}}/actual-summary2"
+step pm-readonly
+sh SNAPSHOT_OUT="{{dir}}/after" sh "{{dir}}/snapshot" "{{dir}}/p" "{{dir}}/util" "{{dir}}/d"
+same "{{dir}}/before" "{{dir}}/after"
+test ! -f "{{dir}}/git.log"
+
+case pm2
+# The serialized plan equals the real build's ordered `.runtime-inputs`
+# native-link fields: a remote dependency's archive, a local wrapper's
+# libraries, search path and raw argument, and the root's own inputs. A
+# test-only dependency's library never enters it.
+file d/typelisp.pkg
+(package (name "remote_dep") (version "1") (kind staticlib))
+end-file
+file d/src/lib.tl
+(define (one) : i64 1)
+end-file
+sh git -C "{{dir}}/d" init -q && git -C "{{dir}}/d" add .
+sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m "meta fixture"
+sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
+file -x gitconfig
+[url "{{dir}}/d"]
+    insteadOf = https://github.com/a/remote.git
+end-file
+sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
+file wrap/typelisp.pkg
+(package (name "wrap") (version "0.1.0") (kind staticlib)
+  (link
+    (search-paths "vendor")
+    (linux-libraries "m")
+    (windows-libraries "kernel32")))
+end-file
+file wrap/src/lib.tl
+(define (two) : i64 2)
+end-file
+sh mkdir -p "{{dir}}/wrap/vendor"
+file tdep/typelisp.pkg
+(package (name "tdep") (version "1") (kind staticlib)
+  (link (libraries "testonlylib")))
+end-file
+file tdep/src/lib.tl
+(define (three) : i64 3)
+end-file
+file -x app/typelisp.pkg
+(package (name "app") (version "1") (kind bin)
+  (link (linux-args "-Wl,--as-needed") (windows-args "/NOLOGO"))
+  (dependencies
+    (wrap "../wrap")
+    (wrap2 "../wrap")
+    (helper "../tdep" (context test))
+    (rdep "https://github.com/a/remote.git#rev={{rev}}")))
+end-file
+file app/src/main.tl
+(import wrap.src.lib as w)
+(import rdep.src.lib as r)
+(define (main) : i64 (- (+ (w.two) (r.one)) 3))
+end-file
+sh CCV_manifest=$(cc_native_path "{{dir}}/app/typelisp.pkg")
+step pm-build
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" fetch --manifest-path "{{manifest}}" --target {{host-target}}
+stderr empty
+exec "{{compiler}}" metadata --manifest-path "{{manifest}}" --target {{host-target}}
+stderr empty
+sh cp "{{stdout}}" "{{dir}}/m.json"
+sh cd "{{work}}" && jq -e -f consumer.jq "{{dir}}/m.json" > /dev/null
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{manifest}}" --target {{host-target}}
+stderr empty
+step pm-compare
+file -x sidecar
+#!/bin/sh
+# The ordered kind/value/declared-by triples of a `.runtime-inputs` file.
+tr -d '\r' < "$1" | awk '
+    /^native-link / { sub(/^native-link [0-9]+:/, ""); kind = $0; next }
+    /^native-link-value / { sub(/^native-link-value [0-9]+:/, ""); value = $0; next }
+    /^native-link-declared-by / { sub(/^native-link-declared-by [0-9]+:/, ""); print kind "|" value "|" $0 }
+'
+end-file
+sh inputs=$(jq -r '.packages[0].targets[0].artifacts.runtime' "{{dir}}/m.json" | tr -d '\r').runtime-inputs && test -s "$inputs" && sh "{{dir}}/sidecar" "$inputs" > "{{dir}}/built"
+sh jq -r '.native_link.entries[] | "\(.kind)|\(.value)|\(.declared_by)"' "{{dir}}/m.json" | tr -d '\r' > "{{dir}}/planned"
+same "{{dir}}/built" "{{dir}}/planned"
+sh test "$(wc -l < "{{dir}}/planned")" -ge 4
+sh jq -e '.native_link.complete and ([.native_link.entries[].kind] | index("archive") != null) and all(.native_link.entries[]; .value != "testonlylib")' "{{dir}}/m.json" > /dev/null
+sh jq -e '[.packages[].targets[].artifacts.runtime] as $a | all(.native_link.entries[] | select(.kind == "archive"); .value as $v | $a | index($v) != null)' "{{dir}}/m.json" > /dev/null
+if-host linux
+sh jq -e '.native_link.linker_args as $a | ($a | index("-Wl,--start-group")) < ($a | index("-lm")) and ($a | index("-lm")) < ($a | index("-Wl,--as-needed")) and ($a | last) == "-Wl,--end-group"' "{{dir}}/m.json" > /dev/null
+end-if
+if-host windows
+sh jq -e '.native_link.linker_args | index("kernel32.lib") != null and index("/NOLOGO") != null and all(.[]; . != "-Wl,--start-group")' "{{dir}}/m.json" > /dev/null
+end-if
+
+case pm3
+# Every effective cfg/profile row and origin is `config show`'s.
+file -x typelisp.pkg
+(package (name "cfgs") (version "0.1.0") (kind bin)
+  (cfg "project")
+  (profile release (opt-level 1) (backend-mode scalar))
+  (target-settings {{host-target}} (cfg "target")))
+end-file
+file src/main.tl
+(define (main) : i64 0)
+end-file
+exec env TYPELISP_STDLIB_ROOT=typelisp-credential-sentinel "{{compiler}}" metadata --manifest-path "{{dir}}/typelisp.pkg" --release --cfg cli
+stderr empty
+stdout not-contains typelisp-credential-sentinel
+sh cp "{{stdout}}" "{{dir}}/m.json"
+exec env TYPELISP_STDLIB_ROOT=typelisp-credential-sentinel "{{compiler}}" config show --format json --manifest-path "{{dir}}/typelisp.pkg" --release --cfg cli
+sh cp "{{stdout}}" "{{dir}}/c.json"
+sh jq -e --slurpfile c "{{dir}}/c.json" '.config == [$c[0].settings[] | select(.key | IN("target","profile","opt-level","backend-mode","debug","cfg","stdlib-root"))]' "{{dir}}/m.json" > /dev/null
+sh jq -e '[.config[] | [.key, .origin]] | index([["profile","cli"]]) != null and index([["opt-level","manifest-profile"]]) != null and index([["backend-mode","manifest-profile"]]) != null and index([["cfg","cli"]]) != null and index([["cfg","manifest-target"]]) != null and index([["cfg","manifest-project"]]) != null and index([["stdlib-root","environment"]]) != null' "{{dir}}/m.json" > /dev/null
+sh jq -e '.packages[0].targets[0].artifacts.runtime | test("target[/\\\\]release[/\\\\]cfgs")' "{{dir}}/m.json" > /dev/null
+
+case pm4
+# A control byte, an escaped tab and quote, and a bidi control in a source
+# path, and a credential in another.
+sh printf '(package (name "solo") (version "0.1.0") (kind bin)\n  (dependencies\n    (odd "../t\001b\\tc\\"\303\274\342\200\256")\n    (cred "https://user:secret@github.com/a/b.git#tag=v1")))\n' > "{{dir}}/typelisp.pkg"
+file src/main.tl
+(define (main) : i64 0)
+end-file
+file empty/typelisp.pkg
+(package (name "solo") (version "0.1.0") (kind bin))
+end-file
+file empty/src/main.tl
+(define (main) : i64 0)
+end-file
+step pm-empty
+run metadata --manifest-path "{{dir}}/empty/typelisp.pkg" --target linux-x86_64
+stderr empty
+sh cp "{{stdout}}" "{{dir}}/e.json"
+sh test "$(wc -l < "{{dir}}/e.json")" -eq 1
+sh cd "{{work}}" && jq -e -f consumer.jq "{{dir}}/e.json" > /dev/null
+sh jq -e '(.packages | length) == 1 and .edges == [] and .native_link.entries == [] and .native_link.complete and .packages[0].targets[0].kind == "bin"' "{{dir}}/e.json" > /dev/null
+test ! -e "{{dir}}/empty/target"
+test ! -e "{{dir}}/empty/typelisp.lock"
+step pm-escape
+run metadata --manifest-path "{{dir}}/typelisp.pkg"
+stdout not-contains secret
+stdout contains <redacted-remote>
+stdout contains t\u0001b\tc\"ü
+sh cp "{{stdout}}" "{{dir}}/x.json"
+sh test "$(wc -l < "{{dir}}/x.json")" -eq 1
+sh cd "{{work}}" && jq -e -f consumer.jq "{{dir}}/x.json" > /dev/null
+sh jq -e '.packages[1].id | contains("t\u0001b\tc\"ü\u202e")' "{{dir}}/x.json" > /dev/null
+if-host linux
+exec sh -c '"$1" metadata --manifest-path "$2/empty/typelisp.pkg" > /dev/full' sh "{{compiler}}" "{{dir}}"
+exit 1
+stderr contains metadata: failed to write stdout
+end-if
+
+case pm5
+file typelisp.pkg
+(package (name "solo") (version "0.1.0") (kind bin))
+end-file
+file src/main.tl
+(define (main) : i64 0)
+end-file
+file bad/typelisp.pkg
+(package (name "bad")
+end-file
+run metadata --manifest-path "{{dir}}/typelisp.pkg" --locked
+exit 1
+stdout empty
+stderr contains metadata: unknown flag --locked
+run metadata "{{dir}}/src/main.tl"
+exit 1
+stdout empty
+stderr contains metadata: accepts no source file; use --manifest-path
+run metadata --manifest-path "{{dir}}/typelisp.pkg" --manifest-path "{{dir}}/typelisp.pkg"
+exit 1
+stderr contains metadata: --manifest-path was provided more than once
+run metadata --manifest-path "{{dir}}/bad/typelisp.pkg"
+exit 1
+stdout empty
+stderr contains error
+sh printf '(typelisp-lock (version' > "{{dir}}/typelisp.lock"
+run metadata --manifest-path "{{dir}}/typelisp.pkg"
+exit 1
+stdout empty
+stderr contains invalid package lock
+run metadata --help
+stderr contains typelisp metadata [--manifest-path <typelisp.pkg>]

@@ -54988,7 +54988,7 @@
         0
         allow
         allow)]
-    [(or (Literal _) (Var _) (ForOwnedState _) (ForOwnedStep _)) Ok]
+    [(or (Literal _) (Var _) (Quote _) (Quasiquote _)) Ok]
     [(Lambda _)
       (tc-source-expr-children-spmd-broadcast-scope-ok
         expr-bases

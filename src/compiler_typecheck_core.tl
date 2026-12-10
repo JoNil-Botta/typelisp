@@ -39157,18 +39157,12 @@
   [is-unsafe : bool]) : TcTypeEnv
   (if (and
     import-unqualified
-    (let
-      [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols (& ctx))]
-      [decl-index : i64
-        (csym.compiler-symbols-module-own-value-decl-index
-          symbols
-          importer-module-id
-          name-id)]
-      (and
-        (>= decl-index 0)
-        (or
-          (csym.compiler-symbol-root-module-id? importer-module-id)
-          (not (csym.compiler-symbols-decl-generated? symbols decl-index))))))
+    (>=
+      (csym.compiler-symbols-module-own-value-decl-index
+        (tc-context-symbols (& ctx))
+        importer-module-id
+        name-id)
+      0))
     env
     (begin
       (tc-unqualified-import-note-value!

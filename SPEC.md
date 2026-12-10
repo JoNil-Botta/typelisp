@@ -1400,8 +1400,7 @@ categories:
   visible unqualified. In this section a *flat* generated import means only
   this bare form, not `.*`. The importer's own module-scope declarations
   (types and values) shadow same-named items of a flat generated import
-  instead of colliding with them (see section 4.4 for the exception inside a
-  generated module, #10696). `as` binds a qualified module alias;
+  instead of colliding with them. `as` binds a qualified module alias;
   `.*` imports every item unqualified; `.item` imports exactly one item
   unqualified and may combine with `as` to rename that item. `.*` cannot
   combine with `as`. The `.*`, `.item` and `.item as alias` tails on a macro
@@ -3994,9 +3993,7 @@ A flat generated-module import such as `(import (vector.vector i64))` is not
 such a collision: the importing module's own declarations shadow the names it
 brings in, whatever the declaration order. Shadowing is per namespace, so a
 local `defenum Vec` hides the generated type `Vec` while the generated
-constructor `Vec` stays callable. Inside a generated module, a local value
-that collides with a flat generated import is currently rejected instead
-(#10696).
+constructor `Vec` stays callable.
 
 Multi-item selected imports are deferred in v1. Spellings such as
 `(import stdlib.io :only (read write))` are reserved and rejected until a

@@ -91,7 +91,7 @@
           (when
             (and (= token 0) (!= (bit-and memory.readers (shl 1 read)) 0))
             (set! token (array-ref memory.held (+ (* read 3) slot))))
-          (set! read (+ read 1))))
+          (+= read 1)))
       token)))
 
 (define (killed? [memory : (& memory Memory)] [slot : i64]) : bool
@@ -259,8 +259,8 @@
                     (=
                       (array-ref memory.held (+ (* holder 3) index))
                       (array-ref memory.tokens index))))
-                (set! holder (+ holder 1)))))
-          (set! index (+ index 1))))
+                (+= holder 1))))
+          (+= index 1)))
       (set! index start)
       (while (< index (array-length trace))
         (begin
@@ -299,10 +299,10 @@
                                       (!= (bit-and readers (shl 1 read)) 0)
                                       (array-ref holds (+ (* read 3) slot)))
                                     (set! found true))
-                                  (set! read (+ read 1))))
+                                  (+= read 1)))
                               found))))
                       (set! (array-ref fresh slot) false)
-                      (set! slot (+ slot 1))))
+                      (+= slot 1)))
                   (set! readers 0)))]
             [(Event.MoveRef from to)
               (let
@@ -315,7 +315,7 @@
                         (array-ref holds (+ (* from 3) slot)))
                       (set! (array-ref holds (+ (* from 3) slot)) false)
                       (set! (array-ref fresh slot) false)
-                      (set! slot (+ slot 1))))
+                      (+= slot 1)))
                   (set! readers 0)))]
             [(Event.KeepVia id holder)
               (when (array-ref holds (+ (* holder 3) id)) (return true))]
@@ -330,7 +330,7 @@
                 (when (array-ref carries id) (return true))
                 (set! (array-ref carries id) false))]
             [_ unit])
-          (set! index (+ index 1))))
+          (+= index 1)))
       false)))
 
 (define (expire!
@@ -349,7 +349,7 @@
           (set!
             (array-ref needed index)
             (needed-later? loans count (& memory) trace start index))
-          (set! index (+ index 1))))
+          (+= index 1)))
       (set! index 0)
       (while (< index count)
         (begin
@@ -358,7 +358,7 @@
             (begin
               (set! (array-ref memory.tokens index) 0)
               (set! (array-ref memory.parents index) 0)))
-          (set! index (+ index 1)))))))
+          (+= index 1))))))
 
 (define (permitted?
   [loans : (& loans (Array Loan 3))]
@@ -397,7 +397,7 @@
                     index
                     (array-ref memory.tokens grant)))))
             (return false))
-          (set! index (+ index 1))))
+          (+= index 1)))
       true)))
 
 ;; A static loan executed again while its earlier token is still needed (a
@@ -457,7 +457,7 @@
           (if (< parent 0)
             memory.generation
             (array-ref memory.generations parent)))
-        (set! memory.next (+ memory.next 1)))
+        (+= memory.next 1))
       true)))
 
 (define (event-id [event : Event]) : i64
@@ -495,7 +495,7 @@
                     (array-ref loans parent).cell
                     (array-ref loans index).cell)))
               (return false))
-            (set! index (+ index 1)))))
+            (+= index 1))))
       (set! index 0)
       (while (< index (array-length trace))
         (let
@@ -534,7 +534,7 @@
               [(Event.Reborrow loan)
                 (unless (>= (array-ref loans loan).parent 0) (return false))]
               [_ unit])
-            (set! index (+ index 1)))))
+            (+= index 1))))
       true)))
 
 (define (step!
@@ -578,7 +578,7 @@
     [(Event.MayKeep _) true]
     [(Event.Kill)
       (begin
-        (set! memory.generation (+ memory.generation 1))
+        (+= memory.generation 1)
         true)]
     [(Event.ReadRef holder)
       (begin
@@ -597,7 +597,7 @@
                     (array-ref memory.fresh slot)]
                   [else (read-token (& memory) slot)]))
               (set! (array-ref memory.fresh slot) 0)
-              (set! slot (+ slot 1))))
+              (+= slot 1)))
           (set! memory.readers 0)
           true))]
     [(Event.MoveRef from to)
@@ -611,7 +611,7 @@
                 (array-ref memory.held (+ (* from 3) slot)))
               (set! (array-ref memory.held (+ (* from 3) slot)) 0)
               (set! (array-ref memory.fresh slot) 0)
-              (set! slot (+ slot 1))))
+              (+= slot 1)))
           (set! memory.readers 0)
           true))]
     [(Event.KeepVia _ _) true]
@@ -659,7 +659,7 @@
               (step! loans count (&mut memory) trace index)
               (return (Outcome.Rejected index)))
             (expire! loans count (&mut memory) trace (+ index 1))
-            (set! index (+ index 1))))
+            (+= index 1)))
         (Outcome.Accepted memory.left memory.right)))))
 
 (define (observe
@@ -706,7 +706,7 @@
                     (if (killed? (& memory) loan)
                       1
                       0))
-                  (set! loan (+ loan 1))))
+                  (+= loan 1)))
               (unless
                 (step! loans count (&mut memory) trace index)
                 (return
@@ -733,9 +733,9 @@
                     (if (killed? (& memory) loan)
                       1
                       0))
-                  (set! loan (+ loan 1))))
+                  (+= loan 1)))
               (expire! loans count (&mut memory) trace (+ index 1))
-              (set! index (+ index 1)))))
+              (+= index 1))))
         (Observation
           before
           after

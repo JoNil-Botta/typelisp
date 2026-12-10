@@ -118,7 +118,7 @@
       state
       compiler-backend-profile-start-live-metric
       (profile.alloc-live))
-    (profile.alloc-reset-peak)))
+    (profile_state.compiler-profile-state-peak-reset-runtime! state)))
 
 (cfg
   compile-profile
@@ -572,7 +572,9 @@
   (sweep-scratch-cand-off (__tl_dyn-array i64))
   (sweep-scratch-reads-lo (__tl_dyn-array i64))
   (sweep-scratch-reads-hi (__tl_dyn-array i64))
-  (sweep-scratch-leaqs (__tl_dyn-array i64)))
+  (sweep-scratch-leaqs (__tl_dyn-array i64))
+  ;; Active streaming live-record IPRA fold context pointer (0 when inactive).
+  (ipra-fold-ctx i64))
 
 (defstruct CompilerBackendStreamState
   (address i64))
@@ -1231,6 +1233,7 @@
   ;; number of registered thunks and the next index.
   (copy-thunks backend_string_i64_map.Map)
   (copy-thunk-bodies (__tl_dyn-array String))
+  (copy-thunk-xmm-masks (__tl_dyn-array i64))
   (copy-thunk-count i64)
   (copy-thunk-size-counts (__tl_dyn-array i64))
   ;; Per-program scratch for the registry: a dedicated arena (raw handle +
@@ -1476,6 +1479,7 @@
         CompilerBackendEmissionSymbols.None
         (backend_string_i64_map.with-capacity 1)
         (__tl_make-array String 0)
+        (__tl_make-array i64 0)
         0
         (__tl_make-array i64 0)
         0
@@ -1994,7 +1998,8 @@
           (__tl_make-array i64 0)
           (__tl_make-array i64 0)
           (__tl_make-array i64 0)
-          (__tl_make-array i64 0)))]
+          (__tl_make-array i64 0)
+          0))]
     (CompilerBackendStreamState
       (cast
         (unsafe
@@ -2003,6 +2008,46 @@
               (__tl_array-data cell)
               : (Ptr CompilerBackendStreamStateData))))
         : i64))))
+
+(define (compiler-backend-stream-ipra-fold-ctx
+  [stream : CompilerBackendStreamState]) : i64
+  (unsafe
+    (deref (compiler-backend-stream-state-view stream)).ipra-fold-ctx))
+
+(define (compiler-backend-stream-set-ipra-fold-ctx!
+  [stream : CompilerBackendStreamState]
+  [ctx : i64]) : unit
+  (unsafe
+    (set! (deref (compiler-backend-stream-state-ptr stream)).ipra-fold-ctx ctx)))
+
+(define (compiler-backend-state-copy-thunk-xmm-masks
+  [state : CompilerBackendState]) : (__tl_dyn-array i64)
+  (unsafe
+    (deref (compiler-backend-state-view state)).copy-thunk-xmm-masks))
+
+(define (compiler-backend-state-set-copy-thunk-xmm-masks!
+  [state : CompilerBackendState]
+  [masks : (__tl_dyn-array i64)]) : unit
+  (unsafe
+    (set! (deref (compiler-backend-state-ptr state)).copy-thunk-xmm-masks masks)))
+
+(define (compiler-backend-state-copy-thunk-xmm-mask
+  [state : CompilerBackendState]
+  [idx : i64]) : i64
+  (let
+    [data : (Ptr CompilerBackendStateData) (compiler-backend-state-view state)]
+    [count : i64
+      (unsafe
+        (deref data).copy-thunk-count)]
+    (if (or (< idx 0) (>= idx count))
+      -1
+      (let
+        [masks : (__tl_dyn-array i64)
+          (unsafe
+            (deref data).copy-thunk-xmm-masks)]
+        (if (< idx (array-length masks))
+          (array-ref masks idx)
+          -1)))))
 
 (define (compiler-backend-state-stream-state
   [backend-state : CompilerBackendState]) : CompilerBackendStreamState

@@ -3309,21 +3309,6 @@
       (Inline source-id logical-id symbol-id)]
     [_ (lower-name-env-materialize-two names Nil)]))
 
-(define (lower-name-env-copy-into-pools
-  [_state : CompilerLowerState]
-  [names : LowerNameEnv]
-  [pools : ast.AstNodePoolContext]) : LowerNameEnv
-  (let
-    [base-arena : arena.Arena
-      (unsafe
-        (arena.from-raw-handle (ast.ast-node-pool-context-base-arena pools)))]
-    (in-arena
-      base-arena
-      (cfg
-        (any compile-profile test)
-        (lower-name-env-copy-active-profile _state names)
-        (lower-name-env-copy-active names)))))
-
 (define (lower-checked-dest-pools-commit!
   [lower-state : CompilerLowerState]
   [pools : ast.AstNodePoolContext]) : unit
@@ -3675,7 +3660,8 @@
       compiler-lower-profile-start-intern-render-metric
       (ci.intern-profile-render-value
         (compiler-lower-profile-intern-metrics-address state)))
-    (profile.alloc-reset-peak)))
+    (profile_state.compiler-profile-state-peak-reset-runtime!
+      (compiler-lower-state-profile state))))
 
 (cfg
   compile-profile
@@ -4615,17 +4601,6 @@
     (any compile-profile test)
     `(lower-name-env-append-profile ,_state ,left ,right)
     `(lower-name-env-append ,left ,right)))
-
-(cfg
-  (any compile-profile test)
-  (define (lower-name-env-copy-active-profile
-    [state : CompilerLowerState]
-    [names : LowerNameEnv]) : LowerNameEnv
-    (match (& names)
-      [(Nil) Nil]
-      [(Inline source-id logical-id symbol-id)
-        (Inline source-id logical-id symbol-id)]
-      [_ (lower-name-env-materialize-two-profile state names Nil)])))
 
 ;; The generated hashmap grows at three-quarter occupancy. One-and-a-half
 ;; slots per potential entry leaves space below that limit after power-of-two
@@ -74105,22 +74080,6 @@
         [function : ir.CompilerIrSymbolId
           (ir.compiler-ir-symbol-typed-id
             (lower-state-current-function-id state))]
-        (match operation
-          [(Unsupported)
-            (pointer_proof.pointer-proof-input-fail-at!
-              input
-              "pointer proof: unsupported semantic pointer operation"
-              (lower-pointer-proof-source-path input state)
-              span)]
-          [(Assignment binding)
-            (when
-              (< binding 0)
-              (pointer_proof.pointer-proof-input-fail-at!
-                input
-                "pointer proof: assignment has no semantic binding"
-                (lower-pointer-proof-source-path input state)
-                span))]
-          [_ unit])
         (match (& expr)
           [(Let payload)
             (match payload
@@ -80795,60 +80754,25 @@
                       1))
                   (compiler-lower-profile-finish driver.lower-state "prune")
                   (compiler-lower-profile-start driver.lower-state)))
-              (let
-                [detach-source? : bool
-                  (compiler-lower-checked-dest-pools-active? driver.lower-state)]
-                [detached : LowerDriverDetachedPayload
-                  (lower-driver-compact-and-detach-pools
-                    driver.lower-state
-                    driver.pools
-                    detach-source?
-                    false
-                    specialized
-                    entry-path
-                    cache-scope
-                    specialized-paths)]
-                [source-keep-plan : LowerDeclKeepPlan
-                  (if detach-source?
-                    (lower-decl-keep-plan-copy-into-pools
-                      reach-keep-plan
-                      detached.pools)
-                    reach-keep-plan)]
-                [escaped-names : LowerNameEnv
-                  (if detach-source?
-                    (lower-name-env-copy-into-pools
-                      driver.lower-state
-                      names
-                      detached.pools)
-                    names)]
-                (when
-                  detach-source?
-                  (lower-clear-macro-expanded-source-caches-into-pools!
-                    driver.job-state
-                    detached.pools))
-                (lower-checked-dest-pools-commit!
+              (ci.intern-compat-state-capture-from-globals! (&mut intern-state))
+              (lower-driver-typecheck-and-lower
+                (LowerDriverContext
                   driver.lower-state
-                  detached.pools)
-                (ci.intern-compat-state-capture-from-globals!
-                  (&mut intern-state))
-                (lower-driver-typecheck-and-lower
-                  (LowerDriverContext
-                    driver.lower-state
-                    driver.job-state
-                    driver.mode
-                    detached.pools
-                    driver.source-names
-                    driver.load-state
-                    driver.prefix-cache
-                    intern-state
-                    driver.builtin-state)
-                  detached.entry-path
-                  detached.program
-                  detached.paths
-                  source-keep-plan
-                  escaped-names
-                  stdlib-roots
-                  detached.cache-scope)))]
+                  driver.job-state
+                  driver.mode
+                  (lower-clone-ast-node-pool-context (& driver.pools))
+                  driver.source-names
+                  driver.load-state
+                  driver.prefix-cache
+                  intern-state
+                  driver.builtin-state)
+                entry-path
+                specialized
+                specialized-paths
+                reach-keep-plan
+                names
+                stdlib-roots
+                cache-scope))]
           [(Err diag)
             (cfg
               compile-profile

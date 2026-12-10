@@ -770,8 +770,8 @@
             [(Err why) (test.assert-owned-string-eq why "" "map plan")])]
         [_ (test.assert-true false "version map exports")]))))
 
-;; A position-independent output never plans a text relocation, a 32-bit
-;; absolute address or a dynamic TLS access.
+;; A position-independent output never plans a text relocation or a 32-bit
+;; absolute address, and a TLS relocation needs an STT_TLS target.
 (test
   dynamic-binding-unsupported-accesses
   (let
@@ -820,8 +820,8 @@
       "abs32 PIE")
     (assert-rejected
       (check 2 input.code r-tpoff32 true)
-      "dynamic TLS"
-      "TLS import")
+      "TLS relocation type mismatch"
+      "TLS relocation against a data import")
     (match (check 1 input.code r-32 false)
       [(Ok p)
         (test.assert-i64-eq
@@ -1315,3 +1315,155 @@
             bind.form-direct
             "direct")]
         [(Err why) (test.assert-owned-string-eq why "" "boundary plan")]))))
+
+;; A thread-local (STT_TLS) symbol.
+(define (tls!
+  [g : (&mut graph.Graph)]
+  [name : (& str)]
+  [section : i64]
+  [global : bool]) : i64
+  (let
+    [index : i64 g.symbols.len]
+    (match (graph.add-symbol!
+      g
+      (graph.LinkSymbol
+        (string.copy name)
+        section
+        4
+        global
+        false
+        true
+        false
+        (bit-or
+          (if global
+            16
+            0)
+          6)
+        0
+        4))
+      [(Ok) unit]
+      [(Err why) (test.assert-owned-string-eq why "" "add TLS symbol")])
+    index))
+
+(define (edge-at!
+  [g : (&mut graph.Graph)]
+  [section : i64]
+  [offset : i64]
+  [symbol : i64]
+  [kind : i64]) : unit
+  (graph.add-edge! g section (graph.LinkEdge symbol offset kind -4 -1)))
+
+;; TLS models (#11280), edges in this order: TLSGD `tv` (0) with its
+;; `__tls_get_addr` call 8 bytes on (1), GOTTPOFF `tv` (2), TLSLD `tl` (3) with
+;; its call 5 bytes on (4), DTPOFF32 `tl` (5), TLSGD of the DSO-provided `ti`
+;; with its call (6, 7) and GOTTPOFF `ti` (8).
+(define (tls-plan [o : i64] [extra : i64]) : bind.PlanResult
+  (let
+    [g : graph.Graph (graph.new)]
+    [text : i64 (section! (&mut g) ".text" input.code)]
+    [tdata : i64 (section! (&mut g) ".tdata" input.tdata)]
+    [tv : i64 (tls! (&mut g) "tv" tdata true)]
+    [tl : i64 (tls! (&mut g) "tl" tdata false)]
+    [ti : i64 (tls! (&mut g) "ti" graph.undefined true)]
+    [get : i64 (symbol! (&mut g) "__tls_get_addr" graph.undefined false 2 0)]
+    [providers : (__tl_dyn-array bind.Provider)
+      (__tl_make-array
+        (provider "ti" bind.provider-tls 4 false)
+        (provider "__tls_get_addr" bind.provider-function 0 false))]
+    [pol : bind.Policy (policy o)]
+    (edge-at! (&mut g) text 4 tv 19)
+    (edge-at! (&mut g) text 12 get r-plt32)
+    (edge-at! (&mut g) text 19 tv 22)
+    (edge-at! (&mut g) text 27 tl 20)
+    (edge-at! (&mut g) text 32 get r-plt32)
+    (edge-at! (&mut g) text 40 tl 21)
+    (edge-at! (&mut g) text 50 ti 19)
+    (edge-at! (&mut g) text 58 get r-plt32)
+    (edge-at! (&mut g) text 66 ti 22)
+    (when (> extra 0) (edge-at! (&mut g) text 44 tl extra))
+    (graph.resolve-winners! (&mut g))
+    (plan-of (& g) (& pol) (& providers))))
+
+(define (assert-forms
+  [p : (& bind.Plan)]
+  [forms : (& (Slice i64))]
+  [label : (& str)]) : unit
+  (for [e (iterator.range 0 (length forms))]
+    (test.assert-owned-string-eq
+      (bind.form-name (bind.edge-form p e))
+      (bind.form-name (array-ref forms e))
+      (cat.str-cat (string.copy label) " edge " (string.int->string e)))))
+
+;; A PIE relaxes toward local-exec: its own variables' sequences to tls-le,
+;; with the `__tls_get_addr` calls gone, and an imported variable's to
+;; initial-exec. A DSO keeps general- and local-dynamic access, where
+;; local-exec and TLS descriptors are refused.
+(test
+  dynamic-binding-tls-models
+  (match (tls-plan 0 0)
+    [(Ok p)
+      (assert-forms
+        (& p)
+        (&
+          (array
+            bind.form-tls-le
+            bind.form-none
+            bind.form-tls-le
+            bind.form-tls-le
+            bind.form-none
+            bind.form-tls-le
+            bind.form-tls-ie
+            bind.form-none
+            bind.form-tls-ie))
+        "PIE")
+      ;; Symbol 3: the relaxed calls leave `__tls_get_addr` unreferenced.
+      (test.assert-false (bind.dynsym? (& p) 3) "no __tls_get_addr import")
+      (test.assert-true (bind.dynsym? (& p) 2) "imported `ti` in .dynsym")]
+    [(Err why) (test.assert-owned-string-eq why "" "PIE TLS plan")])
+  (match (tls-plan 2 0)
+    [(Ok p)
+      (assert-forms
+        (& p)
+        (&
+          (array
+            bind.form-tls-gd
+            bind.form-plt
+            bind.form-tls-ie
+            bind.form-tls-ld
+            bind.form-plt
+            bind.form-tls-dtpoff
+            bind.form-tls-gd
+            bind.form-plt
+            bind.form-tls-ie))
+        "DSO")]
+    [(Err why) (test.assert-owned-string-eq why "" "DSO TLS plan")])
+  (assert-rejected
+    (tls-plan 2 r-tpoff32)
+    "local-exec TLS access in a shared object; recompile with -fPIC"
+    "TPOFF32 in a DSO")
+  (assert-rejected
+    (tls-plan 2 36)
+    "TLS descriptors (-mtls-dialect=gnu2) are not supported"
+    "TLSDESC in a DSO"))
+
+;; Review of #11280: a TLSGD sequence whose call names another function is
+;; not the general-dynamic sequence, so an executable refuses to relax it
+;; rather than rewrite bytes that call would then patch.
+(test
+  dynamic-binding-tls-sequence-needs-its-call
+  (let
+    [g : graph.Graph (graph.new)]
+    [text : i64 (section! (&mut g) ".text" input.code)]
+    [tdata : i64 (section! (&mut g) ".tdata" input.tdata)]
+    [tv : i64 (tls! (&mut g) "tv" tdata true)]
+    [other : i64 (symbol! (&mut g) "other" text false 2 0)]
+    [providers : (__tl_dyn-array bind.Provider)
+      (__tl_make-array bind.Provider 0)]
+    [pol : bind.Policy (policy 0)]
+    (edge-at! (&mut g) text 4 tv 19)
+    (edge-at! (&mut g) text 12 other r-plt32)
+    (graph.resolve-winners! (&mut g))
+    (assert-rejected
+      (plan-of (& g) (& pol) (& providers))
+      "TLS sequence without its __tls_get_addr call cannot be relaxed"
+      "TLSGD followed by another call")))

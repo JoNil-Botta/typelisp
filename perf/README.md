@@ -79,8 +79,7 @@ on the environment. On one host and checkout path it is bit-identical from run
 to run, but the path alone changes it: a checkout path 52 characters longer
 added about 10,000 Ir to a small compile, and a longer `-o` path a few hundred.
 The compiler path (argv[0]) made no difference. So `self_compile` is not a row
-of any committed baseline. Since #9307 (council decision D-C15-9307) it is
-gated main-relative.
+of any committed baseline. Since #9307 it is gated main-relative.
 
 **Measurement.** The required Linux gate `linux-self-compile-measurement` runs
 `scripts/self-compile.sh measure`. It invokes the harness with its historical
@@ -203,10 +202,10 @@ summary: Ir, ppm, and the source of M(B). Reviewers assess it.
 
 - Only `|own| ≤ 1000` Ir, with unchanged compiler, stdlib and workload inputs,
   may be called runner variation.
-- A positive cost above +5000 ppm, declared or measured, is non-routine and
-  needs a council disposition.
-- An improvement beyond −5000 ppm needs both technical reviewers to explain its
-  source and confirm that no work was skipped.
+- A positive cost above +5000 ppm, declared or measured, is non-routine:
+  reviewers assess its source.
+- An improvement beyond −5000 ppm must have its source explained, with no work
+  skipped.
 
 #### The ledger
 

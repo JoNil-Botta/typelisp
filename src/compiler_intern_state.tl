@@ -657,13 +657,6 @@
             (int->ptr
               (cast handle.address : u64)
               : (Ptr ci.InternSourceNameSession)))]
-        [persistent-arena-cell : (__tl_dyn-array i64)
-          (unsafe
-            (__tl-project-field (ptr-read session-ptr) persistent-arena-cell))]
-        [persistent-arena : i64
-          (unsafe
-            (ptr-read
-              (ptr-cast (__tl_array-data persistent-arena-cell) : (Ptr i64))))]
         [table-cell : (__tl_dyn-array ci.InternStructuralTable)
           (unsafe
             (__tl-project-field (ptr-read session-ptr) structural-table-cell))]
@@ -672,6 +665,9 @@
             (ptr-cast
               (__tl_array-data table-cell)
               : (Ptr ci.InternStructuralTable)))]
+        [persistent-arena : i64
+          (unsafe
+            (__tl-project-field (ptr-read table-ptr) owning-arena))]
         [rendered-names : (__tl_dyn-array String)
           (unsafe
             (__tl-project-field (ptr-read table-ptr) rendered-names))]

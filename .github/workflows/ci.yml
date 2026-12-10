@@ -516,6 +516,11 @@ jobs:
           retention-days: 90
           overwrite: true
 
+      - name: THROWAWAY acceptance failure (reverted before merge)
+        if: matrix.lane == 'linux-2' && github.run_attempt == '1'
+        shell: bash
+        run: exit 1
+
       # The lane's last failable step: an envelope in this attempt means the
       # lane passed every step above, so only the steps below may follow it.
       - name: Upload completed compiler stage envelope

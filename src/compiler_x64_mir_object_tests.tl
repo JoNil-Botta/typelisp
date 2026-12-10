@@ -1,0 +1,690 @@
+;; compiler_x64_mir_object_tests.tl - Direct binary static data and ELF64/COFF64
+;; parity tests for MirObjectUnit (#11277/#7055).
+(import compiler_assemble_linux_x64 as linux_asm)
+(import compiler_assemble_windows_x64 as windows_asm)
+(import compiler_ast_types as ast)
+(import compiler_backend as backend)
+(import compiler_backend_state as be_state)
+(import compiler_intern as ci)
+(import compiler_lower as lower)
+(import compiler_object_archive as archive)
+(import compiler_profile_state as profile_state)
+(import compiler_x64_mir_object as mir_obj)
+(import linker_elf_object_reader as elf_reader)
+(import stdlib.byte_buf as buf)
+(import stdlib.byte_buf_core as buf_core)
+(import stdlib.io)
+(import stdlib.string)
+(import stdlib.test)
+(import stdlib.text_buf)
+
+(define (unwrap-object [res : archive.ResultObject]) : archive.Object
+  (match res
+    [(Ok obj) obj]
+    [(Err reason) (io.panic reason)]))
+
+(define (make-nasty-string) : String
+  (let
+    [b (buf_core.byte-buf-builder-new)]
+    (buf_core.byte-buf-builder-push (&mut b) (cast 65 : u8))
+    (buf_core.byte-buf-builder-push (&mut b) (cast 10 : u8))
+    (buf_core.byte-buf-builder-push (&mut b) (cast 9 : u8))
+    (buf_core.byte-buf-builder-push (&mut b) (cast 34 : u8))
+    (buf_core.byte-buf-builder-push (&mut b) (cast 92 : u8))
+    (buf_core.byte-buf-builder-push (&mut b) (cast 0 : u8))
+    (buf_core.byte-buf-builder-push (&mut b) (cast 255 : u8))
+    (buf_core.byte-buf-builder-push (&mut b) (cast 90 : u8))
+    (buf_core.byte-buf-builder-finish-string (& b))))
+
+(define (make-blob-bytes) : String
+  (let
+    [b (buf_core.byte-buf-builder-new)]
+    (buf_core.byte-buf-builder-push (&mut b) (cast 0 : u8))
+    (buf_core.byte-buf-builder-push (&mut b) (cast 1 : u8))
+    (buf_core.byte-buf-builder-push (&mut b) (cast 127 : u8))
+    (buf_core.byte-buf-builder-push (&mut b) (cast 128 : u8))
+    (buf_core.byte-buf-builder-push (&mut b) (cast 255 : u8))
+    (buf_core.byte-buf-builder-finish-string (& b))))
+
+(define (build-shared-parity-sink [coff? : bool]) : mir_obj.MirObjectUnit
+  (let
+    [sink (mir_obj.mir-data-sink-new coff? false)]
+    [nasty (make-nasty-string)]
+    [blob (make-blob-bytes)]
+    [data-sec (mir_obj.MirSectionSpec.Data)]
+    [rodata-sec (mir_obj.MirSectionSpec.Rodata)]
+    [no-sec (mir_obj.MirSectionSpec.NoSection)]
+    ;; 1. Globals in .data and .comm
+    (let
+      [u0 (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-align! sink 8)
+      (mir_obj.mir-data-sink-push-global! sink "g_init")
+      (mir_obj.mir-data-sink-push-label! sink "g_init")
+      (mir_obj.mir-data-sink-push-word-const! sink 42 8)
+      (mir_obj.mir-data-sink-push-label! sink "g_priv")
+      (unless coff? (mir_obj.mir-data-sink-push-type-object! sink "g_priv"))
+      (mir_obj.mir-data-sink-push-word-symbol! sink ".L_str_0" 0 8)
+      (mir_obj.mir-data-sink-push-word-const! sink 8 8)
+      ;; StaticArray with raw bytes + string reloc + align 8
+      (mir_obj.mir-data-sink-push-global! sink "g_arr")
+      (mir_obj.mir-data-sink-push-label! sink "g_arr")
+      (mir_obj.mir-data-sink-push-word-symbol!
+        sink
+        ".L_tl_array_data_g_arr"
+        0
+        8)
+      (mir_obj.mir-data-sink-push-label! sink ".L_tl_array_data_g_arr")
+      (let
+        [r0 (mir_obj.mir-data-sink-append-raw-str! sink (& blob))]
+        (mir_obj.mir-data-sink-push-bytes! sink r0 5))
+      (mir_obj.mir-data-sink-push-word-symbol! sink ".L_str_alias" 0 8)
+      (mir_obj.mir-data-sink-push-align! sink 8)
+      (mir_obj.mir-data-sink-end-unit! sink (& data-sec) 0 u0))
+    ;; .comm global
+    (let
+      [uc (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-global! sink "g_comm")
+      (mir_obj.mir-data-sink-push-common! sink "g_comm" 24 8)
+      (mir_obj.mir-data-sink-end-unit! sink (& no-sec) 0 uc))
+    ;; 2. Byte blobs (non-empty + empty) in .data
+    (let
+      [ub (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-align! sink 8)
+      (mir_obj.mir-data-sink-push-label! sink ".L_bytes_0")
+      (let
+        [rb (mir_obj.mir-data-sink-append-raw-str! sink (& blob))]
+        (mir_obj.mir-data-sink-push-bytes! sink rb 5))
+      (mir_obj.mir-data-sink-push-align! sink 8)
+      (mir_obj.mir-data-sink-push-label! sink ".L_bytes_fat_0")
+      (mir_obj.mir-data-sink-push-word-symbol! sink ".L_bytes_0" 0 8)
+      (mir_obj.mir-data-sink-push-word-const! sink 5 8)
+      (mir_obj.mir-data-sink-push-align! sink 8)
+      (mir_obj.mir-data-sink-push-label! sink ".L_bytes_empty")
+      (mir_obj.mir-data-sink-push-word-const! sink 0 1)
+      (mir_obj.mir-data-sink-push-align! sink 8)
+      (mir_obj.mir-data-sink-push-label! sink ".L_bytes_fat_empty")
+      (mir_obj.mir-data-sink-push-word-symbol! sink ".L_bytes_empty" 0 8)
+      (mir_obj.mir-data-sink-push-word-const! sink 0 8)
+      (mir_obj.mir-data-sink-end-unit! sink (& data-sec) 0 ub))
+    ;; 3. String literal with escapes/NULs + interior alias in .rodata/.rdata
+    (let
+      [us (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-label! sink ".L_str_0")
+      (mir_obj.mir-data-sink-push-alias! sink ".L_str_alias" ".L_str_0" 3)
+      (let
+        [rs (mir_obj.mir-data-sink-append-raw-str! sink (& nasty))]
+        (mir_obj.mir-data-sink-push-bytes! sink rs 8))
+      (mir_obj.mir-data-sink-end-unit! sink (& rodata-sec) 2 us))
+    ;; 4. String descriptor {ptr, len} in .rodata/.rdata
+    (let
+      [ud (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-align! sink 8)
+      (mir_obj.mir-data-sink-push-label! sink ".L_str_desc_0")
+      (mir_obj.mir-data-sink-push-word-symbol! sink ".L_str_0" 0 8)
+      (mir_obj.mir-data-sink-push-word-const! sink 8 8)
+      (mir_obj.mir-data-sink-end-unit! sink (& rodata-sec) 1 ud))
+    ;; 5. Floats (f64 + f32 + sign bits) in .rodata/.rdata
+    (let
+      [uf (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-align! sink 8)
+      (mir_obj.mir-data-sink-push-label! sink ".L_f64_0")
+      (mir_obj.mir-data-sink-push-word-const! sink 4614256656552045848 8)
+      (mir_obj.mir-data-sink-push-align! sink 4)
+      (mir_obj.mir-data-sink-push-label! sink ".L_f32_0")
+      (mir_obj.mir-data-sink-push-word-const! sink 1078530011 4)
+      (mir_obj.mir-data-sink-push-align! sink 16)
+      (mir_obj.mir-data-sink-push-label! sink ".L_f64_sign")
+      (mir_obj.mir-data-sink-push-word-const! sink (shl (cast 1 : i64) 63) 8)
+      (mir_obj.mir-data-sink-push-word-const! sink 0 8)
+      (mir_obj.mir-data-sink-end-unit! sink (& rodata-sec) 0 uf))
+    (mir_obj.mir-data-sink-finish
+      sink
+      (text_buf.append
+        (text_buf.empty)
+        ".text
+    .globl entry_fn
+entry_fn:
+    leaq .L_str_desc_0(%rip), %rax
+    leaq .L_bytes_fat_0(%rip), %rcx
+    movsd .L_f64_0(%rip), %xmm0
+    movss .L_f32_0(%rip), %xmm1
+    xorpd .L_f64_sign(%rip), %xmm0
+    movq g_init(%rip), %rdx
+    movq g_comm(%rip), %rsi
+    ret
+"))))
+
+(test
+  mir-object-linux-elf64-static-data-byte-parity
+  (let
+    [unit-out (build-shared-parity-sink false)]
+    [legacy-text
+      ".text
+    .globl entry_fn
+entry_fn:
+    leaq .L_str_desc_0(%rip), %rax
+    leaq .L_bytes_fat_0(%rip), %rcx
+    movsd .L_f64_0(%rip), %xmm0
+    movss .L_f32_0(%rip), %xmm1
+    xorpd .L_f64_sign(%rip), %xmm0
+    movq g_init(%rip), %rdx
+    movq g_comm(%rip), %rsi
+    ret
+    .data
+    .balign 8
+    .globl g_init
+g_init:
+    .quad 42
+g_priv:
+    .type g_priv, @object
+    .quad .L_str_0
+    .quad 8
+    .globl g_arr
+g_arr:
+    .quad .L_tl_array_data_g_arr
+.L_tl_array_data_g_arr:
+    .byte 0,1,127,128,255
+    .quad .L_str_alias
+    .balign 8
+    .globl g_comm
+    .comm g_comm, 24, 8
+    .data
+    .balign 8
+.L_bytes_0:
+    .byte 0,1,127,128,255
+    .balign 8
+.L_bytes_fat_0:
+    .quad .L_bytes_0
+    .quad 5
+    .balign 8
+.L_bytes_empty:
+    .byte 0
+    .balign 8
+.L_bytes_fat_empty:
+    .quad .L_bytes_empty
+    .quad 0
+    .section .rodata
+.L_str_0:
+    .set .L_str_alias, .L_str_0 + 3
+    .ascii \"A\\n\\t\\\"\\\\\\000\\377Z\"
+    .balign 8
+.L_str_desc_0:
+    .quad .L_str_0
+    .quad 8
+    .balign 8
+.L_f64_0:
+    .quad 4614256656552045848
+    .balign 4
+.L_f32_0:
+    .long 1078530011
+    .balign 16
+.L_f64_sign:
+    .quad 0x8000000000000000
+    .quad 0
+"]
+    [direct
+      (unwrap-object
+        (mir_obj.mir-object-unit-assemble-linux (& unit-out) false))]
+    [legacy
+      (unwrap-object
+        (linux_asm.assemble-linux-x64-object (& legacy-text) false))]
+    [direct-ar
+      (unwrap-object (mir_obj.mir-object-unit-assemble-linux (& unit-out) true))]
+    [legacy-ar
+      (unwrap-object (linux_asm.assemble-linux-x64-object (& legacy-text) true))]
+    (test.assert-true
+      (string.eq (& direct.bytes) (& legacy.bytes))
+      "Linux ELF64 direct static data object must match legacy text assembly byte-for-byte")
+    (test.assert-true
+      (string.eq (& direct-ar.bytes) (& legacy-ar.bytes))
+      "Linux ELF64 archive direct object must match legacy text assembly byte-for-byte")
+    (test.assert-i64-eq
+      direct-ar.exports.symbols.len
+      legacy-ar.exports.symbols.len
+      "Linux ELF64 archive export count must match")))
+
+(test
+  mir-object-windows-coff64-static-data-byte-parity
+  (let
+    [unit-out (build-shared-parity-sink true)]
+    [legacy-text
+      ".text
+    .globl entry_fn
+entry_fn:
+    leaq .L_str_desc_0(%rip), %rax
+    leaq .L_bytes_fat_0(%rip), %rcx
+    movsd .L_f64_0(%rip), %xmm0
+    movss .L_f32_0(%rip), %xmm1
+    xorpd .L_f64_sign(%rip), %xmm0
+    movq g_init(%rip), %rdx
+    movq g_comm(%rip), %rsi
+    ret
+    .section .data,\"dw\"
+    .balign 8
+    .globl g_init
+g_init:
+    .quad 42
+g_priv:
+    .quad .L_str_0
+    .quad 8
+    .globl g_arr
+g_arr:
+    .quad .L_tl_array_data_g_arr
+.L_tl_array_data_g_arr:
+    .byte 0,1,127,128,255
+    .quad .L_str_alias
+    .balign 8
+    .globl g_comm
+    .comm g_comm, 24, 3
+    .section .data,\"dw\"
+    .balign 8
+.L_bytes_0:
+    .byte 0,1,127,128,255
+    .balign 8
+.L_bytes_fat_0:
+    .quad .L_bytes_0
+    .quad 5
+    .balign 8
+.L_bytes_empty:
+    .byte 0
+    .balign 8
+.L_bytes_fat_empty:
+    .quad .L_bytes_empty
+    .quad 0
+    .section .rdata,\"dr\"
+.L_str_0:
+    .set .L_str_alias, .L_str_0 + 3
+    .ascii \"A\\n\\t\\\"\\\\\\000\\377Z\"
+    .balign 8
+.L_str_desc_0:
+    .quad .L_str_0
+    .quad 8
+    .balign 8
+.L_f64_0:
+    .quad 4614256656552045848
+    .balign 4
+.L_f32_0:
+    .long 1078530011
+    .balign 16
+.L_f64_sign:
+    .quad 0x8000000000000000
+    .quad 0
+"]
+    [direct
+      (unwrap-object
+        (mir_obj.mir-object-unit-assemble-windows (& unit-out) false))]
+    [legacy
+      (unwrap-object
+        (windows_asm.assemble-windows-x64-object (& legacy-text) false))]
+    [direct-ar
+      (unwrap-object
+        (mir_obj.mir-object-unit-assemble-windows (& unit-out) true))]
+    [legacy-ar
+      (unwrap-object
+        (windows_asm.assemble-windows-x64-object (& legacy-text) true))]
+    (test.assert-true
+      (string.eq (& direct.bytes) (& legacy.bytes))
+      "Windows COFF64 direct static data object must match legacy text assembly byte-for-byte")
+    (test.assert-true
+      (string.eq (& direct-ar.bytes) (& legacy-ar.bytes))
+      "Windows COFF64 archive direct object must match legacy text assembly byte-for-byte")
+    (test.assert-i64-eq
+      direct-ar.exports.symbols.len
+      legacy-ar.exports.symbols.len
+      "Windows COFF64 archive export count must match")))
+
+(test
+  mir-object-sectioned-elf-and-comdat-coff-parity
+  ;; ELF library sectioned rodata/data/bss
+  (let
+    [elf-sink (mir_obj.mir-data-sink-new false false)]
+    (let
+      [u1 (mir_obj.mir-data-sink-begin-unit elf-sink)]
+      (mir_obj.mir-data-sink-push-align! elf-sink 8)
+      (mir_obj.mir-data-sink-push-type-object! elf-sink "priv_ro")
+      (mir_obj.mir-data-sink-push-label! elf-sink "priv_ro")
+      (mir_obj.mir-data-sink-push-word-const! elf-sink 7 8)
+      (let
+        [sec (mir_obj.MirSectionSpec.ElfSectionedRodata "priv_ro")]
+        (mir_obj.mir-data-sink-end-unit! elf-sink (& sec) 0 u1)))
+    (let
+      [u2 (mir_obj.mir-data-sink-begin-unit elf-sink)]
+      (mir_obj.mir-data-sink-push-align! elf-sink 8)
+      (mir_obj.mir-data-sink-push-global! elf-sink "pub_data")
+      (mir_obj.mir-data-sink-push-label! elf-sink "pub_data")
+      (mir_obj.mir-data-sink-push-word-const! elf-sink 99 8)
+      (let
+        [sec (mir_obj.MirSectionSpec.ElfSectionedData "pub_data")]
+        (mir_obj.mir-data-sink-end-unit! elf-sink (& sec) 0 u2)))
+    (let
+      [u3 (mir_obj.mir-data-sink-begin-unit elf-sink)]
+      (mir_obj.mir-data-sink-push-align! elf-sink 16)
+      (mir_obj.mir-data-sink-push-global! elf-sink "pub_bss")
+      (mir_obj.mir-data-sink-push-label! elf-sink "pub_bss")
+      (mir_obj.mir-data-sink-push-zero! elf-sink 32)
+      (let
+        [sec (mir_obj.MirSectionSpec.ElfSectionedBss "pub_bss")]
+        (mir_obj.mir-data-sink-end-unit! elf-sink (& sec) 0 u3)))
+    (let
+      [elf-unit (mir_obj.mir-data-sink-finish elf-sink (text_buf.empty))]
+      [elf-legacy
+        ".section \".rodata.priv_ro\",\"a\",@progbits
+    .balign 8
+    .type priv_ro,@object
+priv_ro:
+    .quad 7
+.section \".data.pub_data\",\"aw\",@progbits
+    .balign 8
+    .globl pub_data
+pub_data:
+    .quad 99
+.section \".bss.pub_bss\",\"aw\",@nobits
+    .balign 16
+    .globl pub_bss
+pub_bss:
+    .zero 32
+"]
+      [direct
+        (unwrap-object
+          (mir_obj.mir-object-unit-assemble-linux (& elf-unit) true))]
+      [legacy
+        (unwrap-object
+          (linux_asm.assemble-linux-x64-object (& elf-legacy) true))]
+      (test.assert-true
+        (string.eq (& direct.bytes) (& legacy.bytes))
+        "ELF sectioned rodata/data/bss must match legacy assembly byte-for-byte")))
+  ;; Windows COFF COMDAT one_only rdata/data/bss
+  (let
+    [coff-sink (mir_obj.mir-data-sink-new true false)]
+    (let
+      [u1 (mir_obj.mir-data-sink-begin-unit coff-sink)]
+      (mir_obj.mir-data-sink-push-align! coff-sink 8)
+      (mir_obj.mir-data-sink-push-label! coff-sink "priv_ro")
+      (mir_obj.mir-data-sink-push-word-const! coff-sink 7 8)
+      (let
+        [sec (mir_obj.MirSectionSpec.CoffComdatRdata "priv_ro")]
+        (mir_obj.mir-data-sink-end-unit! coff-sink (& sec) 0 u1)))
+    (let
+      [u2 (mir_obj.mir-data-sink-begin-unit coff-sink)]
+      (mir_obj.mir-data-sink-push-align! coff-sink 8)
+      (mir_obj.mir-data-sink-push-global! coff-sink "pub_data")
+      (mir_obj.mir-data-sink-push-label! coff-sink "pub_data")
+      (mir_obj.mir-data-sink-push-word-const! coff-sink 99 8)
+      (let
+        [sec (mir_obj.MirSectionSpec.CoffComdatData "pub_data")]
+        (mir_obj.mir-data-sink-end-unit! coff-sink (& sec) 0 u2)))
+    (let
+      [u3 (mir_obj.mir-data-sink-begin-unit coff-sink)]
+      (mir_obj.mir-data-sink-push-align! coff-sink 16)
+      (mir_obj.mir-data-sink-push-global! coff-sink "pub_bss")
+      (mir_obj.mir-data-sink-push-label! coff-sink "pub_bss")
+      (mir_obj.mir-data-sink-push-zero! coff-sink 32)
+      (let
+        [sec (mir_obj.MirSectionSpec.CoffComdatBss "pub_bss")]
+        (mir_obj.mir-data-sink-end-unit! coff-sink (& sec) 0 u3)))
+    (let
+      [coff-unit (mir_obj.mir-data-sink-finish coff-sink (text_buf.empty))]
+      [coff-legacy
+        ".section .rdata,\"dr\",one_only,priv_ro
+    .balign 8
+priv_ro:
+    .quad 7
+.section .data,\"dw\",one_only,pub_data
+    .balign 8
+    .globl pub_data
+pub_data:
+    .quad 99
+.section .bss,\"bw\",one_only,pub_bss
+    .balign 16
+    .globl pub_bss
+pub_bss:
+    .zero 32
+"]
+      [direct
+        (unwrap-object
+          (mir_obj.mir-object-unit-assemble-windows (& coff-unit) true))]
+      [legacy
+        (unwrap-object
+          (windows_asm.assemble-windows-x64-object (& coff-legacy) true))]
+      (test.assert-true
+        (string.eq (& direct.bytes) (& legacy.bytes))
+        "Windows COFF COMDAT rdata/data/bss must match legacy assembly byte-for-byte"))))
+
+(define (build-prune-test-unit [prune? : bool]) : mir_obj.MirObjectUnit
+  (let
+    [sink (mir_obj.mir-data-sink-new false prune?)]
+    [data-sec (mir_obj.MirSectionSpec.Data)]
+    [rodata-sec (mir_obj.MirSectionSpec.Rodata)]
+    ;; Root global referencing .L_str_from_global
+    (let
+      [ug (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-align! sink 8)
+      (mir_obj.mir-data-sink-push-global! sink "root_g")
+      (mir_obj.mir-data-sink-push-label! sink "root_g")
+      (mir_obj.mir-data-sink-push-word-symbol! sink ".L_str_from_global" 0 8)
+      (mir_obj.mir-data-sink-end-unit! sink (& data-sec) 0 ug))
+    ;; Tier 1 optional descriptors: one live, one dead
+    (let
+      [ud1 (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-align! sink 8)
+      (mir_obj.mir-data-sink-push-label! sink ".L_str_desc_live")
+      (mir_obj.mir-data-sink-push-word-symbol! sink ".L_str_from_desc" 0 8)
+      (mir_obj.mir-data-sink-push-word-const! sink 12 8)
+      (mir_obj.mir-data-sink-end-unit! sink (& rodata-sec) 1 ud1))
+    (let
+      [ud2 (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-align! sink 8)
+      (mir_obj.mir-data-sink-push-label! sink ".L_str_desc_dead")
+      (mir_obj.mir-data-sink-push-word-symbol! sink ".L_str_only_dead_desc" 0 8)
+      (mir_obj.mir-data-sink-push-word-const! sink 22 8)
+      (mir_obj.mir-data-sink-end-unit! sink (& rodata-sec) 1 ud2))
+    ;; Tier 2 optional string byte units
+    (let
+      [us1 (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-label! sink ".L_str_from_desc")
+      (let
+        [r (mir_obj.mir-data-sink-append-raw-str! sink "LIVE_DESC_OK")]
+        (mir_obj.mir-data-sink-push-bytes! sink r 12))
+      (mir_obj.mir-data-sink-end-unit! sink (& rodata-sec) 2 us1))
+    (let
+      [us2 (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-label! sink ".L_str_alias_base")
+      (mir_obj.mir-data-sink-push-alias!
+        sink
+        ".L_str_alias_hit"
+        ".L_str_alias_base"
+        5)
+      (let
+        [r (mir_obj.mir-data-sink-append-raw-str! sink "PREF_ALIAS_OK")]
+        (mir_obj.mir-data-sink-push-bytes! sink r 13))
+      (mir_obj.mir-data-sink-end-unit! sink (& rodata-sec) 2 us2))
+    (let
+      [us3 (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-label! sink ".L_str_from_global")
+      (let
+        [r (mir_obj.mir-data-sink-append-raw-str! sink "GLOBAL_LIVE")]
+        (mir_obj.mir-data-sink-push-bytes! sink r 11))
+      (mir_obj.mir-data-sink-end-unit! sink (& rodata-sec) 2 us3))
+    (let
+      [us4 (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-label! sink ".L_str_only_dead_desc")
+      (let
+        [r
+          (mir_obj.mir-data-sink-append-raw-str! sink "DEAD_TRANSITIVE_STRING")]
+        (mir_obj.mir-data-sink-push-bytes! sink r 22))
+      (mir_obj.mir-data-sink-end-unit! sink (& rodata-sec) 2 us4))
+    (let
+      [us5 (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-label! sink ".L_str_completely_dead")
+      (let
+        [r (mir_obj.mir-data-sink-append-raw-str! sink "DEAD_DIRECT_STRING")]
+        (mir_obj.mir-data-sink-push-bytes! sink r 18))
+      (mir_obj.mir-data-sink-end-unit! sink (& rodata-sec) 2 us5))
+    (mir_obj.mir-data-sink-finish
+      sink
+      (text_buf.append
+        (text_buf.empty)
+        ".text
+    .globl entry_fn
+entry_fn:
+    leaq .L_str_desc_live(%rip), %rax
+    leaq .L_str_alias_hit(%rip), %rcx
+    ret
+"))))
+
+(test
+  mir-object-closed-elf-optional-literal-pruning
+  (let
+    [pruned-unit (build-prune-test-unit true)]
+    [kept-unit (build-prune-test-unit false)]
+    [pruned-obj
+      (unwrap-object
+        (mir_obj.mir-object-unit-assemble-linux (& pruned-unit) false))]
+    [kept-obj
+      (unwrap-object
+        (mir_obj.mir-object-unit-assemble-linux (& kept-unit) false))]
+    [elf-bytes
+      (buf.to-array (buf.from-string (string.copy (& pruned-obj.bytes))))]
+    [req
+      (elf_reader.ElfReadRequest
+        (elf_reader.ElfIdentity 1 2)
+        (elf_reader.default-limits))]
+    (match (elf_reader.read-object (& elf-bytes) (& req))
+      [(ReadFailed _)
+        (test.assert-true false "pruned ELF64 object must parse cleanly")]
+      [(ReadObject _) unit])
+    (test.assert-true
+      (string.contains (& pruned-obj.bytes) "LIVE_DESC_OK")
+      "transitive string referenced by live descriptor must survive pruning")
+    (test.assert-true
+      (string.contains (& pruned-obj.bytes) "PREF_ALIAS_OK")
+      "string unit referenced via interior .set alias must survive pruning")
+    (test.assert-true
+      (string.contains (& pruned-obj.bytes) "GLOBAL_LIVE")
+      "string referenced by root global must survive pruning")
+    (test.assert-true
+      (not (string.contains (& pruned-obj.bytes) "DEAD_TRANSITIVE_STRING"))
+      "string referenced only by pruned descriptor must be dropped")
+    (test.assert-true
+      (not (string.contains (& pruned-obj.bytes) "DEAD_DIRECT_STRING"))
+      "unreferenced string literal must be dropped")
+    (test.assert-true
+      (string.contains (& kept-obj.bytes) "DEAD_DIRECT_STRING")
+      "non-pruned build retains optional literals")))
+
+(define (emit-source-mir-and-legacy-parity!
+  [source : (& str)]
+  [target : be_state.CompilerBackendTarget]
+  [closed-elf? : bool]) : unit
+  (match (backend.compiler-backend-lower-source-for-target
+    (string.copy source)
+    target)
+    [(Ok prog spans owner)
+      (let
+        [pools (ast.ast-node-pool-reader-context-current)]
+        [ps (profile_state.compiler-profile-state-new)]
+        [bs-mir
+          (be_state.compiler-backend-state-new
+            (ci.intern-compat-state-capture-active))]
+        (when
+          closed-elf?
+          (be_state.compiler-backend-state-set-closed-executable! bs-mir true))
+        (let
+          [mir-out
+            (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+              bs-mir
+              pools
+              prog
+              target
+              (be_state.CompilerBackendMode.Scalar)
+              spans
+              false
+              false
+              ps)
+              [(Ok u) u]
+              [(Err _) (io.panic "mir object emit failed")])]
+          [mir-obj-bytes
+            (unwrap-object (mir_obj.mir-object-unit-assemble (& mir-out) false))]
+          (test.assert-true
+            (> mir-out.units.len 0)
+            "MirObjectUnit must contain direct static data units")
+          (test.assert-true
+            (> mir-out.raw-bytes.len 0)
+            "MirObjectUnit must contain raw static data bytes")
+          (test.assert-true
+            (not
+              (string.contains (& mir-out.legacy-asm) "DIRECT_BYPASS_SENTINEL"))
+            "MirObjectUnit legacy-asm must not serialize user static string bytes")
+          (test.assert-true
+            (string.contains (& mir-obj-bytes.bytes) "DIRECT_BYPASS_SENTINEL")
+            "Assembled MirObjectUnit binary must contain raw user string bytes")
+          (lower.compiler-lower-arena-state-release!
+            (lower.compiler-lower-state-arenas owner))))]
+    [(Err _) (io.panic "lower failed in mir parity test")])
+  (match (backend.compiler-backend-lower-source-for-target
+    (string.copy source)
+    target)
+    [(Ok prog spans owner)
+      (let
+        [pools (ast.ast-node-pool-reader-context-current)]
+        [ps (profile_state.compiler-profile-state-new)]
+        [bs-txt
+          (be_state.compiler-backend-state-new
+            (ci.intern-compat-state-capture-active))]
+        (when
+          closed-elf?
+          (be_state.compiler-backend-state-set-closed-executable! bs-txt true))
+        (let
+          [txt-out
+            (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+              bs-txt
+              pools
+              prog
+              target
+              (be_state.CompilerBackendMode.Scalar)
+              spans
+              false
+              false
+              ps)
+              [(Ok s) s]
+              [(Err _) (io.panic "legacy text emit failed")])]
+          [txt-obj-bytes
+            (unwrap-object
+              (if (be_state.compiler-backend-target-coff? target)
+                (windows_asm.assemble-windows-x64-object (& txt-out) false)
+                (linux_asm.assemble-linux-x64-object (& txt-out) false)))]
+          (test.assert-true
+            (string.contains (& txt-out) "DIRECT_BYPASS_SENTINEL")
+            "Legacy text emit must remain unchanged")
+          (test.assert-true
+            (string.contains (& txt-obj-bytes.bytes) "DIRECT_BYPASS_SENTINEL")
+            "Assembled legacy binary must contain user string bytes")
+          (lower.compiler-lower-arena-state-release!
+            (lower.compiler-lower-state-arenas owner))))]
+    [(Err _) (io.panic "lower failed in legacy parity test")]))
+
+(test
+  mir-object-end-to-end-backend-parity-linux-and-windows
+  (let
+    [src
+      "(define g_num : i64 123)
+(define g_str : String \"DIRECT_BYPASS_SENTINEL\\n\\t\\\"\")
+(define g_flt : f64 3.5)
+(define g_arr : (Array String 2) (array \"ARR_STR_0\" \"ARR_STR_1\"))
+(define (take-str [_s : (& str)]) : i64 7)
+(define (main) : i64
+  (let [f : f32 (cast 1.25 : f32)]
+    (+ g_num (+ (cast f : i64) (+ (cast g_flt : i64) (take-str (& \"BORROWED_DESC_STR\")))))))
+"]
+    (emit-source-mir-and-legacy-parity!
+      (& src)
+      (be_state.CompilerBackendTarget.Linux)
+      false)
+    (emit-source-mir-and-legacy-parity!
+      (& src)
+      (be_state.CompilerBackendTarget.Linux)
+      true)
+    (emit-source-mir-and-legacy-parity!
+      (& src)
+      (be_state.CompilerBackendTarget.Windows)
+      false)))

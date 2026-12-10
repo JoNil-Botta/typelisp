@@ -12704,6 +12704,19 @@
                 "\n"))
             (No))]
         [(None) (No)])]
+    [(ShlI64)
+      (match (be_operand.compiler-backend-value-as-i64 rhs)
+        [(Some c)
+          (if (and (>= c 1) (<= c 3))
+            (Some
+              (str_cat.str-cat
+                "    leaq "
+                (compiler-backend-mul-sib-operand (& lhs-reg) (shl 1 c) true)
+                ", "
+                dst-home
+                "\n"))
+            (No))]
+        [(None) (No)])]
     [_ (No)]))
 
 ;; Three-address zero-extending byte/word mask: `dst = lhs & 255/65535` reads
@@ -12834,6 +12847,56 @@
       ty
       backend-state)))
 
+;; If `lhs` is register-homed and dead immediately after this instruction (both
+;; the value's own interval ends here and no live value or coalesced alias
+;; occupies its register at the next instruction), reuse `lhs-reg` directly as
+;; the scratch/result register of a spilled-dst BinOp instead of scavenging
+;; another register or booking an emergency save/restore.
+(define (compiler-backend-dying-lhs-reg-for-spill-binop
+  [backend-state : be_state.CompilerBackendState]
+  [lhs : (& compiler_ir_types.CompilerIrValue)]
+  [lhs-reg : (& lhs-reg str)]
+  [exclude-reg : (& exclude-reg str)]) : String
+  (when
+    (or
+      (string.eq lhs-reg "")
+      (and (not (string.eq exclude-reg "")) (string.eq lhs-reg exclude-reg))
+      (compiler-backend-value-live-after-here? backend-state lhs))
+    (return ""))
+  (let
+    [function-state : be_state.CompilerBackendFunctionState
+      (be_state.compiler-backend-state-function-state backend-state)]
+    [point : i64
+      (be_state.compiler-backend-function-state-emission-point function-state)]
+    [occupied-masks : (__tl_dyn-array i64)
+      (be_state.compiler-backend-function-scratch-i64-array
+        function-state
+        be_state.compiler-backend-scratch-i64-array-scavenge-occupied-masks)]
+    [next-idx : i64 (+ (/ point 2) 1)]
+    [reg-id : i64 (compiler_abi.compiler-abi-register-id-from-spelling lhs-reg)]
+    [bit : i64 (be_operand.compiler-backend-scavenge-reg-id-bit reg-id)]
+    [plan-mask : i64
+      (be_state.compiler-backend-function-scratch-i64
+        function-state
+        be_state.compiler-backend-scratch-i64-scavenge-plan-reg-mask)]
+    (if (and
+      (>= point 0)
+      (> (array-length occupied-masks) 0)
+      (< next-idx (array-length occupied-masks))
+      (!= bit 0)
+      (be_operand.compiler-backend-scavenge-narrow-window? function-state)
+      (=
+        (bit-and
+          (be_operand.compiler-backend-scavenge-phi-edge-mask function-state)
+          bit)
+        0)
+      (= (bit-and (array-ref occupied-masks next-idx) bit) 0)
+      (or
+        (not (be_operand.compiler-backend-callee-saved-reg? reg-id))
+        (!= (bit-and plan-mask bit) 0)))
+      (string.copy lhs-reg)
+      "")))
+
 (define (compiler-backend-emit-binop-spill-direct-immediate
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -12847,18 +12910,26 @@
   [imm : String]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
-    [result-reg : String
-      (be_operand.compiler-backend-scavenge-reg
-        dst
-        (compiler-backend-binop-scavenge-exclude-for-op op)
-        5
-        "%r8"
-        backend-state)]
     [lhs-reg : String
       (be_operand.compiler-backend-value-scalar-register
         backend-state
         assignments
         lhs)]
+    [dying-lhs : String
+      (compiler-backend-dying-lhs-reg-for-spill-binop
+        backend-state
+        (& lhs)
+        (& lhs-reg)
+        "")]
+    [result-reg : String
+      (if (not (string.eq (& dying-lhs) ""))
+        dying-lhs
+        (be_operand.compiler-backend-scavenge-reg
+          dst
+          (compiler-backend-binop-scavenge-exclude-for-op op)
+          5
+          "%r8"
+          backend-state))]
     ;; `x + 0` / `x - 0` are x at every width (wrapping included): the
     ;; staged lhs move is the whole result, so no arithmetic follows.
     [zero-addsub? : bool
@@ -12988,21 +13059,30 @@
         rhs
         operand-ty
         backend-state)]
-    [exclude : (__tl_dyn-array String)
-      (if (string.eq rhs-reg "")
-        (compiler-backend-binop-scavenge-exclude-for-op op)
-        (compiler-backend-scavenge-exclude-with rhs-reg))]
-    [exclude-n : i64
-      (if (string.eq rhs-reg "")
-        5
-        6)]
+    [lhs-reg : String
+      (be_operand.compiler-backend-value-scalar-register
+        backend-state
+        assignments
+        lhs)]
+    [dying-lhs : String
+      (compiler-backend-dying-lhs-reg-for-spill-binop
+        backend-state
+        (& lhs)
+        (& lhs-reg)
+        (& rhs-reg))]
     [result-reg : String
-      (be_operand.compiler-backend-scavenge-reg
-        dst
-        exclude
-        exclude-n
-        "%r8"
-        backend-state)]
+      (if (not (string.eq (& dying-lhs) ""))
+        dying-lhs
+        (be_operand.compiler-backend-scavenge-reg
+          dst
+          (if (string.eq rhs-reg "")
+            (compiler-backend-binop-scavenge-exclude-for-op op)
+            (compiler-backend-scavenge-exclude-with rhs-reg))
+          (if (string.eq rhs-reg "")
+            5
+            6)
+          "%r8"
+          backend-state))]
     [lhs-asm
       (try
         (be_operand.compiler-backend-emit-load-value
@@ -13744,6 +13824,10 @@
                           backend-state
                           assignments
                           lhs)]
+                      [op-size : i64
+                        (be_operand.compiler-backend-type-size
+                          type-segment-bases
+                          operand-ty)]
                       [rhs-operand : String
                         (if (string.eq rhs-hoist "")
                           (compiler-backend-binop-spill-source-operand
@@ -13752,44 +13836,43 @@
                             rhs
                             operand-ty
                             backend-state)
-                          (compiler-backend-register-part
-                            rhs-hoist
-                            (be_operand.compiler-backend-type-size
-                              type-segment-bases
-                              operand-ty)))]
+                          (compiler-backend-register-part rhs-hoist op-size))]
+                      [lhs-operand : String
+                        (cond
+                          [(not (string.eq rhs-reg dst-home)) ""]
+                          [(not (string.eq lhs-reg ""))
+                            (compiler-backend-register-part lhs-reg op-size)]
+                          [else
+                            (match lhs
+                              [(Var _)
+                                (be_operand.compiler-backend-value-read-memory-operand
+                                  assignments
+                                  lhs
+                                  backend-state)]
+                              [_ ""])])]
                       ;; lint-allow: nested-if-ladder
                       (if (and
                         (or
+                          (string.eq mnem "add")
                           (string.eq mnem "and")
                           (string.eq mnem "or")
-                          (string.eq mnem "xor"))
-                        (not (string.eq lhs-reg ""))
+                          (string.eq mnem "xor")
+                          (string.eq mnem "imul"))
+                        (not (string.eq lhs-operand ""))
                         (string.eq rhs-reg dst-home))
-                        ;; commutative shortcut: rhs-home == dst-home, so dst-home already
-                        ;; holds rhs; for and/or/xor emit "<op> lhs, dst" directly -- no
-                        ;; scav-rhs copy and no lhs->dst copy (dst = rhs <op> lhs = lhs <op>
-                        ;; rhs, commutative). Saves two movs + a scratch register vs the
-                        ;; scav path below.
+                        ;; Commutative shortcut: rhs-home == dst-home; emit
+                        ;; "<op> lhs-operand, dst" directly (prefers add over lea).
                         (Ok
                           (compiler-backend-binop-reg-asm
-                            (be_operand.compiler-backend-type-size
-                              type-segment-bases
-                              operand-ty)
+                            op-size
                             mnem
-                            (compiler-backend-register-part
-                              lhs-reg
-                              (be_operand.compiler-backend-type-size
-                                type-segment-bases
-                                operand-ty))
-                            (compiler-backend-register-part
-                              dst-home
-                              (be_operand.compiler-backend-type-size
-                                type-segment-bases
-                                operand-ty))))
+                            (& lhs-operand)
+                            (compiler-backend-register-part dst-home op-size)))
                         (if (and
                           (string.eq mnem "add")
                           (not (string.eq lhs-reg ""))
                           (not (string.eq rhs-reg ""))
+                          (not (string.eq lhs-reg dst-home))
                           ;; #rbp-base: %rbp must not land in the SIB BASE slot
                           ;; ("(%rbp," fails the FPO audit). Addition commutes, so
                           ;; an rbp-homed lhs swaps into the INDEX slot; only the
@@ -13798,14 +13881,13 @@
                             (and
                               (string.eq lhs-reg "%rbp")
                               (string.eq rhs-reg "%rbp"))))
-                          ;; bucket a (two-address tie): when both operands already live in
-                          ;; registers and the op is add, emit a 3-address LEA so the
-                          ;; "movq lhs,dst-home" tie copy is never produced -- dst-home =
-                          ;; lhs-reg + rhs-reg. LEA does not set flags, but this SSA backend
-                          ;; never consumes a binop's flags (comparisons emit their own cmp).
+                          ;; Three-address LEA when both operands are in distinct
+                          ;; registers; use leal for <=32-bit ops to zero-extend.
                           (Ok
                             (str_cat.str-cat
-                              "    leaq ("
+                              (if (= op-size 8)
+                                "    leaq ("
+                                "    leal (")
                               (if (string.eq lhs-reg "%rbp")
                                 (owned_view.compiler-owned-shared-view rhs-reg)
                                 (owned_view.compiler-owned-shared-view lhs-reg))
@@ -13814,7 +13896,9 @@
                                 lhs-reg
                                 rhs-reg)
                               "), "
-                              dst-home
+                              (if (= op-size 8)
+                                dst-home
+                                (compiler-backend-register-part dst-home 4))
                               "\n"))
                           (if (and
                             (not (string.eq rhs-reg dst-home))
@@ -17243,6 +17327,33 @@
     ""
     backend-state))
 
+(define (forwarded-frame-op
+  [s : be_state.CompilerBackendState]
+  [a : compiler_regalloc.CompilerRegAssignmentTable]
+  [base : (& compiler_ir_types.CompilerIrValue)]
+  [disp : i64]
+  [size : i64]) : String
+  (match base
+    [(Var id)
+      (let
+        [src (be_operand.compiler-backend-forwarded-addr-of-src s id)]
+        (if (and
+          (<= size 8)
+          (>= src 0)
+          (be_operand.compiler-backend-addr-of-source-frame-homed? a src s))
+          (let
+            [off
+              (+
+                (be_operand.compiler-backend-addr-of-source-rbp-offset a src s)
+                disp)]
+            (if (and (< off 0) (be_operand.compiler-backend-imm32? off))
+              (be_operand.compiler-backend-frame-offset-with-backend-state
+                s
+                off)
+              ""))
+          ""))]
+    [_ ""]))
+
 (define (compiler-backend-emit-load-instr
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -17848,6 +17959,15 @@
         (if (= dst-off 0)
           ""
           (string.int->string dst-off))]
+      [chunk-xmm : String
+        (if (string.eq xmm-scratch "%xmm2-5")
+          (cond
+            [(< remaining 16) "%xmm2"]
+            [(= (bit-and (shr offset 4) 3) 0) "%xmm2"]
+            [(= (bit-and (shr offset 4) 3) 1) "%xmm3"]
+            [(= (bit-and (shr offset 4) 3) 2) "%xmm4"]
+            [else "%xmm5"])
+          (string.copy xmm-scratch))]
       (cond
         [(>= remaining 16)
           (str_cat.str-cat
@@ -17856,9 +17976,9 @@
             "("
             src-reg
             "), "
-            xmm-scratch
+            chunk-xmm
             "\n    movups "
-            xmm-scratch
+            chunk-xmm
             ", "
             dst-disp
             "("
@@ -17878,9 +17998,9 @@
             "("
             src-reg
             "), "
-            xmm-scratch
+            chunk-xmm
             "\n    movsd "
-            xmm-scratch
+            chunk-xmm
             ", "
             dst-disp
             "("
@@ -17900,9 +18020,9 @@
             "("
             src-reg
             "), "
-            xmm-scratch
+            chunk-xmm
             "\n    movss "
-            xmm-scratch
+            chunk-xmm
             ", "
             dst-disp
             "("
@@ -18595,7 +18715,7 @@
           ;; IAG-1: an inline aggregate global's field read is a single
           ;; `movq g+k(%rip), %r` -- no base register is materialised at all.
           ;; Probed BEFORE the base scavenge below so a hit costs no pick.
-          [rip : String
+          [irip : String
             (compiler-backend-inline-aggregate-gep-operand
               backend-state
               type-segment-bases
@@ -18603,6 +18723,15 @@
               offset
               elem-ty
               gep-disp)]
+          [rip : String
+            (if (string.eq irip "")
+              (forwarded-frame-op
+                backend-state
+                assignments
+                (& base)
+                disp
+                load-size)
+              irip)]
           ;; gep-disp is 0 here in practice (only Var-index geps carry a folded
           ;; displacement); merged for totality.
           ;; base-reg-in "" -> scavenge our own base (single-load callers); else use
@@ -19285,6 +19414,29 @@
       (compiler-backend-disp32-displacement offset scale gep-disp)]
     (match displacement
       [(Some disp)
+        (let
+          [fop
+            (forwarded-frame-op
+              backend-state
+              assignments
+              base
+              disp
+              (be_operand.compiler-backend-type-size
+                type-segment-bases
+                store-ty))]
+          (when
+            (not (string.eq fop ""))
+            (return
+              (compiler-backend-emit-store-value-to-address
+                type-segment-bases
+                assignments
+                value
+                store-ty
+                fop
+                program-index
+                (be_facts.compiler-backend-addr-scavenge-exclude)
+                0
+                backend-state))))
         (let
           ;; gep-disp is 0 here in practice (only Var-index geps carry a folded
           ;; displacement); merged for totality.

@@ -288,7 +288,7 @@
     [(not (string.eq mode "")) (string.copy mode)]
     [(and (string.eq command "compile") (string.eq arg "--batch")) "batch"]
     [(string.eq command "doc")
-      (match (doc_cli.doc-command-kind (string.copy arg))
+      (match (doc_cli.doc-command-kind arg)
         [1 "test"]
         [2 "html"]
         [3 "load"]

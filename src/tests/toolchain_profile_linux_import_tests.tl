@@ -292,6 +292,15 @@
         false
         false))))
 
+(define (all-modes) : (__tl_dyn-array t.LinuxModeKind)
+  (__tl_make-array
+    (t.ModeRelocatable)
+    (t.ModeDynNonPie)
+    (t.ModePie)
+    (t.ModeStatic)
+    (t.ModeStaticPie)
+    (t.ModeDso)))
+
 (define (evidence-row
   [kind : t.LinuxEvidenceKind]
   [supported? : bool]
@@ -309,6 +318,9 @@
       (if supported?
         (n.Supported (n.Implemented))
         (n.Unsupported (n.NotImplemented)))
+      (if supported?
+        (all-modes)
+        (__tl_make-array t.LinuxModeKind 0))
       ids)))
 
 (define (fake-request [musl : bool]) : t.LinuxImportRequest
@@ -351,6 +363,7 @@
       (fake-files musl)
       (fake-modes musl)
       evidence
+      (__tl_make-array (n.ProfileSearchRoot "sysroot" "usr/lib"))
       (n.DebugPolicy (n.DwarfDebug) (n.NoBuildId) (n.NoPdb) true))))
 
 (define (observed-kind [role : (& r t.LinuxFileRole)]) : t.LinuxObservedKind
@@ -460,7 +473,7 @@
           (match (& (array-ref result.modes i).status)
             [(t.ModeProfile profile _ _)
               (and
-                (!= i 1)
+                (= (array-length (& profile.tools)) 4)
                 (string.eq
                   (& profile.id)
                   (&
@@ -469,10 +482,9 @@
                       "."
                       (string.copy (& (array-ref keys i))))))
                 (= (array-length (& profile.outputs)) 1))]
-            [(t.ModeNotSupported (t.NoSchemaOutputKind)) (= i 1)]
             [_ false])]
         (when (not ok) (return false))))
-    (= (array-length (& result.tools)) 4)))
+    true))
 
 (test
   linux-import-glibc-every-mode
@@ -481,7 +493,7 @@
     [result : t.LinuxImportResult (imported (run (& request)))]
     (test.assert-true
       (profile-modes? (& result) "fake-glibc")
-      "glibc relocatable/pie/static/static-pie/dso profiles validate; dyn-nonpie is unsupported")))
+      "every glibc mode, dyn-nonpie included, validates with its tool rows")))
 
 (test
   linux-import-musl-every-mode
@@ -490,23 +502,61 @@
     [result : t.LinuxImportResult (imported (run (& request)))]
     (test.assert-true
       (profile-modes? (& result) "fake-musl")
-      "musl relocatable/pie/static/static-pie/dso profiles validate; dyn-nonpie is unsupported")))
+      "every musl mode, dyn-nonpie included, validates with its tool rows")))
 
 (test
-  linux-import-tools-are-a-separate-typed-list
+  linux-import-tools-are-profile-tool-rows
   (let
     [request : t.LinuxImportRequest (fake-request false)]
     [result : t.LinuxImportResult (imported (run (& request)))]
-    (test.assert-true
-      (string.eq (& (array-ref result.tools 0).id) "as")
-      "assembler identity leads the tool list")
     (match (& (array-ref result.modes 3).status)
       [(t.ModeProfile profile _ _)
+        (test.assert-true
+          (any? [i (iterator.range 0 (array-length (& profile.tools)))]
+            (and
+              (string.eq (& (array-ref profile.tools i).id) "as")
+              (string.eq (& (array-ref profile.tools i).root-id) "tools")
+              (match (array-ref profile.tools i).role
+                [(n.AssemblerRole) true]
+                [_ false])))
+          "the assembler is a tool row beneath the tools root")
         (for [i (iterator.range 0 (array-length (& profile.files)))]
           (test.assert-false
             (string.eq (& (array-ref profile.files i).path.root-id) "tools")
-            "tool identities never become profile file rows"))]
+            "tools never become profile file rows"))]
       [_ (test.assert-true false "static profile expected")])))
+
+(test
+  linux-import-dyn-nonpie-and-search-roots
+  (let
+    [request : t.LinuxImportRequest (fake-request false)]
+    [result : t.LinuxImportResult (imported (run (& request)))]
+    (match (& (array-ref result.modes 1).status)
+      [(t.ModeProfile profile _ _)
+        (test.assert-true
+          (match (array-ref profile.outputs 0)
+            [(n.DynamicExecutable) true]
+            [_ false])
+          "dyn-nonpie is the non-PIE dynamic executable output")
+        (test.assert-true
+          (match profile.interpreter
+            [(n.ExplicitInterpreter _) true]
+            [_ false])
+          "a non-PIE dynamic executable names its loader")
+        (test.assert-true
+          (and
+            (= (array-length (& profile.search-roots)) 1)
+            (string.eq
+              (& (array-ref profile.search-roots 0).relative)
+              "usr/lib"))
+          "default search roots reach the profile in order")]
+      [_ (test.assert-true false "dyn-nonpie profile expected")])
+    (test.assert-true
+      (mode-supports? (& result) 1 (n.LibrarySearch))
+      "declared search roots support library search")
+    (test.assert-false
+      (mode-supports? (& result) 0 (n.LibrarySearch))
+      "a relocatable link searches no libraries")))
 
 (test
   linux-import-dyn-nonpie-declared-unsupported
@@ -655,7 +705,7 @@
         (t.LibcNonshared)
         "sysroot"
         "usr/lib/musl/lib/libc_nonshared.a"))
-    (set! schema.schema-version (cast 2 : u32))
+    (set! schema.schema-version (cast 3 : u32))
     (test.assert-true
       (rejects-request? windows (t.InvalidTarget))
       "non-Linux target is rejected")
@@ -820,6 +870,7 @@
       (t.LinuxEvidenceRow
         (t.TlsEvidence)
         (n.Supported (n.Implemented))
+        (all-modes)
         (__tl_make-array String 0)))
     (let
       [rows-h : (__tl_dyn-array n.HardeningRow) (hardening)]
@@ -941,6 +992,28 @@
     (test.assert-true
       (mode-supports? (& result) 4 (n.Constructors))
       "constructor evidence citing crtbeginS supports static-pie")))
+
+(test
+  linux-import-evidence-names-its-modes
+  (let
+    [request : t.LinuxImportRequest (fake-request false)]
+    [unnamed : t.LinuxImportRequest (fake-request false)]
+    ;; IFUNC through libc.a holds for static only, not static-pie.
+    (set! (array-ref request.evidence 1).modes (__tl_make-array (t.ModeStatic)))
+    (set!
+      (array-ref unnamed.evidence 1).modes
+      (__tl_make-array t.LinuxModeKind 0))
+    (let
+      [result : t.LinuxImportResult (imported (run (& request)))]
+      (test.assert-true
+        (mode-supports? (& result) 3 (n.Ifunc))
+        "IFUNC evidence naming static supports static")
+      (test.assert-false
+        (mode-supports? (& result) 4 (n.Ifunc))
+        "IFUNC evidence never extends to static-pie, although it cites libc.a"))
+    (test.assert-true
+      (rejects-request? unnamed (t.MissingEvidence))
+      "supported evidence naming no mode is rejected")))
 
 (test
   linux-import-rejects-root-role-mixing

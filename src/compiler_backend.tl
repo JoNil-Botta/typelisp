@@ -3500,14 +3500,13 @@
               (and
                 (array-ref adjacent index)
                 (= (array-ref counts index) 1)
-                (match (compiler_regalloc.compiler-reg-assignment-table-lookup
+                (if (compiler_regalloc.compiler-reg-assignment-table-assigned?
                   assignment-index
                   index)
-                  [(Some location)
-                    (match location
-                      [(Spill _) true]
-                      [_ false])]
-                  [(No) missing-stack-home?]))
+                  (compiler_regalloc.compiler-reg-assignment-table-is-spill?
+                    assignment-index
+                    index)
+                  missing-stack-home?))
               (compiler_liveness.compiler-live-set-builder-insert!
                 (&mut words)
                 index)
@@ -3602,6 +3601,8 @@
   8)
 (define compiler-backend-use-fact-simd : i64
   16)
+(define compiler-backend-use-fact-vector-float-binop : i64
+  32)
 
 (define (compiler-backend-count-instr-seq-use-facts
   [counts : (&mut counts (__tl_dyn-array i64))]
@@ -3660,6 +3661,18 @@
               (set! f (bit-or f compiler-backend-use-fact-simd)))]
           [(or (TailCall _ _ _) (TailCallIndirect _ _ _) (BoundsCheck _ _ _))
             (set! f (bit-or f compiler-backend-use-fact-outgoing-call))]
+          [(VectorBinOp payload)
+            (when
+              (and
+                (= (bit-and f compiler-backend-use-fact-vector-float-binop) 0)
+                (be_operand.compiler-backend-float-type? (& payload.ty)))
+              (set! f (bit-or f compiler-backend-use-fact-vector-float-binop)))
+            (when
+              (and
+                check-simd?
+                (= (bit-and f compiler-backend-use-fact-simd) 0)
+                (compiler-backend-instr-uses-simd? instr))
+              (set! f (bit-or f compiler-backend-use-fact-simd)))]
           [_
             (when
               (and
@@ -11283,8 +11296,10 @@
                 rhs
                 [bin-lanes lanes]
                 [bin-elem-ty ty])))
-          (match (if (and
-            (not
+          (let
+            [bin-mode : be_state.CompilerBackendMode
+              (be_operand.compiler-backend-vector-mode bin-elem-ty bin-lanes)]
+            (match (if (not
               (and
                 (match (& op)
                   [(BitAnd) true]
@@ -11295,46 +11310,63 @@
                     (& instrs)
                     after-binop)
                   0)))
-            (be_simd.compiler-backend-vector-load-binop-foldable?
-              ctx.type-segment-bases
-              ctx.use-counts
-              load-dst
-              lanes
-              elem-ty
-              op
-              lhs
-              rhs
-              bin-lanes
-              bin-elem-ty))
-            (be_simd.compiler-backend-vector-load-binop-fold-value
-              load-dst
-              op
-              lhs
-              rhs)
-            (be_state.CompilerBackendVectorMemFold.No))
-            [(Some reg-value)
-              (return
-                (compiler-backend-emit-fused-result-rest
-                  ctx.function-state
-                  ctx.backend-state
-                  (be_simd.compiler-backend-emit-vector-binop-memory-source
-                    (be_operand.compiler-backend-vector-mode
+              (be_simd.compiler-backend-vector-load-binop-fold-value
+                ctx.backend-state
+                bin-mode
+                ctx.type-segment-bases
+                ctx.use-counts
+                load-dst
+                lanes
+                elem-ty
+                op
+                lhs
+                rhs
+                bin-lanes
+                bin-elem-ty)
+              (be_state.CompilerBackendVectorLoadBinopFold.No))
+              [(LoadRhs reg-value)
+                (return
+                  (compiler-backend-emit-fused-result-rest
+                    ctx.function-state
+                    ctx.backend-state
+                    (be_simd.compiler-backend-emit-vector-binop-memory-source
+                      bin-mode
+                      ctx.type-segment-bases
+                      ctx.assignments
+                      bin-dst
+                      op
+                      reg-value
+                      false
+                      base
+                      index
+                      bin-lanes
                       bin-elem-ty
-                      bin-lanes)
-                    ctx.type-segment-bases
-                    ctx.assignments
-                    bin-dst
-                    op
-                    reg-value
-                    base
-                    index
-                    bin-lanes
-                    bin-elem-ty
-                    (compiler-backend-emission-instr-diagnostic ctx next)
-                    ctx.backend-state)
-                  after-binop
-                  out))]
-            [(No) unit])]
+                      (compiler-backend-emission-instr-diagnostic ctx next)
+                      ctx.backend-state)
+                    after-binop
+                    out))]
+              [(LoadLhs reg-value)
+                (return
+                  (compiler-backend-emit-fused-result-rest
+                    ctx.function-state
+                    ctx.backend-state
+                    (be_simd.compiler-backend-emit-vector-binop-memory-source
+                      bin-mode
+                      ctx.type-segment-bases
+                      ctx.assignments
+                      bin-dst
+                      op
+                      reg-value
+                      true
+                      base
+                      index
+                      bin-lanes
+                      bin-elem-ty
+                      (compiler-backend-emission-instr-diagnostic ctx next)
+                      ctx.backend-state)
+                    after-binop
+                    out))]
+              [(No) unit]))]
         [_ unit])))
   (compiler-backend-emit-instrs-normal ctx fallthrough instr instrs cursor out))
 
@@ -15680,14 +15712,9 @@
 (define (compiler-backend-direct-stack-plan-home?
   [plan-assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [var : i64]) : bool
-  (match (compiler_regalloc.compiler-reg-assignment-table-lookup
+  (compiler_regalloc.compiler-reg-assignment-table-is-spill-or-missing?
     plan-assignments
-    var)
-    [(Some location)
-      (match location
-        [(or (Spill _) (SpillPair _ _)) true]
-        [_ false])]
-    [(No) true]))
+    var))
 
 ;; True when `var` is the variable of one of `params`.
 (define (compiler-backend-direct-stack-param-var?
@@ -25185,9 +25212,9 @@
         ;; handoff so edge-precise liveness, base ineligibility, and loop-nest
         ;; analysis are reused across the rewrite rounds. Non-scalar and
         ;; stack-only pipelines keep their original single-plan path.
-        [loop-split : compiler_regalloc.CompilerRegCallHoleSplit
+        [plan-split-res : compiler_regalloc.CompilerRegPlanAndSplitResult
           (if scalar-plan?
-            (compiler_regalloc.compiler-reg-plan-and-split-scalar
+            (compiler_regalloc.compiler-reg-plan-and-split-scalar-with-ep-live
               type-segment-bases
               fn-abi
               (& walk-func)
@@ -25232,23 +25259,39 @@
                         program-index.backend-state)
                       (be_state.compiler-backend-state-advisory-sink
                         program-index.backend-state))))]
-              (compiler_regalloc.compiler-reg-call-hole-split-none
-                walk-func
-                walk-vars
-                reg-plan
-                walk-types
-                cold-call-temp-start)))]
-        ;; Everything downstream of the initial plan consumes the SPLIT view:
-        ;; the caller-save rewrite, storage coloring and emission. When every
-        ;; round declines, these are the pre-split values unchanged.
+              (compiler_regalloc.CompilerRegPlanAndSplitResult
+                (compiler_regalloc.compiler-reg-call-hole-split-none
+                  walk-func
+                  walk-vars
+                  reg-plan
+                  walk-types
+                  cold-call-temp-start)
+                (compiler_liveness.compiler-live-function-empty)
+                false)))]
+        [loop-split : compiler_regalloc.CompilerRegCallHoleSplit
+          plan-split-res.split]
         [split-blocks : compiler_ir_types.CompilerIrBlockList
           (compiler_regalloc.compiler-reg-call-hole-split-blocks (& loop-split))]
+        [split-blocks-len : i64
+          (compiler_ir_types.compiler-ir-block-list-count split-blocks)]
         [split-vars : i64
           (compiler_regalloc.compiler-reg-call-hole-split-vars (& loop-split))]
         [split-types : compiler_regalloc.CompilerRegVarTypes
           (compiler_regalloc.compiler-reg-call-hole-split-types (& loop-split))]
         [split-reg-plan : compiler_regalloc.CompilerRegPlan
           (compiler_regalloc.compiler-reg-call-hole-split-plan loop-split)]
+        [split-call-save-empty? : bool
+          (and
+            (=
+              (compiler_regalloc.compiler-reg-call-region-list-count
+                (&
+                  (compiler_regalloc.compiler-reg-plan-caller-save-regions
+                    (& split-reg-plan))))
+              0)
+            (=
+              (compiler_regalloc.compiler-reg-plan-caller-save-evictions
+                (& split-reg-plan)).len
+              0))]
         ;; The caller-save rewrite runs whenever scalar register allocation is
         ;; enabled.
         [call-save-enabled : bool
@@ -25280,8 +25323,29 @@
             call-save-rewrite)
             [(Rewrite out-blocks _ _ _ _) out-blocks])]
         [rewritten-vars : i64
-          (match call-save-rewrite
+          (match (& call-save-rewrite)
             [(Rewrite _ _ out-vars _ _) out-vars])]
+        [ir-unmodified? : bool
+          (and
+            plan-split-res.ep-live-valid?
+            (= rewritten-vars split-vars)
+            split-call-save-empty?
+            (=
+              (compiler_ir_types.compiler-ir-block-list-count rewritten-blocks)
+              split-blocks-len))]
+        [plan-has-reg-home? : bool
+          (compiler-backend-assignments-have-register-home?
+            (compiler_regalloc.compiler-reg-plan-assignments
+              (& rewritten-reg-plan)))]
+        [shared-ep-live-valid? : bool (or ir-unmodified? plan-has-reg-home?)]
+        [shared-ep-live : compiler_liveness.CompilerFunctionLiveness
+          (if ir-unmodified?
+            plan-split-res.ep-live
+            (if plan-has-reg-home?
+              (compiler_liveness.compiler-live-analyze-blocks-edge-precise
+                (& rewritten-blocks)
+                rewritten-vars)
+              (compiler_liveness.compiler-live-function-empty)))]
         ;; Scratch pseudos are not published as ordinary assignments; storage
         ;; coloring stays on the ordinary plan.
         [scratch-vars : i64
@@ -25423,7 +25487,7 @@
           ;; vector and mask homes need this layout even when sharing is off.
           (if (not (or full-width-homes? share-stack-slots?))
             None
-            (compiler_regalloc.compiler-reg-color-stack-slots-with-stack-only
+            (compiler_regalloc.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
               type-segment-bases
               (& rewritten-reg-plan)
               (& fn-group-vars)
@@ -25435,7 +25499,9 @@
               (& direct-stack-offsets)
               (> params.len source-param-count)
               (and scalar-pipeline? (not scalar-registers-enabled))
-              share-stack-slots?))]
+              share-stack-slots?
+              shared-ep-live-valid?
+              (& shared-ep-live)))]
         [slot-vars : i64
           (match (& coloring)
             ;; Synthetic scratch ids are register-only and are not referenced
@@ -25680,25 +25746,43 @@
             (be_state.compiler-backend-global-shared-view emit-blocks-list)
             (if (compiler-backend-assignments-have-register-home?
               scavenge-assignments)
-              (let
-                [scavenge-func : compiler_ir_types.CompilerIrFunction
-                  (Function
-                    name
-                    (be_state.compiler-backend-global-shared-view emit-params)
-                    (be_state.compiler-backend-global-shared-view ret-ty)
-                    emit-vars
-                    (be_state.compiler-backend-global-shared-view
-                      emit-blocks-list)
-                    function-abi
-                    cold?)]
-                (unsafe
-                  ;; unsafe: grows the global liveness id buffer here; reset before this arena ends
-                  (compiler_regalloc.compiler-reg-live-interval-selection-with-live-in
-                    (& scavenge-func)
-                    (&
-                      (compiler_liveness.compiler-live-analyze-function-edge-precise
-                        (& scavenge-func)))
-                    false)))
+              (match (if shared-ep-live-valid?
+                (match (& call-save-rewrite)
+                  [(Rewrite orig-blocks _ _ _ _)
+                    (unsafe
+                      ;; unsafe: grows the global liveness id buffer here; reset before this arena ends
+                      (compiler_regalloc.compiler-reg-scavenge-selection-from-ep-live
+                        orig-blocks
+                        (& emit-blocks-list)
+                        (& shared-ep-live)
+                        (compiler_regalloc.compiler-reg-plan-assignments
+                          (& rewritten-reg-plan))
+                        (& coloring)
+                        rewritten-vars
+                        emit-vars))])
+                (compiler_regalloc.CompilerRegMaybeSelection.No))
+                [(Some reused) reused]
+                [(No)
+                  (let
+                    [scavenge-func : compiler_ir_types.CompilerIrFunction
+                      (Function
+                        name
+                        (be_state.compiler-backend-global-shared-view
+                          emit-params)
+                        (be_state.compiler-backend-global-shared-view ret-ty)
+                        emit-vars
+                        (be_state.compiler-backend-global-shared-view
+                          emit-blocks-list)
+                        function-abi
+                        cold?)]
+                    (unsafe
+                      ;; unsafe: grows the global liveness id buffer here; reset before this arena ends
+                      (compiler_regalloc.compiler-reg-live-interval-selection-with-live-in
+                        (& scavenge-func)
+                        (&
+                          (compiler_liveness.compiler-live-analyze-function-edge-precise
+                            (& scavenge-func)))
+                        false)))])
               (compiler_regalloc.CompilerRegIntervalSelection.Selection
                 (compiler_regalloc.compiler-reg-interval-seq-empty)
                 (compiler_regalloc.compiler-reg-interval-index-build
@@ -25776,6 +25860,10 @@
           (!= (bit-and use-facts compiler-backend-use-fact-returning-call) 0)]
         [has-outgoing-candidate : bool
           (!= (bit-and use-facts compiler-backend-use-fact-outgoing-call) 0)]
+        [has-vector-float-binop : bool
+          (!=
+            (bit-and use-facts compiler-backend-use-fact-vector-float-binop)
+            0)]
         [_vzeroupper-duty : unit
           (compiler-backend-set-vzeroupper-duty-known!
             program-index.backend-state
@@ -26439,6 +26527,14 @@
                 program-index.backend-state
                 use-counts
                 fuse-free-counts)]
+            [_non-nan-floats : unit
+              (be_simd.compiler-backend-non-nan-float-plan!
+                (be_state.compiler-backend-state-function-state
+                  program-index.backend-state)
+                emit-vars
+                (& emit-params)
+                (& emit-blocks-list)
+                has-vector-float-binop)]
             [_shift-count-bounds : unit
               (be_state.compiler-backend-function-state-set-i64-array!
                 (be_state.compiler-backend-state-function-state
@@ -29718,7 +29814,7 @@ tl_shared_object_init:
                 target
                 functions
                 program-index
-                (be_state.compiler-backend-global-shared-view span-index)))
+                (& span-index)))
             (str_cat.str-cat
               (be_scalar.compiler-backend-dwarf-unit-directive
                 target
@@ -29839,7 +29935,10 @@ tl_shared_object_init:
                           program-index.backend-state)
                         target-policy.shared-object
                         debug?)
-                      (be_scalar.compiler-backend-debug-trailer target debug?))))
+                      (be_scalar.compiler-backend-debug-trailer
+                        target
+                        debug?
+                        program-index.backend-state))))
                   [(Ok with-adapters)
                     (begin
                       (cfg

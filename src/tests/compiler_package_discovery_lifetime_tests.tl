@@ -21,6 +21,8 @@
 (import compiler_load_tests as load_tests)
 (import compiler_owned_view as owned_view)
 (import doc_test)
+(import (vector.vector doc_test.DocTestExample core) as doc_example_vec)
+(import (vector.vector doc_test.DocTestError core) as doc_error_vec)
 (import doc_test_tests as doc_tests)
 (import sym_i64_env)
 (import tlci_core as tlci)
@@ -138,11 +140,10 @@
               (io.panic "retired discovery changed path order or retained ids"))
             (let
               [report : doc_test.DocTestRunReport
-                (doc_test.doc-test-typecheck-package-paths-with-roots
+                (doc_tests.doc-test-typecheck-package-paths
                   copied
                   (discovery-test-roots)
-                  "target/exp/package-discovery-lifetime"
-                  (load.compiler-pkg-deps-empty))]
+                  "target/exp/package-discovery-lifetime")]
               (unless
                 (and
                   (= (doc_test.doc-test-run-report-count-ref (& report)) 2)
@@ -205,10 +206,10 @@
       [(Extraction examples errors)
         (unless
           (and
-            (= (doc_test.doc-test-example-list-count examples) 2)
-            (= (doc_test.doc-test-error-list-count errors) 0)
+            (= (doc_example_vec.len examples) 2)
+            (= (doc_error_vec.len errors) 0)
             (doc_tests.doc-test-runnable-example-ok?
-              (doc_test.doc-test-example-list-ref examples 0)
+              (doc_tests.doc-test-example-at examples 0)
               1
               2
               0
@@ -216,7 +217,7 @@
               "error\tline\r"
               "(define (main)")
             (doc_tests.doc-test-runnable-example-ok?
-              (doc_test.doc-test-example-list-ref examples 1)
+              (doc_tests.doc-test-example-at examples 1)
               2
               14
               42
@@ -228,8 +229,8 @@
       [(Extraction examples errors)
         (unless
           (and
-            (= (doc_test.doc-test-example-list-count examples) 0)
-            (= (doc_test.doc-test-error-list-count errors) 3)
+            (= (doc_example_vec.len examples) 0)
+            (= (doc_error_vec.len errors) 3)
             (doc_tests.doc-test-malformed-errors-ok? errors))
           (io.panic "malformed fence ordering or messages escaped scratch"))])
     (match (doc_test.doc-test-extract-package-file-text
@@ -237,8 +238,8 @@
       [(Extraction examples errors)
         (unless
           (and
-            (= (doc_test.doc-test-example-list-count examples) 0)
-            (= (doc_test.doc-test-error-list-count errors) 0))
+            (= (doc_example_vec.len examples) 0)
+            (= (doc_error_vec.len errors) 0))
           (io.panic "missing package doctest path changed behavior"))])))
 
 (test

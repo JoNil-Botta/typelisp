@@ -9,7 +9,7 @@
 ;; 1 when `place` has type i64, else 0. It asks for the operand's type, so it
 ;; only expands where every name in `place` is bound.
 (defmacro (i64-code [place : Expr]) : i64
-  (if (__tl_string_eq (type-kind (expr-type place)) "i64")
+  (if (string-eq (type-kind (expr-type place)) "i64")
     (expr-int 1)
     (expr-int 0)))
 

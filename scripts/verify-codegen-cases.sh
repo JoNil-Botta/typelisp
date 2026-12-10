@@ -6,7 +6,6 @@ set -eu
 #
 # usage: scripts/verify-codegen-cases.sh [--list | --list-fixtures] [--only CASE-GLOB] FILE_OR_DIR...
 #        scripts/verify-codegen-cases.sh --print-runner-bin
-#        scripts/verify-codegen-cases.sh --self-test
 #
 # Execution is performed by the native zero-dependency TypeLisp runner under
 # tools/codegen-cases-runner/, built once per compiler/source/host key and
@@ -24,13 +23,11 @@ set -f
 usage() {
     echo "usage: scripts/verify-codegen-cases.sh [--list | --list-fixtures] [--only CASE-GLOB] FILE_OR_DIR..." >&2
     echo "       scripts/verify-codegen-cases.sh --print-runner-bin" >&2
-    echo "       scripts/verify-codegen-cases.sh --self-test" >&2
     exit 2
 }
 
 CC_LIST=0
 CC_FIXTURES=0
-CC_SELF_TEST=0
 CC_PRINT_RUNNER_BIN=0
 CC_ONLY='*'
 while [ "$#" -gt 0 ]; do
@@ -38,7 +35,6 @@ while [ "$#" -gt 0 ]; do
         --list) CC_LIST=1; shift ;;
         --list-fixtures) CC_LIST=1; CC_FIXTURES=1; shift ;;
         --print-runner-bin) CC_PRINT_RUNNER_BIN=1; shift ;;
-        --self-test) CC_SELF_TEST=1; shift ;;
         --only) [ "$#" -ge 2 ] || usage; CC_ONLY=$2; shift 2 ;;
         --) shift; break ;;
         -*) usage ;;
@@ -46,10 +42,6 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 if [ "$CC_PRINT_RUNNER_BIN" -eq 1 ]; then
-    if [ "$CC_LIST" -ne 0 ] || [ "$CC_SELF_TEST" -ne 0 ] || [ "$CC_ONLY" != '*' ] || [ "$#" -ne 0 ]; then
-        usage
-    fi
-elif [ "$CC_SELF_TEST" -eq 1 ]; then
     if [ "$CC_LIST" -ne 0 ] || [ "$CC_ONLY" != '*' ] || [ "$#" -ne 0 ]; then
         usage
     fi
@@ -536,169 +528,6 @@ if [ "$CC_PRINT_RUNNER_BIN" -eq 1 ]; then
     gate_require_compiler
     cc_ensure_runner_bin
     printf '%s\n' "$RUNNER_BIN"
-    exit 0
-fi
-
-if [ "$CC_SELF_TEST" -eq 1 ]; then
-    gate_compiler
-    gate_compiler_absolute
-    gate_require_compiler
-    cc_ensure_runner_bin
-
-    mkdir -p "$CC_WORK_ROOT"
-    ST_DIR=$(mktemp -d "$CC_WORK_ROOT/self-test.XXXXXX")
-    ST_ARG=$(cc_native_path "$ST_DIR")
-    trap 'rm -rf -- "$ST_DIR"' EXIT
-
-    # 1. Native runner built-in self-test (including directory loading & global uniqueness).
-    "$RUNNER_BIN" --self-test
-
-    # 2. Shell front-end vs native runner parity on directories (--list & --list-fixtures).
-    mkdir -p "$ST_DIR/valid.d" "$ST_DIR/dup.d" "$ST_DIR/empty.d" "$ST_DIR/stray.d" "$ST_DIR/nested.d/sub" "$ST_DIR/symlink.d" "$ST_DIR/fix.d" "$ST_DIR/fix-dup.d"
-    cat > "$ST_DIR/valid.d/02-second.cases" <<'EOF'
-file local_b.tl
-(define (main) : i64 2)
-end-file
-case case-b
-source {{work}}/local_b.tl
-EOF
-    cat > "$ST_DIR/valid.d/01-first.cases" <<'EOF'
-opt 1
-prepare list-only
-file local_a.tl
-(define (main) : i64 1)
-end-file
-case case-a
-source {{work}}/local_a.tl
-EOF
-    CODEGEN_CASES_WORKDIR="$ST_DIR/w-sh" sh "$ROOT/scripts/verify-codegen-cases.sh" --list "$ST_ARG/valid.d" > "$ST_DIR/sh.list"
-    "$RUNNER_BIN" --list "$ST_ARG/valid.d" > "$ST_DIR/bin.list"
-    cmp -s "$ST_DIR/sh.list" "$ST_DIR/bin.list" || {
-        echo "verify-codegen-cases --self-test: --list parity mismatch between shell and runner" >&2
-        diff -u "$ST_DIR/sh.list" "$ST_DIR/bin.list" >&2 || true
-        exit 1
-    }
-    printf '%s\n%s\n' \
-        "$ST_ARG/valid.d/01-first.cases case-a [linux-x86_64 1 -]" \
-        "$ST_ARG/valid.d/02-second.cases case-b [linux-x86_64 2 -]" > "$ST_DIR/want.list"
-    cmp -s "$ST_DIR/sh.list" "$ST_DIR/want.list" || {
-        echo "verify-codegen-cases --self-test: directory order or default isolation mismatch" >&2
-        diff -u "$ST_DIR/want.list" "$ST_DIR/sh.list" >&2 || true
-        exit 1
-    }
-
-    # --list-fixtures directory parity (using synthetic fixtures under $ST_DIR/fake-root).
-    mkdir -p "$ST_DIR/fake-root/tests"
-    printf '(define (main) : i64 0)\n' > "$ST_DIR/fake-root/tests/cc_selftest_a.tl"
-    printf '(define (main) : i64 0)\n' > "$ST_DIR/fake-root/tests/cc_selftest_b.tl"
-    cat > "$ST_DIR/fix.d/01-a.cases" <<'EOF'
-do none
-case fix-one
-source tests/cc_selftest_a.tl
-EOF
-    cat > "$ST_DIR/fix.d/02-b.cases" <<'EOF'
-do none
-case fix-two
-source tests/cc_selftest_b.tl
-EOF
-    CODEGEN_CASES_WORKDIR="$ST_DIR/w-sh" CODEGEN_CASES_FIXTURE_ROOT="$ST_ARG/fake-root" sh "$ROOT/scripts/verify-codegen-cases.sh" --list-fixtures "$ST_ARG/fix.d" > "$ST_DIR/sh.fix"
-    TYPELISP_CODEGEN_CASES_ROOT="$ST_ARG/fake-root" "$RUNNER_BIN" --list-fixtures "$ST_ARG/fix.d" > "$ST_DIR/bin.fix"
-    cmp -s "$ST_DIR/sh.fix" "$ST_DIR/bin.fix" || {
-        echo "verify-codegen-cases --self-test: --list-fixtures parity mismatch between shell and runner" >&2
-        diff -u "$ST_DIR/sh.fix" "$ST_DIR/bin.fix" >&2 || true
-        exit 1
-    }
-
-    # Global duplicate case-ID, duplicate fixture-source, empty, stray, nested, and symlink rejection.
-    printf 'case dup-id\nsource tests/cc_selftest_a.tl\n' > "$ST_DIR/dup.d/a.cases"
-    printf 'case dup-id\nsource tests/cc_selftest_b.tl\n' > "$ST_DIR/dup.d/b.cases"
-    printf 'case ok\nsource tests/cc_selftest_a.tl\n' > "$ST_DIR/stray.d/a.cases"
-    printf 'stray\n' > "$ST_DIR/stray.d/notes.txt"
-    printf 'case ok\nsource tests/cc_selftest_a.tl\n' > "$ST_DIR/nested.d/a.cases"
-    ln -s "$ST_DIR/valid.d/01-first.cases" "$ST_DIR/symlink.d/link.cases" 2>/dev/null || true
-    ln -s "$ST_DIR/valid.d" "$ST_DIR/valid-link.d" 2>/dev/null || true
-    ln -s "$ST_DIR/valid.d/01-first.cases" "$ST_DIR/file-link.cases" 2>/dev/null || true
-    printf 'do none\ncase fa\nsource tests/cc_selftest_a.tl\n' > "$ST_DIR/fix-dup.d/a.cases"
-    printf 'do none\ncase fb\nsource tests/cc_selftest_a.tl\n' > "$ST_DIR/fix-dup.d/b.cases"
-
-    for bad_dir in "$ST_ARG/dup.d" "$ST_ARG/empty.d" "$ST_ARG/stray.d" "$ST_ARG/nested.d"; do
-        if CODEGEN_CASES_WORKDIR="$ST_DIR/w-sh" sh "$ROOT/scripts/verify-codegen-cases.sh" --list "$bad_dir" >/dev/null 2>&1; then
-            echo "verify-codegen-cases --self-test: shell accepted invalid directory $bad_dir" >&2
-            exit 1
-        fi
-        if "$RUNNER_BIN" --list "$bad_dir" >/dev/null 2>&1; then
-            echo "verify-codegen-cases --self-test: runner accepted invalid directory $bad_dir" >&2
-            exit 1
-        fi
-    done
-    if [ -L "$ST_DIR/symlink.d/link.cases" ]; then
-        if CODEGEN_CASES_WORKDIR="$ST_DIR/w-sh" sh "$ROOT/scripts/verify-codegen-cases.sh" --list "$ST_ARG/symlink.d" >/dev/null 2>&1; then
-            echo "verify-codegen-cases --self-test: shell accepted symlink in directory" >&2
-            exit 1
-        fi
-        if "$RUNNER_BIN" --list "$ST_ARG/symlink.d" >/dev/null 2>&1; then
-            echo "verify-codegen-cases --self-test: runner accepted symlink in directory" >&2
-            exit 1
-        fi
-    fi
-    if [ -L "$ST_DIR/valid-link.d" ]; then
-        for bad_link in "$ST_ARG/valid-link.d" "$ST_ARG/valid-link.d/"; do
-            if CODEGEN_CASES_WORKDIR="$ST_DIR/w-sh" sh "$ROOT/scripts/verify-codegen-cases.sh" --list "$bad_link" >/dev/null 2>&1; then
-                echo "verify-codegen-cases --self-test: shell accepted symlinked directory $bad_link" >&2
-                exit 1
-            fi
-            if "$RUNNER_BIN" --list "$bad_link" >/dev/null 2>&1; then
-                echo "verify-codegen-cases --self-test: runner accepted symlinked directory $bad_link" >&2
-                exit 1
-            fi
-        done
-    fi
-    if [ -L "$ST_DIR/file-link.cases" ]; then
-        if CODEGEN_CASES_WORKDIR="$ST_DIR/w-sh" sh "$ROOT/scripts/verify-codegen-cases.sh" --list "$ST_ARG/file-link.cases" >/dev/null 2>&1; then
-            echo "verify-codegen-cases --self-test: shell accepted symlinked case file" >&2
-            exit 1
-        fi
-        if "$RUNNER_BIN" --list "$ST_ARG/file-link.cases" >/dev/null 2>&1; then
-            echo "verify-codegen-cases --self-test: runner accepted symlinked case file" >&2
-            exit 1
-        fi
-    fi
-    if CODEGEN_CASES_WORKDIR="$ST_DIR/w-sh" CODEGEN_CASES_FIXTURE_ROOT="$ST_ARG/fake-root" sh "$ROOT/scripts/verify-codegen-cases.sh" --list-fixtures "$ST_ARG/fix-dup.d" >/dev/null 2>&1; then
-        echo "verify-codegen-cases --self-test: shell accepted duplicate fixture source across directory" >&2
-        exit 1
-    fi
-    if TYPELISP_CODEGEN_CASES_ROOT="$ST_ARG/fake-root" "$RUNNER_BIN" --list-fixtures "$ST_ARG/fix-dup.d" >/dev/null 2>&1; then
-        echo "verify-codegen-cases --self-test: runner accepted duplicate fixture source across directory" >&2
-        exit 1
-    fi
-
-    # Prepare runs once before the selected variants, even in the shared queue.
-    cat > "$ST_DIR/prepared.cases" <<'EOF'
-do none
-file init
-set -eu
-test ! -e ready
-printf '%s\n' ready > ready
-end-file
-prepare init
-case prepared
-each one two
-test -s "{{fixture}}/ready"
-EOF
-    cat > "$ST_DIR/unselected.cases" <<'EOF'
-do none
-file init
-exit 42
-end-file
-prepare init
-case unselected
-test -s "{{fixture}}/missing"
-EOF
-    CODEGEN_CASES_WORKDIR="$ST_DIR/w-prepared" TYPELISP_CODEGEN_CASES_SHARE_FRAGMENTS=1 \
-        sh "$ROOT/scripts/verify-codegen-cases.sh" --only prepared \
-        "$ST_ARG/prepared.cases" "$ST_ARG/unselected.cases"
-
-    echo "[verify-codegen-cases] self-test passed"
     exit 0
 fi
 

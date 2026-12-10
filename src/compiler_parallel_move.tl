@@ -57,7 +57,7 @@
     [(ParallelMoveEdge id _ _ _ _) id]))
 
 (define (compiler-parallel-move-resource-eq? [left : i64] [right : i64]) : bool
-  (and (not (= left 0)) (= left right)))
+  (and (!= left 0) (= left right)))
 
 (define (compiler-parallel-move-edge-source-uses-resource?
   [edge : CompilerParallelMoveEdge]

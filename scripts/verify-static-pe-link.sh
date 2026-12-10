@@ -269,6 +269,41 @@ tls_end=$(awk '/EndAddressOfRawData:/ { print $2 }' "$RUN/tls.txt")
 [ $((tls_end - tls_start)) -ge 8 ]
 execute "$RUN/tls.exe"
 
+# The MSVC tlssup convention: the image consumes the object's `_tls_used`
+# and fills in its alignment nibble. lld-link (always present on Windows)
+# links the same object; both directories agree on zero fill, alignment and
+# callbacks. The template lengths differ: lld moves the uninitialized
+# `.tls$Z` past `_tls_end`, while the internal linker keeps `$` order.
+clang --target=x86_64-pc-windows-msvc -Wa,-defsym,msvc_tls=1 -c tools/pe-static-oracle/static-tls.s -o "$RUN/tls-msvc.obj"
+"$RUN/oracle.exe" "$RUN/tls-msvc.obj" "$RUN/tls-msvc.exe"
+execute "$RUN/tls-msvc.exe"
+tls_shape() {
+    llvm-readobj --coff-tls-directory "$1" |
+        awk '/SizeOfZeroFill:|IMAGE_SCN_ALIGN|AddressOfCallBacks: 0x0$/ { $1 = $1; print }'
+}
+if command -v lld-link >/dev/null 2>&1; then
+    lld-link -nologo -entry:_tl_start -subsystem:console -nodefaultlib -dynamicbase:no \
+        -force:unresolved "$RUN/tls-msvc.obj" "-out:$RUN/tls-msvc-lld.exe" \
+        > "$RUN/tls-msvc-lld.log" 2>&1 || { cat "$RUN/tls-msvc-lld.log" >&2; exit 1; }
+    tls_shape "$RUN/tls-msvc.exe" > "$RUN/tls-msvc.shape"
+    tls_shape "$RUN/tls-msvc-lld.exe" > "$RUN/tls-msvc-lld.shape"
+    diff -u "$RUN/tls-msvc-lld.shape" "$RUN/tls-msvc.shape"
+    grep -F IMAGE_SCN_ALIGN_16BYTES "$RUN/tls-msvc.shape" >/dev/null
+elif [ "$windows" = 1 ]; then
+    echo 'Windows PE TLS verification requires lld-link.' >&2
+    exit 127
+fi
+
+# Dynamic-base builds of both conventions: the loader rebases every TLS
+# directory VA and callback row through `.reloc`.
+for tls in tls tls-msvc; do
+    "$RUN/oracle.exe" --dynamic "$RUN/$tls.obj" "$RUN/$tls-dynamic.exe"
+    llvm-readobj --file-headers --coff-basereloc "$RUN/$tls-dynamic.exe" > "$RUN/$tls-dynamic.txt"
+    grep -F IMAGE_DLL_CHARACTERISTICS_DYNAMIC_BASE "$RUN/$tls-dynamic.txt" >/dev/null
+    grep -F 'Type: DIR64' "$RUN/$tls-dynamic.txt" >/dev/null
+    execute "$RUN/$tls-dynamic.exe"
+done
+
 # Only the entry reference extracts the TLS member. Its prevailing callback
 # slot must keep the separately discardable callback code alive. The other
 # member contains a callback slot too, but has no live archive demand.

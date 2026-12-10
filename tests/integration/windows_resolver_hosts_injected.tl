@@ -120,8 +120,10 @@
       [(= fault 14) -1]
       [(= fault 15) (+ n 1)]
       [(and (= fault 16) (= reads 2)) -1]
+      ;; One 8193-byte line: a shared-parser bound that still fails the
+      ;; snapshot (a malformed line alone is skipped).
       [(= fault 17)
-        (if (= reads 1)
+        (if (<= reads 8193)
           (begin
             (byte_buf.bytes-set! buf 0 (cast '!' : u8))
             1)

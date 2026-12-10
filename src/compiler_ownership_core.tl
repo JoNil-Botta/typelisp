@@ -1642,7 +1642,14 @@
   ;; Words per row: one bit per loan, 64 loans to a word.
   (stride i64)
   ;; One row before each instruction and one before each terminator.
-  (live (__tl_dyn-array i64)))
+  (live (__tl_dyn-array i64))
+  ;; Per local, its row of `local-loans`, the loans whose place lies in it, or
+  ;; -1 for none. Places overlap only within one local (validation keeps each
+  ;; field in its parent's local), so an access is checked against its own
+  ;; local's loans only (`ownership-loan-conflict`). Without the table, every
+  ;; loan is a candidate.
+  (local-rows (__tl_dyn-array i64))
+  (local-loans (__tl_dyn-array i64)))
 
 ;; Loan sets are bit rows, 64 loans to an i64 word, so a liveness row is
 ;; joined and copied a word at a time.
@@ -1763,7 +1770,12 @@
     (while (< i (array-length demands))
       (when (array-ref demands i) (ownership-loan-bit-set! (&mut row) 0 i true))
       (set! i (+ i 1)))
-    (OwnershipLoanLiveness (__tl_make-array i64 0) stride row)))
+    (OwnershipLoanLiveness
+      (__tl_make-array i64 0)
+      stride
+      row
+      (__tl_make-array i64 0)
+      (__tl_make-array i64 0))))
 
 (defenum OwnershipLoanLivenessResult
   (Ok OwnershipLoanLiveness)
@@ -3126,6 +3138,44 @@
 ;; loop back edge exactly while such a reference may be read. The forward walk
 ;; then sees the loan active at its next definition: a shared issue joins the
 ;; held one, and an exclusive issue is rejected.
+;; The liveness rows `live`, with each local's row of the loans whose place lies
+;; in it (`OwnershipLoanLiveness`): a row only for a local some loan is in.
+(define (ownership-loan-liveness-by-local
+  [body : (& body OwnershipBody)]
+  [offsets : (__tl_dyn-array i64)]
+  [stride : i64]
+  [live : (__tl_dyn-array i64)]) : OwnershipLoanLiveness
+  (let
+    [rows : (__tl_dyn-array i64)
+      (__tl_make-array i64 (array-length body.locals))]
+    [count : i64 0]
+    [i : i64 0]
+    (ownership-i64-fill! (&mut rows) -1)
+    (while (< i (array-length body.loans))
+      (let
+        [local : i64
+          (array-ref body.places (array-ref body.loans i).place.index).local.index]
+        (when
+          (< (array-ref rows local) 0)
+          (set! (array-ref rows local) count)
+          (set! count (+ count 1))))
+      (set! i (+ i 1)))
+    (let
+      [table : (__tl_dyn-array i64) (__tl_make-array i64 (* count stride))]
+      (set! i 0)
+      (while (< i (array-length body.loans))
+        (ownership-loan-bit-set!
+          (&mut table)
+          (*
+            (array-ref
+              rows
+              (array-ref body.places (array-ref body.loans i).place.index).local.index)
+            stride)
+          i
+          true)
+        (set! i (+ i 1)))
+      (OwnershipLoanLiveness offsets stride live rows table))))
+
 (define (ownership-loan-liveness
   [body : (& body OwnershipBody)]
   [limits : OwnershipLimits]) : OwnershipLoanLivenessResult
@@ -3137,6 +3187,8 @@
         (OwnershipLoanLiveness
           (__tl_make-array i64 0)
           0
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
           (__tl_make-array i64 0)))
       (let
         [offsets : (__tl_dyn-array i64) (__tl_make-array i64 (+ blocks 1))]
@@ -3231,7 +3283,7 @@
                         (set! (array-ref stamp b) clock))))))
               (if (= demands.pairs 0)
                 (OwnershipLoanLivenessResult.Ok
-                  (OwnershipLoanLiveness offsets stride inner))
+                  (ownership-loan-liveness-by-local body offsets stride inner))
                 (let
                   [live : (__tl_dyn-array i64)
                     (ownership-loan-liveness-project
@@ -3244,7 +3296,11 @@
                       limits.max-work)]
                   (if (= (array-length live) (* points stride))
                     (OwnershipLoanLivenessResult.Ok
-                      (OwnershipLoanLiveness offsets stride live))
+                      (ownership-loan-liveness-by-local
+                        body
+                        offsets
+                        stride
+                        live))
                     (OwnershipLoanLivenessResult.Err
                       (ownership-liveness-exhausted body 0 0))))))])))))
 
@@ -3347,8 +3403,9 @@
 ;; A killed loan (`KillLoans`) is examined by an access through a loan it
 ;; descends from (GRANT >= 0) and by a plain place access (GRANT -1), never
 ;; by a direct loan's issue (GRANT -2), which reaches the new referent.
-(define (ownership-loan-conflict-slow
+(define (ownership-loan-conflict
   [body : (& body OwnershipBody)]
+  [live : (& live OwnershipLoanLiveness)]
   [state : (& state (__tl_dyn-array i64))]
   [place : i64]
   [grant : i64]
@@ -3360,9 +3417,15 @@
     [sptr : (Ptr i64)
       (unsafe
         (ptr-cast (__tl_array-data (deref state)) : (Ptr i64)))]
+    [local : i64 (array-ref body.places place).local.index]
+    ;; The row of the loans in the accessed local, -1 for none, or -2 for any.
+    [row : i64
+      (if (< local (array-length live.local-rows))
+        (array-ref live.local-rows local)
+        -2)]
     [w : i64 0]
     [relation-work : i64 0]
-    (while (< w words)
+    (while (and (< w words) (!= row -1))
       (let
         [in-scope : i64
           (unsafe
@@ -3376,12 +3439,16 @@
               (bit-not in-scope)))]
         [active : i64 (bit-or in-scope killed)]
         [rest : i64
-          (if write?
-            active
-            (bit-and
+          (bit-and
+            (if write?
               active
-              (unsafe
-                (ptr-read (ptr-offset sptr (+ (* 4 words) w))))))]
+              (bit-and
+                active
+                (unsafe
+                  (ptr-read (ptr-offset sptr (+ (* 4 words) w))))))
+            (if (= row -2)
+              -1
+              (array-ref live.local-loans (+ (* row words) w))))]
         [base-i : i64 (shl w 6)]
         (while (!= rest 0)
           (let
@@ -3454,57 +3521,9 @@
       -1
       -2)))
 
-(define (ownership-loan-conflict
-  [body : (& body OwnershipBody)]
-  [state : (& state (__tl_dyn-array i64))]
-  [place : i64]
-  [grant : i64]
-  [write? : bool]
-  [work : (&mut work i64)]
-  [limit : i64]) : i64
-  (let
-    [words : i64 (/ (array-length state) ownership-loan-plane-count)]
-    [sptr : (Ptr i64)
-      (unsafe
-        (ptr-cast (__tl_array-data (deref state)) : (Ptr i64)))]
-    (if (= words 1)
-      (let
-        [active : i64
-          (bit-or
-            (unsafe
-              (ptr-read (ptr-offset sptr 1)))
-            (if (= grant -2)
-              0
-              (unsafe
-                (ptr-read (ptr-offset sptr 3)))))]
-        [rest : i64
-          (if write?
-            active
-            (bit-and
-              active
-              (unsafe
-                (ptr-read (ptr-offset sptr 4)))))]
-        (if (= rest 0)
-          (let
-            [n : i64 (array-length body.loans)]
-            [cur : i64 (deref work)]
-            (if (<= n (- limit cur))
-              (begin
-                (set! (deref work) (+ cur n))
-                -1)
-              -2))
-          (ownership-loan-conflict-slow
-            body
-            state
-            place
-            grant
-            write?
-            work
-            limit)))
-      (ownership-loan-conflict-slow body state place grant write? work limit))))
-
 (define (ownership-loan-access
   [body : (& body OwnershipBody)]
+  [live : (& live OwnershipLoanLiveness)]
   [state : (& state (__tl_dyn-array i64))]
   [place : i64]
   [grant : i64]
@@ -3517,7 +3536,7 @@
   (when (= (array-length body.loans) 0) (return OwnershipResult.Ok))
   (let
     [conflict : i64
-      (ownership-loan-conflict body state place grant write? work limit)]
+      (ownership-loan-conflict body live state place grant write? work limit)]
     (cond
       [(= conflict -2)
         (ownership-failure
@@ -3627,6 +3646,7 @@
                 "shared loan cannot grant exclusive authority"))))
         (match (ownership-loan-access
           body
+          live
           state
           loan.place.index
           grant
@@ -3662,6 +3682,7 @@
       [(OwnershipOperation.Read place)
         (ownership-loan-access
           body
+          live
           state
           place.index
           -1
@@ -3674,6 +3695,7 @@
       [(OwnershipOperation.Assign place)
         (ownership-loan-access
           body
+          live
           state
           place.index
           -1
@@ -3695,6 +3717,7 @@
            (OwnershipOperation.Invalidate place))
         (ownership-loan-access
           body
+          live
           state
           place.index
           -1
@@ -3707,6 +3730,7 @@
       [(OwnershipOperation.Consume place)
         (ownership-loan-access
           body
+          live
           state
           place.index
           -1
@@ -3722,6 +3746,7 @@
       [(OwnershipOperation.Copy source dest)
         (match (ownership-loan-access
           body
+          live
           state
           source.index
           -1
@@ -3735,6 +3760,7 @@
           [(OwnershipResult.Ok)
             (ownership-loan-access
               body
+              live
               state
               dest.index
               -1
@@ -3747,6 +3773,7 @@
       [(OwnershipOperation.Move source dest)
         (match (ownership-loan-access
           body
+          live
           state
           source.index
           -1
@@ -3763,6 +3790,7 @@
           [(OwnershipResult.Ok)
             (ownership-loan-access
               body
+              live
               state
               dest.index
               -1
@@ -3803,6 +3831,7 @@
               "shared loan cannot write")
             (ownership-loan-access
               body
+              live
               state
               place.index
               loan.index
@@ -5266,6 +5295,7 @@
                         (match (ownership-record-result!
                           (ownership-loan-access
                             body
+                            (& liveness)
                             (& loan-state)
                             condition.index
                             -1
@@ -5326,6 +5356,7 @@
                               (match (ownership-record-result!
                                 (ownership-loan-access
                                   body
+                                  (& liveness)
                                   (& loan-state)
                                   (array-ref operands.items k).index
                                   -1

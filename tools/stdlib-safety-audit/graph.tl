@@ -11,7 +11,7 @@
 (import (vector.vector i64 core) as ints)
 
 (define max-nodes : i64
-  4096)
+  6144)
 (define max-events : i64
   65536)
 
@@ -93,14 +93,14 @@
                   [dest (node (& g) (& value))]
                   (+= calls 1)
                   (when
-                    (> calls 5120)
+                    (> calls 10240)
                     (io.panic "proof-ledger: resolved edge cap exceeded"))
                   (ints.push-ref! (&mut (array-ref g.out id)) dest)
                   (ints.push-ref! (&mut (array-ref g.incoming dest)) id))]
               [(string.eq (& kind) "operation")
                 (+= operations 1)
                 (when
-                  (> operations 10240)
+                  (> operations 16384)
                   (io.panic "proof-ledger: operation edge cap exceeded"))
                 (strings.push-ref! (&mut (array-ref g.observations id)) value)]
               [(string.eq (& kind) "unresolved-call")
@@ -178,11 +178,15 @@
         (when gap (io.print "blocked-call-closure\t{}\tunknown\n" owner))))))
 
 (define (main) : i64
-  (cost.start! 16000000)
+  (cost.start! 32000000)
   (unless (= (io.arg-count) 2) (io.panic "usage: graph SORTED-EVENTS"))
   (let
     [lines (table.lines (io.arg 1))]
     [graph (load-events (& lines))]
     (publish (& graph))
-    (cost.report "graph" (* 44 1048576))
+    ;; The largest coverage graph allocates 24.6 MB on main before HTTPS.
+    ;; Once the net.http groups reach TLS, x509 and crypto through
+    ;; http_connector it allocates 55.8 MB on Linux and 76.6 MB on hosted
+    ;; Windows CI; 96 MiB leaves about 25% headroom over the Windows peak.
+    (cost.report "graph" (* 96 1048576))
     0))

@@ -61598,6 +61598,57 @@
               names
               mode)])))))
 
+(define (lower-spmd-package-specializations
+  [helper-scope : (& LowerSpmdHelperScope)]
+  [type-cache : LowerTypeCache]
+  [canonical-name : (& str)]
+  [canonical-handle : i64]
+  [params : (& ast.AstParamList)]
+  [ret : (& ast.AstType)]
+  [body : (& ast.AstExpr)]
+  [specializations : (& ast.AstSpmdSpecializationList)]
+  [count : i64]
+  [backend : ir.CompilerIrSpmdBackend]
+  [spans : ir.CompilerSourceSpans]
+  [names : LowerNameCache]) : ResultLowerFunction
+  (let
+    [functions : ir.CompilerIrFunctionBuilder
+      (ir.compiler-ir-function-builder-with-capacity count)]
+    [cur-spans : ir.CompilerSourceSpans spans]
+    [cur-type-cache : LowerTypeCache type-cache]
+    [cur-names : LowerNameCache names]
+    (for [index (iterator.range 0 count)]
+      (let
+        [fallback : ast.AstSpmdSpecialization
+          (ast.AstSpmdSpecialization
+            2
+            (box (ast.ast-spmd-param-class-list-new))
+            Unit
+            -1)]
+        [spec : ast.AstSpmdSpecialization
+          (ast.ast-spmd-specialization-list-get specializations index fallback)]
+        (match (lower-spmd-package-specialization-function-active
+          helper-scope
+          cur-type-cache
+          canonical-name
+          canonical-handle
+          params
+          ret
+          (lower-clone-ast-expr body)
+          (& spec)
+          backend
+          cur-spans
+          cur-names)
+          [(Err message) (return (Err message))]
+          [(Ok lowered next-spans next-type-cache next-names)
+            (ir.compiler-ir-function-builder-append-seq!
+              (&mut functions)
+              (& lowered))
+            (set! cur-spans next-spans)
+            (set! cur-type-cache next-type-cache)
+            (set! cur-names next-names)])))
+    (Ok (ir.compiler-ir-function-builder-to-seq functions) cur-spans)))
+
 (define (lower-spmd-package-callable-functions
   [ctx : tc_core.TcContext]
   [top-env : tc_core.TcTypeEnv]
@@ -61618,81 +61669,54 @@
     (match callable
       [(No) (Ok (ir.compiler-ir-function-seq-empty) spans)]
       [(Callable specializations)
-        (when
-          (= (string.string-length package-name) 0)
-          (return
+        (if (= (string.string-length package-name) 0)
+          (Err
+            (box
+              (cdiag.compiler-diagnostic-emission
+                (PackageCallable)
+                (lower-diagnostic
+                  "lower: :spmd-callable is only supported while building a package"))))
+          (if (lower-mode-avx2? mode)
             (Err
               (box
                 (cdiag.compiler-diagnostic-emission
                   (PackageCallable)
                   (lower-diagnostic
-                    "lower: :spmd-callable is only supported while building a package"))))))
-        (when
-          (lower-mode-avx2? mode)
-          (return
-            (Err
-              (box
-                (cdiag.compiler-diagnostic-emission
-                  (PackageCallable)
-                  (lower-diagnostic
-                    "lower: :spmd-callable is not supported in AVX2 backend mode; use scalar or avx512"))))))
-        (let
-          ;; :spmd-callable private ABI v1 defines scalar and avx512
-          ;; helpers; sse2 packages emit the scalar helper.
-          [backend : ir.CompilerIrSpmdBackend
-            (if (lower-mode-avx512? mode)
-              Avx512
-              Scalar)]
-          [count : i64
-            (ast.ast-spmd-specialization-list-len (& specializations))]
-          [helper-scope : LowerSpmdHelperScope
-            (LowerSpmdHelperScope ctx top-env mode)]
-          [functions : ir.CompilerIrFunctionBuilder
-            (ir.compiler-ir-function-builder-with-capacity count)]
-          [cur-spans : ir.CompilerSourceSpans spans]
-          [cur-type-cache : LowerTypeCache type-cache]
-          [cur-names : LowerNameCache names]
-          (for [index (iterator.range 0 count)]
+                    "lower: :spmd-callable is not supported in AVX2 backend mode; use scalar or avx512"))))
             (let
-              [fallback : ast.AstSpmdSpecialization
-                (ast.AstSpmdSpecialization
-                  2
-                  (box (ast.ast-spmd-param-class-list-new))
-                  Unit
-                  -1)]
-              [spec : ast.AstSpmdSpecialization
-                (ast.ast-spmd-specialization-list-get
-                  (& specializations)
-                  index
-                  fallback)]
-              (match (lower-spmd-package-specialization-function-active
+              ;; :spmd-callable private ABI v1 defines scalar and avx512
+              ;; helpers; sse2 packages emit the scalar helper.
+              [backend : ir.CompilerIrSpmdBackend
+                (if (lower-mode-avx512? mode)
+                  Avx512
+                  Scalar)]
+              [count : i64
+                (ast.ast-spmd-specialization-list-len (& specializations))]
+              [helper-scope : LowerSpmdHelperScope
+                (LowerSpmdHelperScope ctx top-env mode)]
+              (match (lower-spmd-package-specializations
                 (& helper-scope)
-                cur-type-cache
+                type-cache
                 (& canonical-name)
                 canonical-handle
                 params
                 ret
-                (lower-clone-ast-expr (& body))
-                (& spec)
+                (& body)
+                (& specializations)
+                count
                 backend
-                cur-spans
-                cur-names)
-                [(Err message) (return (Err message))]
-                [(Ok lowered next-spans next-type-cache next-names)
-                  (ir.compiler-ir-function-builder-append-seq!
-                    (&mut functions)
-                    (& lowered))
-                  (set! cur-spans next-spans)
-                  (set! cur-type-cache next-type-cache)
-                  (set! cur-names next-names)])))
-          ;; Generated package functions bypass lower-function-escaping.
-          ;; Their parameters, blocks and instructions need the same
-          ;; retained IR owner before checked frontend retirement.
-          (Ok
-            (lower-function-seq-escape-to-ir-arena
-              lower-state
-              (ir.compiler-ir-function-builder-to-seq functions))
-            cur-spans))])))
+                spans
+                names)
+                [(Err message) (Err message)]
+                [(Ok functions next-spans)
+                  ;; Generated package functions bypass lower-function-escaping.
+                  ;; Their parameters, blocks and instructions need the same
+                  ;; retained IR owner before checked frontend retirement.
+                  (Ok
+                    (lower-function-seq-escape-to-ir-arena
+                      lower-state
+                      functions)
+                    next-spans)]))))])))
 
 (define (lower-avx512-emit-spmd-call
   [ctx : tc_core.TcContext]

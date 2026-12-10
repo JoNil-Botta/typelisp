@@ -373,6 +373,10 @@
 
 (include-str-lzss payload-crypto-x25519 "../stdlib/crypto_x25519.tl")
 
+(include-str-lzss payload-x509-trust-system "../stdlib/x509_trust_system.tl")
+
+(include-str-lzss payload-net-tls-stream "../stdlib/net/tls_stream.tl")
+
 ;; Embedded compressed buffers are immutable process-lifetime storage. The
 ;; query functions this defines in the caller hand `consume` a borrow of the
 ;; matched buffer, never a pointer read, so no caller's effect summary records a
@@ -972,6 +976,14 @@
           (,consume
             (& compiler_embedded_stdlib_payload.payload-crypto-x25519)
             query)]
+        ["x509_trust_system.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-x509-trust-system)
+            query)]
+        ["net/tls_stream.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-tls-stream)
+            query)]
         [_ ,missing]))))
 
 ;; Hand `consume` a borrow of the shared dictionary frame.
@@ -979,7 +991,7 @@
   `(,consume (& compiler_embedded_stdlib_payload_dictionary.payload-dictionary)))
 
 (define (compiler-embedded-stdlib-payload-suffix-count) : i64
-  156)
+  158)
 
 (define (compiler-embedded-stdlib-payload-suffix-at [index : i64]) : String
   (match index
@@ -1139,4 +1151,6 @@
     [153 "crypto_curve25519_field.tl"]
     [154 "crypto_ed25519.tl"]
     [155 "crypto_x25519.tl"]
+    [156 "x509_trust_system.tl"]
+    [157 "net/tls_stream.tl"]
     [_ ""]))

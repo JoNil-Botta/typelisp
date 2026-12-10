@@ -6925,14 +6925,13 @@
               [(Ok decls _ _ _) (ast.ast-decl-list-len decls)]
               [(Err _) -1])]
           ;; Under `--cfg test`, an exact canonical stdlib copy receives
-          ;; embedded stdlib provenance and retains its `(cfg test ...)` /
-          ;; `(test ...)` declarations. A newline-separated `(cfg test ...)`
-          ;; append alters line-break count and must NOT receive embedded stdlib
-          ;; provenance on any build; a same-line blanked-equivalent `(cfg test
-          ;; ...)` append must NOT receive embedded stdlib provenance on
-          ;; canonical-view builds and must parse only the trusted embedded
-          ;; projection (never the injected declaration) on projection-only
-          ;; builds.
+          ;; embedded stdlib provenance and retains its `(test ...)`
+          ;; declarations. A `(cfg test ...)` append is kept by the projection
+          ;; (#11236), so it must NOT receive embedded stdlib provenance on any
+          ;; build; a same-line blanked-equivalent `(test ...)` append must NOT
+          ;; receive embedded stdlib provenance on canonical-view builds and
+          ;; must parse only the trusted embedded projection (never the
+          ;; injected test) on projection-only builds.
           [test-cfgs : sym_i64_env.SymI64Env
             (parser.compiler-cfg-enable (parser.compiler-cfg-empty) "test")]
           [has-canonical-view? : bool false]
@@ -6991,6 +6990,27 @@
                           (not saw-math-unstamped?)
                           (> (ast.ast-decl-list-len decls) normal-decl-count)))]
                     [(Err _) false]))])]
+          ;; The trusted projection keeps `(cfg test ...)` forms (#11236), so
+          ;; its `--cfg test` decl count is the baseline for injected tests.
+          [_write-projection-math : unit
+            (compiler-load-write-file-text
+              (string.copy (& math-path))
+              (string.copy (& math-source)))]
+          [_reset-projection-test : unit
+            (begin
+              (load.compiler-load-session-reset-pools!)
+              (load.compiler-load-session-state-embedded-provenance-reset!
+                (& load.compiler-load-active-session-state)))]
+          [loaded-projection-test : load.ResultCompilerLoadWithPaths
+            (load.compiler-load-file-with-paths-and-roots-cfg
+              (& main-path)
+              (sym_i64_env.sym-i64-empty)
+              (& (svec.new))
+              test-cfgs)]
+          [projection-test-decl-count : i64
+            (match (& loaded-projection-test)
+              [(Ok decls _ _ _) (ast.ast-decl-list-len decls)]
+              [(Err _) -2])]
           [_write-tampered-math : unit
             (compiler-load-write-file-text
               (string.copy (& math-path))
@@ -7036,23 +7056,33 @@
                           (set! saw-math-stdlib? true)))))
                   (and saw-math? (not saw-math-stdlib?)))]
               [(Err _) false])]
-          ;; A same-line `(cfg test ...)` suffix adds no line breaks and matches
+          ;; A same-line `(cfg test ...)` suffix is kept by the projection, so
+          ;; it never matches blanked equivalence (#11236).
+          [same-line-cfg-test-rejected? : bool
+            (not
+              (ces.compiler-embedded-stdlib-source-matches-blanked?
+                (&
+                  (str_cat.str-cat
+                    (string.copy (& math-source))
+                    "(cfg test (define (pwn) : i64 (__tl_string_length \"pwned\")))"))
+                (& math-source)))]
+          ;; A same-line `(test ...)` suffix adds no line breaks and matches
           ;; blanked equivalence. Under `--cfg test`, canonical-view builds must
           ;; still deny embedded stdlib provenance (exact match fails), while
           ;; projection-only builds parse the trusted embedded projection itself
-          ;; and must never parse the injected `(cfg test ...)` declaration.
-          [same-line-cfg-test-source : String
+          ;; and must never parse the injected `(test ...)` form.
+          [same-line-test-source : String
             (str_cat.str-cat
               (string.copy (& math-source))
-              "(cfg test (define (pwn) : i64 (__tl_string_length \"pwned\")))")]
+              "(test pwn (check (= (__tl_string_length \"pwned\") 5)))")]
           [same-line-blanked-matches? : bool
             (ces.compiler-embedded-stdlib-source-matches-blanked?
-              (& same-line-cfg-test-source)
+              (& same-line-test-source)
               (& math-source))]
           [_write-same-line-tampered-math : unit
             (compiler-load-write-file-text
               (string.copy (& math-path))
-              (string.copy (& same-line-cfg-test-source)))]
+              (string.copy (& same-line-test-source)))]
           [_reset-same-line-test : unit
             (begin
               (load.compiler-load-session-reset-pools!)
@@ -7095,7 +7125,9 @@
                     (and
                       saw-math?
                       saw-math-stdlib?
-                      (= (ast.ast-decl-list-len decls) normal-decl-count))))]
+                      (=
+                        (ast.ast-decl-list-len decls)
+                        projection-test-decl-count))))]
               [(Err _) false])]
           ;; Outside `--cfg test`, a blanker-differential payload using an
           ;; atom-adjacent char literal like `true'('` must neither match the
@@ -7160,6 +7192,7 @@
             normal-ok?
             cfg-test-canonical-ok?
             cfg-test-tampered-rejected?
+            same-line-cfg-test-rejected?
             same-line-blanked-matches?
             cfg-test-blanked-equivalent-tampered-safe?
             blanker-diff-rejected?

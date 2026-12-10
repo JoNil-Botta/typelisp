@@ -160,7 +160,7 @@
     [p (try (layout.plan! g reserve?))]
     [entry
       (layout.rva g (& p) (graph.global g (& runtime.windows-process-entry)))]
-    [claim (layout.TlsClaim 0 0 0 0 0)]
+    [claim (layout.TlsClaim 0 0 0 0)]
     [sites (reloc.new)]
     (try (layout.relocate! g (& p) (&mut sites)))
     (when
@@ -190,7 +190,6 @@
           (layout.TlsClaim
             (layout.rva g (& p) tls.directory)
             (layout.rva g (& p) tls.index)
-            p.tls-init
             (shl bits 20)
             (if (> cb.size 0)
               (+
@@ -235,6 +234,9 @@
                 (& sec.bytes)
                 0
                 sec.size))))
+        ;; The raw template spans the whole `.tls` section, zero tail included,
+        ;; and SizeOfZeroFill stays 0 as MSVC and lld emit it: the section's raw
+        ;; size covers its virtual size, so the zero bytes are in the file.
         (when
           tls.synthesize
           (let
@@ -244,13 +246,9 @@
                 (& (array-ref p.sections input.rodata))
                 claim.address)]
             (le.set-u64! (&mut out) at (+ layout.base-va r.rva))
-            (le.set-u64!
-              (&mut out)
-              (+ at 8)
-              (+ layout.base-va r.rva claim.initialized))
+            (le.set-u64! (&mut out) (+ at 8) (+ layout.base-va r.rva r.size))
             (le.set-u64! (&mut out) (+ at 16) (+ layout.base-va claim.index))
             (le.set-u64! (&mut out) (+ at 24) claim.first-callback)
-            (le.set-u32! (&mut out) (+ at 32) (- r.size claim.initialized))
             (le.set-u32! (&mut out) (+ at 36) claim.alignment)))
         (bytes.byte-buf-builder-copy-array-range-into
           (&mut out)

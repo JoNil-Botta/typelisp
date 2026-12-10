@@ -3,6 +3,7 @@
 ;; checked-in golden, whose llvm-readobj dump sits beside it; with the EXE
 ;; profile's fixed base it has no `.reloc`. The independent verifier rejects
 ;; mutated import and base relocation fields of the golden.
+(import compiler_runtime_bindings as runtime)
 (import linker_gc_core as gc)
 (import linker_pe_base_reloc as reloc)
 (import linker_pe_icf as icf)
@@ -17,6 +18,7 @@
 (import stdlib.byte_buf as buf)
 (import stdlib.byte_le as le)
 (import stdlib.iterator)
+(import stdlib.string)
 (import stdlib.test)
 
 (include-bin start-object "../tests/fixtures/pe-image/start.obj.in")
@@ -88,7 +90,7 @@
         (linker.VerifiedImage
           (buf.new)
           0
-          (layout.TlsClaim 0 0 0 0 0)
+          (layout.TlsClaim 0 0 0 0)
           0
           (reloc.fixed)
           (linker.Selection.Omitted)))]))
@@ -293,3 +295,98 @@
       2
       0x23
       "PE characteristics disagree with the rebasing profile")))
+
+;; A 4-byte template followed by a 4 KiB `.tls$Z` zero tail, larger than the
+;; 512-byte file alignment. The synthesized directory's raw template spans
+;; the whole `.tls` section with no zero fill, and every tail byte is in the
+;; file as zero.
+(define (tls-link) : ResultLinked
+  (let
+    [s (imp.new)]
+    [g (graph.new)]
+    [code (__tl_make-array u8 1)]
+    [template (__tl_make-array u8 4)]
+    (set! (array-ref code 0) 0xc3)
+    (set! (array-ref template 0) 17)
+    (graph.add-section!
+      (&mut g)
+      (graph.LinkSection "" 0 1 0 (__tl_make-array u8 0) -1 -1 0))
+    (graph.discard! (&mut g) 0 (gc.NotAllocated))
+    (graph.add-section!
+      (&mut g)
+      (graph.LinkSection ".text" input.code 16 1 code -1 -1 0))
+    (graph.add-section!
+      (&mut g)
+      (graph.LinkSection ".tls$B" input.tls 16 4 template -1 -1 0))
+    (graph.add-section!
+      (&mut g)
+      (graph.LinkSection
+        ".tls$Z"
+        input.tls
+        4
+        4096
+        (__tl_make-array u8 0)
+        -1
+        -1
+        0))
+    (try
+      (imp.symbol!
+        (&mut g)
+        (string.copy (& runtime.windows-process-entry))
+        1
+        0
+        true))
+    (for [i (iterator.range 1 4)]
+      (graph.root! (&mut g) i (gc.Forced)))
+    (try (graph.mark! (&mut g)))
+    (let
+      [image (try (linker.image! (&mut g) (& s) false (reloc.Fixed)))]
+      (Ok (Linked s image)))))
+
+(test
+  pe-tls-template-spans-zero-tail
+  (match (tls-link)
+    [(Err why) (test.assert-true false why)]
+    [(Ok l)
+      (let
+        [out (bytes-of (& l))]
+        [at (file-of (& out) (data-directory (& out) 9))]
+        [start (- (le.read-u64 (& out) at) layout.base-va)]
+        [end (- (le.read-u64 (& out) (+ at 8)) layout.base-va)]
+        [base (file-of (& out) start)]
+        (test.assert-string-eq (verdict (& out) (& l)) "" "TLS image verifies")
+        (test.assert-i64-eq
+          (- end start)
+          4100
+          "raw template spans the zero tail")
+        (test.assert-i64-eq (le.read-u32 (& out) (+ at 32)) 0 "SizeOfZeroFill")
+        (test.assert-i64-eq
+          (le.read-u32 (& out) (+ at 36))
+          0x500000
+          "alignment")
+        (test.assert-i64-eq
+          (le.read-u32 (& out) base)
+          17
+          "initialized template")
+        (test.assert-true
+          (<= (+ base (- end start)) (array-length out))
+          "zero tail present in the file")
+        (for [i (iterator.range 4 (- end start))]
+          (unless
+            (= (array-ref out (+ base i)) 0)
+            (test.assert-i64-eq i -1 "first non-zero tail byte")
+            (return unit)))
+        (rejects
+          (&mut out)
+          (& l)
+          (+ at 32)
+          4
+          4
+          "invalid PE static TLS directory")
+        (rejects
+          (&mut out)
+          (& l)
+          (+ at 8)
+          8
+          (+ layout.base-va start 4)
+          "invalid PE static TLS directory"))]))

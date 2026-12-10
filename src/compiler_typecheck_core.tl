@@ -3751,7 +3751,11 @@
   (callback (-> i64 TcContext TcTypeEnv TcSemanticEvent unit))
   (active-context TcContext)
   (source-path String)
-  (discard-only bool))
+  (discard-only bool)
+  ;; The last provenance a source-limited observer compared against its
+  ;; source, and whether it was a different file.
+  (provenance i64)
+  (provenance-skips bool))
 
 (define (tc-semantic-observer-new
   [context : i64]
@@ -3769,7 +3773,9 @@
           callback
           (TcContext 0 (TcJobState 0) 0 0 0 0 0)
           ""
-          false)))
+          false
+          -1
+          true)))
     (TcSemanticObserver
       (cast
         (unsafe
@@ -3831,8 +3837,13 @@
       [data (tc-state-cell-read observer.address TcSemanticObserverData)]
       (string.eq (& data.source-path) ""))))
 
+;; Whether a source-limited observer skips the declaration checked at `path`
+;; in `ctx`. A package build checks package-owned paths; the declaration's
+;; provenance still names its source file. It is compared only when the paths
+;; differ, once per run of declarations from the same provenance.
 (define (tc-semantic-observer-skips-source?
   [observer : TcSemanticObserver]
+  [ctx : TcContext]
   [path : (& path str)]) : bool
   (and
     (!= observer.address 0)
@@ -3840,7 +3851,28 @@
       [data (tc-state-cell-read observer.address TcSemanticObserverData)]
       (and
         (not (string.eq (& data.source-path) ""))
-        (not (string.eq (& data.source-path) path))))))
+        (not (string.eq (& data.source-path) path))
+        (let
+          [provenance : i64 (tc-context-provider-provenance-id ctx)]
+          (cond
+            [(< provenance 0) true]
+            [(= provenance data.provenance) data.provenance-skips]
+            [else
+              (let
+                [skips : bool
+                  (not
+                    (string.eq
+                      (& data.source-path)
+                      (& (ci.intern-str provenance))))]
+                (unsafe
+                  (let
+                    [cell
+                      (int->ptr
+                        (cast observer.address : u64)
+                        : (MutPtr TcSemanticObserverData))]
+                    (set! (deref cell).provenance provenance)
+                    (set! (deref cell).provenance-skips skips)))
+                skips)]))))))
 
 (define (tc-semantic-observer-send!
   [observer : TcSemanticObserver]
@@ -149009,7 +149041,10 @@
                   [observer : TcSemanticObserver
                     (tc-context-semantic-observer decl-ctx)]
                   [skip-observation? : bool
-                    (tc-semantic-observer-skips-source? observer (& decl-path))]
+                    (tc-semantic-observer-skips-source?
+                      observer
+                      decl-ctx
+                      (& decl-path))]
                   (when
                     skip-observation?
                     (tc-context-set-semantic-observer!

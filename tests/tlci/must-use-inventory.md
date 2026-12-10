@@ -134,7 +134,7 @@ return each type, in declaration order.
 | `compiler_eh_frame` | 6 | `ResultCompilerEhFrame` `Image`, `Output`, `HeaderBytes`, `Header`, `Rows`, `CieParse` | 5, 15, 2, 5, 2, 1 | Preserve `.eh_frame` encoding, decoding and header errors. `NoHeader` is a handled outcome, not permission to discard. |
 | `compiler_sframe_v3` | 6 | `ResultCompilerSframeV3` `Image`, `Plan`, `Bytes`, `Rule`, `RowIndex`, `RowPlan` | 15, 5, 13, 4, 3, 4 | Preserve SFrame encoding, decoding, planning and row lookup errors. |
 | `compiler_machine_x64` | 1 | `MachineCheck` | 5 | Preserve an instruction encoding rejection. |
-| `compiler_windows_coff_core` | 1 | `ResultCompilerWindowsBatchArtifact` | 6 | `CoffObject` and `Assembly` are selected artifacts; `Err` is fatal and keeps its diagnostic. Assembly is selected before serialization. `compiler-windows-batch-coff-artifact` maps a COFF serializer `Err` to a fatal object-assembly diagnostic, never to `Assembly`, and its inline test checks that. |
+| `compiler_windows_coff_core` | 1 | `ResultCompilerWindowsBatchArtifact` | 4 | `CoffObject` and `Assembly` are selected artifacts; `Err` is fatal and keeps its diagnostic. Assembly is selected before serialization. `compiler-windows-batch-coff-artifact` maps a COFF serializer `Err` to a fatal object-assembly diagnostic, never to `Assembly`, and its inline test checks that. |
 | `compiler_assemble_linux_x64` | 1 | `ResultTables` | 1 | Preserve symbol and string table construction errors; the tables feed ELF serialization, so a discard would serialize without them. |
 
 Exclusions:

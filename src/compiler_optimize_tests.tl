@@ -91247,13 +91247,12 @@ exit:
             (opt.ResultCompilerOptimizeVerify.Err "probe"))))
       "ordinary builds skip the rotation postcheck")
     (test.assert-true
-      (not
-        (opt.opt-verify-ok?
-          (&
-            (opt.opt-verify-post
-              "preheaders"
-              (opt.ResultCompilerOptimizeVerify.Err "probe")))))
-      "ordinary builds retain rejecting checks")
+      (opt.opt-verify-ok?
+        (&
+          (opt.opt-verify-post
+            "preheaders"
+            (opt.ResultCompilerOptimizeVerify.Err "probe"))))
+      "ordinary builds skip the preheaders postcheck")
     (opt.compiler-opt-debug-leave! previous)
     (let
       [previous : opt.CompilerOptDebugScope
@@ -91266,7 +91265,312 @@ exit:
                 "rotate_ssa"
                 (opt.ResultCompilerOptimizeVerify.Err "probe")))))
         "--verify-ir runs the rotation postcheck")
+      (test.assert-true
+        (not
+          (opt.opt-verify-ok?
+            (&
+              (opt.opt-verify-post
+                "preheaders"
+                (opt.ResultCompilerOptimizeVerify.Err "probe")))))
+        "--verify-ir runs the preheaders postcheck")
       (opt.compiler-opt-debug-leave! previous))))
+
+(test
+  ssa-construct-refuses-unreachable-block
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [reps : ir.CompilerIrRepresentationIndex
+      (ir.compiler-ir-representation-index-empty)]
+    [multi-unreach : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "ssa_unreach_multi")
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        1
+        (irt.blocks
+          "entry:
+             %0 = mov 1 : i64
+             %0 = mov 2 : i64
+             return %0
+           dead:
+             return %0")
+        Ordinary
+        false)]
+    [ctx : opt.OptCfgContext
+      (opt.opt-cfg-context-build (opt.opt-function-blocks (& multi-unreach)))]
+    (match (opt.opt-ssa-construct-function-from-context-and-representations-result
+      bases
+      (& reps)
+      (ir.clone-compiler-ir-function (& multi-unreach))
+      (& ctx)
+      true)
+      [(Result out _ verdict)
+        (test.assert-true
+          (match verdict
+            [(Refused) true]
+            [_ false])
+          "unreachable block with invalid renamed use causes multi-def SSA construction to roll back")
+        (test.assert-true
+          (opt.opt-function-eq bases (& out) (& multi-unreach))
+          "refused unreachable multi-def function returns unchanged")])))
+
+(test
+  ssa-construct-accepts-empty-unreachable-block
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [reps : ir.CompilerIrRepresentationIndex
+      (ir.compiler-ir-representation-index-empty)]
+    [multi-unreach : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "ssa_unreach_empty")
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        1
+        (irt.blocks
+          "entry:
+             %0 = mov 1 : i64
+             %0 = mov 2 : i64
+             return %0
+           dead:")
+        Ordinary
+        false)]
+    [ctx : opt.OptCfgContext
+      (opt.opt-cfg-context-build (opt.opt-function-blocks (& multi-unreach)))]
+    (match (opt.opt-ssa-construct-function-from-context-and-representations-result
+      bases
+      (& reps)
+      (ir.clone-compiler-ir-function (& multi-unreach))
+      (& ctx)
+      true)
+      [(Result out _ verdict)
+        (test.assert-true
+          (match verdict
+            [(Accepted) true]
+            [_ false])
+          "empty unreachable block still allows multi-def SSA construction to commit")
+        (test.assert-true
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
+          "committed SSA function with empty unreachable block verifies")
+        (test.assert-true
+          (not (opt.opt-function-eq bases (& out) (& multi-unreach)))
+          "multi-def vars in reachable blocks are renamed to SSA")])))
+
+(test
+  global-addr-sret-prod-matches-verify-ir
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+    [session : cis.InternStructuralSessionHandle
+      (cis.InternStructuralSessionHandle 0)]
+    [raw : ir.CompilerIrProgram
+      (irt.program
+        "global @ok_inline : SretValue = runtime-init@__global_init_ok_inline inline 24 8
+         function @__global_init_ok_inline(out=%0:u64) -> u64 vars 2 abi return-storage internal-leading arg 0 bytes 24 align 8 output SretValue result u64 params (u64) source (-> SretValue) cold {
+         entry:
+           return %0
+         }
+         function @make(out=%0:u64) -> u64 vars 2 abi return-storage internal-leading arg 0 bytes 24 align 8 output SretValue result u64 params (u64) source (-> SretValue) {
+         entry:
+           store_ptr %0, 7 : i64
+           return %0
+         }
+         function @main() -> i64 vars 9 {
+         entry:
+           %0 = mov &@ok_inline : u64
+           %1 = call make([sret arg 0] %0) : u64
+           %2 = mov 0 : i64
+           %3 = mov 0 : i64
+           jump loop
+         loop:
+           %4 = lt %3, 10 : i64
+           branch %4, body, done
+         body:
+           %5 = load %1 : i64
+           %6 = add %2, %5 : i64
+           %2 = mov %6 : i64
+           %7 = add %3, 1 : i64
+           %3 = mov %7 : i64
+           jump loop
+         done:
+           return %2
+         }")]
+    [program : ir.CompilerIrProgram (opt-tailrec-array-authorize pools raw)]
+    [prev-prod : opt.CompilerOptDebugScope
+      (opt.compiler-opt-debug-enter! session false "" false)]
+    [prod : opt.CompilerOptimizedProgram
+      (with-test-inline-mode
+        (opt.optimize-program
+          (ir.clone-compiler-ir-program (& program))
+          (ir.compiler-source-spans-empty)
+          (opt.optimize-request pools 2)))]
+    [_leave-prod : unit (opt.compiler-opt-debug-leave! prev-prod)]
+    [prev-ver : opt.CompilerOptDebugScope
+      (opt.compiler-opt-debug-enter! session false "" true)]
+    [ver : opt.CompilerOptimizedProgram
+      (with-test-inline-mode
+        (opt.optimize-program
+          program
+          (ir.compiler-source-spans-empty)
+          (opt.optimize-request pools 2)))]
+    [_leave-ver : unit (opt.compiler-opt-debug-leave! prev-ver)]
+    (match prod
+      [(Program prod-prog _)
+        (match ver
+          [(Program ver-prog _)
+            (test.assert-true
+              (opt.opt-verify-ok? (& (opt.opt-verify-program (& prod-prog))))
+              "prod -O2 GlobalAddr sret program verifies")
+            (test.assert-true
+              (opt.opt-verify-ok? (& (opt.opt-verify-program (& ver-prog))))
+              "--verify-ir -O2 GlobalAddr sret program verifies")
+            (match prod-prog
+              [(Program _ prod-fns _ _)
+                (match ver-prog
+                  [(Program _ ver-fns _ _)
+                    (test.assert-i64-eq
+                      prod-fns.len
+                      ver-fns.len
+                      "prod and --verify-ir emit the same function count")
+                    (for [i (iterator.range 0 prod-fns.len)]
+                      (test.assert-true
+                        (opt.opt-function-eq
+                          bases
+                          (ir.compiler-ir-function-seq-borrow (& prod-fns) i)
+                          (ir.compiler-ir-function-seq-borrow (& ver-fns) i))
+                        "prod -O2 and --verify-ir -O2 match on GlobalAddr sret program"))])])])])))
+
+(test
+  ssa-construct-return-storage-tailcall-and-return-loops
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+    [reps : ir.CompilerIrRepresentationIndex
+      (ir.compiler-ir-representation-index-empty)]
+    [session : cis.InternStructuralSessionHandle
+      (cis.InternStructuralSessionHandle 0)]
+    [raw : ir.CompilerIrProgram
+      (irt.program
+        "function @mix(out=%0:u64, x=%1:i64) -> u64 vars 2 abi return-storage internal-leading arg 0 bytes 24 align 8 output SretValue result u64 params (u64 i64) source (-> i64 SretValue) {
+         entry:
+           store_ptr %0, %1 : i64
+           return %0
+         }
+         function @tail_loop(out=%0:u64, x=%1:i64) -> u64 vars 5 abi return-storage internal-leading arg 0 bytes 24 align 8 output SretValue result u64 params (u64 i64) source (-> i64 SretValue) cold {
+         entry__ssa_entry:
+           jump entry
+         entry:
+           %2 = lt %1, 0 : i64
+           branch %2, loop, exit
+         loop:
+           %3 = sub %1, 1 : i64
+           %0 = mov %0 : u64
+           %1 = mov %3 : i64
+           jump entry
+         exit:
+           tailcall mix(%0, %1) : u64
+         }
+         function @ret_loop(out=%0:u64, x=%1:i64) -> u64 vars 5 abi return-storage internal-leading arg 0 bytes 24 align 8 output SretValue result u64 params (u64 i64) source (-> i64 SretValue) {
+         entry__ssa_entry:
+           jump entry
+         entry:
+           %2 = lt %1, 0 : i64
+           branch %2, loop, exit
+         loop:
+           %3 = sub %1, 1 : i64
+           %0 = mov %0 : u64
+           %1 = mov %3 : i64
+           jump entry
+         exit:
+           store_ptr %0, %1 : i64
+           return %0
+         }")]
+    (match raw
+      [(Program _ fns _ _)
+        (let
+          [tail-fn (ir.compiler-ir-function-seq-borrow (& fns) 1)]
+          [ret-fn (ir.compiler-ir-function-seq-borrow (& fns) 2)]
+          [tail-ctx : opt.OptCfgContext
+            (opt.opt-cfg-context-build (opt.opt-function-blocks tail-fn))]
+          [ret-ctx : opt.OptCfgContext
+            (opt.opt-cfg-context-build (opt.opt-function-blocks ret-fn))]
+          [prev-prod : opt.CompilerOptDebugScope
+            (opt.compiler-opt-debug-enter! session false "" false)]
+          [tail-prod : opt.OptSsaConstructResult
+            (opt.opt-ssa-construct-function-from-context-and-representations-result
+              bases
+              (& reps)
+              (ir.clone-compiler-ir-function tail-fn)
+              (& tail-ctx)
+              true)]
+          [ret-prod : opt.OptSsaConstructResult
+            (opt.opt-ssa-construct-function-from-context-and-representations-result
+              bases
+              (& reps)
+              (ir.clone-compiler-ir-function ret-fn)
+              (& ret-ctx)
+              true)]
+          [_leave-prod : unit (opt.compiler-opt-debug-leave! prev-prod)]
+          [prev-ver : opt.CompilerOptDebugScope
+            (opt.compiler-opt-debug-enter! session false "" true)]
+          [tail-ver : opt.OptSsaConstructResult
+            (opt.opt-ssa-construct-function-from-context-and-representations-result
+              bases
+              (& reps)
+              (ir.clone-compiler-ir-function tail-fn)
+              (& tail-ctx)
+              true)]
+          [ret-ver : opt.OptSsaConstructResult
+            (opt.opt-ssa-construct-function-from-context-and-representations-result
+              bases
+              (& reps)
+              (ir.clone-compiler-ir-function ret-fn)
+              (& ret-ctx)
+              true)]
+          [_leave-ver : unit (opt.compiler-opt-debug-leave! prev-ver)]
+          (match tail-prod
+            [(Result prod-out _ prod-verdict)
+              (match tail-ver
+                [(Result ver-out _ ver-verdict)
+                  (test.assert-true
+                    (match prod-verdict
+                      [(Accepted) true]
+                      [_ false])
+                    "prod accepts SSA on return-storage tailcall loop")
+                  (test.assert-true
+                    (match ver-verdict
+                      [(Accepted) true]
+                      [_ false])
+                    "--verify-ir accepts SSA on return-storage tailcall loop")
+                  (test.assert-true
+                    (not (opt.opt-function-eq bases (& prod-out) tail-fn))
+                    "return-storage tailcall loop is renamed to SSA")
+                  (test.assert-true
+                    (opt.opt-function-eq bases (& prod-out) (& ver-out))
+                    "prod and --verify-ir SSA match on return-storage tailcall loop")
+                  (test.assert-true
+                    (opt.opt-verify-ok?
+                      (& (opt.opt-verify-function (& prod-out))))
+                    "committed return-storage tailcall loop verifies")])])
+          (match ret-prod
+            [(Result prod-out _ prod-verdict)
+              (match ret-ver
+                [(Result ver-out _ ver-verdict)
+                  (test.assert-true
+                    (match prod-verdict
+                      [(Refused) true]
+                      [_ false])
+                    "prod refuses SSA on return-storage loop whose return uses hidden phi")
+                  (test.assert-true
+                    (match ver-verdict
+                      [(Refused) true]
+                      [_ false])
+                    "--verify-ir refuses SSA on return-storage loop whose return uses hidden phi")
+                  (test.assert-true
+                    (opt.opt-function-eq bases (& prod-out) ret-fn)
+                    "prod rolls back refused return-storage loop unchanged")
+                  (test.assert-true
+                    (opt.opt-function-eq bases (& prod-out) (& ver-out))
+                    "prod and --verify-ir rollback match on return-storage return loop")])]))])))
 
 (test
   full-verifier-pass-mutation-coverage

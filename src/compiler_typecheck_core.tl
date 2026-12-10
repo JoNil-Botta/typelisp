@@ -54959,9 +54959,10 @@
   [allow : i64]) : ResultTcUnit
   (match expr
     ;; The common nodes walk their children in place, without a child list.
-    [(or (Spanned inner-box _) (StructGet inner-box _) (Unary _ inner-box)
-         (Set _ inner-box) (Borrow _ _ inner-box) (Try inner-box)
-         (Return inner-box))
+    ;; A macro expansion is checked as the code it expands to (#11395).
+    [(or (Spanned inner-box _) (MacroExpansion inner-box _ _)
+         (StructGet inner-box _) (Unary _ inner-box) (Set _ inner-box)
+         (Borrow _ _ inner-box) (Try inner-box) (Return inner-box))
       (tc-source-expr-spmd-broadcast-scope-ok
         expr-bases
         (ast.ast-expr-segment-bases-get expr-bases inner-box)
@@ -54987,9 +54988,7 @@
         0
         allow
         allow)]
-    [(or (Literal _) (Var _) (ForOwnedState _) (ForOwnedStep _)
-         (MacroExpansion _ _ _))
-      Ok]
+    [(or (Literal _) (Var _) (ForOwnedState _) (ForOwnedStep _)) Ok]
     [(Lambda _)
       (tc-source-expr-children-spmd-broadcast-scope-ok
         expr-bases

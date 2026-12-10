@@ -1,0 +1,10 @@
+# Safety corpus cases: SPMD scope checks see through macro expansions (#11395).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+macro_foreach_active_let_body_reject|check-fail|tests/safety/macro_foreach_active_let_body_reject.tl|-|error[E0214]: typecheck: foreach-active is only valid inside a foreach body
+macro_foreach_active_nested_macro_reject|check-fail|tests/safety/macro_foreach_active_nested_macro_reject.tl|-|error[E0214]: typecheck: foreach-active is only valid inside a foreach body
+macro_foreach_active_let_form_reject|check-fail|tests/safety/macro_foreach_active_let_form_reject.tl|-|error[E0214]: typecheck: foreach-active is only valid inside a foreach body
+macro_lane_value_outside_reject|check-fail|tests/safety/macro_lane_value_outside_reject.tl|-|error[E0214]: typecheck: lane-value is only valid inside a foreach-active body
+macro_program_index_outside_reject|check-fail|tests/safety/macro_program_index_outside_reject.tl|-|error[E0214]: typecheck: program-index is only valid inside a foreach body or spmd-reduce value expression
+macro_spmd_broadcast_scan_value_reject|check-fail|tests/safety/macro_spmd_broadcast_scan_value_reject.tl|-|error[E0214]: typecheck: spmd-broadcast is only valid inside a foreach body
+macro_foreach_active_defined|run-exit|tests/safety/macro_foreach_active_defined.tl|42|-

@@ -6,6 +6,8 @@
 (import stdlib.net.ip)
 (import stdlib.net.resolver_config as config)
 (import stdlib.net.resolver_config_linux as linux)
+(cfg linux (import stdlib.net.resolver_linux as native))
+(cfg windows (import stdlib.net.resolver_windows as native))
 (import stdlib.profile)
 (import stdlib.str_cat)
 (import stdlib.test)
@@ -108,12 +110,11 @@
       [(DnsNameOk _) (io.panic "NUL accepted")]
       [(DnsNameErr error) (test.assert-i64-eq error.offset 2 "NUL byte offset")])))
 
-(define (kind-code [kind : config.ConfigErrorKind]) : i64
+(define (kind-code [kind : (& config.ConfigErrorKind)]) : i64
   (match kind
     [(ConfigFileTooLarge) 1]
     [(ConfigLineTooLong) 2]
     [(ConfigTooManyRecords) 3]
-    [(ConfigTooManyAliases) 4]
     [(ConfigTooManyBindings) 5]
     [(ConfigTooManyServers) 6]
     [(ConfigTooManySuffixes) 7]
@@ -137,7 +138,7 @@
   (match (config.parse-hosts (byte_buf.str-as-bytes (& source)))
     [(HostsSnapshotOk _) (io.panic "invalid hosts accepted")]
     [(HostsSnapshotErr error)
-      (test.assert-i64-eq (kind-code error.kind) kind "hosts category")
+      (test.assert-i64-eq (kind-code (& error.kind)) kind "hosts category")
       (test.assert-i64-eq error.line line "hosts line")
       (test.assert-string-eq
         (& (config.source-path error.source))
@@ -150,33 +151,114 @@
     (byte_buf.str-as-bytes (& source)))
     [(ResolverConfigOk _) (io.panic "invalid resolver input accepted")]
     [(ResolverConfigErr error)
-      (test.assert-i64-eq (kind-code error.kind) kind "resolv category")
+      (test.assert-i64-eq (kind-code (& error.kind)) kind "resolv category")
       (test.assert-i64-eq error.line line "resolv line")
       (test.assert-string-eq
         (& (config.source-path error.source))
         "/etc/resolv.conf"
         "resolv path")]))
 
-(define (parser-boundary-checks) : unit
-  (expect-host-error "# first\n01.2.3.4 name" 10 2)
-  (expect-host-error "::1 name_bad" 11 1)
-  (expect-host-error "::1" 9 1)
-  (expect-host-error "::1 a b c d e f g h i j k l m n o p q r" 4 1)
-  (expect-host-error (repeat-text "::1 a\n" 4097) 3 4097)
-  (expect-host-error
-    (repeat-text "::1 a b c d e f g h i j k l m n o p q\n" 964)
-    5
-    964)
-  (expect-host-error (repeat-text "#" 8193) 2 1)
-  (expect-host-error (repeat-text "#" 1048577) 1 0)
-  (expect-resolv-error "nameserver\n" 9 1)
-  (expect-resolv-error "nameserver ::1 extra\n" 9 1)
-  (expect-resolv-error "nameserver fe80::1%2\n" 10 1)
-  (expect-resolv-error "domain\n" 9 1)
-  (expect-resolv-error "domain a b\n" 9 1)
-  (expect-resolv-error "search a b c d e f g\n" 7 1)
-  (expect-resolv-error "search a..b\n" 11 1)
-  (expect-resolv-error
+(define (parse-hosts-or-panic [source : String]) : config.HostsSnapshot
+  (match (config.parse-hosts (byte_buf.str-as-bytes (& source)))
+    [(HostsSnapshotErr _) (io.panic "malformed hosts line failed the snapshot")]
+    [(HostsSnapshotOk hosts) hosts]))
+
+(define (host-address-count [hosts : (& config.HostsSnapshot)] [query : String]) : i64
+  (match (names.parse (& query))
+    [(DnsNameErr _) (io.panic "hosts query name")]
+    [(DnsNameOk name)
+      (config.address-count (& (config.hosts-lookup hosts (& name))))]))
+
+;: Malformed hosts lines and names are skipped; the rest of the file applies.
+(define (host-skip-checks) : unit
+  (let
+    [hosts (parse-hosts-or-panic "# first\n01.2.3.4 name\n::1 kept")]
+    (test.assert-i64-eq (config.binding-count (& hosts)) 1 "bad address line")
+    (test.assert-i64-eq (host-address-count (& hosts) "kept") 1 "later line"))
+  (let
+    [hosts (parse-hosts-or-panic "::1\n192.0.2.1 my_host a..b good -bad alias")]
+    (test.assert-i64-eq (config.binding-count (& hosts)) 2 "bad names skipped")
+    (test.assert-i64-eq (host-address-count (& hosts) "good") 1 "name after")
+    (test.assert-i64-eq (host-address-count (& hosts) "alias") 1 "alias after"))
+  (let
+    [hosts (parse-hosts-or-panic "::1 a b c d e f g h i j k l m n o p q r")]
+    (test.assert-i64-eq (config.binding-count (& hosts)) 17 "aliases truncated")
+    (test.assert-i64-eq (host-address-count (& hosts) "r") 0 "18th name")))
+
+(define (diagnostic-code [diagnostic : (& config.ConfigDiagnostic)]) : i64
+  (match (& diagnostic.kind)
+    [(ConfigUnsupportedDirective) 0]
+    [(ConfigSkippedEntry kind) (kind-code kind)]))
+
+(define (parse-resolv-or-panic [source : String]) : config.ResolverConfig
+  (match (config.parse-linux
+    (byte_buf.str-as-bytes "")
+    (byte_buf.str-as-bytes (& source)))
+    [(ResolverConfigErr _) (io.panic "malformed resolv.conf entry failed")]
+    [(ResolverConfigOk snapshot) snapshot]))
+
+;: A malformed resolv.conf entry is skipped with its location and category.
+(define (expect-resolv-skip [source : String] [kind : i64] [line : i64]) : unit
+  (let
+    [snapshot (parse-resolv-or-panic source)]
+    [count : i64 (config.diagnostic-count (& snapshot))]
+    (test.assert-true (> count 0) "skipped entry diagnosed")
+    (let
+      [last (config.diagnostic-ref (& snapshot) (- count 1))]
+      (test.assert-i64-eq (diagnostic-code last) kind "skipped category")
+      (test.assert-i64-eq last.line line "skipped line")
+      (test.assert-true
+        (match (& last.source)
+          [(ConfigResolv) true]
+          [_ false])
+        "skipped source"))))
+
+(define (suffix-text [snapshot : (& config.ResolverConfig)] [index : i64]) : String
+  (string.copy (names.text (config.suffix-ref snapshot index))))
+
+;: systemd-resolved writes `search .`: the root domain adds no suffix.
+(define (resolv-skip-checks) : unit
+  (let
+    [snapshot (parse-resolv-or-panic "nameserver 127.0.0.53\nsearch .\n")]
+    (test.assert-i64-eq (config.suffix-count (& snapshot)) 0 "search root")
+    (test.assert-i64-eq (config.server-count (& snapshot)) 1 "stub server")
+    (test.assert-i64-eq
+      (config.diagnostic-count (& snapshot))
+      0
+      "root is valid"))
+  (let
+    [snapshot (parse-resolv-or-panic "search . Example.COM\n")]
+    (test.assert-i64-eq (config.suffix-count (& snapshot)) 1 "root plus suffix")
+    (test.assert-string-eq
+      (& (suffix-text (& snapshot) 0))
+      "example.com"
+      "suffix after root"))
+  (let
+    [snapshot
+      (parse-resolv-or-panic
+        "search old.example\nnameserver\nnameserver ::1 extra\nnameserver 0.0.0.0\nnameserver 192.0.2.53\ndomain\ndomain a b\nsearch a..b kept.example\n")]
+    (test.assert-i64-eq
+      (config.server-count (& snapshot))
+      1
+      "valid server kept")
+    (test.assert-i64-eq
+      (config.suffix-count (& snapshot))
+      1
+      "valid suffix kept")
+    (test.assert-string-eq
+      (& (suffix-text (& snapshot) 0))
+      "kept.example"
+      "malformed domain keeps search")
+    (test.assert-i64-eq (config.diagnostic-count (& snapshot)) 6 "each skip"))
+  (expect-resolv-skip "nameserver\n" 9 1)
+  (expect-resolv-skip "nameserver ::1 extra\n" 9 1)
+  (expect-resolv-skip "nameserver fe80::1%2\n" 10 1)
+  (expect-resolv-skip "nameserver 0.0.0.0\n" 22 1)
+  (expect-resolv-skip "domain\n" 9 1)
+  (expect-resolv-skip "domain a b\n" 9 1)
+  (expect-resolv-skip "search a b c d e f g\n" 7 1)
+  (expect-resolv-skip "search a..b\n" 11 1)
+  (expect-resolv-skip
     "nameserver ::1\nnameserver ::2\nnameserver ::3\nnameserver ::4\nnameserver ::5\nnameserver ::6\nnameserver ::7\nnameserver ::8\nnameserver ::9"
     6
     9)
@@ -191,7 +273,19 @@
         large
         "."
         (repeat-text "b" 61))]
-    (expect-resolv-error (str_cat.str-cat "search " suffix " a") 8 1))
+    (expect-resolv-skip (str_cat.str-cat "search " suffix " a") 8 1)))
+
+(define (parser-boundary-checks) : unit
+  (host-skip-checks)
+  (resolv-skip-checks)
+  (expect-host-error (repeat-text "::1 a\n" 4097) 3 4097)
+  (expect-host-error
+    (repeat-text "::1 a b c d e f g h i j k l m n o p q\n" 964)
+    5
+    964)
+  (expect-host-error (repeat-text "#" 8193) 2 1)
+  (expect-host-error (repeat-text "#" 1048577) 1 0)
+  (expect-resolv-error (repeat-text "#" 8193) 2 1)
   (let
     [source : String (repeat-text "#x\n" 349525)]
     [exact : String (str_cat.str-cat source "#")]
@@ -278,16 +372,16 @@
           30001))
         [(ResolverConfigOk _) (io.panic "invalid timeout")]
         [(ResolverConfigErr error)
-          (test.assert-i64-eq (kind-code error.kind) 14 "timeout error")])
+          (test.assert-i64-eq (kind-code (& error.kind)) 14 "timeout error")])
       (set! index (+ index 1))))
   (match (config.nameserver (V4 (ip.ipv4 127 0 0 1)) 53 1)
     [(NameserverOk _) (io.panic "IPv4 scope")]
     [(NameserverErr error)
-      (test.assert-i64-eq (kind-code error.kind) 13 "scope error")])
+      (test.assert-i64-eq (kind-code (& error.kind)) 13 "scope error")])
   (match (config.nameserver (V4 (ip.ipv4 127 0 0 1)) 0 0)
     [(NameserverOk _) (io.panic "zero port")]
     [(NameserverErr error)
-      (test.assert-i64-eq (kind-code error.kind) 12 "port error")]))
+      (test.assert-i64-eq (kind-code (& error.kind)) 12 "port error")]))
 
 (define (exact-limit-checks) : unit
   (let
@@ -624,12 +718,54 @@
           [(ConfigBytesOk _) (io.panic "oversized file read")]
           [(ConfigBytesErr error)
             (test.assert-i64-eq
-              (kind-code error.kind)
+              (kind-code (& error.kind))
               1
               "bounded reader overflow")])
         (match (linux.read-source-path (ConfigHosts) (& directory))
           [(ConfigBytesOk _) (io.panic "directory read")]
           [(ConfigBytesErr _) unit]))]))
+
+;: Fixture paths for the system open path; a byte source is a plain function.
+(define open-fixture-hosts : String
+  "")
+(define open-fixture-resolv : String
+  "")
+
+(define (open-fixture-source [source : config.ConfigSource]) : linux.ConfigBytesResult
+  (match source
+    [(ConfigHosts) (linux.read-source-path source (& open-fixture-hosts))]
+    [(ConfigResolv) (linux.read-source-path source (& open-fixture-resolv))]
+    [_ (ConfigBytesErr (linux.unavailable source 22))]))
+
+;: The system open path on systemd-resolved-shaped files: bounded file reads,
+;: the same byte-source composition load-system uses, parsing, and resolver
+;: open. Only the fixed /etc paths are replaced by fixture paths.
+(define (system-open-fixture-checks) : unit
+  (match (fs.try-create-temp-dir "typelisp-resolver-open")
+    [(ErrIoString _) (io.panic "open fixture directory")]
+    [(OkIoString directory)
+      (set! open-fixture-hosts (fs.path-join (& directory) "hosts"))
+      (set! open-fixture-resolv (fs.path-join (& directory) "resolv.conf"))
+      (io.write-file
+        (& open-fixture-hosts)
+        (byte_buf.str-as-bytes
+          "127.0.0.1 localhost\n192.0.2.7 my_host fixture-host\n"))
+      (io.write-file
+        (& open-fixture-resolv)
+        (byte_buf.str-as-bytes
+          "# stub resolver\nnameserver 127.0.0.53\noptions edns0 trust-ad\nsearch .\n"))
+      (match (linux.load-with-source open-fixture-source)
+        [(ResolverConfigErr _) (io.panic "systemd-resolved fixture rejected")]
+        [(ResolverConfigOk snapshot)
+          (test.assert-i64-eq (config.server-count (& snapshot)) 1 "stub")
+          (test.assert-i64-eq (config.suffix-count (& snapshot)) 0 "root")
+          (test.assert-i64-eq
+            (host-address-count (config.hosts (& snapshot)) "fixture-host")
+            1
+            "hosts line with my_host")
+          (match (native.open (ResolverConfigOk snapshot))
+            [(Opened _) unit]
+            [(OpenFailed _) (io.panic "fixture resolver open")])])]))
 
 (define (prepare-snapshot) : config.ResolverConfigResult
   (let
@@ -695,6 +831,7 @@
   (explicit-checks)
   (exact-limit-checks)
   (loader-checks)
+  (system-open-fixture-checks)
   42)
 
 (define (main) : i64

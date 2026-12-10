@@ -840,10 +840,6 @@
   (No)
   (Some DocTestRunFailure))
 
-(define (doc-test-run-report-count [report : DocTestRunReport])
-  (:cold) : i64
-  (doc-test-run-report-count-ref (& report)))
-
 (define (doc-test-run-report-count-ref [report : (& DocTestRunReport)])
   (:cold) : i64
   (match report

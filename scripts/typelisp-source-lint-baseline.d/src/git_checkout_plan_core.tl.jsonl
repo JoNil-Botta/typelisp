@@ -1,0 +1,2 @@
+{"path":"src/git_checkout_plan_core.tl","owner":"decl-v1/6:define10:visit-tree","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"2/1/1:(12/1:&12/7:content2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"src/git_checkout_plan_core.tl","owner":"decl-v1/6:define19:scoped-blob-length!","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"1/1/1:(12/1:&12/7:content2/1:)","provenance":"editable-source","occurrence":0}

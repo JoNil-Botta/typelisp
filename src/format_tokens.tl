@@ -197,10 +197,6 @@
   (:cold) : i64
   stream.count)
 
-(define (format-source-error-message [err : FormatSourceError])
-  (:cold) : String
-  err.message)
-
 (define (format-source-error-span [err : (& FormatSourceError)])
   (:cold) : FormatSourceSpan
   (FormatSourceSpan
@@ -208,14 +204,6 @@
     err.span.start-col
     err.span.end-line
     err.span.end-col))
-
-(define (format-source-span-start-line [span : FormatSourceSpan])
-  (:cold) : i64
-  span.start-line)
-
-(define (format-source-span-start-col [span : FormatSourceSpan])
-  (:cold) : i64
-  span.start-col)
 
 (define (fmt-source-position-at [src : (& src str)] [target : i64])
   (:cold) : FormatPosition

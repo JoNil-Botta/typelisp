@@ -7,6 +7,7 @@
 (import linker_ar_dialect_reader as ar)
 (import linker_pe_imports as imp)
 (import linker_pe_layout as layout)
+(import linker_pe_base_reloc as reloc)
 (import linker_pe_icf as icf)
 (import linker_pe_verify as verify)
 (import linker_pe_codeview as cv)
@@ -54,6 +55,7 @@
   (entry i64)
   (tls layout.TlsClaim)
   (thunk i64)
+  (relocations reloc.Table)
   (selection Selection))
 
 (defenum ResultImage
@@ -125,107 +127,149 @@
         (try (imp.symbol! g "_tls_used" section 0 true))
         (Ok (Tls symbol idx start? true))))))
 
+;; `rebase` is the output profile's typed rebasing decision. The EXE profile
+;; stays fixed-base until #7037 selects dynamic base for it.
 (define (image!
   [g : (&mut g graph.Graph)]
   [s : (& imp.State)]
-  [inspect? : bool]) : ResultImage
+  [inspect? : bool]
+  [rebase : reloc.Rebase]) : ResultImage
   (let
     [imports (try (imp.layout! g s))]
     [tls (try (prepare-tls! g))]
-    [p (try (layout.plan! g))]
+    ;; Every base relocation site exists before layout, so the `.reloc`
+    ;; header is reserved before any file offset is fixed.
+    [reserve?
+      (match (& rebase)
+        [(Dynamic) (or tls.synthesize (layout.rebased-sites? g))]
+        [(Fixed) false])]
+    [p (try (layout.plan! g reserve?))]
     [entry
       (layout.rva g (& p) (graph.global g (& runtime.windows-process-entry)))]
-    [claim (layout.TlsClaim 0 0 0 0 0)]
-    (try (layout.relocate! g (& p)))
-    (let
-      [out (__tl_make-array u8 p.file-size)]
-      (for [i (iterator.range 1 g.sections.len)]
-        (let
-          [sec : (& g graph.LinkSection) (& (array-ref g.sections.slots i))]
-          (when
-            (and (graph.section-live? g sec) (> (array-length sec.bytes) 0))
-            (bytes.byte-buf-builder-copy-array-range-into
-              (&mut out)
-              (+ (array-ref p.sections sec.class).file sec.offset)
-              (& sec.bytes)
-              0
-              sec.size))))
-      (when
-        (>= tls.directory 0)
-        (let
-          [id (array-ref g.symbols.slots tls.directory).section]
-          (unless
-            (and
-              (>= id 0)
-              (= (array-ref g.sections.slots id).class input.rodata)
-              (graph.live? g id))
-            (return (Err "invalid TLS directory symbol"))))
-        (let
-          [r : (& p layout.Span) (& (array-ref p.sections input.tls))]
-          [cb : (& p layout.Span) (& (array-ref p.sections input.callbacks))]
-          [id (array-ref g.symbols.slots tls.index).section]
-          [align r.alignment]
-          [bits : i64 1]
-          (unless
-            (and (>= id 0) (graph.live? g id))
-            (return (Err "invalid TLS index symbol")))
-          (while (> align 1)
-            (set! align (/ align 2))
-            (+= bits 1))
-          (set!
-            claim
-            (layout.TlsClaim
-              (layout.rva g (& p) tls.directory)
-              (layout.rva g (& p) tls.index)
-              p.tls-init
-              (shl bits 20)
-              (if (> cb.size 0)
-                (+
-                  layout.base-va
-                  cb.rva
-                  (if tls.skip-sentinel
-                    8
-                    0))
-                0)))
-          (when
-            tls.synthesize
-            (let
-              [at
-                (verify.file-at
-                  (& (array-ref p.sections input.rodata))
-                  claim.address)]
-              (le.set-u64! (&mut out) at (+ layout.base-va r.rva))
-              (le.set-u64!
-                (&mut out)
-                (+ at 8)
-                (+ layout.base-va r.rva claim.initialized))
-              (le.set-u64! (&mut out) (+ at 16) (+ layout.base-va claim.index))
-              (le.set-u64! (&mut out) (+ at 24) claim.first-callback)
-              (le.set-u32! (&mut out) (+ at 32) (- r.size claim.initialized))
-              (le.set-u32! (&mut out) (+ at 36) claim.alignment)))))
-      (layout.headers! (&mut out) (& p) entry (& imports) claim.address)
-      (verify.sort-functions!
-        (&mut out)
-        (array-ref p.sections input.pdata).file
-        (array-ref p.sections input.pdata).size)
+    [claim (layout.TlsClaim 0 0 0 0)]
+    [sites (reloc.new)]
+    (try (layout.relocate! g (& p) (&mut sites)))
+    (when
+      (>= tls.directory 0)
       (let
-        [thunk
-          (if (< imports.thunks 0)
-            0
-            (+
-              (array-ref p.sections input.code).rva
-              (array-ref g.sections.slots imports.thunks).offset))]
-        (try (verify.verify (& out) s entry (& claim) thunk))
-        (Ok
-          (VerifiedImage
-            (buf.from-array out)
-            entry
-            claim
-            thunk
-            (if inspect?
-              (Selected
-                (box (SelectedLayout (replace! (deref g) (graph.new)) p)))
-              (Omitted))))))))
+        [id (array-ref g.symbols.slots tls.directory).section]
+        (unless
+          (and
+            (>= id 0)
+            (= (array-ref g.sections.slots id).class input.rodata)
+            (graph.live? g id))
+          (return (Err "invalid TLS directory symbol"))))
+      (let
+        [r : (& p layout.Span) (& (array-ref p.sections input.tls))]
+        [cb : (& p layout.Span) (& (array-ref p.sections input.callbacks))]
+        [id (array-ref g.symbols.slots tls.index).section]
+        [align r.alignment]
+        [bits : i64 1]
+        (unless
+          (and (>= id 0) (graph.live? g id))
+          (return (Err "invalid TLS index symbol")))
+        (while (> align 1)
+          (set! align (/ align 2))
+          (+= bits 1))
+        (set!
+          claim
+          (layout.TlsClaim
+            (layout.rva g (& p) tls.directory)
+            (layout.rva g (& p) tls.index)
+            (shl bits 20)
+            (if (> cb.size 0)
+              (+
+                layout.base-va
+                cb.rva
+                (if tls.skip-sentinel
+                  8
+                  0))
+              0))))
+      ;; The synthesized directory's raw-data bounds, index address and any
+      ;; callback array are virtual addresses.
+      (when
+        tls.synthesize
+        (for [field (iterator.range 0 4)]
+          (when
+            (or (< field 3) (!= claim.first-callback 0))
+            (reloc.register!
+              (&mut sites)
+              (reloc.Site (+ claim.address (* 8 field)) reloc.dir64 8 -1 9))))))
+    (let
+      [relocations
+        (match (reloc.plan
+          rebase
+          (& sites)
+          (& (layout.extents (& p.sections)))
+          reloc.max-sites)
+          [(Ok table) table]
+          [(Err why) (return (Err why))])]
+      (try (layout.place-reloc! (&mut p) reserve? (reloc.size (& relocations))))
+      (let
+        [out (__tl_make-array u8 p.file-size)]
+        (for [i (iterator.range 1 g.sections.len)]
+          (let
+            [sec : (& g graph.LinkSection) (& (array-ref g.sections.slots i))]
+            (when
+              (and (graph.section-live? g sec) (> (array-length sec.bytes) 0))
+              (bytes.byte-buf-builder-copy-array-range-into
+                (&mut out)
+                (+ (array-ref p.sections sec.class).file sec.offset)
+                (& sec.bytes)
+                0
+                sec.size))))
+        ;; The raw template spans the whole `.tls` section, zero tail included,
+        ;; and SizeOfZeroFill stays 0 as MSVC and lld emit it: the section's raw
+        ;; size covers its virtual size, so the zero bytes are in the file.
+        (when
+          tls.synthesize
+          (let
+            [r : (& p layout.Span) (& (array-ref p.sections input.tls))]
+            [at
+              (verify.file-at
+                (& (array-ref p.sections input.rodata))
+                claim.address)]
+            (le.set-u64! (&mut out) at (+ layout.base-va r.rva))
+            (le.set-u64! (&mut out) (+ at 8) (+ layout.base-va r.rva r.size))
+            (le.set-u64! (&mut out) (+ at 16) (+ layout.base-va claim.index))
+            (le.set-u64! (&mut out) (+ at 24) claim.first-callback)
+            (le.set-u32! (&mut out) (+ at 36) claim.alignment)))
+        (bytes.byte-buf-builder-copy-array-range-into
+          (&mut out)
+          (array-ref p.sections input.reloc).file
+          (& relocations.bytes)
+          0
+          (reloc.size (& relocations)))
+        (layout.headers!
+          (&mut out)
+          (& p)
+          entry
+          (& imports)
+          claim.address
+          (& relocations.rebase))
+        (verify.sort-functions!
+          (&mut out)
+          (array-ref p.sections input.pdata).file
+          (array-ref p.sections input.pdata).size)
+        (let
+          [thunk
+            (if (< imports.thunks 0)
+              0
+              (+
+                (array-ref p.sections input.code).rva
+                (array-ref g.sections.slots imports.thunks).offset))]
+          (try (verify.verify (& out) s entry (& claim) thunk (& relocations)))
+          (Ok
+            (VerifiedImage
+              (buf.from-array out)
+              entry
+              claim
+              thunk
+              relocations
+              (if inspect?
+                (Selected
+                  (box (SelectedLayout (replace! (deref g) (graph.new)) p)))
+                (Omitted)))))))))
 
 (defenum ResultGraph
   (Ok graph.Graph)
@@ -297,15 +341,12 @@
   [inspect : (&mut resolve.Inspection)]) : ResultImage
   (let
     [g (try (resolve-graph object libraries s inspect))]
-    (image! (&mut g) s inspect.enabled)))
+    (image! (&mut g) s inspect.enabled (reloc.Fixed))))
 
 (defenum ResultLink
   (Linked VerifiedImage)
   (NeedsHost String)
   (Failed graph.Failure))
-
-(define (unclassified [message : String]) : graph.Failure
-  (graph.Failure (graph.Invariant) message))
 
 ;; An unresolved import marks the state for a host linker. Any input a user's
 ;; native library brings may still link through the host linker, as it did
@@ -364,9 +405,10 @@
     ;; directory roots the image adds keep their reasons in it, as in ELF.
     (let
       [result : ResultLink
-        (match (image! (&mut g) (& s) inspect.enabled)
+        (match (image! (&mut g) (& s) inspect.enabled (reloc.Fixed))
           [(Ok image) (Linked image)]
-          [(Err message) (link-failure (& s) natives (unclassified message))])]
+          [(Err message)
+            (link-failure (& s) natives (graph.failed (& g) message))])]
       (Explained
         result
         (if explain?
@@ -463,13 +505,15 @@
     [g (graph.new)]
     [_ (explain.set-enabled! (&mut g.explain) explain?)]
     [resolved (resolve-graph! object libraries s (&mut inspect) (&mut g))]
-    ;; Public --debug never gains a host fallback from a graph limit, so a
-    ;; resolution failure stays a hard internal failure here unless a user's
-    ;; native library is on the link (`debug-failure`).
+    ;; Public --debug never gains a host fallback from a graph limit. A
+    ;; resolution failure keeps the kind its decision site recorded; no PE
+    ;; graph site records `Capacity`, which `debug-failure` reserves for PDB
+    ;; limits, so it stays a hard failure here unless a user's native library
+    ;; is on the link.
     (match (& resolved)
       [(Err message)
         (render! rendered explain? (& g) (& resolved))
-        (return (Err (unclassified (string.copy message))))]
+        (return (Err (graph.failed (& g) (string.copy message))))]
       [(Ok) unit])
     (let
       [request
@@ -477,13 +521,13 @@
           [(Ok record) (CodeView record)]
           [(Err message)
             (render! rendered explain? (& g) (& resolved))
-            (return (Err (unclassified message)))])]
+            (return (Err (graph.failed (& g) message)))])]
       [image
-        (match (image! (&mut g) s true)
+        (match (image! (&mut g) s true (reloc.Fixed))
           [(Ok image) image]
           [(Err message)
             (render! rendered explain? (& g) (& resolved))
-            (return (Err (unclassified message)))])]
+            (return (Err (graph.failed (& g) message)))])]
       ;; As in `link`, the ledger renders after layout, from the graph the
       ;; selection now owns, so it keeps the import and TLS roots.
       [_
@@ -585,7 +629,7 @@
       (& (cvt.empty))
       (& (__tl_make-array u8 0))
       (& (graph.new))
-      (& (layout.Plan (make-array layout.Span 11) 0 0 4096 0 0)))
+      (& (layout.empty-plan)))
       [(Ok _) (test.assert-true false "over-limit PDB accepted")]
       [(Err failure)
         (match (debug-failure (& state) 0 (pdb-failure failure))

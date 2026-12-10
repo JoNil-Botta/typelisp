@@ -4,6 +4,8 @@
 (import linker_pe_input as input)
 (import linker_pe_layout as layout)
 (import linker_pe_imports as imp)
+(import linker_pe_base_reloc as reloc)
+(import stdlib.format)
 (import linker_static_graph as graph)
 (import stdlib.byte_le as le)
 (import stdlib.byte_reader as reader)
@@ -143,15 +145,23 @@
         (return false)))
     (= (le.byte-le-at out (+ at n)) 0)))
 
-(define (imports?
+;; Every failure names the field and the RVA it was read at.
+(define (import-failure [field : (& str)] [rva : i64]) : graph.Status
+  (Err
+    (format.format "invalid PE import {} at RVA {:#x}" (string.copy field) rva)))
+
+(define (import-table
   [out : (& (__tl_dyn-array u8))]
   [r : (& layout.Span)]
   [s : (& s imp.State)]
   [code : (& layout.Span)]
-  [thunk : i64]) : bool
+  [thunk : i64]) : graph.Status
   (when
     (= s.rows.len 0)
-    (return (and (= r.size 0) (directory? out 1 0 0) (directory? out 12 0 0))))
+    (unless
+      (and (= r.size 0) (directory? out 1 0 0) (directory? out 12 0 0))
+      (return (import-failure "directory without imports" r.rva)))
+    (return (Ok)))
   (let
     [ds s.dlls.len]
     [size (* (+ ds 1) 20)]
@@ -166,7 +176,7 @@
         (contains? r lookup (* table-size 2))
         (directory? out 1 r.rva size)
         (directory? out 12 iat table-size))
-      (return false))
+      (return (import-failure "directory or IAT span" r.rva)))
     (for [i (iterator.range 0 s.rows.len)]
       (+= (array-ref counts (array-ref s.rows.slots i).dll) 1))
     (let
@@ -174,26 +184,39 @@
       (for [d (iterator.range 0 ds)]
         (let
           [at (+ r.file (* 20 d))]
+          [rva (+ r.rva (* 20 d))]
           [dll (le.read-u32 out (+ at 12))]
           [name : (& s str) (& (array-ref s.dlls.slots d))]
           (set! (array-ref indices d) next)
           (unless
-            (and
-              (= (le.read-u32 out at) (+ lookup (* 8 next)))
-              (= (le.read-u64 out (+ at 4)) 0)
-              (= (le.read-u32 out (+ at 16)) (+ iat (* 8 next)))
-              (contains? r dll (+ 1 (string.string-length name)))
-              (text? out (file-at r dll) name))
-            (return false))
-          (+= next (array-ref counts d))
+            (= (le.read-u32 out at) (+ lookup (* 8 next)))
+            (return (import-failure "descriptor lookup table" rva)))
+          (unless
+            (= (le.read-u64 out (+ at 4)) 0)
+            (return
+              (import-failure "descriptor TimeDateStamp or ForwarderChain" rva)))
+          (unless
+            (= (le.read-u32 out (+ at 16)) (+ iat (* 8 next)))
+            (return (import-failure "descriptor address table" rva)))
           (unless
             (and
-              (= (le.read-u64 out (file-at r (+ lookup (* 8 next)))) 0)
-              (= (le.read-u64 out (file-at r (+ iat (* 8 next)))) 0))
-            (return false))
+              (contains? r dll (+ 1 (string.string-length name)))
+              (text? out (file-at r dll) name))
+            (return (import-failure "DLL name" dll)))
+          (+= next (array-ref counts d))
+          (unless
+            (= (le.read-u64 out (file-at r (+ lookup (* 8 next)))) 0)
+            (return
+              (import-failure "lookup table terminator" (+ lookup (* 8 next)))))
+          (unless
+            (= (le.read-u64 out (file-at r (+ iat (* 8 next)))) 0)
+            (return
+              (import-failure "address table terminator" (+ iat (* 8 next)))))
           (+= next 1))))
     (for [j (iterator.range (- size 20) size)]
-      (unless (= (le.byte-le-at out (+ r.file j)) 0) (return false)))
+      (unless
+        (= (le.byte-le-at out (+ r.file j)) 0)
+        (return (import-failure "null descriptor" (+ r.rva (- size 20))))))
     (for [i (iterator.range 0 s.rows.len)]
       (let
         [row : (& s imp.Row) (& (array-ref s.rows.slots i))]
@@ -201,7 +224,9 @@
         [address (le.read-u64 out (file-at r (+ lookup delta)))]
         (when
           row.needs-thunk
-          (unless (contains? code thunk 6) (return false))
+          (unless
+            (contains? code thunk 6)
+            (return (import-failure "thunk extent" thunk)))
           (let
             [p (file-at code thunk)]
             (unless
@@ -213,20 +238,27 @@
                     6
                     (cast (cast (le.read-u32 out (+ p 2)) : i32) : i64))
                   (+ iat delta)))
-              (return false)))
+              (return (import-failure "thunk jump" thunk))))
           (+= thunk 6))
         (+= (array-ref indices row.dll) 1)
         (unless
-          (and
-            (= address (le.read-u64 out (file-at r (+ iat delta))))
-            (if (> row.ordinal 0)
-              (= address (bit-or (shl (cast 1 : i64) 63) row.ordinal))
+          (= address (le.read-u64 out (file-at r (+ iat delta))))
+          (return (import-failure "address table entry" (+ iat delta))))
+        (if (> row.ordinal 0)
+          (unless
+            (= address (bit-or (shl (cast 1 : i64) 63) row.ordinal))
+            (return (import-failure "ordinal entry" (+ lookup delta))))
+          (begin
+            (unless
               (and
                 (= (% address 2) 0)
                 (contains? r address (+ 3 (string.string-length (& row.name))))
-                (text? out (+ 2 (file-at r address)) (& row.name)))))
-          (return false))))
-    true))
+                (text? out (+ 2 (file-at r address)) (& row.name)))
+              (return (import-failure "hint/name record" address)))
+            (unless
+              (= (le.read-u16 out (file-at r address)) row.hint)
+              (return (import-failure "hint" address)))))))
+    (Ok)))
 
 (define utf8-manifest : String
   "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">\r\n  <application xmlns=\"urn:schemas-microsoft-com:asm.v3\">\r\n    <windowsSettings>\r\n      <activeCodePage xmlns=\"http://schemas.microsoft.com/SMI/2019/WindowsSettings\">UTF-8</activeCodePage>\r\n    </windowsSettings>\r\n  </application>\r\n</assembly>\r\n")
@@ -274,7 +306,7 @@
 (define (read-layout!
   [out : (& out (__tl_dyn-array u8))]
   [entry : i64]
-  [sections : (&mut (Array layout.Span 11))]) : graph.Status
+  [sections : (&mut (Array layout.Span 12))]) : graph.Status
   (let
     [n (array-length out)]
     [o layout.optional]
@@ -286,7 +318,14 @@
         (= (le.read-u32 out layout.pe) 0x4550)
         (= (le.read-u16 out (+ layout.pe 4)) 0x8664)
         (= (le.read-u16 out (+ layout.pe 20)) 240)
-        (= (le.read-u16 out (+ layout.pe 22)) 0x23)
+        ;; One coherent rebasing profile: `verify` checks which one.
+        (or
+          (and
+            (= (le.read-u16 out (+ layout.pe 22)) 0x22)
+            (= (le.read-u16 out (+ o 70)) 0x160))
+          (and
+            (= (le.read-u16 out (+ layout.pe 22)) 0x23)
+            (= (le.read-u16 out (+ o 70)) 0x100)))
         (= (le.read-u32 out (+ layout.pe 8)) 0)
         (= (le.read-u64 out (+ layout.pe 12)) 0)
         (= (le.read-u16 out (+ o 2)) 0)
@@ -304,10 +343,9 @@
         (= (le.read-u32 out (+ o 32)) 4096)
         (= (le.read-u32 out (+ o 36)) 512)
         (= (le.read-u16 out (+ o 68)) 3)
-        (= (le.read-u16 out (+ o 70)) 0x100)
         (= (le.read-u64 out (+ o 72)) runtime.windows-stack-reserve)
         (= (le.read-u32 out (+ o 108)) 16))
-      (return (Err "invalid fixed-base PE32+ console headers")))
+      (return (Err "invalid PE32+ console headers")))
     (let
       [count (le.read-u16 out (+ layout.pe 6))]
       [image : i64 4096]
@@ -387,9 +425,10 @@
   [imports : (& imp.State)]
   [entry : i64]
   [tls : (& layout.TlsClaim)]
-  [thunk : i64]) : graph.Status
+  [thunk : i64]
+  [relocations : (& reloc.Table)]) : graph.Status
   (let
-    [sections (make-array layout.Span 11)]
+    [sections (layout.spans)]
     (try (read-layout! out entry (&mut sections)))
     (let
       [pdata : (& sections layout.Span) (& (array-ref sections input.pdata))]
@@ -419,21 +458,58 @@
           (directory? out 2 resource.rva resource.size)
           (manifest? out resource))
         (return (Err "invalid UTF-8 manifest resource directory")))
-      (unless
-        (imports? out (& (array-ref sections input.idata)) imports code thunk)
-        (return (Err "invalid PE import directory")))
+      (try
+        (import-table
+          out
+          (& (array-ref sections input.idata))
+          imports
+          code
+          thunk))
+      (try (relocations? out (& sections) relocations))
       (unless
         (tls? out (& sections) tls)
         (return (Err "invalid PE static TLS directory")))
       (for [i (iterator.range 0 16)]
         (unless
-          (or (= i 1) (= i 2) (= i 3) (= i 9) (= i 12) (directory? out i 0 0))
+          (or
+            (= i 1)
+            (= i 2)
+            (= i 3)
+            (= i reloc.directory)
+            (= i 9)
+            (= i 12)
+            (directory? out i 0 0))
           (return (Err "unsupported PE directory claim")))))
     (Ok)))
 
+;; The headers claim exactly the planned rebasing profile; a dynamic base with
+;; sites has one `.reloc` section that the directory spans exactly and whose
+;; re-parsed blocks cover exactly the registered sites.
+(define (relocations?
+  [out : (& (__tl_dyn-array u8))]
+  [ss : (& ss (Array layout.Span 12))]
+  [planned : (& reloc.Table)]) : graph.Status
+  (let
+    [r : (& ss layout.Span) (& (array-ref (deref ss) input.reloc))]
+    (unless
+      (and
+        (=
+          (le.read-u16 out (+ layout.pe 22))
+          (reloc.file-characteristics (& planned.rebase)))
+        (=
+          (le.read-u16 out (+ layout.optional 70))
+          (reloc.dll-characteristics (& planned.rebase))))
+      (return (Err "PE characteristics disagree with the rebasing profile")))
+    (unless
+      (and
+        (= r.size (reloc.size planned))
+        (directory? out reloc.directory r.rva r.size))
+      (return (Err "invalid PE base relocation directory")))
+    (reloc.verify out r.file r.size (& (layout.extents ss)) planned)))
+
 (define (tls?
   [out : (& (__tl_dyn-array u8))]
-  [ss : (& ss (Array layout.Span 11))]
+  [ss : (& ss (Array layout.Span 12))]
   [claim : (& layout.TlsClaim)]) : bool
   (let
     [address claim.address]

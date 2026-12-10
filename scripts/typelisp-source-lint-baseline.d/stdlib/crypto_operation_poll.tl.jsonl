@@ -1,0 +1,1 @@
+{"path":"stdlib/crypto_operation_poll.tl","owner":"decl-v1/6:define14:check-deadline","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"0/1/1:(12/3:not1/1:(12/1:=1/1:(12/22:atomic.atomic-i64-load12/4:flag11/1:02/1:)11/1:02/1:)2/1:)","provenance":"editable-source","occurrence":0}

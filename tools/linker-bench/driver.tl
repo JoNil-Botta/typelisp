@@ -522,18 +522,6 @@
               (byte_buf.as-bytes (& settings.id.profile))))))
       (Ok))))
 
-;; Write `text` to a sibling and move it over `path`, so `path` only ever
-;; holds a whole file.
-(define (write-whole [path : (& str)] [text : (& str)]) : graph.Status
-  (let
-    [staged : String (cat.str-cat (string.copy path) ".partial")]
-    (match (io.try-write-file (& staged) (byte_buf.str-as-bytes text))
-      [(ErrIoUnit error) (return (Err (io.error-message error)))]
-      [(OkIoUnit) unit])
-    (match (fs.try-atomic-replace (& staged) path)
-      [(ErrIoUnit error) (Err (io.error-message error))]
-      [(OkIoUnit) (Ok)])))
-
 ;; `--link-explain`/`--link-trace`: link through the graph with the ledger
 ;; on and write what was asked for, on success or failure. The output is
 ;; published only when the trace is complete; a trace limit fails the link.
@@ -581,10 +569,12 @@
     (unless
       (string.eq (& cfg.explain-path) "")
       (try
-        (write-whole
+        (explain_trace.write-whole
           (& cfg.explain-path)
           (& (explain_render.render (& g) explain_render.default-max-rows)))))
-    (when tracing? (try (write-whole (& cfg.trace-path) (& trace-text))))
+    (when
+      tracing?
+      (try (explain_trace.write-whole (& cfg.trace-path) (& trace-text))))
     status))
 
 (define (ticks->ms-text [ticks : i64] [tps : i64]) : String

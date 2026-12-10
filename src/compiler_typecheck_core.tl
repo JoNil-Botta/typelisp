@@ -141670,7 +141670,7 @@
         [import-root : String (cload.compiler-load-dirname source-path)]
         (match (macro-resolve-generated-import
           (tc-global-shared-view load-state)
-          source-path
+          (string.copy (& source-path))
           (tc-global-shared-view import-root)
           kind
           import-path
@@ -141678,8 +141678,13 @@
           alias
           seen
           (tc-global-shared-view stdlib-roots))
-          [(Ok import)
+          [(Ok resolved-import)
             (let
+              [import : cload.CompilerLoadResolvedImport
+                (cload.compiler-load-resolved-import-beside-importer
+                  resolved-import
+                  (& source-path)
+                  (& import-root))]
               [resolved : String import.resolved]
               [kind : ast.AstImportKind import.kind]
               [import-path : String import.module-name]

@@ -1101,7 +1101,9 @@
   (load-diagnostics (__tl_dyn-array cdiag.CompilerDiagnosticList))
   ;; Programs parsed by the top-level load in progress; see
   ;; CompilerLoadParsedProgramSlot. Slot storage lives in `owner-arena`.
-  (parsed-programs (__tl_dyn-array CompilerLoadParsedPrograms)))
+  (parsed-programs (__tl_dyn-array CompilerLoadParsedPrograms))
+  ;; Interned source root of the load (`compiler-load-set-source-root!`).
+  (source-root-id (__tl_dyn-array i64)))
 
 ;; Per-source traversal data stays explicit without widening the hot recursive
 ;; declaration-loader call for each independently owned field.
@@ -1264,7 +1266,8 @@
         (__tl_make-array CompilerLoadPackageGraphInputs.Absent)
         (__tl_make-array (cdiag.compiler-diagnostic-list-empty))
         (__tl_make-array (cdiag.compiler-diagnostic-list-empty))
-        (__tl_make-array (compiler-load-parsed-programs-empty)))]
+        (__tl_make-array (compiler-load-parsed-programs-empty))
+        (compiler-load-session-state-i64-cell -1))]
     [cell : (__tl_dyn-array CompilerLoadSessionState) (__tl_make-array initial)]
     [address : u64
       (unsafe
@@ -6202,81 +6205,110 @@
         (Some module-id)
         alias))))
 
-;; True when the trailing components of `dir` (a dirname, ending in a
-;; separator) spell the dotted `module` segments.
-(define (compiler-load-dir-spells-module? [dir : (& str)] [module : (& str)]) : bool
-  (let
-    [i : i64 (- (string.string-length dir) 2)]
-    [j : i64 (- (string.string-length module) 1)]
-    [ok : bool
-      (and
-        (>= i 0)
-        (compiler-load-path-separator? (string.string-ref dir (+ i 1))))]
-    (while (and ok (>= j 0))
-      (let
-        [c : char (string.string-ref module j)]
-        (set!
-          ok
-          (and
-            (>= i 0)
-            (if (string.char-eq c '.')
-              (compiler-load-path-separator? (string.string-ref dir i))
-              (string.char-eq c (string.string-ref dir i)))))
-        (-= i 1)
-        (-= j 1)))
-    (and
-      ok
-      (or (< i 0) (compiler-load-path-separator? (string.string-ref dir i))))))
+;; The directory a load's source identities are relative to: the entry's
+;; directory, for a single-file or a package load. Unset (-1) until an entry
+;; fixes it.
+(define (compiler-load-set-source-root! [root : (& str)]) : unit
+  (owned_view.compiler-owned-cell-set!
+    compiler-load-active-session-state.source-root-id
+    0
+    (compiler-load-source-path-id (& (compiler-load-normalize-path root)))))
 
-;; A dotted import resolves next to its importer, so the spelling alone does
-;; not name the file: `helper` from `src/nested/user.tl` and from
-;; `src/main.tl` are different sources. One found beside a nested importer
-;; rather than at the load root (#11301) takes the importer's directory
-;; identity as prefix, the identity its path gives relative to the root, when
-;; the importer's own identity spells its directory. A declared module still
-;; overrides this loader identity.
+;; The dotted identity a normalized source PATH has below ROOT, or "" when it
+;; lies outside ROOT or a directory or file name holds a dot.
+(define (compiler-load-source-identity-below-root
+  [path : (& str)]
+  [root : (& str)]) : String
+  (let
+    [prefix : String
+      (if (compiler-load-cwd-directory? root)
+        ""
+        (compiler-load-root-prefix root))]
+    [prefix-len : i64 (string.string-length prefix)]
+    [path-len : i64 (string.string-length path)]
+    [relative : String
+      (cond
+        [(> prefix-len 0)
+          (if (compiler-load-string-prefix-at? path prefix 0)
+            (string.substring path prefix-len (- path-len prefix-len))
+            "")]
+        [(or
+            (compiler-load-absolute-path? path)
+            (fs.path-normalized-escapes? path))
+          ""]
+        [else (string.copy path)])]
+    (if (compiler-load-tl-path? (& relative))
+      (let
+        [stem : String
+          (compiler-load-strip-tl-extension (string.copy relative))]
+        (if (>= (compiler-load-dotted-module-last-dot (& stem)) 0)
+          ""
+          (compiler-load-module-id-from-path-text (& relative))))
+      "")))
+
+;; A dotted import resolves beside its importer before the load root, so its
+;; spelling alone does not name the file: `helper` from `src/nested/user.tl`
+;; and from `src/main.tl` are different sources (#11301). A module found
+;; beside a nested importer takes the identity its path has below the load's
+;; source root (`nested.helper`), whatever module the importer declares; root
+;; files keep the spelling, which is that identity. A declared module still
+;; overrides this loader identity. IMPORT-ROOT stands in for a load that no
+;; entry rooted.
 (define (compiler-load-resolved-import-beside-importer
   [import : CompilerLoadResolvedImport]
   [importer-path : (& str)]
-  [importer-module : (& str)]
-  [root : (& str)]) : CompilerLoadResolvedImport
-  (let
-    [dot : i64 (compiler-load-dotted-module-last-dot importer-module)]
-    (if (or
-      (< dot 0)
-      (compiler-load-string-prefix-at? (& import.module-name) "stdlib." 0)
-      (match import.kind
-        [(or (Module) (ModuleAll) (ModuleItem _)) false]
-        [_ true]))
-      import
-      (let
-        [importer-dir : String (compiler-load-dirname importer-path)]
-        [prefix : String (string.substring importer-module 0 dot)]
-        [module-path : String
-          (compiler-load-dotted-module-path-uncached (& import.module-name))]
-        (if (and
-          (compiler-load-dir-spells-module? (& importer-dir) (& prefix))
-          (string.eq
-            import.resolved
-            (compiler-load-normalize-path
-              (compiler-load-join-root-path
-                importer-dir
-                (string.copy module-path))))
-          (not
-            (string.eq
-              import.resolved
-              (compiler-load-normalize-path
-                (compiler-load-join-root-path (string.copy root) module-path)))))
-          (let
-            [module-name : String
-              (str_cat.str-cat prefix "." import.module-name)]
+  [import-root : (& str)]) : CompilerLoadResolvedImport
+  (if (or
+    (compiler-load-string-prefix-at? (& import.module-name) "stdlib." 0)
+    (match import.kind
+      [(or (Module) (ModuleAll) (ModuleItem _)) false]
+      [_ true]))
+    import
+    (let
+      [root-id : i64
+        (array-ref compiler-load-active-session-state.source-root-id 0)]
+      [root : String
+        (if (>= root-id 0)
+          (ci.intern-str root-id)
+          (compiler-load-normalize-path import-root))]
+      [importer-dir : String (compiler-load-dirname importer-path)]
+      (if (string.eq
+        (compiler-load-root-prefix
+          (& (compiler-load-normalize-path (& importer-dir))))
+        (compiler-load-root-prefix (& root)))
+        import
+        (let
+          [module-path : String
+            (compiler-load-dotted-module-path-uncached (& import.module-name))]
+          [module-name : String
+            (if (and
+              (string.eq
+                import.resolved
+                (compiler-load-normalize-path
+                  (compiler-load-join-root-path
+                    importer-dir
+                    (string.copy module-path))))
+              (not
+                (string.eq
+                  import.resolved
+                  (compiler-load-normalize-path
+                    (compiler-load-join-root-path
+                      (string.copy root)
+                      module-path)))))
+              (compiler-load-source-identity-below-root
+                (& import.resolved)
+                (& root))
+              "")]
+          (if (or
+            (= (string.string-length module-name) 0)
+            (string.eq module-name import.module-name))
+            import
             (CompilerLoadResolvedImport
               import.resolved
               import.kind
               (string.copy module-name)
               (Some (compiler-load-import-module-id (& module-name)))
-              import.alias))
-          import)))))
+              import.alias)))))))
 
 (define (compiler-load-invalid-selected-import-message
   [import-path : (& str)]
@@ -13802,7 +13834,6 @@
                       (compiler-load-resolved-import-beside-importer
                         resolved-import
                         (& importer-path)
-                        importer-source-module
                         (& import-root))]
                     [resolved : String import.resolved]
                     [kind : ast.AstImportKind import.kind]
@@ -15967,6 +15998,7 @@
   [module-id-fallback : String]
   [source-module-fallback : (& str)]) : ResultCompilerLoadWithPaths
   (compiler-load-set-local-stdlib-tree! (& (compiler-load-dirname path)))
+  (compiler-load-set-source-root! (& (compiler-load-dirname path)))
   (let
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [result : ResultCompilerLoadWithPaths
@@ -16091,6 +16123,7 @@
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
   (compiler-load-set-local-stdlib-tree! (& (compiler-load-dirname path)))
+  (compiler-load-set-source-root! (& (compiler-load-dirname path)))
   (compiler-load-file-with-paths-and-roots-expect-cfg-root-cache-current
     (string.copy path)
     seen
@@ -16108,6 +16141,7 @@
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : ResultCompilerLoadWithPaths
   (compiler-load-set-local-stdlib-tree! (& (compiler-load-dirname path)))
+  (compiler-load-set-source-root! (& (compiler-load-dirname path)))
   (compiler-load-file-with-paths-and-roots-expect-cfg-root-cache-current-with-pools
     load-state
     (& (string.copy path))
@@ -17189,7 +17223,6 @@
                       (compiler-load-resolved-import-beside-importer
                         resolved-import
                         (& importer-path)
-                        importer-source-module
                         (& manifest-dir))]
                     [resolved : String import.resolved]
                     [kind : ast.AstImportKind import.kind]
@@ -18381,6 +18414,7 @@
   [cfgs : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
   ;; A package load keeps the invocation directory as its local tree.
   (compiler-load-set-local-stdlib-tree! "")
+  (compiler-load-set-source-root! (& (compiler-load-dirname input-path)))
   (if emit-entry
     (match (compiler-load-package-stdlib-prelude-file-with-roots-cfg
       (& (string.copy (& compiler-load-runtime-prelude-path)))

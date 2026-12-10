@@ -154,11 +154,6 @@
 (define sp-node-pool-released-bases : (__tl_dyn-array i64)
   (__tl_make-array i64 0))
 
-;; Set while `data-result` reads: no projection suffixes, and the plain data
-;; reader's error texts.
-(define sp-reader-data-mode? : bool
-  false)
-
 (define (sp-node-pool-base-arena-handle-value) : i64
   sp-node-pool-base-arena)
 
@@ -961,8 +956,8 @@
     ":"
     (string.int->string (token.span-start-col span))))
 
-(define (unterminated-list-message [expected : i64]) : String
-  (if sp-reader-data-mode?
+(define (unterminated-list-message [expected : i64] [data? : bool]) : String
+  (if data?
     (str_cat.str-cat
       "reader: unterminated list (missing "
       (quoted-close-delimiter expected)
@@ -1006,6 +1001,14 @@
 (define (form-spanned-result
   [toks : (& toks (__tl_dyn-array token.SpannedToken))]
   [cur : (&mut cur (__tl_dyn-array i64))]) : ResultSpannedSexpr
+  (form-spanned-mode-result toks cur false))
+
+;; `data?` reads plain data (see `data-result`): no projection suffixes, and
+;; the plain data reader's error texts.
+(define (form-spanned-mode-result
+  [toks : (& toks (__tl_dyn-array token.SpannedToken))]
+  [cur : (&mut cur (__tl_dyn-array i64))]
+  [data? : bool]) : ResultSpannedSexpr
   (let
     [st : (& toks token.SpannedToken) (& (array-ref toks (cur-pos cur)))]
     [tok : (& toks token.Token) (token.spanned-token-token-ref st)]
@@ -1043,23 +1046,26 @@
         (form-spanned-compound-result
           toks
           cur
-          (list-spanned-result toks cur span))]
+          (list-spanned-result toks cur span data?)
+          data?)]
       [(= t (token.tag-lbracket))
         (advance cur)
         (form-spanned-compound-result
           toks
           cur
-          (bracket-list-spanned-result toks cur span))]
+          (bracket-list-spanned-result toks cur span data?)
+          data?)]
       [(prefix-tag? t)
         (let
           [name : ci.InternSyntaxId (prefix-symbol t)]
           (advance cur)
           (let
-            [form (try (form-spanned-result toks cur))]
+            [form (try (form-spanned-mode-result toks cur data?))]
             (form-spanned-suffix-result
               toks
               cur
-              (prefix-spanned-form name span form))))]
+              (prefix-spanned-form name span form)
+              data?)))]
       [(= t (token.tag-rparen))
         (Err (token.SourceError "reader: unexpected ')'" span DelimiterError))]
       [(= t (token.tag-rbracket))
@@ -1139,7 +1145,8 @@
 (define (form-spanned-suffix-result
   [toks : (& toks (__tl_dyn-array token.SpannedToken))]
   [cur : (&mut cur (__tl_dyn-array i64))]
-  [base : SpannedSexpr]) : ResultSpannedSexpr
+  [base : SpannedSexpr]
+  [data? : bool]) : ResultSpannedSexpr
   (let
     [st : (& toks token.SpannedToken) (& (array-ref toks (cur-pos cur)))]
     [tok : (& toks token.Token) (token.spanned-token-token-ref st)]
@@ -1153,7 +1160,7 @@
         (unsafe
           (ptr-read (ptr-addr-of base)))
         span)
-      (not sp-reader-data-mode?))
+      (not data?))
       (let
         [text : String (ci.intern-id-str (token.sym-id tok))]
         (if (projection-suffix-symbol? text)
@@ -1161,24 +1168,26 @@
             (advance cur)
             (let
               [projected (try (spanned-projection-suffix-at base text span 1))]
-              (form-spanned-suffix-result toks cur projected)))
+              (form-spanned-suffix-result toks cur projected data?)))
           (Ok base)))
       (Ok base))))
 
 (define (form-spanned-compound-result
   [toks : (& toks (__tl_dyn-array token.SpannedToken))]
   [cur : (&mut cur (__tl_dyn-array i64))]
-  [result : ResultSpannedSexpr]) : ResultSpannedSexpr
+  [result : ResultSpannedSexpr]
+  [data? : bool]) : ResultSpannedSexpr
   (let
     [form (try result)]
-    (form-spanned-suffix-result toks cur form)))
+    (form-spanned-suffix-result toks cur form data?)))
 
 (define (list-spanned-items-result
   [toks : (& toks (__tl_dyn-array token.SpannedToken))]
   [cur : (&mut cur (__tl_dyn-array i64))]
   [open-span : token.SourceSpan]
   [close-tag : i64]
-  [builder : SpannedSexprBuilder]) : ResultSpannedSexpr
+  [builder : SpannedSexprBuilder]
+  [data? : bool]) : ResultSpannedSexpr
   ;; One iteration per item: recursing per item copied the list's result back
   ;; through a frame for every child.
   (let
@@ -1199,12 +1208,10 @@
             (return
               (Err
                 (token.SourceError
-                  (unterminated-list-message close-tag)
+                  (unterminated-list-message close-tag data?)
                   open-span
                   DelimiterError)))]
-          [(and
-              (opposite-close-delimiter? t close-tag)
-              (not sp-reader-data-mode?))
+          [(and (opposite-close-delimiter? t close-tag) (not data?))
             (let
               [span : token.SourceSpan (token.spanned-token-span st)]
               (return
@@ -1215,23 +1222,30 @@
                     DelimiterError))))]
           [else
             (let
-              [head (try (form-spanned-result toks cur))]
+              [head (try (form-spanned-mode-result toks cur data?))]
               (set! items (spanned-sexpr-builder-push items head)))])))
     (Err
       (token.SourceError
-        (unterminated-list-message close-tag)
+        (unterminated-list-message close-tag data?)
         open-span
         DelimiterError))))
 
 (define (list-spanned-result
   [toks : (& toks (__tl_dyn-array token.SpannedToken))]
   [cur : (&mut cur (__tl_dyn-array i64))]
-  [open-span : token.SourceSpan]) : ResultSpannedSexpr
+  [open-span : token.SourceSpan]
+  [data? : bool]) : ResultSpannedSexpr
   (let
     [pool-mark : i64 (sp-node-pool-len)]
     [builder : SpannedSexprBuilder (spanned-sexpr-builder-new)]
     [result : ResultSpannedSexpr
-      (list-spanned-items-result toks cur open-span (token.tag-rparen) builder)]
+      (list-spanned-items-result
+        toks
+        cur
+        open-span
+        (token.tag-rparen)
+        builder
+        data?)]
     (match result
       [(Ok form) (Ok form)]
       [(Err err)
@@ -1242,7 +1256,8 @@
 (define (bracket-list-spanned-result
   [toks : (& toks (__tl_dyn-array token.SpannedToken))]
   [cur : (&mut cur (__tl_dyn-array i64))]
-  [open-span : token.SourceSpan]) : ResultSpannedSexpr
+  [open-span : token.SourceSpan]
+  [data? : bool]) : ResultSpannedSexpr
   (let
     [pool-mark : i64 (sp-node-pool-len)]
     [builder : SpannedSexprBuilder (spanned-sexpr-builder-new)]
@@ -1252,7 +1267,8 @@
         cur
         open-span
         (token.tag-rbracket)
-        builder)]
+        builder
+        data?)]
     (match result
       [(Ok items)
         (let
@@ -1285,11 +1301,6 @@
       (let
         [cur : (__tl_dyn-array i64) (__tl_make-array i64 1)]
         (set! (array-ref cur 0) 0)
-        (set! sp-reader-data-mode? true)
-        (let
-          [result : ResultSpannedSexpr
-            (form-spanned-result (& toks) (&mut cur))]
-          (set! sp-reader-data-mode? false)
-          (match result
-            [(Ok form) (Ok form)]
-            [(Err err) (Err (token.source-error-message err))])))]))
+        (match (form-spanned-mode-result (& toks) (&mut cur) true)
+          [(Ok form) (Ok form)]
+          [(Err err) (Err (token.source-error-message err))]))]))

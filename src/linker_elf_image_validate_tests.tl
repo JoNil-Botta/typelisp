@@ -676,3 +676,73 @@
     ;; The DT_NEEDED name must end exactly at the policy name's length.
     (set-u8! (&mut c) 778 120)
     (pie-rejects (& c) (NeededMismatch) "DT_NEEDED longer than the name")))
+
+;; The index of the first program header of `kind`, or -1.
+(define (header-index [image : (& (__tl_dyn-array u8))] [kind : i64]) : i64
+  (let
+    [phoff : i64 (le.read-u64 image 32)]
+    (for [i (iterator.range 0 (le.read-u16 image 56))]
+      (when (= (le.read-u32 image (+ phoff (* i 56))) kind) (return i)))
+    -1))
+
+(define (header-at [image : (& (__tl_dyn-array u8))] [i : i64] [field : i64]) : i64
+  (+ (+ (le.read-u64 image 32) (* i 56)) field))
+
+;; #11280: a dynamically linked image's unwind tables are found through a
+;; read-only PT_GNU_EH_FRAME over a well-formed, sorted .eh_frame_hdr, and its
+;; PT_TLS is aligned. GNU ld's own images (with PT_TLS in the DSO) pass.
+(test
+  eh-frame-header-and-tls-segments
+  (let
+    [lazy : v.Policy (pie-policy false)]
+    [n : i64 (array-length gcc-pie)]
+    [eh : i64 (header-index (& gcc-pie) 1685382480)]
+    [hdr : i64 (le.read-u64 (& gcc-pie) (header-at (& gcc-pie) eh 8))]
+    [missing : (__tl_dyn-array u8) (copy-prefix (& gcc-pie) n)]
+    [version : (__tl_dyn-array u8) (copy-prefix (& gcc-pie) n)]
+    [unsorted : (__tl_dyn-array u8) (copy-prefix (& gcc-pie) n)]
+    [short : (__tl_dyn-array u8) (copy-prefix (& gcc-pie) n)]
+    [writable : (__tl_dyn-array u8) (copy-prefix (& gcc-pie) n)]
+    [tls : (__tl_dyn-array u8) (copy-prefix (& gcc-pie) n)]
+    [odd : (__tl_dyn-array u8) (copy-prefix (& gcc-pie) n)]
+    (test.assert-true (>= eh 0) "gcc -pie has PT_GNU_EH_FRAME")
+    (test.assert-i64-eq
+      (le.read-u32 (& gcc-pie) (+ hdr 8))
+      3
+      "three FDEs in the search table")
+    ;; Without the header the unwinder cannot find .eh_frame.
+    (le.set-u32! (&mut missing) (header-at (& missing) eh 0) 0)
+    (rejects (& missing) (& lazy) (EhFrameHdrMissing) "no PT_GNU_EH_FRAME")
+    (set-u8! (&mut version) hdr 2)
+    (rejects (& version) (& lazy) (EhFrameHdrMalformed) "header version 2")
+    ;; Swap the first two table rows: the binary search would miss.
+    (for [k (iterator.range 0 8)]
+      (set-u8!
+        (&mut unsorted)
+        (+ hdr (+ 12 k))
+        (cast (array-ref gcc-pie (+ hdr (+ 20 k))) : i64))
+      (set-u8!
+        (&mut unsorted)
+        (+ hdr (+ 20 k))
+        (cast (array-ref gcc-pie (+ hdr (+ 12 k))) : i64)))
+    (rejects (& unsorted) (& lazy) (EhFrameHdrMalformed) "unsorted table")
+    (le.set-u32! (&mut short) (+ hdr 8) 4)
+    (rejects (& short) (& lazy) (EhFrameHdrMalformed) "table past the segment")
+    ;; The read-only load holding the header made writable.
+    (le.set-u32! (&mut writable) (header-at (& writable) 4 4) 6)
+    (rejects
+      (& writable)
+      (& lazy)
+      (EhFrameHdrPlacement)
+      "header in writable memory")
+    ;; PT_GNU_EH_FRAME (vaddr 0x200c) retyped as PT_TLS of a larger alignment.
+    (le.set-u32! (&mut tls) (header-at (& tls) eh 0) 7)
+    (le.set-u64! (&mut tls) (header-at (& tls) eh 48) 16)
+    (rejects (& tls) (& lazy) (TlsMisaligned) "PT_TLS address misaligned")
+    (le.set-u32! (&mut odd) (header-at (& odd) eh 0) 7)
+    (le.set-u64! (&mut odd) (header-at (& odd) eh 48) 12)
+    (rejects
+      (& odd)
+      (& lazy)
+      (TlsMisaligned)
+      "PT_TLS alignment not a power of 2")))

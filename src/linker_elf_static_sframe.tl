@@ -121,16 +121,18 @@
             (Ok (Prepared (- g.sections.len 1) image))])))))
 
 ;; Shift each text-relative start to its final address and encode the table
-;; at the final `.sframe` address.
+;; at the final `.sframe` address. `text-start` and `base` are as for
+;; `linker_elf_static_unwind.relocate!`.
 (define (relocate!
   [g : (&mut g graph.Graph)]
-  [p : (& layout.Plan)]
+  [text-start : i64]
+  [base : i64]
   [prepared : Prepared]) : graph.Status
   (when
     (>= prepared.section 0)
     (let
       [image : sf.CompilerSframeV3Image prepared.image]
-      [text : i64 (+ layout.image-base (array-ref p.ranges input.code).start)]
+      [text : i64 (+ base text-start)]
       [section : (&mut g graph.LinkSection)
         (&mut (array-ref g.sections.slots prepared.section))]
       [limits : sf.CompilerSframeV3Limits
@@ -140,7 +142,7 @@
         (+= (array-ref image.functions i).start-address text))
       (match (sf.compiler-sframe-v3-encode-with-policy
         (& image)
-        (+ layout.image-base section.offset)
+        (+ base section.offset)
         (& policy)
         (& limits))
         [(Err error) (return (Err (sframe.codec-error (& error))))]

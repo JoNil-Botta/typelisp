@@ -92,7 +92,7 @@
             (if (< (array-ref loans index).parent 0)
               (model.Event.Borrow index)
               (model.Event.Reborrow index)))
-          (set! index (+ index 1))))
+          (+= index 1)))
       (unless
         (= action 0)
         (begin
@@ -106,7 +106,7 @@
               [5 (model.Event.Write model.Cell.Left)]
               [6 (model.Event.Write model.Cell.Right)]
               [_ (model.Event.ReadThrough 2 (array-ref loans 2).cell)]))
-          (set! position (+ position 1))))
+          (+= position 1)))
       (set! index 0)
       (while (< index 3)
         (begin
@@ -114,8 +114,8 @@
             (= (bit-and retained (shl 1 index)) 0)
             (begin
               (set! (array-ref out position) (model.Event.Keep index))
-              (set! position (+ position 1))))
-          (set! index (+ index 1))))
+              (+= position 1)))
+          (+= index 1)))
       out)))
 
 ;; `trace` with the referent's reference overwritten (`Kill`) after the
@@ -146,7 +146,7 @@
             (= from at)
             (begin
               (set! (array-ref out to) model.Event.Kill)
-              (set! to (+ to 1))))
+              (+= to 1)))
           (when
             (< from (array-length base))
             (begin
@@ -159,8 +159,8 @@
                     [10 (model.Event.ReadThrough 0 (array-ref loans 0).cell)]
                     [_ (model.Event.WriteThrough 2 (array-ref loans 2).cell)])
                   (array-ref base from)))
-              (set! to (+ to 1))))
-          (set! from (+ from 1))))
+              (+= to 1)))
+          (+= from 1)))
       out)))
 
 (define (witness-loans [mode : i64]) : (Array model.Loan 3)

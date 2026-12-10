@@ -94,23 +94,6 @@
 
 ;; ---------------------------------------------------------------------------
 ;; Text helpers
-(define (split-lines [text : (& text str)]) : svec.Vec
-  (let
-    [lines : svec.Vec (svec.new)]
-    [n : i64 (string.string-length text)]
-    [start : i64 0]
-    [i : i64 0]
-    (while (< i n)
-      (when
-        (= (cast (string.string-ref text i) : i64) 10)
-        (svec.push-ref! (&mut lines) (string.substring text start (- i start)))
-        (set! start (+ i 1)))
-      (+= i 1))
-    (when
-      (< start n)
-      (svec.push-ref! (&mut lines) (string.substring text start (- n start))))
-    lines))
-
 (define (indent-of [line : (& line str)]) : i64
   (let
     [n : i64 (string.string-length line)]
@@ -367,8 +350,8 @@
 ;; pass's state after `gen-reseed!` to the family seed.
 (define (generate [core : gen.Case] [state : gen.GenState]) : gen.Case
   (let
-    [good : svec.Vec (split-lines (& core.good))]
-    [bad : svec.Vec (split-lines (& core.bad))]
+    [good : svec.Vec (gen.split-lines (& core.good))]
+    [bad : svec.Vec (gen.split-lines (& core.bad))]
     [inj : i64 0]
     [g : gen.GenState state]
     [strategy : i64 (gen.gen-range! (&mut g) 0 strategy-count)]

@@ -268,9 +268,12 @@
         compiler_check_core.CompilerCheckObserver.Unobserved)]
     [(Disabled) compiler_check_core.CompilerCheckObserver.Unobserved]))
 
-;; A check's composed lint findings, rendered, and whether policy denies them.
+;; A check's composed lint findings, rendered, their count, and whether
+;; policy denies them. Machine output emits the findings as events and
+;; renders none.
 (defstruct SelfhostCheckLintReport
   (rendered String)
+  (findings i64)
   (denied bool))
 
 (define (selfhost-check-lint-report
@@ -290,8 +293,9 @@
             policy)]
         (SelfhostCheckLintReport
           (lint_driver_core.selfhost-lint-render-result path source (& result))
+          result.len
           result.denied))]
-    [(Disabled) (SelfhostCheckLintReport "" false)]))
+    [(Disabled) (SelfhostCheckLintReport "" 0 false)]))
 
 (define (selfhost-check-file-outcome
   [input-path : String]

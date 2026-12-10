@@ -102,7 +102,8 @@
         (fs.path-join (& dir) "r")
         (fs.path-join (& dir) "f")
         (fs.path-join (& dir) "i")
-        (fs.path-join (& dir) "t"))]
+        (fs.path-join (& dir) "t")
+        (fs.path-join (& dir) "l"))]
     [plan
       (build.build-package-commit-plan-add
         (build.build-package-commit-plan-add-tlci

@@ -113,6 +113,20 @@
   (loop-seen (__tl_dyn-array i64))
   (loop-epoch i64))
 
+;; The function's read-only CFG view, borrowed from the caller for one pass.
+(defstruct OptRangeCfg
+  (:lifetimes c g)
+  (block-dense (& c (__tl_dyn-array ir.CompilerIrBlock)))
+  (block-labels (& c (__tl_dyn-array i64)))
+  (block-id-map (& c (__tl_dyn-array i64)))
+  (reachable (& c (__tl_dyn-array bool)))
+  (rpo-num (& c (__tl_dyn-array i64)))
+  (tin (& c (__tl_dyn-array i64)))
+  (tout (& c (__tl_dyn-array i64)))
+  (pred-off (& c (__tl_dyn-array i64)))
+  (pred-edges (& c (__tl_dyn-array i64)))
+  (nonneg-globals (& g opt_i64_i64_map.Map)))
+
 (define (opt-range-i64-arr [n : i64]) : (__tl_dyn-array i64)
   (__tl_make-array i64 n))
 
@@ -1254,16 +1268,15 @@
 
 (define (opt-range-eval-select
   [st : (& OptRangeState)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
-  [nonneg-globals : (& opt_i64_i64_map.Map)]
+  [cfg : (& (OptRangeCfg c g))]
   [mask : (& ir.CompilerIrValue)]
   [on-true : (& ir.CompilerIrValue)]
   [on-false : (& ir.CompilerIrValue)]
   [ty : (& ast.AstType)]) : OptRangeVal
   (let
-    [mr : OptRangeVal (opt-range-value-get st nonneg-globals mask)]
-    [raw-tr : OptRangeVal (opt-range-value-get st nonneg-globals on-true)]
-    [raw-fr : OptRangeVal (opt-range-value-get st nonneg-globals on-false)]
+    [mr : OptRangeVal (opt-range-value-get st cfg.nonneg-globals mask)]
+    [raw-tr : OptRangeVal (opt-range-value-get st cfg.nonneg-globals on-true)]
+    [raw-fr : OptRangeVal (opt-range-value-get st cfg.nonneg-globals on-false)]
     [tr : OptRangeVal (opt-range-clamp-to-type (& raw-tr) ty)]
     [fr : OptRangeVal (opt-range-clamp-to-type (& raw-fr) ty)]
     [res : OptRangeVal
@@ -1286,7 +1299,7 @@
                     (let
                       [db : i64 (array-ref st.def-block rmv)]
                       [dp : i64 (array-ref st.def-pos rmv)]
-                      (match (& (array-ref block-dense db))
+                      (match (& (array-ref cfg.block-dense db))
                         [(Block _ instrs)
                           (match (ir.compiler-ir-instr-seq-borrow instrs dp)
                             [(BinOp _ cop cl cr cty)
@@ -1342,17 +1355,16 @@
 
 (define (opt-range-eval-instr
   [st : (& OptRangeState)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
-  [nonneg-globals : (& opt_i64_i64_map.Map)]
+  [cfg : (& (OptRangeCfg c g))]
   [instr : (& ir.CompilerIrInstr)]) : OptRangeVal
   (match instr
     [(Mov _ src ty)
       (let
-        [r : OptRangeVal (opt-range-value-get st nonneg-globals (& src))]
+        [r : OptRangeVal (opt-range-value-get st cfg.nonneg-globals (& src))]
         (opt-range-clamp-to-type (& r) (& ty)))]
     [(Cast _ src from-ty to-ty)
       (let
-        [r : OptRangeVal (opt-range-value-get st nonneg-globals (& src))]
+        [r : OptRangeVal (opt-range-value-get st cfg.nonneg-globals (& src))]
         (opt-range-eval-cast (& r) (& from-ty) (& to-ty)))]
     [(Word _ src idx ty)
       (if (and
@@ -1373,7 +1385,7 @@
         (opt-range-range-for-type (& ty)))]
     [(UnOp _ op src ty)
       (let
-        [r : OptRangeVal (opt-range-value-get st nonneg-globals (& src))]
+        [r : OptRangeVal (opt-range-value-get st cfg.nonneg-globals (& src))]
         (match (& op)
           [(Neg)
             (if (opt-range-type-is-i64? (& ty))
@@ -1397,7 +1409,7 @@
           [cmp : i64
             (opt-range-eval-compare
               st
-              nonneg-globals
+              cfg.nonneg-globals
               (& op)
               (& lhs)
               (& rhs)
@@ -1407,8 +1419,8 @@
             [(= cmp 0) (opt-range-const 0)]
             [else (opt-range-interval 0 1)]))
         (let
-          [a : OptRangeVal (opt-range-value-get st nonneg-globals (& lhs))]
-          [b : OptRangeVal (opt-range-value-get st nonneg-globals (& rhs))]
+          [a : OptRangeVal (opt-range-value-get st cfg.nonneg-globals (& lhs))]
+          [b : OptRangeVal (opt-range-value-get st cfg.nonneg-globals (& rhs))]
           [tr : OptRangeVal (opt-range-range-for-type (& ty))]
           (match (& op)
             [(or (Add) (Sub) (Mul))
@@ -1493,8 +1505,7 @@
       (if (= payload.lanes 0)
         (opt-range-eval-select
           st
-          block-dense
-          nonneg-globals
+          cfg
           (& payload.mask)
           (& payload.on-true)
           (& payload.on-false)
@@ -1520,8 +1531,7 @@
 ;;     => `x in [dlo + k, dhi + k]` (when addition does not wrap)
 (define (opt-range-back-refine!
   [st : (&mut OptRangeState)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
-  [nonneg-globals : (& opt_i64_i64_map.Map)]
+  [cfg : (& (OptRangeCfg c g))]
   [var : i64]) : unit
   (let
     [rvar : i64 (opt-range-resolve-copy st var)]
@@ -1535,7 +1545,7 @@
           (let
             [db : i64 (array-ref st.def-block rvar)]
             [dp : i64 (array-ref st.def-pos rvar)]
-            (match (& (array-ref block-dense db))
+            (match (& (array-ref cfg.block-dense db))
               [(Block _ instrs)
                 (match (ir.compiler-ir-instr-seq-borrow instrs dp)
                   [(Cast _ src from-ty to-ty)
@@ -1563,7 +1573,7 @@
                                         [wr : OptRangeVal
                                           (opt-range-value-get
                                             st
-                                            nonneg-globals
+                                            cfg.nonneg-globals
                                             (& rhs))]
                                         (when
                                           (>= wr.lo 1)
@@ -1585,7 +1595,7 @@
                                       [xr : OptRangeVal
                                         (opt-range-value-get
                                           st
-                                          nonneg-globals
+                                          cfg.nonneg-globals
                                           (& lhs))]
                                       (when
                                         (or
@@ -1613,8 +1623,7 @@
 
 (define (opt-range-refine-ne-var!
   [st : (&mut OptRangeState)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
-  [nonneg-globals : (& opt_i64_i64_map.Map)]
+  [cfg : (& (OptRangeCfg c g))]
   [val : (& ir.CompilerIrValue)]
   [r : (& OptRangeVal)]
   [c : (& OptRangeVal)]) : unit
@@ -1628,27 +1637,26 @@
             st
             v
             (& (opt-range-interval (+ r.lo 1) r.hi)))
-          (opt-range-back-refine! st block-dense nonneg-globals v))
+          (opt-range-back-refine! st cfg v))
         (when
           (and (= r.hi c.lo) (> r.hi opt-range-i64-min))
           (opt-range-refine-var-both!
             st
             v
             (& (opt-range-interval r.lo (- r.hi 1))))
-          (opt-range-back-refine! st block-dense nonneg-globals v))]
+          (opt-range-back-refine! st cfg v))]
       [_ unit])))
 
 (define (opt-range-refine-cmp-signed!
   [st : (&mut OptRangeState)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
-  [nonneg-globals : (& opt_i64_i64_map.Map)]
+  [cfg : (& (OptRangeCfg c g))]
   [op : (& ir.CompilerIrBinOp)]
   [lhs : (& ir.CompilerIrValue)]
   [rhs : (& ir.CompilerIrValue)]
   [ty : (& ast.AstType)]) : unit
   (let
-    [raw-a : OptRangeVal (opt-range-value-get st nonneg-globals lhs)]
-    [raw-b : OptRangeVal (opt-range-value-get st nonneg-globals rhs)]
+    [raw-a : OptRangeVal (opt-range-value-get st cfg.nonneg-globals lhs)]
+    [raw-b : OptRangeVal (opt-range-value-get st cfg.nonneg-globals rhs)]
     [a : OptRangeVal (opt-range-clamp-to-type (& raw-a) ty)]
     [b : OptRangeVal (opt-range-clamp-to-type (& raw-b) ty)]
     (match op
@@ -1672,7 +1680,7 @@
                     st
                     lv
                     (& (opt-range-interval opt-range-i64-min (- b.hi delta))))
-                  (opt-range-back-refine! st block-dense nonneg-globals lv))
+                  (opt-range-back-refine! st cfg lv))
                 (match rhs
                   [(Var rv)
                     (when
@@ -1697,26 +1705,10 @@
                   st
                   rv
                   (& (opt-range-interval (+ a.lo delta) opt-range-i64-max)))
-                (opt-range-back-refine! st block-dense nonneg-globals rv))]
+                (opt-range-back-refine! st cfg rv))]
             [_ unit]))]
-      [(Gt)
-        (opt-range-refine-cmp-signed!
-          st
-          block-dense
-          nonneg-globals
-          (& (Lt))
-          rhs
-          lhs
-          ty)]
-      [(Ge)
-        (opt-range-refine-cmp-signed!
-          st
-          block-dense
-          nonneg-globals
-          (& (Le))
-          rhs
-          lhs
-          ty)]
+      [(Gt) (opt-range-refine-cmp-signed! st cfg (& (Lt)) rhs lhs ty)]
+      [(Ge) (opt-range-refine-cmp-signed! st cfg (& (Le)) rhs lhs ty)]
       [(Eq)
         (let
           [m : OptRangeVal (opt-range-meet (& a) (& b))]
@@ -1725,48 +1717,35 @@
               (when
                 (opt-range-var-matches-type? st lv ty)
                 (opt-range-refine-var-both! st lv (& m))
-                (opt-range-back-refine! st block-dense nonneg-globals lv))]
+                (opt-range-back-refine! st cfg lv))]
             [_ unit])
           (match rhs
             [(Var rv)
               (when
                 (opt-range-var-matches-type? st rv ty)
                 (opt-range-refine-var-both! st rv (& m))
-                (opt-range-back-refine! st block-dense nonneg-globals rv))]
+                (opt-range-back-refine! st cfg rv))]
             [_ unit]))]
       [(Ne)
         (when
           (opt-range-val-matches-type? st lhs ty)
-          (opt-range-refine-ne-var!
-            st
-            block-dense
-            nonneg-globals
-            lhs
-            (& a)
-            (& b))
+          (opt-range-refine-ne-var! st cfg lhs (& a) (& b))
           (opt-range-note-ne! st lhs (& b)))
         (when
           (opt-range-val-matches-type? st rhs ty)
-          (opt-range-refine-ne-var!
-            st
-            block-dense
-            nonneg-globals
-            rhs
-            (& b)
-            (& a))
+          (opt-range-refine-ne-var! st cfg rhs (& b) (& a))
           (opt-range-note-ne! st rhs (& a)))]
       [_ unit])))
 
 (define (opt-range-refine-cmp-unsigned!
   [st : (&mut OptRangeState)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
-  [nonneg-globals : (& opt_i64_i64_map.Map)]
+  [cfg : (& (OptRangeCfg c g))]
   [op : (& ir.CompilerIrBinOp)]
   [lhs : (& ir.CompilerIrValue)]
   [rhs : (& ir.CompilerIrValue)]
   [ty : (& ast.AstType)]) : unit
   (let
-    [raw-b : OptRangeVal (opt-range-value-get st nonneg-globals rhs)]
+    [raw-b : OptRangeVal (opt-range-value-get st cfg.nonneg-globals rhs)]
     [b : OptRangeVal (opt-range-clamp-to-type (& raw-b) ty)]
     (match op
       [(or (Lt) (Le))
@@ -1790,7 +1769,7 @@
                         (if strict?
                           (- b.hi 1)
                           b.hi))))
-                  (opt-range-back-refine! st block-dense nonneg-globals lv)
+                  (opt-range-back-refine! st cfg lv)
                   (match rhs
                     [(Var rv)
                       (when
@@ -1816,33 +1795,9 @@
                       rv
                       (& (opt-range-interval 1 b.hi))))]
                 [_ unit]))))]
-      [(Gt)
-        (opt-range-refine-cmp-unsigned!
-          st
-          block-dense
-          nonneg-globals
-          (& (Lt))
-          rhs
-          lhs
-          ty)]
-      [(Ge)
-        (opt-range-refine-cmp-unsigned!
-          st
-          block-dense
-          nonneg-globals
-          (& (Le))
-          rhs
-          lhs
-          ty)]
-      [(or (Eq) (Ne))
-        (opt-range-refine-cmp-signed!
-          st
-          block-dense
-          nonneg-globals
-          op
-          lhs
-          rhs
-          ty)]
+      [(Gt) (opt-range-refine-cmp-unsigned! st cfg (& (Lt)) rhs lhs ty)]
+      [(Ge) (opt-range-refine-cmp-unsigned! st cfg (& (Le)) rhs lhs ty)]
+      [(or (Eq) (Ne)) (opt-range-refine-cmp-signed! st cfg op lhs rhs ty)]
       [_ unit])))
 
 (define (opt-range-flip-cmp [op : (& ir.CompilerIrBinOp)]) : ir.CompilerIrBinOp
@@ -1859,8 +1814,7 @@
 
 (define (opt-range-refine-cond!
   [st : (&mut OptRangeState)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
-  [nonneg-globals : (& opt_i64_i64_map.Map)]
+  [cfg : (& (OptRangeCfg c g))]
   [cond-val : (& ir.CompilerIrValue)]
   [taken : bool]
   [depth : i64]) : unit
@@ -1887,14 +1841,13 @@
                 (let
                   [db : i64 (array-ref st.def-block rv)]
                   [dp : i64 (array-ref st.def-pos rv)]
-                  (match (& (array-ref block-dense db))
+                  (match (& (array-ref cfg.block-dense db))
                     [(Block _ instrs)
                       (match (ir.compiler-ir-instr-seq-borrow instrs dp)
                         [(UnOp _ (Not) inner _)
                           (opt-range-refine-cond!
                             st
-                            block-dense
-                            nonneg-globals
+                            cfg
                             (& inner)
                             (not taken)
                             (- depth 1))]
@@ -1910,15 +1863,13 @@
                                   (= is-and? taken)
                                   (opt-range-refine-cond!
                                     st
-                                    block-dense
-                                    nonneg-globals
+                                    cfg
                                     (& lhs)
                                     taken
                                     (- depth 1))
                                   (opt-range-refine-cond!
                                     st
-                                    block-dense
-                                    nonneg-globals
+                                    cfg
                                     (& rhs)
                                     taken
                                     (- depth 1))))]
@@ -1934,8 +1885,7 @@
                                   [(opt-range-type-signed? (& ty))
                                     (opt-range-refine-cmp-signed!
                                       st
-                                      block-dense
-                                      nonneg-globals
+                                      cfg
                                       (& eff)
                                       (& lhs)
                                       (& rhs)
@@ -1943,8 +1893,7 @@
                                   [(opt-range-type-unsigned? (& ty))
                                     (opt-range-refine-cmp-unsigned!
                                       st
-                                      block-dense
-                                      nonneg-globals
+                                      cfg
                                       (& eff)
                                       (& lhs)
                                       (& rhs)
@@ -1999,14 +1948,12 @@
 
 (define (opt-range-refine-edge!
   [st : (&mut OptRangeState)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
-  [block-labels : (& (__tl_dyn-array i64))]
-  [nonneg-globals : (& opt_i64_i64_map.Map)]
+  [cfg : (& (OptRangeCfg c g))]
   [pred-id : i64]
   [succ-id : i64]) : unit
   (let
-    [succ-label : i64 (array-ref block-labels succ-id)]
-    (match (& (array-ref block-dense pred-id))
+    [succ-label : i64 (array-ref cfg.block-labels succ-id)]
+    (match (& (array-ref cfg.block-dense pred-id))
       [(Block _ instrs)
         (let
           [n : i64 (ir.compiler-ir-instr-seq-count (& instrs))]
@@ -2019,21 +1966,9 @@
                   (!= t-lbl f-lbl)
                   (cond
                     [(= succ-label t-lbl)
-                      (opt-range-refine-cond!
-                        st
-                        block-dense
-                        nonneg-globals
-                        (& cond-v)
-                        true
-                        4)]
+                      (opt-range-refine-cond! st cfg (& cond-v) true 4)]
                     [(= succ-label f-lbl)
-                      (opt-range-refine-cond!
-                        st
-                        block-dense
-                        nonneg-globals
-                        (& cond-v)
-                        false
-                        4)]
+                      (opt-range-refine-cond! st cfg (& cond-v) false 4)]
                     [else unit]))]
               [(or (Switch discr _ cases def-lbl)
                    (TotalEnumSwitch discr _ cases def-lbl _))
@@ -2069,8 +2004,7 @@
                               [(Case cval _)
                                 (opt-range-refine-cmp-signed!
                                   st
-                                  block-dense
-                                  nonneg-globals
+                                  cfg
                                   (& (Ne))
                                   (& discr)
                                   (& (I64 cval))
@@ -2080,40 +2014,32 @@
               [_ unit])))])))
 
 ;; --- Dominance & predecessor helpers -----------------------------------------
-(define (opt-range-dominates?
-  [tin : (& (__tl_dyn-array i64))]
-  [tout : (& (__tl_dyn-array i64))]
-  [a : i64]
-  [b : i64]) : bool
+(define (opt-range-dominates? [cfg : (& (OptRangeCfg c g))] [a : i64] [b : i64]) : bool
   (and
     (>= a 0)
     (>= b 0)
-    (<= (array-ref tin a) (array-ref tin b))
-    (<= (array-ref tout b) (array-ref tout a))))
+    (<= (array-ref cfg.tin a) (array-ref cfg.tin b))
+    (<= (array-ref cfg.tout b) (array-ref cfg.tout a))))
 
 ;; Find the unique non-dead, non-backedge predecessor of `bid` if one exists,
 ;; else -1.
 (define (opt-range-unique-live-entry-pred
   [st : (& OptRangeState)]
-  [reachable : (& (__tl_dyn-array bool))]
-  [tin : (& (__tl_dyn-array i64))]
-  [tout : (& (__tl_dyn-array i64))]
-  [pred-off : (& (__tl_dyn-array i64))]
-  [pred-edges : (& (__tl_dyn-array i64))]
+  [cfg : (& (OptRangeCfg c g))]
   [bid : i64]) : i64
   (let
-    [start : i64 (array-ref pred-off bid)]
-    [end : i64 (array-ref pred-off (+ bid 1))]
+    [start : i64 (array-ref cfg.pred-off bid)]
+    [end : i64 (array-ref cfg.pred-off (+ bid 1))]
     [found : i64 -1]
     [count : i64 0]
     (for [e (iterator.range start end)]
       (let
-        [pid : i64 (array-ref pred-edges e)]
+        [pid : i64 (array-ref cfg.pred-edges e)]
         (when
           (and
-            (array-ref reachable pid)
+            (array-ref cfg.reachable pid)
             (not (array-ref st.block-dead pid))
-            (not (opt-range-dominates? tin tout bid pid)))
+            (not (opt-range-dominates? cfg bid pid)))
           (set! found pid)
           (+= count 1))))
     (if (= count 1)
@@ -2124,53 +2050,20 @@
 ;; collecting the chain so we can apply edge refinements top-down.
 (define (opt-range-apply-entry-chain!
   [st : (&mut OptRangeState)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
-  [block-labels : (& (__tl_dyn-array i64))]
-  [reachable : (& (__tl_dyn-array bool))]
-  [tin : (& (__tl_dyn-array i64))]
-  [tout : (& (__tl_dyn-array i64))]
-  [pred-off : (& (__tl_dyn-array i64))]
-  [pred-edges : (& (__tl_dyn-array i64))]
-  [nonneg-globals : (& opt_i64_i64_map.Map)]
+  [cfg : (& (OptRangeCfg c g))]
   [stop-id : i64]
   [bid : i64]
   [fuel : i64]) : unit
   (when
     (and (> fuel 0) (!= bid stop-id))
     (let
-      [pid : i64
-        (opt-range-unique-live-entry-pred
-          st
-          reachable
-          tin
-          tout
-          pred-off
-          pred-edges
-          bid)]
+      [pid : i64 (opt-range-unique-live-entry-pred st cfg bid)]
       (when
         (>= pid 0)
         (when
           (!= pid stop-id)
-          (opt-range-apply-entry-chain!
-            st
-            block-dense
-            block-labels
-            reachable
-            tin
-            tout
-            pred-off
-            pred-edges
-            nonneg-globals
-            stop-id
-            pid
-            (- fuel 1)))
-        (opt-range-refine-edge!
-          st
-          block-dense
-          block-labels
-          nonneg-globals
-          pid
-          bid)))))
+          (opt-range-apply-entry-chain! st cfg stop-id pid (- fuel 1)))
+        (opt-range-refine-edge! st cfg pid bid)))))
 
 ;; A loop phi's back-edge input, read on the latch -> header edge, also obeys
 ;; every branch on the latch's unique-predecessor chain inside the loop: the
@@ -2180,31 +2073,12 @@
 ;; as dominated predecessors) or at the first merge.
 (define (opt-range-refine-back-chain!
   [st : (&mut OptRangeState)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
-  [block-labels : (& (__tl_dyn-array i64))]
-  [reachable : (& (__tl_dyn-array bool))]
-  [tin : (& (__tl_dyn-array i64))]
-  [tout : (& (__tl_dyn-array i64))]
-  [pred-off : (& (__tl_dyn-array i64))]
-  [pred-edges : (& (__tl_dyn-array i64))]
-  [nonneg-globals : (& opt_i64_i64_map.Map)]
+  [cfg : (& (OptRangeCfg c g))]
   [header-id : i64]
   [latch : i64]) : unit
   (when
     (!= latch header-id)
-    (opt-range-apply-entry-chain!
-      st
-      block-dense
-      block-labels
-      reachable
-      tin
-      tout
-      pred-off
-      pred-edges
-      nonneg-globals
-      header-id
-      latch
-      6)))
+    (opt-range-apply-entry-chain! st cfg header-id latch 6)))
 
 ;; --- BoundsCheck discharge & recording ---------------------------------------
 ;; Decompose `v` as `(base-var, +k)` with `k >= 0` when `v = add base, k`
@@ -2472,23 +2346,17 @@
 
 ;; --- Loop-header Phi fixpoint (1-step widening + coupled-IV + verify) --------
 (define (opt-range-block-is-loop-header?
-  [reachable : (& (__tl_dyn-array bool))]
-  [tin : (& (__tl_dyn-array i64))]
-  [tout : (& (__tl_dyn-array i64))]
-  [pred-off : (& (__tl_dyn-array i64))]
-  [pred-edges : (& (__tl_dyn-array i64))]
+  [cfg : (& (OptRangeCfg c g))]
   [bid : i64]) : bool
   (let
-    [start : i64 (array-ref pred-off bid)]
-    [end : i64 (array-ref pred-off (+ bid 1))]
+    [start : i64 (array-ref cfg.pred-off bid)]
+    [end : i64 (array-ref cfg.pred-off (+ bid 1))]
     [found : bool false]
     (for [e (iterator.range start end)]
       (let
-        [pid : i64 (array-ref pred-edges e)]
+        [pid : i64 (array-ref cfg.pred-edges e)]
         (when
-          (and
-            (array-ref reachable pid)
-            (opt-range-dominates? tin tout bid pid))
+          (and (array-ref cfg.reachable pid) (opt-range-dominates? cfg bid pid))
           (set! found true))))
     found))
 
@@ -2496,15 +2364,7 @@
 ;; (`only-entry?` = true skips backedges; `only-back?` = true takes ONLY backedges).
 (define (opt-range-eval-phi-inputs
   [st : (&mut OptRangeState)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
-  [block-labels : (& (__tl_dyn-array i64))]
-  [block-id-map : (& (__tl_dyn-array i64))]
-  [reachable : (& (__tl_dyn-array bool))]
-  [tin : (& (__tl_dyn-array i64))]
-  [tout : (& (__tl_dyn-array i64))]
-  [pred-off : (& (__tl_dyn-array i64))]
-  [pred-edges : (& (__tl_dyn-array i64))]
-  [nonneg-globals : (& opt_i64_i64_map.Map)]
+  [cfg : (& (OptRangeCfg c g))]
   [header-id : i64]
   [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
   [ty : (& ast.AstType)]
@@ -2517,14 +2377,17 @@
       (let
         [inp (ir.compiler-ir-phi-input-seq-borrow inputs i)]
         [pid : i64
-          (ir.compiler-ir-label-id-find block-id-map block-labels inp.label)]
+          (ir.compiler-ir-label-id-find
+            cfg.block-id-map
+            cfg.block-labels
+            inp.label)]
         (when
           (and
             (>= pid 0)
-            (array-ref reachable pid)
+            (array-ref cfg.reachable pid)
             (not (array-ref st.block-dead pid)))
           (let
-            [is-back? : bool (opt-range-dominates? tin tout header-id pid)]
+            [is-back? : bool (opt-range-dominates? cfg header-id pid)]
             (when
               (and
                 (or (not only-entry?) (not is-back?))
@@ -2535,28 +2398,10 @@
                 [_chain : unit
                   (when
                     is-back?
-                    (opt-range-refine-back-chain!
-                      st
-                      block-dense
-                      block-labels
-                      reachable
-                      tin
-                      tout
-                      pred-off
-                      pred-edges
-                      nonneg-globals
-                      header-id
-                      pid))]
-                [_ref : unit
-                  (opt-range-refine-edge!
-                    st
-                    block-dense
-                    block-labels
-                    nonneg-globals
-                    pid
-                    header-id)]
+                    (opt-range-refine-back-chain! st cfg header-id pid))]
+                [_ref : unit (opt-range-refine-edge! st cfg pid header-id)]
                 [raw-v : OptRangeVal
-                  (opt-range-value-get st nonneg-globals (& inp.value))]
+                  (opt-range-value-get st cfg.nonneg-globals (& inp.value))]
                 [v : OptRangeVal (opt-range-clamp-to-type (& raw-v) ty)]
                 (opt-range-trail-rollback! st tmark)
                 (set! st.rel-len rmark)
@@ -2569,12 +2414,7 @@
 ;; `opt-range-max-loop-blocks`) in RPO order.
 (define (opt-range-collect-loop-blocks
   [st : (&mut OptRangeState)]
-  [reachable : (& (__tl_dyn-array bool))]
-  [rpo-num : (& (__tl_dyn-array i64))]
-  [tin : (& (__tl_dyn-array i64))]
-  [tout : (& (__tl_dyn-array i64))]
-  [pred-off : (& (__tl_dyn-array i64))]
-  [pred-edges : (& (__tl_dyn-array i64))]
+  [cfg : (& (OptRangeCfg c g))]
   [hid : i64]
   [out-ids : (&mut (__tl_dyn-array i64))]) : i64
   (when
@@ -2588,15 +2428,15 @@
     (set! (array-ref st.loop-seen hid) epoch)
     (set! (array-ref out-ids 0) hid)
     (let
-      [ps : i64 (array-ref pred-off hid)]
-      [pe : i64 (array-ref pred-off (+ hid 1))]
+      [ps : i64 (array-ref cfg.pred-off hid)]
+      [pe : i64 (array-ref cfg.pred-off (+ hid 1))]
       (for [e (iterator.range ps pe)]
         (let
-          [pid : i64 (array-ref pred-edges e)]
+          [pid : i64 (array-ref cfg.pred-edges e)]
           (when
             (and
-              (array-ref reachable pid)
-              (opt-range-dominates? tin tout hid pid)
+              (array-ref cfg.reachable pid)
+              (opt-range-dominates? cfg hid pid)
               (!= (array-ref st.loop-seen pid) epoch))
             (set! (array-ref st.loop-seen pid) epoch)
             (if (< cnt opt-range-max-loop-blocks)
@@ -2609,15 +2449,15 @@
       (while (and (< wi cnt) (not overflow?))
         (let
           [cur : i64 (array-ref out-ids wi)]
-          [ps : i64 (array-ref pred-off cur)]
-          [pe : i64 (array-ref pred-off (+ cur 1))]
+          [ps : i64 (array-ref cfg.pred-off cur)]
+          [pe : i64 (array-ref cfg.pred-off (+ cur 1))]
           (for [e (iterator.range ps pe)]
             (let
-              [pid : i64 (array-ref pred-edges e)]
+              [pid : i64 (array-ref cfg.pred-edges e)]
               (when
                 (and
-                  (array-ref reachable pid)
-                  (opt-range-dominates? tin tout hid pid)
+                  (array-ref cfg.reachable pid)
+                  (opt-range-dominates? cfg hid pid)
                   (!= (array-ref st.loop-seen pid) epoch))
                 (set! (array-ref st.loop-seen pid) epoch)
                 (if (< cnt opt-range-max-loop-blocks)
@@ -2636,11 +2476,11 @@
             (for [i (iterator.range gap cnt)]
               (let
                 [key : i64 (array-ref out-ids i)]
-                [kr : i64 (array-ref rpo-num key)]
+                [kr : i64 (array-ref cfg.rpo-num key)]
                 [j : i64 (- i gap)]
                 (while (and
                   (>= j 0)
-                  (> (array-ref rpo-num (array-ref out-ids j)) kr))
+                  (> (array-ref cfg.rpo-num (array-ref out-ids j)) kr))
                   (set! (array-ref out-ids (+ j gap)) (array-ref out-ids j))
                   (-= j gap))
                 (set! (array-ref out-ids (+ j gap)) key)))
@@ -2653,15 +2493,7 @@
 ;; `bid` stay live for downstream blocks until the caller rolls back the phase.
 (define (opt-range-sim-loop-blocks!
   [st : (&mut st OptRangeState)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
-  [block-labels : (& (__tl_dyn-array i64))]
-  [block-id-map : (& (__tl_dyn-array i64))]
-  [reachable : (& (__tl_dyn-array bool))]
-  [tin : (& (__tl_dyn-array i64))]
-  [tout : (& (__tl_dyn-array i64))]
-  [pred-off : (& (__tl_dyn-array i64))]
-  [pred-edges : (& (__tl_dyn-array i64))]
-  [nonneg-globals : (& opt_i64_i64_map.Map)]
+  [cfg : (& (OptRangeCfg c g))]
   [hid : i64]
   [loop-ids : (& (__tl_dyn-array i64))]
   [loop-cnt : i64]) : unit
@@ -2671,39 +2503,15 @@
       [edge-mark : i64 st.trail-len]
       [rmark : i64 st.rel-len]
       [inner-header? : bool
-        (and
-          (!= bid hid)
-          (opt-range-block-is-loop-header?
-            reachable
-            tin
-            tout
-            pred-off
-            pred-edges
-            bid))]
+        (and (!= bid hid) (opt-range-block-is-loop-header? cfg bid))]
       (when
         (!= bid hid)
         (let
-          [pid : i64
-            (opt-range-unique-live-entry-pred
-              st
-              reachable
-              tin
-              tout
-              pred-off
-              pred-edges
-              bid)]
-          (when
-            (>= pid 0)
-            (opt-range-refine-edge!
-              st
-              block-dense
-              block-labels
-              nonneg-globals
-              pid
-              bid))))
+          [pid : i64 (opt-range-unique-live-entry-pred st cfg bid)]
+          (when (>= pid 0) (opt-range-refine-edge! st cfg pid bid))))
       (let
         [post-edge-mark : i64 st.trail-len]
-        (match (& (array-ref block-dense bid))
+        (match (& (array-ref cfg.block-dense bid))
           [(Block _ instrs)
             (let
               [n : i64 (ir.compiler-ir-instr-seq-count (& instrs))]
@@ -2718,15 +2526,7 @@
                             (opt-range-range-for-type (& ty))
                             (opt-range-eval-phi-inputs
                               st
-                              block-dense
-                              block-labels
-                              block-id-map
-                              reachable
-                              tin
-                              tout
-                              pred-off
-                              pred-edges
-                              nonneg-globals
+                              cfg
                               bid
                               (& inputs)
                               (& ty)
@@ -2744,8 +2544,7 @@
                           [r : OptRangeVal
                             (opt-range-eval-instr
                               st
-                              block-dense
-                              nonneg-globals
+                              cfg
                               (ir.compiler-ir-instr-seq-borrow instrs pos))]
                           (opt-range-var-set! st dst (& r)))))])))])
         ;; Undo edge refinements [edge-mark .. post-edge-mark) so facts from
@@ -2768,15 +2567,7 @@
 ;; is bounded by a dominating precondition). Returns `I64_MAX` if unguarded.
 (define (opt-range-phi-backedge-guard-hi
   [st : (&mut OptRangeState)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
-  [block-labels : (& (__tl_dyn-array i64))]
-  [block-id-map : (& (__tl_dyn-array i64))]
-  [reachable : (& (__tl_dyn-array bool))]
-  [tin : (& (__tl_dyn-array i64))]
-  [tout : (& (__tl_dyn-array i64))]
-  [pred-off : (& (__tl_dyn-array i64))]
-  [pred-edges : (& (__tl_dyn-array i64))]
-  [nonneg-globals : (& opt_i64_i64_map.Map)]
+  [cfg : (& (OptRangeCfg c g))]
   [hid : i64]
   [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
   [min-lo : i64]) : i64
@@ -2789,13 +2580,16 @@
       (let
         [inp (ir.compiler-ir-phi-input-seq-borrow inputs i)]
         [pid : i64
-          (ir.compiler-ir-label-id-find block-id-map block-labels inp.label)]
+          (ir.compiler-ir-label-id-find
+            cfg.block-id-map
+            cfg.block-labels
+            inp.label)]
         (when
           (and
             (>= pid 0)
-            (array-ref reachable pid)
+            (array-ref cfg.reachable pid)
             (not (array-ref st.block-dead pid))
-            (opt-range-dominates? tin tout hid pid))
+            (opt-range-dominates? cfg hid pid))
           (+= back-cnt 1)
           (set! back-pid pid)
           (match (& inp.value)
@@ -2810,25 +2604,8 @@
         [wide : OptRangeVal (opt-range-interval min-lo opt-range-i64-max)]
         (opt-range-var-set! st back-var (& wide))
         (when (!= rvar back-var) (opt-range-var-set! st rvar (& wide)))
-        (opt-range-refine-back-chain!
-          st
-          block-dense
-          block-labels
-          reachable
-          tin
-          tout
-          pred-off
-          pred-edges
-          nonneg-globals
-          hid
-          back-pid)
-        (opt-range-refine-edge!
-          st
-          block-dense
-          block-labels
-          nonneg-globals
-          back-pid
-          hid)
+        (opt-range-refine-back-chain! st cfg hid back-pid)
+        (opt-range-refine-edge! st cfg back-pid hid)
         (let
           [gr1 : OptRangeVal (opt-range-var-get st back-var)]
           [gr2 : OptRangeVal (opt-range-var-get st rvar)]
@@ -2843,12 +2620,7 @@
 ;; with constant `step > 0`. Returns `step` (> 0) or 0 if not a positive linear IV.
 (define (opt-range-phi-positive-step
   [st : (& OptRangeState)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
-  [block-labels : (& (__tl_dyn-array i64))]
-  [block-id-map : (& (__tl_dyn-array i64))]
-  [reachable : (& (__tl_dyn-array bool))]
-  [tin : (& (__tl_dyn-array i64))]
-  [tout : (& (__tl_dyn-array i64))]
+  [cfg : (& (OptRangeCfg c g))]
   [hid : i64]
   [phi-dst : i64]
   [inputs : (& inputs ir.CompilerIrPhiInputSeq)]) : i64
@@ -2860,12 +2632,15 @@
       (let
         [inp (ir.compiler-ir-phi-input-seq-borrow inputs i)]
         [pid : i64
-          (ir.compiler-ir-label-id-find block-id-map block-labels inp.label)]
+          (ir.compiler-ir-label-id-find
+            cfg.block-id-map
+            cfg.block-labels
+            inp.label)]
         (when
           (and
             (>= pid 0)
-            (array-ref reachable pid)
-            (opt-range-dominates? tin tout hid pid))
+            (array-ref cfg.reachable pid)
+            (opt-range-dominates? cfg hid pid))
           (+= back-cnt 1)
           (match (& inp.value)
             [(Var v) (set! back-var (opt-range-resolve-copy st v))]
@@ -2880,7 +2655,7 @@
       (let
         [db : i64 (array-ref st.def-block back-var)]
         [dp : i64 (array-ref st.def-pos back-var)]
-        (match (& (array-ref block-dense db))
+        (match (& (array-ref cfg.block-dense db))
           [(Block _ instrs)
             (match (ir.compiler-ir-instr-seq-borrow instrs dp)
               ;; A u64 counter qualifies too: every bound derived from the
@@ -2915,15 +2690,7 @@
 ;; coupled linear-IV bounds + sound post-fixpoint verification.
 (define (opt-range-sim-backedges!
   [st : (&mut OptRangeState)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
-  [block-labels : (& (__tl_dyn-array i64))]
-  [block-id-map : (& (__tl_dyn-array i64))]
-  [reachable : (& (__tl_dyn-array bool))]
-  [tin : (& (__tl_dyn-array i64))]
-  [tout : (& (__tl_dyn-array i64))]
-  [pred-off : (& (__tl_dyn-array i64))]
-  [pred-edges : (& (__tl_dyn-array i64))]
-  [nonneg-globals : (& opt_i64_i64_map.Map)]
+  [cfg : (& (OptRangeCfg c g))]
   [hid : i64]
   [instrs : (& ir.CompilerIrInstrSeq)]
   [phi-cnt : i64]
@@ -2940,41 +2707,13 @@
         st
         (array-ref phi-dsts pi)
         (& (array-ref seed-vals pi))))
-    (opt-range-sim-loop-blocks!
-      st
-      block-dense
-      block-labels
-      block-id-map
-      reachable
-      tin
-      tout
-      pred-off
-      pred-edges
-      nonneg-globals
-      hid
-      loop-ids
-      loop-cnt)
+    (opt-range-sim-loop-blocks! st cfg hid loop-ids loop-cnt)
     (for [pi (iterator.range 0 phi-cnt)]
       (match (ir.compiler-ir-instr-seq-borrow instrs pi)
         [(Phi _ inputs ty)
           (set!
             (array-ref out-back pi)
-            (opt-range-eval-phi-inputs
-              st
-              block-dense
-              block-labels
-              block-id-map
-              reachable
-              tin
-              tout
-              pred-off
-              pred-edges
-              nonneg-globals
-              hid
-              (& inputs)
-              (& ty)
-              false
-              true))]
+            (opt-range-eval-phi-inputs st cfg hid (& inputs) (& ty) false true))]
         [_ unit]))
     (opt-range-trail-rollback! st mark)
     (set! st.rel-len rmark)))
@@ -3035,18 +2774,9 @@
 
 (define (opt-range-solve-loop-header!
   [st : (&mut OptRangeState)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
-  [block-labels : (& (__tl_dyn-array i64))]
-  [block-id-map : (& (__tl_dyn-array i64))]
-  [reachable : (& (__tl_dyn-array bool))]
-  [rpo-num : (& (__tl_dyn-array i64))]
-  [tin : (& (__tl_dyn-array i64))]
-  [tout : (& (__tl_dyn-array i64))]
-  [pred-off : (& (__tl_dyn-array i64))]
-  [pred-edges : (& (__tl_dyn-array i64))]
-  [nonneg-globals : (& opt_i64_i64_map.Map)]
+  [cfg : (& (OptRangeCfg c g))]
   [hid : i64]) : unit
-  (match (& (array-ref block-dense hid))
+  (match (& (array-ref cfg.block-dense hid))
     [(Block _ instrs)
       (let
         [n : i64 (ir.compiler-ir-instr-seq-count (& instrs))]
@@ -3065,16 +2795,7 @@
             [loop-ids : (__tl_dyn-array i64)
               (opt-range-i64-arr opt-range-max-loop-blocks)]
             [loop-cnt : i64
-              (opt-range-collect-loop-blocks
-                st
-                reachable
-                rpo-num
-                tin
-                tout
-                pred-off
-                pred-edges
-                hid
-                (&mut loop-ids))]
+              (opt-range-collect-loop-blocks st cfg hid (&mut loop-ids))]
             (if (= loop-cnt 0)
               (for [pi (iterator.range 0 phi-cnt)]
                 (match (ir.compiler-ir-instr-seq-borrow instrs pi)
@@ -3100,16 +2821,16 @@
                 [coupled : (__tl_dyn-array bool) (opt-range-bool-arr phi-cnt)]
                 [back-edge-cnt : i64
                   (let
-                    [ps : i64 (array-ref pred-off hid)]
-                    [pe : i64 (array-ref pred-off (+ hid 1))]
+                    [ps : i64 (array-ref cfg.pred-off hid)]
+                    [pe : i64 (array-ref cfg.pred-off (+ hid 1))]
                     [bc : i64 0]
                     (for [e (iterator.range ps pe)]
                       (let
-                        [pid : i64 (array-ref pred-edges e)]
+                        [pid : i64 (array-ref cfg.pred-edges e)]
                         (when
                           (and
-                            (array-ref reachable pid)
-                            (opt-range-dominates? tin tout hid pid))
+                            (array-ref cfg.reachable pid)
+                            (opt-range-dominates? cfg hid pid))
                           (+= bc 1))))
                     bc)]
                 ;; Phase 0: seed each header phi from live entry edges only.
@@ -3122,30 +2843,12 @@
                         (opt-range-range-for-type (& ty)))
                       (set!
                         (array-ref iv-steps pi)
-                        (opt-range-phi-positive-step
-                          st
-                          block-dense
-                          block-labels
-                          block-id-map
-                          reachable
-                          tin
-                          tout
-                          hid
-                          dst
-                          (& inputs)))
+                        (opt-range-phi-positive-step st cfg hid dst (& inputs)))
                       (set!
                         (array-ref entry-vals pi)
                         (opt-range-eval-phi-inputs
                           st
-                          block-dense
-                          block-labels
-                          block-id-map
-                          reachable
-                          tin
-                          tout
-                          pred-off
-                          pred-edges
-                          nonneg-globals
+                          cfg
                           hid
                           (& inputs)
                           (& ty)
@@ -3155,15 +2858,7 @@
                 ;; Phase 1: simulate with entry seeds to get 1st backedge values.
                 (opt-range-sim-backedges!
                   st
-                  block-dense
-                  block-labels
-                  block-id-map
-                  reachable
-                  tin
-                  tout
-                  pred-off
-                  pred-edges
-                  nonneg-globals
+                  cfg
                   hid
                   (& instrs)
                   phi-cnt
@@ -3181,15 +2876,7 @@
                 ;; Phase 2: simulate with 1-step joined values & widen candidates.
                 (opt-range-sim-backedges!
                   st
-                  block-dense
-                  block-labels
-                  block-id-map
-                  reachable
-                  tin
-                  tout
-                  pred-off
-                  pred-edges
-                  nonneg-globals
+                  cfg
                   hid
                   (& instrs)
                   phi-cnt
@@ -3214,15 +2901,7 @@
                               [(Phi _ inputs _)
                                 (opt-range-phi-backedge-guard-hi
                                   st
-                                  block-dense
-                                  block-labels
-                                  block-id-map
-                                  reachable
-                                  tin
-                                  tout
-                                  pred-off
-                                  pred-edges
-                                  nonneg-globals
+                                  cfg
                                   hid
                                   (& inputs)
                                   ev.lo)]
@@ -3324,15 +3003,7 @@
                     [all-ok? : bool true]
                     (opt-range-sim-backedges!
                       st
-                      block-dense
-                      block-labels
-                      block-id-map
-                      reachable
-                      tin
-                      tout
-                      pred-off
-                      pred-edges
-                      nonneg-globals
+                      cfg
                       hid
                       (& instrs)
                       phi-cnt
@@ -3411,8 +3082,7 @@
 ;; the same values here. 1 true, 0 false, -1 undecided.
 (define (opt-range-cond-recheck
   [st : (& OptRangeState)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
-  [nonneg-globals : (& opt_i64_i64_map.Map)]
+  [cfg : (& (OptRangeCfg c g))]
   [cond-v : (& ir.CompilerIrValue)]) : i64
   (match cond-v
     [(Var v)
@@ -3422,7 +3092,7 @@
           (>= root 0)
           (< root st.frame)
           (= (array-ref st.def-kind root) 2))
-          (match (& (array-ref block-dense (array-ref st.def-block root)))
+          (match (& (array-ref cfg.block-dense (array-ref st.def-block root)))
             [(Block _ instrs)
               (match (ir.compiler-ir-instr-seq-borrow
                 instrs
@@ -3431,7 +3101,7 @@
                   (if (ir.compiler-ir-binop-compare? (& op))
                     (opt-range-eval-compare
                       st
-                      nonneg-globals
+                      cfg.nonneg-globals
                       (& op)
                       (& lhs)
                       (& rhs)
@@ -3443,42 +3113,12 @@
 
 (define (opt-range-process-block!
   [st : (&mut OptRangeState)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
-  [block-labels : (& (__tl_dyn-array i64))]
-  [block-id-map : (& (__tl_dyn-array i64))]
-  [reachable : (& (__tl_dyn-array bool))]
-  [rpo-num : (& (__tl_dyn-array i64))]
-  [tin : (& (__tl_dyn-array i64))]
-  [tout : (& (__tl_dyn-array i64))]
-  [pred-off : (& (__tl_dyn-array i64))]
-  [pred-edges : (& (__tl_dyn-array i64))]
-  [nonneg-globals : (& opt_i64_i64_map.Map)]
+  [cfg : (& (OptRangeCfg c g))]
   [bid : i64]) : unit
   (let
-    [is-header? : bool
-      (opt-range-block-is-loop-header?
-        reachable
-        tin
-        tout
-        pred-off
-        pred-edges
-        bid)]
-    (when
-      is-header?
-      (opt-range-solve-loop-header!
-        st
-        block-dense
-        block-labels
-        block-id-map
-        reachable
-        rpo-num
-        tin
-        tout
-        pred-off
-        pred-edges
-        nonneg-globals
-        bid))
-    (match (& (array-ref block-dense bid))
+    [is-header? : bool (opt-range-block-is-loop-header? cfg bid)]
+    (when is-header? (opt-range-solve-loop-header! st cfg bid))
+    (match (& (array-ref cfg.block-dense bid))
       [(Block label instrs)
         (let
           [n : i64 (ir.compiler-ir-instr-seq-count (& instrs))]
@@ -3510,15 +3150,7 @@
                     [r : OptRangeVal
                       (opt-range-eval-phi-inputs
                         st
-                        block-dense
-                        block-labels
-                        block-id-map
-                        reachable
-                        tin
-                        tout
-                        pred-off
-                        pred-edges
-                        nonneg-globals
+                        cfg
                         bid
                         (& inputs)
                         (& ty)
@@ -3528,15 +3160,15 @@
               [(BoundsCheck idx len _)
                 (let
                   [ir-v : OptRangeVal
-                    (opt-range-value-get st nonneg-globals (& idx))]
+                    (opt-range-value-get st cfg.nonneg-globals (& idx))]
                   [lr-v : OptRangeVal
-                    (opt-range-value-get st nonneg-globals (& len))]
+                    (opt-range-value-get st cfg.nonneg-globals (& len))]
                   (cond
                     [(opt-range-bounds-check-always-traps? (& ir-v) (& lr-v))
                       (set! (array-ref st.block-dead bid) true)]
                     [(opt-range-bounds-check-provable?
                       st
-                      block-dense
+                      cfg.block-dense
                       (& idx)
                       (& len)
                       (& ir-v)
@@ -3546,7 +3178,7 @@
                     [else
                       (opt-range-record-passed-check!
                         st
-                        block-dense
+                        cfg.block-dense
                         (& idx)
                         (& len)
                         (& lr-v))]))]
@@ -3555,15 +3187,13 @@
                   [r : OptRangeVal
                     (opt-range-eval-instr
                       st
-                      block-dense
-                      nonneg-globals
+                      cfg
                       (ir.compiler-ir-instr-seq-borrow instrs pos))]
                   (opt-range-var-set! st dst (& r))
                   (cond
                     [(opt-range-shift-count-maskable?
                       st
-                      block-dense
-                      nonneg-globals
+                      cfg
                       (& op)
                       (& rhs)
                       (& ty))
@@ -3585,7 +3215,7 @@
                         (opt-range-divmod-op? (& op)))
                       (let
                         [lr : OptRangeVal
-                          (opt-range-value-get st nonneg-globals (& lhs))]
+                          (opt-range-value-get st cfg.nonneg-globals (& lhs))]
                         [retype? : bool
                           (and
                             (opt-range-type-is-i64? (& ty))
@@ -3607,7 +3237,10 @@
                               st
                               (& lr)
                               (&
-                                (opt-range-value-get st nonneg-globals (& rhs)))
+                                (opt-range-value-get
+                                  st
+                                  cfg.nonneg-globals
+                                  (& rhs)))
                               (& rhs)
                               (& ty)))]
                         (when
@@ -3630,9 +3263,9 @@
                           [_ false]))
                       (let
                         [ar : OptRangeVal
-                          (opt-range-value-get st nonneg-globals (& lhs))]
+                          (opt-range-value-get st cfg.nonneg-globals (& lhs))]
                         [br : OptRangeVal
-                          (opt-range-value-get st nonneg-globals (& rhs))]
+                          (opt-range-value-get st cfg.nonneg-globals (& rhs))]
                         [mk : i64
                           (opt-range-mask-fold-kind (& op) (& ar) (& br) (& ty))]
                         [tw : i64 (opt-range-type-int-width (& ty))]
@@ -3663,8 +3296,7 @@
                   [r : OptRangeVal
                     (opt-range-eval-instr
                       st
-                      block-dense
-                      nonneg-globals
+                      cfg
                       (ir.compiler-ir-instr-seq-borrow instrs pos))]
                   (opt-range-var-set! st payload.dst (& r))
                   (when
@@ -3673,7 +3305,10 @@
                       (not (opt-range-addr-taken? st payload.dst)))
                     (let
                       [mr : OptRangeVal
-                        (opt-range-value-get st nonneg-globals (& payload.mask))]
+                        (opt-range-value-get
+                          st
+                          cfg.nonneg-globals
+                          (& payload.mask))]
                       (when
                         (opt-range-is-const? (& mr))
                         (set!
@@ -3687,17 +3322,13 @@
                   [(Var _)
                     (let
                       [cr : OptRangeVal
-                        (opt-range-value-get st nonneg-globals (& cond-v))]
+                        (opt-range-value-get st cfg.nonneg-globals (& cond-v))]
                       [verdict : i64
                         (if (opt-range-is-const? (& cr))
                           (if (!= cr.lo 0)
                             1
                             0)
-                          (opt-range-cond-recheck
-                            st
-                            block-dense
-                            nonneg-globals
-                            (& cond-v)))]
+                          (opt-range-cond-recheck st cfg (& cond-v)))]
                       (when
                         (>= verdict 0)
                         (set!
@@ -3718,8 +3349,7 @@
                       [r : OptRangeVal
                         (opt-range-eval-instr
                           st
-                          block-dense
-                          nonneg-globals
+                          cfg
                           (ir.compiler-ir-instr-seq-borrow instrs pos))]
                       (opt-range-var-set! st dst (& r)))))]))
           ;; Rebuild the block in the caller's outer arena ONLY when changed.
@@ -3763,8 +3393,7 @@
 ;; rewrite from repeating.
 (define (opt-range-shift-count-maskable?
   [st : (& OptRangeState)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
-  [nonneg-globals : (& opt_i64_i64_map.Map)]
+  [cfg : (& (OptRangeCfg c g))]
   [op : (& ir.CompilerIrBinOp)]
   [rhs : (& ir.CompilerIrValue)]
   [ty : (& ast.AstType)]) : bool
@@ -3780,10 +3409,11 @@
               (& (ir.compiler-ir-binop-shift-count-type op)))
             0)
           (not (opt-range-value-addr-taken? st rhs))
-          (not (opt-range-count-literal-masked? st block-dense v))
+          (not (opt-range-count-literal-masked? st cfg.block-dense v))
           (let
             [count-ty : ast.AstType (ir.compiler-ir-binop-shift-count-type op)]
-            [raw-r : OptRangeVal (opt-range-value-get st nonneg-globals rhs)]
+            [raw-r : OptRangeVal
+              (opt-range-value-get st cfg.nonneg-globals rhs)]
             [r : OptRangeVal (opt-range-clamp-to-type (& raw-r) (& count-ty))]
             (and (= r.kind opt-range-kind-known) (>= r.lo 0) (< r.hi width))))]
       [_ false])))
@@ -3904,30 +3534,9 @@
 ;; --- Dominator-tree DFS walk -------------------------------------------------
 (define (opt-range-dfs!
   [st : (&mut OptRangeState)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
-  [block-labels : (& (__tl_dyn-array i64))]
-  [block-id-map : (& (__tl_dyn-array i64))]
-  [reachable : (& (__tl_dyn-array bool))]
-  [rpo-num : (& (__tl_dyn-array i64))]
-  [tin : (& (__tl_dyn-array i64))]
-  [tout : (& (__tl_dyn-array i64))]
-  [pred-off : (& (__tl_dyn-array i64))]
-  [pred-edges : (& (__tl_dyn-array i64))]
-  [nonneg-globals : (& opt_i64_i64_map.Map)]
+  [cfg : (& (OptRangeCfg c g))]
   [bid : i64]) : unit
-  (opt-range-process-block!
-    st
-    block-dense
-    block-labels
-    block-id-map
-    reachable
-    rpo-num
-    tin
-    tout
-    pred-off
-    pred-edges
-    nonneg-globals
-    bid)
+  (opt-range-process-block! st cfg bid)
   (let
     [cs : i64 (array-ref st.dom-child-off bid)]
     [ce : i64 (array-ref st.dom-child-off (+ bid 1))]
@@ -3936,32 +3545,8 @@
         [cid : i64 (array-ref st.dom-child-ids ci)]
         [tmark : i64 st.trail-len]
         [rmark : i64 st.rel-len]
-        (opt-range-apply-entry-chain!
-          st
-          block-dense
-          block-labels
-          reachable
-          tin
-          tout
-          pred-off
-          pred-edges
-          nonneg-globals
-          bid
-          cid
-          6)
-        (opt-range-dfs!
-          st
-          block-dense
-          block-labels
-          block-id-map
-          reachable
-          rpo-num
-          tin
-          tout
-          pred-off
-          pred-edges
-          nonneg-globals
-          cid)
+        (opt-range-apply-entry-chain! st cfg bid cid 6)
+        (opt-range-dfs! st cfg cid)
         (opt-range-trail-rollback! st tmark)
         (set! st.rel-len rmark)))))
 
@@ -4012,8 +3597,7 @@
 (define (opt-range-prescan!
   [st : (&mut OptRangeState)]
   [params : (& ir.CompilerIrParamSeq)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
-  [reachable : (& (__tl_dyn-array bool))]) : unit
+  [cfg : (& (OptRangeCfg c g))]) : unit
   (let
     [pcount : i64 (ir.compiler-ir-param-seq-count params)]
     (for [pi (iterator.range 0 pcount)]
@@ -4028,8 +3612,8 @@
             (set! (array-ref st.vals var) (opt-range-range-for-type (& ty))))])))
   (for [bid (iterator.range 0 st.block-count)]
     (when
-      (array-ref reachable bid)
-      (match (& (array-ref block-dense bid))
+      (array-ref cfg.reachable bid)
+      (match (& (array-ref cfg.block-dense bid))
         [(Block _ instrs)
           (let
             [n : i64 (ir.compiler-ir-instr-seq-count (& instrs))]
@@ -4135,7 +3719,7 @@
   (for [v (iterator.range 0 st.frame)]
     (when
       (= (array-ref st.def-kind v) 9)
-      (match (& (array-ref block-dense (array-ref st.def-block v)))
+      (match (& (array-ref cfg.block-dense (array-ref st.def-block v)))
         [(Block _ instrs)
           (match (ir.compiler-ir-instr-seq-borrow
             instrs
@@ -4171,19 +3755,19 @@
   [frame : i64]
   [entry-id : i64]
   [block-count : i64]
-  [block-labels : (& (__tl_dyn-array i64))]
-  [block-id-map : (& (__tl_dyn-array i64))]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
-  [reachable : (& (__tl_dyn-array bool))]
-  [rpo-num : (& (__tl_dyn-array i64))]
-  [tin : (& (__tl_dyn-array i64))]
-  [tout : (& (__tl_dyn-array i64))]
+  [block-labels : (& c (__tl_dyn-array i64))]
+  [block-id-map : (& c (__tl_dyn-array i64))]
+  [block-dense : (& c (__tl_dyn-array ir.CompilerIrBlock))]
+  [reachable : (& c (__tl_dyn-array bool))]
+  [rpo-num : (& c (__tl_dyn-array i64))]
+  [tin : (& c (__tl_dyn-array i64))]
+  [tout : (& c (__tl_dyn-array i64))]
   [dom-child-off : (__tl_dyn-array i64)]
   [dom-child-ids : (__tl_dyn-array i64)]
-  [pred-off : (& (__tl_dyn-array i64))]
-  [pred-edges : (& (__tl_dyn-array i64))]
+  [pred-off : (& c (__tl_dyn-array i64))]
+  [pred-edges : (& c (__tl_dyn-array i64))]
   [addr-taken-marks : (& (__tl_dyn-array bool))]
-  [nonneg-globals : (& opt_i64_i64_map.Map)]
+  [nonneg-globals : (& g opt_i64_i64_map.Map)]
   [blocks : ir.CompilerIrBlockList]) : OptRangeResult
   (if (or
     (<= frame 0)
@@ -4194,6 +3778,19 @@
     (if (not (array-ref reachable entry-id))
       (Result blocks frame)
       (let
+        [cfg-view : (OptRangeCfg c g)
+          (OptRangeCfg
+            block-dense
+            block-labels
+            block-id-map
+            reachable
+            rpo-num
+            tin
+            tout
+            pred-off
+            pred-edges
+            nonneg-globals)]
+        [cfg (& cfg-view)]
         [outer : arena.Arena
           (unsafe
             (arena.from-raw-handle (arena.raw-handle (arena.current))))]
@@ -4250,21 +3847,9 @@
                   frame
                   (opt-range-i64-arr 0)
                   0)]
-              (opt-range-prescan! (&mut st) params block-dense reachable)
+              (opt-range-prescan! (&mut st) params cfg)
               (opt-range-sort-dom-children! (&mut st) rpo-num)
-              (opt-range-dfs!
-                (&mut st)
-                block-dense
-                block-labels
-                block-id-map
-                reachable
-                rpo-num
-                tin
-                tout
-                pred-off
-                pred-edges
-                nonneg-globals
-                entry-id)
+              (opt-range-dfs! (&mut st) cfg entry-id)
               (set! out-blocks st.out-blocks)
               (set! out-changed st.out-changed)
               (set! out-frame st.next-var)

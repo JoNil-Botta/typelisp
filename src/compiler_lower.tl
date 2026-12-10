@@ -81173,6 +81173,8 @@
                             (tc_core.macro-expand-program-structurally-changed?
                               (tc_core.tc-job-state-macro-state
                                 driver.job-state))]
+                          ;; Retaining the source program also drops what
+                          ;; POST-EXPAND changed; no harness takes this path.
                           [retain-macro-source? : bool
                             (and detach-before-macro? (not macro-changed?))]
                           [detach-load-pools? : bool

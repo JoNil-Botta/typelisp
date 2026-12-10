@@ -1030,9 +1030,9 @@
         (ResultTliCatalogOpen.Err
           "extra tli: TLI configuration fingerprint mismatch")))))
 
-;; Attach the active options' catalog to `load-state` in its own arena, or
+;; Attach the prebuilt stdlib catalog to `load-state` in its own arena, or
 ;; leave the session without one when prebuilt stdlib is inactive.
-(define (tli-open-catalog-for-session!
+(define (tli-open-stdlib-catalog-for-session!
   [load-state : (& compiler_load.CompilerLoadSessionState)]
   [entry-path : (& str)]
   [target : target_cfg.CompilerTargetCfg]
@@ -1098,11 +1098,7 @@
                       decoded
                       owned-cell)
                     ResultTliCatalogOpen.Ok])))]
-          (return
-            (match stdlib-res
-              [(Err msg) (ResultTliCatalogOpen.Err msg)]
-              [(Ok)
-                (tli-open-extra-tli-bundles-for-session! load-state target cfgs)]))))))
+          (return stdlib-res)))))
   (let
     [enclosing : i64 (arena.tl_arena_current)]
     [tli-arena : i64 (arena.tl_arena_make)]
@@ -1131,12 +1127,12 @@
             archive-path
             catalog
             cfgs)
-          (tli-open-extra-tli-bundles-for-session! load-state target cfgs)]
+          ResultTliCatalogOpen.Ok]
         [(Inactive)
           (unsafe
             ;; lint-allow: raw-arena-op -- moved from the audited compiler_driver_core module.
             (arena.tl_arena_destroy tli-arena))
-          (tli-open-extra-tli-bundles-for-session! load-state target cfgs)]
+          ResultTliCatalogOpen.Ok]
         [(Error message)
           (let
             [owned-message : String (string.copy (& message))]
@@ -1144,6 +1140,27 @@
               ;; lint-allow: raw-arena-op -- moved from the audited compiler_driver_core module.
               (arena.tl_arena_destroy tli-arena))
             (ResultTliCatalogOpen.Err owned-message))]))))
+
+;; Attach the active options' catalog and its `--extra-tli` bundles to
+;; `load-state`.
+(define (tli-open-catalog-for-session!
+  [load-state : (& compiler_load.CompilerLoadSessionState)]
+  [entry-path : (& str)]
+  [target : target_cfg.CompilerTargetCfg]
+  [stdlib-roots : (& svec.Vec)]
+  [cfgs : sym_i64_env.SymI64Env]
+  [opt-level : i64]
+  [require-archive : bool]) : ResultTliCatalogOpen
+  (match (tli-open-stdlib-catalog-for-session!
+    load-state
+    entry-path
+    target
+    stdlib-roots
+    cfgs
+    opt-level
+    require-archive)
+    [(Ok) (tli-open-extra-tli-bundles-for-session! load-state target cfgs)]
+    [(Err msg) (ResultTliCatalogOpen.Err msg)]))
 
 (define (tli-package-archive-path
   [profile : pkg_profile.PackageProfile]

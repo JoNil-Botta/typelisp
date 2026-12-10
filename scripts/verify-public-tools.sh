@@ -100,6 +100,7 @@ cli_transcripts_files() {
                 tests/cli/public-cross-sysroot.cases \
                 tests/cli/public-run-events.cases \
                 tests/cli/public-extra-tli-generated.cases \
+                tests/cli/public-extra-tli-inline-test-cfg.cases \
                 tests/cli/public-loader-import-identity.cases \
                 tests/cli/public-parser-must-use.cases \
                 tests/cli/public-result-must-use.cases \

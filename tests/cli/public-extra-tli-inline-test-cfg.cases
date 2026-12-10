@@ -1,0 +1,37 @@
+do none
+target -
+opt -
+
+# `compile` checks an entry's inline tests with `--cfg test`. An `--extra-tli`
+# bundle is built for its own cfg, so it cannot serve the `(cfg test ...)` items
+# that test code reaches: the check loads those modules from source, as
+# `typelisp test` does.
+case extra-tli-inline-test-reaches-cfg-test-item
+file helper.tl
+(define (base) : i64 1)
+(cfg test (define (test-only) : i64 2))
+end-file
+file checks.tl
+(import helper)
+(define (reached) : i64 (cfg test (helper.test-only) 0))
+(define (unreached) : i64 (+ (helper.base) (cfg test (helper.test-only) 0)))
+end-file
+file producer.tl
+(import helper)
+(define (main) : i64 (helper.base))
+end-file
+file consumer.tl
+(import checks)
+(import stdlib.test)
+(test reaches-test-only (test.assert-i64-eq (checks.reached) 2 "test-only"))
+(define (main) : i64 0)
+end-file
+cwd {{dir}}
+step emit-bundle-without-test
+run compile producer.tl --emit-tli --target {{host-target}} --stdlib-root "{{root}}/stdlib" -o producer.tli
+exit 0
+stderr empty
+step check-inline-test-against-bundle
+run compile consumer.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli producer.tli -o consumer.s
+exit 0
+stderr empty

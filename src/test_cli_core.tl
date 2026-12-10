@@ -1997,7 +1997,8 @@
 (define (tltest-reach-decl-live?
   [session : cis.InternStructuralSessionHandle]
   [decl : (& ast.AstDecl)]
-  [names : (& names tltest_name_map.Map)])
+  [names : (& names tltest_name_map.Map)]
+  [clone-out-id : i64])
   (:cold) : bool
   (match decl
     [(Def _ name _ _) (tltest-reachable-name-marked? session names name)]
@@ -2008,12 +2009,10 @@
           (or
             (tltest-reachable-name-marked? session names name)
             (and
-              (tltest-reachable-name-marked?
-                session
-                names
-                (ci.intern "__tl-clone-out"))
+              (tltest-reachable-name-marked? session names clone-out-id)
               (string.is-string-prefix-at (& (ci.intern-str name)) "clone-" 0)))])]
-    [(Unsafe inner-box) (tltest-reach-decl-live? session inner-box names)]
+    [(Unsafe inner-box)
+      (tltest-reach-decl-live? session inner-box names clone-out-id)]
     [_ true]))
 
 ;; Mark what a live declaration (tltest-reach-decl-live?) references.
@@ -2086,6 +2085,7 @@
     [result : tltest_name_map.Map names]
     [count : i64 (ast.ast-decl-list-len decls)]
     [walked : (__tl_dyn-array bool) (__tl_make-array bool count)]
+    [clone-out-id : i64 (ci.intern "__tl-clone-out")]
     [done : bool false]
     (while (not done)
       (let
@@ -2100,7 +2100,11 @@
                   i
                   (ast.ast-decl-module-id cbi.compiler-builtin-id-fix-empty))]
               (when
-                (tltest-reach-decl-live? session (& decl) (& result))
+                (tltest-reach-decl-live?
+                  session
+                  (& decl)
+                  (& result)
+                  clone-out-id)
                 (set! (array-ref walked i) true)
                 (set! result (tltest-reach-mark-decl session decl result))))))
         (set! done (= (tltest_name_map.len (& result)) before))))
@@ -2548,6 +2552,9 @@
       (+= i 1))
     found))
 
+;; Only the stdlib catalog: an `--extra-tli` bundle of a `compile` whose inline
+;; tests are checked here was built for that compile's cfg, without the
+;; `(cfg test ...)` items test code reaches, so its modules load from source.
 (define (tltest-open-stdlib-tli-for-session!
   [entry-path : (& str)]
   [allow-prebuilt : bool]
@@ -2561,14 +2568,16 @@
     [load-state : compiler_load.CompilerLoadSessionState
       (compiler_load.compiler-load-serial-test-session-state)]
     (if (and allow-prebuilt (not (tltest-stdlib-source-path? entry-path)))
-      (driver.compiler-driver-open-tli-catalog-for-session!
-        (& load-state)
-        entry-path
-        target
-        stdlib-roots
-        (tltest-stdlib-tli-cfgs cfgs)
-        opt-level
-        require-archive)
+      (begin
+        (driver.compiler-driver-clear-last-hydrated-archive-path!)
+        (tli_cli.tli-open-stdlib-catalog-for-session!
+          (& load-state)
+          entry-path
+          target
+          stdlib-roots
+          (tltest-stdlib-tli-cfgs cfgs)
+          opt-level
+          require-archive))
       (begin
         (driver.compiler-driver-clear-last-hydrated-archive-path!)
         (compiler_load.compiler-load-session-state-tli-release! (& load-state))

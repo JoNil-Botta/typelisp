@@ -1,7 +1,9 @@
 # A hand-written defdispatch variant resolves as an ordinary value reference
 # in the declaring module (#11263): an import-qualified, aliased, or
 # nested-module function names its declaration, and an unresolved qualified
-# variant is still a clean typecheck diagnostic.
+# variant is still a clean typecheck diagnostic. A variant declared in another
+# module is specialized under that module's view, so free names in its body
+# resolve where they were written, not in the dispatch's module (#11380).
 do none
 opt -
 target -
@@ -102,3 +104,295 @@ end-file
 run check "{{dir}}/main.tl"
 exit 1
 stderr contains error[E0200]: typecheck: unknown defdispatch variant zz.dv
+
+case foreign-variant-body-calls-its-own-helper
+file mb.tl
+(define (helper [x : i64]) : i64
+  (* x 5))
+
+(define (dv [x : i64]) : i64
+  (helper x))
+end-file
+file main.tl
+(import mb)
+
+(defdispatch dv (scalar mb.dv) (avx2 mb.dv))
+
+(define (main) : i64
+  (dv 1))
+end-file
+run run "{{dir}}/main.tl"
+exit 5
+
+case foreign-variant-helper-not-captured-by-dispatch-module
+file mb.tl
+(define (helper [x : i64]) : i64
+  (* x 5))
+
+(define (dv [x : i64]) : i64
+  (helper x))
+end-file
+file main.tl
+(import mb)
+
+(define (helper [x : i64]) : i64
+  (* x 7))
+
+(defdispatch dv (scalar mb.dv) (avx2 mb.dv))
+
+(define (main) : i64
+  (+ (helper 0) (dv 1)))
+end-file
+run run "{{dir}}/main.tl"
+exit 5
+
+case generated-foreign-variant-helper-not-captured-by-use-site
+file mb.tl
+(define (helper [x : i64]) : i64
+  (* x 5))
+
+(define (dv [x : i64]) : i64
+  (helper x))
+
+(defmacro (gen) : Decls
+  `(defdispatch d (scalar dv)))
+end-file
+file main.tl
+(import mb)
+
+(define (helper [x : i64]) : i64
+  (* x 7))
+
+(mb.gen)
+
+(define (main) : i64
+  (+ (helper 0) (d 1)))
+end-file
+run run "{{dir}}/main.tl"
+exit 5
+
+# Forty modules lowered between the variant's module and the dispatch release
+# the variant module's lowering view, so the dispatch rebuilds it.
+case foreign-variant-after-released-module-view
+file mb.tl
+(define scale : i64 5)
+
+(define (helper [x : i64]) : i64
+  (* x scale))
+
+(define (dv [x : i64]) : i64
+  (helper x))
+end-file
+file f1.tl
+(define (f1) : i64
+  0)
+end-file
+file f2.tl
+(define (f2) : i64
+  0)
+end-file
+file f3.tl
+(define (f3) : i64
+  0)
+end-file
+file f4.tl
+(define (f4) : i64
+  0)
+end-file
+file f5.tl
+(define (f5) : i64
+  0)
+end-file
+file f6.tl
+(define (f6) : i64
+  0)
+end-file
+file f7.tl
+(define (f7) : i64
+  0)
+end-file
+file f8.tl
+(define (f8) : i64
+  0)
+end-file
+file f9.tl
+(define (f9) : i64
+  0)
+end-file
+file f10.tl
+(define (f10) : i64
+  0)
+end-file
+file f11.tl
+(define (f11) : i64
+  0)
+end-file
+file f12.tl
+(define (f12) : i64
+  0)
+end-file
+file f13.tl
+(define (f13) : i64
+  0)
+end-file
+file f14.tl
+(define (f14) : i64
+  0)
+end-file
+file f15.tl
+(define (f15) : i64
+  0)
+end-file
+file f16.tl
+(define (f16) : i64
+  0)
+end-file
+file f17.tl
+(define (f17) : i64
+  0)
+end-file
+file f18.tl
+(define (f18) : i64
+  0)
+end-file
+file f19.tl
+(define (f19) : i64
+  0)
+end-file
+file f20.tl
+(define (f20) : i64
+  0)
+end-file
+file f21.tl
+(define (f21) : i64
+  0)
+end-file
+file f22.tl
+(define (f22) : i64
+  0)
+end-file
+file f23.tl
+(define (f23) : i64
+  0)
+end-file
+file f24.tl
+(define (f24) : i64
+  0)
+end-file
+file f25.tl
+(define (f25) : i64
+  0)
+end-file
+file f26.tl
+(define (f26) : i64
+  0)
+end-file
+file f27.tl
+(define (f27) : i64
+  0)
+end-file
+file f28.tl
+(define (f28) : i64
+  0)
+end-file
+file f29.tl
+(define (f29) : i64
+  0)
+end-file
+file f30.tl
+(define (f30) : i64
+  0)
+end-file
+file f31.tl
+(define (f31) : i64
+  0)
+end-file
+file f32.tl
+(define (f32) : i64
+  0)
+end-file
+file f33.tl
+(define (f33) : i64
+  0)
+end-file
+file f34.tl
+(define (f34) : i64
+  0)
+end-file
+file f35.tl
+(define (f35) : i64
+  0)
+end-file
+file f36.tl
+(define (f36) : i64
+  0)
+end-file
+file f37.tl
+(define (f37) : i64
+  0)
+end-file
+file f38.tl
+(define (f38) : i64
+  0)
+end-file
+file f39.tl
+(define (f39) : i64
+  0)
+end-file
+file f40.tl
+(define (f40) : i64
+  0)
+end-file
+file main.tl
+(import mb)
+(import f1)
+(import f2)
+(import f3)
+(import f4)
+(import f5)
+(import f6)
+(import f7)
+(import f8)
+(import f9)
+(import f10)
+(import f11)
+(import f12)
+(import f13)
+(import f14)
+(import f15)
+(import f16)
+(import f17)
+(import f18)
+(import f19)
+(import f20)
+(import f21)
+(import f22)
+(import f23)
+(import f24)
+(import f25)
+(import f26)
+(import f27)
+(import f28)
+(import f29)
+(import f30)
+(import f31)
+(import f32)
+(import f33)
+(import f34)
+(import f35)
+(import f36)
+(import f37)
+(import f38)
+(import f39)
+(import f40)
+
+(define (helper [x : i64]) : i64
+  (* x 7))
+
+(defdispatch dv (scalar mb.dv) (avx2 mb.dv))
+
+(define (main) : i64
+  (+ (helper 0) (dv 1) (f40.f40)))
+end-file
+run run "{{dir}}/main.tl"
+exit 5

@@ -1,2 +1,2 @@
 path	required	advisory	reason
-tests/cli/defdispatch-qualified-variant.cases	stage2-defdispatch-qualified-variant	@corpus	Hand-written defdispatch variants resolve import-qualified and aliased names as ordinary value references.
+tests/cli/defdispatch-qualified-variant.cases	stage2-defdispatch-qualified-variant	@corpus	Hand-written defdispatch variants resolve qualified names; foreign variant bodies resolve in their own module.

@@ -1647,6 +1647,20 @@
   [prefix : (& str)]
   [set : (& load.CompilerPkgLinkSet)])
   (:cold) : ResultBuildPackageString
+  ;; Raw linker arguments cannot be confined to the checkout (#11198).
+  (when
+    (> (fs.string-vector-len (& set.args)) 0)
+    (return
+      (Err
+        (build-package-failure
+          DependencyPolicy
+          (fs.path-join root "typelisp.pkg")
+          (str_cat.str-cat-scoped
+            "build: fetched dependency `"
+            (string.copy name)
+            "` declares raw linker arguments in `(link ("
+            (string.copy prefix)
+            "args ...))`; only the root package and local path dependencies may pass raw linker arguments")))))
   (for [i (iterator.range 0 (fs.string-vector-len (& set.libraries)))]
     (let
       [library : String (fs.string-vector-get (& set.libraries) i "")]

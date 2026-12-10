@@ -3448,13 +3448,19 @@
               : (MutPtr i64))]
           (ptr-write! generation (+ (ptr-read generation) 1)))))))
 
-(define (tc-job-state-reset-file-state! [state : TcJobState]) : unit
+;; The file state an import-index change invalidates. Unused-unsafe tracking
+;; is the caller's for one whole check, so an invalidation inside that check
+;; keeps it armed.
+(define (tc-job-state-reset-derived-file-state! [state : TcJobState]) : unit
   (tc-job-state-reset-advisories! state)
   (tc-job-state-reset-derived-caches! state)
   (tc-module-decl-index-reset! (tc-job-state-macro-state state))
   (tc-inlay-hints-reset-for-state! (tc-job-state-inlay-hints state))
-  (tc-unused-unsafe-tracking-clear! (tc-job-state-unused-unsafe state))
   (tc-spmd-inline-helper-stack-reset-for-job! state))
+
+(define (tc-job-state-reset-file-state! [state : TcJobState]) : unit
+  (tc-job-state-reset-derived-file-state! state)
+  (tc-unused-unsafe-tracking-clear! (tc-job-state-unused-unsafe state)))
 
 ;; Terminal job boundary. Every checked result and macro snapshot has already
 ;; been consumed. Unlike a reusable file reset, this releases storage whose
@@ -123530,9 +123536,8 @@
   (tc-macro-import-index-control-set! state 14 0)
   (tc-macro-import-index-control-set! state 18 0)
   (macro-surface-call-decl-cache-reset! state)
-  (tc-source-dotted-alias-key-cache-reset!)
-  (tc-source-dotted-full-path-key-cache-reset!)
-  (tc-source-qualified-variant-key-cache-reset!)
+  ;; Drops the serial job's source key caches with its derived file state.
+  (tc-job-state-reset-derived-file-state! (tc-serial-job-state))
   (set! tc-imported-module-identity-cache-ready false))
 
 ;; Standalone callers and focused smoke tests use the serial compatibility job.

@@ -30,6 +30,8 @@
 (cfg test (import lint_driver_core as lint_driver))
 (cfg test (import stdlib.fs))
 (cfg test (import stdlib.byte_buf))
+(cfg test (import compiler_typecheck_api as tc_api))
+(cfg test (import lint_baseline_core as lint_baseline))
 
 (cfg
   test
@@ -3444,13 +3446,20 @@
       [result : lint_result.LintResult
         (lint_driver_core.selfhost-lint-compose-source
           source
-          (lsp.lsp-lint-findings
+          (match (sem.compiler-check-source-index-parse
             "lsp-lint-policy.tl"
             source
-            (& (lsp_svec.new))
-            (lsp-test-default-cfgs)
-            (& policy)
-            (arena.tl_arena_current))
+            (lsp-test-default-cfgs))
+            [(Parsed program _)
+              (lsp.lsp-lint-syntax-findings
+                "lsp-lint-policy.tl"
+                source
+                (& program)
+                (& (lsp_svec.new))
+                (lsp-test-default-cfgs)
+                (& policy)
+                (arena.tl_arena_current))]
+            [(Fatal _) (lint.lint-findings-empty)])
           (& policy))]
       (json.stringify-list (lsp.lsp-lint-result-to-json source 1 (& result))))))
 
@@ -3538,7 +3547,10 @@
 
 (cfg
   test
-  (define (lsp-lint-test-cached-result [rule : String] [level : lint.LintLevel]) : lvf.LspLintCache
+  (define (lsp-lint-test-cached-result
+    [rule : String]
+    [level : lint.LintLevel]
+    [identity : lvf.LspLintIdentity]) : lvf.LspLintCache
     (let
       [result : lint_result.LintResult
         (lint_result.lint-result-compose
@@ -3554,7 +3566,22 @@
               (lint.lint-findings-empty)))
           (& (lint_result.lint-result-unsuppressed))
           (& (lsp-lint-test-policy level)))]
-      (LspLintCacheReady result))))
+      (LspLintCacheReady result identity))))
+
+(cfg
+  test
+  ;; The identity of the document's analyzed result, so a substituted cache
+  ;; is current for the same version and configured lint.
+  (define (lsp-lint-test-identity
+    [docs : (& lsp_document_vec.Vec)]
+    [uri : (& str)]) : lvf.LspLintIdentity
+    (match (&
+      (array-ref docs.slots (lsp.lsp-documents-find-index docs uri)).lint)
+      [(LspLintCacheReady _ identity)
+        (lvf.LspLintIdentity
+          (string.copy (& identity.key))
+          (string.copy (& identity.baseline)))]
+      [(LspLintCacheInvalid) (lvf.LspLintIdentity "" "")])))
 
 ;; Analysis composes lint findings once per version; code actions read that
 ;; cached result instead of re-running the collectors on the overlay text.
@@ -3584,7 +3611,7 @@
         (string.contains (& published) "\"severity\":2")
         (>= index 0)
         (match (& (array-ref state.documents.slots index).lint)
-          [(LspLintCacheReady result)
+          [(LspLintCacheReady result _)
             (and
               (= result.len 1)
               (string.eq
@@ -3597,7 +3624,10 @@
     (lsp.lsp-documents-set-lint!
       (&mut state.documents)
       (& uri)
-      (lsp-lint-test-cached-result "nested-let" (Warn)))
+      (lsp-lint-test-cached-result
+        "nested-let"
+        (Warn)
+        (lsp-lint-test-identity (& state.documents) (& uri))))
     (set!
       state
       (lsp-test-deliver
@@ -3613,7 +3643,10 @@
     (lsp.lsp-documents-set-lint!
       (&mut state.documents)
       (& uri)
-      (lsp-lint-test-cached-result "single-begin" (Forbid)))
+      (lsp-lint-test-cached-result
+        "single-begin"
+        (Forbid)
+        (lsp-lint-test-identity (& state.documents) (& uri))))
     (set!
       state
       (lsp-test-deliver
@@ -3703,19 +3736,29 @@
             (& (lsp.lsp-frame-memory-copy-stdout))
             "unused-unsafe")))
       (io.panic "an allowed unused-unsafe rule ran its classifier or published"))
-    (set!
-      state
-      (lsp-lint-test-unused-unsafe-open
+    (let
+      [runs : i64 tc_api.compiler-typecheck-pipeline-runs]
+      (set!
         state
-        "file:///lsp-lint-unused-unsafe-warn.tl"
-        transport
-        job))
+        (lsp-lint-test-unused-unsafe-open
+          state
+          "file:///lsp-lint-unused-unsafe-warn.tl"
+          transport
+          job))
+      ;; Compiler diagnostics, semantic index, must-use and unused-unsafe
+      ;; findings all come from one typecheck of the one parse.
+      (unless
+        (= (- tc_api.compiler-typecheck-pipeline-runs runs) 1)
+        (io.panic "an analysis with unused-unsafe ran more than one typecheck")))
+    ;; The document's one index check tracks its unsafe blocks: no lint
+    ;; fallback check runs beside it.
     (unless
-      (and
-        (= lint_driver.selfhost-lint-unused-unsafe-fallback-file-count 1)
-        (string.contains
-          (& (lsp.lsp-frame-memory-copy-stdout))
-          "\"code\":\"unused-unsafe\""))
+      (= lint_driver.selfhost-lint-unused-unsafe-fallback-file-count 0)
+      (io.panic "a warned unused-unsafe rule ran a second, fallback check"))
+    (unless
+      (string.contains
+        (& (lsp.lsp-frame-memory-copy-stdout))
+        "\"code\":\"unused-unsafe\"")
       (io.panic "a warned unused-unsafe rule did not run or publish"))
     (lsp.lsp-server-state-destroy! state)
     (tc.tc-job-state-retire-owned-storage! job)
@@ -3846,6 +3889,320 @@
       (lsp-documents-smoke-check-cache-ok? (& state.documents) (& support-uri))
       (io.panic
         "a support file only tests import lost its test-only dependency"))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+(cfg
+  test
+  (define (lsp-configured-lint-test-watch [uri : (& str)]) : json.Json
+    (lsp.lsp-json-obj
+      "jsonrpc"
+      (JsonString "2.0")
+      "method"
+      (JsonString "workspace/didChangeWatchedFiles")
+      "params"
+      (lsp.lsp-json-obj
+        "changes"
+        (lsp.lsp-json-array
+          (lsp.lsp-json-list-cons
+            (lsp.lsp-json-obj
+              "uri"
+              (JsonString (string.copy uri))
+              "type"
+              (lsp.lsp-json-number 2))
+            (json.list-empty)))))))
+
+(cfg
+  test
+  (define (lsp-configured-lint-test-manifest [level : (& str)]) : unit
+    (io.write-file
+      "target/lsp_configured_lint/typelisp.pkg"
+      (byte_buf.str-as-bytes
+        (cat.str-cat
+          "(package (name \"configured\") (version \"1\") (kind \"bin\") (entry \"main.tl\") (lint (rule single-begin "
+          (string.copy level)
+          ")))")))))
+
+;; The package's configured lint policy decides the LSP severity (#7336). A
+;; manifest change invalidates the cached result: a code action at the same
+;; document version offers no lint edit until the watched-file refresh
+;; republishes under the new policy. A change older than the retained version
+;; is dropped without analysis or publication.
+(test
+  lsp-configured-lint-follows-manifest-and-version
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [root : String "target/lsp_configured_lint"]
+    [transport : arena.Arena (arena.make)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [_setup : unit
+      (begin
+        (match (fs.try-mkdir-if-missing (& root))
+          [(OkIoUnit) unit]
+          [(ErrIoUnit _) unit])
+        (lsp-configured-lint-test-manifest "deny"))]
+    [root-uri : String
+      (lsp.lsp-resolved-path-to-file-uri
+        (lsp.lsp-normalized-absolute-path (& root)))]
+    [uri : String
+      (lsp.lsp-resolved-path-to-file-uri
+        (lsp.lsp-normalized-absolute-path "target/lsp_configured_lint/main.tl"))]
+    [manifest-uri : String
+      (lsp.lsp-resolved-path-to-file-uri
+        (lsp.lsp-normalized-absolute-path
+          "target/lsp_configured_lint/typelisp.pkg"))]
+    [source : String "(define (main) : i64\n  (begin 42))"]
+    [state : lvf.LspServerState
+      (lsp.lsp-server-state-initialize-workspaces
+        (lsp.lsp-server-state-new)
+        (lsp.lsp-json-obj
+          "params"
+          (lsp.lsp-json-obj
+            "workspaceFolders"
+            (lsp.lsp-json-array
+              (lsp.lsp-json-list-cons
+                (lsp.lsp-json-obj
+                  "uri"
+                  (JsonString root-uri)
+                  "name"
+                  (JsonString "configured"))
+                (json.list-empty)))))
+        (& (lsp.lsp-default-compiler-options)))]
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp-test-document-event "textDocument/didOpen" (& uri) (& source) 3)
+        transport
+        job))
+    (let
+      [published : String (lsp.lsp-frame-memory-copy-stdout)]
+      (unless
+        (and
+          (string.contains (& published) "\"code\":\"single-begin\"")
+          (string.contains (& published) "\"severity\":1")
+          (string.contains (& published) "\"version\":3}"))
+        (io.panic "a configured deny did not publish as a versioned LSP error")))
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp-lint-test-code-action (& uri) "single-begin")
+        transport
+        job))
+    (unless
+      (string.contains
+        (& (lsp.lsp-frame-memory-copy-stdout))
+        "Suppress single-begin for this form")
+      (io.panic "the current lint result offered no suppression"))
+    ;; Same document version, changed policy: the cached result is stale.
+    (lsp-configured-lint-test-manifest "warn")
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp-lint-test-code-action (& uri) "single-begin")
+        transport
+        job))
+    (when
+      (string.contains
+        (& (lsp.lsp-frame-memory-copy-stdout))
+        "Suppress single-begin for this form")
+      (io.panic "a code action used a lint result of a changed policy"))
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp-configured-lint-test-watch (& manifest-uri))
+        transport
+        job))
+    (let
+      [published : String (lsp.lsp-frame-memory-copy-stdout)]
+      (unless
+        (and
+          (string.contains (& published) "\"code\":\"single-begin\"")
+          (string.contains (& published) "\"severity\":2")
+          (not (string.contains (& published) "\"severity\":1")))
+        (io.panic "a manifest watch did not republish under the new policy")))
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp-lint-test-code-action (& uri) "single-begin")
+        transport
+        job))
+    (unless
+      (string.contains
+        (& (lsp.lsp-frame-memory-copy-stdout))
+        "Suppress single-begin for this form")
+      (io.panic "the republished lint result offered no suppression"))
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp-test-document-event
+          "textDocument/didChange"
+          (& uri)
+          "(define (main) : i64 42)"
+          2)
+        transport
+        job))
+    (unless
+      (and
+        (string.eq (& (lsp.lsp-frame-memory-copy-stdout)) "")
+        (=
+          (array-ref
+            state.documents.slots
+            (lsp.lsp-documents-find-index (& state.documents) (& uri))).version
+          3))
+      (io.panic "a stale document version was analyzed or published"))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+;; A parse that needed recovery keeps the syntax findings of the forms it
+;; parsed; module-wide findings, which a dropped form could refute, fail
+;; closed with the semantic ones.
+(test
+  lsp-configured-lint-recovered-parse-keeps-syntax-findings
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [transport : arena.Arena (arena.make)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [uri : String "file:///lsp-lint-recovered.tl"]
+    [state : lvf.LspServerState
+      (lsp-test-deliver
+        (lsp.lsp-server-state-new)
+        (lsp-test-document-event
+          "textDocument/didOpen"
+          (& uri)
+          "(import stdlib.string as s)\n(define (main) : i64\n  (begin 42))"
+          1)
+        transport
+        job)]
+    (let
+      [published : String (lsp.lsp-frame-memory-copy-stdout)]
+      (unless
+        (and
+          (string.contains (& published) "\"code\":\"single-begin\"")
+          (string.contains (& published) "\"code\":\"unused-import\""))
+        (io.panic "the parsed control document lost a lint finding")))
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp-test-document-event
+          "textDocument/didChange"
+          (& uri)
+          "(import stdlib.string as s)\n(define)\n(define (main) : i64\n  (begin 42))"
+          2)
+        transport
+        job))
+    (let
+      [published : String (lsp.lsp-frame-memory-copy-stdout)]
+      (unless
+        (and
+          (string.contains (& published) "parse: malformed define")
+          (string.contains (& published) "\"code\":\"single-begin\"")
+          (not (string.contains (& published) "\"code\":\"unused-import\"")))
+        (io.panic "a recovered parse did not keep only its reliable findings")))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+;; A configured baseline is read-only input to the lint result: one LSP
+;; cannot read reports a lint-config error, and a watched change of that file
+;; refreshes and republishes the document.
+(test
+  lsp-configured-lint-baseline-watch-republishes
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [root : String "target/lsp_configured_baseline"]
+    [baseline-path : String "target/lsp_configured_baseline/debt.txt"]
+    [transport : arena.Arena (arena.make)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [_setup : unit
+      (begin
+        (match (fs.try-mkdir-if-missing (& root))
+          [(OkIoUnit) unit]
+          [(ErrIoUnit _) unit])
+        (fs.try-remove-file-if-exists (& baseline-path))
+        (io.write-file
+          "target/lsp_configured_baseline/typelisp.pkg"
+          (byte_buf.str-as-bytes
+            "(package (name \"baselined\") (version \"1\") (kind \"bin\") (entry \"main.tl\") (lint (baseline check \"debt.txt\")))")))]
+    [root-uri : String
+      (lsp.lsp-resolved-path-to-file-uri
+        (lsp.lsp-normalized-absolute-path (& root)))]
+    [uri : String
+      (lsp.lsp-resolved-path-to-file-uri
+        (lsp.lsp-normalized-absolute-path
+          "target/lsp_configured_baseline/main.tl"))]
+    [baseline-uri : String
+      (lsp.lsp-resolved-path-to-file-uri
+        (lsp.lsp-normalized-absolute-path (& baseline-path)))]
+    [state : lvf.LspServerState
+      (lsp.lsp-server-state-initialize-workspaces
+        (lsp.lsp-server-state-new)
+        (lsp.lsp-json-obj
+          "params"
+          (lsp.lsp-json-obj
+            "workspaceFolders"
+            (lsp.lsp-json-array
+              (lsp.lsp-json-list-cons
+                (lsp.lsp-json-obj
+                  "uri"
+                  (JsonString root-uri)
+                  "name"
+                  (JsonString "baselined"))
+                (json.list-empty)))))
+        (& (lsp.lsp-default-compiler-options)))]
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp-test-document-event
+          "textDocument/didOpen"
+          (& uri)
+          "(define (main) : i64\n  (begin 42))"
+          1)
+        transport
+        job))
+    (let
+      [published : String (lsp.lsp-frame-memory-copy-stdout)]
+      (unless
+        (and
+          (string.contains (& published) "\"code\":\"lint-config\"")
+          (string.contains (& published) "\"code\":\"single-begin\""))
+        (io.panic "an unreadable baseline did not fail closed")))
+    (io.write-file
+      (& baseline-path)
+      (byte_buf.str-as-bytes (lint_baseline.header "baselined")))
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp-configured-lint-test-watch (& baseline-uri))
+        transport
+        job))
+    (let
+      [published : String (lsp.lsp-frame-memory-copy-stdout)]
+      (unless
+        (and
+          (string.contains (& published) "\"code\":\"single-begin\"")
+          (not (string.contains (& published) "\"code\":\"lint-config\"")))
+        (io.panic "a baseline watch did not refresh the lint result")))
+    (fs.try-remove-file-if-exists (& baseline-path))
     (lsp.lsp-server-state-destroy! state)
     (tc.tc-job-state-retire-owned-storage! job)
     (lsp.lsp-frame-memory-reset!)

@@ -42,6 +42,8 @@
 (import lint_config_core as lint_config)
 (import lint_policy_core as lint_policy)
 (import lint_result_core as lint_result)
+(import lint_baseline_cli as lint_baseline)
+(import lint_config_schema as lint_schema)
 (import package_source_core)
 (import package_dep_core)
 (import build_run_core)
@@ -2445,6 +2447,30 @@
         "diagnostics"
         (lsp-json-array diagnostics)))))
 
+;: Publish an analyzed document's diagnostics with the document version that
+;: produced them, so a client drops a publication its newer edit superseded.
+(define (lsp-publish-document-diagnostics
+  [uri : (& str)]
+  [version : i64]
+  [diagnostics : json.JsonSeq])
+  (:cold) : unit
+  (if (< version 0)
+    (lsp-publish-diagnostics uri diagnostics)
+    (lsp-write-json
+      (lsp-json-obj
+        "jsonrpc"
+        (JsonString "2.0")
+        "method"
+        (JsonString "textDocument/publishDiagnostics")
+        "params"
+        (lsp-json-obj
+          "uri"
+          (JsonString (string.copy uri))
+          "diagnostics"
+          (lsp-json-array diagnostics)
+          "version"
+          (lsp-json-number version))))))
+
 (define (lsp-publish-uri-diagnostic [uri : String] [message : String])
   (:cold) : unit
   (lsp-publish-diagnostics
@@ -2552,26 +2578,193 @@
       (arena.from-raw-handle ,session))
     ,@body))
 
-;: The findings lint's own parse yields for the rules `policy` enables. The
-;: checked must-use findings come from the document's one index check.
-(define (lsp-lint-findings
-  [path : (& str)]
-  [text : (& str)]
-  [stdlib-roots : (& lsp_svec.Vec)]
-  [cfgs : sym_i64_env.SymI64Env]
-  [policy : (& lint_policy.LintPolicyResolution)]
-  [session : i64])
+;: The configured lint a document is analyzed under, resolved as `typelisp
+;: lint` resolves it, with the root its baseline census paths are relative to
+;: and the invocation directory; or the diagnostic of a rejected compiler
+;: config, whose document is neither checked nor linted.
+(defenum LspLint
+  (Rejected (Box cdiag.CompilerDiagnostic))
+  (Resolved lint_config.ResolvedLintConfig String String))
+
+(define (lsp-lint-key-field [value : (& str)]) : String
+  (lsp-workspace-semantic-key-field (string.copy value)))
+
+;: Name the bytes of a baseline snapshot: its size and hash when read.
+(define (lsp-lint-baseline-stamp [snapshot : (& lint_baseline.Snapshot)]) : String
+  (match snapshot
+    [(Missing) "missing"]
+    [(Error) "error"]
+    [(Bytes data) (lint_baseline.source-stamp data)]))
+
+;: The identity of a lint result: the document version and every
+;: code-affecting lint input, length-framed: package, manifest, each rule's
+;: effective level, baseline mode, bound path and the bytes `stamp` names,
+;: path remap, target, profile, debug and ordered cfgs. `baseline` is the
+;: bound baseline path whose watched change refreshes the result.
+(define (lsp-lint-identity
+  [lint-input : (& LspLint)]
+  [version : i64]
+  [stamp : (& str)])
+  (:cold) : lvf.LspLintIdentity
+  (match lint-input
+    [(Rejected _)
+      (lvf.LspLintIdentity
+        (cat.str-cat "lsp-lint-v1|" (string.int->string version) "|rejected")
+        "")]
+    [(Resolved config root _)
+      (let
+        [rules : lint.LintRuleList (lint.lint-rule-registry)]
+        [baseline : String
+          (match config.baseline.mode
+            [(Disabled) ""]
+            [_ (string.copy (& config.baseline.bound-path))])]
+        [key : String
+          (cat.str-cat
+            "lsp-lint-v1|"
+            (string.int->string version)
+            "|"
+            (lsp-lint-key-field (& config.package))
+            (lsp-lint-key-field (& config.manifest))
+            (lsp-lint-key-field root)
+            (lsp-lint-key-field
+              (& (lint_schema.baseline-mode-name (& config.baseline.mode))))
+            (lsp-lint-key-field (& baseline))
+            (lsp-lint-key-field stamp)
+            (lsp-lint-key-field (& config.remap.from))
+            (lsp-lint-key-field (& config.remap.to))
+            (lsp-lint-key-field
+              (&
+                (target_cfg.compiler-target-name
+                  (target_cfg.clone-compiler-target-cfg
+                    (& config.compiler.values.target)))))
+            (lsp-lint-key-field
+              (&
+                (pkg_profile.package-profile-name
+                  (pkg_profile.clone-package-profile
+                    (& config.compiler.values.profile)))))
+            (if config.compiler.values.debug
+              "debug|"
+              "nodebug|")
+            (string.int->string (lsp_svec.len (& config.compiler.values.cfgs)))
+            "|cfg|")]
+        (for [index
+          (iterator.range 0 (lsp_svec.len (& config.compiler.values.cfgs)))]
+          (set!
+            key
+            (cat.str-cat
+              key
+              (lsp-lint-key-field
+                (& (lsp_svec.get (& config.compiler.values.cfgs) index ""))))))
+        (set! key (cat.str-cat key "levels|"))
+        (for [index (iterator.range 0 rules.len)]
+          (set!
+            key
+            (cat.str-cat
+              key
+              (string.int->string
+                (lint.lint-level-rank
+                  (&
+                    (lint_policy.lint-policy-rule-level
+                      (& config.policy.decisions)
+                      (& (array-ref rules.slots index).rule-id))))))))
+        (lvf.LspLintIdentity key baseline))]))
+
+;: The identity the document's lint inputs have now, read again from disk:
+;: a cached result whose identity differs is stale even at the same version.
+(define (lsp-lint-current-identity [lint-input : (& LspLint)] [version : i64])
+  (:cold) : lvf.LspLintIdentity
+  (let
+    [stamp : String
+      (match lint-input
+        [(Rejected _) ""]
+        [(Resolved config _ _)
+          (match config.baseline.mode
+            [(Disabled) ""]
+            [_
+              (lsp-lint-baseline-stamp
+                (& (lint_baseline.snapshot (& config.baseline.bound-path))))])])]
+    (lsp-lint-identity lint-input version (& stamp))))
+
+(define (lsp-lint-identity-current?
+  [identity : (& lvf.LspLintIdentity)]
+  [lint-input : (& LspLint)]
+  [version : i64])
+  (:cold) : bool
+  (let
+    [current : lvf.LspLintIdentity
+      (lsp-lint-current-identity lint-input version)]
+    (string.eq (& identity.key) (& current.key))))
+
+;: The baseline one analysis keys its findings against, read-only: LSP
+;: never writes a baseline. `run` addresses the prepared run in `storage`,
+;: or is 0 when no baseline applies; `error` reports one that cannot.
+(defstruct LspLintBaseline
+  (storage (__tl_dyn-array lint_baseline.Run))
+  (run i64)
+  (stamp String)
+  (error String))
+
+(define (lsp-lint-baseline-prepare
+  [config : (& lint_config.ResolvedLintConfig)]
+  [root : (& str)]
+  [cwd : (& str)])
+  (:cold) : LspLintBaseline
+  (let
+    [storage : (__tl_dyn-array lint_baseline.Run)
+      (__tl_make-array lint_baseline.Run 1)]
+    (match config.baseline.mode
+      [(Disabled) (return (LspLintBaseline storage 0 "" ""))]
+      [_ unit])
+    (when
+      (> config.errors.len 0)
+      (return
+        (LspLintBaseline
+          storage
+          0
+          "error"
+          (cat.str-cat
+            "lint config: "
+            (string.copy (& (array-ref config.errors.slots 0).message))))))
+    (match (lint_baseline.prepare (lint_baseline.options) config cwd root)
+      [(Err reason)
+        (LspLintBaseline
+          storage
+          0
+          (lsp-lint-baseline-stamp
+            (& (lint_baseline.snapshot (& config.baseline.bound-path))))
+          (cat.str-cat "lint baseline: " reason))]
+      [(Ok run)
+        (let
+          [stamp : String (lsp-lint-baseline-stamp (& run.initial))]
+          (set! (array-ref storage 0) run)
+          (let
+            [address : i64
+              (unsafe
+                (cast (ptr->int (__tl_array-data storage)) : i64))]
+            (LspLintBaseline storage address stamp "")))])))
+
+;: Rules whose finding depends on the whole module (every reference, or the
+;: entry roots): a form the recovery parse dropped could refute them.
+(define (lsp-lint-module-rule? [rule-id : (& str)]) : bool
+  (or
+    (string.eq rule-id (lint.lint-rule-unused-import-id))
+    (string.eq rule-id (lint.lint-rule-dead-code-id))))
+
+;: The findings of a recovered parse that stay reliable: per-form syntax
+;: findings. Module-wide ones fail closed, as checked ones do by never running.
+(define (lsp-lint-recovered-findings [findings : lint.LintFindings])
   (:cold) : lint.LintFindings
   (let
-    [source (string.copy text)]
-    (lsp-in-compiler-session
-      session
-      (lint_driver_core.selfhost-lint-source-with-roots-and-cfg-and-policy
-        path
-        source
-        stdlib-roots
-        cfgs
-        policy))))
+    [out : lint.LintFindings (lint.lint-findings-empty)]
+    (for [index (iterator.range 0 findings.len)]
+      (unless
+        (lsp-lint-module-rule? (& (array-ref findings.slots index).rule-id))
+        (set!
+          out
+          (lint.lint-findings-add
+            (lint.clone-lint-finding (& (array-ref findings.slots index)))
+            out))))
+    out))
 
 (define (lsp-compiler-diagnostics-for-uri
   [uri : (& str)]
@@ -2649,8 +2842,9 @@
   (:cold) : LspAnalyzeResult
   (let
     [message : String (lsp-validation-error-message line col msg ctx)]
-    (lsp-publish-diagnostics
+    (lsp-publish-document-diagnostics
       uri
+      version
       (lsp-json-list-cons
         (lsp-diagnostic-from-byte-position-data
           text
@@ -2694,7 +2888,7 @@
         (& diagnostics)
         0
         lint-diags)]
-    (lsp-publish-diagnostics uri uri-diags)
+    (lsp-publish-document-diagnostics uri version uri-diags)
     (LspAnalyzeResult
       (lsp-publish-external-diagnostic-groups
         uri
@@ -2708,20 +2902,29 @@
       semantic-present
       LspLintCacheInvalid)))
 
-(defenum LspConfigDiagnostic
-  (None)
-  (Rejected (Box cdiag.CompilerDiagnostic)))
+(define (lsp-parse-document
+  [path : (& str)]
+  [text : (& str)]
+  [cfgs : sym_i64_env.SymI64Env]
+  [session : i64]) : parser.ResultAstProgramRecovery
+  ;; The parser reads the entry source synchronously. Its AST and the paths
+  ;; admitted into the loader cache must outlive the request.
+  (let
+    [source (string.copy text)]
+    (lsp-in-compiler-session
+      session
+      (sem.compiler-check-source-index-parse path (& source) cfgs))))
 
 (define (lsp-check-document-index
   [path : (& str)]
   [text : (& str)]
+  [parsed : parser.ResultAstProgramRecovery]
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
   [observer : compiler_check_core.CompilerCheckObserver]
+  [track-unsafe? : bool]
   [session : i64]) : sem.ResultCompilerCheckWithSemanticIndex
-  ;; The parser reads the entry source synchronously. Its AST and the paths
-  ;; admitted into the loader cache must outlive the request.
   (let
     [source (string.copy text)]
     (lsp-in-compiler-session
@@ -2729,11 +2932,63 @@
       (sem.compiler-check-source-index-in-project
         (string.copy path)
         source
+        parsed
         stdlib-roots
         cfgs
         project
-        observer))))
+        observer
+        track-unsafe?))))
 
+(define (lsp-lint-syntax-findings
+  [path : (& str)]
+  [text : (& str)]
+  [program : (& ast.AstProgram)]
+  [stdlib-roots : (& lsp_svec.Vec)]
+  [cfgs : sym_i64_env.SymI64Env]
+  [policy : (& lint_policy.LintPolicyResolution)]
+  [session : i64]) : lint.LintFindings
+  (lsp-in-compiler-session
+    session
+    (lint_driver_core.selfhost-lint-parsed-source-findings
+      path
+      text
+      program
+      stdlib-roots
+      cfgs
+      policy)))
+
+(define (lsp-parse-clean? [parsed : (& parser.ResultAstProgramRecovery)]) : bool
+  (match parsed
+    [(Parsed _ diagnostics)
+      (= (cdiag.compiler-diagnostic-list-count (deref diagnostics)) 0)]
+    [(Fatal _) false]))
+
+(define (lsp-lint-baseline-diagnostic
+  [text : (& str)]
+  [version : i64]
+  [baseline : (& LspLintBaseline)]
+  [tail : json.JsonSeq])
+  (:cold) : json.JsonSeq
+  (if (string.eq (& baseline.error) "")
+    tail
+    (lsp-json-list-cons
+      (lsp-diagnostic-from-byte-position-data
+        text
+        1
+        1
+        (& baseline.error)
+        "lint-config"
+        version
+        "lint-config"
+        0)
+      tail)))
+
+;; One analysis is one parse and one checked session: the compiler
+;; diagnostics, the semantic index and the configured lint result all come
+;; from the same recovery parse and index check. Lint's syntax collectors read
+;; that parse; must-use, the configured baseline's identities and
+;; unused-unsafe come from that check. A parse that needed recovery keeps its
+;; reliable syntax findings; semantic and module-wide findings fail closed.
 (define (lsp-analyze-document
   [uri : (& str)]
   [path : (& str)]
@@ -2741,116 +2996,111 @@
   [version : i64]
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
-  [config-error : (& LspConfigDiagnostic)]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
-  [lint-policy : (& lint_policy.LintPolicyResolution)]
+  [lint-input : (& LspLint)]
   [session : i64])
   (:cold) : LspAnalyzeResult
-  (match config-error
+  (match lint-input
     [(Rejected diag)
-      (return
-        (lsp-analyze-diagnostic-result
-          uri
-          path
-          text
-          version
-          (json.list-empty)
-          (box
-            (cdiag.compiler-diagnostic-list-single
-              (cdiag.clone-compiler-diagnostic diag)))
-          (sem.compiler-semantic-source-index-empty)
-          false))]
-    [(None) unit])
-  (match (lsp-validate-forms-for-session text session)
-    [(Invalid line col msg ctx code)
-      (match (lsp-check-document-index
+      (lsp-analyze-diagnostic-result
+        uri
         path
         text
-        stdlib-roots
-        cfgs
-        project
-        compiler_check_core.CompilerCheckObserver.Unobserved
-        session)
-        [(Partial diagnostics semantic-index)
-          (lsp-analyze-diagnostic-result
-            uri
-            path
-            text
-            version
-            (json.list-empty)
-            diagnostics
-            semantic-index
-            true)]
-        [(Ok _ unexpected)
-          (sem.compiler-semantic-source-index-release! (&mut unexpected))
-          (lsp-analyze-validation-error uri text version line col msg ctx code)]
-        [(Err failure)
-          (if failure.parser-budget-exhausted
-            (lsp-analyze-diagnostic-result
-              uri
-              path
-              text
-              version
-              (json.list-empty)
-              failure.diagnostics
-              (sem.compiler-semantic-source-index-empty)
-              false)
-            (lsp-analyze-validation-error
-              uri
-              text
-              version
-              line
-              col
-              msg
-              ctx
-              code))])]
-    [(Valid)
+        version
+        (json.list-empty)
+        (box
+          (cdiag.compiler-diagnostic-list-single
+            (cdiag.clone-compiler-diagnostic diag)))
+        (sem.compiler-semantic-source-index-empty)
+        false)]
+    [(Resolved config root cwd)
       (let
-        [findings : lint.LintFindings
-          (lsp-lint-findings
+        [parsed : parser.ResultAstProgramRecovery
+          (lsp-parse-document path text cfgs session)]
+        [clean? : bool (lsp-parse-clean? (& parsed))]
+        [syntax : lint.LintFindings
+          (match (& parsed)
+            [(Parsed program _)
+              (let
+                [found : lint.LintFindings
+                  (lsp-lint-syntax-findings
+                    path
+                    text
+                    program
+                    (& stdlib-roots)
+                    cfgs
+                    (& config.policy)
+                    session)]
+                (if clean?
+                  found
+                  (lsp-lint-recovered-findings found)))]
+            [(Fatal _) (lint.lint-findings-empty)])]
+        [baseline : LspLintBaseline (lsp-lint-baseline-prepare config root cwd)]
+        [collector : lint_driver_core.SelfhostLintMustUseCollector
+          (lint_driver_core.selfhost-lint-must-use-baseline-collector
             path
-            text
-            (& stdlib-roots)
-            cfgs
-            lint-policy
-            session)]
-        [must-use : lint_driver_core.SelfhostLintMustUseCollector
-          (lint_driver_core.selfhost-lint-must-use-collector path)]
+            baseline.run
+            text)]
+        [track-unsafe? : bool
+          (and
+            clean?
+            (lint_policy.lint-policy-rule-enabled?
+              (& config.policy)
+              "unused-unsafe"))]
         [facts-arena : arena.Arena (arena.make)]
         [checked : sem.ResultCompilerCheckWithSemanticIndex
           (lsp-check-document-index
             path
             text
+            parsed
             stdlib-roots
             cfgs
             project
-            (if (lint_policy.lint-policy-rule-enabled?
-              lint-policy
-              "unused-must-use-value")
+            (if (and
+              clean?
+              (or
+                (lint_policy.lint-policy-rule-enabled?
+                  (& config.policy)
+                  "unused-must-use-value")
+                (!= baseline.run 0)))
               (compiler_check_core.CompilerCheckObserver.Observed
                 (lint_driver_core.selfhost-lint-must-use-observation
-                  (& must-use)
+                  (& collector)
                   path
                   (arena.raw-handle facts-arena)))
               compiler_check_core.CompilerCheckObserver.Unobserved)
+            track-unsafe?
             session)]
         [_facts : unit (arena.destroy-safe! facts-arena)]
+        [unsafe-findings : lint.LintFindings
+          (if track-unsafe?
+            (lint_driver_core.selfhost-lint-unused-unsafe-tracked!
+              (tc.tc-serial-job-state)
+              path
+              text
+              (match (& checked)
+                [(Ok _ _) true]
+                [_ false]))
+            (lint.lint-findings-empty))]
         [lint-result : lint_result.LintResult
-          (lint_driver_core.selfhost-lint-compose-source
+          (lint_driver_core.selfhost-lint-collector-result
+            collector
+            path
             text
             (lint_driver_core.selfhost-lint-findings-append
-              findings
-              (lint_driver_core.selfhost-lint-must-use-collector-finish!
-                must-use
-                path
-                text))
-            lint-policy)]
+              syntax
+              unsafe-findings)
+            (& config.policy))]
         [lint-diags : json.JsonSeq
-          (lsp-lint-result-to-json text version (& lint-result))]
+          (lsp-lint-baseline-diagnostic
+            text
+            version
+            (& baseline)
+            (lsp-lint-result-to-json text version (& lint-result)))]
         [analysis : LspAnalyzeResult
           (match checked
             [(Ok _ semantic-index)
-              (lsp-publish-diagnostics uri lint-diags)
+              (lsp-publish-document-diagnostics uri version lint-diags)
               (LspAnalyzeResult
                 (lsp-diagnostic-uris-empty)
                 LspCheckCacheOk
@@ -2868,6 +3118,23 @@
                 semantic-index
                 true)]
             [(Err failure)
+              (when
+                (and (not clean?) (not failure.parser-budget-exhausted))
+                ;; A parse the recovery parser could not carry: report the
+                ;; first rejected form as `typelisp check` reports it.
+                (match (lsp-validate-forms-for-session text session)
+                  [(Invalid line col msg ctx code)
+                    (return
+                      (lsp-analyze-validation-error
+                        uri
+                        text
+                        version
+                        line
+                        col
+                        msg
+                        ctx
+                        code))]
+                  [(Valid) unit]))
               (lsp-analyze-diagnostic-result
                 uri
                 path
@@ -2877,7 +3144,11 @@
                 failure.diagnostics
                 (sem.compiler-semantic-source-index-empty)
                 false)])]
-        (set! analysis.lint (LspLintCacheReady lint-result))
+        (set!
+          analysis.lint
+          (LspLintCacheReady
+            lint-result
+            (lsp-lint-identity lint-input version (& baseline.stamp))))
         analysis)]))
 
 (define (lsp-first-change-text [params : json.Json])
@@ -2900,9 +3171,8 @@
   [version : i64]
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
-  [config-error : (& LspConfigDiagnostic)]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
-  [lint-policy : (& lint_policy.LintPolicyResolution)]) : lsp_document_vec.Vec
+  [lint-input : (& LspLint)]) : lsp_document_vec.Vec
   (let
     [analysis : LspAnalyzeResult
       (lsp-analyze-document
@@ -2912,9 +3182,8 @@
         version
         stdlib-roots
         cfgs
-        config-error
         project
-        lint-policy
+        lint-input
         (arena.tl_arena_current))]
     (lsp-clear-stale-diagnostics
       docs
@@ -2946,9 +3215,8 @@
   [docs : lsp_document_vec.Vec]
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
-  [config-error : (& LspConfigDiagnostic)]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
-  [lint-policy : (& lint_policy.LintPolicyResolution)])
+  [lint-input : (& LspLint)])
   (:cold) : LspDocumentHandleResult
   (match (json.object-get params "textDocument")
     [(JsonFound document)
@@ -2971,23 +3239,33 @@
                     version
                     stdlib-roots
                     cfgs
-                    config-error
                     project
-                    lint-policy))]
+                    lint-input))]
               [(Err message)
                 (lsp-publish-uri-diagnostic uri message)
                 (Continue docs)]))]
         [(Missing) (Continue docs)])]
     [(JsonMissing) (Continue docs)]))
 
+(define (lsp-document-version-stale?
+  [docs : (& docs lsp_document_vec.Vec)]
+  [uri : (& str)]
+  [version : i64])
+  (:cold) : bool
+  (let
+    [index : i64 (lsp-documents-find-index docs uri)]
+    (and
+      (>= index 0)
+      (>= version 0)
+      (< version (array-ref docs.slots index).version))))
+
 (define (lsp-did-change
   [params : json.Json]
   [docs : lsp_document_vec.Vec]
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
-  [config-error : (& LspConfigDiagnostic)]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
-  [lint-policy : (& lint_policy.LintPolicyResolution)])
+  [lint-input : (& LspLint)])
   (:cold) : LspDocumentHandleResult
   (match (json.object-get-value-owned-ref (& params) "textDocument")
     [(JsonFound document)
@@ -2995,6 +3273,11 @@
         [(Ok uri)
           (let
             [version : i64 (lsp-json-int-field-default document "version" -1)]
+            ;; A change older than the retained version arrived out of order:
+            ;; analyzing it would publish results for superseded text.
+            (when
+              (lsp-document-version-stale? (& docs) (& uri) version)
+              (return (Continue docs)))
             (match (lsp-first-change-text params)
               [(Ok text)
                 (match (lsp-file-uri-to-path uri)
@@ -3008,9 +3291,8 @@
                         version
                         stdlib-roots
                         cfgs
-                        config-error
                         project
-                        lint-policy))]
+                        lint-input))]
                   [(Err message)
                     (lsp-publish-uri-diagnostic uri message)
                     (Continue docs)])]
@@ -3034,9 +3316,8 @@
                           doc-version
                           stdlib-roots
                           cfgs
-                          config-error
                           project
-                          lint-policy)))))]))]
+                          lint-input)))))]))]
         [(Missing) (Continue docs)])]
     [(JsonMissing) (Continue docs)]))
 
@@ -3710,7 +3991,8 @@
   [docs : (& docs lsp_document_vec.Vec)]
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
-  [project : (& compiler_check_core.CompilerCheckSourceProject)])
+  [project : (& compiler_check_core.CompilerCheckSourceProject)]
+  [lint-input : (& LspLint)])
   (:cold) : unit
   (match (json.object-get-value-owned-ref (& params) "textDocument")
     [(JsonMissing) (lsp-write-response id (lsp-json-array (json.list-empty)))]
@@ -3782,8 +4064,16 @@
                                 (json.list-empty))]
                             [actions : json.JsonSeq
                               (match (& doc.lint)
-                                [(LspLintCacheReady result)
-                                  (if has-lint
+                                [(LspLintCacheReady result identity)
+                                  ;; Only the result of this exact version and
+                                  ;; configured lint (policy, baseline bytes,
+                                  ;; cfgs) offers lint edits.
+                                  (if (and
+                                    has-lint
+                                    (lsp-lint-identity-current?
+                                      identity
+                                      lint-input
+                                      version))
                                     (lsp-code-action-lint-from
                                       docs
                                       uri
@@ -3804,9 +4094,10 @@
   [docs : (& docs lsp_document_vec.Vec)]
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
-  [project : (& compiler_check_core.CompilerCheckSourceProject)])
+  [project : (& compiler_check_core.CompilerCheckSourceProject)]
+  [lint-input : (& LspLint)])
   (:cold) : unit
-  (lsp-code-action-respond id params docs stdlib-roots cfgs project))
+  (lsp-code-action-respond id params docs stdlib-roots cfgs project lint-input))
 
 ;; --------------------------------------------------------------------------
 ;; Go-to-definition (textDocument/definition).
@@ -7797,8 +8088,12 @@
   (:cold) : lvf.LspLintCache
   (match cache
     [(LspLintCacheInvalid) LspLintCacheInvalid]
-    [(LspLintCacheReady result)
-      (LspLintCacheReady (lint_result.lint-result-clone result))]))
+    [(LspLintCacheReady result identity)
+      (LspLintCacheReady
+        (lint_result.lint-result-clone result)
+        (lvf.LspLintIdentity
+          (string.copy (& identity.key))
+          (string.copy (& identity.baseline))))]))
 
 (define (lsp-document-copy [doc : (& doc lvf.LspDocument)])
   (:cold) : lvf.LspDocument
@@ -8375,17 +8670,6 @@
   (manifest String)
   (source String))
 
-;: Built-in rule levels; only reached when the compiler config is rejected
-;: and the document is not linted.
-(define (lsp-lint-default-policy) : lint_policy.LintPolicyResolution
-  (lint_policy.lint-policy-legacy-resolution
-    false
-    false
-    false
-    false
-    false
-    false))
-
 ;: Resolve the effective lint policy the way `typelisp lint` does for this
 ;: document: the package manifest's lint layers, or built-in defaults for a
 ;: loose file. Editors have no CLI lint switches, so compatibility is default.
@@ -8403,6 +8687,53 @@
     (& options.paths.debug-path-remap)
     true
     (& (lint_config.lint-compatibility))))
+
+;: A document's analysis inputs: the stdlib bindings and interned cfgs of its
+;: check, its check project and its configured lint. Baseline census paths are
+;: relative to the package root, as `typelisp lint` keys them.
+(defstruct LspAnalysisConfig
+  (stdlib-bindings lsp_svec.Vec)
+  (cfgs sym_i64_env.SymI64Env)
+  (project compiler_check_core.CompilerCheckSourceProject)
+  (lint LspLint))
+
+;: The configured lint of a document whose compiler config resolved.
+(define (lsp-resolved-lint
+  [config : compiler_load.ResolvedCompilerConfig]
+  [lint-source : LspLintSource]
+  [options : (& cli_option.CliCompileOptions)]) : LspLint
+  (let
+    [lint : lint_config.ResolvedLintConfig
+      (lsp-lint-policy lint-source config options)]
+    [root : String
+      (if (string.eq (& lint.manifest) "")
+        "."
+        (compiler_load.compiler-load-dirname (& lint.manifest)))]
+    (Resolved lint root (string.copy (& options.paths.cwd)))))
+
+(define (lsp-analysis-config
+  [resolved : LspResolvedCompilerConfig]
+  [options : (& cli_option.CliCompileOptions)]) : LspAnalysisConfig
+  (match resolved
+    [(Ok config project lint-source)
+      (let
+        [lint : LspLint (lsp-resolved-lint config lint-source options)]
+        [stdlib-bindings : lsp_svec.Vec (lsp_svec.new)]
+        [cfgs : sym_i64_env.SymI64Env (sym_i64_env.sym-i64-empty)]
+        (match (& lint)
+          [(Resolved resolved _ _)
+            (set!
+              stdlib-bindings
+              (lsp_svec.clone-vec (& resolved.compiler.stdlib-bindings)))
+            (set! cfgs (lsp-begin-semantic-check! (& resolved.compiler.values)))]
+          [(Rejected _) unit])
+        (LspAnalysisConfig stdlib-bindings cfgs project lint))]
+    [(Err error)
+      (LspAnalysisConfig
+        (lsp_svec.new)
+        (sym_i64_env.sym-i64-empty)
+        compiler_check_core.CompilerCheckSourceProject.File
+        (Rejected error))]))
 
 ;; Only ancestors belonging to an opened workspace can supply project settings.
 (define (lsp-compiler-manifest
@@ -8662,13 +8993,23 @@
                   stdlib-roots)
                   [(Err _) (sem.compiler-semantic-source-index-empty)]
                   [(Ok resolved project _)
-                    (match (sem.compiler-check-source-index-in-project
-                      (string.copy (& source.path))
-                      text
-                      (lsp_svec.clone-vec (& resolved.stdlib-bindings))
-                      (lsp-begin-semantic-check! (& resolved.values))
-                      (& project)
-                      compiler_check_core.CompilerCheckObserver.Unobserved)
+                    (match (let
+                      [cfgs : sym_i64_env.SymI64Env
+                        (lsp-begin-semantic-check! (& resolved.values))]
+                      [parsed : parser.ResultAstProgramRecovery
+                        (sem.compiler-check-source-index-parse
+                          (& source.path)
+                          (& text)
+                          cfgs)]
+                      (sem.compiler-check-source-index-in-project
+                        (string.copy (& source.path))
+                        text
+                        parsed
+                        (lsp_svec.clone-vec (& resolved.stdlib-bindings))
+                        cfgs
+                        (& project)
+                        compiler_check_core.CompilerCheckObserver.Unobserved
+                        false))
                       [(Ok _ index) index]
                       [(Partial _ index) index]
                       [(Err _) (sem.compiler-semantic-source-index-empty)])])]
@@ -13618,11 +13959,19 @@
   [stdlib-roots : lsp_svec.Vec]
   [job-state : tc.TcJobState]
   [cfgs : sym_i64_env.SymI64Env]
-  [project : (& compiler_check_core.CompilerCheckSourceProject)])
+  [project : (& compiler_check_core.CompilerCheckSourceProject)]
+  [lint-input : (& LspLint)])
   (:cold) : unit
   (cond
     [(string.eq method "textDocument/codeAction")
-      (lsp-handle-code-action id params docs stdlib-roots cfgs project)]
+      (lsp-handle-code-action
+        id
+        params
+        docs
+        stdlib-roots
+        cfgs
+        project
+        lint-input)]
     [(string.eq method "textDocument/definition")
       (lsp-handle-definition id params docs stdlib-roots)]
     [(string.eq method "textDocument/documentHighlight")
@@ -13645,6 +13994,7 @@
   [job-state : tc.TcJobState]
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
+  [lint-input : (& LspLint)]
   [session : i64])
   (:cold) : LspDocumentHandleResult
   (match (lsp-json-string-field message "method")
@@ -13667,7 +14017,8 @@
                     stdlib-roots
                     job-state
                     cfgs
-                    project)]
+                    project
+                    lint-input)]
                 [(JsonMissing)
                   (lsp-write-response
                     id
@@ -13766,30 +14117,8 @@
             (& state.workspace)
             (& uri)
             stdlib-roots)]
-        [config-error : LspConfigDiagnostic (None)]
-        [project : compiler_check_core.CompilerCheckSourceProject File]
-        [lint-policy : lint_policy.LintPolicyResolution
-          (lsp-lint-default-policy)]
-        [config : compiler_load.ResolvedCompilerConfig
-          (match resolved
-            [(Ok config selected lint-source)
-              (let
-                [lint : lint_config.ResolvedLintConfig
-                  (lsp-lint-policy
-                    lint-source
-                    config
-                    (& state.workspace.options))]
-                (set! project selected)
-                (set! lint-policy lint.policy)
-                lint.compiler)]
-            [(Err error)
-              (set! config-error (Rejected error))
-              (compiler_load.compiler-resolve-source-config
-                (& state.workspace.options))])]
-        [cfgs : sym_i64_env.SymI64Env
-          (match (& config-error)
-            [(None) (lsp-begin-semantic-check! (& config.values))]
-            [(Rejected _) (sym_i64_env.sym-i64-empty)])]
+        [analysis : LspAnalysisConfig
+          (lsp-analysis-config resolved (& state.workspace.options))]
         [floor : compiler_load.CompilerLoadReaderFloor
           (compiler_load.compiler-load-session-reader-floor)]
         [result : LspHandleResult
@@ -13800,11 +14129,10 @@
                 (lsp-did-open
                   params
                   state.documents
-                  config.stdlib-bindings
-                  cfgs
-                  (& config-error)
-                  (& project)
-                  (& lint-policy))
+                  analysis.stdlib-bindings
+                  analysis.cfgs
+                  (& analysis.project)
+                  (& analysis.lint))
                 uri
                 false)]
             [(string.eq method "textDocument/didChange")
@@ -13813,11 +14141,10 @@
                 (lsp-did-change
                   params
                   state.documents
-                  config.stdlib-bindings
-                  cfgs
-                  (& config-error)
-                  (& project)
-                  (& lint-policy))
+                  analysis.stdlib-bindings
+                  analysis.cfgs
+                  (& analysis.project)
+                  (& analysis.lint))
                 uri
                 false)]
             [else
@@ -13937,9 +14264,8 @@
   [doc : (&mut lvf.LspDocument)]
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
-  [config-error : (& LspConfigDiagnostic)]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
-  [lint-policy : (& lint_policy.LintPolicyResolution)]) : unit
+  [lint-input : (& LspLint)]) : unit
   (let
     [session (arena.tl_arena_current)]
     [scratch (arena.tl_arena_make)]
@@ -13956,9 +14282,8 @@
         doc.version
         stdlib-roots
         cfgs
-        config-error
         project
-        lint-policy
+        lint-input
         session)]
     (lsp-clear-diagnostic-uris-not-in
       (& doc.diagnostic-uris)
@@ -14004,29 +14329,20 @@
     (compiler_load.compiler-load-runtime-prelude-cache-clear!)
     (tc.tc-prefix-snapshot-cache-clear!)
     (for [index (iterator.range 0 (lsp_document_vec.len (& draft.documents)))]
-      (match (lsp-resolve-compiler-config
-        (& draft.workspace)
-        (& (array-ref draft.documents.slots index).path)
-        stdlib-roots)
-        [(Ok config project lint-source)
-          (let
-            [lint : lint_config.ResolvedLintConfig
-              (lsp-lint-policy lint-source config (& draft.workspace.options))]
-            (lsp-refresh-document-analysis!
-              (&mut (array-ref draft.documents.slots index))
-              lint.compiler.stdlib-bindings
-              (lsp-begin-semantic-check! (& lint.compiler.values))
-              (& (LspConfigDiagnostic.None))
-              (& project)
-              (& lint.policy)))]
-        [(Err error)
-          (lsp-refresh-document-analysis!
-            (&mut (array-ref draft.documents.slots index))
-            (lsp_svec.new)
-            (sym_i64_env.sym-i64-empty)
-            (& (LspConfigDiagnostic.Rejected error))
-            (& (compiler_check_core.CompilerCheckSourceProject.File))
-            (& (lsp-lint-default-policy)))]))
+      (let
+        [analysis : LspAnalysisConfig
+          (lsp-analysis-config
+            (lsp-resolve-compiler-config
+              (& draft.workspace)
+              (& (array-ref draft.documents.slots index).path)
+              stdlib-roots)
+            (& draft.workspace.options))]
+        (lsp-refresh-document-analysis!
+          (&mut (array-ref draft.documents.slots index))
+          analysis.stdlib-bindings
+          analysis.cfgs
+          (& analysis.project)
+          (& analysis.lint))))
     (lsp-server-state-finish-swap state draft owner previous)))
 
 (define (lsp-handle-configuration-change
@@ -14048,7 +14364,30 @@
             (Continue
               (lsp-configuration-refresh (& state) (& options) stdlib-roots)))])]))
 
-(define (lsp-watched-package-settings? [params : (& json.Json)]) : bool
+(define (lsp-documents-baseline?
+  [docs : (& docs lsp_document_vec.Vec)]
+  [path : (& str)]) : bool
+  (let
+    [wanted : String (lsp-normalized-absolute-path path)]
+    (for [index (iterator.range 0 (lsp_document_vec.len docs))]
+      (match (& (array-ref docs.slots index).lint)
+        [(LspLintCacheReady _ identity)
+          (when
+            (and
+              (not (string.eq (& identity.baseline) ""))
+              (string.eq
+                (& (lsp-normalized-absolute-path (& identity.baseline)))
+                (& wanted)))
+            (return true))]
+        [(LspLintCacheInvalid) unit]))
+    false))
+
+;: Whether a watched change touches a code-affecting lint or compiler input:
+;: a package manifest (its settings, lint policy, baseline binding and remap)
+;: or the bound baseline an open document's lint result was keyed against.
+(define (lsp-watched-package-settings?
+  [params : (& json.Json)]
+  [docs : (& docs lsp_document_vec.Vec)]) : bool
   (match (lsp-json-field-ref params "changes")
     [(Missing) false]
     [(Found changes)
@@ -14064,7 +14403,9 @@
                   [(Err _) unit]
                   [(Ok path)
                     (when
-                      (string.eq (fs.basename (& path)) "typelisp.pkg")
+                      (or
+                        (string.eq (fs.basename (& path)) "typelisp.pkg")
+                        (lsp-documents-baseline? docs (& path)))
                       (return true))])]))
           false]
         [_ false])]))
@@ -14083,7 +14424,8 @@
           (lsp-handle-configuration-change params state stdlib-roots)]
         [(string.eq method "workspace/didChangeWatchedFiles")
           (let
-            [settings? : bool (lsp-watched-package-settings? (& params))]
+            [settings? : bool
+              (lsp-watched-package-settings? (& params) (& state.documents))]
             [next : lvf.LspServerState
               (lsp-server-state-did-change-watched-files state params)]
             (if settings?
@@ -14904,15 +15246,25 @@
                     [(Missing) unit])
                   (Continue
                     (owned_view.compiler-owned-shared-view state.documents))]
-                [(Ok resolved project _)
-                  (lsp-handle-document-message
-                    message
-                    (owned_view.compiler-owned-shared-view state.documents)
-                    (lsp_svec.clone-vec (& resolved.stdlib-bindings))
-                    job-state
-                    (lsp-resolved-cfgs (& resolved.values))
-                    (& project)
-                    session)])]
+                [(Ok resolved project lint-source)
+                  (let
+                    [stdlib-bindings : lsp_svec.Vec
+                      (lsp_svec.clone-vec (& resolved.stdlib-bindings))]
+                    [cfgs : sym_i64_env.SymI64Env
+                      (lsp-resolved-cfgs (& resolved.values))]
+                    (lsp-handle-document-message
+                      message
+                      (owned_view.compiler-owned-shared-view state.documents)
+                      stdlib-bindings
+                      job-state
+                      cfgs
+                      (& project)
+                      (&
+                        (lsp-resolved-lint
+                          resolved
+                          lint-source
+                          (& state.workspace.options)))
+                      session))])]
             (if (lsp-tool-method-mutates-document? method)
               (lsp-server-state-copy-document-result state document-result true)
               (match document-result

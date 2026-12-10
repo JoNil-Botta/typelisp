@@ -406,6 +406,37 @@
         (& (ex.messages (& d)))
         "export name (x.def:2:3) exceeds 10 bytes"
         "name budget")])
+  ;; A forwarder's DLL basename and export name each fit the name budget.
+  (let
+    [fits (policy.sources "l")]
+    [long-name (policy.sources "l")]
+    [long-dll (policy.sources "l")]
+    (add-directive! (&mut fits) "f=abcdefghij.abcdefghij")
+    (add-directive! (&mut long-name) "f=k.abcdefghijk")
+    (add-directive! (&mut long-dll) "f=abcdefghijk.x")
+    (match (policy.normalize
+      (& fits)
+      (& (policy.ExportLimits 10 10 10 10 100 10)))
+      [(Ok _) unit]
+      [(Err d) (test.assert-true false (ex.messages (& d)))])
+    (match (policy.normalize
+      (& long-name)
+      (& (policy.ExportLimits 10 10 10 10 100 10)))
+      [(Ok _) (test.assert-true false "forwarder name budget")]
+      [(Err d)
+        (test.assert-string-eq
+          (& (ex.messages (& d)))
+          "export `f`: forwarder `k.abcdefghijk`: a forwarder's DLL basename and export name are each at most 10 bytes"
+          "forwarder name one byte over the budget")])
+    (match (policy.normalize
+      (& long-dll)
+      (& (policy.ExportLimits 10 10 10 10 100 10)))
+      [(Ok _) (test.assert-true false "forwarder DLL budget")]
+      [(Err d)
+        (test.assert-string-eq
+          (& (ex.messages (& d)))
+          "export `f`: forwarder `abcdefghijk.x`: a forwarder's DLL basename and export name are each at most 10 bytes"
+          "forwarder DLL one byte over the budget")]))
   (let
     [s
       (with-def

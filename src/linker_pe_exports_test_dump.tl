@@ -284,7 +284,9 @@
                             (Err "forwarder string overlaps the export tables")))
                         (match (text-at out (& empty.sections) rva limit)
                           [(Ok text)
-                            (match (policy.forwarder (& text))
+                            (match (policy.forwarder
+                              (& text)
+                              (policy.default-limits).max-name-bytes)
                               [(Ok _) unit]
                               [(Err why)
                                 (return

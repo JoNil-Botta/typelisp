@@ -32,7 +32,9 @@
 (import (vector.vector drectve.CoffDirectiveRecord core) as record_vec)
 
 ;: One #6971 package C-ABI export: the public C name, the internal linker
-;: identity, its code/data/const kind and source position.
+;: identity, its code/data/const kind and source position. If these records
+;: gain an explicit NONAME or PRIVATE policy, ExportDecl's noname/private must
+;: become tri-state again with their conflict checks restored.
 (defstruct PackageExport
   (name String)
   (link String)
@@ -368,7 +370,7 @@
 
 ;: Classify `DLL.symbol` or `DLL.#ordinal`. The module part is a basename:
 ;: no drive, slash, backslash or traversal can be spelled in it.
-(define (forwarder [text : (& str)]) : ResultForward
+(define (forwarder [text : (& str)] [max-bytes : i64]) : ResultForward
   (let
     [n (string.string-length text)]
     [dot : i64 -1]
@@ -380,6 +382,14 @@
       (return
         (Err
           "a forwarder needs a nonempty DLL and export name around its first `.`")))
+    (when
+      (or (> dot max-bytes) (> (- n (+ dot 1)) max-bytes))
+      (return
+        (Err
+          (cat.str-cat
+            "a forwarder's DLL basename and export name are each at most "
+            (string.int->string max-bytes)
+            " bytes"))))
     (let
       [dll (string.substring text 0 dot)]
       [rest (string.substring text (+ dot 1) (- n (+ dot 1)))]
@@ -784,7 +794,7 @@
           (= (string.string-ref (& local-target) i) '.'))]
       [resolved : ex.ExportTarget (Local "")]
       (if (and has-dot written-target (not package-target))
-        (match (forwarder (& local-target))
+        (match (forwarder (& local-target) limits.max-name-bytes)
           [(Ok t) (set! resolved t)]
           [(Err why)
             (return

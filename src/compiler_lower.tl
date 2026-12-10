@@ -48698,69 +48698,68 @@
         previous-var-limit)
       result)))
 
-;; Per-iteration accumulator update for an associative binop fold
-;; (`sum`/`all`/`any`): `(set! acc (<op> acc value))`. `value` appears once so it
-;; is evaluated exactly once per iteration.
-(define (spmd-reduce-acc-binop-update
-  [state : LowerState]
+;; Per-iteration fold step for reduce (`assign-acc? = true`) and scan (`false`).
+;; Associative binop folds (`sum`/`all`/`any`) evaluate `value` once directly;
+;; select folds (`min`/`max`) bind `value` into a temp so it evaluates once.
+(define (spmd-fold-step-expr
   [pools : ast.AstNodePoolContext]
-  [op : ast.AstBinOp]
-  [value : i64]) : i64
+  [acc-id : i64]
+  [val-id : i64]
+  [op : ast.AstReduceOp]
+  [value : i64]
+  [assign-acc? : bool]) : i64
   (let
-    [acc-id : i64
-      (cis.intern-lower-private-identity-raw (lower-spmd-reduce-acc-id state))]
-    (ast.ast-expr-set-id-with-pools
-      pools
-      acc-id
-      (ast.ast-expr-binary-with-pools
-        pools
-        op
-        (ast.ast-node-pool-context-expr-push pools (Var acc-id))
-        value))))
-
-;; Per-iteration accumulator update for a select fold (`min`/`max`): bind `value`
-;; once into a temp, then keep it when `(<cmp> val acc)` holds, else keep `acc`.
-;; The temp keeps `value` to a single evaluation even though the select names it
-;; twice.
-(define (spmd-reduce-acc-select-update
-  [state : LowerState]
-  [pools : ast.AstNodePoolContext]
-  [cmp : ast.AstBinOp]
-  [value : i64]) : i64
-  (let
-    [acc-id : i64
-      (cis.intern-lower-private-identity-raw (lower-spmd-reduce-acc-id state))]
-    [value-id : i64
-      (cis.intern-lower-private-identity-raw (lower-spmd-reduce-val-id state))]
-    (ast.ast-expr-let-with-pools
-      pools
-      (ast.ast-let-binding-cons
-        (& (ast.ast-let-binding-id value-id (No) value))
-        (& (ast.ast-let-binding-list-new)))
-      (ast.ast-expr-set-id-with-pools
-        pools
-        acc-id
-        (ast.ast-expr-if-with-pools
-          pools
-          (ast.ast-expr-binary-with-pools
+    [acc-var : i64 (ast.ast-node-pool-context-expr-push pools (Var acc-id))]
+    (match op
+      [(or (Sum) (All) (Any))
+        (let
+          [binop : ast.AstBinOp
+            (match op
+              [(Sum) (Add)]
+              [(All) (And)]
+              [_ (Or)])]
+          [next : i64
+            (ast.ast-expr-binary-with-pools pools binop acc-var value)]
+          (if assign-acc?
+            (ast.ast-expr-set-id-with-pools pools acc-id next)
+            next))]
+      [(or (Min) (Max))
+        (let
+          [cmp : ast.AstBinOp
+            (match op
+              [(Min) (Lt)]
+              [_ (Gt)])]
+          [sel : i64
+            (ast.ast-expr-if-with-pools
+              pools
+              (ast.ast-expr-binary-with-pools
+                pools
+                cmp
+                (ast.ast-node-pool-context-expr-push pools (Var val-id))
+                acc-var)
+              (ast.ast-node-pool-context-expr-push pools (Var val-id))
+              (ast.ast-node-pool-context-expr-push pools (Var acc-id)))]
+          (ast.ast-expr-let-with-pools
             pools
-            cmp
-            (ast.ast-node-pool-context-expr-push pools (Var value-id))
-            (ast.ast-node-pool-context-expr-push pools (Var acc-id)))
-          (ast.ast-node-pool-context-expr-push pools (Var value-id))
-          (ast.ast-node-pool-context-expr-push pools (Var acc-id)))))))
+            (ast.ast-let-binding-cons
+              (& (ast.ast-let-binding-id val-id (No) value))
+              (& (ast.ast-let-binding-list-new)))
+            (if assign-acc?
+              (ast.ast-expr-set-id-with-pools pools acc-id sel)
+              sel)))])))
 
 (define (spmd-reduce-acc-update-expr
   [state : LowerState]
   [pools : ast.AstNodePoolContext]
   [op : ast.AstReduceOp]
   [value : i64]) : i64
-  (match op
-    [(Sum) (spmd-reduce-acc-binop-update state pools (Add) value)]
-    [(All) (spmd-reduce-acc-binop-update state pools (And) value)]
-    [(Any) (spmd-reduce-acc-binop-update state pools (Or) value)]
-    [(Min) (spmd-reduce-acc-select-update state pools (Lt) value)]
-    [(Max) (spmd-reduce-acc-select-update state pools (Gt) value)]))
+  (spmd-fold-step-expr
+    pools
+    (cis.intern-lower-private-identity-raw (lower-spmd-reduce-acc-id state))
+    (cis.intern-lower-private-identity-raw (lower-spmd-reduce-val-id state))
+    op
+    value
+    true))
 
 ;; Conservative scan used by the reduction addend split: does `expr` write
 ;; `name` (`set!`) anywhere, or rebind `name` with a `let` binding? Either one
@@ -48772,9 +48771,11 @@
   [ctx : tc_core.TcContext]
   [name : i64]
   [expr : ast.AstExpr]) : bool
-  (match expr
-    [(or (Spanned inner-box _) (Ann inner-box _) (Cast inner-box _)
-         (Borrow _ _ inner-box) (Unary _ inner-box) (FixedMakeArray _ inner-box)
+  (match (ast.ast-expr-unspan-with-segment-bases
+    (tc_core.tc-context-expr-bases ctx)
+    (& expr))
+    [(or (Ann inner-box _) (Cast inner-box _) (Borrow _ _ inner-box)
+         (Unary _ inner-box) (FixedMakeArray _ inner-box)
          (MakeArray _ inner-box) (StructGet inner-box _) (TupleRef inner-box _)
          (Box inner-box) (BoxGet inner-box) (BoxTake inner-box))
       (lower-spmd-reduce-node-writes-id? ctx name inner-box)]
@@ -48787,10 +48788,10 @@
     [(or (Call func-box args) (While func-box args))
       (or
         (lower-spmd-reduce-node-writes-id? ctx name func-box)
-        (lower-spmd-reduce-expr-list-writes-id? ctx name args))]
+        (lower-spmd-reduce-expr-list-writes-id? ctx name (& args)))]
     [(or (BracketClause items) (Tuple items) (Array items) (DynArray items)
          (Begin items) (Unsafe items))
-      (lower-spmd-reduce-expr-list-writes-id? ctx name items)]
+      (lower-spmd-reduce-expr-list-writes-id? ctx name (& items))]
     [(or (If cond-box then-box else-box) (ArraySet cond-box then-box else-box)
          (ArrayTake cond-box then-box else-box))
       (or
@@ -48801,7 +48802,7 @@
       (match (__tl-box-place let-box)
         [(Let bindings body-box)
           (or
-            (lower-spmd-reduce-let-bindings-write-id? ctx name bindings)
+            (lower-spmd-reduce-let-bindings-write-id? ctx name (& bindings))
             (lower-spmd-reduce-node-writes-id? ctx name body-box))])]
     [(Lambda lambda-box)
       (match (__tl-box-place lambda-box)
@@ -48824,13 +48825,7 @@
 (define (lower-spmd-reduce-expr-list-writes-id?
   [ctx : tc_core.TcContext]
   [name : i64]
-  [exprs : ast.AstExprList]) : bool
-  (lower-spmd-reduce-expr-list-writes-id-at? ctx name (& exprs)))
-
-(define (lower-spmd-reduce-expr-list-writes-id-at?
-  [ctx : tc_core.TcContext]
-  [name : i64]
-  [exprs : (& exprs ast.AstExprList)]) : bool
+  [exprs : (& ast.AstExprList)]) : bool
   (for [expr-index (iterator.range 0 exprs.len)]
     (when
       (lower-spmd-reduce-node-writes-id?
@@ -48847,13 +48842,7 @@
 (define (lower-spmd-reduce-let-bindings-write-id?
   [ctx : tc_core.TcContext]
   [name : i64]
-  [bindings : ast.AstLetBindingList]) : bool
-  (lower-spmd-reduce-let-bindings-write-id-at? ctx name (& bindings)))
-
-(define (lower-spmd-reduce-let-bindings-write-id-at?
-  [ctx : tc_core.TcContext]
-  [name : i64]
-  [bindings : (& bindings ast.AstLetBindingList)]) : bool
+  [bindings : (& ast.AstLetBindingList)]) : bool
   (for [binding-index
     (iterator.range 0 (ast.ast-let-binding-list-len bindings))]
     (when
@@ -48874,12 +48863,17 @@
 (define (lower-spmd-reduce-split-unwrap
   [ctx : tc_core.TcContext]
   [expr : ast.AstExpr]) : ast.AstExpr
-  (match (& expr)
-    [(or (Spanned inner-box _) (Ann inner-box _))
-      (lower-spmd-reduce-split-unwrap
-        ctx
-        (lower-context-expr-get ctx inner-box))]
-    [_ expr]))
+  (let
+    [u : ast.AstExpr
+      (ast.ast-expr-unspan-with-segment-bases
+        (tc_core.tc-context-expr-bases ctx)
+        (& expr))]
+    (match (& u)
+      [(Ann inner-box _)
+        (lower-spmd-reduce-split-unwrap
+          ctx
+          (lower-context-expr-get ctx inner-box))]
+      [_ u])))
 
 ;; If `operand` (an expr-pool id) is a plain variable reference that is
 ;; invariant across the reduction, return its id; otherwise -1. Invariant
@@ -49000,31 +48994,40 @@
     (lower-spmd-var-expr pools index)
     (lower-spmd-var-expr pools end)))
 
+(define (lower-spmd-inc-index-expr
+  [pools : ast.AstNodePoolContext]
+  [index-id : i64]) : i64
+  (ast.ast-expr-set-id-with-pools
+    pools
+    index-id
+    (ast.ast-expr-binary-with-pools
+      pools
+      (Add)
+      (lower-spmd-var-expr pools index-id)
+      (ast.ast-node-pool-context-expr-push pools (Literal (ast.ast-lit-int 1))))))
+
+(define (lower-spmd-counted-loop-ast
+  [pools : ast.AstNodePoolContext]
+  [index-id : i64]
+  [end-id : i64]
+  [loop-body-id : i64]
+  [bindings : ast.AstLetBindingList]
+  [result-id : i64]) : i64
+  (let
+    [loop-id : i64
+      (ast.ast-expr-while-with-pools
+        pools
+        (lower-spmd-loop-condition pools index-id end-id)
+        loop-body-id)]
+    [body-id : i64
+      (if (>= result-id 0)
+        (lower-spmd-block pools (& (array loop-id result-id)))
+        (lower-spmd-block pools (& (array loop-id))))]
+    (ast.ast-expr-let-with-pools pools bindings body-id)))
+
 ;; Scalar `spmd-reduce` loop scaffold: desugar to an accumulator loop and
-;; reuse the let/while/set lowering. `acc`/`end`/index are bound once before the
-;; loop (so `init`/`end`/`start` evaluate exactly once); an empty range returns
-;; `init` without evaluating `acc-update`. `acc`/`end`/temp use lexer-impossible
-;; names so they cannot collide with a user binding. The ordered left-to-right
-;; fold matches the spec reference semantics.
-;;   (spmd-reduce <op> ([i : ty start end]) init value)
-;;     === (let [acc : result-ty init] [end' end] [i start]
-;;           (begin (while (< i end') (begin <acc-update> (set! i (+ i 1)))) acc))
-;; With a `LowerMaybeReduceSplit.Split` plan (a `sum` over `(+ X U)` with a
-;; reduction-invariant `U`, see `lower-spmd-reduce-split-addend`) the scaffold
-;; additionally binds `start'` and the hoisted uniform addend `u'`, the
-;; accumulator update adds only `X`, and the loop tail returns
-;; `(+ acc (* (- i start') u'))`:
-;;     === (let [acc : result-ty init] [end' end] [start' start] [i start']
-;;             [u' U]
-;;           (begin
-;;             (while (< i end') (begin <acc-update-X> (set! i (+ i 1))))
-;;             (+ acc (* (- i start') u'))))
-;; Exactness: `i` counts up by one per trip, so `(- i start')` after the loop
-;; is the trip count n (0 for an empty range), and over wrapping i64/u64
-;; arithmetic `init + Σ_k (X_k + U) == init + Σ_k X_k + n*U` because wrapping
-;; `+` and `*` are the mod-2^64 ring operations. `u'` reads `U` once before
-;; the loop; that is unobservable because a `Var` read is pure and the split
-;; plan guarantees `U` is never written inside the value expression.
+;; reuse the let/while/set lowering. With `LowerMaybeReduceSplit.Split`, hoist
+;; the uniform addend `U` and add `(* (- i start') u')` once after the loop.
 (define (lower-spmd-reduce-scaffold
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -49050,30 +49053,18 @@
     [uniform-name-id : i64
       (cis.intern-lower-private-identity-raw
         (lower-spmd-reduce-uniform-id state))]
-    [loop-id : i64
-      (ast.ast-expr-while-with-pools
+    [loop-body-id : i64
+      (lower-spmd-block
         pools
-        (lower-spmd-loop-condition pools index-id end-name-id)
-        (lower-spmd-block
-          pools
-          (&
-            (array
-              acc-update
-              (ast.ast-expr-set-id-with-pools
-                pools
-                index-id
-                (ast.ast-expr-binary-with-pools
-                  pools
-                  (Add)
-                  (lower-spmd-var-expr pools index-id)
-                  (ast.ast-node-pool-context-expr-push
-                    pools
-                    (Literal (ast.ast-lit-int 1)))))))))]
+        (& (array acc-update (lower-spmd-inc-index-expr pools index-id))))]
     [root-id : i64
       (match split
         [(Split _ u-id)
-          (ast.ast-expr-let-with-pools
+          (lower-spmd-counted-loop-ast
             pools
+            index-id
+            end-name-id
+            loop-body-id
             (lower-spmd-bindings
               (&
                 (array
@@ -49097,27 +49088,25 @@
                     uniform-name-id
                     (No)
                     (lower-spmd-var-expr pools u-id)))))
-            (lower-spmd-block
+            (ast.ast-expr-binary-with-pools
               pools
-              (&
-                (array
-                  loop-id
-                  (ast.ast-expr-binary-with-pools
-                    pools
-                    (Add)
-                    (lower-spmd-var-expr pools acc-name-id)
-                    (ast.ast-expr-binary-with-pools
-                      pools
-                      (Mul)
-                      (ast.ast-expr-binary-with-pools
-                        pools
-                        (Sub)
-                        (lower-spmd-var-expr pools index-id)
-                        (lower-spmd-var-expr pools start-name-id))
-                      (lower-spmd-var-expr pools uniform-name-id)))))))]
+              (Add)
+              (lower-spmd-var-expr pools acc-name-id)
+              (ast.ast-expr-binary-with-pools
+                pools
+                (Mul)
+                (ast.ast-expr-binary-with-pools
+                  pools
+                  (Sub)
+                  (lower-spmd-var-expr pools index-id)
+                  (lower-spmd-var-expr pools start-name-id))
+                (lower-spmd-var-expr pools uniform-name-id))))]
         [_
-          (ast.ast-expr-let-with-pools
+          (lower-spmd-counted-loop-ast
             pools
+            index-id
+            end-name-id
+            loop-body-id
             (lower-spmd-bindings
               (&
                 (array
@@ -49133,11 +49122,11 @@
                     index-id
                     (Some index-ty)
                     (ast.ast-node-pool-context-expr-push pools start)))))
-            (lower-spmd-block
-              pools
-              (& (array loop-id (lower-spmd-var-expr pools acc-name-id)))))])]
-    [root : ast.AstExpr (lower-context-expr-get ctx root-id)]
-    (lower-expr (LowerExprScope ctx env type-env) state root)))
+            (lower-spmd-var-expr pools acc-name-id))])]
+    (lower-expr
+      (LowerExprScope ctx env type-env)
+      state
+      (lower-context-expr-get ctx root-id))))
 
 ;; Scalar lowering for all reduction ops: `sum` (wrapping `+`, also f64
 ;; ordered add), `all`/`any` (boolean `and`/`or`), and `min`/`max` (ordered
@@ -49185,10 +49174,10 @@
         [acc-update : i64
           (match split
             [(Split x-id _)
-              (spmd-reduce-acc-binop-update
+              (spmd-reduce-acc-update-expr
                 state
                 (tc_core.tc-context-pools ctx)
-                (Add)
+                (Sum)
                 x-id)]
             [_
               (spmd-reduce-acc-update-expr
@@ -49290,57 +49279,6 @@
           split))]
     [(Err message) (Err (lower-err-at ctx value message))]))
 
-(define (spmd-scan-binop-prefix
-  [state : LowerState]
-  [pools : ast.AstNodePoolContext]
-  [op : ast.AstBinOp]
-  [value : i64]) : i64
-  (let
-    [acc-id : i64
-      (cis.intern-lower-private-identity-raw (lower-spmd-scan-acc-id state))]
-    (ast.ast-expr-binary-with-pools
-      pools
-      op
-      (ast.ast-node-pool-context-expr-push pools (Var acc-id))
-      value)))
-
-(define (spmd-scan-select-prefix
-  [state : LowerState]
-  [pools : ast.AstNodePoolContext]
-  [cmp : ast.AstBinOp]
-  [value : i64]) : i64
-  (let
-    [acc-id : i64
-      (cis.intern-lower-private-identity-raw (lower-spmd-scan-acc-id state))]
-    [value-id : i64
-      (cis.intern-lower-private-identity-raw (lower-spmd-scan-val-id state))]
-    (ast.ast-expr-let-with-pools
-      pools
-      (ast.ast-let-binding-cons
-        (& (ast.ast-let-binding-id value-id (No) value))
-        (& (ast.ast-let-binding-list-new)))
-      (ast.ast-expr-if-with-pools
-        pools
-        (ast.ast-expr-binary-with-pools
-          pools
-          cmp
-          (ast.ast-node-pool-context-expr-push pools (Var value-id))
-          (ast.ast-node-pool-context-expr-push pools (Var acc-id)))
-        (ast.ast-node-pool-context-expr-push pools (Var value-id))
-        (ast.ast-node-pool-context-expr-push pools (Var acc-id))))))
-
-(define (spmd-scan-prefix-expr
-  [state : LowerState]
-  [pools : ast.AstNodePoolContext]
-  [op : ast.AstReduceOp]
-  [value : i64]) : i64
-  (match op
-    [(Sum) (spmd-scan-binop-prefix state pools (Add) value)]
-    [(All) (spmd-scan-binop-prefix state pools (And) value)]
-    [(Any) (spmd-scan-binop-prefix state pools (Or) value)]
-    [(Min) (spmd-scan-select-prefix state pools (Lt) value)]
-    [(Max) (spmd-scan-select-prefix state pools (Gt) value)]))
-
 (define (lower-spmd-scan-scaffold
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -49362,63 +49300,52 @@
       (cis.intern-lower-private-identity-raw (lower-spmd-scan-acc-id state))]
     [end-name-id : i64
       (cis.intern-lower-private-identity-raw (lower-spmd-scan-end-id state))]
+    [loop-body-id : i64
+      (ast.ast-expr-let-with-pools
+        pools
+        (lower-spmd-bindings
+          (&
+            (array
+              (ast.ast-let-binding-id
+                prefix-id
+                (Some (ast.clone-ast-type (& prefix-ty)))
+                prefix-value))))
+        (lower-spmd-block
+          pools
+          (&
+            (array
+              (ast.ast-expr-set-id-with-pools
+                pools
+                acc-name-id
+                (lower-spmd-var-expr pools prefix-id))
+              (ast.ast-node-pool-context-expr-push pools body)
+              (lower-spmd-inc-index-expr pools index-id)))))]
+    [root-id : i64
+      (lower-spmd-counted-loop-ast
+        pools
+        index-id
+        end-name-id
+        loop-body-id
+        (lower-spmd-bindings
+          (&
+            (array
+              (ast.ast-let-binding-id
+                acc-name-id
+                (Some prefix-ty)
+                (ast.ast-node-pool-context-expr-push pools init))
+              (ast.ast-let-binding-id
+                end-name-id
+                (Some (ast.clone-ast-type (& index-ty)))
+                (ast.ast-node-pool-context-expr-push pools end))
+              (ast.ast-let-binding-id
+                index-id
+                (Some index-ty)
+                (ast.ast-node-pool-context-expr-push pools start)))))
+        -1)]
     (lower-expr
       (LowerExprScope ctx env type-env)
       state
-      (lower-context-expr-get
-        ctx
-        (ast.ast-expr-let-with-pools
-          pools
-          (lower-spmd-bindings
-            (&
-              (array
-                (ast.ast-let-binding-id
-                  acc-name-id
-                  (Some (ast.clone-ast-type (& prefix-ty)))
-                  (ast.ast-node-pool-context-expr-push pools init))
-                (ast.ast-let-binding-id
-                  end-name-id
-                  (Some (ast.clone-ast-type (& index-ty)))
-                  (ast.ast-node-pool-context-expr-push pools end))
-                (ast.ast-let-binding-id
-                  index-id
-                  (Some index-ty)
-                  (ast.ast-node-pool-context-expr-push pools start)))))
-          (lower-spmd-block
-            pools
-            (&
-              (array
-                (ast.ast-expr-while-with-pools
-                  pools
-                  (lower-spmd-loop-condition pools index-id end-name-id)
-                  (ast.ast-expr-let-with-pools
-                    pools
-                    (lower-spmd-bindings
-                      (&
-                        (array
-                          (ast.ast-let-binding-id
-                            prefix-id
-                            (Some prefix-ty)
-                            prefix-value))))
-                    (lower-spmd-block
-                      pools
-                      (&
-                        (array
-                          (ast.ast-expr-set-id-with-pools
-                            pools
-                            acc-name-id
-                            (lower-spmd-var-expr pools prefix-id))
-                          (ast.ast-node-pool-context-expr-push pools body)
-                          (ast.ast-expr-set-id-with-pools
-                            pools
-                            index-id
-                            (ast.ast-expr-binary-with-pools
-                              pools
-                              (Add)
-                              (lower-spmd-var-expr pools index-id)
-                              (ast.ast-node-pool-context-expr-push
-                                pools
-                                (Literal (ast.ast-lit-int 1))))))))))))))))))
+      (lower-context-expr-get ctx root-id))))
 
 (define (lower-spmd-scan
   [ctx : tc_core.TcContext]
@@ -49444,11 +49371,13 @@
     (lower-spmd-select! state (CompilerFallback) (IndexType) 1))
   (let
     [scalar-prefix : i64
-      (spmd-scan-prefix-expr
-        state
+      (spmd-fold-step-expr
         (tc_core.tc-context-pools ctx)
+        (cis.intern-lower-private-identity-raw (lower-spmd-scan-acc-id state))
+        (cis.intern-lower-private-identity-raw (lower-spmd-scan-val-id state))
         op
-        (lower-context-expr-push ctx (lower-clone-ast-expr (& value))))]
+        (lower-context-expr-push ctx (lower-clone-ast-expr (& value)))
+        false)]
     [vector-plan : LowerMaybeVectorScan
       (lower-simple-vector-scan
         ctx
@@ -49574,10 +49503,11 @@
                   (Add)
                   (lower-spmd-var-expr pools slot-id)
                   one-id))))))]
-    [loop-id : i64
-      (ast.ast-expr-while-with-pools
+    [root-id : i64
+      (lower-spmd-counted-loop-ast
         pools
-        (lower-spmd-loop-condition pools index-id end-id)
+        index-id
+        end-id
         (lower-spmd-block
           pools
           (&
@@ -49587,17 +49517,7 @@
                 (ast.ast-node-pool-context-expr-push pools keep)
                 selected-id
                 unit-id)
-              (ast.ast-expr-set-id-with-pools
-                pools
-                index-id
-                (ast.ast-expr-binary-with-pools
-                  pools
-                  (Add)
-                  (lower-spmd-var-expr pools index-id)
-                  one-id))))))]
-    [root-id : i64
-      (ast.ast-expr-let-with-pools
-        pools
+              (lower-spmd-inc-index-expr pools index-id))))
         (lower-spmd-bindings
           (&
             (array
@@ -49613,9 +49533,7 @@
                 cursor-id
                 (Some (I64))
                 (ast.ast-node-pool-context-expr-push pools init)))))
-        (lower-spmd-block
-          pools
-          (& (array loop-id (lower-spmd-var-expr pools cursor-id)))))]
+        (lower-spmd-var-expr pools cursor-id))]
     (lower-expr
       (LowerExprScope ctx env type-env)
       state
@@ -55497,6 +55415,52 @@
           reduced-state
           (Mov acc-var (Var reduced-var) (ast.clone-ast-type elem-ty)))])))
 
+(define (lower-spmd-step-index
+  [state : LowerState]
+  [index-var : i64]
+  [index-ty : ast.AstType]) : LowerState
+  (let
+    [inc-var : i64 (lower-fresh-var-id state)]
+    (lower-state-emit
+      (lower-state-emit
+        state
+        (BinOp
+          inc-var
+          Add
+          (Var index-var)
+          (I64 1)
+          (ast.clone-ast-type (& index-ty))))
+      (Mov index-var (Var inc-var) index-ty))))
+
+(define (lower-spmd-ensure-ir-var
+  [state : LowerState]
+  [value : ir.CompilerIrValue]
+  [ty : (& ast.AstType)]) : LowerAlloc
+  (match (& value)
+    [(Var var) (Alloc state var)]
+    [_
+      (match (lower-state-alloc-var state)
+        [(Alloc alloc-state tmp-var)
+          (Alloc
+            (lower-state-emit
+              alloc-state
+              (Mov tmp-var value (ast.clone-ast-type ty)))
+            tmp-var)])]))
+
+(define (lower-spmd-scalar-tail-check
+  [state : LowerState]
+  [index-var : i64]
+  [end-value : (& ir.CompilerIrValue)]
+  [body-label : i64]
+  [exit-label : i64]) : LowerState
+  (match (lower-vector-loop-i64-compare
+    state
+    (Lt)
+    (& (Var index-var))
+    end-value)
+    [(Expr cond-state tail-cond _)
+      (lower-spmd-branch-to-body cond-state tail-cond body-label exit-label)]))
+
 ;; Folds one chunk of lanes into the reduction and advances the index.
 (define (lower-avx2-reduce-vector-chunk
   [site : LowerMaskedSpmdSite]
@@ -55551,173 +55515,65 @@
                     (Unit)))])]
           [_ (Err (lower-err "lower: invalid vector reduce result"))])])))
 
-(define (lower-avx2-reduce-vector-body
-  [site : LowerMaskedSpmdSite]
-  [state : LowerState]
-  [op : ast.AstReduceOp]
-  [next-index : ir.CompilerIrValue]
-  [registers : LowerSpmdReduceRegisters]
-  [data-ptr : ir.CompilerIrValue]
-  [vector-op : ir.CompilerIrVectorReduceOp]
-  [elem-ty : (& elem-ty ast.AstType)]) : ResultLowerExpr
-  (match (lower-spmd-reduce-array-chunk
-    state
-    site.index-var
-    (& next-index)
-    data-ptr
-    site.lanes
-    elem-ty)
-    [(Expr load-state chunk-vec _)
-      (lower-avx2-reduce-vector-chunk
-        site
-        load-state
-        op
-        next-index
-        registers
-        chunk-vec
-        vector-op
-        (ast.clone-ast-type elem-ty))]))
-
-(define (lower-avx2-reduce-vector-value-body
-  [site : LowerMaskedSpmdSite]
-  [state : LowerState]
-  [op : ast.AstReduceOp]
-  [next-index : ir.CompilerIrValue]
-  [registers : LowerSpmdReduceRegisters]
-  [value-plan : (& LowerVectorMapValue)]
-  [preheader-cache : LowerVectorMapValueCache]
-  [vector-op : ir.CompilerIrVectorReduceOp]
-  [elem-ty : (& elem-ty ast.AstType)]) : ResultLowerExpr
-  (match (lower-emit-vector-map-value
-    (& (LowerVectorMapSite site.scope.ctx site.index-var site.lanes))
-    state
-    elem-ty
-    value-plan
-    (& (Vector (Full)))
-    preheader-cache)
-    [(Emit value-state chunk-vec _)
-      (lower-avx2-reduce-vector-chunk
-        site
-        value-state
-        op
-        next-index
-        registers
-        chunk-vec
-        vector-op
-        (ast.clone-ast-type elem-ty))]))
-
-(define (lower-spmd-reduce-tail-update
-  [scope : LowerSpmdScope]
-  [state : LowerState]
-  [op : ast.AstReduceOp]
-  [acc-var : i64]
-  [value-var : i64]
-  [index-var : i64]
-  [index-ty : ast.AstType]
-  [elem-ty : (& ast.AstType)]) : ResultLowerExpr
-  (match (try
-    (lower-spmd-reduce-apply-update
-      scope.ctx
-      state
-      scope.env
-      scope.type-env
-      op
-      acc-var
-      (ast.clone-ast-type elem-ty)
-      value-var))
-    [(Expr update-state _ _)
-      (let
-        [inc-var : i64 (lower-fresh-var-id update-state)]
-        (Ok
-          (Expr
-            (lower-state-emit
-              (lower-state-emit
-                update-state
-                (BinOp
-                  inc-var
-                  Add
-                  (Var index-var)
-                  (I64 1)
-                  (ast.clone-ast-type (& index-ty))))
-              (Mov index-var (Var inc-var) index-ty))
-            Unit
-            (Unit))))]))
-
 (define (lower-spmd-reduce-scalar-tail-body
   [scope : LowerSpmdScope]
   [state : LowerState]
   [op : ast.AstReduceOp]
-  [index-var : i64]
-  [index-ty : ast.AstType]
-  [acc-var : i64]
-  [array-var : i64]
-  [elem-ty : (& elem-ty ast.AstType)]) : ResultLowerExpr
-  (match (lower-sequence-element-addr
-    scope.ctx
-    state
-    array-var
-    (Var index-var)
-    (& index-ty)
-    elem-ty)
-    [(Expr addr-state elem-ptr _)
-      (match (lower-emit-load addr-state elem-ptr elem-ty)
-        [(Expr load-state loaded _)
-          (match loaded
-            [(Var loaded-var)
-              (lower-spmd-reduce-tail-update
-                scope
-                load-state
-                op
-                acc-var
-                loaded-var
-                index-var
-                index-ty
-                elem-ty)]
-            [_ (Err (lower-err "lower: invalid scalar reduce load"))])])]))
-
-(define (lower-spmd-reduce-scalar-tail-value-body
-  [scope : LowerSpmdScope]
-  [state : LowerState]
-  [op : ast.AstReduceOp]
   [base-index-var : i64]
-  [current-index-var : i64]
+  [index-var : i64]
   [active-lanes : ir.CompilerIrValue]
   [index-ty : ast.AstType]
   [acc-var : i64]
-  [value-plan : (& LowerVectorMapValue)]
+  [input : (& LowerSpmdReduceInput)]
   [elem-ty : (& elem-ty ast.AstType)]
   [lanes : i64]) : ResultLowerExpr
-  (match (lower-emit-vector-map-value
-    (& (LowerVectorMapSite scope.ctx base-index-var lanes))
-    state
-    elem-ty
-    value-plan
-    (& (Scalar current-index-var active-lanes))
-    (lower-vector-map-value-cache-empty))
-    [(Emit value-state scalar-value _)
-      (let
-        [s : LowerState value-state]
-        [value-var : i64 0]
-        (match (& scalar-value)
-          [(Var var) (set! value-var var)]
-          [_
-            (match (lower-state-alloc-var s)
-              [(Alloc alloc-state tmp-var)
-                (set!
-                  s
-                  (lower-state-emit
-                    alloc-state
-                    (Mov tmp-var scalar-value (ast.clone-ast-type elem-ty))))
-                (set! value-var tmp-var)])])
-        (lower-spmd-reduce-tail-update
-          scope
+  (let
+    [s : LowerState state]
+    [value-var : i64 0]
+    (match input
+      [(Array array-var)
+        (match (lower-sequence-element-addr
+          scope.ctx
           s
-          op
-          acc-var
-          value-var
-          current-index-var
-          index-ty
-          elem-ty))]))
+          array-var
+          (Var index-var)
+          (& index-ty)
+          elem-ty)
+          [(Expr addr-state elem-ptr _)
+            (match (lower-emit-load addr-state elem-ptr elem-ty)
+              [(Expr load-state (Var loaded-var) _)
+                (set! s load-state)
+                (set! value-var loaded-var)]
+              [_ (return (Err (lower-err "lower: invalid scalar reduce load")))])])]
+      [(Value value-plan)
+        (match (lower-emit-vector-map-value
+          (& (LowerVectorMapSite scope.ctx base-index-var lanes))
+          s
+          elem-ty
+          value-plan
+          (& (Scalar index-var active-lanes))
+          (lower-vector-map-value-cache-empty))
+          [(Emit value-state scalar-value _)
+            (match (lower-spmd-ensure-ir-var value-state scalar-value elem-ty)
+              [(Alloc next var)
+                (set! s next)
+                (set! value-var var)])])])
+    (match (try
+      (lower-spmd-reduce-apply-update
+        scope.ctx
+        s
+        scope.env
+        scope.type-env
+        op
+        acc-var
+        (ast.clone-ast-type elem-ty)
+        value-var))
+      [(Expr update-state _ _)
+        (Ok
+          (Expr
+            (lower-spmd-step-index update-state index-var index-ty)
+            Unit
+            (Unit)))])))
 
 ;; Keep the carry splatted for an AVX2 wrapping sum. Broadcasting the local
 ;; total before adding the carry removes the shuffle from the recurrence.
@@ -55896,53 +55752,30 @@
         (& elem-ty)
         value))
       [(Expr value-state value-ir _)
-        (let
-          [s : LowerState value-state]
-          [value-var : i64 0]
-          (match (& value-ir)
-            [(Var var) (set! value-var var)]
-            [_
-              (match (lower-state-alloc-var s)
-                [(Alloc alloc-state var)
-                  (set! value-var var)
-                  (set!
-                    s
-                    (lower-state-emit
-                      alloc-state
-                      (Mov var value-ir (ast.clone-ast-type (& elem-ty)))))])])
-          (match (try
-            (lower-spmd-reduce-apply-update
-              scope.ctx
-              s
-              index-env
-              index-type-env
-              op
-              acc-var
-              elem-ty
-              value-var))
-            [(Expr update-state _ _)
-              (match (try
-                (lower-expr
-                  (LowerExprScope scope.ctx body-env body-type-env)
-                  update-state
-                  body))
-                [(Expr body-state _ _)
-                  (let
-                    [inc-var : i64 (lower-fresh-var-id body-state)]
+        (match (lower-spmd-ensure-ir-var value-state value-ir (& elem-ty))
+          [(Alloc s value-var)
+            (match (try
+              (lower-spmd-reduce-apply-update
+                scope.ctx
+                s
+                index-env
+                index-type-env
+                op
+                acc-var
+                elem-ty
+                value-var))
+              [(Expr update-state _ _)
+                (match (try
+                  (lower-expr
+                    (LowerExprScope scope.ctx body-env body-type-env)
+                    update-state
+                    body))
+                  [(Expr body-state _ _)
                     (Ok
                       (Expr
-                        (lower-state-emit
-                          (lower-state-emit
-                            body-state
-                            (BinOp
-                              inc-var
-                              Add
-                              (Var index-var)
-                              (I64 1)
-                              (ast.clone-ast-type (& index-ty))))
-                          (Mov index-var (Var inc-var) index-ty))
+                        (lower-spmd-step-index body-state index-var index-ty)
                         Unit
-                        (Unit))))])]))])))
+                        (Unit)))])])])])))
 
 (define (lower-spmd-scan-vector-label [state : LowerState] [suffix : String]) : String
   (str_cat.str-cat
@@ -55995,8 +55828,6 @@
           [vector-limit : ir.CompilerIrValue Unit]
           [vector-start-ok : ir.CompilerIrValue Unit]
           [next-index : ir.CompilerIrValue Unit]
-          [vector-ok : ir.CompilerIrValue Unit]
-          [tail-cond : ir.CompilerIrValue Unit]
           (if (lower-type-bool? elem-ty)
             (match (lower-vector-loop-select
               s
@@ -56037,45 +55868,42 @@
             (lower-fresh-block-id s "spmd_scan_tail_header"))
           (set! tail-body-label (lower-fresh-block-id s "spmd_scan_tail_body"))
           (set! exit-label (lower-fresh-block-id s "spmd_scan_exit"))
-          (lower-spmd-bind-value!
-            s
-            vector-limit
-            (lower-vector-loop-limit s (& end-value) arrays kernel.lanes))
-          (lower-spmd-bind-value!
-            s
-            input-data
-            (lower-sequence-data-pointer-value s input-var))
-          (lower-spmd-bind-value!
-            s
-            output-data
-            (lower-sequence-data-pointer-value s output-var))
-          (lower-spmd-bind-value!
-            s
-            vector-start-ok
-            (lower-vector-loop-start-ok s index-var kernel.lanes))
-          (set!
-            s
-            (lower-spmd-branch-to-body
+          (let
+            [loop : LowerSpmdVectorLoop
+              (LowerSpmdVectorLoop
+                index-var
+                kernel.lanes
+                header-label
+                body-label
+                tail-init-label)]
+            (match (lower-spmd-vector-loop-entry
               s
-              vector-start-ok
-              header-label
-              tail-header-label))
-          (lower-spmd-bind-value!
-            s
-            next-index
-            (lower-emit-binop
+              loop
+              (& end-value)
+              (& arrays)
+              false)
+              [(Entry entry-state limit start-ok)
+                (set! s entry-state)
+                (set! vector-limit limit)
+                (set! vector-start-ok start-ok)])
+            (lower-spmd-bind-value!
               s
-              Add
-              (Var index-var)
-              (I64 kernel.lanes)
-              (ast.clone-ast-type (& index-ty))))
-          (lower-spmd-bind-value!
-            s
-            vector-ok
-            (lower-vector-loop-next-ok s (& next-index) vector-limit))
-          (set!
-            s
-            (lower-spmd-branch-to-body s vector-ok body-label tail-init-label))
+              input-data
+              (lower-sequence-data-pointer-value s input-var))
+            (lower-spmd-bind-value!
+              s
+              output-data
+              (lower-sequence-data-pointer-value s output-var))
+            (lower-spmd-bind-value!
+              s
+              next-index
+              (lower-spmd-vector-loop-body
+                s
+                loop
+                tail-header-label
+                (& index-ty)
+                vector-start-ok
+                vector-limit)))
           (match (lower-spmd-scan-vector-body
             s
             index-var
@@ -56114,17 +55942,14 @@
                     carry-state
                     (Mov acc-var carry (ast.clone-ast-type (& elem-ty))))
                   tail-header-label))])
-          (lower-spmd-bind-value!
-            s
-            tail-cond
-            (lower-vector-loop-i64-compare
-              s
-              Lt
-              (& (Var index-var))
-              (& end-value)))
           (set!
             s
-            (lower-spmd-branch-to-body s tail-cond tail-body-label exit-label))
+            (lower-spmd-scalar-tail-check
+              s
+              index-var
+              (& end-value)
+              tail-body-label
+              exit-label))
           (match (try
             (lower-spmd-scan-scalar-tail-body
               scope
@@ -56224,13 +56049,6 @@
           elem-ty))]
     [(No _) (Err (lower-err "lower: missing vector scan plan"))]))
 
-(defenum LowerReduceGroupInput
-  (Array ir.CompilerIrValue)
-  (Value LowerVectorMapValue LowerVectorMapValueCache))
-
-(defenum LowerReduceGroupBase
-  (Base LowerState LowerReduceGroupInput bool))
-
 ;; Plans of this shape use the gang index only for contiguous array loads.
 ;; Point those loads at the first element of the group, allowing the copies
 ;; to address the other gangs with displacements.
@@ -56245,44 +56063,15 @@
     [(Bitcast _ src) (lower-reduce-group-relative? (deref src))]
     [_ false]))
 
-(define (lower-reduce-group-rebase
-  [state : LowerState]
-  [input : LowerReduceGroupInput]
-  [index-var : i64]
-  [elem-ty : ast.AstType]) : LowerReduceGroupBase
-  (match input
-    [(Array base)
-      (match (lower-emit-gep state base (Var index-var) (& elem-ty))
-        [(Expr next address _) (Base next (Array address) true)])]
-    [(Value plan cache)
-      (unless
-        (lower-reduce-group-relative? (& plan))
-        (return (Base state (Value plan cache) false)))
-      (let
-        [s : LowerState state]
-        [rebased : LowerVectorMapValueCache
-          (lower-clone-vector-map-value-cache (& cache))]
-        (for [i (iterator.range 0 cache.count)]
-          (match (& (array-ref cache.keys i))
-            [(ArrayData _)
-              (match (lower-emit-gep
-                s
-                (& (ir.compiler-ir-clone-value (& (array-ref cache.values i))))
-                (Var index-var)
-                (& elem-ty))
-                [(Expr next-state value _)
-                  (set! s next-state)
-                  (set! (array-ref rebased.values i) value)])]
-            [_ unit]))
-        (Base s (Value plan rebased) true))]))
-
 ;; Four full gangs share the same bounds proof. Each recurrence updates its
 ;; own vector until the grouped loop ends, when the original accumulator
 ;; takes over for the remaining full gangs and the scalar tail.
 (define (lower-avx2-reduce-groups
   [ctx : tc_core.TcContext]
   [state : LowerState]
-  [input : LowerReduceGroupInput]
+  [input : (& LowerSpmdReduceInput)]
+  [data-ptr : (& ir.CompilerIrValue)]
+  [preheader-cache : (& LowerVectorMapValueCache)]
   [index-var : i64]
   [limit : ir.CompilerIrValue]
   [registers : LowerSpmdReduceRegisters]
@@ -56304,7 +56093,7 @@
     [sse2-array? : bool
       (and
         (lower-mode-sse2? (lower-state-mode state))
-        (match (& input)
+        (match input
           [(Array _) true]
           [_ false]))]
     [group-gangs : i64
@@ -56315,7 +56104,9 @@
     [group-limit : ir.CompilerIrValue Unit]
     [long-enough : ir.CompilerIrValue Unit]
     [first-fits : ir.CompilerIrValue Unit]
-    [group-input : LowerReduceGroupInput (Array Unit)]
+    [rebased-ptr : ir.CompilerIrValue Unit]
+    [rebased-cache : LowerVectorMapValueCache
+      (lower-vector-map-value-cache-empty)]
     [relative? : bool false]
     [accs : (Array i64 4) (array registers.vector-acc-var 0 0 0)]
     (set! prepare (lower-fresh-block-id s "spmd_reduce_group_prepare"))
@@ -56365,15 +56156,34 @@
                 kernel.lanes
                 (ast.clone-ast-type elem-ty))))]))
     (set! s (lower-spmd-jump-to s body))
-    (match (lower-reduce-group-rebase
-      s
-      input
-      index-var
-      (ast.clone-ast-type elem-ty))
-      [(Base next rebased relative)
-        (set! s next)
-        (set! group-input rebased)
-        (set! relative? relative)])
+    (match input
+      [(Array _)
+        (match (lower-emit-gep s data-ptr (Var index-var) elem-ty)
+          [(Expr next address _)
+            (set! s next)
+            (set! rebased-ptr address)
+            (set! relative? true)])]
+      [(Value value-plan)
+        (set!
+          rebased-cache
+          (lower-clone-vector-map-value-cache preheader-cache))
+        (when
+          (lower-reduce-group-relative? value-plan)
+          (for [i (iterator.range 0 preheader-cache.count)]
+            (match (& (array-ref preheader-cache.keys i))
+              [(ArrayData _)
+                (match (lower-emit-gep
+                  s
+                  (&
+                    (ir.compiler-ir-clone-value
+                      (& (array-ref preheader-cache.values i))))
+                  (Var index-var)
+                  elem-ty)
+                  [(Expr next-state value _)
+                    (set! s next-state)
+                    (set! (array-ref rebased-cache.values i) value)])]
+              [_ unit]))
+          (set! relative? true))])
     (for [gang (iterator.range 0 group-gangs)]
       (let
         [chunk : ir.CompilerIrValue Unit]
@@ -56391,25 +56201,25 @@
                 (set! s next)
                 (set! gang-index var)]
               [_ unit])))
-        (match (lower-global-shared-view group-input)
-          [(Array data-ptr)
+        (match input
+          [(Array _)
             (lower-spmd-bind-value!
               s
               chunk
               (lower-emit-vector-load-data
                 s
-                data-ptr
+                (ir.compiler-ir-clone-value (& rebased-ptr))
                 (Var gang-index)
                 kernel.lanes
-                (& (ast.clone-ast-type elem-ty))))]
-          [(Value plan cache)
+                elem-ty))]
+          [(Value value-plan)
             (match (lower-emit-vector-map-value
               (& (LowerVectorMapSite ctx gang-index kernel.lanes))
               s
-              (& (ast.clone-ast-type elem-ty))
-              (& plan)
+              elem-ty
+              value-plan
               (& (Vector (Full)))
-              (lower-clone-vector-map-value-cache (& cache)))
+              (lower-clone-vector-map-value-cache (& rebased-cache)))
               [(Emit next value _)
                 (set! s next)
                 (set! chunk value)])])
@@ -56613,11 +56423,16 @@
 (define (lower-spmd-vector-loop-body
   [state : LowerState]
   [loop : LowerSpmdVectorLoop]
+  [entry-tail-label : i64]
   [index-ty : (& ast.AstType)]
   [start-ok : ir.CompilerIrValue]
   [limit : ir.CompilerIrValue]) : LowerExpr
   (match (lower-emit-binop
-    (lower-spmd-branch-to-body state start-ok loop.header-label loop.tail-label)
+    (lower-spmd-branch-to-body
+      state
+      start-ok
+      loop.header-label
+      entry-tail-label)
     Add
     (Var loop.index-var)
     (I64 loop.lanes)
@@ -56671,8 +56486,11 @@
     [vector-limit : ir.CompilerIrValue Unit]
     [vector-start-ok : ir.CompilerIrValue Unit]
     [next-index : ir.CompilerIrValue Unit]
+    [data-ptr : ir.CompilerIrValue Unit]
+    [preheader-cache : LowerVectorMapValueCache
+      (lower-vector-map-value-cache-empty)]
+    [chunk-vec : ir.CompilerIrValue Unit]
     [active-lanes : ir.CompilerIrValue Unit]
-    [tail-cond : ir.CompilerIrValue Unit]
     [loop : LowerSpmdVectorLoop
       (LowerSpmdVectorLoop
         scaffold.index-var
@@ -56685,187 +56503,151 @@
         (set! s entry-state)
         (set! vector-limit limit)
         (set! vector-start-ok start-ok)])
-    (let
-      [tail : LowerSpmdReduceInput
-        (match input
-          [(Array array-var)
-            (let
-              [data-ptr : ir.CompilerIrValue Unit]
-              (lower-spmd-bind-value!
-                s
-                data-ptr
-                (lower-sequence-data-pointer-value s array-var))
-              (set!
-                s
-                (lower-avx2-reduce-groups
-                  scope.ctx
-                  s
-                  (Array (ir.compiler-ir-clone-value (& data-ptr)))
-                  scaffold.index-var
-                  (ir.compiler-ir-clone-value (& vector-limit))
-                  scaffold.registers
-                  kernel
-                  (& elem-ty)))
-              (lower-spmd-bind-value!
-                s
-                next-index
-                (lower-spmd-vector-loop-body
-                  s
-                  loop
-                  (& index-ty)
-                  vector-start-ok
-                  vector-limit))
-              (match (try
-                (lower-avx2-reduce-vector-body
-                  (LowerMaskedSpmdSite scope scaffold.index-var kernel.lanes)
-                  s
-                  kernel.op
-                  next-index
-                  scaffold.registers
-                  data-ptr
-                  kernel.vector-op
-                  (& elem-ty)))
-                [(Expr body-state _ _) (set! s body-state)])
-              (LowerSpmdReduceInput.Array array-var))]
-          [(Value value-plan)
-            (let
-              [preheader-cache : LowerVectorMapValueCache
-                (lower-vector-map-value-cache-empty)]
-              (match (lower-vector-map-preheader-cache-plan
-                s
-                arrays
-                kernel.lanes
-                (& elem-ty)
-                (& value-plan))
-                [(Emit next-s _ next-cache)
-                  (set! s next-s)
-                  (set! preheader-cache next-cache)])
-              (set!
-                s
-                (lower-avx2-reduce-groups
-                  scope.ctx
-                  s
-                  (Value
-                    (lower-global-shared-view value-plan)
-                    (lower-global-shared-view preheader-cache))
-                  scaffold.index-var
-                  (ir.compiler-ir-clone-value (& vector-limit))
-                  scaffold.registers
-                  kernel
-                  (& elem-ty)))
-              (lower-spmd-bind-value!
-                s
-                next-index
-                (lower-spmd-vector-loop-body
-                  s
-                  loop
-                  (& index-ty)
-                  vector-start-ok
-                  vector-limit))
-              (match (try
-                (lower-avx2-reduce-vector-value-body
-                  (LowerMaskedSpmdSite scope scaffold.index-var kernel.lanes)
-                  s
-                  kernel.op
-                  next-index
-                  scaffold.registers
-                  (& value-plan)
-                  preheader-cache
-                  kernel.vector-op
-                  (& elem-ty)))
-                [(Expr body-state _ _) (set! s body-state)])
-              (LowerSpmdReduceInput.Value value-plan))])]
-      (set!
-        s
-        (lower-spmd-end-block
-          s
-          (Jump scaffold.header-label)
-          scaffold.tail-init-label))
-      (when
-        (lower-spmd-reduce-vector-accumulator? elem-ty)
-        (set!
-          s
-          (lower-spmd-reduce-finish-vector-accumulator
-            s
-            kernel
-            scaffold.registers.acc-var
-            scaffold.registers.vector-acc-var
-            (& elem-ty))))
-      (when
-        mapped?
-        (set!
-          s
-          (lower-state-emit
-            s
-            (Mov
-              scaffold.tail-base-var
-              (Var scaffold.index-var)
-              (ast.clone-ast-type (& index-ty)))))
+    (match (& input)
+      [(Array array-var)
         (lower-spmd-bind-value!
           s
-          active-lanes
-          (lower-emit-binop
-            s
-            Sub
-            (ir.compiler-ir-clone-value (& end-value))
-            (Var scaffold.index-var)
-            (I64))))
-      (when
-        (or mapped? (lower-spmd-reduce-vector-accumulator? elem-ty))
-        (set! s (lower-spmd-jump-to s scaffold.tail-header-label)))
-      (lower-spmd-bind-value!
-        s
-        tail-cond
-        (lower-vector-loop-i64-compare
+          data-ptr
+          (lower-sequence-data-pointer-value s array-var))]
+      [(Value value-plan)
+        (match (lower-vector-map-preheader-cache-plan
           s
-          (Lt)
-          (& (Var scaffold.index-var))
-          (& end-value)))
+          arrays
+          kernel.lanes
+          (& elem-ty)
+          value-plan)
+          [(Emit next-s _ next-cache)
+            (set! s next-s)
+            (set! preheader-cache next-cache)])])
+    (set!
+      s
+      (lower-avx2-reduce-groups
+        scope.ctx
+        s
+        (& input)
+        (& data-ptr)
+        (& preheader-cache)
+        scaffold.index-var
+        (ir.compiler-ir-clone-value (& vector-limit))
+        scaffold.registers
+        kernel
+        (& elem-ty)))
+    (lower-spmd-bind-value!
+      s
+      next-index
+      (lower-spmd-vector-loop-body
+        s
+        loop
+        loop.tail-label
+        (& index-ty)
+        vector-start-ok
+        vector-limit))
+    (match (& input)
+      [(Array _)
+        (lower-spmd-bind-value!
+          s
+          chunk-vec
+          (lower-spmd-reduce-array-chunk
+            s
+            scaffold.index-var
+            (& next-index)
+            data-ptr
+            kernel.lanes
+            (& elem-ty)))]
+      [(Value value-plan)
+        (match (lower-emit-vector-map-value
+          (& (LowerVectorMapSite scope.ctx scaffold.index-var kernel.lanes))
+          s
+          (& elem-ty)
+          value-plan
+          (& (Vector (Full)))
+          preheader-cache)
+          [(Emit value-state vec _)
+            (set! s value-state)
+            (set! chunk-vec vec)])])
+    (match (try
+      (lower-avx2-reduce-vector-chunk
+        (LowerMaskedSpmdSite scope scaffold.index-var kernel.lanes)
+        s
+        kernel.op
+        next-index
+        scaffold.registers
+        chunk-vec
+        kernel.vector-op
+        (ast.clone-ast-type (& elem-ty))))
+      [(Expr body-state _ _)
+        (set!
+          s
+          (lower-spmd-end-block
+            body-state
+            (Jump scaffold.header-label)
+            scaffold.tail-init-label))])
+    (when
+      (lower-spmd-reduce-vector-accumulator? elem-ty)
       (set!
         s
-        (lower-spmd-branch-to-body
+        (lower-spmd-reduce-finish-vector-accumulator
           s
-          tail-cond
-          scaffold.tail-body-label
-          scaffold.exit-label))
-      (match (try
-        (match tail
-          [(Array array-var)
-            (lower-spmd-reduce-scalar-tail-body
-              scope
-              s
-              kernel.op
-              scaffold.index-var
-              (ast.clone-ast-type (& index-ty))
-              scaffold.registers.acc-var
-              array-var
-              (& elem-ty))]
-          [(Value value-plan)
-            (lower-spmd-reduce-scalar-tail-value-body
-              scope
-              s
-              kernel.op
-              scaffold.tail-base-var
-              scaffold.index-var
-              active-lanes
-              (ast.clone-ast-type (& index-ty))
-              scaffold.registers.acc-var
-              (& value-plan)
-              (& elem-ty)
-              kernel.lanes)]))
-        [(Expr tail-state _ _)
-          (Ok
-            (lower-spmd-reduce-finish-split-addend
-              (lower-spmd-end-block
-                tail-state
-                (Jump scaffold.tail-header-label)
-                scaffold.exit-label)
-              scaffold.index-var
-              index-ty
-              saved-start
-              scaffold.registers.acc-var
-              elem-ty
-              split-u-var))]))))
+          kernel
+          scaffold.registers.acc-var
+          scaffold.registers.vector-acc-var
+          (& elem-ty))))
+    (when
+      mapped?
+      (set!
+        s
+        (lower-state-emit
+          s
+          (Mov
+            scaffold.tail-base-var
+            (Var scaffold.index-var)
+            (ast.clone-ast-type (& index-ty)))))
+      (lower-spmd-bind-value!
+        s
+        active-lanes
+        (lower-emit-binop
+          s
+          Sub
+          (ir.compiler-ir-clone-value (& end-value))
+          (Var scaffold.index-var)
+          (I64))))
+    (when
+      (or mapped? (lower-spmd-reduce-vector-accumulator? elem-ty))
+      (set! s (lower-spmd-jump-to s scaffold.tail-header-label)))
+    (set!
+      s
+      (lower-spmd-scalar-tail-check
+        s
+        scaffold.index-var
+        (& end-value)
+        scaffold.tail-body-label
+        scaffold.exit-label))
+    (match (try
+      (lower-spmd-reduce-scalar-tail-body
+        scope
+        s
+        kernel.op
+        scaffold.tail-base-var
+        scaffold.index-var
+        active-lanes
+        (ast.clone-ast-type (& index-ty))
+        scaffold.registers.acc-var
+        (& input)
+        (& elem-ty)
+        kernel.lanes))
+      [(Expr tail-state _ _)
+        (Ok
+          (lower-spmd-reduce-finish-split-addend
+            (lower-spmd-end-block
+              tail-state
+              (Jump scaffold.tail-header-label)
+              scaffold.exit-label)
+            scaffold.index-var
+            index-ty
+            saved-start
+            scaffold.registers.acc-var
+            elem-ty
+            split-u-var))])))
 
 (define (lower-spmd-reduce-bind-split-u
   [ctx : tc_core.TcContext]
@@ -64029,6 +63811,7 @@
           (lower-spmd-vector-loop-body
             s
             loop
+            loop.tail-label
             (& index-ty)
             (ir.compiler-ir-clone-value (& vector-start-ok))
             vector-limit))
@@ -64339,6 +64122,7 @@
           (lower-spmd-vector-loop-body
             s
             loop
+            loop.tail-label
             (& index-ty)
             vector-start-ok
             vector-limit))

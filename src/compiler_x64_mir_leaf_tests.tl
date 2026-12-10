@@ -1039,3 +1039,342 @@
               rc
               17
               "Cast u8->bool after bit-not (255->0, 254->1) + 2-const cmp (256==0 -> false) must yield 17")))))))
+
+(define (leaf-folding-program-source) : String
+  "
+(define g_seed : i64 17)
+(define g_mask_a : i64 0x0f0f0f0f0f0f0f0f)
+(define g_mask_b : i64 0x00ff00ff00ff00ff)
+(define g_mask_c : i64 0x3333333333333333)
+
+(defstruct FoldRec
+  (a i32)
+  (b u32)
+  (c i64)
+  (d i64)
+  (e i64)
+  (f i64)
+  (g i32)
+  (h i32))
+
+;; Exercises Gep+Load+Cast, Gep+Load+Alu, BitAnd 0xffffffff/0xff/0xffff,
+;; and redundant 32-bit extension elision.
+(define (leaf_fold_fields [r : (& FoldRec)]) : i64
+  (let [a : i64 (cast r.a : i64)]
+       [b : i64 (cast (bit-and r.b (cast 0x1f : u32)) : i64)]
+       [lo : i64 (bit-and r.c 0xffffffff)]
+       [by : i64 (bit-and r.d 0xff)]
+       [hw : i64 (bit-and r.e 0xffff)]
+       [x : i64 (bit-xor a r.f)]
+    (+ (+ (+ x b) lo) (+ by hw))))
+
+;; Exercises Gep+Load+Cmp+Branch (both imm and reg, signed and unsigned).
+(define (leaf_fold_cmp [r : (& FoldRec)] [lim : i32]) : i64
+  (if (<= r.a (cast 0 : i32))
+    1
+    (if (>= r.g lim)
+      2
+      (if (< lim r.h)
+        3
+        4))))
+
+;; Exercises Global scalar memory-operand ALU (`andq sym(%rip), %reg`).
+(define (leaf_global_alu [x : i64] [y : i64]) : i64
+  (let [a (bit-and x g_mask_a)]
+       [b (bit-and y g_mask_b)]
+       [c (bit-and (+ x y) g_mask_c)]
+       [d (bit-xor (bit-and (shl x 3) g_mask_a) (bit-and (shr y 2) g_mask_b))]
+    (+ (+ a b) (+ c d))))
+
+;; Exercises SIB indexed Gep+Load and Gep+Store.
+(define (leaf_sib_mem [p : (MutPtr i64)] [idx : i64] [v : i64]) : i64
+  (unsafe
+    (let [q (ptr-offset p idx)]
+      (ptr-write! q (+ v 7))
+      (let [v1 (ptr-read q)]
+           [q2 (ptr-offset p (+ idx 1))]
+        (ptr-write! q2 (+ v1 11))
+        (+ v1 (ptr-read q2))))))
+
+;; Exercises contiguous zero-store coalescing (48 bytes -> xorps + 3x movups).
+(define (leaf_zero_rec) : FoldRec
+  (FoldRec (cast 0 : i32) (cast 0 : u32) 0 0 0 0 (cast 0 : i32) (cast 0 : i32)))
+
+(define (main) : i64
+  (let [s (unsafe (ptr-read (ptr-cast (ptr-addr-of g_seed) : (Ptr i64))))]
+    (when (= s 999999)
+      (set! g_mask_a (+ g_mask_a 1))
+      (set! g_mask_b (+ g_mask_b 1))
+      (set! g_mask_c (+ g_mask_c 1)))
+    (let [z : FoldRec (leaf_zero_rec)]
+         [z2 : FoldRec (leaf_zero_rec)]
+         [r : FoldRec (FoldRec (cast s : i32) (cast (+ s 38) : u32) (+ s 0x100000000) (+ s 0x1234) (+ s 0x10002) (+ s 10) (cast 3 : i32) (cast 9 : i32))]
+         [buf : (Array i64 8) (make-array i64 8)]
+         [p : (MutPtr i64) (unsafe (ptr-cast (__tl_array-data buf) : (MutPtr i64)))]
+         [f1 (+ (leaf_fold_fields (& r)) (leaf_fold_fields (& z2)))]
+         [f2 (+ (leaf_fold_cmp (& r) (cast 4 : i32)) (leaf_fold_cmp (& z) (cast 4 : i32)))]
+         [f4 (+ (leaf_global_alu (+ s 0x11111111) (+ s 0x22222222))
+                (leaf_global_alu (+ s 0x33333333) (+ s 0x44444444)))]
+         [f5 (+ (leaf_sib_mem p 1 (+ s 15)) (leaf_sib_mem p 3 (+ s 25)))]
+         [zsum (+ (+ (cast z.a : i64) z.c) (+ z.d (+ z.e (+ z.f (+ (cast z.g : i64) (cast z.h : i64))))))]
+      (bit-and (+ (+ f1 f2) (+ (+ f4 f5) zsum)) 127))))
+")
+
+(test
+  mir-leaf-codegen-folding-and-zero-coalesce-parity
+  ;; Verify mir-pack-disp-imm / unpack round-trip and clobber-xmm tracking.
+  (let
+    [packed-neg (mir_obj.mir-pack-disp-imm -16 -1)]
+    [packed-pos (mir_obj.mir-pack-disp-imm 0x128 0)]
+    (test.assert-i64-eq
+      (mir_obj.mir-unpack-disp packed-neg)
+      -16
+      "negative disp unpack")
+    (test.assert-i64-eq
+      (mir_obj.mir-unpack-imm packed-neg 8)
+      -1
+      "negative imm64 unpack")
+    (test.assert-i64-eq
+      (mir_obj.mir-unpack-disp packed-pos)
+      0x128
+      "positive disp unpack")
+    (test.assert-i64-eq
+      (mir_obj.mir-unpack-imm packed-pos 4)
+      0
+      "zero imm32 unpack"))
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-xorps-zero
+      16
+      0
+      4
+      0
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-store-xmm
+      16
+      0
+      0
+      7
+      4
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-ret
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0)
+    (test.assert-i64-eq
+      (mir_obj.mir-fn-builder-clobber-gp (& b))
+      0
+      "xorps+movups must not clobber GP")
+    (test.assert-i64-eq
+      (mir_obj.mir-fn-builder-clobber-xmm (& b))
+      16
+      "xorps %xmm4 must report xmm4 clobber bit"))
+  ;; End-to-end compile (Linux ELF64 + Windows COFF64) and execution parity vs legacy -O2.
+  (let
+    [src (leaf-folding-program-source)]
+    [mir-elf-bytes : String ""]
+    [txt-elf-bytes : String ""]
+    (match (backend.compiler-backend-lower-source-for-target
+      (string.copy (& src))
+      (be_state.CompilerBackendTarget.Linux))
+      [(Ok prog spans owner)
+        (match (opt.optimize-program-with-spans-and-level (& prog) spans 2)
+          [(Program opt-prog opt-spans)
+            (let
+              [pools (ast.ast-node-pool-reader-context-current)]
+              [ps (profile_state.compiler-profile-state-new)]
+              [bs-mir
+                (be_state.compiler-backend-state-new
+                  (ci.intern-compat-state-capture-active))]
+              (be_state.compiler-backend-state-set-opt-level! bs-mir 2)
+              (be_state.compiler-backend-state-set-closed-executable!
+                bs-mir
+                true)
+              (let
+                [mir-lin
+                  (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                    bs-mir
+                    pools
+                    opt-prog
+                    (be_state.CompilerBackendTarget.Linux)
+                    (be_state.CompilerBackendMode.Scalar)
+                    opt-spans
+                    true
+                    false
+                    ps)
+                    [(Ok u) u]
+                    [(Err _) (io.panic "linux mir folding emit failed")])]
+                [fn-cnt (mir_obj.mir-object-unit-function-count (& mir-lin))]
+                [obj-lin
+                  (unwrap-object
+                    (mir_obj.mir-object-unit-assemble (& mir-lin) false))]
+                (test.assert-true
+                  (>= fn-cnt 5)
+                  "all 5 leaf folding/coalesce functions must emit via MIR")
+                (let
+                  [has-xorps : bool false]
+                  [has-alu-sym : bool false]
+                  [has-cmp-m : bool false]
+                  (for [i (iterator.range 0 mir-lin.fn-instrs.len)]
+                    (let
+                      [op : i64
+                        (cast (array-ref mir-lin.fn-instrs.slots i).op : i64)]
+                      (when
+                        (= op mir_obj.mir-op-xorps-zero)
+                        (set! has-xorps true))
+                      (when
+                        (= op mir_obj.mir-op-alu-rm-sym)
+                        (set! has-alu-sym true))
+                      (when
+                        (or
+                          (= op mir_obj.mir-op-cmp-mr)
+                          (= op mir_obj.mir-op-cmp-mi))
+                        (set! has-cmp-m true))))
+                  (test.assert-true
+                    has-xorps
+                    "leaf_zero_rec must trigger SSE zero-store coalescing")
+                  (test.assert-true
+                    has-alu-sym
+                    "leaf_global_alu must trigger Global memory-operand ALU")
+                  (test.assert-true
+                    has-cmp-m
+                    "leaf_fold_cmp must trigger Gep+Load+Cmp folding"))
+                (set! mir-elf-bytes obj-lin.bytes)
+                (lower.compiler-lower-arena-state-release!
+                  (lower.compiler-lower-state-arenas owner))))])]
+      [(Err diag) (io.panic (deref diag).message)])
+    (match (backend.compiler-backend-lower-source-for-target
+      (string.copy (& src))
+      (be_state.CompilerBackendTarget.Linux))
+      [(Ok prog spans owner)
+        (match (opt.optimize-program-with-spans-and-level (& prog) spans 2)
+          [(Program opt-prog opt-spans)
+            (let
+              [pools (ast.ast-node-pool-reader-context-current)]
+              [ps (profile_state.compiler-profile-state-new)]
+              [bs-txt
+                (be_state.compiler-backend-state-new
+                  (ci.intern-compat-state-capture-active))]
+              (be_state.compiler-backend-state-set-opt-level! bs-txt 2)
+              (be_state.compiler-backend-state-set-closed-executable!
+                bs-txt
+                true)
+              (let
+                [txt-out
+                  (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+                    bs-txt
+                    pools
+                    opt-prog
+                    (be_state.CompilerBackendTarget.Linux)
+                    (be_state.CompilerBackendMode.Scalar)
+                    opt-spans
+                    true
+                    false
+                    ps)
+                    [(Ok b) b]
+                    [(Err _) (io.panic "linux legacy folding emit failed")])]
+                [obj-txt
+                  (unwrap-object
+                    (linux_asm.assemble-linux-x64-object (& txt-out) false))]
+                (set! txt-elf-bytes obj-txt.bytes)
+                (lower.compiler-lower-arena-state-release!
+                  (lower.compiler-lower-state-arenas owner))))])]
+      [(Err diag) (io.panic (deref diag).message)])
+    (match (backend.compiler-backend-lower-source-for-target
+      (string.copy (& src))
+      (be_state.CompilerBackendTarget.Windows))
+      [(Ok prog spans owner)
+        (match (opt.optimize-program-with-spans-and-level (& prog) spans 2)
+          [(Program opt-prog opt-spans)
+            (let
+              [pools (ast.ast-node-pool-reader-context-current)]
+              [ps (profile_state.compiler-profile-state-new)]
+              [bs-win
+                (be_state.compiler-backend-state-new
+                  (ci.intern-compat-state-capture-active))]
+              (be_state.compiler-backend-state-set-opt-level! bs-win 2)
+              (let
+                [mir-win
+                  (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                    bs-win
+                    pools
+                    opt-prog
+                    (be_state.CompilerBackendTarget.Windows)
+                    (be_state.CompilerBackendMode.Scalar)
+                    opt-spans
+                    true
+                    false
+                    ps)
+                    [(Ok u) u]
+                    [(Err _) (io.panic "windows mir folding emit failed")])]
+                [obj-win
+                  (unwrap-object
+                    (mir_obj.mir-object-unit-assemble (& mir-win) false))]
+                (test.assert-true
+                  (> (string.string-length (& obj-win.bytes)) 64)
+                  "Windows COFF64 object with folding+xorps/movups must assemble")
+                (lower.compiler-lower-arena-state-release!
+                  (lower.compiler-lower-state-arenas owner))))])]
+      [(Err diag) (io.panic (deref diag).message)])
+    (let
+      [_mk (fs.mkdir-status "target")]
+      [_mk2 (fs.mkdir-status "target/exp")]
+      [_mk3 (fs.mkdir-status "target/exp/c260-live-mir-leaf")]
+      [mir-obj-path "target/exp/c260-live-mir-leaf/leaf_fold_mir.o"]
+      [txt-obj-path "target/exp/c260-live-mir-leaf/leaf_fold_txt.o"]
+      [mir-bin "target/exp/c260-live-mir-leaf/leaf_fold_mir.bin"]
+      [txt-bin "target/exp/c260-live-mir-leaf/leaf_fold_txt.bin"]
+      (match (io.try-write-file
+        mir-obj-path
+        (buf.str-as-bytes (& mir-elf-bytes)))
+        [(OkIoUnit) unit]
+        [(ErrIoUnit e) (io.panic (io.error-message e))])
+      (match (io.try-write-file
+        txt-obj-path
+        (buf.str-as-bytes (& txt-elf-bytes)))
+        [(OkIoUnit) unit]
+        [(ErrIoUnit e) (io.panic (io.error-message e))])
+      (match (elf_link.link
+        mir-obj-path
+        ""
+        mir-bin
+        (elf_link.compiler-link-origins)
+        true)
+        [(Linked) unit]
+        [(Failed f) (io.panic f.message)])
+      (match (elf_link.link
+        txt-obj-path
+        ""
+        txt-bin
+        (elf_link.compiler-link-origins)
+        true)
+        [(Linked) unit]
+        [(Failed f) (io.panic f.message)])
+      (let
+        [mir-rc (run-and-exit-code mir-bin)]
+        [txt-rc (run-and-exit-code txt-bin)]
+        [_rm1 (fs.remove-file-status mir-bin)]
+        [_rm2 (fs.remove-file-status txt-bin)]
+        [_rm3 (fs.remove-file-status mir-obj-path)]
+        [_rm4 (fs.remove-file-status txt-obj-path)]
+        (test.assert-i64-eq
+          mir-rc
+          txt-rc
+          "folded MIR binary exit code must match legacy -O2")))))

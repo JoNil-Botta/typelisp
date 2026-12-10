@@ -28905,18 +28905,23 @@
                     program-index
                     (& func)
                     scratch)
-                    [(Some gp)
+                    [(Some clobber)
                       (when
                         scc-needs-scan?
-                        (if streaming?
-                          (x64_ipra.mir-ipra-record-function-summary!
-                            ipra-ctx-addr
-                            index
-                            si
-                            gp
-                            0
-                            false)
-                          (set! scc-acc.gp (bit-or scc-acc.gp gp))))
+                        (let
+                          [gp : i64 (bit-and clobber 0xffff)]
+                          [xmm : i64 (bit-and (shr clobber 16) 0xffff)]
+                          (if streaming?
+                            (x64_ipra.mir-ipra-record-function-summary!
+                              ipra-ctx-addr
+                              index
+                              si
+                              gp
+                              xmm
+                              false)
+                            (begin
+                              (set! scc-acc.gp (bit-or scc-acc.gp gp))
+                              (set! scc-acc.xmm (bit-or scc-acc.xmm xmm))))))
                       (continue)]
                     [(None) unit]))
                 (cond

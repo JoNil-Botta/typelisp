@@ -196,8 +196,13 @@
     [encoder (enc.new-encoding)]
     (unless
       (and
-        (scalar-operands? name ops count)
-        (scalar.encode-scalar! (&mut encoder) name 0 (Near) count ops)
+        (or
+          (and
+            (scalar-operands? name ops count)
+            (scalar.encode-scalar! (&mut encoder) name 0 (Near) count ops))
+          (and
+            (= encoder.length 0)
+            (vector.encode-vector! (&mut encoder) name ops count)))
         encoder.valid)
       (return
         (Err

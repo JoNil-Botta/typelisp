@@ -56,6 +56,13 @@
   (s2 i64)
   (boff i64))
 
+(defstruct MirAddr
+  (ok bool)
+  (base i64)
+  (idx i64)
+  (scale i64)
+  (disp i64))
+
 (define (ty-w [t : i64]) : i64
   (bit-and t 15))
 
@@ -903,6 +910,64 @@
                     (return true)]))
               (unless
                 mul?
+                (when
+                  (and (= ak mo.mir-alu-and) (= w 8))
+                  (cond
+                    [(= imm 0xffffffff)
+                      (match lhs
+                        [(Var lid)
+                          (mov!
+                            b
+                            mo.mir-op-mov-rr
+                            4
+                            dr
+                            (array-ref ctx.regs lid)
+                            0
+                            0)
+                          (return true)]
+                        [_
+                          (unless (load! b ctx pi lhs t dr) (return false))
+                          (mov! b mo.mir-op-mov-rr 4 dr dr 0 0)
+                          (return true)])]
+                    [(and
+                        (= imm 0xff)
+                        (match lhs
+                          [(Var _) true]
+                          [_ false]))
+                      (match lhs
+                        [(Var lid)
+                          (mov!
+                            b
+                            mo.mir-op-mov-zx
+                            1
+                            dr
+                            (array-ref ctx.regs lid)
+                            0
+                            0)
+                          (return true)]
+                        [_ unit])]
+                    [(and
+                        (= imm 0xffff)
+                        (match lhs
+                          [(Var _) true]
+                          [_ false]))
+                      (match lhs
+                        [(Var lid)
+                          (mov!
+                            b
+                            mo.mir-op-mov-zx
+                            2
+                            dr
+                            (array-ref ctx.regs lid)
+                            0
+                            0)
+                          (return true)]
+                        [_ unit])]
+                    [(and (> imm 0) (<= imm 0x7fffffff))
+                      (unless (load! b ctx pi lhs t dr) (return false))
+                      (alu! b mo.mir-op-alu-ri 4 ak dr 0 imm)
+                      (return true)]
+                    [else unit]))
                 (unless (load! b ctx pi lhs t dr) (return false))
                 (when (and (= imm 0) (!= ak mo.mir-alu-and)) (return true))
                 (when
@@ -910,6 +975,23 @@
                   (alu! b mo.mir-op-alu-ri w ak dr 0 imm)
                   (return true))))]
           [(None)
+            (when
+              (not mul?)
+              (match rhs
+                [(Global g)
+                  (when
+                    (not
+                      (bs.compiler-backend-inline-aggregate-global?
+                        pi.backend-state
+                        g))
+                    (unless (load! b ctx pi lhs t dr) (return false))
+                    (let
+                      [sym : String
+                        (bo.compiler-backend-global-symbol-index pi g)]
+                      [sid : i64 (mo.mir-fn-builder-intern-sym! b (& sym))]
+                      (alu! b mo.mir-op-alu-rm-sym w ak dr 0 sid)
+                      (return true)))]
+                [_ unit]))
             (unless mul? (unless (load! b ctx pi lhs t dr) (return false)))])
         (when (and mul? (not (load! b ctx pi lhs t dr))) (return false))
         (when
@@ -1062,6 +1144,108 @@
           true)]
       [_ false])))
 
+(define (try-gep-addr
+  [ctx : (& c LeafCtx)]
+  [rb : (& c ir.CompilerIrValue)]
+  [ro : (& c ir.CompilerIrValue)]
+  [ety : (& ast.AstType)]) : MirAddr
+  (let
+    [et : i64 (cty ctx ety)]
+    [sh : i64 (scale-shift (ty-w et))]
+    (when (or (= et 0) (< sh 0)) (return (MirAddr false -1 mo.mir-no-reg 0 0)))
+    (match (resolve-val ctx rb)
+      [(Var bid)
+        (let
+          [brg : i64 (array-ref ctx.regs bid)]
+          (when (< brg 0) (return (MirAddr false -1 mo.mir-no-reg 0 0)))
+          (match (resolve-val ctx ro)
+            [(I64 n)
+              (let
+                [disp : i64 (* n (ty-w et))]
+                (if (imm32? disp)
+                  (MirAddr true brg mo.mir-no-reg 0 disp)
+                  (MirAddr false -1 mo.mir-no-reg 0 0)))]
+            [(Var oid)
+              (let
+                [org : i64 (array-ref ctx.regs oid)]
+                (if (>= org 0)
+                  (MirAddr true brg org sh 0)
+                  (MirAddr false -1 mo.mir-no-reg 0 0)))]
+            [_ (MirAddr false -1 mo.mir-no-reg 0 0)]))]
+      [_ (MirAddr false -1 mo.mir-no-reg 0 0)])))
+
+(define (emit-store-addr!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [addr : MirAddr]
+  [rv : (& c ir.CompilerIrValue)]
+  [ty : (& ast.AstType)]) : bool
+  (let
+    [t : i64 (cty ctx ty)]
+    [w : i64 (ty-w t)]
+    [val : (& c ir.CompilerIrValue) (resolve-val ctx rv)]
+    (when (or (= t 0) (< addr.base 0)) (return false))
+    (let
+      [vscr : i64 (pick (= addr.base ctx.s1) ctx.s2 ctx.s1)]
+      (match val
+        [(Var vid)
+          (mem!
+            b
+            mo.mir-op-store-r
+            w
+            addr.idx
+            addr.base
+            (array-ref ctx.regs vid)
+            addr.scale
+            0
+            addr.disp)
+          true]
+        [_
+          (match (const-val val)
+            [(Some raw)
+              (let
+                [imm : i64 (mask-w raw w)]
+                (when
+                  (and (or (< w 8) (imm32? imm)) (imm32? addr.disp))
+                  (if (= addr.disp 0)
+                    (mem!
+                      b
+                      mo.mir-op-store-i
+                      w
+                      addr.idx
+                      addr.base
+                      0
+                      addr.scale
+                      0
+                      imm)
+                    (mem!
+                      b
+                      mo.mir-op-store-i
+                      w
+                      addr.idx
+                      addr.base
+                      0
+                      addr.scale
+                      1
+                      (mo.mir-pack-disp-imm addr.disp imm)))
+                  (return true)))]
+            [(None) unit])
+          (when
+            (or (< vscr 0) (not (load! b ctx pi val t vscr)))
+            (return false))
+          (mem!
+            b
+            mo.mir-op-store-r
+            w
+            addr.idx
+            addr.base
+            vscr
+            addr.scale
+            0
+            addr.disp)
+          true]))))
+
 (define (emit-store!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -1070,32 +1254,241 @@
   [rv : (& c ir.CompilerIrValue)]
   [ty : (& ast.AstType)]) : bool
   (let
-    [t : i64 (cty ctx ty)]
-    [w : i64 (ty-w t)]
     [breg : i64 (load-ptr! b ctx pi rp ctx.s1)]
-    [val : (& c ir.CompilerIrValue) (resolve-val ctx rv)]
-    (when (or (= t 0) (< breg 0)) (return false))
-    (let
-      [vscr : i64 (pick (= breg ctx.s1) ctx.s2 ctx.s1)]
-      (match val
-        [(Var vid)
-          (mem! b mo.mir-op-store-r w 0 breg (array-ref ctx.regs vid) 0 0 0)
-          true]
-        [_
-          (match (const-val val)
-            [(Some raw)
+    (if (< breg 0)
+      false
+      (emit-store-addr! b ctx pi (MirAddr true breg mo.mir-no-reg 0 0) rv ty))))
+
+(define (lower-load-from-addr!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [instrs : (& c ir.CompilerIrInstrSeq)]
+  [load-ii : i64]
+  [cur : i64]
+  [ldst : i64]
+  [lty : (& ast.AstType)]
+  [addr : MirAddr]) : i64
+  (let
+    [lt : i64 (cty ctx lty)]
+    [ldr : i64 (array-ref ctx.regs ldst)]
+    (when (or (< ldr 0) (= lt 0) (< addr.base 0)) (return -1))
+    (when
+      (and (= (array-ref ctx.uses ldst) 1) (< (+ load-ii 1) instrs.len))
+      (match (& (array-ref instrs.slots (+ load-ii 1)))
+        [(Cast cdst csrc fty tty)
+          (match (resolve-val ctx csrc)
+            [(Var cid)
               (let
-                [imm : i64 (mask-w raw w)]
+                [ft : i64 (cty ctx fty)]
+                [tt : i64 (cty ctx tty)]
+                [cdr : i64 (array-ref ctx.regs cdst)]
                 (when
-                  (or (< w 8) (imm32? imm))
-                  (mem! b mo.mir-op-store-i w 0 breg 0 0 0 imm)
-                  (return true)))]
-            [(None) unit])
-          (when
-            (or (< vscr 0) (not (load! b ctx pi val t vscr)))
-            (return false))
-          (mem! b mo.mir-op-store-r w 0 breg vscr 0 0 0)
-          true]))))
+                  (and
+                    (= cid ldst)
+                    (= ft lt)
+                    (not (ty-b? tt))
+                    (< (ty-w ft) (ty-w tt))
+                    (>= cdr 0))
+                  (mem!
+                    b
+                    mo.mir-op-load
+                    (ty-w lt)
+                    cdr
+                    addr.base
+                    addr.idx
+                    addr.scale
+                    (ty-s lt)
+                    addr.disp)
+                  (return (+ load-ii 2))))]
+            [_ unit])]
+        [(BinOp bdst op lhs rhs bty)
+          (cond
+            [(and
+                (ir.compiler-ir-binop-compare? op)
+                (match op
+                  [(or (BitTestEq) (BitTestNe)) false]
+                  [_ true]))
+              (let
+                [ot : i64 (cmp-op-ty ctx lhs rhs bty)]
+                [w : i64 (ty-w ot)]
+                [cc0 : i64 (cmp-cc op (ty-u? ot))]
+                [rl : (& c ir.CompilerIrValue) (resolve-val ctx lhs)]
+                [rr : (& c ir.CompilerIrValue) (resolve-val ctx rhs)]
+                [lhs-hit : bool
+                  (match rl
+                    [(Var id) (= id ldst)]
+                    [_ false])]
+                [rhs-hit : bool
+                  (match rr
+                    [(Var id) (= id ldst)]
+                    [_ false])]
+                (when
+                  (and
+                    (!= ot 0)
+                    (= w (ty-w lt))
+                    (>= cc0 0)
+                    (or lhs-hit rhs-hit)
+                    (not (and lhs-hit rhs-hit)))
+                  (let
+                    [cc : i64
+                      (if lhs-hit
+                        cc0
+                        (swap-cc cc0))]
+                    [other : (& c ir.CompilerIrValue)
+                      (if lhs-hit
+                        rr
+                        rl)]
+                    [emitted : bool false]
+                    (match other
+                      [(Var oid)
+                        (let
+                          [oreg : i64 (array-ref ctx.regs oid)]
+                          (when
+                            (>= oreg 0)
+                            (mem!
+                              b
+                              mo.mir-op-cmp-mr
+                              w
+                              oreg
+                              addr.base
+                              addr.idx
+                              addr.scale
+                              0
+                              addr.disp)
+                            (set! emitted true)))]
+                      [_
+                        (match (const-val other)
+                          [(Some raw)
+                            (let
+                              [imm : i64 (mask-w raw w)]
+                              (when
+                                (and
+                                  (or (< w 8) (imm32? imm))
+                                  (imm32? addr.disp))
+                                (if (= addr.disp 0)
+                                  (mem!
+                                    b
+                                    mo.mir-op-cmp-mi
+                                    w
+                                    0
+                                    addr.base
+                                    addr.idx
+                                    addr.scale
+                                    0
+                                    imm)
+                                  (mem!
+                                    b
+                                    mo.mir-op-cmp-mi
+                                    w
+                                    0
+                                    addr.base
+                                    addr.idx
+                                    addr.scale
+                                    1
+                                    (mo.mir-pack-disp-imm addr.disp imm)))
+                                (set! emitted true)))]
+                          [(None) unit])])
+                    (when
+                      emitted
+                      (when
+                        (and
+                          (= (array-ref ctx.uses bdst) 1)
+                          (< (+ load-ii 2) instrs.len))
+                        (match (& (array-ref instrs.slots (+ load-ii 2)))
+                          [(or (Branch (Var cid) tl fl)
+                               (TotalEnumBranch (Var cid) tl fl))
+                            (when
+                              (= cid bdst)
+                              (let
+                                [tb : i64 (lbl-blk ctx tl)]
+                                [fb : i64 (lbl-blk ctx fl)]
+                                (when (or (< tb 0) (< fb 0)) (return -1))
+                                (emit-br!
+                                  b
+                                  cc
+                                  (+ tb ctx.boff)
+                                  (+ fb ctx.boff)
+                                  cur)
+                                (return (+ load-ii 3))))]
+                          [_ unit]))
+                      (let
+                        [bdr : i64 (array-ref ctx.regs bdst)]
+                        (when (< bdr 0) (return -1))
+                        (alu! b mo.mir-op-setcc 1 cc bdr 0 0)
+                        (mov! b mo.mir-op-mov-zx 1 bdr bdr 0 0)
+                        (return (+ load-ii 2)))))))]
+            [else
+              (let
+                [ak : i64 (alu-kind op)]
+                [bt : i64 (cty ctx bty)]
+                [bdr : i64 (array-ref ctx.regs bdst)]
+                (when
+                  (and
+                    (>= ak 0)
+                    (!= ak 5)
+                    (!= bt 0)
+                    (= (ty-w bt) (ty-w lt))
+                    (>= bdr 0))
+                  (let
+                    [rl : (& c ir.CompilerIrValue) (resolve-val ctx lhs)]
+                    [rr : (& c ir.CompilerIrValue) (resolve-val ctx rhs)]
+                    [rhs-hit : bool
+                      (match rr
+                        [(Var id) (= id ldst)]
+                        [_ false])]
+                    [lhs-hit : bool
+                      (and
+                        (!= ak mo.mir-alu-sub)
+                        (match rl
+                          [(Var id) (= id ldst)]
+                          [_ false]))]
+                    (when
+                      (and (or rhs-hit lhs-hit) (not (and rhs-hit lhs-hit)))
+                      (let
+                        [other : (& c ir.CompilerIrValue)
+                          (if rhs-hit
+                            rl
+                            rr)]
+                        (match other
+                          [(Var oid)
+                            (let
+                              [oreg : i64 (array-ref ctx.regs oid)]
+                              (when
+                                (and
+                                  (>= oreg 0)
+                                  (or
+                                    (= oreg bdr)
+                                    (and
+                                      (!= bdr addr.base)
+                                      (or
+                                        (= addr.idx mo.mir-no-reg)
+                                        (!= bdr addr.idx)))))
+                                (when (!= oreg bdr) (rr! b bdr oreg))
+                                (mo.mir-fn-builder-push-instr!
+                                  b
+                                  mo.mir-op-alu-rm
+                                  (ty-w bt)
+                                  ak
+                                  bdr
+                                  addr.base
+                                  addr.idx
+                                  addr.scale
+                                  0
+                                  addr.disp)
+                                (return (+ load-ii 2))))]
+                          [_ unit]))))))])]
+        [_ unit]))
+    (mem!
+      b
+      mo.mir-op-load
+      (ty-w lt)
+      ldr
+      addr.base
+      addr.idx
+      addr.scale
+      (ty-s lt)
+      addr.disp)
+    (+ load-ii 1)))
 
 (define (emit-cast!
   [b : (&mut mo.MirFnBuilder)]
@@ -1232,19 +1625,65 @@
             (emit-sel! b ctx pi dr t (& sp.mask) (& sp.on-true) (& sp.on-false)))
           ii))]
     [(Load dst ptr ty)
-      (let
-        [dr : i64 (array-ref ctx.regs dst)]
-        [t : i64 (cty ctx ty)]
-        [brg : i64
-          (if (>= dr 0)
-            (load-ptr! b ctx pi ptr dr)
-            -1)]
-        (when (or (< dr 0) (= t 0) (< brg 0)) (return -1))
-        (mem! b mo.mir-op-load (ty-w t) dr brg mo.mir-no-reg 0 (ty-s t) 0)
-        (+ ii 1))]
+      (match (resolve-val ctx ptr)
+        [(Var pid)
+          (lower-load-from-addr!
+            b
+            ctx
+            instrs
+            ii
+            cur
+            dst
+            ty
+            (MirAddr true (array-ref ctx.regs pid) mo.mir-no-reg 0 0))]
+        [_
+          (let
+            [dr : i64 (array-ref ctx.regs dst)]
+            [t : i64 (cty ctx ty)]
+            [brg : i64
+              (if (>= dr 0)
+                (load-ptr! b ctx pi ptr dr)
+                -1)]
+            (when (or (< dr 0) (= t 0) (< brg 0)) (return -1))
+            (mem! b mo.mir-op-load (ty-w t) dr brg mo.mir-no-reg 0 (ty-s t) 0)
+            (+ ii 1))])]
     [(or (StorePtr p v ty) (StoreOwned p v ty))
       (ok-next (emit-store! b ctx pi p v ty) ii)]
     [(Gep dst base off ety)
+      (when
+        (and (= (array-ref ctx.uses dst) 1) (< (+ ii 1) instrs.len))
+        (let
+          [addr : MirAddr (try-gep-addr ctx base off ety)]
+          (when
+            addr.ok
+            (match (& (array-ref instrs.slots (+ ii 1)))
+              [(Load ldst lptr lty)
+                (match (resolve-val ctx lptr)
+                  [(Var lid)
+                    (when
+                      (= lid dst)
+                      (return
+                        (lower-load-from-addr!
+                          b
+                          ctx
+                          instrs
+                          (+ ii 1)
+                          cur
+                          ldst
+                          lty
+                          addr)))]
+                  [_ unit])]
+              [(or (StorePtr sptr sval sty) (StoreOwned sptr sval sty))
+                (match (resolve-val ctx sptr)
+                  [(Var sid)
+                    (when
+                      (= sid dst)
+                      (return
+                        (if (emit-store-addr! b ctx pi addr sval sty)
+                          (+ ii 2)
+                          -1)))]
+                  [_ unit])]
+              [_ unit]))))
       (let
         [dr : i64 (array-ref ctx.regs dst)]
         (ok-next (and (>= dr 0) (emit-gep! b ctx pi dr base off ety)) ii))]
@@ -1423,6 +1862,245 @@
       (ir.compiler-ir-param-builder-to-seq pb)
       raw-blocks)))
 
+;; Per-block MIR compaction:
+;; 1. Drop redundant self `movl %r, %r` / `movslq %r, %r` when the register is
+;;    already zero-extended or sign-extended from 32 bits.
+;; 2. Coalesce contiguous ascending zero-stores to the same base register into
+;;    16-byte SSE `movups %xmm4` (with one `xorps %xmm4, %xmm4`) or 8-byte
+;;    `movq $0` stores when strictly fewer instructions are emitted.
+(define (zero-store-ok? [ins : mo.MirInstr]) : bool
+  (and
+    (= (cast ins.op : i64) mo.mir-op-store-i)
+    (= (cast ins.dst : i64) mo.mir-no-reg)
+    (if (!= (cast ins.flags : i64) 0)
+      (= (mo.mir-unpack-imm ins.imm (cast ins.width : i64)) 0)
+      (= ins.imm 0))))
+
+(define (zero-store-disp [ins : mo.MirInstr]) : i64
+  (if (!= (cast ins.flags : i64) 0)
+    (mo.mir-unpack-disp ins.imm)
+    0))
+
+(define (zero-tail-count [bytes : i64]) : i64
+  (let
+    [n8 : i64 (/ bytes 8)]
+    [r8 : i64 (% bytes 8)]
+    [n4 : i64 (/ r8 4)]
+    [r4 : i64 (% r8 4)]
+    [n2 : i64 (/ r4 2)]
+    [n1 : i64 (% r4 2)]
+    (+ n8 (+ n4 (+ n2 n1)))))
+
+(define (emit-zero-tail!
+  [slots : (&mut (__tl_dyn-array mo.MirInstr))]
+  [wp : i64]
+  [base : i64]
+  [off : i64]
+  [rem : i64]) : i64
+  (let
+    [p : i64 wp]
+    [cur : i64 off]
+    [left : i64 rem]
+    (while (> left 0)
+      (let
+        [w : i64
+          (cond [(>= left 8) 8] [(>= left 4) 4] [(>= left 2) 2] [else 1])]
+        (set!
+          (array-ref slots p)
+          (mo.MirInstr
+            (cast mo.mir-op-store-i : u8)
+            (cast w : u8)
+            (cast 0 : u8)
+            (cast mo.mir-no-reg : u8)
+            (cast base : u8)
+            (cast 0 : u8)
+            (cast 0 : u8)
+            (cast (pick (= cur 0) 0 1) : u8)
+            (if (= cur 0)
+              0
+              (mo.mir-pack-disp-imm cur 0))))
+        (+= p 1)
+        (+= cur w)
+        (-= left w)))
+    p))
+
+(define (compact-block! [b : (&mut mo.MirFnBuilder)] [start : i64]) : unit
+  (let
+    [end : i64 b.instrs.len]
+    [wp : i64 start]
+    [z32 : i64 0]
+    [s32 : i64 0]
+    (for [i (it.range start end)]
+      (let
+        [ins : mo.MirInstr (array-ref b.instrs.slots i)]
+        [op : i64 (cast ins.op : i64)]
+        [w : i64 (cast ins.width : i64)]
+        [d : i64 (cast ins.dst : i64)]
+        [s1 : i64 (cast ins.src1 : i64)]
+        [drop : bool
+          (or
+            (and
+              (= op mo.mir-op-mov-rr)
+              (= w 4)
+              (= d s1)
+              (!= (bit-and z32 (shl 1 d)) 0))
+            (and
+              (= op mo.mir-op-mov-sx)
+              (= w 4)
+              (= d s1)
+              (!= (bit-and s32 (shl 1 d)) 0)))]
+        (unless
+          drop
+          (when (!= wp i) (set! (array-ref b.instrs.slots wp) ins))
+          (+= wp 1)
+          (let
+            [wr : i64 (mo.mir-instr-written-reg ins)]
+            (when
+              (and (>= wr 0) (< wr 16))
+              (let
+                [bit : i64 (shl 1 wr)]
+                [nb : i64 (bit-not bit)]
+                (set! z32 (bit-and z32 nb))
+                (set! s32 (bit-and s32 nb))
+                (cond
+                  [(and (= op mo.mir-op-mov-rr) (= w 8))
+                    (when
+                      (!= (bit-and z32 (shl 1 s1)) 0)
+                      (set! z32 (bit-or z32 bit)))
+                    (when
+                      (!= (bit-and s32 (shl 1 s1)) 0)
+                      (set! s32 (bit-or s32 bit)))]
+                  [(or
+                      (and (= op mo.mir-op-mov-rr) (= w 4))
+                      (= op mo.mir-op-mov-zx)
+                      (and
+                        (or (= op mo.mir-op-load) (= op mo.mir-op-load-sym))
+                        (= (cast ins.flags : i64) 0)
+                        (<= w 4))
+                      (and
+                        (or
+                          (= op mo.mir-op-alu-rr)
+                          (= op mo.mir-op-alu-ri)
+                          (= op mo.mir-op-alu-rm)
+                          (= op mo.mir-op-alu-rm-sym)
+                          (= op mo.mir-op-imul-rr)
+                          (= op mo.mir-op-imul-ri)
+                          (= op mo.mir-op-shift-imm)
+                          (= op mo.mir-op-shift-cl))
+                        (= w 4)))
+                    (set! z32 (bit-or z32 bit))]
+                  [(or
+                      (= op mo.mir-op-mov-sx)
+                      (and
+                        (or (= op mo.mir-op-load) (= op mo.mir-op-load-sym))
+                        (!= (cast ins.flags : i64) 0)
+                        (<= w 4)))
+                    (set! s32 (bit-or s32 bit))]
+                  [(= op mo.mir-op-mov-ri)
+                    (when
+                      (and (>= ins.imm 0) (<= ins.imm 0xffffffff))
+                      (set! z32 (bit-or z32 bit)))
+                    (when (imm32? ins.imm) (set! s32 (bit-or s32 bit)))]
+                  [else unit])))))))
+    (set! b.instrs.len wp))
+  (let
+    [end : i64 b.instrs.len]
+    [wp : i64 start]
+    [i : i64 start]
+    [xmm-zero? : bool false]
+    (while (< i end)
+      (let
+        [ins : mo.MirInstr (array-ref b.instrs.slots i)]
+        (if (zero-store-ok? ins)
+          (let
+            [base : i64 (cast ins.src1 : i64)]
+            [sdisp : i64 (zero-store-disp ins)]
+            [edisp : i64 (+ sdisp (cast ins.width : i64))]
+            [j : i64 (+ i 1)]
+            (while (< j end)
+              (let
+                [nxt : mo.MirInstr (array-ref b.instrs.slots j)]
+                (if (and
+                  (zero-store-ok? nxt)
+                  (= (cast nxt.src1 : i64) base)
+                  (= (zero-store-disp nxt) edisp))
+                  (begin
+                    (+= edisp (cast nxt.width : i64))
+                    (+= j 1))
+                  (break))))
+            (let
+              [orig : i64 (- j i)]
+              [bytes : i64 (- edisp sdisp)]
+              [gp-cost : i64 (zero-tail-count bytes)]
+              [n16 : i64 (/ bytes 16)]
+              [xmm-cost : i64
+                (if (>= n16 1)
+                  (+
+                    (pick xmm-zero? 0 1)
+                    (+ n16 (zero-tail-count (% bytes 16))))
+                  orig)]
+              (cond
+                [(and (< xmm-cost orig) (< xmm-cost gp-cost))
+                  (unless
+                    xmm-zero?
+                    (set!
+                      (array-ref b.instrs.slots wp)
+                      (mo.MirInstr
+                        (cast mo.mir-op-xorps-zero : u8)
+                        (cast 16 : u8)
+                        (cast 0 : u8)
+                        (cast 4 : u8)
+                        (cast 0 : u8)
+                        (cast 0 : u8)
+                        (cast 0 : u8)
+                        (cast 0 : u8)
+                        0))
+                    (+= wp 1)
+                    (set! xmm-zero? true))
+                  (let
+                    [cur : i64 sdisp]
+                    (for [_ (it.range 0 n16)]
+                      (set!
+                        (array-ref b.instrs.slots wp)
+                        (mo.MirInstr
+                          (cast mo.mir-op-store-xmm : u8)
+                          (cast 16 : u8)
+                          (cast 0 : u8)
+                          (cast 0 : u8)
+                          (cast base : u8)
+                          (cast 4 : u8)
+                          (cast 0 : u8)
+                          (cast 0 : u8)
+                          cur))
+                      (+= wp 1)
+                      (+= cur 16))
+                    (set!
+                      wp
+                      (emit-zero-tail!
+                        (&mut b.instrs.slots)
+                        wp
+                        base
+                        cur
+                        (% bytes 16))))]
+                [(< gp-cost orig)
+                  (set!
+                    wp
+                    (emit-zero-tail! (&mut b.instrs.slots) wp base sdisp bytes))]
+                [else
+                  (for [k (it.range i j)]
+                    (when
+                      (!= wp k)
+                      (set!
+                        (array-ref b.instrs.slots wp)
+                        (array-ref b.instrs.slots k)))
+                    (+= wp 1))])
+              (set! i j)))
+          (begin
+            (when (!= wp i) (set! (array-ref b.instrs.slots wp) ins))
+            (+= wp 1)
+            (+= i 1)))))
+    (set! b.instrs.len wp)))
+
 (define (lower-and-commit!
   [bases : i64]
   [target : bs.CompilerBackendTarget]
@@ -1504,6 +2182,7 @@
                     (match (& (array-ref seq.slots bi))
                       [(Block _ instrs)
                         (let
+                          [blk-start : i64 b.instrs.len]
                           [cur : i64 (+ bi ctx.boff)]
                           [ii : i64 0]
                           (while (< ii instrs.len)
@@ -1511,7 +2190,8 @@
                               [nxt : i64
                                 (lower-ins! (&mut b) (& ctx) pi instrs ii cur)]
                               (when (< nxt 0) (return (None)))
-                              (set! ii nxt))))]))
+                              (set! ii nxt)))
+                          (compact-block! (&mut b) blk-start))]))
                   (mo.mir-fn-builder-commit!
                     (mo.mir-data-sink-from-address
                       (bs.compiler-backend-state-mir-data-sink-address st))
@@ -1522,9 +2202,13 @@
                       1)
                     (& b))
                   (Some
-                    (bit-and
-                      (mo.mir-fn-builder-clobber-gp (& b))
-                      caller-gp-mask))))))])]))
+                    (bit-or
+                      (bit-and
+                        (mo.mir-fn-builder-clobber-gp (& b))
+                        caller-gp-mask)
+                      (shl
+                        (bit-and (mo.mir-fn-builder-clobber-xmm (& b)) 0xffff)
+                        16)))))))])]))
 
 (define (mir-leaf-active? [st : bs.CompilerBackendState]) : bool
   (!= (bs.compiler-backend-state-mir-data-sink-address st) 0))

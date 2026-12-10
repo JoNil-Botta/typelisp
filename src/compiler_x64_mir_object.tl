@@ -116,6 +116,18 @@
   25)
 (define mir-op-load-sym : i64
   26)
+(define mir-op-alu-rm : i64
+  27)
+(define mir-op-alu-rm-sym : i64
+  28)
+(define mir-op-cmp-mr : i64
+  29)
+(define mir-op-cmp-mi : i64
+  30)
+(define mir-op-xorps-zero : i64
+  31)
+(define mir-op-store-xmm : i64
+  32)
 (define mir-alu-add : i64
   0)
 (define mir-alu-sub : i64
@@ -528,6 +540,19 @@
     (mir_strings.push-ref! (&mut b.syms) (string.copy name))
     idx))
 
+(define (mir-pack-disp-imm [disp : i64] [val : i64]) : i64
+  (bit-or (shl disp 32) (bit-and val 0xffffffff)))
+
+(define (mir-unpack-disp [packed : i64]) : i64
+  (cast (cast (shr packed 32) : i32) : i64))
+
+(define (mir-unpack-imm [packed : i64] [width : i64]) : i64
+  (let
+    [lo : i64 (bit-and packed 0xffffffff)]
+    (if (= width 8)
+      (cast (cast lo : i32) : i64)
+      lo)))
+
 (define (mir-instr-written-reg [ins : MirInstr]) : i64
   (let
     [opcode : i64 (cast ins.op : i64)]
@@ -537,8 +562,12 @@
           (= opcode mir-op-store-i)
           (= opcode mir-op-cmp-rr)
           (= opcode mir-op-cmp-ri)
+          (= opcode mir-op-cmp-mr)
+          (= opcode mir-op-cmp-mi)
           (= opcode mir-op-test-rr)
           (= opcode mir-op-test-ri)
+          (= opcode mir-op-xorps-zero)
+          (= opcode mir-op-store-xmm)
           (= opcode mir-op-jmp)
           (= opcode mir-op-jcc)
           (= opcode mir-op-ret))
@@ -552,6 +581,19 @@
       (let
         [r : i64 (mir-instr-written-reg (array-ref b.instrs.slots i))]
         (when (and (>= r 0) (< r 16)) (set! mask (bit-or mask (shl 1 r))))))
+    mask))
+
+(define (mir-fn-builder-clobber-xmm [b : (& MirFnBuilder)]) : i64
+  (let
+    [mask : i64 0]
+    (for [i (iterator.range 0 b.instrs.len)]
+      (let
+        [ins : MirInstr (array-ref b.instrs.slots i)]
+        (when
+          (= (cast ins.op : i64) mir-op-xorps-zero)
+          (let
+            [r : i64 (cast ins.dst : i64)]
+            (when (and (>= r 0) (< r 16)) (set! mask (bit-or mask (shl 1 r))))))))
     mask))
 
 (define (mir-fn-builder-commit!
@@ -589,7 +631,8 @@
               (when
                 (or
                   (= (cast ins.op : i64) mir-op-lea-sym)
-                  (= (cast ins.op : i64) mir-op-load-sym))
+                  (= (cast ins.op : i64) mir-op-load-sym)
+                  (= (cast ins.op : i64) mir-op-alu-rm-sym))
                 (set! ins.imm (+ sym-base ins.imm)))
               (mir_instrs.push-ref! (&mut dst-instrs) ins)))
           (mir_fn_units.push-ref!
@@ -957,6 +1000,18 @@
     [14 "cmovleq"]
     [_ "cmovgq"]))
 
+(define (mir-mem-operand [base : i64] [idx : i64] [scale : i64] [disp : i64]) : op.Operand
+  (if (= idx mir-no-reg)
+    (op.mem-base-disp base disp)
+    (op.mem-sib-disp base idx scale disp)))
+
+(define (mir-cmp-name [width : i64]) : String
+  (cond
+    [(= width 1) "cmpb"]
+    [(= width 2) "cmpw"]
+    [(= width 4) "cmpl"]
+    [else "cmpq"]))
+
 (define (mir-emit-load-mem!
   [image : (&mut asm.Image)]
   [mem : op.Operand]
@@ -1065,7 +1120,12 @@
               (op.reg-operand src1 4)
               (op.reg-operand dst 8))])]
       [(= opcode mir-op-load)
-        (mir-emit-load-mem! image (op.mem-base-disp src1 imm) dst width flags)]
+        (mir-emit-load-mem!
+          image
+          (mir-mem-operand src1 src2 scale imm)
+          dst
+          width
+          flags)]
       [(= opcode mir-op-load-sym)
         (mir-emit-load-mem!
           image
@@ -1075,7 +1135,7 @@
           flags)]
       [(= opcode mir-op-store-r)
         (let
-          [mem (op.mem-base-disp src1 imm)]
+          [mem (mir-mem-operand src1 dst scale imm)]
           (cond
             [(= width 8)
               (mir-emit-op2! image "movq" (op.reg-operand src2 8) mem)]
@@ -1086,12 +1146,20 @@
             [else (mir-emit-op2! image "movb" (op.reg-operand src2 1) mem)]))]
       [(= opcode mir-op-store-i)
         (let
-          [mem (op.mem-base-disp src1 0)]
+          [disp : i64
+            (if (!= flags 0)
+              (mir-unpack-disp imm)
+              0)]
+          [val : i64
+            (if (!= flags 0)
+              (mir-unpack-imm imm width)
+              imm)]
+          [mem (mir-mem-operand src1 dst scale disp)]
           (cond
-            [(= width 8) (mir-emit-op2! image "movq" (op.imm-operand imm) mem)]
-            [(= width 4) (mir-emit-op2! image "movl" (op.imm-operand imm) mem)]
-            [(= width 2) (mir-emit-op2! image "movw" (op.imm-operand imm) mem)]
-            [else (mir-emit-op2! image "movb" (op.imm-operand imm) mem)]))]
+            [(= width 8) (mir-emit-op2! image "movq" (op.imm-operand val) mem)]
+            [(= width 4) (mir-emit-op2! image "movl" (op.imm-operand val) mem)]
+            [(= width 2) (mir-emit-op2! image "movw" (op.imm-operand val) mem)]
+            [else (mir-emit-op2! image "movb" (op.imm-operand val) mem)]))]
       [(= opcode mir-op-lea-sym)
         (mir-emit-op2!
           image
@@ -1102,9 +1170,7 @@
         (mir-emit-op2!
           image
           "leaq"
-          (if (= src2 mir-no-reg)
-            (op.mem-base-disp src1 imm)
-            (op.mem-sib-disp src1 src2 scale imm))
+          (mir-mem-operand src1 src2 scale imm)
           (op.reg-operand dst 8))]
       [(= opcode mir-op-alu-rr)
         (mir-emit-op2!
@@ -1117,6 +1183,18 @@
           image
           (mir-alu-name cc width)
           (op.imm-operand imm)
+          (op.reg-operand dst width))]
+      [(= opcode mir-op-alu-rm)
+        (mir-emit-op2!
+          image
+          (mir-alu-name cc width)
+          (mir-mem-operand src1 src2 scale imm)
+          (op.reg-operand dst width))]
+      [(= opcode mir-op-alu-rm-sym)
+        (mir-emit-op2!
+          image
+          (mir-alu-name cc width)
+          (op.mem-rip-sym (string.copy (& (array-ref fn-syms.slots imm))))
           (op.reg-operand dst width))]
       [(= opcode mir-op-imul-rr)
         (mir-emit-op2!
@@ -1150,23 +1228,48 @@
       [(= opcode mir-op-cmp-rr)
         (mir-emit-op2!
           image
-          (cond
-            [(= width 1) "cmpb"]
-            [(= width 2) "cmpw"]
-            [(= width 4) "cmpl"]
-            [else "cmpq"])
+          (mir-cmp-name width)
           (op.reg-operand src2 width)
           (op.reg-operand src1 width))]
       [(= opcode mir-op-cmp-ri)
         (mir-emit-op2!
           image
-          (cond
-            [(= width 1) "cmpb"]
-            [(= width 2) "cmpw"]
-            [(= width 4) "cmpl"]
-            [else "cmpq"])
+          (mir-cmp-name width)
           (op.imm-operand imm)
           (op.reg-operand src1 width))]
+      [(= opcode mir-op-cmp-mr)
+        (mir-emit-op2!
+          image
+          (mir-cmp-name width)
+          (op.reg-operand dst width)
+          (mir-mem-operand src1 src2 scale imm))]
+      [(= opcode mir-op-cmp-mi)
+        (let
+          [disp : i64
+            (if (!= flags 0)
+              (mir-unpack-disp imm)
+              0)]
+          [val : i64
+            (if (!= flags 0)
+              (mir-unpack-imm imm width)
+              imm)]
+          (mir-emit-op2!
+            image
+            (mir-cmp-name width)
+            (op.imm-operand val)
+            (mir-mem-operand src1 src2 scale disp)))]
+      [(= opcode mir-op-xorps-zero)
+        (mir-emit-op2!
+          image
+          "xorps"
+          (op.reg-operand dst 16)
+          (op.reg-operand dst 16))]
+      [(= opcode mir-op-store-xmm)
+        (mir-emit-op2!
+          image
+          "movups"
+          (op.reg-operand src2 16)
+          (op.mem-base-disp src1 imm))]
       [(= opcode mir-op-test-rr)
         (mir-emit-op2!
           image

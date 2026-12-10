@@ -1,0 +1,1 @@
+{"path":"tests/integration/bce_call_carrying_versioned_loop.tl","owner":"decl-v1/6:define4:walk","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"1T/1/1:(12/4:&mut12/5:marks2/1:)","provenance":"editable-source","occurrence":0}

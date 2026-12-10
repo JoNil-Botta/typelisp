@@ -959,8 +959,12 @@
 
 ;; Heap keys are (archive pass * hint count + index). Demands introduced
 ;; behind the cursor belong to the following pass, as in a sequential scan.
+;; Index names stay spans of the archive: `heads` buckets hint index + 1 by
+;; name hash and `next` chains the bucket (0 ends it). A demanded name's hints
+;; leave their chain when scheduled, so each name is requested once.
 (defstruct Requests
-  (heads names.Map)
+  (heads (__tl_dyn-array i64))
+  (mask i64)
   (next (__tl_dyn-array i64))
   (heap (__tl_dyn-array i64))
   (len i64))
@@ -1002,9 +1006,40 @@
     (= winner graph.undefined)
     (and (>= winner 0) (array-ref g.symbols.slots winner).common)))
 
+;; Bucket of the `n` name bytes at `start`, hashed a word at a time: index
+;; names average ~60 bytes, and every one is hashed once per archive.
+(define (bucket [q : (& Requests)] [text : (& str)] [start : i64] [n : i64]) : i64
+  (string.substring-bounds-check text start n)
+  (let
+    [words : i64 (/ n 8)]
+    [h : i64 n]
+    [i : i64 0]
+    (unsafe
+      (let
+        [p : (Ptr u8) (ptr-offset (string-data text) start)]
+        [w : (Ptr i64) (ptr-cast p : (Ptr i64))]
+        (while (< i words)
+          (set!
+            h
+            (*
+              (bit-xor (bit-xor h (ptr-read (ptr-offset w i))) (shr h 29))
+              -4658895280553007687))
+          (+= i 1))
+        (set! i (* words 8))
+        (while (< i n)
+          (set!
+            h
+            (*
+              (bit-xor h (cast (ptr-read (ptr-offset p i)) : i64))
+              -4658895280553007687))
+          (+= i 1))))
+    (bit-and (bit-xor h (shr h 32)) q.mask)))
+
 (define (schedule!
   [q : (&mut Requests)]
   [g : (& g graph.Graph)]
+  [lib : (& lib (ar.ArArchive input))]
+  [bytes : (& input str)]
   [start : i64]
   [cursor : i64]) : unit
   (let
@@ -1015,22 +1050,31 @@
         (when
           (and s.global (demand? g (graph.global g (& s.name))))
           (let
-            [i : i64
-              (names.lookup-value-or
-                (names.get-borrowed (& q.heads) (& s.name))
-                -1)]
-            (when
-              (>= i 0)
-              (names.insert-ref! (&mut q.heads) (string.copy (& s.name)) -1)
-              (while (>= i 0)
-                (let
-                  [pass : i64
-                    (if (< cursor 0)
-                      0
-                      (/ cursor count))]
-                  (when (and (>= cursor 0) (<= i (% cursor count))) (+= pass 1))
-                  (push! q (+ (* pass count) i)))
-                (set! i (array-ref q.next i))))))))))
+            [b : i64 (bucket q (& s.name) 0 (string.string-length (& s.name)))]
+            [prior : i64 0]
+            [link : i64 (array-ref q.heads b)]
+            (while (> link 0)
+              (let
+                [i : i64 (- link 1)]
+                [hint : (& lib ar.ArSymbolHint) (& (array-ref lib.hints i))]
+                [after : i64 (array-ref q.next i)]
+                (if (string.eq
+                  (string.substring-view bytes hint.name-offset hint.name-size)
+                  (& s.name))
+                  (let
+                    [pass : i64
+                      (if (< cursor 0)
+                        0
+                        (/ cursor count))]
+                    (when
+                      (and (>= cursor 0) (<= i (% cursor count)))
+                      (+= pass 1))
+                    (push! q (+ (* pass count) i))
+                    (if (= prior 0)
+                      (set! (array-ref q.heads b) after)
+                      (set! (array-ref q.next (- prior 1)) after)))
+                  (set! prior link))
+                (set! link after)))))))))
 
 (defstruct MemberState
   (loaded bool)
@@ -1126,9 +1170,16 @@
         [states : (__tl_dyn-array MemberState)
           (__tl_make-array MemberState (array-length lib.members))]
         [previous : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+        [slots : i64
+          (let
+            [n : i64 1]
+            (while (< n (* count 2))
+              (set! n (* n 2)))
+            n)]
         [q : Requests
           (Requests
-            (names.with-capacity 32)
+            (__tl_make-array i64 slots)
+            (- slots 1)
             (__tl_make-array i64 count)
             (__tl_make-array i64 count)
             0)]
@@ -1140,19 +1191,14 @@
         (for [i (iterator.range 0 count)]
           (let
             [hint : (& lib ar.ArSymbolHint) (& (array-ref lib.hints i))]
-            [name : String
-              (string.substring bytes hint.name-offset hint.name-size)]
+            [b : i64 (bucket (& q) bytes hint.name-offset hint.name-size)]
             (set!
               (array-ref previous i)
               (array-ref states hint.target.ordinal).first-hint)
             (set! (array-ref states hint.target.ordinal).first-hint (+ i 1))
-            (set!
-              (array-ref q.next i)
-              (names.lookup-value-or
-                (names.get-borrowed (& q.heads) (& name))
-                -1))
-            (names.insert-ref! (&mut q.heads) name i)))
-        (schedule! (&mut q) g 0 -1)
+            (set! (array-ref q.next i) (array-ref q.heads b))
+            (set! (array-ref q.heads b) (+ i 1))))
+        (schedule! (&mut q) g (& lib) bytes 0 -1)
         (with
           ([scratch (arena.make) arena.destroy-safe!])
           (while (> q.len 0)
@@ -1275,7 +1321,7 @@
                               name
                               file
                               ordinal)
-                            (schedule! (&mut q) g start key))
+                            (schedule! (&mut q) g (& lib) bytes start key))
                           (explain.note!
                             (&mut g.explain)
                             explain.member-not-defined

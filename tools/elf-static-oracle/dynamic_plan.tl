@@ -426,7 +426,8 @@
 ;; `--dynamic-link MODE OUT ENTRY OBJECT... DSO...`: link objects against DSOs
 ;; into a PIE (`pie`) or a shared object (`dso`, ENTRY `-`) with this
 ;; linker's dynamic image writer, under the glibc-style profile of `semantic`
-;; with full RELRO and BIND_NOW (scripts/verify-elf-dynamic-image.sh).
+;; with full RELRO and BIND_NOW, or a PIE without RELRO whose PLT binds lazily
+;; (`pie-lazy`) (scripts/verify-elf-dynamic-image.sh).
 (define (run-link) : graph.Status
   (let
     [mode : String (string.copy (io.arg 2))]
@@ -435,7 +436,8 @@
       (if (string.eq (io.arg 4) "-")
         ""
         (string.copy (io.arg 4)))]
-    [executable : bool (string.eq (& mode) "pie")]
+    [lazy : bool (string.eq (& mode) "pie-lazy")]
+    [executable : bool (or lazy (string.eq (& mode) "pie"))]
     [output : bind.Output
       (if executable
         (bind.Pie)
@@ -447,7 +449,7 @@
       (__tl_make-array String (- (io.arg-count) 5))]
     (unless
       (or executable (string.eq (& mode) "dso"))
-      (return (Err "--dynamic-link: MODE is pie or dso")))
+      (return (Err "--dynamic-link: MODE is pie, pie-lazy or dso")))
     (for [i (iterator.range 5 (io.arg-count))]
       (let
         [path : String (io.arg i)]
@@ -473,7 +475,7 @@
             (bind.ExportAll))
           (bind.cdylib-runtime-exports (& (native.GlibcRuntime))))]
       [semantic-input : native.NativeLinkSemanticInput
-        (semantic (& output) true)]
+        (semantic (& output) (not lazy))]
       [plan : loader.LoaderPlan
         (match (loader.plan-output (& semantic-input) (& output))
           [(Ok p) p]

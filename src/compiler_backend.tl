@@ -1183,6 +1183,14 @@
       (if (string.eq c-xmm "")
         (Ok "")
         (let
+          ;; Rotate volatile %xmm2..%xmm5 when bits 12..14 are free.
+          [thunk-xmm : String
+            (if (and
+              (>= size 32)
+              (string.eq (& c-xmm) "%xmm2")
+              (= (bit-and forbidden 28672) 0))
+              "%xmm2-5"
+              (string.copy (& c-xmm)))]
           [size-count : i64
             (be_scalar.compiler-backend-copy-thunk-size-count
               backend-state
@@ -1389,7 +1397,7 @@
                                   (& c-src)
                                   (& c-dst)
                                   0
-                                  (& c-xmm))]
+                                  (& thunk-xmm))]
                               (or
                                 (be_scalar.compiler-backend-copy-thunk-registered?
                                   (& probe-key)
@@ -1499,7 +1507,7 @@
                         (& chosen-src)
                         (& chosen-dst)
                         chosen-dst-bias
-                        (& c-xmm))]
+                        (& thunk-xmm))]
                     [body : String
                       (if (be_scalar.compiler-backend-copy-thunk-registered?
                         (& key)
@@ -1508,7 +1516,7 @@
                         (be_scalar.compiler-backend-emit-copy-bytes-chunks-canonical
                           (& chosen-dst)
                           (& chosen-src)
-                          (& c-xmm)
+                          (& thunk-xmm)
                           0
                           size
                           chosen-dst-bias))]
@@ -4324,14 +4332,15 @@
                   (if (< rest instrs.len)
                     false
                     true))
-                (be_state.compiler-backend-asm-append
+                (be_scalar.compiler-backend-emergency-append
                   out
                   (be_scalar.compiler-backend-return-tail
                     ctx.backend-state
                     ctx.source-function
                     ctx.assignments
                     ctx.vars
-                    ctx.blocks))
+                    ctx.blocks)
+                  ctx.backend-state)
                 (return (Ok "")))]
             [(No) unit])]
         [_ unit]))
@@ -5337,7 +5346,7 @@
     [load-size : i64
       (be_operand.compiler-backend-type-size type-segment-bases load-ty)]
     (if (or
-      (and (not float-load?) (not (= load-size 8)))
+      (and (not float-load?) (not (or (= load-size 8) (= load-size 4))))
       (not (be_simd.compiler-backend-var-single-use? use-counts load-dst)))
       (No)
       (if (< index instrs.len)
@@ -5474,6 +5483,10 @@
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [float? : bool (be_operand.compiler-backend-float-type? load-ty)]
+    [is32? : bool
+      (and
+        (not float?)
+        (= (be_operand.compiler-backend-type-size type-segment-bases load-ty) 4))]
     [scale : i64
       (be_operand.compiler-backend-type-size type-segment-bases elem-ty)]
     [displacement : option_i64.Option
@@ -5483,6 +5496,10 @@
         backend-state
         assignments
         alu-dst)]
+    [alu-dst-reg : String
+      (if is32?
+        (be_scalar.compiler-backend-register-part (& dst-home) 4)
+        (string.copy (& dst-home)))]
     ;; #9976: `x` is read into dst-home AFTER the address is staged, so every
     ;; scavenge also excludes x's home -- an emergency-borrowed register is
     ;; preserved across the bracketed text but not during it (the
@@ -5541,12 +5558,10 @@
               x-asm
               "    "
               mnem
-              (if float?
-                " "
-                "q ")
+              (cond [float? " "] [is32? "l "] [else "q "])
               addr
               ", "
-              dst-home
+              alu-dst-reg
               "\n")))]
       [(None)
         (let
@@ -5652,12 +5667,10 @@
               x-asm
               "    "
               mnem
-              (if float?
-                " "
-                "q ")
+              (cond [float? " "] [is32? "l "] [else "q "])
               load-addr
               ", "
-              dst-home
+              alu-dst-reg
               "\n")))])))
 
 ;; --------------------------------------------------------------------------
@@ -8435,7 +8448,7 @@
                     ctx.ret-ty
                     ctx.program-index)
                   (compiler-backend-emission-instr-diagnostic ctx instr)))]
-            (be_state.compiler-backend-asm-append
+            (be_scalar.compiler-backend-emergency-append
               out
               (if (string.eq plain-direct-return "")
                 (str_cat.str-cat
@@ -8444,10 +8457,14 @@
                     target-label
                     fallthrough)
                     ""
-                    (be_scalar.compiler-backend-jump-label
-                      ctx.function
-                      target-label)))
-                plain-direct-return))
+                    (str_cat.str-cat
+                      (be_scalar.compiler-backend-emergency-restore-before-jumps
+                        ctx.backend-state)
+                      (be_scalar.compiler-backend-jump-label
+                        ctx.function
+                        target-label))))
+                plain-direct-return)
+              ctx.backend-state)
             (return
               (be_state.compiler-backend-emit-instrs-continue-normal!
                 ctx.function-state
@@ -9037,14 +9054,46 @@
                             env-asm))
                         (str_cat.str-cat args-asm func-asm env-asm))]
                     (if register-only
-                      (Ok
-                        (str_cat.str-cat
-                          body-asm
-                          (be_scalar.compiler-backend-tail-jump-tail
-                            assignments
-                            vars
-                            target-addr
-                            backend-state)))
+                      (let
+                        [function-state : be_state.CompilerBackendFunctionState
+                          (be_state.compiler-backend-state-function-state
+                            backend-state)]
+                        [clo-id : i64
+                          (compiler_abi.compiler-abi-gp-register-id-from-spelling
+                            clo-reg)]
+                        ;; SCAV2: if any register was emergency-borrowed (which
+                        ;; may include `clo-reg` itself) or `clo-reg` is callee-
+                        ;; saved, `tail-jump-tail` restores those registers
+                        ;; before `jmp`. Materialize the code pointer into
+                        ;; caller-saved non-arg `%rax` first so the indirect
+                        ;; tail jump cannot dereference a restored occupant.
+                        [need-target-detach? : bool
+                          (or
+                            (be_state.compiler-backend-function-scratch-bool?
+                              function-state
+                              be_state.compiler-backend-scratch-bool-emergency-pending)
+                            (be_operand.compiler-backend-callee-saved-reg?
+                              clo-id))]
+                        (if need-target-detach?
+                          (Ok
+                            (str_cat.str-cat
+                              body-asm
+                              "    movq ("
+                              clo-reg
+                              "), %rax\n"
+                              (be_scalar.compiler-backend-tail-jump-tail
+                                assignments
+                                vars
+                                "*%rax"
+                                backend-state)))
+                          (Ok
+                            (str_cat.str-cat
+                              body-asm
+                              (be_scalar.compiler-backend-tail-jump-tail
+                                assignments
+                                vars
+                                target-addr
+                                backend-state)))))
                       (Ok
                         (str_cat.str-cat
                           body-asm
@@ -9055,7 +9104,7 @@
                             type-segment-bases
                             ty)
                           (be_scalar.compiler-backend-return-tail
-                            program-index.backend-state
+                            backend-state
                             source-function
                             assignments
                             vars
@@ -12573,6 +12622,9 @@
           function-state
           index))]))
 
+(define (lea-line [k : i64] [sib : (& str)] [t : (& str)]) : String
+  (str_cat.str-cat "    leaq " (string.int->string k) sib ", " t "\n"))
+
 ;; LEA selection across a sole-use pair. `t = mul x, n` (a SIB factor) or
 ;; `t = add x, k` whose only reader is the very next instruction
 ;; `u = add t, k'` / `u = add t, y` is one `leaq disp(base,index,scale), u`:
@@ -12594,202 +12646,249 @@
   [rhs : (& rhs compiler_ir_types.CompilerIrValue)]
   [ty : (& ty compiler_ast_types.AstType)]
   [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
-  [index : i64]) : be_state.CompilerBackendMaybeAsm
+  [index : i64]
+  [consumed : (&mut i64)]) : be_state.CompilerBackendMaybeAsm
   (match ctx
     [(fields assignments backend-state)
-      (unless
-        (and
-          (< index instrs.len)
-          (compiler-backend-gep-fold-64bit-int? ty)
-          (be_simd.compiler-backend-var-single-use? ctx.use-counts dst)
-          (match lhs
-            [(Var _) true]
-            [_ false]))
-        (return (No)))
       (let
-        [source : String
-          (be_operand.compiler-backend-value-scalar-register
-            backend-state
-            assignments
-            lhs)]
-        ;; The first instruction as a LEA term: a product's factor, or an
-        ;; immediate add's displacement (its index is `source` at scale 1).
-        [scaled? : bool
-          (match op
-            [(Mul) true]
-            [_ false])]
-        [factor : i64
-          (match rhs
-            [(I64 n)
-              (if scaled?
-                n
-                0)]
-            [_ 0])]
-        [offset : CompilerBackendMaybeVarImm
-          (match op
-            [(or (Add) (Sub))
-              (compiler-backend-gep-fold-offset-operands op lhs rhs)]
-            [_ (No)])]
-        [first-disp : i64
-          (match (& offset)
-            [(Some _ k) k]
-            [(No) 0])]
-        ;; A product's SIB text ("" for any other first instruction).
-        [first-sib : String
-          (if scaled?
-            (be_scalar.compiler-backend-mul-sib-operand source factor false)
-            "")]
-        [term-ok? : bool
-          (if scaled?
-            (not (string.eq first-sib ""))
-            (match (& offset)
-              [(Some _ k) (be_operand.compiler-backend-imm32? k)]
-              [(No) false]))]
-        (when
-          (or (string.eq source "") (string.eq source "%rbp") (not term-ok?))
+        [uses : i64
+          (if (and (>= dst 0) (< dst (array-length ctx.use-counts)))
+            (array-ref ctx.use-counts dst)
+            0)]
+        (unless
+          (and
+            (< index instrs.len)
+            (compiler-backend-gep-fold-64bit-int? ty)
+            (or (= uses 1) (= uses 2))
+            (match lhs
+              [(Var _) true]
+              [_ false]))
           (return (No)))
-        (match (compiler_ir_types.compiler-ir-instr-seq-ref instrs index)
-          [(BinOp u op2 a b ty2)
-            (let
-              [target : String
-                (be_scalar.compiler-backend-var-register-home
-                  backend-state
-                  assignments
-                  u)]
-              ;; The addend of `t + y`, when that is the consumer's shape.
-              [addend : i64
-                (match (& op2)
-                  [(Add)
-                    (match (& a)
-                      [(Var av)
-                        (match (& b)
-                          [(Var bv)
-                            (cond
-                              [(and (= av dst) (not (= bv dst))) bv]
-                              [(and (= bv dst) (not (= av dst))) av]
-                              [else (- 0 1)])]
-                          [_ (- 0 1)])]
-                      [_ (- 0 1)])]
-                  [_ (- 0 1)])]
-              [prev-dst : i64
-                (if (>= index 2)
-                  (compiler_ir_types.compiler-ir-instr-dst
-                    (compiler_ir_types.compiler-ir-instr-seq-borrow
+        (let
+          [source : String
+            (be_operand.compiler-backend-value-scalar-register
+              backend-state
+              assignments
+              lhs)]
+          [factor : i64
+            (match rhs
+              [(I64 n)
+                (match op
+                  [(Mul) n]
+                  [(ShlI64) (cond [(= n 1) 2] [(= n 2) 4] [(= n 3) 8] [else 0])]
+                  [_ 0])]
+              [_ 0])]
+          [scaled? : bool (> factor 0)]
+          [offset : CompilerBackendMaybeVarImm
+            (match op
+              [(or (Add) (Sub))
+                (compiler-backend-gep-fold-offset-operands op lhs rhs)]
+              [_ (No)])]
+          [first-disp : i64
+            (match (& offset)
+              [(Some _ k) k]
+              [(No) 0])]
+          [first-sib : String
+            (if scaled?
+              (be_scalar.compiler-backend-mul-sib-operand source factor false)
+              "")]
+          [term-ok? : bool
+            (if scaled?
+              (not (string.eq first-sib ""))
+              (match (& offset)
+                [(Some _ k) (be_operand.compiler-backend-imm32? k)]
+                [(No) false]))]
+          (when
+            (or (string.eq source "") (string.eq source "%rbp") (not term-ok?))
+            (return (No)))
+          ;; 2-use scaled pair: `t = x*s; u1 = t+k1; u2 = t+k2` -> two LEAs.
+          (when
+            (= uses 2)
+            (when (or (not scaled?) (>= (+ index 1) instrs.len)) (return (No)))
+            (return
+              (match (compiler_ir_types.compiler-ir-instr-seq-ref instrs index)
+                [(BinOp u1 op1 a1 b1 ty1)
+                  (match (compiler-backend-gep-fold-offset-operands op1 a1 b1)
+                    [(Some v1 k1)
+                      (match (compiler_ir_types.compiler-ir-instr-seq-ref
+                        instrs
+                        (+ index 1))
+                        [(BinOp u2 op2 a2 b2 ty2)
+                          (match (compiler-backend-gep-fold-offset-operands
+                            op2
+                            a2
+                            b2)
+                            [(Some v2 k2)
+                              (let
+                                [t1
+                                  (be_scalar.compiler-backend-var-register-home
+                                    backend-state
+                                    assignments
+                                    u1)]
+                                [t2
+                                  (be_scalar.compiler-backend-var-register-home
+                                    backend-state
+                                    assignments
+                                    u2)]
+                                [sib
+                                  (be_scalar.compiler-backend-mul-sib-operand
+                                    (& source)
+                                    factor
+                                    true)]
+                                [sw? (string.eq t1 source)]
+                                (if (and
+                                  (= v1 dst)
+                                  (= v2 dst)
+                                  (compiler-backend-gep-fold-64bit-int? (& ty1))
+                                  (compiler-backend-gep-fold-64bit-int? (& ty2))
+                                  (be_operand.compiler-backend-imm32? k1)
+                                  (be_operand.compiler-backend-imm32? k2)
+                                  (not (string.eq t1 ""))
+                                  (not (string.eq t2 ""))
+                                  (or (not sw?) (not (string.eq t2 source)))
+                                  (not
+                                    (compiler-backend-next-compare-reads-var?
+                                      instrs
+                                      (+ index 2)
+                                      u2)))
+                                  (begin
+                                    (set! (deref consumed) 2)
+                                    (Some
+                                      (if sw?
+                                        (str_cat.str-cat
+                                          (lea-line k2 (& sib) (& t2))
+                                          (lea-line k1 (& sib) (& t1)))
+                                        (str_cat.str-cat
+                                          (lea-line k1 (& sib) (& t1))
+                                          (lea-line k2 (& sib) (& t2))))))
+                                  (No)))]
+                            [_ (No)])]
+                        [_ (No)])]
+                    [_ (No)])]
+                [_ (No)])))
+          (match (compiler_ir_types.compiler-ir-instr-seq-ref instrs index)
+            [(BinOp u op2 a b ty2)
+              (let
+                [target : String
+                  (be_scalar.compiler-backend-var-register-home
+                    backend-state
+                    assignments
+                    u)]
+                [addend : i64
+                  (match (& op2)
+                    [(Add)
+                      (match (& a)
+                        [(Var av)
+                          (match (& b)
+                            [(Var bv)
+                              (cond
+                                [(and (= av dst) (!= bv dst)) bv]
+                                [(and (= bv dst) (!= av dst)) av]
+                                [else (- 0 1)])]
+                            [_ (- 0 1)])]
+                        [_ (- 0 1)])]
+                    [_ (- 0 1)])]
+                [prev-dst : i64
+                  (if (>= index 2)
+                    (compiler_ir_types.compiler-ir-instr-dst
+                      (compiler_ir_types.compiler-ir-instr-seq-borrow
+                        instrs
+                        (- index 2)))
+                    -1)]
+                [next-binop-reads-u? : bool
+                  (if (< (+ index 1) instrs.len)
+                    (match (compiler_ir_types.compiler-ir-instr-seq-borrow
                       instrs
-                      (- index 2)))
-                  -1)]
-              [next-binop-reads-u? : bool
-                (if (< (+ index 1) instrs.len)
-                  (match (compiler_ir_types.compiler-ir-instr-seq-borrow
-                    instrs
-                    (+ index 1))
-                    [(BinOp _ _ nl nr _)
-                      (or
-                        (match (& nl)
-                          [(Var v) (= v u)]
-                          [_ false])
-                        (match (& nr)
-                          [(Var v) (= v u)]
-                          [_ false]))]
-                    [_ false])
-                  false)]
-              (when
-                (or
-                  (not (compiler-backend-gep-fold-64bit-int? (& ty2)))
-                  (string.eq target "")
-                  (compiler-backend-next-compare-reads-var?
-                    instrs
-                    (+ index 1)
-                    u))
-                (return (No)))
-              (if (>= addend 0)
-                ;; `u = t + y`: needs a free base slot -- a 2/4/8 product (no base
-                ;; register) or an add of an immediate (the sum's index alone).
-                ;; A forwarded addr-of addend has no register home ("" here), so
-                ;; it falls back to the plain pair.
-                (let
-                  [base : String
-                    (be_operand.compiler-backend-value-scalar-register
-                      backend-state
-                      assignments
-                      (& (compiler_ir_types.CompilerIrValue.Var addend)))]
-                  [free-base? : bool
-                    (or (not scaled?) (= factor 2) (= factor 4) (= factor 8))]
-                  (if (or
-                    (not free-base?)
-                    (string.eq base "")
-                    (string.eq base "%rbp"))
-                    (No)
-                    (let
-                      ;; Avoid slow 3-component `leaq disp(dep, inv), dep` (3c
-                      ;; latency on `dep`) when `dep` (`base == target`) was just
-                      ;; produced by the preceding instruction and `inv` (`source`)
-                      ;; is independent: splitting to `leaq disp(inv), tmp; addq
-                      ;; tmp, dep` runs `leaq disp(inv)` in parallel with `dep`'s
-                      ;; producer and leaves only a 1c `addq` on `dep`.
-                      [split-3op? : bool
-                        (and
-                          (not scaled?)
-                          (!= first-disp 0)
-                          (string.eq base target)
-                          (not (string.eq source target))
-                          (= prev-dst addend)
-                          next-binop-reads-u?)]
-                      [dst-home-reg : String
-                        (if split-3op?
-                          (be_scalar.compiler-backend-var-register-home
+                      (+ index 1))
+                      [(BinOp _ _ nl nr _)
+                        (or
+                          (match (& nl)
+                            [(Var v) (= v u)]
+                            [_ false])
+                          (match (& nr)
+                            [(Var v) (= v u)]
+                            [_ false]))]
+                      [_ false])
+                    false)]
+                (when
+                  (or
+                    (not (compiler-backend-gep-fold-64bit-int? (& ty2)))
+                    (string.eq target "")
+                    (compiler-backend-next-compare-reads-var?
+                      instrs
+                      (+ index 1)
+                      u))
+                  (return (No)))
+                (if (>= addend 0)
+                  (let
+                    [base : String
+                      (be_operand.compiler-backend-value-scalar-register
+                        backend-state
+                        assignments
+                        (& (compiler_ir_types.CompilerIrValue.Var addend)))]
+                    [free-base? : bool
+                      (or (not scaled?) (= factor 2) (= factor 4) (= factor 8))]
+                    (if (or
+                      (not free-base?)
+                      (string.eq base "")
+                      (string.eq base "%rbp"))
+                      (No)
+                      (let
+                        [split-3op? : bool
+                          (and
+                            (not scaled?)
+                            (!= first-disp 0)
+                            (string.eq base target)
+                            (not (string.eq source target))
+                            (= prev-dst addend)
+                            next-binop-reads-u?)]
+                        [dst-home-reg : String
+                          (if split-3op?
+                            (be_scalar.compiler-backend-var-register-home
+                              backend-state
+                              assignments
+                              dst)
+                            "")]
+                        (match (if split-3op?
+                          (be_scalar.compiler-backend-split-3op-lea-asm
                             backend-state
-                            assignments
-                            dst)
-                          "")]
-                      (match (if split-3op?
-                        (be_scalar.compiler-backend-split-3op-lea-asm
-                          backend-state
-                          first-disp
-                          (& source)
-                          (& base)
-                          (& dst-home-reg))
-                        (be_state.CompilerBackendMaybeAsm.No))
-                        [(Some split-asm) (Some split-asm)]
-                        [(No)
-                          (Some
-                            (str_cat.str-cat
-                              "    leaq "
-                              (if (= first-disp 0)
-                                ""
-                                (string.int->string first-disp))
-                              "("
-                              base
-                              (if scaled?
-                                (string.substring
-                                  first-sib
-                                  1
-                                  (- (string.string-length first-sib) 1))
-                                (str_cat.str-cat "," source ")"))
-                              ", "
-                              target
-                              "\n"))]))))
-                ;; `u = t + k'`: only after a product; two immediate adds are the
-                ;; folder's job.
-                (match (compiler-backend-gep-fold-offset-operands op2 a b)
-                  [(Some v k)
-                    (if (and
-                      scaled?
-                      (= v dst)
-                      (be_operand.compiler-backend-imm32? k))
-                      (Some
-                        (str_cat.str-cat
-                          "    leaq "
-                          (string.int->string k)
-                          first-sib
-                          ", "
-                          target
-                          "\n"))
-                      (No))]
-                  [(No) (No)])))]
-          [_ (No)]))]))
+                            first-disp
+                            (& source)
+                            (& base)
+                            (& dst-home-reg))
+                          (be_state.CompilerBackendMaybeAsm.No))
+                          [(Some split-asm) (Some split-asm)]
+                          [(No)
+                            (Some
+                              (str_cat.str-cat
+                                "    leaq "
+                                (if (= first-disp 0)
+                                  ""
+                                  (string.int->string first-disp))
+                                "("
+                                base
+                                (if scaled?
+                                  (string.substring
+                                    first-sib
+                                    1
+                                    (- (string.string-length first-sib) 1))
+                                  (str_cat.str-cat "," source ")"))
+                                ", "
+                                target
+                                "\n"))]))))
+                  (match (compiler-backend-gep-fold-offset-operands op2 a b)
+                    [(Some v k)
+                      (if (and
+                        scaled?
+                        (= v dst)
+                        (be_operand.compiler-backend-imm32? k))
+                        (Some (lea-line k (& first-sib) (& target)))
+                        (No))]
+                    [(No) (No)])))]
+            [_ (No)])))]))
 
-;; Does the instruction at `index` compare `var`?
+;; Does the instruction at `index` compare `var` against 0 (the only shape
+;; whose `testq` can be dropped after a flags-writing `addq`)?
 (define (compiler-backend-next-compare-reads-var?
   [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
   [index : i64]
@@ -12800,9 +12899,13 @@
       [(BinOp _ op a b _)
         (and
           (be_facts.compiler-backend-compare-op? (& op))
-          (or
-            (be_operand.compiler-backend-branch-uses-var? (& a) var)
-            (be_operand.compiler-backend-branch-uses-var? (& b) var)))]
+          (match (& a)
+            [(I64 0) (be_operand.compiler-backend-branch-uses-var? (& b) var)]
+            [_
+              (match (& b)
+                [(I64 0)
+                  (be_operand.compiler-backend-branch-uses-var? (& a) var)]
+                [_ false])]))]
       [_ false])))
 
 ;; A sole-use byte offset such as i*24 followed by an address addition can
@@ -12929,24 +13032,27 @@
   [instrs : compiler_ir_types.CompilerIrInstrSeq]
   [index : i64]
   [out : (&mut out be_state.CompilerBackendAsmBuf)]) : be_state.ResultCompilerBackend
-  (match (compiler-backend-lea-pair-asm
-    (& ctx)
-    dst
-    op
-    (& lhs)
-    (& rhs)
-    (& ty)
-    (& instrs)
-    index)
-    [(Some text)
-      (return
-        (compiler-backend-emit-fused-result-rest
-          ctx.function-state
-          ctx.backend-state
-          (Ok text)
-          (+ index 1)
-          out))]
-    [(No) unit])
+  (let
+    [consumed : i64 1]
+    (match (compiler-backend-lea-pair-asm
+      (& ctx)
+      dst
+      op
+      (& lhs)
+      (& rhs)
+      (& ty)
+      (& instrs)
+      index
+      (&mut consumed))
+      [(Some text)
+        (return
+          (compiler-backend-emit-fused-result-rest
+            ctx.function-state
+            ctx.backend-state
+            (Ok text)
+            (+ index consumed)
+            out))]
+      [(No) unit]))
   (when
     (match (& op)
       [(Mul) true]
@@ -25591,6 +25697,7 @@
               emit-vars
               (be_scalar.compiler-backend-frame-slots-emergency-max
                 slot-vars
+                assignments
                 program-index.backend-state)
               function-state
               program-index.backend-state)
@@ -25734,6 +25841,7 @@
                 (+
                   (be_scalar.compiler-backend-frame-slots-emergency-max
                     slot-vars
+                    assignments
                     program-index.backend-state)
                   (be_state.compiler-backend-function-scratch-i64
                     function-state
@@ -25875,6 +25983,7 @@
                 (+
                   (be_scalar.compiler-backend-frame-slots-emergency-max
                     slot-vars
+                    assignments
                     program-index.backend-state)
                   const-hoist-count)
                 (be_scalar.compiler-backend-frame-slots-with-groups
@@ -26213,6 +26322,7 @@
                                 ;; slots never overlap on-demand CSR saves.
                                 (be_scalar.compiler-backend-frame-slots-emergency-max
                                   slot-vars
+                                  assignments
                                   program-index.backend-state)
                                 ;; Nothing named a frame slot: the slot
                                 ;; region is dead. Leaf helpers stop paying

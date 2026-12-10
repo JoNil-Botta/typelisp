@@ -19,6 +19,7 @@
     `(begin
       (module ,module-name)
       (defenum ,result-name
+        (:must-use)
         (Ok ,T)
         (Err ,E))
       (define (ok [value : ,T]) : ,result-name

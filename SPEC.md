@@ -8834,6 +8834,13 @@ applies to the old value, and references stored through the pointer are not
 lifetime-checked. The pointer operand is evaluated before the stored value.
 `replace!` and borrows of a field reached through a raw pointer are rejected.
 
+A byte copy of a dynamic-array descriptor (`(__tl_dyn-array T)`, or a value
+containing one), made with `ptr-read` or any other raw copy, is a move of that
+array: the caller must not use the source descriptor again. In particular,
+`__tl_array-push!` may extend a buffer in place when it ends at the arena's
+allocation cursor, so pushing through two copies of one descriptor can make
+the second push overwrite the element the first one appended.
+
 `stdlib.ffi` provides caller-owned C string marshalling helpers on top of
 this raw-pointer surface. `ffi.c-bytes-required-bytes` computes
 `bytes-length + 1`, `ffi.c-bytes-interior-nul?` rejects byte slices that cannot

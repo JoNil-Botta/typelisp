@@ -6718,6 +6718,10 @@
   (cbi.compiler-builtin-refresh!)
   cbi.compiler-builtin-id-tl-alloc)
 
+(define (lower-tl-alloc-tail-symbol) : i64
+  (cbi.compiler-builtin-refresh!)
+  cbi.compiler-builtin-id-tl-alloc-tail)
+
 (define (lower-tl-oob-abort-symbol) : i64
   (cbi.compiler-builtin-refresh!)
   cbi.compiler-builtin-id-tl-oob-abort)
@@ -46040,14 +46044,17 @@
       (lower-emit-binop add-state BitAnd padded (I64 -8) (I64))]))
 
 ;; Grow the element buffer by one element. The arena bump-allocates, so when
-;; the old buffer ends exactly where the active arena's next allocation begins,
+;; the old buffer ends exactly at the current arena segment's bump cursor,
 ;; claiming the extra granule bytes extends it in place: a run of pushes with
 ;; no interleaved allocation is amortized O(1) instead of copying the whole
-;; buffer each time. `tl_alloc(new-span - old-span)` is the probe; it can only
-;; return `old-buf + old-span` when that memory was the arena's unclaimed tail
-;; (never for a buffer in another arena or chunk, static data, or a moved-from
-;; alias, whose end cannot be the bump cursor). Otherwise the probe's few bytes
-;; are abandoned and the elements are copied into a fresh `new-len` buffer.
+;; buffer each time. `tl_alloc_tail(old-end, new-span - old-span)` claims them
+;; only in that case (a delta of 0, a push that stays in the old granule, claims
+;; nothing) and returns `old-end`, else 0 having claimed nothing. A buffer in
+;; another arena or segment, or in static data, never ends at the cursor. Safe
+;; code never holds a second descriptor of a dynamic array (they are move-only),
+;; so no alias can observe the extension; a descriptor byte-copied with unsafe
+;; `ptr-read` is a move of it under the unsafe contract. When the claim fails,
+;; the elements are copied into a fresh `new-len` buffer.
 (define (lower-array-push-alloc-buffer
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -46088,25 +46095,29 @@
                         (ir.compiler-ir-clone-value (& old-span))
                         (I64))
                         [(Expr delta-state delta _)
-                          (match (lower-state-alloc-var delta-state)
-                            [(Alloc probe-alloc probe-var)
-                              (match (lower-emit-gep
-                                (lower-state-emit
-                                  probe-alloc
-                                  (Call
-                                    probe-var
-                                    (lower-tl-alloc-symbol)
-                                    (One delta)
-                                    (U64)))
-                                (& old-buf)
-                                old-span
-                                (& (U8)))
-                                [(Expr end-state old-end _)
+                          (match (lower-emit-gep
+                            delta-state
+                            (& old-buf)
+                            old-span
+                            (& (U8)))
+                            [(Expr end-state old-end _)
+                              (match (lower-state-alloc-var end-state)
+                                [(Alloc claim-alloc claim-var)
                                   (match (lower-emit-binop
-                                    end-state
-                                    Eq
-                                    (Var probe-var)
-                                    old-end
+                                    (lower-state-emit
+                                      claim-alloc
+                                      (Call
+                                        claim-var
+                                        (lower-tl-alloc-tail-symbol)
+                                        (ir.compiler-ir-call-args-from-seq
+                                          (&
+                                            (ir.compiler-ir-value-seq2
+                                              old-end
+                                              delta)))
+                                        (U64)))
+                                    Ne
+                                    (Var claim-var)
+                                    (I64 0)
                                     (U64))
                                     [(Expr same-state at-tail _)
                                       (lower-array-push-extend-or-copy

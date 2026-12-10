@@ -25687,6 +25687,7 @@ entry:
       (compiler-backend-runtime-global-symbol-ok? asm "tl_arena_make_atomic"))
     (compiler-backend-runtime-global-symbol-ok? asm "tl_memcpy_fresh")
     (compiler-backend-runtime-global-symbol-ok? asm "tl_alloc_zeroed")
+    (compiler-backend-runtime-global-symbol-ok? asm "tl_alloc_tail")
     (compiler-backend-runtime-global-symbol-ok? asm "tl_arena_make_small")
     (be_state.backend-and8
       (compiler-backend-runtime-global-symbol-ok? asm "tl_arena_destroy")
@@ -25711,7 +25712,7 @@ entry:
 
 (define (compiler-backend-runtime-linux-global-symbols-ok? [asm : String]) : bool
   (and
-    (= (backend.compiler-backend-string-count asm "    .globl ") 29)
+    (= (backend.compiler-backend-string-count asm "    .globl ") 30)
     (compiler-backend-runtime-common-global-symbols-ok? asm)
     (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_init")
     (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_local_word_addr")
@@ -25722,7 +25723,7 @@ entry:
 
 (define (compiler-backend-runtime-windows-global-symbols-ok? [asm : String]) : bool
   (and
-    (= (backend.compiler-backend-string-count asm "    .globl ") 30)
+    (= (backend.compiler-backend-string-count asm "    .globl ") 31)
     (compiler-backend-runtime-common-global-symbols-ok? asm)
     (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_entry_ptr")
     (compiler-backend-runtime-global-symbol-ok? asm "__chkstk")
@@ -25735,12 +25736,13 @@ entry:
   [target : be_state.CompilerBackendTarget]
   [asm : (& asm str)]) : bool
   (and
-    (= (backend.compiler-backend-string-count asm "    lock ") 14)
+    (= (backend.compiler-backend-string-count asm "    lock ") 15)
     (if (be_facts.compiler-backend-target-windows? target)
       (and
-        ;; tl_array_zero and tl_alloc_zeroed's bump each read the current
-        ;; arena once; the remaining reads are the allocator/region paths.
-        (= (backend.compiler-backend-string-count asm "%gs:0x28") 24)
+        ;; tl_array_zero, tl_alloc_zeroed's bump and tl_alloc_tail each read
+        ;; the current arena once; the remaining reads are the allocator/region
+        ;; paths.
+        (= (backend.compiler-backend-string-count asm "%gs:0x28") 25)
         (=
           (backend.compiler-backend-string-count
             asm
@@ -25751,8 +25753,9 @@ entry:
           (backend.compiler-backend-string-count
             asm
             "%fs:tl_current_arena@tpoff")
-          ;; tl_alloc_zeroed reads it for its bump and again after the CAS path.
-          24)
+          ;; tl_alloc_zeroed reads it for its bump and again after the CAS path,
+          ;; and tl_alloc_tail once.
+          25)
         (= (backend.compiler-backend-string-count asm "%gs:0x28") 0)))))
 
 (define (compiler-backend-test-runtime-functions-for-target

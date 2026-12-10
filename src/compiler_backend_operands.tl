@@ -5298,8 +5298,14 @@
           (be_state.compiler-backend-runtime-tail-arena-debug? provides-tail)
           (cbi.compiler-builtin-backend-runtime-arena-debug-id? name-id))
         ;; The backend fuses an allocation and its zero fill into this helper,
-        ;; which calls both, so it ships wherever the allocator does.
-        (and alloc (cbi.compiler-builtin-backend-tl-alloc-zeroed-id? name-id)))]))
+        ;; which calls both, so it ships wherever the allocator does. A raw
+        ;; dynamic-array push claims its tail through `tl_alloc_tail` and
+        ;; falls back to `tl_alloc`, so that helper ships with it too.
+        (and
+          alloc
+          (or
+            (cbi.compiler-builtin-backend-tl-alloc-zeroed-id? name-id)
+            (cbi.compiler-builtin-backend-tl-alloc-tail-id? name-id))))]))
 
 ;; First index of a byte in [start, end), or end if absent.
 (defmacro (compiler-backend-peephole-scan-byte-range

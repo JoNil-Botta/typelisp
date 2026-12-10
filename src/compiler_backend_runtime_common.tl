@@ -884,6 +884,67 @@ __tl_null_arena:
 "]
     (str_cat.str-cat head bump account fill slow-body)))
 
+;; `tl_alloc_tail(end, delta)`: claim the `delta` bytes at `end` (in `end-reg`
+;; and `delta-reg`; `delta` is a multiple of the 8-byte granule) only when
+;; `end` is the current arena segment's bump cursor, i.e. when the caller's
+;; buffer that ends at `end` is the segment's last allocation. It returns
+;; `end` when it claimed the bytes and 0 otherwise, claiming nothing then.
+;; `delta` 0 succeeds without moving the cursor. A shared arena claims with
+;; `lock cmpxchg`, `end` being the expected cursor; the null arena (flag 16)
+;; never matches. A claim past the segment's usable end leaves for
+;; `grow-label` with the new end in %r10 and the segment in %r9; `grow-body`
+;; defines that label when it is not the failure exit.
+(define (compiler-backend-runtime-alloc-tail-function
+  [current-arena-load : (& current-arena-load str)]
+  [usable-end-offset : (& usable-end-offset str)]
+  [end-reg : (& end-reg str)]
+  [delta-reg : (& delta-reg str)]
+  [elf? : bool]
+  [profile : bool]
+  [grow-label : (& grow-label str)]
+  [grow-body : String]) : String
+  (let
+    [new-end : String
+      (str_cat.str-cat
+        (str_cat.str-cat "    movq " end-reg ", %r10\n    addq " delta-reg)
+        ", %r10\n    jc .L_tl_alloc_tail_fail\n    cmpq "
+        usable-end-offset
+        "(%r9), %r10\n    ja ")]
+    (str_cat.str-cat
+      (str_cat.str-cat
+        "    .globl tl_alloc_tail\n"
+        (compiler-backend-runtime-elf-type elf? "tl_alloc_tail")
+        "tl_alloc_tail:\n"
+        current-arena-load
+        "    movq 56(%r8), %r9\n    testq $1, 48(%r8)\n    jnz .L_tl_alloc_tail_atomic\n    cmpq 16(%r9), ")
+      (str_cat.str-cat
+        end-reg
+        "\n    jne .L_tl_alloc_tail_fail\n"
+        new-end
+        grow-label
+        "\n    movq %r10, 16(%r9)\n")
+      (str_cat.str-cat
+        (compiler-backend-runtime-profile-alloc-account
+          delta-reg
+          ".L_tl_alloc_tail_profile_done"
+          profile)
+        "    movq "
+        end-reg
+        ", %rax\n    ret\n.L_tl_alloc_tail_atomic:\n    testb $16, 48(%r8)\n    jnz .L_tl_alloc_tail_fail\n    movq ")
+      (str_cat.str-cat
+        end-reg
+        ", %rax\n"
+        new-end
+        ".L_tl_alloc_tail_fail\n    lock cmpxchgq %r10, 16(%r9)\n    jne .L_tl_alloc_tail_fail\n")
+      (str_cat.str-cat
+        (compiler-backend-runtime-profile-alloc-account
+          delta-reg
+          ".L_tl_alloc_tail_profile_atomic_done"
+          profile)
+        "    ret\n.L_tl_alloc_tail_fail:\n    xorl %eax, %eax\n    ret\n"
+        grow-body
+        (compiler-backend-runtime-elf-size elf? "tl_alloc_tail")))))
+
 (define (compiler-backend-runtime-region-mark-functions
   [current-arena-load : String]) : String
   (str_cat.str-cat

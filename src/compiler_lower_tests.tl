@@ -3153,7 +3153,7 @@
   (set! (array-ref handle.items handle.index) v))
 (define (main) : i64 0)")
 
-;; `array-push!` lowers to a checked arena tail probe that extends the buffer in
+;; `array-push!` lowers to a checked arena tail claim that extends the buffer in
 ;; place, else a reallocation with a runtime-length copy; then a tail store and
 ;; in-place fat `{ptr, len}` updates.
 (define (compiler-lower-array-push-source) : String
@@ -8333,10 +8333,12 @@
   (match (lower-test-functions (lower.lower-compiler-source src))
     [(Some functions)
       (and
-        ;; One `tl_alloc` probes the arena tail, one backs the copy fallback.
-        (= (lower-test-function-call-count functions "grow" "tl_alloc") 2)
+        ;; One `tl_alloc_tail` claims the arena tail, one `tl_alloc` backs
+        ;; the copy fallback.
+        (= (lower-test-function-call-count functions "grow" "tl_alloc_tail") 1)
+        (= (lower-test-function-call-count functions "grow" "tl_alloc") 1)
         (> (lower-test-functions-call-count functions "tl_oob_abort") 0)
-        (= (lower-test-function-binop-op-count functions "grow" (Eq)) 1)
+        (= (lower-test-function-binop-op-count functions "grow" (Ne)) 1)
         (> (lower-test-count functions "grow" (Binop)) 0)
         (> (lower-test-count functions "grow" (StorePtr)) 0))]
     [_ false]))

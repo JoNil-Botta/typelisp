@@ -317,3 +317,29 @@ exec sh "{{dir}}/verify-windows.sh" "{{compiler}}" "{{dir}}"
 exit 0
 stdout contains Type checking passed!
 stderr empty
+
+# The embedded stdlib keeps `(cfg test ...)` forms, top-level and nested alike,
+# so the consumer's cfg selects both (#11236): with `test` active, an
+# expression-level `(cfg test ...)` (stdlib.crypto_ed25519's `sign`) finds the
+# top-level `(cfg test (define sign-fault ...))` it names.
+case embedded-stdlib-cfg-test-defs-reach-inline-test-builds
+hosts linux
+file entry/repro.tl
+(import stdlib.crypto_ed25519 as ed)
+(import stdlib.test)
+(define (main) : i32 0)
+(test repro-trivial (test.assert-true true "t"))
+end-file
+file verify-embedded-cfg-test.sh
+set -eu
+compiler=$1
+dir=$2
+unset TYPELISP_STDLIB_ROOT
+cd "$dir/entry"
+"$compiler" build repro.tl --no-prebuilt-stdlib
+"$compiler" test repro.tl --no-prebuilt-stdlib
+"$compiler" check repro.tl --cfg test --no-prebuilt-stdlib
+end-file
+exec sh "{{dir}}/verify-embedded-cfg-test.sh" "{{compiler}}" "{{dir}}"
+exit 0
+stderr contains TypeLisp tests: 1 passed; 0 failed

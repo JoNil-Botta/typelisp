@@ -130,16 +130,10 @@
   ;; The incoming Win64 home of param b (var 1) is %rdx (arg1), which the safe
   ;; div clobbers (idiv writes %rdx:%rax), so b cannot keep its arg-register
   ;; home across the div. Pre-campaign the allocator forced it to the stack
-  ;; (ineligible + unassigned). The M-A campaign made params greedy candidates,
-  ;; so b is register-homed instead of stack-homed.
-  ;; b is register-homed in a CALLEE-SAVED register that survives the clobber
-  ;; instead of being stack-homed -- the same soundness property (b is not left
-  ;; in a div-clobbered register) with a better home.
-  ;; WIN1: R3S-1's entry-copy schedule constraint is Linux-only
-  ;; (compiler-reg-param-entry-forbidden answers the legacy empty array for
-  ;; every non-Linux ABI), so a Windows parameter class is still
-  ;; callee-saved-only here. The two negative clauses below stay as the
-  ;; ABI-independent statement of the property the constraint encodes.
+  ;; (ineligible + unassigned). With M-A greedy param allocation and Win64
+  ;; param-entry scheduling (#8276, WIN1 lifted), this leaf function relocates
+  ;; b to a caller-saved register that survives the div clobber (neither %rax
+  ;; nor %rdx) instead of forcing a callee-saved save or stack spill.
   (match (regalloc.compiler-reg-plan-function-scalar-for-abi
     Windows
     (& (win-param-preassign-safe-div-function)))
@@ -153,8 +147,9 @@
                 (and
                   (not (= r abi.compiler-reg-id-rax))
                   (not (= r abi.compiler-reg-id-rdx))
-                  (regalloc.compiler-reg-id-seq-contains?
-                    (regalloc.compiler-reg-win64-callee-saved-integer-registers)
+                  (abi.compiler-abi-caller-saved-gp-register?
+                    Windows
+                    (Internal)
                     r))]
               [_ false])]
           [(No) false]))]))
@@ -207,15 +202,15 @@
           ;; emit scratch register, so it cannot stay there: it is
           ;; relocated and stored from the new home -- NOT stacked, and
           ;; never stored directly out of %r8.
-          ;; WIN1: on Windows the home is a callee-saved register (%r12) --
-          ;; R3S-1's caller-saved widening is Linux-only, so this is the
-          ;; pre-constraint expectation.
+          ;; With Win64 param-entry scheduling enabled (#8276, WIN1 lifted),
+          ;; this leaf function relocates c to caller-saved %rax (first in
+          ;; the Win64 greedy volatile pool) instead of pushing %r12.
           (be_operand.compiler-backend-string-contains?
             (be_state.compiler-backend-global-shared-view asm)
-            "    movq %r8, %r12\n")
+            "    movq %r8, %rax\n")
           (be_operand.compiler-backend-string-contains?
             (be_state.compiler-backend-global-shared-view asm)
-            "    movq %r12, _tl_win_pc(%rip)\n")
+            "    movq %rax, _tl_win_pc(%rip)\n")
           (not
             (be_operand.compiler-backend-string-contains?
               (be_state.compiler-backend-global-shared-view asm)
@@ -233,10 +228,10 @@
   windows-param-preassign-backend
   (win-param-preassign-assert-true
     (win-param-preassign-backend-ok?)
-    "Windows scalar param preassignment should keep rcx/rdx/r9 homes and relocate r8 to a callee-saved register"))
+    "Windows scalar param preassignment should keep rcx/rdx/r9 homes and relocate r8 to caller-saved rax"))
 
 (test
   windows-param-preassign-safe-div-regalloc
   (win-param-preassign-assert-true
     (win-param-preassign-safe-div-regalloc-ok?)
-    "Windows rdx parameter home should be blocked across safe div/mod clobbers, relocating the param to a callee-saved register"))
+    "Windows rdx parameter home should be blocked across safe div/mod clobbers, relocating the param to a non-clobbered caller-saved register"))

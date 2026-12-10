@@ -4575,13 +4575,9 @@
 (cfg
   test
   ;; Win64 zero-clobber pins: params 0/1 keep %rcx/%rdx. Param 2's incoming
-  ;; register (%r8) is excluded from the legacy pin set, but M-A (RC1) makes it
-  ;; a greedy candidate: it takes the first callee-saved home instead of being
-  ;; stack-homed.
-  ;; WIN1: R3S-1's entry-copy schedule constraint is answered EMPTY for every
-  ;; non-Linux ABI (compiler-reg-param-entry-forbidden), so a Windows parameter
-  ;; class stays callee-saved-only.
-  ;; The companion test below pins that refusal directly.
+  ;; register (%r8) is excluded from the legacy pin set, so M-A (RC1) +
+  ;; param-entry scheduling lets greedy place this non-call-spanning param in
+  ;; a caller-saved non-REX home instead of forcing a callee-saved register.
   (define (compiler-reg-scalar-windows-param-registers-ok?) : bool
     (match (reg.compiler-reg-plan-function-scalar-for-abi
       Windows
@@ -4597,9 +4593,13 @@
           (reg.compiler-reg-location-register?
             (& (reg.compiler-reg-assignment-lookup assignments 1))
             cabi.compiler-reg-id-rdx)
-          (reg.compiler-reg-location-register?
-            (& (reg.compiler-reg-assignment-lookup assignments 2))
-            cabi.compiler-reg-id-r12))])))
+          (match (reg.compiler-reg-assignment-lookup assignments 2)
+            [(Some (Register home))
+              (cabi.compiler-abi-caller-saved-gp-register?
+                Windows
+                (Internal)
+                home)]
+            [_ false]))])))
 
 (cfg
   test
@@ -4712,32 +4712,72 @@
 
 (cfg
   test
-  ;; WIN1: the entry-copy schedule constraint is Linux-only. The SAME seven i64
-  ;; parameters that produce a full constraint on SysV must answer the legacy
-  ;; EMPTY array on Win64, so alloc-one! keeps every Windows parameter class
-  ;; callee-saved-only and Windows codegen is byte-identical to the compiler
-  ;; before the constraint existed.
-  (define (compiler-reg-param-entry-forbidden-refuses-windows-ok?) : bool
+  ;; Win64 Internal param-entry scheduling: positions 0-5 arrive in
+  ;; %rcx/%rdx/%r8/%r9/%rsi/%rdi and position 6 on the stack. Each row forbids
+  ;; only later incoming argument registers so non-call-spanning params (esp.
+  ;; position 2 in %r8) can take caller-saved homes without CSR pushes.
+  (define (compiler-reg-param-entry-forbidden-windows-ok?) : bool
     (let
       [coalesce : reg.CompilerRegCoalesceMap
         (compiler-reg-test-identity-coalesce 7)]
+      [rows : (__tl_dyn-array reg.CompilerRegIdSeq)
+        (reg.compiler-reg-param-entry-forbidden
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& (ir.compiler-ir-representation-index-empty))
+          Windows
+          (& (compiler-reg-entry-forbidden-i64-params-7))
+          coalesce.parents
+          7)]
       (and
-        (=
-          (array-length
-            (reg.compiler-reg-param-entry-forbidden
-              (ast.ast-node-pool-reader-type-segment-bases)
-              (& (ir.compiler-ir-representation-index-empty))
-              Windows
-              (& (compiler-reg-entry-forbidden-i64-params-7))
-              coalesce.parents
-              7))
-          0)
-        (>
-          (array-length
-            (compiler-reg-entry-forbidden-rows
-              7
-              (compiler-reg-entry-forbidden-i64-params-7)))
-          0)))))
+        (= (array-length rows) 7)
+        (not
+          (compiler-reg-entry-forbidden-row-has?
+            (& rows)
+            0
+            cabi.compiler-reg-id-rcx))
+        (compiler-reg-entry-forbidden-row-has?
+          (& rows)
+          0
+          cabi.compiler-reg-id-rdx)
+        (compiler-reg-entry-forbidden-row-has?
+          (& rows)
+          0
+          cabi.compiler-reg-id-r8)
+        (compiler-reg-entry-forbidden-row-has?
+          (& rows)
+          0
+          cabi.compiler-reg-id-rsi)
+        (compiler-reg-entry-forbidden-row-has?
+          (& rows)
+          0
+          cabi.compiler-reg-id-rdi)
+        (not
+          (compiler-reg-entry-forbidden-row-has?
+            (& rows)
+            2
+            cabi.compiler-reg-id-r8))
+        (compiler-reg-entry-forbidden-row-has?
+          (& rows)
+          2
+          cabi.compiler-reg-id-r9)
+        (compiler-reg-entry-forbidden-row-has?
+          (& rows)
+          2
+          cabi.compiler-reg-id-rsi)
+        (compiler-reg-entry-forbidden-row-has?
+          (& rows)
+          2
+          cabi.compiler-reg-id-rdi)
+        (not
+          (compiler-reg-entry-forbidden-row-has?
+            (& rows)
+            5
+            cabi.compiler-reg-id-rdi))
+        (not
+          (compiler-reg-entry-forbidden-row-has?
+            (& rows)
+            6
+            cabi.compiler-reg-id-rdi))))))
 
 (cfg
   test
@@ -4919,6 +4959,10 @@
 
 (cfg
   test
+  ;; With Win64 param-entry scheduling enabled (matching SysV above), unpinned
+  ;; leaf float params a (%xmm0) and b (%xmm1) take caller-saved XMM homes
+  ;; (%xmm3/%xmm4) instead of forcing callee-saved %xmm6/%xmm7 saves, while
+  ;; avoiding later incoming arg register %xmm2.
   (define (compiler-reg-scalar-win64-float-param-registers-ok?) : bool
     (match (reg.compiler-reg-plan-function-scalar-for-abi
       Windows
@@ -4930,10 +4974,10 @@
           (not (live.compiler-live-set-contains? ineligible 2))
           (reg.compiler-reg-location-register?
             (& (reg.compiler-reg-assignment-lookup assignments 0))
-            (cabi.compiler-abi-xmm-register-id 6))
+            (cabi.compiler-abi-xmm-register-id 3))
           (reg.compiler-reg-location-register?
             (& (reg.compiler-reg-assignment-lookup assignments 1))
-            (cabi.compiler-abi-xmm-register-id 7))
+            (cabi.compiler-abi-xmm-register-id 4))
           (reg.compiler-reg-location-register?
             (& (reg.compiler-reg-assignment-lookup assignments 2))
             (cabi.compiler-abi-xmm-register-id 2)))])))
@@ -12843,9 +12887,31 @@
                     [(Some tail-home)
                       (match (reg.compiler-reg-assignment-lookup call-homes var)
                         [(Some call-home)
-                          (reg.compiler-reg-location-eq?
-                            (& tail-home)
-                            (& call-home))]
+                          (or
+                            (reg.compiler-reg-location-eq?
+                              (& tail-home)
+                              (& call-home))
+                            ;; On Win64, param 2 arrives in unpinned %r8 so the
+                            ;; tail forwarder (no return var in %rax) takes %rax
+                            ;; while the ordinary call takes another volatile.
+                            (and
+                              (= abi 1)
+                              (= var 2)
+                              (match tail-home
+                                [(Register th)
+                                  (match call-home
+                                    [(Register ch)
+                                      (and
+                                        (cabi.compiler-abi-caller-saved-gp-register?
+                                          target
+                                          (Internal)
+                                          th)
+                                        (cabi.compiler-abi-caller-saved-gp-register?
+                                          target
+                                          (Internal)
+                                          ch))]
+                                    [_ false])]
+                                [_ false])))]
                         [(No) false])]
                     [(No) false])
                   "stack tail forwarders preserve the ordinary-call register homes"))])]))))
@@ -13261,6 +13327,21 @@
       (reg.compiler-reg-id-seq-contains-ref?
         (& (reg.compiler-reg-greedy-integer-pool-for-abi Windows))
         cabi.compiler-reg-id-rdi)
+      (<
+        (reg.compiler-reg-id-seq-index-of-ref
+          (& (reg.compiler-reg-greedy-integer-pool-for-abi Windows))
+          cabi.compiler-reg-id-rsi
+          0)
+        (reg.compiler-reg-id-seq-index-of-ref
+          (& (reg.compiler-reg-greedy-integer-pool-for-abi Windows))
+          cabi.compiler-reg-id-r9
+          0))
+      (=
+        (reg.compiler-reg-id-seq-index-of-ref
+          (& (reg.compiler-reg-greedy-integer-pool-for-abi Windows))
+          cabi.compiler-reg-id-r8
+          0)
+        8)
       ;; The scalar zero-call extension is the older three-register subset.
       ;; Keep ABI/result registers out of this legacy subset.
       (= (reg.compiler-reg-id-seq-count zero-call-callers) 3)
@@ -16387,7 +16468,7 @@
     (cfg test (compiler-reg-scalar-linux-param-registers-ok?) true)
     (cfg test (compiler-reg-scalar-windows-param-registers-ok?) true)
     (cfg test (compiler-reg-param-entry-forbidden-ok?) true)
-    (cfg test (compiler-reg-param-entry-forbidden-refuses-windows-ok?) true)
+    (cfg test (compiler-reg-param-entry-forbidden-windows-ok?) true)
     (cfg test (compiler-reg-param-entry-forbidden-mixed-float-ok?) true)
     (cfg test (compiler-reg-param-entry-forbidden-refuses-memory-ok?) true)
     (cfg test (compiler-reg-scalar-float-param-registers-ok?) true)

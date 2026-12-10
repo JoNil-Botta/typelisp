@@ -350,9 +350,6 @@
   (NeedsHost String)
   (Failed graph.Failure))
 
-(define (unclassified [message : String]) : graph.Failure
-  (graph.Failure (graph.Invariant) message))
-
 ;; An unresolved import marks the state for a host linker. Any input a user's
 ;; native library brings may still link through the host linker, as it did
 ;; before the internal linker took it.
@@ -412,7 +409,8 @@
       [result : ResultLink
         (match (image! (&mut g) (& s) inspect.enabled (reloc.Fixed))
           [(Ok image) (Linked image)]
-          [(Err message) (link-failure (& s) natives (unclassified message))])]
+          [(Err message)
+            (link-failure (& s) natives (graph.failed (& g) message))])]
       (Explained
         result
         (if explain?
@@ -509,13 +507,15 @@
     [g (graph.new)]
     [_ (explain.set-enabled! (&mut g.explain) explain?)]
     [resolved (resolve-graph! object libraries s (&mut inspect) (&mut g))]
-    ;; Public --debug never gains a host fallback from a graph limit, so a
-    ;; resolution failure stays a hard internal failure here unless a user's
-    ;; native library is on the link (`debug-failure`).
+    ;; Public --debug never gains a host fallback from a graph limit. A
+    ;; resolution failure keeps the kind its decision site recorded; no PE
+    ;; graph site records `Capacity`, which `debug-failure` reserves for PDB
+    ;; limits, so it stays a hard failure here unless a user's native library
+    ;; is on the link.
     (match (& resolved)
       [(Err message)
         (render! rendered explain? (& g) (& resolved))
-        (return (Err (unclassified (string.copy message))))]
+        (return (Err (graph.failed (& g) (string.copy message))))]
       [(Ok) unit])
     (let
       [request
@@ -523,13 +523,13 @@
           [(Ok record) (CodeView record)]
           [(Err message)
             (render! rendered explain? (& g) (& resolved))
-            (return (Err (unclassified message)))])]
+            (return (Err (graph.failed (& g) message)))])]
       [image
         (match (image! (&mut g) s true (reloc.Fixed))
           [(Ok image) image]
           [(Err message)
             (render! rendered explain? (& g) (& resolved))
-            (return (Err (unclassified message)))])]
+            (return (Err (graph.failed (& g) message)))])]
       ;; As in `link`, the ledger renders after layout, from the graph the
       ;; selection now owns, so it keeps the import and TLS roots.
       [_

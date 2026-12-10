@@ -1,7 +1,8 @@
 # Raw `(link (args ...))` values cannot be confined to a locked checkout, so a
 # fetched (git/cache) dependency that declares them is rejected before any
 # compile or link (#11198). The root package and local path dependencies keep
-# passing raw linker arguments.
+# passing raw linker arguments. Extern `(:link-*)` metadata in a fetched
+# dependency's sources follows the same policy.
 do none
 target -
 opt -
@@ -18,11 +19,32 @@ end-file
 file args-repo/src/lib.tl
 (define (remote-add [x : i64]) : i64 (+ x 7))
 end-file
+file extern-repo/typelisp.pkg
+(package (name "extern_wrap") (version "0.1.0") (kind staticlib))
+end-file
+file extern-repo/src/lib.tl
+(extern (abs [x : i32]) : i32 (:link-lib "m") (:link-arg "-o") (:link-arg "{{dir}}/hijacked"))
+(define (remote-add [x : i64]) : i64 (+ x (cast (abs -7) : i64)))
+end-file
+file search-repo/typelisp.pkg
+(package (name "search_wrap") (version "0.1.0") (kind staticlib))
+end-file
+file search-repo/src/lib.tl
+(extern (abs [x : i32]) : i32 (:link-search "/usr/lib") (:link-lib "m"))
+(define (remote-add [x : i64]) : i64 (+ x (cast (abs -7) : i64)))
+end-file
+sh for repo in extern-repo search-repo; do git -C "{{dir}}/$repo" init -q && git -C "{{dir}}/$repo" add . && git -C "{{dir}}/$repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m "extern link fixture" || exit 1; done
+sh CCV_extern_rev=$(git -C "{{dir}}/extern-repo" rev-parse HEAD)
+sh CCV_search_rev=$(git -C "{{dir}}/search-repo" rev-parse HEAD)
 sh git -C "{{dir}}/args-repo" init -q && git -C "{{dir}}/args-repo" add . && git -C "{{dir}}/args-repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m "raw link args fixture"
 sh CCV_args_rev=$(git -C "{{dir}}/args-repo" rev-parse HEAD)
 file -x args-gitconfig
 [url "{{dir}}/args-repo"]
     insteadOf = https://github.com/a/args.git
+[url "{{dir}}/extern-repo"]
+    insteadOf = https://github.com/a/extern.git
+[url "{{dir}}/search-repo"]
+    insteadOf = https://github.com/a/search.git
 end-file
 sh CCV_gitconfig=$(cc_native_path "{{dir}}/args-gitconfig")
 file -x fetched/typelisp.pkg
@@ -34,6 +56,30 @@ file -x fetched/typelisp.pkg
     (remote (github "a/args" (rev "{{args_rev}}")))))
 end-file
 file fetched/src/main.tl
+(import remote.src.lib as remote)
+(define (main) : i64 (remote.remote-add 35))
+end-file
+file -x extern/typelisp.pkg
+(package
+  (name "extern_app")
+  (version "0.1.0")
+  (kind bin)
+  (dependencies
+    (remote (github "a/extern" (rev "{{extern_rev}}")))))
+end-file
+file extern/src/main.tl
+(import remote.src.lib as remote)
+(define (main) : i64 (remote.remote-add 35))
+end-file
+file -x search/typelisp.pkg
+(package
+  (name "search_app")
+  (version "0.1.0")
+  (kind bin)
+  (dependencies
+    (remote (github "a/search" (rev "{{search_rev}}")))))
+end-file
+file search/src/main.tl
 (import remote.src.lib as remote)
 (define (main) : i64 (remote.remote-add 35))
 end-file
@@ -74,6 +120,24 @@ exit 1
 stdout empty
 stderr contains build: fetched dependency `args_wrap` declares raw linker arguments in `(link (args ...))`
 test ! -e "{{dir}}/hijacked"
+step fetched-extern-args-rejected
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/extern/typelisp.pkg" --target linux-x86_64 --opt-level 0
+exit 1
+stderr contains error[E0404]:
+stderr contains build: fetched dependency `extern_wrap` declares raw linker arguments in extern `abs` `(:link-arg ...)`; only the root package and local path dependencies may pass raw linker arguments
+test ! -e "{{dir}}/hijacked"
+test ! -e "{{dir}}/extern/target/dev/extern_app"
+step fetched-extern-args-rejected-from-cache
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/extern/typelisp.pkg" --target linux-x86_64 --opt-level 0
+exit 1
+stderr contains declares raw linker arguments in extern `abs` `(:link-arg ...)`
+test ! -e "{{dir}}/hijacked"
+step fetched-extern-search-confined
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/search/typelisp.pkg" --target linux-x86_64 --opt-level 0
+exit 1
+stderr contains error[E0410]:
+stderr contains build: fetched package `search_wrap` field `:link-search` path `/usr/lib` is not confined to locked checkout
+test ! -e "{{dir}}/search/target/dev/search_app"
 step local-and-root-args-build
 run build --manifest-path "{{dir}}/local/typelisp.pkg" --target linux-x86_64 --opt-level 0
 stderr empty

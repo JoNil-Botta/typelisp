@@ -188,6 +188,7 @@
 
 ;: A retry cookie or the server's selected key share. Errors carry the alert.
 (defenum ServerChoice
+  (:must-use)
   (Retry buf.ByteBuf)
   (PeerShare buf.ByteBuf)
   (NegotiationError i64))

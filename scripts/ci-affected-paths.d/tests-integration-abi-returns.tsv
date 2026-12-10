@@ -1,0 +1,21 @@
+path	required	advisory	reason
+tests/integration/aggregate_globals.tl	stage2-windows-coff-batch-plan	@corpus	Direct fixture input in verify-compile-batch-windows-coff.sh.
+tests/integration/aggregate_return_no_alloc.tl	ir-observability-golden	@corpus	Direct fixture input in verify-ir-observability.sh.
+tests/integration/array_qualified_macros.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
+tests/integration/c_abi_sysv_register_aggregate_args.tl	ir-observability-golden	@corpus	Direct fixture input in verify-ir-observability.sh.
+tests/integration/c_abi_win64_nested_aggregate.tl	ir-observability-golden	@corpus	Direct fixture input in verify-ir-observability.sh.
+tests/integration/fixed_array_result_tailrec.tl	ir-observability-golden,stage2-regalloc-backend-asm-shape-gates	@corpus	Direct fixture input in verify-ir-observability.sh and asm-shape.cases.
+tests/integration/hidden_sret_source_name.tl	ir-observability-golden	@corpus	Direct fixture input in verify-ir-observability.sh.
+tests/integration/nested_tuple_array_projection.tl	ir-observability-golden	@corpus	Direct fixture input in verify-ir-observability.sh.
+tests/integration/ptr_aggregate_copy.tl	stage2-windows-coff-batch-plan	@corpus	Direct fixture input in verify-compile-batch-windows-coff.sh.
+tests/integration/recursive_aggregate_return_variants.tl	ir-observability-golden	@corpus	Direct fixture input in verify-ir-observability.sh.
+tests/integration/recursive_aggregate_return.tl	ir-observability-golden	@corpus	Direct fixture input in verify-ir-observability.sh.
+tests/integration/replace_fixed_array_elements.tl	stage2-windows-coff-batch-plan	@corpus	Direct fixture input in verify-compile-batch-windows-coff.sh.
+tests/integration/by_value_aggregate_abi.tl	stage2-by-value-aggregate-abi-shape-gate	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/for_range_lean.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/ref_fixed_array_return.tl	stage2-native-link-generated-programs	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/ref_param_identity.tl	stage2-native-link-generated-programs	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/ref_return.tl	stage2-native-link-generated-programs	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/ref_tuple_return.tl	stage2-native-link-generated-programs	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/try_propagation.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/try_sret_forward.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Declared primary source or suite member in the reviewed fixture inventories.

@@ -33,6 +33,7 @@
 (import linker_pe_pair as pe_pair)
 (import linker_static_graph as link_graph)
 (import compiler_assemble_windows_x64 as windows_asm)
+(import compiler_x64_mir_object as mir_obj)
 (import compiler_ast_types as ast)
 (import compiler_ir_types as ir)
 (import compiler_load as load)
@@ -1107,7 +1108,7 @@
   [cfgs : sym_i64_env.SymI64Env]
   [lint : SourceToolLint]
   [link-inputs : (&mut SourceToolLinkInputs)])
-  (:cold) : ResultSourceToolString
+  (:cold) : mir_obj.ResultMirObjectEmit
   (let
     [telemetry-source : String
       (if (events.compiler-telemetry?)
@@ -1170,8 +1171,9 @@
                   (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
                     (deref diag))
                   rendered)))])])
-    (match (compiler_driver_core.compiler-driver-emit-lowered-result-with-level-mode-entry-and-crt
-      source
+    (match (compiler_driver_core.compiler-driver-emit-lowered-result
+      (compiler_driver_core.CompilerDriverOutputRoute.MirObject)
+      (& source)
       lowered
       target
       true
@@ -1180,18 +1182,19 @@
       true
       (source-tool-linux-crt-entry? target link-inputs)
       (source-tool-link-inputs-empty? link-inputs))
-      [(Ok asm advisories)
+      [(Emitted (MirObject unit-out) advisories)
         (compiler_driver_core.compiler-driver-print-advisories (& advisories))
         (events.compiler-cache-lookup!
           "prebuilt-stdlib"
           (& telemetry-source)
           (compiler_driver_core.compiler-driver-last-hydrated-stdlib?))
-        (Ok (source-tool-augment-assembly-for-target asm target))]
-      [(Err diag advisories)
+        (Ok unit-out)]
+      [(Emitted (Err diag) advisories)
         (compiler_driver_core.compiler-driver-print-advisories (& advisories))
         (Err
           (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
-            (deref diag)))])))
+            (deref diag)))]
+      [_ (io.panic "build: unexpected mir object emit result")])))
 
 (define (source-tool-noexecstack-note)
   (:cold) : String
@@ -2522,7 +2525,7 @@
   [asm-path : String]
   [obj-path : String]
   [bin-path : String]
-  [asm : (& asm str)]
+  [object-unit : (& mir_obj.MirObjectUnit)]
   [link-inputs : SourceToolLinkInputs]
   [debug? : bool])
   (:cold) : SourceToolCommandStatus
@@ -2533,7 +2536,7 @@
     [_
       (try
         (with-scratch
-          (source-tool-assemble-text target (& asm-path) (& obj-path) asm)))]
+          (mir_obj.emit-obj object-unit target (& asm-path) (& obj-path))))]
     (source-tool-link
       tools
       target
@@ -2852,7 +2855,7 @@
   [opt-level : i64]
   [mode : be_state.CompilerBackendMode]
   [link-inputs : (&mut SourceToolLinkInputs)])
-  (:cold) : ResultSourceToolString
+  (:cold) : mir_obj.ResultMirObjectEmit
   (match program
     [(Source stdlib-roots cfgs lint)
       (source-tool-emit-assembly
@@ -2878,13 +2881,16 @@
         (source-tool-linux-crt-entry? target link-inputs))
         [(Ok asm advisories)
           (compiler_driver_core.compiler-driver-print-advisories (& advisories))
-          (Ok (source-tool-augment-assembly-for-target asm target))]
+          (Ok
+            (mir_obj.from-legacy-target
+              target
+              (source-tool-augment-assembly-for-target asm target)))]
         [(Err diag advisories)
           (compiler_driver_core.compiler-driver-print-advisories (& advisories))
           (Err
             (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
               (deref diag)))])]
-    [(Assembly asm) (Ok asm)]))
+    [(Assembly asm) (Ok (mir_obj.from-legacy-target target asm))]))
 
 ;; Compile once and assemble the same text that is staged beside the object.
 (define (source-tool-link-program [request : SourceToolLinkRequest])
@@ -2908,22 +2914,16 @@
         request.mode
         (&mut link-inputs))
         [(Err message) (Err message)]
-        [(Ok asm)
-          (match (source-tool-write-file
+        [(Ok object-unit)
+          (source-tool-assemble-text-and-link
+            (& tools)
+            request.target
             request.files.asm
-            (& asm)
-            request.write-context)
-            [(Err message) (Err message)]
-            [(Ok)
-              (source-tool-assemble-text-and-link
-                (& tools)
-                request.target
-                request.files.asm
-                request.files.obj
-                request.files.bin
-                (& asm)
-                (source-tool-link-inputs-with-hydrated-archives link-inputs)
-                request.debug-info)])])]
+            request.files.obj
+            request.files.bin
+            (& object-unit)
+            (source-tool-link-inputs-with-hydrated-archives link-inputs)
+            request.debug-info)])]
     (unless
       (= lower-owner 0)
       (compiler_driver_core.compiler-driver-release-lower-arenas-after-emit!

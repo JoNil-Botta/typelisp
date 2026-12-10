@@ -1,0 +1,19 @@
+path	required	advisory	reason
+src/tests/compiler_lower_smoke.tl	stage2-compile-profile-verifier,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Direct fixture input in verify-compile-profile.sh.
+src/compiler_ctfe.tl	stage2-selfhost-compile-manifest,stage2-must-use-metadata-and-abi-codegen	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_float.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_global_effects.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_abort.tl	stage2-ownership-model	@compiler	Direct tracked input named by its owning verifier.
+src/compiler_owned_view.tl	stage2-ownership-model	@compiler	Direct tracked input named by its owning verifier.
+src/compiler_ir_return_storage_tests.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_ir_return_storage.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_ir_types.tl	stage2-selfhost-compile-manifest,stage2-core-ir-dependency-boundary	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_liveness.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_lower.tl	stage2-selfhost-compile-manifest,ci-affected-selector-self-test,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4,stage2-public-tool-corpora	@compiler	Direct tracked input named by its owning verifier or compile manifest. The public-tool runner invokes a structural guard that directly reads this source.
+src/tests/compiler_abort_sites.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
+src/tests/compiler_ctfe_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
+src/tests/compiler_driver_base_transients_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
+src/tests/compiler_ir_return_storage_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
+src/tests/compiler_ir_types_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
+src/tests/compiler_liveness_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
+src/tests/compiler_lower_symbol_identity_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.

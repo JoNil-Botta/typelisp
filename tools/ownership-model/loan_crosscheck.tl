@@ -112,7 +112,7 @@
                 (core.OwnershipOperation.Assign (loan-cross-place (+ i 1)))
                 (core.OwnershipOperation.Invalidate (loan-cross-place (+ i 1))))
               (loan-cross-source (+ i 1))))
-          (set! i (+ i 1))))
+          (+= i 1)))
       (set! i 0)
       (while (< i (array-length trace))
         (begin
@@ -121,7 +121,7 @@
             (core.OwnershipInstruction
               (loan-cross-event (array-ref trace i))
               (loan-cross-source (+ i 10))))
-          (set! i (+ i 1))))
+          (+= i 1)))
       out)))
 
 (define (loan-cross-body
@@ -179,7 +179,7 @@
               (loan-cross-type 0)
               core.OwnershipProjection.Root
               (loan-cross-source 2)))
-          (set! i (+ i 1))))
+          (+= i 1)))
       (set! i 0)
       (while (< i count)
         (begin
@@ -195,7 +195,7 @@
                 (core.OwnershipLoanOrigin.Parent
                   (loan-cross-loan (array-ref loans i).parent)))
               (loan-cross-source (+ i 3))))
-          (set! i (+ i 1))))
+          (+= i 1)))
       (core.OwnershipBody
         (loan-cross-id)
         (__tl_make-array
@@ -236,7 +236,7 @@
                   (not (model.contains? (array-ref loans id).cell place)))]
               [_ false])
             (return index))
-          (set! index (+ index 1))))
+          (+= index 1)))
       -1)))
 
 ;; The production state code of an active concrete token: 8 when killed.
@@ -327,8 +327,8 @@
                               4
                               1)))
                         (return false))))
-                  (set! loan (+ loan 1)))))
-            (set! index (+ index 1)))))
+                  (+= loan 1))))
+            (+= index 1))))
       true)))
 
 (define (loan-cross-linear?
@@ -373,7 +373,7 @@
                 (array-ref loans loan-index).exclusive
                 (not (array-ref loans parent).exclusive))
               (set! bad-parent loan-index))
-            (set! loan-index (+ loan-index 1)))))
+            (+= loan-index 1))))
       (when
         (>= bad-parent 0)
         (return
@@ -472,7 +472,7 @@
                 action
                 retained)
               (return false))))
-        (set! code (+ code 1)))
+        (+= code 1))
       true)))
 
 (define (loan-cross-reborrow-trace [mode : i64]) : (__tl_dyn-array model.Event)
@@ -557,7 +557,7 @@
                 "ownership-loan-crosscheck reborrow mismatch: mode={}"
                 scenario)
               (return false))))
-        (set! mode (+ mode 1)))
+        (+= mode 1))
       true)))
 
 (define (loan-cross-reborrow-matrix?) : bool
@@ -607,7 +607,7 @@
                 "ownership-loan-crosscheck reborrow matrix mismatch: case={}"
                 code)
               (return false))))
-        (set! code (+ code 1)))
+        (+= code 1))
       true)))
 
 ;; Read a selected path of the canonical graph back into concrete events.
@@ -758,8 +758,8 @@
                                 (+ (* index 3) loan))))
                           0))
                       (return false)))
-                  (set! loan (+ loan 1)))))
-            (set! index (+ index 1)))))
+                  (+= loan 1))))
+            (+= index 1))))
       true)))
 
 (define (loan-cross-path
@@ -831,7 +831,7 @@
                       (or (= yes.index next) (= no.index next))]
                     [_ false])
                   (return (LoanPathOutcome false false false -1 -1)))))
-            (set! at (+ at 1)))))
+            (+= at 1))))
       (unless
         (and (>= events 0) (<= events 128))
         (return (LoanPathOutcome false false false -1 -1)))
@@ -861,9 +861,9 @@
                         (& (array-ref block.instructions index).operation)))
                     (set! (array-ref blocks cursor) id)
                     (set! (array-ref instructions cursor) index)
-                    (set! cursor (+ cursor 1))
-                    (set! index (+ index 1))))
-                (set! at (+ at 1)))))
+                    (+= cursor 1)
+                    (+= index 1)))
+                (+= at 1))))
           (let
             [observed : bool
               (loan-cross-path-observation?
@@ -1053,7 +1053,7 @@
         (begin
           (set! (array-ref path (+ 1 (* i 2))) 1)
           (when (< i iterations) (set! (array-ref path (+ 2 (* i 2))) 2))
-          (set! i (+ i 1))))
+          (+= i 1)))
       (set! (array-ref path (+ 2 (* iterations 2))) 3)
       path)))
 
@@ -1149,8 +1149,8 @@
                                 [_ false]))
                             (set! matched-failure true))]
                         [_ unit])))
-                  (set! paths (+ paths 1))
-                  (set! path-index (+ path-index 1)))))
+                  (+= paths 1)
+                  (+= path-index 1))))
             (unless
               (if all-accepted
                 (match (& actual)
@@ -1163,7 +1163,7 @@
                   mode
                   all-accepted)
                 (return false)))
-            (set! mode (+ mode 1)))))
+            (+= mode 1))))
       (unless
         (= paths 58)
         (begin
@@ -1187,7 +1187,7 @@
                   "ownership-loan-crosscheck three-loan mismatch: mode={}"
                   mode)
                 (return false)))
-            (set! mode (+ mode 1)))))
+            (+= mode 1))))
       (set! mode 0)
       (while (< mode 3840)
         (let
@@ -1205,7 +1205,7 @@
                   "ownership-loan-crosscheck three-loan matrix mismatch: mode={}"
                   mode)
                 (return false)))
-            (set! mode (+ mode 1)))))
+            (+= mode 1))))
       true)))
 
 ;; Every three-loan configuration and retention with the referent's
@@ -1233,7 +1233,7 @@
                 "ownership-loan-crosscheck kill mismatch: mode={}"
                 mode)
               (return false))))
-        (set! mode (+ mode 1)))
+        (+= mode 1))
       true)))
 
 ;; Every three-loan configuration with a reference H holding loan 0 (or,
@@ -1263,7 +1263,7 @@
                 "ownership-loan-crosscheck holder mismatch: mode={}"
                 mode)
               (return false))))
-        (set! mode (+ mode 1)))
+        (+= mode 1))
       true)))
 
 ;; 1,080 cases: two reborrows interleaved as a store emits them
@@ -1289,7 +1289,7 @@
                 "ownership-loan-crosscheck interleaved mismatch: mode={}"
                 mode)
               (return false))))
-        (set! mode (+ mode 1)))
+        (+= mode 1))
       true)))
 
 (define (main) : i64

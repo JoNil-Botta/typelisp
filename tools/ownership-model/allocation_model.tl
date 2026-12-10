@@ -74,7 +74,7 @@
                             (unless
                               (and (>= byte 0) (< byte size))
                               (set! valid false))
-                            (set! byte (+ byte 1))))
+                            (+= byte 1)))
                         valid))]
                   (begin
                     (while (< time 8)
@@ -99,12 +99,12 @@
                             (and
                               (not expected)
                               (page-readable? (+ 8 offset) 0 16))
-                            (set! mapped-invalid (+ mapped-invalid 1)))
-                          (set! cases (+ cases 1))
-                          (set! time (+ time 1)))))
-                    (set! width (+ width 1)))))
-              (set! offset (+ offset 1)))))
-        (set! size (+ size 1)))
+                            (+= mapped-invalid 1))
+                          (+= cases 1)
+                          (+= time 1))))
+                    (+= width 1))))
+              (+= offset 1))))
+        (+= size 1))
       (if (and (= cases 672) (> mapped-invalid 0))
         cases
         -5))))
@@ -150,13 +150,11 @@
                   [protected? : bool (>= page-start mark)]
                   (begin
                     (when (and live? protected?) (return false))
-                    (when
-                      (and (not live?) (not protected?))
-                      (set! invisible (+ invisible 1)))
-                    (set! cases (+ cases 1))
-                    (set! byte (+ byte 1)))))
-              (set! mark (+ mark 1)))))
-        (set! page-size (+ page-size 1)))
+                    (when (and (not live?) (not protected?)) (+= invisible 1))
+                    (+= cases 1)
+                    (+= byte 1))))
+              (+= mark 1))))
+        (+= page-size 1))
       (and (= cases 1224) (> invisible 0)))))
 
 (define (main) : i64

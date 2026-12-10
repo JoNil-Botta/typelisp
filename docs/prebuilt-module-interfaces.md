@@ -111,12 +111,19 @@ absolute from byte `0`.
 | `[112..144]` | `index_sha256: [u8; 32]` | SHA-256 over `[0..80] || [144..module_dir_offset + module_dir_len]` |
 
 The build and target ids gate layout and ABI: a mismatch fails closed.
-A full open (`inspect`, round trips) verifies both `index_sha256` and
-`content_sha256`. A lazy compile open skips `index_sha256` and `content_sha256`
-to avoid hashing the string pool and directory on every compile; it validates
+An open names its trust tier (`TliTrust` in
+[compiler_tli_codec.tl](../src/compiler_tli_codec.tl)). A full open
+(`inspect`, round trips, extra and package `.tli`) verifies both
+`index_sha256` and `content_sha256`. A lazy compile open (`--sysroot`, a
+sysroot from the environment) skips `index_sha256` and `content_sha256` to
+avoid hashing the string pool and directory on every compile; it validates
 header fields, section bounds, every read string-pool entry's UTF-8, every
 decoded module record's `module_sha256`, and every decoded compact body's
-`inline_ir_sha256`.
+`inline_ir_sha256`. The sysroot discovered beside the running compiler, whose
+header names that compiler's build, is part of the installation: its open
+checks the same structure and identity but no digest. Embedded `.tlci` frames
+in the compiler's `.rodata` likewise skip the image content hash; the
+build-time envelope verifier still checks their index hash and SHA-256.
 
 ### String pool
 

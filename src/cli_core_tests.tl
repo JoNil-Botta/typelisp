@@ -155,7 +155,7 @@
           (& (tlci_core_tests.tlci-test-imports-image)))
           [(Err _) false]
           [(Ok bytes)
-            (match (tlci_core.tlci-parse-image (& bytes))
+            (match (tlci_core.tlci-parse-image (& bytes) true)
               [(Err _) false]
               [(Ok parsed)
                 (let
@@ -202,7 +202,7 @@
         (match (tlci_core.tlci-emit-image (& image))
           [(Err _) false]
           [(Ok bytes)
-            (match (tlci_core.tlci-parse-image (& bytes))
+            (match (tlci_core.tlci-parse-image (& bytes) true)
               [(Err _) false]
               [(Ok parsed)
                 (let

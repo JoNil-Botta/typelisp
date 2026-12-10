@@ -12,6 +12,7 @@
 (import compiler_object_layout as layout)
 (import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_backend as backend)
+(import compiler_x64_mir_ipra as x64_ipra)
 (import compiler_backend_calls as be_calls)
 (import compiler_backend_scalar as be_scalar)
 (import compiler_backend_peephole as be_peephole)
@@ -11688,6 +11689,33 @@ high:
         (asm-has? out-both "    movq %rbp, %rsp\n    popq %rbx\n")
         (asm-has? out-both "    addq $40, %rsp\n    popq %rbx\n"))
       "Win64 intra-tails never splits mismatched movq/addq epilogues on either block")))
+
+;; The -O2 plan shares a 22-byte cross-function tail but keeps the short
+;; epilogue tails (under 19 bytes) inline.
+(test
+  peephole-outline-speed-tails-threshold
+  (let
+    [stores : String
+      "    movq %rax, 8(%rbx)\n    movq %rax, 16(%rbx)\n    movq %rax, 24(%rbx)\n    movq %rax, 32(%rbx)\n    movq %rax, 40(%rbx)\n    popq %rbx\n    ret\n"]
+    [long : String
+      (be_peephole.compiler-backend-machine-outline
+        (str_cat.str-cat
+          "long_a:\n    movl $1, %eax\n"
+          stores
+          "long_b:\n    movl $2, %eax\n"
+          stores)
+        false
+        false)]
+    [short : String
+      (be_peephole.compiler-backend-machine-outline
+        (str_cat.str-cat
+          "short_a:\n    movl $1, %eax\n    popq %rbx\n    popq %r12\n    ret\n"
+          "short_b:\n    movl $2, %eax\n    popq %rbx\n    popq %r12\n    ret\n")
+        false
+        false)]
+    (test.assert-true
+      (and (asm-has? long "jmp .L_tl_tail_") (asm-lacks? short ".L_tl_tail_"))
+      "speed plans share only cross-function tails of at least 19 bytes")))
 
 (test
   peephole-outline-win64-no-prologue-jump-in
@@ -32904,9 +32932,10 @@ entry:
 (define (main) : i64
   (+ (div64 42 6) (mod64 22 7)))")
 
-;; An abort row names its path's own NUL-terminated bytes. ELF merges paths;
-;; fixed COFF objects pool them in the row section. The lookup counts the
-;; path's length. Each ELF abort kind's jump has its own section.
+;; An abort row is a return address and a location; the path header before
+;; it names the path's own NUL-terminated bytes. ELF merges paths, and each
+;; path's rows get a section headed once. The lookup keeps the header's path
+;; and counts its length. Each ELF abort kind's jump has its own section.
 (test
   compiler-backend-abort-row-path-and-kind-sections
   (match (backend.compiler-backend-emit-source
@@ -32919,8 +32948,10 @@ entry:
           ":\n    .tl_abort_row "
           ", .L_tl_abort_path_l"
           "    .section .text..L_tl_abort_\\kind,\"ax\",@progbits\n.L_tl_abort_\\kind:\n    jmp tl_site_\\kind\n"
-          "    movslq 4(%r10), %rax\n    leaq 4(%r10,%rax), %rax\n    movq %rax, (%rdi)\n    movq %rax, %r10\n6:\n    cmpb $0, (%r10)\n    je 7f\n    incq %r10\n    jmp 6b\n7:\n    subq %rax, %r10\n    movq %r10, 8(%rdi)\n    call *%r11\n")
-        "ELF abort rows name NUL-terminated paths and split jumps by kind")
+          "    jb 2b\n    je 5f\n    leaq -4(%r10,%rdi), %rdi\n    addq $4, %r10\n    cmpq %rax, %rdi\n    jne 2b\n"
+          "    movq (%rdi), %rax\n    movq %rax, %r10\n6:\n    cmpb $0, (%r10)\n    je 7f\n    incq %r10\n    jmp 6b\n7:\n    subq %rax, %r10\n    movq %r10, 8(%rdi)\n    call *%r11\n"
+          "5:\n    movslq (%r10), %rdi\n    addq %r10, %rdi\n    movq %rdi, 0(%rsp)\n")
+        "ELF abort rows follow a path header and split jumps by kind")
       (test.assert-true
         (asm-lacks? asm "movdqu 4(%r10" "    .section .text\n.L_tl_abort_")
         "no ELF abort path header copy or shared .text jump remains")]
@@ -32934,11 +32965,12 @@ entry:
           asm
           "    .ifndef \\path\n    .pushsection .rdata,\"dr\"\n\\path:\n    .asciz \"\\text\"\n    .popsection\n    .endif\n"
           "    .pushsection .rdata$TLAS,\"dr\",associative,\\fn\n"
-          "    cmpq $1, %rcx\n    jne 8f\n    movl 4(%r10), %ecx\n    leaq 4(%r10,%rcx), %r10\n"
+          ".L_tl_abort_table:\n    .endif\n    .long 1, \\path - .\n    .long \\pc - ., \\location\n"
           "    .section .text\n.L_tl_abort_\\kind:\n    jmp tl_site_\\kind\n"
-          "    movq %rax, (%rcx)\n"
-          "    movq %r10, 8(%rcx)\n")
-        "COFF function rows follow their COMDAT and pool their paths in .rdata")]
+          "    movq (%rcx), %rax\n"
+          "    movq %r10, 8(%rcx)\n"
+          "    movq %rcx, 32(%rsp)\n")
+        "COFF function rows follow their COMDAT, each after its path header")]
     [(Err _) (test.assert-true false "COFF abort-row source emits")])
   (test.assert-true
     (asm-has?
@@ -32946,9 +32978,36 @@ entry:
         (be_state.CompilerBackendTarget.Windows)
         false
         false)
-      "    .pushsection .rdata$TLAS,\"dr\"\n"
-      "    .ifndef \\path\n    .long 1, 9f - .\n\\path:\n    .asciz \"\\text\"\n    .balign 4\n9:\n")
-    "an unsectioned COFF object keeps rows and skippable paths in one .rdata$TLAS"))
+      "    .pushsection .rdata$TLAS\\path,\"dr\"\n"
+      "    .ifndef .L_tl_abort_head\\path\n.L_tl_abort_head\\path:\n    .long 1, \\path - .\n    .endif\n")
+    "an unsectioned COFF object heads each path's .rdata$TLAS section once")
+  (test.assert-true
+    (asm-has?
+      (be_scalar.compiler-backend-abort-table-prefix
+        (be_state.CompilerBackendTarget.Linux)
+        false
+        false)
+      "    .ifndef .L_tl_abort_key\\path\n    .pushsection .text\n.L_tl_abort_key\\path:\n    .popsection\n    .endif\n    .pushsection tl_abort_sites,\"ao\",@progbits,.L_tl_abort_key\\path\n")
+    "an executable ELF object keeps each path's rows in a section of its own")
+  (test.assert-true
+    (asm-has?
+      (be_scalar.compiler-backend-abort-table-prefix
+        (be_state.CompilerBackendTarget.Linux)
+        false
+        true)
+      "    .pushsection tl_abort_sites,\"ao\",@progbits,.text\n    .balign 4\n    .ifndef .L_tl_abort_table\n.L_tl_abort_table:\n    .endif\n    .long 1, \\path - .\n    .long \\pc - ., \\location\n")
+    "a shared object's one row section heads every row")
+  ;; The location word saturates each field at its boundary.
+  (test.assert-true
+    (and
+      (=
+        (be_scalar.compiler-backend-abort-row-location 1048575 4095)
+        4294967295)
+      (=
+        (be_scalar.compiler-backend-abort-row-location 1048576 4096)
+        4294967295)
+      (= (be_scalar.compiler-backend-abort-row-location 148705 79) 609095759))
+    "abort row locations saturate at 20 line and 12 column bits"))
 
 (define (compiler-backend-scalar-div-mod-ok?) : bool
   (match (backend.compiler-backend-emit-source
@@ -54069,93 +54128,87 @@ entry:
     [state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))]
-    [leaf-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [leaf-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "_tl_leaf:\n    .cfi_startproc\n    movl $1, %eax\n    addq %rdi, %r10\n    xorps %xmm2, %xmm2\n    movq %r10, -8(%rsp)\n    ret\n    .cfi_endproc\n"
         false
         state)]
-    [idiv-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [idiv-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    cqto\n    idivq %rcx\n    ret\n"
         false
         state)]
-    [imul2-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [imul2-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    imulq %rdi, %rsi\n    ret\n"
         false
         state)]
-    [imul1-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [imul1-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    imulq %rcx\n    ret\n"
         false
         state)]
-    [abort-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [abort-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    cmpq %rsi, %rdi\n    jb .Lok\n    call .L_tl_abort_tl_oob_abort_at\n.Lok:\n    movq %rdi, %rax\n    ret\n"
         false
         state)]
-    [syscall-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [syscall-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    syscall\n    ret\n"
         false
         state)]
-    [unknown-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [unknown-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    foobarq %rdi, %rax\n    ret\n"
         false
         state)]
-    [vgather-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [vgather-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    vgatherdps %ymm2, (%rdi,%ymm1,4), %ymm0\n    ret\n"
         false
         state)]
-    [switch-ok-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
-        "    jmp *(%r10)\n"
-        false
-        state)]
-    [tail-ind-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
-        "    jmp *%r11\n"
-        true
-        state)]
-    [movsq-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [switch-ok-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone "    jmp *(%r10)\n" false state)]
+    [tail-ind-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone "    jmp *%r11\n" true state)]
+    [movsq-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    movsq\n    ret\n"
         false
         state)]
-    [movsb-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [movsb-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    movsb\n    ret\n"
         false
         state)]
-    [movsbq-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [movsbq-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    movsbq (%rdi), %r8\n    ret\n"
         false
         state)]
-    [semi-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [semi-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    nop; movq $1, %r8\n    ret\n"
         false
         state)]
-    [semi-label-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [semi-label-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "foo: movq $1, %r8; bar:\n    ret\n"
         false
         state)]
-    [jcc-local-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [jcc-local-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    testq %rdi, %rdi\n    je .Ldone\n    jne 1f\n1:\n.Ldone:\n    ret\n"
         false
         state)]
-    [jcc-nonlocal-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [jcc-nonlocal-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    testq %rdi, %rdi\n    je _tl_other\n    ret\n"
         false
         state)]
-    [jcc-tail-merge-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [jcc-tail-merge-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    testq %rdi, %rdi\n    jne .L_tl_tail_1\n    ret\n"
         false
         state)]

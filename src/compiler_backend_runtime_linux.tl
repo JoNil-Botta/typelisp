@@ -101,99 +101,30 @@ tl_backtrace_stack_high:
       (sanitize.runtime-sanitize-data data)
       data)))
 
-(define (compiler-backend-runtime-linux-map-arena-chunk) : String
-  ;; The slow paths pass the previous chunk in %rdi (zero for the null arena)
-  ;; and the space needed including the header and any alignment slack in %rsi.
-  ;; Return the mapping in %rax and its exact page-rounded length in %rsi.
-  ;; Return SF set on failure, so the caller can branch after restoring registers.
-  ;; Clobber %r8 with fd -1 for MAP_ANONYMOUS. Valgrind inspects the fd.
-  ;; A successful mapping guarantees that the checked request and all header
-  ;; and cursor addresses fit inside a zero-filled userspace range.
-  ;; The implicit thread arena starts at its steady-state size. Explicit
-  ;; compact arenas double their previous mapping, up to 64 MiB.
-  ;; MADV_NOHUGEPAGE is best effort on mappings large enough for a 2 MiB THP.
-  ;; The successful mmap length is below the userspace limit, so testing its
-  ;; upper bits clears SF. The madvise syscall preserves the user flags.
-  ".L_tl_arena_map_chunk:
-    testq %rdi, %rdi
-    jnz .L_tl_arena_map_grow
-    cmpq $0x4000000, %rsi
-    ja .L_tl_arena_map_round
-    movl $0x4000000, %esi
-.L_tl_arena_mmap:
-    movq $3, %rdx
-    movq $0x22, %r10
-    movq $-1, %r8
-    xorq %r9, %r9
-    movq $9, %rax
-    syscall
-    testq %rax, %rax
-    js .L_tl_arena_map_done
-    testq $-0x200000, %rsi
-    jz .L_tl_arena_map_done
-    movq %rax, %rdi
-    movl $15, %edx
-    movl $28, %eax
-    syscall
-    movq %rdi, %rax
-.L_tl_arena_map_done:
-    ret
-.L_tl_arena_map_grow:
-    movl $0x4000000, %eax
-    movq 24(%rdi), %rcx
-    subq %rdi, %rcx
-    xorq %rdi, %rdi
-    cmpq $0x2000000, %rcx
-    jae .L_tl_arena_map_len
-    leaq (%rcx,%rcx), %rax
-.L_tl_arena_map_len:
-    cmpq %rax, %rsi
-    cmovbq %rax, %rsi
-    jbe .L_tl_arena_mmap
-.L_tl_arena_map_round:
-    addq $4095, %rsi
-    jc .L_tl_arena_map_overflow
-    andq $-4096, %rsi
-    jmp .L_tl_arena_mmap
-.L_tl_arena_map_overflow:
-    orq $-1, %rax
-    ret
-
-")
-
+;; `tl_alloc` keeps only the ordinary bump inline. A shared or null arena, an
+;; exhausted segment and every `tl_alloc_aligned` call share
+;; `.L_tl_alloc_slow`: arena in %r8, rounded payload in %rdi, alignment mask in
+;; %r11 (0 for `tl_alloc`); an exhausted private segment goes straight to
+;; `.L_tl_alloc_map`. It bumps the current segment by CAS (also correct for a
+;; private arena); a full segment of a shared arena takes the 1/3
+;; spinlock (%esi = 3 while held) and retries once before mapping. A new
+;; segment is complete before it is published at 56(arena), and the lock bit
+;; is cleared last. A mapping is page aligned, so its first slot aligned to at
+;; most 4096 bytes is past the 64-byte header at `mask & -64`. Profiling charges the payload to `total` and the claimed
+;; bytes, padding included, to `live`.
+;; `.L_tl_arena_map_chunk` maps the segment: previous segment in %rdi (zero for
+;; the null arena), space needed in %rsi; it leaves the mapping in %rax and its
+;; page-rounded length in %rsi, and a failed or overflowing request aborts. The
+;; implicit thread arena starts at its steady-state 64 MiB; explicit arenas
+;; double their previous mapping, up to 64 MiB. fd -1 in %r8 is for
+;; MAP_ANONYMOUS (Valgrind inspects it). MADV_NOHUGEPAGE is best effort on
+;; mappings large enough for a 2 MiB THP.
 (define (compiler-backend-runtime-linux-alloc-functions-base
   [profile : bool]
   [arena-debug : bool]) : String
-  (let
-    [fast-profile : String
-      (runtime_common.compiler-backend-runtime-profile-alloc-account
-        "%rdi"
-        ".L_tl_alloc_profile_fast_done"
-        profile)]
-    [atomic-fast-profile : String
-      (runtime_common.compiler-backend-runtime-profile-alloc-account
-        "%rdi"
-        ".L_tl_alloc_profile_atomic_fast_done"
-        profile)]
-    [atomic-locked-profile : String
-      (runtime_common.compiler-backend-runtime-profile-alloc-account
-        "%rdi"
-        ".L_tl_alloc_profile_atomic_locked_done"
-        profile)]
-    [atomic-new-profile : String
-      (runtime_common.compiler-backend-runtime-profile-alloc-account
-        "%rsi"
-        ".L_tl_alloc_profile_atomic_new_done"
-        profile)]
-    [new-profile : String
-      (runtime_common.compiler-backend-runtime-profile-alloc-account
-        "%rsi"
-        ".L_tl_alloc_profile_new_done"
-        profile)]
-    [prefix : String
-      (str_cat.str-cat
-        (compiler-backend-runtime-fast-alloc-functions "%rdi" "%rcx" profile)
-        "    .globl tl_alloc
+  (str_cat.str-cat
+    (compiler-backend-runtime-fast-alloc-functions "%rdi" "%rcx" profile)
+    "    .globl tl_alloc
     .type tl_alloc,@function
 tl_alloc:
     addq $7, %rdi
@@ -211,352 +142,175 @@ tl_alloc:
     ja .L_tl_alloc_new_arena
     movq %rcx, 16(%r9)
 "
-        "")]
-    [atomic-fast-asm : String
-      "    ret
+    (runtime_common.compiler-backend-runtime-profile-alloc-account
+      "%rdi"
+      ".L_tl_alloc_profile_fast_done"
+      profile)
+    "    ret
 .L_tl_alloc_atomic:
+    xorl %r11d, %r11d
+.L_tl_alloc_slow:
     testb $16, 48(%r8)
-    jnz .L_tl_alloc_new_arena
-    movq %r8, %r9
-    movq 56(%r9), %r8
-    movq 16(%r8), %rax
-.L_tl_alloc_atomic_cas:
-    movq %rax, %rcx
-    addq %rdi, %rcx
+    jnz .L_tl_alloc_map
+    movl 48(%r8), %esi
+    andl $1, %esi
+.L_tl_alloc_bump:
+    movq 56(%r8), %r9
+    movq 16(%r9), %rax
+.L_tl_alloc_cas:
+    leaq (%rax,%r11), %rcx
+    movq %r11, %r10
+    notq %r10
+    andq %r10, %rcx
+    movq %rcx, %r10
+    addq %rdi, %r10
     jc .L_tl_alloc_abort
-    cmpq 24(%r8), %rcx
-    ja .L_tl_alloc_atomic_new_arena
-    lock cmpxchgq %rcx, 16(%r8)
-    jne .L_tl_alloc_atomic_cas
-"]
-    [atomic-lock-asm : String
-      (str_cat.str-cat
-        "    ret\n"
-        (runtime_common.rt-atomic-spinlock ".L_tl_alloc_atomic" false)
-        "    movq %rax, %rcx
-    addq %rdi, %rcx
-    jc .L_tl_alloc_atomic_abort_locked
-    cmpq 24(%r8), %rcx
-    ja .L_tl_alloc_atomic_map
-    lock cmpxchgq %rcx, 16(%r8)
-    jne .L_tl_alloc_atomic_locked_cas
-    movq $1, 48(%r9)
-")]
-    [atomic-map-asm : String
-      "    ret
-.L_tl_alloc_atomic_abort_locked:
-    movq $1, 48(%r9)
-    jmp .L_tl_alloc_abort
-.L_tl_alloc_atomic_map:
-    movq %rdi, %rsi
-    addq $64, %rsi
-    jc .L_tl_alloc_atomic_abort_locked
-    push %r9
-    push %rdi
-    movq %r8, %rdi
-    call .L_tl_arena_map_chunk
-    leaq (%rax,%rsi), %rcx
-    pop %rsi
-    pop %r9
-    js .L_tl_alloc_atomic_abort_locked
-    movq 56(%r9), %r8
-    movq %r8, 0(%rax)
-    movq %r9, 40(%rax)
-    movq $1, 48(%rax)
-    leaq 64(%rax), %r8
-    movq %r8, 8(%rax)
-    movq %rcx, 24(%rax)
-    leaq (%r8,%rsi), %rcx
-    movq %rcx, 16(%rax)
-    movq %rax, 56(%r9)
-    movq $1, 48(%r9)
-    movq %r8, %rax
-"]
-    [ordinary-new-asm : String
-      (str_cat.str-cat
-        "    ret
+    cmpq 24(%r9), %r10
+    ja .L_tl_alloc_full
+    lock cmpxchgq %r10, 16(%r9)
+    jne .L_tl_alloc_cas
+"
+    (if profile
+      "    subq %rax, %r10\n"
+      "")
+    (runtime_common.compiler-backend-runtime-profile-aligned-alloc-account
+      "%rdi"
+      "%r10"
+      ".L_tl_alloc_profile_cas_done"
+      profile
+      "%rdx")
+    "    cmpl $3, %esi
+    jne .L_tl_alloc_cas_done
+    andb $-3, 48(%r8)
+.L_tl_alloc_cas_done:
+    movq %rcx, %rax
+    ret
+.L_tl_alloc_full:
+    decl %esi
+    jnz .L_tl_alloc_map
+.L_tl_alloc_lock:
+    movl $1, %eax
+    movl $3, %esi
+    lock cmpxchgq %rsi, 48(%r8)
+    je .L_tl_alloc_bump
+    pause
+    jmp .L_tl_alloc_lock
 .L_tl_alloc_new_arena:
-    movq %rdi, %rsi
-    addq $64, %rsi
+    xorl %r11d, %r11d
+.L_tl_alloc_map:
+    leaq 64(%r11), %rsi
+    addq %rdi, %rsi
     jc .L_tl_alloc_abort
-    push %rdi
+    pushq %rdi
+    pushq %r11
     movq 56(%r8), %rdi
-    call .L_tl_arena_map_chunk
-    leaq (%rax,%rsi), %rcx
-    pop %rsi
+.L_tl_arena_map_chunk:
+    testq %rdi, %rdi
+    jnz .L_tl_arena_map_grow
+    cmpq $0x4000000, %rsi
+    ja .L_tl_arena_map_round
+    movl $0x4000000, %esi
+.L_tl_arena_mmap:
+    movl $3, %edx
+    movl $0x22, %r10d
+    movq $-1, %r8
+    xorl %r9d, %r9d
+    movl $9, %eax
+    syscall
+    testq %rax, %rax
     js .L_tl_alloc_abort
+    testq $-0x200000, %rsi
+    jz .L_tl_arena_map_done
+    movq %rax, %rdi
+    movl $15, %edx
+    movl $28, %eax
+    syscall
+    movq %rdi, %rax
+.L_tl_arena_map_done:
+    popq %r11
+    popq %rdx
     movq %fs:tl_current_arena@tpoff, %r8
-    movq 56(%r8), %r10
+    leaq (%rax,%rsi), %rcx
     testb $16, 48(%r8)
 "
-        (if arena-debug
-          (str_cat.str-cat
-            "    jz .L_tl_alloc_root_ready\n"
-            (compiler-backend-runtime-linux-register-root-hook arena-debug)
-            "    movq %rax, %r8\n.L_tl_alloc_root_ready:\n")
-          "    cmovnzq %rax, %r8\n")
-        "    movq %r10, 0(%rax)
+    (if arena-debug
+      (str_cat.str-cat
+        "    jz .L_tl_alloc_root_ready\n"
+        (compiler-backend-runtime-linux-register-root-hook arena-debug)
+        "    movq %rax, %r8\n.L_tl_alloc_root_ready:\n")
+      "    cmovnzq %rax, %r8\n")
+    "    movq 56(%r8), %r9
+    movq %r9, 0(%rax)
     movq %r8, 40(%rax)
-    movq %rax, 56(%r8)
-    leaq 64(%rax), %r9
-    movq %r9, 8(%rax)
+    movl 48(%r8), %r9d
+    andl $1, %r9d
+    movq %r9, 48(%rax)
     movq %rcx, 24(%rax)
-    leaq (%r9,%rsi), %rcx
-    movq %rcx, 16(%rax)
-    movq %r8, %fs:tl_current_arena@tpoff
-    movq %r9, %rax
-")]
-    ;; `.L_tl_alloc_abort` is tl_alloc's own out-of-line stub, so the symbol
-    ;; extent closes after it -- the last byte this block emits.
-    [tail-asm : String
-      "    ret
+    leaq 64(%rax), %rcx
+    movq %rcx, 8(%rax)
+    andq $-64, %r11
+    addq %r11, %rcx
+    leaq (%rcx,%rdx), %rdi
+    movq %rdi, 16(%rax)
+    movq %rax, 56(%r8)
+    andb $-3, 48(%r8)
+"
+    (if profile
+      "    subq 8(%rax), %rdi\n"
+      "")
+    (runtime_common.compiler-backend-runtime-profile-aligned-alloc-account
+      "%rdx"
+      "%rdi"
+      ".L_tl_alloc_profile_map_done"
+      profile
+      "%r10")
+    "    movq %r8, %fs:tl_current_arena@tpoff
+    movq %rcx, %rax
+    ret
+.L_tl_arena_map_grow:
+    movl $0x4000000, %eax
+    movq 24(%rdi), %rcx
+    subq %rdi, %rcx
+    xorl %edi, %edi
+    cmpq $0x2000000, %rcx
+    jae .L_tl_arena_map_len
+    leaq (%rcx,%rcx), %rax
+.L_tl_arena_map_len:
+    cmpq %rax, %rsi
+    cmovbq %rax, %rsi
+    jbe .L_tl_arena_mmap
+.L_tl_arena_map_round:
+    addq $4095, %rsi
+    jc .L_tl_alloc_abort
+    andq $-4096, %rsi
+    jmp .L_tl_arena_mmap
 .L_tl_alloc_abort:
     jmp tl_oom_abort
     .size tl_alloc, . - tl_alloc
 
-"]
-    (str_cat.str-cat
-      prefix
-      fast-profile
-      atomic-fast-asm
-      atomic-fast-profile
-      atomic-lock-asm
-      atomic-locked-profile
-      atomic-map-asm
-      atomic-new-profile
-      ordinary-new-asm
-      new-profile
-      tail-asm)))
+"))
 
-(define (compiler-backend-runtime-linux-aligned-alloc-functions-base
-  [profile : bool]
-  [arena-debug : bool]) : String
-  (let
-    [ordinary-profile : String
-      (runtime_common.compiler-backend-runtime-profile-aligned-alloc-account
-        "%rdx"
-        "%rdi"
-        ".L_tl_alloc_aligned_profile_fast_done"
-        profile
-        "%r10")]
-    [atomic-profile : String
-      (runtime_common.compiler-backend-runtime-profile-aligned-alloc-account
-        "%rdx"
-        "%rdi"
-        ".L_tl_alloc_aligned_profile_atomic_done"
-        profile
-        "%r10")]
-    [atomic-locked-profile : String
-      (runtime_common.compiler-backend-runtime-profile-aligned-alloc-account
-        "%rdx"
-        "%rdi"
-        ".L_tl_alloc_aligned_profile_atomic_locked_done"
-        profile
-        "%r10")]
-    [atomic-new-profile : String
-      (runtime_common.compiler-backend-runtime-profile-aligned-alloc-account
-        "%rdx"
-        "%r10"
-        ".L_tl_alloc_aligned_profile_atomic_new_done"
-        profile
-        "%rdi")]
-    [new-profile : String
-      (runtime_common.compiler-backend-runtime-profile-aligned-alloc-account
-        "%rdx"
-        "%r10"
-        ".L_tl_alloc_aligned_profile_new_done"
-        profile
-        "%rdi")]
-    (str_cat.str-cat
-      "    .globl tl_alloc_aligned
+;; `tl_alloc_aligned(bytes, align)`: a zero-byte request takes one slot, and
+;; `align` must be a power of two of at most 4096.
+(define (compiler-backend-runtime-linux-aligned-alloc-functions-base) : String
+  "    .globl tl_alloc_aligned
     .type tl_alloc_aligned,@function
 tl_alloc_aligned:
     testq %rdi, %rdi
-    js .L_tl_alloc_aligned_abort
-    jnz .L_tl_alloc_aligned_size_ready
-    movq $1, %rdi
-.L_tl_alloc_aligned_size_ready:
-    addq $7, %rdi
-    jc .L_tl_alloc_aligned_abort
-    jo .L_tl_alloc_aligned_abort
+    js .L_tl_alloc_abort
+    cmpq $1, %rdi
+    adcq $7, %rdi
     andq $-8, %rdi
-    movq %rdi, %rdx
-    testq %rsi, %rsi
-    jz .L_tl_alloc_aligned_abort
-    cmpq $4096, %rsi
-    ja .L_tl_alloc_aligned_abort
-    movq %rsi, %r11
-    decq %r11
+    leaq -1(%rsi), %r11
+    cmpq $4095, %r11
+    ja .L_tl_alloc_abort
     testq %rsi, %r11
-    jnz .L_tl_alloc_aligned_abort
+    jnz .L_tl_alloc_abort
     movq %fs:tl_current_arena@tpoff, %r8
-    movq 56(%r8), %r9
-    testq $1, 48(%r8)
-    jnz .L_tl_alloc_aligned_atomic
-.L_tl_alloc_aligned_ordinary_retry:
-    movq 16(%r9), %r10
-    movq %r10, %rax
-    addq %r11, %rax
-    jc .L_tl_alloc_aligned_abort
-    movq %r11, %rdi
-    notq %rdi
-    andq %rdi, %rax
-    movq %rax, %rdi
-    addq %rdx, %rdi
-    jc .L_tl_alloc_aligned_abort
-    cmpq 24(%r9), %rdi
-    ja .L_tl_alloc_aligned_new_arena
-    movq %rdi, 16(%r9)
-    subq %r10, %rdi
-"
-      ordinary-profile
-      "    ret
-.L_tl_alloc_aligned_atomic:
-    testb $16, 48(%r8)
-    jnz .L_tl_alloc_aligned_new_arena
-    movq %r8, %r9
-    movq 56(%r9), %r8
-    movq 16(%r8), %rax
-.L_tl_alloc_aligned_atomic_cas:
-    movq %rax, %rcx
-    addq %r11, %rcx
-    jc .L_tl_alloc_aligned_abort
-    movq %r11, %rdi
-    notq %rdi
-    andq %rdi, %rcx
-    movq %rcx, %rdi
-    addq %rdx, %rdi
-    jc .L_tl_alloc_aligned_abort
-    cmpq 24(%r8), %rdi
-    ja .L_tl_alloc_aligned_atomic_new_arena
-    lock cmpxchgq %rdi, 16(%r8)
-    jne .L_tl_alloc_aligned_atomic_cas
-    subq %rax, %rdi
-"
-      (str_cat.str-cat
-        atomic-profile
-        "    movq %rcx, %rax
-    ret
-"
-        (runtime_common.rt-atomic-spinlock ".L_tl_alloc_aligned_atomic" false)
-        "    movq %rax, %rcx
-    addq %r11, %rcx
-    jc .L_tl_alloc_aligned_abort_locked
-    movq %r11, %rdi
-    notq %rdi
-    andq %rdi, %rcx
-    movq %rcx, %rdi
-    addq %rdx, %rdi
-    jc .L_tl_alloc_aligned_abort_locked
-    cmpq 24(%r8), %rdi
-    ja .L_tl_alloc_aligned_atomic_map
-    lock cmpxchgq %rdi, 16(%r8)
-    jne .L_tl_alloc_aligned_atomic_locked_cas
-    movq $1, 48(%r9)
-    subq %rax, %rdi
-"
-        atomic-locked-profile
-        "    movq %rcx, %rax
-    ret
-.L_tl_alloc_aligned_abort_locked:
-    movq $1, 48(%r9)
-    jmp .L_tl_alloc_aligned_abort
-.L_tl_alloc_aligned_atomic_map:
-    movq %rdx, %r10
-    addq %r11, %r10
-    jc .L_tl_alloc_aligned_abort_locked
-    addq $64, %r10
-    jc .L_tl_alloc_aligned_abort_locked
-    pushq %r9
-    pushq %rdx
-    pushq %r11
-    movq %r8, %rdi
-    movq %r10, %rsi
-    call .L_tl_arena_map_chunk
-    popq %r11
-    popq %rdx
-    popq %r9
-    js .L_tl_alloc_aligned_abort_locked
-    leaq (%rax,%rsi), %rdi
-    movq 56(%r9), %r8
-    movq %r8, 0(%rax)
-    movq %r9, 40(%rax)
-    movq $1, 48(%rax)
-    leaq 64(%rax), %rcx
-    movq %rcx, 8(%rax)
-    movq %rdi, 24(%rax)
-    leaq (%rcx,%r11), %rsi
-    movq %r11, %r10
-    notq %r10
-    andq %r10, %rsi
-    leaq (%rsi,%rdx), %r10
-    movq %r10, 16(%rax)
-    movq %rax, 56(%r9)
-    movq $1, 48(%r9)
-    subq %rcx, %r10
-"
-        (str_cat.str-cat
-          atomic-new-profile
-          "    movq %rsi, %rax
-    ret
-.L_tl_alloc_aligned_new_arena:
-    movq %rdx, %r10
-    addq %r11, %r10
-    jc .L_tl_alloc_aligned_abort
-    addq $64, %r10
-    jc .L_tl_alloc_aligned_abort
-    pushq %rdx
-    pushq %r11
-    movq %r9, %rdi
-    movq %r10, %rsi
-    call .L_tl_arena_map_chunk
-    popq %r11
-    popq %rdx
-    js .L_tl_alloc_aligned_abort
-    movq %fs:tl_current_arena@tpoff, %r8
-    leaq (%rax,%rsi), %rdi
-    movq 56(%r8), %r9
-    testb $16, 48(%r8)
-"
-          (if arena-debug
-            "    jz .L_tl_alloc_aligned_root_ready
-    pushq %rdx
-    pushq %r11
-    pushq %rdi
-    movq %rax, %rdi
-    call .L_tl_arena_debug_register_root
-    popq %rdi
-    popq %r11
-    popq %rdx
-    movq %rax, %r8
-.L_tl_alloc_aligned_root_ready:
-"
-            "    cmovnzq %rax, %r8\n")
-          "    movq %r9, 0(%rax)
-    movq %r8, 40(%rax)
-    movq %rax, 56(%r8)
-    leaq 64(%rax), %rcx
-    movq %rcx, 8(%rax)
-    movq %rdi, 24(%rax)
-    leaq (%rcx,%r11), %rsi
-    movq %r11, %r10
-    notq %r10
-    andq %r10, %rsi
-    leaq (%rsi,%rdx), %r10
-    movq %r10, 16(%rax)
-    movq %r8, %fs:tl_current_arena@tpoff
-    subq %rcx, %r10
-"
-          new-profile
-          "    movq %rsi, %rax
-    ret
-.L_tl_alloc_aligned_abort:
-    jmp tl_oom_abort
-"
-          (compiler-backend-runtime-linux-map-arena-chunk)
-          "    .size tl_alloc_aligned, . - tl_alloc_aligned
+    jmp .L_tl_alloc_slow
+    .size tl_alloc_aligned, . - tl_alloc_aligned
 
-")))))
+")
 
 (define (compiler-backend-runtime-linux-arena-make-body
   [atomic? : bool]
@@ -688,20 +442,20 @@ PFX_unmap:
     "    .globl tl_thread_init
     .type tl_thread_init,@function
 tl_thread_init:
-    movq $4096, %rsi
-    xorq %rdi, %rdi
-    movq $3, %rdx
-    movq $0x22, %r10
+    movl $4096, %esi
+    xorl %edi, %edi
+    movl $3, %edx
+    movl $0x22, %r10d
     movq $-1, %r8
-    xorq %r9, %r9
-    movq $9, %rax
+    xorl %r9d, %r9d
+    movl $9, %eax
     syscall
     testq %rax, %rax
     js .L_tl_thread_init_abort
     leaq 4080(%rax), %rsi
     movq %rsi, 0(%rsi)
-    movq $0x1002, %rdi
-    movq $158, %rax
+    movl $0x1002, %edi
+    movl $158, %eax
     syscall
     testq %rax, %rax
     js .L_tl_thread_init_abort
@@ -709,8 +463,8 @@ tl_thread_init:
     movq %rsi, %fs:tl_current_arena@tpoff
     ret
 .L_tl_thread_init_abort:
-    movq $231, %rax
-    movq $134, %rdi
+    movl $231, %eax
+    movl $134, %edi
     syscall
     .size tl_thread_init, . - tl_thread_init
 
@@ -1328,12 +1082,11 @@ tl_backtrace_stack_set:
     ""))
 
 ;; `tl_alloc_zeroed(bytes)`: the backend fuses an allocation and its zero fill
-;; into this one entry. An exhausted segment, or an arena that must first be
-;; mapped (flag 16, as `tl_alloc` tests it), tail-jumps into `tl_alloc`'s
+;; into this one entry. An exhausted segment tail-jumps into `tl_alloc`'s
 ;; new-segment path: its buffer comes from a fresh, zero-filled mapping, so it
-;; needs no fill. A shared arena calls `tl_alloc`'s CAS path, keeping the byte
-;; count on the stack (which also keeps that entry at `tl_alloc`'s stack
-;; alignment), and then clears the buffer or skips a virgin segment like
+;; needs no fill. A shared or null arena calls `tl_alloc`'s slow path, keeping
+;; the byte count on the stack (which also keeps that entry at `tl_alloc`'s
+;; stack alignment), and then clears the buffer or skips a virgin segment like
 ;; `tl_array_zero`.
 (define (compiler-backend-runtime-linux-alloc-zeroed-functions [profile : bool]) : String
   (str_cat.str-cat
@@ -1351,8 +1104,6 @@ tl_backtrace_stack_set:
       (& ".L_tl_alloc_new_arena")
       (str_cat.str-cat
         ".L_tl_alloc_zeroed_atomic:
-    testb $16, 48(%r8)
-    jnz .L_tl_alloc_new_arena
     pushq %rdx
     call .L_tl_alloc_atomic
     popq %rdx
@@ -1479,9 +1230,7 @@ tl_backtrace_stack_set:
           (compiler-backend-runtime-linux-alloc-functions-base
             profile
             debug-text)
-          (compiler-backend-runtime-linux-aligned-alloc-functions-base
-            profile
-            debug-text)
+          (compiler-backend-runtime-linux-aligned-alloc-functions-base)
           (compiler-backend-runtime-linux-alloc-zeroed-functions profile)
           (compiler-backend-runtime-linux-alloc-tail-functions profile)))
       (compiler-backend-runtime-linux-render

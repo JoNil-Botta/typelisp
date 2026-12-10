@@ -6166,7 +6166,7 @@
     [(fields assignments backend-state)
       (if (>= index instrs.len)
         (No)
-        (match (compiler_ir_types.compiler-ir-instr-seq-ref instrs index)
+        (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)
           [(Cast cast-dst cast-src from-ty to-ty)
             (if (or
               (<= fuel 0)

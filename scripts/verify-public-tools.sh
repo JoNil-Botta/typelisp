@@ -76,6 +76,7 @@ cli_transcripts_files() {
                 tests/cli/public-config-show.cases \
                 tests/cli/public-package-policy.cases \
                 tests/cli/public-package-tree.cases \
+                tests/cli/public-package-metadata.cases \
                 tests/cli/public-package-fetched-link-args.cases \
                 tests/cli/public-cond-diagnostics.cases
             ;;

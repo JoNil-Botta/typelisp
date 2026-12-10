@@ -2430,185 +2430,144 @@
         [(PoolDialRedirect plan) (& plan.origin)]
         [(PoolDialAuth o _) o])]
     [origin-key : String (url.http-origin-key origin)]
-    [started-ms : i64 (cap.transport.now-ms cap.transport.context)]
-    (when
-      (cap.canceled)
-      (return
-        (PoolResponseErr
-          (PoolTransportError
-            (connector.HttpTransportError
-              (connector.HttpPhaseDns)
-              (connector.Canceled)
-              origin-key
-              (connector.HttpRetryNotSafe)
-              (connector.HttpDispositionNotOpened))))))
-    (when
-      (< started-ms 0)
-      (return
-        (PoolResponseErr
-          (PoolTransportError
-            (connector.HttpTransportError
-              (connector.HttpPhaseDns)
-              (connector.ClockUnavailable)
-              origin-key
-              (connector.HttpRetryBeforeRequestBytes)
-              (connector.HttpDispositionNotOpened))))))
-    (let
-      [overall : net.NetDeadline
-        (connector.resolve-overall-deadline
-          (& dial-config.deadlines)
-          started-ms)]
-      (when
-        (connector.deadline-expired? started-ms overall)
-        (return
-          (PoolResponseErr
-            (PoolTransportError
-              (connector.HttpTransportError
-                (connector.HttpPhaseDns)
-                (connector.TimedOut)
-                origin-key
-                (connector.HttpRetryBeforeRequestBytes)
-                (connector.HttpDispositionNotOpened))))))
+    [overall : net.NetDeadline
+      (match (request-start
+        (& dial-config.deadlines)
+        (string.copy origin-key)
+        cap)
+        [(RequestStartAt deadline) deadline]
+        [(RequestStartFailed failure) (return (PoolResponseErr failure))])]
+    [attempt : i64 0]
+    [anchored-config : connector.HttpConnectorConfig
+      (connector-config-with-overall (& dial-config) overall)]
+    (while (< attempt 2)
       (let
-        [attempt : i64 0]
-        [anchored-config : connector.HttpConnectorConfig
-          (connector-config-with-overall (& dial-config) overall)]
-        (while (< attempt 2)
-          (let
-            [force-fresh? : bool (> attempt 0)]
-            [checkout : HttpPoolCheckoutResult
-              (checkout-internal!
-                pool
-                state
-                dial-target
-                (copy-connector-config (& anchored-config))
-                cap
-                force-fresh?)]
-            (match checkout
-              [(HttpPoolCheckoutErr err) (return (PoolResponseErr err))]
-              [(HttpPoolLeased lease)
-                (let
-                  [pool-id : i64 lease.pool-id]
-                  [origin-index : i64 lease.origin-index]
-                  [origin-gen : i64 lease.origin-gen]
-                  [lease-origin : url.HttpOrigin lease.origin]
-                  [lease-identity : connector.HttpTransportIdentity
-                    lease.identity]
-                  [lease-peer : net.SocketAddr lease.peer]
-                  [lease-created-ms : i64 lease.created-ms]
-                  [lease-requests : i64 lease.requests-served]
-                  [lease-reused? : bool lease.reused?]
-                  [start-result : exchange.HttpExchangeStart
-                    (dial-start
-                      lease.connection
-                      (dial-prepare
-                        dial-target
-                        method
-                        req-target
-                        headers
-                        (& pool.config.exchange)
-                        trailer-policy
-                        (if has-body?
-                          (upload-mode intent upload-limits)
-                          (exchange.ExchangeBodyless))))]
-                  (match start-result
-                    [(HttpExchangeRejected reason returned-conn)
-                      (let
-                        [now-ms : i64
-                          (cap.transport.now-ms cap.transport.context)]
-                        [_kept? : bool
-                          (return-connection-internal!
+        [force-fresh? : bool (> attempt 0)]
+        [checkout : HttpPoolCheckoutResult
+          (checkout-internal!
+            pool
+            state
+            dial-target
+            (copy-connector-config (& anchored-config))
+            cap
+            force-fresh?)]
+        (match checkout
+          [(HttpPoolCheckoutErr err) (return (PoolResponseErr err))]
+          [(HttpPoolLeased lease)
+            (let
+              [pool-id : i64 lease.pool-id]
+              [origin-index : i64 lease.origin-index]
+              [origin-gen : i64 lease.origin-gen]
+              [lease-origin : url.HttpOrigin lease.origin]
+              [lease-identity : connector.HttpTransportIdentity lease.identity]
+              [lease-peer : net.SocketAddr lease.peer]
+              [lease-created-ms : i64 lease.created-ms]
+              [lease-requests : i64 lease.requests-served]
+              [lease-reused? : bool lease.reused?]
+              [start-result : exchange.HttpExchangeStart
+                (dial-start
+                  lease.connection
+                  (dial-prepare
+                    dial-target
+                    method
+                    req-target
+                    headers
+                    (& pool.config.exchange)
+                    trailer-policy
+                    (if has-body?
+                      (upload-mode intent upload-limits)
+                      (exchange.ExchangeBodyless))))]
+              (match start-result
+                [(HttpExchangeRejected reason returned-conn)
+                  (let
+                    [now-ms : i64 (cap.transport.now-ms cap.transport.context)]
+                    [_kept? : bool
+                      (return-connection-internal!
+                        pool
+                        pool-id
+                        origin-index
+                        origin-gen
+                        lease-created-ms
+                        lease-requests
+                        lease-peer
+                        returned-conn
+                        now-ms
+                        false)]
+                    (return
+                      (PoolResponseErr (PoolExchangeRejected reason origin-key))))]
+                [(HttpExchangeStarted pending)
+                  (let
+                    [outcome : DriveHeadOutcome
+                      (drive-pending-head!
+                        pending
+                        (& lease-origin)
+                        (& anchored-config.deadlines)
+                        overall
+                        anchored-config.io-work
+                        has-body?
+                        body-bytes
+                        upload-limits.max-input-bytes
+                        cap)]
+                    (match outcome
+                      [(DriveHeadResponse response-body)
+                        (return
+                          (finalize-response-head!
                             pool
                             pool-id
                             origin-index
                             origin-gen
+                            lease-origin
+                            lease-identity
+                            lease-peer
                             lease-created-ms
                             lease-requests
-                            lease-peer
-                            returned-conn
-                            now-ms
-                            false)]
-                        (return
-                          (PoolResponseErr
-                            (PoolExchangeRejected reason origin-key))))]
-                    [(HttpExchangeStarted pending)
-                      (let
-                        [outcome : DriveHeadOutcome
-                          (drive-pending-head!
-                            pending
-                            (& lease-origin)
-                            (& anchored-config.deadlines)
+                            lease-reused?
+                            (> attempt 0)
+                            (copy-phase-deadlines (& anchored-config.deadlines))
                             overall
                             anchored-config.io-work
-                            has-body?
-                            body-bytes
-                            upload-limits.max-input-bytes
-                            cap)]
-                        (match outcome
-                          [(DriveHeadResponse response-body)
+                            response-body
+                            cap))]
+                      [(DriveHeadTransportErr err)
+                        (record-closed-active!
+                          pool
+                          pool-id
+                          origin-index
+                          origin-gen)
+                        (return (PoolResponseErr (PoolTransportError err)))]
+                      [(DriveHeadExchangeErr err)
+                        (record-closed-active!
+                          pool
+                          pool-id
+                          origin-index
+                          origin-gen)
+                        (let
+                          [retry-now : i64
+                            (cap.transport.now-ms cap.transport.context)]
+                          (if (and
+                            (= attempt 0)
+                            lease-reused?
+                            (stale-retryable-error? (& err))
+                            (not (cap.canceled))
+                            (>= retry-now 0)
+                            (not
+                              (connector.deadline-expired? retry-now overall)))
+                            (begin
+                              (set!
+                                pool.stats.stale-retries
+                                (+ pool.stats.stale-retries 1))
+                              (set! attempt 1))
                             (return
-                              (finalize-response-head!
-                                pool
-                                pool-id
-                                origin-index
-                                origin-gen
-                                lease-origin
-                                lease-identity
-                                lease-peer
-                                lease-created-ms
-                                lease-requests
-                                lease-reused?
-                                (> attempt 0)
-                                (copy-phase-deadlines
-                                  (& anchored-config.deadlines))
-                                overall
-                                anchored-config.io-work
-                                response-body
-                                cap))]
-                          [(DriveHeadTransportErr err)
-                            (record-closed-active!
-                              pool
-                              pool-id
-                              origin-index
-                              origin-gen)
-                            (return (PoolResponseErr (PoolTransportError err)))]
-                          [(DriveHeadExchangeErr err)
-                            (record-closed-active!
-                              pool
-                              pool-id
-                              origin-index
-                              origin-gen)
-                            (let
-                              [retry-now : i64
-                                (cap.transport.now-ms cap.transport.context)]
-                              (if (and
-                                (= attempt 0)
-                                lease-reused?
-                                (stale-retryable-error? (& err))
-                                (not (cap.canceled))
-                                (>= retry-now 0)
-                                (not
-                                  (connector.deadline-expired?
-                                    retry-now
-                                    overall)))
-                                (begin
-                                  (set!
-                                    pool.stats.stale-retries
-                                    (+ pool.stats.stale-retries 1))
-                                  (set! attempt 1))
-                                (return
-                                  (PoolResponseErr
-                                    (classify-exchange-error
-                                      (& lease-origin)
-                                      err)))))]))]))])))
-        (PoolResponseErr
-          (PoolTransportError
-            (connector.HttpTransportError
-              (connector.HttpPhaseRequestWrite)
-              (connector.IoFailed)
-              origin-key
-              (connector.HttpRetryUnknown)
-              (connector.HttpDispositionClosed))))))))
+                              (PoolResponseErr
+                                (classify-exchange-error (& lease-origin) err)))))]))]))])))
+    (PoolResponseErr
+      (PoolTransportError
+        (connector.HttpTransportError
+          (connector.HttpPhaseRequestWrite)
+          (connector.IoFailed)
+          origin-key
+          (connector.HttpRetryUnknown)
+          (connector.HttpDispositionClosed))))))
 
 ;: Execute a bodyless HTTP/1.1 request to `destination` through `pool`.
 ;: Replayable (`NoBody`): performs at most one transparent stale-connection retry
@@ -3084,7 +3043,9 @@
                 (send-auth-body!
                   session
                   frame
-                  (wire.bind-connection destination lease.connection)
+                  ;; `destination` comes from this fresh lease's dialed identity.
+                  (unsafe
+                    (wire.bind-connection destination lease.connection))
                   body
                   control
                   (& lease.origin))]
@@ -3175,320 +3136,275 @@
         (PoolSourceResponseErr
           (PoolExchangeRejected (exchange.HttpExchangeInvalidSource) origin-key)
           (retire-source-attempt attempt))))
-    (when
-      (cap.canceled)
-      (return
-        (PoolSourceResponseErr
-          (PoolTransportError
-            (connector.HttpTransportError
-              (connector.HttpPhaseDns)
-              (connector.Canceled)
-              origin-key
-              (connector.HttpRetryNotSafe)
-              (connector.HttpDispositionNotOpened)))
-          (retire-source-attempt attempt))))
     (let
-      [started-ms : i64 (cap.transport.now-ms cap.transport.context)]
-      (when
-        (< started-ms 0)
-        (return
-          (PoolSourceResponseErr
-            (PoolTransportError
-              (connector.HttpTransportError
-                (connector.HttpPhaseDns)
-                (connector.ClockUnavailable)
-                origin-key
-                (connector.HttpRetryBeforeRequestBytes)
-                (connector.HttpDispositionNotOpened)))
-            (retire-source-attempt attempt))))
-      (let
-        [overall : net.NetDeadline
-          (connector.resolve-overall-deadline
-            (& dial-config.deadlines)
-            started-ms)]
-        (when
-          (connector.deadline-expired? started-ms overall)
-          (return
-            (PoolSourceResponseErr
-              (PoolTransportError
-                (connector.HttpTransportError
-                  (connector.HttpPhaseDns)
-                  (connector.TimedOut)
-                  origin-key
-                  (connector.HttpRetryBeforeRequestBytes)
-                  (connector.HttpDispositionNotOpened)))
-              (retire-source-attempt attempt))))
-        (let
-          [anchored-config : connector.HttpConnectorConfig
-            (connector-config-with-overall (& dial-config) overall)]
-          [req-target : http.HttpRequestTarget
-            (http.HttpRequestTarget
-              (byte_buf.from-string (url.http-url-request-target destination)))]
-          [trivial-replayable? : bool
-            (match capability
-              [(HttpBodyNoBody)
-                (match (& intent)
-                  [(HttpRequestBodyNone) true]
-                  [_ false])]
-              [(HttpBodyTrivialZero)
-                (match (& intent)
-                  [(HttpRequestBodyFixed 0) true]
-                  [_ false])]
+      [overall : net.NetDeadline
+        (match (request-start
+          (& dial-config.deadlines)
+          (string.copy origin-key)
+          cap)
+          [(RequestStartAt deadline) deadline]
+          [(RequestStartFailed failure)
+            (return
+              (PoolSourceResponseErr failure (retire-source-attempt attempt)))])]
+      [anchored-config : connector.HttpConnectorConfig
+        (connector-config-with-overall (& dial-config) overall)]
+      [req-target : http.HttpRequestTarget
+        (http.HttpRequestTarget
+          (byte_buf.from-string (url.http-url-request-target destination)))]
+      [trivial-replayable? : bool
+        (match capability
+          [(HttpBodyNoBody)
+            (match (& intent)
+              [(HttpRequestBodyNone) true]
               [_ false])]
-          [dial : (PoolDialTarget origin d)
-            (PoolDialUrl (& origin) destination)]
-          [checkout : HttpPoolCheckoutResult
-            (checkout-internal!
-              pool
-              state
-              (& dial)
-              (copy-connector-config (& anchored-config))
-              cap
-              false)]
-          (match checkout
-            [(HttpPoolCheckoutErr err)
-              (PoolSourceResponseErr err (retire-source-attempt attempt))]
-            [(HttpPoolLeased lease)
-              (let
-                [pool-id : i64 lease.pool-id]
-                [origin-index : i64 lease.origin-index]
-                [origin-gen : i64 lease.origin-gen]
-                [lease-origin : url.HttpOrigin lease.origin]
-                [lease-identity : connector.HttpTransportIdentity
-                  lease.identity]
-                [lease-peer : net.SocketAddr lease.peer]
-                [lease-created-ms : i64 lease.created-ms]
-                [lease-requests : i64 lease.requests-served]
-                [lease-reused? : bool lease.reused?]
-                [start-res : (exchange.HttpExchangeSourceStart input)
-                  (dial-start-source
-                    lease.connection
-                    (dial-prepare
-                      (& dial)
-                      (& method)
-                      (& req-target)
-                      (& headers)
-                      (& pool.config.exchange)
-                      (& trailer-policy)
-                      (upload-mode (& intent) (& upload-limits)))
-                    attempt)]
-                (match start-res
-                  [(HttpExchangeSourceRejected reason report returned-conn)
-                    (let
-                      [now-ms : i64
-                        (cap.transport.now-ms cap.transport.context)]
-                      [_kept? : bool
-                        (return-connection-internal!
-                          pool
-                          pool-id
-                          origin-index
-                          origin-gen
-                          lease-created-ms
-                          lease-requests
-                          lease-peer
-                          returned-conn
-                          now-ms
-                          false)]
-                      (PoolSourceResponseErr
-                        (PoolExchangeRejected reason origin-key)
-                        report))]
-                  [(HttpExchangeSourceStarted pending)
-                    (let
-                      [outcome : DriveSourceOutcome
-                        (drive-source-head!
-                          pending
-                          (& lease-origin)
-                          (& anchored-config.deadlines)
-                          overall
-                          anchored-config.io-work
-                          cap)]
-                      (match outcome
-                        [(DriveSourceResponse response-body report)
-                          (match (finalize-response-head!
-                            pool
-                            pool-id
-                            origin-index
-                            origin-gen
-                            lease-origin
-                            lease-identity
-                            lease-peer
-                            lease-created-ms
-                            lease-requests
-                            lease-reused?
-                            false
-                            (copy-phase-deadlines (& anchored-config.deadlines))
-                            overall
-                            anchored-config.io-work
-                            response-body
-                            cap)
-                            [(PoolResponseOk resp)
-                              (PoolSourceResponseOk resp report)]
-                            [(PoolResponseErr err)
-                              (PoolSourceResponseErr err report)])]
-                        [(DriveSourceTransportErr err report)
-                          (record-closed-active!
-                            pool
-                            pool-id
-                            origin-index
-                            origin-gen)
-                          (PoolSourceResponseErr
-                            (PoolTransportError err)
-                            report)]
-                        [(DriveSourceExchangeErr err report)
-                          (record-closed-active!
-                            pool
-                            pool-id
-                            origin-index
-                            origin-gen)
-                          (let
-                            [retry-now : i64
-                              (cap.transport.now-ms cap.transport.context)]
-                            (if (and
-                              lease-reused?
-                              trivial-replayable?
-                              (stale-retryable-error? (& err))
-                              (not (cap.canceled))
-                              (>= retry-now 0)
-                              (not
-                                (connector.deadline-expired? retry-now overall)))
-                              ;; Trivial zero-length / no-body replay on a fresh connection.
-                              (begin
-                                (set!
-                                  pool.stats.stale-retries
-                                  (+ pool.stats.stale-retries 1))
-                                (let
-                                  [retry-checkout : HttpPoolCheckoutResult
-                                    (checkout-internal!
-                                      pool
-                                      state
-                                      (& dial)
-                                      (copy-connector-config
-                                        (& anchored-config))
-                                      cap
-                                      true)]
-                                  (match retry-checkout
-                                    [(HttpPoolCheckoutErr cerr)
-                                      (PoolSourceResponseErr cerr report)]
-                                    [(HttpPoolLeased rlease)
-                                      (let
-                                        [r-pool-id : i64 rlease.pool-id]
-                                        [r-origin-index : i64
-                                          rlease.origin-index]
-                                        [r-origin-gen : i64 rlease.origin-gen]
-                                        [r-origin : url.HttpOrigin
-                                          rlease.origin]
-                                        [r-identity : connector.HttpTransportIdentity
-                                          rlease.identity]
-                                        [r-peer : net.SocketAddr rlease.peer]
-                                        [r-created-ms : i64 rlease.created-ms]
-                                        [r-requests : i64
-                                          rlease.requests-served]
-                                        [empty-buf : byte_buf.ByteBuf
-                                          (byte_buf.new)]
-                                        [has-fixed-zero? : bool
-                                          (match (& intent)
-                                            [(HttpRequestBodyFixed 0) true]
-                                            [_ false])]
-                                        [rstart : exchange.HttpExchangeStart
-                                          (dial-start
-                                            rlease.connection
-                                            (dial-prepare
-                                              (& dial)
-                                              (& method)
-                                              (& req-target)
-                                              (& headers)
-                                              (& pool.config.exchange)
-                                              (& trailer-policy)
-                                              (if has-fixed-zero?
-                                                (upload-mode
-                                                  (& intent)
-                                                  (& upload-limits))
-                                                (exchange.ExchangeBodyless))))]
-                                        (match rstart
-                                          [(HttpExchangeRejected rreason rconn)
-                                            (let
-                                              [rnow : i64
-                                                (cap.transport.now-ms
-                                                  cap.transport.context)]
-                                              [_kept : bool
-                                                (return-connection-internal!
-                                                  pool
-                                                  r-pool-id
-                                                  r-origin-index
-                                                  r-origin-gen
-                                                  r-created-ms
-                                                  r-requests
-                                                  r-peer
-                                                  rconn
-                                                  rnow
-                                                  false)]
-                                              (PoolSourceResponseErr
-                                                (PoolExchangeRejected
-                                                  rreason
-                                                  origin-key)
-                                                report))]
-                                          [(HttpExchangeStarted rpending)
-                                            (match (drive-pending-head!
-                                              rpending
-                                              (& r-origin)
-                                              (& anchored-config.deadlines)
+          [(HttpBodyTrivialZero)
+            (match (& intent)
+              [(HttpRequestBodyFixed 0) true]
+              [_ false])]
+          [_ false])]
+      [dial : (PoolDialTarget origin d) (PoolDialUrl (& origin) destination)]
+      [checkout : HttpPoolCheckoutResult
+        (checkout-internal!
+          pool
+          state
+          (& dial)
+          (copy-connector-config (& anchored-config))
+          cap
+          false)]
+      (match checkout
+        [(HttpPoolCheckoutErr err)
+          (PoolSourceResponseErr err (retire-source-attempt attempt))]
+        [(HttpPoolLeased lease)
+          (let
+            [pool-id : i64 lease.pool-id]
+            [origin-index : i64 lease.origin-index]
+            [origin-gen : i64 lease.origin-gen]
+            [lease-origin : url.HttpOrigin lease.origin]
+            [lease-identity : connector.HttpTransportIdentity lease.identity]
+            [lease-peer : net.SocketAddr lease.peer]
+            [lease-created-ms : i64 lease.created-ms]
+            [lease-requests : i64 lease.requests-served]
+            [lease-reused? : bool lease.reused?]
+            [start-res : (exchange.HttpExchangeSourceStart input)
+              (dial-start-source
+                lease.connection
+                (dial-prepare
+                  (& dial)
+                  (& method)
+                  (& req-target)
+                  (& headers)
+                  (& pool.config.exchange)
+                  (& trailer-policy)
+                  (upload-mode (& intent) (& upload-limits)))
+                attempt)]
+            (match start-res
+              [(HttpExchangeSourceRejected reason report returned-conn)
+                (let
+                  [now-ms : i64 (cap.transport.now-ms cap.transport.context)]
+                  [_kept? : bool
+                    (return-connection-internal!
+                      pool
+                      pool-id
+                      origin-index
+                      origin-gen
+                      lease-created-ms
+                      lease-requests
+                      lease-peer
+                      returned-conn
+                      now-ms
+                      false)]
+                  (PoolSourceResponseErr
+                    (PoolExchangeRejected reason origin-key)
+                    report))]
+              [(HttpExchangeSourceStarted pending)
+                (let
+                  [outcome : DriveSourceOutcome
+                    (drive-source-head!
+                      pending
+                      (& lease-origin)
+                      (& anchored-config.deadlines)
+                      overall
+                      anchored-config.io-work
+                      cap)]
+                  (match outcome
+                    [(DriveSourceResponse response-body report)
+                      (match (finalize-response-head!
+                        pool
+                        pool-id
+                        origin-index
+                        origin-gen
+                        lease-origin
+                        lease-identity
+                        lease-peer
+                        lease-created-ms
+                        lease-requests
+                        lease-reused?
+                        false
+                        (copy-phase-deadlines (& anchored-config.deadlines))
+                        overall
+                        anchored-config.io-work
+                        response-body
+                        cap)
+                        [(PoolResponseOk resp)
+                          (PoolSourceResponseOk resp report)]
+                        [(PoolResponseErr err)
+                          (PoolSourceResponseErr err report)])]
+                    [(DriveSourceTransportErr err report)
+                      (record-closed-active!
+                        pool
+                        pool-id
+                        origin-index
+                        origin-gen)
+                      (PoolSourceResponseErr (PoolTransportError err) report)]
+                    [(DriveSourceExchangeErr err report)
+                      (record-closed-active!
+                        pool
+                        pool-id
+                        origin-index
+                        origin-gen)
+                      (let
+                        [retry-now : i64
+                          (cap.transport.now-ms cap.transport.context)]
+                        (if (and
+                          lease-reused?
+                          trivial-replayable?
+                          (stale-retryable-error? (& err))
+                          (not (cap.canceled))
+                          (>= retry-now 0)
+                          (not (connector.deadline-expired? retry-now overall)))
+                          ;; Trivial zero-length / no-body replay on a fresh connection.
+                          (begin
+                            (set!
+                              pool.stats.stale-retries
+                              (+ pool.stats.stale-retries 1))
+                            (let
+                              [retry-checkout : HttpPoolCheckoutResult
+                                (checkout-internal!
+                                  pool
+                                  state
+                                  (& dial)
+                                  (copy-connector-config (& anchored-config))
+                                  cap
+                                  true)]
+                              (match retry-checkout
+                                [(HttpPoolCheckoutErr cerr)
+                                  (PoolSourceResponseErr cerr report)]
+                                [(HttpPoolLeased rlease)
+                                  (let
+                                    [r-pool-id : i64 rlease.pool-id]
+                                    [r-origin-index : i64 rlease.origin-index]
+                                    [r-origin-gen : i64 rlease.origin-gen]
+                                    [r-origin : url.HttpOrigin rlease.origin]
+                                    [r-identity : connector.HttpTransportIdentity
+                                      rlease.identity]
+                                    [r-peer : net.SocketAddr rlease.peer]
+                                    [r-created-ms : i64 rlease.created-ms]
+                                    [r-requests : i64 rlease.requests-served]
+                                    [empty-buf : byte_buf.ByteBuf
+                                      (byte_buf.new)]
+                                    [has-fixed-zero? : bool
+                                      (match (& intent)
+                                        [(HttpRequestBodyFixed 0) true]
+                                        [_ false])]
+                                    [rstart : exchange.HttpExchangeStart
+                                      (dial-start
+                                        rlease.connection
+                                        (dial-prepare
+                                          (& dial)
+                                          (& method)
+                                          (& req-target)
+                                          (& headers)
+                                          (& pool.config.exchange)
+                                          (& trailer-policy)
+                                          (if has-fixed-zero?
+                                            (upload-mode
+                                              (& intent)
+                                              (& upload-limits))
+                                            (exchange.ExchangeBodyless))))]
+                                    (match rstart
+                                      [(HttpExchangeRejected rreason rconn)
+                                        (let
+                                          [rnow : i64
+                                            (cap.transport.now-ms
+                                              cap.transport.context)]
+                                          [_kept : bool
+                                            (return-connection-internal!
+                                              pool
+                                              r-pool-id
+                                              r-origin-index
+                                              r-origin-gen
+                                              r-created-ms
+                                              r-requests
+                                              r-peer
+                                              rconn
+                                              rnow
+                                              false)]
+                                          (PoolSourceResponseErr
+                                            (PoolExchangeRejected
+                                              rreason
+                                              origin-key)
+                                            report))]
+                                      [(HttpExchangeStarted rpending)
+                                        (match (drive-pending-head!
+                                          rpending
+                                          (& r-origin)
+                                          (& anchored-config.deadlines)
+                                          overall
+                                          anchored-config.io-work
+                                          has-fixed-zero?
+                                          (byte_buf.as-bytes (& empty-buf))
+                                          upload-limits.max-input-bytes
+                                          cap)
+                                          [(DriveHeadResponse rbody)
+                                            (match (finalize-response-head!
+                                              pool
+                                              r-pool-id
+                                              r-origin-index
+                                              r-origin-gen
+                                              r-origin
+                                              r-identity
+                                              r-peer
+                                              r-created-ms
+                                              r-requests
+                                              false
+                                              true
+                                              (copy-phase-deadlines
+                                                (& anchored-config.deadlines))
                                               overall
                                               anchored-config.io-work
-                                              has-fixed-zero?
-                                              (byte_buf.as-bytes (& empty-buf))
-                                              upload-limits.max-input-bytes
+                                              rbody
                                               cap)
-                                              [(DriveHeadResponse rbody)
-                                                (match (finalize-response-head!
-                                                  pool
-                                                  r-pool-id
-                                                  r-origin-index
-                                                  r-origin-gen
-                                                  r-origin
-                                                  r-identity
-                                                  r-peer
-                                                  r-created-ms
-                                                  r-requests
-                                                  false
-                                                  true
-                                                  (copy-phase-deadlines
-                                                    (&
-                                                      anchored-config.deadlines))
-                                                  overall
-                                                  anchored-config.io-work
-                                                  rbody
-                                                  cap)
-                                                  [(PoolResponseOk rresp)
-                                                    (PoolSourceResponseOk
-                                                      rresp
-                                                      report)]
-                                                  [(PoolResponseErr rerr)
-                                                    (PoolSourceResponseErr
-                                                      rerr
-                                                      report)])]
-                                              [(DriveHeadTransportErr rterr)
-                                                (record-closed-active!
-                                                  pool
-                                                  r-pool-id
-                                                  r-origin-index
-                                                  r-origin-gen)
-                                                (PoolSourceResponseErr
-                                                  (PoolTransportError rterr)
+                                              [(PoolResponseOk rresp)
+                                                (PoolSourceResponseOk
+                                                  rresp
                                                   report)]
-                                              [(DriveHeadExchangeErr reerr)
-                                                (record-closed-active!
-                                                  pool
-                                                  r-pool-id
-                                                  r-origin-index
-                                                  r-origin-gen)
+                                              [(PoolResponseErr rerr)
                                                 (PoolSourceResponseErr
-                                                  (classify-exchange-error
-                                                    (& r-origin)
-                                                    reerr)
-                                                  report)])]))])))
-                              (PoolSourceResponseErr
-                                (classify-exchange-error (& lease-origin) err)
-                                report)))]))]))]))))))
+                                                  rerr
+                                                  report)])]
+                                          [(DriveHeadTransportErr rterr)
+                                            (record-closed-active!
+                                              pool
+                                              r-pool-id
+                                              r-origin-index
+                                              r-origin-gen)
+                                            (PoolSourceResponseErr
+                                              (PoolTransportError rterr)
+                                              report)]
+                                          [(DriveHeadExchangeErr reerr)
+                                            (record-closed-active!
+                                              pool
+                                              r-pool-id
+                                              r-origin-index
+                                              r-origin-gen)
+                                            (PoolSourceResponseErr
+                                              (classify-exchange-error
+                                                (& r-origin)
+                                                reerr)
+                                              report)])]))])))
+                          (PoolSourceResponseErr
+                            (classify-exchange-error (& lease-origin) err)
+                            report)))]))]))]))))
 
 ;: Internal helper executing a `#7342` `HttpBodyFactory` request against a dial target.
 (define (execute-factory-request!
@@ -3540,235 +3456,197 @@
           (PoolExchangeRejected (exchange.HttpExchangeInvalidSource) origin-key)
           factory
           (empty-source-report))))
-    (when
-      (cap.canceled)
-      (return
-        (PoolFactoryResponseErr
-          (PoolTransportError
-            (connector.HttpTransportError
-              (connector.HttpPhaseDns)
-              (connector.Canceled)
-              origin-key
-              (connector.HttpRetryNotSafe)
-              (connector.HttpDispositionNotOpened)))
-          factory
-          (empty-source-report))))
     (let
-      [started-ms : i64 (cap.transport.now-ms cap.transport.context)]
-      (when
-        (< started-ms 0)
-        (return
-          (PoolFactoryResponseErr
-            (PoolTransportError
-              (connector.HttpTransportError
-                (connector.HttpPhaseDns)
-                (connector.ClockUnavailable)
-                origin-key
-                (connector.HttpRetryBeforeRequestBytes)
-                (connector.HttpDispositionNotOpened)))
-            factory
-            (empty-source-report))))
-      (let
-        [overall : net.NetDeadline
-          (connector.resolve-overall-deadline
-            (& dial-config.deadlines)
-            started-ms)]
-        (when
-          (connector.deadline-expired? started-ms overall)
-          (return
-            (PoolFactoryResponseErr
-              (PoolTransportError
-                (connector.HttpTransportError
-                  (connector.HttpPhaseDns)
-                  (connector.TimedOut)
-                  origin-key
-                  (connector.HttpRetryBeforeRequestBytes)
-                  (connector.HttpDispositionNotOpened)))
-              factory
-              (empty-source-report))))
+      [overall : net.NetDeadline
+        (match (request-start
+          (& dial-config.deadlines)
+          (string.copy origin-key)
+          cap)
+          [(RequestStartAt deadline) deadline]
+          [(RequestStartFailed failure)
+            (return
+              (PoolFactoryResponseErr failure factory (empty-source-report)))])]
+      [anchored-config : connector.HttpConnectorConfig
+        (connector-config-with-overall (& dial-config) overall)]
+      [replayable? : bool (capability-replayable? capability)]
+      [attempt-index : i64 0]
+      [live-factory : (source.HttpBodyFactory input) factory]
+      (while (< attempt-index 2)
         (let
-          [anchored-config : connector.HttpConnectorConfig
-            (connector-config-with-overall (& dial-config) overall)]
-          [replayable? : bool (capability-replayable? capability)]
-          [attempt-index : i64 0]
-          [live-factory : (source.HttpBodyFactory input) factory]
-          (while (< attempt-index 2)
-            (let
-              [force-fresh? : bool (> attempt-index 0)]
-              [token : source.HttpBodyReplayToken
-                (source.body-factory-token (& live-factory))]
-              [created : (source.HttpBodyFactoryStep input)
-                (source.body-factory-create
-                  live-factory
-                  token
-                  (source.body-cancellation (cap.canceled)))]
-              (match created
-                [(HttpBodyCreateFailed next-factory ferr)
-                  (return
-                    (PoolFactoryResponseErr
-                      (PoolBodyFactoryError ferr origin-key)
-                      next-factory
-                      (empty-source-report)))]
-                [(HttpBodyCreated next-factory body-attempt)
-                  (set! live-factory next-factory)
-                  (let
-                    [checkout : HttpPoolCheckoutResult
-                      (checkout-internal!
-                        pool
-                        state
-                        dial-target
-                        (copy-connector-config (& anchored-config))
-                        cap
-                        force-fresh?)]
-                    (match checkout
-                      [(HttpPoolCheckoutErr cerr)
-                        (return
-                          (PoolFactoryResponseErr
-                            cerr
-                            live-factory
-                            (retire-source-attempt body-attempt)))]
-                      [(HttpPoolLeased lease)
-                        (let
-                          [pool-id : i64 lease.pool-id]
-                          [origin-index : i64 lease.origin-index]
-                          [origin-gen : i64 lease.origin-gen]
-                          [lease-origin : url.HttpOrigin lease.origin]
-                          [lease-identity : connector.HttpTransportIdentity
-                            lease.identity]
-                          [lease-peer : net.SocketAddr lease.peer]
-                          [lease-created-ms : i64 lease.created-ms]
-                          [lease-requests : i64 lease.requests-served]
-                          [lease-reused? : bool lease.reused?]
-                          [start-res : (exchange.HttpExchangeSourceStart input)
-                            (dial-start-source
-                              lease.connection
-                              (dial-prepare
-                                dial-target
-                                method
-                                req-target
-                                headers
-                                (& pool.config.exchange)
-                                trailer-policy
-                                (upload-mode intent upload-limits))
-                              body-attempt)]
-                          (match start-res
-                            [(HttpExchangeSourceRejected reason report rconn)
-                              (let
-                                [now-ms : i64
-                                  (cap.transport.now-ms cap.transport.context)]
-                                [_kept? : bool
-                                  (return-connection-internal!
-                                    pool
-                                    pool-id
-                                    origin-index
-                                    origin-gen
-                                    lease-created-ms
-                                    lease-requests
-                                    lease-peer
-                                    rconn
-                                    now-ms
-                                    false)]
-                                (return
-                                  (PoolFactoryResponseErr
-                                    (PoolExchangeRejected reason origin-key)
-                                    live-factory
-                                    report)))]
-                            [(HttpExchangeSourceStarted pending)
-                              (let
-                                [outcome : DriveSourceOutcome
-                                  (drive-source-head!
-                                    pending
-                                    (& lease-origin)
-                                    (& anchored-config.deadlines)
-                                    overall
-                                    anchored-config.io-work
-                                    cap)]
-                                (match outcome
-                                  [(DriveSourceResponse response-body report)
-                                    (match (finalize-response-head!
-                                      pool
-                                      pool-id
-                                      origin-index
-                                      origin-gen
-                                      lease-origin
-                                      lease-identity
-                                      lease-peer
-                                      lease-created-ms
-                                      lease-requests
-                                      lease-reused?
-                                      (> attempt-index 0)
-                                      (copy-phase-deadlines
-                                        (& anchored-config.deadlines))
-                                      overall
-                                      anchored-config.io-work
-                                      response-body
-                                      cap)
-                                      [(PoolResponseOk resp)
-                                        (return
-                                          (PoolFactoryResponseOk
-                                            resp
-                                            live-factory
-                                            report))]
-                                      [(PoolResponseErr perr)
-                                        (return
-                                          (PoolFactoryResponseErr
-                                            perr
-                                            live-factory
-                                            report))])]
-                                  [(DriveSourceTransportErr terr report)
-                                    (record-closed-active!
-                                      pool
-                                      pool-id
-                                      origin-index
-                                      origin-gen)
+          [force-fresh? : bool (> attempt-index 0)]
+          [token : source.HttpBodyReplayToken
+            (source.body-factory-token (& live-factory))]
+          [created : (source.HttpBodyFactoryStep input)
+            (source.body-factory-create
+              live-factory
+              token
+              (source.body-cancellation (cap.canceled)))]
+          (match created
+            [(HttpBodyCreateFailed next-factory ferr)
+              (return
+                (PoolFactoryResponseErr
+                  (PoolBodyFactoryError ferr origin-key)
+                  next-factory
+                  (empty-source-report)))]
+            [(HttpBodyCreated next-factory body-attempt)
+              (set! live-factory next-factory)
+              (let
+                [checkout : HttpPoolCheckoutResult
+                  (checkout-internal!
+                    pool
+                    state
+                    dial-target
+                    (copy-connector-config (& anchored-config))
+                    cap
+                    force-fresh?)]
+                (match checkout
+                  [(HttpPoolCheckoutErr cerr)
+                    (return
+                      (PoolFactoryResponseErr
+                        cerr
+                        live-factory
+                        (retire-source-attempt body-attempt)))]
+                  [(HttpPoolLeased lease)
+                    (let
+                      [pool-id : i64 lease.pool-id]
+                      [origin-index : i64 lease.origin-index]
+                      [origin-gen : i64 lease.origin-gen]
+                      [lease-origin : url.HttpOrigin lease.origin]
+                      [lease-identity : connector.HttpTransportIdentity
+                        lease.identity]
+                      [lease-peer : net.SocketAddr lease.peer]
+                      [lease-created-ms : i64 lease.created-ms]
+                      [lease-requests : i64 lease.requests-served]
+                      [lease-reused? : bool lease.reused?]
+                      [start-res : (exchange.HttpExchangeSourceStart input)
+                        (dial-start-source
+                          lease.connection
+                          (dial-prepare
+                            dial-target
+                            method
+                            req-target
+                            headers
+                            (& pool.config.exchange)
+                            trailer-policy
+                            (upload-mode intent upload-limits))
+                          body-attempt)]
+                      (match start-res
+                        [(HttpExchangeSourceRejected reason report rconn)
+                          (let
+                            [now-ms : i64
+                              (cap.transport.now-ms cap.transport.context)]
+                            [_kept? : bool
+                              (return-connection-internal!
+                                pool
+                                pool-id
+                                origin-index
+                                origin-gen
+                                lease-created-ms
+                                lease-requests
+                                lease-peer
+                                rconn
+                                now-ms
+                                false)]
+                            (return
+                              (PoolFactoryResponseErr
+                                (PoolExchangeRejected reason origin-key)
+                                live-factory
+                                report)))]
+                        [(HttpExchangeSourceStarted pending)
+                          (let
+                            [outcome : DriveSourceOutcome
+                              (drive-source-head!
+                                pending
+                                (& lease-origin)
+                                (& anchored-config.deadlines)
+                                overall
+                                anchored-config.io-work
+                                cap)]
+                            (match outcome
+                              [(DriveSourceResponse response-body report)
+                                (match (finalize-response-head!
+                                  pool
+                                  pool-id
+                                  origin-index
+                                  origin-gen
+                                  lease-origin
+                                  lease-identity
+                                  lease-peer
+                                  lease-created-ms
+                                  lease-requests
+                                  lease-reused?
+                                  (> attempt-index 0)
+                                  (copy-phase-deadlines
+                                    (& anchored-config.deadlines))
+                                  overall
+                                  anchored-config.io-work
+                                  response-body
+                                  cap)
+                                  [(PoolResponseOk resp)
                                     (return
-                                      (PoolFactoryResponseErr
-                                        (PoolTransportError terr)
+                                      (PoolFactoryResponseOk
+                                        resp
                                         live-factory
                                         report))]
-                                  [(DriveSourceExchangeErr eerr report)
-                                    (record-closed-active!
-                                      pool
-                                      pool-id
-                                      origin-index
-                                      origin-gen)
-                                    (let
-                                      [retry-now : i64
-                                        (cap.transport.now-ms
-                                          cap.transport.context)]
-                                      (if (and
-                                        (= attempt-index 0)
-                                        lease-reused?
-                                        replayable?
-                                        (stale-retryable-error? (& eerr))
-                                        (not (cap.canceled))
-                                        (>= retry-now 0)
-                                        (not
-                                          (connector.deadline-expired?
-                                            retry-now
-                                            overall)))
-                                        (begin
-                                          (set!
-                                            pool.stats.stale-retries
-                                            (+ pool.stats.stale-retries 1))
-                                          (set! attempt-index 1))
-                                        (return
-                                          (PoolFactoryResponseErr
-                                            (classify-exchange-error
-                                              (& lease-origin)
-                                              eerr)
-                                            live-factory
-                                            report))))]))]))]))])))
-          (PoolFactoryResponseErr
-            (PoolTransportError
-              (connector.HttpTransportError
-                (connector.HttpPhaseRequestWrite)
-                (connector.IoFailed)
-                origin-key
-                (connector.HttpRetryUnknown)
-                (connector.HttpDispositionClosed)))
-            live-factory
-            (empty-source-report)))))))
+                                  [(PoolResponseErr perr)
+                                    (return
+                                      (PoolFactoryResponseErr
+                                        perr
+                                        live-factory
+                                        report))])]
+                              [(DriveSourceTransportErr terr report)
+                                (record-closed-active!
+                                  pool
+                                  pool-id
+                                  origin-index
+                                  origin-gen)
+                                (return
+                                  (PoolFactoryResponseErr
+                                    (PoolTransportError terr)
+                                    live-factory
+                                    report))]
+                              [(DriveSourceExchangeErr eerr report)
+                                (record-closed-active!
+                                  pool
+                                  pool-id
+                                  origin-index
+                                  origin-gen)
+                                (let
+                                  [retry-now : i64
+                                    (cap.transport.now-ms cap.transport.context)]
+                                  (if (and
+                                    (= attempt-index 0)
+                                    lease-reused?
+                                    replayable?
+                                    (stale-retryable-error? (& eerr))
+                                    (not (cap.canceled))
+                                    (>= retry-now 0)
+                                    (not
+                                      (connector.deadline-expired?
+                                        retry-now
+                                        overall)))
+                                    (begin
+                                      (set!
+                                        pool.stats.stale-retries
+                                        (+ pool.stats.stale-retries 1))
+                                      (set! attempt-index 1))
+                                    (return
+                                      (PoolFactoryResponseErr
+                                        (classify-exchange-error
+                                          (& lease-origin)
+                                          eerr)
+                                        live-factory
+                                        report))))]))]))]))])))
+      (PoolFactoryResponseErr
+        (PoolTransportError
+          (connector.HttpTransportError
+            (connector.HttpPhaseRequestWrite)
+            (connector.IoFailed)
+            origin-key
+            (connector.HttpRetryUnknown)
+            (connector.HttpDispositionClosed)))
+        live-factory
+        (empty-source-report)))))
 
 ;: Execute a `#7342` `HttpBodyFactory` + `HttpBodyCapability` request through `pool`.
 ;: Performs at most one transparent stale-connection retry via `body-factory-create`

@@ -553,11 +553,15 @@
     (AuthWriterCallback context writer)))
 
 ;: Bind a fresh TCP or TLS connection that the opener attests was opened for
-;: `destination`. The connection's own stream writes the sensitive head.
-(define (bind-connection
-  [destination : String]
-  [connection : exchange.HttpExchangeConnection]) : AuthTransport
-  (AuthTransport destination connection (AuthWriterNative)))
+;: `destination`. The connection's own stream writes the sensitive head, so the
+;: caller is trusted to derive `destination` from the connection's dialed
+;: identity: a safe caller could bind a socket it controls to a recomputed
+;: frame destination and receive the credential.
+(unsafe
+  (define (bind-connection
+    [destination : String]
+    [connection : exchange.HttpExchangeConnection]) : AuthTransport
+    (AuthTransport destination connection (AuthWriterNative))))
 
 ;: Transfer ownership of the fresh bound transport, or report that opening it
 ;: failed.

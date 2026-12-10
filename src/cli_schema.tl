@@ -761,13 +761,15 @@ Summary:
     "Discover an installed toolchain for explicit import"
     "discover-linux import-windows discover-windows"
     "Usage:
-    typelisp toolchain discover-linux --driver <path> --dialect <gcc|clang> --scratch <dir>
+    typelisp toolchain discover-linux --driver <path> --dialect <gcc|clang> --scratch <dir> --runtime-floor <ver> [--profile-id <id>] [--out-dir <dir>]
     typelisp toolchain import-windows --vc-lib <dir> --ucrt-lib <dir> --um-lib <dir> --linker <path> --archiver <path> --toolset-version <v> --sdk-version <v> [options]
     typelisp toolchain discover-windows --sdk-root <dir> (--vs-root <dir> | --vswhere <path> --scratch <dir>) [options]
 
 Commands:
     discover-linux    Probe one x86-64 Linux GCC or Clang driver in a clean
-                      environment and print the discovered import request
+                      environment, print the discovered import request, then
+                      import it and print one sealed profile fingerprint or
+                      unsupported reason per output mode
     import-windows    Pin explicit x64 MSVC/UCRT library roots and tools (VS,
                       SDK or xwin-style trees) and print the imported profiles;
                       nothing is executed
@@ -780,10 +782,14 @@ Summary:
     private directory inside --scratch, removed afterwards; nothing else in
     --scratch is written. Discovery never picks the newest of several
     installations or SDK versions: name one exactly.
+    No command a Linux driver emits is executed. The libc runtime floor of
+    discover-linux is declared by the caller, never discovered.
 "
     "    --driver <path>	                discover-linux: absolute path of the driver to probe
     --dialect <gcc|clang>	          discover-linux: declared driver command-line dialect
     --scratch <dir>	                Existing absolute directory for private probe files
+    --runtime-floor <ver>	          discover-linux: declared libc runtime floor, MAJOR.MINOR[.PATCH]
+    --out-dir <dir>	                discover-linux: existing directory to write each sealed profile frame into
     --vc-lib <dir>	                 import-windows: VC toolset lib/x64 directory
     --ucrt-lib <dir>	               import-windows: SDK UCRT x64 library directory
     --um-lib <dir>	                 import-windows: SDK UM x64 library directory
@@ -802,7 +808,7 @@ Summary:
     --toolset-version <v>	          Exact VC toolset version
     --sdk-version <v>	              Exact Windows SDK version
     --crt-modes <list>	             Comma list of md, mdd, mt, mtd (default all)
-    --profile-id <id>	              Profile id prefix (default windows-msvc)
+    --profile-id <id>	              Profile id prefix (default linux-<dialect> or windows-msvc)
 "
     ""))
 

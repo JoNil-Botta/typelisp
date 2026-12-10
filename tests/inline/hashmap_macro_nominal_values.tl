@@ -49,13 +49,13 @@
     (LocalValueText text)))
 
 (define (local-struct-score [value : LocalStructValue]) : i64
-  (+ value.score (__tl_string_length value.label)))
+  (+ value.score (string-length value.label)))
 
 (define (local-enum-score [value : LocalEnumValue]) : i64
   (match value
     [(LocalEnumNone) -1]
     [(LocalEnumSome payload) (local-struct-score payload)]
-    [(LocalEnumPair text score) (+ (__tl_string_length text) score)]))
+    [(LocalEnumPair text score) (+ (string-length text) score)]))
 
 (test
   hashmap-macro-caller-local-nominal-values
@@ -176,14 +176,14 @@
       1
       (collision_second.DuplicateKey "second"))
     (test.assert-i64-eq
-      (__tl_string_length
+      (string-length
         (map_duplicate_value_first.lookup-value-or
           (map_duplicate_value_first.get (& first) 1)
           (collision_first.DuplicateKey "")).text)
       5
       "first duplicate-name value keeps its owner")
     (test.assert-i64-eq
-      (__tl_string_length
+      (string-length
         (map_duplicate_value_second.lookup-value-or
           (map_duplicate_value_second.get (& second) 1)
           (collision_second.DuplicateKey "")).text)

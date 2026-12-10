@@ -7393,11 +7393,13 @@
          (MutRef name inner))
       (lint-unused-variable-type-lifetime name inner state)]
     [(or (EnumArgs _ lifetimes) (StructArgs _ lifetimes))
-      (lint-unused-variable-lifetime-list (deref lifetimes) state)]
+      (lint-unused-variable-lifetime-list
+        (& (ast.ty-node-lifetimes lifetimes))
+        state)]
     [(Var name) (lint-unused-variable-read-id state name)]
     [(VarArgs name lifetimes)
       (lint-unused-variable-lifetime-list
-        (deref lifetimes)
+        (& (ast.ty-node-lifetimes lifetimes))
         (lint-unused-variable-read-id state name))]
     [_ state]))
 

@@ -1,0 +1,2 @@
+programs: =@ROOT@/usr/bin:@ROOT@/usr/bin/../lib64/gcc/x86_64-pc-linux-gnu/16/../../../../x86_64-pc-linux-gnu/bin
+libraries: =@ROOT@/usr/lib/clang/23:@ROOT@/usr/lib/clang/23/lib/x86_64-pc-linux-gnu:@ROOT@/usr/bin/../lib64/gcc/x86_64-pc-linux-gnu/16:@ROOT@/usr/bin/../lib64/gcc/x86_64-pc-linux-gnu/16/../../../../lib64:@ROOT@/lib/../lib64:@ROOT@/usr/lib64:@ROOT@/lib:@ROOT@/usr/lib

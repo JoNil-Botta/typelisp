@@ -25851,21 +25851,19 @@
         (+= d 1)))
     line))
 
+;; Loop and cold-edge flags are set only by ranged plans.
 (define (compiler-backend-outline-tail-block-ok?
   [bflags : i64]
-  [want-mask : i64]
-  [skip-loops? : bool]) : bool
+  [want-mask : i64]) : bool
   (and
     (has-bits? bflags want-mask)
     (not (has-bits? bflags compiler-backend-outline-block-ineligible))
     (not
-      (and
-        skip-loops?
-        (has-bits?
-          bflags
-          (bit-or
-            compiler-backend-outline-block-loop
-            compiler-backend-outline-block-cold-edge))))))
+      (has-bits?
+        bflags
+        (bit-or
+          compiler-backend-outline-block-loop
+          compiler-backend-outline-block-cold-edge)))))
 
 (define (compiler-backend-outline-tail-home
   [depths : (& outline_i64s.Vec)]
@@ -25894,7 +25892,7 @@
     (when
       (= (compiler-backend-outline-at (& st.mark) anchor) 0)
       (set! st.tails (+ st.tails 1))
-      (outline_i64s.set-ref! (&mut st.mark) anchor st.tails))
+      (outline_i64s.set-ref! (&mut st.mark) anchor (+ st.tail-base st.tails)))
     (let
       [label : i64 (compiler-backend-outline-at (& st.mark) anchor)]
       [at : i64 (compiler-backend-outline-at (& st.block-term) b)]
@@ -25915,10 +25913,15 @@
 
 ;; osD: share block suffixes ending in `ret` or a tail `jmp` through a trie
 ;; keyed by (parent node, token); a node remembers the first block reaching it.
+;; Speed plans share only 19+ bytes: shorter suffixes are hot epilogues.
 (define (compiler-backend-outline-tails!
   [st : (&mut CompilerBackendOutline)]
-  [skip-loops? : bool]) : unit
+  [size? : bool]) : unit
   (let
+    [min-bytes : i64
+      (if size?
+        6
+        19)]
     [nblocks : i64 st.block-fn.len]
     [k : i64 (+ st.token-line.len 1)]
     [trie : backend_label_i64_map.Map
@@ -25933,8 +25936,7 @@
           (and
             (compiler-backend-outline-tail-block-ok?
               bflags
-              compiler-backend-outline-block-tail
-              skip-loops?)
+              compiler-backend-outline-block-tail)
             (not
               (compiler-backend-outline-fn-skip?
                 (& st)
@@ -25990,7 +25992,7 @@
                             [c : i64
                               (compiler-backend-outline-at (& canon) (- node 1))]
                             (when
-                              (and (!= c b) (> bytes 5))
+                              (and (!= c b) (>= bytes min-bytes))
                               (set! best depth)
                               (set! best-canon c)))
                           (-= line 1))))])))
@@ -26064,8 +26066,7 @@
 (define (compiler-backend-outline-intra-tails!
   [st : (&mut CompilerBackendOutline)]
   [data : (Ptr u8)]
-  [coff? : bool]
-  [skip-loops? : bool]) : unit
+  [coff? : bool]) : unit
   (let
     [nfns : i64 st.fn-flags.len]
     [nblocks : i64 st.block-fn.len]
@@ -26104,8 +26105,7 @@
               (when
                 (compiler-backend-outline-tail-block-ok?
                   (compiler-backend-outline-at (& st.block-flags) b)
-                  want-mask
-                  skip-loops?)
+                  want-mask)
                 (+= elig 1)))
             (when
               (>= elig 2)
@@ -26115,10 +26115,7 @@
                 (let
                   [bf : i64 (compiler-backend-outline-at (& st.block-flags) b)]
                   (when
-                    (compiler-backend-outline-tail-block-ok?
-                      bf
-                      want-mask
-                      skip-loops?)
+                    (compiler-backend-outline-tail-block-ok? bf want-mask)
                     (let
                       [local-jmp? : bool
                         (has-bits? bf compiler-backend-outline-block-local-tail)]
@@ -27286,14 +27283,14 @@
   [ranges? : bool]) : unit
   (let
     [probe : (__tl_dyn-array u8) (__tl_make-array u8 1)]
-    (if size?
-      (begin
-        (when ranges? (compiler-backend-outline-loops! st))
-        (unless coff? (compiler-backend-outline-tails! st ranges?))
-        (compiler-backend-outline-intra-tails! st data coff? ranges?)
-        (compiler-backend-outline-runs! st data coff? ranges?)
-        (compiler-backend-outline-select! st))
-      (compiler-backend-outline-complete-tails! st data coff?))
+    (when ranges? (compiler-backend-outline-loops! st))
+    (unless size? (compiler-backend-outline-complete-tails! st data coff?))
+    (unless coff? (compiler-backend-outline-tails! st size?))
+    (when
+      size?
+      (compiler-backend-outline-intra-tails! st data coff?)
+      (compiler-backend-outline-runs! st data coff? ranges?)
+      (compiler-backend-outline-select! st))
     (set!
       st.size
       (compiler-backend-outline-render-into

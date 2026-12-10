@@ -301,6 +301,20 @@
 (define (spec-owner-type-get [owner : (& owner SpecOwnerContext)] [id : i64]) : ast.AstType
   (ast.ast-node-pool-context-type-get (& (array-ref owner.pools 0)) id))
 
+;: Item `index` of lifetime list `list` of the owner's type pool, or -1 past
+;: its end.
+(define (spec-owner-lifetime-get
+  [owner : (& owner SpecOwnerContext)]
+  [list : i64]
+  [index : i64]) : i64
+  (let
+    [bases : i64
+      (ast.ast-node-pool-context-type-segment-bases
+        (& (array-ref owner.pools 0)))]
+    (if (< index (ast.ast-type-list-store-len bases list))
+      (ast.ast-type-list-store-get bases list index)
+      -1)))
+
 (define (spec-owner-expr-push
   [owner : (& owner SpecOwnerContext)]
   [node : (& ast.AstExpr)]) : i64
@@ -1527,20 +1541,20 @@
 
 (define (spec-lifetime-list-key-at-with-owner
   [owner : (& owner SpecOwnerContext)]
-  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [lifetimes : i64]
   [index : i64]) : String
-  (if (>= index (ast.ast-lifetime-list-len lifetimes))
-    "nil"
-    (str_cat.str-cat
-      (spec_ci.intern-compat-state-str
-        (spec-owner-intern-state owner)
-        (ast.ast-lifetime-list-get lifetimes index (ast.ast-lifetime-fallback)))
-      "_"
-      (spec-lifetime-list-key-at-with-owner owner lifetimes (+ index 1)))))
+  (let
+    [name : i64 (spec-owner-lifetime-get owner lifetimes index)]
+    (if (< name 0)
+      "nil"
+      (str_cat.str-cat
+        (spec_ci.intern-compat-state-str (spec-owner-intern-state owner) name)
+        "_"
+        (spec-lifetime-list-key-at-with-owner owner lifetimes (+ index 1))))))
 
 (define (spec-lifetime-list-key-with-owner
   [owner : (& owner SpecOwnerContext)]
-  [lifetimes : (& ast.AstLifetimeList)]) : String
+  [lifetimes : i64]) : String
   (spec-lifetime-list-key-at-with-owner owner lifetimes 0))
 
 (define (spec-type-key-with-owner
@@ -1649,7 +1663,7 @@
           (spec-owner-intern-state owner)
           name)
         "_"
-        (spec-lifetime-list-key-with-owner owner (& (deref lifetimes))))]
+        (spec-lifetime-list-key-with-owner owner lifetimes))]
     [(Struct name)
       (str_cat.str-cat
         "struct_"
@@ -1663,7 +1677,7 @@
           (spec-owner-intern-state owner)
           name)
         "_"
-        (spec-lifetime-list-key-with-owner owner (& (deref lifetimes))))]
+        (spec-lifetime-list-key-with-owner owner lifetimes))]
     [(Var name)
       (str_cat.str-cat
         "var_"
@@ -1673,7 +1687,7 @@
         "varargs_"
         (spec_ci.intern-compat-state-str (spec-owner-intern-state owner) name)
         "_"
-        (spec-lifetime-list-key-with-owner owner (& (deref lifetimes))))]))
+        (spec-lifetime-list-key-with-owner owner lifetimes))]))
 
 (define (spec-value-key-with-owner
   [owner : (& owner SpecOwnerContext)]
@@ -1845,13 +1859,12 @@
 
 (define (spec-lifetime-list-structural-key-at-with-owner
   [owner : (& owner SpecOwnerContext)]
-  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [lifetimes : i64]
   [index : i64]) : SpecStructuralKey
-  (if (>= index (ast.ast-lifetime-list-len lifetimes))
+  (if (< (spec-owner-lifetime-get owner lifetimes index) 0)
     (SpecStructuralKey 0)
     (let
-      [name-id : i64
-        (ast.ast-lifetime-list-get lifetimes index (ast.ast-lifetime-fallback))]
+      [name-id : i64 (spec-owner-lifetime-get owner lifetimes index)]
       [atom : i64
         (spec-structural-content-atom-with-owner
           owner
@@ -1872,7 +1885,7 @@
 
 (define (spec-lifetime-list-structural-key-with-owner
   [owner : (& owner SpecOwnerContext)]
-  [lifetimes : (& ast.AstLifetimeList)]) : SpecStructuralKey
+  [lifetimes : i64]) : SpecStructuralKey
   (spec-lifetime-list-structural-key-at-with-owner owner lifetimes 0))
 
 (define (spec-type-structural-key-with-owner
@@ -2075,9 +2088,7 @@
     [(EnumArgs name lifetimes)
       (let
         [lifetime-key : SpecStructuralKey
-          (spec-lifetime-list-structural-key-with-owner
-            owner
-            (& (deref lifetimes)))]
+          (spec-lifetime-list-structural-key-with-owner owner lifetimes)]
         (spec-structural-node-with-owner
           owner
           -131
@@ -2102,9 +2113,7 @@
     [(StructArgs name lifetimes)
       (let
         [lifetime-key : SpecStructuralKey
-          (spec-lifetime-list-structural-key-with-owner
-            owner
-            (& (deref lifetimes)))]
+          (spec-lifetime-list-structural-key-with-owner owner lifetimes)]
         (spec-structural-node-with-owner
           owner
           -133
@@ -2129,9 +2138,7 @@
     [(VarArgs name lifetimes)
       (let
         [lifetime-key : SpecStructuralKey
-          (spec-lifetime-list-structural-key-with-owner
-            owner
-            (& (deref lifetimes)))]
+          (spec-lifetime-list-structural-key-with-owner owner lifetimes)]
         (spec-structural-node-with-owner
           owner
           -135

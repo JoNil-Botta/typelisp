@@ -1,0 +1,17 @@
+path	required	advisory	reason
+src/main.tl	cli-help-surface,stage2-selfhost-compile-manifest	@compiler	The help-surface guard reads the dispatcher help text directly.
+src/*_cli_core.tl	cli-help-surface	@compiler	CLI parser modules are compared with their help text by the direct source guard.
+src/tests/compile_cli_verify_ir_advisories_smoke.tl	ir-observability-golden	@compiler	Direct fixture input in verify-ir-observability.sh.
+src/build_run_core.tl	stage2-selfhost-compile-manifest,stage2-static-elf-link,stage2-static-pe-link,stage2-build-package-must-use	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/build_cli_core_tests.tl	stage2-compile-profile-verifier	@compiler	Direct named source input to its owning verifier.
+src/tests/canonical_import_alias_first_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
+src/tests/canonical_import_default_first_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
+src/tests/cli_common_option_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
+src/tests/lint_driver_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
+src/tests/lint_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
+src/tests/package_cache_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
+src/tests/read_pool_arena_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
+src/tests/test_cli_entry_memory_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
+src/tests/test_cli_entry_state_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
+src/tests/tlci_loader_smoke.tl	build-invariance-batch-reuse-self-tests,stage2-opt1-opt2-build-invariance,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in lib-build-invariance-batch.sh and the reviewed fixture inventories.
+src/build_cli_core.tl	ci-affected-selector-self-test,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4,stage2-public-tool-corpora,stage2-static-elf-link,stage2-static-pe-link,stage2-archive-cancellation,windows-native-link-build-run,stage2-build-package-must-use	@compiler	The public-tool runner reads this source, and the archive gates exercise the package commit.

@@ -125,7 +125,9 @@
 (define surface-typecheck-facts-magic : i64
   6073461667468337970)
 (define surface-typecheck-facts-schema-version : i64
-  1)
+  ;; 2: identity references use surface-identity schema 3, which adds
+  ;; validated RuntimePrivateIntrinsic macro-global role code 2 (3*N^2 lane).
+  2)
 
 ;; Keep composed prefixes within the same deterministic allocation budget as
 ;; the frontend AST codec. Apart from bounding allocations, checking every sum

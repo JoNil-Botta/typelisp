@@ -191,7 +191,7 @@
     [keep : bool true]
     (while keep
       (if (< j n)
-        (if (is-digit (__tl_string_ref src j))
+        (if (is-digit (string.string-ref src j))
           (+= j 1)
           (set! keep false))
         (set! keep false)))
@@ -208,7 +208,7 @@
     (while keep
       (if (< j n)
         (let
-          [c : char (__tl_string_ref src j)]
+          [c : char (string.string-ref src j)]
           (if (if (= base 16)
             (is-hex-digit c)
             (is-binary-digit c))
@@ -219,8 +219,8 @@
 
 (define (float-tail? [src : (& src str)] [int-end : i64] [n : i64]) : bool
   (if (< (+ int-end 1) n)
-    (if (= (__tl_string_ref src int-end) '.')
-      (is-digit (__tl_string_ref src (+ int-end 1)))
+    (if (= (string.string-ref src int-end) '.')
+      (is-digit (string.string-ref src (+ int-end 1)))
       false)
     false))
 
@@ -236,21 +236,23 @@
       (set! j (scan-int-end src (+ int-end 1) n))
       unit)
     (if (< j n)
-      (if (or (= (__tl_string_ref src j) 'e') (= (__tl_string_ref src j) 'E'))
+      (if (or
+        (= (string.string-ref src j) 'e')
+        (= (string.string-ref src j) 'E'))
         (let
           [mark : i64 j]
           [exp-digits : i64 (+ j 1)]
           (if (< exp-digits n)
             (if (or
-              (= (__tl_string_ref src exp-digits) '+')
-              (= (__tl_string_ref src exp-digits) '-'))
+              (= (string.string-ref src exp-digits) '+')
+              (= (string.string-ref src exp-digits) '-'))
               (+= exp-digits 1)
               unit)
             unit)
           ;; Leave an exponent marker with no digits unconsumed.  The
           ;; result-producing wrapper below diagnoses it at the token start.
           (if (< exp-digits n)
-            (if (is-digit (__tl_string_ref src exp-digits))
+            (if (is-digit (string.string-ref src exp-digits))
               (set! j (scan-int-end src exp-digits n))
               (set! j mark))
             (set! j mark)))
@@ -259,7 +261,7 @@
     j))
 
 (define (number-digits-start [src : (& src str)] [start : i64]) : i64
-  (if (= (__tl_string_ref src start) '-')
+  (if (= (string.string-ref src start) '-')
     (+ start 1)
     start))
 
@@ -267,16 +269,17 @@
   (let
     [digits-start : i64 (number-digits-start src start)]
     (if (< (+ digits-start 1) n)
-      (if (= (__tl_string_ref src digits-start) '0')
+      (if (= (string.string-ref src digits-start) '0')
         (let
-          [prefix : char (__tl_string_ref src (+ digits-start 1))]
+          [prefix : char (string.string-ref src (+ digits-start 1))]
           (or (= prefix 'x') (= prefix 'X') (= prefix 'b') (= prefix 'B')))
         false)
       false)))
 
 (define (number-prefix-base [src : (& src str)] [start : i64]) : i64
   (let
-    [prefix : char (__tl_string_ref src (+ (number-digits-start src start) 1))]
+    [prefix : char
+      (string.string-ref src (+ (number-digits-start src start) 1))]
     (if (or (= prefix 'x') (= prefix 'X'))
       16
       2)))
@@ -293,7 +296,7 @@
     (if (= end value-start)
       (Err "lexer: malformed integer literal")
       (if (if (< end n)
-        (is-symbol-char (__tl_string_ref src end))
+        (is-symbol-char (string.string-ref src end))
         false)
         (Err "lexer: malformed integer literal")
         (Ok end)))))
@@ -311,11 +314,11 @@
         (or
           (if (< end n)
             (or
-              (= (__tl_string_ref src end) 'e')
-              (= (__tl_string_ref src end) 'E'))
+              (= (string.string-ref src end) 'e')
+              (= (string.string-ref src end) 'E'))
             false)
           (if (< end n)
-            (is-symbol-char (__tl_string_ref src end))
+            (is-symbol-char (string.string-ref src end))
             false))]
       (if malformed
         (Err
@@ -333,14 +336,16 @@
   (let
     [value : i64 0]
     (for [j (iterator.range start end)]
-      (set! value (+ (* value base) (hex-digit-value (__tl_string_ref src j)))))
+      (set!
+        value
+        (+ (* value base) (hex-digit-value (string.string-ref src j)))))
     value))
 
 (define (parse-prefixed-int [src : (& src str)] [start : i64] [end : i64]) : i64
   (let
     [digits-start : i64 (number-digits-start src start)]
     [sign : i64
-      (if (= (__tl_string_ref src start) '-')
+      (if (= (string.string-ref src start) '-')
         -1
         1)]
     [base : i64 (number-prefix-base src start)]
@@ -364,7 +369,7 @@
     [i : i64 start]
     [zero? : bool true]
     (while (and zero? (< i end))
-      (if (= (__tl_string_ref src i) '0')
+      (if (= (string.string-ref src i) '0')
         unit
         (set! zero? false))
       (+= i 1))
@@ -382,7 +387,7 @@
       [digit-count : i64 (- end digits-start)]
       (if (> digit-count 18)
         true
-        (if (= (__tl_string_ref src start) '-')
+        (if (= (string.string-ref src start) '-')
           (number-decimal-zero-digits? src digits-start end)
           false)))))
 
@@ -403,7 +408,7 @@
       [found : bool false]
       (while (and (< i end) (not found))
         (let
-          [c : char (__tl_string_ref src i)]
+          [c : char (string.string-ref src i)]
           (if (or (= c '.') (= c 'e') (= c 'E'))
             (set! found true)
             unit)
@@ -411,9 +416,9 @@
       found)))
 
 (define (negative-number-start? [src : (& src str)] [start : i64] [n : i64]) : bool
-  (if (= (__tl_string_ref src start) '-')
+  (if (= (string.string-ref src start) '-')
     (if (< (+ start 1) n)
-      (is-digit (__tl_string_ref src (+ start 1)))
+      (is-digit (string.string-ref src (+ start 1)))
       false)
     false))
 
@@ -490,7 +495,7 @@
     (while keep
       (if (< j n)
         (let
-          [c : char (__tl_string_ref src j)]
+          [c : char (string.string-ref src j)]
           (if (= c '"')
             (set! keep false)
             (if (= c '\\')
@@ -557,14 +562,14 @@
         position
         (+
           position
-          (if (= (__tl_string_ref src position) '\\')
+          (if (= (string.string-ref src position) '\\')
             2
             1)))
       (set! decoded (+ decoded 1)))
     (if (< position end)
       (+
         position
-        (if (= (__tl_string_ref src position) '\\')
+        (if (= (string.string-ref src position) '\\')
           1
           0))
       end)))
@@ -621,9 +626,9 @@
   (if (and
     (= i 0)
     (>= n 3)
-    (= (bit-and (cast (__tl_string_ref src 0) : i64) 255) 239)
-    (= (bit-and (cast (__tl_string_ref src 1) : i64) 255) 187)
-    (= (bit-and (cast (__tl_string_ref src 2) : i64) 255) 191))
+    (= (bit-and (cast (string.string-ref src 0) : i64) 255) 239)
+    (= (bit-and (cast (string.string-ref src 1) : i64) 255) 187)
+    (= (bit-and (cast (string.string-ref src 2) : i64) 255) 191))
     "lexer: UTF-8 byte order mark is not allowed; save the file without it"
     "lexer: unexpected character"))
 
@@ -631,7 +636,7 @@
 ;; otherwise return the recoverable lexer diagnostic.
 (define (char-close-error [src : (& src str)] [idx : i64] [n : i64]) : String
   (if (< idx n)
-    (if (= (__tl_string_ref src idx) '\'')
+    (if (= (string.string-ref src idx) '\'')
       ""
       "lexer: expected ' after character")
     "lexer: unterminated character literal"))
@@ -649,14 +654,14 @@
 (define (apostrophe-char-literal-result [src : (& src str)] [i : i64] [n : i64]) : ResultMaybeLexCharLiteral
   (if (< (+ i 1) n)
     (let
-      [payload : char (__tl_string_ref src (+ i 1))]
+      [payload : char (string.string-ref src (+ i 1))]
       (cond
         [(= payload '\\')
           (let
             [esc-idx : i64 (+ i 2)]
             (if (< esc-idx n)
               (match (apostrophe-escaped-char-result
-                (__tl_string_ref src esc-idx))
+                (string.string-ref src esc-idx))
                 [(Ok c)
                   (let
                     [message : String (char-close-error src (+ i 3) n)]
@@ -670,12 +675,12 @@
         ;; `'é'` cannot be one; a single raw byte (`'<FF>'`) still is.
         [(and
             (>= (bit-and (cast payload : i64) 255) 128)
-            (not (and (< (+ i 2) n) (= (__tl_string_ref src (+ i 2)) '\''))))
+            (not (and (< (+ i 2) n) (= (string.string-ref src (+ i 2)) '\''))))
           (Err
             "lexer: character literal must be a single byte; a multi-byte UTF-8 character needs a string")]
         [else
           (if (< (+ i 2) n)
-            (if (= (__tl_string_ref src (+ i 2)) '\'')
+            (if (= (string.string-ref src (+ i 2)) '\'')
               (Ok payload (+ i 3))
               (No))
             (No))]))
@@ -696,7 +701,7 @@
     [n : i64 (string.string-length src)]
     (for [j (iterator.range start end)]
       (if (let
-        [c : char (__tl_string_ref src j)]
+        [c : char (string.string-ref src j)]
         (or
           (= c '\n')
           (and (= c '\r') (source_text.source-text-line-break-end? src j n))))
@@ -717,7 +722,7 @@
   (let
     [end : i64 n]
     [breaks : i64 0]
-    (while (and (> end 0) (is-space (__tl_string_ref src (- end 1))))
+    (while (and (> end 0) (is-space (string.string-ref src (- end 1))))
       (-= end 1)
       (when (source_text.source-text-line-break-end? src end n) (+= breaks 1)))
     (if (= breaks 0)
@@ -925,7 +930,7 @@
                       i
                       (if (and
                         (< end n)
-                        (= (__tl_string_ref src (- end 1)) '\r'))
+                        (= (string.string-ref src (- end 1)) '\r'))
                         (- end 1)
                         end)
                       (cast '\r' : u8))

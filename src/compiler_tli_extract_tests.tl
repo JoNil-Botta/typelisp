@@ -65,7 +65,7 @@
 (define (reads-errno) : i64 errno-slot)
 ")
 
-(define (extract-fixture-module [source : String]) : tli.TliModuleRecord
+(define (extract-fixture-bundle [source : String]) : tli.TliBundle
   (api.compiler-typecheck-reset-load-session!)
   (let
     [cfgs : sym_i64_env.SymI64Env (api.typecheck-compiler-source-language-cfgs)]
@@ -103,14 +103,15 @@
             (& encoded)
             (& (codec.tli-encode-bundle (& decoded))))
           "extract, decode and re-encode agree byte-for-byte")
-        (let
-          [live : (__tl_dyn-array bool) (__tl_make-array true)]
-          (test.assert-i64-eq
-            (array-length decoded.modules)
-            1
-            "one requested module")
-          (tuple-ref (__tl_array-take! decoded.modules live 0) 1))]
+        decoded]
       [(Err failure) (io.panic failure.message)])))
+
+(define (extract-fixture-module [source : String]) : tli.TliModuleRecord
+  (let
+    [decoded : tli.TliBundle (extract-fixture-bundle source)]
+    [live : (__tl_dyn-array bool) (__tl_make-array true)]
+    (test.assert-i64-eq (array-length decoded.modules) 1 "one requested module")
+    (tuple-ref (__tl_array-take! decoded.modules live 0) 1)))
 
 (define (extract-assert-impure
   [row : (& row tli.TliModuleRecord)]
@@ -675,3 +676,81 @@
           (string.eq name (& (tli.tli-lambda-callback-return-var)))]
         [_ false])
       "an undeclared return is the callback type variable")))
+
+(define (extract-fixture-compact-body
+  [bundle : (& bundle tli.TliBundle)]
+  [name : (& str)]) : (& bundle tli.TliCompactBodyEntry)
+  (for [index (iterator.range 0 (array-length bundle.compact-bodies))]
+    (when
+      (string.eq (& (array-ref bundle.compact-bodies index).fn-name) name)
+      (return (& (array-ref bundle.compact-bodies index)))))
+  (io.panic name))
+
+;; Compact SPMD bodies unwrap core macro expansions (`and`, `or`), qualify
+;; same-module helper references with dotted source syntax (never `/`), and
+;; fail closed when a macro introduces structural hygiene locals (#10962).
+(test
+  tli-spmd-extract-macros-and-dotted-callees
+  (let
+    [bundle : tli.TliBundle
+      (extract-fixture-bundle
+        (string.copy
+          "(module fixture)
+(define (leaf [x : f64]) : f64 (+ x 1.0))
+(define (wrap-leaf [x : f64]) : f64 (leaf x))
+(define (in-range [v : f64]) : bool (and (<= v 2.0) (>= v -2.0)))
+(define (out-range [v : f64]) : bool (or (< v -2.0) (> v 2.0)))
+(define (valid-code [cp : i64]) : bool
+  (and (>= cp 0) (<= cp 100) (or (< cp 40) (> cp 60))))
+(defmacro (twice-hyg [x : Expr]) : Expr
+  `(let [__tmp ,x] (+ __tmp __tmp)))
+(define (uses-hyg [x : i64]) : i64 (twice-hyg x))
+"))]
+    [row (& (array-ref bundle.modules 0))]
+    [wrap (extract-fixture-fn row "wrap-leaf")]
+    [in-range (extract-fixture-fn row "in-range")]
+    [out-range (extract-fixture-fn row "out-range")]
+    [valid-code (extract-fixture-fn row "valid-code")]
+    [uses-hyg (extract-fixture-fn row "uses-hyg")]
+    (test.assert-i64-eq
+      (bit-and wrap.summary.effect-flags tli.tli-fn-spmd-inlineable)
+      tli.tli-fn-spmd-inlineable
+      "same-module wrapper exports a compact SPMD body")
+    (test.assert-i64-eq
+      (bit-and in-range.summary.effect-flags tli.tli-fn-spmd-inlineable)
+      tli.tli-fn-spmd-inlineable
+      "top-level and exports a compact SPMD body")
+    (test.assert-i64-eq
+      (bit-and out-range.summary.effect-flags tli.tli-fn-spmd-inlineable)
+      tli.tli-fn-spmd-inlineable
+      "top-level or exports a compact SPMD body")
+    (test.assert-i64-eq
+      (bit-and valid-code.summary.effect-flags tli.tli-fn-spmd-inlineable)
+      tli.tli-fn-spmd-inlineable
+      "nested and/or exports a compact SPMD body")
+    (test.assert-i64-eq
+      (bit-and uses-hyg.summary.effect-flags tli.tli-fn-spmd-inlineable)
+      0
+      "macro with structural hygiene local fails closed")
+    (let
+      [wrap-body (extract-fixture-compact-body (& bundle) "wrap-leaf")]
+      [and-body (extract-fixture-compact-body (& bundle) "in-range")]
+      [or-body (extract-fixture-compact-body (& bundle) "out-range")]
+      (test.assert-true
+        (match (& wrap-body.body.spmd-expr)
+          [(tli.TliSpmdExpr.Call callee _)
+            (match (& (deref callee))
+              [(tli.TliSpmdExpr.Var name) (string.eq name "fixture.leaf")]
+              [_ false])]
+          [_ false])
+        "same-module callee uses dotted source spelling, not slash-qualified")
+      (test.assert-true
+        (match (& and-body.body.spmd-expr)
+          [(tli.TliSpmdExpr.If _ _ _) true]
+          [_ false])
+        "top-level and extracts as If")
+      (test.assert-true
+        (match (& or-body.body.spmd-expr)
+          [(tli.TliSpmdExpr.If _ _ _) true]
+          [_ false])
+        "top-level or extracts as If"))))

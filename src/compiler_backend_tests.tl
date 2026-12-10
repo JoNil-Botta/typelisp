@@ -1588,6 +1588,98 @@
     [(Ok obj) (> (string.string-length (& obj)) 0)]
     [(Err _) false]))
 
+(define (compiler-backend-lower-stdlib-source-for-target
+  [path : String]
+  [src : String]
+  [target : be_state.CompilerBackendTarget]) : lower.ResultCompilerLower
+  (let
+    [request : lower.CompilerLowerRequest
+      (lower.compiler-lower-request
+        (backend.compiler-backend-lower-mode-for-target target (Scalar)))]
+    (set! request.executable true)
+    (lower_tests.lower-compiler-stdlib-source-with-request path src (& request))))
+
+(define (compiler-backend-emit-stdlib-source [path : String] [src : String]) : be_state.ResultCompilerBackend
+  (match (lower_tests.lower-compiler-stdlib-source path (& src))
+    [(Ok program spans lower-owner)
+      (let
+        [result : be_state.ResultCompilerBackend
+          (compiler-backend-emit-program-with-spans-for-target-and-entry
+            program
+            spans
+            (be_state.CompilerBackendTarget.Linux)
+            true)]
+        (lower.compiler-lower-arena-state-release!
+          (lower.compiler-lower-state-arenas lower-owner))
+        result)]
+    [(Err diag) (Err diag)]))
+
+(define (compiler-backend-emit-stdlib-source-for-target
+  [path : String]
+  [src : String]
+  [target : be_state.CompilerBackendTarget]
+  [emit-entry : bool]) : be_state.ResultCompilerBackend
+  (match (compiler-backend-lower-stdlib-source-for-target path src target)
+    [(Ok program spans lower-owner)
+      (let
+        [result : be_state.ResultCompilerBackend
+          (compiler-backend-emit-program-with-spans-for-target-and-entry
+            program
+            spans
+            target
+            emit-entry)]
+        (lower.compiler-lower-arena-state-release!
+          (lower.compiler-lower-state-arenas lower-owner))
+        result)]
+    [(Err diag) (Err diag)]))
+
+(define (compiler-backend-emit-stdlib-source-opt2-for-target-and-entry
+  [path : String]
+  [source : String]
+  [target : be_state.CompilerBackendTarget]
+  [emit-entry : bool]) : be_state.ResultCompilerBackend
+  (match (compiler-backend-lower-stdlib-source-for-target path source target)
+    [(Ok program spans lower-owner)
+      (let
+        [result : be_state.ResultCompilerBackend
+          (match (opt.optimize-program-with-spans-and-level (& program) spans 2)
+            [(Program optimized optimized-spans)
+              (let
+                [backend-state : be_state.CompilerBackendState
+                  (be_state.compiler-backend-state-new
+                    (ci.intern-compat-state-capture-active))]
+                (be_state.compiler-backend-state-set-scalar-registers-enabled!
+                  backend-state
+                  true)
+                (be_state.compiler-backend-state-set-optimize-for-size!
+                  backend-state
+                  false)
+                (compiler-backend-test-emit-program-with-state
+                  backend-state
+                  target
+                  optimized
+                  optimized-spans
+                  emit-entry))])]
+        (lower.compiler-lower-arena-state-release!
+          (lower.compiler-lower-state-arenas lower-owner))
+        result)]
+    [(Err diag) (Err diag)]))
+
+(define (compiler-backend-final-stdlib-source-assembles?
+  [path : String]
+  [source : String]
+  [target : be_state.CompilerBackendTarget]) : bool
+  (match (compiler-backend-emit-stdlib-source-for-target
+    path
+    source
+    target
+    true)
+    [(Ok asm)
+      (match (source_tests.assemble-for-target (& asm) target)
+        [(Ok obj) (> (string.string-length (& obj)) 0)]
+        [(Err _) false])]
+    [(Err _) false]))
+
 (define (compiler-backend-final-scalar-coverage-ok?) : bool
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
@@ -1615,10 +1707,14 @@
             [(Ok _) true]
             [(Err _) false])]
         [(Err _) false])
-      (compiler-backend-final-source-assembles?
+      (compiler-backend-final-stdlib-source-assembles?
+        "stdlib/math.tl"
         (string.copy (& source))
         (Linux))
-      (compiler-backend-final-source-assembles? source (Windows)))))
+      (compiler-backend-final-stdlib-source-assembles?
+        "stdlib/math.tl"
+        source
+        (Windows)))))
 
 (define (compiler-backend-final-call-abis-ok?) : bool
   (let
@@ -1816,7 +1912,7 @@
 (define (answer) : i64 42)
 (define callback : (-> i64) answer)
 (define (main) : i64
-  (__tl_string_length greeting))")
+  (length greeting))")
 
 (define (compiler-backend-pic-extern-source) : String
   "(extern (foreign-call [arg0 : i64]) : i64 (:abi c) (:symbol \"foreign_exact\"))
@@ -2446,10 +2542,10 @@
     (+
       (__tl_string_to_int s)
       (+
-        (__tl_string_length (string.int->string 42))
+        (length (string.int->string 42))
         (+
-          (__tl_string_length (string.substring s 0 1))
-          (__tl_string_length (string.concat s \"!\")))))))
+          (length (string.substring s 0 1))
+          (length (string.concat s \"!\")))))))
 (define (emit-stdout [s : (& s str)]) : unit
   (begin
     (io.emit-string s)
@@ -2460,7 +2556,8 @@
     (parse-and-render \"42\")))")
 
 (define (compiler-backend-string-runtime-ok?) : bool
-  (match (backend.compiler-backend-emit-source
+  (match (compiler-backend-emit-stdlib-source
+    "stdlib/string.tl"
     (compiler-backend-string-runtime-source))
     [(Ok asm)
       (let
@@ -2526,8 +2623,8 @@
   (= (cast a : i64) (cast b : i64)))
 (define (string.eq [left : String] [right : String]) : bool
   (let
-    [left-len : i64 (__tl_string_length left)]
-    [right-len : i64 (__tl_string_length right)]
+    [left-len : i64 (length left)]
+    [right-len : i64 (length right)]
     (if (not (= left-len right-len))
       false
       (let
@@ -2545,7 +2642,7 @@
   left)
 (define (string.>int [text : String]) : i64
   (let
-    [n : i64 (__tl_string_length text)]
+    [n : i64 (length text)]
     [i : i64 0]
     [negative : bool false]
     [value : i64 0]
@@ -2576,7 +2673,8 @@
     0))")
 
 (define (compiler-backend-shadowed-string-helpers-ok?) : bool
-  (match (backend.compiler-backend-emit-source
+  (match (compiler-backend-emit-stdlib-source
+    "stdlib/string.tl"
     (compiler-backend-shadowed-string-helpers-source))
     [(Ok asm)
       (and
@@ -3690,7 +3788,7 @@
 (define (io.arg [index : i64]) : String
   (runtime-arg index))
 (define (main) : i64
-  (__tl_string_length (io.arg 0)))")
+  (length (io.arg 0)))")
 
 (define (compiler-backend-arg-runtime-abort-ok?) : bool
   (and
@@ -3736,7 +3834,8 @@
 (define (main) : i64 0)")
 
 (define (compiler-backend-string-ref-shape-ok?) : bool
-  (match (backend.compiler-backend-emit-source
+  (match (compiler-backend-emit-stdlib-source
+    "stdlib/string.tl"
     (compiler-backend-string-ref-source))
     [(Ok asm)
       (and
@@ -3887,7 +3986,7 @@
 (define (main) : i64
   (let [point : Point (mk-point)]
     (+ (match (mk-shape) [(Circle r) r] [(Square s) s] [Nothing 0])
-      (+ point.y (__tl_string_length (mk-string))))))")
+      (+ point.y (length (mk-string))))))")
 
 (define (compiler-backend-aggregate-return-shape-ok?) : bool
   (match (backend.compiler-backend-emit-source
@@ -3925,10 +4024,10 @@
 (define nested : Nested (Nested (string.concat \"o\" \"k\") (Some 3)))
 
 (define (main) : i64
-  (+ (+ (+ (__tl_string_length greeting) (length cells))
+  (+ (+ (+ (length greeting) (length cells))
         (+ pair.x pair.y))
      (+ (match choice [(Some n) n] [None 0])
-        (+ (__tl_string_length nested.label)
+        (+ (length nested.label)
            (match nested.choice [(Some n) n] [None 0])))))")
 
 (define (compiler-backend-runtime-global-shape-ok?
@@ -4056,7 +4155,7 @@
         [mk-array : (-> (__tl_dyn-array i64)) __tl_lambda_main_2]
         [mk-struct : (-> Pair) __tl_lambda_main_3]
         [pair : Pair (mk-struct)]
-    (+ (__tl_string_length (mk-string))
+    (+ (length (mk-string))
       (+ (match (mk-enum) [(BoxI n) n])
         (+ (array-length (mk-array)) pair.y)))))")
 
@@ -8684,7 +8783,7 @@ high:
           [ty
             (ast.AstType.StructArgs
               cbi.compiler-builtin-id-arena-type
-              (box lifetimes))]
+              (ast.ast-lifetime-list-intern (& lifetimes)))]
           (be_operand.compiler-backend-type-size 0 ty))
         8))))
 
@@ -9694,9 +9793,10 @@ high:
     [struct-args-root : ast.AstType
       (StructArgs
         root-qualified-id
-        (box (ast.clone-ast-lifetime-list (& lifetimes))))]
+        (ast.ast-lifetime-list-intern (& lifetimes)))]
     [enum-qualified : ast.AstType (Enum qualified-id)]
-    [enum-args-qualified : ast.AstType (EnumArgs qualified-id (box lifetimes))]
+    [enum-args-qualified : ast.AstType
+      (EnumArgs qualified-id (ast.ast-lifetime-list-intern (& lifetimes)))]
     [opaque-struct : ast.AstType (Struct opaque-id)]
     [qualified-type-id : i64
       (ast.ast-node-pool-reader-type-push (& enum-qualified))]
@@ -11689,6 +11789,33 @@ high:
         (asm-has? out-both "    movq %rbp, %rsp\n    popq %rbx\n")
         (asm-has? out-both "    addq $40, %rsp\n    popq %rbx\n"))
       "Win64 intra-tails never splits mismatched movq/addq epilogues on either block")))
+
+;; The -O2 plan shares a 22-byte cross-function tail but keeps the short
+;; epilogue tails (under 19 bytes) inline.
+(test
+  peephole-outline-speed-tails-threshold
+  (let
+    [stores : String
+      "    movq %rax, 8(%rbx)\n    movq %rax, 16(%rbx)\n    movq %rax, 24(%rbx)\n    movq %rax, 32(%rbx)\n    movq %rax, 40(%rbx)\n    popq %rbx\n    ret\n"]
+    [long : String
+      (be_peephole.compiler-backend-machine-outline
+        (str_cat.str-cat
+          "long_a:\n    movl $1, %eax\n"
+          stores
+          "long_b:\n    movl $2, %eax\n"
+          stores)
+        false
+        false)]
+    [short : String
+      (be_peephole.compiler-backend-machine-outline
+        (str_cat.str-cat
+          "short_a:\n    movl $1, %eax\n    popq %rbx\n    popq %r12\n    ret\n"
+          "short_b:\n    movl $2, %eax\n    popq %rbx\n    popq %r12\n    ret\n")
+        false
+        false)]
+    (test.assert-true
+      (and (asm-has? long "jmp .L_tl_tail_") (asm-lacks? short ".L_tl_tail_"))
+      "speed plans share only cross-function tails of at least 19 bytes")))
 
 (test
   peephole-outline-win64-no-prologue-jump-in
@@ -17380,9 +17507,9 @@ f:
   (let
     [message : String \"syscall-ok\\n\"]
     [addr : i64 (ptr-i64 (unsafe (string-data message)))]
-    [wrote : i64 (unsafe (syscall 1 1 addr (__tl_string_length message)))]
+    [wrote : i64 (unsafe (syscall 1 1 addr (length message)))]
     [bad-read : i64 (unsafe (syscall 0 -1 addr 1))]
-    (if (if (= wrote (__tl_string_length message)) (= bad-read -9) false)
+    (if (if (= wrote (length message)) (= bad-read -9) false)
       (begin
         (unsafe (syscall 231 42))
         1)
@@ -30364,7 +30491,7 @@ entry:
   (with-arena r
     (let
       [s : String (string.int->string 41)]
-      (__tl_string_length s))))")
+      (length s))))")
 
 (define (compiler-backend-region-ok?) : bool
   (match (backend.compiler-backend-emit-source (compiler-backend-region-source))
@@ -30475,8 +30602,8 @@ entry:
 (extern (path-separator) : String)
 (define (main) : i64
   (if (var-exists? \"TYPELISP_TEST_ENV\")
-    (__tl_string_length (var-value \"TYPELISP_TEST_ENV\"))
-    (__tl_string_length (path-separator))))")
+    (length (var-value \"TYPELISP_TEST_ENV\"))
+    (length (path-separator))))")
 
 ;; Environment helpers are not emitted as backend asm — `stdlib/env.tl`
 ;; implements them in TypeLisp. A program that externs the legacy symbols sees
@@ -30516,11 +30643,11 @@ entry:
 (unsafe (extern (env-ffi-strlen [arg0 : (Ptr u8)]) : i64 (:symbol \"strlen\")))
 (define (var-exists? [name : (& name str)]) : bool
   (let
-    [_ : i64 (__tl_string_length name)]
+    [_ : i64 (length name)]
     (not (ptr-null? (unsafe (env-ffi-getenv (ptr-null : (Ptr u8))))))))
 (define (var-value [name : (& name str)]) : String
   (let
-    [_ : i64 (__tl_string_length name)]
+    [_ : i64 (length name)]
     (let
       [_ : i64 (unsafe (env-ffi-strlen (ptr-null : (Ptr u8))))]
       \"\")))
@@ -30530,8 +30657,8 @@ entry:
   (let
     [name : String \"TYPELISP_TEST_ENV\"]
     (if (var-exists? name)
-      (__tl_string_length (var-value name))
-      (__tl_string_length (path-separator)))))")
+      (length (var-value name))
+      (length (path-separator)))))")
 
 (define (compiler-backend-stdlib-env-runtime-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
@@ -30642,58 +30769,58 @@ entry:
     [path : String \"target/private-runtime.txt\"]
     [data : String \"x\"]
     (begin
-      (runtime-read-file (unsafe (string-data path)) (__tl_string_length path))
+      (runtime-read-file (unsafe (string-data path)) (length path))
       (runtime-write-file
         (unsafe (string-data path))
-        (__tl_string_length path)
+        (length path)
         (unsafe (string-data data))
-        (__tl_string_length data))
+        (length data))
       (runtime-file-exists?
         (unsafe (string-data path))
-        (__tl_string_length path))
+        (length path))
       (runtime-read-file-status
         (unsafe (string-data path))
-        (__tl_string_length path))
+        (length path))
       (runtime-write-file-status
         (unsafe (string-data path))
-        (__tl_string_length path)
+        (length path)
         (unsafe (string-data data))
-        (__tl_string_length data))
+        (length data))
       (runtime-append-file-status
         (unsafe (string-data path))
-        (__tl_string_length path)
+        (length path)
         (unsafe (string-data data))
-        (__tl_string_length data))
+        (length data))
       (runtime-file-exists-status
         (unsafe (string-data path))
-        (__tl_string_length path))
+        (length path))
       (runtime-file-open-status
         (unsafe (string-data path))
-        (__tl_string_length path)
+        (length path)
         0)
       (runtime-file-close-status 1)
       (runtime-file-write-status
         1
         (unsafe (string-data data))
-        (__tl_string_length data))
+        (length data))
       (runtime-file-flush-status 1)
       (runtime-file-read-chunk-status 1 8)
       (runtime-file-read-chunk-bytes 1)
       (runtime-file-read-chunk-eof 1)
       (runtime-fs-mkdir-status
         (unsafe (string-data path))
-        (__tl_string_length path))
+        (length path))
       (runtime-fs-remove-file-status
         (unsafe (string-data path))
-        (__tl_string_length path))
+        (length path))
       (runtime-fs-remove-dir-status
         (unsafe (string-data path))
-        (__tl_string_length path))
+        (length path))
       (runtime-fs-rename-status
         (unsafe (string-data path))
-        (__tl_string_length path)
+        (length path)
         (unsafe (string-data data))
-        (__tl_string_length data))
+        (length data))
       (runtime-fs-process-id)
       (runtime-read-stdin-line)
       (runtime-read-stdin-bytes 1)
@@ -30827,13 +30954,13 @@ entry:
 (define (current-dir) : String
   (tl_fs_current_dir))
 (define (main) : i64
-  (+ (current-dir-status) (__tl_string_length (current-dir))))")
+  (+ (current-dir-status) (length (current-dir))))")
 
 (define (compiler-backend-fs-current-dir-extern-source) : String
   "(extern (tl_fs_current_dir_status) : i64)
 (extern (tl_fs_current_dir) : String)
 (define (main) : i64
-  (+ (tl_fs_current_dir_status) (__tl_string_length (tl_fs_current_dir))))")
+  (+ (tl_fs_current_dir_status) (length (tl_fs_current_dir))))")
 
 (define (compiler-backend-fs-current-dir-extern-only-source-ok?
   [source : String]) : bool
@@ -31165,9 +31292,11 @@ entry:
 (define (compiler-backend-float-sqrt-source-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
   (asm-ok?
-    (backend.compiler-backend-emit-source-for-target
+    (compiler-backend-emit-stdlib-source-for-target
+      "stdlib/math.tl"
       (compiler-backend-float-sqrt-source)
-      target)
+      target
+      true)
     (has "    sqrtsd " "    sqrtss ")
     (lacks "__tl_float_sqrt")))
 
@@ -31195,9 +31324,11 @@ entry:
 (define (compiler-backend-float-bitcast-source-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
   (asm-ok?
-    (backend.compiler-backend-emit-source-for-target
+    (compiler-backend-emit-stdlib-source-for-target
+      "stdlib/math.tl"
       (compiler-backend-float-bitcast-source)
-      target)
+      target
+      true)
     (has "    movq " "    movd ")
     (lacks "__tl_float_to_bits" "__tl_float_from_bits" "tl_alloc")))
 
@@ -31309,18 +31440,24 @@ entry:
   [target : be_state.CompilerBackendTarget]) : bool
   (and
     (compiler-backend-literal-float-to-bits-asm-ok?
-      (compiler-backend-emit-library-source-for-target
-        (compiler-backend-literal-float-to-bits-source)
-        target)
-      (compiler-backend-emit-library-source-for-target
-        (compiler-backend-integer-float-bits-source)
-        target))
-    (compiler-backend-literal-float-to-bits-asm-ok?
-      (compiler-backend-emit-source-opt2-for-target-and-entry
+      (compiler-backend-emit-stdlib-source-for-target
+        "stdlib/math.tl"
         (compiler-backend-literal-float-to-bits-source)
         target
         false)
-      (compiler-backend-emit-source-opt2-for-target-and-entry
+      (compiler-backend-emit-stdlib-source-for-target
+        "stdlib/math.tl"
+        (compiler-backend-integer-float-bits-source)
+        target
+        false))
+    (compiler-backend-literal-float-to-bits-asm-ok?
+      (compiler-backend-emit-stdlib-source-opt2-for-target-and-entry
+        "stdlib/math.tl"
+        (compiler-backend-literal-float-to-bits-source)
+        target
+        false)
+      (compiler-backend-emit-stdlib-source-opt2-for-target-and-entry
+        "stdlib/math.tl"
         (compiler-backend-integer-float-bits-source)
         target
         false))))
@@ -36278,7 +36415,7 @@ entry:
 
 (define (compiler-backend-export-symbol-stdlib-runtime-collision-source) : String
   "(define (own-int-to-string) (:export-symbol \"tl_int_to_string\") : String \"0\")
-(define (main) : i64 (__tl_string_length (own-int-to-string)))")
+(define (main) : i64 (length (own-int-to-string)))")
 
 (define (compiler-backend-export-symbol-main-source) : String
   "(define (main) (:export-symbol \"tl_not_main\") : i64 0)")
@@ -45291,7 +45428,7 @@ b_keep:
 (define (view-length [text : (& text str)]) : i64
   (let
     [view : (& text str) (unsafe (tl_str_view text 1 2))]
-    (__tl_string_length view)))
+    (length view)))
 (define (main) : i64
   (let
     [text : String \"abcdef\"]

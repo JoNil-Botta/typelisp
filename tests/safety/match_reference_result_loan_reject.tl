@@ -11,4 +11,4 @@
         [(Token.Other text) text])]
     (begin
       (set! tok (Token.Other "after"))
-      (__tl_string_length saved))))
+      (length saved))))

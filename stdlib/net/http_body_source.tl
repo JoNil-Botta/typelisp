@@ -96,12 +96,14 @@
 
 ;: Stable explicit disposition. Nonzero provider codes are application-defined.
 (defenum HttpBodyClose
+  (:must-use)
   (HttpBodyClosed)
   (HttpBodyAlreadyClosed)
   (HttpBodyCloseError u16))
 
 ;: Producers return initialized bytes, EOF, cancellation, or a bounded code.
 (defenum HttpBodyProducerFill
+  (:must-use)
   (HttpBodyProduced i64)
   (HttpBodyEndReady)
   (HttpBodyProducerCanceled)
@@ -109,6 +111,7 @@
 
 ;: Producer's one terminal result. The ordered trailer list moves to the source.
 (defenum HttpBodyProducerFinish
+  (:must-use)
   (HttpBodyProducerTrailers http.HttpHeaders)
   (HttpBodyFinalizeCanceled)
   (HttpBodyFinalizeFailure u16))
@@ -226,6 +229,7 @@
 
 ;: A newly adopted attempt or a rejection with its cleanup disposition.
 (defenum HttpBodySourceNew
+  (:must-use)
   (:lifetimes input)
   (:cleanup cleanup-body-source-new)
   (HttpBodySourceReady (HttpBodySource input) (:owned))
@@ -376,6 +380,7 @@
 
 ;: A source fill makes bounded positive progress, reports EOF, or closes on failure.
 (defenum HttpBodyFill
+  (:must-use)
   (HttpBodyFillOk i64)
   (HttpBodyFillEnd)
   (HttpBodyFillErr HttpBodySourceError HttpBodyClose))
@@ -551,6 +556,7 @@
 
 ;: The close result accompanies either terminal outcome.
 (defenum HttpBodyFinish
+  (:must-use)
   (HttpBodyFinished HttpBodyTrailers HttpBodyClose)
   (HttpBodyFinishErr HttpBodySourceError HttpBodyClose))
 
@@ -630,6 +636,7 @@
 
 ;: Validated terminal fields or a stable source error, before source cleanup.
 (defenum HttpBodyPreparedFinish
+  (:must-use)
   (BodyPreparedTrailers http.HttpHeaders)
   (BodyPreparedFinishError HttpBodySourceError))
 
@@ -802,6 +809,7 @@
 
 ;: A new factory and its pinned policy, or rejection and cleanup disposition.
 (defenum HttpBodyFactoryNew
+  (:must-use)
   (:lifetimes input)
   (:cleanup cleanup-body-factory-new)
   (HttpBodyFactoryReady
@@ -996,6 +1004,7 @@
 ;: Create returns the serialized owner plus one attempt, or the owner plus a
 ;: stable error. The source and factory can close independently in either order.
 (defenum HttpBodyFactoryStep
+  (:must-use)
   (:lifetimes input)
   (:cleanup cleanup-body-factory-step)
   (HttpBodyCreated

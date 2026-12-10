@@ -273,30 +273,6 @@
         (- tls.end tls.start)
         tls.alignment))))
 
-(define (provide-boundary!
-  [g : (&mut graph.Graph)]
-  [name : String]
-  [boundary : i64]) : graph.Status
-  (let
-    [prior : i64 (graph.global g (& name))]
-    (when
-      (and (>= prior 0) (!= (plan.boundary-class boundary) input.abort-rows))
-      (return
-        (Err (cat.str-cat "conflicting linker boundary definition: " name))))
-    (if (or
-      (= prior graph.undefined)
-      (= prior graph.weak-undefined)
-      ;; Only the backtrace tables define their boundaries unreferenced.
-      (and
-        (= prior graph.absent)
-        (or
-          (= (plan.boundary-class boundary) input.backtrace-map)
-          (= (plan.boundary-class boundary) input.backtrace-strings))))
-      (graph.add-symbol!
-        g
-        (graph.LinkSymbol name boundary 0 true false false false 16 2 0))
-      (Ok))))
-
 (define (plan-selected! [g : (&mut g graph.Graph)] [entry : i64]) : plan.ResultPlan
   (try (backtrace.prepare! g))
   (let
@@ -319,42 +295,39 @@
     ;; surviving output table can provide either boundary symbol.
     (when
       (> (array-ref p.ranges input.abort-rows).alignment 0)
-      (try (provide-boundary! g "__start_tl_abort_sites" input.first-row))
-      (try (provide-boundary! g "__stop_tl_abort_sites" input.past-rows)))
+      (try
+        (plan.provide-boundary! g "__start_tl_abort_sites" input.first-row 0))
+      (try (plan.provide-boundary! g "__stop_tl_abort_sites" input.past-rows 0)))
     (when
       (> (array-ref p.ranges input.backtrace-map).alignment 0)
       (try
-        (provide-boundary! g "__start_tl_backtrace_map_data" input.first-map))
-      (try (provide-boundary! g "__stop_tl_backtrace_map_data" input.past-map))
+        (plan.provide-boundary!
+          g
+          "__start_tl_backtrace_map_data"
+          input.first-map
+          0))
       (try
-        (provide-boundary!
+        (plan.provide-boundary!
+          g
+          "__stop_tl_backtrace_map_data"
+          input.past-map
+          0))
+      (try
+        (plan.provide-boundary!
           g
           "__start_tl_backtrace_string_data"
-          input.first-string))
+          input.first-string
+          0))
       (try
-        (provide-boundary!
+        (plan.provide-boundary!
           g
           "__stop_tl_backtrace_string_data"
-          input.past-string)))
+          input.past-string
+          0)))
     ;; Start code walks each array between its boundaries, which exist (equal
-    ;; when the array is empty) whenever an input refers to them.
-    (for [kind (iterator.range 0 3)]
-      (let
-        [prefix : String
-          (match kind
-            [0 "__preinit_array_"]
-            [1 "__init_array_"]
-            [_ "__fini_array_"])]
-        (try
-          (provide-boundary!
-            g
-            (cat.str-cat (string.copy prefix) "start")
-            (input.array-first kind)))
-        (try
-          (provide-boundary!
-            g
-            (cat.str-cat prefix "end")
-            (- (input.array-first kind) 1)))))
+    ;; when the array is empty) whenever an input refers to them, as do
+    ;; GNU's `__start_<name>`/`__stop_<name>` of C-identifier sections.
+    (try (plan.provide-boundaries! g))
     (try (dwarf.prepare! g (&mut p)))
     ;; Boundary definitions are the last symbols of the link.
     (graph.resolve-winners! g)
@@ -421,6 +394,7 @@
       [section : i64 (array-ref g.symbols.slots entry).section]
       (unless (>= section 0) (return (Err "invalid ELF entry symbol")))
       (graph.root! g section (gc.Entry))
+      (plan.retain-bounded! g)
       (try (graph.mark! g)))
     (let
       [p : plan.Plan (try (plan-selected! g entry))]

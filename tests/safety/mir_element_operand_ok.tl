@@ -7,9 +7,7 @@
   (Pair (__tl_make-array i64 3) 4))
 
 (define (names-len [names : (__tl_dyn-array String)] [i : i64]) : i64
-  (+
-    (__tl_string_length (array-ref names i))
-    (__tl_string_length (array-ref names i))))
+  (+ (length (array-ref names i)) (length (array-ref names i))))
 
 (define (temp-len) : i64
   (array-length (make).left))

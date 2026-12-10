@@ -44,7 +44,7 @@ mir_deref_reference_ok|run-exit|tests/safety/mir_deref_reference_ok.tl|62|-
 mir_deref_borrow_conflict_reject|check-fail|tests/safety/mir_deref_borrow_conflict_reject.tl|tests/safety/mir_deref_borrow_conflict_reject.tl:10:13|cannot mutably borrow borrowed place `n`
 mir_temporary_projection_ok|run-exit|tests/safety/mir_temporary_projection_ok.tl|49|-
 mir_element_operand_ok|run-exit|tests/safety/mir_element_operand_ok.tl|42|-
-mir_element_operand_borrow_conflict_reject|check-fail|tests/safety/mir_element_operand_borrow_conflict_reject.tl|tests/safety/mir_element_operand_borrow_conflict_reject.tl:8:39|cannot immutably borrow mutably borrowed place `names[0]`
+mir_element_operand_borrow_conflict_reject|check-fail|tests/safety/mir_element_operand_borrow_conflict_reject.tl|tests/safety/mir_element_operand_borrow_conflict_reject.tl:8:27|cannot immutably borrow mutably borrowed place `names[0]`
 mir_try_ok|run-exit|tests/safety/mir_try_ok.tl|42|-
 mir_try_moved_reject|check-fail|tests/safety/mir_try_moved_reject.tl|tests/safety/mir_try_moved_reject.tl:13:47|use of moved value `items`
 mir_unreachable_tail_ok|check-ok|tests/safety/mir_unreachable_tail_ok.tl|-|-

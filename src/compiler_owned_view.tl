@@ -34,7 +34,7 @@
             (unsafe
               (string-from-bytes
                 (string-data shared-ref)
-                (__tl_string_length shared-ref))))
+                (string.string-length shared-ref))))
           `(unsafe
             (ptr-read
               (ptr-read
@@ -65,7 +65,7 @@
     (unsafe
       (string-from-bytes
         (string-data shared-ref)
-        (__tl_string_length shared-ref)))))
+        (string.string-length shared-ref)))))
 
 ;; Global and ordinary local places keep the direct shallow load used by the
 ;; bootstrap. A projected place rooted in an explicit reference is lifetime-

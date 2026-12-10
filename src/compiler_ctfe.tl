@@ -14426,11 +14426,6 @@
   [b : (& ast.AstType)]) : bool
   (ast.ast-type-eq-with-pools? (ctfe-env-pools env) a b))
 
-(define (ctfe-type-list-eq [a : (& ast.AstTypeList)] [b : (& ast.AstTypeList)]) : bool
-  (let
-    [env : CtfeEnv (ctfe-env-empty)]
-    (ctfe-type-list-eq-in-env env a b)))
-
 (define (ctfe-type-eq [a : (& ast.AstType)] [b : (& ast.AstType)]) : bool
   (let
     [env : CtfeEnv (ctfe-env-empty)]

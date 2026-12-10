@@ -128,6 +128,7 @@ cli_transcripts_files() {
                 tests/cli/public-lint-extra-tli-errors.cases \
                 tests/cli/public-test-name.cases \
                 tests/cli/public-parse-budget.cases \
+                tests/cli/public-max-errors-edges.cases \
                 tests/cli/public-package-operation-events.cases \
                 tests/cli/public-discovery.cases \
                 tests/cli/public-lint-concurrency-outcomes.cases \

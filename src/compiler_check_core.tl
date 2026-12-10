@@ -318,27 +318,51 @@
 (define (compiler-check-error-limit [job-state : tc.TcJobState]) : i64
   (cdiag.compiler-error-budget-limit (tc.tc-job-state-error-budget job-state)))
 
-(define (compiler-check-result-with-parse-diagnostics
+(define (compiler-check-diagnostics-within-budget
+  [diagnostics : cdiag.CompilerDiagnosticList]
+  [budget : cdiag.CompilerErrorBudget])
+  (:cold) : (Box cdiag.CompilerDiagnosticList)
+  (let
+    [owned : cdiag.CompilerDiagnosticList diagnostics]
+    (cdiag.compiler-error-budget-apply! budget (&mut owned))
+    (box owned)))
+
+;; A root's parse errors join its check errors in source order, and its error
+;; budget applies once to that stream.
+(define (compiler-check-result-within-budget
   [parse-diagnostics : cdiag.CompilerDiagnosticList]
+  [budget : cdiag.CompilerErrorBudget]
   [result : ResultCompilerCheck])
   (:cold) : ResultCompilerCheck
-  (if (= (cdiag.compiler-diagnostic-list-count parse-diagnostics) 0)
-    result
-    (let
-      [count : i64 (cdiag.compiler-diagnostic-list-count parse-diagnostics)]
-      [owned-parse : cdiag.CompilerDiagnosticList
-        (cdiag.compiler-diagnostic-list-with-capacity count)]
-      (for [index (iterator.range 0 count)]
-        (cdiag.compiler-diagnostic-list-push!
-          (&mut owned-parse)
-          (cdiag.compiler-diagnostic-list-get parse-diagnostics index)))
-      (match result
-        [(Ok _ advisories) (Err (box owned-parse) advisories)]
-        [(Err semantic-diagnostics advisories)
-          (compiler-check-diagnostic-list-insert-all-source-order
-            (deref semantic-diagnostics)
-            (&mut owned-parse))
-          (Err (box owned-parse) advisories)]))))
+  (let
+    [count : i64 (cdiag.compiler-diagnostic-list-count parse-diagnostics)]
+    [owned-parse : cdiag.CompilerDiagnosticList
+      (cdiag.compiler-diagnostic-list-with-capacity count)]
+    (for [index (iterator.range 0 count)]
+      (cdiag.compiler-diagnostic-list-push!
+        (&mut owned-parse)
+        (cdiag.compiler-diagnostic-list-get parse-diagnostics index)))
+    (match result
+      [(Ok summary advisories)
+        (if (= count 0)
+          (Ok summary advisories)
+          (Err
+            (compiler-check-diagnostics-within-budget owned-parse budget)
+            advisories))]
+      [(Err semantic-diagnostics advisories)
+        (if (= count 0)
+          (Err
+            (compiler-check-diagnostics-within-budget
+              (deref semantic-diagnostics)
+              budget)
+            advisories)
+          (begin
+            (compiler-check-diagnostic-list-insert-all-source-order
+              (deref semantic-diagnostics)
+              (&mut owned-parse))
+            (Err
+              (compiler-check-diagnostics-within-budget owned-parse budget)
+              advisories)))])))
 
 (define (compiler-check-reset-pools!)
   (:cold) : unit
@@ -396,21 +420,10 @@
       [(or (Partial diag _ _ _) (Err diag))
         (begin
           (cfg compile-profile (compiler-check-profile-finish "typecheck"))
-          (let
-            [budget : cdiag.CompilerErrorBudget
-              (tc.tc-job-state-error-budget job-state)]
-            [diagnostics : cdiag.CompilerDiagnosticList
-              (compiler-check-diagnostics-with-fallback-path (deref diag) path)]
-            ;; Its empty path keeps the E0900 trailer last through the
-            ;; source-order merge with parse diagnostics.
-            (when
-              (cdiag.compiler-error-budget-tripped? budget)
-              (cdiag.compiler-diagnostic-list-push!
-                (&mut diagnostics)
-                (cdiag.compiler-diagnostic-typecheck-budget-summary budget)))
-            (Err
-              (box diagnostics)
-              (compiler-check-advisories-for-job job-state))))])))
+          (Err
+            (box
+              (compiler-check-diagnostics-with-fallback-path (deref diag) path))
+            (compiler-check-advisories-for-job job-state)))])))
 
 ;; A load that reported several independent failures returns the last one and
 ;; keeps all of them for the session to take; check reports every one.
@@ -546,11 +559,9 @@
               No
               cfgs
               parse-identity))]
-        (cdiag.compiler-error-budget-spend-parse!
-          (tc.tc-job-state-error-budget job-state)
-          (cdiag.compiler-diagnostic-list-count (deref diagnostics)))
-        (compiler-check-result-with-parse-diagnostics
+        (compiler-check-result-within-budget
           (deref diagnostics)
+          (tc.tc-job-state-error-budget job-state)
           (compiler-check-loaded-with-prelude
             path
             prelude-decls
@@ -586,7 +597,12 @@
             cache-scope
             job-state)
             [(Ok summary advisories) (Ok summary owned-paths advisories)]
-            [(Err diag advisories) (Err diag advisories)])))]
+            [(Err diag advisories)
+              (Err
+                (compiler-check-diagnostics-within-budget
+                  (deref diag)
+                  (tc.tc-job-state-error-budget job-state))
+                advisories)])))]
     [(Err diag)
       (begin
         (cfg compile-profile (compiler-check-profile-finish "load"))
@@ -679,11 +695,9 @@
             (& deps)
             cfgs
             parse-identity)]
-        (cdiag.compiler-error-budget-spend-parse!
-          (tc.tc-job-state-error-budget job-state)
-          (cdiag.compiler-diagnostic-list-count (deref diagnostics)))
-        (compiler-check-result-with-parse-diagnostics
+        (compiler-check-result-within-budget
           (deref diagnostics)
+          (tc.tc-job-state-error-budget job-state)
           (compiler-check-loaded-with-prelude
             path
             prelude-decls

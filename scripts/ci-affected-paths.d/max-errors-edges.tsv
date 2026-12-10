@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/public-max-errors-edges.cases	stage2-public-tool-cli-transcripts-4	-	Error budget applied once to source-ordered parse and type errors.

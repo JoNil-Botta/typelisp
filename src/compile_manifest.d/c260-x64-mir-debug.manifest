@@ -1,0 +1,3 @@
+# Direct binary module-level DWARF and CodeView metadata for MirObjectUnit (#7055).
+case|selfhost_x64_mir_debug|src/compiler_x64_mir_debug.tl|assembly|none|direct
+end

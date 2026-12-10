@@ -29718,7 +29718,7 @@ tl_shared_object_init:
                 target
                 functions
                 program-index
-                (be_state.compiler-backend-global-shared-view span-index)))
+                (& span-index)))
             (str_cat.str-cat
               (be_scalar.compiler-backend-dwarf-unit-directive
                 target
@@ -29839,7 +29839,10 @@ tl_shared_object_init:
                           program-index.backend-state)
                         target-policy.shared-object
                         debug?)
-                      (be_scalar.compiler-backend-debug-trailer target debug?))))
+                      (be_scalar.compiler-backend-debug-trailer
+                        target
+                        debug?
+                        program-index.backend-state))))
                   [(Ok with-adapters)
                     (begin
                       (cfg

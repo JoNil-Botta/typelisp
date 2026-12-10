@@ -327,7 +327,7 @@ Output:
     ""
     "Usage:
     typelisp expand <file.tl> [--at <line>:<column>] [--generated-declarations] [--types] [--max-bytes <n>] [--max-depth <n>] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...]
-    typelisp expand [<file.tl>] --manifest-path <typelisp.pkg> [--at <line>:<column>] [--generated-declarations] [--types] [--max-bytes <n>] [--max-depth <n>]
+    typelisp expand [<file.tl>] --manifest-path <typelisp.pkg> [--dependency-macros-from-source] [--at <line>:<column>] [--generated-declarations] [--types] [--max-bytes <n>] [--max-depth <n>]
 
 Summary:
     Check a source file and show the checked expansion of the innermost macro
@@ -338,8 +338,11 @@ Summary:
     The expansion is the production expansion the check used; inspecting it
     never builds the inspected source or runs code. Each invocation reports the route that ran its
     transformer, native TLCI code, source CTFE, or unknown once more native
-    macros ran than the route journal holds; the route never changes the
+    invocations ran than the route journal holds; the route never changes the
     expansion. Generated declarations list the invocations nested inside them.
+    --dependency-macros-from-source loads the package's dependencies from
+    source, so their macros run in source CTFE; comparing the two reports
+    checks the native TLCI route against source CTFE.
 "
     "    --message-format <human|json>\t  Write versioned macro records to stdout in json mode
     --at <line>:<column>\t           1-based position inside the invocation
@@ -348,6 +351,7 @@ Summary:
     --generated-declarations\t       List the declarations invocations generated
     --types\t                        List generated declarations with their resolved types
     --manifest-path <file>\t         Inspect a source of this package, the entry by default
+    --dependency-macros-from-source\t Run the dependencies' macros in source CTFE
     --target <target>\t              linux-x86_64 or windows-x86_64
     --cfg <name>\t                   Enable a compile-time cfg predicate name
     --backend-mode <mode>\t          Validate scalar, sse2, avx2, or avx512; no code is emitted
@@ -500,7 +504,7 @@ Summary:
     "Lint source files or a package"
     ""
     "Usage:
-    typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--extra-tli <file>...] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...]
+    typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--extra-tli <file>...] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...] [--fix | --fix-dry-run] [--fix-include-maybe-incorrect]
 
 Summary:
     Lint source files or every source in a package.
@@ -513,6 +517,9 @@ Summary:
     --baseline-package <name>\t       Set the portable package identity
     --baseline-generated <path>\t     Mark a package-relative source as generated (repeatable)
     --check\t                        Exit non-zero for findings (incompatible with an active baseline)
+    --fix\t                          Apply the offered fixes, formatted and rechecked, in one transaction
+    --fix-dry-run\t                  Print the diff --fix would apply; exit 1 when it would change a file
+    --fix-include-maybe-incorrect\t  Also apply fixes marked maybe-incorrect
     --format <rich|flat>\t           Rich source diagnostics (default) or stable line output
     --deprecated-string-concat\t     Enable staged string concat deprecation lint
     --redundant-function-name\t      Enable staged redundant module-prefix lint

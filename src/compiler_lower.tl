@@ -74005,22 +74005,6 @@
         [function : ir.CompilerIrSymbolId
           (ir.compiler-ir-symbol-typed-id
             (lower-state-current-function-id state))]
-        (match operation
-          [(Unsupported)
-            (pointer_proof.pointer-proof-input-fail-at!
-              input
-              "pointer proof: unsupported semantic pointer operation"
-              (lower-pointer-proof-source-path input state)
-              span)]
-          [(Assignment binding)
-            (when
-              (< binding 0)
-              (pointer_proof.pointer-proof-input-fail-at!
-                input
-                "pointer proof: assignment has no semantic binding"
-                (lower-pointer-proof-source-path input state)
-                span))]
-          [_ unit])
         (match (& expr)
           [(Let payload)
             (match payload

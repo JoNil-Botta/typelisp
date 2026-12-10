@@ -142,13 +142,13 @@
     [i : i64 0]
     (while (< i n)
       (log-err! st (str_cat.str-cat "    " (svec.get (& lines) i "")))
-      (set! i (+ i 1)))))
+      (+= i 1))))
 
 (define (record-fail!
   [st : (&mut st VariantState)]
   [line : i64]
   [msg : (& msg str)]) : unit
-  (set! st.failures (+ st.failures 1))
+  (+= st.failures 1)
   (set! st.failed true)
   (let
     [step-part : String
@@ -182,7 +182,7 @@
       (while (and (not found) (< i n))
         (if (string.eq (svec.get (& cfg.native-isas) i "") isa)
           (set! found true)
-          (set! i (+ i 1))))
+          (+= i 1)))
       found)))
 
 ;; Returns "native", "sde", or "unavailable".
@@ -211,7 +211,7 @@
       (while (and (not found) (< i n))
         (if (string.eq (svec.get (& words) i "") mode)
           (set! found true)
-          (set! i (+ i 1))))
+          (+= i 1)))
       found)))
 
 (define (simd-record-label!
@@ -224,11 +224,9 @@
     (let
       [exec-mode : String (simd-execution-mode cfg mode)]
       (cond
-        [(string.eq (& exec-mode) "native")
-          (set! st.simd-native (+ st.simd-native 1))]
-        [(string.eq (& exec-mode) "sde")
-          (set! st.simd-emulated (+ st.simd-emulated 1))]
-        [else (set! st.simd-skipped (+ st.simd-skipped 1))])
+        [(string.eq (& exec-mode) "native") (+= st.simd-native 1)]
+        [(string.eq (& exec-mode) "sde") (+= st.simd-emulated 1)]
+        [else (+= st.simd-skipped 1)])
       (let
         [sde-tag : String
           (if (> (string.string-length (& cfg.sde-bin)) 0)
@@ -302,7 +300,7 @@
                   (&mut ev)
                   (svec.get env-names i "")
                   (svec.get env-values i ""))
-                (set! i (+ i 1)))
+                (+= i 1))
               (set! cmd (process.command-with-env-vec cmd (& ev))))))
         (when
           has-stdin
@@ -489,19 +487,27 @@
       "default"
       out)))
 
+;; `<action> <source> <words...>`: one compiler invocation on the case source.
+(define (source-argv
+  [action : (& action str)]
+  [st : (& st VariantState)]
+  [words : (& words svec.Vec)]) : svec.Vec
+  (let
+    [argv : svec.Vec (svec.new)]
+    [n : i64 (svec.len words)]
+    [i : i64 0]
+    (svec.push-ref! (&mut argv) (string.copy action))
+    (svec.push-ref! (&mut argv) (string.copy (& st.source-path)))
+    (while (< i n)
+      (svec.push-ref! (&mut argv) (svec.get words i ""))
+      (+= i 1))
+    argv))
+
 (define (build-compile-argv
   [st : (& st VariantState)]
   [out-asm : (& out-asm str)]) : svec.Vec
   (let
-    [argv : svec.Vec (svec.new)]
-    (svec.push-ref! (&mut argv) "compile")
-    (svec.push-ref! (&mut argv) (string.copy (& st.source-path)))
-    (let
-      [n : i64 (svec.len (& st.flags))]
-      [i : i64 0]
-      (while (< i n)
-        (svec.push-ref! (&mut argv) (svec.get (& st.flags) i ""))
-        (set! i (+ i 1))))
+    [argv : svec.Vec (source-argv "compile" st (& st.flags))]
     (svec.push-ref! (&mut argv) "-o")
     (svec.push-ref! (&mut argv) (string.copy out-asm))
     argv))
@@ -626,7 +632,7 @@
           [(string.eq (& l) "_tl_start:") (set! has-tl-start true)]
           [(string.eq (& l) "_start:") (set! has-start true)]
           [else unit]))
-      (set! i (+ i 1)))
+      (+= i 1))
     (if has-tl-start
       "_tl_start"
       (if has-start
@@ -748,15 +754,7 @@
               (string.copy (& st.dir))
               "/program"
               (string.copy (& cfg.exe-ext)))]
-          [argv : svec.Vec (svec.new)]
-          (svec.push-ref! (&mut argv) "build")
-          (svec.push-ref! (&mut argv) (string.copy (& st.source-path)))
-          (let
-            [n : i64 (svec.len (& st.flags))]
-            [i : i64 0]
-            (while (< i n)
-              (svec.push-ref! (&mut argv) (svec.get (& st.flags) i ""))
-              (set! i (+ i 1))))
+          [argv : svec.Vec (source-argv "build" st (& st.flags))]
           (svec.push-ref! (&mut argv) "-o")
           (svec.push-ref! (&mut argv) (string.copy (& bin)))
           (run-action-cmd! st "build" (& cfg.compiler) (& argv))
@@ -768,15 +766,7 @@
         (begin
           (simd-record! cfg st)
           (let
-            [argv : svec.Vec (svec.new)]
-            (svec.push-ref! (&mut argv) "run")
-            (svec.push-ref! (&mut argv) (string.copy (& st.source-path)))
-            (let
-              [n : i64 (svec.len (& st.flags))]
-              [i : i64 0]
-              (while (< i n)
-                (svec.push-ref! (&mut argv) (svec.get (& st.flags) i ""))
-                (set! i (+ i 1))))
+            [argv : svec.Vec (source-argv "run" st (& st.flags))]
             (run-action-cmd! st "run" (& cfg.compiler) (& argv))
             true))))))
 
@@ -833,15 +823,7 @@
       (let
         [exp-args : String (util.expand-vars (& st.vars) (& cdef.args))]
         [words : svec.Vec (util.split-words-blank (& exp-args))]
-        [argv : svec.Vec (svec.new)]
-        (svec.push-ref! (&mut argv) "check")
-        (svec.push-ref! (&mut argv) (string.copy (& st.source-path)))
-        (let
-          [n : i64 (svec.len (& words))]
-          [i : i64 0]
-          (while (< i n)
-            (svec.push-ref! (&mut argv) (svec.get (& words) i ""))
-            (set! i (+ i 1))))
+        [argv : svec.Vec (source-argv "check" st (& words))]
         (run-action-cmd! st "check" (& cfg.compiler) (& argv))
         true)]
     [(string.eq (& cdef.do-action) "tl-run")
@@ -857,7 +839,7 @@
       (let
         [bin : String (str_cat.str-cat (string.copy (& st.dir)) "/program")]
         [bin-exe : String (str_cat.str-cat (string.copy (& bin)) ".exe")]
-        [argv : svec.Vec (svec.new)]
+        [argv : svec.Vec (source-argv "build" st (& st.flags))]
         (log-err!
           st
           (str_cat.str-cat
@@ -866,14 +848,6 @@
             " ["
             (string.copy (& st.variant-name))
             "]"))
-        (svec.push-ref! (&mut argv) "build")
-        (svec.push-ref! (&mut argv) (string.copy (& st.source-path)))
-        (let
-          [n : i64 (svec.len (& st.flags))]
-          [i : i64 0]
-          (while (< i n)
-            (svec.push-ref! (&mut argv) (svec.get (& st.flags) i ""))
-            (set! i (+ i 1))))
         (svec.push-ref! (&mut argv) "-o")
         (svec.push-ref! (&mut argv) (string.copy (& bin)))
         (run-action-cmd! st "build" (& cfg.compiler) (& argv))
@@ -988,12 +962,12 @@
             (if (= b 39)
               (set! in-sq false)
               (bbc.byte-buf-builder-push (&mut cur) (cast b : u8)))
-            (set! i (+ i 1))]
+            (+= i 1)]
           [in-dq
             (cond
               [(= b 34)
                 (set! in-dq false)
-                (set! i (+ i 1))]
+                (+= i 1)]
               [(= b 92)
                 ;; Backslash inside double quotes only escapes " \ $ ` newline
                 (if (< (+ i 1) n)
@@ -1002,10 +976,10 @@
                     (if (or (= nb 34) (= nb 92) (= nb 36) (= nb 96))
                       (begin
                         (bbc.byte-buf-builder-push (&mut cur) (cast nb : u8))
-                        (set! i (+ i 2)))
+                        (+= i 2))
                       (begin
                         (bbc.byte-buf-builder-push (&mut cur) (cast 92 : u8))
-                        (set! i (+ i 1)))))
+                        (+= i 1))))
                   (set! need-sh true))]
               [(and (= b 123) (< (+ i 1) n) (= (util.byte-at raw (+ i 1)) 123))
                 ;; {{name}} inside double quotes: expand verbatim (no word-split)
@@ -1014,7 +988,7 @@
                   (if (< close 0)
                     (begin
                       (bbc.byte-buf-builder-push (&mut cur) (cast b : u8))
-                      (set! i (+ i 1)))
+                      (+= i 1))
                     (let
                       [vname : String
                         (string.substring raw (+ i 2) (- close (+ i 2)))]
@@ -1043,7 +1017,7 @@
                       (or
                         (util.is-alnum-byte? (util.byte-at raw j))
                         (= (util.byte-at raw j) 95)))
-                      (set! j (+ j 1)))
+                      (+= j 1))
                     (let
                       [ename : String
                         (string.substring raw (+ i 1) (- j (+ i 1)))]
@@ -1057,7 +1031,7 @@
               [(= b 96) (set! need-sh true)]
               [else
                 (bbc.byte-buf-builder-push (&mut cur) (cast b : u8))
-                (set! i (+ i 1))])]
+                (+= i 1)])]
           ;; Unquoted
           [(util.is-blank-byte? b)
             (when
@@ -1072,15 +1046,15 @@
                   (svec.push-ref! (&mut tokens) tok))
                 (set! cur (bbc.byte-buf-builder-new))
                 (set! has-cur false)))
-            (set! i (+ i 1))]
+            (+= i 1)]
           [(= b 39)
             (set! in-sq true)
             (set! has-cur true)
-            (set! i (+ i 1))]
+            (+= i 1)]
           [(= b 34)
             (set! in-dq true)
             (set! has-cur true)
-            (set! i (+ i 1))]
+            (+= i 1)]
           [(= b 92)
             (if (< (+ i 1) n)
               (begin
@@ -1088,7 +1062,7 @@
                   (&mut cur)
                   (cast (util.byte-at raw (+ i 1)) : u8))
                 (set! has-cur true)
-                (set! i (+ i 2)))
+                (+= i 2))
               (set! need-sh true))]
           [(= b 60)
             ;; '<' stdin redirection
@@ -1106,7 +1080,7 @@
                   (set! cur (bbc.byte-buf-builder-new))
                   (set! has-cur false))
                 (set! expect-stdin true)
-                (set! i (+ i 1))))]
+                (+= i 1)))]
           [(or
               (= b 124)
               (= b 38)
@@ -1125,7 +1099,7 @@
                 (begin
                   (bbc.byte-buf-builder-push (&mut cur) (cast b : u8))
                   (set! has-cur true)
-                  (set! i (+ i 1)))
+                  (+= i 1))
                 (let
                   [vname : String
                     (string.substring raw (+ i 2) (- close (+ i 2)))]
@@ -1156,7 +1130,7 @@
                                 (&mut cur)
                                 (cast vb : u8))
                               (set! has-cur true))))
-                        (set! vi (+ vi 1)))
+                        (+= vi 1))
                       (set! i (+ close 2)))
                     (begin
                       (bbc.byte-buf-builder-append-string
@@ -1170,7 +1144,7 @@
           [else
             (bbc.byte-buf-builder-push (&mut cur) (cast b : u8))
             (set! has-cur true)
-            (set! i (+ i 1))])))
+            (+= i 1)])))
     (when (or in-sq in-dq) (set! need-sh true))
     (when
       (and (not need-sh) has-cur)
@@ -1215,7 +1189,7 @@
             v)]
         (svec.push-ref! (&mut names) (str_cat.str-cat "CCV_" k))
         (svec.push-ref! (&mut values) out-v))
-      (set! i (+ i 1)))
+      (+= i 1))
     (svec.push-ref! (&mut names) "ROOT")
     (svec.push-ref!
       (&mut values)
@@ -1259,7 +1233,7 @@
         (bbc.byte-buf-builder-append-string
           (&mut isas-buf)
           (svec.get (& cfg.native-isas) ii ""))
-        (set! ii (+ ii 1)))
+        (+= ii 1))
       (svec.push-ref! (&mut names) "SIMDEX_NATIVE_ISAS")
       (svec.push-ref!
         (&mut values)
@@ -1298,7 +1272,7 @@
               (or
                 (util.is-alnum-byte? (util.byte-at text j))
                 (= (util.byte-at text j) 95)))
-              (set! j (+ j 1)))
+              (+= j 1))
             (when
               (and (> j start) (< j n) (= (util.byte-at text j) 61))
               (let
@@ -1309,7 +1283,7 @@
                 (while (and (not seen) (< k on))
                   (if (string.eq (svec.get (& out) k "") (& vname))
                     (set! seen true)
-                    (set! k (+ k 1))))
+                    (+= k 1)))
                 (when (not seen) (svec.push-ref! (&mut out) vname))))
             (set! pos j)))))
     out))
@@ -1408,7 +1382,7 @@
             ". \""
             (svec.get (& st.sourced-scripts) si "")
             "\"\n"))
-        (set! si (+ si 1))))
+        (+= si 1)))
     (bbc.byte-buf-builder-append-string (&mut full) "{\n")
     (bbc.byte-buf-builder-append-string (&mut full) rewritten)
     (bbc.byte-buf-builder-append-string (&mut full) "\n}\n_cc_rc=$?\n")
@@ -1430,7 +1404,7 @@
                 "-}\"; printf '%s\\t%d\\n%s\\n' '"
                 vn
                 "' \"${#_cc_v}\" \"$_cc_v\" >> \"$CV_DIR/.sh_vars\"\n")))
-          (set! k (+ k 1)))))
+          (+= k 1))))
     (bbc.byte-buf-builder-append-string (&mut full) "exit $_cc_rc\n")
     (let
       [script-text : String (bbc.byte-buf-builder-finish-string (& full))]
@@ -1514,7 +1488,7 @@
   [st : (&mut st VariantState)]
   [is-run : bool]
   [raw : (& raw str)]) : unit
-  (set! st.step-n (+ st.step-n 1))
+  (+= st.step-n 1)
   (set! st.has-subject false)
   (set! st.subject-text "")
   (set! st.bad-subject 0)
@@ -1596,7 +1570,7 @@
                               raw-eval)]
                           (svec.push-ref! (&mut env-names) ename)
                           (svec.push-ref! (&mut env-values) eff-eval)
-                          (set! idx (+ idx 1)))
+                          (+= idx 1))
                         (set! more false))))))
               (when
                 (and (not handled-env) (> nt 0))
@@ -1626,7 +1600,7 @@
                               raw-eval)]
                           (svec.push-ref! (&mut env-names) ename)
                           (svec.push-ref! (&mut env-values) eff-eval)
-                          (set! idx (+ idx 1)))
+                          (+= idx 1))
                         (set! more false))))))
               (if (>= idx nt)
                 (set! use-native false)
@@ -1645,7 +1619,7 @@
                           (svec.push-ref!
                             (&mut real-args)
                             (svec.get (& sp.tokens) k ""))
-                          (set! k (+ k 1)))
+                          (+= k 1))
                         (let
                           [exec-mode : String
                             (simd-execution-mode cfg (& smode))]
@@ -1673,7 +1647,7 @@
                                     (svec.push-ref!
                                       (&mut sde-args)
                                       (svec.get (& real-args) j ""))
-                                    (set! j (+ j 1))))
+                                    (+= j 1)))
                                 (set!
                                   res
                                   (run-process-direct
@@ -1708,7 +1682,7 @@
                           (svec.push-ref!
                             (&mut real-args)
                             (svec.get (& sp.tokens) k ""))
-                          (set! k (+ k 1)))
+                          (+= k 1))
                         ;; If PATH was overridden in env, resolve executable against overridden PATH!
                         (let
                           [eff-exe : String (string.copy (& cmd-exe))]
@@ -1727,7 +1701,7 @@
                                 (when
                                   (> (string.string-length (& found-p)) 0)
                                   (set! eff-exe found-p))))
-                            (set! ei (+ ei 1)))
+                            (+= ei 1))
                           (set!
                             res
                             (run-process-direct
@@ -1793,7 +1767,7 @@
               (&mut out)
               (util.expand-vars vars (svec.get (& lines) i "")))
             (bbc.byte-buf-builder-push (&mut out) (cast 10 : u8))
-            (set! i (+ i 1)))
+            (+= i 1))
           (bbc.byte-buf-builder-finish-string (& out)))
         (string.copy content))]
     (when
@@ -1801,7 +1775,7 @@
       (let
         [end : i64 (string.string-length (& text))]
         (while (and (> end 0) (= (util.byte-at (& text) (- end 1)) 10))
-          (set! end (- end 1)))
+          (-= end 1))
         (set! text (string.substring (& text) 0 end))))
     (util.write-file! (& full-path) (& text))
     unit))
@@ -1829,7 +1803,7 @@
                     [child : String
                       (str_cat.str-cat (string.copy (& npath)) "/" name)]
                     (when (path-has-executable? (& child)) (set! found true)))
-                  (set! i (+ i 1)))
+                  (+= i 1))
                 found)])
           (util.is-executable? (& npath)))])))
 
@@ -1897,7 +1871,7 @@
                         [(and (not end-opts) (util.starts-with? (& arg) "-"))
                           (set! unknown-flag true)]
                         [else (svec.push-ref! (&mut paths) arg)]))
-                    (set! i (+ i 1)))
+                    (+= i 1))
                   (cond
                     [(or unknown-flag (= (svec.len (& paths)) 0)) -1]
                     [probe 0]
@@ -1918,7 +1892,7 @@
                                 (match (fs.try-mkdir (& np-win))
                                   [(io.OkIoUnit) unit]
                                   [(io.ErrIoUnit _) (set! ok false)]))))
-                          (set! pi (+ pi 1)))
+                          (+= pi 1))
                         (if ok
                           0
                           1))]))]
@@ -1956,7 +1930,7 @@
                         [(and (not end-opts) (util.starts-with? (& arg) "-"))
                           (set! unknown-flag true)]
                         [else (svec.push-ref! (&mut paths) arg)]))
-                    (set! i (+ i 1)))
+                    (+= i 1))
                   (if (or unknown-flag (= (svec.len (& paths)) 0))
                     -1
                     (let
@@ -1985,7 +1959,7 @@
                                     [(io.OkIoUnit) unit]
                                     [(io.ErrIoUnit _)
                                       (when (not force) (set! ok false))])))]))
-                        (set! pi (+ pi 1)))
+                        (+= pi 1))
                       (if ok
                         0
                         1))))]
@@ -2004,7 +1978,7 @@
                         [(util.starts-with? (& arg) "-")
                           (set! unknown-flag true)]
                         [else (svec.push-ref! (&mut paths) arg)]))
-                    (set! i (+ i 1)))
+                    (+= i 1))
                   (cond
                     [(or unknown-flag (!= (svec.len (& paths)) 2)) -1]
                     [probe 0]
@@ -2028,7 +2002,7 @@
                                     (>= slash 0)
                                     (!= (util.byte-at (& src) slash) 47)
                                     (!= (util.byte-at (& src) slash) 92))
-                                    (set! slash (- slash 1)))
+                                    (-= slash 1))
                                   (str_cat.str-cat
                                     (string.copy (& dst))
                                     "/"
@@ -2157,7 +2131,7 @@
                   [k : i64 1]
                   (while (< k nt)
                     (svec.push-ref! (&mut args) (svec.get (& sp.tokens) k ""))
-                    (set! k (+ k 1)))
+                    (+= k 1))
                   (let
                     [r : ProcResult
                       (run-process-direct
@@ -2185,7 +2159,7 @@
                         (> eq-p 4)
                         (util.valid-var-name?
                           (string.substring (& tok) 4 (- eq-p 4))))
-                        (set! k (+ k 1))
+                        (+= k 1)
                         (set! all-ccv false))))
                   (if all-ccv
                     (begin
@@ -2203,7 +2177,7 @@
                                 (+ eq-p 1)
                                 (- (string.string-length (& tok)) (+ eq-p 1)))]
                             (util.var-table-set! (&mut st.vars) (& vn) (& vv)))
-                          (set! j (+ j 1))))
+                          (+= j 1)))
                       0)
                     -1))])))))))
 
@@ -2251,8 +2225,8 @@
                 (bbc.byte-buf-builder-append-string
                   (&mut out)
                   (svec.get tokens arg ""))
-                (set! arg (+ arg 1))
-                (set! i (+ i 2))]
+                (+= arg 1)
+                (+= i 2)]
               [(or (= b 37) (= b 92))
                 (let
                   [value : i64
@@ -2265,10 +2239,10 @@
                       [else -1])]
                   (when (< value 0) (return (unsupported-shell-part)))
                   (bbc.byte-buf-builder-push (&mut out) (cast value : u8))
-                  (set! i (+ i 2)))]
+                  (+= i 2))]
               [else
                 (bbc.byte-buf-builder-push (&mut out) (cast b : u8))
-                (set! i (+ i 1))])))
+                (+= i 1)])))
         (set! again (and (> arg first) (< arg nt)))))
     (NativeShellPart
       true
@@ -2337,7 +2311,7 @@
           [(or (= b 10) (= b 13)) (return -1)]
           [(and (!= quote 39) (= b 92))
             (when (or (< next 0) (= next 10) (= next 13)) (return -1))
-            (set! i (+ i 1))]
+            (+= i 1)]
           [(= b quote) (set! quote 0)]
           [(= quote 39) (when (and (= b 123) (= next 123)) (return -1))]
           [(or (= b 36) (= b 96)) (return -1)]
@@ -2359,7 +2333,7 @@
             (set! start (+ i 2))
             (set! output-at -1)
             (set! output-width 0)
-            (set! i (+ i 1))]
+            (+= i 1)]
           [(= b 62)
             ;; Require separation from the previous word to exclude fd redirects.
             (when
@@ -2374,7 +2348,7 @@
               (if (= next 62)
                 2
                 1))
-            (set! i (+ i (- output-width 1)))]
+            (+= i (- output-width 1))]
           [(or
               (= b 35)
               (= b 38)
@@ -2392,7 +2366,7 @@
               (= b 126))
             (return -1)]
           [else unit])
-        (set! i (+ i 1))))
+        (+= i 1)))
     (when (!= quote 0) (return -1))
     (let
       [last : NativeShellPart
@@ -2420,7 +2394,7 @@
               (match result
                 [(io.OkIoUnit) unit]
                 [(io.ErrIoUnit _) (return 1)]))))
-        (set! i (+ i 1))))
+        (+= i 1)))
     0))
 
 (define (exec-sh-row!
@@ -2487,7 +2461,7 @@
   [st : (&mut st VariantState)]
   [line : i64]
   [raw : (& raw str)]) : unit
-  (set! st.rows (+ st.rows 1))
+  (+= st.rows 1)
   (let
     [sp : ShellParse (parse-simple-shell (& st.vars) raw)]
     [verdict : i64 -1]
@@ -2593,7 +2567,7 @@
   [st : (&mut st VariantState)]
   [line : i64]
   [raw : (& raw str)]) : unit
-  (set! st.rows (+ st.rows 1))
+  (+= st.rows 1)
   (let
     [sp : ShellParse (parse-simple-shell (& st.vars) raw)]
     (if (and sp.native-ok (= (svec.len (& sp.tokens)) 2))
@@ -2672,7 +2646,7 @@
                           (set! pos (+ hit olen))
                           (set! replaced true)))))
                   (bbc.byte-buf-builder-push (&mut out) (cast 10 : u8)))
-                (set! li (+ li 1)))
+                (+= li 1))
               (bbc.byte-buf-builder-finish-string (& out)))))))
     (string.copy text)))
 
@@ -2781,7 +2755,7 @@
                         (svec.get (& cols) 17 ""))]
                     (cond
                       [(string.eq (& m) "scalar")
-                        (set! seen-scalar (+ seen-scalar 1))
+                        (+= seen-scalar 1)
                         (when
                           (not (string.eq (& sig) (& want-scalar)))
                           (log-err!
@@ -2791,7 +2765,7 @@
                               (string.int->string (+ i 1))))
                           (set! bad true))]
                       [(string.eq (& m) "avx2")
-                        (set! seen-avx2 (+ seen-avx2 1))
+                        (+= seen-avx2 1)
                         (when
                           (not (string.eq (& sig) (& want-avx2)))
                           (log-err!
@@ -2801,7 +2775,7 @@
                               (string.int->string (+ i 1))))
                           (set! bad true))]
                       [(string.eq (& m) "avx512")
-                        (set! seen-avx512 (+ seen-avx512 1))
+                        (+= seen-avx512 1)
                         (when
                           (not (string.eq (& sig) (& want-avx512)))
                           (log-err!
@@ -2811,7 +2785,7 @@
                               (string.int->string (+ i 1))))
                           (set! bad true))]
                       [else unit])))))
-            (set! i (+ i 1)))
+            (+= i 1))
           (when
             (or
               (!= nl 4)
@@ -2875,7 +2849,7 @@
                         line)]
                     (bbc.byte-buf-builder-append-string (&mut out) emitted)
                     (bbc.byte-buf-builder-push (&mut out) (cast 10 : u8))))))
-            (set! i (+ i 1)))
+            (+= i 1))
           (util.ensure-dir! (& dir))
           (let
             [dst : String (str_cat.str-cat dir "/for_copy_macros.tl")]
@@ -2923,7 +2897,7 @@
               (when
                 (> (string.string-length (& f)) 0)
                 (svec.push-ref! (&mut cc-argv) f)))
-            (set! i (+ i 1)))
+            (+= i 1))
           (svec.push-ref!
             (&mut cc-argv)
             (str_cat.str-cat (string.copy (& cfg.root)) "/" driver-rel))
@@ -3158,7 +3132,7 @@
                                   (when
                                     (> (string.string-length (& f)) 0)
                                     (svec.push-ref! (&mut ca) f)))
-                                (set! ci (+ ci 1)))
+                                (+= ci 1))
                               (svec.push-ref!
                                 (&mut ca)
                                 (str_cat.str-cat "-I" (string.copy (& out-dir))))
@@ -3264,7 +3238,7 @@
                                                           (svec.get (& w) 2 "")
                                                           (& pref)))
                                                       (set! hit true)))
-                                                  (set! ni (+ ni 1)))
+                                                  (+= ni 1))
                                                 (when
                                                   (not hit)
                                                   (log-err!
@@ -3516,7 +3490,7 @@
           (svec.push-ref!
             (&mut args)
             (util.expand-vars (& st.vars) (svec.get (& raw-words) i "")))
-          (set! i (+ i 1)))
+          (+= i 1))
         (cond
           [(string.eq (& name) "asm-equals")
             (if (< (svec.len (& args)) 2)
@@ -3562,7 +3536,7 @@
                   [na : i64 (svec.len (& args))]
                   (while (< k na)
                     (svec.push-ref! (&mut ga) (svec.get (& args) k ""))
-                    (set! k (+ k 1))))
+                    (+= k 1)))
                 (let
                   [gr : ProcResult
                     (run-process-direct
@@ -3608,7 +3582,7 @@
                           "/"
                           fname))
                       (set! rc 1)))
-                  (set! k (+ k 1)))
+                  (+= k 1))
                 rc))]
           [(string.eq (& name) "ispc-case-tsv")
             (plugin-ispc-case-tsv! cfg st (& args))]
@@ -3623,10 +3597,10 @@
 (define (begin-row! [st : (&mut st VariantState)]) : bool
   (cond
     [(= st.bad-subject 0)
-      (set! st.rows (+ st.rows 1))
+      (+= st.rows 1)
       true]
     [(= st.bad-subject 2)
-      (set! st.skipped (+ st.skipped 1))
+      (+= st.skipped 1)
       false]
     [else false]))
 
@@ -3673,8 +3647,8 @@
     (while (< i n)
       (when
         (>= (util.index-of-str-from (svec.get (& lines) i "") needle 0) 0)
-        (set! count (+ count 1)))
-      (set! i (+ i 1)))
+        (+= count 1))
+      (+= i 1))
     count))
 
 (define (fn-exists-in-asm? [st : (& st VariantState)] [label : (& label str)]) : bool
@@ -3689,7 +3663,7 @@
       (while (and (not found) (< i n))
         (if (string.eq (svec.get (& lines) i "") (& want))
           (set! found true)
-          (set! i (+ i 1))))
+          (+= i 1)))
       found)))
 
 (define (word-in-list? [word : (& word str)] [list-str : (& list-str str)]) : bool
@@ -3701,7 +3675,7 @@
     (while (and (not found) (< i n))
       (if (string.eq (svec.get (& words) i "") word)
         (set! found true)
-        (set! i (+ i 1))))
+        (+= i 1)))
     found))
 
 (define (execute-rows!
@@ -3752,7 +3726,7 @@
                 (if ok
                   1
                   0))
-              (set! depth (+ depth 1))
+              (+= depth 1)
               (set! active (and active ok)))]
           [(= r.kind parser.rk-else)
             (let
@@ -3761,7 +3735,7 @@
               [c-ok : bool (= (array-ref cond-stack d) 1)]
               (set! active (and p-act (not c-ok))))]
           [(= r.kind parser.rk-end-if)
-            (set! depth (- depth 1))
+            (-= depth 1)
             (set! active (= (array-ref parent-active depth) 1))]
           [(not active) unit]
           [(= r.kind parser.rk-run) (exec-step-row! cfg st true (& r.a))]
@@ -3879,9 +3853,9 @@
                     (set! st.subject-text res.value)))))]
           [(= r.kind parser.rk-exit)
             (if (not st.ran)
-              (set! st.skipped (+ st.skipped 1))
+              (+= st.skipped 1)
               (begin
-                (set! st.rows (+ st.rows 1))
+                (+= st.rows 1)
                 (let
                   [want : String (string.copy (& r.a))]
                   [ok-pick : bool true]
@@ -3907,7 +3881,7 @@
                                 (-
                                   (string.string-length (& w))
                                   (string.string-length (& pref)))))))
-                        (set! wi (+ wi 1)))
+                        (+= wi 1))
                       (if (= (string.string-length (& pick)) 0)
                         (let
                           [msg : String
@@ -3998,7 +3972,7 @@
                     (when
                       (contains-fixed-grep? (& st.subject-text) (& cand))
                       (set! hit true)))
-                  (set! ai (+ ai 1)))
+                  (+= ai 1))
                 (when
                   (not hit)
                   (record-fail!
@@ -4032,7 +4006,7 @@
                             0)
                           0)
                         (set! found-line (+ li 1)))
-                      (set! li (+ li 1)))
+                      (+= li 1))
                     (if (or (= found-line 0) (<= found-line prev))
                       (begin
                         (record-fail!
@@ -4041,7 +4015,7 @@
                           (str_cat.str-cat "out of order or missing: " needle))
                         (set! failed-ord true))
                       (set! prev found-line)))
-                  (set! ai (+ ai 1)))))]
+                  (+= ai 1))))]
           [(or (= r.kind parser.rk-match) (= r.kind parser.rk-match-i))
             (when
               (and (begin-row! st) (need-subject! st r.line))
@@ -4172,7 +4146,7 @@
                                 (regex.regex-match-line?
                                   (& re2)
                                   (svec.get (& lines) (+ li 1) "")))))
-                          (set! li (+ li 1))))
+                          (+= li 1)))
                       (when
                         (not ok-next)
                         (record-fail!
@@ -4276,7 +4250,7 @@
                                   m.end
                                   (- (string.string-length (& line)) m.end))]
                               (set! val (str_cat.str-cat prefix g1 suffix))))))
-                      (set! li (+ li 1)))
+                      (+= li 1))
                     (util.var-table-set! (&mut st.vars) (& r.a) (& val))
                     (when
                       (= (string.string-length (& val)) 0)
@@ -4296,8 +4270,8 @@
                 (cond
                   [(= rc 0) unit]
                   [(= rc 2)
-                    (set! st.rows (- st.rows 1))
-                    (set! st.skipped (+ st.skipped 1))]
+                    (-= st.rows 1)
+                    (+= st.skipped 1)]
                   [else
                     (let
                       [words : svec.Vec (util.split-words-blank (& r.a))]
@@ -4307,7 +4281,7 @@
                         r.line
                         (str_cat.str-cat "check " pname " failed")))])))]
           [else unit]))
-      (set! idx (+ idx 1)))))
+      (+= idx 1))))
 
 ;; Execute one complete variant (intended to run inside its own scratch arena!).
 (define (run-single-variant
@@ -4437,7 +4411,7 @@
             (svec.push-ref! (&mut st.flags) (string.copy (& w)))
             (bbc.byte-buf-builder-push (&mut fk) (cast 32 : u8))
             (bbc.byte-buf-builder-append-string (&mut fk) w))
-          (set! ai (+ ai 1))))
+          (+= ai 1)))
       (set! st.flags-key (bbc.byte-buf-builder-finish-string (& fk))))
     ;; Run setup plugins
     (let
@@ -4449,7 +4423,7 @@
           (!= (run-plugin! cfg (&mut st) (svec.get (& cdef.setups) si "")) 0)
           (record-fail! (&mut st) cdef.line "setup failed")
           (set! setup-ok false))
-        (set! si (+ si 1)))
+        (+= si 1))
       (when
         setup-ok
         (when

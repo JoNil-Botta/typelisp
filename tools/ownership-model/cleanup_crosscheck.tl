@@ -101,7 +101,7 @@
                 (type-id 0)
                 (core.OwnershipProjection.Field (place base) 1)
                 (source 0)))
-            (set! owner (+ owner 1)))))
+            (+= owner 1))))
       out)))
 
 (define (cleanups) : (__tl_dyn-array core.OwnershipCleanup)
@@ -166,7 +166,7 @@
               (source event)))
           (set! (array-ref state.current slot) index)
           (set! (array-ref state.stack state.depth) index)
-          (set! state.depth (+ state.depth 1))
+          (+= state.depth 1)
           (obligation index))))))
 
 (define (current!
@@ -224,7 +224,7 @@
               (when
                 (= (array-ref state.obligations index).place.index (* slot 3))
                 (set! declared? true))
-              (set! index (+ index 1))))
+              (+= index 1)))
           (unless
             declared?
             (let
@@ -235,7 +235,7 @@
               [_unused : core.OwnershipObligationId
                 (current! state modes owner 0)]
               unit))
-          (set! slot (+ slot 1)))))))
+          (+= slot 1))))))
 
 (define (translate-event!
   [state : (&mut state Translation)]
@@ -308,7 +308,7 @@
               (> state.depth 0)
               (= (array-ref state.stack (- state.depth 1)) owner-id.index))
             (begin
-              (set! state.depth (- state.depth 1))
+              (-= state.depth 1)
               (set! (array-ref state.current (model.owner-index owner)) -1)))))]
     [(model.Event.Return owner)
       (begin
@@ -366,7 +366,7 @@
       (while (and (< index (array-length trace)) (not state.finished?))
         (begin
           (translate-event! (&mut state) modes (array-ref trace index) index)
-          (set! index (+ index 1))))
+          (+= index 1)))
       (unless
         state.finished?
         (io.panic "cleanup adapter: missing terminal event"))
@@ -439,7 +439,7 @@
                   (= got.cleanup.index 0)
                   (= want.token (array-ref expected.log index)))
                 (return false))
-              (set! index (+ index 1)))))
+              (+= index 1))))
         true))))
 
 (define (rejection-match?
@@ -552,7 +552,7 @@
                   "ownership-cleanup-crosscheck renaming mismatch: mode={}"
                   mode))
               (return false)))
-          (set! mode (+ mode 1))))
+          (+= mode 1)))
       true)))
 
 (define (direct-cases?) : bool
@@ -581,9 +581,9 @@
                               initial
                               operation)
                             (return false)))
-                        (set! operation (+ operation 1)))))
-                  (set! initial (+ initial 1)))))
-            (set! manual (+ manual 1)))))
+                        (+= operation 1))))
+                  (+= initial 1))))
+            (+= manual 1))))
       true)))
 
 (define (controls?) : bool
@@ -601,7 +601,7 @@
                   "ownership-cleanup-crosscheck control mismatch: case={}"
                   index)
                 (return false)))
-            (set! index (+ index 1)))))
+            (+= index 1))))
       true)))
 
 (define (main) : i64

@@ -1,0 +1,121 @@
+# `typelisp expand` provenance of declaration macros (#11177): generated
+# structs and enums, the outer frames of a declaration macro another one
+# generated, per-invocation routes, and dependency macros forced to source.
+do none
+target -
+opt -
+
+# Generated structs and enums are listed with their invocation like every
+# other generated declaration.
+case expand-generated-aggregates
+file agg.tl
+(defmacro (gen-shapes) : Decls
+  `(begin
+     (defstruct Pt (x i64) (y i64))
+     (defenum Shade (Light) (Dark))
+     (define (origin) : Pt (Pt 0 0))))
+(gen-shapes)
+(define (main) : i64
+  (let
+    [p : Pt (origin)]
+    p.x))
+end-file
+cwd {{dir}}
+run expand agg.tl --generated-declarations
+stderr empty
+stdout contains   struct Pt from gen-shapes at agg.tl:6:1-6:13 (source-ctfe)
+stdout contains   enum Shade from gen-shapes at agg.tl:6:1-6:13 (source-ctfe)
+stdout contains   function origin from gen-shapes at agg.tl:6:1-6:13 (source-ctfe)
+stdout not-contains provenance
+run expand agg.tl --generated-declarations --message-format json
+stderr empty
+sh jq -e -s '.[0].kind == "macro-declarations" and (.[0].declarations | map([.kind, .name, .macro, (.frames | length)])) == [["struct","Pt","gen-shapes",1],["enum","Shade","gen-shapes",1],["function","origin","gen-shapes",1]] and (.[0] | has("note") | not)' "{{stdout}}" >/dev/null
+run expand agg.tl --generated-declarations --at 6:3 --message-format json
+stderr empty
+sh jq -e -s '(.[0].declarations | map(.kind)) == ["struct","enum","function"]' "{{stdout}}" >/dev/null
+run expand agg.tl --generated-declarations --at 8:3
+stderr empty
+stdout contains generated declarations: none
+
+# A declaration macro that another declaration macro generated keeps every
+# outer invocation as a frame, outermost first.
+case expand-nested-declaration-macros
+file nest.tl
+(defmacro (gen-inner) : Decls
+  `(begin
+     (defstruct Cell (v i64))
+     (define (inner-fn) : i64 1)))
+(defmacro (gen-middle) : Decls
+  `(begin
+     (gen-inner)
+     (define (middle-fn) : i64 2)))
+(defmacro (gen-outer) : Decls
+  `(begin
+     (gen-middle)
+     (define (outer-fn) : i64 3)))
+(gen-outer)
+(define (main) : i64 (+ (inner-fn) (+ (middle-fn) (outer-fn))))
+end-file
+cwd {{dir}}
+run expand nest.tl --generated-declarations --message-format json
+stderr empty
+sh jq -e -s '(.[0].declarations | map([.kind, .name, (.frames | map([.depth, .macro]))])) == [["struct","Cell",[[1,"gen-outer"],[2,"gen-middle"],[3,"gen-inner"]]],["function","inner-fn",[[1,"gen-outer"],[2,"gen-middle"],[3,"gen-inner"]]],["function","middle-fn",[[1,"gen-outer"],[2,"gen-middle"]]],["function","outer-fn",[[1,"gen-outer"]]]] and .[0].truncated == false' "{{stdout}}" >/dev/null
+run expand nest.tl --generated-declarations
+stderr empty
+stdout after ^  function inner-fn from gen-outer at nest.tl:13:1-13:12 [(]source-ctfe[)]$
+next-line ^    2[.] gen-middle at nest.tl:13:1-13:12 [(]source-ctfe[)]$
+stdout after ^    2[.] gen-middle at nest.tl:13:1-13:12 [(]source-ctfe[)]$
+next-line ^    3[.] gen-inner at nest.tl:13:1-13:12 [(]source-ctfe[)]$
+# The depth bound applies to the outer frames as to any nested invocation.
+run expand nest.tl --generated-declarations --max-depth 2 --message-format json
+stderr empty
+sh jq -e -s '(.[0].declarations | map(.frames | length)) == [2,2,2,1] and .[0].truncated == true' "{{stdout}}" >/dev/null
+
+# --dependency-macros-from-source loads the dependencies from source, so their
+# macros run in source CTFE; the expansions and declaration frames are the
+# native TLCI route's, only the route differs.
+case expand-dependency-macros-from-source
+file producer/typelisp.pkg
+(package (name "producer") (version "1.0.0") (kind "lib"))
+end-file
+file producer/src/lib.tl
+(defmacro (twice [e : Expr]) : Expr
+  `(+ ,e ,e))
+(defmacro (gen-pair) : Decls
+  `(begin
+     (defstruct Pair (a i64) (b i64))
+     (define (pair-sum [p : Pair]) : i64 (+ p.a p.b))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (producer "../producer")))
+end-file
+file app/src/main.tl
+(import producer.src.lib as producer)
+(producer.gen-pair)
+(define (main) : i64
+  (let
+    [total : i64 (producer.twice 21)]
+    (+ total (pair-sum (Pair 1 2)))))
+end-file
+cwd {{dir}}/app
+exec "{{compiler}}" expand --manifest-path typelisp.pkg --message-format json > "{{dir}}/native.ndjson"
+exec "{{compiler}}" expand --manifest-path typelisp.pkg --dependency-macros-from-source --message-format json > "{{dir}}/source.ndjson"
+exec "{{compiler}}" expand --manifest-path typelisp.pkg --generated-declarations --message-format json > "{{dir}}/native-decls.ndjson"
+exec "{{compiler}}" expand --manifest-path typelisp.pkg --generated-declarations --dependency-macros-from-source --message-format json > "{{dir}}/source-decls.ndjson"
+# The native route builds the dependency first; only the macro records compare.
+sh cd "{{dir}}" && for f in native source native-decls source-decls; do jq -c 'select(.kind | startswith("macro-"))' $f.ndjson > $f.macro; done
+sh cd "{{dir}}" && jq -e -s '[.[0].invocations[] | select(.macro | startswith("producer.")) | .route] | length > 1 and all(. == "native-tlci")' native.macro >/dev/null && jq -e -s '[.[0].invocations[] | select(.macro | startswith("producer.")) | .route] | length > 1 and all(. == "source-ctfe")' source.macro >/dev/null
+sh cd "{{dir}}" && jq -e -s '[.[0].declarations[].frames[] | select(.macro | startswith("producer.")) | .route] | length > 1 and all(. == "native-tlci")' native-decls.macro >/dev/null && jq -e -s '[.[0].declarations[].frames[] | select(.macro | startswith("producer.")) | .route] | length > 1 and all(. == "source-ctfe")' source-decls.macro >/dev/null
+sh cd "{{dir}}" && jq -e -s '(.[0].declarations | map(.kind)) == ["struct","function"]' native-decls.macro >/dev/null
+sh cd "{{dir}}" && for f in native source native-decls source-decls; do jq -c 'del(.route, .invocations[]?.route, .declarations[]?.route, .declarations[]?.frames[]?.route)' $f.macro > $f.cmp; done && cmp native.cmp source.cmp && cmp native-decls.cmp source-decls.cmp
+run expand --manifest-path typelisp.pkg --at 5:20 --dependency-macros-from-source
+stderr empty
+stdout contains macro: producer.src.lib/twice
+stdout contains route: source-ctfe
+stdout after ^expansion:$
+next-line ^[(][+] 21 21[)]$
+# The switch inspects a package's dependencies, so it needs a manifest.
+run expand src/main.tl --dependency-macros-from-source
+exit 1
+stderr contains expand: --dependency-macros-from-source requires --manifest-path

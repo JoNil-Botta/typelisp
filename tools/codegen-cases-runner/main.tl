@@ -104,9 +104,9 @@
       (let
         [first : i64 i]
         (while (and (< i end) (= (array-ref wave-jobs.slots i).fragment-idx fi))
-          (set! i (+ i 1)))
+          (+= i 1))
         (workvec.push-ref! (&mut work) (FragmentWork first i 0 false)))
-      (set! fi (+ fi 1)))
+      (+= fi 1))
     (set! wave-work work)
     (set! wave-unclaimed (- end start))))
 
@@ -138,8 +138,8 @@
               (set! (array-ref wave-work.slots fi).next (+ next 1))
               (set! (array-ref wave-work.slots fi).active (+ active 1))
               (set! (array-ref wave-work.slots fi).exclusive barrier)
-              (set! wave-unclaimed (- wave-unclaimed 1))))))
-      (set! fi (+ fi 1)))
+              (-= wave-unclaimed 1)))))
+      (+= fi 1))
     (unsafe
       (exec.spinlock-release! (ptr-addr-of wave-lock)))
     job))
@@ -303,7 +303,7 @@
     (while (< j count)
       (when
         (= (ivec.get completed j 0) 0)
-        (set! missing (+ missing 1))
+        (+= missing 1)
         (let
           [vidx : i64 (+ start j)]
           [reason : String
@@ -331,7 +331,7 @@
                 " ("
                 reason
                 ")\n")))))
-      (set! j (+ j 1)))
+      (+= j 1))
     (when
       (and (> count 0) (= missing 0) (or join-err decode-err))
       (let
@@ -427,7 +427,7 @@
             workers)]
         (while (< ci count)
           (ivec.push-ref! (&mut completed) 0)
-          (set! ci (+ ci 1)))
+          (+= ci 1))
         (if (<= w 1)
           (let
             [i : i64 start]
@@ -443,7 +443,7 @@
                       results
                       (&mut completed)))
                   (set! decode-err true)))
-              (set! i (+ i 1))))
+              (+= i 1)))
           (let
             [handles : thvec.Vec (thvec.with-capacity w)]
             [i : i64 0]
@@ -461,7 +461,7 @@
                 [(thread.ThreadStringSpawnErr _)
                   ;; If thread spawn fails, drain remaining jobs on caller thread after loop
                   unit])
-              (set! i (+ i 1)))
+              (+= i 1))
             ;; Also drain any remaining work if fewer threads spawned than requested
             (when
               (< (thvec.len (& handles)) w)
@@ -605,8 +605,28 @@
           (begin
             (set! found c)
             (set! matched true))
-          (set! i (+ i 1)))))
+          (+= i 1))))
     found))
+
+(define (self-test-barriers
+  [pf : (& pf parser.ParsedFile)]
+  [ids : (& ids str)]
+  [want : bool]) : i64
+  (let
+    [names : svec.Vec (util.split-words-blank ids)]
+    [fails : i64 0]
+    [i : i64 0]
+    (while (< i (svec.len (& names)))
+      (let
+        [id : String (svec.get (& names) i "")]
+        (+=
+          fails
+          (assert-eq-bool
+            (str_cat.str-cat "barrier " (string.copy (& id)))
+            (self-test-find-case pf (& id)).needs-barrier
+            want)))
+      (+= i 1))
+    fails))
 
 (define (self-test-run-case
   [cfg : (& cfg exec.RunnerConfig)]
@@ -696,135 +716,24 @@
             (let
               [pf : parser.ParsedFile
                 (parser.parse-cases-file (& b-path) (& tmp-dir) false)]
-              (set!
-                fails
-                (+ fails (assert-eq-bool "barrier parse ok" pf.ok true)))
+              (+= fails (assert-eq-bool "barrier parse ok" pf.ok true))
               (when
                 pf.ok
-                (set!
+                (+=
+                  fails
+                  (self-test-barriers
+                    (& pf)
+                    "read-pre-source read-pre-run"
+                    false))
+                (+=
+                  fails
+                  (self-test-barriers
+                    (& pf)
+                    "nonpre-source nonpre-args nonpre-native-in nonpre-prefix-collision nonpre-run nonpre-exec nonpre-same nonpre-test nonpre-cwd setup-prefile file-prefile sh-prefile sh-native-prefile"
+                    true))
+                (+=
                   fails
                   (+
-                    fails
-                    (assert-eq-bool
-                      "barrier read-pre-source"
-                      (self-test-find-case (& pf) "read-pre-source").needs-barrier
-                      false)))
-                (set!
-                  fails
-                  (+
-                    fails
-                    (assert-eq-bool
-                      "barrier read-pre-run"
-                      (self-test-find-case (& pf) "read-pre-run").needs-barrier
-                      false)))
-                (set!
-                  fails
-                  (+
-                    fails
-                    (assert-eq-bool
-                      "barrier nonpre-source"
-                      (self-test-find-case (& pf) "nonpre-source").needs-barrier
-                      true)))
-                (set!
-                  fails
-                  (+
-                    fails
-                    (assert-eq-bool
-                      "barrier nonpre-args"
-                      (self-test-find-case (& pf) "nonpre-args").needs-barrier
-                      true)))
-                (set!
-                  fails
-                  (+
-                    fails
-                    (assert-eq-bool
-                      "barrier nonpre-native-in"
-                      (self-test-find-case (& pf) "nonpre-native-in").needs-barrier
-                      true)))
-                (set!
-                  fails
-                  (+
-                    fails
-                    (assert-eq-bool
-                      "barrier nonpre-prefix-collision"
-                      (self-test-find-case (& pf) "nonpre-prefix-collision").needs-barrier
-                      true)))
-                (set!
-                  fails
-                  (+
-                    fails
-                    (assert-eq-bool
-                      "barrier nonpre-run"
-                      (self-test-find-case (& pf) "nonpre-run").needs-barrier
-                      true)))
-                (set!
-                  fails
-                  (+
-                    fails
-                    (assert-eq-bool
-                      "barrier nonpre-exec"
-                      (self-test-find-case (& pf) "nonpre-exec").needs-barrier
-                      true)))
-                (set!
-                  fails
-                  (+
-                    fails
-                    (assert-eq-bool
-                      "barrier nonpre-same"
-                      (self-test-find-case (& pf) "nonpre-same").needs-barrier
-                      true)))
-                (set!
-                  fails
-                  (+
-                    fails
-                    (assert-eq-bool
-                      "barrier nonpre-test"
-                      (self-test-find-case (& pf) "nonpre-test").needs-barrier
-                      true)))
-                (set!
-                  fails
-                  (+
-                    fails
-                    (assert-eq-bool
-                      "barrier nonpre-cwd"
-                      (self-test-find-case (& pf) "nonpre-cwd").needs-barrier
-                      true)))
-                (set!
-                  fails
-                  (+
-                    fails
-                    (assert-eq-bool
-                      "barrier setup-prefile"
-                      (self-test-find-case (& pf) "setup-prefile").needs-barrier
-                      true)))
-                (set!
-                  fails
-                  (+
-                    fails
-                    (assert-eq-bool
-                      "barrier file-prefile"
-                      (self-test-find-case (& pf) "file-prefile").needs-barrier
-                      true)))
-                (set!
-                  fails
-                  (+
-                    fails
-                    (assert-eq-bool
-                      "barrier sh-prefile"
-                      (self-test-find-case (& pf) "sh-prefile").needs-barrier
-                      true)))
-                (set!
-                  fails
-                  (+
-                    fails
-                    (assert-eq-bool
-                      "barrier sh-native-prefile"
-                      (self-test-find-case (& pf) "sh-native-prefile").needs-barrier
-                      true)))
-                (set!
-                  fails
-                  (+
-                    fails
                     (assert-eq-bool
                       "copy from repo to variant stays local"
                       (parser.case-needs-repo-barrier?
@@ -858,11 +767,9 @@
             (let
               [pf : parser.ParsedFile
                 (parser.parse-cases-file (& shell-path) (& tmp-dir) false)]
-              (set!
+              (+=
                 fails
-                (+
-                  fails
-                  (assert-eq-bool "parse native shell fixtures" pf.ok true)))
+                (assert-eq-bool "parse native shell fixtures" pf.ok true))
               (when
                 pf.ok
                 (set! cfg.sh-bin "codegen-cases-no-such-shell")
@@ -879,10 +786,9 @@
                       (& pf)
                       (& work-dir)
                       "failed-native-chain")]
-                  (set!
+                  (+=
                     fails
                     (+
-                      fails
                       (assert-eq-i64
                         "native printf chain works without sh"
                         native.failures
@@ -899,14 +805,12 @@
                       (& pf)
                       (& work-dir)
                       "chain-fallback")]
-                  (set!
+                  (+=
                     fails
-                    (+
-                      fails
-                      (assert-eq-i64
-                        "unsupported chain falls back before any effects"
-                        fallback.failures
-                        0)))))))
+                    (assert-eq-i64
+                      "unsupported chain falls back before any effects"
+                      fallback.failures
+                      0))))))
           ;; Finding 2: same-metric fails closed on unknown metrics / missing fns and splits NAME:ARG.
           (let
             [asm-a : String
@@ -917,54 +821,46 @@
             [b-file : String (str_cat.str-cat (string.copy (& tmp-dir)) "/b.s")]
             (util.write-file! (& a-file) (& asm-a))
             (util.write-file! (& b-file) (& asm-b))
-            (set!
+            (+=
               fails
-              (+
-                fails
-                (assert-eq-i64
-                  "same-metric rejects unknown metric"
-                  (exec.check-same-metric-asm
-                    (& asm-a)
-                    (& a-file)
-                    "fn"
-                    "nonexistent-metric")
-                  1)))
-            (set!
+              (assert-eq-i64
+                "same-metric rejects unknown metric"
+                (exec.check-same-metric-asm
+                  (& asm-a)
+                  (& a-file)
+                  "fn"
+                  "nonexistent-metric")
+                1))
+            (+=
               fails
-              (+
-                fails
-                (assert-eq-i64
-                  "same-metric rejects missing fn"
-                  (exec.check-same-metric-asm
-                    (& asm-a)
-                    (& a-file)
-                    "no_such_fn"
-                    "csr-pushes")
-                  1)))
-            (set!
+              (assert-eq-i64
+                "same-metric rejects missing fn"
+                (exec.check-same-metric-asm
+                  (& asm-a)
+                  (& a-file)
+                  "no_such_fn"
+                  "csr-pushes")
+                1))
+            (+=
               fails
-              (+
-                fails
-                (assert-eq-i64
-                  "same-metric NAME:ARG match"
-                  (exec.check-same-metric-asm
-                    (& asm-a)
-                    (& a-file)
-                    "fn"
-                    "distinct:%r1[23]")
-                  0)))
-            (set!
+              (assert-eq-i64
+                "same-metric NAME:ARG match"
+                (exec.check-same-metric-asm
+                  (& asm-a)
+                  (& a-file)
+                  "fn"
+                  "distinct:%r1[23]")
+                0))
+            (+=
               fails
-              (+
-                fails
-                (assert-eq-i64
-                  "same-metric NAME:ARG diff"
-                  (exec.check-same-metric-asm
-                    (& asm-a)
-                    (& b-file)
-                    "fn"
-                    "distinct:%r1[23]")
-                  1))))
+              (assert-eq-i64
+                "same-metric NAME:ARG diff"
+                (exec.check-same-metric-asm
+                  (& asm-a)
+                  (& b-file)
+                  "fn"
+                  "distinct:%r1[23]")
+                1)))
           ;; Finding 3, 4a, 4b, 5: runtime execution checks via run-single-variant.
           (let
             [r-path : String
@@ -1009,227 +905,189 @@
             (let
               [pf : parser.ParsedFile
                 (parser.parse-cases-file (& r-path) (& tmp-dir) false)]
-              (set!
-                fails
-                (+ fails (assert-eq-bool "runtime cases parse ok" pf.ok true)))
+              (+= fails (assert-eq-bool "runtime cases parse ok" pf.ok true))
               (when
                 pf.ok
-                (set!
+                (+=
                   fails
-                  (+
-                    fails
-                    (assert-eq-i64
-                      "simd native unavailable exits 1"
-                      (self-test-run-case
-                        (& cfg)
-                        (& pf)
-                        (& work-dir)
-                        "simd-native-unavail").failures
-                      0)))
-                (set!
+                  (assert-eq-i64
+                    "simd native unavailable exits 1"
+                    (self-test-run-case
+                      (& cfg)
+                      (& pf)
+                      (& work-dir)
+                      "simd-native-unavail").failures
+                    0))
+                (+=
                   fails
-                  (+
-                    fails
-                    (assert-eq-i64
-                      "simd native unavailable fails exit 0"
-                      (self-test-run-case
-                        (& cfg)
-                        (& pf)
-                        (& work-dir)
-                        "simd-native-unavail-fail").failures
-                      1)))
-                (set!
+                  (assert-eq-i64
+                    "simd native unavailable fails exit 0"
+                    (self-test-run-case
+                      (& cfg)
+                      (& pf)
+                      (& work-dir)
+                      "simd-native-unavail-fail").failures
+                    1))
+                (+=
                   fails
-                  (+
-                    fails
-                    (assert-eq-i64
-                      "simd shell unavailable exits 1"
-                      (self-test-run-case
-                        (& cfg)
-                        (& pf)
-                        (& work-dir)
-                        "simd-shell-unavail").failures
-                      0)))
-                (set!
+                  (assert-eq-i64
+                    "simd shell unavailable exits 1"
+                    (self-test-run-case
+                      (& cfg)
+                      (& pf)
+                      (& work-dir)
+                      "simd-shell-unavail").failures
+                    0))
+                (+=
                   fails
-                  (+
-                    fails
-                    (assert-eq-i64
-                      "simd scalar native succeeds"
-                      (self-test-run-case
-                        (& cfg)
-                        (& pf)
-                        (& work-dir)
-                        "simd-scalar-ok").failures
-                      0)))
-                (set!
+                  (assert-eq-i64
+                    "simd scalar native succeeds"
+                    (self-test-run-case
+                      (& cfg)
+                      (& pf)
+                      (& work-dir)
+                      "simd-scalar-ok").failures
+                    0))
+                (+=
                   fails
-                  (+
-                    fails
-                    (assert-eq-i64
-                      "exit 0a fails closed"
-                      (self-test-run-case
-                        (& cfg)
-                        (& pf)
-                        (& work-dir)
-                        "exit-bad-int").failures
-                      1)))
-                (set!
+                  (assert-eq-i64
+                    "exit 0a fails closed"
+                    (self-test-run-case
+                      (& cfg)
+                      (& pf)
+                      (& work-dir)
+                      "exit-bad-int").failures
+                    1))
+                (+=
                   fails
-                  (+
-                    fails
-                    (assert-eq-i64
-                      "not-match invalid regex fails closed"
-                      (self-test-run-case
-                        (& cfg)
-                        (& pf)
-                        (& work-dir)
-                        "not-match-bad-re").failures
-                      1)))
-                (set!
+                  (assert-eq-i64
+                    "not-match invalid regex fails closed"
+                    (self-test-run-case
+                      (& cfg)
+                      (& pf)
+                      (& work-dir)
+                      "not-match-bad-re").failures
+                    1))
+                (+=
                   fails
-                  (+
-                    fails
-                    (assert-eq-i64
-                      "match invalid regex fails closed"
-                      (self-test-run-case
-                        (& cfg)
-                        (& pf)
-                        (& work-dir)
-                        "match-bad-re").failures
-                      1)))
-                (set!
+                  (assert-eq-i64
+                    "match invalid regex fails closed"
+                    (self-test-run-case
+                      (& cfg)
+                      (& pf)
+                      (& work-dir)
+                      "match-bad-re").failures
+                    1))
+                (+=
                   fails
-                  (+
-                    fails
-                    (assert-eq-i64
-                      "count invalid regex fails closed"
-                      (self-test-run-case
-                        (& cfg)
-                        (& pf)
-                        (& work-dir)
-                        "count-bad-re").failures
-                      1)))
-                (set!
+                  (assert-eq-i64
+                    "count invalid regex fails closed"
+                    (self-test-run-case
+                      (& cfg)
+                      (& pf)
+                      (& work-dir)
+                      "count-bad-re").failures
+                    1))
+                (+=
                   fails
-                  (+
-                    fails
-                    (assert-eq-i64
-                      "next-line invalid regex fails closed"
-                      (self-test-run-case
-                        (& cfg)
-                        (& pf)
-                        (& work-dir)
-                        "next-line-bad-re").failures
-                      1)))
-                (set!
+                  (assert-eq-i64
+                    "next-line invalid regex fails closed"
+                    (self-test-run-case
+                      (& cfg)
+                      (& pf)
+                      (& work-dir)
+                      "next-line-bad-re").failures
+                    1))
+                (+=
                   fails
-                  (+
-                    fails
-                    (assert-eq-i64
-                      "capture invalid regex fails closed"
-                      (self-test-run-case
-                        (& cfg)
-                        (& pf)
-                        (& work-dir)
-                        "capture-bad-re").failures
-                      1)))
-                (set!
+                  (assert-eq-i64
+                    "capture invalid regex fails closed"
+                    (self-test-run-case
+                      (& cfg)
+                      (& pf)
+                      (& work-dir)
+                      "capture-bad-re").failures
+                    1))
+                (+=
                   fails
-                  (+
-                    fails
-                    (assert-eq-i64
-                      "sh . failing script fails"
-                      (self-test-run-case
-                        (& cfg)
-                        (& pf)
-                        (& work-dir)
-                        "sh-source-fail").failures
-                      1)))
-                (set!
+                  (assert-eq-i64
+                    "sh . failing script fails"
+                    (self-test-run-case
+                      (& cfg)
+                      (& pf)
+                      (& work-dir)
+                      "sh-source-fail").failures
+                    1))
+                (+=
                   fails
-                  (+
-                    fails
-                    (assert-eq-i64
-                      "sh . enables sourced fn in exec"
-                      (self-test-run-case
-                        (& cfg)
-                        (& pf)
-                        (& work-dir)
-                        "sh-source-exec-fn").failures
-                      0)))
-                (set!
+                  (assert-eq-i64
+                    "sh . enables sourced fn in exec"
+                    (self-test-run-case
+                      (& cfg)
+                      (& pf)
+                      (& work-dir)
+                      "sh-source-exec-fn").failures
+                    0))
+                (+=
                   fails
-                  (+
-                    fails
-                    (assert-eq-i64
-                      "sh mkdir without -p fails on existing"
-                      (self-test-run-case
-                        (& cfg)
-                        (& pf)
-                        (& work-dir)
-                        "sh-mkdir-existing-fails").failures
-                      1)))
-                (set!
+                  (assert-eq-i64
+                    "sh mkdir without -p fails on existing"
+                    (self-test-run-case
+                      (& cfg)
+                      (& pf)
+                      (& work-dir)
+                      "sh-mkdir-existing-fails").failures
+                    1))
+                (+=
                   fails
-                  (+
-                    fails
-                    (assert-eq-i64
-                      "sh mkdir -p ok on existing"
-                      (self-test-run-case
-                        (& cfg)
-                        (& pf)
-                        (& work-dir)
-                        "sh-mkdir-p-ok").failures
-                      0)))
-                (set!
+                  (assert-eq-i64
+                    "sh mkdir -p ok on existing"
+                    (self-test-run-case
+                      (& cfg)
+                      (& pf)
+                      (& work-dir)
+                      "sh-mkdir-p-ok").failures
+                    0))
+                (+=
                   fails
-                  (+
-                    fails
-                    (assert-eq-i64
-                      "sh rm -r without -f fails on missing"
-                      (self-test-run-case
-                        (& cfg)
-                        (& pf)
-                        (& work-dir)
-                        "sh-rm-r-missing-fails").failures
-                      1)))
-                (set!
+                  (assert-eq-i64
+                    "sh rm -r without -f fails on missing"
+                    (self-test-run-case
+                      (& cfg)
+                      (& pf)
+                      (& work-dir)
+                      "sh-rm-r-missing-fails").failures
+                    1))
+                (+=
                   fails
-                  (+
-                    fails
-                    (assert-eq-i64
-                      "sh rm -rf ok on missing"
-                      (self-test-run-case
-                        (& cfg)
-                        (& pf)
-                        (& work-dir)
-                        "sh-rm-rf-missing-ok").failures
-                      0)))
-                (set!
+                  (assert-eq-i64
+                    "sh rm -rf ok on missing"
+                    (self-test-run-case
+                      (& cfg)
+                      (& pf)
+                      (& work-dir)
+                      "sh-rm-rf-missing-ok").failures
+                    0))
+                (+=
                   fails
-                  (+
-                    fails
-                    (assert-eq-i64
-                      "sh cp preserves executable and -p"
-                      (self-test-run-case
-                        (& cfg)
-                        (& pf)
-                        (& work-dir)
-                        "sh-cp-exec-and-p").failures
-                      0)))
-                (set!
+                  (assert-eq-i64
+                    "sh cp preserves executable and -p"
+                    (self-test-run-case
+                      (& cfg)
+                      (& pf)
+                      (& work-dir)
+                      "sh-cp-exec-and-p").failures
+                    0))
+                (+=
                   fails
-                  (+
-                    fails
-                    (assert-eq-i64
-                      "sh mv into existing dir"
-                      (self-test-run-case
-                        (& cfg)
-                        (& pf)
-                        (& work-dir)
-                        "sh-mv-into-dir").failures
-                      0)))
+                  (assert-eq-i64
+                    "sh mv into existing dir"
+                    (self-test-run-case
+                      (& cfg)
+                      (& pf)
+                      (& work-dir)
+                      "sh-mv-into-dir").failures
+                    0))
                 (let
                   [missing : exec.VariantResult
                     (self-test-run-case
@@ -1243,56 +1101,46 @@
                       (& pf)
                       (& work-dir)
                       "sh-cp-r-write-reports")]
-                  (set!
+                  (+=
                     fails
-                    (+
-                      fails
-                      (assert-eq-i64
-                        "sh cp -R missing source fails"
-                        missing.failures
-                        1)))
-                  (set!
+                    (assert-eq-i64
+                      "sh cp -R missing source fails"
+                      missing.failures
+                      1))
+                  (+=
                     fails
-                    (+
-                      fails
-                      (assert-eq-bool
-                        "sh cp -R missing source reports path"
-                        (and
-                          (string.contains
-                            (& missing.stderr-log)
-                            "  cp: cannot stat: io: not found: ")
-                          (string.contains (& missing.stderr-log) "no-such-src"))
-                        true)))
-                  (set!
+                    (assert-eq-bool
+                      "sh cp -R missing source reports path"
+                      (and
+                        (string.contains
+                          (& missing.stderr-log)
+                          "  cp: cannot stat: io: not found: ")
+                        (string.contains (& missing.stderr-log) "no-such-src"))
+                      true))
+                  (+=
                     fails
-                    (+
-                      fails
-                      (assert-eq-i64
-                        "sh cp -R blocked destination fails"
-                        blocked.failures
-                        1)))
-                  (set!
+                    (assert-eq-i64
+                      "sh cp -R blocked destination fails"
+                      blocked.failures
+                      1))
+                  (+=
                     fails
-                    (+
-                      fails
-                      (assert-eq-bool
-                        "sh cp -R blocked destination reports nested path"
-                        (and
-                          (string.contains
-                            (& blocked.stderr-log)
-                            "  cp: cannot write: io: ")
-                          (string.contains (& blocked.stderr-log) "sub")
-                          (string.contains (& blocked.stderr-log) "a.txt"))
-                        true)))))))
+                    (assert-eq-bool
+                      "sh cp -R blocked destination reports nested path"
+                      (and
+                        (string.contains
+                          (& blocked.stderr-log)
+                          "  cp: cannot write: io: ")
+                        (string.contains (& blocked.stderr-log) "sub")
+                        (string.contains (& blocked.stderr-log) "a.txt"))
+                      true))))))
           ;; Finding 4c: wave decode & join error fail-closed checks.
-          (set!
+          (+=
             fails
-            (+
-              fails
-              (assert-eq-i64
-                "re invalid count returns -1"
-                (regex.regex-count-lines "[unclosed" "abc\n" false)
-                -1)))
+            (assert-eq-i64
+              "re invalid count returns -1"
+              (regex.regex-count-lines "[unclosed" "abc\n" false)
+              -1))
           (let
             [res1 : resvec.Vec (resvec.with-capacity 2)]
             [done1 : ivec.Vec (ivec.with-capacity 2)]
@@ -1313,11 +1161,9 @@
                   "0\t0\t1\t0\t0\t0\t0\t10\t0\nhi"
                   (&mut res1)
                   (&mut done1))]
-              (set!
+              (+=
                 fails
-                (+
-                  fails
-                  (assert-eq-bool "wave decode truncated fails" ok-trunc false)))
+                (assert-eq-bool "wave decode truncated fails" ok-trunc false))
               (finalize-wave-results!
                 0
                 2
@@ -1325,22 +1171,18 @@
                 (not ok-trunc)
                 (& done1)
                 (&mut res1))
-              (set!
+              (+=
                 fails
-                (+
-                  fails
-                  (assert-eq-i64
-                    "wave missing job 0 failed"
-                    (array-ref res1.slots 0).failures
-                    1)))
-              (set!
+                (assert-eq-i64
+                  "wave missing job 0 failed"
+                  (array-ref res1.slots 0).failures
+                  1))
+              (+=
                 fails
-                (+
-                  fails
-                  (assert-eq-i64
-                    "wave missing job 1 failed"
-                    (array-ref res1.slots 1).failures
-                    1)))))
+                (assert-eq-i64
+                  "wave missing job 1 failed"
+                  (array-ref res1.slots 1).failures
+                  1))))
           (let
             [res2 : resvec.Vec (resvec.with-capacity 1)]
             [done2 : ivec.Vec (ivec.with-capacity 1)]
@@ -1356,11 +1198,9 @@
                   "0a\t0\t1\t0\t0\t0\t0\t0\t0\n"
                   (&mut res2)
                   (&mut done2))]
-              (set!
+              (+=
                 fails
-                (+
-                  fails
-                  (assert-eq-bool "wave decode non-numeric fails" ok-bad false)))))
+                (assert-eq-bool "wave decode non-numeric fails" ok-bad false))))
           (let
             [res3 : resvec.Vec (resvec.with-capacity 1)]
             [done3 : ivec.Vec (ivec.with-capacity 1)]
@@ -1376,19 +1216,15 @@
                   "0\t0\t1\t0\t0\t0\t0\t0\t0\n"
                   (&mut res3)
                   (&mut done3))]
-              (set!
-                fails
-                (+ fails (assert-eq-bool "wave decode valid ok" ok-good true)))
+              (+= fails (assert-eq-bool "wave decode valid ok" ok-good true))
               ;; Simulated ThreadStringJoinErr must still fail the wave even if job 0 decoded.
               (finalize-wave-results! 0 1 true false (& done3) (&mut res3))
-              (set!
+              (+=
                 fails
-                (+
-                  fails
-                  (assert-eq-i64
-                    "wave join error fails wave"
-                    (array-ref res3.slots 0).failures
-                    1)))))
+                (assert-eq-i64
+                  "wave join error fails wave"
+                  (array-ref res3.slots 0).failures
+                  1))))
           (util.rm-rf! (& tmp-dir))
           fails)])))
 
@@ -1439,7 +1275,7 @@
                           [fid : String (svec.get (& cols) 0 "")]
                           [fsrc : String (svec.get (& cols) 1 "")]
                           (cond
-                            [(parser.svec-has? (& seen-ids) (& fid))
+                            [(util.svec-has? (& seen-ids) (& fid))
                               (set! ok false)
                               (set!
                                 err
@@ -1447,7 +1283,7 @@
                                   (string.copy (& cfile))
                                   ": duplicate case "
                                   fid))]
-                            [(parser.svec-has? (& seen-sources) (& fsrc))
+                            [(util.svec-has? (& seen-sources) (& fsrc))
                               (set! ok false)
                               (set!
                                 err
@@ -1458,7 +1294,7 @@
                             [else
                               (svec.push-ref! (&mut seen-ids) fid)
                               (svec.push-ref! (&mut seen-sources) fsrc)]))))))
-                (set! li (+ li 1)))
+                (+= li 1))
               (when
                 ok
                 (bbc.byte-buf-builder-append-string
@@ -1470,7 +1306,7 @@
               (while (and ok (< ci nc))
                 (let
                   [cdef : parser.CaseDef (parser.parsed-cases-get (& pf) ci)]
-                  (if (parser.svec-has? (& seen-ids) (& cdef.id))
+                  (if (util.svec-has? (& seen-ids) (& cdef.id))
                     (begin
                       (set! ok false)
                       (set!
@@ -1482,13 +1318,13 @@
                           ": duplicate case "
                           cdef.id)))
                     (svec.push-ref! (&mut seen-ids) (string.copy (& cdef.id)))))
-                (set! ci (+ ci 1)))
+                (+= ci 1))
               (when
                 (and ok do-list)
                 (bbc.byte-buf-builder-append-string
                   (&mut out)
                   (parser.render-list (& pf))))))))
-      (set! fi (+ fi 1)))
+      (+= fi 1))
     (ValidateExpandedResult ok err (bbc.byte-buf-builder-finish-string (& out)))))
 
 (define (self-test-directory-loading) : i64
@@ -1539,41 +1375,33 @@
             (svec.push-ref! (&mut in-v) (string.copy (& valid-dir)))
             (let
               [exp : util.CaseInputsResult (util.expand-case-inputs (& in-v))]
-              (set!
+              (+= fails (assert-eq-bool "dir expand valid ok" exp.ok true))
+              (+=
                 fails
-                (+ fails (assert-eq-bool "dir expand valid ok" exp.ok true)))
-              (set!
-                fails
-                (+
-                  fails
-                  (assert-eq-i64
-                    "dir expand valid count"
-                    (svec.len (& exp.files))
-                    2)))
+                (assert-eq-i64
+                  "dir expand valid count"
+                  (svec.len (& exp.files))
+                  2))
               (when
                 (and exp.ok (= (svec.len (& exp.files)) 2))
-                (set!
+                (+=
                   fails
-                  (+
-                    fails
-                    (assert-eq-str
-                      "dir expand sorted 0"
-                      (svec.get (& exp.files) 0 "")
-                      (&
-                        (str_cat.str-cat
-                          (string.copy (& valid-dir))
-                          "/01-first.cases")))))
-                (set!
+                  (assert-eq-str
+                    "dir expand sorted 0"
+                    (svec.get (& exp.files) 0 "")
+                    (&
+                      (str_cat.str-cat
+                        (string.copy (& valid-dir))
+                        "/01-first.cases"))))
+                (+=
                   fails
-                  (+
-                    fails
-                    (assert-eq-str
-                      "dir expand sorted 1"
-                      (svec.get (& exp.files) 1 "")
-                      (&
-                        (str_cat.str-cat
-                          (string.copy (& valid-dir))
-                          "/02-second.cases")))))
+                  (assert-eq-str
+                    "dir expand sorted 1"
+                    (svec.get (& exp.files) 1 "")
+                    (&
+                      (str_cat.str-cat
+                        (string.copy (& valid-dir))
+                        "/02-second.cases"))))
                 (let
                   [vr : ValidateExpandedResult
                     (validate-expanded-files
@@ -1587,22 +1415,18 @@
                       "/01-first.cases first-case [linux-x86_64 1 -]\n"
                       (string.copy (& valid-dir))
                       "/02-second.cases second-case [linux-x86_64 2 -]\n")]
-                  (set!
+                  (+=
                     fails
-                    (+
-                      fails
-                      (assert-eq-bool
-                        "dir validate isolated defaults ok"
-                        vr.ok
-                        true)))
-                  (set!
+                    (assert-eq-bool
+                      "dir validate isolated defaults ok"
+                      vr.ok
+                      true))
+                  (+=
                     fails
-                    (+
-                      fails
-                      (assert-eq-str
-                        "dir validate list output"
-                        (& vr.output)
-                        (& want))))))))
+                    (assert-eq-str
+                      "dir validate list output"
+                      (& vr.output)
+                      (& want)))))))
           ;; Global duplicate case-ID across two files in one directory.
           (util.write-file!
             (& (str_cat.str-cat (string.copy (& dup-dir)) "/a.cases"))
@@ -1615,9 +1439,7 @@
             (svec.push-ref! (&mut in-v) (string.copy (& dup-dir)))
             (let
               [exp : util.CaseInputsResult (util.expand-case-inputs (& in-v))]
-              (set!
-                fails
-                (+ fails (assert-eq-bool "dup dir expand ok" exp.ok true)))
+              (+= fails (assert-eq-bool "dup dir expand ok" exp.ok true))
               (when
                 exp.ok
                 (let
@@ -1627,14 +1449,12 @@
                       (& tmp-dir)
                       true
                       false)]
-                  (set!
+                  (+=
                     fails
-                    (+
-                      fails
-                      (assert-eq-bool
-                        "dup case across files rejected"
-                        vr.ok
-                        false)))))))
+                    (assert-eq-bool
+                      "dup case across files rejected"
+                      vr.ok
+                      false))))))
           ;; Stray non-.cases entry rejected.
           (util.write-file!
             (& (str_cat.str-cat (string.copy (& stray-dir)) "/a.cases"))
@@ -1647,9 +1467,7 @@
             (svec.push-ref! (&mut in-v) (string.copy (& stray-dir)))
             (let
               [exp : util.CaseInputsResult (util.expand-case-inputs (& in-v))]
-              (set!
-                fails
-                (+ fails (assert-eq-bool "stray dir rejected" exp.ok false)))))
+              (+= fails (assert-eq-bool "stray dir rejected" exp.ok false))))
           ;; Nested directory rejected.
           (util.write-file!
             (& (str_cat.str-cat (string.copy (& nested-dir)) "/a.cases"))
@@ -1659,18 +1477,14 @@
             (svec.push-ref! (&mut in-v) (string.copy (& nested-dir)))
             (let
               [exp : util.CaseInputsResult (util.expand-case-inputs (& in-v))]
-              (set!
-                fails
-                (+ fails (assert-eq-bool "nested dir rejected" exp.ok false)))))
+              (+= fails (assert-eq-bool "nested dir rejected" exp.ok false))))
           ;; Empty directory rejected.
           (let
             [in-v : svec.Vec (svec.new)]
             (svec.push-ref! (&mut in-v) (string.copy (& empty-dir)))
             (let
               [exp : util.CaseInputsResult (util.expand-case-inputs (& in-v))]
-              (set!
-                fails
-                (+ fails (assert-eq-bool "empty dir rejected" exp.ok false)))))
+              (+= fails (assert-eq-bool "empty dir rejected" exp.ok false))))
           ;; --list-fixtures across directory + global duplicate fixture-source rejection.
           (util.write-file!
             (& (str_cat.str-cat (string.copy (& tests-dir)) "/f1.tl"))
@@ -1698,19 +1512,13 @@
                       (& tmp-dir)
                       true
                       true)]
-                  (set!
+                  (+= fails (assert-eq-bool "fixtures dir valid ok" vr.ok true))
+                  (+=
                     fails
-                    (+
-                      fails
-                      (assert-eq-bool "fixtures dir valid ok" vr.ok true)))
-                  (set!
-                    fails
-                    (+
-                      fails
-                      (assert-eq-str
-                        "fixtures dir output"
-                        (& vr.output)
-                        "fix-a\ttests/f1.tl\nfix-b\ttests/f2.tl\n")))))))
+                    (assert-eq-str
+                      "fixtures dir output"
+                      (& vr.output)
+                      "fix-a\ttests/f1.tl\nfix-b\ttests/f2.tl\n"))))))
           (util.write-file!
             (& (str_cat.str-cat (string.copy (& fix-dup-dir)) "/a.cases"))
             "do none\ncase fix-a\nsource tests/f1.tl\n")
@@ -1731,14 +1539,9 @@
                       (& tmp-dir)
                       true
                       true)]
-                  (set!
+                  (+=
                     fails
-                    (+
-                      fails
-                      (assert-eq-bool
-                        "fixtures dup source rejected"
-                        vr.ok
-                        false)))))))
+                    (assert-eq-bool "fixtures dup source rejected" vr.ok false))))))
           (util.rm-rf! (& tmp-dir))
           fails)])))
 
@@ -1746,137 +1549,105 @@
   (let
     [fails : i64 0]
     ;; 1. Regex positive & negative tests: POSIX classes, {m,n}, |, ^/$, -i, capture group 1
-    (set!
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-bool
-          "re posix space"
-          (regex.regex-match-text?
-            "^[[:space:]]+movq"
-            "    movq %rax, %rbx\n"
-            false)
-          true)))
-    (set!
+      (assert-eq-bool
+        "re posix space"
+        (regex.regex-match-text?
+          "^[[:space:]]+movq"
+          "    movq %rax, %rbx\n"
+          false)
+        true))
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-bool
-          "re posix space neg"
-          (regex.regex-match-text?
-            "^[[:space:]]+movq"
-            "movq %rax, %rbx\n"
-            false)
-          false)))
-    (set!
+      (assert-eq-bool
+        "re posix space neg"
+        (regex.regex-match-text? "^[[:space:]]+movq" "movq %rax, %rbx\n" false)
+        false))
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-bool
-          "re {40} hex ok"
-          (regex.regex-match-text?
-            "^([0-9a-f]{40})$"
-            "0123456789abcdef0123456789abcdef01234567\n"
-            false)
-          true)))
-    (set!
+      (assert-eq-bool
+        "re {40} hex ok"
+        (regex.regex-match-text?
+          "^([0-9a-f]{40})$"
+          "0123456789abcdef0123456789abcdef01234567\n"
+          false)
+        true))
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-bool
-          "re {40} hex short"
-          (regex.regex-match-text?
-            "^([0-9a-f]{40})$"
-            "0123456789abcdef0123456789abcdef0123456\n"
-            false)
-          false)))
-    (set!
+      (assert-eq-bool
+        "re {40} hex short"
+        (regex.regex-match-text?
+          "^([0-9a-f]{40})$"
+          "0123456789abcdef0123456789abcdef0123456\n"
+          false)
+        false))
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-bool
-          "re {40} hex long"
-          (regex.regex-match-text?
-            "^([0-9a-f]{40})$"
-            "0123456789abcdef0123456789abcdef012345678\n"
-            false)
-          false)))
-    (set!
+      (assert-eq-bool
+        "re {40} hex long"
+        (regex.regex-match-text?
+          "^([0-9a-f]{40})$"
+          "0123456789abcdef0123456789abcdef012345678\n"
+          false)
+        false))
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-bool
-          "re {2,4} min"
-          (regex.regex-match-text? "^a{2,4}$" "a\n" false)
-          false)))
-    (set!
+      (assert-eq-bool
+        "re {2,4} min"
+        (regex.regex-match-text? "^a{2,4}$" "a\n" false)
+        false))
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-bool
-          "re {2,4} mid"
-          (regex.regex-match-text? "^a{2,4}$" "aaa\n" false)
-          true)))
-    (set!
+      (assert-eq-bool
+        "re {2,4} mid"
+        (regex.regex-match-text? "^a{2,4}$" "aaa\n" false)
+        true))
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-bool
-          "re {2,4} max+1"
-          (regex.regex-match-text? "^a{2,4}$" "aaaaa\n" false)
-          false)))
-    (set!
+      (assert-eq-bool
+        "re {2,4} max+1"
+        (regex.regex-match-text? "^a{2,4}$" "aaaaa\n" false)
+        false))
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-bool
-          "re alt"
-          (regex.regex-match-text?
-            "^[[:space:]]+movq \\(%r(di|cx)\\), %rax$"
-            "    movq (%rcx), %rax\n"
-            false)
-          true)))
-    (set!
+      (assert-eq-bool
+        "re alt"
+        (regex.regex-match-text?
+          "^[[:space:]]+movq \\(%r(di|cx)\\), %rax$"
+          "    movq (%rcx), %rax\n"
+          false)
+        true))
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-bool
-          "re alt neg"
-          (regex.regex-match-text?
-            "^[[:space:]]+movq \\(%r(di|cx)\\), %rax$"
-            "    movq (%rdx), %rax\n"
-            false)
-          false)))
-    (set!
+      (assert-eq-bool
+        "re alt neg"
+        (regex.regex-match-text?
+          "^[[:space:]]+movq \\(%r(di|cx)\\), %rax$"
+          "    movq (%rdx), %rax\n"
+          false)
+        false))
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-bool
-          "re case-insensitive"
-          (regex.regex-match-text?
-            "error:.*unknown"
-            "ERROR: Unknown flag\n"
-            true)
-          true)))
-    (set!
+      (assert-eq-bool
+        "re case-insensitive"
+        (regex.regex-match-text? "error:.*unknown" "ERROR: Unknown flag\n" true)
+        true))
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-bool
-          "re case-sensitive neg"
-          (regex.regex-match-text?
-            "error:.*unknown"
-            "ERROR: Unknown flag\n"
-            false)
-          false)))
-    (set!
+      (assert-eq-bool
+        "re case-sensitive neg"
+        (regex.regex-match-text?
+          "error:.*unknown"
+          "ERROR: Unknown flag\n"
+          false)
+        false))
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-i64
-          "re count per-line"
-          (regex.regex-count-lines "^foo$" "foo\nbar\nfoo\nfoobar\n" false)
-          2)))
+      (assert-eq-i64
+        "re count per-line"
+        (regex.regex-count-lines "^foo$" "foo\nbar\nfoo\nfoobar\n" false)
+        2))
     ;; Capture group 1 on tricky xmm12 pattern
     (let
       [prog : regex.RegexProg
@@ -1885,66 +1656,50 @@
           false)]
       [line : String "    movups (%rdi), %xmm12"]
       [m : regex.RegexMatch (regex.regex-find-line (& prog) (& line))]
-      (set!
+      (+=
         fails
-        (+
-          fails
-          (assert-eq-bool "re capture xmm12 ok" (and m.matched m.g1-ok) true)))
+        (assert-eq-bool "re capture xmm12 ok" (and m.matched m.g1-ok) true))
       (when
         (and m.matched m.g1-ok)
-        (set!
+        (+=
           fails
-          (+
-            fails
-            (assert-eq-str
-              "re capture xmm12 val"
-              (string.substring (& line) m.g1-start (- m.g1-end m.g1-start))
-              "%xmm12")))))
+          (assert-eq-str
+            "re capture xmm12 val"
+            (string.substring (& line) m.g1-start (- m.g1-end m.g1-start))
+            "%xmm12"))))
     ;; Capture group 1 on sha1
     (let
       [prog : regex.RegexProg (regex.regex-compile "^([0-9a-f]{40})$" false)]
       [line : String "deadbeef0123456789abcdef0123456789abcdef"]
       [m : regex.RegexMatch (regex.regex-find-line (& prog) (& line))]
-      (set!
+      (+=
         fails
-        (+
-          fails
-          (assert-eq-bool "re capture sha1 ok" (and m.matched m.g1-ok) true)))
+        (assert-eq-bool "re capture sha1 ok" (and m.matched m.g1-ok) true))
       (when
         (and m.matched m.g1-ok)
-        (set!
+        (+=
           fails
-          (+
-            fails
-            (assert-eq-str
-              "re capture sha1 val"
-              (string.substring (& line) m.g1-start (- m.g1-end m.g1-start))
-              (& line))))))
+          (assert-eq-str
+            "re capture sha1 val"
+            (string.substring (& line) m.g1-start (- m.g1-end m.g1-start))
+            (& line)))))
     ;; Glob tests
-    (set!
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-bool
-          "glob star"
-          (util.glob-match? "secret-generation-*" "secret-generation-zero")
-          true)))
-    (set!
+      (assert-eq-bool
+        "glob star"
+        (util.glob-match? "secret-generation-*" "secret-generation-zero")
+        true))
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-bool
-          "glob star neg"
-          (util.glob-match? "secret-generation-*" "secret-copy-transfer")
-          false)))
-    (set!
+      (assert-eq-bool
+        "glob star neg"
+        (util.glob-match? "secret-generation-*" "secret-copy-transfer")
+        false))
+    (+= fails (assert-eq-bool "glob qmark" (util.glob-match? "?t" "et") true))
+    (+=
       fails
-      (+ fails (assert-eq-bool "glob qmark" (util.glob-match? "?t" "et") true)))
-    (set!
-      fails
-      (+
-        fails
-        (assert-eq-bool "glob qmark neg" (util.glob-match? "?t" "eet") false)))
+      (assert-eq-bool "glob qmark neg" (util.glob-match? "?t" "eet") false))
     ;; Analyzer sanity test
     (let
       [sample : String
@@ -1955,159 +1710,127 @@
         (analyzers.run-metric "csr-pushes" "" (& sample))]
       [m3 : analyzers.AnalyzerResult
         (analyzers.run-metric "frame-release" "" (& sample))]
-      (set!
-        fails
-        (+ fails (assert-eq-str "analyzer self-loop" (& m1.value) "1")))
-      (set!
-        fails
-        (+ fails (assert-eq-str "analyzer csr-pushes" (& m2.value) "1")))
-      (set!
-        fails
-        (+ fails (assert-eq-str "analyzer frame-release" (& m3.value) "ok"))))
+      (+= fails (assert-eq-str "analyzer self-loop" (& m1.value) "1"))
+      (+= fails (assert-eq-str "analyzer csr-pushes" (& m2.value) "1"))
+      (+= fails (assert-eq-str "analyzer frame-release" (& m3.value) "ok")))
     ;; Windows path conversion tests (independent of host via slashes helpers)
-    (set!
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-str
-          "slashes-to-forward"
-          (util.slashes-to-forward "D:\\a\\typelisp\\out.s")
-          "D:/a/typelisp/out.s")))
-    (set!
+      (assert-eq-str
+        "slashes-to-forward"
+        (util.slashes-to-forward "D:\\a\\typelisp\\out.s")
+        "D:/a/typelisp/out.s"))
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-str
-          "slashes-to-back"
-          (util.slashes-to-back "D:/a/typelisp/out.obj")
-          "D:\\a\\typelisp\\out.obj")))
-    (set!
+      (assert-eq-str
+        "slashes-to-back"
+        (util.slashes-to-back "D:/a/typelisp/out.obj")
+        "D:\\a\\typelisp\\out.obj"))
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-str
-          "to-msys-posix-path"
-          (util.to-msys-posix-path "D:\\a\\typelisp\\bin")
-          "/d/a/typelisp/bin")))
-    (set!
+      (assert-eq-str
+        "to-msys-posix-path"
+        (util.to-msys-posix-path "D:\\a\\typelisp\\bin")
+        "/d/a/typelisp/bin"))
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-str
-          "to-msys-posix-path-fwd"
-          (util.to-msys-posix-path "C:/Program Files/Git")
-          "/c/Program Files/Git")))
-    (set!
+      (assert-eq-str
+        "to-msys-posix-path-fwd"
+        (util.to-msys-posix-path "C:/Program Files/Git")
+        "/c/Program Files/Git"))
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-str
-          "normalize-win-path-env-drive"
-          (util.normalize-windows-path-env
-            "D:/a/typelisp/bin:C:\\Program Files\\LLVM\\bin;C:\\Windows")
-          "D:/a/typelisp/bin;C:\\Program Files\\LLVM\\bin;C:\\Windows")))
-    (set!
+      (assert-eq-str
+        "normalize-win-path-env-drive"
+        (util.normalize-windows-path-env
+          "D:/a/typelisp/bin:C:\\Program Files\\LLVM\\bin;C:\\Windows")
+        "D:/a/typelisp/bin;C:\\Program Files\\LLVM\\bin;C:\\Windows"))
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-str
-          "normalize-win-path-env-msys"
-          (util.normalize-windows-path-env "/d/a/typelisp/bin:/c/Windows")
-          "D:/a/typelisp/bin;C:/Windows")))
-    (set!
+      (assert-eq-str
+        "normalize-win-path-env-msys"
+        (util.normalize-windows-path-env "/d/a/typelisp/bin:/c/Windows")
+        "D:/a/typelisp/bin;C:/Windows"))
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-str
-          "msys-path-tmp-dir"
-          (util.msys-path-to-windows
-            "/tmp/typelisp-public-doc-nopkg.abc123"
-            "/d/a/typelisp"
-            "D:/a/typelisp"
-            "C:/Users/runneradmin/AppData/Local/Temp/"
-            "C:/Program Files/Git/")
-          "C:/Users/runneradmin/AppData/Local/Temp/typelisp-public-doc-nopkg.abc123")))
-    (set!
+      (assert-eq-str
+        "msys-path-tmp-dir"
+        (util.msys-path-to-windows
+          "/tmp/typelisp-public-doc-nopkg.abc123"
+          "/d/a/typelisp"
+          "D:/a/typelisp"
+          "C:/Users/runneradmin/AppData/Local/Temp/"
+          "C:/Program Files/Git/")
+        "C:/Users/runneradmin/AppData/Local/Temp/typelisp-public-doc-nopkg.abc123"))
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-str
-          "msys-path-tmp-exact"
-          (util.msys-path-to-windows
-            "/tmp"
-            ""
-            ""
-            "C:/Users/runneradmin/AppData/Local/Temp"
-            "")
-          "C:/Users/runneradmin/AppData/Local/Temp")))
-    (set!
+      (assert-eq-str
+        "msys-path-tmp-exact"
+        (util.msys-path-to-windows
+          "/tmp"
+          ""
+          ""
+          "C:/Users/runneradmin/AppData/Local/Temp"
+          "")
+        "C:/Users/runneradmin/AppData/Local/Temp"))
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-str
-          "msys-path-drive"
-          (util.msys-path-to-windows
-            "/d/a/typelisp/out.s"
-            ""
-            ""
-            "C:/Users/runneradmin/AppData/Local/Temp"
-            "C:/Program Files/Git")
-          "D:/a/typelisp/out.s")))
-    (set!
+      (assert-eq-str
+        "msys-path-drive"
+        (util.msys-path-to-windows
+          "/d/a/typelisp/out.s"
+          ""
+          ""
+          "C:/Users/runneradmin/AppData/Local/Temp"
+          "C:/Program Files/Git")
+        "D:/a/typelisp/out.s"))
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-str
-          "msys-path-dev-null"
-          (util.msys-path-to-windows
-            "/dev/null"
-            ""
-            ""
-            "C:/Users/runneradmin/AppData/Local/Temp"
-            "C:/Program Files/Git")
-          "NUL")))
-    (set!
+      (assert-eq-str
+        "msys-path-dev-null"
+        (util.msys-path-to-windows
+          "/dev/null"
+          ""
+          ""
+          "C:/Users/runneradmin/AppData/Local/Temp"
+          "C:/Program Files/Git")
+        "NUL"))
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-str
-          "msys-path-usr-bin"
-          (util.msys-path-to-windows
-            "/usr/bin/env"
-            ""
-            ""
-            "C:/Users/runneradmin/AppData/Local/Temp"
-            "C:/Program Files/Git")
-          "C:/Program Files/Git/usr/bin/env")))
-    (set!
+      (assert-eq-str
+        "msys-path-usr-bin"
+        (util.msys-path-to-windows
+          "/usr/bin/env"
+          ""
+          ""
+          "C:/Users/runneradmin/AppData/Local/Temp"
+          "C:/Program Files/Git")
+        "C:/Program Files/Git/usr/bin/env"))
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-str
-          "msys-path-root-prefix"
-          (util.msys-path-to-windows
-            "/d/a/typelisp/src/main.tl"
-            "/d/a/typelisp"
-            "D:/a/typelisp"
-            "C:/Users/runneradmin/AppData/Local/Temp"
-            "C:/Program Files/Git")
-          "D:/a/typelisp/src/main.tl")))
-    (set!
+      (assert-eq-str
+        "msys-path-root-prefix"
+        (util.msys-path-to-windows
+          "/d/a/typelisp/src/main.tl"
+          "/d/a/typelisp"
+          "D:/a/typelisp"
+          "C:/Users/runneradmin/AppData/Local/Temp"
+          "C:/Program Files/Git")
+        "D:/a/typelisp/src/main.tl"))
+    (+=
       fails
-      (+
-        fails
-        (assert-eq-str
-          "msys-path-non-msys-unchanged"
-          (util.msys-path-to-windows
-            "/OUT:foo.exe"
-            ""
-            ""
-            "C:/Users/runneradmin/AppData/Local/Temp"
-            "C:/Program Files/Git")
-          "/OUT:foo.exe")))
-    (set! fails (+ fails (self-test-runner-fixes)))
-    (set! fails (+ fails (self-test-fragment-dispatch)))
-    (set! fails (+ fails (self-test-directory-loading)))
+      (assert-eq-str
+        "msys-path-non-msys-unchanged"
+        (util.msys-path-to-windows
+          "/OUT:foo.exe"
+          ""
+          ""
+          "C:/Users/runneradmin/AppData/Local/Temp"
+          "C:/Program Files/Git")
+        "/OUT:foo.exe"))
+    (+= fails (self-test-runner-fixes))
+    (+= fails (self-test-fragment-dispatch))
+    (+= fails (self-test-directory-loading))
     (if (= fails 0)
       (begin
         (io.stdout-write
@@ -2138,7 +1861,7 @@
       (resvec.push-ref!
         (&mut results)
         (exec.VariantResult index 0 0 0 0 0 0 "" ""))
-      (set! index (+ index 1)))
+      (+= index 1))
     (set! index 0)
     (while (< index count)
       (let
@@ -2149,7 +1872,7 @@
           (while (and
             (< end count)
             (not (array-ref wave-jobs.slots end).needs-repo-barrier))
-            (set! end (+ end 1))))
+            (+= end 1)))
         (run-wave!
           index
           end
@@ -2171,15 +1894,13 @@
           (when
             (> (string.string-length (& result.stdout-log)) 0)
             (io.stdout-write (byte_buf.str-as-bytes (& result.stdout-log))))
-          (set! totals.failures (+ totals.failures result.failures))
-          (set! totals.rows (+ totals.rows result.rows))
-          (set! totals.skipped (+ totals.skipped result.skipped))
-          (set! totals.simd-native (+ totals.simd-native result.simd-native))
-          (set!
-            totals.simd-emulated
-            (+ totals.simd-emulated result.simd-emulated))
-          (set! totals.simd-skipped (+ totals.simd-skipped result.simd-skipped)))
-        (set! index (+ index 1)))
+          (+= totals.failures result.failures)
+          (+= totals.rows result.rows)
+          (+= totals.skipped result.skipped)
+          (+= totals.simd-native result.simd-native)
+          (+= totals.simd-emulated result.simd-emulated)
+          (+= totals.simd-skipped result.simd-skipped))
+        (+= index 1))
       (set! wave-jobs (jobvec.new))
       (set! wave-work (workvec.new))
       (set! wave-fragments (fragments.new))
@@ -2436,7 +2157,7 @@
                                           (& fb.path)
                                           (& fb.flags)
                                           (& fb.content)))
-                                      (set! pi (+ pi 1))))
+                                      (+= pi 1)))
                                   ;; Build variant job list (applying --only, hosts, and SIMD_MODE_FILTER)
                                   (let
                                     [first-job : i64 (jobvec.len (& wave-jobs))]
@@ -2452,9 +2173,7 @@
                                           (util.glob-match?
                                             (& only-glob)
                                             (& cdef.id))
-                                          (set!
-                                            total-selected
-                                            (+ total-selected 1))
+                                          (+= total-selected 1)
                                           (if (not
                                             (or
                                               (exec.word-in-list?
@@ -2525,11 +2244,9 @@
                                                                   (string.eq
                                                                     (& m)
                                                                     "-")
-                                                                  (set!
+                                                                  (+=
                                                                     total-failures
-                                                                    (+
-                                                                      total-failures
-                                                                      1))
+                                                                    1)
                                                                   (io.print-error
                                                                     (str_cat.str-cat
                                                                       "FAIL "
@@ -2555,11 +2272,9 @@
                                                                           wave-cfg.simd-mode-filter))
                                                                       "\n")))
                                                                 (begin
-                                                                  (set!
+                                                                  (+=
                                                                     total-mode-selected
-                                                                    (+
-                                                                      total-mode-selected
-                                                                      1))
+                                                                    1)
                                                                   (jobvec.push-ref!
                                                                     (&mut
                                                                       wave-jobs)
@@ -2575,11 +2290,11 @@
                                                                       e
                                                                       cdef.needs-barrier
                                                                       repo-barrier)))))
-                                                            (set! ei (+ ei 1))))
-                                                        (set! mi (+ mi 1))))
-                                                    (set! oi (+ oi 1))))
-                                                (set! ti (+ ti 1)))))))
-                                      (set! ci (+ ci 1)))
+                                                            (+= ei 1)))
+                                                        (+= mi 1)))
+                                                    (+= oi 1)))
+                                                (+= ti 1))))))
+                                      (+= ci 1))
                                     (when
                                       (> (jobvec.len (& wave-jobs)) first-job)
                                       (exec.prepare-fixture!
@@ -2596,31 +2311,19 @@
                                       (let
                                         [totals : WaveTotals
                                           (run-queued-fragments! workers)]
-                                        (set!
-                                          total-failures
-                                          (+ total-failures totals.failures))
-                                        (set!
-                                          total-rows
-                                          (+ total-rows totals.rows))
-                                        (set!
-                                          total-skipped
-                                          (+ total-skipped totals.skipped))
-                                        (set!
+                                        (+= total-failures totals.failures)
+                                        (+= total-rows totals.rows)
+                                        (+= total-skipped totals.skipped)
+                                        (+=
                                           total-simd-native
-                                          (+
-                                            total-simd-native
-                                            totals.simd-native))
-                                        (set!
+                                          totals.simd-native)
+                                        (+=
                                           total-simd-emulated
-                                          (+
-                                            total-simd-emulated
-                                            totals.simd-emulated))
-                                        (set!
+                                          totals.simd-emulated)
+                                        (+=
                                           total-simd-skipped
-                                          (+
-                                            total-simd-skipped
-                                            totals.simd-skipped)))))))
-                              (set! fi (+ fi 1))))
+                                          totals.simd-skipped))))))
+                              (+= fi 1)))
                           (cond
                             [(!= fatal-exit 0) fatal-exit]
                             [(= total-selected 0)

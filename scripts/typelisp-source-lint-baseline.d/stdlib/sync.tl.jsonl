@@ -1,0 +1,1 @@
+{"path":"stdlib/sync.tl","owner":"decl-v1/6:define12:runtime-free","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"0E/1/1:(12/3:not1/1:(12/1:=1/1:(12/6:unsafe1/1:(12/25:sync-windows-virtual-free12/4:addr11/1:01/1:(12/4:cast11/5:327685/1::12/3:i322/1:)2/1:)2/1:)1/1:(12/4:cast11/1:05/1::12/3:i322/1:)2/1:)2/1:)","provenance":"editable-source","occurrence":0}

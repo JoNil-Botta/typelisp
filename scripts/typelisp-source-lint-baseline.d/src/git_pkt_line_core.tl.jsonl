@@ -1,0 +1,5 @@
+{"path":"src/git_pkt_line_core.tl","owner":"decl-v1/6:define20:git-pkt-reader-next!","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"1/1/1:(12/1:&12/6:reader2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"src/git_pkt_line_core.tl","owner":"decl-v1/6:define20:git-pkt-reader-next!","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"1/1/1:(12/1:&12/6:reader2/1:)","provenance":"editable-source","occurrence":1}
+{"path":"src/git_pkt_line_core.tl","owner":"decl-v1/6:define20:git-pkt-reader-next!","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"1/1/1:(12/1:&12/6:reader2/1:)","provenance":"editable-source","occurrence":2}
+{"path":"src/git_pkt_line_core.tl","owner":"decl-v1/6:define21:git-pkt-reader-merge!","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"1/1/1:(12/1:&12/6:reader2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"src/git_pkt_line_core.tl","owner":"decl-v1/6:define25:git-pkt-reader-terminate!","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"0C/1/1:(12/1:&12/6:reader2/1:)","provenance":"editable-source","occurrence":0}

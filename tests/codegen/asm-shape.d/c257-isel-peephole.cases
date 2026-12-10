@@ -1,0 +1,164 @@
+# C257 ISel pack:
+# 1. 32-bit load-ALU fold (addl/xorl mem, reg32)
+# 2. Commutative spill-LHS binop fold
+# 3. Shift+add LEA fusion (1-use and 2-use heap children) & 2-addr addq
+# 4. Unfolded AddrOf stack-slot leaq off(%rsp) folding
+# 5. 4-XMM rotation in tl_copy_chunks_* (SysV + Win64 volatile %xmm2..%xmm5)
+
+args --stdlib-root {{root}}/stdlib
+
+file c257_isel_peephole.tl
+(defstruct Pair2
+  (a i64)
+  (b i64))
+
+(defstruct Octet
+  (a i64)
+  (b i64)
+  (c i64)
+  (d i64)
+  (e i64)
+  (f i64)
+  (g i64)
+  (h i64))
+
+(define (load-alu-u32 [a : (& (__tl_dyn-array u32))] [b : (& (__tl_dyn-array u32))] [n : i64] [seed : u32])
+  (:export-symbol "_tl_c257_load_alu_u32") : u32
+  (let
+    [i : i64 0]
+    [acc : u32 seed]
+    (while (< i n)
+      (set! acc (+ acc (array-ref a i)))
+      (set! acc (bit-xor acc (array-ref b i)))
+      (set! i (+ i 1)))
+    acc))
+
+(define (heap-children-sum [xs : (& (__tl_dyn-array i64))] [i : i64])
+  (:export-symbol "_tl_c257_heap_children_sum") : i64
+  (let
+    [s : i64 (shl i 1)]
+    [l : i64 (+ s 1)]
+    [r : i64 (+ s 2)]
+    (+ (array-ref xs l) (array-ref xs r))))
+
+(define (shift-add-single [x : i64])
+  (:export-symbol "_tl_c257_shift_add_single") : i64
+  (+ (shl x 2) 3))
+
+(define (add-two-addr [a : i64] [b : i64] [n : i64])
+  (:export-symbol "_tl_c257_add_two_addr") : i64
+  (let
+    [i : i64 0]
+    [acc : i64 a]
+    (while (< i n)
+      (set! acc (+ acc (bit-xor b i)))
+      (set! i (+ i 1)))
+    acc))
+
+(define (bump-pair [pr : (&mut Pair2)]) : i64
+  (set! pr.a (+ pr.a 5))
+  (set! pr.b (+ pr.b 7))
+  (+ pr.a pr.b))
+
+(define (stack-pair-fold [x : i64] [y : i64])
+  (:export-symbol "_tl_c257_stack_pair_fold") : i64
+  (let
+    [p : Pair2 (Pair2 x y)]
+    (bump-pair (&mut p))))
+
+(define (sink-octet [o : (&mut Octet)]) : i64
+  (set! o.a (+ o.a 1))
+  (+ (+ (+ o.a o.b) (+ o.c o.d)) (+ (+ o.e o.f) (+ o.g o.h))))
+
+(define (cold-copy-octets [src : (& Octet)])
+  (:cold) : i64
+  (let
+    [o1 : Octet (deref src)]
+    [s1 : i64 (sink-octet (&mut o1))]
+    [o2 : Octet (deref src)]
+    (+ s1 (sink-octet (&mut o2)))))
+
+(define (main) : i64
+  (let
+    [u : (__tl_dyn-array u32) (__tl_make-array u32 4)]
+    [v : (__tl_dyn-array u32) (__tl_make-array u32 4)]
+    [xs : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    [o : Octet (Octet 1 2 3 4 5 6 7 8)]
+    (set! (array-ref u 0) (cast 4294967295 : u32))
+    (set! (array-ref u 1) (cast 10 : u32))
+    (set! (array-ref u 2) (cast 20 : u32))
+    (set! (array-ref u 3) (cast 30 : u32))
+    (set! (array-ref v 0) (cast 4294967295 : u32))
+    (set! (array-ref v 1) (cast 10 : u32))
+    (set! (array-ref v 2) (cast 20 : u32))
+    (set! (array-ref v 3) (cast 30 : u32))
+    (set! (array-ref xs 3) 100)
+    (set! (array-ref xs 4) 200)
+    (let
+      [r-u32 : u32 (load-alu-u32 (& u) (& v) 4 (cast 5 : u32))]
+      [r-heap : i64 (heap-children-sum (& xs) 1)]
+      [r-shl : i64 (shift-add-single 9)]
+      [r-add : i64 (add-two-addr 3 7 4)]
+      [r-pair : i64 (stack-pair-fold 10 20)]
+      [r-oct : i64 (cold-copy-octets (& o))]
+      (if (and
+        (= r-u32 (cast 75 : u32))
+        (= r-heap 300)
+        (= r-shl 39)
+        (= r-add 25)
+        (= r-pair 42)
+        (= r-oct 74))
+        42
+        1))))
+end-file
+
+case c257-isel-peephole-shapes-linux
+source {{work}}/c257_isel_peephole.tl
+target linux-x86_64
+opt 2
+assemble
+in fn _tl_c257_load_alu_u32
+match ^[[:space:]]+addl .*\(.*\), %(e[a-z]+|r[0-9]+d)$
+match ^[[:space:]]+xorl .*\(.*\), %(e[a-z]+|r[0-9]+d)$
+in fn _tl_c257_heap_children_sum
+match ^[[:space:]]+leaq 1\(%r[a-z0-9]+,%r[a-z0-9]+\), %r[a-z0-9]+$
+match ^[[:space:]]+leaq 2\(%r[a-z0-9]+,%r[a-z0-9]+\), %r[a-z0-9]+$
+in fn _tl_c257_shift_add_single
+match ^[[:space:]]+leaq 3\(,%r[a-z0-9]+,4\), %r[a-z0-9]+$
+in fn _tl_c257_add_two_addr
+match ^[[:space:]]+addq %r[a-z0-9]+, %r[a-z0-9]+$
+in fn _tl_c257_stack_pair_fold
+count = 0 ^[[:space:]]+leaq [0-9]+\(%rsp\), %r
+in fn tl_copy_chunks_0
+match ^[[:space:]]+movups .*, %xmm3$
+match ^[[:space:]]+movups .*, %xmm4$
+match ^[[:space:]]+movups .*, %xmm5$
+
+case c257-isel-peephole-shapes-windows
+source {{work}}/c257_isel_peephole.tl
+target windows-x86_64
+opt 2
+assemble
+in fn _tl_c257_load_alu_u32$typelisp
+match ^[[:space:]]+addl .*\(.*\), %(e[a-z]+|r[0-9]+d)$
+match ^[[:space:]]+xorl .*\(.*\), %(e[a-z]+|r[0-9]+d)$
+in fn _tl_c257_heap_children_sum$typelisp
+match ^[[:space:]]+leaq 1\(%r[a-z0-9]+,%r[a-z0-9]+\), %r[a-z0-9]+$
+match ^[[:space:]]+leaq 2\(%r[a-z0-9]+,%r[a-z0-9]+\), %r[a-z0-9]+$
+in fn _tl_c257_shift_add_single$typelisp
+match ^[[:space:]]+leaq 3\(,%r[a-z0-9]+,4\), %r[a-z0-9]+$
+in fn _tl_c257_add_two_addr$typelisp
+match ^[[:space:]]+addq %r[a-z0-9]+, %r[a-z0-9]+$
+in fn _tl_c257_stack_pair_fold$typelisp
+count = 0 ^[[:space:]]+leaq [0-9]+\(%rsp\), %r
+in fn tl_copy_chunks_0
+match ^[[:space:]]+movups .*, %xmm3$
+match ^[[:space:]]+movups .*, %xmm4$
+match ^[[:space:]]+movups .*, %xmm5$
+
+case c257-isel-peephole-run
+source {{work}}/c257_isel_peephole.tl
+target linux-x86_64
+opt 0 1 2 s
+do build-run
+exit 42

@@ -1,0 +1,3 @@
+{"path":"src/lex.tl","owner":"decl-v1/6:define28:make-fast-symbol-start-table","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"2/1/1:(12/3:not1/1:(12/1:=12/1:c14/3:'-'2/1:)2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"src/lex.tl","owner":"decl-v1/6:define28:make-fast-symbol-start-table","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"2/1/1:(12/3:not1/1:(12/1:=12/1:c14/3:':'2/1:)2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"src/lex.tl","owner":"decl-v1/6:define32:spanned-result-with-intern-state","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"0/1/1:(12/1:&12/12:intern-state2/1:)","provenance":"editable-source","occurrence":0}

@@ -15,6 +15,7 @@
 (import stdlib.byte_buf_core as byte_buf)
 (import stdlib.string)
 (import source_text_core as source_text)
+(import lex as lexer)
 (import stdlib.str_cat_runtime as str_cat)
 
 (define (doc-html-escape-one [text : (& text str)] [idx : i64])
@@ -140,17 +141,6 @@
     (doc-html-escape text)
     "</span>"))
 
-(define (doc-html-syntax-upper? [c : char])
-  (:cold) : bool
-  (and (>= c 'A') (<= c 'Z')))
-
-(define (doc-html-syntax-hex-digit? [c : char])
-  (:cold) : bool
-  (or
-    (doc_render.doc-render-digit? c)
-    (and (>= c 'A') (<= c 'F'))
-    (and (>= c 'a') (<= c 'f'))))
-
 (define (doc-html-syntax-ident-start? [c : char])
   (:cold) : bool
   (or (doc_render.doc-render-alpha? c) (= c '_')))
@@ -159,7 +149,7 @@
   (:cold) : bool
   (or
     (doc-html-syntax-ident-start? c)
-    (doc_render.doc-render-digit? c)
+    (lexer.is-digit c)
     (= c '!')
     (= c '?')
     (= c '*')
@@ -172,11 +162,7 @@
 
 (define (doc-html-syntax-wordish? [c : char])
   (:cold) : bool
-  (or
-    (doc_render.doc-render-alpha? c)
-    (doc_render.doc-render-digit? c)
-    (= c '_')
-    (= c '-')))
+  (or (doc_render.doc-render-alpha? c) (lexer.is-digit c) (= c '_') (= c '-')))
 
 (define (doc-html-syntax-operator-start? [c : char])
   (:cold) : bool
@@ -191,10 +177,6 @@
     (= c '/')
     (= c '%')
     (= c '&')))
-
-(define (doc-html-syntax-token-start? [c : char])
-  (:cold) : bool
-  (or (doc-html-syntax-ident-start? c) (doc-html-syntax-operator-start? c)))
 
 (define (doc-html-syntax-token-delim? [c : char])
   (:cold) : bool
@@ -236,12 +218,11 @@
         (and
           prev-ok
           (or
-            (doc_render.doc-render-digit? c)
+            (lexer.is-digit c)
             (and
               (= c '-')
               (< (+ start 1) n)
-              (doc_render.doc-render-digit?
-                (string.string-ref source (+ start 1))))))))))
+              (lexer.is-digit (string.string-ref source (+ start 1))))))))))
 
 (define (doc-html-syntax-valid-escape-end
   [source : (& source str)]
@@ -265,8 +246,8 @@
         [(= payload 'x')
           (if (and
             (< (+ start 3) limit)
-            (doc-html-syntax-hex-digit? (string.string-ref source (+ start 2)))
-            (doc-html-syntax-hex-digit? (string.string-ref source (+ start 3))))
+            (lexer.is-hex-digit (string.string-ref source (+ start 2)))
+            (lexer.is-hex-digit (string.string-ref source (+ start 3))))
             (+ start 4)
             start)]
         [else start]))))
@@ -330,38 +311,6 @@
     [needle : String (string.concat3-borrowed "|" token "|")]
     (string.contains items needle)))
 
-(define (doc-html-syntax-keyword? [token : (& str)])
-  (:cold) : bool
-  (doc-html-syntax-list-member?
-    "|comptime|defdispatch|defstruct|defmacro|defenum|define|include-str|include-bin|spmd-shuffle|spmd-broadcast|spmd-reduce|with-arena|with-escape|with|unquote-splicing|unquote|quasiquote|quote|foreach|unsafe|return|export|extern|import|module|lambda|begin|while|match|unless|when|cond|cast|test|try|set!|type|init|ann|let|and|or|if|"
-    token))
-
-(define (doc-html-syntax-builtin? [token : (& str)])
-  (:cold) : bool
-  (doc-html-syntax-list-member?
-    "|ptr-addr-of|ptr-offset|ptr-write!|ptr-null?|ptr-null|ptr-read|ptr-cast|ptr->int|int->ptr|array-ref|tuple-ref|deref|string-from-bytes|string-data|program-argc|program-argv|program-envp|cpuid-eax|cpuid-ebx|cpuid-ecx|cpuid-edx|xgetbv|syscall|box|array|tuple|"
-    token))
-
-(define (doc-html-syntax-operator? [token : (& str)])
-  (:cold) : bool
-  (doc-html-syntax-list-member?
-    "|->|!=|<=|>=|+|-|*|/|%|=|<|>|bit-and|bit-or|bit-xor|bit-not|shl|shr|not|neg|&mut|&|"
-    token))
-
-(define (doc-html-syntax-boolean? [token : (& token str)])
-  (:cold) : bool
-  (or (string.eq token "true") (string.eq token "false")))
-
-(define (doc-html-syntax-type? [token : (& str)])
-  (:cold) : bool
-  (doc-html-syntax-list-member?
-    "|i64|i32|i16|i8|u64|u32|u16|u8|f64|f32|bool|char|String|str|unit|never|Array|Tuple|CFunc|Box|MutPtr|Ptr|"
-    token))
-
-(define (doc-html-syntax-head-position? [source : (& source str)] [start : i64])
-  (:cold) : bool
-  (and (> start 0) (= (string.string-ref source (- start 1)) '(')))
-
 (define (doc-html-syntax-skip-back-spaces [source : (& source str)] [pos : i64])
   (:cold) : i64
   (let
@@ -420,25 +369,43 @@
   [token : (& str)])
   (:cold) : String
   (let
-    [head : bool (doc-html-syntax-head-position? source start)]
+    [head : bool
+      (and (> start 0) (= (string.string-ref source (- start 1)) '('))]
     [before : i64 (doc-html-syntax-skip-back-spaces source (- start 1))]
     (cond
-      [(and head (doc-html-syntax-keyword? token)) "tl-syn-keyword"]
-      [(and head (doc-html-syntax-builtin? token)) "tl-syn-builtin"]
-      [(and head (doc-html-syntax-operator? token)) "tl-syn-operator"]
+      [(and
+          head
+          (doc-html-syntax-list-member?
+            "|comptime|defdispatch|defstruct|defmacro|defenum|define|include-str|include-bin|spmd-shuffle|spmd-broadcast|spmd-reduce|with-arena|with-escape|with|unquote-splicing|unquote|quasiquote|quote|foreach|unsafe|return|export|extern|import|module|lambda|begin|while|match|unless|when|cond|cast|test|try|set!|type|init|ann|let|and|or|if|"
+            token))
+        "tl-syn-keyword"]
+      [(and
+          head
+          (doc-html-syntax-list-member?
+            "|ptr-addr-of|ptr-offset|ptr-write!|ptr-null?|ptr-null|ptr-read|ptr-cast|ptr->int|int->ptr|array-ref|tuple-ref|deref|string-from-bytes|string-data|program-argc|program-argv|program-envp|cpuid-eax|cpuid-ebx|cpuid-ecx|cpuid-edx|xgetbv|syscall|box|array|tuple|"
+            token))
+        "tl-syn-builtin"]
+      [(and
+          head
+          (doc-html-syntax-list-member?
+            "|->|!=|<=|>=|+|-|*|/|%|=|<|>|bit-and|bit-or|bit-xor|bit-not|shl|shr|not|neg|&mut|&|"
+            token))
+        "tl-syn-operator"]
       [(doc-html-syntax-definition-name? source start) "tl-syn-definition"]
       [(and (>= before 0) (= (string.string-ref source before) '['))
         "tl-syn-binding"]
-      [(doc-html-syntax-boolean? token) "tl-syn-boolean"]
-      [(doc-html-syntax-type? token) "tl-syn-type"]
-      [(doc-html-syntax-upper? (string.string-ref token 0)) "tl-syn-type"]
+      [(or (string.eq token "true") (string.eq token "false")) "tl-syn-boolean"]
+      [(or
+          (doc-html-syntax-list-member?
+            "|i64|i32|i16|i8|u64|u32|u16|u8|f64|f32|bool|char|String|str|unit|never|Array|Tuple|CFunc|Box|MutPtr|Ptr|"
+            token)
+          (let
+            [c : char (string.string-ref token 0)]
+            (and (>= c 'A') (<= c 'Z'))))
+        "tl-syn-type"]
       [(and head (doc-html-syntax-ident-start? (string.string-ref token 0)))
         "tl-syn-call"]
       [else ""])))
-
-(define (doc-html-syntax-language? [language : (& str)])
-  (:cold) : bool
-  (or (string.eq language "typelisp") (string.eq language "tl")))
 
 (define (doc-html-highlight-typelisp [source : (& source str)])
   (:cold) : String
@@ -498,7 +465,9 @@
                   "tl-syn-number"
                   (string.substring source i (- end i))))
               (set! i end))]
-          [(doc-html-syntax-token-start? c)
+          [(or
+              (doc-html-syntax-ident-start? c)
+              (doc-html-syntax-operator-start? c))
             (let
               [end : i64 (doc-html-syntax-token-end source i)]
               [token : String (string.substring source i (- end i))]
@@ -527,7 +496,7 @@
     "\""
     (doc-html-code-block-meta-attr meta)
     ">"
-    (if (doc-html-syntax-language? language)
+    (if (or (string.eq language "typelisp") (string.eq language "tl"))
       (doc-html-highlight-typelisp source)
       (doc-html-escape source))
     "</code></pre>\n"))

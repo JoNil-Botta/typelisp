@@ -9587,13 +9587,15 @@
 (defstruct CompilerRegCoalesceCrossingGuard
   (spans-call (__tl_dyn-array i64))
   (call-free-loop (__tl_dyn-array i64))
-  (poisoned (__tl_dyn-array i64)))
+  (poisoned (__tl_dyn-array i64))
+  (pressure? bool))
 
 (define (compiler-reg-coalesce-crossing-guard-empty) : CompilerRegCoalesceCrossingGuard
   (CompilerRegCoalesceCrossingGuard
     (__tl_make-array i64 0)
     (__tl_make-array i64 0)
-    (__tl_make-array i64 0)))
+    (__tl_make-array i64 0)
+    false))
 
 (define (compiler-reg-coalesce-crossing-var-spilled?
   [assignments : CompilerRegAssignmentTable]
@@ -9938,7 +9940,180 @@
                     (CompilerRegCoalesceCrossingGuard
                       spans-call
                       call-free-loop
-                      poisoned))))))))]))
+                      poisoned
+                      false))))))))]))
+
+;; Fallback coalescing-retry guard for pressure-spilled loop chains (#10676):
+;; when a multi-var GP scalar coalesce class in a loop spills whole under
+;; register pressure (even in call-free loops) and mixes cross-block/phi vars
+;; with single-block non-phi loop temporaries, separate the two partitions on
+;; retry so block-local temporaries can coalesce together and claim a free
+;; register while carries stay in memory.
+(define (compiler-reg-coalesce-pressure-guard-build-from-spills
+  [func : (& ir.CompilerIrFunction)]
+  [alloc-index : (& alloc-index CompilerRegIntervalIndex)]
+  [type-info : CompilerRegVarTypes]
+  [blocked : (& blocked live.CompilerLiveI64Set)]
+  [vector-and-mask-vars : (& vector-and-mask-vars live.CompilerLiveI64Set)]
+  [group-vars : (& group-vars live.CompilerLiveI64Set)]
+  [depths : (& depths (__tl_dyn-array i64))]
+  [coalesce-parents : (& coalesce-parents (__tl_dyn-array i64))]
+  [assignments : CompilerRegAssignmentTable]
+  [n : i64]) : CompilerRegCoalesceCrossingGuard
+  (when (<= n 0) (return (compiler-reg-coalesce-crossing-guard-empty)))
+  (match func
+    [(Function _ _ _ _ blocks _ _)
+      (let
+        [starts (& alloc-index.starts)]
+        [ends (& alloc-index.ends)]
+        [limit : i64
+          (if (< n (array-length starts))
+            n
+            (array-length starts))]
+        [parent-len : i64 (array-length coalesce-parents)]
+        [root-count : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+        [root-spilled : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+        [any-multi-spilled? : bool false]
+        (for [var (iterator.range 0 limit)]
+          (let
+            [root : i64
+              (if (< var parent-len)
+                (array-ref coalesce-parents var)
+                var)]
+            (when
+              (and (>= root 0) (< root n))
+              (+= (array-ref root-count root) 1))))
+        (for [var (iterator.range 0 limit)]
+          (let
+            [root : i64
+              (if (< var parent-len)
+                (array-ref coalesce-parents var)
+                var)]
+            (when
+              (and
+                (>= root 0)
+                (< root n)
+                (>= (array-ref root-count root) 2)
+                (= (compiler-reg-register-class type-info var) 0)
+                (not (live.compiler-live-set-contains? blocked var))
+                (not
+                  (live.compiler-live-set-contains? vector-and-mask-vars var))
+                (not (live.compiler-live-set-contains? group-vars var))
+                (compiler-reg-coalesce-crossing-var-spilled? assignments var))
+              (set! (array-ref root-spilled root) 1)
+              (set! any-multi-spilled? true))))
+        (when
+          (not any-multi-spilled?)
+          (return (compiler-reg-coalesce-crossing-guard-empty)))
+        (let
+          [seq : ir.CompilerIrBlockSeq
+            (live.compiler-live-ir-block-list-to-seq blocks)]
+          [block-count : i64 (ir.compiler-ir-block-seq-count seq)]
+          (when
+            (< block-count 1)
+            (return (compiler-reg-coalesce-crossing-guard-empty)))
+          (let
+            [blk-start : (__tl_dyn-array i64) (__tl_make-array i64 block-count)]
+            [blk-end : (__tl_dyn-array i64) (__tl_make-array i64 block-count)]
+            [def-blk : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+            [phi-var : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+            [point : i64 0]
+            (compiler-reg-fill-i64-array (&mut def-blk) -1)
+            (for [b (iterator.range 0 block-count)]
+              (match (ir.compiler-ir-block-seq-borrow seq b)
+                [(Block _ instrs)
+                  (let
+                    [len : i64 instrs.len]
+                    (set! (array-ref blk-start b) point)
+                    (+= point (* 2 len))
+                    (set! (array-ref blk-end b) point)
+                    (for [i (iterator.range 0 len)]
+                      (let
+                        [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
+                        [dst : i64 (ir.compiler-ir-instr-dst instr)]
+                        (when
+                          (and (>= dst 0) (< dst limit))
+                          (set!
+                            (array-ref def-blk dst)
+                            (if (= (array-ref def-blk dst) -1)
+                              b
+                              -2)))
+                        (match instr
+                          [(Phi pdst inputs _)
+                            (when
+                              (and (>= pdst 0) (< pdst limit))
+                              (set! (array-ref phi-var pdst) 1))
+                            (for [k (iterator.range 0 inputs.len)]
+                              (let
+                                [inp : ir.CompilerIrPhiInput
+                                  (ir.compiler-ir-phi-input-seq-ref inputs k)]
+                                (match inp.value
+                                  [(Var v)
+                                    (when
+                                      (and (>= v 0) (< v limit))
+                                      (set! (array-ref phi-var v) 1))]
+                                  [_ unit])))]
+                          [_ unit]))))]))
+            (let
+              [spans-call : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+              [call-free-loop : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+              [poisoned : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+              [root-has-local : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+              [root-has-carry : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+              [depth-len : i64 (array-length depths)]
+              [any-poisoned? : bool false]
+              (for [var (iterator.range 0 limit)]
+                (let
+                  [root : i64
+                    (if (< var parent-len)
+                      (array-ref coalesce-parents var)
+                      var)]
+                  (when
+                    (and
+                      (>= root 0)
+                      (< root n)
+                      (= (array-ref root-spilled root) 1))
+                    (let
+                      [b : i64 (array-ref def-blk var)]
+                      [st : i64 (array-ref starts var)]
+                      [en : i64 (array-ref ends var)]
+                      [is-local? : bool
+                        (and
+                          (= (array-ref phi-var var) 0)
+                          (>= b 0)
+                          (< b depth-len)
+                          (> (array-ref depths b) 0)
+                          (>= st (array-ref blk-start b))
+                          (>= en st)
+                          (< en (- (array-ref blk-end b) 1)))]
+                      (if is-local?
+                        (begin
+                          (set! (array-ref call-free-loop var) 1)
+                          (set! (array-ref root-has-local root) 1))
+                        (begin
+                          (set! (array-ref spans-call var) 1)
+                          (set! (array-ref root-has-carry root) 1)))))))
+              (for [var (iterator.range 0 limit)]
+                (let
+                  [root : i64
+                    (if (< var parent-len)
+                      (array-ref coalesce-parents var)
+                      var)]
+                  (when
+                    (and
+                      (>= root 0)
+                      (< root n)
+                      (= (array-ref root-has-local root) 1)
+                      (= (array-ref root-has-carry root) 1))
+                    (set! (array-ref poisoned var) 1)
+                    (set! any-poisoned? true))))
+              (if any-poisoned?
+                (CompilerRegCoalesceCrossingGuard
+                  spans-call
+                  call-free-loop
+                  poisoned
+                  true)
+                (compiler-reg-coalesce-crossing-guard-empty))))))]))
 
 (define (compiler-reg-coalesce-crossing-compatible?
   [guard : (& guard CompilerRegCoalesceCrossingGuard)]
@@ -33720,19 +33895,38 @@
     allow-crossing-retry?
     fn-has-loop?
     (not prepared.moves-empty?)
-    (> (live.compiler-live-set-word-count (& prepared.clobber-points)) 0)
     (compiler-reg-assignment-table-has-spill? assignments))
-    (compiler-reg-coalesce-crossing-guard-build-from-spills
-      func
-      (& prepared.alloc-index)
-      type-info
-      (& prepared.clobber-points)
-      blocked
-      (& prepared.vector-and-mask-vars)
-      (& prepared.group-vars)
-      (& coalesce.parents)
-      assignments
-      (array-length (& prepared.coalesce-index.starts)))
+    (let
+      [n : i64 (array-length (& prepared.coalesce-index.starts))]
+      [call-guard : CompilerRegCoalesceCrossingGuard
+        (if (>
+          (live.compiler-live-set-word-count (& prepared.clobber-points))
+          0)
+          (compiler-reg-coalesce-crossing-guard-build-from-spills
+            func
+            (& prepared.alloc-index)
+            type-info
+            (& prepared.clobber-points)
+            blocked
+            (& prepared.vector-and-mask-vars)
+            (& prepared.group-vars)
+            (& coalesce.parents)
+            assignments
+            n)
+          (compiler-reg-coalesce-crossing-guard-empty))]
+      (if (> (array-length call-guard.spans-call) 0)
+        call-guard
+        (compiler-reg-coalesce-pressure-guard-build-from-spills
+          func
+          (& prepared.alloc-index)
+          type-info
+          blocked
+          (& prepared.vector-and-mask-vars)
+          (& prepared.group-vars)
+          (& prepared.spill-raw.depths)
+          (& coalesce.parents)
+          assignments
+          n)))
     (compiler-reg-coalesce-crossing-guard-empty)))
 
 (define (compiler-reg-plan-solve-with-guard
@@ -33773,7 +33967,7 @@
       (if (and
         allow-crossing-retry?
         (not moves-empty?)
-        (> (live.compiler-live-set-word-count (& prepared.clobber-points)) 0))
+        prepared.spill-raw.has-loop?)
         (compiler-reg-assignment-table-copy-with-capacity
           assignment-table
           (array-length
@@ -33919,6 +34113,29 @@
     [base-eviction-ref-counts : (__tl_dyn-array i64)
       (let
         [weights : (__tl_dyn-array i64) base-eviction-spill-weights.weights]
+        ;; On a pressure-guard retry (#10676), cross-block carries (`spans-call`
+        ;; && `poisoned`) compete for the same GP pool as the rescued
+        ;; single-block local chains. Halving the poisoned carry weights lets
+        ;; non-overlapping local chains share a lone free register instead of
+        ;; one sparse carry monopolizing it across multiple blocks, while still
+        ;; allowing carries to take any second free register.
+        (when
+          crossing-guard.pressure?
+          (let
+            [wlen : i64 (array-length weights)]
+            [glen : i64 (array-length crossing-guard.spans-call)]
+            [lim : i64
+              (if (< wlen glen)
+                wlen
+                glen)]
+            (for [v (iterator.range 0 lim)]
+              (when
+                (and
+                  (= (array-ref crossing-guard.spans-call v) 1)
+                  (= (array-ref crossing-guard.poisoned v) 1))
+                (let
+                  [w : i64 (array-ref weights v)]
+                  (when (> w 1) (set! (array-ref weights v) (/ w 2))))))))
         (match func
           [(Function _ _ _ _ blocks _ _)
             (compiler-reg-priority-keys!
@@ -41651,9 +41868,155 @@
       (& mask)
       false)))
 
+;; Strict closed-interval exclusion: every live segment of `v` stays disjoint
+;; from `[pt, pt + 1]` (`end < pt` or `start > pt + 1`), rejecting empty rows
+;; conservatively.
+(define (compiler-reg-color-scalar-segs-exclude-point?
+  [ep-segs : (& ep-segs (__tl_dyn-array CompilerRegIntervalSeq))]
+  [v : i64]
+  [pt : i64]) : bool
+  (if (or (< v 0) (>= v (array-length ep-segs)))
+    false
+    (let
+      [segs : (& ep-segs CompilerRegIntervalSeq) (& (array-ref ep-segs v))]
+      [count : i64 segs.len]
+      (if (= count 0)
+        false
+        (begin
+          (for [i (iterator.range 0 count)]
+            (let
+              [seg : CompilerRegInterval (array-ref segs.slots i)]
+              (when
+                (and (<= seg.start (+ pt 1)) (<= pt seg.end))
+                (return false))))
+          true)))))
+
+;; Flat same-value root map for single-def non-phi spilled `Mov` copies.
+;; `sv-root[v] == r` holds only when every copy `v` has a sole non-phi `Mov`
+;; def, `r` is non-phi with `def-count <= 1`, types match, both are M-B2
+;; `eligible` (1-word scalar, non-group, non-ineligible/non-AddrOf), and
+;; `def-pt[r]` (and `def-pt[src]` for chained copies) is strictly outside every
+;; closed segment of `ep-segs[v]`.
+(define (compiler-reg-color-scalar-sv-roots
+  [type-segment-bases : i64]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [vars : i64]
+  [eligible : (& eligible (__tl_dyn-array bool))]
+  [var-tys : (& (__tl_dyn-array ast.AstType))]
+  [ep-segs : (& ep-segs (__tl_dyn-array CompilerRegIntervalSeq))]
+  [phi-def : (& phi-def (__tl_dyn-array bool))]) : (__tl_dyn-array i64)
+  (let
+    [sv-root : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    [copy-src : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    [def-count : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    [def-pt : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    (for [i (iterator.range 0 vars)]
+      (set! (array-ref sv-root i) i)
+      (set! (array-ref copy-src i) -1)
+      (set! (array-ref def-pt i) -1))
+    (match blocks
+      [(Array seq)
+        (let
+          [bcount : i64 (ir.compiler-ir-block-seq-count seq)]
+          [point : i64 0]
+          (for [bi (iterator.range 0 bcount)]
+            (match (ir.compiler-ir-block-seq-borrow seq bi)
+              [(Block _ instrs)
+                (let
+                  [ilen : i64 instrs.len]
+                  (for [ii (iterator.range 0 ilen)]
+                    (let
+                      [dst : i64
+                        (ir.compiler-ir-instr-dst
+                          (ir.compiler-ir-instr-seq-borrow instrs ii))]
+                      (when
+                        (and (>= dst 0) (< dst vars))
+                        (+= (array-ref def-count dst) 1)
+                        (set! (array-ref def-pt dst) point)))
+                    (+= point 2)))]))
+          (for [bi (iterator.range 0 bcount)]
+            (match (ir.compiler-ir-block-seq-borrow seq bi)
+              [(Block _ instrs)
+                (let
+                  [ilen : i64 instrs.len]
+                  (for [ii (iterator.range 0 ilen)]
+                    (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                      [(Mov dst src _)
+                        (match (& src)
+                          [(Var src-var)
+                            (when
+                              (and
+                                (>= dst 0)
+                                (< dst vars)
+                                (>= src-var 0)
+                                (< src-var vars)
+                                (!= dst src-var)
+                                (array-ref eligible dst)
+                                (array-ref eligible src-var)
+                                (not (array-ref phi-def dst))
+                                (= (array-ref def-count dst) 1)
+                                (not (array-ref phi-def src-var))
+                                (<= (array-ref def-count src-var) 1))
+                              (let
+                                [root : i64 (array-ref sv-root src-var)]
+                                (when
+                                  (and
+                                    (!= root dst)
+                                    (array-ref eligible root)
+                                    (not (array-ref phi-def root))
+                                    (<= (array-ref def-count root) 1)
+                                    (ast.ast-type-eq-with-seg-bases?
+                                      type-segment-bases
+                                      (owned_view.compiler-owned-element-view
+                                        var-tys
+                                        dst)
+                                      (owned_view.compiler-owned-element-view
+                                        var-tys
+                                        src-var))
+                                    (or
+                                      (= root src-var)
+                                      (ast.ast-type-eq-with-seg-bases?
+                                        type-segment-bases
+                                        (owned_view.compiler-owned-element-view
+                                          var-tys
+                                          dst)
+                                        (owned_view.compiler-owned-element-view
+                                          var-tys
+                                          root))))
+                                  (let
+                                    [chain-ok? : bool true]
+                                    [cur : i64 src-var]
+                                    [hops : i64 0]
+                                    (while (and
+                                      chain-ok?
+                                      (>= cur 0)
+                                      (< hops 16))
+                                      (when
+                                        (and
+                                          (> (array-ref def-count cur) 0)
+                                          (not
+                                            (compiler-reg-color-scalar-segs-exclude-point?
+                                              ep-segs
+                                              dst
+                                              (array-ref def-pt cur))))
+                                        (set! chain-ok? false))
+                                      (if (= cur root)
+                                        (set! cur -1)
+                                        (begin
+                                          (set! cur (array-ref copy-src cur))
+                                          (+= hops 1))))
+                                    (when
+                                      (and chain-ok? (= cur -1))
+                                      (set! (array-ref sv-root dst) root)
+                                      (set! (array-ref copy-src dst) src-var))))))]
+                          [_ unit])]
+                      [_ unit])))])))])
+    sv-root))
+
 ;; Disjointness of `x` against every member of the web whose circular member list
 ;; starts at `root-b`. A pair may TOUCH at `end(src) == start(dst)` when the
-;; witness relation records that instruction; every other pair must be strictly
+;; witness relation records that instruction, or OVERLAP when both belong to the
+;; same verified single-def `sv-root` class; every other pair must be strictly
 ;; disjoint.
 (define (compiler-reg-color-scalar-web-var-disjoint?
   [web-next : (& web-next (__tl_dyn-array i64))]
@@ -41662,14 +42025,23 @@
   [wit-a : (& wit-a (__tl_dyn-array i64))]
   [wit-b : (& wit-b (__tl_dyn-array i64))]
   [ep-segs : (& ep-segs (__tl_dyn-array CompilerRegIntervalSeq))]
+  [sv-root : (& sv-root (__tl_dyn-array i64))]
   [x : i64]
   [root-b : i64]) : bool
   (let
     [y : i64 root-b]
     [steps : i64 0]
+    [sv-len : i64 (array-length sv-root)]
     (while (< steps compiler-reg-color-scalar-web-cap)
       (unless
-        (compiler-reg-color-scalar-hulls-disjoint? ep-starts ep-ends x y)
+        (or
+          (and
+            (>= x 0)
+            (< x sv-len)
+            (>= y 0)
+            (< y sv-len)
+            (= (array-ref sv-root x) (array-ref sv-root y)))
+          (compiler-reg-color-scalar-hulls-disjoint? ep-starts ep-ends x y))
         (unless
           (compiler-reg-color-scalar-witnessed-touch?
             wit-a
@@ -41694,6 +42066,7 @@
   [wit-a : (& wit-a (__tl_dyn-array i64))]
   [wit-b : (& wit-b (__tl_dyn-array i64))]
   [ep-segs : (& ep-segs (__tl_dyn-array CompilerRegIntervalSeq))]
+  [sv-root : (& sv-root (__tl_dyn-array i64))]
   [root-a : i64]
   [root-b : i64]) : bool
   (let
@@ -41708,6 +42081,7 @@
           wit-a
           wit-b
           ep-segs
+          sv-root
           x
           root-b)
         (return false))
@@ -41828,6 +42202,7 @@
   [wit-a : (& wit-a (__tl_dyn-array i64))]
   [wit-b : (& wit-b (__tl_dyn-array i64))]
   [ep-segs : (& ep-segs (__tl_dyn-array CompilerRegIntervalSeq))]
+  [sv-root : (& sv-root (__tl_dyn-array i64))]
   [earlier : i64]
   [later : i64]
   [mov-witness : bool]) : unit
@@ -41892,6 +42267,7 @@
               wit-a
               wit-b
               ep-segs
+              sv-root
               root
               other)))]
       (if merge
@@ -41934,6 +42310,7 @@
   [wit-a : (& wit-a (__tl_dyn-array i64))]
   [wit-b : (& wit-b (__tl_dyn-array i64))]
   [ep-segs : (& ep-segs (__tl_dyn-array CompilerRegIntervalSeq))]
+  [sv-root : (& sv-root (__tl_dyn-array i64))]
   [phi-def : (& phi-def (__tl_dyn-array bool))]
   [phi-pass : bool]
   [dst : i64]
@@ -41977,6 +42354,7 @@
                   wit-a
                   wit-b
                   ep-segs
+                  sv-root
                   src
                   dst
                   false)
@@ -41994,6 +42372,7 @@
                   wit-a
                   wit-b
                   ep-segs
+                  sv-root
                   dst
                   src
                   false)))]
@@ -42012,6 +42391,7 @@
           wit-a
           wit-b
           ep-segs
+          sv-root
           phi-def
           phi-pass
           dst
@@ -42077,6 +42457,7 @@
   [wit-a : (& wit-a (__tl_dyn-array i64))]
   [wit-b : (& wit-b (__tl_dyn-array i64))]
   [ep-segs : (& ep-segs (__tl_dyn-array CompilerRegIntervalSeq))]
+  [sv-root : (& sv-root (__tl_dyn-array i64))]
   [operand : (& ir.CompilerIrValue)]
   [dst : i64]) : unit
   (match operand
@@ -42095,6 +42476,7 @@
         wit-a
         wit-b
         ep-segs
+        sv-root
         src-var
         dst
         true)]
@@ -42119,6 +42501,7 @@
   [wit-a : (& wit-a (__tl_dyn-array i64))]
   [wit-b : (& wit-b (__tl_dyn-array i64))]
   [ep-segs : (& ep-segs (__tl_dyn-array CompilerRegIntervalSeq))]
+  [sv-root : (& sv-root (__tl_dyn-array i64))]
   [phi-def : (& phi-def (__tl_dyn-array bool))]
   [phi-pass : bool]) : unit
   (match (owned_view.compiler-owned-reference-shared-view instr)
@@ -42141,6 +42524,7 @@
               wit-a
               wit-b
               ep-segs
+              sv-root
               src-var
               dst
               true))]
@@ -42164,6 +42548,7 @@
           wit-a
           wit-b
           ep-segs
+          sv-root
           (& lhs)
           dst)
         (compiler-reg-color-scalar-alias-step-operand!
@@ -42180,6 +42565,7 @@
           wit-a
           wit-b
           ep-segs
+          sv-root
           (& rhs)
           dst))]
     [(Phi dst inputs _)
@@ -42197,6 +42583,7 @@
         wit-a
         wit-b
         ep-segs
+        sv-root
         phi-def
         phi-pass
         dst
@@ -42218,6 +42605,7 @@
   [wit-a : (& wit-a (__tl_dyn-array i64))]
   [wit-b : (& wit-b (__tl_dyn-array i64))]
   [ep-segs : (& ep-segs (__tl_dyn-array CompilerRegIntervalSeq))]
+  [sv-root : (& sv-root (__tl_dyn-array i64))]
   [phi-def : (& phi-def (__tl_dyn-array bool))]) : unit
   (let
     [slots (& instrs.slots)]
@@ -42240,6 +42628,7 @@
         wit-a
         wit-b
         ep-segs
+        sv-root
         phi-def
         true)
       ;; Only a Phi has anything left for the second pass, and re-reading the
@@ -42261,6 +42650,7 @@
             wit-a
             wit-b
             ep-segs
+            sv-root
             phi-def
             false)]
         [_ unit]))))
@@ -42280,6 +42670,7 @@
   [wit-a : (& (__tl_dyn-array i64))]
   [wit-b : (& (__tl_dyn-array i64))]
   [ep-segs : (& ep-segs (__tl_dyn-array CompilerRegIntervalSeq))]
+  [sv-root : (& sv-root (__tl_dyn-array i64))]
   [phi-def : (& (__tl_dyn-array bool))]) : unit
   (match blocks
     [(Array seq)
@@ -42301,6 +42692,7 @@
               wit-a
               wit-b
               ep-segs
+              sv-root
               phi-def)]))]))
 
 ;; Mark every variable defined by a Phi, for the loop-carry priority pass.
@@ -42480,27 +42872,38 @@
           (&mut wit-a)
           (&mut wit-b))
         (compiler-reg-color-scalar-phi-def-blocks! blocks (&mut phi-def))
-        (for [i (iterator.range 0 vars)]
-          (set! (array-ref web-end i) (array-ref ep-ends i))
-          (set! (array-ref web-root i) false)
-          (set! (array-ref web-next i) i)
-          (set! (array-ref web-size i) 1))
-        (compiler-reg-color-scalar-alias-blocks!
-          type-segment-bases
-          blocks
-          (&mut alias)
-          web-root
-          web-end
-          web-next
-          web-size
-          (& eligible)
-          var-tys
-          (& ep-starts)
-          (& ep-ends)
-          (& wit-a)
-          (& wit-b)
-          (& ep-segs)
-          (& phi-def)))
+        (let
+          [sv-root : (__tl_dyn-array i64)
+            (compiler-reg-color-scalar-sv-roots
+              type-segment-bases
+              blocks
+              vars
+              (& eligible)
+              var-tys
+              (& ep-segs)
+              (& phi-def))]
+          (for [i (iterator.range 0 vars)]
+            (set! (array-ref web-end i) (array-ref ep-ends i))
+            (set! (array-ref web-root i) false)
+            (set! (array-ref web-next i) i)
+            (set! (array-ref web-size i) 1))
+          (compiler-reg-color-scalar-alias-blocks!
+            type-segment-bases
+            blocks
+            (&mut alias)
+            web-root
+            web-end
+            web-next
+            web-size
+            (& eligible)
+            var-tys
+            (& ep-starts)
+            (& ep-ends)
+            (& wit-a)
+            (& wit-b)
+            (& ep-segs)
+            (& sv-root)
+            (& phi-def))))
       unit)
     alias))
 

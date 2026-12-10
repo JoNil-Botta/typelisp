@@ -581,7 +581,7 @@
     (let
       [bytes : (__tl_dyn-array u8)
         (compiler-embedded-stdlib-tlci-surface-bytes owner)]
-      (match (tlci.tlci-parse-image (& bytes))
+      (match (tlci.tlci-parse-image (& bytes) false)
         [(Err message) (Unavailable message)]
         [(Ok image)
           (Ok
@@ -602,7 +602,8 @@
           (match (loader.tlci-loader-bind-embedded-frame
             (compiler-comptime-host-load-from-bytes
               (compiler-embedded-stdlib-tlci-session-arena)
-              (& bytes))
+              (& bytes)
+              true)
             index)
             [(Err message)
               (set!
@@ -769,6 +770,27 @@
       (set! compiler-embedded-stdlib-tlci-session-arena-handle 0)
       (ast.compiler-arena-retire-protected-owner! owner))))
 
+;; Runtime sessions decode frames through the group cache, which no content
+;; hash checks per load. Every cached frame must equal its SHA-256-checked
+;; whole-group expansion, the build-time verifier's path.
+(define (compiler-embedded-stdlib-tlci-cache-parity-ok?) : bool
+  (if (not (compiler-embedded-stdlib-tlci-frames-ensure!))
+    false
+    (match (frames.compiler-embedded-stdlib-tlci-frames-decode-images
+      (& payload.embedded-stdlib-tlci-bytes)
+      (& (array-ref compiler-embedded-stdlib-tlci-frames 0))
+      (& (array-ref compiler-embedded-stdlib-tlci-model 0)))
+      [(Err _) false]
+      [(Ok images)
+        (for [index (iterator.range 0 (array-length images))]
+          (let
+            [frame : (__tl_dyn-array u8)
+              (compiler-embedded-stdlib-tlci-decode-frame index true)]
+            (unless
+              (tlci.tlci-bytes-eq? (& frame) (& (array-ref images index)))
+              (return false))))
+        true])))
+
 ;; Map the embedded image through the production W^X loader, execute its image
 ;; registration entry, validate every registered macro record, and release the
 ;; mapping. Callback addresses are nonzero sentinels because validation never
@@ -784,7 +806,8 @@
         (try
           (compiler-comptime-host-load-from-bytes
             (arena.tl_arena_current)
-            (& bytes)))]
+            (& bytes)
+            true))]
       [count : i64 loaded.macro-entry-count]
       [has-native-sentinel : bool
         (match (loader.tlci-loader-find-macro-entry
@@ -793,9 +816,12 @@
           [(Ok _) true]
           [(Err _) false])]
       [_ (try (loader.tlci-loader-release loaded))]
-      (if (and (> count 0) has-native-sentinel)
-        (Ok count)
-        (Err "embedded stdlib tlci is missing its macro catalog")))))
+      (cond
+        [(not (and (> count 0) has-native-sentinel))
+          (Err "embedded stdlib tlci is missing its macro catalog")]
+        [(not (compiler-embedded-stdlib-tlci-cache-parity-ok?))
+          (Err "embedded stdlib tlci group cache differs from its frames")]
+        [else (Ok count)]))))
 
 ;; --- compiler-owned native-comptime host session (refs #5212) -----------------
 ;;
@@ -6046,17 +6072,20 @@
 
 ;: `loader.tlci-loader-load-from-bytes-with-host` on a fresh compiled-in host
 ;: table: the same checks, in the same order and with the same messages, except
-;: that the registry part runs on the first load only.
+;: that the registry part runs on the first load only. An `embedded?` image is
+;: expanded from this compiler's `.rodata`, so its content hash is not checked.
 (define (compiler-comptime-host-load-from-bytes
   [owner-arena : i64]
-  [bytes : (& (__tl_dyn-array u8))]) : loader.ResultTlciLoadedImage
+  [bytes : (& (__tl_dyn-array u8))]
+  [embedded? : bool]) : loader.ResultTlciLoadedImage
   (let
     [host : tlci.TlciHostCallbackTable (compiler-comptime-host-table)]
     (if host-registry-checked
       (loader.tlci-loader-load-from-bytes-with-checked-registry
         owner-arena
         bytes
-        (& host))
+        (& host)
+        (not embedded?))
       (match (tlci.tlci-validate-host-callback-table (& host))
         [(Err message) (Err message)]
         [(Ok)
@@ -6064,4 +6093,5 @@
           (loader.tlci-loader-load-from-bytes-with-checked-registry
             owner-arena
             bytes
-            (& host))]))))
+            (& host)
+            (not embedded?))]))))

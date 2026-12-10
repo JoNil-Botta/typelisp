@@ -753,10 +753,11 @@
     [bytes : (__tl_dyn-array u8) (tli-test-encode-plain (tli.TliType.I64))]
     [start : i64 (tli-test-record (& bytes))]
     [short-digest : (Array u8 32) (codec.tli-module-digest (& bytes) start 4)]
-    (match (codec.tli-decode-directory-for-lazy
+    (match (codec.tli-decode-directory-for
       (& bytes)
       "build"
-      "linux-x86_64")
+      "linux-x86_64"
+      codec.TliTrust.Lazy)
       [(Err error) (io.panic (& error.message))]
       [(Ok directory)
         (set! (array-ref bytes start) (cast 255 : u8))
@@ -781,10 +782,11 @@
   (let
     [bytes : (__tl_dyn-array u8) (tli-test-encode-plain (tli.TliType.I64))]
     [start : i64 (tli-test-record (& bytes))]
-    (match (codec.tli-decode-directory-for-lazy
+    (match (codec.tli-decode-directory-for
       (& bytes)
       "build"
-      "linux-x86_64")
+      "linux-x86_64"
+      codec.TliTrust.Lazy)
       [(codec.TliDirectoryResult.Err error)
         (test.assert-true false error.message)]
       [(codec.TliDirectoryResult.Ok _) unit])
@@ -802,7 +804,11 @@
           tli.tli-content-digest-offset
           (& content)))
       (tli-test-invalid-directory!
-        (codec.tli-decode-directory-for (& bytes) "build" "linux-x86_64")
+        (codec.tli-decode-directory-for
+          (& bytes)
+          "build"
+          "linux-x86_64"
+          codec.TliTrust.Verify)
         (tli.TliDecodeError.DigestMismatch))
       (set! (array-ref bytes tli.tli-index-digest-offset) saved)
       (tli-test-refresh-content! (&mut bytes)))
@@ -813,10 +819,11 @@
       (set!
         (array-ref bytes start)
         (cast (bit-xor (cast saved-rec : i64) 1) : u8))
-      (match (codec.tli-decode-directory-for-lazy
+      (match (codec.tli-decode-directory-for
         (& bytes)
         "build"
-        "linux-x86_64")
+        "linux-x86_64"
+        codec.TliTrust.Lazy)
         [(codec.TliDirectoryResult.Err error)
           (test.assert-true false error.message)]
         [(codec.TliDirectoryResult.Ok directory)
@@ -826,6 +833,47 @@
             [(codec.TliModuleResult.Ok _)
               (test.assert-true false "lazy decode accepted bad module_sha256")])])
       (set! (array-ref bytes start) saved-rec))))
+
+(test
+  tli-owned-open-skips-module-digest-and-lazy-open-rejects-it
+  (let
+    [bytes : (__tl_dyn-array u8) (tli-test-encode-plain (tli.TliType.I64))]
+    [entry : i64 (+ (le.read-u64 (& bytes) 40) 24)]
+    ;; Intact record bytes under a stale `module_sha256`.
+    (set!
+      (array-ref bytes entry)
+      (cast (bit-xor (cast (array-ref bytes entry) : i64) 1) : u8))
+    (tli-test-refresh-content! (&mut bytes))
+    (match (codec.tli-decode-directory-for
+      (& bytes)
+      "build"
+      "linux-x86_64"
+      codec.TliTrust.Lazy)
+      [(codec.TliDirectoryResult.Err error) (io.panic (& error.message))]
+      [(codec.TliDirectoryResult.Ok directory)
+        (match (codec.tli-decode-module-at (& directory) 0)
+          [(codec.TliModuleResult.Err error)
+            (tli-test-error! (& error) (tli.TliDecodeError.DigestMismatch))]
+          [(codec.TliModuleResult.Ok _)
+            (io.panic "lazy decode accepted a stale module_sha256")])])
+    ;; The compiler-owned tier checks structure and identity, not digests.
+    (match (codec.tli-decode-directory-for
+      (& bytes)
+      "build"
+      "linux-x86_64"
+      codec.TliTrust.Owned)
+      [(codec.TliDirectoryResult.Err error) (io.panic (& error.message))]
+      [(codec.TliDirectoryResult.Ok directory)
+        (match (codec.tli-decode-module-at (& directory) 0)
+          [(codec.TliModuleResult.Err error) (io.panic (& error.message))]
+          [(codec.TliModuleResult.Ok _) unit])])
+    (tli-test-invalid-directory!
+      (codec.tli-decode-directory-for
+        (& bytes)
+        "other-build"
+        "linux-x86_64"
+        codec.TliTrust.Owned)
+      (tli.TliDecodeError.CompilerBuildMismatch))))
 
 (test
   tli-bad-record
@@ -873,15 +921,24 @@
     (set! (array-ref bytes (+ bad-record 108)) (cast 222 : u8))
     (tli-test-refresh-module! (&mut bytes) 1)
     (tli-test-invalid-directory!
-      (codec.tli-decode-directory-for (& bytes) "wrong" "linux-x86_64")
+      (codec.tli-decode-directory-for
+        (& bytes)
+        "wrong"
+        "linux-x86_64"
+        codec.TliTrust.Verify)
       (tli.TliDecodeError.CompilerBuildMismatch))
     (tli-test-invalid-directory!
-      (codec.tli-decode-directory-for (& bytes) "test-build" "wrong")
+      (codec.tli-decode-directory-for
+        (& bytes)
+        "test-build"
+        "wrong"
+        codec.TliTrust.Verify)
       (tli.TliDecodeError.TargetMismatch))
     (match (codec.tli-decode-directory-for
       (& bytes)
       "test-build"
-      "linux-x86_64")
+      "linux-x86_64"
+      codec.TliTrust.Verify)
       [(codec.TliDirectoryResult.Err error)
         (test.assert-true false error.message)]
       [(codec.TliDirectoryResult.Ok directory)
@@ -1345,10 +1402,11 @@
     (test.assert-true (> fn0.summary.inline-ir-len 0) "fn0 has inline_ir_len")
     (test.assert-true (> fn1.summary.inline-ir-len 0) "fn1 has inline_ir_len")
     (test.assert-true (> fn2.summary.inline-ir-len 0) "fn2 has inline_ir_len")
-    (match (codec.tli-decode-directory-for-lazy
+    (match (codec.tli-decode-directory-for
       (& bytes)
       "test-build"
-      "linux-x86_64")
+      "linux-x86_64"
+      codec.TliTrust.Lazy)
       [(codec.TliDirectoryResult.Err error)
         (test.assert-true false error.message)]
       [(codec.TliDirectoryResult.Ok directory)
@@ -1388,10 +1446,11 @@
     [bundle : tli.TliBundle (tli-test-compact-bundle)]
     [bytes : (__tl_dyn-array u8) (codec.tli-encode-bundle (& bundle))]
     [ir-offset : i64 (le.read-u64 (& bytes) 56)]
-    (match (codec.tli-decode-directory-for-lazy
+    (match (codec.tli-decode-directory-for
       (& bytes)
       "test-build"
-      "linux-x86_64")
+      "linux-x86_64"
+      codec.TliTrust.Lazy)
       [(codec.TliDirectoryResult.Err error)
         (test.assert-true false error.message)]
       [(codec.TliDirectoryResult.Ok directory)
@@ -1491,10 +1550,11 @@
     [bytes : (__tl_dyn-array u8) (codec.tli-encode-bundle (& bundle))]
     [ir-offset : i64 (le.read-u64 (& bytes) 56)]
     [bodies-start : i64 0]
-    (match (codec.tli-decode-directory-for-lazy
+    (match (codec.tli-decode-directory-for
       (& bytes)
       "test-build"
-      "linux-x86_64")
+      "linux-x86_64"
+      codec.TliTrust.Lazy)
       [(codec.TliDirectoryResult.Err error)
         (test.assert-true false error.message)]
       [(codec.TliDirectoryResult.Ok directory)
@@ -1561,10 +1621,11 @@
       (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag))
       ;; A lazy open defers the compact globals to their first use, which
       ;; rejects them, as does every compact body read bounded by them.
-      (match (codec.tli-decode-directory-for-lazy
+      (match (codec.tli-decode-directory-for
         (& bytes)
         "test-build"
-        "linux-x86_64")
+        "linux-x86_64"
+        codec.TliTrust.Lazy)
         [(codec.TliDirectoryResult.Err error)
           (test.assert-true false error.message)]
         [(codec.TliDirectoryResult.Ok directory)

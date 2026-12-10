@@ -210,7 +210,8 @@
     embedded-stdlib-tlci
     (match (comptime_host.compiler-comptime-host-load-from-bytes
       _owner
-      (& _bytes))
+      (& _bytes)
+      false)
       [(Ok loaded)
         (load.CompilerLoadDependencyCatalogStatus.TrustedCode loaded)]
       [(Err message)
@@ -391,7 +392,7 @@
               [(OkIoBytes contents)
                 (let
                   [bytes : (__tl_dyn-array u8) (byte_buf.to-array contents)]
-                  (match (tlci.tlci-parse-image (& bytes))
+                  (match (tlci.tlci-parse-image (& bytes) true)
                     [(Err message)
                       (compiler-dependency-tlci-record-unavailable!
                         state

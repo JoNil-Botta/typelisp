@@ -48,6 +48,7 @@
 
 ;: The invalid input is returned for diagnostics.
 (defenum HttpCollectLimitResult
+  (:must-use)
   (HttpCollectLimitOk HttpCollectLimit)
   (HttpCollectInvalidLimit i64))
 
@@ -94,6 +95,7 @@
 ;: Pending runs again when its interest is satisfied. Completion transfers
 ;: the exchange disposition. Failure owns no open connection.
 (defenum HttpCollectStep
+  (:must-use)
   (:cleanup collect-drop-step)
   (HttpCollectPending exchange.HttpExchangeInterest HttpCollectState (:owned))
   (HttpCollectComplete

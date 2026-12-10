@@ -909,14 +909,17 @@
             (& cap-ev)
             (caps))
             [(PoolFactoryResponseErr _ f _)
-              (source.body-factory-close f)
-              (io.panic "5c factory stale retry should succeed")]
+              (let
+                [_closed (source.body-factory-close f)]
+                (io.panic "5c factory stale retry should succeed"))]
             [(PoolFactoryResponseOk resp f _)
               (expect (pool.pooled-response-retried? (& resp)) "5c retried")
               (expect
                 (= (source.body-factory-creates (& f)) 2)
                 "5c factory created twice")
-              (source.body-factory-close f)
+              (match (source.body-factory-close f)
+                [(HttpBodyClosed) unit]
+                [_ (io.panic "5c factory close failed")])
               (match (pool.pool-response-collect! (&mut p) resp 1024 (caps))
                 [(PoolCollectErr _) (io.panic "5c collect")]
                 [(PoolCollected c) (expect (= c.head.status.code 200) "5c 200")])])])

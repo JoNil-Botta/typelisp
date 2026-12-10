@@ -714,6 +714,38 @@ for level in 0 1 2; do
 done
 echo "[shared-object] dlopen arithmetic fault: source-located division abort with a symbolized frame"
 
+# One function's rows name two paths in the DSO's single row section: a
+# helper.tl row sits between two main.tl rows, and each reports its own path.
+PATHS="$WORKDIR/abort-row-paths"
+PATHS_SRC="$ROOT/tests/integration/abort_row_paths"
+mkdir -p "$PATHS"
+cat > "$PATHS/shim.c" <<'SHIM_C'
+#include <stdlib.h>
+extern void tl_shared_object_init(void);
+extern long _tl_main_mixed(long a, long b, long c);
+long typelisp_test_fault(long zero) {
+    long which = atol(getenv("ABORT_ROW_CASE"));
+    tl_shared_object_init();
+    return _tl_main_mixed(which != 0, which != 1, which != 2) + zero;
+}
+SHIM_C
+TYPELISP_BACKEND_CODE_MODEL=shared-object "$COMPILER" compile "$PATHS_SRC/main.tl" \
+    --opt-level 0 -o "$PATHS/main.s" --stdlib-root "$ROOT/stdlib" > "$PATHS/compile.out" 2>&1 || \
+    fail "shared-object two-path abort fixture compile failed"
+"$COMPILER" assemble "$PATHS/main.s" -o "$PATHS/main.o"
+cc -shared -fPIC -o "$PATHS/main.so" "$PATHS/main.o" "$PATHS/shim.c" -lpthread
+while read -r which site; do
+    result=0
+    ABORT_ROW_CASE=$which "$FAULT/driver" "$PATHS/main.so" 2> "$PATHS/stderr" || result=$?
+    [ "$result" -eq 135 ] && grep -F "tl: $PATHS_SRC/$site" "$PATHS/stderr" > /dev/null || \
+        fail "shared-object abort row $which exited $result or lost its path: $(head -1 "$PATHS/stderr")"
+done <<'ROWS'
+0 main.tl:9:6: integer division or remainder error: dividend=70 divisor=0
+1 helper.tl:4:4: integer division or remainder error: dividend=91 divisor=0
+2 main.tl:9:42: integer division or remainder error: dividend=72 divisor=0
+ROWS
+echo "[shared-object] two-path abort rows: each row of one function reports its own path"
+
 # A --no-entry library object is sectioned: each literal unit gets its own
 # quoted `.rodata.<label>` section, whose relocated descriptors must still move
 # out of read-only data.

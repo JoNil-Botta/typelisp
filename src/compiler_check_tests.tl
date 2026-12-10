@@ -25,11 +25,11 @@
 
 (cfg
   test
-  (define (compiler-check-budget-test-count
+  (define (compiler-check-budget-test-source-count
     [job : tc_core.TcJobState]
-    [query? : bool]) : i64
+    [query? : bool]
+    [source : String]) : i64
     (let
-      [source : String (cdiag.compiler-diagnostic-repeat "(define)\n" 60)]
       [project : check_core.CompilerCheckSourceProject (File)]
       [result : check_core.ResultCompilerCheck
         (if query?
@@ -50,6 +50,36 @@
         [(Err diagnostics _)
           (cdiag.compiler-diagnostic-list-count (deref diagnostics))]
         [(Ok _ _) 0]))))
+
+(cfg
+  test
+  (define (compiler-check-budget-test-count
+    [job : tc_core.TcJobState]
+    [query? : bool]) : i64
+    (compiler-check-budget-test-source-count
+      job
+      query?
+      (cdiag.compiler-diagnostic-repeat "(define)\n" 60))))
+
+;; `count` declarations, each failing on its own unbound name.
+(cfg
+  test
+  (define (compiler-check-budget-test-typed [count : i64]) : String
+    (let
+      [out : String ""]
+      (for [index (iterator.range 0 count)]
+        (let
+          [n : String (string.int->string index)]
+          (set!
+            out
+            (str_cat.str-cat
+              out
+              "(define (f"
+              (string.copy (& n))
+              ") : i64 missing"
+              n
+              ")\n"))))
+      out)))
 
 (test
   recovery-budget-is-local-to-root
@@ -72,6 +102,42 @@
       (compiler-check-budget-test-count job-a false)
       51
       "next root on the first job")))
+
+(test
+  typecheck-budget-is-local-to-root
+  (let
+    [job-a : tc_core.TcJobState (tc_core.tc-job-state-new)]
+    [job-b : tc_core.TcJobState (tc_core.tc-job-state-new)]
+    (test.assert-i64-eq
+      (compiler-check-budget-test-source-count
+        job-a
+        false
+        (compiler-check-budget-test-typed 60))
+      51
+      "50 type errors and the summary")
+    (test.assert-i64-eq
+      (compiler-check-budget-test-source-count
+        job-b
+        true
+        (compiler-check-budget-test-typed 60))
+      60
+      "a semantic query keeps every type error")
+    (test.assert-i64-eq
+      (compiler-check-budget-test-source-count
+        job-b
+        false
+        (compiler-check-budget-test-typed 60))
+      51
+      "next compiled root on the query job")
+    (test.assert-i64-eq
+      (compiler-check-budget-test-source-count
+        job-a
+        false
+        (str_cat.str-cat
+          (cdiag.compiler-diagnostic-repeat "(define)\n" 49)
+          (compiler-check-budget-test-typed 5)))
+      51
+      "49 parse errors, one type error and the summary")))
 
 (test
   fixed-array-reference-reborrow-and-replacement

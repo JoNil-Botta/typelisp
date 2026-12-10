@@ -417,6 +417,10 @@
           (be_state.compiler-backend-state-set-advisory-sink!
             backend-state
             advisory-sink))
+        (compiler_diagnostic.compiler-error-budget-set-limit!
+          (compiler_typecheck_core.tc-job-state-error-budget typecheck-state)
+          load-session.invocation-paths.max-errors)
+        (compiler-driver-begin-error-budget! typecheck-state)
         (let
           [parser-state : compiler_parse_core.CompilerParseState
             (compiler_parse_core.compiler-parse-state-new-with-intern-state
@@ -552,10 +556,41 @@
   (compiler_diagnostic.compiler-advisory-sink-snapshot
     (compiler_typecheck_core.tc-job-state-advisory-sink typecheck-state)))
 
+;; A root starts its job's error budget from the job's own limit.
+(define (compiler-driver-begin-error-budget!
+  [job : compiler_typecheck_core.TcJobState]) : unit
+  (let
+    [budget : compiler_diagnostic.CompilerErrorBudget
+      (compiler_typecheck_core.tc-job-state-error-budget job)]
+    (compiler_diagnostic.compiler-error-budget-begin!
+      budget
+      (compiler_diagnostic.compiler-error-budget-limit budget))))
+
+;; A nested job compiles its root with its parent's `--max-errors`.
+(define (compiler-driver-inherit-error-limit!
+  [job : compiler_typecheck_core.TcJobState]
+  [parent : compiler_typecheck_core.TcJobState]) : unit
+  (compiler_diagnostic.compiler-error-budget-set-limit!
+    (compiler_typecheck_core.tc-job-state-error-budget job)
+    (compiler_diagnostic.compiler-error-budget-limit
+      (compiler_typecheck_core.tc-job-state-error-budget parent)))
+  (compiler-driver-begin-error-budget! job))
+
+;; A command sets its `--max-errors` once on the serial job it compiles with;
+;; that also starts the first root's budget.
+(define (compiler-driver-use-error-limit! [limit : i64]) : unit
+  (compiler_diagnostic.compiler-error-budget-set-limit!
+    (compiler_typecheck_core.tc-job-state-error-budget
+      (compiler_typecheck_core.tc-serial-job-state))
+    limit)
+  (compiler-driver-begin-error-budget!
+    (compiler_typecheck_core.tc-serial-job-state)))
+
 (define (compiler-driver-state-reset-typecheck!
   [state : (& CompilerDriverState)]) : unit
   (compiler_typecheck_core.tc-job-state-reset-file-state!
     (compiler-driver-state-typecheck state))
+  (compiler-driver-begin-error-budget! (compiler-driver-state-typecheck state))
   (compiler_typecheck_core.tc-job-state-release-selected-file-storage!
     (compiler-driver-state-typecheck state)))
 
@@ -1723,6 +1758,8 @@
   (cbi.compiler-builtin-reset!)
   (compiler_ctfe.ctfe-builtin-reset!)
   (compiler_typecheck_core.compiler-typecheck-reset-file-state!)
+  (compiler-driver-begin-error-budget!
+    (compiler_typecheck_core.tc-serial-job-state))
   ;; Lowered results and driver jobs retain their own arena authority.
   (compiler_lower.lower-reset-file-state!))
 
@@ -1730,6 +1767,8 @@
   (cbi.compiler-builtin-reset!)
   (compiler_ctfe.ctfe-builtin-reset!)
   (compiler_typecheck_core.compiler-typecheck-reset-file-state!)
+  (compiler-driver-begin-error-budget!
+    (compiler_typecheck_core.tc-serial-job-state))
   (compiler_lower.lower-reset-file-state!))
 
 ;; Reset the load session's pools and interns for the next file. The load
@@ -2690,6 +2729,27 @@
           compile-wide-peak))
       (ci.intern-profile-activity-emit! intern-metrics-address)
       (ci.intern-profile-storage-emit! intern-metrics-address))))
+
+;; Run `compile` as one compile-wide `total` interval of the job that owns
+;; `_state`: start the interval, evaluate `compile`, then print the job's one
+;; `total` row with its own compile-wide peak. Every compile opens its interval
+;; here, so no exit of `compile` can leave it open. Keep early returns inside a
+;; callee; a `return` in `compile` itself would skip the row.
+;;
+;; Starting an interval resets the runtime peak. A job that creates a nested
+;; job while its own interval is open notes its peak first
+;; (`compiler-profile-state-peak-current`); the nested job owns fresh peak
+;; cells, so its phase resets never record into the enclosing job.
+(defmacro (compiler-driver-profile-total [_state : Expr] [compile : Expr]) : Expr
+  (cfg
+    compile-profile
+    `(let
+      [total-state ,_state]
+      [_start : unit (compiler-driver-profile-start-total total-state)]
+      [total-result ,compile]
+      (compiler-driver-profile-finish-total total-state)
+      total-result)
+    compile))
 
 (define (compiler-driver-lower-mode-for-target
   [target : be_state.CompilerBackendTarget]
@@ -4379,7 +4439,8 @@
   [target : be_state.CompilerBackendTarget]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
-  [opt-level : i64]) : compiler_load.ResultCompilerLoadWithPaths
+  [opt-level : i64]
+  [profile-state : profile_state.CompilerProfileState]) : compiler_load.ResultCompilerLoadWithPaths
   (let
     [phase-start : i64 (events.compiler-phase-start)]
     [loaded : compiler_load.ResultCompilerLoadWithPaths
@@ -4398,10 +4459,11 @@
                 (string.copy input-path)
                 tli-msg)))]
         [(Ok)
-          (compiler-driver-load-file-with-runtime
+          (compiler-driver-load-file-with-runtime-and-profile-state
             (string.copy input-path)
             (svec.clone-vec stdlib-roots)
-            cfgs)])]
+            cfgs
+            profile-state)])]
     (when
       (>= phase-start -1)
       (events.compiler-phase-finish! phase-start "load" input-path))
@@ -4512,7 +4574,8 @@
         target
         (& stdlib-roots)
         cfgs
-        opt-level)]
+        opt-level
+        profile-state)]
     (compiler-driver-lower-loaded-escaping-with-opt-level-and-profile-state
       input-path
       target
@@ -5349,11 +5412,11 @@
   (let
     [profile-state : profile_state.CompilerProfileState
       (profile_state.compiler-profile-state-new)]
-    (begin
-      (cfg compile-profile (compiler-driver-profile-start-total profile-state))
-      ;; The lowering provenance side table is remapped after
-      ;; optimization so backend diagnostics report surviving instruction
-      ;; locations when a rewrite can preserve them.
+    ;; The lowering provenance side table is remapped after
+    ;; optimization so backend diagnostics report surviving instruction
+    ;; locations when a rewrite can preserve them.
+    (compiler-driver-profile-total
+      profile-state
       (compiler-driver-emit-lowered-result-with-level-mode-entry-and-crt
         (owned_view.compiler-owned-shared-view input-path)
         (compiler-driver-load-and-lower-escaping-with-opt-level-and-profile-state
@@ -5397,39 +5460,34 @@
   [mode : be_state.CompilerBackendMode]
   [cfgs : sym_i64_env.SymI64Env]
   [emit-entry : bool]) : ResultCompilerDriverBuffer
-  (begin
-    (cfg
-      compile-profile
-      (compiler-driver-profile-start-total
-        (compiler-driver-state-profile state)))
-    (let
-      [lowered : ResultCompilerDriverLowered
-        (compiler-driver-load-and-lower-escaping-with-state-and-retirement
-          state
-          (owned_view.compiler-owned-shared-view input-path)
-          target
-          stdlib-roots
-          mode
-          (compiler-driver-state-target-cfgs state target cfgs)
-          (>= opt-level 1)
-          opt-level)]
-      ;; No builtin reinstall here: this state's parse already derived the
-      ;; installed table, and nothing between parse and emission invalidates
-      ;; it. Builtin id values are spelling-derived and identical across
-      ;; states, so the backend reads valid ids whichever job parsed last.
-      (compiler-driver-emit-lowered-result-buffer-with-level-mode-and-entry
-        input-path
-        lowered
+  (let
+    [lowered : ResultCompilerDriverLowered
+      (compiler-driver-load-and-lower-escaping-with-state-and-retirement
+        state
+        (owned_view.compiler-owned-shared-view input-path)
         target
-        has-target
+        stdlib-roots
         mode
+        (compiler-driver-state-target-cfgs state target cfgs)
+        (>= opt-level 1)
+        opt-level)]
+    ;; No builtin reinstall here: this state's parse already derived the
+    ;; installed table, and nothing between parse and emission invalidates
+    ;; it. Builtin id values are spelling-derived and identical across
+    ;; states, so the backend reads valid ids whichever job parsed last.
+    (compiler-driver-emit-lowered-result-buffer-with-level-mode-and-entry
+      input-path
+      lowered
+      target
+      has-target
+      mode
+      opt-level
+      emit-entry
+      (compiler-driver-closed-executable-image?
+        target
         opt-level
-        emit-entry
-        (compiler-driver-closed-executable-image?
-          target
-          opt-level
-          cfgs
-          emit-entry)))))
+        cfgs
+        emit-entry))))
 
 (define (compiler-driver-state-emit-file-pic-with-target-roots-level-mode-and-cfg
   [state : (& CompilerDriverState)]
@@ -5440,32 +5498,27 @@
   [opt-level : i64]
   [mode : be_state.CompilerBackendMode]
   [cfgs : sym_i64_env.SymI64Env]) : ResultCompilerDriverPic
-  (begin
-    (cfg
-      compile-profile
-      (compiler-driver-profile-start-total
-        (compiler-driver-state-profile state)))
-    (let
-      [lowered : ResultCompilerDriverLowered
-        (compiler-driver-load-and-lower-pic-image-with-state-and-retirement
-          state
-          (& input-path)
-          target
-          stdlib-roots
-          mode
-          (compiler-driver-state-target-cfgs state target cfgs)
-          (>= opt-level 1)
-          opt-level)]
-      ;; No builtin reinstall here; see the normal emit wrapper above.
-      (compiler-driver-emit-lowered-result-pic-with-level-mode-entry-and-crt
+  (let
+    [lowered : ResultCompilerDriverLowered
+      (compiler-driver-load-and-lower-pic-image-with-state-and-retirement
+        state
         (& input-path)
-        lowered
         target
-        has-target
+        stdlib-roots
         mode
-        opt-level
-        false
-        false))))
+        (compiler-driver-state-target-cfgs state target cfgs)
+        (>= opt-level 1)
+        opt-level)]
+    ;; No builtin reinstall here; see the normal emit wrapper above.
+    (compiler-driver-emit-lowered-result-pic-with-level-mode-entry-and-crt
+      (& input-path)
+      lowered
+      target
+      has-target
+      mode
+      opt-level
+      false
+      false)))
 
 ;; Compatibility selector assignments can allocate aggregate descriptors.
 ;; Publish every restored carrier in the enclosing owner's arena, never in the
@@ -6909,15 +6962,28 @@
 (define (compiler-driver-emit-diagnostic-list-entry!
   [sources : (&mut compiler_diagnostic.CompilerDiagnosticSources)]
   [diag : (& compiler_diagnostic.CompilerDiagnostic)]
-  [reported : i64]) : unit
+  [reported : i64]
+  [budget : compiler_diagnostic.CompilerErrorBudget]) : unit
   (if (compiler_diagnostic.compiler-diagnostic-budget-summary? diag)
-    ;; The parser emits this trailer only after spending the entire budget.
-    (events.diagnostic-summary!
-      (events.DiagnosticSummary (events.Parse) reported reported true 0))
+    ;; The trailer follows only a spent budget, so `reported` is the budget.
+    (let
+      [unchecked : i64
+        (compiler_diagnostic.compiler-error-budget-unchecked budget)]
+      (events.diagnostic-summary!
+        (events.DiagnosticSummary
+          (if (< unchecked 0)
+            (events.Parse)
+            (events.Typecheck unchecked))
+          reported
+          reported
+          true
+          (compiler_diagnostic.compiler-error-budget-suppressed budget))))
     (compiler-driver-emit-diagnostic-from! sources diag "")))
 
-(define (compiler-driver-emit-diagnostics!
-  [diagnostics : (& compiler_diagnostic.CompilerDiagnosticList)]) : unit
+;; `budget` is the error budget of the job that checked the root.
+(define (compiler-driver-emit-checked-diagnostics!
+  [diagnostics : (& compiler_diagnostic.CompilerDiagnosticList)]
+  [budget : compiler_diagnostic.CompilerErrorBudget]) : unit
   (when
     (events.enabled?)
     (with-scratch
@@ -6931,7 +6997,15 @@
           (compiler-driver-emit-diagnostic-list-entry!
             (&mut sources)
             (compiler_diagnostic.compiler-diagnostic-list-ref diagnostics index)
-            index))))))
+            index
+            budget))))))
+
+;; Lists that no checked root produced carry at most the parser's trailer.
+(define (compiler-driver-emit-diagnostics!
+  [diagnostics : (& compiler_diagnostic.CompilerDiagnosticList)]) : unit
+  (compiler-driver-emit-checked-diagnostics!
+    diagnostics
+    (compiler_diagnostic.compiler-error-budget-new)))
 
 (define (compiler-driver-emit-advisories-from!
   [sources : (&mut compiler_diagnostic.CompilerDiagnosticSources)]
@@ -7072,21 +7146,14 @@
         (cfg
           compile-profile
           (compiler-driver-profile-finish-phase _profile-state "write"))
-        (cfg
-          compile-profile
-          (compiler-driver-profile-finish-total _profile-state))
         (unless
           (events.machine?)
           (io.print-format "{}" (str_cat.str-cat "Wrote " output-path "\n")))
         0)]
     [(Err diag advisories)
-      (begin
-        (compiler-driver-print-advisories (& advisories))
-        (cfg
-          compile-profile
-          (compiler-driver-profile-finish-total _profile-state))
-        (compiler-driver-report-source-diagnostic (deref diag))
-        1)]))
+      (compiler-driver-print-advisories (& advisories))
+      (compiler-driver-report-source-diagnostic (deref diag))
+      1]))
 
 (define (compiler-driver-write-buffer-result
   [_profile-state : profile_state.CompilerProfileState]
@@ -7114,31 +7181,23 @@
             "write"
             lower-state)
           (compiler-driver-release-lower-arenas-after-emit! lower-state)
-          (cfg
-            compile-profile
-            (compiler-driver-profile-finish-total _profile-state))
           (compiler-driver-report-compile-text-write
             target
             (& output-path)
             status)
           status))]
     [(Err diag advisories)
-      (begin
-        (compiler-driver-print-advisories (& advisories))
-        (compiler-driver-allocation-profile-snapshot-for-job!
-          typecheck-state
-          "write-error"
-          lower-state)
-        (compiler-driver-emit-diagnostic! (& (__tl-box-place diag)))
-        (compiler-driver-release-lower-arenas-after-emit! lower-state)
-        (cfg
-          compile-profile
-          (compiler-driver-profile-finish-total _profile-state))
-        (unless
-          (events.machine?)
-          (io.print-error
-            (compiler-driver-render-source-diagnostic (deref diag))))
-        1)]))
+      (compiler-driver-print-advisories (& advisories))
+      (compiler-driver-allocation-profile-snapshot-for-job!
+        typecheck-state
+        "write-error"
+        lower-state)
+      (compiler-driver-emit-diagnostic! (& (__tl-box-place diag)))
+      (compiler-driver-release-lower-arenas-after-emit! lower-state)
+      (unless
+        (events.machine?)
+        (io.print-error (compiler-driver-render-source-diagnostic (deref diag))))
+      1]))
 
 (define (compiler-driver-pic-fixups-path [output-path : (& str)]) : String
   (str_cat.str-cat-scoped output-path ".fixups"))
@@ -7178,19 +7237,12 @@
           (cfg
             compile-profile
             (compiler-driver-profile-finish-phase _profile-state "write"))
-          (cfg
-            compile-profile
-            (compiler-driver-profile-finish-total _profile-state))
           (unless
             (events.machine?)
             (io.print-format "{}" (str_cat.str-cat "Wrote " output-path "\n"))
             (io.print-format "{}" (str_cat.str-cat "Wrote " fixups-path "\n")))
           0))]
     [(Err diag advisories)
-      (begin
-        (compiler-driver-print-advisories (& advisories))
-        (cfg
-          compile-profile
-          (compiler-driver-profile-finish-total _profile-state))
-        (compiler-driver-report-source-diagnostic (deref diag))
-        1)]))
+      (compiler-driver-print-advisories (& advisories))
+      (compiler-driver-report-source-diagnostic (deref diag))
+      1]))

@@ -10588,8 +10588,10 @@ arena helper signatures, and an `arena.Arena` cannot be passed where an
 values do not switch the active arena, free arena chains, rewind allocation,
 or invalidate live safe handles.
 
-The representation fields of `arena.Arena` and `arena.ArenaMark` are opaque
-outside the arena module family (§3.5.4). For low-level interop,
+The representation fields of `arena.Arena` and `arena.ArenaMark`, and the
+owner and mark fields of `arena.ArenaPhase`, are opaque outside the arena
+module family (§3.5.4): safe code there cannot construct a phase or read or
+overwrite its fields, which `arena.rewind-safe!` trusts. For low-level interop,
 `arena.raw-handle` and `arena.mark-raw-handle` return raw integer identities.
 `arena.from-raw-handle` takes an integer and requires `unsafe`. Its caller
 must establish that the integer identifies a live arena for every use.
@@ -11234,6 +11236,8 @@ Common Command Options:
   --backend-mode <mode>          scalar, sse2, avx2, or avx512
   --manifest-path <file>         Package manifest path
   --stdlib-root <dir>            Search root for stdlib/... imports
+  --max-errors <n>               Errors reported per compiled root before
+                                 stopping (1 to 1000000; default 50)
   --opt-level <0|1|2|s>|-Os            Select optimizer level
   --debug, -g                    Emit source line and unwind debug information
   --backtrace                    Alias for --debug (includes fatal-backtrace metadata)

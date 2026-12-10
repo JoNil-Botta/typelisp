@@ -9,7 +9,5 @@ src/compiler_diagnostic.tl	compiler-diagnostic-code-registry-code	E0100	Registry
 src/compiler_diagnostic.tl	compiler-diagnostic-code-registry-code	E0200	Registry: row 1 of the checked code registry (#6953).
 src/compiler_diagnostic.tl	compiler-diagnostic-parse-tag	E0100	Registry: the kind tag table covers every parse kind (#6953).
 src/compiler_diagnostic.tl	compiler-diagnostic-typecheck-tag	E0200	Registry: the kind tag table covers every typecheck kind (#6953).
-src/explain_cli_core.tl	diagnostic-explain-lookup	E0100	Explain lookup of the published code; constructs no diagnostic (#6953).
-src/explain_cli_core.tl	diagnostic-explain-lookup	E0200	Explain lookup of the published code; constructs no diagnostic (#6953).
 src/compiler_parse_core.tl	parse-ast-canonical-diagnostic	E0100	Parser owner: unreachable fallback for a parse message without a kind tag; every public parser raise site is tagged (#6953).
 src/compiler_typecheck_core.tl	tc-canonical-diagnostic	E0200	Typecheck owner: fallback for an untagged typecheck message, e.g. tc-unresolved-dotted-name-message (#6953).

@@ -18,6 +18,7 @@
 (import stdlib.io)
 (import stdlib.clone)
 (import stdlib.byte_buf)
+(import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as cat)
 
@@ -231,14 +232,21 @@
   (let
     [profile (closed-profile dwarf?)]
     [plan (try (closed-plan (& profile) has-archive? origins limits))]
+    (admit-plan plan profile limits)))
+
+;; The closed profile is compiled-in data, so its validated content digest
+;; stands in for the profile record in the build ID transcript.
+(define (admit-plan
+  [plan : native.NativeLinkManifest]
+  [profile : native.NativeToolchainProfile]
+  [limits : (& manifest.NativeLinkLimits)]) : ClosedInputResult
+  (let
     [semantic (native.NativeLinkSemanticInput plan profile)]
-    [frame (byte_buf.new)]
     [decision
-      (manifest.classify-with-profile!
+      (manifest.classify-reserved-profile
         (& semantic)
         (manifest.InternalBackend)
-        limits
-        (&mut frame))]
+        limits)]
     (unless
       decision.validation.ok
       (let
@@ -250,16 +258,22 @@
               ": "
               (string.copy (& diagnostic.detail)))))))
     (let
-      [id
-        (build-id-input
-          (& semantic)
-          (try (encode-build-id-manifest (& semantic.manifest) limits))
-          frame)]
+      [digest : (__tl_dyn-array u8) (__tl_make-array u8 32)]
       [entry
         (match (& semantic.profile.entry)
-          [(native.CompilerEntry name) (string.copy (& name))]
+          [(native.CompilerEntry name) (string.copy name)]
           [_ (return (Err "static ELF requires a compiler entry"))])]
-      (Ok (ClosedInput entry id)))))
+      (for [i (iterator.range 0 32)]
+        (set!
+          (array-ref digest i)
+          (array-ref semantic.manifest.profile.content.sha256 i)))
+      (Ok
+        (ClosedInput
+          entry
+          (build-id-input
+            (& semantic)
+            (try (encode-build-id-manifest (& semantic.manifest) limits))
+            (byte_buf.from-array digest)))))))
 
 (defenum LinkResult
   (Linked)

@@ -375,46 +375,16 @@
         (cat.str-cat "object-" (string.int->string index)))
       (native.ObjectFile))))
 
-(defstruct BenchmarkImageInput
-  (entry String)
-  (id linker.BuildIdInput))
-
-(defenum BenchmarkImageInputResult
-  (Ok BenchmarkImageInput)
-  (Err String))
-
 (define (prepare-image-input
   [events : builder.NativeEventBuilder]
-  [dwarf? : bool]) : BenchmarkImageInputResult
+  [dwarf? : bool]) : linker.ClosedInputResult
   (let
     [limits (manifest.default-limits)]
     [profile (linker.closed-profile dwarf?)]
-    [entry
-      (match (& profile.entry)
-        [(native.CompilerEntry name) (string.copy (& name))]
-        [_ (return (Err "static ELF benchmark requires a compiler entry"))])]
-    [plan (try (linker.finish-closed-plan events (& profile) (& limits)))]
     ;; These rows use fixed controls and unique logical input identities
     ;; assigned from the reader's input order. The builder bounds the record.
-    [semantic (native.NativeLinkSemanticInput plan profile)]
-    [manifest-frame
-      (try (linker.encode-build-id-manifest (& semantic.manifest) (& limits)))]
-    [profile-frame (byte_buf.new)]
-    [validation (manifest.new-validation (& limits))]
-    (manifest.profile-identity!
-      (&mut validation)
-      (& semantic.manifest)
-      (& semantic.profile)
-      (& limits)
-      (&mut profile-frame))
-    (unless
-      validation.ok
-      (return
-        (Err (string.copy (& (array-ref validation.diagnostics 0).detail)))))
-    (Ok
-      (BenchmarkImageInput
-        entry
-        (linker.build-id-input (& semantic) manifest-frame profile-frame)))))
+    [plan (try (linker.finish-closed-plan events (& profile) (& limits)))]
+    (linker.admit-plan plan profile (& limits))))
 
 (define (link-normal [cfg : (& c LinkConfig)]) : graph.Status
   ;; Fast path for the canonical single-object (+ optional archive) row.

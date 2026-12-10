@@ -7,7 +7,6 @@
 (import native_link_manifest_codec as codec)
 (import native_link_manifest_profiles as profiles)
 (import native_link_manifest_windows_imports as windows_imports)
-(import stdlib.byte_buf)
 (import stdlib.clone)
 (import stdlib.eq)
 (import stdlib.string)
@@ -2241,21 +2240,18 @@
 
 ;: Profile binding and reserved-record identity are independent of other
 ;: semantic errors and precede event diagnostics after bounded preflight.
-(define (profile-identity!
-  [v : (&mut v NativeLinkValidation)]
-  [m : (& m n.NativeLinkManifest)]
-  [p : (& p n.NativeToolchainProfile)]
-  [limits : (& l NativeLinkLimits)]
-  [frame : (&mut byte_buf.ByteBuf)]) : unit
-  (profile-identity-into! v m p limits (codec.RetainProfileFrame frame)))
-
 (define (profile-identity-into!
   [v : (&mut v NativeLinkValidation)]
   [m : (& m n.NativeLinkManifest)]
   [p : (& p n.NativeToolchainProfile)]
   [limits : (& l NativeLinkLimits)]
   [output : (codec.ProfileFrameOutput r)]) : unit
-  (match (codec.profile-identity-into! p (& limits.wire) output)
+  (match (match output
+    [(codec.TrustReservedProfile)
+      (match (profiles.reserved-profile-identity (& p.id))
+        [(profiles.ReservedProfile builtin) (codec.NativeDigest builtin)]
+        [_ (codec.profile-identity p (& limits.wire))])]
+    [_ (codec.profile-identity-into! p (& limits.wire) output)])
     [(codec.NativeDigest identity)
       (unless
         (same-identity? (& identity) (& m.profile.content))
@@ -2552,12 +2548,12 @@
   [limits : (& l NativeLinkLimits)]) : NativeCapabilityDecision
   (classify-into! input choice limits (codec.DiscardProfileFrame)))
 
-(define (classify-with-profile!
+;: Closed compiler links pass a reserved profile built from compiled-in data.
+(define (classify-reserved-profile
   [input : (& i n.NativeLinkSemanticInput)]
   [choice : NativeBackendChoice]
-  [limits : (& l NativeLinkLimits)]
-  [frame : (&mut byte_buf.ByteBuf)]) : NativeCapabilityDecision
-  (classify-into! input choice limits (codec.RetainProfileFrame frame)))
+  [limits : (& l NativeLinkLimits)]) : NativeCapabilityDecision
+  (classify-into! input choice limits (codec.TrustReservedProfile)))
 
 (define (classify-into!
   [input : (& i n.NativeLinkSemanticInput)]

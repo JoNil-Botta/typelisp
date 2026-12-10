@@ -51,6 +51,11 @@ DETACH_CHANGED_STDOUT="$WORKDIR/macro-detach-changed.stdout"
 DETACH_CHANGED_STDERR="$WORKDIR/macro-detach-changed.stderr"
 PEAK_RESET_STDOUT="$WORKDIR/profile-peak-reset.stdout"
 PEAK_RESET_STDERR="$WORKDIR/profile-peak-reset.stderr"
+NESTED_CHILD_STDOUT="$WORKDIR/profile-nested-child.stdout"
+NESTED_CHILD_STDERR="$WORKDIR/profile-nested-child.stderr"
+REPL_TOTAL_INPUT="$WORKDIR/profile-repl-total.in"
+REPL_TOTAL_STDOUT="$WORKDIR/profile-repl-total.stdout"
+REPL_TOTAL_STDERR="$WORKDIR/profile-repl-total.stderr"
 BUILD_STDOUT="$WORKDIR/profile-build.stdout"
 BUILD_STDERR="$WORKDIR/profile-build.stderr"
 CHECK_STDOUT="$WORKDIR/profile-check.stdout"
@@ -1111,6 +1116,40 @@ run_logged "$PEAK_RESET_STDOUT" "$PEAK_RESET_STDERR" "compile-wide nested peak r
     "$PROFILE_BIN" run tests/integration/compile_profile_nested_peak_reset.tl \
     --cfg compile-profile --stdlib-root . --stdlib-root stdlib --stdlib-root src
 
+echo "[compile-profile] verify nested child job peak and one run total"
+# The enclosing job notes its peak before the child starts; the child's own
+# cells absorb its phase resets, so the parent's peak covers the child's.
+run_logged "$NESTED_CHILD_STDOUT" "$NESTED_CHILD_STDERR" "nested child job peak fixture failed" \
+    "$PROFILE_BIN" run tests/integration/compile_profile_nested_child_peak.tl \
+    --cfg compile-profile --stdlib-root . --stdlib-root stdlib --stdlib-root src
+# `run` compiles its source as one source-tool job with one total row (#11220).
+profile_rows "$NESTED_CHILD_STDOUT" "$NESTED_CHILD_STDERR" <<'ROWS'
+lines 1 compile-profile|total|
+ROWS
+assert_profile_total_peak_covers_live_in \
+    "$NESTED_CHILD_STDERR" \
+    "$NESTED_CHILD_STDOUT" \
+    "$NESTED_CHILD_STDERR"
+
+echo "[compile-profile] verify one total row per REPL source-tool compile"
+# Two evaluated lines compile two source-tool jobs; the declaration only
+# typechecks.
+printf '%s\n' '(+ 1 2)' '(define answer : i64 42)' '(* answer 2)' .exit \
+    > "$REPL_TOTAL_INPUT"
+run_logged "$REPL_TOTAL_STDOUT" "$REPL_TOTAL_STDERR" "profiled REPL session failed" \
+    sh -c 'exec "$0" repl < "$1"' "$PROFILE_BIN" "$REPL_TOTAL_INPUT"
+grep -qx 'tl> 3' "$REPL_TOTAL_STDOUT" && grep -q '^tl> tl> 84$' "$REPL_TOTAL_STDOUT" || {
+    show_failure_logs "$REPL_TOTAL_STDOUT" "$REPL_TOTAL_STDERR"
+    fail "profiled REPL session printed unexpected results"
+}
+profile_rows "$REPL_TOTAL_STDOUT" "$REPL_TOTAL_STDERR" <<'ROWS'
+lines 2 compile-profile|total|
+ROWS
+assert_profile_total_peak_covers_live_in \
+    "$REPL_TOTAL_STDERR" \
+    "$REPL_TOTAL_STDOUT" \
+    "$REPL_TOTAL_STDERR"
+
 echo "[compile-profile] verify zeroed array allocation counts"
 run_logged "$WORKDIR/make-array.stdout" "$WORKDIR/make-array.stderr" "zeroed array allocation count fixture failed" \
     "$PROFILE_BIN" run tests/integration/make_array_allocation_profile.tl \
@@ -1579,6 +1618,50 @@ has compile-profile|check.load|
 lacks compile-profile|check.typecheck|
 lacks compile-profile|typecheck.env.unbound_scans|
 ROWS
+
+# A spent typecheck budget visits no later declaration: with --max-errors 2,
+# every compiling command builds only two of sixty unbound-name suggestions.
+echo "[compile-profile] --max-errors stops the typecheck producer in every compiling command"
+budget_dir="$WORKDIR/typecheck-budget"
+rm -rf "$budget_dir"
+mkdir -p "$budget_dir/pkg/src"
+awk 'BEGIN { for (i = 0; i < 60; i++) printf "(define (f%d [v : i64]) : i64\n  (+ v missing_%d))\n", i, i; print "(define (main) : i64\n  0)" }' \
+    > "$budget_dir/t60.tl"
+cp "$budget_dir/t60.tl" "$budget_dir/pkg/src/main.tl"
+printf '(package (name "budget") (version "0.1.0") (kind "bin") (entry "src/main.tl"))\n' > "$budget_dir/pkg/typelisp.pkg"
+budget_src="$(batch_path "$budget_dir/t60.tl")"
+printf '%s|%s\n' "$budget_src" "$(batch_path "$budget_dir/b1.s")" "$budget_src" "$(batch_path "$budget_dir/b2.s")" > "$budget_dir/compile-batch.txt"
+printf '%s\n' "$budget_src" "$budget_src" > "$budget_dir/test-batch.txt"
+{
+    printf ';# Example.\n;#\n;# ```typelisp\n'
+    awk 'BEGIN { for (i = 0; i < 60; i++) printf ";# (define (f%d [v : i64]) : i64 (+ v missing_%d))\n", i, i }'
+    printf ';# ```\n(define (main) : i64\n  0)\n'
+} > "$budget_dir/doc.tl"
+for budget_command in \
+    "check t60.tl" \
+    "compile t60.tl -o $budget_dir/out.s" \
+    "compile --batch $budget_dir/compile-batch.txt" \
+    "build t60.tl -o $budget_dir/out$NL_BIN_EXT" \
+    "run t60.tl" \
+    "test --check t60.tl" \
+    "test --check --batch $budget_dir/test-batch.txt" \
+    "doc --test doc.tl" \
+    "lint t60.tl" \
+    "build --manifest-path $budget_dir/pkg/typelisp.pkg"; do
+    echo "[compile-profile]   $budget_command --max-errors 2"
+    # shellcheck disable=SC2086 # The command row is a word list.
+    budget_status=0
+    run_tracked_in "$budget_dir" "$PROFILE_BIN" $budget_command --max-errors 2 --stdlib-root "$ROOT" --stdlib-root "$ROOT/stdlib" \
+        > "$CHECK_STDOUT" 2> "$CHECK_STDERR" || budget_status=$?
+    # Lint reports typecheck errors without failing; every other command fails.
+    case $budget_command in
+        lint*) ;;
+        *) [ "$budget_status" -ne 0 ] || fail "expected '$budget_command --max-errors 2' to fail" ;;
+    esac
+    profile_rows "$CHECK_STDOUT" "$CHECK_STDERR" <<'ROWS'
+c typecheck.env.unbound_scans = 2
+ROWS
+done
 
 echo "[compile-profile] check discarded operand probes build no unbound-name suggestion"
 run_logged "$DISCARDED_PROBE_STDOUT" "$DISCARDED_PROBE_STDERR" "discarded operand probe fixture check failed" \

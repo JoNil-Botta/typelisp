@@ -904,7 +904,7 @@
 (define (build-package-cli-options)
   (:cold) : String
   (str_cat.str-cat
-    "--cfg <name> --stdlib-root <dir> --target <target> --opt-level <0|1|2|s> -Os
+    "--cfg <name> --stdlib-root <dir> --max-errors <n> --target <target> --opt-level <0|1|2|s> -Os
      --debug|-g|--backtrace -o <exe> --manifest-path <file> --backend-mode <mode> "
     (cli_option.cli-package-options)
     (tli_cli.tli-sysroot-cli-options)))
@@ -975,26 +975,22 @@
   [mode : be_state.CompilerBackendMode]
   [user-cfgs : sym_i64_env.SymI64Env]
   [link-inputs : (&mut SourceToolLinkInputs)]
-  [observing : (& compiler_check_core.CompilerCheckObserverState)])
+  [observing : (& compiler_check_core.CompilerCheckObserverState)]
+  [profile : profile_state.CompilerProfileState])
   (:cold) : compiler_driver_core.ResultCompilerDriverLowered
   (let
-    [profile : profile_state.CompilerProfileState
-      (profile_state.compiler-profile-state-new)]
     [cfgs : sym_i64_env.SymI64Env
       (compiler_check_core.compiler-check-observer-cfgs
         observing
         (compiler_driver_core.compiler-driver-target-cfgs target user-cfgs))]
-    [_profile : unit
-      (cfg
-        compile-profile
-        (compiler_driver_core.compiler-driver-profile-start-total profile))]
     [loaded : load.ResultCompilerLoadWithPaths
       (compiler_driver_core.compiler-driver-load-escaping-with-opt-level
         source
         target
         (& stdlib-roots)
         cfgs
-        opt-level)]
+        opt-level
+        profile)]
     (match (& loaded)
       [(Ok decls paths _ _)
         (let
@@ -1109,6 +1105,35 @@
   [lint : SourceToolLint]
   [link-inputs : (&mut SourceToolLinkInputs)])
   (:cold) : mir_obj.ResultMirObjectEmit
+  ;; One source-tool compile is one job: it reports one compile-profile
+  ;; `total` row, with its own compile-wide peak, on every exit.
+  (let
+    [profile : profile_state.CompilerProfileState
+      (profile_state.compiler-profile-state-new)]
+    (compiler_driver_core.compiler-driver-profile-total
+      profile
+      (source-tool-emit-assembly-for-job
+        source
+        target
+        stdlib-roots
+        opt-level
+        mode
+        cfgs
+        lint
+        link-inputs
+        profile))))
+
+(define (source-tool-emit-assembly-for-job
+  [source : String]
+  [target : be_state.CompilerBackendTarget]
+  [stdlib-roots : cli_svec.Vec]
+  [opt-level : i64]
+  [mode : be_state.CompilerBackendMode]
+  [cfgs : sym_i64_env.SymI64Env]
+  [lint : SourceToolLint]
+  [link-inputs : (&mut SourceToolLinkInputs)]
+  [profile : profile_state.CompilerProfileState])
+  (:cold) : mir_obj.ResultMirObjectEmit
   (let
     [telemetry-source : String
       (if (events.compiler-telemetry?)
@@ -1130,7 +1155,8 @@
         mode
         cfgs
         link-inputs
-        (& observing))]
+        (& observing)
+        profile)]
     [_observed : unit
       (compiler_check_core.compiler-check-observer-finish! observing)]
     ;; The lint result of the production check: warnings are printed, and a
@@ -3597,6 +3623,12 @@
       (source-tool-args-append args "--worker-invocation")]
     (for [index (iterator.range 0 (array-length values))]
       (set! out (source-tool-args-append out (& (array-ref values index)))))
+    (set!
+      out
+      (source-tool-worker-append-option
+        out
+        "--max-errors"
+        (string.int->string paths.max-errors)))
     (set!
       out
       (source-tool-worker-append-option

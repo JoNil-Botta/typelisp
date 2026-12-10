@@ -251,27 +251,21 @@
     true
     (if (= (array-length payload.embedded-stdlib-tlci-bytes) 0)
       false
+      ;; The build verified this `.rodata` envelope (index, model and every
+      ;; frame), so the process reads its header and model as they are.
       (let
         [catalog : frames.CompilerEmbeddedStdlibTlciFrames
-          (match (frames.compiler-embedded-stdlib-tlci-frames-parse
-            (& payload.embedded-stdlib-tlci-bytes)
-            (compiler-embedded-stdlib-tlci-raw-limit))
-            [(Ok catalog) catalog]
-            [(Err _)
-              (abort.compiler-abort
-                "tl: compiler_embedded_stdlib_tlci.compiler-embedded-stdlib-tlci-frames-ensure!: invalid embedded TLCI index\n")
-              (frames.CompilerEmbeddedStdlibTlciFrames 0 0 0 0 0 0 0)])]
+          (frames.compiler-embedded-stdlib-tlci-frames-header
+            (& payload.embedded-stdlib-tlci-bytes))]
         [owner : i64 (arena.tl_arena_make_small)]
         (in-arena
           (unsafe
             (arena.from-raw-handle owner))
-          (match (codec.compiler-embedded-stdlib-tlci-codec-model
-            (& payload.embedded-stdlib-tlci-bytes))
-            [(Ok model)
-              (set! (array-ref compiler-embedded-stdlib-tlci-model 0) model)]
-            [(Err _)
-              (abort.compiler-abort
-                "tl: compiler_embedded_stdlib_tlci.compiler-embedded-stdlib-tlci-frames-ensure!: invalid embedded TLCI model\n")])
+          (set!
+            (array-ref compiler-embedded-stdlib-tlci-model 0)
+            (lzss.compiler-lzss-model-from-lengths
+              (codec.compiler-embedded-stdlib-tlci-codec-model-lengths
+                (& payload.embedded-stdlib-tlci-bytes))))
           (set!
             compiler-embedded-stdlib-tlci-session-state
             (__tl_make-array i64 catalog.count))

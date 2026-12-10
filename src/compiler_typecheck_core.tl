@@ -46,9 +46,7 @@
   (import compiler_embedded_stdlib_tlci as embedded_tlci))
 (cfg embedded-stdlib-tlci (import tlci_core as tlci))
 (cfg embedded-stdlib-tlci (import tlci_loader as tlci_loader_support))
-(cfg
-  embedded-stdlib-tlci
-  (import compiler_comptime_diagnostics_core as comptime_diagnostics))
+(import compiler_comptime_diagnostics_core as comptime_diagnostics)
 (cfg tlci-native-route-stress (import stdlib.env as stress_env))
 (cfg
   tlci-bootstrap-mutation-witness
@@ -115317,6 +115315,42 @@
             span)))]
     [_ decl]))
 
+;; A declaration macro call another one generated carries the outer
+;; invocations as `MacroExpansion` wrappers on `call-id`; frame its output
+;; `decls` with them too, the outermost last.
+(define (macro-expansion-outer-frames
+  [ctx : TcContext]
+  [call-id : i64]
+  [decls : ast.AstDeclList]
+  [span : ast.AstSourceSpan]) : ast.AstDeclList
+  (match (tc-context-expr-get ctx call-id)
+    [(MacroExpansion inner provenance name-id)
+      (let
+        [inner-decls : ast.AstDeclList
+          (macro-expansion-outer-frames ctx inner decls span)]
+        [out : ast.AstDeclList (ast.ast-decl-list-new)]
+        (when
+          comptime_diagnostics.compiler-comptime-route-journal?
+          (comptime_diagnostics.compiler-comptime-generated-reframe!
+            (& inner-decls)
+            provenance
+            name-id
+            span))
+        (for [index (iterator.range 0 (ast.ast-decl-list-len (& inner-decls)))]
+          (ast.ast-decl-list-push
+            (&mut out)
+            (macro-expansion-wrap-decl
+              (ast.ast-decl-list-get
+                (& inner-decls)
+                index
+                (ast.ast-decl-fallback))
+              (macro-expansion-invocation-path-id provenance)
+              (macro-expansion-origin-path-id provenance)
+              name-id
+              span)))
+        out)]
+    [_ decls]))
+
 ;; Module and Decls output share this wrapper. Imports have namespace effects
 ;; despite having no visible declaration name: their generated metadata makes
 ;; the fixed-point walker resolve and materialize them before typechecking.
@@ -115357,6 +115391,13 @@
                     (macro-generated-meta generator "import" key)
                     framed)]
                 [_
+                  (when
+                    comptime_diagnostics.compiler-comptime-route-journal?
+                    (comptime_diagnostics.compiler-comptime-generated-note!
+                      (& framed)
+                      (macro-expansion-provenance-id path-id origin-path-id)
+                      macro-name-id
+                      span))
                   (match (spec.gen-decl-visible-name (& framed))
                     [(Some item)
                       (ast.ast-decl-comptime-decl-with-meta
@@ -128012,10 +128053,6 @@
                             [value : ctfe_support.CompilerCtfeValue
                               (embedded_tlci.compiler-comptime-host-result-value)]
                             (begin
-                              (when
-                                comptime_diagnostics.compiler-comptime-route-journal?
-                                (comptime_diagnostics.compiler-comptime-route-note-native!
-                                  (ci.intern (string.copy (& identity)))))
                               (cfg
                                 tlci-bootstrap-mutation-witness
                                 (macro-tlci-bootstrap-mutation-witness-emit!
@@ -129742,6 +129779,15 @@
         native-result)
         [(Value value)
           (begin
+            (when
+              comptime_diagnostics.compiler-comptime-route-journal?
+              (match invocation-span
+                [(Some site)
+                  (comptime_diagnostics.compiler-comptime-route-note-native!
+                    (& macro-name)
+                    (macro-invocation-path-id ctx)
+                    site)]
+                [_ unit]))
             (macro-adopt-transformer-env-pools! ctx env)
             (cfg
               compile-profile
@@ -129915,7 +129961,16 @@
     (tc-global-shared-view ret)
     (tc-global-shared-view expanded-args)
     (tc-global-shared-view call-expr))
-    [(Value value) (Ok value)]
+    [(Value value)
+      (when
+        comptime_diagnostics.compiler-comptime-route-journal?
+        (comptime_diagnostics.compiler-comptime-route-note-native!
+          (& macro-name)
+          (macro-invocation-path-id ctx)
+          (comptime_diagnostics.compiler-comptime-call-span
+            (tc-context-expr-bases ctx)
+            (& call-expr))))
+      (Ok value)]
     [(Err diag)
       (let
         [invocation-span : TcMaybeAstSourceSpan
@@ -133866,6 +133921,13 @@
                     depth
                     inner-box
                     expected)]))]
+          (when
+            comptime_diagnostics.compiler-comptime-route-journal?
+            (comptime_diagnostics.compiler-comptime-route-note-framed!
+              (tc-context-expr-bases ctx)
+              inner-box
+              ninner
+              span))
           (Ok (ast.ast-expr-spanned ninner span)))]
       ;; The code under an expansion node, or under a caller-origin marker, was
       ;; written in the node's origin file; a macro call there is invoked from it.
@@ -136011,6 +136073,18 @@
                                 (tc-global-shared-view call-expr))
                                 [(Ok value macro-env)
                                   (let
+                                    [_route : unit
+                                      (when
+                                        comptime_diagnostics.compiler-comptime-route-journal?
+                                        (comptime_diagnostics.compiler-comptime-route-renote!
+                                          (ci.intern
+                                            (string.copy (& macro-display)))
+                                          (macro-invocation-path-id call-ctx)
+                                          (tc-context-expr-bases call-ctx)
+                                          (& call-expr)
+                                          (ci.intern
+                                            (string.copy (& decl-path)))
+                                          span))]
                                     [parse-dispatch : sym_i64_env.SymI64Env
                                       (parser.compiler-parse-dispatch-env-from-cfg
                                         cfgs)]
@@ -136218,6 +136292,20 @@
     decl-path
     replaying))
 
+;; `call-id` under all its `MacroExpansion` wrappers, and the innermost one's
+;; origin path id (the file that wrote the call), else `origin-id`.
+(define (macro-expansion-bare-call
+  [ctx : TcContext]
+  [call-id : i64]
+  [origin-id : i64]) : (Tuple i64 i64)
+  (match (tc-context-expr-get ctx call-id)
+    [(MacroExpansion inner provenance _)
+      (macro-expansion-bare-call
+        ctx
+        inner
+        (macro-expansion-origin-path-id provenance))]
+    [_ (tuple call-id origin-id)]))
+
 (define (macro-expand-decls-splice
   [ctx : TcContext]
   [top-env : TcTypeEnv]
@@ -136249,11 +136337,7 @@
       (return
         (Err (box (cdiag.compiler-diagnostic-with-path (& diag) (& decl-path)))))))
   (let
-    [site : (Tuple i64 i64)
-      (match (tc-context-expr-get ctx call-id)
-        [(MacroExpansion inner-id provenance-id _)
-          (tuple inner-id (macro-expansion-origin-path-id provenance-id))]
-        [_ (tuple call-id -1)])]
+    [site : (Tuple i64 i64) (macro-expansion-bare-call ctx call-id -1)]
     (match (macro-expand-decls-splice-at-call
       ctx
       top-env
@@ -136266,7 +136350,8 @@
       cfgs
       (string.copy (& decl-path))
       false)
-      [(Ok decls paths) (Ok decls paths)]
+      [(Ok decls paths)
+        (Ok (macro-expansion-outer-frames ctx call-id decls span) paths)]
       [(Err boxed)
         (let
           [diag (& (deref boxed))]

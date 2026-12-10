@@ -327,7 +327,7 @@ Output:
     ""
     "Usage:
     typelisp expand <file.tl> [--at <line>:<column>] [--generated-declarations] [--types] [--max-bytes <n>] [--max-depth <n>] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...]
-    typelisp expand [<file.tl>] --manifest-path <typelisp.pkg> [--at <line>:<column>] [--generated-declarations] [--types] [--max-bytes <n>] [--max-depth <n>]
+    typelisp expand [<file.tl>] --manifest-path <typelisp.pkg> [--dependency-macros-from-source] [--at <line>:<column>] [--generated-declarations] [--types] [--max-bytes <n>] [--max-depth <n>]
 
 Summary:
     Check a source file and show the checked expansion of the innermost macro
@@ -338,8 +338,11 @@ Summary:
     The expansion is the production expansion the check used; inspecting it
     never builds the inspected source or runs code. Each invocation reports the route that ran its
     transformer, native TLCI code, source CTFE, or unknown once more native
-    macros ran than the route journal holds; the route never changes the
+    invocations ran than the route journal holds; the route never changes the
     expansion. Generated declarations list the invocations nested inside them.
+    --dependency-macros-from-source loads the package's dependencies from
+    source, so their macros run in source CTFE; comparing the two reports
+    checks the native TLCI route against source CTFE.
 "
     "    --message-format <human|json>\t  Write versioned macro records to stdout in json mode
     --at <line>:<column>\t           1-based position inside the invocation
@@ -348,6 +351,7 @@ Summary:
     --generated-declarations\t       List the declarations invocations generated
     --types\t                        List generated declarations with their resolved types
     --manifest-path <file>\t         Inspect a source of this package, the entry by default
+    --dependency-macros-from-source\t Run the dependencies' macros in source CTFE
     --target <target>\t              linux-x86_64 or windows-x86_64
     --cfg <name>\t                   Enable a compile-time cfg predicate name
     --backend-mode <mode>\t          Validate scalar, sse2, avx2, or avx512; no code is emitted

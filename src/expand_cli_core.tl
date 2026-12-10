@@ -94,7 +94,7 @@
 ;; The option table, shared with the dispatcher's `--message-format` scan.
 (define (selfhost-expand-cli-options)
   (:cold) : String
-  "--at <line:column> --max-bytes <n> --max-depth <n> --generated-declarations --types --manifest-path <file> --stdlib-root <dir> --cfg <name> --target <target> --backend-mode <mode> --opt-level <0|1|2|s> -Os --debug|-g|--backtrace")
+  "--at <line:column> --max-bytes <n> --max-depth <n> --generated-declarations --types --manifest-path <file> --dependency-macros-from-source --stdlib-root <dir> --cfg <name> --target <target> --backend-mode <mode> --opt-level <0|1|2|s> -Os --debug|-g|--backtrace")
 
 ;; Parse the `expand` config from arguments starting at `start`. `count` is
 ;; `(arg-count)`.
@@ -182,6 +182,11 @@
         [(string.eq args.name "--types")
           (set! declarations? true)
           (set! types? true)]
+        ;; The package's dependencies are loaded from source, as the
+        ;; dependency TLCI verification does, so their macros run in source
+        ;; CTFE instead of their native TLCI images.
+        [(string.eq args.name "--dependency-macros-from-source")
+          (set! options.paths.force-dependency-source true)]
         [(cli_option.cli-flag? args.arg)
           (cli_option.cli-args-fail-arg! (&mut args) "expand: unknown flag ")]
         [has-input
@@ -196,6 +201,8 @@
       [args.failed (Err args.error)]
       [(and (not has-input) (not has-manifest))
         (Err "expand: expected a source file or --manifest-path")]
+      [(and options.paths.force-dependency-source (not has-manifest))
+        (Err "expand: --dependency-macros-from-source requires --manifest-path")]
       [else
         (let
           [resolved : compiler_load.ResolvedCompilerConfig
@@ -530,10 +537,6 @@
           (set! more false))))
     end))
 
-(define (selfhost-expand-declarations-note)
-  (:cold) : String
-  "defstruct and defenum output has no expansion provenance yet and is not listed")
-
 ;: The `macro-declarations` record: the declarations the source's invocations
 ;: generated, each with its kind, name and invocation.
 (define (selfhost-expand-declarations-record
@@ -583,10 +586,6 @@
     (selfhost-expand-json-bool (&mut out) "truncated" decls.truncated)
     (events.int-field (&mut out) "max_depth" config.max-depth)
     (events.int-field (&mut out) "limit" expand.compiler-expand-list-limit)
-    (events.string-field
-      (&mut out)
-      "note"
-      (& (selfhost-expand-declarations-note)))
     out))
 
 ;; `buf` followed by `path:start-line:start-col-end-line:end-col` of `frame`.
@@ -774,9 +773,6 @@
       (text_buf.append! out " declarations, or invocations nested deeper than ")
       (text_buf.append-int! out config.max-depth)
       (text_buf.append! out " levels\n"))
-    (text_buf.append! out "; ")
-    (text_buf.append! out (selfhost-expand-declarations-note))
-    (text_buf.append! out "\n")
     (text_buf.render out)))
 
 ;; Report `answer` on stdout, as records in machine mode.

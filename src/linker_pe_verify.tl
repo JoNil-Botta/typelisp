@@ -160,7 +160,10 @@
   (when
     (= s.rows.len 0)
     (unless
-      (and (= r.size 0) (directory? out 1 0 0) (directory? out 12 0 0))
+      (and
+        (= r.size 0)
+        (directory? out layout.import-slot 0 0)
+        (directory? out layout.iat-slot 0 0))
       (return (import-failure "directory without imports" r.rva)))
     (return (Ok)))
   (let
@@ -175,8 +178,8 @@
       (and
         (contains? r r.rva size)
         (contains? r lookup (* table-size 2))
-        (directory? out 1 r.rva size)
-        (directory? out 12 iat table-size))
+        (directory? out layout.import-slot r.rva size)
+        (directory? out layout.iat-slot iat table-size))
       (return (import-failure "directory or IAT span" r.rva)))
     (for [i (iterator.range 0 s.rows.len)]
       (+= (array-ref counts (array-ref s.rows.slots i).dll) 1))
@@ -302,12 +305,14 @@
     [limit (+ x.rva x.size)]
     (when
       (= n 0)
-      (unless (directory? out 0 0 0) (return (export-failure "directory" dir)))
+      (unless
+        (directory? out layout.export-slot 0 0)
+        (return (export-failure "directory" dir)))
       (return (Ok)))
     (unless
       (and
         (>= x.size 40)
-        (directory? out 0 dir x.size)
+        (directory? out layout.export-slot dir x.size)
         (contains? r dir x.size))
       (return (export-failure "directory span" dir)))
     (let
@@ -718,7 +723,9 @@
         (& (array-ref sections input.resource))]
       [prior : i64 0]
       (unless
-        (and (= (% pdata.size 12) 0) (directory? out 3 pdata.rva pdata.size))
+        (and
+          (= (% pdata.size 12) 0)
+          (directory? out layout.exception-slot pdata.rva pdata.size))
         (return (Err "invalid exception directory")))
       (for [i (iterator.range 0 (/ pdata.size 12))]
         (let
@@ -735,7 +742,7 @@
           (set! prior end)))
       (unless
         (and
-          (directory? out 2 resource.rva resource.size)
+          (directory? out layout.resource-slot resource.rva resource.size)
           (manifest? out resource))
         (return (Err "invalid UTF-8 manifest resource directory")))
       (try
@@ -758,15 +765,20 @@
       (for [i (iterator.range 0 16)]
         (unless
           (or
-            (= i 0)
-            (= i 1)
-            (= i 2)
-            (= i 3)
+            (= i layout.export-slot)
+            (= i layout.import-slot)
+            (= i layout.resource-slot)
+            (= i layout.exception-slot)
             (= i reloc.directory)
-            (= i 9)
-            (= i 12)
+            (= i layout.tls-slot)
+            (= i layout.iat-slot)
             (directory? out i 0 0))
-          (return (Err "unsupported PE directory claim")))))
+          (return
+            (header-failure
+              (& (format.format "data directory {}" i))
+              (+ layout.optional 112 (* 8 i))
+              (le.read-u32 out (+ layout.optional 112 (* 8 i)))
+              "no claim")))))
     (Ok)))
 
 ;; The headers claim exactly the planned rebasing profile; a dynamic base with
@@ -831,11 +843,16 @@
     (when
       (= address 0)
       (return
-        (if (and (= t.size 0) (= cb.size 0) (directory? out 9 0 0))
+        (if (and
+          (= t.size 0)
+          (= cb.size 0)
+          (directory? out layout.tls-slot 0 0))
           (Ok)
           (tls-failure "TLS sections without a directory"))))
     (unless
-      (and (directory? out 9 address 40) (contains? ro address 40))
+      (and
+        (directory? out layout.tls-slot address 40)
+        (contains? ro address 40))
       (return (tls-failure "data directory entry")))
     (let
       [at (file-at ro address)]

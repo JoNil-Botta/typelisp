@@ -61,7 +61,9 @@
   (tls layout.TlsClaim)
   (thunk i64)
   (relocations reloc.Table)
-  (selection Selection))
+  (selection Selection)
+  ;; The claimed data directories; a later writer claims its slot here.
+  (directories layout.Directories))
 
 (defenum ResultImage
   (Ok VerifiedImage)
@@ -400,6 +402,7 @@
       (try (layout.place-reloc! (&mut p) reserve? (reloc.size (& relocations))))
       (let
         [out (__tl_make-array u8 p.file-size)]
+        [dirs (layout.directories)]
         [image-exports
           (ex.image-exports g exports (& (layout.class-rvas (& p))))]
         (for [i (iterator.range 1 g.sections.len)]
@@ -446,12 +449,49 @@
           (& relocations.bytes)
           0
           (reloc.size (& relocations)))
+        (try
+          (layout.claim!
+            (&mut dirs)
+            layout.export-slot
+            image-exports.rva
+            image-exports.size))
+        (when
+          (> imports.descriptors 0)
+          (let
+            [id (array-ref p.sections input.idata).rva]
+            (try
+              (layout.claim!
+                (&mut dirs)
+                layout.import-slot
+                id
+                imports.descriptors))
+            (try
+              (layout.claim!
+                (&mut dirs)
+                layout.iat-slot
+                (+ id imports.iat)
+                imports.iat-size))))
+        (try
+          (layout.claim-span!
+            (&mut dirs)
+            layout.resource-slot
+            (& p)
+            input.resource))
+        (try
+          (layout.claim-span!
+            (&mut dirs)
+            layout.exception-slot
+            (& p)
+            input.pdata))
+        (try (layout.claim-span! (&mut dirs) reloc.directory (& p) input.reloc))
+        (when
+          (> claim.address 0)
+          (try (layout.claim! (&mut dirs) layout.tls-slot claim.address 40)))
         (layout.headers!
           (&mut out)
           (& p)
           entry
-          (& imports)
-          claim.address
+          (& dirs)
           (& relocations.rebase)
           (& image-exports))
         (verify.sort-functions!
@@ -484,7 +524,8 @@
               (if inspect?
                 (Selected
                   (box (SelectedLayout (replace! (deref g) (graph.new)) p)))
-                (Omitted)))))))))
+                (Omitted))
+              dirs)))))))
 
 (defenum ResultGraph
   (Ok graph.Graph)
@@ -739,7 +780,8 @@
               (& (deref selected).graph)
               (& (deref selected).plan)
               record
-              (& raw.slots))
+              (& raw.slots)
+              (&mut image.directories))
               [(Ok) unit]
               [(Err message) (return (Err (msf.failed message)))])])
         (Ok (DebugInfo lines raw)))]

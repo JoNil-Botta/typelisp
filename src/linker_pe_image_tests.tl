@@ -94,7 +94,8 @@
           (layout.TlsClaim 0 0 0 0 0)
           0
           (reloc.fixed)
-          (linker.Selection.Omitted)))]))
+          (linker.Selection.Omitted)
+          (layout.directories)))]))
 
 (define (bytes-of [l : (& Linked)]) : (__tl_dyn-array u8)
   (buf.to-array (buf.from-bytes (buf.as-bytes (& l.image.bytes)))))

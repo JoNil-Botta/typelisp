@@ -102380,3 +102380,85 @@ i0.cont:
           [(None) (test.assert-true false "pure_getter slot missing")])
         (opt.opt-inline-caller-walk-unpublish!)
         (opt.opt-inline-callee-summaries-reset!))]))
+
+;; ZERO-FILL: a zero-push loop into a fresh `with-capacity` vector becomes
+;; `zeroed(s, n, n)` and its loop exits at once; a nonzero element, a user
+;; module, another effect in the body, or a live counter keeps what it needs.
+(define (opt-zero-fill-test-text
+  [module : String]
+  [value : String]
+  [extra : String]
+  [result : String]) : String
+  (let
+    [m : String (str_cat.str-cat "t.tl::" module)]
+    (str_cat.str-cat
+      "function @"
+      (string.copy (& m))
+      "/zeroed(output=%0:u64, c=%1:i64, k=%2:i64) -> u64 vars 3 {\nentry:\nreturn %0\n}\n"
+      "function @"
+      (string.copy (& m))
+      "/with-capacity(output=%0:u64, c=%1:i64) -> u64 vars 2 {\nentry:\nreturn %0\n}\n"
+      "function @"
+      (string.copy (& m))
+      "/push-ref!(v=%0:u64, x=%1:i64) -> unit vars 2 {\nentry:\nreturn\n}\n"
+      "function @t.tl::make(n=%1:i64) -> i64 vars 15 {\nentry:\n%4 = alloc i64\n%5 = addr_of %4 storage 3\n"
+      "%6 = call "
+      (string.copy (& m))
+      "/with-capacity([sret arg 0] %5, %1) : u64\n%7 = mov %5 : u64\n%8 = mov 0 : i64\n%9 = mov %8 : i64\njump header\n"
+      "header:\n%10 = lt %9, %1 : i64\nbranch %10, body, exit\n"
+      "body:\n%11 = mov "
+      value
+      " : i64\n%12 = call "
+      (string.copy (& m))
+      "/push-ref!(%7, %11) : unit\n"
+      extra
+      "%13 = mov 1 : i64\n%14 = add %9, %13 : i64\n%9 = mov %14 : i64\njump header\n"
+      "exit:\nreturn "
+      result
+      "\n}\n")))
+
+(define (opt-zero-fill-test-run [text : String]) : String
+  (match (irt.program text)
+    [(Program globals functions externs authority)
+      (irt.program-text
+        (ir.CompilerIrProgram.Program
+          globals
+          (opt.opt-zero-fill-function-seq functions)
+          externs
+          authority))]))
+
+(test
+  zero-fill-loop-rewrite
+  (let
+    [vec : String "stdlib.vector.generated.i64"]
+    [fired : String
+      (opt-zero-fill-test-run
+        (opt-zero-fill-test-text (string.copy (& vec)) "0" "" "0"))]
+    [live : String
+      (opt-zero-fill-test-run
+        (opt-zero-fill-test-text (string.copy (& vec)) "0" "" "%9"))]
+    (test.assert-true
+      (and
+        (string.contains (& fired) "/zeroed([sret arg 0] %5, %1, %1)")
+        (not (string.contains (& fired) "/push-ref!(%7"))
+        (string.contains (& fired) "jump exit"))
+      "zero push loop becomes zeroed and exits")
+    (test.assert-true
+      (and
+        (string.contains (& live) "/zeroed([sret arg 0] %5, %1, %1)")
+        (string.contains (& live) "branch %10, body, exit"))
+      "a counter read after the loop keeps the loop")
+    (for [text
+      (array
+        (opt-zero-fill-test-text (string.copy (& vec)) "1" "" "0")
+        (opt-zero-fill-test-text "mine" "0" "" "0")
+        (opt-zero-fill-test-text
+          (string.copy (& vec))
+          "0"
+          "store_ptr %5, 1 : i64\n"
+          "0"))]
+      (test.assert-true
+        (string.contains
+          (& (opt-zero-fill-test-run text))
+          "/push-ref!(%7, %11)")
+        "nonzero element, user module or body store keeps the push"))))

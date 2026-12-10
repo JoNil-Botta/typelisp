@@ -1,0 +1,4 @@
+# Native integration cases: a zero-push loop into a fresh with-capacity vector matches `zeroed`.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+vector_zero_fill_loop|all|0,1,2|tests/integration/vector_zero_fill_loop.tl|42|-|-|vector_zero_fill_mine.tl|-

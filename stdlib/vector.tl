@@ -59,6 +59,16 @@
 ;# own their cleanup, and abandoning an iterator drains unvisited live slots.
 ;# Clone-dependent helpers are omitted from that specialization.
 ;#
+;# The optimizer compiles a zero-push loop into fresh capacity to `zeroed`:
+;#
+;# ```lisp test=run name=vector-zeroed exit=42 stdout=""
+;# (import stdlib.vector)
+;# (import (vector.vector i64 core) as zvec)
+;# (define (main) : i64
+;#   (let [v : zvec.Vec (zvec.zeroed 42 42)]
+;#     (+ (zvec.len (& v)) (+ (zvec.get (& v) 41 9) (zvec.len (& (zvec.zeroed 1 -1)))))))
+;# ```
+;#
 ;# Compiler code should use generated vectors for append-heavy private sequences
 ;# that are not part of the user-facing AST shape, such as IR instructions,
 ;# tool discovery buffers, or temporary ordered worklists. Recursive enum lists
@@ -106,6 +116,9 @@
 ;: suitable for append-oriented compiler-private collections and does not
 ;: instantiate clone-dependent operations such as `from-slice`, `pop!`, or
 ;: the `(eq.eq T)` equality behind `contains?` and `eq-vec`.
+;: Scalar element types also get `(zeroed capacity count)`: the vector
+;: `(with-capacity capacity)` with its first `count` slots (clamped to
+;: `[0, capacity]`) live as zero elements.
 ;: The kind constraint is the complete storable `type-kind` vocabulary.
 ;: Future kinds must be added here when vector backing storage supports them;
 ;: `never`, `region`, and unresolved `type-var` are intentionally excluded.
@@ -309,6 +322,53 @@
             [(Expr.Begin decls) decls]
             [_ (expr-list-empty)])
           (expr-list-empty))]
+      ;; Only scalars (zero bits = zero value) get `zeroed`; their `with-capacity`
+      ;; goes through it, keeping it reachable for the zero-push loop rewrite.
+      [zero-fill? : bool
+        (match (type-kind T)
+          ["i64" true]
+          ["i32" true]
+          ["i16" true]
+          ["i8" true]
+          ["u64" true]
+          ["u32" true]
+          ["u16" true]
+          ["u8" true]
+          ["f64" true]
+          ["f32" true]
+          ["bool" true]
+          ["char" true]
+          [_ false])]
+      [capacity-decls : ExprList
+        (match (if zero-fill?
+          `(begin
+            (define (zeroed [capacity : i64] [count : i64]) : Vec
+              (let
+                [slots : (__tl_dyn-array ,T)
+                  (allocate-slots
+                    (if (< capacity 1)
+                      1
+                      capacity))]
+                [cap : i64 (array-length slots)]
+                (Vec
+                  slots
+                  (if (< count 1)
+                    0
+                    (if (< count cap)
+                      count
+                      cap)))))
+            (define (with-capacity [capacity : i64]) : Vec
+              (zeroed capacity 0)))
+          `(begin
+            (define (with-capacity [capacity : i64]) : Vec
+              (Vec
+                (allocate-slots
+                  (if (< capacity 1)
+                    1
+                    capacity))
+                0))))
+          [(Expr.Begin decls) decls]
+          [_ (expr-list-empty)])]
       [clone-get-decls : ExprList
         (if clone-get?
           (match `(begin
@@ -618,13 +678,7 @@
           ;; Both initial allocation and growth use the same typed allocator.
           (define (allocate-slots [capacity : i64]) : (__tl_dyn-array ,T)
             (__tl_make-array ,T capacity))
-          (define (with-capacity [capacity : i64]) : Vec
-            (let
-              [cap : i64
-                (if (< capacity 1)
-                  1
-                  capacity)]
-              (Vec (allocate-slots cap) 0)))
+          ,@capacity-decls
           (define (new) : Vec
             (with-capacity 4))
           ,@copy-get-decls

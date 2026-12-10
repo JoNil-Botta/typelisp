@@ -54516,6 +54516,52 @@
           unit]))
     arrays))
 
+(define (lower-vector-map-value-has-computed-gather?
+  [plan : (& LowerVectorMapValue)]) : bool
+  (match plan
+    [(GatherComputed _ _) true]
+    [(or (Shuffle lhs rhs) (Stage _ lhs rhs) (BinOp _ lhs rhs))
+      (or
+        (lower-vector-map-value-has-computed-gather? (deref lhs))
+        (lower-vector-map-value-has-computed-gather? (deref rhs)))]
+    [(or (UnOp _ src) (Bitcast _ src) (Cast _ src))
+      (lower-vector-map-value-has-computed-gather? (deref src))]
+    [_ false]))
+
+;; `Cast` and cross-type `Stage` bindings exist to evaluate computed varying i64
+;; gather indices (#8405), not general direct-map lane conversions (#7162).
+;; Require every top-level value plan (outside `GatherComputed` index subplans
+;; and `let` bindings staged ahead of a `GatherComputed`) to remain cast-free
+;; and homogeneous in `elem-ty`.
+(define (lower-vector-map-value-valid-top-level?
+  [plan : (& LowerVectorMapValue)]
+  [elem-ty : (& ast.AstType)]) : bool
+  (match plan
+    [(Cast _ _) false]
+    [(GatherComputed _ _) true]
+    [(Stage staged-ty staged value)
+      (and
+        (lower-vector-map-value-valid-top-level? (deref value) elem-ty)
+        (or
+          (lower-vector-map-value-has-computed-gather? (deref value))
+          (and
+            (tc_core.tc-type-eq
+              (ast.clone-ast-type staged-ty)
+              (ast.clone-ast-type elem-ty))
+            (lower-vector-map-value-valid-top-level? (deref staged) elem-ty))))]
+    [(BinOp _ lhs rhs)
+      (and
+        (lower-vector-map-value-valid-top-level? (deref lhs) elem-ty)
+        (lower-vector-map-value-valid-top-level? (deref rhs) elem-ty))]
+    [(Shuffle source selector)
+      (and
+        (lower-vector-map-value-valid-top-level? (deref source) elem-ty)
+        (lower-vector-map-value-valid-top-level? (deref selector) (& (I64))))]
+    [(UnOp _ src) (lower-vector-map-value-valid-top-level? (deref src) elem-ty)]
+    [(Bitcast from-ty src)
+      (lower-vector-map-value-valid-top-level? (deref src) from-ty)]
+    [_ true]))
+
 (define (lower-simple-vector-map-store
   [mctx : (& LowerSimpleVectorMapCtx)]
   [index : (& str)]
@@ -54550,10 +54596,14 @@
                         value
                         (&mut locals))
                         [(Some value-plan)
-                          (Some
-                            (LowerVectorMapStore dst-var value-plan)
-                            dst-elem
-                            lanes)]
+                          (if (lower-vector-map-value-valid-top-level?
+                            (& value-plan)
+                            (& dst-elem))
+                            (Some
+                              (LowerVectorMapStore dst-var value-plan)
+                              dst-elem
+                              lanes)
+                            (No))]
                         [(No) (No)]))
                     (No)))]
               [(No) (No)])
@@ -54841,11 +54891,15 @@
                       value
                       (&mut locals))
                       [(Some value-plan)
-                        (Value
-                          value-plan
-                          (lower-simple-vector-reduce-op op)
-                          elem
-                          lanes)]
+                        (if (lower-vector-map-value-valid-top-level?
+                          (& value-plan)
+                          (& elem))
+                          (Value
+                            value-plan
+                            (lower-simple-vector-reduce-op op)
+                            elem
+                            lanes)
+                          (No (ReductionValueShape)))]
                       [(No) (No (ReductionValueShape))]))
                   (No
                     (if (<= lanes 0)

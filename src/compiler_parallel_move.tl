@@ -4,11 +4,6 @@
 ;; either half without teaching this helper about registers, stack slots, or IR
 ;; values. Resource id 0 means "no resource".
 (import stdlib.iterator)
-(import compiler_owned_view as owned_view)
-
-(defmacro (compiler-parallel-move-shared-view [place : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-addr-of ,place))))
 
 (defenum CompilerParallelMoveEdge
   (ParallelMoveEdge i64 i64 i64 i64 i64))
@@ -77,83 +72,62 @@
   [edges : (& CompilerParallelMoveEdgeSeq)]
   [resource : i64]
   [exclude-id : i64]) : bool
-  (let
-    [slots : (__tl_dyn-array CompilerParallelMoveEdge)
-      (owned_view.compiler-owned-reference-shared-view (& edges.slots))]
-    [count : i64 edges.len]
-    (for [index (iterator.range 0 count)]
-      (let
-        [edge : CompilerParallelMoveEdge (array-ref slots index)]
-        (when
-          (and
-            (not (= (compiler-parallel-move-edge-id edge) exclude-id))
-            (compiler-parallel-move-edge-source-uses-resource? edge resource))
-          (return true))))
-    false))
+  (for [index (iterator.range 0 edges.len)]
+    (let
+      [edge : CompilerParallelMoveEdge (array-ref edges.slots index)]
+      (when
+        (and
+          (!= (compiler-parallel-move-edge-id edge) exclude-id)
+          (compiler-parallel-move-edge-source-uses-resource? edge resource))
+        (return true))))
+  false)
 
 (define (compiler-parallel-move-edge-blocked?
   [edge : CompilerParallelMoveEdge]
-  [blockers : CompilerParallelMoveEdgeSeq]) : bool
+  [blockers : (& CompilerParallelMoveEdgeSeq)]) : bool
   (match edge
     [(ParallelMoveEdge id dest0 dest1 _ _)
       (or
         (compiler-parallel-move-edge-seq-source-uses-resource?
-          (& (compiler-parallel-move-shared-view blockers))
+          blockers
           dest0
           id)
         (compiler-parallel-move-edge-seq-source-uses-resource?
-          (& blockers)
+          blockers
           dest1
           id))]))
 
 (define (compiler-parallel-move-seq-has-blocked?
   [edges : CompilerParallelMoveEdgeSeq]
   [blockers : CompilerParallelMoveEdgeSeq]) : bool
-  (let
-    [slots : (__tl_dyn-array CompilerParallelMoveEdge) edges.slots]
-    [count : i64 edges.len]
-    (for [index (iterator.range 0 count)]
-      (when
-        (compiler-parallel-move-edge-blocked?
-          (array-ref slots index)
-          (compiler-parallel-move-shared-view blockers))
-        (return true)))
-    false))
+  (for [index (iterator.range 0 edges.len)]
+    (when
+      (compiler-parallel-move-edge-blocked?
+        (array-ref edges.slots index)
+        (& blockers))
+      (return true)))
+  false)
 
 (define (compiler-parallel-move-find-unblocked
-  [remaining : CompilerParallelMoveEdgeSeq]
-  [blockers : CompilerParallelMoveEdgeSeq]) : CompilerParallelMoveDecision
-  (let
-    [slots : (__tl_dyn-array CompilerParallelMoveEdge) remaining.slots]
-    [count : i64 remaining.len]
-    (for [index (iterator.range 0 count)]
-      (let
-        [edge : CompilerParallelMoveEdge (array-ref slots index)]
-        (when
-          (not
-            (compiler-parallel-move-edge-blocked?
-              edge
-              (compiler-parallel-move-shared-view blockers)))
-          (return
-            (CompilerParallelMoveUnblocked
-              (compiler-parallel-move-edge-id edge))))))
-    CompilerParallelMoveDone))
+  [remaining : (& CompilerParallelMoveEdgeSeq)]
+  [blockers : (& CompilerParallelMoveEdgeSeq)]) : CompilerParallelMoveDecision
+  (for [index (iterator.range 0 remaining.len)]
+    (let
+      [edge : CompilerParallelMoveEdge (array-ref remaining.slots index)]
+      (when
+        (not (compiler-parallel-move-edge-blocked? edge blockers))
+        (return
+          (CompilerParallelMoveUnblocked (compiler-parallel-move-edge-id edge))))))
+  CompilerParallelMoveDone)
 
 (define (compiler-parallel-move-decision
-  [remaining : (& remaining CompilerParallelMoveEdgeSeq)]
-  [blockers : (& blockers CompilerParallelMoveEdgeSeq)]) : CompilerParallelMoveDecision
-  (let
-    [remaining : CompilerParallelMoveEdgeSeq
-      (owned_view.compiler-owned-reference-shared-view remaining)]
-    [blockers : CompilerParallelMoveEdgeSeq
-      (owned_view.compiler-owned-reference-shared-view blockers)]
-    (if (= remaining.len 0)
-      CompilerParallelMoveDone
-      (match (compiler-parallel-move-find-unblocked
-        (compiler-parallel-move-shared-view remaining)
-        blockers)
-        [(CompilerParallelMoveUnblocked id) (CompilerParallelMoveUnblocked id)]
-        [(CompilerParallelMoveCycle id) (CompilerParallelMoveCycle id)]
-        [(CompilerParallelMoveDone)
-          (CompilerParallelMoveCycle
-            (compiler-parallel-move-edge-id (array-ref remaining.slots 0)))]))))
+  [remaining : (& CompilerParallelMoveEdgeSeq)]
+  [blockers : (& CompilerParallelMoveEdgeSeq)]) : CompilerParallelMoveDecision
+  (if (= remaining.len 0)
+    CompilerParallelMoveDone
+    (match (compiler-parallel-move-find-unblocked remaining blockers)
+      [(CompilerParallelMoveUnblocked id) (CompilerParallelMoveUnblocked id)]
+      [(CompilerParallelMoveCycle id) (CompilerParallelMoveCycle id)]
+      [(CompilerParallelMoveDone)
+        (CompilerParallelMoveCycle
+          (compiler-parallel-move-edge-id (array-ref remaining.slots 0)))])))

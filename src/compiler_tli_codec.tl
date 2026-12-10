@@ -2910,10 +2910,25 @@
   (Unread)
   (Computed (Array u8 32)))
 
+;; How much of a TLI file an open verifies. Every tier checks the header, the
+;; build and target identity, section bounds, each accessed pool string's UTF-8
+;; and each decoded record's structure.
+(defenum TliTrust
+  ;; Untrusted input checked whole at open: `index_sha256`, `content_sha256`,
+  ;; every pool string and the compact globals, then each decoded record's
+  ;; `module_sha256` and compact body's `inline_ir_sha256`.
+  (Verify)
+  ;; Untrusted input checked on use: each decoded record's `module_sha256` and
+  ;; compact body's `inline_ir_sha256`, nothing up front.
+  (Lazy)
+  ;; The sysroot found beside the running compiler image and built by it (its
+  ;; header names this compiler build): part of the compiler installation, so
+  ;; no digest is checked.
+  (Owned))
+
 (defstruct TliDirectory
   (schema-version i64)
-  ;; False only for the compiler-owned sysroot (`TliTrust.Owned`).
-  (verify-records? bool)
+  (trust TliTrust)
   (flags i64)
   (compiler-build String)
   (target-triple String)
@@ -2933,6 +2948,13 @@
   (snapshot-digest (__tl_dyn-array TliSnapshotDigest))
   (owned-bytes i64))
 
+;; Every tier but `Owned` checks each decoded record's digest.
+(define (tli-directory-verifies-records?
+  [directory : (& directory TliDirectory)]) : bool
+  (match directory.trust
+    [(Owned) false]
+    [_ true]))
+
 ;; Package identities cover the whole wire image, including the header digest
 ;; fields. Cache the value with the immutable snapshot across batch attachments.
 (define (tli-directory-snapshot-sha256 [directory : (& TliDirectory)]) : String
@@ -2950,22 +2972,6 @@
         (__tl_array-data directory.snapshot-digest)
         (TliSnapshotDigest.Computed digest)))
     (sha256.to-hex (& (sha256.Sha256Digest digest)))))
-
-;; How much of a TLI file an open verifies. Every tier checks the header, the
-;; build and target identity, section bounds, each accessed pool string's UTF-8
-;; and each decoded record's structure.
-(defenum TliTrust
-  ;; Untrusted input checked whole at open: `index_sha256`, `content_sha256`,
-  ;; every pool string and the compact globals, then each decoded record's
-  ;; `module_sha256` and compact body's `inline_ir_sha256`.
-  (Verify)
-  ;; Untrusted input checked on use: each decoded record's `module_sha256` and
-  ;; compact body's `inline_ir_sha256`, nothing up front.
-  (Lazy)
-  ;; The sysroot found beside the running compiler image and built by it (its
-  ;; header names this compiler build): part of the compiler installation, so
-  ;; no digest is checked.
-  (Owned))
 
 (defenum TliDirectoryResult
   (Ok TliDirectory)
@@ -3334,9 +3340,7 @@
                     [directory : TliDirectory
                       (TliDirectory
                         version
-                        (match trust
-                          [(Owned) false]
-                          [_ true])
+                        trust
                         flags
                         build
                         target
@@ -3685,7 +3689,7 @@
             start
             "TLI record lies outside the file"))]
       [(and
-          directory.verify-records?
+          (tli-directory-verifies-records? directory)
           (not
             (tli-digest-eq?
               (&
@@ -4167,7 +4171,7 @@
     [abs-start : i64 (+ directory.compact-ir-offset rel-offset)]
     (when
       (and
-        directory.verify-records?
+        (tli-directory-verifies-records? directory)
         (not
           (tli-digest-eq?
             (&

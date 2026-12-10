@@ -770,6 +770,27 @@
       (set! compiler-embedded-stdlib-tlci-session-arena-handle 0)
       (ast.compiler-arena-retire-protected-owner! owner))))
 
+;; Runtime sessions decode frames through the group cache, which no content
+;; hash checks per load. Every cached frame must equal its SHA-256-checked
+;; whole-group expansion, the build-time verifier's path.
+(define (compiler-embedded-stdlib-tlci-cache-parity-ok?) : bool
+  (if (not (compiler-embedded-stdlib-tlci-frames-ensure!))
+    false
+    (match (frames.compiler-embedded-stdlib-tlci-frames-decode-images
+      (& payload.embedded-stdlib-tlci-bytes)
+      (& (array-ref compiler-embedded-stdlib-tlci-frames 0))
+      (& (array-ref compiler-embedded-stdlib-tlci-model 0)))
+      [(Err _) false]
+      [(Ok images)
+        (for [index (iterator.range 0 (array-length images))]
+          (let
+            [frame : (__tl_dyn-array u8)
+              (compiler-embedded-stdlib-tlci-decode-frame index true)]
+            (unless
+              (tlci.tlci-bytes-eq? (& frame) (& (array-ref images index)))
+              (return false))))
+        true])))
+
 ;; Map the embedded image through the production W^X loader, execute its image
 ;; registration entry, validate every registered macro record, and release the
 ;; mapping. Callback addresses are nonzero sentinels because validation never
@@ -795,9 +816,12 @@
           [(Ok _) true]
           [(Err _) false])]
       [_ (try (loader.tlci-loader-release loaded))]
-      (if (and (> count 0) has-native-sentinel)
-        (Ok count)
-        (Err "embedded stdlib tlci is missing its macro catalog")))))
+      (cond
+        [(not (and (> count 0) has-native-sentinel))
+          (Err "embedded stdlib tlci is missing its macro catalog")]
+        [(not (compiler-embedded-stdlib-tlci-cache-parity-ok?))
+          (Err "embedded stdlib tlci group cache differs from its frames")]
+        [else (Ok count)]))))
 
 ;; --- compiler-owned native-comptime host session (refs #5212) -----------------
 ;;

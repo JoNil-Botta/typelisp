@@ -516,17 +516,21 @@
           true)
           [(Linked) unit]
           [(Failed f) (io.panic f.message)])
+        (when
+          (cfg linux true false)
+          (let
+            [mir-rc (run-and-exit-code mir-bin)]
+            [txt-rc (run-and-exit-code txt-bin)]
+            (test.assert-i64-eq
+              mir-rc
+              txt-rc
+              "MIR native binary exit code must match legacy text-asm binary exit code")))
         (let
-          [mir-rc (run-and-exit-code mir-bin)]
-          [txt-rc (run-and-exit-code txt-bin)]
           [_rm1 (fs.remove-file-status mir-bin)]
           [_rm2 (fs.remove-file-status txt-bin)]
           [_rm3 (fs.remove-file-status mir-obj-path)]
           [_rm4 (fs.remove-file-status txt-obj-path)]
-          (test.assert-i64-eq
-            mir-rc
-            txt-rc
-            "MIR native binary exit code must match legacy text-asm binary exit code"))))
+          unit)))
     ;; 2. Windows COFF64 MIR build (both default .text and COMDAT function-sections).
     (for [fn-sec (iterator.range 0 2)]
       (match (backend.compiler-backend-lower-source-for-target
@@ -750,17 +754,21 @@
         true)
         [(Linked) unit]
         [(Failed f) (io.panic f.message)])
+      (when
+        (cfg linux true false)
+        (let
+          [mir-rc (run-and-exit-code mir-bin)]
+          [txt-rc (run-and-exit-code txt-bin)]
+          (test.assert-i64-eq
+            mir-rc
+            txt-rc
+            "-O1 MIR native binary exit code must match -O1 legacy binary exit code")))
       (let
-        [mir-rc (run-and-exit-code mir-bin)]
-        [txt-rc (run-and-exit-code txt-bin)]
         [_rm1 (fs.remove-file-status mir-bin)]
         [_rm2 (fs.remove-file-status txt-bin)]
         [_rm3 (fs.remove-file-status mir-obj-path)]
         [_rm4 (fs.remove-file-status txt-obj-path)]
-        (test.assert-i64-eq
-          mir-rc
-          txt-rc
-          "-O1 MIR native binary exit code must match -O1 legacy binary exit code")))))
+        unit))))
 
 (test
   mir-leaf-ir-cast-to-bool-and-2const-cmp-and-1blk-loop
@@ -1031,14 +1039,18 @@
             true)
             [(Linked) unit]
             [(Failed f) (io.panic f.message)])
+          (when
+            (cfg linux true false)
+            (let
+              [rc (run-and-exit-code bin-path)]
+              (test.assert-i64-eq
+                rc
+                17
+                "Cast u8->bool after bit-not (255->0, 254->1) + 2-const cmp (256==0 -> false) must yield 17")))
           (let
-            [rc (run-and-exit-code bin-path)]
             [_rm1 (fs.remove-file-status bin-path)]
             [_rm2 (fs.remove-file-status obj-path)]
-            (test.assert-i64-eq
-              rc
-              17
-              "Cast u8->bool after bit-not (255->0, 254->1) + 2-const cmp (256==0 -> false) must yield 17")))))))
+            unit))))))
 
 (define (leaf-folding-program-source) : String
   "
@@ -1367,14 +1379,18 @@
         true)
         [(Linked) unit]
         [(Failed f) (io.panic f.message)])
+      (when
+        (cfg linux true false)
+        (let
+          [mir-rc (run-and-exit-code mir-bin)]
+          [txt-rc (run-and-exit-code txt-bin)]
+          (test.assert-i64-eq
+            mir-rc
+            txt-rc
+            "folded MIR binary exit code must match legacy -O2")))
       (let
-        [mir-rc (run-and-exit-code mir-bin)]
-        [txt-rc (run-and-exit-code txt-bin)]
         [_rm1 (fs.remove-file-status mir-bin)]
         [_rm2 (fs.remove-file-status txt-bin)]
         [_rm3 (fs.remove-file-status mir-obj-path)]
         [_rm4 (fs.remove-file-status txt-obj-path)]
-        (test.assert-i64-eq
-          mir-rc
-          txt-rc
-          "folded MIR binary exit code must match legacy -O2")))))
+        unit))))

@@ -126,13 +126,12 @@
     [index : i64 0]
     (while (< index count)
       (let
-        [packed : i64 (cast (array-ref payload (+ start (/ index 2))) : i64)]
-        (set!
-          (array-ref lengths index)
-          (if (= (% index 2) 0)
-            (bit-and packed 15)
-            (shr packed 4))))
-      (set! index (+ index 1)))
+        [packed : i64 (cast (array-ref payload (+ start (shr index 1))) : i64)]
+        (set! (array-ref lengths index) (bit-and packed 15))
+        (when
+          (< (+ index 1) count)
+          (set! (array-ref lengths (+ index 1)) (shr packed 4))))
+      (set! index (+ index 2)))
     (match (lzss.compiler-lzss-model-check (& lengths))
       [(lzss.CompilerLzssCheck.Err message) (Err message)]
       [(lzss.CompilerLzssCheck.Ok _)

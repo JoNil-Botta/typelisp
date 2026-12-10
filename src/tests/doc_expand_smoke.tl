@@ -3,6 +3,7 @@
 (import doc_expand)
 (import stdlib.io)
 (import stdlib.string)
+(import stdlib.str_cat_runtime as str_cat)
 (import stdlib.vector)
 (import sym_i64_env)
 (import (vector.vector String) as doc_svec)
@@ -19,6 +20,10 @@
 (import (vector.vector String core) as doc_import_form_vec)
 (import (vector.vector doc_expand.DocMacroImportExample core) as doc_macro_import_example_vec)
 (import (vector.vector doc_expand.DocGeneratedTargetExample core) as doc_generated_target_example_vec)
+
+(define (doc-module-path [module : doc_render.DocModule]) : String
+  (match module
+    [(Module path _) path]))
 
 (define (main) : i64
   (doc-expand-ignore-fence-smoke)
@@ -141,14 +146,12 @@
             (doc_generated_target_example_vec.view (& targets))]
           (string.eq (& (array-ref target-view 5).target) "5"))
         (string.eq
-          (doc_render.doc-module-path
-            (doc_render.doc-module-list-ref (& modules) 0))
+          (doc-module-path (doc_render.doc-module-list-ref (& modules) 0))
           "0")
         (string.eq
-          (doc_render.doc-module-path
-            (doc_render.doc-module-list-ref (& modules) 5))
+          (doc-module-path (doc_render.doc-module-list-ref (& modules) 5))
           "5")
-        (= (doc_render.doc-module-list-count modules) 6))
+        (= (doc_module_vec.len (& modules)) 6))
       (io.panic "doc-expand: generated vector growth/order mismatch"))))
 
 (test
@@ -227,9 +230,7 @@
     [ok : bool true]
     (for [module (doc_module_vec.view modules)]
       (when
-        (string.eq
-          (doc_render.doc-module-path (doc_render.doc-module-copy module))
-          path)
+        (string.eq (doc-module-path (doc_render.doc-module-copy module)) path)
         (+= sections 1)
         (match (doc_render.doc-module-docs (doc_render.doc-module-copy module))
           [(Extraction _ items)
@@ -240,9 +241,9 @@
                   [(Item (GeneratedImport) _ _ signature _)
                     (set!
                       forms
-                      (doc_expand.doc-cat2
+                      (str_cat.str-cat
                         forms
-                        (doc_expand.doc-cat2 (string.copy signature) "\n")))]
+                        (str_cat.str-cat (string.copy signature) "\n")))]
                   [_ unit]))
               (unless (string.eq (& forms) expected) (set! ok false)))])))
     (and ok (> sections 0))))
@@ -254,11 +255,11 @@
     (for [example (doc_generated_target_example_vec.view targets)]
       (set!
         out
-        (doc_expand.doc-cat2
+        (str_cat.str-cat
           out
-          (doc_expand.doc-cat2
-            (doc_expand.doc-cat2 (string.copy (& example.target)) "=")
-            (doc_expand.doc-cat2 (string.copy (& example.form)) ";")))))
+          (str_cat.str-cat
+            (str_cat.str-cat (string.copy (& example.target)) "=")
+            (str_cat.str-cat (string.copy (& example.form)) ";")))))
     out))
 
 ;; Collection keeps every distinct (target, form) pair in first-seen order,
@@ -338,7 +339,7 @@
       (string.eq
         (doc_expand.doc-macro-import-example-find (& macro-examples) "m.c" "v")
         "")
-      (= (doc_render.doc-module-list-count modules) 1)
+      (= (doc_module_vec.len (& modules)) 1)
       (doc-generated-sections-have-forms?
         (& modules)
         "g.i64"
@@ -428,12 +429,12 @@
                   (io.panic "doc-expand: generated module docs smoke mismatch")))]
             [(Err diag)
               (io.panic
-                (doc_expand.doc-cat2
+                (str_cat.str-cat
                   "doc-expand: expansion failed: "
                   (cdiag.compiler-diagnostic-render-tool-source (deref diag))))]))]
       [(Err diag)
         (io.panic
-          (doc_expand.doc-cat2
+          (str_cat.str-cat
             "doc-expand: load failed: "
             (cdiag.compiler-diagnostic-render (deref diag))))])))
 

@@ -334,7 +334,8 @@
         [_ true])]
     [(n.WindowsX86_64)
       (match output
-        [(or (n.StaticPieExecutable) (n.ElfSharedObject)) false]
+        [(or (n.StaticPieExecutable) (n.ElfSharedObject) (n.DynamicExecutable))
+          false]
         [_ true])]))
 
 (define (same-target? [a : n.NativeTarget] [b : n.NativeTarget]) : bool
@@ -355,7 +356,8 @@
     [(n.StaticArchive) 5]
     [(n.ElfSharedObject) 6]
     [(n.PeDll) 7]
-    [(n.MicrosoftImportLibrary) 8]))
+    [(n.MicrosoftImportLibrary) 8]
+    [(n.DynamicExecutable) 9]))
 
 (define (capability-index [value : (& value n.CapabilityKind)]) : i64
   (match value
@@ -392,7 +394,8 @@
     [(n.OutputArchive) 29]
     [(n.OutputElfDso) 30]
     [(n.OutputPeDll) 31]
-    [(n.OutputImportLibrary) 32]))
+    [(n.OutputImportLibrary) 32]
+    [(n.OutputDynamic) 34]))
 
 (define (hardening-index [value : (& value n.HardeningFeature)]) : i64
   (match value
@@ -453,6 +456,38 @@
       event
       "logical root is not declared"))
   (expected-content! v (& path.content) field event))
+
+;; A tool or search-root row: a declared root and a normalized relative path,
+;; or the root itself when `root-ok?`.
+(define (profile-row-path!
+  [v : (&mut v NativeLinkValidation)]
+  [m : (& m n.NativeLinkManifest)]
+  [p : (& p n.NativeToolchainProfile)]
+  [root-id : (& r str)]
+  [relative : (& x str)]
+  [root-ok? : bool]
+  [field : String]) : unit
+  (unless
+    (charge-work!
+      v
+      (+ (string.string-length root-id) (string.string-length relative))
+      -1)
+    (return unit))
+  (check-id! v root-id (clone.deep field) -1)
+  (when
+    (not
+      (or
+        (and root-ok? (= (string.string-length relative) 0))
+        (relative? relative)))
+    (diagnose!
+      v
+      (InvalidPath)
+      (clone.deep field)
+      -1
+      "normalized nonescaping relative bytes required"))
+  (when
+    (not (root-declared? v m p root-id -1))
+    (diagnose! v (UnknownRoot) field -1 "logical root is not declared")))
 
 (define (provenance!
   [v : (&mut v NativeLinkValidation)]
@@ -746,6 +781,7 @@
     [(n.StaticExecutable) (n.OutputStatic)]
     [(n.StaticPieExecutable) (n.OutputStaticPie)]
     [(n.PieExecutable) (n.OutputPie)]
+    [(n.DynamicExecutable) (n.OutputDynamic)]
     [(n.StaticArchive) (n.OutputArchive)]
     [(n.ElfSharedObject) (n.OutputElfDso)]
     [(n.PeDll) (n.OutputPeDll)]
@@ -892,14 +928,14 @@
       (__tl_make-array i64 (array-length (& p.inputs)))]
     (when
       (or
-        (!= p.schema-version (cast 1 : u32))
+        (!= p.schema-version n.profile-schema-version)
         (!= p.extension-version (cast 0 : u32)))
       (diagnose!
         v
         (InvalidVersion)
         "profile.version"
         -1
-        "v1 has no extension records; future extension requires an explicit schema version"))
+        "profile schema v2 has no extension records; future extension requires an explicit schema version"))
     (check-id! v (& p.id) "profile.id" -1)
     (when
       (= p.version (cast 0 : u32))
@@ -1046,6 +1082,45 @@
         (when
           (string.eq (& (array-ref p.files i).id) (& (array-ref p.files j).id))
           (diagnose! v (DuplicateKey) "profile.files" -1 "duplicate file id"))))
+    (for [i (iterator.range 0 (array-length (& p.tools)))]
+      (when (< v.work-left 0) (return indices))
+      (let
+        [tool : (& p n.ProfileTool) (& (array-ref p.tools i))]
+        (check-id! v (& tool.id) "profile.tools.id" -1)
+        (profile-row-path!
+          v
+          m
+          p
+          (& tool.root-id)
+          (& tool.relative)
+          false
+          "profile.tools.path")
+        (when
+          (!= tool.content.algorithm-version (cast 1 : u32))
+          (diagnose!
+            v
+            (InvalidIdentity)
+            "profile.tools.content"
+            -1
+            "tool requires a v1 SHA-256 identity"))
+        (for [j (iterator.range 0 i)]
+          (scan-step
+            v
+            (comparison-work (& tool.id) (& (array-ref p.tools j).id))
+            -1)
+          (when
+            (string.eq (& tool.id) (& (array-ref p.tools j).id))
+            (diagnose! v (DuplicateKey) "profile.tools" -1 "duplicate tool id")))))
+    (for [i (iterator.range 0 (array-length (& p.search-roots)))]
+      (when (< v.work-left 0) (return indices))
+      (profile-row-path!
+        v
+        m
+        p
+        (& (array-ref p.search-roots i).root-id)
+        (& (array-ref p.search-roots i).relative)
+        true
+        "profile.search-roots"))
     (for [i (iterator.range 0 (array-length (& p.inputs)))]
       (when (< v.work-left 0) (return indices))
       (set! (array-ref indices i) -1)
@@ -1282,7 +1357,7 @@
                 -1
                 "supported rows require Implemented reason")))))
       (when
-        (!= seen (- (shl 1 34) 1))
+        (!= seen (- (shl 1 35) 1))
         (diagnose!
           v
           (MissingCapability)
@@ -1543,7 +1618,8 @@
         (and
           (match m.output
             [(or (n.FreestandingStaticExecutable) (n.StaticExecutable)
-                 (n.StaticPieExecutable) (n.PieExecutable))
+                 (n.StaticPieExecutable) (n.PieExecutable)
+                 (n.DynamicExecutable))
               true]
             [_ false])
           (match entry
@@ -1671,7 +1747,8 @@
           (!= (target-index (& m.target)) 0)
           (not
             (match m.output
-              [(or (n.PieExecutable) (n.ElfSharedObject)) true]
+              [(or (n.PieExecutable) (n.DynamicExecutable) (n.ElfSharedObject))
+                true]
               [_ false])))
         (diagnose!
           v

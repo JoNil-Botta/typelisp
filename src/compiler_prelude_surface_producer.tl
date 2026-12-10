@@ -6,6 +6,8 @@
 (import stdlib.string)
 (import stdlib.vector)
 (import (vector.vector String) as surface_svec)
+(import stdlib.sort)
+(import (sort.vec String) as surface_sort)
 
 (define (prelude-surface-path-present?
   [items : (& items surface_svec.Vec)]
@@ -19,6 +21,9 @@
         (+= index 1)))
     present))
 
+(define (prelude-surface-path-less? [left : String] [right : String]) : bool
+  (surface_identity.surface-identity-string-less? (& left) (& right)))
+
 (define (prelude-surface-module-set [paths : ast.AstDeclPathList]) : (__tl_dyn-array
     String)
   (let
@@ -26,31 +31,13 @@
     [count : i64 (ast.ast-decl-path-list-len (& paths))]
     (for [index (iterator.range 0 count)]
       (let
-        [path : String
-          (ast.ast-array-shared-view paths.slots (+ paths.offset index))]
-        (if (prelude-surface-path-present? (& items) (& path))
-          unit
-          (surface_svec.push-ref! (&mut items) path))))
+        [path (& (array-ref paths.slots (+ paths.offset index)))]
+        (unless
+          (prelude-surface-path-present? (& items) path)
+          (surface_svec.push-ref! (&mut items) (string.copy path)))))
+    (surface_sort.sort! (&mut items) prelude-surface-path-less?)
     (let
       [out (__tl_make-array String (surface_svec.len (& items)))]
-      [sort-index : i64 1]
-      (for [copy-index (iterator.range 0 (surface_svec.len (& items)))]
-        (set!
-          (array-ref out copy-index)
-          (surface_svec.get (& items) copy-index "")))
-      (while (< sort-index (array-length out))
-        (let
-          [value : String (ast.ast-array-shared-view out sort-index)]
-          [scan : i64 sort-index]
-          (while (and
-            (> scan 0)
-            (surface_identity.surface-identity-string-less?
-              value
-              (ast.ast-array-shared-view out (- scan 1))))
-            (set!
-              (array-ref out scan)
-              (ast.ast-array-shared-view out (- scan 1)))
-            (-= scan 1))
-          (set! (array-ref out scan) value)
-          (+= sort-index 1)))
+      (for [index (iterator.range 0 (surface_svec.len (& items)))]
+        (set! (array-ref out index) (surface_svec.get (& items) index "")))
       out)))

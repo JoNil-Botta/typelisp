@@ -1,0 +1,171 @@
+# opt2 assembly-shape gates for c257 block placement:
+# 1. Backedge phi-copy block `.backphi` placed right before the loop header so
+#    phi copies fall through into the header without an unconditional `jmp`.
+# 2. Cold-in-loop non-abort slow-path hammock sunk past the loop exit so the
+#    hot loop body stays contiguous.
+
+args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src
+
+file c257_placement_park.tl
+;; 1. Backedge phi-copy fallthrough: loop with phi-carried state and a branch
+;;    inside emits `.backphi:` immediately before the loop header at -O2.
+(define (mix-carry [xs : (& (__tl_dyn-array i64))] [n : i64]) : i64
+  (let
+    [i : i64 0]
+    [a : i64 1]
+    [b : i64 2]
+    [c : i64 3]
+    (while (< i n)
+      (let
+        [x : i64 (array-ref xs i)]
+        [na : i64 (if (> x 0) (+ b x) (- c x))]
+        [nb : i64 (+ a na)]
+        [nc : i64 (bit-xor b na)]
+        (set! a na)
+        (set! b nb)
+        (set! c nc)
+        (+= i 1)))
+    (+ a (+ b c))))
+
+;; 2. Cold-in-loop non-abort hammock sinking: rare `(= c 92)` large slow path
+;;    is sunk past the hot loop exit while the hot path stays contiguous.
+(define (scan-rare-escape [buf : (& (__tl_dyn-array u8))] [n : i64]) : i64
+  (let
+    [i : i64 0]
+    [acc : i64 0]
+    (while (< i n)
+      (let
+        [c : i64 (cast (array-ref buf i) : i64)]
+        (if (= c 92)
+          (let
+            [j : i64 (+ i 1)]
+            (when
+              (< j n)
+              (let
+                [d : i64 (cast (array-ref buf j) : i64)]
+                (cond
+                  [(= d 110) (+= acc 10)]
+                  [(= d 116) (+= acc 9)]
+                  [(= d 114) (+= acc 13)]
+                  [(= d 34) (+= acc 34)]
+                  [else (+= acc d)])))
+            (+= i 2))
+          (begin
+            (+= acc c)
+            (+= i 1)))))
+    acc))
+
+;; 3. Exhaustive 2-variant enum match at loop backedge with non-coalesced
+;;    loop-carried phi rewrites into `.backphi` fallthrough at -O2.
+(defenum LoopStep
+  (Cont)
+  (Stop))
+
+(define (enum-backedge-carry
+  [xs : (& (__tl_dyn-array i64))]
+  [n : i64]) : i64
+  (let
+    [i : i64 0]
+    [a : i64 1]
+    [b : i64 2]
+    [c : i64 3]
+    (while true
+      (let
+        [x : i64 (if (< i n) (array-ref xs i) 0)]
+        [na : i64 (if (> x 0) (+ b x) (- c x))]
+        [nb : i64 (+ a na)]
+        [nc : i64 (bit-xor b na)]
+        [st : LoopStep (if (< (+ i 1) n) (LoopStep.Cont) (LoopStep.Stop))]
+        (set! a na)
+        (set! b nb)
+        (set! c nc)
+        (+= i 1)
+        (match st
+          [LoopStep.Cont unit]
+          [LoopStep.Stop (break)])))
+    (+ a (+ b c))))
+end-file
+
+file c257_placement_park_enum_run.tl
+(defenum LoopStep
+  (Cont)
+  (Stop))
+
+(define (enum-backedge-carry
+  [xs : (& (__tl_dyn-array i64))]
+  [n : i64]) : i64
+  (let
+    [i : i64 0]
+    [a : i64 1]
+    [b : i64 2]
+    [c : i64 3]
+    (while true
+      (let
+        [x : i64 (if (< i n) (array-ref xs i) 0)]
+        [na : i64 (if (> x 0) (+ b x) (- c x))]
+        [nb : i64 (+ a na)]
+        [nc : i64 (bit-xor b na)]
+        [st : LoopStep (if (< (+ i 1) n) (LoopStep.Cont) (LoopStep.Stop))]
+        (set! a na)
+        (set! b nb)
+        (set! c nc)
+        (+= i 1)
+        (match st
+          [LoopStep.Cont unit]
+          [LoopStep.Stop (break)])))
+    (+ a (+ b c))))
+
+(define (main) : i64
+  (let
+    [xs : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+    (set! (array-ref xs 0) 3)
+    (set! (array-ref xs 1) -2)
+    (set! (array-ref xs 2) 5)
+    (set! (array-ref xs 3) -1)
+    (enum-backedge-carry (& xs) 4)))
+end-file
+
+case c257-backedge-phi-fallthrough
+source {{work}}/c257_placement_park.tl
+args --no-entry
+target linux-x86_64 windows-x86_64
+opt 2
+in fn _tl_c257_placement_park_mix_carry
+match ^[.]L[^ ]*[.]backphi:$
+match ^[[:space:]]+jl [.]L[^ ]*[.]backphi$
+order __bce_fast.backphi: || _while_body.1__bce_fast: || _if_merge.6__bce_fast:
+
+case c257-backedge-phi-off-non-opt2
+source {{work}}/c257_placement_park.tl
+args --no-entry
+target linux-x86_64 windows-x86_64
+opt 1 s
+in fn _tl_c257_placement_park_mix_carry
+not-match [.]backphi
+
+case c257-cold-in-loop-hammock-sink
+source {{work}}/c257_placement_park.tl
+args --no-entry
+target linux-x86_64 windows-x86_64
+opt 2
+in fn _tl_c257_placement_park_scan_rare_escape
+after ^[[:space:]]+je [.]L.*_if_then[.]4$
+next-line ^[.]L.*_if_else[.]5:$
+order _if_else.5: || _while_exit.2: || _if_then.4:
+
+case c257-backedge-phi-enum-match
+source {{work}}/c257_placement_park.tl
+args --no-entry
+target linux-x86_64 windows-x86_64
+opt 2
+in fn _tl_c257_placement_park_enum_backedge_carry
+match ^[.]L[^ ]*[.]backphi:$
+match ^[[:space:]]+jl [.]L[^ ]*[.]backphi$
+order _if_merge.9.backphi: || _while_header.0: || _if_merge.9:
+
+case c257-backedge-phi-enum-match-run
+source {{work}}/c257_placement_park_enum_run.tl
+target linux-x86_64
+opt 0 1 2 s
+do build-run
+exit 81

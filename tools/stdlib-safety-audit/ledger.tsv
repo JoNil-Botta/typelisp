@@ -2,166 +2,150 @@ schema	stdlib-proof-ledger-v2
 scope	checked-import-closure	tools/stdlib-safety-audit/roots.tl
 configuration	linux-0	linux	none	linux-0
 configuration	linux-1	linux	compiler-backtrace	linux-1
-configuration	linux-2	linux	compile-profile	linux-2
-configuration	linux-3	linux	compiler-backtrace compile-profile	linux-3
+configuration	linux-2	linux	compile-profile	linux-0
+configuration	linux-3	linux	compiler-backtrace compile-profile	linux-1
 configuration	linux-4	linux	stage0-seed-bootstrap	linux-0
 configuration	linux-5	linux	compiler-backtrace stage0-seed-bootstrap	linux-1
-configuration	linux-6	linux	compile-profile stage0-seed-bootstrap	linux-2
-configuration	linux-7	linux	compiler-backtrace compile-profile stage0-seed-bootstrap	linux-3
+configuration	linux-6	linux	compile-profile stage0-seed-bootstrap	linux-0
+configuration	linux-7	linux	compiler-backtrace compile-profile stage0-seed-bootstrap	linux-1
 configuration	linux-8	linux	compiler-build-identity	linux-0
 configuration	linux-9	linux	compiler-backtrace compiler-build-identity	linux-1
-configuration	linux-10	linux	compile-profile compiler-build-identity	linux-2
-configuration	linux-11	linux	compiler-backtrace compile-profile compiler-build-identity	linux-3
+configuration	linux-10	linux	compile-profile compiler-build-identity	linux-0
+configuration	linux-11	linux	compiler-backtrace compile-profile compiler-build-identity	linux-1
 configuration	linux-12	linux	stage0-seed-bootstrap compiler-build-identity	linux-0
 configuration	linux-13	linux	compiler-backtrace stage0-seed-bootstrap compiler-build-identity	linux-1
-configuration	linux-14	linux	compile-profile stage0-seed-bootstrap compiler-build-identity	linux-2
-configuration	linux-15	linux	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity	linux-3
+configuration	linux-14	linux	compile-profile stage0-seed-bootstrap compiler-build-identity	linux-0
+configuration	linux-15	linux	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity	linux-1
 configuration	linux-16	linux	embedded-stdlib-tlci	linux-0
 configuration	linux-17	linux	compiler-backtrace embedded-stdlib-tlci	linux-1
-configuration	linux-18	linux	compile-profile embedded-stdlib-tlci	linux-2
-configuration	linux-19	linux	compiler-backtrace compile-profile embedded-stdlib-tlci	linux-3
+configuration	linux-18	linux	compile-profile embedded-stdlib-tlci	linux-0
+configuration	linux-19	linux	compiler-backtrace compile-profile embedded-stdlib-tlci	linux-1
 configuration	linux-20	linux	stage0-seed-bootstrap embedded-stdlib-tlci	linux-0
 configuration	linux-21	linux	compiler-backtrace stage0-seed-bootstrap embedded-stdlib-tlci	linux-1
-configuration	linux-22	linux	compile-profile stage0-seed-bootstrap embedded-stdlib-tlci	linux-2
-configuration	linux-23	linux	compiler-backtrace compile-profile stage0-seed-bootstrap embedded-stdlib-tlci	linux-3
+configuration	linux-22	linux	compile-profile stage0-seed-bootstrap embedded-stdlib-tlci	linux-0
+configuration	linux-23	linux	compiler-backtrace compile-profile stage0-seed-bootstrap embedded-stdlib-tlci	linux-1
 configuration	linux-24	linux	compiler-build-identity embedded-stdlib-tlci	linux-24
 configuration	linux-25	linux	compiler-backtrace compiler-build-identity embedded-stdlib-tlci	linux-25
-configuration	linux-26	linux	compile-profile compiler-build-identity embedded-stdlib-tlci	linux-26
-configuration	linux-27	linux	compiler-backtrace compile-profile compiler-build-identity embedded-stdlib-tlci	linux-27
+configuration	linux-26	linux	compile-profile compiler-build-identity embedded-stdlib-tlci	linux-24
+configuration	linux-27	linux	compiler-backtrace compile-profile compiler-build-identity embedded-stdlib-tlci	linux-25
 configuration	linux-28	linux	stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci	linux-24
 configuration	linux-29	linux	compiler-backtrace stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci	linux-25
-configuration	linux-30	linux	compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci	linux-26
-configuration	linux-31	linux	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci	linux-27
+configuration	linux-30	linux	compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci	linux-24
+configuration	linux-31	linux	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci	linux-25
 configuration	linux-32	linux	compiler-arena-debug	linux-32
 configuration	linux-33	linux	compiler-backtrace compiler-arena-debug	linux-33
-configuration	linux-34	linux	compile-profile compiler-arena-debug	linux-34
-configuration	linux-35	linux	compiler-backtrace compile-profile compiler-arena-debug	linux-35
+configuration	linux-34	linux	compile-profile compiler-arena-debug	linux-32
+configuration	linux-35	linux	compiler-backtrace compile-profile compiler-arena-debug	linux-33
 configuration	linux-36	linux	stage0-seed-bootstrap compiler-arena-debug	linux-32
 configuration	linux-37	linux	compiler-backtrace stage0-seed-bootstrap compiler-arena-debug	linux-33
-configuration	linux-38	linux	compile-profile stage0-seed-bootstrap compiler-arena-debug	linux-34
-configuration	linux-39	linux	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-arena-debug	linux-35
+configuration	linux-38	linux	compile-profile stage0-seed-bootstrap compiler-arena-debug	linux-32
+configuration	linux-39	linux	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-arena-debug	linux-33
 configuration	linux-40	linux	compiler-build-identity compiler-arena-debug	linux-32
 configuration	linux-41	linux	compiler-backtrace compiler-build-identity compiler-arena-debug	linux-33
-configuration	linux-42	linux	compile-profile compiler-build-identity compiler-arena-debug	linux-34
-configuration	linux-43	linux	compiler-backtrace compile-profile compiler-build-identity compiler-arena-debug	linux-35
+configuration	linux-42	linux	compile-profile compiler-build-identity compiler-arena-debug	linux-32
+configuration	linux-43	linux	compiler-backtrace compile-profile compiler-build-identity compiler-arena-debug	linux-33
 configuration	linux-44	linux	stage0-seed-bootstrap compiler-build-identity compiler-arena-debug	linux-32
 configuration	linux-45	linux	compiler-backtrace stage0-seed-bootstrap compiler-build-identity compiler-arena-debug	linux-33
-configuration	linux-46	linux	compile-profile stage0-seed-bootstrap compiler-build-identity compiler-arena-debug	linux-34
-configuration	linux-47	linux	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity compiler-arena-debug	linux-35
+configuration	linux-46	linux	compile-profile stage0-seed-bootstrap compiler-build-identity compiler-arena-debug	linux-32
+configuration	linux-47	linux	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity compiler-arena-debug	linux-33
 configuration	linux-48	linux	embedded-stdlib-tlci compiler-arena-debug	linux-32
 configuration	linux-49	linux	compiler-backtrace embedded-stdlib-tlci compiler-arena-debug	linux-33
-configuration	linux-50	linux	compile-profile embedded-stdlib-tlci compiler-arena-debug	linux-34
-configuration	linux-51	linux	compiler-backtrace compile-profile embedded-stdlib-tlci compiler-arena-debug	linux-35
+configuration	linux-50	linux	compile-profile embedded-stdlib-tlci compiler-arena-debug	linux-32
+configuration	linux-51	linux	compiler-backtrace compile-profile embedded-stdlib-tlci compiler-arena-debug	linux-33
 configuration	linux-52	linux	stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug	linux-32
 configuration	linux-53	linux	compiler-backtrace stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug	linux-33
-configuration	linux-54	linux	compile-profile stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug	linux-34
-configuration	linux-55	linux	compiler-backtrace compile-profile stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug	linux-35
+configuration	linux-54	linux	compile-profile stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug	linux-32
+configuration	linux-55	linux	compiler-backtrace compile-profile stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug	linux-33
 configuration	linux-56	linux	compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-56
 configuration	linux-57	linux	compiler-backtrace compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-57
-configuration	linux-58	linux	compile-profile compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-58
-configuration	linux-59	linux	compiler-backtrace compile-profile compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-59
+configuration	linux-58	linux	compile-profile compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-56
+configuration	linux-59	linux	compiler-backtrace compile-profile compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-57
 configuration	linux-60	linux	stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-56
 configuration	linux-61	linux	compiler-backtrace stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-57
-configuration	linux-62	linux	compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-58
-configuration	linux-63	linux	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-59
+configuration	linux-62	linux	compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-56
+configuration	linux-63	linux	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-57
 configuration	windows-0	windows	none	windows-0
 configuration	windows-1	windows	compiler-backtrace	windows-1
-configuration	windows-2	windows	compile-profile	windows-2
-configuration	windows-3	windows	compiler-backtrace compile-profile	windows-3
+configuration	windows-2	windows	compile-profile	windows-0
+configuration	windows-3	windows	compiler-backtrace compile-profile	windows-1
 configuration	windows-4	windows	stage0-seed-bootstrap	windows-0
 configuration	windows-5	windows	compiler-backtrace stage0-seed-bootstrap	windows-1
-configuration	windows-6	windows	compile-profile stage0-seed-bootstrap	windows-2
-configuration	windows-7	windows	compiler-backtrace compile-profile stage0-seed-bootstrap	windows-3
+configuration	windows-6	windows	compile-profile stage0-seed-bootstrap	windows-0
+configuration	windows-7	windows	compiler-backtrace compile-profile stage0-seed-bootstrap	windows-1
 configuration	windows-8	windows	compiler-build-identity	windows-0
 configuration	windows-9	windows	compiler-backtrace compiler-build-identity	windows-1
-configuration	windows-10	windows	compile-profile compiler-build-identity	windows-2
-configuration	windows-11	windows	compiler-backtrace compile-profile compiler-build-identity	windows-3
+configuration	windows-10	windows	compile-profile compiler-build-identity	windows-0
+configuration	windows-11	windows	compiler-backtrace compile-profile compiler-build-identity	windows-1
 configuration	windows-12	windows	stage0-seed-bootstrap compiler-build-identity	windows-0
 configuration	windows-13	windows	compiler-backtrace stage0-seed-bootstrap compiler-build-identity	windows-1
-configuration	windows-14	windows	compile-profile stage0-seed-bootstrap compiler-build-identity	windows-2
-configuration	windows-15	windows	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity	windows-3
+configuration	windows-14	windows	compile-profile stage0-seed-bootstrap compiler-build-identity	windows-0
+configuration	windows-15	windows	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity	windows-1
 configuration	windows-16	windows	embedded-stdlib-tlci	windows-0
 configuration	windows-17	windows	compiler-backtrace embedded-stdlib-tlci	windows-1
-configuration	windows-18	windows	compile-profile embedded-stdlib-tlci	windows-2
-configuration	windows-19	windows	compiler-backtrace compile-profile embedded-stdlib-tlci	windows-3
+configuration	windows-18	windows	compile-profile embedded-stdlib-tlci	windows-0
+configuration	windows-19	windows	compiler-backtrace compile-profile embedded-stdlib-tlci	windows-1
 configuration	windows-20	windows	stage0-seed-bootstrap embedded-stdlib-tlci	windows-0
 configuration	windows-21	windows	compiler-backtrace stage0-seed-bootstrap embedded-stdlib-tlci	windows-1
-configuration	windows-22	windows	compile-profile stage0-seed-bootstrap embedded-stdlib-tlci	windows-2
-configuration	windows-23	windows	compiler-backtrace compile-profile stage0-seed-bootstrap embedded-stdlib-tlci	windows-3
+configuration	windows-22	windows	compile-profile stage0-seed-bootstrap embedded-stdlib-tlci	windows-0
+configuration	windows-23	windows	compiler-backtrace compile-profile stage0-seed-bootstrap embedded-stdlib-tlci	windows-1
 configuration	windows-24	windows	compiler-build-identity embedded-stdlib-tlci	windows-24
 configuration	windows-25	windows	compiler-backtrace compiler-build-identity embedded-stdlib-tlci	windows-25
-configuration	windows-26	windows	compile-profile compiler-build-identity embedded-stdlib-tlci	windows-26
-configuration	windows-27	windows	compiler-backtrace compile-profile compiler-build-identity embedded-stdlib-tlci	windows-27
+configuration	windows-26	windows	compile-profile compiler-build-identity embedded-stdlib-tlci	windows-24
+configuration	windows-27	windows	compiler-backtrace compile-profile compiler-build-identity embedded-stdlib-tlci	windows-25
 configuration	windows-28	windows	stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci	windows-24
 configuration	windows-29	windows	compiler-backtrace stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci	windows-25
-configuration	windows-30	windows	compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci	windows-26
-configuration	windows-31	windows	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci	windows-27
+configuration	windows-30	windows	compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci	windows-24
+configuration	windows-31	windows	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci	windows-25
 configuration	windows-32	windows	compiler-arena-debug	windows-32
 configuration	windows-33	windows	compiler-backtrace compiler-arena-debug	windows-33
-configuration	windows-34	windows	compile-profile compiler-arena-debug	windows-34
-configuration	windows-35	windows	compiler-backtrace compile-profile compiler-arena-debug	windows-35
+configuration	windows-34	windows	compile-profile compiler-arena-debug	windows-32
+configuration	windows-35	windows	compiler-backtrace compile-profile compiler-arena-debug	windows-33
 configuration	windows-36	windows	stage0-seed-bootstrap compiler-arena-debug	windows-32
 configuration	windows-37	windows	compiler-backtrace stage0-seed-bootstrap compiler-arena-debug	windows-33
-configuration	windows-38	windows	compile-profile stage0-seed-bootstrap compiler-arena-debug	windows-34
-configuration	windows-39	windows	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-arena-debug	windows-35
+configuration	windows-38	windows	compile-profile stage0-seed-bootstrap compiler-arena-debug	windows-32
+configuration	windows-39	windows	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-arena-debug	windows-33
 configuration	windows-40	windows	compiler-build-identity compiler-arena-debug	windows-32
 configuration	windows-41	windows	compiler-backtrace compiler-build-identity compiler-arena-debug	windows-33
-configuration	windows-42	windows	compile-profile compiler-build-identity compiler-arena-debug	windows-34
-configuration	windows-43	windows	compiler-backtrace compile-profile compiler-build-identity compiler-arena-debug	windows-35
+configuration	windows-42	windows	compile-profile compiler-build-identity compiler-arena-debug	windows-32
+configuration	windows-43	windows	compiler-backtrace compile-profile compiler-build-identity compiler-arena-debug	windows-33
 configuration	windows-44	windows	stage0-seed-bootstrap compiler-build-identity compiler-arena-debug	windows-32
 configuration	windows-45	windows	compiler-backtrace stage0-seed-bootstrap compiler-build-identity compiler-arena-debug	windows-33
-configuration	windows-46	windows	compile-profile stage0-seed-bootstrap compiler-build-identity compiler-arena-debug	windows-34
-configuration	windows-47	windows	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity compiler-arena-debug	windows-35
+configuration	windows-46	windows	compile-profile stage0-seed-bootstrap compiler-build-identity compiler-arena-debug	windows-32
+configuration	windows-47	windows	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity compiler-arena-debug	windows-33
 configuration	windows-48	windows	embedded-stdlib-tlci compiler-arena-debug	windows-32
 configuration	windows-49	windows	compiler-backtrace embedded-stdlib-tlci compiler-arena-debug	windows-33
-configuration	windows-50	windows	compile-profile embedded-stdlib-tlci compiler-arena-debug	windows-34
-configuration	windows-51	windows	compiler-backtrace compile-profile embedded-stdlib-tlci compiler-arena-debug	windows-35
+configuration	windows-50	windows	compile-profile embedded-stdlib-tlci compiler-arena-debug	windows-32
+configuration	windows-51	windows	compiler-backtrace compile-profile embedded-stdlib-tlci compiler-arena-debug	windows-33
 configuration	windows-52	windows	stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug	windows-32
 configuration	windows-53	windows	compiler-backtrace stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug	windows-33
-configuration	windows-54	windows	compile-profile stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug	windows-34
-configuration	windows-55	windows	compiler-backtrace compile-profile stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug	windows-35
+configuration	windows-54	windows	compile-profile stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug	windows-32
+configuration	windows-55	windows	compiler-backtrace compile-profile stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug	windows-33
 configuration	windows-56	windows	compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	windows-56
 configuration	windows-57	windows	compiler-backtrace compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	windows-57
-configuration	windows-58	windows	compile-profile compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	windows-58
-configuration	windows-59	windows	compiler-backtrace compile-profile compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	windows-59
+configuration	windows-58	windows	compile-profile compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	windows-56
+configuration	windows-59	windows	compiler-backtrace compile-profile compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	windows-57
 configuration	windows-60	windows	stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	windows-56
 configuration	windows-61	windows	compiler-backtrace stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	windows-57
-configuration	windows-62	windows	compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	windows-58
-configuration	windows-63	windows	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	windows-59
+configuration	windows-62	windows	compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	windows-56
+configuration	windows-63	windows	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	windows-57
 shared	linux
 shared	windows
 profile	linux-0	linux
 profile	linux-1	linux
-profile	linux-2	linux
 profile	linux-24	linux
 profile	linux-25	linux
-profile	linux-26	linux
-profile	linux-27	linux
-profile	linux-3	linux
 profile	linux-32	linux
 profile	linux-33	linux
-profile	linux-34	linux
-profile	linux-35	linux
 profile	linux-56	linux
 profile	linux-57	linux
-profile	linux-58	linux
-profile	linux-59	linux
 profile	windows-0	windows
 profile	windows-1	windows
-profile	windows-2	windows
 profile	windows-24	windows
 profile	windows-25	windows
-profile	windows-26	windows
-profile	windows-27	windows
-profile	windows-3	windows
 profile	windows-32	windows
 profile	windows-33	windows
-profile	windows-34	windows
-profile	windows-35	windows
 profile	windows-56	windows
 profile	windows-57	windows
-profile	windows-58	windows
-profile	windows-59	windows
 proofs	partial
 coverage	enum:stdlib.comptime/Expr	unreviewed
 coverage	enum:stdlib.comptime/Pattern	unreviewed
@@ -5611,17 +5595,9 @@ evidence	function:stdlib.profile/alloc-live	resource-state	fixture|tests/integra
 evidence	function:stdlib.profile/alloc-peak	data-race-ordering	fixture|tests/integration/profile_alloc_counter_reads.tl|        (= (profile.alloc-peak) before-peak))]	fixture|tests/integration/profile_alloc_counter_reads.tl|      (= (profile.alloc-peak) after-peak))
 evidence	function:stdlib.profile/alloc-peak	resource-state	fixture|tests/integration/profile_alloc_counter_reads.tl|      (= during-peak during-live))))	fixture|tests/integration/profile_alloc_counter_reads.tl|      (>= (- after-peak after-live) 32768)
 evidence	function:stdlib.profile/alloc-reset-peak	data-race-ordering	fixture|tests/integration/profile_accounting_jobs.tl|        (= (profile.alloc-peak-hook) (profile.alloc-live-hook))	fixture|tests/integration/profile_accounting_jobs.tl|  (if (and (job-ok? 4096) (job-ok? 16) (independent-arrays?))
-evidence	function:stdlib.profile/alloc-reset-peak	resource-state	fixture|tests/integration/profile_accounting_jobs.tl|        (= (profile.alloc-peak-hook) (profile.alloc-live-hook))	fixture|tests/integration/profile_accounting_jobs.tl|          (unless (= (profile.compile-wide-peak-current) peak) (return false))
+evidence	function:stdlib.profile/alloc-reset-peak	resource-state	fixture|tests/integration/profile_accounting_jobs.tl|        (= (profile.alloc-peak-hook) (profile.alloc-live-hook))	fixture|tests/integration/profile_accounting_jobs.tl|      (unless (= (profile.alloc-total-hook) (+ total charged)) (return false))
 evidence	function:stdlib.profile/alloc-total	data-race-ordering	fixture|tests/integration/profile_alloc_counter_reads.tl|        (= (profile.alloc-total) before-total)	fixture|tests/integration/profile_alloc_counter_reads.tl|      (= (profile.alloc-total) after-total)
 evidence	function:stdlib.profile/alloc-total	resource-state	fixture|tests/integration/profile_alloc_counter_reads.tl|      (>= (- during-total total) 32768)	fixture|tests/integration/profile_alloc_counter_reads.tl|      (>= (- after-total before-total) 32768)
-evidence	function:stdlib.profile/compile-wide-peak-current	data-race-ordering	fixture|tests/integration/profile_accounting_jobs.tl|          (unless (= (profile.compile-wide-peak-current) peak) (return false))	fixture|tests/integration/profile_accounting_jobs.tl|  (if (and (job-ok? 4096) (job-ok? 16) (independent-arrays?))
-evidence	function:stdlib.profile/compile-wide-peak-current	resource-state	fixture|tests/integration/profile_accounting_jobs.tl|          (unless (= (profile.compile-wide-peak-current) peak) (return false))	fixture|tests/integration/profile_accounting_jobs.tl|          (unless (= (profile.compile-wide-peak-current) peak) (return false))))
-evidence	function:stdlib.profile/compile-wide-peak-finish!	data-race-ordering	fixture|tests/integration/profile_accounting_jobs.tl|            (= (profile.compile-wide-peak-finish!) (- peak live))	fixture|tests/integration/profile_accounting_jobs.tl|  (if (and (job-ok? 4096) (job-ok? 16) (independent-arrays?))
-evidence	function:stdlib.profile/compile-wide-peak-finish!	resource-state	fixture|tests/integration/profile_accounting_jobs.tl|            (= (profile.compile-wide-peak-finish!) (- peak live))	fixture|tests/integration/profile_accounting_jobs.tl|          (when profile.compile-wide-peak-active (return false))
-evidence	function:stdlib.profile/compile-wide-peak-note!	data-race-ordering	fixture|tests/integration/profile_accounting_jobs.tl|            (= profile.compile-wide-peak-best (- peak live))	fixture|tests/integration/profile_accounting_jobs.tl|  (if (and (job-ok? 4096) (job-ok? 16) (independent-arrays?))
-evidence	function:stdlib.profile/compile-wide-peak-note!	resource-state	fixture|tests/integration/profile_accounting_jobs.tl|            (= profile.compile-wide-peak-best (- peak live))	fixture|tests/integration/profile_accounting_jobs.tl|          (unless (= (profile.compile-wide-peak-current) peak) (return false))))
-evidence	function:stdlib.profile/compile-wide-peak-start!	data-race-ordering	fixture|tests/integration/profile_accounting_jobs.tl|        (unless (= profile.compile-wide-peak-start-live live) (return false))	fixture|tests/integration/profile_accounting_jobs.tl|  (if (and (job-ok? 4096) (job-ok? 16) (independent-arrays?))
-evidence	function:stdlib.profile/compile-wide-peak-start!	resource-state	fixture|tests/integration/profile_accounting_jobs.tl|        (unless (= profile.compile-wide-peak-start-live live) (return false))	fixture|tests/integration/profile_accounting_jobs.tl|        (unless (= profile.compile-wide-peak-best 0) (return false))))
 evidence	function:stdlib.profile/linux-now-ms	abi-callback	-	-
 evidence	function:stdlib.profile/linux-now-ms	data-race-ordering	-	-
 evidence	function:stdlib.profile/linux-now-ms	memory-validity	-	-
@@ -7952,12 +7928,6 @@ evidence	value:stdlib.format_writer_core/format-writer-registry-keys	memory-vali
 evidence	value:stdlib.format_writer_core/format-writer-registry-states	data-race-ordering	-	-
 evidence	value:stdlib.format_writer_core/format-writer-registry-states	lifetime-ownership	-	-
 evidence	value:stdlib.format_writer_core/format-writer-registry-states	memory-validity	-	-
-evidence	value:stdlib.profile/compile-wide-peak-active	data-race-ordering	fixture|tests/integration/profile_accounting_jobs.tl|        (unless profile.compile-wide-peak-active (return false))	fixture|tests/integration/profile_accounting_jobs.tl|  (if (and (job-ok? 4096) (job-ok? 16) (independent-arrays?))
-evidence	value:stdlib.profile/compile-wide-peak-active	resource-state	fixture|tests/integration/profile_accounting_jobs.tl|        (unless profile.compile-wide-peak-active (return false))	fixture|tests/integration/profile_accounting_jobs.tl|          (when profile.compile-wide-peak-active (return false))
-evidence	value:stdlib.profile/compile-wide-peak-best	data-race-ordering	fixture|tests/integration/profile_accounting_jobs.tl|            (= profile.compile-wide-peak-best (- peak live))	fixture|tests/integration/profile_accounting_jobs.tl|  (if (and (job-ok? 4096) (job-ok? 16) (independent-arrays?))
-evidence	value:stdlib.profile/compile-wide-peak-best	resource-state	fixture|tests/integration/profile_accounting_jobs.tl|            (= profile.compile-wide-peak-best (- peak live))	fixture|tests/integration/profile_accounting_jobs.tl|        (unless (= profile.compile-wide-peak-best 0) (return false))))
-evidence	value:stdlib.profile/compile-wide-peak-start-live	data-race-ordering	fixture|tests/integration/profile_accounting_jobs.tl|        (unless (= profile.compile-wide-peak-start-live live) (return false))	fixture|tests/integration/profile_accounting_jobs.tl|  (if (and (job-ok? 4096) (job-ok? 16) (independent-arrays?))
-evidence	value:stdlib.profile/compile-wide-peak-start-live	resource-state	fixture|tests/integration/profile_accounting_jobs.tl|        (unless (= profile.compile-wide-peak-start-live live) (return false))	fixture|tests/integration/profile_accounting_jobs.tl|            (= (profile.compile-wide-peak-finish!) (- peak live))
 evidence	value:stdlib.runtime/runtime-str-view-arena	data-race-ordering	-	-
 evidence	value:stdlib.runtime/runtime-str-view-arena	lifetime-ownership	-	-
 evidence	value:stdlib.runtime/runtime-str-view-arena	resource-state	-	-
@@ -9331,12 +9301,8 @@ proof	function:stdlib.process/wait-for	safe-wrapper	blocked	A live runtime-issue
 proof	function:stdlib.process/wait-for-capture	safe-wrapper	blocked	A live runtime-issued child authority. Fabricated or consumed tokens are rejected by the runtime registry.	Waits for, terminates, measures or releases the child once and maps its status or failure into a structured result.	-	JoNil/typelisp#7469
 proof	function:stdlib.profile/alloc-live	safe-wrapper	submitted	Linux or Windows x86-64 with the compiler runtime profile hook linked. Process-wide counters stay within nonnegative i64 range.	Returns the current allocator-accounted live byte counter, including any charged alignment padding as an i64 scalar. The read allocates no storage, changes no state and retains no references.	Serialize all accounting updates, resets and observations process-wide from counter initialization for a coherent reading. The call supplies no synchronization.	-
 proof	function:stdlib.profile/alloc-peak	safe-wrapper	submitted	Linux or Windows x86-64 with the compiler runtime profile hook linked. Process-wide counters stay within nonnegative i64 range.	Returns the allocator-accounted live byte high-water counter since initialization or the last runtime peak reset as an i64 scalar. The read allocates no storage, changes no state and retains no references.	Serialize all accounting updates, resets and observations process-wide from counter initialization for a coherent reading. The call supplies no synchronization.	-
-proof	function:stdlib.profile/alloc-reset-peak	safe-wrapper	submitted	Allocator accounting is initialized.	When compile-profile is enabled, notes the previous peak first. Resets the runtime peak to current live bytes.	Serialize all accounting, observations and resets process-wide from initialization. Keep counter values within nonnegative i64 range. Use one compile-wide interval at a time. Only these routines may update its globals during measurement.	-
+proof	function:stdlib.profile/alloc-reset-peak	safe-wrapper	submitted	Allocator accounting is initialized.	Resets the runtime peak to current live bytes.	Serialize all accounting, observations and resets process-wide from initialization. Keep counter values within nonnegative i64 range.	-
 proof	function:stdlib.profile/alloc-total	safe-wrapper	submitted	Linux or Windows x86-64 with the compiler runtime profile hook linked. Process-wide counters stay within nonnegative i64 range.	Returns the cumulative allocator-accounted payload byte counter since process start as an i64 scalar. The read allocates no storage, changes no state and retains no references.	Serialize all accounting updates, resets and observations process-wide from counter initialization for a coherent reading. The call supplies no synchronization.	-
-proof	function:stdlib.profile/compile-wide-peak-current	safe-wrapper	submitted	compile-profile enabled. Coordinate process-wide accounting across starts, observations and resets.	Notes the current high-water delta if active. Returns baseline plus greatest nonnegative recorded delta, including after finish and before the next start.	Serialize all accounting, observations and resets process-wide from initialization. Keep counter values within nonnegative i64 range. Use one compile-wide interval at a time. Only these routines may update its globals during measurement.	-
-proof	function:stdlib.profile/compile-wide-peak-finish!	safe-wrapper	submitted	compile-profile enabled. Coordinate process-wide accounting across starts, observations and resets.	Notes the last peak, clears active and returns the best delta.	Serialize all accounting, observations and resets process-wide from initialization. Keep counter values within nonnegative i64 range. Use one compile-wide interval at a time. Only these routines may update its globals during measurement.	-
-proof	function:stdlib.profile/compile-wide-peak-note!	safe-wrapper	submitted	compile-profile enabled. Coordinate process-wide accounting across starts, observations and resets.	While active, retains the greater of best and the current peak minus baseline.	Serialize all accounting, observations and resets process-wide from initialization. Keep counter values within nonnegative i64 range. Use one compile-wide interval at a time. Only these routines may update its globals during measurement.	-
-proof	function:stdlib.profile/compile-wide-peak-start!	safe-wrapper	submitted	compile-profile enabled. Coordinate process-wide accounting across starts, observations and resets.	Captures live baseline, zeroes best, marks active and resets the runtime peak.	Serialize all accounting, observations and resets process-wide from initialization. Keep counter values within nonnegative i64 range. Use one compile-wide interval at a time. Only these routines may update its globals during measurement.	-
 proof	function:stdlib.profile/linux-now-ms	safe-wrapper	blocked	The platform clock ABI is available. Tick conversion intermediates fit i64.	Returns coarse monotonic milliseconds, or zero on clock query failure.	-	JoNil-Botta/typelisp#7464
 proof	function:stdlib.profile/linux-now-ticks	safe-wrapper	blocked	The platform clock ABI is available. Tick conversion intermediates fit i64.	Returns platform monotonic ticks, or zero on clock query failure.	-	JoNil-Botta/typelisp#7464
 proof	function:stdlib.profile/linux-ticks-per-second	safe-wrapper	submitted	Linux target.	Returns 1000000000 ticks per second.	-	-
@@ -10112,9 +10078,6 @@ proof	value:stdlib.format_writer_core/format-writer-registry-addresses	safe-wrap
 proof	value:stdlib.format_writer_core/format-writer-registry-generations	safe-wrapper	blocked	Registry initialization in a process-lifetime allocation context.	Retain the initialized table of generation counters for all registry operations.	-	JoNil-Botta/typelisp#7467
 proof	value:stdlib.format_writer_core/format-writer-registry-keys	safe-wrapper	blocked	Registry initialization in a process-lifetime allocation context.	Retain the initialized table of canonical type keys for all registry operations.	-	JoNil-Botta/typelisp#7467
 proof	value:stdlib.format_writer_core/format-writer-registry-states	safe-wrapper	blocked	Registry initialization in a process-lifetime allocation context.	Retain the initialized table of slot states for all registry operations.	-	JoNil-Botta/typelisp#7467
-proof	value:stdlib.profile/compile-wide-peak-active	safe-wrapper	submitted	compile-profile is enabled. Access belongs to one coordinated measurement interval.	Initially false. Marks the compile-wide observation interval.	Serialize all accounting, observations and resets process-wide from initialization. Keep counter values within nonnegative i64 range. Use one compile-wide interval at a time. Only these routines may update its globals during measurement.	-
-proof	value:stdlib.profile/compile-wide-peak-best	safe-wrapper	submitted	compile-profile is enabled. Access belongs to one coordinated measurement interval.	Initially zero. Retains the greatest sampled nonnegative peak delta.	Serialize all accounting, observations and resets process-wide from initialization. Keep counter values within nonnegative i64 range. Use one compile-wide interval at a time. Only these routines may update its globals during measurement.	-
-proof	value:stdlib.profile/compile-wide-peak-start-live	safe-wrapper	submitted	compile-profile is enabled. Access belongs to one coordinated measurement interval.	Initially zero. Holds the live-byte baseline sampled at start.	Serialize all accounting, observations and resets process-wide from initialization. Keep counter values within nonnegative i64 range. Use one compile-wide interval at a time. Only these routines may update its globals during measurement.	-
 proof	value:stdlib.runtime/runtime-str-view-arena	safe-wrapper	blocked	Process-local cache starts at zero.	Stores the arena word used for view descriptors after initialization.	-	JoNil-Botta/typelisp#7464
 proof	value:stdlib.runtime/runtime-test-case-failed	safe-wrapper	submitted	Coordinated process-local suite state.	Initially false. Records the current case assertion state.	Use one suite coordinator. Serialize attachment, case and suite state changes. Await all writers before unlocked observations, detachment or reclamation. Preserve the private mapping and lock protocol; direct mutation of public state is outside this contract.	-
 proof	value:stdlib.runtime/runtime-test-failed-count	safe-wrapper	submitted	Coordinated process-local suite state.	Initially zero. Counts finished cases marked failed.	Use one suite coordinator. Serialize attachment, case and suite state changes. Await all writers before unlocked observations, detachment or reclamation. Preserve the private mapping and lock protocol; direct mutation of public state is outside this contract.	-

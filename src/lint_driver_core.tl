@@ -37,6 +37,14 @@
 (import cli_option_core as cli_option)
 (import lint_core)
 (import lint_result_core as lint_result)
+(import lint_fix_plan_core as planner)
+(import compiler_source_overlay as source_overlay)
+(import format_rules)
+(import format_cli_core)
+(import rewrite_tx_core as rewrite_tx)
+(import rewrite_tx_publish)
+(import (vector.vector rewrite_tx.Candidate core) as lint_cvec)
+(import unified_diff_core as unified_diff)
 (import compiler_ctfe as ctfe)
 (import lint_manual_result)
 (import lint_match_coverage)
@@ -53,21 +61,35 @@
 (import tli_cli_core as tli_cli)
 (import test_cli_core as tltest)
 
+;; `--fix` publishes the fixed sources, `--fix-dry-run` only prints their diff.
+(defenum SelfhostLintFixMode
+  (FixOff)
+  (FixWrite)
+  (FixDryRun))
+
+;; The fix mode and whether `MaybeIncorrect` fixes are admitted besides
+;; `MachineApplicable` ones.
+(defstruct SelfhostLintFix
+  (mode SelfhostLintFixMode)
+  (maybe-incorrect bool))
+
 ;; Parsed lint CLI config: input paths, stdlib roots, whether `--check`
-;; enforcing mode was requested (exit non-zero when findings are present), and
-;; whether staged migration rules are enabled.
+;; enforcing mode was requested (exit non-zero when findings are present),
+;; whether staged migration rules are enabled, and the fix mode.
 (defenum SelfhostLintConfig
   (File
     lint_svec.Vec
     cli_option.CliCompileOptions
     lint_config.LintCompatibility
-    bool)
+    bool
+    SelfhostLintFix)
   (Package
     String
     bool
     cli_option.CliCompileOptions
     lint_config.LintCompatibility
-    bool))
+    bool
+    SelfhostLintFix))
 
 (defenum ResultSelfhostLintConfig
   (:must-use)
@@ -123,7 +145,7 @@
 (define (lint-cli-options)
   (:cold) : String
   (str_cat.str-cat
-    "--generate-baseline <file> --baseline <file> --baseline-root <dir> --baseline-package <name> --baseline-generated <source> --baseline-ratchet <report|stale> --check --deprecated-string-concat --redundant-function-name
+    "--generate-baseline <file> --baseline <file> --baseline-root <dir> --baseline-package <name> --baseline-generated <source> --baseline-ratchet <report|stale> --check --fix --fix-dry-run --fix-include-maybe-incorrect --deprecated-string-concat --redundant-function-name
      --redundant-begin --manual-result-propagation
      --prefer-dotted-field --name-case --format <rich|flat> --cfg <name>
      --target <target> --debug|-g|--backtrace --backend-mode <mode> --opt-level <0|1|2|s> -Os --stdlib-root <dir> --extra-tli <file> --manifest-path <file>"
@@ -140,6 +162,8 @@
     [has-manifest : bool false]
     [flags (lint_config.lint-compatibility)]
     [flat-output : bool false]
+    [fix : SelfhostLintFix (SelfhostLintFix FixOff false)]
+    [fix-modes : i64 0]
     (while (cli_option.cli-args-next! (&mut args))
       (cond
         [(cli_option.cli-package-option! (&mut options) (&mut args)) unit]
@@ -152,6 +176,21 @@
         [(baseline.option! (&mut baseline-options) (&mut args)) unit]
         [(lint_config.compatibility-option! (&mut flags) (& args.name)) unit]
         [(string.eq args.name "--prefer-dotted-field") unit]
+        [(or
+          (string.eq args.name "--fix")
+          (string.eq args.name "--fix-dry-run"))
+          (+= fix-modes 1)
+          (set!
+            fix.mode
+            (if (string.eq args.name "--fix")
+              FixWrite
+              FixDryRun))]
+        [(string.eq args.name "--fix-include-maybe-incorrect")
+          (if fix.maybe-incorrect
+            (cli_option.cli-args-fail!
+              (&mut args)
+              "selfhost-lint: duplicate --fix-include-maybe-incorrect")
+            (set! fix.maybe-incorrect true))]
         [(string.eq args.name "--format")
           (let
             [format : String (cli_option.cli-args-value (& args))]
@@ -185,16 +224,27 @@
     (baseline.validate-override! (& baseline-options) (&mut args))
     (set! flags.baseline (baseline.override (& baseline-options)))
     (cond
+      [(and (not args.failed) (> fix-modes 1))
+        (cli_option.cli-args-fail!
+          (&mut args)
+          "selfhost-lint: use one of --fix and --fix-dry-run, once")]
+      [(and (not args.failed) fix.maybe-incorrect (= fix-modes 0))
+        (cli_option.cli-args-fail!
+          (&mut args)
+          "selfhost-lint: --fix-include-maybe-incorrect requires --fix or --fix-dry-run")]
+      [else unit])
+    (cond
       [args.failed (Err args.error)]
       [(lint_svec.is-empty? (& input-paths))
         (Ok
-          (Package manifest-path has-manifest options flags flat-output)
+          (Package manifest-path has-manifest options flags flat-output fix)
           baseline-options)]
       [(cli_option.cli-package-mode-options? (& options))
         (Err (string.copy (& cli_option.cli-package-mode-error)))]
       [has-manifest
         (Err "selfhost-lint: cannot combine input paths with --manifest-path")]
-      [else (Ok (File input-paths options flags flat-output) baseline-options)])))
+      [else
+        (Ok (File input-paths options flags flat-output fix) baseline-options)])))
 
 (define (selfhost-lint-finding-diagnostic
   [path : String]
@@ -1004,6 +1054,11 @@
 ;; Status-bearing file/package callers consume this before their scratch arena
 ;; is reset; findings-only source callers keep their existing API.
 (define selfhost-lint-typed-error : String
+  "")
+
+;; The first diagnostic of the file's failed check, or "". Lint reports a file
+;; that does not check without its semantic findings; `--fix` refuses it.
+(define selfhost-lint-check-error : String
   "")
 
 ;; Set when baseline mode tolerated a typecheck failure as check mode does: the
@@ -1858,6 +1913,10 @@
                   (not track-unsafe?)
                   (!= baseline-file 0))
                 (set! selfhost-lint-semantic-skipped true))
+              (set!
+                selfhost-lint-check-error
+                (cdiag.compiler-diagnostic-render-tool-source
+                  (& (cdiag.compiler-diagnostic-list-first (deref diag)))))
               (set!
                 selfhost-lint-typed-error
                 (if (and (string.eq (& tli-error) "") track-unsafe?)
@@ -4494,6 +4553,7 @@
 
 (define (selfhost-lint-reset-file-state!) : unit
   (set! selfhost-lint-typed-error "")
+  (set! selfhost-lint-check-error "")
   (set! selfhost-lint-semantic-skipped false)
   (lint_core.lint-unused-unsafe-classifier-reset!)
   (tc.tc-prefix-snapshot-cache-clear!)
@@ -4522,24 +4582,27 @@
           (unsafe
             ;; unsafe: global lint findings are reset before this arena ends
             (selfhost-lint-file input-path stdlib-roots enforcing invocation))]
-        ;; Without an explicit batch reset, the unsafe-surface cache was
-        ;; ensured into this file scratch. Release it before with-scratch
-        ;; reclaims the arena, and rebuild global state in the enclosing
-        ;; owner while the old scratch-backed nodes are still mapped.
-        (if (arena.eq?
-          (unsafe
-            (arena.from-raw-handle selfhost-lint-unsafe-surface-cache-arena))
-          (arena.current))
-          (unsafe
-            ;; unsafe: releases the global lint cache; it keeps no allocation of this arena
-            (selfhost-lint-unsafe-surface-cache-release!))
-          unit)
-        (in-arena
-          home
-          (unsafe
-            ;; unsafe: resets the global lint caches; they keep no allocation of this arena
-            (selfhost-lint-reset-file-state!)))
+        (unsafe
+          ;; unsafe: releases and resets global lint caches; they keep no allocation of this arena
+          (selfhost-lint-file-scratch-finish! home))
         file-status))))
+
+;; Without an explicit batch reset, the unsafe-surface cache was ensured into
+;; the current file scratch. Release it before with-scratch reclaims the arena,
+;; and rebuild global state in the enclosing owner `home` while the old
+;; scratch-backed nodes are still mapped.
+(define (selfhost-lint-file-scratch-finish! [home : arena.Arena]) : unit
+  (if (arena.eq?
+    (unsafe
+      (arena.from-raw-handle selfhost-lint-unsafe-surface-cache-arena))
+    (arena.current))
+    (selfhost-lint-unsafe-surface-cache-release!)
+    unit)
+  (in-arena
+    home
+    (unsafe
+      ;; unsafe: resets the global lint caches; they keep no allocation of this arena
+      (selfhost-lint-reset-file-state!))))
 
 (define (selfhost-lint-run-file-with-package-dead-in-scratch
   [input-path : (& str)]
@@ -4950,6 +5013,7 @@
   [cli-options : cli_option.CliCompileOptions]
   [flags : lint_config.LintCompatibility]
   [flat-output : bool]
+  [fix : SelfhostLintFix]
   [baseline-options : baseline.Options]) : i64
   (match (package_source_core.package-source-discover-diagnostic-for
     "lint"
@@ -4970,6 +5034,7 @@
           cli-options
           flags
           flat-output
+          fix
           baseline-options))]))
 
 (define (selfhost-lint-package-sources
@@ -4977,6 +5042,7 @@
   [cli-options : cli_option.CliCompileOptions]
   [flags : lint_config.LintCompatibility]
   [flat-output : bool]
+  [fix : SelfhostLintFix]
   [baseline-options : baseline.Options]) : i64
   (let
     [compiler : compiler_load.ResolvedCompilerConfig
@@ -5050,32 +5116,56 @@
       options.profile)
     (let
       [stdlib-roots : lint_svec.Vec resolved.compiler.stdlib-bindings]
-      [context : SelfhostLintCheckContext
-        (if (>
-          (compiler_load.compiler-pkg-dep-list-count
-            (& source-set.manifest.deps.ordered))
-          0)
-          (PackageContext
-            (string.copy (& source-set.manifest-dir))
-            normal-deps
-            (compiler_load.clone-compiler-pkg-deps (& source-set.manifest.deps))
-            cli-options
-            false)
-          (FileContext))]
-      [sources : lint_svec.Vec (lint_svec.clone-vec (& source-set.sources))]
       [package-roots : lint_svec.Vec
         (selfhost-lint-package-import-roots (& source-set) (& stdlib-roots))]
+      [package? : bool
+        (>
+          (compiler_load.compiler-pkg-dep-list-count
+            (& source-set.manifest.deps.ordered))
+          0)]
       ;; The production sources: they check in the normal view, and their
       ;; load errors fail lint.
       [production-sources : lint_svec.Vec
-        (if (match context
-          [(PackageContext _ _ _ _ _) true]
-          [(FileContext) false])
+        (if package?
           (selfhost-lint-package-production-sources
             (& source-set)
             (& package-roots)
             (& invocation))
           (lint_svec.new))]
+      ;; Package imports resolve against the package's import roots, each
+      ;; source in its own dependency view; a fix changes no file under a
+      ;; stdlib root.
+      [scope : SelfhostLintFixScope
+        (SelfhostLintFixScope
+          package-roots
+          (lint_svec.clone-vec (& stdlib-roots))
+          (if package?
+            (PackageContext
+              (string.copy (& source-set.manifest-dir))
+              normal-deps
+              (compiler_load.clone-compiler-pkg-deps
+                (& source-set.manifest.deps))
+              (cli_option.clone-cli-compile-options (& cli-options))
+              false)
+            (FileContext))
+          production-sources)]
+      [sources : lint_svec.Vec (lint_svec.clone-vec (& source-set.sources))]
+      ;; The package's own sources are the only files a fix may change; a
+      ;; published or empty fix then lints the package as usual.
+      [_fixed : unit
+        (match fix.mode
+          [(FixOff) unit]
+          [_
+            (match (selfhost-lint-fix-run
+              (& sources)
+              (& scope)
+              (& fix)
+              (& (selfhost-lint-fix-cwd (& cli-options.paths.cwd)))
+              (& invocation)
+              rewrite_tx.no-faults)
+              [(FixFailed) (return 1)]
+              [(FixWouldChange) (return 1)]
+              [_ (when (selfhost-lint-fix-dry-run? (& fix)) (return 0))])])]
       [dead-decls : SelfhostLintDeadDecls
         (if (lint_policy.lint-policy-rule-enabled?
           (& invocation.policy)
@@ -5087,7 +5177,7 @@
             [(Ok dead-sources)
               (match (selfhost-lint-package-dead-code
                 dead-sources
-                (& package-roots)
+                (& scope.roots)
                 (& source-set.manifest.kind)
                 (& invocation))
                 [(Ok decls) decls]
@@ -5099,9 +5189,9 @@
       [status
         (selfhost-lint-package-files
           sources
-          package-roots
-          (& context)
-          (& production-sources)
+          (lint_svec.clone-vec (& scope.roots))
+          (& scope.context)
+          (& scope.production-sources)
           resolved.legacy-check
           dead-decls
           (> (lint_svec.len (& sources)) 1)
@@ -5110,6 +5200,936 @@
       (if (= address 0)
         status
         (baseline.finish (&mut (array-ref storage 0)) status)))))
+
+;; `lint --fix` and `lint --fix-dry-run` over explicit files or a package's
+;; sources (#7280): lint each selected file once, plan every offered fix as one batch, apply the plan and
+;; the canonical formatter in memory, recheck the whole candidate generation
+;; through one source overlay, then print its diff (dry run) or publish it.
+;; No file is written unless every step accepts the complete batch.
+;; One selected file of a fix batch: its bytes, the fix candidates of its
+;; enabled findings, the rule of every enabled finding that offers a fix, and
+;; the rule of every finding that resolved to deny or forbid. A nonzero
+;; `status` means the file did not parse or typecheck, which was already
+;; reported.
+(defstruct SelfhostLintFixFile
+  (status i64)
+  (source String)
+  (candidates planner.LintFixCandidateSeq)
+  (fixable lint_svec.Vec)
+  (denied lint_svec.Vec))
+
+(define (clone-selfhost-lint-fix-file [file : (& SelfhostLintFixFile)]) : SelfhostLintFixFile
+  (SelfhostLintFixFile
+    file.status
+    (string.copy (& file.source))
+    (planner.clone-lint-fix-candidate-seq (& file.candidates))
+    (lint_svec.clone-vec (& file.fixable))
+    (lint_svec.clone-vec (& file.denied))))
+
+;; The linted selected files of a fix batch, in selection order.
+(defstruct SelfhostLintFixFiles
+  (slots (__tl_dyn-array SelfhostLintFixFile))
+  (len i64))
+
+(define (selfhost-lint-fix-file-failed [source : String]) : SelfhostLintFixFile
+  (SelfhostLintFixFile
+    1
+    source
+    (planner.LintFixCandidateSeq (__tl_make-array planner.LintFixCandidate 0) 0)
+    (lint_svec.new)
+    (lint_svec.new)))
+
+;; Where a fix batch is linted: the roots its imports resolve against, the
+;; roots no fix may change a file under, the check context, and the package's
+;; production sources, which pick each source's dependency view.
+(defstruct SelfhostLintFixScope
+  (roots lint_svec.Vec)
+  (read-only lint_svec.Vec)
+  (context SelfhostLintCheckContext)
+  (production-sources lint_svec.Vec))
+
+;; Explicit files resolve imports against, and may not change, `stdlib-roots`.
+(define (selfhost-lint-fix-file-scope [stdlib-roots : lint_svec.Vec]) : SelfhostLintFixScope
+  (SelfhostLintFixScope
+    (lint_svec.clone-vec (& stdlib-roots))
+    stdlib-roots
+    (FileContext)
+    (lint_svec.new)))
+
+;; How a fix run ended. Every failure was reported when it happened.
+(defenum SelfhostLintFixOutcome
+  (FixNoChange)
+  (FixWouldChange)
+  (FixCommitted)
+  (FixFailed))
+
+;; The destinations a publishable plan changes, with their exact original and
+;; formatted candidate bytes, in selection order.
+(defstruct SelfhostLintFixChanges
+  (paths lint_svec.Vec)
+  (originals lint_svec.Vec)
+  (candidates lint_svec.Vec)
+  (failed bool))
+
+(defenum SelfhostLintFixFormatted
+  (Ok String)
+  (Err String))
+
+(define (clone-selfhost-lint-fix-formatted
+  [value : (& SelfhostLintFixFormatted)]) : SelfhostLintFixFormatted
+  (match value
+    [(Ok text) (Ok (string.copy text))]
+    [(Err message) (Err (string.copy message))]))
+
+(define (selfhost-lint-fix-error [path : (& str)] [message : (& str)]) : unit
+  (cdiag.compiler-diagnostic-report-tool-error
+    (LintAnalysis)
+    path
+    (if (= (string.string-length path) 0)
+      (str_cat.str-cat "lint: fix: " message "\n")
+      (str_cat.str-cat "lint: fix: " path ": " message "\n"))))
+
+;; Overlay paths are canonical, so the overlay's working directory must be too.
+(define (selfhost-lint-fix-cwd [cwd : (& str)]) : String
+  (if (fs.path-absolute? cwd)
+    (fs.path-normalize cwd)
+    (fs.path-normalize (& (fs.current-dir)))))
+
+;; Stable id of a finding's fix candidate: its rule, file and start position.
+(define (selfhost-lint-fix-candidate-id
+  [path : (& str)]
+  [item : (& lint_policy.LintPolicyResolvedFinding)]) : String
+  (str_cat.str-cat
+    (string.copy (& item.finding.rule-id))
+    "@"
+    (string.copy path)
+    ":"
+    (string.int->string (cast item.finding.span.start-line : i64))
+    ":"
+    (string.int->string (cast item.finding.span.start-col : i64))))
+
+;; The rule of a candidate id built by `selfhost-lint-fix-candidate-id`.
+(define (selfhost-lint-fix-id-rule [id : (& str)]) : String
+  (let
+    [end : i64 (string.index-of-byte id 0 (cast '@' : u8))]
+    (string.copy
+      (string.substring-view
+        id
+        0
+        (if (< end 0)
+          (string.string-length id)
+          end)))))
+
+(define (selfhost-lint-fix-identities [snapshot : planner.LintFixSnapshot]) : planner.LintFixSourceIdentitySeq
+  (let
+    [slots : (__tl_dyn-array planner.LintFixSourceIdentity)
+      (__tl_make-array planner.LintFixSourceIdentity 1)]
+    (set! (array-ref slots 0) (planner.source-identity snapshot))
+    (planner.LintFixSourceIdentitySeq slots 1)))
+
+;; Lint `source` as the selected file `path`, keeping only what a fix batch
+;; needs. Runs inside the caller's file scratch.
+(define (selfhost-lint-fix-file-result
+  [path : (& str)]
+  [source : String]
+  [scope : (& SelfhostLintFixScope)]
+  [invocation : (& SelfhostLintInvocation)]) : SelfhostLintFixFile
+  (match (selfhost-lint-source-findings
+    path
+    (string.copy (& source))
+    (& scope.roots)
+    (&
+      (selfhost-lint-package-source-context
+        (& scope.context)
+        path
+        (& scope.production-sources)))
+    (selfhost-lint-language-cfgs invocation)
+    (& invocation.policy)
+    0)
+    [(Ok findings)
+      (if (and
+        (string.eq selfhost-lint-typed-error "")
+        (string.eq selfhost-lint-check-error ""))
+        (let
+          [indexed : cdiag.CompilerDiagnosticSource
+            (cdiag.compiler-diagnostic-source-index (string.copy (& source)))]
+          [result : lint_result.LintResult
+            (lint_result.lint-result-compose
+              (& findings)
+              (& (selfhost-lint-allow-flags (& indexed) (& findings)))
+              (& invocation.policy))]
+          [snapshot : planner.LintFixSnapshot
+            (planner.snapshot
+              (string.copy path)
+              (string.copy (& source))
+              1
+              true)]
+          [slots : (__tl_dyn-array planner.LintFixCandidate)
+            (__tl_make-array planner.LintFixCandidate result.len)]
+          [count : i64 0]
+          [fixable : lint_svec.Vec (lint_svec.new)]
+          [denied : lint_svec.Vec (lint_svec.new)]
+          (for [index (iterator.range 0 result.len)]
+            (when
+              (>=
+                (lint_result.lint-result-level-rank
+                  (& (array-ref result.items index)))
+                2)
+              (lint_svec.push-ref!
+                (&mut denied)
+                (string.copy (& (array-ref result.items index).finding.rule-id))))
+            (match (& (array-ref result.items index).finding.fix)
+              [(LintFixAvailable _)
+                (lint_svec.push-ref!
+                  (&mut fixable)
+                  (string.copy
+                    (& (array-ref result.items index).finding.rule-id)))
+                (set!
+                  (array-ref slots count)
+                  (planner.LintFixCandidate
+                    (selfhost-lint-fix-candidate-id
+                      path
+                      (& (array-ref result.items index)))
+                    (lint_result.lint-result-diagnostic
+                      path
+                      (& (array-ref result.items index)))
+                    (selfhost-lint-fix-identities
+                      (planner.clone-lint-fix-snapshot (& snapshot)))))
+                (+= count 1)]
+              [(LintFixUnavailable _ _) unit]))
+          (SelfhostLintFixFile
+            0
+            source
+            (planner.LintFixCandidateSeq slots count)
+            fixable
+            denied))
+        (begin
+          (if (string.eq selfhost-lint-typed-error "")
+            (io.print-error
+              (str_cat.str-cat-scoped selfhost-lint-check-error "\n"))
+            (cdiag.compiler-diagnostic-report-tool-error
+              (LintAnalysis)
+              path
+              (str_cat.str-cat-scoped selfhost-lint-typed-error "\n")))
+          (selfhost-lint-fix-file-failed source)))]
+    [(Err diag)
+      (selfhost-lint-report-source-error (& (deref diag)))
+      (selfhost-lint-fix-file-failed source)]))
+
+(define (selfhost-lint-fix-file-in-scratch
+  [path : (& str)]
+  [source : String]
+  [scope : (& SelfhostLintFixScope)]
+  [invocation : (& SelfhostLintInvocation)]) : SelfhostLintFixFile
+  (let
+    [home : arena.Arena (arena.current)]
+    (with-scratch
+      (let
+        [file : SelfhostLintFixFile
+          (unsafe
+            ;; unsafe: global lint findings are reset before this arena ends
+            (selfhost-lint-fix-file-result path source scope invocation))]
+        (unsafe
+          ;; unsafe: releases and resets global lint caches; they keep no allocation of this arena
+          (selfhost-lint-file-scratch-finish! home))
+        file))))
+
+;; Lint every selected file, `sources` holding the bytes each is linted as.
+(define (selfhost-lint-fix-lint-files
+  [paths : (& lint_svec.Vec)]
+  [sources : (& lint_svec.Vec)]
+  [scope : (& SelfhostLintFixScope)]
+  [invocation : (& SelfhostLintInvocation)]) : SelfhostLintFixFiles
+  (selfhost-lint-unsafe-surface-cache-reset!)
+  (tli_cli.tli-batch-cache-begin!)
+  (let
+    [count : i64 (lint_svec.len paths)]
+    [files : (__tl_dyn-array SelfhostLintFixFile)
+      (__tl_make-array SelfhostLintFixFile count)]
+    (for [index (iterator.range 0 count)]
+      (set!
+        (array-ref files index)
+        (selfhost-lint-fix-file-in-scratch
+          (& (lint_svec.get paths index ""))
+          (lint_svec.get sources index "")
+          scope
+          invocation)))
+    (tli_cli.tli-batch-cache-end!)
+    (SelfhostLintFixFiles files count)))
+
+;; Plan every candidate of every selected file as one batch.
+(define (selfhost-lint-fix-plan
+  [paths : (& lint_svec.Vec)]
+  [files : (& SelfhostLintFixFiles)]
+  [policy : planner.LintFixPolicy]) : planner.LintFixPlan
+  (let
+    [count : i64 (lint_svec.len paths)]
+    [snapshots : (__tl_dyn-array planner.LintFixSnapshot)
+      (__tl_make-array planner.LintFixSnapshot count)]
+    [total : i64 0]
+    (for [index (iterator.range 0 count)]
+      (set!
+        (array-ref snapshots index)
+        (planner.snapshot
+          (lint_svec.get paths index "")
+          (string.copy (& (array-ref files.slots index).source))
+          1
+          true))
+      (+= total (array-ref files.slots index).candidates.len))
+    (let
+      [candidates : (__tl_dyn-array planner.LintFixCandidate)
+        (__tl_make-array planner.LintFixCandidate total)]
+      [next : i64 0]
+      (for [index (iterator.range 0 count)]
+        (for [at
+          (iterator.range 0 (array-ref files.slots index).candidates.len)]
+          (set!
+            (array-ref candidates next)
+            (planner.clone-lint-fix-candidate
+              (& (array-ref (array-ref files.slots index).candidates.slots at))))
+          (+= next 1)))
+      (planner.plan
+        (planner.LintFixSnapshotSeq snapshots count)
+        (planner.LintFixCandidateSeq candidates total)
+        policy))))
+
+(define (selfhost-lint-fix-kind-name [kind : (& planner.LintFixOutcomeKind)]) : String
+  (match kind
+    [(Planned) "planned"]
+    [(Skipped) "skipped"]
+    [(Stale) "stale"]
+    [(Invalid) "invalid"]
+    [(Conflicting) "conflicting"]))
+
+(define (selfhost-lint-fix-reason-name [reason : (& planner.LintFixReason)]) : String
+  (match reason
+    [(None) "none"]
+    [(ApplicabilityExcluded) "applicability-excluded"]
+    [(MissingIdentity) "missing-identity"]
+    [(MissingSnapshot) "missing-snapshot"]
+    [(StaleVersion) "stale-version"]
+    [(StaleSource) "stale-source"]
+    [(SyntheticSource) "synthetic-source"]
+    [(InvalidFix) "invalid-fix"]
+    [(InvalidCoordinate) "invalid-coordinate"]
+    [(InvalidUtf8Boundary) "invalid-utf8-boundary"]
+    [(DuplicateCandidate) "duplicate-candidate"]
+    [(DuplicateEdit) "duplicate-edit"]
+    [(OverlappingEdit) "overlapping-edit"]
+    [(OverlapWithheld) "overlap-withheld"]))
+
+;; Report every fix the plan did not schedule, with its stable reason.
+(define (selfhost-lint-fix-report-outcomes
+  [outcomes : (& planner.LintFixOutcomeSeq)]) : unit
+  (for [index (iterator.range 0 outcomes.len)]
+    (selfhost-lint-fix-report-outcome (& (array-ref outcomes.slots index)))))
+
+(define (selfhost-lint-fix-report-outcome
+  [outcome : (& planner.LintFixOutcome)]) : unit
+  (match outcome.kind
+    [(Planned) unit]
+    [_
+      (io.print-error
+        (str_cat.str-cat
+          "lint: fix "
+          (string.copy (& outcome.id))
+          ": "
+          (selfhost-lint-fix-kind-name (& outcome.kind))
+          " ("
+          (selfhost-lint-fix-reason-name (& outcome.reason))
+          ")\n"))]))
+
+;; Format one fixed source with the canonical formatter and require a
+;; formatting fixed point. The scratch drops the formatter's tokens and CST.
+(define (selfhost-lint-fix-format [path : (& str)] [text : String]) : SelfhostLintFixFormatted
+  (with-scratch
+    ;; The indirect-call union reaches optimizer globals only in some linked
+    ;; programs, and the formatter stores nothing into globals.
+    ;; lint-allow: unused-unsafe
+    (unsafe
+      (match (format_rules.format-rules-render-source-width-result text 80)
+        [(Ok formatted)
+          (match (format_rules.format-rules-render-source-width-result
+            (string.copy (& formatted))
+            80)
+            [(Ok again)
+              (if (string.eq again formatted)
+                (Ok formatted)
+                (Err
+                  (str_cat.str-cat
+                    "lint: fix: "
+                    path
+                    ": the formatted source is not a formatting fixed point")))]
+            [(Err err)
+              (Err
+                (format_cli_core.fmt-source-error-message
+                  (string.copy path)
+                  err))])]
+        [(Err err)
+          (Err
+            (format_cli_core.fmt-source-error-message (string.copy path) err))]))))
+
+;; Apply the publishable `plan` in memory and format every changed file. A
+;; file whose formatted bytes equal its original is not a change.
+(define (selfhost-lint-fix-changes
+  [paths : (& lint_svec.Vec)]
+  [files : (& SelfhostLintFixFiles)]
+  [plan : planner.LintFixPlan]) : SelfhostLintFixChanges
+  (let
+    [applied : planner.LintFixSnapshotSeq (planner.apply plan)]
+    [changes : SelfhostLintFixChanges
+      (SelfhostLintFixChanges
+        (lint_svec.new)
+        (lint_svec.new)
+        (lint_svec.new)
+        false)]
+    (for [index (iterator.range 0 applied.len)]
+      (let
+        [path : String (lint_svec.get paths index "")]
+        [original : String
+          (string.copy (& (array-ref files.slots index).source))]
+        [text : String (string.copy (& (array-ref applied.slots index).source))]
+        (unless
+          (string.eq text original)
+          (match (selfhost-lint-fix-format (& path) text)
+            [(Ok formatted)
+              (unless
+                (string.eq formatted original)
+                (lint_svec.push-ref! (&mut changes.paths) path)
+                (lint_svec.push-ref! (&mut changes.originals) original)
+                (lint_svec.push-ref! (&mut changes.candidates) formatted))]
+            [(Err message)
+              (io.print-error (str_cat.str-cat message "\n"))
+              (set! changes.failed true)]))))
+    changes))
+
+(define (selfhost-lint-fix-overlay-failed
+  [failure : (& source_overlay.CompilerSourceOverlayError)]) : bool
+  (selfhost-lint-fix-error
+    (& failure.path)
+    (str_cat.str-cat
+      "cannot recheck the fixed sources: "
+      (string.copy (& failure.message))))
+  false)
+
+;; Length of the parent of canonical `path`; a filesystem root is its own
+;; parent.
+(define (selfhost-lint-fix-parent-length [path : (& str)]) : i64
+  (let
+    [at : i64 (- (string.string-length path) 1)]
+    (while (and (>= at 0) (!= (string.string-ref path at) '/'))
+      (-= at 1))
+    (cond
+      [(< at 0) (string.string-length path)]
+      [(or (= at 0) (and (= at 2) (= (string.string-ref path 1) ':'))) (+ at 1)]
+      [else at])))
+
+;; The deepest directory holding every canonical path in `paths`.
+(define (selfhost-lint-fix-overlay-root [paths : (& lint_svec.Vec)]) : String
+  (let
+    [root : String (lint_svec.get paths 0 "")]
+    [done : bool false]
+    (while (not done)
+      (let
+        [parent : String
+          (string.copy
+            (string.substring-view
+              (& root)
+              0
+              (selfhost-lint-fix-parent-length (& root))))]
+        [holds : bool true]
+        (for [path-at (iterator.range 0 (lint_svec.len paths))]
+          (let
+            [path : String (lint_svec.get paths path-at "")]
+            (unless
+              (source_overlay.compiler-source-path-under? (& parent) (& path))
+              (set! holds false))))
+        (set! done (or holds (string.eq parent root)))
+        (set! root parent)))
+    root))
+
+(define (selfhost-lint-fix-rule-count
+  [rules : (& lint_svec.Vec)]
+  [rule : (& str)]) : i64
+  (let
+    [count : i64 0]
+    (for [each-at (iterator.range 0 (lint_svec.len rules))]
+      (let
+        [each : String (lint_svec.get rules each-at "")]
+        (when (string.eq (& each) rule) (+= count 1))))
+    count))
+
+;; Whether `outcome` is a planned fix of the selected file `path` whose
+;; candidate id names `rule`, or any rule when `rule` is empty.
+(define (selfhost-lint-fix-planned?
+  [outcome : (& planner.LintFixOutcome)]
+  [path : (& str)]
+  [rule : (& str)]) : bool
+  (and
+    (match outcome.kind
+      [(Planned) true]
+      [_ false])
+    (string.eq (& outcome.path) path)
+    (or
+      (= (string.string-length rule) 0)
+      (string.eq (selfhost-lint-fix-id-rule (& outcome.id)) rule))))
+
+;; How many planned fixes of `path` name `rule`.
+(define (selfhost-lint-fix-planned-count
+  [outcomes : (& planner.LintFixOutcomeSeq)]
+  [path : (& str)]
+  [rule : (& str)]) : i64
+  (let
+    [count : i64 0]
+    (for [index (iterator.range 0 outcomes.len)]
+      (when
+        (selfhost-lint-fix-planned?
+          (& (array-ref outcomes.slots index))
+          path
+          rule)
+        (+= count 1)))
+    count))
+
+;; No deny or forbid finding was added to `path`: per rule, the recheck
+;; reports at most as many as before minus the planned fixes of that rule, so
+;; a fix cannot trade the finding it removes for a new one.
+(define (selfhost-lint-fix-no-denied-added?
+  [path : (& str)]
+  [before : (& SelfhostLintFixFile)]
+  [after : (& SelfhostLintFixFile)]
+  [outcomes : (& planner.LintFixOutcomeSeq)]) : bool
+  (for [index (iterator.range 0 (lint_svec.len (& after.denied)))]
+    (let
+      [rule : String (lint_svec.get (& after.denied) index "")]
+      (when
+        (>
+          (selfhost-lint-fix-rule-count (& after.denied) (& rule))
+          (-
+            (selfhost-lint-fix-rule-count (& before.denied) (& rule))
+            (selfhost-lint-fix-planned-count outcomes path (& rule))))
+        (return false))))
+  true)
+
+;; Every planned fix of `path` removed its finding: per rule, the recheck
+;; offers at most as many fixes as before minus those applied.
+(define (selfhost-lint-fix-targets-gone?
+  [path : (& str)]
+  [before : (& SelfhostLintFixFile)]
+  [after : (& SelfhostLintFixFile)]
+  [outcomes : (& planner.LintFixOutcomeSeq)]) : bool
+  (let
+    [gone : bool true]
+    (for [index (iterator.range 0 outcomes.len)]
+      (when
+        (selfhost-lint-fix-planned?
+          (& (array-ref outcomes.slots index))
+          path
+          "")
+        (let
+          [rule : String
+            (selfhost-lint-fix-id-rule (& (array-ref outcomes.slots index).id))]
+          [offered : i64
+            (selfhost-lint-fix-rule-count (& before.fixable) (& rule))]
+          [applied : i64
+            (selfhost-lint-fix-planned-count outcomes path (& rule))]
+          ;; A fix whose rule offered none before targets no finding.
+          (when
+            (and
+              (> offered 0)
+              (>
+                (selfhost-lint-fix-rule-count (& after.fixable) (& rule))
+                (- offered applied)))
+            (set! gone false)))))
+    gone))
+
+;; Whether the ledger shows the recheck read canonical `path` from the overlay.
+(define (selfhost-lint-fix-read-overlay?
+  [ledger : (& source_overlay.CompilerSourceLedger)]
+  [path : (& str)]) : bool
+  (for [index
+    (iterator.range 0 (source_overlay.compiler-source-ledger-count ledger))]
+    (let
+      [entry : source_overlay.CompilerSourceLedgerEntry
+        (source_overlay.compiler-source-ledger-get ledger index)]
+      (when
+        (and
+          (match entry.class
+            [(Overlay) true]
+            [_ false])
+          (source_overlay.compiler-source-path-eq? (& entry.path) path))
+        (return true))))
+  false)
+
+;; Why the recheck of `path` rejects the fixes, or "" when it accepts them.
+(define (selfhost-lint-fix-file-problem
+  [path : (& str)]
+  [before : (& SelfhostLintFixFile)]
+  [after : (& SelfhostLintFixFile)]
+  [outcomes : (& planner.LintFixOutcomeSeq)]) : String
+  (cond
+    [(!= after.status 0) "the fixed source does not check"]
+    [(not (selfhost-lint-fix-no-denied-added? path before after outcomes))
+      "the fixes add a deny or forbid finding"]
+    [(not (selfhost-lint-fix-targets-gone? path before after outcomes))
+      "a fixed finding is still reported"]
+    [else ""]))
+
+;; The recheck's verdict on the candidate generation.
+(define (selfhost-lint-fix-recheck-verdict
+  [paths : (& lint_svec.Vec)]
+  [before : (& SelfhostLintFixFiles)]
+  [after : (& SelfhostLintFixFiles)]
+  [outcomes : (& planner.LintFixOutcomeSeq)]
+  [canonical : (& lint_svec.Vec)]
+  [ledger : (& source_overlay.CompilerSourceLedger)]) : bool
+  (let
+    [ok : bool true]
+    (for [index (iterator.range 0 (lint_svec.len paths))]
+      (let
+        [path : String (lint_svec.get paths index "")]
+        [problem : String
+          (selfhost-lint-fix-file-problem
+            (& path)
+            (& (array-ref before.slots index))
+            (& (array-ref after.slots index))
+            outcomes)]
+        (unless
+          (string.eq problem "")
+          (selfhost-lint-fix-error (& path) (& problem))
+          (set! ok false))))
+    (if (source_overlay.compiler-source-ledger-failed? ledger)
+      (selfhost-lint-fix-overlay-failed
+        (& (source_overlay.compiler-source-ledger-failure ledger)))
+      (begin
+        ;; The recheck lints every changed file, so a candidate it did not
+        ;; read from the overlay means its canonical path differs from the
+        ;; one the loader resolved; the recheck then proves nothing about it.
+        (for [path-at (iterator.range 0 (lint_svec.len canonical))]
+          (let
+            [path : String (lint_svec.get canonical path-at "")]
+            (unless
+              (selfhost-lint-fix-read-overlay? ledger (& path))
+              (selfhost-lint-fix-error
+                (& path)
+                "the recheck resolved the fixed source under another path")
+              (set! ok false))))
+        (let
+          [stale : lint_svec.Vec
+            (source_overlay.compiler-source-ledger-stale-paths ledger)]
+          (for [path-at (iterator.range 0 (lint_svec.len (& stale)))]
+            (let
+              [path : String (lint_svec.get (& stale) path-at "")]
+              (selfhost-lint-fix-error
+                (& path)
+                "the source changed on disk during the fix")
+              (set! ok false))))
+        ok))))
+
+;; Lint every selected file again with `overlay` answering the changed files,
+;; so an import between two changed files sees both candidates.
+(define (selfhost-lint-fix-recheck-overlay
+  [paths : (& lint_svec.Vec)]
+  [before : (& SelfhostLintFixFiles)]
+  [outcomes : (& planner.LintFixOutcomeSeq)]
+  [canonical : (& lint_svec.Vec)]
+  [overlay : source_overlay.CompilerSourceOverlay]
+  [scope : (& SelfhostLintFixScope)]
+  [invocation : (& SelfhostLintInvocation)]) : bool
+  (let
+    [state : compiler_load.CompilerLoadSessionState
+      (compiler_load.compiler-load-serial-test-session-state)]
+    [_install : unit
+      (compiler_load.compiler-load-session-state-source-provider-install!
+        (&mut state)
+        overlay)]
+    [sources : lint_svec.Vec (lint_svec.new)]
+    (for [path-at (iterator.range 0 (lint_svec.len paths))]
+      (let
+        [path : String (lint_svec.get paths path-at "")]
+        (lint_svec.push-ref!
+          (&mut sources)
+          (compiler_load.compiler-load-session-read-source-text (& path)))))
+    (let
+      [after : SelfhostLintFixFiles
+        (selfhost-lint-fix-lint-files paths (& sources) scope invocation)]
+      [ledger : source_overlay.CompilerSourceLedger
+        (compiler_load.compiler-load-session-state-source-provider-finish!
+          (&mut state))]
+      (selfhost-lint-fix-recheck-verdict
+        paths
+        before
+        (& after)
+        outcomes
+        canonical
+        (& ledger)))))
+
+;; Recheck the candidate generation as one overlay: every selected file still
+;; parses and typechecks, no deny or forbid finding is added, every applied
+;; fix's finding is gone, the recheck read every candidate, and no disk input
+;; changed since the recheck read it.
+(define (selfhost-lint-fix-recheck
+  [paths : (& lint_svec.Vec)]
+  [before : (& SelfhostLintFixFiles)]
+  [outcomes : (& planner.LintFixOutcomeSeq)]
+  [changes : (& SelfhostLintFixChanges)]
+  [scope : (& SelfhostLintFixScope)]
+  [cwd : (& str)]
+  [invocation : (& SelfhostLintInvocation)]) : bool
+  (let
+    [canonical : lint_svec.Vec (lint_svec.new)]
+    [inputs (source_overlay.compiler-source-overlay-inputs)]
+    (for [index (iterator.range 0 (lint_svec.len (& changes.paths)))]
+      (let
+        [path : String
+          (source_overlay.compiler-source-canonical-path
+            cwd
+            (& (lint_svec.get (& changes.paths) index "")))]
+        [base : source_overlay.CompilerSourceOverlayBase
+          (match (source_overlay.compiler-source-content-identity
+            (& path)
+            (& (lint_svec.get (& changes.originals) index "")))
+            [(Ok content) (Expect content)]
+            [(Err failure)
+              (return (selfhost-lint-fix-overlay-failed (& failure)))])]
+        (lint_svec.push-ref! (&mut canonical) (string.copy (& path)))
+        (source_overlay.compiler-source-overlay-inputs-push!
+          (&mut inputs)
+          path
+          (lint_svec.get (& changes.candidates) index "")
+          base)))
+    (match (source_overlay.compiler-source-overlay-admit
+      1
+      (selfhost-lint-fix-overlay-root (& canonical))
+      (string.copy cwd)
+      inputs
+      (source_overlay.compiler-source-overlay-default-limits))
+      [(Err failure) (selfhost-lint-fix-overlay-failed (& failure))]
+      [(Ok overlay)
+        (match (compiler_check_core.compiler-check-overlay-editable
+          (& overlay)
+          (& scope.read-only))
+          [(Err failure) (selfhost-lint-fix-overlay-failed (& failure))]
+          [(Ok)
+            (selfhost-lint-fix-recheck-overlay
+              paths
+              before
+              outcomes
+              (& canonical)
+              overlay
+              scope
+              invocation)])])))
+
+(define (selfhost-lint-fix-diff-sink [chunk : (& bytes)]) : i64
+  (io.stdout-write chunk)
+  0)
+
+;; Print the unified diff of every change.
+(define (selfhost-lint-fix-print-diffs [changes : (& SelfhostLintFixChanges)]) : unit
+  (for [index (iterator.range 0 (lint_svec.len (& changes.paths)))]
+    (match (unified_diff.render
+      (& (lint_svec.get (& changes.paths) index ""))
+      (& (lint_svec.get (& changes.originals) index ""))
+      (& (lint_svec.get (& changes.candidates) index ""))
+      (unified_diff.unbounded)
+      selfhost-lint-fix-diff-sink).outcome
+      [(Complete) unit]
+      [_ (io.panic "lint: unbounded stdout diff stopped early\n")])))
+
+(define (selfhost-lint-fix-dry-run? [fix : (& SelfhostLintFix)]) : bool
+  (match fix.mode
+    [(FixDryRun) true]
+    [_ false]))
+
+;; Plan, apply, format and recheck the fixes of the linted selected `files`,
+;; then print the diff (dry run) or publish the changed files.
+(define (selfhost-lint-fix-batch
+  [paths : (& lint_svec.Vec)]
+  [files : (& SelfhostLintFixFiles)]
+  [fix : (& SelfhostLintFix)]
+  [scope : (& SelfhostLintFixScope)]
+  [cwd : (& str)]
+  [invocation : (& SelfhostLintInvocation)]
+  [fault : (-> i64 i64 rewrite_tx.Fault)]) : SelfhostLintFixOutcome
+  (for [index (iterator.range 0 (lint_svec.len paths))]
+    (when
+      (!= (array-ref files.slots index).status 0)
+      (selfhost-lint-fix-error
+        ""
+        "a selected file does not check; no file changed")
+      (return FixFailed)))
+  (let
+    [plan : planner.LintFixPlan
+      (selfhost-lint-fix-plan
+        paths
+        files
+        (planner.LintFixPolicy fix.maybe-incorrect false false))]
+    [outcomes : planner.LintFixOutcomeSeq
+      (planner.clone-lint-fix-outcome-seq (& plan.outcomes))]
+    (selfhost-lint-fix-report-outcomes (& outcomes))
+    (unless
+      plan.publishable
+      (selfhost-lint-fix-error
+        ""
+        "stale, invalid or conflicting fixes; no file changed")
+      (return FixFailed))
+    (let
+      [changes : SelfhostLintFixChanges
+        (selfhost-lint-fix-changes paths files plan)]
+      [count : i64 (lint_svec.len (& changes.paths))]
+      (cond
+        [changes.failed
+          (selfhost-lint-fix-error
+            ""
+            "a fixed source does not format; no file changed")
+          FixFailed]
+        [(= count 0)
+          (cli_option.cli-tool-write-report "lint: fix: no changes\n")
+          FixNoChange]
+        [(not
+          (selfhost-lint-fix-recheck
+            paths
+            files
+            (& outcomes)
+            (& changes)
+            scope
+            cwd
+            invocation))
+          (selfhost-lint-fix-error
+            ""
+            "the recheck rejected the fixes; no file changed")
+          FixFailed]
+        [(selfhost-lint-fix-dry-run? fix)
+          (unless (selfhost-lint-fix-preflight? (& changes)) (return FixFailed))
+          (unless (events.machine?) (selfhost-lint-fix-print-diffs (& changes)))
+          (cli_option.cli-tool-write-report
+            (str_cat.str-cat
+              "lint: fix: would change "
+              (string.int->string count)
+              " file(s)\n"))
+          FixWouldChange]
+        [else (selfhost-lint-fix-publish (& changes) fault)]))))
+
+;; The changed files as rewrite candidates with their exact original bytes.
+(define (selfhost-lint-fix-candidates [changes : (& SelfhostLintFixChanges)]) : lint_cvec.Vec
+  (let
+    [candidates : lint_cvec.Vec (lint_cvec.new)]
+    (for [index (iterator.range 0 (lint_svec.len (& changes.paths)))]
+      (lint_cvec.push-ref!
+        (&mut candidates)
+        (rewrite_tx.Candidate
+          (lint_svec.get (& changes.paths) index "")
+          (lint_svec.get (& changes.originals) index "")
+          (lint_svec.get (& changes.candidates) index ""))))
+    candidates))
+
+;; Whether the changed files could be published as one rewrite transaction,
+;; observed without writing anything.
+(define (selfhost-lint-fix-preflight? [changes : (& SelfhostLintFixChanges)]) : bool
+  (let
+    [candidates : lint_cvec.Vec (selfhost-lint-fix-candidates changes)]
+    (match (rewrite_tx_publish.rooted (&mut candidates))
+      [(Err path)
+        (format_cli_core.fmt-report
+          true
+          (str_cat.str-cat
+            "lint: cannot rewrite "
+            (& path)
+            ": unsupported path"))
+        false]
+      [(Ok parts)
+        (let
+          [outcome : rewrite_tx.Outcome
+            (match (rewrite_tx.plan (& candidates))
+              [(Err why) why]
+              [(Ok checked)
+                (rewrite_tx_publish.preflight
+                  (& parts.root)
+                  (& checked)
+                  (& candidates))])]
+          (match (& outcome)
+            [(Ready) true]
+            [_
+              (format_cli_core.fmt-report
+                true
+                (rewrite_tx_publish.message "lint" (& parts.root) (& outcome)))
+              false]))])))
+
+;; Publish every changed file through one rewrite transaction, as `fmt` does:
+;; a crash or failure leaves either all old or all new contents, and a file
+;; edited since it was read is reported as stale with nothing written. `fault`
+;; injects rewrite failures for tests.
+(define (selfhost-lint-fix-publish
+  [changes : (& SelfhostLintFixChanges)]
+  [fault : (-> i64 i64 rewrite_tx.Fault)]) : SelfhostLintFixOutcome
+  (let
+    [candidates : lint_cvec.Vec (selfhost-lint-fix-candidates changes)]
+    (if (match (rewrite_tx_publish.publish
+      "lint"
+      (&mut candidates)
+      fault
+      format_cli_core.fmt-report)
+      [(Committed) true]
+      [(Unchanged) true]
+      [_ false])
+      (begin
+        (cli_option.cli-tool-write-report
+          (str_cat.str-cat
+            "lint: fix: changed "
+            (string.int->string (lint_svec.len (& changes.paths)))
+            " file(s)\n"))
+        FixCommitted)
+      FixFailed)))
+
+;; Each selected path once, in first-selection order.
+(define (selfhost-lint-fix-unique-paths [paths : (& lint_svec.Vec)]) : lint_svec.Vec
+  (let
+    [unique : lint_svec.Vec (lint_svec.new)]
+    (for [path-at (iterator.range 0 (lint_svec.len paths))]
+      (let
+        [path : String (lint_svec.get paths path-at "")]
+        (unless
+          (selfhost-lint-package-source-list-contains? (& unique) (& path))
+          (lint_svec.push-ref! (&mut unique) (string.copy (& path))))))
+    unique))
+
+;; Read and lint the selected files, then run the fix batch over them.
+(define (selfhost-lint-fix-run
+  [input-paths : (& lint_svec.Vec)]
+  [scope : (& SelfhostLintFixScope)]
+  [fix : (& SelfhostLintFix)]
+  [cwd : (& str)]
+  [invocation : (& SelfhostLintInvocation)]
+  [fault : (-> i64 i64 rewrite_tx.Fault)]) : SelfhostLintFixOutcome
+  (let
+    [paths : lint_svec.Vec (selfhost-lint-fix-unique-paths input-paths)]
+    [sources : lint_svec.Vec (lint_svec.new)]
+    ;; Finish a rewrite an earlier fix left interrupted before reading
+    ;; anything, whichever of its files still change now.
+    (unless
+      (selfhost-lint-fix-dry-run? fix)
+      (match (rewrite_tx_publish.recover-inputs
+        "lint"
+        (& paths)
+        format_cli_core.fmt-report)
+        [(Unchanged) unit]
+        [(Recovered) unit]
+        [_ (return FixFailed)]))
+    (for [path-at (iterator.range 0 (lint_svec.len (& paths)))]
+      (let
+        [path : String (lint_svec.get (& paths) path-at "")]
+        (match (selfhost-lint-read-source (& path))
+          [(Ok text) (lint_svec.push-ref! (&mut sources) text)]
+          [(Err diag)
+            (selfhost-lint-report-source-error (& (deref diag)))
+            (return FixFailed)])))
+    (selfhost-lint-fix-batch
+      (& paths)
+      (& (selfhost-lint-fix-lint-files (& paths) (& sources) scope invocation))
+      fix
+      scope
+      cwd
+      invocation
+      fault)))
 
 ;; Run the `lint` command over arguments starting at `start`. The staged
 ;; manual-result-propagation inventory summary goes to stderr only when that
@@ -5124,7 +6144,7 @@
   (match (selfhost-lint-config-from start count)
     [(Ok config baseline-options)
       (match config
-        [(File input-paths options flags flat-output)
+        [(File input-paths options flags flat-output fix)
           (let
             [compiler : compiler_load.ResolvedCompilerConfig
               (compiler_load.compiler-resolve-source-config (& options))]
@@ -5165,25 +6185,48 @@
                 resolved.policy)]
             (compiler_load.compiler-command-session-finish
               (compiler_load.compiler-command-session-enter (& options.paths))
-              (let
-                [status
-                  (selfhost-lint-files
-                    input-paths
-                    resolved.compiler.stdlib-bindings
-                    resolved.legacy-check
-                    (> (lint_svec.len (& input-paths)) 1)
+              (match (match fix.mode
+                [(FixOff) FixNoChange]
+                [_
+                  (selfhost-lint-fix-run
+                    (& input-paths)
+                    (&
+                      (selfhost-lint-fix-file-scope
+                        (lint_svec.clone-vec
+                          (& resolved.compiler.stdlib-bindings))))
+                    (& fix)
+                    (& (selfhost-lint-fix-cwd (& options.paths.cwd)))
+                    (& invocation)
+                    rewrite_tx.no-faults)])
+                ;; A dry run that would change a file exits 1, like `fmt
+                ;; --check`. A failed fix and any dry run end without linting,
+                ;; so they never write or judge a baseline; a published or
+                ;; empty fix lints the files as usual.
+                [(FixFailed) 1]
+                [(FixWouldChange) 1]
+                [_
+                  (if (selfhost-lint-fix-dry-run? (& fix))
                     0
-                    (& invocation))]
-                (if (= address 0)
-                  status
-                  (baseline.finish (&mut (array-ref storage 0)) status)))))]
-        [(Package manifest-path has-manifest options flags flat-output)
+                    (let
+                      [status
+                        (selfhost-lint-files
+                          input-paths
+                          resolved.compiler.stdlib-bindings
+                          resolved.legacy-check
+                          (> (lint_svec.len (& input-paths)) 1)
+                          0
+                          (& invocation))]
+                      (if (= address 0)
+                        status
+                        (baseline.finish (&mut (array-ref storage 0)) status))))])))]
+        [(Package manifest-path has-manifest options flags flat-output fix)
           (selfhost-lint-package
             manifest-path
             has-manifest
             options
             flags
             flat-output
+            fix
             baseline-options)])]
     [(Err message)
       (if (events.machine?)

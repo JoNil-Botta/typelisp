@@ -549,8 +549,8 @@ Before moving or deleting a script:
 ## CI lanes
 
 Required CI runs each host's gates in two lane jobs, `CI lane linux-1`,
-`CI lane linux-2`, `CI lane windows-1` and `CI lane windows-2` (#7767 slice 2,
-council decision D-C42). Each gate fragment `scripts/ci-gates.d/<id>.tsv`
+`CI lane linux-2`, `CI lane windows-1` and `CI lane windows-2` (#7767 slice 2).
+Each gate fragment `scripts/ci-gates.d/<id>.tsv`
 holds the one assignment: every gate, on each host it runs on, has exactly one
 owning lane (`linux_lane` and `windows_lane`). A lane
 runs `ci-verify.sh --gates` with the gates it owns, which adds their needs:

@@ -549,7 +549,8 @@ stderr empty
 same "{{dir}}/big.ndjson" "{{stdout}}"
 
 # --generated-declarations lists the declarations invocations generated, with
-# their invocation; defstruct and defenum output is not attributed yet.
+# their invocation; a declaration macro that another one generated keeps the
+# outer invocation as its first frame.
 case expand-generated-declarations
 file decls.tl
 (import stdlib.clone as clone_gen)
@@ -560,7 +561,7 @@ file decls.tl
 (define (main) : i64 0)
 end-file
 file decls.ndjson
-{"schema_version":1,"kind":"macro-declarations","position_encoding":"utf-8","query":{"path":"decls.tl","line":null,"column":null},"declarations":[{"kind":"function","name":"clone-point","macro":"stdlib.clone/gen-clone-named","defined_in":"stdlib/clone.tl","call_site":{"path":"decls.tl","start":{"line":5,"column":1,"byte_offset":73},"end":{"line":5,"column":28,"byte_offset":100}},"route":"native-tlci","frames":[{"depth":1,"macro":"stdlib.clone/gen-clone-named","defined_in":"stdlib/clone.tl","call_site":{"path":"decls.tl","start":{"line":5,"column":1,"byte_offset":73},"end":{"line":5,"column":28,"byte_offset":100}},"route":"native-tlci"},{"depth":2,"macro":"stdlib.clone/clone-struct-root","defined_in":"stdlib/clone.tl","call_site":{"path":"stdlib/clone.tl","start":{"line":993,"column":22,"byte_offset":null},"end":{"line":993,"column":72,"byte_offset":null}},"route":"native-tlci"},{"depth":3,"macro":"stdlib.clone/clone-value","defined_in":"stdlib/clone.tl","call_site":{"path":"stdlib/clone.tl","start":{"line":847,"column":14,"byte_offset":null},"end":{"line":852,"column":27,"byte_offset":null}},"route":"native-tlci"},{"depth":4,"macro":"stdlib.clone/clone-borrowed-value","defined_in":"stdlib/clone.tl","call_site":{"path":"stdlib/clone.tl","start":{"line":576,"column":14,"byte_offset":null},"end":{"line":581,"column":26,"byte_offset":null}},"route":"native-tlci"},{"depth":3,"macro":"stdlib.clone/clone-value","defined_in":"stdlib/clone.tl","call_site":{"path":"stdlib/clone.tl","start":{"line":847,"column":14,"byte_offset":null},"end":{"line":852,"column":27,"byte_offset":null}},"route":"native-tlci"},{"depth":4,"macro":"stdlib.clone/clone-borrowed-value","defined_in":"stdlib/clone.tl","call_site":{"path":"stdlib/clone.tl","start":{"line":576,"column":14,"byte_offset":null},"end":{"line":581,"column":26,"byte_offset":null}},"route":"native-tlci"}]}],"truncated":false,"max_depth":256,"limit":4096,"note":"defstruct and defenum output has no expansion provenance yet and is not listed"}
+{"schema_version":1,"kind":"macro-declarations","position_encoding":"utf-8","query":{"path":"decls.tl","line":null,"column":null},"declarations":[{"kind":"function","name":"clone-point","macro":"stdlib.clone/gen-clone","defined_in":"stdlib/clone.tl","call_site":{"path":"decls.tl","start":{"line":5,"column":1,"byte_offset":73},"end":{"line":5,"column":28,"byte_offset":100}},"route":"native-tlci","frames":[{"depth":1,"macro":"stdlib.clone/gen-clone","defined_in":"stdlib/clone.tl","call_site":{"path":"decls.tl","start":{"line":5,"column":1,"byte_offset":73},"end":{"line":5,"column":28,"byte_offset":100}},"route":"native-tlci"},{"depth":2,"macro":"stdlib.clone/gen-clone-named","defined_in":"stdlib/clone.tl","call_site":{"path":"decls.tl","start":{"line":5,"column":1,"byte_offset":73},"end":{"line":5,"column":28,"byte_offset":100}},"route":"native-tlci"},{"depth":3,"macro":"stdlib.clone/clone-struct-root","defined_in":"stdlib/clone.tl","call_site":{"path":"stdlib/clone.tl","start":{"line":993,"column":22,"byte_offset":null},"end":{"line":993,"column":72,"byte_offset":null}},"route":"native-tlci"},{"depth":4,"macro":"stdlib.clone/clone-value","defined_in":"stdlib/clone.tl","call_site":{"path":"stdlib/clone.tl","start":{"line":847,"column":14,"byte_offset":null},"end":{"line":852,"column":27,"byte_offset":null}},"route":"native-tlci"},{"depth":5,"macro":"stdlib.clone/clone-borrowed-value","defined_in":"stdlib/clone.tl","call_site":{"path":"stdlib/clone.tl","start":{"line":576,"column":14,"byte_offset":null},"end":{"line":581,"column":26,"byte_offset":null}},"route":"native-tlci"},{"depth":4,"macro":"stdlib.clone/clone-value","defined_in":"stdlib/clone.tl","call_site":{"path":"stdlib/clone.tl","start":{"line":847,"column":14,"byte_offset":null},"end":{"line":852,"column":27,"byte_offset":null}},"route":"native-tlci"},{"depth":5,"macro":"stdlib.clone/clone-borrowed-value","defined_in":"stdlib/clone.tl","call_site":{"path":"stdlib/clone.tl","start":{"line":576,"column":14,"byte_offset":null},"end":{"line":581,"column":26,"byte_offset":null}},"route":"native-tlci"}]}],"truncated":false,"max_depth":256,"limit":4096}
 {"schema_version":1,"kind":"command-status","command":"expand","exit_code":0}
 end-file
 cwd {{dir}}
@@ -569,8 +570,8 @@ stderr empty
 same "{{dir}}/decls.ndjson" "{{stdout}}"
 run expand decls.tl --generated-declarations --at 5:3
 stderr empty
-stdout contains   function clone-point from stdlib.clone/gen-clone-named at decls.tl:5:1-5:28
-stdout contains ; defstruct and defenum output has no expansion provenance yet and is not listed
+stdout contains   function clone-point from stdlib.clone/gen-clone at decls.tl:5:1-5:28 (native-tlci)
+stdout contains     2. stdlib.clone/gen-clone-named at decls.tl:5:1-5:28 (native-tlci)
 run expand decls.tl --generated-declarations --at 2:3
 stderr empty
 stdout contains generated declarations: none
@@ -754,7 +755,7 @@ end-file
 cwd {{dir}}
 run expand decls.tl --types
 stderr empty
-stdout after ^  function clone-point from stdlib.clone/gen-clone-named at decls.tl:5:1-5:28 [(]native-tlci[)]$
+stdout after ^  function clone-point from stdlib.clone/gen-clone at decls.tl:5:1-5:28 [(]native-tlci[)]$
 next-line ^    type: [(]-> [(]& value Point[)] Point[)]$
 stdout after ^  define limit from gen-limit at decls.tl:8:1-8:12 [(]source-ctfe[)]$
 next-line ^    type: i64$

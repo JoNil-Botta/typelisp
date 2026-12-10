@@ -269,15 +269,16 @@ PROFILE=$(sed -n 's/^GROUP *(\(.*\))[[:space:]]*$/\1/p' "$SCRIPT" | tr '()' '  '
 [ -n "$PROFILE" ] || fail "$SCRIPT names no absolute GROUP inputs"
 # $1: an image; prints its normalized loader-facing view. Addresses are
 # dropped and program header kinds compared as a set; PT_NOTE (ld.lld keeps
-# crt1's .note.ABI-tag, which this linker drops) and PT_GNU_SFRAME (ld.lld 18
-# has no SFrame) are not compared. A copied DSO object is compared by the
+# crt1's .note.ABI-tag, which this linker drops), PT_GNU_PROPERTY (merging
+# CET properties is #7390's; this linker drops .note.gnu.property, so it
+# claims none) and PT_GNU_SFRAME (ld.lld 18 has no SFrame) are not compared. A copied DSO object is compared by the
 # names defined at its copy: GNU ld, which this linker follows, names the
 # first strong alias in R_X86_64_COPY and keeps each alias's DSO binding;
 # ld.lld names the reference and binds it globally.
 loader_view() {
     readelf -W -d "$1" | awk '
 /^ 0x/ { tag=$2; v="" ; if (tag ~ /^\((NEEDED|RUNPATH|FLAGS|FLAGS_1|PLTREL)\)$/) { v=$0; sub(/^[^)]*\) +/, "", v) } print "D", tag, v }' | sort
-    readelf -W -l "$1" | awk '/^  [A-Z_]+ / && $1 != "NOTE" && $1 != "GNU_SFRAME" { print "P", $1 }' | sort -u
+    readelf -W -l "$1" | awk '/^  [A-Z_]+ / && $1 != "NOTE" && $1 != "GNU_PROPERTY" && $1 != "GNU_SFRAME" { print "P", $1 }' | sort -u
     readelf -W -r "$1" > "$1.relocs"
     awk '$3 == "R_X86_64_COPY" { print "R", $3; next }
         /R_X86_64_/ { print "R", $3, ($5 == "" ? "-" : $5) }' "$1.relocs" | sort

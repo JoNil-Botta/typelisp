@@ -170,14 +170,15 @@ call	function:stdlib.vector.generated.core.i64/capacity	function:stdlib.vector.g
 call	function:stdlib.vector.generated.core.i64/copy-range!	function:stdlib.vector.generated.core.i64/copy-range!
 call	function:stdlib.vector.generated.core.i64/get	function:stdlib.vector.generated.core.i64/len
 call	function:stdlib.vector.generated.core.i64/grow	function:stdlib.checked_size/add
-call	function:stdlib.vector.generated.core.i64/grow	function:stdlib.vector.generated.core.i64/allocate-slots
 call	function:stdlib.vector.generated.core.i64/grow	function:stdlib.vector.generated.core.i64/copy-range!
+call	function:stdlib.vector.generated.core.i64/grow	function:stdlib.vector.generated.core.i64/zeroed
 call	function:stdlib.vector.generated.core.i64/new	function:stdlib.vector.generated.core.i64/with-capacity
 call	function:stdlib.vector.generated.core.i64/push-ref!	extern:stdlib.vector/tl_oob_abort
 call	function:stdlib.vector.generated.core.i64/push-ref!	function:stdlib.vector.generated.core.i64/grow
 call	function:stdlib.vector.generated.core.i64/view	function:stdlib.vector.generated.core.i64/len
 call	function:stdlib.vector.generated.core.i64/view	function:stdlib.vector.generated.core.i64/slots
 call	function:stdlib.vector.generated.core.i64/with-capacity	function:stdlib.vector.generated.core.i64/allocate-slots
+call	function:stdlib.vector.generated.core.i64/zeroed	function:stdlib.vector.generated.core.i64/allocate-slots
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-into-iter-state	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-slot-state
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-into-iter-state	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iter-state-null?
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-next	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iter-state-null?
@@ -315,6 +316,7 @@ decl	function:stdlib.vector.generated.core.i64/slots	function	tools/stdlib-safet
 decl	function:stdlib.vector.generated.core.i64/view	function	tools/stdlib-safety-audit/roots.tl	30	1	ordinary	stdlib.vector/vector	view	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
 decl	function:stdlib.vector.generated.core.i64/view-mut	function	tools/stdlib-safety-audit/roots.tl	30	1	ordinary	stdlib.vector/vector	view-mut	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
 decl	function:stdlib.vector.generated.core.i64/with-capacity	function	tools/stdlib-safety-audit/roots.tl	30	1	ordinary	stdlib.vector/vector	with-capacity	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.i64/zeroed	function	tools/stdlib-safety-audit/roots.tl	30	1	ordinary	stdlib.vector/vector	zeroed	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/capacity	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	capacity	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-into-iter-state	function	tools/stdlib-safety-audit/roots.tl	39	1	unsafe	stdlib.vector/vector	cleanup-into-iter-state	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-slot-state	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	cleanup-slot-state	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
@@ -709,6 +711,8 @@ operation	function:stdlib.vector.generated.core.i64/view	surface:slice-view
 operation	function:stdlib.vector.generated.core.i64/view-mut	surface:slice-mut-view
 operation	function:stdlib.vector.generated.core.i64/with-capacity	surface:<
 operation	function:stdlib.vector.generated.core.i64/with-capacity	surface:if
+operation	function:stdlib.vector.generated.core.i64/zeroed	surface:<
+operation	function:stdlib.vector.generated.core.i64/zeroed	surface:if
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-into-iter-state	surface:__tl_make-array
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-into-iter-state	surface:begin
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-into-iter-state	surface:if
@@ -2172,6 +2176,9 @@ reaches-operation	function:stdlib.vector.generated.core.i64/view-mut	surface:sli
 reaches-operation	function:stdlib.vector.generated.core.i64/with-capacity	surface:<
 reaches-operation	function:stdlib.vector.generated.core.i64/with-capacity	surface:__tl_make-array
 reaches-operation	function:stdlib.vector.generated.core.i64/with-capacity	surface:if
+reaches-operation	function:stdlib.vector.generated.core.i64/zeroed	surface:<
+reaches-operation	function:stdlib.vector.generated.core.i64/zeroed	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.core.i64/zeroed	surface:if
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-into-iter-state	surface:+
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-into-iter-state	surface:<
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-into-iter-state	surface:=
@@ -2397,6 +2404,7 @@ scc	function:stdlib.vector.generated.core.i64/slots	function:stdlib.vector.gener
 scc	function:stdlib.vector.generated.core.i64/view	function:stdlib.vector.generated.core.i64/view
 scc	function:stdlib.vector.generated.core.i64/view-mut	function:stdlib.vector.generated.core.i64/view-mut
 scc	function:stdlib.vector.generated.core.i64/with-capacity	function:stdlib.vector.generated.core.i64/with-capacity
+scc	function:stdlib.vector.generated.core.i64/zeroed	function:stdlib.vector.generated.core.i64/zeroed
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/capacity	function:stdlib.vector.generated.struct_0_11_LedgerToken/capacity
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-into-iter-state	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-into-iter-state
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-slot-state	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-slot-state
@@ -2725,14 +2733,15 @@ call	function:stdlib.vector.generated.core.i64/capacity	function:stdlib.vector.g
 call	function:stdlib.vector.generated.core.i64/copy-range!	function:stdlib.vector.generated.core.i64/copy-range!
 call	function:stdlib.vector.generated.core.i64/get	function:stdlib.vector.generated.core.i64/len
 call	function:stdlib.vector.generated.core.i64/grow	function:stdlib.checked_size/add
-call	function:stdlib.vector.generated.core.i64/grow	function:stdlib.vector.generated.core.i64/allocate-slots
 call	function:stdlib.vector.generated.core.i64/grow	function:stdlib.vector.generated.core.i64/copy-range!
+call	function:stdlib.vector.generated.core.i64/grow	function:stdlib.vector.generated.core.i64/zeroed
 call	function:stdlib.vector.generated.core.i64/new	function:stdlib.vector.generated.core.i64/with-capacity
 call	function:stdlib.vector.generated.core.i64/push-ref!	extern:stdlib.vector/tl_oob_abort
 call	function:stdlib.vector.generated.core.i64/push-ref!	function:stdlib.vector.generated.core.i64/grow
 call	function:stdlib.vector.generated.core.i64/view	function:stdlib.vector.generated.core.i64/len
 call	function:stdlib.vector.generated.core.i64/view	function:stdlib.vector.generated.core.i64/slots
 call	function:stdlib.vector.generated.core.i64/with-capacity	function:stdlib.vector.generated.core.i64/allocate-slots
+call	function:stdlib.vector.generated.core.i64/zeroed	function:stdlib.vector.generated.core.i64/allocate-slots
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-into-iter-state	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-slot-state
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-into-iter-state	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iter-state-null?
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-next	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iter-state-null?
@@ -2870,6 +2879,7 @@ decl	function:stdlib.vector.generated.core.i64/slots	function	tools/stdlib-safet
 decl	function:stdlib.vector.generated.core.i64/view	function	tools/stdlib-safety-audit/roots.tl	30	1	ordinary	stdlib.vector/vector	view	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
 decl	function:stdlib.vector.generated.core.i64/view-mut	function	tools/stdlib-safety-audit/roots.tl	30	1	ordinary	stdlib.vector/vector	view-mut	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
 decl	function:stdlib.vector.generated.core.i64/with-capacity	function	tools/stdlib-safety-audit/roots.tl	30	1	ordinary	stdlib.vector/vector	with-capacity	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.i64/zeroed	function	tools/stdlib-safety-audit/roots.tl	30	1	ordinary	stdlib.vector/vector	zeroed	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/capacity	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	capacity	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-into-iter-state	function	tools/stdlib-safety-audit/roots.tl	39	1	unsafe	stdlib.vector/vector	cleanup-into-iter-state	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-slot-state	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	cleanup-slot-state	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
@@ -3264,6 +3274,8 @@ operation	function:stdlib.vector.generated.core.i64/view	surface:slice-view
 operation	function:stdlib.vector.generated.core.i64/view-mut	surface:slice-mut-view
 operation	function:stdlib.vector.generated.core.i64/with-capacity	surface:<
 operation	function:stdlib.vector.generated.core.i64/with-capacity	surface:if
+operation	function:stdlib.vector.generated.core.i64/zeroed	surface:<
+operation	function:stdlib.vector.generated.core.i64/zeroed	surface:if
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-into-iter-state	surface:__tl_make-array
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-into-iter-state	surface:begin
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-into-iter-state	surface:if
@@ -4705,6 +4717,9 @@ reaches-operation	function:stdlib.vector.generated.core.i64/view-mut	surface:sli
 reaches-operation	function:stdlib.vector.generated.core.i64/with-capacity	surface:<
 reaches-operation	function:stdlib.vector.generated.core.i64/with-capacity	surface:__tl_make-array
 reaches-operation	function:stdlib.vector.generated.core.i64/with-capacity	surface:if
+reaches-operation	function:stdlib.vector.generated.core.i64/zeroed	surface:<
+reaches-operation	function:stdlib.vector.generated.core.i64/zeroed	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.core.i64/zeroed	surface:if
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-into-iter-state	surface:+
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-into-iter-state	surface:<
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-into-iter-state	surface:=
@@ -4930,6 +4945,7 @@ scc	function:stdlib.vector.generated.core.i64/slots	function:stdlib.vector.gener
 scc	function:stdlib.vector.generated.core.i64/view	function:stdlib.vector.generated.core.i64/view
 scc	function:stdlib.vector.generated.core.i64/view-mut	function:stdlib.vector.generated.core.i64/view-mut
 scc	function:stdlib.vector.generated.core.i64/with-capacity	function:stdlib.vector.generated.core.i64/with-capacity
+scc	function:stdlib.vector.generated.core.i64/zeroed	function:stdlib.vector.generated.core.i64/zeroed
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/capacity	function:stdlib.vector.generated.struct_0_11_LedgerToken/capacity
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-into-iter-state	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-into-iter-state
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-slot-state	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-slot-state

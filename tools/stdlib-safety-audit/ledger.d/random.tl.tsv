@@ -113,8 +113,8 @@ call	function:stdlib.vector.generated.i64/from-slice	function:stdlib.vector.gene
 call	function:stdlib.vector.generated.i64/from-slice	function:stdlib.vector.generated.i64/with-capacity
 call	function:stdlib.vector.generated.i64/get	function:stdlib.vector.generated.i64/len
 call	function:stdlib.vector.generated.i64/grow	function:stdlib.checked_size/add
-call	function:stdlib.vector.generated.i64/grow	function:stdlib.vector.generated.i64/allocate-slots
 call	function:stdlib.vector.generated.i64/grow	function:stdlib.vector.generated.i64/copy-range!
+call	function:stdlib.vector.generated.i64/grow	function:stdlib.vector.generated.i64/zeroed
 call	function:stdlib.vector.generated.i64/into-iterator	function:stdlib.vector.generated.i64/into-live-slots
 call	function:stdlib.vector.generated.i64/is-empty?	function:stdlib.vector.generated.i64/len
 call	function:stdlib.vector.generated.i64/last	function:stdlib.vector.generated.i64/get
@@ -133,6 +133,7 @@ call	function:stdlib.vector.generated.i64/reverse-ref!	function:stdlib.vector.ge
 call	function:stdlib.vector.generated.i64/view	function:stdlib.vector.generated.i64/len
 call	function:stdlib.vector.generated.i64/view	function:stdlib.vector.generated.i64/slots
 call	function:stdlib.vector.generated.i64/with-capacity	function:stdlib.vector.generated.i64/allocate-slots
+call	function:stdlib.vector.generated.i64/zeroed	function:stdlib.vector.generated.i64/allocate-slots
 decl	enum:stdlib.random/RandomBoundedResult	enum	stdlib/random.tl	57	1	ordinary	-	-	-
 decl	enum:stdlib.random/RandomSystemSeedError	enum	stdlib/random.tl	63	1	ordinary	-	-	-
 decl	enum:stdlib.random/RandomWeightTotalResult	enum	stdlib/random.tl	125	1	ordinary	-	-	-
@@ -225,6 +226,7 @@ decl	function:stdlib.vector.generated.i64/slots-mut	function	stdlib/random.tl	33
 decl	function:stdlib.vector.generated.i64/view	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	view	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	function:stdlib.vector.generated.i64/view-mut	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	view-mut	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	function:stdlib.vector.generated.i64/with-capacity	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	with-capacity	stdlib.vector:stdlib.vector/vector(type_i64)
+decl	function:stdlib.vector.generated.i64/zeroed	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	zeroed	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	macro:stdlib.vector.generated.i64/pop!	macro	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	pop!	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	macro:stdlib.vector.generated.i64/push!	macro	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	push!	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	macro:stdlib.vector.generated.i64/reverse!	macro	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	reverse!	stdlib.vector:stdlib.vector/vector(type_i64)
@@ -423,6 +425,8 @@ operation	function:stdlib.vector.generated.i64/view	surface:slice-view
 operation	function:stdlib.vector.generated.i64/view-mut	surface:slice-mut-view
 operation	function:stdlib.vector.generated.i64/with-capacity	surface:<
 operation	function:stdlib.vector.generated.i64/with-capacity	surface:if
+operation	function:stdlib.vector.generated.i64/zeroed	surface:<
+operation	function:stdlib.vector.generated.i64/zeroed	surface:if
 reaches-operation	function:stdlib.eq.generated.i64/eq	surface:=
 reaches-operation	function:stdlib.eq.generated.i64/eq	surface:__tl_box-take
 reaches-operation	function:stdlib.eq.generated.i64/eq?	surface:=
@@ -1179,6 +1183,9 @@ reaches-operation	function:stdlib.vector.generated.i64/view-mut	surface:slice-mu
 reaches-operation	function:stdlib.vector.generated.i64/with-capacity	surface:<
 reaches-operation	function:stdlib.vector.generated.i64/with-capacity	surface:__tl_make-array
 reaches-operation	function:stdlib.vector.generated.i64/with-capacity	surface:if
+reaches-operation	function:stdlib.vector.generated.i64/zeroed	surface:<
+reaches-operation	function:stdlib.vector.generated.i64/zeroed	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.i64/zeroed	surface:if
 scc	enum:stdlib.random/RandomBoundedResult	enum:stdlib.random/RandomBoundedResult
 scc	enum:stdlib.random/RandomSystemSeedError	enum:stdlib.random/RandomSystemSeedError
 scc	enum:stdlib.random/RandomWeightTotalResult	enum:stdlib.random/RandomWeightTotalResult
@@ -1271,6 +1278,7 @@ scc	function:stdlib.vector.generated.i64/slots-mut	function:stdlib.vector.genera
 scc	function:stdlib.vector.generated.i64/view	function:stdlib.vector.generated.i64/view
 scc	function:stdlib.vector.generated.i64/view-mut	function:stdlib.vector.generated.i64/view-mut
 scc	function:stdlib.vector.generated.i64/with-capacity	function:stdlib.vector.generated.i64/with-capacity
+scc	function:stdlib.vector.generated.i64/zeroed	function:stdlib.vector.generated.i64/zeroed
 scc	macro:stdlib.vector.generated.i64/pop!	macro:stdlib.vector.generated.i64/pop!
 scc	macro:stdlib.vector.generated.i64/push!	macro:stdlib.vector.generated.i64/push!
 scc	macro:stdlib.vector.generated.i64/reverse!	macro:stdlib.vector.generated.i64/reverse!
@@ -1437,8 +1445,8 @@ call	function:stdlib.vector.generated.i64/from-slice	function:stdlib.vector.gene
 call	function:stdlib.vector.generated.i64/from-slice	function:stdlib.vector.generated.i64/with-capacity
 call	function:stdlib.vector.generated.i64/get	function:stdlib.vector.generated.i64/len
 call	function:stdlib.vector.generated.i64/grow	function:stdlib.checked_size/add
-call	function:stdlib.vector.generated.i64/grow	function:stdlib.vector.generated.i64/allocate-slots
 call	function:stdlib.vector.generated.i64/grow	function:stdlib.vector.generated.i64/copy-range!
+call	function:stdlib.vector.generated.i64/grow	function:stdlib.vector.generated.i64/zeroed
 call	function:stdlib.vector.generated.i64/into-iterator	function:stdlib.vector.generated.i64/into-live-slots
 call	function:stdlib.vector.generated.i64/is-empty?	function:stdlib.vector.generated.i64/len
 call	function:stdlib.vector.generated.i64/last	function:stdlib.vector.generated.i64/get
@@ -1457,6 +1465,7 @@ call	function:stdlib.vector.generated.i64/reverse-ref!	function:stdlib.vector.ge
 call	function:stdlib.vector.generated.i64/view	function:stdlib.vector.generated.i64/len
 call	function:stdlib.vector.generated.i64/view	function:stdlib.vector.generated.i64/slots
 call	function:stdlib.vector.generated.i64/with-capacity	function:stdlib.vector.generated.i64/allocate-slots
+call	function:stdlib.vector.generated.i64/zeroed	function:stdlib.vector.generated.i64/allocate-slots
 decl	enum:stdlib.random/RandomBoundedResult	enum	stdlib/random.tl	57	1	ordinary	-	-	-
 decl	enum:stdlib.random/RandomSystemSeedError	enum	stdlib/random.tl	63	1	ordinary	-	-	-
 decl	enum:stdlib.random/RandomWeightTotalResult	enum	stdlib/random.tl	125	1	ordinary	-	-	-
@@ -1554,6 +1563,7 @@ decl	function:stdlib.vector.generated.i64/slots-mut	function	stdlib/random.tl	33
 decl	function:stdlib.vector.generated.i64/view	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	view	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	function:stdlib.vector.generated.i64/view-mut	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	view-mut	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	function:stdlib.vector.generated.i64/with-capacity	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	with-capacity	stdlib.vector:stdlib.vector/vector(type_i64)
+decl	function:stdlib.vector.generated.i64/zeroed	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	zeroed	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	macro:stdlib.vector.generated.i64/pop!	macro	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	pop!	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	macro:stdlib.vector.generated.i64/push!	macro	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	push!	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	macro:stdlib.vector.generated.i64/reverse!	macro	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	reverse!	stdlib.vector:stdlib.vector/vector(type_i64)
@@ -1762,6 +1772,8 @@ operation	function:stdlib.vector.generated.i64/view	surface:slice-view
 operation	function:stdlib.vector.generated.i64/view-mut	surface:slice-mut-view
 operation	function:stdlib.vector.generated.i64/with-capacity	surface:<
 operation	function:stdlib.vector.generated.i64/with-capacity	surface:if
+operation	function:stdlib.vector.generated.i64/zeroed	surface:<
+operation	function:stdlib.vector.generated.i64/zeroed	surface:if
 reaches-operation	function:stdlib.eq.generated.i64/eq	surface:=
 reaches-operation	function:stdlib.eq.generated.i64/eq	surface:__tl_box-take
 reaches-operation	function:stdlib.eq.generated.i64/eq?	surface:=
@@ -2577,6 +2589,9 @@ reaches-operation	function:stdlib.vector.generated.i64/view-mut	surface:slice-mu
 reaches-operation	function:stdlib.vector.generated.i64/with-capacity	surface:<
 reaches-operation	function:stdlib.vector.generated.i64/with-capacity	surface:__tl_make-array
 reaches-operation	function:stdlib.vector.generated.i64/with-capacity	surface:if
+reaches-operation	function:stdlib.vector.generated.i64/zeroed	surface:<
+reaches-operation	function:stdlib.vector.generated.i64/zeroed	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.i64/zeroed	surface:if
 scc	enum:stdlib.random/RandomBoundedResult	enum:stdlib.random/RandomBoundedResult
 scc	enum:stdlib.random/RandomSystemSeedError	enum:stdlib.random/RandomSystemSeedError
 scc	enum:stdlib.random/RandomWeightTotalResult	enum:stdlib.random/RandomWeightTotalResult
@@ -2674,6 +2689,7 @@ scc	function:stdlib.vector.generated.i64/slots-mut	function:stdlib.vector.genera
 scc	function:stdlib.vector.generated.i64/view	function:stdlib.vector.generated.i64/view
 scc	function:stdlib.vector.generated.i64/view-mut	function:stdlib.vector.generated.i64/view-mut
 scc	function:stdlib.vector.generated.i64/with-capacity	function:stdlib.vector.generated.i64/with-capacity
+scc	function:stdlib.vector.generated.i64/zeroed	function:stdlib.vector.generated.i64/zeroed
 scc	macro:stdlib.vector.generated.i64/pop!	macro:stdlib.vector.generated.i64/pop!
 scc	macro:stdlib.vector.generated.i64/push!	macro:stdlib.vector.generated.i64/push!
 scc	macro:stdlib.vector.generated.i64/reverse!	macro:stdlib.vector.generated.i64/reverse!

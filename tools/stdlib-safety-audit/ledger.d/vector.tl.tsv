@@ -6,8 +6,8 @@ call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-string
 call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-string-value
 call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-var
 call	macro:stdlib.vector/vector	function:stdlib.comptime/type-expr
-decl	extern:stdlib.vector/tl_oob_abort	extern	stdlib/vector.tl	99	1	ordinary	-	-	-
-decl	macro:stdlib.vector/vector	macro	stdlib/vector.tl	112	1	ordinary	-	-	-
+decl	extern:stdlib.vector/tl_oob_abort	extern	stdlib/vector.tl	109	1	ordinary	-	-	-
+decl	macro:stdlib.vector/vector	macro	stdlib/vector.tl	124	1	ordinary	-	-	-
 extern-link	extern:stdlib.vector/tl_oob_abort	tl_oob_abort
 operation	macro:stdlib.vector/vector	surface:+
 operation	macro:stdlib.vector/vector	surface:<
@@ -42,8 +42,8 @@ call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-string
 call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-string-value
 call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-var
 call	macro:stdlib.vector/vector	function:stdlib.comptime/type-expr
-decl	extern:stdlib.vector/tl_oob_abort	extern	stdlib/vector.tl	99	1	ordinary	-	-	-
-decl	macro:stdlib.vector/vector	macro	stdlib/vector.tl	112	1	ordinary	-	-	-
+decl	extern:stdlib.vector/tl_oob_abort	extern	stdlib/vector.tl	109	1	ordinary	-	-	-
+decl	macro:stdlib.vector/vector	macro	stdlib/vector.tl	124	1	ordinary	-	-	-
 extern-link	extern:stdlib.vector/tl_oob_abort	tl_oob_abort
 operation	macro:stdlib.vector/vector	surface:+
 operation	macro:stdlib.vector/vector	surface:<

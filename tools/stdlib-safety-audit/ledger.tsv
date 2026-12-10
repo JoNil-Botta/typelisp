@@ -1382,6 +1382,7 @@ coverage	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/slots
 coverage	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/view	unreviewed
 coverage	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/view-mut	unreviewed
 coverage	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/with-capacity	unreviewed
+coverage	function:stdlib.vector.generated.core.i64/zeroed	unreviewed
 coverage	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/allocate-slots	unreviewed
 coverage	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/capacity	unreviewed
 coverage	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/copy-range!	unreviewed
@@ -1394,6 +1395,7 @@ coverage	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMem
 coverage	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/view	unreviewed
 coverage	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/view-mut	unreviewed
 coverage	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/with-capacity	unreviewed
+coverage	function:stdlib.vector.generated.i64/zeroed	unreviewed
 coverage	function:tool-executable	unreviewed
 coverage	macro:stdlib.clone/clone-borrowed-value	unreviewed
 coverage	macro:stdlib.clone/clone-enum-root	unreviewed

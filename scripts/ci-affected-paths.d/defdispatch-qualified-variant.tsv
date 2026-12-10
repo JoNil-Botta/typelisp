@@ -1,2 +1,0 @@
-path	required	advisory	reason
-tests/cli/defdispatch-qualified-variant.cases	stage2-defdispatch-qualified-variant	@corpus	Hand-written defdispatch variants resolve qualified names; foreign variant bodies resolve in their own module.

@@ -8646,6 +8646,32 @@
 ;; MODULE-ID's view, built on first use into its epoch's arena. The
 ;; lowering-wide declaration index is filled first, in the enclosing arena; the
 ;; alias-overlay set and the interner already allocate in their own arenas.
+;; Build MODULE's local view with VIEW-ARENA current, so everything the view
+;; holds lives in that arena and is released with it.
+(define (lower-module-local-view-build-in-arena
+  [lower-state : CompilerLowerState]
+  [ctx : tc_core.TcContext]
+  [top-env : tc_core.TcTypeEnv]
+  [module : (& module str)]
+  [module-id : i64]
+  [view-arena : i64]) : ResultLowerModuleLocalView
+  (if (string.eq module "")
+    unit
+    (match (tc_core.tc-context-program ctx)
+      [(Program decls-box)
+        (lower-module-decl-index-ensure! lower-state (deref decls-box))]))
+  (let
+    [home : i64 (arena.tl_arena_current)]
+    [_enter : unit
+      (unsafe
+        (arena.tl_arena_set view-arena))]
+    [built : ResultLowerModuleLocalView
+      (lower-module-local-view-build lower-state ctx top-env module module-id)]
+    [_leave : unit
+      (unsafe
+        (arena.tl_arena_set home))]
+    built))
+
 (define (lower-module-local-view-cached
   [lower-state : CompilerLowerState]
   [ctx : tc_core.TcContext]
@@ -8656,11 +8682,6 @@
   (match (lower-active-module-local-view-lookup lower-state module-id)
     [(Some view) (Ok view)]
     [(No)
-      (if (string.eq module "")
-        unit
-        (match (tc_core.tc-context-program ctx)
-          [(Program decls-box)
-            (lower-module-decl-index-ensure! lower-state (deref decls-box))]))
       (let
         [epoch : i64 (lower-module-view-epoch epochs module-id)]
         [view-arena : i64
@@ -8671,21 +8692,15 @@
               (ast.compiler-arena-debug-protect-never-reset! created)
               (set! (array-ref epochs.arenas epoch) created)
               created))]
-        [home : i64 (arena.tl_arena_current)]
-        [_enter : unit
-          (unsafe
-            (arena.tl_arena_set view-arena))]
-        [built : ResultLowerModuleLocalView
-          (lower-module-local-view-build
-            lower-state
-            ctx
-            top-env
-            module
-            module-id)]
-        [_leave : unit
-          (unsafe
-            (arena.tl_arena_set home))]
-        [view (try built)]
+        [view
+          (try
+            (lower-module-local-view-build-in-arena
+              lower-state
+              ctx
+              top-env
+              module
+              module-id
+              view-arena))]
         (lower-active-module-local-view-insert!
           lower-state
           module-id
@@ -77397,27 +77412,18 @@
             view.name-cache
             mode)]
         [(No)
-          (match (tc_core.tc-context-program ctx)
-            [(Program decls-box)
-              (lower-module-decl-index-ensure! lower-state (deref decls-box))])
           (let
             [view-arena : i64 (arena.tl_arena_make_small)]
             [_protect : unit
               (ast.compiler-arena-debug-protect-never-reset! view-arena)]
-            [home : i64 (arena.tl_arena_current)]
-            [_enter : unit
-              (unsafe
-                (arena.tl_arena_set view-arena))]
             [built : ResultLowerModuleLocalView
-              (lower-module-local-view-build
+              (lower-module-local-view-build-in-arena
                 lower-state
                 ctx
                 global-top-env
                 (& owner-module)
-                owner-module-id)]
-            [_leave : unit
-              (unsafe
-                (arena.tl_arena_set home))]
+                owner-module-id
+                view-arena)]
             [result : ResultLowerFunction
               (match built
                 [(Ok view)

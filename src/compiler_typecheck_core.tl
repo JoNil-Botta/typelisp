@@ -74712,6 +74712,12 @@
         want)]
     [(No) init-ty]))
 
+;; The environment a `let`'s bindings extend, for the macro expander's walk.
+;; Whether an initializer's region escapes the binding is judged only by
+;; `tc-let-binding-apply` on the expanded `let`: this plain typing reads a
+;; move-only value through a reference as a view, where the selected `let`
+;; takes the owned value (a move out of the reference, E0208), so judging it
+;; here would report a macro-bearing body's move as an escape (#11250).
 (define (tc-let-bindings-at
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -74752,7 +74758,6 @@
                 ctx
                 env
                 (tc-global-shared-view init)))]
-          [_ (try (tc-ensure-reference-value-can-bind env (& init-ty)))]
           (tc-let-bindings-at
             ctx
             (tc-bind-initialized-value-id

@@ -289,6 +289,78 @@
     ([i : i64 0 n])
     (set! (array-ref out i) (helper-buf-u64 src (array-ref ks i)))))
 
+(define (map-helper-buf-u64-borrow
+  [ks : (& ks (__tl_dyn-array i64))]
+  [out : (&mut out (__tl_dyn-array u64))]
+  [n : i64]) : unit
+  (let
+    [local-buf : (__tl_dyn-array u64) (__tl_make-array u64 32)]
+    [k : i64 0]
+    (while (< k 32)
+      (set! (array-ref local-buf k) (array-ref global-u64 k))
+      (+= k 1))
+    (foreach
+      ([i : i64 0 n])
+      (set!
+        (array-ref out i)
+        (let
+          [alias (& local-buf)]
+          (array-ref alias (+ (* (array-ref ks i) 2) 1)))))))
+
+;; Caller local `global-f64` shadows module global `global-f64`; helper must not
+;; inline and capture caller's local array.
+(define (map-helper-f64-shadowed-global
+  [xs : (& xs (__tl_dyn-array f64))]
+  [out : (&mut out (__tl_dyn-array f64))]
+  [n : i64]) : unit
+  (let
+    [global-f64 : (Array f64 32) (make-array f64 32)]
+    [k : i64 0]
+    (while (< k 32)
+      (set! (array-ref global-f64 k) (+ 100.0 (cast k : f64)))
+      (+= k 1))
+    (foreach
+      ([i : i64 0 n])
+      (set!
+        (array-ref out i)
+        (+ (array-ref global-f64 0) (helper-bits-f64 (array-ref xs i)))))))
+
+(define (map-helper-f64-inner-shadowed-global
+  [xs : (& xs (__tl_dyn-array f64))]
+  [out : (&mut out (__tl_dyn-array f64))]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (let
+      [global-f64 : f64 50.0]
+      (set! (array-ref out i) (+ global-f64 (helper-bits-f64 (array-ref xs i)))))))
+
+;; `let`-binding shadowing `foreach` loop index `i` must gather at shadowed `i`
+;; for direct `(array-ref tbl1 i)`, `(array-ref tbl2 (+ i 0))`,
+;; `(array-ref tbl1 (+ i (array-ref off (program-index))))`, and nested
+;; `(array-ref tbl1 (array-ref idx-tbl i))`, then restore outer `i` after `let`.
+(define (map-shadowed-loop-index
+  [tbl1 : (& tbl1 (__tl_dyn-array i64))]
+  [tbl2 : (& tbl2 (__tl_dyn-array i64))]
+  [idx-tbl : (& idx-tbl (__tl_dyn-array i64))]
+  [ks : (& ks (__tl_dyn-array i64))]
+  [off : (& off (__tl_dyn-array i64))]
+  [out : (&mut out (__tl_dyn-array i64))]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set!
+      (array-ref out i)
+      (+
+        (let
+          [i : i64 (+ (* (array-ref ks i) 2) 1)]
+          (+
+            (+ (array-ref tbl1 i) (array-ref tbl2 (+ i 0)))
+            (+
+              (array-ref tbl1 (+ i (array-ref off (program-index))))
+              (array-ref tbl1 (array-ref idx-tbl i)))))
+        (array-ref tbl2 i)))))
+
 ;; Local fixed array gather + inactive tail OOB protection with bit patterns
 ;; that produce index >= 16 (out of bounds for 16-entry table) in inactive lanes.
 (define (check-local-u32-and-short-f64 [n : i64] [cap : i64]) : bool
@@ -380,6 +452,9 @@
     [cap : i64 25]
     [sizes : (Array i64 13) (array 0 1 2 3 4 5 7 8 9 15 16 17 21)]
     [buf-i64 : (__tl_dyn-array i64) (__tl_make-array i64 32)]
+    [buf-i64-alt : (__tl_dyn-array i64) (__tl_make-array i64 32)]
+    [idx-tbl : (__tl_dyn-array i64) (__tl_make-array i64 32)]
+    [zero-off : (__tl_dyn-array i64) (__tl_make-array i64 32)]
     [buf-u64 : (__tl_dyn-array u64) (__tl_make-array u64 32)]
     [buf-i32 : (__tl_dyn-array i32) (__tl_make-array i32 32)]
     [buf-u32 : (__tl_dyn-array u32) (__tl_make-array u32 32)]
@@ -401,6 +476,9 @@
     [si : i64 0]
     (while (< k 32)
       (set! (array-ref buf-i64 k) (array-ref global-i64 k))
+      (set! (array-ref buf-i64-alt k) (+ 500 (* k 11)))
+      (set! (array-ref idx-tbl k) (- 31 k))
+      (set! (array-ref zero-off k) 0)
       (set! (array-ref buf-u64 k) (array-ref global-u64 k))
       (set! (array-ref buf-i32 k) (array-ref global-i32 k))
       (set! (array-ref buf-u32 k) (cast (+ (* k 19) 3) : u32))
@@ -546,6 +624,49 @@
               (helper-buf-u64 (& buf-u64) (array-ref ks k)))
             (return 15))
           (+= k 1))
-        (unless (check-local-u32-and-short-f64 n cap) (return 16)))
+        (unless (check-local-u32-and-short-f64 n cap) (return 16))
+        (map-helper-buf-u64-borrow (& ks) (&mut out-u64) n)
+        (map-helper-f64-shadowed-global (& xs64) (&mut out-f64) n)
+        (map-shadowed-loop-index
+          (& buf-i64)
+          (& buf-i64-alt)
+          (& idx-tbl)
+          (& ks)
+          (& zero-off)
+          (&mut out-i64)
+          n)
+        (set! k 0)
+        (while (< k n)
+          (when
+            (!=
+              (array-ref out-u64 k)
+              (helper-buf-u64 (& buf-u64) (array-ref ks k)))
+            (return 17))
+          (when
+            (!=
+              (math.f64-to-bits (array-ref out-f64 k))
+              (math.f64-to-bits (+ 100.0 (helper-bits-f64 (array-ref xs64 k)))))
+            (return 18))
+          (let
+            [si-k : i64 (+ (* (array-ref ks k) 2) 1)]
+            [want-i64 : i64
+              (+
+                (+
+                  (+ (array-ref buf-i64 si-k) (array-ref buf-i64-alt si-k))
+                  (+
+                    (array-ref buf-i64 si-k)
+                    (array-ref buf-i64 (array-ref idx-tbl si-k))))
+                (array-ref buf-i64-alt k))]
+            (when (!= (array-ref out-i64 k) want-i64) (return 19)))
+          (+= k 1))
+        (map-helper-f64-inner-shadowed-global (& xs64) (&mut out-f64) n)
+        (set! k 0)
+        (while (< k n)
+          (when
+            (!=
+              (math.f64-to-bits (array-ref out-f64 k))
+              (math.f64-to-bits (+ 50.0 (helper-bits-f64 (array-ref xs64 k)))))
+            (return 20))
+          (+= k 1)))
       (+= si 1))
     42))

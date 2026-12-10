@@ -58115,26 +58115,6 @@
           unit]))
     s))
 
-(define (lower-avx2-vector-map-body
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [index-var : i64]
-  [next-index : ir.CompilerIrValue]
-  [plan : LowerMaybeVectorMap]
-  [preheader-cache : LowerVectorMapValueCache]) : LowerState
-  (match plan
-    [(Some stores elem-ty lanes)
-      (lower-state-emit
-        (lower-emit-vector-map-stores
-          (LowerVectorMapSite ctx index-var lanes)
-          state
-          (& stores)
-          (& elem-ty)
-          (& (Full))
-          preheader-cache)
-        (Mov index-var next-index (I64)))]
-    [(No _) state]))
-
 (define (lower-predicated-index-plus-offset
   [state : LowerState]
   [base : (& base ir.CompilerIrValue)]
@@ -63592,25 +63572,6 @@
     expected-ty
     true))
 
-(define (lower-predicated-tail-map-body
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [index-var : i64]
-  [end-value : (& end-value ir.CompilerIrValue)]
-  [plan : LowerMaybeVectorMap]) : LowerState
-  (match plan
-    [(Some stores elem-ty lanes)
-      (match (lower-emit-tail-mask state (& (Var index-var)) end-value lanes)
-        [(Expr s mask _)
-          (lower-emit-vector-map-stores
-            (LowerVectorMapSite ctx index-var lanes)
-            s
-            (& stores)
-            (& elem-ty)
-            (& (Predicated (ir.compiler-ir-clone-value end-value) mask))
-            (lower-vector-map-value-cache-empty))])]
-    [(No _) state]))
-
 (define (lower-masked-preheader-cache-array-data
   [state : LowerState]
   [arrays : (& arrays LowerArrayVarSet)]) : LowerState
@@ -63710,231 +63671,14 @@
   (match (try
     (lower-expr (LowerExprScope scope.ctx scope.env scope.type-env) s body))
     [(Expr post-body-state _ _)
-      (let
-        [inc-var : i64 (lower-fresh-var-id post-body-state)]
-        (Ok
-          (Expr
-            (lower-spmd-end-block
-              (lower-state-emit
-                (lower-state-emit
-                  post-body-state
-                  (BinOp
-                    inc-var
-                    Add
-                    (Var index-var)
-                    (I64 1)
-                    (ast.clone-ast-type (& index-ty))))
-                (Mov index-var (Var inc-var) index-ty))
-              (Jump labels.tail-header-label)
-              labels.exit-label)
-            Unit
-            (Unit))))]))
-
-(define (lower-avx512-masked-foreach-lowered
-  [binding : LowerSpmdForeachBinding]
-  [state : LowerState]
-  [index : (& index str)]
-  [index-ty : ast.AstType]
-  [start-value : ir.CompilerIrValue]
-  [end-value : ir.CompilerIrValue]
-  [body : ast.AstExpr]
-  [plan : LowerMaybeMaskedVectorMap]
-  [proven-views : (& proven-views (__tl_dyn-array i64))]) : ResultLowerExpr
-  (match plan
-    [(Some lanes)
-      (lower-spmd-select! state (NativeGangs) (MaskedMap) lanes)
-      (let
-        [index-var : i64 (lower-spmd-hold-value state start-value (& index-ty))]
-        [s : LowerState state]
-        [body-env : sym_i64_env.SymI64Env
-          (sym_i64_env.sym-i64-bind-id
-            binding.scope.env
-            binding.index-id
-            index-var)]
-        [body-type-env : tc_core.TcTypeEnv
-          (tc_core.tc-bind-id
-            binding.scope.type-env
-            binding.index-id
-            (ast.clone-ast-type (& index-ty)))]
-        [arrays : LowerArrayVarSet
-          (lower-masked-vector-array-vars
-            (LowerSpmdScope binding.scope.ctx body-env body-type-env)
-            index
-            (lower-clone-ast-expr (& body)))]
-        [preheader-cache : (Box LowerMaskedPreheaderCacheData)
-          (lower-masked-preheader-cache-new)]
-        [preheader-label : i64 (ir.compiler-ir-label-none)]
-        [preheader-block-index : i64 (- 0 1)]
-        [vector-limit : ir.CompilerIrValue Unit]
-        [vector-start-ok : ir.CompilerIrValue Unit]
-        [next-index : ir.CompilerIrValue Unit]
-        [tail-cond : ir.CompilerIrValue Unit]
-        [tail-safe : ir.CompilerIrValue Unit]
-        [active-mask : ir.CompilerIrValue Unit]
-        [labels : LowerSpmdForeachLabels
-          (lower-alloc-spmd-foreach-labels
-            s
-            "foreach_avx512_mask_header"
-            "foreach_avx512_mask_body")]
-        [loop : LowerSpmdVectorLoop
-          (LowerSpmdVectorLoop
-            index-var
-            lanes
-            labels.header-label
-            labels.body-label
-            labels.tail-header-label)]
-        (set! preheader-label (lower-fresh-block-id s "foreach_mask_preheader"))
-        (let
-          [all-proven? : bool
-            (lower-array-var-set-all-proven? (& arrays) proven-views)]
-          (match (lower-spmd-vector-loop-entry
-            s
-            loop
-            (& end-value)
-            (& arrays)
-            all-proven?)
-            [(Entry entry-state limit start-ok)
-              (set! s entry-state)
-              (set! vector-limit limit)
-              (set! vector-start-ok start-ok)]))
-        (lower-masked-preheader-cache-set! s preheader-cache)
-        (set! s (lower-masked-preheader-cache-array-data s arrays))
-        (set! s (lower-spmd-jump-to s preheader-label))
-        (let
-          [data : (Box LowerStateData) (lower-state-box s)]
-          [blocks : ir.CompilerIrBlockBuilder
-            (lower-box-field-shared-view data blocks)]
-          (set! preheader-block-index blocks.len))
-        (lower-spmd-bind-value!
-          s
-          next-index
-          (lower-spmd-vector-loop-body
-            s
-            loop
-            loop.tail-label
-            (& index-ty)
-            (ir.compiler-ir-clone-value (& vector-start-ok))
-            vector-limit))
-        (match (try
-          (lower-avx512-masked-map-body
-            (LowerMaskedSpmdSite binding.scope index-var lanes)
-            s
-            binding.index-id
-            index
-            (& index-ty)
-            (No)
-            (lower-clone-ast-expr (& body))))
-          [(Expr body-state _ _)
-            (set!
-              s
-              (lower-state-emit
-                body-state
-                (Mov index-var next-index (ast.clone-ast-type (& index-ty)))))])
-        (set!
-          s
+      (Ok
+        (Expr
           (lower-spmd-end-block
-            s
-            (Jump labels.header-label)
-            labels.tail-header-label))
-        (lower-spmd-bind-value!
-          s
-          tail-cond
-          (lower-vector-loop-i64-compare
-            s
-            (Lt)
-            (& (Var index-var))
-            (& end-value)))
-        (let
-          [all-proven-tail? : bool
-            (lower-array-var-set-all-proven? (& arrays) proven-views)]
-          (if all-proven-tail?
-            (set!
-              s
-              (lower-spmd-branch-to-body
-                s
-                tail-cond
-                labels.tail-mask-label
-                labels.exit-label))
-            (begin
-              (set!
-                s
-                (lower-spmd-branch-to-body
-                  s
-                  tail-cond
-                  labels.tail-check-label
-                  labels.exit-label))
-              (lower-spmd-bind-value!
-                s
-                tail-safe
-                (lower-predicated-tail-ok s index-var (& end-value) arrays))
-              (set!
-                s
-                (lower-spmd-branch-to-body
-                  s
-                  tail-safe
-                  labels.tail-mask-label
-                  labels.tail-body-label))))
-          (lower-spmd-bind-value!
-            s
-            active-mask
-            (lower-emit-tail-mask s (& (Var index-var)) (& end-value) lanes))
-          (match (try
-            (lower-avx512-masked-map-body
-              (LowerMaskedSpmdSite binding.scope index-var lanes)
-              s
-              binding.index-id
-              index
-              (& index-ty)
-              (Some active-mask)
-              (lower-clone-ast-expr (& body))))
-            [(Expr tail-state _ _)
-              (set!
-                s
-                (lower-spmd-end-block
-                  tail-state
-                  (Jump labels.exit-label)
-                  (if all-proven-tail?
-                    labels.exit-label
-                    labels.tail-body-label)))])
-          (match (lower-state-masked-preheader-cache s)
-            [(Some cache)
-              (ir.compiler-ir-instr-builder-push!
-                (&mut
-                  (__tl-project-field (__tl-box-place cache) uniform-instrs))
-                (ir.CompilerIrInstr.Branch
-                  vector-start-ok
-                  labels.header-label
-                  labels.tail-header-label))
-              (let
-                [data : (Box LowerStateData) (lower-state-box s)]
-                [blocks : ir.CompilerIrBlockBuilder
-                  (lower-box-field-shared-view data blocks)]
-                (set!
-                  (array-ref blocks.slots preheader-block-index)
-                  (ir.CompilerIrBlock.Block
-                    preheader-label
-                    (ir.compiler-ir-instr-builder-to-seq
-                      (lower-box-field-shared-view cache uniform-instrs)))))]
-            [(No) unit])
-          (lower-masked-preheader-cache-disable! s)
-          (if all-proven-tail?
-            (Ok (Expr s Unit (Unit)))
-            (lower-spmd-foreach-scalar-tail
-              (LowerSpmdScope binding.scope.ctx body-env body-type-env)
-              s
-              index-var
-              index-ty
-              body
-              labels))))]
-    [(No _)
-      (lower-scalar-foreach-lowered
-        binding
-        state
-        index
-        index-ty
-        start-value
-        end-value
-        body)]))
+            (lower-spmd-step-index post-body-state index-var index-ty)
+            (Jump labels.tail-header-label)
+            labels.exit-label)
+          Unit
+          (Unit)))]))
 
 ;; Scalar `foreach` lowering. `(foreach ([i : ty start end]) body)`
 ;; lowers to the half-open reference loop `i = start; while (i < end) { body;
@@ -63987,67 +63731,120 @@
             (& shadowed))))]
     (lower-spmd-select! state (CompilerFallback) (MapShape) 1)
     (let
-      [index-var : i64 (lower-fresh-var-id state)]
-      (match (lower-state-fresh-label
-        (lower-state-emit
-          state
-          (Mov index-var start-value (ast.clone-ast-type (& index-ty))))
-        "foreach_header")
-        [(Label header-ls header-label)
-          (match (lower-state-fresh-label header-ls "foreach_body")
-            [(Label body-ls body-label)
-              (match (lower-state-fresh-label body-ls "foreach_exit")
-                [(Label exit-ls exit-label)
-                  (match (lower-state-alloc-var
-                    (lower-spmd-jump-to exit-ls header-label))
-                    [(Alloc cond-alloc cond-var)
-                      (match (try
-                        (lower-spmd-scalar-body-expr
-                          binding.scope.ctx
-                          (lower-spmd-branch-to-body
-                            (lower-state-emit
-                              cond-alloc
-                              (BinOp
-                                cond-var
-                                Lt
-                                (Var index-var)
-                                end-value
-                                (ast.clone-ast-type (& index-ty))))
-                            (Var cond-var)
-                            body-label
-                            exit-label)
-                          (sym_i64_env.sym-i64-bind-id
-                            binding.scope.env
-                            binding.index-id
-                            index-var)
-                          (tc_core.tc-bind-id
-                            binding.scope.type-env
-                            binding.index-id
-                            (ast.clone-ast-type (& index-ty)))
-                          index
-                          lowered-body))
-                        [(Expr post-body-state _ _)
-                          (let
-                            [inc-var : i64 (lower-fresh-var-id post-body-state)]
-                            (Ok
-                              (Expr
-                                (lower-spmd-end-block
-                                  (lower-state-emit
-                                    (lower-state-emit
-                                      post-body-state
-                                      (BinOp
-                                        inc-var
-                                        Add
-                                        (Var index-var)
-                                        (I64 1)
-                                        (ast.clone-ast-type (& index-ty))))
-                                    (Mov index-var (Var inc-var) index-ty))
-                                  (Jump header-label)
-                                  exit-label)
-                                Unit
-                                (Unit))))])])])])]))))
+      [index-var : i64 (lower-spmd-hold-value state start-value (& index-ty))]
+      [header-label : i64 (lower-fresh-block-id state "foreach_header")]
+      [body-label : i64 (lower-fresh-block-id state "foreach_body")]
+      [exit-label : i64 (lower-fresh-block-id state "foreach_exit")]
+      [s : LowerState (lower-spmd-jump-to state header-label)]
+      [cond-var : i64 (lower-fresh-var-id s)]
+      (set!
+        s
+        (lower-spmd-branch-to-body
+          (lower-state-emit
+            s
+            (BinOp
+              cond-var
+              Lt
+              (Var index-var)
+              end-value
+              (ast.clone-ast-type (& index-ty))))
+          (Var cond-var)
+          body-label
+          exit-label))
+      (match (try
+        (lower-spmd-scalar-body-expr
+          binding.scope.ctx
+          s
+          (sym_i64_env.sym-i64-bind-id
+            binding.scope.env
+            binding.index-id
+            index-var)
+          (tc_core.tc-bind-id
+            binding.scope.type-env
+            binding.index-id
+            (ast.clone-ast-type (& index-ty)))
+          index
+          lowered-body))
+        [(Expr post-body-state _ _)
+          (Ok
+            (Expr
+              (lower-spmd-end-block
+                (lower-spmd-step-index post-body-state index-var index-ty)
+                (Jump header-label)
+                exit-label)
+              Unit
+              (Unit)))]))))
 
-(define (lower-avx2-foreach-lowered
+(defenum LowerSpmdForeachStrategy
+  (Masked i64)
+  (DirectMap LowerVectorMapStoreList ast.AstType i64))
+
+(define (lower-spmd-foreach-finish-preheader-cache!
+  [s : LowerState]
+  [preheader-label : i64]
+  [preheader-block-index : i64]
+  [vector-start-ok : ir.CompilerIrValue]
+  [labels : LowerSpmdForeachLabels]) : unit
+  (match (lower-state-masked-preheader-cache s)
+    [(Some cache)
+      (ir.compiler-ir-instr-builder-push!
+        (&mut (__tl-project-field (__tl-box-place cache) uniform-instrs))
+        (ir.CompilerIrInstr.Branch
+          vector-start-ok
+          labels.header-label
+          labels.tail-header-label))
+      (let
+        [data : (Box LowerStateData) (lower-state-box s)]
+        (set!
+          (array-ref
+            (__tl-project-field (__tl-box-place data) blocks).slots
+            preheader-block-index)
+          (ir.CompilerIrBlock.Block
+            preheader-label
+            (ir.compiler-ir-instr-builder-to-seq
+              (lower-box-field-shared-view cache uniform-instrs)))))]
+    [(No) unit])
+  (lower-masked-preheader-cache-disable! s))
+
+(define (lower-spmd-foreach-emit-predicated-tail
+  [binding : LowerSpmdForeachBinding]
+  [s : LowerState]
+  [index-var : i64]
+  [index : (& index str)]
+  [index-ty : (& ast.AstType)]
+  [end-value : (& ir.CompilerIrValue)]
+  [body : (& ast.AstExpr)]
+  [strategy : (& LowerSpmdForeachStrategy)]
+  [lanes : i64]) : ResultLowerExpr
+  (match (lower-emit-tail-mask s (& (Var index-var)) end-value lanes)
+    [(Expr mask-state active-mask _)
+      (match strategy
+        [(Masked _)
+          (lower-avx512-masked-map-body
+            (LowerMaskedSpmdSite binding.scope index-var lanes)
+            mask-state
+            binding.index-id
+            index
+            index-ty
+            (Some active-mask)
+            (lower-clone-ast-expr body))]
+        [(DirectMap stores elem-ty _)
+          (Ok
+            (Expr
+              (lower-emit-vector-map-stores
+                (LowerVectorMapSite binding.scope.ctx index-var lanes)
+                mask-state
+                stores
+                elem-ty
+                (&
+                  (Predicated
+                    (ir.compiler-ir-clone-value end-value)
+                    active-mask))
+                (lower-vector-map-value-cache-empty))
+              Unit
+              (Unit)))])]))
+
+(define (lower-spmd-foreach-vector-loop
   [binding : LowerSpmdForeachBinding]
   [state : LowerState]
   [index : (& index str)]
@@ -64055,215 +63852,279 @@
   [start-value : ir.CompilerIrValue]
   [end-value : ir.CompilerIrValue]
   [body : ast.AstExpr]
-  [plan : LowerMaybeVectorMap]
+  [strategy : LowerSpmdForeachStrategy]
   [proven-views : (& proven-views (__tl_dyn-array i64))]) : ResultLowerExpr
-  (match (lower-global-shared-view plan)
-    [(Some stores elem-ty lanes)
-      (lower-spmd-select! state (NativeGangs) (DirectMap) lanes)
-      (let
-        [index-var : i64 (lower-spmd-hold-value state start-value (& index-ty))]
-        [s : LowerState state]
-        [arrays : LowerArrayVarSet
-          (lower-vector-map-store-list-array-vars stores)]
-        [vector-limit : ir.CompilerIrValue Unit]
-        [vector-start-ok : ir.CompilerIrValue Unit]
-        [next-index : ir.CompilerIrValue Unit]
-        [tail-cond : ir.CompilerIrValue Unit]
-        [tail-safe : ir.CompilerIrValue Unit]
-        [plan-flags : i64 (lower-vector-map-store-list-flags (& stores))]
-        [needs-scalar-tail? : bool (!= (bit-and plan-flags 1) 0)]
-        [has-gather? : bool (!= (bit-and plan-flags 2) 0)]
-        [has-shuffle? : bool (!= (bit-and plan-flags 4) 0)]
-        [predicated-tail? : bool
-          (or
-            (lower-mode-avx512? (lower-state-mode state))
-            (not needs-scalar-tail?))]
-        [preheader-cache : LowerVectorMapValueCache
-          (lower-vector-map-value-cache-empty)]
-        [labels : LowerSpmdForeachLabels
-          (lower-alloc-spmd-foreach-labels
-            s
-            "foreach_avx2_header"
-            "foreach_avx2_body")]
-        [loop : LowerSpmdVectorLoop
-          (LowerSpmdVectorLoop
-            index-var
-            lanes
-            labels.header-label
-            labels.body-label
-            labels.tail-header-label)]
-        (let
-          [all-proven? : bool
-            (and
-              (not has-gather?)
-              (lower-array-var-set-all-proven? (& arrays) proven-views))]
-          (match (lower-spmd-vector-loop-entry
-            s
-            loop
-            (& end-value)
-            (& arrays)
-            all-proven?)
-            [(Entry entry-state limit start-ok)
-              (set! s entry-state)
-              (set! vector-limit limit)
-              (set! vector-start-ok start-ok)]))
-        (match (lower-vector-map-preheader-cache-stores
+  (let
+    [masked? : bool
+      (match (& strategy)
+        [(Masked _) true]
+        [(DirectMap _ _ _) false])]
+    [lanes : i64
+      (match (& strategy)
+        [(Masked n) n]
+        [(DirectMap _ _ n) n])]
+    (lower-spmd-select!
+      state
+      (NativeGangs)
+      (if masked?
+        (MaskedMap)
+        (DirectMap))
+      lanes)
+    (let
+      [index-var : i64 (lower-spmd-hold-value state start-value (& index-ty))]
+      [s : LowerState state]
+      [body-env : sym_i64_env.SymI64Env
+        (sym_i64_env.sym-i64-bind-id
+          binding.scope.env
+          binding.index-id
+          index-var)]
+      [body-type-env : tc_core.TcTypeEnv
+        (tc_core.tc-bind-id
+          binding.scope.type-env
+          binding.index-id
+          (ast.clone-ast-type (& index-ty)))]
+      [arrays : LowerArrayVarSet
+        (match (& strategy)
+          [(Masked _)
+            (lower-masked-vector-array-vars
+              (LowerSpmdScope binding.scope.ctx body-env body-type-env)
+              index
+              (lower-clone-ast-expr (& body)))]
+          [(DirectMap stores _ _)
+            (lower-vector-map-store-list-array-vars stores)])]
+      [plan-flags : i64
+        (match (& strategy)
+          [(Masked _) 0]
+          [(DirectMap stores _ _) (lower-vector-map-store-list-flags stores)])]
+      [needs-scalar-tail? : bool (!= (bit-and plan-flags 1) 0)]
+      [has-gather? : bool (!= (bit-and plan-flags 2) 0)]
+      [has-shuffle? : bool (!= (bit-and plan-flags 4) 0)]
+      [predicated-tail? : bool
+        (or
+          masked?
+          (lower-mode-avx512? (lower-state-mode state))
+          (not needs-scalar-tail?))]
+      [all-proven? : bool
+        (and
+          (not has-gather?)
+          (lower-array-var-set-all-proven? (& arrays) proven-views))]
+      [proven-tail? : bool (and predicated-tail? all-proven?)]
+      [preheader-label : i64 (ir.compiler-ir-label-none)]
+      [preheader-block-index : i64 (- 0 1)]
+      [preheader-cache : LowerVectorMapValueCache
+        (lower-vector-map-value-cache-empty)]
+      [vector-limit : ir.CompilerIrValue Unit]
+      [vector-start-ok : ir.CompilerIrValue Unit]
+      [next-index : ir.CompilerIrValue Unit]
+      [tail-cond : ir.CompilerIrValue Unit]
+      [tail-safe : ir.CompilerIrValue Unit]
+      [labels : LowerSpmdForeachLabels
+        (lower-alloc-spmd-foreach-labels
           s
-          arrays
-          (& stores)
+          (if masked?
+            "foreach_avx512_mask_header"
+            "foreach_avx2_header")
+          (if masked?
+            "foreach_avx512_mask_body"
+            "foreach_avx2_body"))]
+      [loop : LowerSpmdVectorLoop
+        (LowerSpmdVectorLoop
+          index-var
           lanes
-          (& elem-ty))
-          [(Emit next-s _ next-cache)
-            (set! s next-s)
-            (set! preheader-cache next-cache)])
-        (lower-spmd-bind-value!
-          s
-          next-index
-          (lower-spmd-vector-loop-body
+          labels.header-label
+          labels.body-label
+          labels.tail-header-label)]
+      (when
+        masked?
+        (set! preheader-label (lower-fresh-block-id s "foreach_mask_preheader")))
+      (match (lower-spmd-vector-loop-entry
+        s
+        loop
+        (& end-value)
+        (& arrays)
+        all-proven?)
+        [(Entry entry-state limit start-ok)
+          (set! s entry-state)
+          (set! vector-limit limit)
+          (set! vector-start-ok start-ok)])
+      (match (& strategy)
+        [(Masked _)
+          (lower-masked-preheader-cache-set!
             s
-            loop
-            loop.tail-label
-            (& index-ty)
-            vector-start-ok
-            vector-limit))
-        (set!
-          s
-          (lower-avx2-vector-map-body
-            binding.scope.ctx
+            (lower-masked-preheader-cache-new))
+          (set! s (lower-masked-preheader-cache-array-data s arrays))
+          (set! s (lower-spmd-jump-to s preheader-label))
+          (set!
+            preheader-block-index
+            (__tl-project-field (__tl-box-place (lower-state-box s)) blocks).len)]
+        [(DirectMap stores elem-ty _)
+          (match (lower-vector-map-preheader-cache-stores
             s
-            index-var
-            next-index
-            (lower-global-shared-view plan)
-            preheader-cache))
-        (set!
+            arrays
+            stores
+            lanes
+            elem-ty)
+            [(Emit next-s _ next-cache)
+              (set! s next-s)
+              (set! preheader-cache next-cache)])])
+      (lower-spmd-bind-value!
+        s
+        next-index
+        (lower-spmd-vector-loop-body
           s
-          (lower-spmd-end-block
-            s
-            (Jump labels.header-label)
-            labels.tail-header-label))
-        (lower-spmd-bind-value!
-          s
-          tail-cond
-          (lower-vector-loop-i64-compare
-            s
-            (Lt)
-            (& (Var index-var))
-            (& end-value)))
-        (let
-          [proven-tail? : bool
-            (and
-              predicated-tail?
-              (not has-gather?)
-              (lower-array-var-set-all-proven? (& arrays) proven-views))]
-          (when
-            proven-tail?
-            (set!
+          loop
+          loop.tail-label
+          (& index-ty)
+          (ir.compiler-ir-clone-value (& vector-start-ok))
+          vector-limit))
+      (match (& strategy)
+        [(Masked _)
+          (match (try
+            (lower-avx512-masked-map-body
+              (LowerMaskedSpmdSite binding.scope index-var lanes)
               s
-              (lower-spmd-branch-to-body
-                s
-                tail-cond
-                labels.tail-mask-label
-                labels.exit-label))
-            (set!
-              s
-              (lower-predicated-tail-map-body
-                binding.scope.ctx
-                s
-                index-var
-                (& (lower-ir-copy-value (& end-value)))
-                plan))
-            (return
-              (Ok (Expr (lower-spmd-jump-to s labels.exit-label) Unit (Unit))))))
-        (set!
-          s
-          (if predicated-tail?
-            (lower-spmd-branch-to-body
-              s
-              tail-cond
-              labels.tail-check-label
-              labels.exit-label)
-            (lower-spmd-branch-to-body
-              s
-              tail-cond
-              labels.tail-body-label
-              labels.exit-label)))
-        (if predicated-tail?
-          (if has-gather?
-            ;; Gather sources require per-lane scalar tail semantics.
-            ;; Enter the ordinary one-iteration tail body directly
-            ;; instead of materializing a predicated vector value that
-            ;; cannot represent those source checks.
-            (set! s (lower-spmd-jump-to s labels.tail-body-label))
-            (begin
-              (lower-spmd-bind-value!
-                s
-                tail-safe
-                (lower-predicated-tail-ok s index-var (& end-value) arrays))
+              binding.index-id
+              index
+              (& index-ty)
+              (No)
+              (lower-clone-ast-expr (& body))))
+            [(Expr body-state _ _)
               (set!
                 s
-                (lower-spmd-branch-to-body
+                (lower-state-emit
+                  body-state
+                  (Mov index-var next-index (ast.clone-ast-type (& index-ty)))))])]
+        [(DirectMap stores elem-ty _)
+          (set!
+            s
+            (lower-state-emit
+              (lower-emit-vector-map-stores
+                (LowerVectorMapSite binding.scope.ctx index-var lanes)
+                s
+                stores
+                elem-ty
+                (& (Full))
+                preheader-cache)
+              (Mov index-var next-index (I64))))])
+      (set!
+        s
+        (lower-spmd-end-block
+          s
+          (Jump labels.header-label)
+          labels.tail-header-label))
+      (lower-spmd-bind-value!
+        s
+        tail-cond
+        (lower-vector-loop-i64-compare s (Lt) (& (Var index-var)) (& end-value)))
+      (if proven-tail?
+        (begin
+          (set!
+            s
+            (lower-spmd-branch-to-body
+              s
+              tail-cond
+              labels.tail-mask-label
+              labels.exit-label))
+          (match (try
+            (lower-spmd-foreach-emit-predicated-tail
+              binding
+              s
+              index-var
+              index
+              (& index-ty)
+              (& end-value)
+              (& body)
+              (& strategy)
+              lanes))
+            [(Expr tail-state _ _)
+              (set! s (lower-spmd-jump-to tail-state labels.exit-label))])
+          (when
+            masked?
+            (lower-spmd-foreach-finish-preheader-cache!
+              s
+              preheader-label
+              preheader-block-index
+              vector-start-ok
+              labels))
+          (Ok (Expr s Unit (Unit))))
+        (begin
+          (set!
+            s
+            (lower-spmd-branch-to-body
+              s
+              tail-cond
+              (if predicated-tail?
+                labels.tail-check-label
+                labels.tail-body-label)
+              labels.exit-label))
+          (when
+            predicated-tail?
+            (if has-gather?
+              ;; Gather sources require per-lane scalar tail semantics.
+              (set! s (lower-spmd-jump-to s labels.tail-body-label))
+              (begin
+                (lower-spmd-bind-value!
                   s
                   tail-safe
-                  labels.tail-mask-label
-                  labels.tail-body-label))
-              (set!
-                s
-                (lower-predicated-tail-map-body
+                  (lower-predicated-tail-ok s index-var (& end-value) arrays))
+                (set!
+                  s
+                  (lower-spmd-branch-to-body
+                    s
+                    tail-safe
+                    labels.tail-mask-label
+                    labels.tail-body-label))
+                (match (try
+                  (lower-spmd-foreach-emit-predicated-tail
+                    binding
+                    s
+                    index-var
+                    index
+                    (& index-ty)
+                    (& end-value)
+                    (& body)
+                    (& strategy)
+                    lanes))
+                  [(Expr tail-state _ _)
+                    (set!
+                      s
+                      (lower-spmd-end-block
+                        tail-state
+                        (Jump labels.exit-label)
+                        labels.tail-body-label))]))))
+          (when
+            masked?
+            (lower-spmd-foreach-finish-preheader-cache!
+              s
+              preheader-label
+              preheader-block-index
+              vector-start-ok
+              labels))
+          (if (and
+            needs-scalar-tail?
+            (or
+              (not (lower-mode-avx512? (lower-state-mode s)))
+              has-gather?
+              has-shuffle?))
+            (match strategy
+              [(DirectMap stores elem-ty store-lanes)
+                (lower-avx2-broadcast-tail-map-body
                   binding.scope.ctx
                   s
                   index-var
-                  (& end-value)
-                  (lower-global-shared-view plan)))
-              (set!
-                s
-                (lower-spmd-end-block
-                  s
-                  (Jump labels.exit-label)
-                  labels.tail-body-label))))
-          unit)
-        (if (and
-          needs-scalar-tail?
-          (or
-            (not (lower-mode-avx512? (lower-state-mode s)))
-            has-gather?
-            has-shuffle?))
-          (match plan
-            [(Some stores elem-ty store-lanes)
-              (lower-avx2-broadcast-tail-map-body
-                binding.scope.ctx
-                s
-                index-var
-                end-value
-                stores
-                elem-ty
-                store-lanes
-                labels.exit-label)]
-            [(No _) (Err (lower-err "lower: missing vector map plan"))])
-          (lower-spmd-foreach-scalar-tail
-            (LowerSpmdScope
-              binding.scope.ctx
-              (sym_i64_env.sym-i64-bind-id
-                binding.scope.env
-                binding.index-id
-                index-var)
-              (tc_core.tc-bind-id
-                binding.scope.type-env
-                binding.index-id
-                (ast.clone-ast-type (& index-ty))))
-            s
-            index-var
-            index-ty
-            body
-            labels)))]
-    [(No _)
-      (lower-scalar-foreach-lowered
-        binding
-        state
-        index
-        index-ty
-        start-value
-        end-value
-        body)]))
+                  end-value
+                  stores
+                  elem-ty
+                  store-lanes
+                  labels.exit-label)]
+              [(Masked _) (Err (lower-err "lower: missing vector map plan"))])
+            (lower-spmd-foreach-scalar-tail
+              (LowerSpmdScope binding.scope.ctx body-env body-type-env)
+              s
+              index-var
+              index-ty
+              body
+              labels)))))))
 
 (defenum LowerForeachPlan
   (NativeMap LowerVectorMapStoreList ast.AstType i64)
@@ -64549,7 +64410,7 @@
     row?
     packed-sqrt?)
     [(NativeMap stores elem-ty lanes)
-      (lower-avx2-foreach-lowered
+      (lower-spmd-foreach-vector-loop
         binding
         state
         index
@@ -64557,10 +64418,10 @@
         start-value
         end-value
         body
-        (Some stores elem-ty lanes)
+        (DirectMap stores elem-ty lanes)
         proven-views)]
     [(NativeMasked lanes)
-      (lower-avx512-masked-foreach-lowered
+      (lower-spmd-foreach-vector-loop
         binding
         state
         index
@@ -64568,7 +64429,7 @@
         start-value
         end-value
         body
-        (Some lanes)
+        (Masked lanes)
         proven-views)]
     [(Scalar reason)
       (lower-spmd-select!

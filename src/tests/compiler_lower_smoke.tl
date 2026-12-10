@@ -1,4 +1,5 @@
 ;; compiler_lower_smoke.tl - Runnable smoke for compiler_lower.tl.
+(import stdlib.arena)
 (import stdlib.byte_buf)
 (import stdlib.io)
 (import stdlib.string)
@@ -306,20 +307,33 @@
         [items : svec.Vec (svec.new)]
         (svec.push-ref! (&mut items) "stdlib")
         items)]
-    (driver.compiler-driver-reset-file-state!)
-    (match (driver.compiler-driver-load-and-lower-escaping
-      "stdlib/args.tl"
-      (Linux)
-      roots
-      (Scalar)
-      (driver.compiler-driver-target-cfgs (Linux) (parser.compiler-cfg-empty)))
-      [(Ok _ _ _ _ _ _ lower-owner)
-        (let
-          [result : bool true]
+    [home : arena.Arena (arena.current)]
+    [scope : driver.CompilerDriverPackageRuntimeScope
+      (driver.compiler-driver-package-runtime-scope-new home)]
+    [ok : bool
+      (match (driver.compiler-driver-load-and-lower-escaping-with-state-and-retirement
+        (& scope.state)
+        "stdlib/args.tl"
+        (Linux)
+        roots
+        (Scalar)
+        (driver.compiler-driver-state-target-cfgs
+          (& scope.state)
+          (Linux)
+          (parser.compiler-cfg-empty))
+        true
+        2
+        driver.CompilerDriverAfterLoadObserver.None)
+        [(Ok _ _ _ _ _ _ lower-owner)
           (lower.compiler-lower-arena-state-release!
             (lower.compiler-lower-state-arenas lower-owner))
-          result)]
-      [(Err _ _) false])))
+          (driver.compiler-driver-restore-frontend-return-arena!)
+          true]
+        [(Err _ _)
+          (driver.compiler-driver-restore-frontend-return-arena!)
+          false])]
+    (driver.compiler-driver-package-runtime-scope-release! scope)
+    ok))
 
 (define (compiler-lower-smoke-macro-prepass-diagnostic-path-ok?) : bool
   (let
@@ -346,24 +360,31 @@
       "(import issue6339_leaf as leaf)
 (define (main) : i64
   (length leaf.bad-path))")
-    (driver.compiler-driver-reset-file-state!)
     (let
+      [home : arena.Arena (arena.current)]
+      [scope : driver.CompilerDriverPackageRuntimeScope
+        (driver.compiler-driver-package-runtime-scope-new home)]
       [ok : bool
-        (match (driver.compiler-driver-load-and-lower-escaping
+        (match (driver.compiler-driver-load-and-lower-escaping-with-state-and-retirement
+          (& scope.state)
           (string.copy entry)
           (Linux)
           roots
           (Scalar)
-          (driver.compiler-driver-target-cfgs
+          (driver.compiler-driver-state-target-cfgs
+            (& scope.state)
             (Linux)
-            (parser.compiler-cfg-empty)))
+            (parser.compiler-cfg-empty))
+          true
+          2
+          driver.CompilerDriverAfterLoadObserver.None)
           [(Ok _ _ _ _ _ _ lower-owner)
-            (let
-              [result : bool false]
-              (lower.compiler-lower-arena-state-release!
-                (lower.compiler-lower-state-arenas lower-owner))
-              result)]
+            (lower.compiler-lower-arena-state-release!
+              (lower.compiler-lower-state-arenas lower-owner))
+            (driver.compiler-driver-restore-frontend-return-arena!)
+            false]
           [(Err diag-box _)
+            (driver.compiler-driver-restore-frontend-return-arena!)
             (let
               [diag : diagnostic.CompilerDiagnostic
                 (diagnostic.compiler-diagnostic-box-shared-view diag-box)]
@@ -386,7 +407,7 @@
                     leaf))
                 (string.contains rendered leaf)
                 (not (string.contains rendered entry))))])]
-      (driver.compiler-driver-reset-file-state!)
+      (driver.compiler-driver-package-runtime-scope-release! scope)
       ok)))
 
 (define (compiler-lower-smoke-module-macro-stdlib-vector-import-no-main-source) : String

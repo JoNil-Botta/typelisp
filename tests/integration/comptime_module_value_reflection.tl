@@ -67,7 +67,7 @@
     [referent : Expr (comptime.reference-element-type source-type)]
     [module : String (type-nominal-module referent)]
     [function-name : String
-      (if (__tl_string_eq source-kind "ref")
+      (if (string-eq source-kind "ref")
         "observe"
         "update")]
     [present : bool (comptime.module-value? module function-name)]
@@ -77,7 +77,7 @@
           [signature : Expr (comptime.module-value-type module function-name)]
           [parameter : Expr (function-param-type signature 0)]
           (if (= (function-param-count signature) 1)
-            (if (__tl_string_eq (type-kind parameter) source-kind)
+            (if (string-eq (type-kind parameter) source-kind)
               (if (= (comptime.reference-element-type parameter) referent)
                 (= (function-return-type signature) expected-return)
                 false)
@@ -86,7 +86,7 @@
         false)]
     (comptime.expr-int
       (if signature-ok
-        (if (__tl_string_eq source-kind "ref")
+        (if (string-eq source-kind "ref")
           20
           22)
         0))))

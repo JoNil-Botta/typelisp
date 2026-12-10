@@ -1471,7 +1471,7 @@
     [other : Other (bo.read (bo.make (Other 9)))]
     (+ (bi.read (bi.make 20))
       (+ (bi2.read (bi2.make 1))
-        (+ (__tl_string_length (bs.read (bs.make \"typed\")))
+        (+ (length (bs.read (bs.make \"typed\")))
           (+ first.value (+ second.value other.value)))))))")
       "typecheck: module macro identity type key failed")
     (compiler-typecheck-smoke-require
@@ -1609,7 +1609,7 @@
       (match (json.object-get-owned value \"zip\")
         [(json.JsonFound __json_value)
           (match __json_value
-            [(json.JsonNumber text) (__tl_string_length text)]
+            [(json.JsonNumber text) (length text)]
             [_ 0])]
         [(json.JsonMissing) 0]))))
 (import (json-user) as user)
@@ -1982,7 +1982,7 @@
   (let
     [module-name : Expr
       (expr-var
-        (if (__tl_string_eq (type-key T) \"i64\")
+        (if (string-eq (type-key T) \"i64\")
           \"generated.vector.i64\"
           \"generated.vector.Pair\"))]
     `(begin
@@ -1996,7 +1996,7 @@
   (let
     [module-name : Expr
       (expr-var
-        (if (__tl_string_eq (type-key T) \"i64\")
+        (if (string-eq (type-key T) \"i64\")
           \"generated.sliceish.i64\"
           \"generated.sliceish.Pair\"))]
     `(begin

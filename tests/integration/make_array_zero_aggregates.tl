@@ -21,7 +21,7 @@
         (tuple-ref (array-ref items 0) 0)
         (+
           (tuple-ref (array-ref items 1) 0)
-          (__tl_string_length (tuple-ref (array-ref items 0) 1)))))))
+          (length (tuple-ref (array-ref items 0) 1)))))))
 
 (define (box-score) : i64
   (let

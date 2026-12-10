@@ -40,6 +40,9 @@
   (LibgccEh)
   (LibgccShared)
   (Loader)
+  ;; A runtime library the driver adds beyond the fixed schedule (GCC's
+  ;; libatomic), admitted only from `driver-runtime-library-names`.
+  (DriverRuntimeLibrary)
   (Assembler)
   (Archiver)
   (Linker)
@@ -59,13 +62,20 @@
   (ModeStaticPie)
   (ModeDso))
 
+;: `as-needed` carries the link plan's as-needed state for a shared object
+;: row (`AS_NEEDED(...)`, `--as-needed`); it is never set on another kind.
 (defstruct LinuxModeRow
   (position n.InputPosition)
-  (file-id String))
+  (file-id String)
+  (as-needed bool))
 
+;: `LoaderFile` names the selected loader file and the absolute runtime
+;: spelling PT_INTERP records (the driver's `-dynamic-linker` operand, e.g.
+;: `/lib64/ld-linux-x86-64.so.2`), which need not be the loader's resolved
+;: path beneath its root.
 (defenum LinuxInterpreter
   (NoLinuxInterpreter)
-  (LoaderFile String))
+  (LoaderFile String String))
 
 (defstruct LinuxModeSupport
   (rows (__tl_dyn-array LinuxModeRow))

@@ -11,7 +11,7 @@
   (match e
     [(comptime.Expr.Var i)
       (comptime.expr-call
-        (comptime.expr-var "__tl_string_length")
+        (comptime.expr-var "length")
         (comptime.expr-list-cons
           (comptime.expr-string i)
           (comptime.expr-list-empty)))]

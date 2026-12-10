@@ -974,6 +974,52 @@
         (verified? (& image) (& fewer))
         "an export outside the table"))))
 
+;; tools/coff-import-lib's path: a `.def` file alone, normalized with no
+;; linked graph, gives import-library rows in declaration order with policy
+;; ordinals and DEF kinds.
+(define (def-rows [text : (& str)]) : String
+  (let
+    [data (buf.to-array (buf.from-string (string.copy text)))]
+    (match (policy.def-table "x.def" (& data))
+      [(Err why) (cat.str-cat "error: " why)]
+      [(Ok table)
+        (let
+          [out (cat.str-cat "dll " (string.copy (& table.dll)) "\n")]
+          [rows (policy.rows (& table))]
+          (for [r (& rows)]
+            (set!
+              out
+              (cat.str-cat
+                out
+                "@"
+                (string.int->string r.ordinal)
+                " "
+                (string.copy (& r.public-name))
+                " `"
+                (string.copy (& r.emitted-name))
+                "` kind "
+                (string.int->string r.kind)
+                (if r.private
+                  " PRIVATE\n"
+                  "\n"))))
+          out)])))
+
+(define (def-table-tests) : unit
+  (test.assert-string-eq
+    (&
+      (def-rows
+        "LIBRARY x\nEXPORTS\n  e @1\n  d DATA\n  b @3 NONAME\n  c PRIVATE\n  a = e\n"))
+    "dll x.dll\n@1 e `e` kind 0\n@5 d `d` kind 1\n@3 b `` kind 0\n@4 c `c` kind 0 PRIVATE\n@2 a `a` kind 0\n"
+    "rows in declaration order; exports without an ordinal take the lowest unused ones in name order")
+  (test.assert-string-eq
+    (& (def-rows "LIBRARY x\nEXPORTS\n  c CONSTANT\n"))
+    "error: x.def:3:5: CONST and CONSTANT are not admitted export attributes; mark data exports DATA, and constness comes from the resolved target's typed symbol kind"
+    "CONSTANT is the reader's diagnostic")
+  (test.assert-string-eq
+    (& (def-rows "EXPORTS\n  f\n"))
+    "error: a DLL link needs a basename from the manifest or a LIBRARY statement"
+    "LIBRARY names the DLL"))
+
 (test pe-exports-merge (merge-tests))
 
 (test pe-exports-ordinals (ordinal-tests))
@@ -981,6 +1027,8 @@
 (test pe-exports-forwarders (forwarder-tests))
 
 (test pe-exports-dll-name (dll-tests))
+
+(test pe-exports-def-table (def-table-tests))
 
 (test pe-exports-directives (directive-tests))
 

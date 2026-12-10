@@ -56,6 +56,7 @@
 ;#             [(hmac.HmacSha256TagErr _) 1]))]
 ;#       [(crypto_secret.SecretBytesErr _) 1])))
 ;# ```
+(import stdlib.atomic)
 (import stdlib.byte_buf as buf)
 (import stdlib.crypto_secret as secret)
 (import stdlib.crypto_sha256 as sha)
@@ -142,8 +143,8 @@
   (extern (hmac-runtime-alloc [size : i64]) : (MutPtr u8) (:symbol "tl_alloc")))
 
 ;: Owner stamp, shared with the backing allocation.
-(define hmac-generation : i64
-  0)
+(define hmac-generation : atomic.AtomicI64Buffer
+  (atomic.i64-buffer 1))
 
 ;: Practical default budgets: 64 KiB keys and 16 MiB messages.
 (define (default-limits) : HmacSha256Limits
@@ -315,13 +316,14 @@
                 (hmac-runtime-alloc
                   (comptime (size-of (type HmacSha256Storage))))
                 : (MutPtr HmacSha256Storage)))]
-          (set! hmac-generation (+ hmac-generation 1))
+          [generation : i64
+            (+ (atomic.atomic-i64-fetch-add! (& hmac-generation) 0 1) 1)]
           (unsafe
             (ptr-write!
               storage
               (HmacSha256Storage
                 0
-                hmac-generation
+                generation
                 limits
                 0
                 (sha.new)
@@ -336,7 +338,7 @@
               (HmacSha256NewErr error)]
             [(HmacSha256Ok)
               (HmacSha256NewOk
-                (HmacSha256State (HmacSha256Handle storage hmac-generation)))]))])))
+                (HmacSha256State (HmacSha256Handle storage generation)))]))])))
 
 ;: Construct from a borrowed variable secret; validate public budgets first.
 (define (new [key : (& key secret.SecretBytes)] [limits : HmacSha256Limits]) : HmacSha256NewResult

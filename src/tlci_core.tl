@@ -19,10 +19,10 @@
   (reader.symbol-text-for-syntax-id name-id))
 
 (define (tlci-string-length [text : (& text str)]) : i64
-  (__tl_string_length text))
+  (string.string-length text))
 
 (define (tlci-string-ref [text : (& text str)] [index : i64]) : char
-  (__tl_string_ref text index))
+  (string.string-ref text index))
 
 (defstruct TlciSpmdSpecialization
   (abi String)

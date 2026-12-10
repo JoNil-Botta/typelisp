@@ -1,4 +1,6 @@
 ;; Copy payloads are snapshots even when their source is overwritten in the arm.
+(import stdlib.string)
+
 (defenum Token
   (Num i64)
   (Other i64)
@@ -82,7 +84,7 @@
     (match (& label)
       [(Label text code)
         (begin
-          (set! length (__tl_string_length text))
+          (set! length (string.string-length text))
           (set! label (Label "after" 100))
           (+ length code))])))
 

@@ -1,0 +1,4 @@
+# Prebuilt stdlib SPMD compact body extraction for top-level and/or macros (#10962).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c278_10962_prebuilt_spmd_and_or|all|0,1,2|tests/integration/c278_10962_prebuilt_spmd_and_or.tl|42|-|-|stdlib/byte_reader.tl stdlib/idna_unicode12.tl|-

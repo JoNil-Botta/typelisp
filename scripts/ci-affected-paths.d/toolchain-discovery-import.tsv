@@ -1,0 +1,4 @@
+path	required	advisory	reason
+src/tests/toolchain_profile_linux_discovery_import_tests.tl	stage2-inline-typelisp-tests	@compiler	Recorded GCC/Clang transcript import tests over a fake host tree.
+tests/toolchain/linux-discovery/*	stage2-inline-typelisp-tests,toolchain-discovery-real-host	@corpus	Recorded transcripts and the real-host import driver.
+scripts/ci-gates.d/toolchain-discovery-real-host.tsv	toolchain-discovery-real-host	@corpus	Registers the real-host import gate.

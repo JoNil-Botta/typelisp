@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	-4036.022	Ownership normalization builds the aimed (pointed) region graph only for bodies with a reborrow or dereference that reads it; local same-host own cost -494,191,955 Ir (M(T) 121,951,127,439 vs M(B) 122,445,319,394, merged with main 8304f43c30); no work skipped

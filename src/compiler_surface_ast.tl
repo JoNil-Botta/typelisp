@@ -74,6 +74,9 @@
 (define surface-ast-magic : i64
   3544386045472754772)
 (define surface-ast-schema-version : i64
+  ;; 23: identity references use surface-identity schema 3, which adds
+  ;; validated RuntimePrivateIntrinsic macro-global role code 2 (3*N^2 lane).
+  ;;
   ;; 22: each struct field records its opacity after cleanup metadata.
   ;;
   ;; 21: AstExpr tag 90 adds the CloneOut scratch-form clone-out step (#8223).
@@ -140,7 +143,7 @@
   ;; requires TlciProducerIdentityAdmission.ExactMatch and degrades to re-parse),
   ;; so this is a deployment invariant rather than a format-compatibility one --
   ;; but the version still moves whenever the encoding shape does.
-  22)
+  23)
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -1613,6 +1616,9 @@
     [seen : sym_i64_env.SymI64Env]
     [pools : ast.AstNodePoolContext])
     (:cold) : unit
+    (set!
+      context.type-bases
+      (ast.ast-node-pool-context-type-segment-bases (& pools)))
     (let
       [type-count : i64 (ast.ast-node-pool-context-type-len pools)]
       [expr-count : i64 (ast.ast-node-pool-context-expr-len pools)]
@@ -1783,6 +1789,7 @@
   [expr-count : i64])
   (:cold) : unit
   (ast.ast-node-pool-context-reset-to! pools 0 0)
+  (set! reader.type-pool pools.type-pool)
   (for [index (iterator.range 0 type-count)]
     (let
       [new-id : i64

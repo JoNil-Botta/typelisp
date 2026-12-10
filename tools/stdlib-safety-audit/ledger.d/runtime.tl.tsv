@@ -52,7 +52,13 @@ call	function:stdlib.runtime/panic-abort-at	function:stdlib.runtime/abort-write-
 call	function:stdlib.runtime/region-abort	function:stdlib.runtime/abort-write
 call	function:stdlib.runtime/runtime-test-assertion-failure!	function:stdlib.runtime/abort-write
 call	function:stdlib.runtime/runtime-test-assertion-failure!	function:stdlib.runtime/os-exit
+call	function:stdlib.runtime/runtime-test-assertion-failure!	function:stdlib.runtime/runtime-test-output-lock!
+call	function:stdlib.runtime/runtime-test-assertion-failure!	function:stdlib.runtime/runtime-test-output-unlock!
 call	function:stdlib.runtime/runtime-test-assertion-failure!	function:stdlib.runtime/runtime-test-write-output!
+call	function:stdlib.runtime/runtime-test-case-begin!	function:stdlib.runtime/runtime-test-output-lock!
+call	function:stdlib.runtime/runtime-test-case-begin!	function:stdlib.runtime/runtime-test-output-unlock!
+call	function:stdlib.runtime/runtime-test-case-finish!	function:stdlib.runtime/runtime-test-output-lock!
+call	function:stdlib.runtime/runtime-test-case-finish!	function:stdlib.runtime/runtime-test-output-unlock!
 call	function:stdlib.runtime/runtime-test-seal-output!	function:stdlib.runtime/runtime-test-output-lock!
 call	function:stdlib.runtime/runtime-test-seal-output!	function:stdlib.runtime/runtime-test-output-unlock!
 call	function:stdlib.runtime/runtime-test-suite-begin-with-output!	function:stdlib.runtime/runtime-test-output-lock!
@@ -87,9 +93,9 @@ call	function:stdlib.runtime/string-concat5	extern:stdlib.runtime/runtime-alloc
 call	function:stdlib.runtime/string-concat5	extern:stdlib.runtime/runtime-copy-bytes!
 call	function:stdlib.runtime/substring	extern:stdlib.runtime/runtime-alloc
 call	function:stdlib.runtime/substring	extern:stdlib.runtime/runtime-copy-bytes!
-decl	extern:stdlib.runtime/array-zero	extern	stdlib/runtime.tl	1554	3	unsafe	-	-	-
-decl	extern:stdlib.runtime/mem-copy-fwd	extern	stdlib/runtime.tl	1539	3	unsafe	-	-	-
-decl	extern:stdlib.runtime/mem-fill8	extern	stdlib/runtime.tl	1522	3	unsafe	-	-	-
+decl	extern:stdlib.runtime/array-zero	extern	stdlib/runtime.tl	1562	3	unsafe	-	-	-
+decl	extern:stdlib.runtime/mem-copy-fwd	extern	stdlib/runtime.tl	1547	3	unsafe	-	-	-
+decl	extern:stdlib.runtime/mem-fill8	extern	stdlib/runtime.tl	1530	3	unsafe	-	-	-
 decl	extern:stdlib.runtime/runtime-alloc	extern	stdlib/runtime.tl	87	1	ordinary	-	-	-
 decl	extern:stdlib.runtime/runtime-arena-current	extern	stdlib/runtime.tl	104	1	ordinary	-	-	-
 decl	extern:stdlib.runtime/runtime-arena-make-atomic	extern	stdlib/runtime.tl	107	1	ordinary	-	-	-
@@ -115,18 +121,18 @@ decl	function:stdlib.runtime/atomic-i64-store-ptr!	function	stdlib/runtime.tl	12
 decl	function:stdlib.runtime/c-function-null-abort	function	stdlib/runtime.tl	974	1	ordinary	-	-	-
 decl	function:stdlib.runtime/div-abort	function	stdlib/runtime.tl	960	1	ordinary	-	-	-
 decl	function:stdlib.runtime/div-abort-at	function	stdlib/runtime.tl	1045	3	unsafe	-	-	-
-decl	function:stdlib.runtime/int-to-string	function	stdlib/runtime.tl	1305	1	ordinary	-	-	-
+decl	function:stdlib.runtime/int-to-string	function	stdlib/runtime.tl	1313	1	ordinary	-	-	-
 decl	function:stdlib.runtime/oob-abort	function	stdlib/runtime.tl	953	1	ordinary	-	-	-
 decl	function:stdlib.runtime/oob-abort-at	function	stdlib/runtime.tl	1026	3	unsafe	-	-	-
-decl	function:stdlib.runtime/oom-abort	function	stdlib/runtime.tl	1572	1	ordinary	-	-	-
+decl	function:stdlib.runtime/oom-abort	function	stdlib/runtime.tl	1580	1	ordinary	-	-	-
 decl	function:stdlib.runtime/os-exit	function	stdlib/runtime.tl	245	1	ordinary	-	-	-
 decl	function:stdlib.runtime/os-write	function	stdlib/runtime.tl	222	3	unsafe	-	-	-
 decl	function:stdlib.runtime/panic-abort-at	function	stdlib/runtime.tl	1092	3	unsafe	-	-	-
 decl	function:stdlib.runtime/ptr-arg	function	stdlib/runtime.tl	197	3	unsafe	-	-	-
-decl	function:stdlib.runtime/region-abort	function	stdlib/runtime.tl	1559	1	ordinary	-	-	-
-decl	function:stdlib.runtime/runtime-test-assertion-failure!	function	stdlib/runtime.tl	1247	1	ordinary	-	-	-
+decl	function:stdlib.runtime/region-abort	function	stdlib/runtime.tl	1567	1	ordinary	-	-	-
+decl	function:stdlib.runtime/runtime-test-assertion-failure!	function	stdlib/runtime.tl	1249	1	ordinary	-	-	-
 decl	function:stdlib.runtime/runtime-test-case-begin!	function	stdlib/runtime.tl	1243	1	ordinary	-	-	-
-decl	function:stdlib.runtime/runtime-test-case-finish!	function	stdlib/runtime.tl	1257	1	ordinary	-	-	-
+decl	function:stdlib.runtime/runtime-test-case-finish!	function	stdlib/runtime.tl	1261	1	ordinary	-	-	-
 decl	function:stdlib.runtime/runtime-test-output-byte-count	function	stdlib/runtime.tl	1235	1	ordinary	-	-	-
 decl	function:stdlib.runtime/runtime-test-output-exceeded?	function	stdlib/runtime.tl	1239	1	ordinary	-	-	-
 decl	function:stdlib.runtime/runtime-test-output-lock!	function	stdlib/runtime.tl	1168	1	ordinary	-	-	-
@@ -134,21 +140,21 @@ decl	function:stdlib.runtime/runtime-test-output-unlock!	function	stdlib/runtime
 decl	function:stdlib.runtime/runtime-test-seal-output!	function	stdlib/runtime.tl	1228	1	ordinary	-	-	-
 decl	function:stdlib.runtime/runtime-test-suite-begin!	function	stdlib/runtime.tl	1179	1	ordinary	-	-	-
 decl	function:stdlib.runtime/runtime-test-suite-begin-with-output!	function	stdlib/runtime.tl	1188	3	unsafe	-	-	-
-decl	function:stdlib.runtime/runtime-test-suite-finish	function	stdlib/runtime.tl	1294	1	ordinary	-	-	-
-decl	function:stdlib.runtime/runtime-test-suite-finish-counts	function	stdlib/runtime.tl	1266	1	ordinary	-	-	-
-decl	function:stdlib.runtime/runtime-test-suite-finish-with-skips	function	stdlib/runtime.tl	1298	1	ordinary	-	-	-
+decl	function:stdlib.runtime/runtime-test-suite-finish	function	stdlib/runtime.tl	1302	1	ordinary	-	-	-
+decl	function:stdlib.runtime/runtime-test-suite-finish-counts	function	stdlib/runtime.tl	1274	1	ordinary	-	-	-
+decl	function:stdlib.runtime/runtime-test-suite-finish-with-skips	function	stdlib/runtime.tl	1306	1	ordinary	-	-	-
 decl	function:stdlib.runtime/runtime-test-write-output!	function	stdlib/runtime.tl	1200	1	ordinary	-	-	-
 decl	function:stdlib.runtime/shift-abort	function	stdlib/runtime.tl	967	1	ordinary	-	-	-
 decl	function:stdlib.runtime/shift-abort-at	function	stdlib/runtime.tl	1067	3	unsafe	-	-	-
-decl	function:stdlib.runtime/str-view	function	stdlib/runtime.tl	1377	3	unsafe	-	-	-
-decl	function:stdlib.runtime/str-view-arena-get	function	stdlib/runtime.tl	1365	1	ordinary	-	-	-
-decl	function:stdlib.runtime/string-concat	function	stdlib/runtime.tl	1410	3	unsafe	-	-	-
-decl	function:stdlib.runtime/string-concat3	function	stdlib/runtime.tl	1428	3	unsafe	-	-	-
-decl	function:stdlib.runtime/string-concat4	function	stdlib/runtime.tl	1452	3	unsafe	-	-	-
-decl	function:stdlib.runtime/string-concat5	function	stdlib/runtime.tl	1481	3	unsafe	-	-	-
+decl	function:stdlib.runtime/str-view	function	stdlib/runtime.tl	1385	3	unsafe	-	-	-
+decl	function:stdlib.runtime/str-view-arena-get	function	stdlib/runtime.tl	1373	1	ordinary	-	-	-
+decl	function:stdlib.runtime/string-concat	function	stdlib/runtime.tl	1418	3	unsafe	-	-	-
+decl	function:stdlib.runtime/string-concat3	function	stdlib/runtime.tl	1436	3	unsafe	-	-	-
+decl	function:stdlib.runtime/string-concat4	function	stdlib/runtime.tl	1460	3	unsafe	-	-	-
+decl	function:stdlib.runtime/string-concat5	function	stdlib/runtime.tl	1489	3	unsafe	-	-	-
 decl	function:stdlib.runtime/string-length	function	stdlib/runtime.tl	24	1	ordinary	-	-	-
-decl	function:stdlib.runtime/substring	function	stdlib/runtime.tl	1351	3	unsafe	-	-	-
-decl	value:stdlib.runtime/runtime-str-view-arena	value	stdlib/runtime.tl	1361	1	ordinary	-	-	-
+decl	function:stdlib.runtime/substring	function	stdlib/runtime.tl	1359	3	unsafe	-	-	-
+decl	value:stdlib.runtime/runtime-str-view-arena	value	stdlib/runtime.tl	1369	1	ordinary	-	-	-
 decl	value:stdlib.runtime/runtime-test-case-failed	value	stdlib/runtime.tl	1138	1	ordinary	-	-	-
 decl	value:stdlib.runtime/runtime-test-failed-count	value	stdlib/runtime.tl	1142	1	ordinary	-	-	-
 decl	value:stdlib.runtime/runtime-test-output-address	value	stdlib/runtime.tl	1148	1	ordinary	-	-	-
@@ -265,6 +271,7 @@ operation	function:stdlib.runtime/ptr-arg	surface:unsafe
 operation	function:stdlib.runtime/region-abort	surface:begin
 operation	function:stdlib.runtime/runtime-test-assertion-failure!	surface:begin
 operation	function:stdlib.runtime/runtime-test-assertion-failure!	surface:if
+operation	function:stdlib.runtime/runtime-test-case-begin!	surface:begin
 operation	function:stdlib.runtime/runtime-test-case-finish!	surface:+
 operation	function:stdlib.runtime/runtime-test-case-finish!	surface:begin
 operation	function:stdlib.runtime/runtime-test-case-finish!	surface:if
@@ -610,9 +617,22 @@ reaches-operation	function:stdlib.runtime/runtime-test-assertion-failure!	surfac
 reaches-operation	function:stdlib.runtime/runtime-test-assertion-failure!	surface:syscall
 reaches-operation	function:stdlib.runtime/runtime-test-assertion-failure!	surface:unsafe
 reaches-operation	function:stdlib.runtime/runtime-test-assertion-failure!	surface:while
+reaches-operation	function:stdlib.runtime/runtime-test-case-begin!	surface:!=
+reaches-operation	function:stdlib.runtime/runtime-test-case-begin!	surface:atomic-cas!
+reaches-operation	function:stdlib.runtime/runtime-test-case-begin!	surface:atomic-store!
+reaches-operation	function:stdlib.runtime/runtime-test-case-begin!	surface:begin
+reaches-operation	function:stdlib.runtime/runtime-test-case-begin!	surface:ptr-addr-of
+reaches-operation	function:stdlib.runtime/runtime-test-case-begin!	surface:unsafe
+reaches-operation	function:stdlib.runtime/runtime-test-case-begin!	surface:while
+reaches-operation	function:stdlib.runtime/runtime-test-case-finish!	surface:!=
 reaches-operation	function:stdlib.runtime/runtime-test-case-finish!	surface:+
+reaches-operation	function:stdlib.runtime/runtime-test-case-finish!	surface:atomic-cas!
+reaches-operation	function:stdlib.runtime/runtime-test-case-finish!	surface:atomic-store!
 reaches-operation	function:stdlib.runtime/runtime-test-case-finish!	surface:begin
 reaches-operation	function:stdlib.runtime/runtime-test-case-finish!	surface:if
+reaches-operation	function:stdlib.runtime/runtime-test-case-finish!	surface:ptr-addr-of
+reaches-operation	function:stdlib.runtime/runtime-test-case-finish!	surface:unsafe
+reaches-operation	function:stdlib.runtime/runtime-test-case-finish!	surface:while
 reaches-operation	function:stdlib.runtime/runtime-test-output-lock!	surface:!=
 reaches-operation	function:stdlib.runtime/runtime-test-output-lock!	surface:atomic-cas!
 reaches-operation	function:stdlib.runtime/runtime-test-output-lock!	surface:ptr-addr-of
@@ -966,7 +986,13 @@ call	function:stdlib.runtime/panic-abort-at	function:stdlib.runtime/abort-write-
 call	function:stdlib.runtime/region-abort	function:stdlib.runtime/abort-write
 call	function:stdlib.runtime/runtime-test-assertion-failure!	function:stdlib.runtime/abort-write
 call	function:stdlib.runtime/runtime-test-assertion-failure!	function:stdlib.runtime/os-exit
+call	function:stdlib.runtime/runtime-test-assertion-failure!	function:stdlib.runtime/runtime-test-output-lock!
+call	function:stdlib.runtime/runtime-test-assertion-failure!	function:stdlib.runtime/runtime-test-output-unlock!
 call	function:stdlib.runtime/runtime-test-assertion-failure!	function:stdlib.runtime/runtime-test-write-output!
+call	function:stdlib.runtime/runtime-test-case-begin!	function:stdlib.runtime/runtime-test-output-lock!
+call	function:stdlib.runtime/runtime-test-case-begin!	function:stdlib.runtime/runtime-test-output-unlock!
+call	function:stdlib.runtime/runtime-test-case-finish!	function:stdlib.runtime/runtime-test-output-lock!
+call	function:stdlib.runtime/runtime-test-case-finish!	function:stdlib.runtime/runtime-test-output-unlock!
 call	function:stdlib.runtime/runtime-test-seal-output!	function:stdlib.runtime/runtime-test-output-lock!
 call	function:stdlib.runtime/runtime-test-seal-output!	function:stdlib.runtime/runtime-test-output-unlock!
 call	function:stdlib.runtime/runtime-test-suite-begin-with-output!	function:stdlib.runtime/runtime-test-output-lock!
@@ -1006,9 +1032,9 @@ call	function:stdlib.runtime/windows-allocation-abort	function:stdlib.runtime/ab
 call	function:stdlib.runtime/windows-allocation-abort	function:stdlib.runtime/abort-write-decimal
 call	function:stdlib.runtime/windows-allocation-abort	function:stdlib.runtime/abort-write-word
 call	function:stdlib.runtime/windows-allocation-abort	function:stdlib.runtime/os-exit
-decl	extern:stdlib.runtime/array-zero	extern	stdlib/runtime.tl	1554	3	unsafe	-	-	-
-decl	extern:stdlib.runtime/mem-copy-fwd	extern	stdlib/runtime.tl	1539	3	unsafe	-	-	-
-decl	extern:stdlib.runtime/mem-fill8	extern	stdlib/runtime.tl	1522	3	unsafe	-	-	-
+decl	extern:stdlib.runtime/array-zero	extern	stdlib/runtime.tl	1562	3	unsafe	-	-	-
+decl	extern:stdlib.runtime/mem-copy-fwd	extern	stdlib/runtime.tl	1547	3	unsafe	-	-	-
+decl	extern:stdlib.runtime/mem-fill8	extern	stdlib/runtime.tl	1530	3	unsafe	-	-	-
 decl	extern:stdlib.runtime/runtime-alloc	extern	stdlib/runtime.tl	87	1	ordinary	-	-	-
 decl	extern:stdlib.runtime/runtime-arena-current	extern	stdlib/runtime.tl	104	1	ordinary	-	-	-
 decl	extern:stdlib.runtime/runtime-arena-make-atomic	extern	stdlib/runtime.tl	107	1	ordinary	-	-	-
@@ -1037,18 +1063,18 @@ decl	function:stdlib.runtime/atomic-i64-store-ptr!	function	stdlib/runtime.tl	12
 decl	function:stdlib.runtime/c-function-null-abort	function	stdlib/runtime.tl	974	1	ordinary	-	-	-
 decl	function:stdlib.runtime/div-abort	function	stdlib/runtime.tl	960	1	ordinary	-	-	-
 decl	function:stdlib.runtime/div-abort-at	function	stdlib/runtime.tl	1045	3	unsafe	-	-	-
-decl	function:stdlib.runtime/int-to-string	function	stdlib/runtime.tl	1305	1	ordinary	-	-	-
+decl	function:stdlib.runtime/int-to-string	function	stdlib/runtime.tl	1313	1	ordinary	-	-	-
 decl	function:stdlib.runtime/oob-abort	function	stdlib/runtime.tl	953	1	ordinary	-	-	-
 decl	function:stdlib.runtime/oob-abort-at	function	stdlib/runtime.tl	1026	3	unsafe	-	-	-
-decl	function:stdlib.runtime/oom-abort	function	stdlib/runtime.tl	1572	1	ordinary	-	-	-
+decl	function:stdlib.runtime/oom-abort	function	stdlib/runtime.tl	1580	1	ordinary	-	-	-
 decl	function:stdlib.runtime/os-exit	function	stdlib/runtime.tl	245	1	ordinary	-	-	-
 decl	function:stdlib.runtime/os-write	function	stdlib/runtime.tl	222	3	unsafe	-	-	-
 decl	function:stdlib.runtime/panic-abort-at	function	stdlib/runtime.tl	1092	3	unsafe	-	-	-
 decl	function:stdlib.runtime/ptr-arg	function	stdlib/runtime.tl	197	3	unsafe	-	-	-
-decl	function:stdlib.runtime/region-abort	function	stdlib/runtime.tl	1559	1	ordinary	-	-	-
-decl	function:stdlib.runtime/runtime-test-assertion-failure!	function	stdlib/runtime.tl	1247	1	ordinary	-	-	-
+decl	function:stdlib.runtime/region-abort	function	stdlib/runtime.tl	1567	1	ordinary	-	-	-
+decl	function:stdlib.runtime/runtime-test-assertion-failure!	function	stdlib/runtime.tl	1249	1	ordinary	-	-	-
 decl	function:stdlib.runtime/runtime-test-case-begin!	function	stdlib/runtime.tl	1243	1	ordinary	-	-	-
-decl	function:stdlib.runtime/runtime-test-case-finish!	function	stdlib/runtime.tl	1257	1	ordinary	-	-	-
+decl	function:stdlib.runtime/runtime-test-case-finish!	function	stdlib/runtime.tl	1261	1	ordinary	-	-	-
 decl	function:stdlib.runtime/runtime-test-output-byte-count	function	stdlib/runtime.tl	1235	1	ordinary	-	-	-
 decl	function:stdlib.runtime/runtime-test-output-exceeded?	function	stdlib/runtime.tl	1239	1	ordinary	-	-	-
 decl	function:stdlib.runtime/runtime-test-output-lock!	function	stdlib/runtime.tl	1168	1	ordinary	-	-	-
@@ -1056,23 +1082,23 @@ decl	function:stdlib.runtime/runtime-test-output-unlock!	function	stdlib/runtime
 decl	function:stdlib.runtime/runtime-test-seal-output!	function	stdlib/runtime.tl	1228	1	ordinary	-	-	-
 decl	function:stdlib.runtime/runtime-test-suite-begin!	function	stdlib/runtime.tl	1179	1	ordinary	-	-	-
 decl	function:stdlib.runtime/runtime-test-suite-begin-with-output!	function	stdlib/runtime.tl	1188	3	unsafe	-	-	-
-decl	function:stdlib.runtime/runtime-test-suite-finish	function	stdlib/runtime.tl	1294	1	ordinary	-	-	-
-decl	function:stdlib.runtime/runtime-test-suite-finish-counts	function	stdlib/runtime.tl	1266	1	ordinary	-	-	-
-decl	function:stdlib.runtime/runtime-test-suite-finish-with-skips	function	stdlib/runtime.tl	1298	1	ordinary	-	-	-
+decl	function:stdlib.runtime/runtime-test-suite-finish	function	stdlib/runtime.tl	1302	1	ordinary	-	-	-
+decl	function:stdlib.runtime/runtime-test-suite-finish-counts	function	stdlib/runtime.tl	1274	1	ordinary	-	-	-
+decl	function:stdlib.runtime/runtime-test-suite-finish-with-skips	function	stdlib/runtime.tl	1306	1	ordinary	-	-	-
 decl	function:stdlib.runtime/runtime-test-write-output!	function	stdlib/runtime.tl	1200	1	ordinary	-	-	-
 decl	function:stdlib.runtime/runtime-windows-fd-handle	function	stdlib/runtime.tl	208	3	ordinary	-	-	-
 decl	function:stdlib.runtime/shift-abort	function	stdlib/runtime.tl	967	1	ordinary	-	-	-
 decl	function:stdlib.runtime/shift-abort-at	function	stdlib/runtime.tl	1067	3	unsafe	-	-	-
-decl	function:stdlib.runtime/str-view	function	stdlib/runtime.tl	1377	3	unsafe	-	-	-
-decl	function:stdlib.runtime/str-view-arena-get	function	stdlib/runtime.tl	1365	1	ordinary	-	-	-
-decl	function:stdlib.runtime/string-concat	function	stdlib/runtime.tl	1410	3	unsafe	-	-	-
-decl	function:stdlib.runtime/string-concat3	function	stdlib/runtime.tl	1428	3	unsafe	-	-	-
-decl	function:stdlib.runtime/string-concat4	function	stdlib/runtime.tl	1452	3	unsafe	-	-	-
-decl	function:stdlib.runtime/string-concat5	function	stdlib/runtime.tl	1481	3	unsafe	-	-	-
+decl	function:stdlib.runtime/str-view	function	stdlib/runtime.tl	1385	3	unsafe	-	-	-
+decl	function:stdlib.runtime/str-view-arena-get	function	stdlib/runtime.tl	1373	1	ordinary	-	-	-
+decl	function:stdlib.runtime/string-concat	function	stdlib/runtime.tl	1418	3	unsafe	-	-	-
+decl	function:stdlib.runtime/string-concat3	function	stdlib/runtime.tl	1436	3	unsafe	-	-	-
+decl	function:stdlib.runtime/string-concat4	function	stdlib/runtime.tl	1460	3	unsafe	-	-	-
+decl	function:stdlib.runtime/string-concat5	function	stdlib/runtime.tl	1489	3	unsafe	-	-	-
 decl	function:stdlib.runtime/string-length	function	stdlib/runtime.tl	24	1	ordinary	-	-	-
-decl	function:stdlib.runtime/substring	function	stdlib/runtime.tl	1351	3	unsafe	-	-	-
+decl	function:stdlib.runtime/substring	function	stdlib/runtime.tl	1359	3	unsafe	-	-	-
 decl	function:stdlib.runtime/windows-allocation-abort	function	stdlib/runtime.tl	921	3	ordinary	-	-	-
-decl	value:stdlib.runtime/runtime-str-view-arena	value	stdlib/runtime.tl	1361	1	ordinary	-	-	-
+decl	value:stdlib.runtime/runtime-str-view-arena	value	stdlib/runtime.tl	1369	1	ordinary	-	-	-
 decl	value:stdlib.runtime/runtime-test-case-failed	value	stdlib/runtime.tl	1138	1	ordinary	-	-	-
 decl	value:stdlib.runtime/runtime-test-failed-count	value	stdlib/runtime.tl	1142	1	ordinary	-	-	-
 decl	value:stdlib.runtime/runtime-test-output-address	value	stdlib/runtime.tl	1148	1	ordinary	-	-	-
@@ -1195,6 +1221,7 @@ operation	function:stdlib.runtime/ptr-arg	surface:unsafe
 operation	function:stdlib.runtime/region-abort	surface:begin
 operation	function:stdlib.runtime/runtime-test-assertion-failure!	surface:begin
 operation	function:stdlib.runtime/runtime-test-assertion-failure!	surface:if
+operation	function:stdlib.runtime/runtime-test-case-begin!	surface:begin
 operation	function:stdlib.runtime/runtime-test-case-finish!	surface:+
 operation	function:stdlib.runtime/runtime-test-case-finish!	surface:begin
 operation	function:stdlib.runtime/runtime-test-case-finish!	surface:if
@@ -1554,9 +1581,22 @@ reaches-operation	function:stdlib.runtime/runtime-test-assertion-failure!	surfac
 reaches-operation	function:stdlib.runtime/runtime-test-assertion-failure!	surface:string-length
 reaches-operation	function:stdlib.runtime/runtime-test-assertion-failure!	surface:unsafe
 reaches-operation	function:stdlib.runtime/runtime-test-assertion-failure!	surface:while
+reaches-operation	function:stdlib.runtime/runtime-test-case-begin!	surface:!=
+reaches-operation	function:stdlib.runtime/runtime-test-case-begin!	surface:atomic-cas!
+reaches-operation	function:stdlib.runtime/runtime-test-case-begin!	surface:atomic-store!
+reaches-operation	function:stdlib.runtime/runtime-test-case-begin!	surface:begin
+reaches-operation	function:stdlib.runtime/runtime-test-case-begin!	surface:ptr-addr-of
+reaches-operation	function:stdlib.runtime/runtime-test-case-begin!	surface:unsafe
+reaches-operation	function:stdlib.runtime/runtime-test-case-begin!	surface:while
+reaches-operation	function:stdlib.runtime/runtime-test-case-finish!	surface:!=
 reaches-operation	function:stdlib.runtime/runtime-test-case-finish!	surface:+
+reaches-operation	function:stdlib.runtime/runtime-test-case-finish!	surface:atomic-cas!
+reaches-operation	function:stdlib.runtime/runtime-test-case-finish!	surface:atomic-store!
 reaches-operation	function:stdlib.runtime/runtime-test-case-finish!	surface:begin
 reaches-operation	function:stdlib.runtime/runtime-test-case-finish!	surface:if
+reaches-operation	function:stdlib.runtime/runtime-test-case-finish!	surface:ptr-addr-of
+reaches-operation	function:stdlib.runtime/runtime-test-case-finish!	surface:unsafe
+reaches-operation	function:stdlib.runtime/runtime-test-case-finish!	surface:while
 reaches-operation	function:stdlib.runtime/runtime-test-output-lock!	surface:!=
 reaches-operation	function:stdlib.runtime/runtime-test-output-lock!	surface:atomic-cas!
 reaches-operation	function:stdlib.runtime/runtime-test-output-lock!	surface:ptr-addr-of

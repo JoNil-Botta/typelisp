@@ -1641,12 +1641,37 @@
           (return false))))
     true))
 
+;; Raw linker arguments cannot be confined to a fetched checkout (#11198).
+(define (build-package-fetched-raw-args-message
+  [name : (& str)]
+  [field : String])
+  (:cold) : String
+  (str_cat.str-cat-scoped
+    "build: fetched dependency `"
+    (string.copy name)
+    "` declares raw linker arguments in "
+    field
+    "; only the root package and local path dependencies may pass raw linker arguments"))
+
 (define (build-package-fetched-link-set
   [root : (& str)]
   [name : (& str)]
   [prefix : (& str)]
   [set : (& load.CompilerPkgLinkSet)])
   (:cold) : ResultBuildPackageString
+  (when
+    (> (fs.string-vector-len (& set.args)) 0)
+    (return
+      (Err
+        (build-package-failure
+          DependencyPolicy
+          (fs.path-join root "typelisp.pkg")
+          (build-package-fetched-raw-args-message
+            name
+            (str_cat.str-cat-scoped
+              "`(link ("
+              (string.copy prefix)
+              "args ...))`"))))))
   (for [i (iterator.range 0 (fs.string-vector-len (& set.libraries)))]
     (let
       [library : String (fs.string-vector-get (& set.libraries) i "")]
@@ -1722,6 +1747,145 @@
       (str_cat.str-cat
         "build: cannot authenticate fetched manifest "
         (string.copy path)))))
+
+;; Extern link metadata from a fetched dependency's sources follows the same
+;; policy as its manifest `(link ...)`: no raw arguments, plain library names
+;; and search paths confined to the checkout inventory.
+;; The checkout's package name, read and authenticated once per checkout.
+(define (build-package-fetched-checkout-name
+  [index : (& package_cache_core.PackageSourceIndex)]
+  [names : (&mut cli_svec.Vec)]
+  [slot : i64])
+  (:cold) : ResultBuildPackageString
+  (let
+    [cached : String (cli_svec.get names slot "")]
+    (when (> (string.string-length (& cached)) 0) (return (Ok cached)))
+    (match (build-package-read-fetched-manifest
+      (& (fs.path-join (& index.root) "typelisp.pkg"))
+      (&
+        (match (package_cache_core.package-source-index-member
+          index
+          "typelisp.pkg")
+          [(Tracked id) id]
+          [_ ""]))
+      (& index.root))
+      [(Ok manifest)
+        (cli_svec.set-ref! names slot (string.copy (& manifest.name)))
+        (Ok manifest.name)]
+      [(Err failure) (Err failure)])))
+
+(define (build-package-fetched-extern-links
+  [root : (& str)]
+  [name : (& str)]
+  [decl-path : (& str)]
+  [symbol : String]
+  [items : (& ast.AstExternLinkInputList)])
+  (:cold) : ResultBuildPackageString
+  (for [i (iterator.range 0 (ast.ast-extern-link-input-list-len items))]
+    (match (ast.ast-extern-link-input-list-get
+      items
+      i
+      (ast.ast-extern-link-input-fallback))
+      [(Arg _)
+        (return
+          (Err
+            (build-package-failure
+              DependencyPolicy
+              (string.copy decl-path)
+              (build-package-fetched-raw-args-message
+                name
+                (str_cat.str-cat-scoped
+                  "extern `"
+                  (string.copy (& symbol))
+                  "` `(:link-arg ...)`")))))]
+      [(Lib library)
+        (unless
+          (build-package-native-library-name? (& library))
+          (return
+            (Err
+              (build-package-failure
+                CacheIntegrity
+                (string.copy decl-path)
+                (str_cat.str-cat-scoped
+                  "build: fetched package `"
+                  (string.copy name)
+                  "` extern `"
+                  (string.copy (& symbol))
+                  "` `:link-lib` requires a plain native library name, got `"
+                  library
+                  "`")))))]
+      [(Search path)
+        (let
+          [paths : fs.FsStringVector (fs.string-vector-new)]
+          (fs.string-vector-push! (&mut paths) path)
+          (let
+            [_
+              (try
+                (build-package-fetched-search-paths
+                  root
+                  name
+                  ":link-search"
+                  (& paths)))]
+            unit))]))
+  (Ok ""))
+
+(define (build-package-validate-fetched-extern-links
+  [invocation : (& cli_option.CompilerInvocationPaths)]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)])
+  (:cold) : ResultBuildPackageString
+  (when (= invocation.fetched-sources.indexes.len 0) (return (Ok "")))
+  (let
+    [names : cli_svec.Vec (cli_svec.new)]
+    (for [_ (iterator.range 0 invocation.fetched-sources.indexes.len)]
+      (cli_svec.push-ref! (&mut names) ""))
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (match (ast.ast-decl-unwrapped
+        (ast.ast-decl-list-ref-borrowed decls index))
+        [(Extern _ _ _ metadata _)
+          (match (& (deref metadata))
+            [(Metadata _ _ items _ _)
+              (when
+                (> (ast.ast-extern-link-input-list-len items) 0)
+                (let
+                  [path : String (ast.ast-decl-path-list-get paths index "")]
+                  [checkout : i64
+                    (load.compiler-load-fetched-source-index
+                      invocation
+                      (&
+                        (source_overlay.compiler-source-canonical-path
+                          (& invocation.cwd)
+                          (& path))))]
+                  (when
+                    (>= checkout 0)
+                    (let
+                      [root : String
+                        (string.copy
+                          (&
+                            (array-ref
+                              invocation.fetched-sources.indexes.slots
+                              checkout).root))]
+                      [name : String
+                        (try
+                          (build-package-fetched-checkout-name
+                            (&
+                              (array-ref
+                                invocation.fetched-sources.indexes.slots
+                                checkout))
+                            (&mut names)
+                            checkout))]
+                      [_
+                        (try
+                          (build-package-fetched-extern-links
+                            (& root)
+                            (& name)
+                            (& path)
+                            (ast.ast-extern-metadata-symbol
+                              (& (deref metadata)))
+                            items))]
+                      unit))))])]
+        [_ unit])))
+  (Ok ""))
 
 (define (build-package-validate-fetched-manifest
   [alias : (& str)]
@@ -9275,6 +9439,15 @@
                     owned-paths
                     cfgs))
                 (let
+                  [_
+                    (match (build-package-validate-fetched-extern-links
+                      (& request.invocation)
+                      (& decls)
+                      (& paths))
+                      [(Err failure)
+                        (build-package-print-failure failure)
+                        (return (Finished 1))]
+                      [(Ok _) unit])]
                   [metadata-link-inputs : build_run_core.SourceToolLinkInputs
                     (build_run_core.source-tool-link-inputs-from-decls
                       (& decls)

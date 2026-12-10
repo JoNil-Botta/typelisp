@@ -5,17 +5,17 @@
 (import stdlib.math)
 
 (define (helper-f64-one-bits) : u64
-  (__tl_float_to_bits 1.0))
+  (math.f64-to-bits 1.0))
 
 (define (helper-f32-sum-bits [x : f32]) : u32
-  (__tl_float_to_bits (+ x (ann 2.0 : f32))))
+  (math.f32-to-bits (+ x (ann 2.0 : f32))))
 
 (define (cast-to-bits-f64-as-u32-map
   [out : (&mut out (__tl_dyn-array u32))]
   [n : i64]) : unit
   (foreach
     ([i : i64 0 n])
-    (set! (array-ref out i) (cast (__tl_float_to_bits 1.0) : u32))))
+    (set! (array-ref out i) (cast (math.f64-to-bits 1.0) : u32))))
 
 (define (cast-to-bits-f32-sum-as-u64-map
   [out : (&mut out (__tl_dyn-array u64))]
@@ -24,7 +24,7 @@
     ([i : i64 0 n])
     (set!
       (array-ref out i)
-      (cast (__tl_float_to_bits (+ (ann 1.0 : f32) (ann 2.0 : f32))) : u64))))
+      (cast (math.f32-to-bits (+ (ann 1.0 : f32) (ann 2.0 : f32))) : u64))))
 
 (define (cast-helper-f64-one-as-u32-map
   [out : (&mut out (__tl_dyn-array u32))]
@@ -48,7 +48,7 @@
     ([i : i64 0 n])
     (set!
       (array-ref out i)
-      (cast (__tl_float_from_bits (cast 0x3ff0000000000000 : u64)) : f32))))
+      (cast (math.f64-from-bits (cast 0x3ff0000000000000 : u64)) : f32))))
 
 (define (cast-from-bits-u32-as-f64-map
   [out : (&mut out (__tl_dyn-array f64))]
@@ -57,7 +57,7 @@
     ([i : i64 0 n])
     (set!
       (array-ref out i)
-      (cast (__tl_float_from_bits (cast 0x3fc00000 : u32)) : f64))))
+      (cast (math.f32-from-bits (cast 0x3fc00000 : u32)) : f64))))
 
 (define (from-bits-u32-wrap-cast-u64-map
   [out : (&mut out (__tl_dyn-array f64))]
@@ -66,8 +66,7 @@
     ([i : i64 0 n])
     (set!
       (array-ref out i)
-      (__tl_float_from_bits
-        (cast (+ (ann 0xffffffff : u32) (ann 1 : u32)) : u64)))))
+      (math.f64-from-bits (cast (+ (ann 0xffffffff : u32) (ann 1 : u32)) : u64)))))
 
 (define (from-bits-u64-shr-cast-u32-map
   [out : (&mut out (__tl_dyn-array f32))]
@@ -76,7 +75,7 @@
     ([i : i64 0 n])
     (set!
       (array-ref out i)
-      (__tl_float_from_bits
+      (math.f32-from-bits
         (cast (shr (cast 0x3ff0000000000000 : u64) (cast 32 : u64)) : u32)))))
 
 (define (from-bits-cast-to-bits-f64-as-u32-map
@@ -86,7 +85,7 @@
     ([i : i64 0 n])
     (set!
       (array-ref out i)
-      (__tl_float_from_bits (cast (__tl_float_to_bits 1.0) : u32)))))
+      (math.f32-from-bits (cast (math.f64-to-bits 1.0) : u32)))))
 
 (define (from-bits-i64-shr-hi-cast-u32-map
   [out : (&mut out (__tl_dyn-array f32))]
@@ -95,7 +94,7 @@
     ([i : i64 0 n])
     (set!
       (array-ref out i)
-      (__tl_float_from_bits
+      (math.f32-from-bits
         (let
           [x : i64 0x100000000]
           (cast (shr x 1) : u32))))))
@@ -107,7 +106,7 @@
     ([i : i64 0 n])
     (set!
       (array-ref out i)
-      (__tl_float_from_bits
+      (math.f32-from-bits
         (let
           [x : i64 0x3ff0000000000000]
           (cast (shr x 32) : u32))))))
@@ -117,14 +116,14 @@
   [n : i64]) : unit
   (foreach
     ([i : i64 0 n])
-    (set! (array-ref out i) (__tl_float_from_bits (cast (shr -1 1) : u64)))))
+    (set! (array-ref out i) (math.f64-from-bits (cast (shr -1 1) : u64)))))
 
 (define (from-bits-shr-neg1-cast-u32-map
   [out : (&mut out (__tl_dyn-array f32))]
   [n : i64]) : unit
   (foreach
     ([i : i64 0 n])
-    (set! (array-ref out i) (__tl_float_from_bits (cast (shr -1 1) : u32)))))
+    (set! (array-ref out i) (math.f32-from-bits (cast (shr -1 1) : u32)))))
 
 (define (from-bits-let-u32-wrap-cast-u64-map
   [out : (&mut out (__tl_dyn-array f64))]
@@ -133,7 +132,7 @@
     ([i : i64 0 n])
     (set!
       (array-ref out i)
-      (__tl_float_from_bits
+      (math.f64-from-bits
         (let
           [a : u32 0xffffffff]
           [b : u32 (+ a 1)]

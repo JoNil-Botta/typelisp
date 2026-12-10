@@ -64,12 +64,14 @@
 ;: Recoverable construction result. Invalid local policy/limits consume no
 ;: input and are never connection-poisoning.
 (defenum HttpResponseTrailerParserNewResult
+  (:must-use)
   (HttpResponseTrailerParserNewOk HttpResponseTrailerParser)
   (HttpResponseTrailerParserNewErr HttpResponseTrailerError))
 
 ;: One feed result. `consumed` is relative to this call. Complete and Err keep
 ;: the terminal parser so a later feed can deterministically consume zero.
 (defenum HttpResponseTrailerFeedResult
+  (:must-use)
   (HttpResponseTrailerFeedNeedInput HttpResponseTrailerParser i64)
   (HttpResponseTrailerFeedComplete HttpResponseTrailerParser i64)
   (HttpResponseTrailerFeedErr
@@ -79,6 +81,7 @@
 
 ;: Explicit EOF result for an open or terminal parser.
 (defenum HttpResponseTrailerFinishResult
+  (:must-use)
   (HttpResponseTrailerFinishComplete HttpResponseTrailerParser)
   (HttpResponseTrailerFinishErr
     HttpResponseTrailerParser
@@ -86,11 +89,13 @@
 
 ;: Consuming extraction of the separately retained trailer fields.
 (defenum HttpResponseTrailerFieldsResult
+  (:must-use)
   (HttpResponseTrailerFieldsOk http_types.HttpHeaders)
   (HttpResponseTrailerFieldsErr HttpResponseTrailerError))
 
 ;: Internal result after one line receives its CRLF.
 (defenum HttpResponseTrailerLineResult
+  (:must-use)
   (HttpResponseTrailerLineContinue)
   (HttpResponseTrailerLineComplete)
   (HttpResponseTrailerLineErr HttpResponseTrailerError))

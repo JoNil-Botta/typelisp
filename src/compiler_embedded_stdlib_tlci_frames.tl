@@ -16,8 +16,8 @@
   (index-end i64)
   (groups i64)
   (directory i64)
-  ;; The shared dictionary's raw length and its stream length; the dictionary
-  ;; stream comes first, at stream offset zero.
+  ;; The shared dictionary's length, stored raw at stream offset zero; its
+  ;; stream length equals it.
   (dictionary-len i64)
   (dictionary-stream i64))
 
@@ -140,7 +140,7 @@
           (> dictionary-len raw-limit)
           (< dictionary-stream 0)
           (> dictionary-stream stream-bytes)
-          (!= (= dictionary-len 0) (= dictionary-stream 0))
+          (!= dictionary-stream dictionary-len)
           (>
             count
             (/
@@ -250,22 +250,13 @@
             dictionary-len
             dictionary-stream))))))
 
-;; Expand the shared dictionary every group is coded after.
+;; The shared dictionary every group is coded after. It is stored raw at the
+;; start of the stream, so a reader copies it instead of expanding it.
 (define (compiler-embedded-stdlib-tlci-frames-dictionary
   [payload : (& payload (__tl_dyn-array u8))]
-  [catalog : (& catalog CompilerEmbeddedStdlibTlciFrames)]
-  [model : (& model lzss.CompilerLzssModel)]) : ResultCompilerEmbeddedStdlibTlciFramesGroup
-  (if (= catalog.dictionary-len 0)
-    (Ok (__tl_make-array u8 0))
-    (match (codec.compiler-embedded-stdlib-tlci-codec-decode-group-prefix
-      payload
-      catalog.index-end
-      (& (__tl_make-array u8 0))
-      catalog.dictionary-len
-      false
-      model)
-      [(Err message) (Err message)]
-      [(Ok bytes) (Ok bytes)])))
+  [catalog : (& catalog CompilerEmbeddedStdlibTlciFrames)]) : (__tl_dyn-array
+    u8)
+  (tlci.tlci-slice-bytes payload catalog.index-end catalog.dictionary-len))
 
 (define (compiler-embedded-stdlib-tlci-frames-name
   [payload : (& payload (__tl_dyn-array u8))]
@@ -412,9 +403,8 @@
   (let
     [images : (__tl_dyn-array (__tl_dyn-array u8))
       (__tl_make-array (__tl_dyn-array u8) catalog.count)]
-    [dictionary
-      (try
-        (compiler-embedded-stdlib-tlci-frames-dictionary payload catalog model))]
+    [dictionary : (__tl_dyn-array u8)
+      (compiler-embedded-stdlib-tlci-frames-dictionary payload catalog)]
     [index : i64 0]
     [group : i64 0]
     (while (< group catalog.groups)

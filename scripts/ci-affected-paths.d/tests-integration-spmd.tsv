@@ -1,0 +1,18 @@
+path	required	advisory	reason
+tests/integration/spmd_compact_scalar.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Direct fixture input in verify-spmd-simd.sh.
+tests/integration/spmd_foreach.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Direct fixture input in verify-spmd-simd.sh.
+tests/integration/spmd_gather_read.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Direct fixture input in verify-spmd-simd.sh.
+tests/integration/spmd_inline_helper_composition.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Direct fixture input in verify-spmd-simd.sh.
+tests/integration/spmd_loop_carried_copy_shape.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Direct fixture input in verify-spmd-simd.sh.
+tests/integration/spmd_reduce_scalar.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Direct fixture input in verify-spmd-simd.sh.
+tests/integration/spmd_scan_scalar.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Direct fixture input in verify-spmd-simd.sh.
+tests/integration/spmd_shuffle_reduce.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Direct fixture input in verify-spmd-simd.sh.
+tests/integration/spmd_shuffle_simd.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Direct fixture input in verify-spmd-simd.sh.
+tests/integration/spmd_shuffle_types.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Direct fixture input in verify-spmd-simd.sh.
+tests/integration/spmd_uniform_index_write.tl	stage2-spmd-simd-comparison,stage2-safety-corpus,stage2-sde-fallback-spmd-simd	@corpus	Direct fixture input in verify-spmd-simd.sh.
+tests/integration/spmd_gather_lane_offset_oob.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/spmd_gather_oob.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/spmd_shuffle_abort_nested.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/spmd_shuffle_tail_computed_selector.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/spmd_shuffle_tail_oob.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/spmd_shuffle_tail_selector.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Declared primary source or suite member in the reviewed fixture inventories.

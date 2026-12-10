@@ -90,7 +90,7 @@
         (linker.VerifiedImage
           (buf.new)
           0
-          (layout.TlsClaim 0 0 0 0)
+          (layout.TlsClaim 0 0 0 0 0)
           0
           (reloc.fixed)
           (linker.Selection.Omitted)))]))
@@ -382,11 +382,11 @@
           (+ at 32)
           4
           4
-          "invalid PE static TLS directory")
+          "invalid PE static TLS directory: SizeOfZeroFill")
         (rejects
           (&mut out)
           (& l)
           (+ at 8)
           8
           (+ layout.base-va start 4)
-          "invalid PE static TLS directory"))]))
+          "invalid PE static TLS directory: raw data bounds"))]))

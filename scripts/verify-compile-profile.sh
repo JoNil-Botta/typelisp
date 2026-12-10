@@ -1580,6 +1580,50 @@ lacks compile-profile|check.typecheck|
 lacks compile-profile|typecheck.env.unbound_scans|
 ROWS
 
+# A spent typecheck budget visits no later declaration: with --max-errors 2,
+# every compiling command builds only two of sixty unbound-name suggestions.
+echo "[compile-profile] --max-errors stops the typecheck producer in every compiling command"
+budget_dir="$WORKDIR/typecheck-budget"
+rm -rf "$budget_dir"
+mkdir -p "$budget_dir/pkg/src"
+awk 'BEGIN { for (i = 0; i < 60; i++) printf "(define (f%d [v : i64]) : i64\n  (+ v missing_%d))\n", i, i; print "(define (main) : i64\n  0)" }' \
+    > "$budget_dir/t60.tl"
+cp "$budget_dir/t60.tl" "$budget_dir/pkg/src/main.tl"
+printf '(package (name "budget") (version "0.1.0") (kind "bin") (entry "src/main.tl"))\n' > "$budget_dir/pkg/typelisp.pkg"
+budget_src="$(batch_path "$budget_dir/t60.tl")"
+printf '%s|%s\n' "$budget_src" "$(batch_path "$budget_dir/b1.s")" "$budget_src" "$(batch_path "$budget_dir/b2.s")" > "$budget_dir/compile-batch.txt"
+printf '%s\n' "$budget_src" "$budget_src" > "$budget_dir/test-batch.txt"
+{
+    printf ';# Example.\n;#\n;# ```typelisp\n'
+    awk 'BEGIN { for (i = 0; i < 60; i++) printf ";# (define (f%d [v : i64]) : i64 (+ v missing_%d))\n", i, i }'
+    printf ';# ```\n(define (main) : i64\n  0)\n'
+} > "$budget_dir/doc.tl"
+for budget_command in \
+    "check t60.tl" \
+    "compile t60.tl -o $budget_dir/out.s" \
+    "compile --batch $budget_dir/compile-batch.txt" \
+    "build t60.tl -o $budget_dir/out$NL_BIN_EXT" \
+    "run t60.tl" \
+    "test --check t60.tl" \
+    "test --check --batch $budget_dir/test-batch.txt" \
+    "doc --test doc.tl" \
+    "lint t60.tl" \
+    "build --manifest-path $budget_dir/pkg/typelisp.pkg"; do
+    echo "[compile-profile]   $budget_command --max-errors 2"
+    # shellcheck disable=SC2086 # The command row is a word list.
+    budget_status=0
+    run_tracked_in "$budget_dir" "$PROFILE_BIN" $budget_command --max-errors 2 --stdlib-root "$ROOT" --stdlib-root "$ROOT/stdlib" \
+        > "$CHECK_STDOUT" 2> "$CHECK_STDERR" || budget_status=$?
+    # Lint reports typecheck errors without failing; every other command fails.
+    case $budget_command in
+        lint*) ;;
+        *) [ "$budget_status" -ne 0 ] || fail "expected '$budget_command --max-errors 2' to fail" ;;
+    esac
+    profile_rows "$CHECK_STDOUT" "$CHECK_STDERR" <<'ROWS'
+c typecheck.env.unbound_scans = 2
+ROWS
+done
+
 echo "[compile-profile] check discarded operand probes build no unbound-name suggestion"
 run_logged "$DISCARDED_PROBE_STDOUT" "$DISCARDED_PROBE_STDERR" "discarded operand probe fixture check failed" \
     "$PROFILE_BIN" check "$DISCARDED_PROBE_SRC" --stdlib-root . --stdlib-root stdlib

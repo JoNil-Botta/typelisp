@@ -18,6 +18,7 @@
 (import compiler_profile_state as profile_state)
 (cfg (any compile-profile test) (import compiler_profile_counters as counters))
 (import compiler_backend)
+(import compiler_x64_mir_object as mir_obj)
 (import compiler_ast_types)
 (import compiler_typecheck_core)
 (import compiler_parse_core)
@@ -416,6 +417,10 @@
           (be_state.compiler-backend-state-set-advisory-sink!
             backend-state
             advisory-sink))
+        (compiler_diagnostic.compiler-error-budget-set-limit!
+          (compiler_typecheck_core.tc-job-state-error-budget typecheck-state)
+          load-session.invocation-paths.max-errors)
+        (compiler-driver-begin-error-budget! typecheck-state)
         (let
           [parser-state : compiler_parse_core.CompilerParseState
             (compiler_parse_core.compiler-parse-state-new-with-intern-state
@@ -551,10 +556,41 @@
   (compiler_diagnostic.compiler-advisory-sink-snapshot
     (compiler_typecheck_core.tc-job-state-advisory-sink typecheck-state)))
 
+;; A root starts its job's error budget from the job's own limit.
+(define (compiler-driver-begin-error-budget!
+  [job : compiler_typecheck_core.TcJobState]) : unit
+  (let
+    [budget : compiler_diagnostic.CompilerErrorBudget
+      (compiler_typecheck_core.tc-job-state-error-budget job)]
+    (compiler_diagnostic.compiler-error-budget-begin!
+      budget
+      (compiler_diagnostic.compiler-error-budget-limit budget))))
+
+;; A nested job compiles its root with its parent's `--max-errors`.
+(define (compiler-driver-inherit-error-limit!
+  [job : compiler_typecheck_core.TcJobState]
+  [parent : compiler_typecheck_core.TcJobState]) : unit
+  (compiler_diagnostic.compiler-error-budget-set-limit!
+    (compiler_typecheck_core.tc-job-state-error-budget job)
+    (compiler_diagnostic.compiler-error-budget-limit
+      (compiler_typecheck_core.tc-job-state-error-budget parent)))
+  (compiler-driver-begin-error-budget! job))
+
+;; A command sets its `--max-errors` once on the serial job it compiles with;
+;; that also starts the first root's budget.
+(define (compiler-driver-use-error-limit! [limit : i64]) : unit
+  (compiler_diagnostic.compiler-error-budget-set-limit!
+    (compiler_typecheck_core.tc-job-state-error-budget
+      (compiler_typecheck_core.tc-serial-job-state))
+    limit)
+  (compiler-driver-begin-error-budget!
+    (compiler_typecheck_core.tc-serial-job-state)))
+
 (define (compiler-driver-state-reset-typecheck!
   [state : (& CompilerDriverState)]) : unit
   (compiler_typecheck_core.tc-job-state-reset-file-state!
     (compiler-driver-state-typecheck state))
+  (compiler-driver-begin-error-budget! (compiler-driver-state-typecheck state))
   (compiler_typecheck_core.tc-job-state-release-selected-file-storage!
     (compiler-driver-state-typecheck state)))
 
@@ -1722,6 +1758,8 @@
   (cbi.compiler-builtin-reset!)
   (compiler_ctfe.ctfe-builtin-reset!)
   (compiler_typecheck_core.compiler-typecheck-reset-file-state!)
+  (compiler-driver-begin-error-budget!
+    (compiler_typecheck_core.tc-serial-job-state))
   ;; Lowered results and driver jobs retain their own arena authority.
   (compiler_lower.lower-reset-file-state!))
 
@@ -1729,6 +1767,8 @@
   (cbi.compiler-builtin-reset!)
   (compiler_ctfe.ctfe-builtin-reset!)
   (compiler_typecheck_core.compiler-typecheck-reset-file-state!)
+  (compiler-driver-begin-error-budget!
+    (compiler_typecheck_core.tc-serial-job-state))
   (compiler_lower.lower-reset-file-state!))
 
 ;; Reset the load session's pools and interns for the next file. The load
@@ -3064,6 +3104,7 @@
 (defenum CompilerDriverOutputRoute
   (Assembly)
   (Buffer)
+  (MirObject)
   (Pic)
   (Ir))
 
@@ -3071,6 +3112,7 @@
   (:must-use)
   (Assembly String)
   (Buffer text_buf.TextBuf)
+  (MirObject mir_obj.MirObjectUnit)
   (Pic be_state.CompilerBackendPicOutput)
   (Err (Box compiler_diagnostic.CompilerDiagnostic)))
 
@@ -3304,6 +3346,19 @@
                   profile-state)
                   [(Ok buf) (Buffer buf)]
                   [(Err diagnostic) (Err diagnostic)])]
+              [(MirObject)
+                (match (compiler_backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                  backend-state
+                  pools
+                  optimized
+                  emit-target
+                  mode
+                  optimized-spans
+                  emit-entry
+                  crt-entry
+                  profile-state)
+                  [(Ok unit-out) (MirObject unit-out)]
+                  [(Err diagnostic) (Err diagnostic)])]
               [(Pic)
                 (match (compiler_backend.compiler-backend-emit-program-pic-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
                   backend-state
@@ -3436,6 +3491,7 @@
     (match route
       [(Assembly) true]
       [(Buffer) true]
+      [(MirObject) true]
       [_ false])))
 
 (defenum CompilerDriverEmitted
@@ -4159,7 +4215,9 @@
             (compiler-driver-profile-note-prelude-hydration! profile-state)
             (compiler_load.ResultCompilerLoadWithPaths.Ok
               decls
-              paths
+              (compiler_load.compiler-load-session-state-stamp-embedded-prelude-paths!
+                load-state
+                paths)
               modules
               seen)]))
       (compiler-driver-load-runtime-prelude-ordinary-with-state-and-pools
@@ -6890,15 +6948,28 @@
 (define (compiler-driver-emit-diagnostic-list-entry!
   [sources : (&mut compiler_diagnostic.CompilerDiagnosticSources)]
   [diag : (& compiler_diagnostic.CompilerDiagnostic)]
-  [reported : i64]) : unit
+  [reported : i64]
+  [budget : compiler_diagnostic.CompilerErrorBudget]) : unit
   (if (compiler_diagnostic.compiler-diagnostic-budget-summary? diag)
-    ;; The parser emits this trailer only after spending the entire budget.
-    (events.diagnostic-summary!
-      (events.DiagnosticSummary (events.Parse) reported reported true 0))
+    ;; The trailer follows only a spent budget, so `reported` is the budget.
+    (let
+      [unchecked : i64
+        (compiler_diagnostic.compiler-error-budget-unchecked budget)]
+      (events.diagnostic-summary!
+        (events.DiagnosticSummary
+          (if (< unchecked 0)
+            (events.Parse)
+            (events.Typecheck unchecked))
+          reported
+          reported
+          true
+          (compiler_diagnostic.compiler-error-budget-suppressed budget))))
     (compiler-driver-emit-diagnostic-from! sources diag "")))
 
-(define (compiler-driver-emit-diagnostics!
-  [diagnostics : (& compiler_diagnostic.CompilerDiagnosticList)]) : unit
+;; `budget` is the error budget of the job that checked the root.
+(define (compiler-driver-emit-checked-diagnostics!
+  [diagnostics : (& compiler_diagnostic.CompilerDiagnosticList)]
+  [budget : compiler_diagnostic.CompilerErrorBudget]) : unit
   (when
     (events.enabled?)
     (with-scratch
@@ -6912,7 +6983,15 @@
           (compiler-driver-emit-diagnostic-list-entry!
             (&mut sources)
             (compiler_diagnostic.compiler-diagnostic-list-ref diagnostics index)
-            index))))))
+            index
+            budget))))))
+
+;; Lists that no checked root produced carry at most the parser's trailer.
+(define (compiler-driver-emit-diagnostics!
+  [diagnostics : (& compiler_diagnostic.CompilerDiagnosticList)]) : unit
+  (compiler-driver-emit-checked-diagnostics!
+    diagnostics
+    (compiler_diagnostic.compiler-error-budget-new)))
 
 (define (compiler-driver-emit-advisories-from!
   [sources : (&mut compiler_diagnostic.CompilerDiagnosticSources)]

@@ -43,6 +43,7 @@
 ;#       (io.stdout-write bytes))
 ;#     0))
 ;# ```
+(import stdlib.atomic)
 (import stdlib.byte_buf)
 (import stdlib.comptime)
 (import stdlib.format)
@@ -517,9 +518,9 @@
   (define (io-windows-exit [code : i32]) : never
     (io-win-exit-process code)))
 
-;: Sticky EOF state for stdin chunk reads.
-(define io-stdin-eof-state : bool
-  false)
+;: Sticky EOF state for stdin chunk reads: 1 at EOF, else 0.
+(define io-stdin-eof-state : atomic.AtomicI64Buffer
+  (atomic.i64-buffer 1))
 
 ;: Copy `text` into NUL-terminated private storage for C library calls.
 (define (c-string [text : (& text str)]) : (__tl_dyn-array u8)
@@ -2380,7 +2381,7 @@
           (while (not done)
             (if (>= offset count)
               (begin
-                (set! io-stdin-eof-state false)
+                (atomic.atomic-i64-store! (& io-stdin-eof-state) 0 0)
                 (set! done true))
               (let
                 [read-count : i64
@@ -2393,7 +2394,7 @@
                   (panic "tl: stdin failed\n")
                   (if (= read-count 0)
                     (begin
-                      (set! io-stdin-eof-state true)
+                      (atomic.atomic-i64-store! (& io-stdin-eof-state) 0 1)
                       (set! done true))
                     (set! offset (+ offset read-count)))))))
           (byte_buf.from-array-prefix buf offset))))))
@@ -2414,7 +2415,7 @@
             (panic "tl: stdin failed\n")
             (if (= read-count 0)
               (begin
-                (set! io-stdin-eof-state true)
+                (atomic.atomic-i64-store! (& io-stdin-eof-state) 0 1)
                 (set! done true))
               (let
                 [byte : u8 (array-ref one 0)]
@@ -2427,7 +2428,7 @@
 
 ;: Return the sticky stdin EOF state.
 (define (stdin-eof?) : bool
-  io-stdin-eof-state)
+  (= (atomic.atomic-i64-load (& io-stdin-eof-state) 0) 1))
 
 ;: Flush stdout. The freestanding runtime writes stdout through direct,
 ;: unbuffered OS calls (the Linux `write` syscall, Windows `WriteFile`), so there

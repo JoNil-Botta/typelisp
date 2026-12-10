@@ -64,13 +64,14 @@ cut -f2- "$work/calls.tsv" | paste "$work/admissions-lf.tsv" - > "$work/probes.t
 while IFS="$tab" read -r id ordinary foreach provider expr; do
     name=${id#surface:}
     case "$expr" in "($name "*) ;; *) echo "malformed private call witness for $id" >&2; exit 1 ;; esac
-    for route in ordinary forged foreach qualified selective lexical; do
+    for route in ordinary forged forged-provider foreach qualified selective lexical; do
         expected=$ordinary
         diagnostic="error[E0201]: typecheck: unbound name $name"
         header=
         body="(begin $expr 0)"
         case "$route" in
             forged) header='(module stdlib.private_probe)' ;;
+            forged-provider) header="(module $provider)" ;;
             foreach)
                 body="(foreach ([lane : i64 0 1]) (begin $expr unit)) 0"
                 expected=$foreach

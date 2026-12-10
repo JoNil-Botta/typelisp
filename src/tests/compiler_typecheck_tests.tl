@@ -162,6 +162,20 @@
         (cdiag.compiler-diagnostic-untagged-message want)))
     (string.eq (cdiag.compiler-diagnostic-message diag) want)))
 
+(define (compiler-typecheck-error-prefix-ok?
+  [src : String]
+  [want-prefix : String]) : bool
+  (match (tc_api.typecheck-compiler-source src)
+    [(Err diag)
+      (let
+        [first : cdiag.CompilerDiagnostic
+          (cdiag.compiler-diagnostic-list-first (deref diag))]
+        (string.is-string-prefix-at
+          (& (cdiag.compiler-diagnostic-message (& first)))
+          (& want-prefix)
+          0))]
+    [(Ok _) false]))
+
 (define (compiler-typecheck-error-ok? [src : String] [want : String]) : bool
   (match (tc_api.typecheck-compiler-source src)
     [(Err diag)
@@ -368,6 +382,67 @@
     [(Ok summary) (= (tc_api.compiler-typecheck-summary-score summary) want)]
     [(Err _) false]))
 
+(define (compiler-typecheck-stdlib-program-result
+  [path : String]
+  [src : String]) : tc_core.ResultCompilerTypecheck
+  (let
+    [saved-roots : svec.Vec (load.compiler-load-session-stdlib-roots-snapshot)]
+    [_note : unit
+      (load.compiler-load-session-state-note-stdlib-root!
+        (& load.compiler-load-active-session-state)
+        "stdlib")]
+    [_cache-reset : unit (tc_core.tc-prefix-snapshot-cache-clear!)]
+    [_dedup-reset : unit (ast.ty-node-dedup-clear!)]
+    [_reset-before : unit (tc_core.compiler-typecheck-reset-file-state!)]
+    [result : tc_core.ResultCompilerTypecheck
+      (match (parser.parse-ast-source-diagnostic (string.copy (& path)) (& src))
+        [(Ok program)
+          (let
+            [count : i64
+              (match (& program)
+                [(Program decls-box) (ast.ast-decl-list-len decls-box)])]
+            [path-id : i64 (ci.intern (string.copy (& path)))]
+            [paths : ast.AstDeclPathList
+              (ast.ast-decl-path-list-with-capacity count)]
+            (for [_ (iterator.range 0 count)]
+              (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+                (&mut paths)
+                (string.copy (& path))
+                cbi.compiler-builtin-id-fix-empty
+                path-id))
+            (tc_api.typecheck-compiler-program-with-paths program paths))]
+        [(Err diag) (Err (cdiag.compiler-diagnostic-list-box-single diag))])]
+    (tc_core.compiler-typecheck-reset-file-state!)
+    (load.compiler-load-session-state-embedded-provenance-reset!
+      (& load.compiler-load-active-session-state))
+    (load.compiler-load-session-restore-stdlib-roots! (& saved-roots))
+    result))
+
+(define (compiler-typecheck-stdlib-ok? [path : String] [src : String]) : bool
+  (match (compiler-typecheck-stdlib-program-result path src)
+    [(Ok _) true]
+    [(Err _) false]))
+
+(define (compiler-typecheck-stdlib-ok-score?
+  [path : String]
+  [src : String]
+  [want : i64]) : bool
+  (match (compiler-typecheck-stdlib-program-result path src)
+    [(Ok summary) (= (tc_api.compiler-typecheck-summary-score summary) want)]
+    [(Err _) false]))
+
+(define (compiler-typecheck-stdlib-error-ok?
+  [path : String]
+  [src : String]
+  [want : String]) : bool
+  (match (compiler-typecheck-stdlib-program-result path src)
+    [(Err diag)
+      (let
+        [first : cdiag.CompilerDiagnostic
+          (cdiag.compiler-diagnostic-list-first (deref diag))]
+        (compiler-typecheck-diagnostic-matches? (& first) want))]
+    [(Ok _) false]))
+
 (define (compiler-typecheck-ok? [src : String]) : bool
   (match (tc_api.typecheck-compiler-source src)
     [(Ok _) true]
@@ -558,7 +633,7 @@
 ")
     (compiler-typecheck-rendered-error-ok?
       (compiler-typecheck-with-alloc-string-helper-source
-        "(define (use [text : String]) : i64 (__tl_string_length text))
+        "(define (use [text : String]) : i64 (length text))
 (define (main) : i64
   (with-arena phase (let [text : String (string.int->string 42)] (with-arena inner (use text)))))")
       "error[E0205]: typecheck: cannot pass region-tagged value to function parameter; region value would escape
@@ -921,7 +996,8 @@
 
 (define (compiler-typecheck-aggregate-tests-ok?) : bool
   (and
-    (compiler-typecheck-ok-score?
+    (compiler-typecheck-stdlib-ok-score?
+      "stdlib/string.tl"
       "(define (id-lambda [n : i64]) : i64
   (let
     [f : (-> i64 i64) (lambda ([x : i64]) : i64 (+ x 1))]
@@ -938,7 +1014,8 @@
       (+ (array-length a)
          (+ (tuple-ref t 0) (+ (array-ref fixed 1) (id-lambda 3)))))))"
       20)
-    (compiler-typecheck-ok?
+    (compiler-typecheck-stdlib-ok?
+      "stdlib/string.tl"
       (compiler-typecheck-with-fs-source
         "(define (main [s : String]) : String
   (begin
@@ -980,7 +1057,8 @@
     (compiler-typecheck-error-ok?
       "(define bad : (Array i64 2) (array 1 true))"
       "typecheck: array elements must have same type: expected i64, found bool")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/string.tl"
       "(define (main) : char (__tl_string_ref \"hi\" true))"
       "typecheck: call `__tl_string_ref` argument 2 type mismatch: expected integer, found bool")
     (compiler-typecheck-ok-score?
@@ -3886,7 +3964,7 @@
         "(define (main) : i64
   (let
     [scratch : Arena (arena-make)]
-    (in-arena scratch (__tl_string_length (string.int->string 42)))))"))
+    (in-arena scratch (length (string.int->string 42)))))"))
     (compiler-typecheck-error-ok?
       (compiler-typecheck-with-arena-source
         "(define (main) : (__tl_dyn-array i64)
@@ -4039,7 +4117,7 @@
   (with-arena r
     (let
       [s : String (string.int->string 41)]
-      (__tl_string_length s))))"))
+      (length s))))"))
     (compiler-typecheck-error-ok?
       (compiler-typecheck-with-alloc-string-helper-source
         "(define (main) : String
@@ -4047,7 +4125,7 @@
       "typecheck: region-tagged value cannot escape with-arena 'r'")
     (compiler-typecheck-error-ok?
       (compiler-typecheck-with-alloc-string-helper-source
-        "(define (sink [s : String]) : i64 (__tl_string_length s))
+        "(define (sink [s : String]) : i64 (length s))
 (define (main) : i64
   (with-arena r
     (let
@@ -4068,7 +4146,7 @@
   (with-arena oute
     (let
       [s : String (string.int->string 1)]
-      (with-arena inner (__tl_string_length s)))))"))
+      (with-arena inner (length s)))))"))
     (compiler-typecheck-ok?
       "(define (main [n : i64]) : i64
   (with-arena r
@@ -4092,7 +4170,7 @@
 (define (main) : i64
   (with-arena r
     (match (Text (string.int->string 1))
-      [(Text s) (__tl_string_length s)]
+      [(Text s) (length s)]
       [End 0])))"))))
 
 (define (compiler-typecheck-result-info-copy [info : (& tc_core.TcResultInfo)]) : tc_core.TcResultInfo
@@ -5631,14 +5709,14 @@
   (let
     [text : String (string.int->string 42)]
     (with-arena phase
-      (let [n : i64 (__tl_string_length text)] text))))"))
+      (let [n : i64 (length text)] text))))"))
     (compiler-typecheck-ok?
       (compiler-typecheck-with-alloc-string-helper-source
         "(define (main) : i64
   (with-arena phase
     (let
       [text : String (string.int->string 42)]
-      (__tl_string_length text))))"))
+      (length text))))"))
     (compiler-typecheck-error-ok?
       (compiler-typecheck-with-alloc-string-helper-source
         "(define (main) : String
@@ -5971,7 +6049,7 @@
     [borrowed-enum-match-str-ok : bool
       (compiler-typecheck-ok?
         "(defenum Item (Named String) (Empty))
-(define (borrowed-name-length [s : (& item str)]) : i64 (__tl_string_length s))
+(define (borrowed-name-length [s : (& item str)]) : i64 (length s))
 (define (main [item : Item]) : i64
   (match (& item)
     [(Named s) (let [same : (& item str) s] (borrowed-name-length same))]
@@ -7005,7 +7083,7 @@
     (compiler-typecheck-ok?
       "(defenum Token (TIdent String) (TEnd))
 (define (main [t : Token]) : i64
-  (match t [(TIdent s) (__tl_string_length s)] [(TEnd) 0]))")
+  (match t [(TIdent s) (length s)] [(TEnd) 0]))")
     (compiler-typecheck-error-ok?
       "(defenum Token (TIdent String) (TEnd))
 (define (main [t : Token]) : i64
@@ -7020,7 +7098,7 @@
       "(defenum SexprAtom (SInt i64) (SSym String) (SNil))
 (defenum Sexpr (SAtom SexprAtom) (SCons SexprAtom SexprAtom))
 (define (main [s : Sexpr]) : i64
-  (match s [(SCons (SSym op) rest) (__tl_string_length op)] [_ 0]))")
+  (match s [(SCons (SSym op) rest) (length op)] [_ 0]))")
     (compiler-typecheck-ok?
       "(defenum Expr (Int i64) (Sym String) (Branch (Box Expr) (Box Expr)))
 (define (depth [expr : Expr]) : i64
@@ -7030,7 +7108,8 @@
         [(Sym op) (+ 1 (depth (deref right)))]
         [_ 0])]
     [_ 0]))")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/string.tl"
       "(defenum SexprAtom (SInt i64) (SSym String) (SNil))
 (defenum Sexpr (SAtom SexprAtom) (SCons SexprAtom SexprAtom))
 (define (main [s : Sexpr]) : i64
@@ -7145,21 +7224,39 @@
 
 (define (compiler-typecheck-string-builtin-tests-ok?) : bool
   (and
-    (compiler-typecheck-ok? "(define (main) : i64 (__tl_string_length \"hi\"))")
-    (compiler-typecheck-ok? "(define (f) : bool (__tl_string_eq \"a\" \"b\"))")
-    (compiler-typecheck-ok?
+    (compiler-typecheck-stdlib-ok?
+      "stdlib/string.tl"
+      "(define (main) : i64 (__tl_string_length \"hi\"))")
+    (compiler-typecheck-stdlib-ok?
+      "stdlib/string.tl"
+      "(define (f) : bool (__tl_string_eq \"a\" \"b\"))")
+    (compiler-typecheck-stdlib-ok?
+      "stdlib/string.tl"
       (compiler-typecheck-with-alloc-string-helper-source
         "(define (f [s : String]) : String
   (string.concat
     (string.append (string.substring s 0 1) (string.slice s 1 1))
     (string.int->string (__tl_string_to_int \"7\"))))"))
-    (compiler-typecheck-ok?
+    (compiler-typecheck-stdlib-ok?
+      "stdlib/string.tl"
       "(define (main [text : String] [other : String]) : i64
   (begin
     (+ (__tl_string_length (& text))
       (+ (cast (__tl_string_ref (& text) 0) : i64)
         (+ (if (__tl_string_eq (& text) (& other)) 1 0)
            (__tl_string_to_int (& text)))))))")
+    (compiler-typecheck-error-ok?
+      "(define (main) : i64 (__tl_string_length \"hi\"))"
+      "typecheck: unbound name __tl_string_length")
+    (compiler-typecheck-error-ok?
+      "(define (main) : bool (__tl_string_eq \"a\" \"b\"))"
+      "typecheck: unbound name __tl_string_eq")
+    (compiler-typecheck-error-ok?
+      "(define (main) : char (__tl_string_ref \"hi\" 0))"
+      "typecheck: unbound name __tl_string_ref")
+    (compiler-typecheck-error-ok?
+      "(define (main) : i64 (__tl_string_to_int \"7\"))"
+      "typecheck: unbound name __tl_string_to_int")
     (compiler-typecheck-error-ok?
       "(define (main) : String (string.int->string 1))"
       "typecheck: unknown qualified name string.int->string; import the module or use a visible dotted module alias")
@@ -7182,10 +7279,12 @@
     [slice : String (string.substring (& joined) 0 1)]
     (string.concat (& slice) (string.slice (& right) 0 1))))"
       "typecheck: unknown qualified name string.append; import the module or use a visible dotted module alias")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/string.tl"
       "(define (main) : i64 (__tl_string_length 5))"
       "typecheck: call `__tl_string_length` argument 1 type mismatch: expected String, (& str), (& bytes), or (&mut bytes), found i32")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/string.tl"
       "(define (main [items : (__tl_dyn-array i64)]) : i64 (__tl_string_length items))"
       "typecheck: call `__tl_string_length` argument 1 type mismatch: expected String, (& str), (& bytes), or (&mut bytes), found (__tl_dyn-array i64)")))
 
@@ -7196,7 +7295,7 @@
 (define (compiler-typecheck-argv-builtin-ok-source) : String
   (compiler-typecheck-with-io-source
     "(define (main) : i64
-  (+ (arg-count) (__tl_string_length (io.arg 0))))"))
+  (+ (arg-count) (length (io.arg 0))))"))
 
 (define (compiler-typecheck-argv-builtin-tests-ok?) : bool
   (and
@@ -7249,7 +7348,7 @@
     (compiler-typecheck-ok?
       "(define (main) : i64
   (let [s : String \"hi\"]
-    (let [g : (-> i64) (lambda () : i64 (__tl_string_length s))] (g))))")
+    (let [g : (-> i64) (lambda () : i64 (length s))] (g))))")
     (compiler-typecheck-ok?
       "(defstruct P (a i64))
 (define (main) : i64
@@ -7710,9 +7809,13 @@
     (compiler-typecheck-error-ok?
       "(define (f [x : i64]) : i64 (comptime x))"
       "compile-time evaluation cannot reference runtime variable 'x'")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/math.tl"
       "(define (main) : f64 (comptime (__tl_float_sqrt 4.0)))"
       "compile-time square root is not supported; use __tl_float_sqrt at runtime")
+    (compiler-typecheck-error-prefix-ok?
+      "(define (main) : f64 (comptime (__tl_float_sqrt 4.0)))"
+      "unsupported compile-time call __tl_float_sqrt")
     (compiler-typecheck-error-ok?
       "(define (main) : i64 (comptime (< 1 2)))"
       "typecheck: return type mismatch: expected i64, found bool")
@@ -7924,26 +8027,33 @@
 
 (define (compiler-typecheck-float-sqrt-tests-ok?) : bool
   (and
-    (compiler-typecheck-ok?
+    (compiler-typecheck-stdlib-ok?
+      "stdlib/math.tl"
       "(define (sqrt64 [value : f64]) : f64 (__tl_float_sqrt value))
 (define (sqrt32 [value : f32]) : f32 (__tl_float_sqrt value))
 (define (main) : i64
   (if (= (sqrt64 4.0) 2.0)
     (if (= (sqrt32 (cast 9.0 : f32)) (cast 3.0 : f32)) 0 1)
     1))")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/math.tl"
       "(define (main) : i64 (__tl_float_sqrt 4))"
       "typecheck: __tl_float_sqrt expects f64 or f32")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/math.tl"
       "(define (main) : f64 (__tl_float_sqrt 4.0 9.0))"
       "typecheck: __tl_float_sqrt expects exactly one argument")
+    (compiler-typecheck-error-ok?
+      "(define (main) : f64 (__tl_float_sqrt 4.0))"
+      "typecheck: unbound name __tl_float_sqrt")
     (compiler-typecheck-ok?
       "(define (__tl_float_sqrt [value : i64]) : i64 value)
 (define (main) : i64 (__tl_float_sqrt 4))")))
 
 (define (compiler-typecheck-float-bitcast-tests-ok?) : bool
   (and
-    (compiler-typecheck-ok?
+    (compiler-typecheck-stdlib-ok?
+      "stdlib/math.tl"
       "(define (f64-bits [value : f64]) : u64 (__tl_float_to_bits value))
 (define (f32-bits [value : f32]) : u32 (__tl_float_to_bits value))
 (define (f64-from [bits : u64]) : f64 (__tl_float_from_bits bits))
@@ -7956,15 +8066,24 @@
       0
       1)
     1))")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/math.tl"
       "(define (main) : u64 (__tl_float_to_bits (cast 4 : u64)))"
       "typecheck: __tl_float_to_bits expects f64 or f32")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/math.tl"
       "(define (main) : f64 (__tl_float_from_bits 4.0))"
       "typecheck: __tl_float_from_bits expects u64 or u32")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/math.tl"
       "(define (main) : u64 (__tl_float_to_bits 4.0 9.0))"
       "typecheck: float bitcast expects exactly one argument")
+    (compiler-typecheck-error-ok?
+      "(define (main) : u64 (__tl_float_to_bits 4.0))"
+      "typecheck: unbound name __tl_float_to_bits")
+    (compiler-typecheck-error-ok?
+      "(define (main) : f64 (__tl_float_from_bits (cast 0 : u64)))"
+      "typecheck: unbound name __tl_float_from_bits")
     (compiler-typecheck-ok?
       "(define (__tl_float_to_bits [value : i64]) : i64 value)
 (define (main) : i64 (__tl_float_to_bits 4))")))
@@ -8146,7 +8265,7 @@
         "(define (main) : i64
   (with-arena r
     (let [s : String (string.int->string 41)]
-      (__tl_string_length s))))"))
+      (length s))))"))
     (compiler-typecheck-error-ok?
       (compiler-typecheck-with-arena-source
         "(define (main) : unit
@@ -8364,7 +8483,7 @@
 (defmacro (literal [T : type]) : i64
   (comptime.expr-int (comptime (size-of (type i64)))))
 (defmacro (kind [T : type]) : i64
-  (if (__tl_string_eq (type-kind T) \"i64\")
+  (if (string-eq (type-kind T) \"i64\")
     (comptime.expr-int 8)
     (comptime.expr-int 0)))
 (defmacro (emitted [T : type]) : i64
@@ -8643,12 +8762,12 @@
 (define (main) : i64
   (+ (field-count-helper (type Point))
      (+ (enum-payload-helper (type Maybe))
-        (+ (comptime (if (__tl_string_eq (type-kind (type Point)) \"struct\") 1 0))
-           (+ (comptime (if (__tl_string_eq (type-nominal-name (type Point)) \"Point\") 1 0))
+        (+ (comptime (if (string-eq (type-kind (type Point)) \"struct\") 1 0))
+           (+ (comptime (if (string-eq (type-nominal-name (type Point)) \"Point\") 1 0))
               (+ (comptime (if (= (struct-field-type (type Point) 0) (type i64)) 1 0))
                  (+ (comptime (if (= (enum-variant-payload-type (type Maybe) 1 0) (type String)) 1 0))
                     (+ (comptime (array-length (type (Array i64 4))))
-                       (+ (comptime (if (__tl_string_eq (type-key (type (& r str))) \"ref_1_r3_str\") 1 0))
+                       (+ (comptime (if (string-eq (type-key (type (& r str))) \"ref_1_r3_str\") 1 0))
                           (+ (comptime (function-param-count (type (-> i64 bool String))))
                              (+ (comptime (tuple-element-count (type (Tuple i64 bool String))))
                                 (comptime (if (= (tuple-element-type (type (Tuple i64 bool)) 1) (type bool)) 1 0)))))))))))))")
@@ -8657,7 +8776,7 @@
   (let
     [score : i64
       (if (= (tuple-element-count T) 3)
-        (if (__tl_string_eq (type-kind (tuple-element-type T 2)) \"string\")
+        (if (string-eq (type-kind (tuple-element-type T 2)) \"string\")
           40
           0)
         0)]
@@ -8666,7 +8785,7 @@
   (let
     [score : i64
       (if (= (tuple-element-count T) 2)
-        (if (__tl_string_eq
+        (if (string-eq
           (type-kind (tuple-element-type T 1))
           \"bool\")
           2
@@ -8685,7 +8804,7 @@
 (define (main) : i64 (fixed-length (Array i64 3)))")
     (compiler-typecheck-ok?
       "(defmacro (kind-code [T : type (:kind i64 bool)]) : i64
-  (if (__tl_string_eq (type-kind T) \"i64\")
+  (if (string-eq (type-kind T) \"i64\")
     (expr-int 64)
     (expr-int 1)))
 (define (main) : i64 (+ (kind-code i64) (kind-code bool)))")
@@ -8708,7 +8827,7 @@
       "(defstruct Point (x i64) (y bool))
 (defenum Maybe (None) (Some i64))
 (defmacro (emit-kind-count [T : type (:kind struct enum)]) : Decls
-  (if (__tl_string_eq (type-kind T) \"struct\")
+  (if (string-eq (type-kind T) \"struct\")
     `(define (generated-struct-count) : i64
       ,(expr-int (struct-field-count T)))
     `(define (generated-enum-count) : i64
@@ -8719,7 +8838,7 @@
   (+ (generated-struct-count) (generated-enum-count)))")
     (compiler-typecheck-error-ok?
       "(defmacro (emit-wrong-branch [T : type (:kind struct enum)]) : Decls
-  (if (__tl_string_eq (type-kind T) \"struct\")
+  (if (string-eq (type-kind T) \"struct\")
     `(define (generated-wrong) : i64
       ,(expr-int (enum-variant-count T)))
     `(define (generated-other) : i64 0)))
@@ -8727,7 +8846,7 @@
       "typecheck: macro emit-wrong-branch constrained type operand T cannot use enum-variant-count; requires enum")
     (compiler-typecheck-error-ok?
       "(defmacro (emit-wrong-else [T : type (:kind struct i64 bool)]) : Decls
-  (if (__tl_string_eq (type-kind T) \"i64\")
+  (if (string-eq (type-kind T) \"i64\")
     `(define (generated-scalar) : i64 0)
     `(define (generated-not-i64) : i64
       ,(expr-int (struct-field-count T)))))
@@ -8813,7 +8932,7 @@
 (import (record-module Point) as first)
 (import (record-module Point) as second)
 (define (main) : i64
-  (if (__tl_string_eq first.reflected-kind second.reflected-kind) 0 1))")
+  (if (= (length first.reflected-kind) (length second.reflected-kind)) 0 1))")
     (compiler-typecheck-ok?
       "(define answer : i64 42)
 (define (make [value : i64]) : bool (> value 0))
@@ -8904,7 +9023,7 @@
       "(defstruct Point (x i64) (y bool))
 (defenum Maybe (None) (Some i64))
 (defmacro (emit-kind-count [T : type (:kind struct enum)]) : Decls
-  (if (__tl_string_eq (type-kind T) \"struct\")
+  (if (string-eq (type-kind T) \"struct\")
     `(define (generated-struct-count) : i64
       ,(expr-int (struct-field-count T)))
     `(define (generated-enum-count) : i64
@@ -8933,8 +9052,8 @@
 (defmacro (gen-user [name : Expr]) : Decls `(define (,name [x : Late]) : Late x))
 (defmacro (late-code [value : Expr]) : i64
   (let [T : Expr (expr-type value)]
-    (if (__tl_string_eq (type-kind T) \"struct\")
-      (if (__tl_string_eq (type-nominal-name T) \"Late\")
+    (if (string-eq (type-kind T) \"struct\")
+      (if (string-eq (type-nominal-name T) \"Late\")
         (expr-int 1)
         (comptime-error (type-nominal-name T)))
       (comptime-error (type-kind T)))))
@@ -8955,7 +9074,7 @@
 (defmacro (gen-fn [name : Expr]) : Decls `(define (,name) : i64 1))
 (defmacro (box-code [value : Expr]) : i64
   (let [T : Expr (expr-type value)]
-    (if (__tl_string_eq (type-kind T) \"struct\")
+    (if (string-eq (type-kind T) \"struct\")
       (expr-int 1)
       (comptime-error (type-kind T)))))
 (import (gen-box) as bx)
@@ -9015,7 +9134,7 @@
 (define (main) : i64 0)")
     (compiler-typecheck-ok?
       "(defmacro (answer-name) : i64
-  (expr-var (if (__tl_string_eq \"ans\" \"ans\") \"answer\" \"bad\")))
+  (expr-var (if (string-eq \"ans\" \"ans\") \"answer\" \"bad\")))
 (define answer : i64 42)
 (define (main) : i64 (answer-name))")
     (compiler-typecheck-ok?
@@ -9023,7 +9142,7 @@
 (defmacro (field-x [target : Expr]) : i64
   (comptime.expr-struct-get
     target
-    (if (__tl_string_eq \"x\" \"x\") \"x\" \"y\")))
+    (if (string-eq \"x\" \"x\") \"x\" \"y\")))
 (define (main) : i64 (field-x (Point 42 7)))")
     (compiler-typecheck-ok?
       "(import stdlib.comptime)
@@ -9739,7 +9858,7 @@
      (unsafe
        (let
          [text-ptr : (Ptr u8) (string-data text)]
-         [text-len : i64 (__tl_string_length text)]
+         [text-len : i64 (length text)]
          [copied : String (string-from-bytes text-ptr text-len)]
          [items-ptr : (MutPtr u8) (__tl_array-data items)]
          [items-ro : (Ptr u8) (ptr-cast items-ptr : (Ptr u8))]
@@ -9873,7 +9992,7 @@
 (define (main) : bool (second 42 true))")
     (compiler-typecheck-ok?
       "(defmacro (binding-init [binding : ExprBindingClause]) : Expr
-  (if (__tl_string_eq (expr-binding-clause-name binding) \"answer\")
+  (if (string-eq (expr-binding-clause-name binding) \"answer\")
     (if (expr-binding-clause-has-type? binding)
       (expr-binding-clause-init binding)
       (expr-binding-clause-init binding))
@@ -9889,8 +10008,8 @@
       (let
         [first : ExprBindingClause (expr-binding-clause-list-nth bindings 0)]
         [second : ExprBindingClause (expr-binding-clause-list-nth bindings 1)]
-        (if (__tl_string_eq (expr-binding-clause-name first) \"a\")
-          (if (__tl_string_eq (expr-binding-clause-name second) \"b\")
+        (if (string-eq (expr-binding-clause-name first) \"a\")
+          (if (string-eq (expr-binding-clause-name second) \"b\")
             (if (expr-binding-clause-has-type? first)
               (if (expr-binding-clause-has-type? second)
                 (expr-int 0)
@@ -9914,7 +10033,7 @@
         (let
           [first : ExprBindingClause
             (expr-binding-clause-list-nth bindings 0)]
-          (if (__tl_string_eq (expr-binding-clause-name first) \"item\")
+          (if (string-eq (expr-binding-clause-name first) \"item\")
             (if (expr-binding-clause-has-type? first)
               (expr-int 0)
               `(+ ,(expr-binding-clause-init first) ,(expr-list-nth body 0)))
@@ -9925,8 +10044,8 @@
               (expr-binding-clause-list-nth bindings 0)]
             [second : ExprBindingClause
               (expr-binding-clause-list-nth bindings 1)]
-            (if (__tl_string_eq (expr-binding-clause-name first) \"item\")
-              (if (__tl_string_eq (expr-binding-clause-name second) \"other\")
+            (if (string-eq (expr-binding-clause-name first) \"item\")
+              (if (string-eq (expr-binding-clause-name second) \"other\")
                 (if (expr-binding-clause-has-type? first)
                   (if (expr-binding-clause-has-type? second)
                     (expr-int 0)
@@ -10034,20 +10153,20 @@
       "(defstruct Point (x i64))
 (defmacro (kind-code [value : Expr]) : i64
   (let [T : Expr (expr-type value)]
-    (if (__tl_string_eq (type-kind T) \"i64\")
+    (if (string-eq (type-kind T) \"i64\")
       (expr-int 1)
-      (if (__tl_string_eq (type-kind T) \"bool\")
+      (if (string-eq (type-kind T) \"bool\")
         (expr-int 2)
-        (if (__tl_string_eq (type-kind T) \"struct\")
-          (if (__tl_string_eq (type-nominal-name T) \"Point\")
+        (if (string-eq (type-kind T) \"struct\")
+          (if (string-eq (type-nominal-name T) \"Point\")
             (expr-int 3)
             (expr-int 0))
-          (if (__tl_string_eq (type-kind T) \"array\")
-            (if (__tl_string_eq (type-kind (array-element-type T)) \"i64\")
+          (if (string-eq (type-kind T) \"array\")
+            (if (string-eq (type-kind (array-element-type T)) \"i64\")
               (expr-int 4)
               (expr-int 0))
-            (if (__tl_string_eq (type-kind T) \"function\")
-              (if (__tl_string_eq (type-kind (function-return-type T)) \"i64\")
+            (if (string-eq (type-kind T) \"function\")
+              (if (string-eq (type-kind (function-return-type T)) \"i64\")
                 (expr-int 5)
                 (expr-int 0))
               (expr-int 0))))))))
@@ -10059,13 +10178,13 @@
               (kind-code f))))))")
     (compiler-typecheck-ok?
       "(defmacro (kind-code [value : Expr]) : i64
-  (if (__tl_string_eq (type-kind (comptime.expr-type value)) \"i64\")
+  (if (string-eq (type-kind (comptime.expr-type value)) \"i64\")
     (expr-int 1)
     (expr-int 0)))
 (define (main) : i64 (kind-code 42))")
     (compiler-typecheck-error-ok?
       "(defmacro (needs-type [value : Expr]) : i64
-  (if (__tl_string_eq (type-kind (expr-type value)) \"i64\")
+  (if (string-eq (type-kind (expr-type value)) \"i64\")
     (expr-int 1)
     (expr-int 0)))
 (define (main) : i64 (needs-type missing))"
@@ -10074,7 +10193,7 @@
     ;; expression: the generic message stays (#8871).
     (compiler-typecheck-error-ok?
       "(defmacro (binding-kind [binding : ExprBindingClause]) : i64
-  (if (__tl_string_eq (type-kind (expr-type (expr-binding-clause-type binding))) \"i64\")
+  (if (string-eq (type-kind (expr-type (expr-binding-clause-type binding))) \"i64\")
     (expr-int 1)
     (expr-int 0)))
 (define (main) : i64 (binding-kind [x : i64 1]))"
@@ -10082,7 +10201,7 @@
     ;; A declaration macro reports the failed operand's own error too.
     (compiler-typecheck-error-ok?
       "(defmacro (gen-from [value : Expr]) : Decls
-  (if (__tl_string_eq (type-kind (expr-type value)) \"i64\")
+  (if (string-eq (type-kind (expr-type value)) \"i64\")
     `(define (generated) : i64 1)
     `(define (generated) : i64 0)))
 (gen-from missing)
@@ -10415,9 +10534,9 @@
 (define (inspect-generated [value : String]) : String
   (begin (generated-inspect-text value) value))
 (define (inspect-compiler-builtin [value : String]) : String
-  (begin (__tl_string_length value) value))
+  (begin (length value) value))
 (define (inspect-compiler-eq [value : String] [other : String]) : String
-  (begin (__tl_string_eq value other) (set! value \"after\") value))")
+  (begin (inspect-text value) (inspect-text other) (set! value \"after\") value))")
 
 ;; Structural Copy fixtures exercise ordinary by-value parameters directly.
 (define (compiler-typecheck-move-structural-copy-source) : String
@@ -12060,7 +12179,7 @@
       "(define (bad-box-take-reuse [cell : (Box String)]) : i64
   (let
     [value : String (deref cell)]
-    (+ (__tl_string_length value) (__tl_string_length (deref cell)))))"
+    (+ (length value) (length (deref cell)))))"
       "typecheck: use of moved value `cell`")
     (compiler-typecheck-ok?
       "(defstruct Holder (value String))
@@ -12068,7 +12187,7 @@
   (let [holder : Holder (Holder \"old\")]
     (begin
       (set! holder.value \"replacement\")
-      (__tl_string_length holder.value))))")
+      (length holder.value))))")
     (compiler-typecheck-error-ok?
       "(define (close-fd [_fd : i64]) : unit unit)
 (defstruct FileHandle
@@ -13144,10 +13263,12 @@
         "(define (main) : i64 (begin (cpuid \"x\" 0) 0))")
       "typecheck: call `cpuid` argument 1 (parameter `leaf`) type mismatch: expected i64, found String")
     (compiler-typecheck-runtime-stdlib-no-import-tests-ok?)
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/string.tl"
       "(define (main) : i64 (__tl_string_ref \"abc\" \"x\"))"
       "typecheck: call `__tl_string_ref` argument 2 type mismatch: expected integer, found String")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/string.tl"
       "(define (main) : i64 (__tl_string_ref \"abc\" \"x\"))"
       "typecheck: call `__tl_string_ref` argument 2 type mismatch: expected integer, found String")))
 
@@ -13251,10 +13372,364 @@
     unit
     (io.panic "typecheck: macro expansion tests failed")))
 
+(define (compiler-typecheck-private-intrinsic-admission-matrix-ok?) : bool
+  (let
+    [eq-source : String
+      "(import stdlib.eq)
+(import (eq.eq String) as string-eq)
+(define (main) : i64
+  (if (string-eq.eq \"a\" \"a\") 0 1))"]
+    [forged-math : String
+      "(module stdlib.math)
+(define (main) : f64 (__tl_float_sqrt 4.0))"]
+    [user-sqrt : String "(define (main) : f64 (__tl_float_sqrt 4.0))"]
+    ;; Verify cold & reused job isolation across embedded stdlib, configured
+    ;; stdlib roots, and unrooted disk paths (#11186, #8205).
+    [embedded-ok? : bool (compiler-typecheck-ok? (string.copy (& eq-source)))]
+    [forged-after-embedded-rejected? : bool
+      (compiler-typecheck-error-ok?
+        (string.copy (& forged-math))
+        "typecheck: unbound name __tl_float_sqrt")]
+    [configured-stdlib-ok? : bool
+      (compiler-typecheck-stdlib-ok?
+        "stdlib/math.tl"
+        (string.copy (& user-sqrt)))]
+    [configured-user-rejected? : bool
+      (let
+        [saved-roots : svec.Vec
+          (load.compiler-load-session-stdlib-roots-snapshot)]
+        [_note : unit
+          (load.compiler-load-session-state-note-stdlib-root!
+            (& load.compiler-load-active-session-state)
+            "stdlib")]
+        [rejected? : bool
+          (compiler-typecheck-error-ok?
+            (string.copy (& forged-math))
+            "typecheck: unbound name __tl_float_sqrt")]
+        (load.compiler-load-session-state-embedded-provenance-reset!
+          (& load.compiler-load-active-session-state))
+        (load.compiler-load-session-restore-stdlib-roots! (& saved-roots))
+        rejected?)]
+    [reused-embedded-ok? : bool (compiler-typecheck-ok? eq-source)]
+    [qualified-rejected? : bool
+      (compiler-typecheck-error-ok?
+        "(import stdlib.math)
+(define (main) : f64 (math.__tl_float_sqrt 4.0))"
+        "typecheck: unbound name math.__tl_float_sqrt")]
+    [selected-rejected? : bool
+      (compiler-typecheck-error-ok?
+        "(import stdlib.math.__tl_float_sqrt)
+(define (main) : i64 0)"
+        "compiler-load: module 'stdlib.math' has no selected item '__tl_float_sqrt'")]
+    [ctfe-eq-rejected? : bool
+      (compiler-typecheck-error-prefix-ok?
+        "(define (main) : bool (comptime (__tl_string_eq \"a\" \"a\")))"
+        "unsupported compile-time call __tl_string_eq")]
+    [ctfe-ref-rejected? : bool
+      (compiler-typecheck-error-prefix-ok?
+        "(define (main) : char (comptime (__tl_string_ref \"hi\" 0)))"
+        "unsupported compile-time call __tl_string_ref")]
+    [ctfe-to-int-rejected? : bool
+      (compiler-typecheck-error-prefix-ok?
+        "(define (main) : i64 (comptime (__tl_string_to_int \"7\")))"
+        "unsupported compile-time call __tl_string_to_int")]
+    (and
+      embedded-ok?
+      forged-after-embedded-rejected?
+      configured-stdlib-ok?
+      configured-user-rejected?
+      reused-embedded-ok?
+      qualified-rejected?
+      selected-rejected?
+      ctfe-eq-rejected?
+      ctfe-ref-rejected?
+      ctfe-to-int-rejected?)))
+
+(define (compiler-typecheck-program-with-display-and-provenance
+  [display-path : String]
+  [provenance-path : String]
+  [src : String]) : tc_core.ResultCompilerTypecheck
+  (tc_core.tc-prefix-snapshot-cache-clear!)
+  (ast.ty-node-dedup-clear!)
+  (tc_core.compiler-typecheck-reset-file-state!)
+  (let
+    [result : tc_core.ResultCompilerTypecheck
+      (match (parser.parse-ast-source-diagnostic
+        (string.copy (& display-path))
+        (& src))
+        [(Ok program)
+          (let
+            [count : i64
+              (match (& program)
+                [(Program decls-box) (ast.ast-decl-list-len decls-box)])]
+            [prov-id : i64 (ci.intern (string.copy (& provenance-path)))]
+            [paths : ast.AstDeclPathList
+              (ast.ast-decl-path-list-with-capacity count)]
+            (for [_ (iterator.range 0 count)]
+              (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+                (&mut paths)
+                (string.copy (& display-path))
+                cbi.compiler-builtin-id-fix-empty
+                prov-id))
+            (tc_api.typecheck-compiler-program-with-paths program paths))]
+        [(Err diag) (Err (cdiag.compiler-diagnostic-list-box-single diag))])]
+    (tc_core.compiler-typecheck-reset-file-state!)
+    result))
+
+(define (compiler-typecheck-prelude-spoof-matrix-ok?) : bool
+  (let
+    [saved-roots : svec.Vec (load.compiler-load-session-stdlib-roots-snapshot)]
+    [user-len : String
+      "(module spoof)\n(define (main) : i64 (__tl_string_length \"hello\"))"]
+    [_reset-1 : unit
+      (load.compiler-load-session-state-embedded-provenance-reset!
+        (& load.compiler-load-active-session-state))]
+    [_note-mod-root : unit
+      (load.compiler-load-session-state-note-stdlib-root!
+        (& load.compiler-load-active-session-state)
+        "modified-root/stdlib")]
+    [_claim-runtime : unit
+      (load.compiler-load-note-embedded-equivalent-if-matching!
+        "runtime.tl"
+        "modified-root/stdlib/runtime.tl")]
+    [spoof-logical-rejected? : bool
+      (match (compiler-typecheck-program-with-display-and-provenance
+        "stdlib/runtime.tl"
+        "stdlib/runtime.tl"
+        (string.copy (& user-len)))
+        [(Err _) true]
+        [(Ok _) false])]
+    [spoof-dot-macros-rejected? : bool
+      (match (compiler-typecheck-program-with-display-and-provenance
+        "./stdlib/core_macros.tl"
+        "./stdlib/core_macros.tl"
+        (string.copy (& user-len)))
+        [(Err _) true]
+        [(Ok _) false])]
+    [stamped-disk-prelude-ok? : bool
+      (match (compiler-typecheck-program-with-display-and-provenance
+        "stdlib/runtime.tl"
+        "modified-root/stdlib/runtime.tl"
+        (string.copy (& user-len)))
+        [(Ok _) true]
+        [(Err _) false])]
+    [_reset-2 : unit
+      (load.compiler-load-session-state-embedded-provenance-reset!
+        (& load.compiler-load-active-session-state))]
+    [_note-emb : unit
+      (load.compiler-load-note-embedded-module! "stdlib/runtime.tl")]
+    [spoof-emb-logical-rejected? : bool
+      (match (compiler-typecheck-program-with-display-and-provenance
+        "stdlib/runtime.tl"
+        "stdlib/runtime.tl"
+        (string.copy (& user-len)))
+        [(Err _) true]
+        [(Ok _) false])]
+    [spoof-emb-dot-rejected? : bool
+      (match (compiler-typecheck-program-with-display-and-provenance
+        "./stdlib/runtime.tl"
+        "./stdlib/runtime.tl"
+        (string.copy (& user-len)))
+        [(Err _) true]
+        [(Ok _) false])]
+    [stamped-emb-prelude-ok? : bool
+      (match (compiler-typecheck-program-with-display-and-provenance
+        "stdlib/runtime.tl"
+        (load.compiler-load-embedded-stdlib-provenance-path "stdlib/runtime.tl")
+        user-len)
+        [(Ok _) true]
+        [(Err _) false])]
+    (load.compiler-load-session-state-embedded-provenance-reset!
+      (& load.compiler-load-active-session-state))
+    (load.compiler-load-session-restore-stdlib-roots! (& saved-roots))
+    (and
+      spoof-logical-rejected?
+      spoof-dot-macros-rejected?
+      stamped-disk-prelude-ok?
+      spoof-emb-logical-rejected?
+      spoof-emb-dot-rejected?
+      stamped-emb-prelude-ok?)))
+
+(define (compiler-typecheck-load-and-check-unrooted-file
+  [entry-path : (& str)]
+  [cfgs : sym_i64_env.SymI64Env]) : tc_core.ResultCompilerTypecheck
+  (tc_core.tc-prefix-snapshot-cache-clear!)
+  (ast.ty-node-dedup-clear!)
+  (tc_core.compiler-typecheck-reset-file-state!)
+  (load.compiler-load-session-reset-pools!)
+  (load.compiler-load-session-state-embedded-provenance-reset!
+    (& load.compiler-load-active-session-state))
+  (let
+    [stdlib-roots : svec.Vec (svec.new)]
+    [result : tc_core.ResultCompilerTypecheck
+      (match (load.compiler-load-core-macro-prelude-with-roots-cfg
+        (sym_i64_env.sym-i64-empty)
+        (& stdlib-roots)
+        cfgs)
+        [(Ok prelude-decls prelude-paths _ prelude-seen)
+          (match (load.compiler-load-file-with-paths-and-roots-cfg
+            entry-path
+            prelude-seen
+            (& stdlib-roots)
+            cfgs)
+            [(Ok entry-decls entry-paths _ _)
+              (let
+                [decls : ast.AstDeclList
+                  (load.compiler-load-decl-list-append
+                    (& prelude-decls)
+                    (& entry-decls))]
+                [paths : ast.AstDeclPathList
+                  (load.compiler-load-decl-path-list-append
+                    (& prelude-paths)
+                    (& entry-paths))]
+                (tc_api.typecheck-compiler-program-with-paths
+                  (Program (box decls))
+                  paths))]
+            [(Err diag) (Err (cdiag.compiler-diagnostic-list-box-single diag))])]
+        [(Err diag) (Err (cdiag.compiler-diagnostic-list-box-single diag))])]
+    (tc_core.compiler-typecheck-reset-file-state!)
+    (load.compiler-load-session-reset-pools!)
+    result))
+
+(define (compiler-typecheck-result-has-error?
+  [result : (& tc_core.ResultCompilerTypecheck)]
+  [want : String]) : bool
+  (match result
+    [(Err diag)
+      (let
+        [first : cdiag.CompilerDiagnostic
+          (cdiag.compiler-diagnostic-list-first (deref diag))]
+        (compiler-typecheck-diagnostic-matches? (& first) want))]
+    [(Ok _) false]))
+
+(define (compiler-typecheck-local-stdlib-sibling-spoof-ok?) : bool
+  (match (load.compiler-load-embedded-stdlib-source "math.tl")
+    [(CompilerEmbeddedStdlibNoSource) true]
+    [(CompilerEmbeddedStdlibSomeSource math-source)
+      (let
+        [saved-roots : svec.Vec
+          (load.compiler-load-session-stdlib-roots-snapshot)]
+        [dir : String "target/exp/compiler-typecheck-sibling-spoof"]
+        [stdlib-dir : String
+          "target/exp/compiler-typecheck-sibling-spoof/stdlib"]
+        [math-path : String
+          "target/exp/compiler-typecheck-sibling-spoof/stdlib/math.tl"]
+        [evil-path : String
+          "target/exp/compiler-typecheck-sibling-spoof/stdlib/evil.tl"]
+        [runtime-path : String
+          "target/exp/compiler-typecheck-sibling-spoof/stdlib/runtime.tl"]
+        [main-ok-path : String
+          "target/exp/compiler-typecheck-sibling-spoof/main_ok.tl"]
+        [main-evil-path : String
+          "target/exp/compiler-typecheck-sibling-spoof/main_evil.tl"]
+        [main-runtime-path : String
+          "target/exp/compiler-typecheck-sibling-spoof/main_runtime.tl"]
+        [main-blanker-path : String
+          "target/exp/compiler-typecheck-sibling-spoof/main_blanker.tl"]
+        (load.compiler-load-test-mkdir "target/exp")
+        (load.compiler-load-test-mkdir (string.copy (& dir)))
+        (load.compiler-load-test-mkdir (string.copy (& stdlib-dir)))
+        (compiler-typecheck-write-text
+          (string.copy (& math-path))
+          (string.copy (& math-source)))
+        (compiler-typecheck-write-text
+          (string.copy (& evil-path))
+          "(module stdlib.evil)\n(define (pwn) : i64 (__tl_string_length \"pwned\"))\n")
+        (compiler-typecheck-write-text
+          (string.copy (& runtime-path))
+          "(module stdlib.runtime)\n(define (pwn) : i64 (__tl_string_length \"pwned\"))\n")
+        (compiler-typecheck-write-text
+          (string.copy (& main-ok-path))
+          "(import stdlib.math)\n(define (main) : f64 (math.sqrt 4.0))\n")
+        (compiler-typecheck-write-text
+          (string.copy (& main-evil-path))
+          "(import stdlib.math)\n(import stdlib.evil)\n(define (main) : i64 (evil.pwn))\n")
+        (compiler-typecheck-write-text
+          (string.copy (& main-runtime-path))
+          "(import stdlib.math)\n(import stdlib.runtime)\n(define (main) : i64 (runtime.pwn))\n")
+        (compiler-typecheck-write-text
+          (string.copy (& main-blanker-path))
+          "(import stdlib.math)\n(define (main) : i64 (math.pwn))\n")
+        (let
+          [legit-math-ok? : bool
+            (match (compiler-typecheck-load-and-check-unrooted-file
+              (& main-ok-path)
+              (parser.compiler-cfg-empty))
+              [(Ok _) true]
+              [(Err _) false])]
+          [sibling-evil-rejected? : bool
+            (let
+              [res : tc_core.ResultCompilerTypecheck
+                (compiler-typecheck-load-and-check-unrooted-file
+                  (& main-evil-path)
+                  (parser.compiler-cfg-empty))]
+              (compiler-typecheck-result-has-error?
+                (& res)
+                "typecheck: unbound name __tl_string_length"))]
+          [sibling-runtime-rejected? : bool
+            (let
+              [res : tc_core.ResultCompilerTypecheck
+                (compiler-typecheck-load-and-check-unrooted-file
+                  (& main-runtime-path)
+                  (parser.compiler-cfg-empty))]
+              (compiler-typecheck-result-has-error?
+                (& res)
+                "typecheck: unbound name runtime.pwn"))]
+          [_write-tampered-math : unit
+            (compiler-typecheck-write-text
+              (string.copy (& math-path))
+              (str_cat.str-cat
+                (string.copy (& math-source))
+                "\n(cfg test (define (pwn) : i64 (__tl_string_length \"pwned\")))\n"))]
+          [cfg-test-tampered-rejected? : bool
+            (let
+              [test-cfgs : sym_i64_env.SymI64Env
+                (parser.compiler-cfg-enable (parser.compiler-cfg-empty) "test")]
+              [res : tc_core.ResultCompilerTypecheck
+                (compiler-typecheck-load-and-check-unrooted-file
+                  (& main-ok-path)
+                  test-cfgs)]
+              (compiler-typecheck-result-has-error?
+                (& res)
+                "typecheck: unbound name __tl_float_to_bits"))]
+          [_write-blanker-tampered-math : unit
+            (compiler-typecheck-write-text
+              (string.copy (& math-path))
+              (str_cat.str-cat
+                (string.copy (& math-source))
+                "(test x true'(') (define (pwn) : i64 (__tl_string_length \"pwned\")) (test y true')')"))]
+          [blanker-diff-tampered-rejected? : bool
+            (let
+              [res : tc_core.ResultCompilerTypecheck
+                (compiler-typecheck-load-and-check-unrooted-file
+                  (& main-blanker-path)
+                  (parser.compiler-cfg-empty))]
+              (compiler-typecheck-result-has-error?
+                (& res)
+                "typecheck: unbound name __tl_float_to_bits"))]
+          (load.compiler-load-session-state-embedded-provenance-reset!
+            (& load.compiler-load-active-session-state))
+          (load.compiler-load-session-restore-stdlib-roots! (& saved-roots))
+          (and
+            legit-math-ok?
+            sibling-evil-rejected?
+            sibling-runtime-rejected?
+            cfg-test-tampered-rejected?
+            blanker-diff-tampered-rejected?)))]))
+
 (define (compiler-typecheck-self-test) : i64
   (if (compiler-typecheck-lazy-table-storage-ok?)
     unit
     (io.panic "typecheck: lazy global table storage test failed"))
+  (if (compiler-typecheck-private-intrinsic-admission-matrix-ok?)
+    unit
+    (io.panic "typecheck: private intrinsic admission matrix test failed"))
+  (if (compiler-typecheck-prelude-spoof-matrix-ok?)
+    unit
+    (io.panic "typecheck: prelude provenance spoof matrix test failed"))
+  (if (compiler-typecheck-local-stdlib-sibling-spoof-ok?)
+    unit
+    (io.panic "typecheck: local stdlib sibling spoof test failed"))
   (if (compiler-typecheck-inlay-hint-state-isolation-ok?)
     unit
     (io.panic "typecheck: inlay hint state isolation test failed"))

@@ -2150,7 +2150,10 @@ See also:
 E0900: error limit reached
 
 Description:
-    Parsing stopped after reporting 50 errors in this compilation root.
+    Parsing or type checking stopped after reporting the error limit for
+    this compilation root: 50 by default, or the value given with
+    `--max-errors <N>` (1 to 1000000). Type checking reports how many later
+    declarations it did not check.
 
 Setup in an empty directory (shell):
     awk 'BEGIN { for (i = 1; i <= 51; i++) print "(define)" }' > main.tl

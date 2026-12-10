@@ -12,8 +12,4 @@
   35)
 
 (define (main) : i64
-  (+
-    base
-    (+
-      (__tl_string_length empty-text)
-      (+ (__tl_string_length short-text) (__tl_string_length aligned-text)))))
+  (+ base (+ (length empty-text) (+ (length short-text) (length aligned-text)))))

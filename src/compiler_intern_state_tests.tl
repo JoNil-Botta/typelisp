@@ -93,7 +93,7 @@
         (cis.intern-structural-session-key
           left-session
           (ci.intern-structural-kind-macro-global)
-          4
+          5
           9
           left-source))]
     [malformed-template : i64

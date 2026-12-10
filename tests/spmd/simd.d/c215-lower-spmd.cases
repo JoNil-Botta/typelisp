@@ -367,10 +367,10 @@ file bitcast_helper_mod.tl
   (m.f64-to-bits x))
 
 (define (bits32 [x : f32]) : u32
-  (__tl_float_to_bits x))
+  (m.f32-to-bits x))
 
 (define (from32 [b : u32]) : f32
-  (__tl_float_from_bits b))
+  (m.f32-from-bits b))
 
 (define (shadow-zero-param) : u64
   (let [__tl_float_to_bits : u64 1]

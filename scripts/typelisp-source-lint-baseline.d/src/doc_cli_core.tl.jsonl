@@ -1,3 +1,1 @@
-{"path":"src/doc_cli_core.tl","owner":"decl-v1/6:define19:doc-test-files-from","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"0/1/1:(12/1:&12/11:input-paths2/1:)","provenance":"editable-source","occurrence":0}
-{"path":"src/doc_cli_core.tl","owner":"decl-v1/6:define19:doc-test-files-from","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"1/1/1:(12/1:&12/11:input-paths2/1:)","provenance":"editable-source","occurrence":0}
 {"path":"src/doc_cli_core.tl","owner":"decl-v1/6:define35:doc-load-file-with-all-import-paths","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"2/1/1:(12/1:&12/10:load-state2/1:)","provenance":"editable-source","occurrence":0}

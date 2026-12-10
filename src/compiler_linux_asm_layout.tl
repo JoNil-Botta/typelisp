@@ -5,6 +5,7 @@
 (import compiler_linux_asm_symbols as sym)
 (import compiler_x64_encode as x64)
 (import compiler_x64_encode_bytes as enc)
+(import compiler_x64_encode_operands as op)
 (import stdlib.arena)
 (import stdlib.byte_buf_core as buf)
 (import stdlib.byte_le)
@@ -737,3 +738,51 @@
       (array-ref image.table.entries.slots id).size
       (sym.constant effective-size))
     (Ok unit)))
+
+(define (emit-encoded!
+  [image : (&mut img Image)]
+  [name : (& str)]
+  [ops : (& (Array op.Operand 4))]
+  [count : i64]) : Status
+  (let
+    [s : (&mut img Section) (&mut (array-ref image.items.slots image.current))]
+    (when (= s.ty 8) (return (Err "instruction in NOBITS section")))
+    (let
+      [instruction : enc.X64EncodedInstruction
+        (try (x64.x64-encode-operands! (&mut s.raw) name ops count))]
+      [i : i64 0]
+      (while (< i instruction.fixup-count)
+        (let
+          [f (& (array-ref instruction.fixups i))]
+          [sym-id : i64 (sym.named! (&mut image.table) (& f.expression))]
+          (when (< sym-id 0) (return (Err "invalid assembly symbol")))
+          (fields.push-ref!
+            (&mut s.fixups)
+            (Field
+              s.runs.len
+              (- f.field-offset s.start)
+              f.width
+              (- f.instruction-end f.field-offset)
+              9
+              (match f.intent
+                [(Absolute) (Absolute)]
+                [(SignedAbsolute) (SignedAbsolute)]
+                [(PcRelative) (PcRelative)]
+                [(BranchRelative) (BranchRelative)])
+              (sym.symbol-expr sym-id 0))))
+        (+= i 1))
+      (Ok unit))))
+
+(define (emit-branch-direct!
+  [image : (&mut img Image)]
+  [short-op : i64]
+  [target-id : i64]) : Status
+  (let
+    [s : (&mut img Section) (&mut (array-ref image.items.slots image.current))]
+    (when (= s.ty 8) (return (Err "instruction in NOBITS section")))
+    (when (< target-id 0) (return (Err "invalid branch target")))
+    (end-run! s (Branch short-op target-id 0) 2)
+    (Ok unit)))
+
+(define (current-position [image : (& Image)]) : sym.Position
+  (position (& (array-ref image.items.slots image.current)) image.current))

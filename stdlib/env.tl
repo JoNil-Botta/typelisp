@@ -687,10 +687,13 @@
 ;: Immutable sequence of strings used for PATH-style environment variables.
 ;: `slots` holds the `len` live entries in list order. Sequences are shared
 ;: persistently, so helpers that extend one copy into a right-sized array
-;: instead of mutating storage another value still observes.
+;: instead of mutating storage another value still observes. Both fields are
+;: opaque: helpers trust `len <= (array-length slots)` when they move entries
+;: through raw pointers, so code outside the module family uses
+;: `string-list-count` and `string-list-ref` instead.
 (defstruct EnvStringList
-  (slots (__tl_dyn-array String))
-  (len i64))
+  (slots (__tl_dyn-array String) (:opaque))
+  (len i64 (:opaque)))
 
 ;: Optional PATH-style list result. Missing variables use `EnvNoStringList`;
 ;: present empty variables use `EnvSomeStringList` with an empty sequence.

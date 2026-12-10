@@ -44,6 +44,7 @@ format fmt
 header header
 inspect inspect
 lint lint
+lsp lsp
 package_metadata metadata
 package_tree tree
 repl repl
@@ -59,6 +60,7 @@ parsed_flags() {
     case "$1" in
         */scaffold_cli_core.tl) sed -n '/^(define (scaffold-cli-options)/,$p' "$1" ;;
         */lint_driver_core.tl) sed -n '/^(define (lint-cli-options)/,/^(define (selfhost-lint-config-from/p' "$1" ;;
+        */lsp_frame_core.tl) sed -n '/^(define (lsp-frame-run-from /,/^(define /p' "$1" ;;
         *) cat "$1" ;;
     esac | grep -v '^[[:space:]]*;' | grep -o '[" |]--[a-z][a-z0-9-]*' | cut -c2- | sort -u
 }
@@ -97,6 +99,7 @@ check_surface() {
         [ -n "$core" ] || continue
         _source="src/${core}_cli_core.tl"
         [ "$core" != lint ] || _source=src/lint_driver_core.tl
+        [ "$core" != lsp ] || _source=src/lsp_frame_core.tl
         [ -f "$_source" ] || continue
         _block=$(help_source "$_main" "$help_name")
         if [ -z "$_block" ]; then

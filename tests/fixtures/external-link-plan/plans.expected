@@ -339,3 +339,46 @@ check elf /sysroot/gcc crtendS.o sha256:05060708090a0b0c0d0e0f101112131415161718
 check elf /sysroot/lib crtn.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
 output /private/work/app
 ---
+tool gcc /usr/bin/gcc sha256:0405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223
+helper gnu-ld /usr/bin/ld.bfd sha256:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20
+arg -fuse-ld=bfd
+arg -B/usr/bin/
+arg -nostdlib
+arg -no-pie
+arg -Wl,--eh-frame-hdr
+arg /sysroot/lib/crt1.o
+arg /sysroot/lib/crti.o
+arg /sysroot/gcc/crtbegin.o
+arg /private/work/main.o
+arg -L/private/work
+arg -Wl,--start-group
+arg /private/work/libping.a
+arg /private/work/libpong.a
+arg -lm
+arg -Wl,--end-group
+arg -L/sysroot/gcc
+arg -L/sysroot/lib
+arg -lgcc
+arg -lc
+arg /sysroot/gcc/crtend.o
+arg /sysroot/lib/crtn.o
+arg -Wl,-e,_start
+arg -Wl,--no-gc-sections
+arg -Wl,--build-id=sha1
+arg -Wl,-dynamic-linker,/lib64/ld-linux-x86-64.so.2
+arg -L/sysroot/lib
+arg -L/sysroot/gcc/plugin
+arg -o
+arg /private/work/app
+check elf /sysroot/lib crt1.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/lib crti.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/gcc crtbegin.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /private/work main.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check archive /private/work libping.a sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check archive /private/work libpong.a sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/gcc crtend.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /sysroot/lib crtn.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check elf /usr/bin gcc sha256:0405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223
+check elf /usr/bin ld.bfd sha256:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20
+output /private/work/app
+---

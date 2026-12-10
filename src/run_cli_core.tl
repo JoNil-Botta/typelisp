@@ -27,12 +27,8 @@
 (defenum RunCliConfig
   (Config
     String
-    be_state.CompilerBackendTarget
-    be_state.CompilerBackendMode
-    cli_svec.Vec
-    cli_svec.Vec
+    load.ResolvedCompilerConfig
     process.ProcessStringList
-    i64
     build_run_core.SourceToolLinkInputs
     cli_option.CompilerInvocationPaths)
   (Package build_cli_core.BuildConfig process.ProcessStringList))
@@ -61,7 +57,7 @@
   (str_cat.str-cat
     "--stdlib-root <dir> --max-errors <n> --cfg <name> --target <target> --opt-level <0|1|2|s> -Os
      --debug|-g|--backtrace --backend-mode <mode> "
-    (build_cli_core.build-link-cli-options)
+    (build_run_core.build-link-cli-options)
     " "
     (tli_cli.tli-sysroot-cli-options)))
 
@@ -113,7 +109,7 @@
         (run-cli-source-options-end (+ idx 1) count)
         false)
       (cli_option.cli-message-arguments!
-        build_cli_core.build-package-cli-options
+        build_run_core.build-package-cli-options
         start
         (run-cli-package-options-end io.arg idx count)
         false))))
@@ -158,7 +154,7 @@
               (&mut args))
             unit]
           [(cli_option.cli-compile-option! (&mut options) (&mut args)) unit]
-          [(build_cli_core.build-link-option! (&mut link-inputs) (& args)) unit]
+          [(build_run_core.build-link-option! (&mut link-inputs) (& args)) unit]
           ;; `--`, or the first argument that is no run option, starts the
           ;; program's own arguments.
           [else
@@ -178,58 +174,46 @@
         (let
           [resolved : load.ResolvedCompilerConfig
             (load.compiler-resolve-source-config (& options))]
-          [values : load.ResolvedCompilerValues resolved.values]
-          (set! options.paths.debug-info values.debug)
-          (Ok
-            (Config
-              source
-              (build_run_core.source-tool-backend-target values.target)
-              (build_run_core.source-tool-backend-mode values.backend-mode)
-              resolved.stdlib-bindings
-              values.cfgs
-              runtime-args
-              values.opt-level
-              link-inputs
-              options.paths)))))))
+          (set! options.paths.debug-info resolved.values.debug)
+          (Ok (Config source resolved runtime-args link-inputs options.paths)))))))
 
 (define (run-cli-run-source-with-doctests
   [source : String]
-  [target : be_state.CompilerBackendTarget]
-  [stdlib-roots : cli_svec.Vec]
-  [cfgs : cli_svec.Vec]
+  [resolved : load.ResolvedCompilerConfig]
+  [paths : (& cli_option.CompilerInvocationPaths)]
   [runtime-args : process.ProcessStringList]
-  [opt-level : i64]
-  [mode : be_state.CompilerBackendMode]
   [link-inputs : build_run_core.SourceToolLinkInputs])
   (:cold) : i64
   (let
+    [target : be_state.CompilerBackendTarget
+      (build_run_core.source-tool-backend-target
+        (target_cfg.clone-compiler-target-cfg (& resolved.values.target)))]
     [doctest-status : i64
       (doc_test.doc-test-typecheck-file-status
         (string.copy (& source))
-        (cli_svec.from-slice (cli_svec.view (& stdlib-roots)))
+        (cli_svec.from-slice (cli_svec.view (& resolved.stdlib-bindings)))
         target
-        (& cfgs))]
+        (& resolved.values.cfgs))]
     (if (= doctest-status 0)
       (let
         [inline-test-status : i64
           (test_cli_core.tltest-inline-typecheck-file-with-cfg
             (string.copy (& source))
-            (cli_svec.from-slice (cli_svec.view (& stdlib-roots)))
-            (driver.compiler-driver-fresh-inline-test-cfgs target (& cfgs))
+            (cli_svec.from-slice (cli_svec.view (& resolved.stdlib-bindings)))
+            (driver.compiler-driver-fresh-inline-test-cfgs
+              target
+              (& resolved.values.cfgs))
             "typecheck-prefix-inline-run")]
         (if (= inline-test-status 0)
           (begin
             (driver.compiler-driver-reset-file-state!)
-            (build_run_core.source-tool-run-source
+            ;; The run publishes its configured lint as `build` does.
+            (build_cli_core.build-source-linted
               source
-              target
-              stdlib-roots
-              cfgs
-              runtime-args
-              opt-level
-              mode
+              resolved
+              paths
               link-inputs
-              true))
+              (build_cli_core.BuildSourceAction.Run runtime-args)))
           inline-test-status))
       doctest-status)))
 
@@ -351,26 +335,14 @@
   (match (run-cli-config-from idx count)
     [(Ok config)
       (match config
-        [(Config
-            source
-            target
-            mode
-            stdlib-roots
-            cfgs
-            runtime-args
-            opt-level
-            link-inputs
-            paths)
+        [(Config source resolved runtime-args link-inputs paths)
           (load.compiler-command-session-finish
             (load.compiler-command-session-enter (& paths))
             (run-cli-run-source-with-doctests
               source
-              target
-              stdlib-roots
-              cfgs
+              resolved
+              (& paths)
               runtime-args
-              opt-level
-              mode
               link-inputs))]
         [(Package package-config runtime-args)
           (run-cli-run-package package-config producer-identity runtime-args)])]

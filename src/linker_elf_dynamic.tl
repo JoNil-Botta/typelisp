@@ -89,6 +89,8 @@
 ;; DT_FLAGS and DT_FLAGS_1 bits.
 (define df-bind-now : u64
   (cast 8 : u64))
+(define df-static-tls : u64
+  (cast 16 : u64))
 (define df-1-now : u64
   (cast 1 : u64))
 (define df-1-pie : u64

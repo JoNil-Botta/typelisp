@@ -1358,10 +1358,10 @@
       (build_cli_core.build-package-normalize-manifest-path
         (string.copy manifest-path))]
     [manifest-inputs : build_run_core.SourceToolLinkInputs
-      (build_cli_core.build-package-manifest-link-inputs
+      (build_run_core.build-package-manifest-link-inputs
         (& manifest.link)
         (& (compiler_load.compiler-load-dirname (string.copy (& path))))
-        (& (build_cli_core.build-package-link-owner (& manifest.name) (& path)))
+        (& (build_run_core.build-package-link-owner (& manifest.name) (& path)))
         target)]
     ;; Doctests compile in the test-validation context.
     [declared-deps : compiler_load.CompilerPkgDeps

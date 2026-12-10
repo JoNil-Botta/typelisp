@@ -194,6 +194,103 @@
   [n : i64]) : unit
   (foreach ([i : i64 0 n]) (set! (array-ref out i) (* (array-ref a i) 2.5))))
 
+;; Address-taken scalar local initialized to a non-NaN literal and then mutated
+;; to a NaN through `&mut`: must NOT be treated as provably non-NaN across
+;; Mov + AddrOf + &mut write + Splat + packed float Add/Mul.
+(define (write-f32-if! [dst : (&mut f32)] [val : f32] [flag : i64]) : unit
+  (when (!= flag 0) (set! (deref dst) val)))
+
+(define (write-f64-if! [dst : (&mut f64)] [val : f64] [flag : i64]) : unit
+  (when (!= flag 0) (set! (deref dst) val)))
+
+(define (addr-taken-rhs-add-f32
+  [a : (& a (__tl_dyn-array f32))]
+  [nan-val : f32]
+  [flag : i64]
+  [out : (&mut out (__tl_dyn-array f32))]
+  [n : i64]) : unit
+  (let
+    [x : f32 (ann 1.0 : f32)]
+    (write-f32-if! (&mut x) nan-val flag)
+    (foreach ([i : i64 0 n]) (set! (array-ref out i) (+ (array-ref a i) x)))))
+
+(define (addr-taken-rhs-mul-f32
+  [a : (& a (__tl_dyn-array f32))]
+  [nan-val : f32]
+  [flag : i64]
+  [out : (&mut out (__tl_dyn-array f32))]
+  [n : i64]) : unit
+  (let
+    [x : f32 (ann 1.0 : f32)]
+    (write-f32-if! (&mut x) nan-val flag)
+    (foreach ([i : i64 0 n]) (set! (array-ref out i) (* (array-ref a i) x)))))
+
+(define (addr-taken-lhs-add-f32
+  [b : (& b (__tl_dyn-array f32))]
+  [nan-val : f32]
+  [flag : i64]
+  [out : (&mut out (__tl_dyn-array f32))]
+  [n : i64]) : unit
+  (let
+    [x : f32 (ann 1.0 : f32)]
+    (write-f32-if! (&mut x) nan-val flag)
+    (foreach ([i : i64 0 n]) (set! (array-ref out i) (+ x (array-ref b i))))))
+
+(define (addr-taken-lhs-mul-f32
+  [b : (& b (__tl_dyn-array f32))]
+  [nan-val : f32]
+  [flag : i64]
+  [out : (&mut out (__tl_dyn-array f32))]
+  [n : i64]) : unit
+  (let
+    [x : f32 (ann 1.0 : f32)]
+    (write-f32-if! (&mut x) nan-val flag)
+    (foreach ([i : i64 0 n]) (set! (array-ref out i) (* x (array-ref b i))))))
+
+(define (addr-taken-rhs-add-f64
+  [a : (& a (__tl_dyn-array f64))]
+  [nan-val : f64]
+  [flag : i64]
+  [out : (&mut out (__tl_dyn-array f64))]
+  [n : i64]) : unit
+  (let
+    [x : f64 1.0]
+    (write-f64-if! (&mut x) nan-val flag)
+    (foreach ([i : i64 0 n]) (set! (array-ref out i) (+ (array-ref a i) x)))))
+
+(define (addr-taken-rhs-mul-f64
+  [a : (& a (__tl_dyn-array f64))]
+  [nan-val : f64]
+  [flag : i64]
+  [out : (&mut out (__tl_dyn-array f64))]
+  [n : i64]) : unit
+  (let
+    [x : f64 1.0]
+    (write-f64-if! (&mut x) nan-val flag)
+    (foreach ([i : i64 0 n]) (set! (array-ref out i) (* (array-ref a i) x)))))
+
+(define (addr-taken-lhs-add-f64
+  [b : (& b (__tl_dyn-array f64))]
+  [nan-val : f64]
+  [flag : i64]
+  [out : (&mut out (__tl_dyn-array f64))]
+  [n : i64]) : unit
+  (let
+    [x : f64 1.0]
+    (write-f64-if! (&mut x) nan-val flag)
+    (foreach ([i : i64 0 n]) (set! (array-ref out i) (+ x (array-ref b i))))))
+
+(define (addr-taken-lhs-mul-f64
+  [b : (& b (__tl_dyn-array f64))]
+  [nan-val : f64]
+  [flag : i64]
+  [out : (&mut out (__tl_dyn-array f64))]
+  [n : i64]) : unit
+  (let
+    [x : f64 1.0]
+    (write-f64-if! (&mut x) nan-val flag)
+    (foreach ([i : i64 0 n]) (set! (array-ref out i) (* x (array-ref b i))))))
+
 (define (check-f32-bits-array
   [got : (& got (__tl_dyn-array f32))]
   [want : (& want (__tl_dyn-array u32))]
@@ -353,6 +450,25 @@
     (unless (check-f64-bits-array (& out64) (& a64-bits) n) (return 36))
     (const-rhs-mul-f64 (& b64) (&mut out64) n)
     (unless (check-f64-bits-array (& out64) (& b64-bits) n) (return 37))
+    ;; Address-taken scalar local mutated via &mut to NaN must preserve LHS NaN
+    (let
+      [flag : i64 (+ n 1)]
+      (addr-taken-rhs-add-f32 (& a32) q32-b flag (&mut out32) n)
+      (unless (check-f32-bits-array (& out32) (& a32-bits) n) (return 38))
+      (addr-taken-rhs-mul-f32 (& a32) q32-b flag (&mut out32) n)
+      (unless (check-f32-bits-array (& out32) (& a32-bits) n) (return 39))
+      (addr-taken-lhs-add-f32 (& b32) q32-a flag (&mut out32) n)
+      (unless (check-f32-bits-const (& out32) q32-a-bits n) (return 40))
+      (addr-taken-lhs-mul-f32 (& b32) q32-a flag (&mut out32) n)
+      (unless (check-f32-bits-const (& out32) q32-a-bits n) (return 41))
+      (addr-taken-rhs-add-f64 (& a64) q64-b flag (&mut out64) n)
+      (unless (check-f64-bits-array (& out64) (& a64-bits) n) (return 42))
+      (addr-taken-rhs-mul-f64 (& a64) q64-b flag (&mut out64) n)
+      (unless (check-f64-bits-array (& out64) (& a64-bits) n) (return 43))
+      (addr-taken-lhs-add-f64 (& b64) q64-a flag (&mut out64) n)
+      (unless (check-f64-bits-const (& out64) q64-a-bits n) (return 44))
+      (addr-taken-lhs-mul-f64 (& b64) q64-a flag (&mut out64) n)
+      (unless (check-f64-bits-const (& out64) q64-a-bits n) (return 45)))
     0))
 
 (define (main) : i64

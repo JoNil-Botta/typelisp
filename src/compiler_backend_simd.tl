@@ -7583,10 +7583,11 @@
       (__tl_make-array i64 0))))
 
 ;; Pre-pass over a function containing packed float VectorBinOps: record each
-;; single-def SSA var whose scalar or all-lane vector value is provably non-NaN
-;; (non-NaN float literal, splat of a non-NaN float, integer->float cast, or a
-;; copy/splat chain from one). Stored per var as 1 (proven non-NaN); all other
-;; entries are conservatively treated as possibly-NaN.
+;; non-address-taken single-def SSA var whose scalar or all-lane vector value is
+;; provably non-NaN (non-NaN float literal, splat of a non-NaN float,
+;; integer->float cast, or a copy/splat chain from one). Stored per var as 1
+;; (proven non-NaN); all other entries are conservatively treated as
+;; possibly-NaN.
 (define (compiler-backend-non-nan-float-plan!
   [function-state : be_state.CompilerBackendFunctionState]
   [vars : i64]
@@ -7615,54 +7616,65 @@
                   (let
                     [instr
                       (compiler_ir_types.compiler-ir-instr-seq-borrow instrs i)]
-                    [dst : i64 (compiler_ir_types.compiler-ir-instr-dst instr)]
-                    (when
-                      (and (>= dst 0) (< dst vars))
-                      (if (!= (array-ref table dst) 0)
-                        (set! (array-ref table dst) 2)
+                    (match instr
+                      [(AddrOf dst src _)
+                        (when
+                          (and (>= dst 0) (< dst vars))
+                          (set! (array-ref table dst) 2))
+                        (when
+                          (and (>= src 0) (< src vars))
+                          (set! (array-ref table src) 2))]
+                      [_
                         (let
-                          [tag : i64
-                            (match instr
-                              [(Mov _ value ty)
-                                (match (& value)
-                                  [(F64 bits)
-                                    (if (be_operand.compiler-backend-float-bits-non-nan?
-                                      ty
-                                      bits)
-                                      1
-                                      2)]
-                                  [(Var _)
-                                    (if (be_operand.compiler-backend-float-type?
-                                      ty)
-                                      3
-                                      2)]
-                                  [_ 2])]
-                              [(Splat _ value _ ty)
-                                (match (& value)
-                                  [(F64 bits)
-                                    (if (be_operand.compiler-backend-float-bits-non-nan?
-                                      ty
-                                      bits)
-                                      1
-                                      2)]
-                                  [(Var _)
-                                    (if (be_operand.compiler-backend-float-type?
-                                      ty)
-                                      3
-                                      2)]
-                                  [_ 2])]
-                              [(Cast _ _ from-ty to-ty)
-                                (if (and
-                                  (be_operand.compiler-backend-intlike-scalar-type?
-                                    from-ty)
-                                  (be_operand.compiler-backend-float-type?
-                                    to-ty))
-                                  1
-                                  2)]
-                              [_ 2])]
-                          (set! (array-ref table dst) tag)
-                          (when (= tag 1) (set! has-non-nan true))
-                          (when (= tag 3) (set! has-candidate true)))))))]))
+                          [dst : i64
+                            (compiler_ir_types.compiler-ir-instr-dst instr)]
+                          (when
+                            (and (>= dst 0) (< dst vars))
+                            (if (!= (array-ref table dst) 0)
+                              (set! (array-ref table dst) 2)
+                              (let
+                                [tag : i64
+                                  (match instr
+                                    [(Mov _ value ty)
+                                      (match (& value)
+                                        [(F64 bits)
+                                          (if (be_operand.compiler-backend-float-bits-non-nan?
+                                            ty
+                                            bits)
+                                            1
+                                            2)]
+                                        [(Var _)
+                                          (if (be_operand.compiler-backend-float-type?
+                                            ty)
+                                            3
+                                            2)]
+                                        [_ 2])]
+                                    [(Splat _ value _ ty)
+                                      (match (& value)
+                                        [(F64 bits)
+                                          (if (be_operand.compiler-backend-float-bits-non-nan?
+                                            ty
+                                            bits)
+                                            1
+                                            2)]
+                                        [(Var _)
+                                          (if (be_operand.compiler-backend-float-type?
+                                            ty)
+                                            3
+                                            2)]
+                                        [_ 2])]
+                                    [(Cast _ _ from-ty to-ty)
+                                      (if (and
+                                        (be_operand.compiler-backend-intlike-scalar-type?
+                                          from-ty)
+                                        (be_operand.compiler-backend-float-type?
+                                          to-ty))
+                                        1
+                                        2)]
+                                    [_ 2])]
+                                (set! (array-ref table dst) tag)
+                                (when (= tag 1) (set! has-non-nan true))
+                                (when (= tag 3) (set! has-candidate true))))))])))]))
           (when
             (and has-non-nan has-candidate)
             (let

@@ -4874,7 +4874,7 @@
     [test-cfg? : bool
       (match (ci.intern-lookup "test")
         [(InternLookupFound test-id)
-          (sym_i64_env.sym-i64-contains-id cfgs test-id)]
+          (cfg_core.compiler-cfg-enabled? cfgs test-id)]
         [(InternLookupMissing) false])]
     (if test-cfg?
       (match (ces.compiler-embedded-stdlib-lookup-view

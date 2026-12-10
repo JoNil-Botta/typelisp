@@ -13684,10 +13684,7 @@
           [cfg-test-tampered-rejected? : bool
             (let
               [test-cfgs : sym_i64_env.SymI64Env
-                (sym_i64_env.sym-i64-bind-id
-                  (parser.compiler-cfg-empty)
-                  (ci.intern "test")
-                  1)]
+                (parser.compiler-cfg-enable (parser.compiler-cfg-empty) "test")]
               [res : tc_core.ResultCompilerTypecheck
                 (compiler-typecheck-load-and-check-unrooted-file
                   (& main-ok-path)

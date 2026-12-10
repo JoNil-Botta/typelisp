@@ -6918,8 +6918,70 @@
                         (& dotdot-evil-path))
                       (load.compiler-load-provider-stdlib))))]
               [(Err _) false])]
-          ;; Under `--cfg test`, appending a `(cfg test ...)` block to a copied
-          ;; stdlib file must NOT receive embedded stdlib provenance.
+          [normal-decl-count : i64
+            (match (& loaded)
+              [(Ok decls _ _ _) (ast.ast-decl-list-len decls)]
+              [(Err _) -1])]
+          ;; Under `--cfg test`, an exact canonical stdlib copy receives
+          ;; embedded stdlib provenance and retains its `(cfg test ...)` /
+          ;; `(test ...)` declarations, while appending a `(cfg test ...)` block
+          ;; must NOT receive embedded stdlib provenance.
+          [test-cfgs : sym_i64_env.SymI64Env
+            (parser.compiler-cfg-enable (parser.compiler-cfg-empty) "test")]
+          [cfg-test-canonical-ok? : bool
+            (match (ces.compiler-embedded-stdlib-lookup-view "math.tl" true)
+              [(CompilerEmbeddedStdlibNoSource) true]
+              [(CompilerEmbeddedStdlibSomeSource math-full)
+                (compiler-load-write-file-text
+                  (string.copy (& math-path))
+                  (string.copy (& math-full)))
+                (load.compiler-load-session-reset-pools!)
+                (load.compiler-load-session-state-embedded-provenance-reset!
+                  (& load.compiler-load-active-session-state))
+                (let
+                  [loaded-canonical : load.ResultCompilerLoadWithPaths
+                    (load.compiler-load-file-with-paths-and-roots-cfg
+                      (& main-path)
+                      (sym_i64_env.sym-i64-empty)
+                      (& (svec.new))
+                      test-cfgs)]
+                  (match (& loaded-canonical)
+                    [(Ok decls paths _ _)
+                      (let
+                        [count : i64 (ast.ast-decl-path-list-len paths)]
+                        [saw-math-stamped? : bool false]
+                        [saw-math-unstamped? : bool false]
+                        [expected-math-prov : String
+                          (load.compiler-load-embedded-stdlib-provenance-path
+                            "stdlib/math.tl")]
+                        (for [index (iterator.range 0 count)]
+                          (let
+                            [display : String
+                              (ast.ast-decl-path-list-get paths index "")]
+                            [prov-id : i64
+                              (ast.ast-decl-path-list-provenance-id
+                                paths
+                                index
+                                -1)]
+                            [prov-path : String
+                              (if (>= prov-id 0)
+                                (ci.intern-str prov-id)
+                                "")]
+                            (when
+                              (string.eq (& display) (& math-path))
+                              (if (and
+                                (string.eq (& prov-path) (& expected-math-prov))
+                                (=
+                                  (load.compiler-load-provider-id-for-path
+                                    (& prov-path))
+                                  (load.compiler-load-provider-stdlib)))
+                                (set! saw-math-stamped? true)
+                                (set! saw-math-unstamped? true)))))
+                        (and
+                          saw-math-stamped?
+                          (not saw-math-unstamped?)
+                          (> (ast.ast-decl-list-len decls) normal-decl-count)))]
+                    [(Err _) false]))])]
           [_write-tampered-math : unit
             (compiler-load-write-file-text
               (string.copy (& math-path))
@@ -6931,11 +6993,6 @@
               (load.compiler-load-session-reset-pools!)
               (load.compiler-load-session-state-embedded-provenance-reset!
                 (& load.compiler-load-active-session-state)))]
-          [test-cfgs : sym_i64_env.SymI64Env
-            (sym_i64_env.sym-i64-bind-id
-              (parser.compiler-cfg-empty)
-              (ci.intern "test")
-              1)]
           [loaded-test : load.ResultCompilerLoadWithPaths
             (load.compiler-load-file-with-paths-and-roots-cfg
               (& main-path)
@@ -7031,6 +7088,7 @@
           (load.compiler-load-session-restore-stdlib-roots! (& saved-roots))
           (and
             normal-ok?
+            cfg-test-canonical-ok?
             cfg-test-tampered-rejected?
             blanker-diff-rejected?
             blanker-tampered-not-stdlib?)))]))

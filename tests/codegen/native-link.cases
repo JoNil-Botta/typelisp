@@ -387,7 +387,7 @@ sh cc_link_static "{{dir}}/string-oob.s" "{{dir}}/program"
 exec "{{dir}}/program"
 exit 134
 stdout empty
-stderr is tl: {{dir}}/string-oob.tl:2:28: array index out of bounds: index=1 length=1
+stderr is tl: stdlib/string.tl:69:4: array index out of bounds: index=1 length=1
 
 case immutable-ref
 each ref_return ref_param_identity ref_tuple_return ref_fixed_array_return

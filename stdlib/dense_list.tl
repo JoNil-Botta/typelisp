@@ -201,10 +201,11 @@
             [out : (&mut out ,list-type)]
             [items : (& items ,list-type)]
             [index : i64]) : unit
-            (if (>= index items.len)
+            (if (or (>= index items.len) (>= index (array-length items.slots)))
               unit
               (begin
-                ;; The range check proves this slot exists. This is the same
+                ;; The range checks prove this slot exists, even when a public
+                ;; `len` was set past the backing array. This is the same
                 ;; shallow value read that the checked getter exposes across
                 ;; its function boundary, without constructing an unreachable
                 ;; family-specific fallback.
@@ -240,7 +241,13 @@
               [v : (& v ,list-type)]
               [index : i64]
               [fallback-value : ,T]) : ,T
-              (if (and (>= index 0) (< index v.len))
+              ;; The caller declares the list, so `len` may be a public field
+              ;; that safe code can set past the backing array: bound the raw
+              ;; read by both `len` and the backing capacity.
+              (if (and
+                (>= index 0)
+                (< index v.len)
+                (< index (array-length v.slots)))
                 ;; A representation copy read in place (bounds checked
                 ;; above): the list keeps owning the element.
                 (unsafe
@@ -266,8 +273,14 @@
                       (,copy-range-name dst src (+ index 1) count))))))
             (define (,grow-name [v : (&mut v ,list-type)]) : unit
               (let
-                [n : i64 v.len]
                 [old-cap : i64 (array-length v.slots)]
+                ;; Never move more than the old backing holds, even when a
+                ;; public `len` was set past it; `push` then stores through a
+                ;; checked `array-ref`.
+                [n : i64
+                  (if (< v.len old-cap)
+                    v.len
+                    old-cap)]
                 [new-cap : i64
                   (if (< old-cap 1)
                     1

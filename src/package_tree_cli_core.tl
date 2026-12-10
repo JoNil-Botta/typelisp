@@ -21,6 +21,7 @@
 (import package_dep_core)
 (import package_lock_core as lock)
 (import compiler_target_cfg_core as target_cfg)
+(import stdlib.fs)
 (import stdlib.io)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
@@ -37,7 +38,9 @@
   (remote String)
   (identity String)
   (commit String)
-  (status String))
+  (status String)
+  ;; The dependency's admitted typelisp.pkg, or "" when it was not read.
+  (manifest-path String))
 
 (import (vector.vector TreeEdge core) as tree_edges)
 
@@ -132,7 +135,7 @@
   [identity : String]
   [commit : String]
   [status : String]) : TreeEdge
-  (TreeEdge (string.copy alias) "" "" source remote identity commit status))
+  (TreeEdge (string.copy alias) "" "" source remote identity commit status ""))
 
 ;; Read an active dependency's manifest for its package name. A missing file
 ;; stays an unresolved record; an invalid one reports its diagnostic.
@@ -140,12 +143,14 @@
   [edge : (&mut TreeEdge)]
   [manifest-path : (& str)]
   [failed : (&mut bool)]) : unit
-  (if (not (io.file-exists? (string.copy manifest-path)))
+  ;; A probe failure, such as a name the host rejects, is no manifest either.
+  (if (!= (io.file-exists-status (string.copy manifest-path)) 0)
     (set! edge.status "unresolved: no typelisp.pkg in the dependency directory")
     (match (build.build-admit-manifest (string.copy manifest-path) false)
       [(Ok manifest)
         (set! edge.name (string.copy (& manifest.name)))
         (set! edge.package (str_cat.str-cat manifest.name " " manifest.version))
+        (set! edge.manifest-path (string.copy manifest-path))
         (set! edge.status "active")]
       [(Err failure)
         (build.build-package-print-failure failure)
@@ -200,9 +205,15 @@
     [entry : String (cache.package-cache-entry-path (& root) (& key))]
     (match (cache.package-cache-entry-state (& entry) (& key))
       [(CompleteHit _)
+        ;; Normalized like the build's dependency manifest path
+        ;; (build-package-dep-manifest-path), so paths agree on every host.
         (tree-read-package!
           edge
-          (& (load.compiler-load-join-root-path entry "typelisp.pkg"))
+          (&
+            (load.compiler-load-normalize-path
+              (load.compiler-load-join-root-path
+                (load.compiler-load-normalize-path (& entry))
+                "typelisp.pkg")))
           failed)]
       [(Miss _) (set! edge.status "unresolved: not in the package cache")]
       [(PartialOrCorrupt _ _)
@@ -511,70 +522,97 @@
         (io.print "{}" out)
         0)]))
 
+;: The dependency query `tree` and `metadata` share: the root manifest, its
+;: absolute normalized path (the same from any directory), the selected
+;: target, and every declared edge for `context`. `failed` is set when a
+;: dependency manifest is invalid; a root manifest or lock failure is printed
+;: and returns `Err`.
+(defstruct TreeQuery
+  (manifest load.CompilerPkgManifest)
+  (path String)
+  (target String)
+  (edges tree_edges.Vec)
+  (failed bool))
+
+(defenum ResultTreeQuery
+  (Ok TreeQuery)
+  (Err))
+
+(define (tree-query
+  [manifest-path : String]
+  [options : (& cli_option.CliCompileOptions)]
+  [context : (& package_dep_core.PackageDepContext)]) : ResultTreeQuery
+  (let
+    [path : String
+      (load.compiler-load-canonical-path-at
+        (& (fs.current-dir))
+        (& manifest-path))]
+    (match (build.build-load-manifest (string.copy (& path)))
+      [(Err failure)
+        (build.build-package-print-failure failure)
+        ResultTreeQuery.Err]
+      [(Ok manifest)
+        (let
+          [manifest-dir : String
+            (load.compiler-load-dirname (string.copy (& path)))]
+          [target : String
+            (target_cfg.compiler-target-name
+              (load.compiler-pkg-graph-target (& manifest.settings) options))]
+          (match (build.build-load-package-lock
+            (& options.paths.lock-controls)
+            (& path)
+            (& manifest.source-text)
+            (& manifest.lock-input)
+            false)
+            [(Err failure)
+              (build.build-package-print-failure failure)
+              ResultTreeQuery.Err]
+            [(Ok state)
+              (let
+                [failed : bool false]
+                [edges : tree_edges.Vec
+                  (tree-edges
+                    (& manifest-dir)
+                    (& state)
+                    (& manifest.deps.ordered)
+                    context
+                    (& target)
+                    (&mut failed))]
+                (ResultTreeQuery.Ok
+                  (TreeQuery manifest path target edges failed)))]))])))
+
 (define (tree-package [manifest-path : String] [config : TreeConfig]) : i64
-  (match (build.build-load-manifest (string.copy (& manifest-path)))
-    [(Err failure)
-      (build.build-package-print-failure failure)
-      1]
-    [(Ok manifest)
+  (match (tree-query manifest-path (& config.options) (& config.context))
+    [(Err) 1]
+    [(Ok query)
       (let
-        [options : cli_option.CliCompileOptions
-          (build.build-package-graph-options (& manifest) config.options)]
-        [path : String
-          (build.build-package-normalize-manifest-path manifest-path)]
-        [manifest-dir : String
-          (load.compiler-load-dirname (string.copy (& path)))]
-        [target : String
-          (target_cfg.compiler-target-name
-            (target_cfg.clone-compiler-target-cfg (& options.target)))]
-        (match (build.build-load-package-lock
-          (& options.paths.lock-controls)
-          (& path)
-          (& manifest.source-text)
-          (& manifest.lock-input)
-          false)
-          [(Err failure)
-            (build.build-package-print-failure failure)
-            1]
-          [(Ok state)
-            (let
-              [failed : bool false]
-              [all : tree_edges.Vec
-                (tree-edges
-                  (& manifest-dir)
-                  (& state)
-                  (& manifest.deps.ordered)
-                  (& config.context)
-                  (& target)
-                  (&mut failed))]
-              [header : String
-                (str_cat.str-cat
-                  (string.copy (& manifest.name))
-                  " "
-                  (string.copy (& manifest.version))
-                  " (target "
-                  (string.copy (& target))
-                  ", dependency context "
-                  (package_dep_core.package-dep-context-name
-                    (package_dep_core.clone-package-dep-context
-                      (& config.context)))
-                  ")\n")]
-              [status : i64
-                (cond
-                  [config.has-invert
-                    (tree-render-invert
-                      (& manifest.name)
-                      (& config.invert)
-                      (& all))]
-                  [config.duplicates
-                    (tree-render-duplicates header (& all))
-                    0]
-                  [else
-                    (tree-render-normal header (& all))
-                    0])]
-              (if failed
-                1
-                status))]))]))
+        [header : String
+          (str_cat.str-cat
+            (string.copy (& query.manifest.name))
+            " "
+            (string.copy (& query.manifest.version))
+            " (target "
+            (string.copy (& query.target))
+            ", dependency context "
+            (package_dep_core.package-dep-context-name
+              (package_dep_core.clone-package-dep-context (& config.context)))
+            ")\n")]
+        [status : i64
+          (cond
+            [config.has-invert
+              (tree-render-invert
+                (& query.manifest.name)
+                (& config.invert)
+                (& query.edges))]
+            [config.duplicates
+              (tree-render-duplicates header (& query.edges))
+              0]
+            [else
+              (tree-render-normal header (& query.edges))
+              0])]
+        (if query.failed
+          1
+          status))]))
 
 ;: Run `typelisp tree` over arguments starting at `idx`.
 (define (tree-run-from [idx : i64] [count : i64]) : i64

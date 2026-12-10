@@ -346,3 +346,7 @@
 
 (define (set-symbol-type! [table : (&mut Table)] [id : i64] [kind : i64]) : unit
   (set! (array-ref table.entries.slots id).kind kind))
+
+(define (set-symbol-size! [table : (&mut Table)] [id : i64] [origin : Position]) : unit
+  (set! (array-ref table.entries.slots id).size (Expression -2 id 0 ""))
+  (set! (array-ref table.entries.slots id).size-origin origin))

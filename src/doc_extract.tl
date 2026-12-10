@@ -196,30 +196,6 @@
       (+= body-start 1))
     (string.substring src body-start (- line-end body-start))))
 
-(define (doc-scan-string-end [src : (& src str)] [start : i64] [n : i64])
-  (:cold) : i64
-  (let
-    [i : i64 (+ start 1)]
-    [escaped : bool false]
-    [keep : bool true]
-    (while keep
-      (if (< i n)
-        (let
-          [c : char (string.string-ref src i)]
-          (cond
-            [escaped
-              (set! escaped false)
-              (+= i 1)]
-            [(= c '\\')
-              (set! escaped true)
-              (+= i 1)]
-            [(= c '"')
-              (+= i 1)
-              (set! keep false)]
-            [else (+= i 1)]))
-        (set! keep false)))
-    i))
-
 (define (doc-scan-form-end [src : (& src str)] [start : i64] [n : i64])
   (:cold) : i64
   (let
@@ -235,7 +211,12 @@
               (set!
                 i
                 (source_text.next-line-start src (source_text.line-end src i)))]
-            [(= c '"') (set! i (doc-scan-string-end src i n))]
+            [(= c '"')
+              (set!
+                i
+                (match (lexer.scan-str-end-result src (+ i 1) n)
+                  [(Ok close) (+ close 1)]
+                  [(Err _) n]))]
             [(= c '\'')
               (set! i (source_text.source-text-skip-char-literal src i n))]
             [(or (= c '(') (= c '['))

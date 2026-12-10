@@ -1,0 +1,5 @@
+path	required	advisory	reason
+src/compiler_x64_mir_leaf.tl	stage2-selfhost-compile-manifest,stage2-backend-source-import-context,stage2-static-elf-link,stage2-windows-coff-batch-plan,stage2-codegen-target-parity	@compiler	Direct typed x86-64 MIR leaf-function lowering for ELF64 and COFF64 builds.
+src/compiler_x64_mir_leaf_tests.tl	stage2-inline-typelisp-tests,stage2-codegen-target-parity	@compiler	Unit and end-to-end execution parity tests for typed x86-64 MIR leaf functions.
+src/compile_manifest.d/c260-x64-mir-leaf.manifest	stage2-selfhost-compile-manifest	-	Selfhost compile manifest entry for compiler_x64_mir_leaf.
+scripts/codegen-target-dispatch.d/compiler_x64_mir_leaf_tests.tsv	stage2-codegen-target-parity	-	Target-dispatch test inventory for compiler_x64_mir_leaf_tests.

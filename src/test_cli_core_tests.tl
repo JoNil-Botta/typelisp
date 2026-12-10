@@ -27,6 +27,7 @@
 (import compiler_lower as lower)
 (import compiler_profile_state as profile_state)
 (import compiler_typecheck_api)
+(import compiler_typecheck_core as tc_core)
 (import stdlib.string)
 (import stdlib.format)
 (import stdlib.time)
@@ -248,6 +249,26 @@
         [(Program harness-decls)
           (TlTestFixtureHarness (deref harness-decls) harness-paths count)])]))
 
+;; The fixture harness as the post-expansion prune leaves it. These fixtures
+;; contain no macro calls, so expansion would not change them.
+(define (tltest-pruned-fixture-harness
+  [source : (& str)]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)]) : TlTestFixtureHarness
+  (let
+    [harness : TlTestFixtureHarness (tltest-fixture-harness source decls paths)]
+    (match (tltest.tltest-prune-expanded
+      (tc_core.ResultMacroExpand.Ok
+        (ast.ast-program harness.decls)
+        harness.paths))
+      [(Ok (Program kept) kept-paths)
+        (TlTestFixtureHarness (deref kept) kept-paths harness.count)]
+      [(Err _)
+        (TlTestFixtureHarness
+          (ast.ast-decl-list-new)
+          (ast.ast-decl-path-list-new)
+          harness.count)])))
+
 (test
   test-cli-inline-harness-keeps-alias-qualified-base
   (if (let
@@ -378,7 +399,7 @@
             "field-root.tl"
             "field-root.tl")))]
     [harness : TlTestFixtureHarness
-      (tltest-fixture-harness (& "field-root.tl") (& decls) (& paths))]
+      (tltest-pruned-fixture-harness (& "field-root.tl") (& decls) (& paths))]
     [kept : (& harness ast.AstDeclList) (& harness.decls)]
     (and
       (= harness.count 1)
@@ -791,7 +812,7 @@
             "driver.tl"
             "driver.tl")))]
     [harness : TlTestFixtureHarness
-      (tltest-fixture-harness (& "driver.tl") (& decls) (& paths))]
+      (tltest-pruned-fixture-harness (& "driver.tl") (& decls) (& paths))]
     [harness-decls : (& harness ast.AstDeclList) (& harness.decls)]
     (and
       (= harness.count 1)
@@ -846,7 +867,7 @@
       (tltest-root-paths
         (& (array "driver.tl" "driver.tl" "driver.tl" "driver.tl")))]
     [harness : TlTestFixtureHarness
-      (tltest-fixture-harness (& "driver.tl") (& decls) (& paths))]
+      (tltest-pruned-fixture-harness (& "driver.tl") (& decls) (& paths))]
     [harness-decls : (& harness ast.AstDeclList) (& harness.decls)]
     (and
       (= harness.count 1)
@@ -857,7 +878,7 @@
     (io.panic "test CLI inline harness generated reachability mismatch")))
 
 (test
-  test-cli-inline-harness-keeps-imported-generated-wrappers
+  test-cli-inline-harness-prunes-unreached-imported-generated-wrappers
   (if (let
     [_builtin-init : unit (cbi.compiler-builtin-initialize-for-parse!)]
     [dead-name : String "__tl_imported_generated_dead"]
@@ -885,14 +906,15 @@
     [paths : ast.AstDeclPathList
       (tltest-root-paths (& (array "generated.tl" "generated.tl" "driver.tl")))]
     [harness : TlTestFixtureHarness
-      (tltest-fixture-harness (& "driver.tl") (& decls) (& paths))]
+      (tltest-pruned-fixture-harness (& "driver.tl") (& decls) (& paths))]
     [harness-decls : (& harness ast.AstDeclList) (& harness.decls)]
     (and
       (= harness.count 1)
-      (tltest-decl-list-has-name? harness-decls dead-name)
+      (not (tltest-decl-list-has-name? harness-decls dead-name))
       (not (tltest-decl-list-has-name? harness-decls ordinary-name))))
     unit
-    (io.panic "test CLI inline harness pruned imported generated wrapper")))
+    (io.panic
+      "test CLI inline harness kept an unreached imported generated wrapper")))
 
 (test
   test-cli-inline-harness-keeps-macro-quasiquote-deps
@@ -1125,8 +1147,8 @@
     unit
     (io.panic "test CLI nested module macro vector import mismatch")))
 
-;; #7920: harness pruning precedes macro expansion, so a declaration a macro
-;; names through `comptime.expr-var` must survive it.
+;; #7920, #11196: a declaration a macro names through `comptime.expr-var`,
+;; with a literal or a computed name, must survive harness pruning.
 (define (tltest-expr-var-pruned-defines?
   [decls : (& ast.AstDeclList)]
   [name : (& str)]) : bool
@@ -1140,9 +1162,10 @@
       [_ unit]))
   false)
 
-;; Prune a fixture whose `gen` macro builds `callee` and whose only test calls
-;; the generated `probe`. `kept`, `helper` here or `lib-helper` in the sibling
-;; `xlib` module IMPORT-LINE names, must survive and `unused` must not.
+;; Check a fixture whose `gen` macro builds `callee` and whose only test calls
+;; the generated `probe`. The harness typecheck, pruned after expansion, must
+;; resolve `kept` (`helper` here or `lib-helper` in the sibling `xlib` module
+;; IMPORT-LINE names), and pruning the harness must drop `unused`.
 (define (tltest-expr-var-prune-ok?
   [label : String]
   [import-line : String]
@@ -1197,20 +1220,38 @@
               (& paths)
               (& (tltest.tltest-invocation)))
               [(Collect runtime-decls runtime-paths tests)
-                (match (tltest.tltest-prune-runtime-decls
-                  (tltest.tltest-active-structural-session)
-                  (& source)
-                  runtime-decls
-                  runtime-paths
-                  (& tests))
-                  [(Decls pruned _)
-                    (and
-                      (tltest-expr-var-pruned-defines? (& pruned) kept)
+                (and
+                  (tltest-expr-var-pruned-defines? (& runtime-decls) kept)
+                  (match (tltest.tltest-inline-typecheck-loaded-result
+                    (string.copy (& source))
+                    (tltest.tltest-diagnostic-source
+                      (string.copy (& source))
+                      (& decls)
+                      (& paths))
+                    decls
+                    paths
+                    (cli_svec.clone-vec (& roots))
+                    (tltest.tltest-cfgs (Linux) (& (tltest.tltest-invocation)))
+                    (string.copy (& source))
+                    (& (tltest.tltest-invocation)))
+                    [(tltest.ResultTlTestInlineCheck.Ok) true]
+                    [(tltest.ResultTlTestInlineCheck.Err _) false])
+                  (match (tltest.tltest-prune-runtime-decls
+                    (tltest.tltest-active-structural-session)
+                    (tltest.tltest-with-test-decls
+                      (& runtime-decls)
+                      (& tests)
+                      (ast.ast-decl-list-new))
+                    (tltest.tltest-with-test-paths
+                      (& runtime-paths)
+                      (& tests)
+                      (ast.ast-decl-path-list-new)))
+                    [(Decls pruned _)
                       (not
-                        (tltest-expr-var-pruned-defines? (& pruned) "unused")))])])]))]))
+                        (tltest-expr-var-pruned-defines? (& pruned) "unused"))]))])]))]))
 
-;; A literal name is marked like a reference: `helper` is reached only through
-;; it, and nothing else is kept.
+;; `helper` is reached only through the expanded `probe`, and nothing else is
+;; kept, whether its name is a literal or computed.
 (test
   test-cli-inline-harness-expr-var-literal-head
   (if (tltest-expr-var-prune-ok?
@@ -1220,6 +1261,16 @@
     "helper")
     unit
     (io.panic "a literal expr-var name was pruned from the test harness")))
+
+(test
+  test-cli-inline-harness-expr-var-computed-head
+  (if (tltest-expr-var-prune-ok?
+    "tltest-expr-var-computed"
+    ""
+    "(comptime.expr-var (comptime.string-append \"hel\" \"per\"))"
+    "helper")
+    unit
+    (io.panic "a computed expr-var name was pruned from the test harness")))
 
 ;; Runtime declarations use the bare leaf: a module-qualified or import-alias
 ;; literal marks it too.
@@ -1233,8 +1284,8 @@
       "lib-helper")
     (tltest-expr-var-prune-ok?
       "tltest-expr-var-alias"
-      "(import xlib as x)"
-      "(comptime.expr-var \"x.lib-helper\")"
+      "(import xlib as xl)"
+      "(comptime.expr-var \"xl.lib-helper\")"
       "lib-helper"))
     unit
     (io.panic "a qualified expr-var name was pruned from the test harness")))
@@ -1875,62 +1926,45 @@
             owner-id
             imported-provenance-id)
           (tltest-path-lanes-eq? (& runtime-paths) 2 owner-id provenance-id)
+          ;; The harness prunes its runtime and generated declarations together.
           (match (tltest.tltest-prune-runtime-decls
             (tltest.tltest-active-structural-session)
-            (& display)
-            runtime-decls
-            runtime-paths
-            (& tests))
-            [(Decls pruned-decls pruned-paths)
+            (tltest.tltest-with-test-decls
+              (& runtime-decls)
+              (& tests)
+              (tltest.tltest-main-decls (& tests)))
+            (tltest.tltest-with-test-paths
+              (& runtime-paths)
+              (& tests)
+              (tltest.tltest-main-paths (& display))))
+            [(Decls pruned-decls full)
               (and
-                (= (ast.ast-decl-list-len (& pruned-decls)) 3)
+                (= (ast.ast-decl-list-len (& pruned-decls)) 8)
+                (tltest-path-lanes-eq? (& full) 0 owner-id provenance-id)
                 (tltest-path-lanes-eq?
-                  (& pruned-paths)
-                  0
-                  owner-id
-                  provenance-id)
-                (tltest-path-lanes-eq?
-                  (& pruned-paths)
+                  (& full)
                   1
                   owner-id
                   imported-provenance-id)
+                (tltest-path-lanes-eq? (& full) 2 owner-id provenance-id)
+                (tltest-path-lanes-eq? (& full) 3 owner-id provenance-id)
+                (tltest-path-lanes-eq? (& full) 4 owner-id provenance-id)
                 (tltest-path-lanes-eq?
-                  (& pruned-paths)
-                  2
-                  owner-id
-                  provenance-id)
-                (let
-                  [full : ast.AstDeclPathList
-                    (tltest.tltest-with-test-paths
-                      (& pruned-paths)
-                      (& tests)
-                      (tltest.tltest-main-paths (& display)))]
-                  (and
-                    (tltest-path-lanes-eq? (& full) 0 owner-id provenance-id)
-                    (tltest-path-lanes-eq?
-                      (& full)
-                      1
-                      owner-id
-                      imported-provenance-id)
-                    (tltest-path-lanes-eq? (& full) 2 owner-id provenance-id)
-                    (tltest-path-lanes-eq? (& full) 3 owner-id provenance-id)
-                    (tltest-path-lanes-eq? (& full) 4 owner-id provenance-id)
-                    (tltest-path-lanes-eq?
-                      (& full)
-                      5
-                      empty-id
-                      harness-provenance-id)
-                    (tltest-path-lanes-eq?
-                      (& full)
-                      6
-                      empty-id
-                      harness-provenance-id)
-                    (tltest-path-lanes-eq?
-                      (& full)
-                      7
-                      empty-id
-                      harness-provenance-id)
-                    (string.eq (tltest-path-at (& full) 3) display))))]))]))
+                  (& full)
+                  5
+                  empty-id
+                  harness-provenance-id)
+                (tltest-path-lanes-eq?
+                  (& full)
+                  6
+                  empty-id
+                  harness-provenance-id)
+                (tltest-path-lanes-eq?
+                  (& full)
+                  7
+                  empty-id
+                  harness-provenance-id)
+                (string.eq (tltest-path-at (& full) 3) display))]))]))
     unit
     (io.panic "test CLI inline provenance lane mismatch")))
 

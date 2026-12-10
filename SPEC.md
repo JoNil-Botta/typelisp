@@ -1400,8 +1400,7 @@ categories:
   visible unqualified. In this section a *flat* generated import means only
   this bare form, not `.*`. The importer's own module-scope declarations
   (types and values) shadow same-named items of a flat generated import
-  instead of colliding with them (see section 4.4 for the exception inside a
-  generated module, #10696). `as` binds a qualified module alias;
+  instead of colliding with them. `as` binds a qualified module alias;
   `.*` imports every item unqualified; `.item` imports exactly one item
   unqualified and may combine with `as` to rename that item. `.*` cannot
   combine with `as`. The `.*`, `.item` and `.item as alias` tails on a macro
@@ -3994,9 +3993,7 @@ A flat generated-module import such as `(import (vector.vector i64))` is not
 such a collision: the importing module's own declarations shadow the names it
 brings in, whatever the declaration order. Shadowing is per namespace, so a
 local `defenum Vec` hides the generated type `Vec` while the generated
-constructor `Vec` stays callable. Inside a generated module, a local value
-that collides with a flat generated import is currently rejected instead
-(#10696).
+constructor `Vec` stays callable.
 
 Multi-item selected imports are deferred in v1. Spellings such as
 `(import stdlib.io :only (read write))` are reserved and rejected until a
@@ -10581,8 +10578,10 @@ arena helper signatures, and an `arena.Arena` cannot be passed where an
 values do not switch the active arena, free arena chains, rewind allocation,
 or invalidate live safe handles.
 
-The representation fields of `arena.Arena` and `arena.ArenaMark` are opaque
-outside the arena module family (§3.5.4). For low-level interop,
+The representation fields of `arena.Arena` and `arena.ArenaMark`, and the
+owner and mark fields of `arena.ArenaPhase`, are opaque outside the arena
+module family (§3.5.4): safe code there cannot construct a phase or read or
+overwrite its fields, which `arena.rewind-safe!` trusts. For low-level interop,
 `arena.raw-handle` and `arena.mark-raw-handle` return raw integer identities.
 `arena.from-raw-handle` takes an integer and requires `unsafe`. Its caller
 must establish that the integer identifies a live arena for every use.
@@ -11227,6 +11226,8 @@ Common Command Options:
   --backend-mode <mode>          scalar, sse2, avx2, or avx512
   --manifest-path <file>         Package manifest path
   --stdlib-root <dir>            Search root for stdlib/... imports
+  --max-errors <n>               Errors reported per compiled root before
+                                 stopping (1 to 1000000; default 50)
   --opt-level <0|1|2|s>|-Os            Select optimizer level
   --debug, -g                    Emit source line and unwind debug information
   --backtrace                    Alias for --debug (includes fatal-backtrace metadata)

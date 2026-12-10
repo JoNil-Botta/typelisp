@@ -359,6 +359,109 @@
 
 (cfg
   test
+  (define (explain-text [code : String]) : String
+    (match (explain.diagnostic-explain-lookup code)
+      [(DiagnosticExplainDetailed text) text]
+      [DiagnosticExplainUnknown ""])))
+
+;; The compressed catalog decodes each explanation byte for byte: its first and
+;; last entries and one from the package workflows, in any letter case, while
+;; text that is not a code stays unknown.
+(cfg
+  test
+  (test
+    diagnostic-explain-catalog-parity
+    (unless
+      (and
+        (string.eq
+          (& (explain-text "E0100"))
+          "E0100: parse error
+
+Description:
+    E0100 is the internal fallback that parse-ast-canonical-diagnostic
+    assigns when a parse error arrives without a kind. Every lexer, reader
+    and parser error states its family where it is raised (E0101-E0107), so
+    `typelisp check`, `build`, `run` and the language server do not report
+    E0100: the language server codes a document its form validation rejects
+    through the same canonical parse diagnostic.
+
+Minimal failing example:
+    (define (main) : i64
+      0))
+
+Fix:
+    Run `typelisp check` on the file; it reports the error with its family's
+    code and explanation. Here the stray `)` closes nothing (E0101). For any
+    other E0100, report the source and diagnostic so the producer can be
+    classified.
+
+Corrected example:
+    (define (main) : i64
+      0)
+
+See also:
+    CONTRIBUTING.md; docs/diagnostic-codes.md, \"Parse error families\".
+")
+        (string.eq
+          (& (explain-text "e0401"))
+          "E0401: cannot read package manifest
+
+Description:
+    TypeLisp could not open or read the package manifest.
+
+Setup in an empty directory (shell):
+    mkdir -p src
+    printf '%s\\n' '(define (main) : i64 0)' > src/main.tl
+    printf '%s\\n' '(package (name \"app\") (version \"1\") (kind bin))' > typelisp.pkg
+
+Minimal failing example:
+    typelisp build --manifest-path missing.pkg
+
+Fix:
+    Point `--manifest-path` at a readable `(package ...)` file. Without that
+    option, run the command below a directory containing typelisp.pkg.
+
+Corrected example:
+    typelisp build --manifest-path typelisp.pkg
+
+See also:
+    A missing dependency manifest identifies the dependency source or the
+    dependency's typelisp.pkg. The application manifest declares its root.
+")
+        (string.eq
+          (& (explain-text "E0900"))
+          "E0900: error limit reached
+
+Description:
+    Parsing or type checking stopped after reporting the error limit for
+    this compilation root: 50 by default, or the value given with
+    `--max-errors <N>` (1 to 1000000). Type checking reports how many later
+    declarations it did not check.
+
+Setup in an empty directory (shell):
+    awk 'BEGIN { for (i = 1; i <= 51; i++) print \"(define)\" }' > main.tl
+
+Minimal failing example:
+    typelisp check main.tl
+
+Fix:
+    Give each definition a name, type and value, then check the file again.
+
+Corrected example:
+    awk 'BEGIN { for (i = 1; i <= 50; i++) print \"(define x\" i \" : i64 0)\" }' > main.tl
+    echo '(define (main) : i64 0)' >> main.tl
+    typelisp check main.tl
+
+See also:
+    E0103 (malformed form).
+")
+        (string.eq (& (explain-text "Description")) "")
+        (string.eq (& (explain-text "E01")) "")
+        (string.eq (& (explain-text "E9999")) ""))
+      (io.panic "explain: catalog parity test failed"))))
+
+(cfg
+  test
   (test
     diagnostic-explain-registry
     (unless
@@ -366,7 +469,7 @@
         (diagnostic-explain-registry-complete?)
         (diagnostic-explain-detailed-entry-ok? "e0207")
         (explain.diagnostic-explain-ascii-case-contains
-          (explain.diagnostic-explain-e0208)
+          (explain-text "E0208")
           "MOVE VIOLATION")
         (match (explain.diagnostic-explain-lookup "E9999")
           [DiagnosticExplainUnknown true]

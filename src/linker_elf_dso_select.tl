@@ -201,6 +201,9 @@
 (defstruct DsoSelection
   (needed needed_providers.Vec)
   (bindings select_bindings.Vec)
+  ;; The objects and archive members read, in order, by origin: `file *
+  ;; member-scale` for an object, plus member + 1 for an archive member.
+  (absorbed ints.Vec)
   (trace strings.Vec)
   (diagnostics select_diagnostics.Vec))
 
@@ -341,6 +344,7 @@
   (by-needed-name names.Map)
   ;; file * member-scale + member -> 1
   (pulled keys.Map)
+  (absorbed ints.Vec)
   (needed needed_providers.Vec)
   (trace strings.Vec)
   (diagnostics select_diagnostics.Vec)
@@ -484,6 +488,7 @@
   [request : (& r SelectRequest)]
   [view : (& ov ObjectView)]
   [origin : i64]) : unit
+  (ints.push-ref! (&mut s.absorbed) origin)
   (for [i (iterator.range 0 view.symbols.len)]
     (let
       [symbol : (& ov ObjectSymbol) (& (array-ref view.symbols.slots i))]
@@ -1053,6 +1058,7 @@
         (ints.new)
         (names.new)
         (keys.new)
+        (ints.new)
         (needed_providers.new)
         (strings.new)
         (select_diagnostics.new)
@@ -1087,7 +1093,7 @@
     (while (> s.group-depth 0)
       (end-group! (&mut s) request))
     (finish! (&mut s) request)
-    (DsoSelection s.needed s.bindings s.trace s.diagnostics)))
+    (DsoSelection s.needed s.bindings s.absorbed s.trace s.diagnostics)))
 
 (define (diagnostic-message [d : (& Diagnostic)]) : String
   (match d

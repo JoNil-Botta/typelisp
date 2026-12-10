@@ -447,7 +447,10 @@
   (info i64)
   (other i64)
   (size i64)
-  (version i64))
+  (version i64)
+  ;; For an alias of a copy, its provider row, whose definition's version it
+  ;; takes as GNU ld and ld.lld do; else -1.
+  (provider i64))
 
 (define (provider-type [kind : i64]) : i64
   (cond
@@ -466,7 +469,7 @@
   (let
     [n : i64 (array-length p.dynsym)]
     [out : (__tl_dyn-array Row) (__tl_make-array Row (+ (+ n p.aliases.len) 1))]
-    (set! (array-ref out 0) (Row "" -1 -1 false false 0 0 0 0))
+    (set! (array-ref out 0) (Row "" -1 -1 false false 0 0 0 0 -1))
     (for [i (iterator.range 0 n)]
       (let
         [symbol : i64 (array-ref p.dynsym i)]
@@ -503,7 +506,8 @@
               [copied (array-ref providers provider).size]
               [defined s.size]
               [else 0])
-            1))))
+            1
+            -1))))
     (for [i (iterator.range 0 p.aliases.len)]
       (let
         [a : (& r bind.CopyAlias) (& (array-ref p.aliases.slots i))]
@@ -523,7 +527,8 @@
               1)
             0
             q.size
-            1))))
+            1
+            a.provider))))
     out))
 
 ;; Version requirements: each undefined row bound to a versioned DSO
@@ -546,12 +551,26 @@
           (names.insert-ref! (&mut out) (string.copy (& b.reference)) i))))
     out))
 
-;; The (needed provider, version row) key of row `i`'s binding, or -1.
+;; The (needed provider, version row) key of row `i`'s binding, or of an
+;; alias's definition version when the selection needs it; else -1.
 (define (version-key
   [rows : (& r (__tl_dyn-array Row))]
   [i : i64]
   [by-name : (& names.Map)]
-  [selection : (& r select.DsoSelection)]) : i64
+  [selection : (& r select.DsoSelection)]
+  [providers : (& r (Slice bind.Provider))]) : i64
+  (when
+    (>= (array-ref rows i).provider 0)
+    (let
+      [q : (& r bind.Provider)
+        (& (array-ref providers (array-ref rows i).provider))]
+      [needed : (& r select.NeededProvider)
+        (& (array-ref selection.needed.slots q.dso))]
+      (for [v (iterator.range 0 needed.versions.len)]
+        (when
+          (string.eq (& (array-ref needed.versions.slots v).name) (& q.version))
+          (return (bit-or (shl q.dso 32) v))))
+      (return -1)))
   (unless (array-ref rows i).bound (return -1))
   (let
     [at : i64
@@ -568,7 +587,8 @@
 
 (define (plan-needs!
   [rows : (&mut r (__tl_dyn-array Row))]
-  [selection : (& r select.DsoSelection)]) : Needs
+  [selection : (& r select.DsoSelection)]
+  [providers : (& r (Slice bind.Provider))]) : Needs
   (let
     [by-name : names.Map (binding-of selection)]
     [index : (__tl_dyn-array (__tl_dyn-array i64))
@@ -580,7 +600,7 @@
         (__tl_make-array i64 (array-ref selection.needed.slots k).versions.len)))
     (for [i (iterator.range 1 (array-length rows))]
       (let
-        [key : i64 (version-key rows i (& by-name) selection)]
+        [key : i64 (version-key rows i (& by-name) selection providers)]
         (when
           (>= key 0)
           (set!
@@ -594,7 +614,7 @@
           (+= count 1))))
     (for [i (iterator.range 1 (array-length rows))]
       (let
-        [key : i64 (version-key rows i (& by-name) selection)]
+        [key : i64 (version-key rows i (& by-name) selection providers)]
         (when
           (>= key 0)
           (set!
@@ -735,10 +755,13 @@
     (set!
       cursor
       (table! (&mut l) plt (align cursor page) (array-ref sizes plt) 16))
-    (set!
-      cursor
-      (match (class! g (&mut l) text input.code cursor)
-        [(Ok end) end]
+    (let
+      [a : i64 (class-alignment g input.code)]
+      [start : i64 (align cursor a)]
+      (match (layout.place-text! g start)
+        [(Ok end)
+          (set! (array-ref l.ranges text) (layout.Range start end a))
+          (set! cursor end)]
         [(Err why) (return (Err why))]))
     (set! cursor (align cursor page))
     (for [k (iterator.range 0 4)]
@@ -1515,6 +1538,21 @@
         (return (Err "dynamic image: entry outside executable code")))
       (Ok (+ (array-ref g.sections.slots s.section).offset s.value)))))
 
+;; The address of the defined code symbol `name`, or -1: DT_INIT names `_init`
+;; and DT_FINI `_fini` when an input (crti) defines them, as GNU ld does.
+(define (code-address [g : (& r graph.Graph)] [name : (& str)]) : i64
+  (let
+    [symbol : i64 (graph.global g name)]
+    (if (< symbol 0)
+      -1
+      (let
+        [s : (& r graph.LinkSymbol) (& (array-ref g.symbols.slots symbol))]
+        (if (and
+          (>= s.section 0)
+          (= (array-ref g.sections.slots s.section).class input.code))
+          (+ (array-ref g.sections.slots s.section).offset s.value)
+          -1)))))
+
 (define (dynamic-row
   [rows : (&mut (__tl_dyn-array dynamic.DynamicEntry))]
   [count : (&mut i64)]
@@ -1703,7 +1741,7 @@
   (let
     [s : Slots (plan-slots g p providers)]
     [rows : (__tl_dyn-array Row) (rows-of g p providers)]
-    [needs : Needs (plan-needs! (&mut rows) selection)]
+    [needs : Needs (plan-needs! (&mut rows) selection providers)]
     [needed : i64 selection.needed.len]
     [count : i64 (array-length rows)]
     [undefined : i64 1]
@@ -1930,9 +1968,9 @@
         (if (>= tables.section 0)
           1
           0))]
-    ;; DT_NEEDED rows, the loader's rows, the table tags and the three
-    ;; constructor arrays with their sizes, then DT_NULL.
-    [dynamic-rows : i64 (+ (+ needed (array-length loader-table.entries)) 24)]
+    ;; DT_NEEDED rows, the loader's rows, the table tags, DT_INIT and DT_FINI
+    ;; and the three constructor arrays with their sizes, then DT_NULL.
+    [dynamic-rows : i64 (+ (+ needed (array-length loader-table.entries)) 26)]
     [sizes : (Array i64 22) (make-array i64 22)]
     (set!
       (array-ref sizes interp)
@@ -2448,6 +2486,23 @@
                 (&mut n)
                 dynamic.dt-flags
                 (cast dynamic.df-static-tls : i64))))
+          (for [k (iterator.range 0 2)]
+            (let
+              [at : i64
+                (code-address
+                  g
+                  (if (= k 0)
+                    "_init"
+                    "_fini"))]
+              (when
+                (>= at 0)
+                (dynamic-row
+                  (&mut rows)
+                  (&mut n)
+                  (if (= k 0)
+                    dynamic.dt-init
+                    dynamic.dt-fini)
+                  at))))
           (for [kind (iterator.range 0 3)]
             (let
               [r : layout.Range (array-ref l.arrays kind)]

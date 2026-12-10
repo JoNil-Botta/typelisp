@@ -246,4 +246,93 @@ gcc -O1 -fPIE -fno-asynchronous-unwind-tables -c -x c "$SRC/dynamic-start-stop.c
 status=0
 "$WORK/start-stop" || status=$?
 [ "$status" -eq 7 ] || fail "__start_mysec PIE exited with $status, expected 7"
+# glibc C-runtime PIEs (#7042) through the dynamic link driver: Scrt1.o,
+# crti.o, crtbeginS.o, the objects, glibc's libc.so linker script, crtendS.o
+# and crtn.o, with the script's files declared as the profile's. Selection
+# expands the script, pulls atexit's libc_nonshared.a member and drops the
+# unused AS_NEEDED loader. ld.lld links the same inputs, and both images must
+# run alike and agree on the dynamic tags, program header kinds, dynamic
+# relocations, .dynsym and version needs.
+LLD=$(command -v ld.lld || true)
+[ -n "$LLD" ] || LLD=/usr/lib/llvm-18/bin/ld.lld
+[ -x "$LLD" ] || fail "ld.lld is not installed"
+crt() {
+    path=$(gcc -print-file-name="$1")
+    [ -f "$path" ] || fail "gcc finds no $1"
+    echo "$path"
+}
+SCRT1=$(crt Scrt1.o); CRTI=$(crt crti.o); CRTN=$(crt crtn.o)
+BEGIN=$(crt crtbeginS.o); END=$(crt crtendS.o); SCRIPT=$(crt libc.so)
+grep -q '^GROUP' "$SCRIPT" || fail "$SCRIPT is not glibc's linker script"
+PROFILE=$(sed -n 's/^GROUP *(\(.*\))[[:space:]]*$/\1/p' "$SCRIPT" | tr '()' '  ' \
+    | tr ' ' '\n' | grep '^/' || true)
+[ -n "$PROFILE" ] || fail "$SCRIPT names no absolute GROUP inputs"
+# $1: an image; prints its normalized loader-facing view. Addresses are
+# dropped and program header kinds compared as a set; PT_NOTE (ld.lld keeps
+# crt1's .note.ABI-tag, which this linker drops), PT_GNU_PROPERTY (merging
+# CET properties is #7390's; this linker drops .note.gnu.property, so it
+# claims none) and PT_GNU_SFRAME (ld.lld 18 has no SFrame) are not compared. A copied DSO object is compared by the
+# names defined at its copy: GNU ld, which this linker follows, names the
+# first strong alias in R_X86_64_COPY and keeps each alias's DSO binding;
+# ld.lld names the reference and binds it globally.
+loader_view() {
+    readelf -W -d "$1" | awk '
+/^ 0x/ { tag=$2; v="" ; if (tag ~ /^\((NEEDED|RUNPATH|FLAGS|FLAGS_1|PLTREL)\)$/) { v=$0; sub(/^[^)]*\) +/, "", v) } print "D", tag, v }' | sort
+    readelf -W -l "$1" | awk '/^  [A-Z_]+ / && $1 != "NOTE" && $1 != "GNU_PROPERTY" && $1 != "GNU_SFRAME" { print "P", $1 }' | sort -u
+    readelf -W -r "$1" > "$1.relocs"
+    awk '$3 == "R_X86_64_COPY" { print "R", $3; next }
+        /R_X86_64_/ { print "R", $3, ($5 == "" ? "-" : $5) }' "$1.relocs" | sort
+    readelf -W --dyn-syms "$1" | awk -v copies="$(awk '$3 == "R_X86_64_COPY" { print $1 }' "$1.relocs")" '
+BEGIN { n = split(copies, c, "\n"); for (i = 1; i <= n; i++) copy[c[i]] = 1 }
+NR > 3 && $8 != "" {
+    print "S", $4, (($2 in copy) ? "COPY" : $5), $6, ($7 == "UND" ? "UND" : "DEF"), $8 }' | sort
+    readelf -W -V "$1" | awk '/File: |Name: / { print "V", $2, $3 }' | sort
+}
+# $1: a name; $2...: the objects. Links them with this linker and ld.lld and
+# requires the same output, exit status and loader view.
+crt_pie() {
+    name=$1; shift
+    "$WORK/oracle" --dynamic-link pie "$WORK/$name" _start "$SCRT1" "$CRTI" "$BEGIN" \
+        "$@" "$SCRIPT" "$END" "$CRTN" -- $PROFILE
+    "$LLD" -pie -z now -z relro --hash-style=gnu --eh-frame-hdr \
+        --dynamic-linker /lib64/ld-linux-x86-64.so.2 -rpath '$ORIGIN/lib' \
+        -o "$WORK/$name.lld" "$SCRT1" "$CRTI" "$BEGIN" "$@" "$SCRIPT" "$END" "$CRTN"
+    for image in "$name" "$name.lld"; do
+        status=0
+        CRT_ORACLE=yes "$WORK/$image" one two > "$WORK/$image.out" || status=$?
+        echo "status $status" >> "$WORK/$image.out"
+        loader_view "$WORK/$image" > "$WORK/$image.view"
+    done
+    cmp -s "$WORK/$name.out" "$WORK/$name.lld.out" \
+        || fail "$name runs differently from ld.lld's link: $(cat "$WORK/$name.out")"
+    diff -u "$WORK/$name.lld.view" "$WORK/$name.view" >&2 \
+        || fail "$name's loader view differs from ld.lld's"
+}
+printf '%s\n' 'constructor 101' 'constructor 200' constructor 'main 3 two' stdout \
+    atexit 'destructor 200' 'destructor 101' 'status 42' > "$WORK/crt.expected"
+for cc in gcc "$CLANG"; do
+    for pic in -fPIE -fPIC; do
+        name=crt-$(basename "$cc")$pic
+        "$cc" -O1 $pic -c -x c "$SRC/dynamic-crt.c.in" -o "$WORK/$name.o"
+        crt_pie "$name" "$WORK/$name.o"
+        cmp -s "$WORK/crt.expected" "$WORK/$name.out" \
+            || fail "$name output differs: $(cat "$WORK/$name.out")"
+    done
+done
+expect "$WORK/crt-gcc-fPIE.view" '^D \(INIT\) $'
+expect "$WORK/crt-gcc-fPIE.view" '^S OBJECT COPY DEFAULT DEF environ@GLIBC_2\.2\.5$'
+expect "$WORK/crt-gcc-fPIC.view" '^R R_X86_64_GLOB_DAT crt_missing$'
+expect "$WORK/crt-gcc-fPIC.view" '^D \(NEEDED\) Shared library: \[libc\.so\.6\]$'
+reject "$WORK/crt-gcc-fPIC.view" 'ld-linux'
+# A TypeLisp `main` in the shared-object code model with a C object.
+TYPELISP_BACKEND_CODE_MODEL=shared-object "$TL" compile "$SRC/dynamic-crt-main.tl" \
+    -o "$WORK/crt-tl.s" --stdlib-root stdlib > /dev/null
+"$TL" assemble "$WORK/crt-tl.s" -o "$WORK/crt-tl.o"
+gcc -O1 -fPIE -c -x c "$SRC/dynamic-crt-scale.c.in" -o "$WORK/crt-scale.o"
+crt_pie crt-typelisp "$WORK/crt-tl.o" "$WORK/crt-scale.o"
+printf '%s\n' 'typelisp: 42 pid' 'c: constructor' 'status 42' \
+    | cmp -s - "$WORK/crt-typelisp.out" \
+    || fail "TypeLisp PIE output differs: $(cat "$WORK/crt-typelisp.out")"
+expect "$WORK/crt-typelisp.view" '^R R_X86_64_JUMP_SLOT getpid@GLIBC_2\.2\.5$'
+
 echo "ELF dynamic image oracle: PIE and DSO images, with TLS and unwind tables, load and run."

@@ -26,6 +26,7 @@ Commands:
     typelisp inspect        Inspect a TypeLisp comptime image
     typelisp lint           Lint source files or a package
     typelisp lsp            Start stdio LSP diagnostics server
+    typelisp metadata       Print the package graph as one versioned JSON document
     typelisp new            Scaffold a new package directory
     typelisp repl           Start minimal stdio REPL
     typelisp run            Compile, link, and run a source file or package
@@ -49,6 +50,8 @@ Common Command Options:
     --backend-mode <mode>          scalar, sse2, avx2, or avx512
     --manifest-path <file>         Package manifest path
     --stdlib-root <dir>            Search root for stdlib/... imports
+    --max-errors <n>               Errors reported per compiled root before
+                                   stopping (1 to 1000000; default 50)
     --opt-level <0|1|2|s>|-Os            Select optimizer level
     --debug, -g                    Emit source line and unwind debug information
     --backtrace                    Alias for --debug (includes fatal-backtrace metadata)
@@ -80,8 +83,8 @@ Options:
 
 ```text
 Usage:
-    typelisp build <file.tl> [-o <exe>] [--debug|-g|--backtrace] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--cfg <name>...]
-    typelisp build [--deps-only] [--manifest-path <typelisp.pkg>] [--debug|-g|--backtrace] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--cfg <name>...]
+    typelisp build <file.tl> [-o <exe>] [--debug|-g|--backtrace] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--max-errors <n>] [--cfg <name>...]
+    typelisp build [--deps-only] [--manifest-path <typelisp.pkg>] [--debug|-g|--backtrace] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--max-errors <n>] [--cfg <name>...]
 
 Summary:
     Build a source file or package artifact.
@@ -110,6 +113,7 @@ Options:
     --link-arg <arg>               Pass a raw native linker argument
     --link-explain <file>          Write why the internal linker kept or dropped each input
     --cfg <name>                   Enable a repeatable compile-time cfg predicate name
+    --max-errors <n>               Errors reported per compiled root before stopping (1 to 1000000; default 50)
     --stdlib-root <dir>            Search root for stdlib/... imports
     --sysroot <dir>                Require the selected target bundle in this sysroot
     --no-prebuilt-stdlib           Skip prebuilt stdlib discovery
@@ -149,8 +153,8 @@ Prune skips entries that a running build or worker is using.
 
 ```text
 Usage:
-    typelisp check [<file.tl>] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...]
-    typelisp check --batch <inputs.txt> [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...]
+    typelisp check [<file.tl>] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--max-errors <n>]
+    typelisp check --batch <inputs.txt> [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--max-errors <n>]
 
 Summary:
     Type check a source file or package.
@@ -170,6 +174,7 @@ Options:
     --backend-mode <mode>          Validate scalar, sse2, avx2, or avx512; no code is emitted
     --opt-level <0|1|2|s>|-Os            Validate optimizer selection; no code is emitted
     --debug, -g, --backtrace        Accept debug selection; no code is emitted
+    --max-errors <n>               Errors reported per compiled root before stopping (1 to 1000000; default 50)
     --stdlib-root <dir>            Search root for stdlib/... imports
     --sysroot <dir>                Select a prebuilt stdlib sysroot
     --no-prebuilt-stdlib           Skip prebuilt stdlib discovery
@@ -239,9 +244,9 @@ Options:
 
 ```text
 Usage:
-    typelisp compile <file.tl> [-o <file>] [--debug|-g|--backtrace] [--emit-ir | --dump-ir [after-<pass>] | --emit-tli] [--verify-ir] [--trace-passes] [--pic | --no-entry] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--extra-tli <file>...] [--cfg <name>...] [--profile-allocations]
-    typelisp compile --batch <input-output-list> [--debug|-g|--backtrace] [--no-entry] [--verify-ir] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--extra-tli <file>...] [--cfg <name>...] [--prefix-cache-stats] [--profile-allocations]
-    typelisp compile --batch <artifact-list> --windows-coff-plan <result-plan> --target windows-x86_64 [--debug|-g|--backtrace] [--no-entry] [--verify-ir] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--extra-tli <file>...] [--cfg <name>...] [--prefix-cache-stats] [--profile-allocations]
+    typelisp compile <file.tl> [-o <file>] [--debug|-g|--backtrace] [--emit-ir | --dump-ir [after-<pass>] | --emit-tli] [--verify-ir] [--trace-passes] [--pic | --no-entry] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--max-errors <n>] [--extra-tli <file>...] [--cfg <name>...] [--profile-allocations]
+    typelisp compile --batch <input-output-list> [--debug|-g|--backtrace] [--no-entry] [--verify-ir] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--max-errors <n>] [--extra-tli <file>...] [--cfg <name>...] [--prefix-cache-stats] [--profile-allocations]
+    typelisp compile --batch <artifact-list> --windows-coff-plan <result-plan> --target windows-x86_64 [--debug|-g|--backtrace] [--no-entry] [--verify-ir] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--max-errors <n>] [--extra-tli <file>...] [--cfg <name>...] [--prefix-cache-stats] [--profile-allocations]
 
 Summary:
     Generate assembly, an IR summary, a deterministic textual IR dump, or a metadata-only .tli bundle.
@@ -269,6 +274,7 @@ Options:
     --debug, -g                    Emit source line and unwind debug information
     --backtrace                    Alias for --debug (includes fatal-backtrace metadata)
     --profile-allocations          Report compiler arena ownership by phase
+    --max-errors <n>               Errors reported per compiled root before stopping (1 to 1000000; default 50)
     --stdlib-root <dir>            Search root for stdlib/... imports
     --extra-tli <file>             Preload a metadata-only .tli bundle for non-stdlib imports (repeatable)
     --cfg <name>                   Enable a compile-time cfg predicate name
@@ -280,11 +286,11 @@ Options:
 
 ```text
 Usage:
-    typelisp doc <file.tl> [<out.md>|-o <out.md>] [--stdlib-root <dir>...]
+    typelisp doc <file.tl> [<out.md>|-o <out.md>] [--stdlib-root <dir>...] [--max-errors <n>]
     typelisp doc [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--open] [--no-deps]
-    typelisp doc -o <out.md> [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--stdlib-root <dir>...]
-    typelisp doc --test [<file.tl>...] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--stdlib-root <dir>...]
-    typelisp doc --test --batch <inputs.txt> [--stdlib-root <dir>...] [--prefix-cache-stats]
+    typelisp doc -o <out.md> [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--stdlib-root <dir>...] [--max-errors <n>]
+    typelisp doc --test [<file.tl>...] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--stdlib-root <dir>...] [--max-errors <n>]
+    typelisp doc --test --batch <inputs.txt> [--stdlib-root <dir>...] [--max-errors <n>] [--prefix-cache-stats]
     typelisp doc --html <file.tl> [<imported.tl>...] <out.html>
     typelisp doc --load <file.tl> <out.md> [--stdlib-root <dir>...]
 
@@ -307,6 +313,7 @@ Options:
     --offline                      Run no remote Git operation; use lock pins and cached sources
     --frozen                       --locked and --offline, and leave the package cache unchanged
     --update-lock                  Refresh remote pins and rewrite typelisp.lock
+    --max-errors <n>               Errors reported per compiled root before stopping (1 to 1000000; default 50)
     --stdlib-root <dir>            Search root for stdlib/... imports
     --message-format <human|json>  Write versioned NDJSON events to stdout in json mode
 
@@ -478,7 +485,7 @@ Options:
 
 ```text
 Usage:
-    typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--extra-tli <file>...] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...] [--fix | --fix-dry-run] [--fix-include-maybe-incorrect]
+    typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--max-errors <n>] [--extra-tli <file>...] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...] [--fix | --fix-dry-run] [--fix-include-maybe-incorrect]
 
 Summary:
     Lint source files or every source in a package.
@@ -514,6 +521,7 @@ Options:
     --backend-mode <mode>          Validate scalar, sse2, avx2, or avx512; no code is emitted
     --opt-level <0|1|2|s>|-Os            Validate optimizer selection; no code is emitted
     --debug, -g, --backtrace        Accept debug selection; no code is emitted
+    --max-errors <n>               Errors reported per compiled root before stopping (1 to 1000000; default 50)
     --stdlib-root <dir>            Search root for stdlib/... imports
     --extra-tli <file>             Load dependency interfaces that match each file's cfg
 ```
@@ -537,6 +545,28 @@ Initialization options:
     target                         linux-x86_64 or windows-x86_64 (default: server host)
     cfg                            Array of compile-time cfg predicate names
     Fields may be direct or nested under initializationOptions.typelisp.
+```
+
+## typelisp metadata
+
+```text
+Usage:
+    typelisp metadata [--manifest-path <typelisp.pkg>] [--target <target>] [--profile <name>|--release] [--cfg <name>]...
+
+Summary:
+    Print one JSON document (schema_version 1) on stdout: packages with
+    sources, exact commits and planned artifacts, declared edges with their
+    activation, the effective configuration with origins, and the ordered
+    production native-link plan from manifest declarations. Reads the
+    manifest, typelisp.lock, and the package cache only; nothing is fetched,
+    written, built, or run.
+
+Options:
+    --manifest-path <file>         Defaults to nearest typelisp.pkg upward
+    --target <target>              linux-x86_64 or windows-x86_64 (default host)
+    --profile <name>               Package profile (default dev)
+    --release                      Select the release profile
+    --cfg <name>                   Add a compile-time cfg flag
 ```
 
 ## typelisp new
@@ -581,8 +611,8 @@ REPL Commands:
 
 ```text
 Usage:
-    typelisp run <file.tl> [--debug|-g|--backtrace] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--cfg <name>...] [-- args...]
-    typelisp run [--manifest-path <typelisp.pkg>] [--debug|-g|--backtrace] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--cfg <name>...] [-- args...]
+    typelisp run <file.tl> [--debug|-g|--backtrace] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--max-errors <n>] [--cfg <name>...] [-- args...]
+    typelisp run [--manifest-path <typelisp.pkg>] [--debug|-g|--backtrace] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--max-errors <n>] [--cfg <name>...] [-- args...]
 
 Summary:
     Compile, link, and run a source file or package binary.
@@ -601,6 +631,7 @@ Options:
     --opt-level <0|1|2|s>|-Os            Optimizer level (source default 1; package release 2, dev 0)
     --debug, -g                    Emit line tables and linker debug information
     --backtrace                    Alias for --debug (includes fatal-backtrace metadata)
+    --max-errors <n>               Errors reported per compiled root before stopping (1 to 1000000; default 50)
     --stdlib-root <dir>            Search root for stdlib/... imports
     --cfg <name>                   Enable a repeatable compile-time cfg predicate name
     --link-lib <name>              Link a named native library for source runs
@@ -614,9 +645,9 @@ Options:
 
 ```text
 Usage:
-    typelisp test [--check] [--filter <substring>|--exact <name>] [--include-ignored] [--include-slow] [--shuffle [--seed <u64>]] [<file.tl>] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--cfg <name>...] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...]
-    typelisp test [--check] [--filter <substring>|--exact <name>] [--include-ignored] [--include-slow] [--shuffle [--seed <u64>]] --batch <inputs.txt> [--combined] [--target <target>] [--cfg <name>...] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--prefix-cache-stats]
-    typelisp test --list [--filter <substring>|--exact <name>] [--include-ignored] [--include-slow] [--shuffle [--seed <u64>]] [<file.tl>] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--batch <inputs.txt>] [--cfg <name>...] [--stdlib-root <dir>...]
+    typelisp test [--check] [--filter <substring>|--exact <name>] [--include-ignored] [--include-slow] [--shuffle [--seed <u64>]] [<file.tl>] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--cfg <name>...] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--max-errors <n>]
+    typelisp test [--check] [--filter <substring>|--exact <name>] [--include-ignored] [--include-slow] [--shuffle [--seed <u64>]] --batch <inputs.txt> [--combined] [--target <target>] [--cfg <name>...] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--max-errors <n>] [--prefix-cache-stats]
+    typelisp test --list [--filter <substring>|--exact <name>] [--include-ignored] [--include-slow] [--shuffle [--seed <u64>]] [<file.tl>] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--batch <inputs.txt>] [--cfg <name>...] [--stdlib-root <dir>...] [--max-errors <n>]
 
 Summary:
     Run or typecheck inline `(test ...)` declarations.
@@ -655,6 +686,7 @@ Options:
     --opt-level <0|1|2|s>|-Os            Select selfhost test harness optimization
     --debug, -g                    Emit harness debug and fatal-backtrace metadata
     --backtrace                    Alias for --debug
+    --max-errors <n>               Errors reported per compiled root before stopping (1 to 1000000; default 50)
     --stdlib-root <dir>            Search root for stdlib/... imports
     --sysroot <dir>                Select a prebuilt stdlib sysroot
     --no-prebuilt-stdlib           Skip prebuilt stdlib discovery

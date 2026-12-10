@@ -97,6 +97,7 @@ cli_transcripts_files() {
                 tests/cli/public-lint-config.cases \
                 tests/cli/public-lint-integration.cases \
                 tests/cli/public-prebuilt-stdlib.cases \
+                tests/cli/public-prebuilt-module-id-policy.cases \
                 tests/cli/public-prebuilt-lambda-callback.cases \
                 tests/cli/public-cross-sysroot.cases \
                 tests/cli/public-run-events.cases \

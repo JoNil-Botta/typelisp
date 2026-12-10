@@ -688,18 +688,48 @@ Options:
 ```text
 Usage:
     typelisp toolchain discover-linux --driver <path> --dialect <gcc|clang> --scratch <dir>
+    typelisp toolchain import-windows --vc-lib <dir> --ucrt-lib <dir> --um-lib <dir> --linker <path> --archiver <path> --toolset-version <v> --sdk-version <v> [options]
+    typelisp toolchain discover-windows --sdk-root <dir> (--vs-root <dir> | --vswhere <path> --scratch <dir>) [options]
+
+Commands:
+    discover-linux    Probe one x86-64 Linux GCC or Clang driver in a clean
+                      environment and print the discovered import request
+    import-windows    Pin explicit x64 MSVC/UCRT library roots and tools (VS,
+                      SDK or xwin-style trees) and print the imported profiles;
+                      nothing is executed
+    discover-windows  Derive those roots from one Visual Studio installation,
+                      named directly or selected through a caller-named vswhere,
+                      and one Windows SDK root, then import them
 
 Summary:
-    Run bounded, clean-environment probes of one installed x86-64 Linux GCC or
-    Clang driver and print the discovered import request. PATH is never
-    searched and no command the driver emits is executed. Probes run in a new
+    PATH is never searched. Probes run with an empty environment in a new
     private directory inside --scratch, removed afterwards; nothing else in
-    --scratch is written.
+    --scratch is written. Discovery never picks the newest of several
+    installations or SDK versions: name one exactly.
 
 Options:
-    --driver <path>                Absolute path of the driver to probe
-    --dialect <gcc|clang>          Declared driver command-line dialect
-    --scratch <dir>                Existing absolute directory to hold the private probe directory
+    --driver <path>                discover-linux: absolute path of the driver to probe
+    --dialect <gcc|clang>          discover-linux: declared driver command-line dialect
+    --scratch <dir>                Existing absolute directory for private probe files
+    --vc-lib <dir>                 import-windows: VC toolset lib/x64 directory
+    --ucrt-lib <dir>               import-windows: SDK UCRT x64 library directory
+    --um-lib <dir>                 import-windows: SDK UM x64 library directory
+    --compiler <path>              import-windows: compiler identity to pin
+    --linker <path>                import-windows: linker identity to pin
+    --archiver <path>              import-windows: archiver identity to pin
+    --assembler <path>             import-windows: assembler identity to pin
+    --vs-root <dir>                discover-windows: Visual Studio installation
+    --vswhere <path>               discover-windows: trusted vswhere.exe to run
+    --instance <id|path>           discover-windows: vswhere instance to select
+    --prerelease                   discover-windows: admit prerelease instances
+    --sdk-root <dir>               discover-windows: Windows SDK root
+    --arch <x64>                   discover-windows: host and target architecture
+    --probe-crt                    discover-windows: run the four CRT probes
+    --family <msvc|llvm>           Tool family (default msvc)
+    --toolset-version <v>          Exact VC toolset version
+    --sdk-version <v>              Exact Windows SDK version
+    --crt-modes <list>             Comma list of md, mdd, mt, mtd (default all)
+    --profile-id <id>              Profile id prefix (default windows-msvc)
 ```
 
 ## typelisp tree

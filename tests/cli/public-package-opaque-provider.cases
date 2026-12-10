@@ -227,3 +227,49 @@ exit 1
 stderr contains error[E0221]
 stderr contains opaque type stdlib.crypto_secret/SecretStorage outside its module family
 cwd -
+
+# `compile --batch` must reset `TcJobStateData.opaque-program` between entries:
+# an earlier file declaring an `(:opaque)` type must not leak its flag into the
+# next entry's macro expansion of a foreign `(:opaque)` type operand.
+case compile-batch-opaque-reset-isolation
+file first.tl
+(defstruct FirstOpaque
+  (:opaque)
+  (value i64))
+
+(define (main) : i64
+  (let [x : FirstOpaque (FirstOpaque 42)]
+    x.value))
+end-file
+file owner_token.tl
+(module owner_token)
+(import stdlib.eq)
+
+(defstruct Token
+  (:opaque)
+  (id i64))
+
+(eq.gen Token)
+
+(define pool : (Array Token 2)
+  (array (Token 1) (Token 1)))
+
+(define (check-pair [f : (-> (& Token) (& Token) bool)]) : bool
+  (f (& (array-ref pool 0)) (& (array-ref pool 1))))
+end-file
+file second.tl
+(import stdlib.eq)
+(import owner_token as owner)
+(import (eq.eq owner.Token) as token_eq)
+
+(define (same [a : (& a owner.Token)] [b : (& b owner.Token)]) : bool
+  (token_eq.eq a b))
+
+(define (main) : i64
+  (if (owner.check-pair same) 42 1))
+end-file
+sh printf '%s|%s\n%s|%s\n' "{{native-dir}}/first.tl" "{{native-dir}}/first.s" "{{native-dir}}/second.tl" "{{native-dir}}/second.s" > "{{dir}}/batch.txt"
+step batch-opaque-then-functor-opaque
+run compile --batch "{{dir}}/batch.txt" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty

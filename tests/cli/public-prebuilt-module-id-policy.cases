@@ -1,7 +1,7 @@
-# A root that declares a prebuilt stdlib module's id (#11272): its rows share
-# the hydrated module id but not the interface's provenance, so the
-# source-types policy pass and the expansion walk never skip them as part of
-# the hydrated module's run (gate stage2-public-tool-cli-transcripts-4).
+# A root that declares a prebuilt stdlib module's id (#11272, #11344): its rows
+# share the hydrated module id but not the interface's provenance, so neither
+# policy/macro/typecheck passes nor lowering treat them as hydrated rows
+# (gate stage2-public-tool-cli-transcripts-4).
 # Run by scripts/verify-public-tools.sh.
 do none
 target -
@@ -12,3 +12,57 @@ sh printf '%s\n' '(module stdlib.string)' '(import stdlib.io)' '(define bad : (&
 run compile "{{dir}}/claim.tl" --target {{host-target}} -o "{{dir}}/claim.s"
 exit nonzero
 stderr contains elided reference lifetime is only allowed in function signatures
+
+case prebuilt-stdlib-root-claims-hydrated-extern-policy
+file claim_extern.tl
+(module stdlib.string)
+(import stdlib.io)
+(unsafe (extern bad-ext : (& str)))
+(define (main) : i64 (io.print "hi") 0)
+end-file
+run compile "{{dir}}/claim_extern.tl" --target {{host-target}} -o "{{dir}}/claim_extern.s"
+exit nonzero
+stderr contains elided reference lifetime is only allowed in function signatures
+
+case prebuilt-stdlib-root-claims-hydrated-defmacro-body
+file claim_defmacro.tl
+(module stdlib.string)
+(import stdlib.io)
+(defmacro (bad-mac) : i64 "oops")
+(define (main) : i64 (io.print "hi") 0)
+end-file
+run compile "{{dir}}/claim_defmacro.tl" --target {{host-target}} -o "{{dir}}/claim_defmacro.s"
+exit nonzero
+stderr contains macro body must return Expr
+
+case prebuilt-stdlib-root-claims-hydrated-inert-check
+file claim_inert.tl
+(module stdlib.string)
+(import stdlib.io)
+(defmacro (bad-mac) : i64 "oops")
+end-file
+run check "{{dir}}/claim_inert.tl"
+exit nonzero
+stderr contains macro body must return Expr
+
+case prebuilt-stdlib-root-claims-hydrated-lowering
+file claim_lower.tl
+(module stdlib.string)
+(import stdlib.io)
+(defenum LocalTag (Empty) (Val i64))
+(defstruct LocalBox (:cleanup drop-box) (x i64) (s String))
+(define (main) : i64
+  (with-arena r
+    (let [t : LocalTag (Empty)]
+      [b : LocalBox (LocalBox 7 "ok")]
+      [v : i64 (match t [(Empty) b.x] [(Val n) n])]
+      (drop-box b)
+      v)))
+end-file
+step build
+run build "{{dir}}/claim_lower.tl" -o "{{dir}}/claim_lower{{exe}}"
+exit 0
+stderr empty
+step run
+exec "{{dir}}/claim_lower{{exe}}"
+exit 7

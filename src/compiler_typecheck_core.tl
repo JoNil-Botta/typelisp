@@ -51679,6 +51679,7 @@
       (let
         [candidate-id : i64 (ci.intern-dotted-prefix-id name-id)]
         [module-id : i64 -1]
+        [imported-id : i64 -1]
         (while (and (>= candidate-id 0) (< module-id 0))
           (if (= candidate-id current-module-id)
             (set! module-id candidate-id)
@@ -51686,21 +51687,24 @@
               [target-id : i64 (tc-imported-module-target-id ctx candidate-id)]
               (if (< target-id 0)
                 (set! candidate-id (ci.intern-dotted-prefix-id candidate-id))
-                ;; Macro-produced prefixes keep generated identities. A TLI
-                ;; import names the projected module that owns the bindings.
-                (set!
-                  module-id
-                  (if (and
-                    (!= target-id candidate-id)
-                    (tc-tli-hydrated-module? ctx target-id))
-                    target-id
-                    candidate-id))))))
+                (begin
+                  (set! imported-id target-id)
+                  (set! module-id candidate-id))))))
         (if (>= module-id 0)
           (let
             [base-id : i64
               (tc-dotted-tail-after
                 name-id
                 (+ (tc-dotted-prefix-depth candidate-id) 1))]
+            ;; Macro-produced prefixes keep generated identities. A TLI
+            ;; import names the projected module that owns the bindings.
+            [_ : unit
+              (when
+                (and
+                  (>= imported-id 0)
+                  (!= imported-id module-id)
+                  (tc-tli-hydrated-name? ctx imported-id base-id))
+                (set! module-id imported-id))]
             [lookup-name : String
               (csym.compiler-symbol-module-key
                 (tc-env-key-name-text module-id)
@@ -55323,7 +55327,7 @@
       [(Extern decl-meta _ _ _ ty)
         ;; A prebuilt module's surface met this policy when its archive was
         ;; built, as its macro bodies were checked then.
-        (if (tc-tli-hydrated-module? ctx (tc-context-module-id ctx))
+        (if (tc-tli-hydrated-context? ctx)
           Ok
           (tc-source-type-policy-ok ctx (& ty)))]
       [(DefEnum decl-meta name _ variants)
@@ -106725,12 +106729,6 @@
         node
         (csym.compiler-symbol-handle-index handle)))))
 
-(define (tc-tli-hydrated-module? [ctx : TcContext] [module-id : i64]) : bool
-  (tc-with-tli-facts
-    [facts ctx]
-    false
-    (tli_hydrate.tli-hydrated-facts-module-hydrated? (& facts) module-id)))
-
 (define (tc-tli-hydrated-module-provenance-id
   [ctx : TcContext]
   [module-id : i64]) : i64
@@ -106738,6 +106736,39 @@
     [facts ctx]
     -1
     (tli_hydrate.tli-hydrated-facts-module-provenance-id (& facts) module-id)))
+
+(define (tc-tli-hydrated-row? [ctx : TcContext] [m : i64] [prov : i64]) : bool
+  (let
+    [h : i64 (tc-tli-hydrated-module-provenance-id ctx m)]
+    (and (>= h 0) (= h prov))))
+
+(define (tc-tli-hydrated-context? [ctx : TcContext]) : bool
+  (tc-tli-hydrated-row?
+    ctx
+    (tc-context-module-id ctx)
+    (tc-context-provider-provenance-id ctx)))
+
+(define (tc-tli-hydrated-symbol? [ctx : TcContext] [mod-id : i64] [idx : i64]) : bool
+  (and
+    (>= idx 0)
+    (tc-tli-hydrated-row?
+      ctx
+      mod-id
+      (csym.compiler-symbols-provenance-id-at-index-or
+        (tc-context-symbols ctx)
+        idx
+        -1))))
+
+(define (tc-tli-hydrated-name? [ctx : TcContext] [m : i64] [b : i64]) : bool
+  (let
+    [s : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
+    [h : i64 (csym.compiler-symbols-lookup-value-in-module-id-or s m b -1)]
+    (when
+      (< h 0)
+      (set! h (csym.compiler-symbols-lookup-type-in-module-id-or s m b -1)))
+    (and
+      (>= h 0)
+      (tc-tli-hydrated-symbol? ctx m (csym.compiler-symbol-handle-index h)))))
 
 (define (tc-tli-cleanup-link-symbol [ctx : TcContext] [ty : (& ast.AstType)]) : i64
   (match (ast.ast-aggregate-type-key (tc-context-type-bases ctx) ty)
@@ -117196,83 +117227,100 @@
       (set! index (+ index 1)))
     (macro-decl-list-reverse out-rev)))
 
-;; The rows of the current piece prepended to `out-rev`. A full row is copied
-;; only when it is appended.
-(define (macro-segmented-module-body-piece
-  [pieces : (& pieces MacroSegmentedPieces)]
+;; Walk `target` pieces: `prov` is -2 (marker only), -1 (all rows), or a
+;; hydrated provenance id.
+(define (macro-segmented-module-body-walk!
+  [pieces : (&mut pieces MacroSegmentedPieces)]
   [decls : (& decls ast.AstDeclList)]
-  [out-rev : ast.AstDeclList]) : ast.AstDeclList
+  [paths : (& paths ast.AstDeclPathList)]
+  [events : (& events (__tl_dyn-array i64))]
+  [target : i64]
+  [prov : i64]
+  [out : (&mut out ast.AstDeclList)]) : bool
   (let
-    [out : ast.AstDeclList out-rev]
-    (for [position (iterator.range pieces.lo pieces.hi)]
-      (set!
-        out
-        (ast.ast-decl-list-prepend-builder
-          (tc-global-array-element-shared-view
-            decls.slots
-            (+ decls.offset (macro-segmented-piece-row pieces decls position)))
-          out)))
-    out))
+    [found : bool false]
+    (while (macro-segmented-pieces-next! pieces events target)
+      (when
+        pieces.marker?
+        (let
+          [m : i64 (macro-segmented-piece-row pieces decls (- pieces.lo 1))]
+          (when
+            (or
+              (< prov 0)
+              (= (ast.ast-decl-path-list-provenance-id paths m -1) prov))
+            (set! found true))))
+      (when
+        (>= prov -1)
+        (for [position (iterator.range pieces.lo pieces.hi)]
+          (let
+            [row : i64 (macro-segmented-piece-row pieces decls position)]
+            (when
+              (or
+                (< prov 0)
+                (= (ast.ast-decl-path-list-provenance-id paths row -1) prov)
+                (macro-decl-generated?
+                  (ast.ast-decl-list-ref-borrowed decls row)))
+              (ast.ast-decl-list-push-from
+                out
+                (& decls.slots)
+                (+ decls.offset row)))))))
+    found))
 
-;; Whether a marker of module `target-module-id` exists and, when `collect?`,
+;; Whether a marker of module `target-module-id` exists and, when `prov >= -1`,
 ;; that module's rows in program order. Module ids name modules one to one, so
 ;; this matches the marker name comparison of macro-collect-module-body-decls.
 (define (macro-segmented-module-body-scan
   [state : TcJobState]
   [target-module-id : i64]
-  [collect? : bool]) : MacroMaybeDeclList
+  [prov : i64]) : MacroMaybeDeclList
   (let
     [data : MacroSegmentedProgramViewData
       (macro-segmented-prefix-events-sync! state)]
     [pieces : MacroSegmentedPieces (macro-segmented-pieces-new)]
-    [prefix : ast.AstDeclList data.prefix-rev]
-    [prefix-events : (__tl_dyn-array i64) data.prefix-events]
     [node-address : i64 data.head]
     [start : i64 data.cursor]
+    [out : ast.AstDeclList (ast.ast-decl-list-new)]
     [found : bool false]
-    [out-rev : ast.AstDeclList (ast.ast-decl-list-new)]
     (macro-segmented-pieces-enter!
       (&mut pieces)
       true
       0
-      (ast.ast-decl-list-len (& prefix))
+      (ast.ast-decl-list-len (& data.prefix-rev))
       0
       data.prefix-event-count)
-    (while (macro-segmented-pieces-next!
-      (&mut pieces)
-      (& prefix-events)
-      target-module-id)
-      (when pieces.marker? (set! found true))
-      (when
-        collect?
-        (set!
-          out-rev
-          (macro-segmented-module-body-piece (& pieces) (& prefix) out-rev))))
+    (set!
+      found
+      (macro-segmented-module-body-walk!
+        (&mut pieces)
+        (& data.prefix-rev)
+        (& data.prefix-paths-rev)
+        (& data.prefix-events)
+        target-module-id
+        prov
+        (&mut out)))
     (while (> node-address 0)
       (let
         [node : MacroProgramSegmentNodeData
           (macro-program-segment-node-data node-address)]
-        [decls : ast.AstDeclList node.decls]
-        [events : (__tl_dyn-array i64) node.events]
         (macro-segmented-pieces-enter-node!
           (&mut pieces)
-          (& decls)
-          (& events)
+          (& node.decls)
+          (& node.events)
           start)
-        (while (macro-segmented-pieces-next!
-          (&mut pieces)
-          (& events)
-          target-module-id)
-          (when pieces.marker? (set! found true))
-          (when
-            collect?
-            (set!
-              out-rev
-              (macro-segmented-module-body-piece (& pieces) (& decls) out-rev))))
+        (when
+          (macro-segmented-module-body-walk!
+            (&mut pieces)
+            (& node.decls)
+            (& node.paths)
+            (& node.events)
+            target-module-id
+            prov
+            (&mut out))
+          (set! found true))
         (set! node-address node.next)
         (set! start 0)))
     (if found
-      (Some (macro-decl-list-reverse out-rev))
+      (Some out)
       (No))))
 
 ;; A memo hit needs only the presence of the target's marker, not the body it
@@ -117286,7 +117334,7 @@
   (if (macro-segmented-program-active? (tc-context-job-state ctx))
     (let
       [state : TcJobState (tc-context-job-state ctx)]
-      (match (macro-segmented-module-body-scan state target-module-id false)
+      (match (macro-segmented-module-body-scan state target-module-id -2)
         [(Some _) true]
         [(No) false]))
     (macro-module-exists? decls target-module)))
@@ -127019,6 +127067,7 @@
                           base-id
                           (csym.compiler-symbols-missing-handle))
                         (csym.compiler-symbols-missing-handle))]
+                    [idx : i64 (csym.compiler-symbol-handle-index handle)]
                     (if (and
                       (csym.compiler-symbols-handle-found? handle)
                       (or
@@ -127029,23 +127078,22 @@
                           (=
                             (csym.compiler-symbol-handle-kind handle)
                             (csym.compiler-symbol-kind-extern))
-                          (tc-tli-hydrated-module? ctx module-id)))
+                          (tc-tli-hydrated-symbol? ctx module-id idx)))
                       (=
                         (csym.compiler-symbols-owner-module-id-at-index-or
                           (tc-context-symbols ctx)
-                          (csym.compiler-symbol-handle-index handle)
+                          idx
                           -1)
                         module-id)
                       (match (csym.compiler-symbols-decl-at-index
                         (tc-context-symbols ctx)
-                        (csym.compiler-symbol-handle-index handle))
+                        idx)
                         [(Ok decl)
                           (match (ast.ast-decl-unwrapped (& decl))
                             [(DefFn _ decl-name _ _ _ _) (= decl-name base-id)]
                             [(Extern _ decl-name (Function) extern-meta _)
                               (and
                                 (= decl-name base-id)
-                                (tc-tli-hydrated-module? ctx module-id)
                                 (match (__tl-box-place extern-meta)
                                   [(Metadata (TypeLisp) _ _ _ _) true]
                                   [_ false]))]
@@ -130466,6 +130514,7 @@
   [fallback-module-id : i64]
   [type-env : TcTypeEnv]
   [macro-name-id : i64]
+  [declaration-id : i64]
   [macro-name : String]
   [params : ast.AstMacroParamList]
   [expanded-args : ast.AstExprList]
@@ -130479,7 +130528,7 @@
           fallback-module-id
           macro-name-id)
         (and
-          (tc-tli-hydrated-module? ctx fallback-module-id)
+          (tc-tli-hydrated-symbol? ctx fallback-module-id declaration-id)
           (tc-tli-hydrated-macro-uses-expr-type?
             ctx
             (ci.intern
@@ -130633,6 +130682,7 @@
           fallback-module-id
           type-env
           macro-name-id
+          declaration-id
           (tc-global-shared-view macro-name)
           (tc-global-shared-view params)
           (tc-global-shared-view expanded-args)
@@ -130876,6 +130926,7 @@
           fallback-module-id
           type-env
           macro-name-id
+          declaration-id
           (string.copy (& macro-name))
           (ast.clone-ast-macro-param-list (& params))
           (ast.clone-ast-expr-list (& expanded-args))
@@ -130927,6 +130978,7 @@
               fallback-module-id
               type-env
               macro-name-id
+              declaration-id
               (tc-global-shared-view macro-name)
               (tc-global-shared-view params)
               (tc-global-shared-view expanded-args)
@@ -136560,6 +136612,10 @@
       (ast.ast-decl-list-prepend-builder
         (ast.ast-decl-module-id target-module-id)
         (tc-global-shared-view generated-body))]
+    [hydrated-prov : i64
+      (if (macro-segmented-program-active? (tc-context-job-state ctx))
+        (tc-tli-hydrated-module-provenance-id ctx target-module-id)
+        -1)]
     (macro-materialized-record-result
       (tc-context-macro-state ctx)
       (tc-global-shared-view identity)
@@ -136575,14 +136631,14 @@
           (macro-segmented-module-body-scan
             (tc-context-job-state ctx)
             target-module-id
-            true)
+            hydrated-prov)
           (if (macro-module-exists? decls target-module)
             (MacroMaybeDeclList.Some
               (macro-collect-module-body-decls decls target-module ""))
             (MacroMaybeDeclList.No))))
         [(Some existing-body)
           (cond
-            [(tc-tli-hydrated-module? ctx target-module-id)
+            [(>= hydrated-prov 0)
               (macro-expand-module-ok
                 ctx
                 (macro-module-hydrated-replay-marker-decls
@@ -140586,10 +140642,10 @@
     [cur-ctx : TcContext ctx]
     [cur-top-env : TcTypeEnv top-env]
     [cur-can-share : bool can-share]
-    ;; Whether `cur-module-id` was hydrated from a prebuilt `.tli`, cached
-    ;; for the module id it was computed for.
+    ;; Provenance id of `cur-module-id` if hydrated from a prebuilt `.tli`,
+    ;; cached for the module id it was computed for (-1 otherwise).
     [hydrated-module-id : i64 cbi.compiler-builtin-id-fix-empty]
-    [hydrated-module? : bool false]
+    [hydrated-provenance-id : i64 -1]
     [out-rev : ast.AstDeclList initial-out-rev]
     [out-paths-rev : ast.AstDeclPathList initial-out-paths-rev]
     ;; Declaration-output scopes (macro-decl-output-scope-enter!).
@@ -141109,11 +141165,14 @@
                                   (!= hydrated-module-id cur-module-id)
                                   (set! hydrated-module-id cur-module-id)
                                   (set!
-                                    hydrated-module?
-                                    (tc-tli-hydrated-module?
+                                    hydrated-provenance-id
+                                    (tc-tli-hydrated-module-provenance-id
                                       cur-ctx
                                       cur-module-id)))
-                                hydrated-module?)))))
+                                (and
+                                  (>= hydrated-provenance-id 0)
+                                  (= decl-provenance-id hydrated-provenance-id)
+                                  (= decl-owner-id cur-module-id)))))))
                       ;; Predict-skip: a macro-free value decl can never fire a
                       ;; macro, so share it unchanged (like the AstDecl.Module
                       ;; arm) instead of copying it through the expander. This
@@ -148857,7 +148916,7 @@
           signature.ret
           body-box))]
     [(DefMacro decl-meta name params ret body-box)
-      (if (tc-tli-hydrated-module? ctx (tc-context-module-id ctx))
+      (if (tc-tli-hydrated-context? ctx)
         Ok
         (let
           [body : ast.AstExpr (tc-context-expr-get ctx body-box)]
@@ -149768,32 +149827,6 @@
     [(Import _ _) true]
     [_ false]))
 
-(define (tc-hydrated-module-decls-check-inert?
-  [state : TcMacroState]
-  [decls : (& decls ast.AstDeclList)]
-  [module-id : i64]) : bool
-  (tc-module-decl-index-ensure! state decls)
-  (unsafe
-    (let
-      [module-index : (Ptr TcModuleDeclIndexStateData)
-        (ptr-cast
-          (tc-module-decl-index-state-ptr state)
-          : (Ptr TcModuleDeclIndexStateData))]
-      [slot : i64 (tc-module-decl-index-slot module-index module-id)]
-      (when (< slot 0) (return false))
-      (for [j
-        (iterator.range
-          (array-ref (deref module-index).starts slot)
-          (array-ref (deref module-index).ends slot))]
-        (unless
-          (tc-hydrated-decl-check-inert?
-            (&
-              (array-ref
-                decls.slots
-                (+ decls.offset (array-ref (deref module-index).positions j)))))
-          (return false)))
-      true)))
-
 ;; `count` is the number of declarations stepped over, or -1 when the module
 ;; must be entered and checked instead.
 (defstruct TcInertRunSkip
@@ -149807,54 +149840,52 @@
   [ctx : TcContext]
   [module-id : i64]
   [decls : (& decls ast.AstDeclList)]
+  [paths : (& paths ast.AstDeclPathList)]
   [summary : CompilerTypecheckSummary]) : TcInertRunSkip
   (let
     [facts : TcCheckedLetBindingFactState
       (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx))]
-    [len : i64 (ast.ast-decl-list-len decls)]
+    [prov : i64 (tc-tli-hydrated-module-provenance-id ctx module-id)]
     [run-summary : CompilerTypecheckSummary summary]
-    [count : i64 0]
+    [run-end : i64 0]
     (unless
       (and
-        (tc-tli-hydrated-module? ctx module-id)
+        (>= prov 0)
+        (= (ast.ast-decl-path-list-provenance-id paths 0 -1) prov)
         (= (tc-context-semantic-observer ctx).address 0)
         (not (macro-segmented-program-active? (tc-context-job-state ctx)))
-        (not
-          (tc-checked-let-binding-facts-complete-required?
-            (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx))))
-        (match (tc-context-program ctx)
-          [(Program decls-box)
-            (tc-hydrated-module-decls-check-inert?
-              (tc-context-macro-state ctx)
-              (& (deref decls-box))
-              module-id)]))
+        (not (tc-checked-let-binding-facts-complete-required? facts)))
       (return (TcInertRunSkip -1 run-summary)))
-    (while (< count len)
+    (while (< run-end (ast.ast-decl-list-len decls))
+      (match (ast.ast-decl-list-ref-borrowed decls run-end)
+        [(Module _) (break)]
+        [_
+          (if (and
+            (=
+              (ast.ast-decl-path-list-provenance-id paths (+ run-end 1) -1)
+              prov)
+            (tc-hydrated-decl-check-inert?
+              (ast.ast-decl-list-ref-borrowed decls run-end)))
+            (+= run-end 1)
+            (return (TcInertRunSkip -1 run-summary)))]))
+    (for [count (iterator.range 0 run-end)]
       (let
         [decl : ast.AstDecl
           (ast.ast-decl-list-get decls count (ast.ast-decl-fallback))]
-        (cond
-          [(match (& decl)
-              [(Module _) true]
-              [_ false])
-            (break)]
-          [(tc-hydrated-decl-check-inert? (& decl))
-            (tc-checked-let-binding-facts-set-current-declaration!
-              facts
-              (+ decls.offset count))
-            (tc-checked-let-binding-facts-record-declaration!
-              facts
-              module-id
-              (& decl))
-            (set! run-summary (tc-summary-add-decl run-summary decl))
-            (+= count 1)]
-          [else (return (TcInertRunSkip -1 run-summary))])))
+        (tc-checked-let-binding-facts-set-current-declaration!
+          facts
+          (+ decls.offset count))
+        (tc-checked-let-binding-facts-record-declaration!
+          facts
+          module-id
+          (& decl))
+        (set! run-summary (tc-summary-add-decl run-summary decl))))
     ;; Leave the per-declaration caches as a checked declaration does.
     (tc-unbound-suggestion-snapshot-reset!)
     (tc-poison-observation-reset!)
     (tc-nominal-owner-cache-reset-for-job! (tc-context-job-state ctx))
     (tc-macro-helper-env-cache-reset! (tc-context-macro-state ctx))
-    (TcInertRunSkip count run-summary)))
+    (TcInertRunSkip run-end run-summary)))
 
 (define (tc-check-decls-with-paths-in-module
   [ctx : TcContext]
@@ -149983,6 +150014,7 @@
                       ctx
                       next-module
                       (& rest)
+                      (& cur-paths)
                       cur-summary)]
                   (if (>= run.count 0)
                     (begin

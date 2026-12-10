@@ -47897,6 +47897,12 @@
     (lower-string-prefix-at? name "stdlib.net." 0)
     (lower-string-prefix-at? name "stdlib.net_" 0)))
 
+(define (lower-row-hydrated?
+  [p : (& p ast.AstDeclPathList)]
+  [i : i64]
+  [prov : i64]) : bool
+  (and (>= prov 0) (= (ast.ast-decl-path-list-provenance-id p i -1) prov)))
+
 ;; Whether `with-arena` in `decls` must use an isolated `tl_arena_make` /
 ;; `tl_arena_destroy` arena instead of the zero-allocation `tl_region_mark` /
 ;; `tl_region_reset` fast path (#10928). Isolation is required whenever:
@@ -47921,8 +47927,7 @@
         [decl-count : i64 (ast.ast-decl-list-len decls)]
         [cur-module-id : i64 cbi.compiler-builtin-id-fix-empty]
         [cur-module : String ""]
-        [cur-hydrated? : bool
-          (tc_core.tc-tli-hydrated-module? ctx cur-module-id)]
+        [cur-hydrated-prov-id : i64 -1]
         [cur-hydrated-stdlib-safe? : bool false]
         [has-entry-main : bool false]
         [has-export : bool false]
@@ -47936,23 +47941,17 @@
                 (set! cur-module-id next-module)
                 (set! cur-module (lower-name-id-text lower-state next-module))
                 (set!
-                  cur-hydrated?
-                  (tc_core.tc-tli-hydrated-module? ctx next-module))
+                  cur-hydrated-prov-id
+                  (tc_core.tc-tli-hydrated-module-provenance-id ctx next-module))
                 (set!
                   cur-hydrated-stdlib-safe?
-                  (if cur-hydrated?
-                    (let
-                      [prov-id : i64
-                        (ast.ast-decl-path-list-provenance-id paths index -1)]
-                      (and
-                        (ci.intern-renderable-id? prov-id)
-                        (load.compiler-load-tli-stdlib-provider-path?
-                          (& (ci.intern-str prov-id)))
-                        (not
-                          (lower-stdlib-in-arena-module-name? (& cur-module)))))
-                    false))]
+                  (and
+                    (ci.intern-renderable-id? cur-hydrated-prov-id)
+                    (load.compiler-load-tli-stdlib-provider-path?
+                      (& (ci.intern-str cur-hydrated-prov-id)))
+                    (not (lower-stdlib-in-arena-module-name? (& cur-module)))))]
               [_
-                (if cur-hydrated?
+                (if (lower-row-hydrated? paths index cur-hydrated-prov-id)
                   (when
                     (and
                       (not cur-hydrated-stdlib-safe?)
@@ -76772,8 +76771,8 @@
     [cursor : LowerDeclCursor (LowerDeclCursor 0 module-id)]
     [count : i64 (ast.ast-decl-list-len (& decls))]
     [skip-runtime : bool false]
-    [cur-hydrated-module? : bool
-      (tc_core.tc-tli-hydrated-module? pass.ctx module-id)]
+    [cur-hyd-prov : i64
+      (tc_core.tc-tli-hydrated-module-provenance-id pass.ctx module-id)]
     [cur-module-view-ready? : bool true]
     [view-epochs : LowerModuleViewEpochs
       (lower-module-view-epochs-new (& decls))]
@@ -76790,9 +76789,12 @@
               (lower-comptime-runtime-skip-module? next-module-str)]
             [marker : i64 marker-index]
             [_next-marker : unit (+= marker-index 1)]
-            [next-hydrated? : bool
-              (tc_core.tc-tli-hydrated-module? pass.ctx next-module)]
-            (if next-hydrated?
+            (set!
+              cur-hyd-prov
+              (tc_core.tc-tli-hydrated-module-provenance-id
+                pass.ctx
+                next-module))
+            (if (lower-row-hydrated? (& paths) cursor.index cur-hyd-prov)
               (begin
                 ;; Clear references into any previous module's epoch arena
                 ;; before releasing older view epochs.
@@ -76805,7 +76807,6 @@
                   (lower-type-cache-overlay lower-state (tc_core.tc-empty-env)))
                 (set! cur-module next-module-str)
                 (set! cursor.module-id next-module)
-                (set! cur-hydrated-module? true)
                 (set! cur-module-view-ready? false)
                 (lower-module-view-epochs-release-before!
                   lower-state
@@ -76825,7 +76826,6 @@
                   (set! cur-type-cache view.type-cache)
                   (set! cur-module next-module-str)
                   (set! cursor.module-id next-module)
-                  (set! cur-hydrated-module? false)
                   (set! cur-module-view-ready? true)
                   (lower-module-view-epochs-release-before!
                     lower-state
@@ -76835,8 +76835,10 @@
                 [(Err message) (return (Err (lower-err message)))])))]
         [_
           (let
+            [row-hydrated? : bool
+              (lower-row-hydrated? (& paths) cursor.index cur-hyd-prov)]
             [run-eager? : bool
-              (if (and cur-hydrated-module? (not skip-runtime))
+              (if (and row-hydrated? (not skip-runtime))
                 (match (lower-hydrated-decl-precheck
                   (ast.ast-decl-list-ref-borrowed (& decls) cursor.index))
                   [(Skip) false]
@@ -77391,7 +77393,7 @@
                               name)]
                           (if (or
                             (lower-comptime-runtime-skip-module? cur-module)
-                            cur-hydrated-module?)
+                            row-hydrated?)
                             unit
                             (let
                               [globals-before : i64 cur-globals.len]
@@ -77424,7 +77426,7 @@
                                 [(DefEnumLifetimes _ _ lifetimes _ _)
                                   (ast.ast-ty-enum-args enum-id lifetimes)]
                                 [_ (Enum enum-id)])]
-                            (if cur-hydrated-module?
+                            (if row-hydrated?
                               (let
                                 [before-len : i64 cur-externs.len]
                                 (lower-hydrated-cleanup-extern!
@@ -77483,7 +77485,7 @@
                                 [(DefStructLifetimes _ _ lifetimes _ _ _)
                                   (ast.ast-ty-struct-args id lifetimes)]
                                 [_ (Struct id)]))]
-                          (if cur-hydrated-module?
+                          (if row-hydrated?
                             (let
                               [before-len : i64 cur-externs.len]
                               (lower-hydrated-cleanup-extern!

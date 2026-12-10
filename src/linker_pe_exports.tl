@@ -32,7 +32,6 @@
 (import linker_pe_def_reader as def)
 (import linker_pe_input as input)
 (import linker_static_graph as graph)
-(import stdlib.byte_buf as buf)
 (import stdlib.clone)
 (import stdlib.eq)
 (import stdlib.byte_le as le)
@@ -194,11 +193,6 @@
   (Ok ExportTable)
   (Err diag_vec.Vec))
 
-(defenum ResultExports
-  (:must-use)
-  (Ok)
-  (Err diag_vec.Vec))
-
 ;: An empty request: an executable, or no DLL at all.
 (define (empty) : ExportTable
   (ExportTable "" (export_vec.new) -1 -1))
@@ -353,9 +347,6 @@
   (Ok ExportDecl)
   (Err String))
 
-(define (field-of [text : (& str)] [from : i64] [to : i64]) : String
-  (string.substring text from (- to from)))
-
 ;: Parse one typed `/EXPORT` payload, documented by Microsoft as
 ;: `entry[=internal][,@ordinal[,NONAME]][,DATA]`. Keywords are uppercase.
 (define (directive-decl [payload : (& str)] [origin : ExportOrigin]) : ResultDecl
@@ -367,7 +358,9 @@
     (for [i (iterator.range 0 (+ n 1))]
       (when
         (or (= i n) (= (string.string-ref payload i) ','))
-        (strings.push-ref! (&mut fields) (field-of payload from i))
+        (strings.push-ref!
+          (&mut fields)
+          (string.substring payload from (- i from)))
         (set! from (+ i 1))))
     (let
       [head : (& fields str) (& (array-ref fields.slots 0))]
@@ -377,10 +370,13 @@
       (if (< eq 0)
         (set! decl.public (string.copy head))
         (begin
-          (set! decl.public (field-of head 0 eq))
+          (set! decl.public (string.substring head 0 eq))
           (set!
             decl.target
-            (field-of head (+ eq 1) (string.string-length head)))
+            (string.substring
+              head
+              (+ eq 1)
+              (- (string.string-length head) (+ eq 1))))
           (when
             (= (string.string-length (& decl.target)) 0)
             (return
@@ -470,14 +466,24 @@
     ""
     (kind-text d.kind)))
 
-;; Merge two kind constraints, or -2 when they conflict. DATA accepts const.
-(define (merge-kind [a : i64] [b : i64]) : i64
+;; A field that two declarations supply with unequal values.
+(define conflicted : i64
+  -2)
+
+;; Merge two tri-state constraints, `unset` filling in.
+(define (merged [current : i64] [value : i64]) : i64
   (cond
-    [(= a unset) b]
-    [(or (= b unset) (= a b)) a]
-    [(and (= a data-kind) (= b const-kind)) const-kind]
-    [(and (= a const-kind) (= b data-kind)) const-kind]
-    [else -2]))
+    [(= value unset) current]
+    [(or (= current unset) (= current value)) value]
+    [else conflicted]))
+
+;; Merge two kind constraints. DATA accepts const.
+(define (merge-kind [a : i64] [b : i64]) : i64
+  (if (or
+    (and (= a data-kind) (= b const-kind))
+    (and (= a const-kind) (= b data-kind)))
+    const-kind
+    (merged a b)))
 
 (defenum ResultForward
   (Ok ExportTarget)
@@ -496,6 +502,21 @@
     (if (and (>= value 1) (<= value 65535))
       value
       -1)))
+
+;; A byte a DLL basename may hold: no path separator, drive colon or
+;; Windows-reserved wildcard or quote.
+(define (basename-byte? [c : char]) : bool
+  (not
+    (or
+      (= c '/')
+      (= c '\\')
+      (= c ':')
+      (= c '"')
+      (= c '*')
+      (= c '?')
+      (= c '<')
+      (= c '>')
+      (= c '|'))))
 
 ;: Classify `DLL.symbol` or `DLL.#ordinal`. The module part is a basename:
 ;: no drive, slash, backslash or traversal can be spelled in it.
@@ -518,16 +539,7 @@
         (let
           [c (string.string-ref text i)]
           (when
-            (or
-              (= c '/')
-              (= c '\\')
-              (= c ':')
-              (= c '"')
-              (= c '*')
-              (= c '?')
-              (= c '<')
-              (= c '>')
-              (= c '|'))
+            (not (basename-byte? c))
             (return (Err "a forwarder names a DLL basename, not a path")))))
       (if (= (string.string-ref (& rest) 0) '#')
         (let
@@ -581,16 +593,7 @@
         [c (string.string-ref name i)]
         (when (= c '.') (set! dot i))
         (when
-          (or
-            (= c '/')
-            (= c '\\')
-            (= c ':')
-            (= c '"')
-            (= c '*')
-            (= c '?')
-            (= c '<')
-            (= c '>')
-            (= c '|'))
+          (not (basename-byte? c))
           (return
             (Err
               (diag
@@ -892,36 +895,22 @@
                 (Err (conflict decls order from to "target" target-value)))]
             [else unit])
           (when (= d.origin.kind package-origin) (set! package-target true)))
-        (when
-          (!= d.ordinal unset)
-          (cond
-            [(= ordinal unset) (set! ordinal d.ordinal)]
-            [(!= ordinal d.ordinal)
-              (return
-                (Err (conflict decls order from to "ordinal" ordinal-value)))]
-            [else unit]))
-        (when
-          (!= d.noname unset)
-          (cond
-            [(= noname unset) (set! noname d.noname)]
-            [(!= noname d.noname)
-              (return
-                (Err (conflict decls order from to "NONAME" noname-value)))]
-            [else unit]))
-        (when
-          (!= d.private unset)
-          (cond
-            [(= private unset) (set! private d.private)]
-            [(!= private d.private)
-              (return
-                (Err (conflict decls order from to "PRIVATE" private-value)))]
-            [else unit]))
-        (let
-          [merged (merge-kind kind d.kind)]
-          (when
-            (= merged -2)
-            (return (Err (conflict decls order from to "kind" kind-value))))
-          (set! kind merged))))
+        (set! ordinal (merged ordinal d.ordinal))
+        (set! noname (merged noname d.noname))
+        (set! private (merged private d.private))
+        (set! kind (merge-kind kind d.kind))
+        (cond
+          [(= ordinal conflicted)
+            (return
+              (Err (conflict decls order from to "ordinal" ordinal-value)))]
+          [(= noname conflicted)
+            (return (Err (conflict decls order from to "NONAME" noname-value)))]
+          [(= private conflicted)
+            (return
+              (Err (conflict decls order from to "PRIVATE" private-value)))]
+          [(= kind conflicted)
+            (return (Err (conflict decls order from to "kind" kind-value)))]
+          [else unit])))
     (when
       (and (!= ordinal unset) (or (< ordinal 1) (> ordinal 65535)))
       (return
@@ -1079,12 +1068,14 @@
     out))
 
 ;: The import-library rows (#7127) of a bound table.
-(define (rows [table : (& t ExportTable)]) : (__tl_dyn-array export_row.CoffExport)
+(define (rows [table : (& t ExportTable)]) : (__tl_dyn-array
+    export_row.CoffExport)
   (let
     [out (__tl_make-array export_row.CoffExport table.exports.len)]
     (for [i (iterator.range 0 table.exports.len)]
       (let
-        [r : (& t export_row.CoffExport) (& (array-ref table.exports.slots i).row)]
+        [r : (& t export_row.CoffExport)
+          (& (array-ref table.exports.slots i).row)]
         (set!
           (array-ref out i)
           (export_row.CoffExport
@@ -1093,46 +1084,6 @@
             r.ordinal
             r.kind
             r.private))))
-    out))
-
-(define (target-text [t : (& ExportTarget)]) : String
-  (match t
-    [(Local name) (cat.str-cat "local `" (string.copy name) "`")]
-    [(Forward dll name ordinal)
-      (cat.str-cat "forward `" (forward-text dll name ordinal) "`")]))
-
-;: One canonical line per export, origins optional: the fingerprint shared by
-;: the directory, import-library, header and cache consumers.
-(define (dump [table : (& t ExportTable)] [origins? : bool]) : String
-  (let
-    [out (cat.str-cat "dll " (string.copy (& table.dll)) "\n")]
-    (for [e (& table.exports)]
-      (set!
-        out
-        (cat.str-cat
-          out
-          "@"
-          (string.int->string e.row.ordinal)
-          " "
-          (string.copy (& e.row.public-name))
-          (if (= (string.string-length (& e.row.emitted-name)) 0)
-            " NONAME"
-            "")
-          (if e.row.private
-            " PRIVATE"
-            "")
-          " "
-          (kind-text
-            (if (= e.row.kind unset)
-              e.kind-constraint
-              e.row.kind))
-          " "
-          (target-text (& e.target))
-          "\n"))
-      (when
-        origins?
-        (for [o (& e.origins)]
-          (set! out (cat.str-cat out "  from " (origin-text o) "\n")))))
     out))
 
 ;; ---------------------------------------------------------------------------
@@ -1168,10 +1119,27 @@
       [_ unit]))
   "")
 
-(define (resolve-kind
-  [g : (& graph.Graph)]
+(define (target-diag
   [e : (& Export)]
-  [diags : (&mut diag_vec.Vec)]) : i64
+  [kind : ExportErrorKind]
+  [what : (& str)]
+  [name : (& str)]
+  [problem : (& str)]) : ExportDiagnostic
+  (local-diag
+    e
+    kind
+    (cat.str-cat
+      (string.copy what)
+      "target `"
+      (string.copy name)
+      "` "
+      (string.copy problem))))
+
+(defenum ResultKind
+  (Ok i64)
+  (Err ExportDiagnostic))
+
+(define (resolve-kind [g : (& graph.Graph)] [e : (& Export)]) : ResultKind
   (match (& e.target)
     [(Local name)
       (let
@@ -1180,89 +1148,41 @@
           (if (< id 0)
             graph.undefined
             (array-ref g.symbols.slots id).section)]
+        [class : i64
+          (if (< section 0)
+            -1
+            (array-ref g.sections.slots section).class)]
+        [actual
+          (if (= class input.code)
+            code-kind
+            data-kind)]
         (cond
           [(= section graph.absolute)
-            (diag_vec.push-ref!
-              diags
-              (local-diag
-                e
-                (AbsoluteTarget)
-                (cat.str-cat
-                  "target `"
-                  (string.copy name)
-                  "` is an absolute symbol")))
-            e.row.kind]
+            (Err
+              (target-diag e (AbsoluteTarget) "" name "is an absolute symbol"))]
           [(or (< section 0) (not (graph.live? g section)))
-            (diag_vec.push-ref!
-              diags
-              (local-diag
+            (Err
+              (target-diag
                 e
                 (MissingTarget)
-                (cat.str-cat
-                  "target `"
-                  (string.copy name)
-                  "` is not defined in a selected section")))
-            e.row.kind]
-          [else
-            (let
-              [class (array-ref g.sections.slots section).class]
-              [actual
-                (if (= class input.code)
-                  code-kind
-                  data-kind)]
-              (cond
-                [(and (= e.kind-constraint code-kind) (!= actual code-kind))
-                  (diag_vec.push-ref!
-                    diags
-                    (local-diag
-                      e
-                      (WrongKind)
-                      (cat.str-cat
-                        "code export target `"
-                        (string.copy name)
-                        "` is data")))
-                  e.row.kind]
-                [(and (> e.kind-constraint code-kind) (= actual code-kind))
-                  (diag_vec.push-ref!
-                    diags
-                    (local-diag
-                      e
-                      (WrongKind)
-                      (cat.str-cat
-                        "data export target `"
-                        (string.copy name)
-                        "` is code")))
-                  e.row.kind]
-                [(and (= e.kind-constraint const-kind) (!= class input.rodata))
-                  (diag_vec.push-ref!
-                    diags
-                    (local-diag
-                      e
-                      (WrongKind)
-                      (cat.str-cat
-                        "const export target `"
-                        (string.copy name)
-                        "` is not read-only data")))
-                  e.row.kind]
-                [(= e.kind-constraint const-kind) const-kind]
-                [else actual]))]))]
-    [_ e.row.kind]))
-
-;: Resolve every local target through the graph's globals after selection and
-;: GC, and fix its code/data/const kind. A target must be a live, defined,
-;: non-absolute symbol; code goes in `.text`, data elsewhere, const data in a
-;: read-only section.
-(define (bind! [g : (& graph.Graph)] [table : (&mut ExportTable)]) : ResultExports
-  (let
-    [diags (diag_vec.new)]
-    (for [i (iterator.range 0 table.exports.len)]
-      (let
-        [kind
-          (resolve-kind g (& (array-ref table.exports.slots i)) (&mut diags))]
-        (set! (array-ref table.exports.slots i).row.kind kind)))
-    (if (> diags.len 0)
-      (Err diags)
-      (Ok))))
+                ""
+                name
+                "is not defined in a selected section"))]
+          [(and (= e.kind-constraint code-kind) (!= actual code-kind))
+            (Err (target-diag e (WrongKind) "code export " name "is data"))]
+          [(and (> e.kind-constraint code-kind) (= actual code-kind))
+            (Err (target-diag e (WrongKind) "data export " name "is code"))]
+          [(and (= e.kind-constraint const-kind) (!= class input.rodata))
+            (Err
+              (target-diag
+                e
+                (WrongKind)
+                "const export "
+                name
+                "is not read-only data"))]
+          [(= e.kind-constraint const-kind) (Ok const-kind)]
+          [else (Ok actual)]))]
+    [_ (Ok e.row.kind)]))
 
 ;: Every diagnostic message, one per line.
 (define (messages [diags : (& d diag_vec.Vec)]) : String
@@ -1279,10 +1199,31 @@
           (string.copy (& (array-ref diags.slots i).message)))))
     out))
 
-(define (status [result : (& ResultExports)]) : graph.Status
-  (match result
-    [(Ok) (Ok)]
-    [(Err diags) (Err (messages diags))]))
+;: Resolve every local target through the graph's globals after selection and
+;: GC, and fix its code/data/const kind. A target must be a live, defined,
+;: non-absolute symbol; code goes in `.text`, data elsewhere, const data in a
+;: read-only section. A missing target is an undefined-symbol link failure.
+(define (bind! [g : (&mut graph.Graph)] [table : (&mut ExportTable)]) : graph.Status
+  (let
+    [diags (diag_vec.new)]
+    [undefined false]
+    (for [i (iterator.range 0 table.exports.len)]
+      (match (resolve-kind g (& (array-ref table.exports.slots i)))
+        [(Ok kind) (set! (array-ref table.exports.slots i).row.kind kind)]
+        [(Err d)
+          (match (& d.kind)
+            [(MissingTarget) (set! undefined true)]
+            [_ unit])
+          (diag_vec.push-ref! (&mut diags) d)]))
+    (cond
+      [(= diags.len 0) (Ok)]
+      [undefined
+        (Err
+          (graph.fail!
+            g
+            (graph.FailureKind.UndefinedSymbol)
+            (messages (& diags))))]
+      [else (Err (messages (& diags)))])))
 
 ;; ---------------------------------------------------------------------------
 ;; The export directory.
@@ -1494,19 +1435,49 @@
   (rva i64)
   (kind i64))
 
-(import (vector.vector Expected core) as expected_vec)
-
 ;: What the image header and verifier need: the DLL flag and name, data
-;: directory 0 and each export's final RVA or forwarder text.
+;: directory 0, each export's final RVA or forwarder text in ordinal order,
+;: and the named rows' indices in name-table order.
 (defstruct ImageExports
   (dll bool)
   (name String)
   (rva i64)
   (size i64)
-  (expected expected_vec.Vec))
+  (expected (__tl_dyn-array Expected))
+  (named (__tl_dyn-array i64)))
 
 (define (none) : ImageExports
-  (ImageExports false "" 0 0 (expected_vec.new)))
+  (ImageExports
+    false
+    ""
+    0
+    0
+    (__tl_make-array Expected 0)
+    (__tl_make-array i64 0)))
+
+;: `rows` in ordinal order with their name-table order filled in.
+(define (expected-image
+  [dll : bool]
+  [name : String]
+  [rva : i64]
+  [size : i64]
+  [rows : (__tl_dyn-array Expected)]) : ImageExports
+  (let
+    [names (strings.new)]
+    [named (ints.new)]
+    (for [i (iterator.range 0 (array-length rows))]
+      (when
+        (> (string.string-length (& (array-ref rows i).name)) 0)
+        (strings.push-ref!
+          (&mut names)
+          (string.copy (& (array-ref rows i).name)))
+        (ints.push-ref! (&mut named) i)))
+    (let
+      [order (sorted-order (& names))]
+      [sorted (__tl_make-array i64 names.len)]
+      (for [k (iterator.range 0 names.len)]
+        (set! (array-ref sorted k) (array-ref named.slots (array-ref order k))))
+      (ImageExports dll name rva size rows sorted))))
 
 ;: `class-rva` holds each section class's output section RVA after layout.
 (define (image-exports
@@ -1514,26 +1485,28 @@
   [table : (& t ExportTable)]
   [class-rva : (& r (__tl_dyn-array i64))]) : ImageExports
   (let
-    [out (expected_vec.with-capacity table.exports.len)]
-    (for [e (& table.exports)]
-      (expected_vec.push-ref!
-        (&mut out)
-        (match (& e.target)
-          [(Local name)
-            (Expected
-              e.row.ordinal
-              (string.copy (& e.row.emitted-name))
-              ""
-              (symbol-rva g class-rva (graph.global g name))
-              e.row.kind)]
-          [(Forward dll name ordinal)
-            (Expected
-              e.row.ordinal
-              (string.copy (& e.row.emitted-name))
-              (forward-text dll name ordinal)
-              0
-              e.row.kind)])))
-    (ImageExports
+    [out (__tl_make-array Expected table.exports.len)]
+    (for [i (iterator.range 0 table.exports.len)]
+      (let
+        [e : (& t Export) (& (array-ref table.exports.slots i))]
+        (set!
+          (array-ref out i)
+          (match (& e.target)
+            [(Local name)
+              (Expected
+                e.row.ordinal
+                (string.copy (& e.row.emitted-name))
+                ""
+                (symbol-rva g class-rva (graph.global g name))
+                e.row.kind)]
+            [(Forward dll name ordinal)
+              (Expected
+                e.row.ordinal
+                (string.copy (& e.row.emitted-name))
+                (forward-text dll name ordinal)
+                0
+                e.row.kind)]))))
+    (expected-image
       (> (string.string-length (& table.dll)) 0)
       (string.copy (& table.dll))
       (if (< table.section 0)
@@ -1543,437 +1516,3 @@
         0
         (array-ref g.sections.slots table.section).size)
       out)))
-
-(defstruct Section
-  (rva i64)
-  (size i64)
-  (file i64)
-  (raw i64)
-  (flags i64))
-
-(import (vector.vector Section core) as section_vec)
-
-(defstruct Slot
-  (rva i64)
-  (forward String)
-  (name String))
-
-(import (vector.vector Slot core) as slot_vec)
-
-;: The export directory as read back from an image.
-(defstruct ExportView
-  (present bool)
-  (dll String)
-  (base i64)
-  (slots slot_vec.Vec)
-  (sections section_vec.Vec))
-
-(defenum ResultView
-  (:must-use)
-  (Ok ExportView)
-  (Err String))
-
-(define (u32-at [out : (& o (__tl_dyn-array u8))] [at : i64]) : i64
-  (le.read-u32 out at))
-
-(define (section-of
-  [sections : (& s section_vec.Vec)]
-  [rva : i64]
-  [width : i64]) : i64
-  (for [i (iterator.range 0 sections.len)]
-    (let
-      [s : (& s Section) (& (array-ref sections.slots i))]
-      (when (and (>= rva s.rva) (<= (+ rva width) (+ s.rva s.size))) (return i))))
-  -1)
-
-;; The file offset of `[rva, rva + width)` inside raw section data, or -1.
-(define (file-of [sections : (& s section_vec.Vec)] [rva : i64] [width : i64]) : i64
-  (let
-    [i (section-of sections rva width)]
-    (if (< i 0)
-      -1
-      (let
-        [s : (& s Section) (& (array-ref sections.slots i))]
-        (if (<= (+ (- rva s.rva) width) s.raw)
-          (+ s.file (- rva s.rva))
-          -1)))))
-
-(defenum ResultText
-  (Ok String)
-  (Err String))
-
-;; A NUL-terminated string starting at `rva` that ends before `limit`.
-(define (text-at
-  [out : (& o (__tl_dyn-array u8))]
-  [sections : (& s section_vec.Vec)]
-  [rva : i64]
-  [limit : i64]) : ResultText
-  (let
-    [at (file-of sections rva 1)]
-    [n : i64 0]
-    (when (< at 0) (return (Err "string outside the image")))
-    (while (and
-      (< (+ rva n) limit)
-      (< (+ at n) (array-length out))
-      (!= (array-ref out (+ at n)) (cast 0 : u8)))
-      (+= n 1))
-    (when
-      (or (>= (+ rva n) limit) (>= (+ at n) (array-length out)))
-      (return (Err "unterminated string")))
-    (let
-      [chars (__tl_make-array u8 n)]
-      (for [i (iterator.range 0 n)]
-        (set! (array-ref chars i) (array-ref out (+ at i))))
-      (Ok (buf.to-string (buf.from-array chars))))))
-
-(define (max-of [a : i64] [b : i64]) : i64
-  (if (> a b)
-    a
-    b))
-
-(define (within? [from : i64] [limit : i64] [at : i64] [width : i64]) : bool
-  (and (>= at from) (<= (+ at width) limit)))
-
-(define (verify-failure [why : String]) : ResultExports
-  (let
-    [d (diag_vec.new)]
-    (diag_vec.push-ref!
-      (&mut d)
-      (diag (WrongKind) "" (cat.str-cat "invalid PE export directory: " why)))
-    (Err d)))
-
-(define (overlaps? [a : i64] [a-size : i64] [b : i64] [b-size : i64]) : bool
-  (and (> a-size 0) (> b-size 0) (< a (+ b b-size)) (< b (+ a a-size))))
-
-;: Reparse data directory 0 of a PE32+ image without the linker's layout:
-;: header fields, table and string spans, the sorted name table, unbiased
-;: ordinals and forwarder containment.
-(define (read-view [out : (& o (__tl_dyn-array u8))]) : ResultView
-  (let
-    [size (array-length out)]
-    [sections (section_vec.new)]
-    (when (< size 64) (return (Err "truncated DOS header")))
-    (let
-      [pe (u32-at out 60)]
-      (when (> (+ pe 24) size) (return (Err "truncated PE header")))
-      (unless (= (u32-at out pe) 0x4550) (return (Err "missing PE signature")))
-      (let
-        [count (le.read-u16 out (+ pe 6))]
-        [optional-size (le.read-u16 out (+ pe 20))]
-        [optional (+ pe 24)]
-        [table (+ optional optional-size)]
-        (when
-          (or (< optional-size 120) (> (+ table (* 40 count)) size))
-          (return (Err "truncated optional header or section table")))
-        (unless
-          (= (le.read-u16 out optional) 0x20b)
-          (return (Err "not a PE32+ image")))
-        (when
-          (< (u32-at out (+ optional 108)) 1)
-          (return (Err "no export data directory slot")))
-        (for [i (iterator.range 0 count)]
-          (let
-            [at (+ table (* 40 i))]
-            [file (u32-at out (+ at 20))]
-            [raw (u32-at out (+ at 16))]
-            (when
-              (> (+ file raw) size)
-              (return (Err "section raw data outside the file")))
-            (section_vec.push-ref!
-              (&mut sections)
-              (Section
-                (u32-at out (+ at 12))
-                (u32-at out (+ at 8))
-                file
-                raw
-                (u32-at out (+ at 36))))))
-        (let
-          [dir (u32-at out (+ optional 112))]
-          [dir-size (u32-at out (+ optional 116))]
-          [empty (ExportView false "" 0 (slot_vec.new) sections)]
-          (when (and (= dir 0) (= dir-size 0)) (return (Ok empty)))
-          (when
-            (< dir-size 40)
-            (return (Err "export directory smaller than its header")))
-          (let
-            [owner (section-of (& empty.sections) dir dir-size)]
-            [header (file-of (& empty.sections) dir dir-size)]
-            [limit (+ dir dir-size)]
-            (when
-              (< header 0)
-              (return (Err "export directory outside initialized section data")))
-            (let
-              [flags (array-ref empty.sections.slots owner).flags]
-              (unless
-                (= (bit-and flags 0xe0000040) 0x40000040)
-                (return
-                  (Err
-                    "export directory section is not read-only initialized data"))))
-            (unless
-              (and
-                (= (u32-at out header) 0)
-                (= (u32-at out (+ header 4)) 0)
-                (= (u32-at out (+ header 8)) 0))
-              (return
-                (Err
-                  "export directory reserved, timestamp or version field is nonzero")))
-            (let
-              [base (u32-at out (+ header 16))]
-              [slots (u32-at out (+ header 20))]
-              [names (u32-at out (+ header 24))]
-              [eat (u32-at out (+ header 28))]
-              [npt (u32-at out (+ header 32))]
-              [ords (u32-at out (+ header 36))]
-              [view
-                (ExportView
-                  true
-                  (match (text-at
-                    out
-                    (& empty.sections)
-                    (u32-at out (+ header 12))
-                    limit)
-                    [(Ok name) name]
-                    [(Err why) (return (Err (cat.str-cat "DLL name: " why)))])
-                  base
-                  (slot_vec.new)
-                  (section_vec.new))]
-              (when
-                (or (< base 1) (> slots 65535) (> slots (- 65536 base)))
-                (return
-                  (Err "ordinal base and address table count leave 1..65535")))
-              (when
-                (> names slots)
-                (return (Err "more names than address table entries")))
-              (let
-                [tables (+ dir 40)]
-                (unless
-                  (within? tables limit eat (* 4 slots))
-                  (return (Err "address table outside the export directory")))
-                (when
-                  (> names 0)
-                  (unless
-                    (and
-                      (within? tables limit npt (* 4 names))
-                      (within? tables limit ords (* 2 names))
-                      (not (overlaps? npt (* 4 names) ords (* 2 names)))
-                      (not (overlaps? npt (* 4 names) eat (* 4 slots)))
-                      (not (overlaps? ords (* 2 names) eat (* 4 slots))))
-                    (return
-                      (Err
-                        "name tables outside the export directory or overlapping"))))
-                (when
-                  (and (= names 0) (or (!= npt 0) (!= ords 0)))
-                  (return (Err "name table RVA without names")))
-                (let
-                  [tables-end
-                    (max-of
-                      (+ eat (* 4 slots))
-                      (if (> names 0)
-                        (max-of (+ npt (* 4 names)) (+ ords (* 2 names)))
-                        0))]
-                  [eat-file (file-of (& empty.sections) eat (* 4 slots))]
-                  (for [i (iterator.range 0 slots)]
-                    (let
-                      [rva (u32-at out (+ eat-file (* 4 i)))]
-                      [forward ""]
-                      (when
-                        (and (>= rva dir) (< rva limit))
-                        (when
-                          (< rva tables-end)
-                          (return
-                            (Err "forwarder string overlaps the export tables")))
-                        (match (text-at out (& empty.sections) rva limit)
-                          [(Ok text)
-                            (match (forwarder (& text))
-                              [(Ok _) unit]
-                              [(Err why)
-                                (return
-                                  (Err
-                                    (cat.str-cat "forwarder `" text "`: " why)))])
-                            (set! forward text)]
-                          [(Err why)
-                            (return (Err (cat.str-cat "forwarder: " why)))]))
-                      (when
-                        (and (> rva 0) (= (string.string-length (& forward)) 0))
-                        (when
-                          (< (section-of (& empty.sections) rva 1) 0)
-                          (return (Err "export address outside every section"))))
-                      (slot_vec.push-ref!
-                        (&mut view.slots)
-                        (Slot rva forward ""))))
-                  (when
-                    (> names 0)
-                    (let
-                      [npt-file (file-of (& empty.sections) npt (* 4 names))]
-                      [ord-file (file-of (& empty.sections) ords (* 2 names))]
-                      [prior ""]
-                      (for [k (iterator.range 0 names)]
-                        (let
-                          [name-rva (u32-at out (+ npt-file (* 4 k)))]
-                          [index (le.read-u16 out (+ ord-file (* 2 k)))]
-                          (when
-                            (< name-rva tables-end)
-                            (return
-                              (Err "export name overlaps the export tables")))
-                          (let
-                            [name
-                              (match (text-at
-                                out
-                                (& empty.sections)
-                                name-rva
-                                limit)
-                                [(Ok text) text]
-                                [(Err why)
-                                  (return
-                                    (Err (cat.str-cat "export name: " why)))])]
-                            (when
-                              (and
-                                (> k 0)
-                                (not
-                                  (sort.string-less-borrowed?
-                                    (& prior)
-                                    (& name))))
-                              (return
-                                (Err
-                                  "export names are not in strictly ascending byte order")))
-                            (when
-                              (>= index slots)
-                              (return
-                                (Err "name ordinal outside the address table")))
-                            (when
-                              (= (array-ref view.slots.slots index).rva 0)
-                              (return
-                                (Err "a name points at an empty address slot")))
-                            (when
-                              (>
-                                (string.string-length
-                                  (& (array-ref view.slots.slots index).name))
-                                0)
-                              (return (Err "two names share one ordinal")))
-                            (set!
-                              (array-ref view.slots.slots index).name
-                              (string.copy (& name)))
-                            (set! prior name)))))))
-                (set! view.sections empty.sections)
-                (Ok view)))))))))
-
-;: Verify an image's export directory against what the link intended: every
-;: export at its ordinal with its name, forwarder text or exact local RVA in a
-;: section of the right kind, and nothing else.
-(define (verify-image
-  [out : (& o (__tl_dyn-array u8))]
-  [expected : (& x ImageExports)]) : ResultExports
-  (let
-    [view
-      (match (read-view out)
-        [(Ok v) v]
-        [(Err why) (return (verify-failure why))])]
-    (when
-      (!= view.present (> expected.expected.len 0))
-      (return
-        (verify-failure "directory presence differs from the export table")))
-    (unless (> expected.expected.len 0) (return (Ok)))
-    (unless
-      (string.eq (& view.dll) (& expected.name))
-      (return (verify-failure "DLL name differs from the export table")))
-    (let
-      [used : i64 0]
-      (for [x (& expected.expected)]
-        (let
-          [index (- x.ordinal view.base)]
-          (when
-            (or (< index 0) (>= index view.slots.len))
-            (return
-              (verify-failure
-                (cat.str-cat
-                  "ordinal "
-                  (string.int->string x.ordinal)
-                  " outside the address table"))))
-          (let
-            [s : (& view Slot) (& (array-ref view.slots.slots index))]
-            (unless
-              (string.eq (& s.name) (& x.name))
-              (return
-                (verify-failure
-                  (cat.str-cat
-                    "ordinal "
-                    (string.int->string x.ordinal)
-                    " has the wrong name"))))
-            (if (> (string.string-length (& x.forward)) 0)
-              (unless
-                (string.eq (& s.forward) (& x.forward))
-                (return
-                  (verify-failure
-                    (cat.str-cat
-                      "ordinal "
-                      (string.int->string x.ordinal)
-                      " has the wrong forwarder"))))
-              (let
-                [i (section-of (& view.sections) s.rva 1)]
-                (unless
-                  (and
-                    (= s.rva x.rva)
-                    (= (string.string-length (& s.forward)) 0)
-                    (>= i 0))
-                  (return
-                    (verify-failure
-                      (cat.str-cat
-                        "ordinal "
-                        (string.int->string x.ordinal)
-                        " has the wrong RVA"))))
-                (let
-                  [flags (array-ref view.sections.slots i).flags]
-                  [executable (!= (bit-and flags 0x20000000) 0)]
-                  [writable (!= (bit-and flags 0x80000000) 0)]
-                  (unless
-                    (and
-                      (= executable (= x.kind code-kind))
-                      (or (!= x.kind const-kind) (not writable)))
-                    (return
-                      (verify-failure
-                        (cat.str-cat
-                          "ordinal "
-                          (string.int->string x.ordinal)
-                          " points into a section of the wrong kind")))))))
-            (+= used 1))))
-      (for [s (& view.slots)]
-        (when (= s.rva 0) (+= used 1)))
-      (when
-        (!= used view.slots.len)
-        (return
-          (verify-failure "address table holds exports outside the table")))
-      (Ok))))
-
-(define (hex [value : i64]) : String
-  (let
-    [digits "0123456789ABCDEF"]
-    [out ""]
-    [v value]
-    (when (= v 0) (return "0x0"))
-    (while (> v 0)
-      (set! out (cat.str-cat (string.substring (& digits) (% v 16) 1) out))
-      (set! v (/ v 16)))
-    (cat.str-cat "0x" out)))
-
-;: The `llvm-readobj --coff-exports` view of an AMD64 image, without its
-;: `File:` line: the in-process oracle comparison for checked-in goldens.
-(define (readobj-dump [view : (& view ExportView)]) : String
-  (let
-    [out "Format: COFF-x86-64\nArch: x86_64\nAddressSize: 64bit\n"]
-    (for [i (iterator.range 0 view.slots.len)]
-      (let
-        [s : (& view Slot) (& (array-ref view.slots.slots i))]
-        (set!
-          out
-          (cat.str-cat
-            out
-            "Export {\n  Ordinal: "
-            (string.int->string (+ view.base i))
-            "\n  Name: "
-            (string.copy (& s.name))
-            "\n"
-            (if (> (string.string-length (& s.forward)) 0)
-              (cat.str-cat "  ForwardedTo: " (string.copy (& s.forward)) "\n")
-              (cat.str-cat "  RVA: " (hex s.rva) "\n"))
-            "}\n"))))
-    out))

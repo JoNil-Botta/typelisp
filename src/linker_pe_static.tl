@@ -150,7 +150,7 @@
   (let
     [imports (try (imp.layout! g s))]
     [tls (try (prepare-tls! g))]
-    [_ (try (ex.status (& (ex.bind! g exports))))]
+    [_ (try (ex.bind! g exports))]
     ;; Every base relocation site exists before layout, so the `.reloc`
     ;; header is reserved before any file offset is fixed.
     [reserve?
@@ -363,9 +363,14 @@
           [missing (ex.missing g exports)]
           (return
             (Err
-              (if (> (string.string-length (& missing)) 0)
-                missing
-                why))))]
+              ;; Only an undefined symbol is an export's to name; capacity
+              ;; and invariant failures keep their own text.
+              (match (& g.failure)
+                [(UndefinedSymbol)
+                  (if (> (string.string-length (& missing)) 0)
+                    missing
+                    why)]
+                [_ why]))))]
       [(Ok) unit])
     ;; Fold before the ledger renders, so an explanation names each fold. A
     ;; debug link keeps every function: link.exe /DEBUG implies /OPT:NOICF.

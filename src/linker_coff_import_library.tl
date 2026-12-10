@@ -328,7 +328,9 @@
           (Ok "")
           (Err "import library member count does not read back")))]))
 
-(define (write [dll : (& str)] [exports : (& e (__tl_dyn-array export_row.CoffExport))]) : ResultImportLibrary
+(define (write
+  [dll : (& str)]
+  [exports : (& e (__tl_dyn-array export_row.CoffExport))]) : ResultImportLibrary
   (write-with-limits dll exports (archives.import-library-limits)))
 
 ;; `limits` bounds the archive layout; the read-back keeps the reader's

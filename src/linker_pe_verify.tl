@@ -261,6 +261,151 @@
               (return (import-failure "hint" address)))))))
     (Ok)))
 
+;; Every failure names the field and the RVA it was read at.
+(define (export-failure [field : (& str)] [rva : i64]) : graph.Status
+  (Err
+    (format.format "invalid PE export {} at RVA {:#x}" (string.copy field) rva)))
+
+;; `text` and its NUL in `[from, limit)` of `r`.
+(define (export-text?
+  [out : (& (__tl_dyn-array u8))]
+  [r : (& layout.Span)]
+  [rva : i64]
+  [text : (& str)]
+  [from : i64]
+  [limit : i64]) : bool
+  (and
+    (>= rva from)
+    (<= (+ rva (string.string-length text) 1) limit)
+    (text? out (file-at r rva) text)))
+
+;; The section class whose span holds `rva`, or 0.
+(define (class-at [ss : (& ss (Array layout.Span 12))] [rva : i64]) : i64
+  (for [c (iterator.range 1 (+ layout.class-count 1))]
+    (when (contains? (& (array-ref (deref ss) c)) rva 1) (return c)))
+  0)
+
+;; Data directory 0 against the export table: zero reserved fields, the
+;; ordinal base and counts, tables inside the directory and apart, the DLL
+;; name, every address slot (a forwarder string inside the directory, a local
+;; RVA outside it in a section of the export's kind, or empty), and the
+;; strictly ascending name table with its unbiased ordinals.
+(define (export-table
+  [out : (& (__tl_dyn-array u8))]
+  [ss : (& ss (Array layout.Span 12))]
+  [x : (& x ex.ImageExports)]) : graph.Status
+  (let
+    [n (array-length x.expected)]
+    [names (array-length x.named)]
+    [r : (& ss layout.Span) (& (array-ref (deref ss) input.rodata))]
+    [dir x.rva]
+    [limit (+ x.rva x.size)]
+    (when
+      (= n 0)
+      (unless (directory? out 0 0 0) (return (export-failure "directory" dir)))
+      (return (Ok)))
+    (unless
+      (and
+        (>= x.size 40)
+        (directory? out 0 dir x.size)
+        (contains? r dir x.size))
+      (return (export-failure "directory span" dir)))
+    (let
+      [h (file-at r dir)]
+      [base (array-ref x.expected 0).ordinal]
+      [slots (+ (- (array-ref x.expected (- n 1)).ordinal base) 1)]
+      [eat (le.read-u32 out (+ h 28))]
+      [npt (le.read-u32 out (+ h 32))]
+      [ords (le.read-u32 out (+ h 36))]
+      [tables (+ dir 40)]
+      [inside?
+        (and
+          (>= eat tables)
+          (<= (+ eat (* 4 slots)) limit)
+          (or
+            (and (= names 0) (= npt 0) (= ords 0))
+            (and
+              (>= npt tables)
+              (>= ords tables)
+              (<= (+ npt (* 4 names)) limit)
+              (<= (+ ords (* 2 names)) limit)
+              (or (<= (+ npt (* 4 names)) ords) (<= (+ ords (* 2 names)) npt))
+              (or (<= (+ npt (* 4 names)) eat) (<= (+ eat (* 4 slots)) npt))
+              (or (<= (+ ords (* 2 names)) eat) (<= (+ eat (* 4 slots)) ords)))))]
+      ;; Strings follow every table, whichever ends last.
+      [strings (+ eat (* 4 slots))]
+      [next : i64 0]
+      (unless
+        (and
+          (= (le.read-u64 out h) 0)
+          (= (le.read-u32 out (+ h 8)) 0)
+          (= (le.read-u32 out (+ h 16)) base)
+          (= (le.read-u32 out (+ h 20)) slots)
+          (= (le.read-u32 out (+ h 24)) names))
+        (return (export-failure "header" dir)))
+      (when
+        (> names 0)
+        (when
+          (> (+ npt (* 4 names)) strings)
+          (set! strings (+ npt (* 4 names))))
+        (when
+          (> (+ ords (* 2 names)) strings)
+          (set! strings (+ ords (* 2 names)))))
+      (unless inside? (return (export-failure "table span" dir)))
+      (unless
+        (export-text? out r (le.read-u32 out (+ h 12)) (& x.name) strings limit)
+        (return (export-failure "DLL name" dir)))
+      (for [i (iterator.range 0 slots)]
+        (let
+          [at (+ eat (* 4 i))]
+          [value (le.read-u32 out (file-at r at))]
+          (if (and
+            (< next n)
+            (= (array-ref x.expected next).ordinal (+ base i)))
+            (let
+              [e : (& x ex.Expected) (& (array-ref x.expected next))]
+              [class (class-at ss value)]
+              (+= next 1)
+              (if (> (string.string-length (& e.forward)) 0)
+                (unless
+                  (export-text? out r value (& e.forward) strings limit)
+                  (return (export-failure "forwarder" at)))
+                (unless
+                  (and
+                    (= value e.rva)
+                    (or (< value dir) (>= value limit))
+                    (> class 0)
+                    (= (= class input.code) (= e.kind ex.code-kind))
+                    (or (!= e.kind ex.const-kind) (= class input.rodata)))
+                  (return (export-failure "address" at)))))
+            (unless
+              (= value 0)
+              (return (export-failure "empty address slot" at))))))
+      (for [k (iterator.range 0 names)]
+        (let
+          [e : (& x ex.Expected)
+            (& (array-ref x.expected (array-ref x.named k)))]
+          [at (+ npt (* 4 k))]
+          (unless
+            (and
+              (or
+                (= k 0)
+                (sort.string-less-borrowed?
+                  (& (array-ref x.expected (array-ref x.named (- k 1))).name)
+                  (& e.name)))
+              (export-text?
+                out
+                r
+                (le.read-u32 out (file-at r at))
+                (& e.name)
+                strings
+                limit)
+              (=
+                (le.read-u16 out (file-at r (+ ords (* 2 k))))
+                (- e.ordinal base)))
+            (return (export-failure "name" at)))))
+      (Ok))))
+
 (define utf8-manifest : String
   "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">\r\n  <application xmlns=\"urn:schemas-microsoft-com:asm.v3\">\r\n    <windowsSettings>\r\n      <activeCodePage xmlns=\"http://schemas.microsoft.com/SMI/2019/WindowsSettings\">UTF-8</activeCodePage>\r\n    </windowsSettings>\r\n  </application>\r\n</assembly>\r\n")
 
@@ -477,7 +622,7 @@
           (!= (bit-and (le.read-u16 out (+ layout.pe 22)) 0x2000) 0)
           exports.dll)
         (return (Err "IMAGE_FILE_DLL differs from the link kind")))
-      (try (ex.status (& (ex.verify-image out exports))))
+      (try (export-table out (& sections) exports))
       (for [i (iterator.range 0 16)]
         (unless
           (or

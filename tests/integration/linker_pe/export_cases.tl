@@ -12,6 +12,7 @@
 (import linker_coff_import_library as implib)
 (import linker_pe_def_reader as def)
 (import linker_pe_exports as ex)
+(import linker_pe_exports_test_dump as dump)
 (import linker_pe_static as linker)
 (import linker_pe_base_reloc as reloc)
 (import stdlib.byte_buf as buf)
@@ -113,12 +114,12 @@
     [again (table-of (& (fixture-sources (& def-text) true)))]
     (io.write-file (& object) (buf.as-bytes (& object-data)))
     (test.assert-string-eq
-      (& (ex.dump (& table) false))
+      (& (dump.dump (& table) false))
       "dll sample.dll\n@1 alpha unspecified local `alpha`\n@2 alias unspecified local `alpha`\n@3 beta unspecified local `beta_impl`\n@4 fwd_name code forward `kernel32.HeapAlloc`\n@5 fwd_ord PRIVATE code forward `kernel32.#5`\n@6 version const local `version`\n@9 counter data local `counter`\n@12 hidden NONAME unspecified local `alpha`\n"
       "normalized fixture table")
     (test.assert-string-eq
-      (& (ex.dump (& again) true))
-      (& (ex.dump (& table) true))
+      (& (dump.dump (& again) true))
+      (& (dump.dump (& table) true))
       "declaration order does not change the table")
     (match (link-object (& object) (&mut table))
       [(Failure why) (test.assert-true false why)]
@@ -130,17 +131,17 @@
             (& (cat.str-cat (string.copy dir) "/sample.dll"))
             (buf.as-bytes (& written)))
           (test.assert-string-eq
-            (& (ex.dump (& table) false))
+            (& (dump.dump (& table) false))
             "dll sample.dll\n@1 alpha code local `alpha`\n@2 alias code local `alpha`\n@3 beta code local `beta_impl`\n@4 fwd_name code forward `kernel32.HeapAlloc`\n@5 fwd_ord PRIVATE code forward `kernel32.#5`\n@6 version const local `version`\n@9 counter data local `counter`\n@12 hidden NONAME code local `alpha`\n"
             "bound kinds")
           (test.assert-i64-eq
             (bit-and (cast (array-ref image 0x57) : i64) 0x20)
             0x20
             "IMAGE_FILE_DLL")
-          (match (ex.read-view (& image))
+          (match (dump.read-view (& image))
             [(Ok view)
               (test.assert-string-eq
-                (& (ex.readobj-dump (& view)))
+                (& (dump.readobj-dump (& view)))
                 (& (text-of (& readobj-golden)))
                 "llvm-readobj --coff-exports view")
               (for [s (& view.slots)]
@@ -166,7 +167,7 @@
         [(Image bytes)
           (let
             [image (buf.to-array (buf.from-string bytes))]
-            (match (ex.read-view (& image))
+            (match (dump.read-view (& image))
               [(Ok view)
                 (test.assert-i64-eq
                   view.slots.len
@@ -183,7 +184,7 @@
             (bit-and (cast (array-ref image 0x57) : i64) 0x20)
             0
             "executable")
-          (match (ex.read-view (& image))
+          (match (dump.read-view (& image))
             [(Ok view) (test.assert-false view.present "no export directory")]
             [(Err why) (test.assert-true false why)]))]
       [(Failure why) (test.assert-true false why)])

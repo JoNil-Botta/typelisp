@@ -1,6 +1,7 @@
 ;; Bounded `.def` reader conformance (#7223), discovered by inline-test CI.
 ;; Hermetic: no Microsoft or LLVM tool is needed.
 (import linker_pe_def_reader as def)
+(import linker_pe_def_reader_test_dump as dump)
 (import stdlib.byte_buf_core as bytes)
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as cat)
@@ -40,7 +41,7 @@
 
 (define (dump-of [result : (& def.ResultDef)]) : String
   (match result
-    [(Ok file) (def.dump file)]
+    [(Ok file) (dump.dump file)]
     [(Err e) (cat.str-cat "error: " (string.copy (& e.message)))]))
 
 ;; The dump without byte offsets: identical across LF, CRLF and a BOM.
@@ -103,7 +104,7 @@
           "accepted, expected "
           (string.copy kind)
           ":\n"
-          (def.dump (& file))))]
+          (dump.dump (& file))))]
     [(Err e)
       (test.assert-string-eq
         (& (kind-name (& e.kind)))

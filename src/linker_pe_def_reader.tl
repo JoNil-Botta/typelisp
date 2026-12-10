@@ -26,7 +26,6 @@
 ;; `line` and `column` are 1-based, the column counting bytes after the BOM.
 (import compiler_incremental_binary as binary)
 (import stdlib.byte_buf_core as bytes)
-(import stdlib.clone)
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as cat)
 (import stdlib.string)
@@ -41,10 +40,6 @@
 (defstruct DefToken
   (text String)
   (span DefSpan))
-
-(stdlib.clone.gen-clone DefSpan)
-
-(stdlib.clone.gen-clone DefToken)
 
 ;: One export entry as written. Absent parts keep an empty token and
 ;: `has-*`/flag false. `index` is the entry's position in the file.
@@ -62,8 +57,6 @@
   (data-span DefSpan)
   (private bool)
   (private-span DefSpan))
-
-(stdlib.clone.gen-clone DefEntry)
 
 (import (vector.vector DefEntry core) as entry_vec)
 
@@ -135,17 +128,6 @@
   (Ok DefFile)
   (Err DefError))
 
-(define (span-text [s : (& DefSpan)]) : String
-  (cat.str-cat
-    (string.int->string s.line)
-    ":"
-    (string.int->string s.column)
-    " ["
-    (string.int->string s.start)
-    ".."
-    (string.int->string s.end)
-    "]"))
-
 (define (copy-span [s : (& DefSpan)]) : DefSpan
   (DefSpan s.start s.end s.line s.column))
 
@@ -210,8 +192,6 @@
   (kind i64)
   (text String)
   (span DefSpan))
-
-(stdlib.clone.gen-clone Tok)
 
 (import (vector.vector Tok core) as tok_vec)
 
@@ -930,60 +910,3 @@
             (no-span)
             "a .def file needs one EXPORTS statement"))))
     (Ok file)))
-
-(define (token-dump [label : (& str)] [t : (& DefToken)]) : String
-  (cat.str-cat
-    " "
-    (string.copy label)
-    " \""
-    (string.copy (& t.text))
-    "\" @"
-    (span-text (& (copy-span (& t.span))))))
-
-(define (flag-dump [label : (& str)] [on : bool] [s : (& DefSpan)]) : String
-  (if on
-    (cat.str-cat " " (string.copy label) " @" (span-text s))
-    ""))
-
-;: One canonical line per record, for tests and diagnostics.
-(define (dump [file : (& file DefFile)]) : String
-  (let
-    [out
-      (cat.str-cat
-        "def "
-        (string.copy (& file.source))
-        "\n"
-        (if file.library
-          (cat.str-cat
-            "library @"
-            (span-text (& file.library-span))
-            (if file.has-library-name
-              (token-dump "name" (& file.library-name))
-              "")
-            "\n")
-          "")
-        "exports @"
-        (span-text (& file.exports-span))
-        "\n")]
-    (for [e (& file.entries)]
-      (set!
-        out
-        (cat.str-cat
-          out
-          "entry "
-          (string.int->string e.index)
-          (token-dump "name" (& e.name))
-          (if e.has-target
-            (token-dump "target" (& e.target))
-            "")
-          (if e.has-ordinal
-            (cat.str-cat
-              " ordinal "
-              (string.int->string e.ordinal)
-              (token-dump "as" (& e.ordinal-token)))
-            "")
-          (flag-dump "NONAME" e.noname (& e.noname-span))
-          (flag-dump "DATA" e.data (& e.data-span))
-          (flag-dump "PRIVATE" e.private (& e.private-span))
-          "\n")))
-    out))

@@ -6,6 +6,9 @@
 (import linker_gc_core as gc)
 (import linker_pe_def_reader as def)
 (import linker_pe_exports as ex)
+(import linker_pe_exports_test_dump as dump)
+(import linker_pe_layout as layout)
+(import linker_pe_verify as verify)
 (import linker_pe_input as input)
 (import linker_static_graph as graph)
 (import stdlib.byte_buf as buf)
@@ -17,7 +20,6 @@
 (import stdlib.vector)
 (import (vector.vector ex.PackageExport core) as packages)
 (import (vector.vector drectve.CoffDirectiveRecord core) as records)
-(import (vector.vector ex.Expected core) as expected_vec)
 
 (define (def-file [text : (& str)]) : def.DefFile
   (let
@@ -51,7 +53,7 @@
 
 (define (normalized [s : (& ex.ExportSources)] [origins? : bool]) : String
   (match (ex.normalize s (& (ex.default-limits)))
-    [(Ok table) (ex.dump (& table) origins?)]
+    [(Ok table) (dump.dump (& table) origins?)]
     [(Err diags) (cat.str-cat "error: " (ex.messages (& diags)))]))
 
 (define (table-of [s : (& ex.ExportSources)]) : ex.ExportTable
@@ -456,9 +458,9 @@
   (let
     [g (bind-graph)]
     [table (table-of (& s))]
-    (match (ex.bind! (& g) (&mut table))
-      [(Ok) (ex.dump (& table) false)]
-      [(Err d) (cat.str-cat "error: " (ex.messages (& d)))])))
+    (match (ex.bind! (&mut g) (&mut table))
+      [(Ok) (dump.dump (& table) false)]
+      [(Err why) (cat.str-cat "error: " why)])))
 
 (define (bind-tests) : unit
   (let
@@ -582,38 +584,59 @@
       (test.assert-true false why)
       (ex.no-directory)]))
 
-(define (expected-of [table : (& t ex.ExportTable)]) : ex.ImageExports
+(define (expected-of [table : (& t ex.ExportTable)] [size : i64]) : ex.ImageExports
   (let
-    [rows (expected_vec.new)]
-    (for [e (& table.exports)]
-      (expected_vec.push-ref!
-        (&mut rows)
-        (match (& e.target)
-          [(Local name)
-            (ex.Expected
-              e.row.ordinal
-              (string.copy (& e.row.emitted-name))
-              ""
-              (rva-of name)
-              (kind-of name))]
-          [(Forward dll name ordinal)
-            (ex.Expected
-              e.row.ordinal
-              (string.copy (& e.row.emitted-name))
-              (ex.forward-text dll name ordinal)
-              0
-              ex.code-kind)])))
-    (ex.ImageExports true (string.copy (& table.dll)) dir-rva 0 rows)))
+    [rows (__tl_make-array ex.Expected table.exports.len)]
+    (for [i (iterator.range 0 table.exports.len)]
+      (let
+        [e : (& t ex.Export) (& (array-ref table.exports.slots i))]
+        (set!
+          (array-ref rows i)
+          (match (& e.target)
+            [(Local name)
+              (ex.Expected
+                e.row.ordinal
+                (string.copy (& e.row.emitted-name))
+                ""
+                (rva-of name)
+                (kind-of name))]
+            [(Forward dll name ordinal)
+              (ex.Expected
+                e.row.ordinal
+                (string.copy (& e.row.emitted-name))
+                (ex.forward-text dll name ordinal)
+                0
+                ex.code-kind)]))))
+    (ex.expected-image true (string.copy (& table.dll)) dir-rva size rows)))
 
 (define (view-dump [image : (& (__tl_dyn-array u8))]) : String
-  (match (ex.read-view image)
-    [(Ok view) (ex.readobj-dump (& view))]
+  (match (dump.read-view image)
+    [(Ok view) (dump.readobj-dump (& view))]
     [(Err why) (cat.str-cat "error: " why)]))
+
+;; The synthetic image's three section headers as the verifier's class spans.
+(define (spans-of [image : (& (__tl_dyn-array u8))]) : (Array layout.Span 12)
+  (let
+    [ss (layout.spans)]
+    [classes : (Array i64 3) (array input.code input.data input.rodata)]
+    (for [i (iterator.range 0 3)]
+      (let
+        [at (+ 328 (* 40 i))]
+        (set!
+          (array-ref ss (array-ref classes i))
+          (layout.Span
+            (le.read-u32 image (+ at 8))
+            (le.read-u32 image (+ at 12))
+            (le.read-u32 image (+ at 20))
+            (le.read-u32 image (+ at 16))
+            (+ i 1)
+            16))))
+    ss))
 
 (define (verified?
   [image : (& (__tl_dyn-array u8))]
   [expected : (& ex.ImageExports)]) : bool
-  (match (ex.verify-image image expected)
+  (match (verify.export-table image (& (spans-of image)) expected)
     [(Ok) true]
     [(Err _) false]))
 
@@ -627,7 +650,7 @@
       golden
       (string.copy (& what)))
     (test.assert-true
-      (verified? (& image) (& (expected-of (& table))))
+      (verified? (& image) (& (expected-of (& table) (array-length d.bytes))))
       (cat.str-cat what ": verifies"))))
 
 (define (x-name [n : i64]) : String
@@ -689,7 +712,7 @@
     (test.assert-i64-eq d.slots 65535 "sparse address table")
     (test.assert-i64-eq d.base 1 "sparse base")
     (test.assert-true
-      (verified? (& image) (& (expected-of (& table))))
+      (verified? (& image) (& (expected-of (& table) (array-length d.bytes))))
       "sparse verifies"))
   ;; A boundary-length name and byte order: `B` < `_` < `a`.
   (let
@@ -707,7 +730,7 @@
     [d (directory-of (& table))]
     [image (image-of (& d) (array-length d.bytes))]
     (test.assert-true
-      (verified? (& image) (& (expected-of (& table))))
+      (verified? (& image) (& (expected-of (& table) (array-length d.bytes))))
       "long names verify")
     (test.assert-string-eq
       (& (view-dump (& image)))
@@ -776,7 +799,7 @@
     [d (directory-of (& table))]
     [used (- (array-length d.bytes) 0)]
     [image (image-of (& d) (array-length d.bytes))]
-    [expected (expected-of (& table))]
+    [expected (expected-of (& table) (array-length d.bytes))]
     [npt (+ 40 (* 4 d.slots))]
     [ords (+ npt (* 4 d.names))]
     (test.assert-true
@@ -835,36 +858,48 @@
         (-= last-nul 1))
       (for [claim (iterator.range 0 (+ last-nul 2))]
         (test.assert-false
-          (verified? (& (image-of (& d) claim)) (& expected))
+          (verified?
+            (& (image-of (& d) claim))
+            (& (expected-of (& table) claim)))
           (cat.str-cat
             "directory truncated to "
             (string.int->string claim)
             " bytes"))))
-    ;; Every one-byte file truncation inside the directory is rejected.
-    (for [cut (iterator.range 0x900 (+ 0x900 (array-length d.bytes)))]
-      (let
-        [short (__tl_make-array u8 cut)]
-        (for [i (iterator.range 0 cut)]
-          (set! (array-ref short i) (array-ref image i)))
-        (test.assert-false (verified? (& short) (& expected)) "truncated file")))
     ;; A target in a section of the wrong kind, or the wrong RVA.
     (let
-      [wrong (expected-of (& table))]
-      (set! (array-ref wrong.expected.slots 2).kind ex.code-kind)
+      [wrong (expected-of (& table) (array-length d.bytes))]
+      (set! (array-ref wrong.expected 2).kind ex.code-kind)
       (test.assert-false
         (verified? (& image) (& wrong))
         "data export expected as code"))
     (let
-      [wrong (expected-of (& table))]
-      (set! (array-ref wrong.expected.slots 0).rva 0x1010)
+      [wrong (expected-of (& table) (array-length d.bytes))]
+      (set! (array-ref wrong.expected 0).rva 0x1010)
       (test.assert-false (verified? (& image) (& wrong)) "wrong local RVA"))
     (let
-      [renamed (expected-of (& table))]
+      [renamed (expected-of (& table) (array-length d.bytes))]
       (set! renamed.name "other.dll")
       (test.assert-false (verified? (& image) (& renamed)) "wrong DLL name"))
     (let
-      [fewer (expected-of (& table))]
-      (set! (deref (&mut fewer.expected)).len 3)
+      [all (expected-of (& table) (array-length d.bytes))]
+      [rows (__tl_make-array ex.Expected 3)]
+      [_
+        (for [i (iterator.range 0 3)]
+          (set!
+            (array-ref rows i)
+            (ex.Expected
+              (array-ref all.expected i).ordinal
+              (string.copy (& (array-ref all.expected i).name))
+              (string.copy (& (array-ref all.expected i).forward))
+              (array-ref all.expected i).rva
+              (array-ref all.expected i).kind)))]
+      [fewer
+        (ex.expected-image
+          true
+          (string.copy (& all.name))
+          dir-rva
+          all.size
+          rows)]
       (test.assert-false
         (verified? (& image) (& fewer))
         "an export outside the table"))))

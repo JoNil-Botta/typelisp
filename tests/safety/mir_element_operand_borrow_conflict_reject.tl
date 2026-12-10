@@ -5,7 +5,7 @@
 (define (run [names : (__tl_dyn-array String)]) : i64
   (let
     [handle : (&mut names (__tl_dyn-array String)) (&mut names)]
-    [length : i64 (__tl_string_length (array-ref names 0))]
+    [length : i64 (length (array-ref names 0))]
     (begin
       (grow handle "x")
       length)))

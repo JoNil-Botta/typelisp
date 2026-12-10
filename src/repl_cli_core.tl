@@ -331,14 +331,14 @@
       (str_cat.str-cat
         "("
         (ast.ast-nominal-name-id-display name)
-        (repl-lifetime-list-render-spaced (deref lifetimes))
+        (repl-lifetime-list-render-spaced (ast.ty-node-lifetimes lifetimes))
         ")")]
     [(Var name) (str_cat.str-cat "'" (ci.intern-str name) "'")]
     [(VarArgs name lifetimes)
       (str_cat.str-cat
         "("
         (ci.intern-str name)
-        (repl-lifetime-list-render-spaced (deref lifetimes))
+        (repl-lifetime-list-render-spaced (ast.ty-node-lifetimes lifetimes))
         ")")]))
 
 (define (repl-print-error-line [message : String])

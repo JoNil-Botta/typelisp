@@ -1,6 +1,8 @@
 ;; `program` outlives every lifetime: a function may return a `(& program T)`
 ;; reference, or an aggregate that stores one, without an input tied to it
 ;; (#8630).
+(import stdlib.string)
+
 (defstruct Named
   (name (& program str)))
 
@@ -18,7 +20,7 @@
 
 (define (main) : i64
   (if (and
-    (= (__tl_string_ref (name-of (make-named)) 0) 'w')
-    (= (__tl_string_ref (greeting-name) 0) 'h'))
+    (= (string.string-ref (name-of (make-named)) 0) 'w')
+    (= (string.string-ref (greeting-name) 0) 'h'))
     42
     1))

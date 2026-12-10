@@ -4412,18 +4412,6 @@
       (let
         [list : ast.AstTypeList (deref args)]
         list.slots)]
-    [(EnumArgs _ lifetimes)
-      (let
-        [list : ast.AstLifetimeList (deref lifetimes)]
-        list.slots)]
-    [(StructArgs _ lifetimes)
-      (let
-        [list : ast.AstLifetimeList (deref lifetimes)]
-        list.slots)]
-    [(VarArgs _ lifetimes)
-      (let
-        [list : ast.AstLifetimeList (deref lifetimes)]
-        list.slots)]
     [_ (__tl_make-array i64 0)]))
 
 ;; A write to the copy's first payload slot must not reach the source, whose
@@ -4474,13 +4462,22 @@
         (compiler-ast-type-clone-same? (MutRef 34 35))
         (compiler-ast-type-clone-same? (Enum 36))
         (compiler-ast-type-clone-same?
-          (EnumArgs 37 (box (compiler-ast-lifetime-list-of 38))))
+          (EnumArgs
+            37
+            (ast.ast-lifetime-list-intern
+              (& (compiler-ast-lifetime-list-of 38)))))
         (compiler-ast-type-clone-same? (Struct 39))
         (compiler-ast-type-clone-same?
-          (StructArgs 40 (box (compiler-ast-lifetime-list-of 41))))
+          (StructArgs
+            40
+            (ast.ast-lifetime-list-intern
+              (& (compiler-ast-lifetime-list-of 41)))))
         (compiler-ast-type-clone-same? (Var 42))
         (compiler-ast-type-clone-same?
-          (VarArgs 43 (box (compiler-ast-lifetime-list-of 44))))
+          (VarArgs
+            43
+            (ast.ast-lifetime-list-intern
+              (& (compiler-ast-lifetime-list-of 44)))))
         (compiler-ast-type-clone-same? (Ptr 45))
         (compiler-ast-type-clone-same? (MutPtr 46))
         (compiler-ast-type-clone-same? (Slice 47))
@@ -4494,19 +4491,78 @@
       (compiler-ast-type-copy-owns-payload?
         (Func (box (compiler-ast-type-list-of 11 12)) 13))
       (compiler-ast-type-copy-owns-payload?
-        (Tuple (box (compiler-ast-type-list-of 14 15))))
-      (compiler-ast-type-copy-owns-payload?
-        (EnumArgs 16 (box (compiler-ast-lifetime-list-of 17))))
-      (compiler-ast-type-copy-owns-payload?
-        (StructArgs 18 (box (compiler-ast-lifetime-list-of 19))))
-      (compiler-ast-type-copy-owns-payload?
-        (VarArgs 20 (box (compiler-ast-lifetime-list-of 21)))))))
+        (Tuple (box (compiler-ast-type-list-of 14 15)))))))
 
 (test
   compiler-ast-type-clone
   (tl_test.assert-true
     (compiler-ast-type-clone?)
     "ty-node-persist copies every shape and owns fresh payload storage"))
+
+;; Lifetime lists live in the pool's hash-consed list store: equal contents
+;; share one id (so Args nodes dedup by id), growth keeps every id readable, and
+;; truncating the nodes leaves the store intact.
+(define (compiler-ast-type-list-store?) : bool
+  (let
+    [pool : ast.AstTypeNodePoolState (ast.ast-type-node-pool-state-create 8)]
+    [cell : u64 pool.revision-cell]
+    [ab : ast.AstLifetimeList
+      (ast.ast-lifetime-cons 5 (& (compiler-ast-lifetime-list-of 7)))]
+    [ab-copy : ast.AstLifetimeList (ast.ast-lifetime-list-copy (& ab))]
+    [a : ast.AstLifetimeList (compiler-ast-lifetime-list-of 5)]
+    [empty : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
+    [ab-id : i64 (ast.ast-type-pool-list-intern! cell (& ab.slots) ab.len)]
+    [ab-again : i64
+      (ast.ast-type-pool-list-intern! cell (& ab-copy.slots) ab-copy.len)]
+    [a-id : i64 (ast.ast-type-pool-list-intern! cell (& a.slots) a.len)]
+    [empty-id : i64 (ast.ast-type-pool-list-intern! cell (& empty.slots) 0)]
+    [first-node : i64 -1]
+    [same-node : i64 -2]
+    [other-node : i64 -3]
+    [grown? : bool true]
+    (match (ast.ast-type-node-pool-state-push pool (& (EnumArgs 3 ab-id)))
+      [(AstTypeNodePoolPushOk next id)
+        (set! pool next)
+        (set! first-node id)])
+    (match (ast.ast-type-node-pool-state-push pool (& (EnumArgs 3 ab-again)))
+      [(AstTypeNodePoolPushOk next id)
+        (set! pool next)
+        (set! same-node id)])
+    (match (ast.ast-type-node-pool-state-push pool (& (EnumArgs 3 a-id)))
+      [(AstTypeNodePoolPushOk next id)
+        (set! pool next)
+        (set! other-node id)])
+    (set! pool (ast.ast-type-node-pool-state-reset-to pool 0))
+    (for [n (iterator.range 0 300)]
+      (let
+        [items : ast.AstLifetimeList
+          (ast.ast-lifetime-cons n (& (compiler-ast-lifetime-list-of (+ n 1))))]
+        [id : i64 (ast.ast-type-pool-list-intern! cell (& items.slots) 2)]
+        (unless
+          (and
+            (= (ast.ast-type-list-store-len pool.segment-bases id) 2)
+            (= (ast.ast-type-list-store-get pool.segment-bases id 0) n)
+            (= (ast.ast-type-list-store-get pool.segment-bases id 1) (+ n 1)))
+          (set! grown? false))))
+    (and
+      (= empty-id 0)
+      (= (ast.ast-type-list-store-len pool.segment-bases 0) 0)
+      (> ab-id 0)
+      (= ab-id ab-again)
+      (!= ab-id a-id)
+      (= first-node same-node)
+      (!= first-node other-node)
+      grown?
+      (= (ast.ast-type-pool-list-intern! cell (& ab.slots) ab.len) ab-id)
+      (= (ast.ast-type-list-store-len pool.segment-bases ab-id) 2)
+      (= (ast.ast-type-list-store-get pool.segment-bases ab-id 0) 5)
+      (= (ast.ast-type-list-store-get pool.segment-bases ab-id 1) 7))))
+
+(test
+  compiler-ast-type-list-store
+  (tl_test.assert-true
+    (compiler-ast-type-list-store?)
+    "the type pool list store hash-conses, grows, and survives truncation"))
 
 ;; A MacroExpansion wrapper is transparent for source views: wrapping an
 ;; explicit alternate view keeps that view's span, while the semantic node's

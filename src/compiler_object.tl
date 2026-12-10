@@ -1,5 +1,6 @@
 ;; compiler_object.tl - Section roles and specs, and structured data records.
 (import stdlib.iterator)
+(import stdlib.string)
 (import compiler_owned_view as owned_view)
 
 ;; Lowering asks the target for one of these four semantic roles.
@@ -79,8 +80,8 @@
           (if (= rem 0)
             offset
             (+ offset (- align rem)))))]
-    [(Bytes bytes) (+ offset (__tl_string_length bytes))]
-    [(String text) (+ offset (+ (__tl_string_length text) 1))]
+    [(Bytes bytes) (+ offset (string.string-length bytes))]
+    [(String text) (+ offset (+ (string.string-length text) 1))]
     [(or (F64 _) (I64 _) (SymbolAddress _)) (+ offset 8)]
     [(Zero count) (+ offset count)]
     [(or (F32 _) (SymbolRva32 _)) (+ offset 4)]))

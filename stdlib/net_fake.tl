@@ -4,6 +4,7 @@
 ;# -4 overcount, -5 short returned buffer, -6 committed metadata failure,
 ;# -7 nonempty zero send, -8 invalid source, -9 host truncation. Default -1000
 ;# uses the shared queue. Script queues repeat their final entry when exhausted.
+(import stdlib.atomic)
 (import stdlib.byte_buf)
 (import stdlib.net)
 (import stdlib.net.ip)
@@ -22,8 +23,8 @@
   (__tl_make-array i64 (* capacity row-size)))
 
 ;: Number of issued fixture contexts.
-(define contexts : i64
-  0)
+(define contexts : atomic.AtomicI64Buffer
+  (atomic.i64-buffer 1))
 
 ;: Maximum simultaneous cleanup owners per fixture.
 (define handles-per-context : i64
@@ -58,21 +59,28 @@
 
 ;: Slot access traps safely for a forged context, never interprets it as memory.
 (define (get [context : i64] [slot : i64]) : i64
-  (if (or (< context 0) (>= context contexts) (< slot 0) (>= slot row-size))
+  (if (or
+    (< context 0)
+    (>= context (atomic.atomic-i64-load (& contexts) 0))
+    (< slot 0)
+    (>= slot row-size))
     (array-ref table (* capacity row-size))
     (array-ref table (+ (* context row-size) slot))))
 
 ;: Write one checked fixture slot.
 (define (put! [context : i64] [slot : i64] [value : i64]) : unit
-  (if (or (< context 0) (>= context contexts) (< slot 0) (>= slot row-size))
+  (if (or
+    (< context 0)
+    (>= context (atomic.atomic-i64-load (& contexts) 0))
+    (< slot 0)
+    (>= slot row-size))
     (set! (array-ref table (* capacity row-size)) value)
     (set! (array-ref table (+ (* context row-size) slot)) value)))
 
 ;: Virtual clock and optional step per host call, plus scripted counters.
 (define (new) : i64
   (let
-    [context : i64 contexts]
-    (set! contexts (+ contexts 1))
+    [context : i64 (atomic.atomic-i64-fetch-add! (& contexts) 0 1)]
     (put! context 0 0)
     (put! context 1 0)
     (put! context 2 0)

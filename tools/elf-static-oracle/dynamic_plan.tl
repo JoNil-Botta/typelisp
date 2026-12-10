@@ -11,6 +11,7 @@
 (import linker_elf_dso_select as select)
 (import linker_elf_object_reader as elf)
 (import linker_elf_static_input as input)
+(import linker_elf_static_layout as layout)
 (import linker_static_graph as graph)
 (import linker_version_map as version_map)
 (import native_link_manifest_types as native)
@@ -66,12 +67,18 @@
 
 (define (select-providers!
   [out : (&mut provider_vec.Vec)]
-  [paths : (& p (__tl_dyn-array String))]) : SelectionResult
+  [paths : (& p (__tl_dyn-array String))]
+  [boundaries : (& (__tl_dyn-array String))]) : SelectionResult
   (let
     [request : select.SelectRequest (select.new-request)]
-    ;; GNU ld defines these for every dynamic output.
+    ;; GNU ld defines these for every dynamic output, and the image writer
+    ;; the linker boundaries it may provide.
     (select.define-output! (&mut request) "_GLOBAL_OFFSET_TABLE_")
     (select.define-output! (&mut request) "_DYNAMIC")
+    (for [i (iterator.range 0 (array-length boundaries))]
+      (select.define-output!
+        (&mut request)
+        (string.copy (& (array-ref boundaries i)))))
     (for [i (iterator.range 0 (array-length paths))]
       (let
         [path : (& p str) (& (array-ref paths i))]
@@ -391,7 +398,10 @@
               [data : (__tl_dyn-array u8) (read-bytes (& path))]
               (try (input.add-object! (&mut g) (&mut groups) (& data) true))))
           (set! (array-ref paths (- i 4)) path)))
-      (match (select-providers! (&mut providers) (& paths))
+      (match (select-providers!
+        (&mut providers)
+        (& paths)
+        (& (__tl_make-array String 0)))
         [(Ok _) unit]
         [(Err why) (return (Err why))]))
     (graph.resolve-winners! (&mut g))
@@ -461,7 +471,10 @@
         (set! (array-ref paths (- i 5)) path)))
     (let
       [selection : select.DsoSelection
-        (match (select-providers! (&mut providers) (& paths))
+        (match (select-providers!
+          (&mut providers)
+          (& paths)
+          (& (layout.boundary-names (& g))))
           [(Ok value) value]
           [(Err why) (return (Err why))])]
       [policy : bind.Policy

@@ -46,7 +46,8 @@
   ;; Hash-table backing arrays outlive per-file scratch arenas. Growth switches
   ;; to this owning compiler-job arena before publishing a replacement array.
   (map-storage-arena i64)
-  (expansion-module-id i64))
+  (expansion-module-id i64)
+  (shared-local-ordinal i64))
 
 (defstruct CompilerCtfeMacroState
   (address i64))
@@ -68,7 +69,8 @@
         false
         (ci.InternSourceNameSessionHandle 0)
         (arena.tl_arena_current)
-        -1))
+        -1
+        0))
     (CompilerCtfeMacroState
       (cast
         (unsafe
@@ -100,6 +102,30 @@
         (cast state.address : u64)
         : (MutPtr CompilerCtfeMacroStateData))
       data)))
+
+(define (ctfe-fresh-shared-local-id
+  [state : CompilerCtfeMacroState]
+  [base-name : String]) : i64
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (compiler-ctfe-macro-state-structural-session state)]
+    [active-session : cis.InternStructuralSessionHandle
+      (if (cis.intern-structural-session-valid? session)
+        session
+        (cis.intern-structural-session-handle-from-source-names
+          (ci.intern-source-name-session-capture-active-handle)))]
+    [ordinal : i64
+      (unsafe
+        (deref (compiler-ctfe-macro-state-view state)).shared-local-ordinal)]
+    (unsafe
+      (set!
+        (deref (compiler-ctfe-macro-state-ptr state)).shared-local-ordinal
+        (+ ordinal 1)))
+    (cis.intern-fresh-local-identity-raw
+      (cis.intern-structural-session-fresh-local-identity
+        active-session
+        ordinal
+        (ci.intern base-name)))))
 
 (define (compiler-ctfe-macro-state-bind-source-names!
   [state : CompilerCtfeMacroState]
@@ -672,10 +698,10 @@
     (ctfe-builtin-expr-binding-clause-list-inspector-id? name-id)))
 
 (defmacro (ctfe-private-string-length [text : Expr]) : i64
-  `(__tl_string_length ,text))
+  `(string.string-length ,text))
 
 (defmacro (ctfe-private-string-ref [text : Expr] [index : Expr]) : char
-  `(__tl_string_ref ,text ,index))
+  `(string.string-ref ,text ,index))
 
 ;; A compile-time value. Scalars; Expr / ExprList aggregates
 ;; for macro transformers; TypeInfo pseudo-values back the
@@ -1521,6 +1547,7 @@
 (defstruct CtfeRepresentation
   (module i64)
   (provider i64)
+  (private-intrinsic-provider i64)
   (module-providers ctfe_key_map.Map))
 
 (defstruct CtfeEnvMetadata
@@ -1620,6 +1647,7 @@
     macro-state
     (CtfeRepresentation
       (ctfe-representation-unchecked)
+      -1
       -1
       (ctfe-empty-module-providers))))
 
@@ -2361,6 +2389,46 @@
 (define (ctfe-provider-admitted) : i64
   -5)
 
+;; The loader's stdlib provider (`compiler-load-provider-stdlib`, #11186).
+(define (ctfe-provider-stdlib) : i64
+  -2)
+
+;; Update only the private-intrinsic definition-site provider on `env` while
+;; preserving its caller-side (:opaque) representation authority (#11186).
+(define (ctfe-env-with-private-intrinsic-provider
+  [env : CtfeEnv]
+  [provider : i64]) : CtfeEnv
+  (let
+    [metadata : CtfeEnvMetadata (ctfe-env-metadata-read env.metadata)]
+    (set! metadata.representation.private-intrinsic-provider provider)
+    (set! env.metadata (ctfe-env-metadata-box-new metadata))
+    env))
+
+(define (ctfe-private-intrinsic-admitted?
+  [env : (& env CtfeEnv)]
+  [head-id : i64]) : bool
+  (let
+    [view : CtfeEnv (deref env)]
+    [provider : i64
+      (__tl-project-field
+        (__tl-project-field
+          (ctfe-env-metadata-read view.metadata)
+          representation)
+        private-intrinsic-provider)]
+    (or
+      (= provider (ctfe-provider-admitted))
+      (= provider (ctfe-provider-stdlib))
+      (and
+        cis.intern-macro-global-runtime-private-intrinsic?
+        (match (cis.intern-structural-session-macro-global-record-for-raw
+          (ctfe-env-structural-session env)
+          head-id)
+          [(Some record)
+            (match record.role
+              [(RuntimePrivateIntrinsic) true]
+              [_ false])]
+          [(No) false])))))
+
 ;; The representation module of an evaluation no module's code runs, such as
 ;; a lowering-time refold of a comptime form typecheck already admitted.
 (define (ctfe-representation-unchecked) : i64
@@ -2479,6 +2547,23 @@
   (let
     [pools : ast.AstNodePoolContext (ctfe-env-pools env)]
     (ast.ast-node-pool-context-type-get pools id)))
+
+(define (ctfe-env-type-bases [env : (& env CtfeEnv)]) : i64
+  (let
+    [pools : ast.AstNodePoolContext (ctfe-env-pools env)]
+    (ast.ast-node-pool-context-type-segment-bases (& pools))))
+
+;: The items of lifetime list `list` of the env's own type pool.
+(define (ctfe-env-lifetimes [env : (& env CtfeEnv)] [list : i64]) : ast.AstLifetimeList
+  (ast.ast-lifetime-list-from-store (ctfe-env-type-bases env) list))
+
+;: Intern `lifetimes` into the env's own type pool, like `ctfe-ty-push`.
+(define (ctfe-env-lifetime-list-intern
+  [env : (& env CtfeEnv)]
+  [lifetimes : (& lifetimes ast.AstLifetimeList)]) : i64
+  (let
+    [pools : ast.AstNodePoolContext (ctfe-env-pools env)]
+    (ast.ast-lifetime-list-intern-with-pools (& pools) lifetimes)))
 
 ;: Intern `ty` in the env's own type pool and return its AstTypeId. Type ids
 ;; are only meaningful inside the pool that issued them, so an AstExpr built
@@ -2684,22 +2769,18 @@
     lifetime
     (ctfe-quote-name-id env lifetime)))
 
-(define (ctfe-quote-lifetime-list
-  [env : (& env CtfeEnv)]
-  [lifetimes : (& lifetimes ast.AstLifetimeList)]) : ast.AstLifetimeList
+(define (ctfe-quote-lifetime-list [env : (& env CtfeEnv)] [lifetimes : i64]) : i64
   (let
-    [count : i64 (ast.ast-lifetime-list-len lifetimes)]
+    [bases : i64 (ctfe-env-type-bases env)]
+    [count : i64 (ast.ast-type-list-store-len bases lifetimes)]
     [out : ast.AstLifetimeList (ast.ast-lifetime-list-with-capacity count)]
     (for [index (iterator.range 0 count)]
       (ast.ast-lifetime-list-push
         (&mut out)
         (ctfe-quote-lifetime-id
           env
-          (ast.ast-lifetime-list-get
-            lifetimes
-            index
-            (ast.ast-lifetime-fallback)))))
-    out))
+          (ast.ast-type-list-store-get bases lifetimes index))))
+    (ctfe-env-lifetime-list-intern env (& out))))
 
 (define (ctfe-hygiene-global-base [name : (& str)]) : String
   (string.substring
@@ -4871,10 +4952,8 @@
     [(or (StructArgs name lifetimes) (EnumArgs name lifetimes)
          (VarArgs name lifetimes))
       (match (ctfe-reflect-info-canonical-type-lookup infos name)
-        [(Some (Struct canonical))
-          (StructArgs canonical (box (ast.clone-ast-lifetime-list lifetimes)))]
-        [(Some (Enum canonical))
-          (EnumArgs canonical (box (ast.clone-ast-lifetime-list lifetimes)))]
+        [(Some (Struct canonical)) (StructArgs canonical lifetimes)]
+        [(Some (Enum canonical)) (EnumArgs canonical lifetimes)]
         [_ (ast.clone-ast-type ty)])]
     [_ (ast.clone-ast-type ty)]))
 
@@ -5088,23 +5167,27 @@
 
 (define (ctfe-lifetime-list-key-at
   [session : cis.InternStructuralSessionHandle]
-  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [bases : i64]
+  [lifetimes : i64]
   [index : i64]) : String
-  (if (>= index (ast.ast-lifetime-list-len lifetimes))
+  (if (>= index (ast.ast-type-list-store-len bases lifetimes))
     ""
     (str_cat.str-cat
       (ctfe-type-key-name
         session
-        (ast.ast-lifetime-list-get lifetimes index (ast.ast-lifetime-fallback)))
-      (ctfe-lifetime-list-key-at session lifetimes (+ index 1)))))
+        (ast.ast-type-list-store-get bases lifetimes index))
+      (ctfe-lifetime-list-key-at session bases lifetimes (+ index 1)))))
 
 (define (ctfe-lifetime-list-key
   [session : cis.InternStructuralSessionHandle]
-  [lifetimes : (& ast.AstLifetimeList)]) : String
-  (str_cat.str-cat
-    (ctfe-type-key-component
-      (string.int->string (ast.ast-lifetime-list-len lifetimes)))
-    (ctfe-lifetime-list-key-at session lifetimes 0)))
+  [pools : ast.AstNodePoolContext]
+  [lifetimes : i64]) : String
+  (let
+    [bases : i64 (ast.ast-node-pool-context-type-segment-bases (& pools))]
+    (str_cat.str-cat
+      (ctfe-type-key-component
+        (string.int->string (ast.ast-type-list-store-len bases lifetimes)))
+      (ctfe-lifetime-list-key-at session bases lifetimes 0))))
 
 (define (ctfe-lifetime-list-eq
   [a : (& ast.AstLifetimeList)]
@@ -5196,20 +5279,20 @@
       (str_cat.str-cat
         "enumargs_"
         (ctfe-type-key-nominal session name)
-        (ctfe-lifetime-list-key session (& (deref lifetimes))))]
+        (ctfe-lifetime-list-key session pools lifetimes))]
     [(Struct name)
       (str_cat.str-cat "struct_" (ctfe-type-key-nominal session name))]
     [(StructArgs name lifetimes)
       (str_cat.str-cat
         "structargs_"
         (ctfe-type-key-nominal session name)
-        (ctfe-lifetime-list-key session (& (deref lifetimes))))]
+        (ctfe-lifetime-list-key session pools lifetimes))]
     [(Var name) (str_cat.str-cat "var_" (ctfe-type-key-name session name))]
     [(VarArgs name lifetimes)
       (str_cat.str-cat
         "varargs_"
         (ctfe-type-key-name session name)
-        (ctfe-lifetime-list-key session (& (deref lifetimes))))]))
+        (ctfe-lifetime-list-key session pools lifetimes))]))
 
 (define (ctfe-type-kind-with-reflections-and-pools
   [pools : ast.AstNodePoolContext]
@@ -8479,7 +8562,7 @@
       (& (ast.ast-expr-cons value-node (& (ast.ast-expr-list-new)))))
     (let
       [value-name : i64
-        (ctfe-materialize-generated-name-id "__tl_shared_call_value")]
+        (ctfe-fresh-shared-local-id state "__tl_ctfe_shared_call")]
       [bindings : ast.AstLetBindingList (ast.ast-let-binding-list-new)]
       [local-node : i64
         (ast.ast-node-pool-context-expr-push pools (Var value-name))]
@@ -9917,6 +10000,7 @@
 ;; place: an rvalue first gets a hidden lexical owner, mirroring
 ;; `expr-shared-call1` while allowing multiple uses in `body`.
 (define (ctfe-expr-shared-let-scope-node
+  [state : CompilerCtfeMacroState]
   [pools : ast.AstNodePoolContext]
   [name-id : i64]
   [init-node : i64]
@@ -9925,9 +10009,13 @@
     [direct? : bool
       (ctfe-expr-borrowable-place-node-with-pools? (& pools) init-node)]
     [owner-name : i64
-      (ctfe-materialize-generated-name-id "__tl_shared_scope_value")]
+      (if direct?
+        -1
+        (ctfe-fresh-shared-local-id state "__tl_ctfe_shared_scope"))]
     [owner-node : i64
-      (ast.ast-node-pool-context-expr-push pools (Var owner-name))]
+      (if direct?
+        -1
+        (ast.ast-node-pool-context-expr-push pools (Var owner-name)))]
     [borrow-node : i64
       (ast.ast-expr-borrow-with-pools
         pools
@@ -10160,6 +10248,7 @@
                           env
                           (if shared?
                             (ctfe-expr-shared-let-scope-node
+                              (ctfe-env-macro-state env)
                               (ctfe-env-syntax-pool-context env)
                               name-id
                               init-node
@@ -10767,10 +10856,16 @@
                 (if (= call-id lookup-id)
                   (string.copy lookup-name)
                   (ci.intern-str call-id))]
+              [private-admitted? : bool
+                (or
+                  (not (cbi.compiler-builtin-private-intrinsic-id? lookup-id))
+                  (ctfe-private-intrinsic-admitted? (& env) name))]
               [string-helper-candidate : bool
-                (ctfe-string-helper-candidate-name-id?
-                  (& lookup-name)
-                  lookup-id)]
+                (and
+                  private-admitted?
+                  (ctfe-string-helper-candidate-name-id?
+                    (& lookup-name)
+                    lookup-id))]
               (cond
                 [(or
                     (string.eq call-name "expr-for-owned-state")
@@ -10882,7 +10977,9 @@
                     fuel)]
                 [(ctfe-builtin-comptime-error-id? call-id)
                   (ctfe-eval-comptime-error-call args expr env fuel)]
-                [(cbi.compiler-builtin-typecheck-float-sqrt-id? lookup-id)
+                [(and
+                    private-admitted?
+                    (cbi.compiler-builtin-typecheck-float-sqrt-id? lookup-id))
                   (ctfe-eval-error
                     expr
                     "compile-time square root is not supported; use __tl_float_sqrt at runtime")]
@@ -12472,7 +12569,7 @@
       (ctfe-resolved-nominal-type-to-expr
         (ctfe-internal-resolved-enum-type-marker-id)
         name
-        (& (deref lifetimes))
+        (& (ctfe-env-lifetimes env lifetimes))
         env)]
     [(Struct name)
       (ctfe-resolved-nominal-type-to-expr
@@ -12484,13 +12581,17 @@
       (ctfe-resolved-nominal-type-to-expr
         (ctfe-internal-resolved-struct-type-marker-id)
         name
-        (& (deref lifetimes))
+        (& (ctfe-env-lifetimes env lifetimes))
         env)]
     [(Var name) (ctfe-type-syntax-name-id name env)]
     [(VarArgs name lifetimes)
       (ctfe-type-syntax-call-id
         name
-        (& (ctfe-lifetime-list-to-expr-list-at (& (deref lifetimes)) env 0))
+        (&
+          (ctfe-lifetime-list-to-expr-list-at
+            (& (ctfe-env-lifetimes env lifetimes))
+            env
+            0))
         env)]))
 
 (define (ctfe-type-expr-error [origin : (& ast.AstExpr)]) : ResultCtfeQuoteType
@@ -12776,10 +12877,14 @@
               (if is-struct
                 (if (ast.ast-lifetime-list-empty? (& lifetimes))
                   (Struct name-id)
-                  (ast.ast-ty-struct-args name-id lifetimes))
+                  (StructArgs
+                    name-id
+                    (ctfe-env-lifetime-list-intern (& env) (& lifetimes))))
                 (if (ast.ast-lifetime-list-empty? (& lifetimes))
                   (Enum name-id)
-                  (ast.ast-ty-enum-args name-id lifetimes)))
+                  (EnumArgs
+                    name-id
+                    (ctfe-env-lifetime-list-intern (& env) (& lifetimes)))))
               fuel))]
         [_ (ctfe-type-expr-error origin)]))
     (ctfe-type-expr-error origin)))
@@ -12921,14 +13026,14 @@
     [_ (ctfe-type-expr-error origin)]))
 
 (define (ctfe-quote-type-unquote
-  [lifetimes : (& ast.AstLifetimeList)]
+  [lifetimes : i64]
   [env : (& env CtfeEnv)]
   [origin : (& ast.AstExpr)]
   [fuel : i64]) : ResultCtfeQuoteType
-  (if (= (ast.ast-lifetime-list-len lifetimes) 1)
+  (if (= (ast.ast-type-list-store-len (ctfe-env-type-bases env) lifetimes) 1)
     (let
       [name : i64
-        (ast.ast-lifetime-list-get lifetimes 0 (ast.ast-lifetime-fallback))]
+        (ast.ast-type-list-store-get (ctfe-env-type-bases env) lifetimes 0)]
       (match (ctfe-env-lookup-id env name)
         [(Some value)
           (match value
@@ -12955,7 +13060,7 @@
             (ctfe-evaluation-error
               origin
               "type unquote references an unbound type parameter"))]))
-    (if (= (ast.ast-lifetime-list-len lifetimes) 0)
+    (if (= lifetimes 0)
       (ctfe-type-expr-error origin)
       (Err
         (ctfe-evaluation-error
@@ -13052,19 +13157,19 @@
         (Ok
           (VarArgs
             (ctfe-quote-name-id env name)
-            (box (ctfe-quote-lifetime-list env lifetimes)))
+            (ctfe-quote-lifetime-list env lifetimes))
           fuel))]
     [(StructArgs name lifetimes)
       (Ok
         (StructArgs
           (ctfe-quote-name-id env name)
-          (box (ctfe-quote-lifetime-list env lifetimes)))
+          (ctfe-quote-lifetime-list env lifetimes))
         fuel)]
     [(EnumArgs name lifetimes)
       (Ok
         (EnumArgs
           (ctfe-quote-name-id env name)
-          (box (ctfe-quote-lifetime-list env lifetimes)))
+          (ctfe-quote-lifetime-list env lifetimes))
         fuel)]
     [(Struct name) (Ok (Struct (ctfe-quote-name-id env name)) fuel)]
     [(Enum name) (Ok (Enum (ctfe-quote-name-id env name)) fuel)]

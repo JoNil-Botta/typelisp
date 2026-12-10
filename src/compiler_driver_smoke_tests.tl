@@ -32,6 +32,7 @@
 (cfg compile-profile (import stdlib.profile))
 (cfg test (import stdlib.test))
 (cfg test (import compiler_embedded_stdlib_tlci as embedded_tlci))
+(cfg test (import tlci_core as tlci_host))
 (import compiler_cfg_core as cfg_core)
 
 (cfg
@@ -114,6 +115,25 @@
         embedded_tlci.compiler-embedded-stdlib-tlci-decoded-owner
         0
         "batch teardown unpublishes its owner"))))
+
+;; Native image loads trust the compiled-in host registry without re-checking
+;; it, so its rows must stay nonempty, distinct and bound to real callbacks.
+(cfg
+  test
+  (test
+    compiler-comptime-host-table-registry
+    (let
+      [host : tlci_host.TlciHostCallbackTable
+        (embedded_tlci.compiler-comptime-host-table)]
+      (test.assert-true
+        (> host.import-count 0)
+        "the compiled-in host registry has rows")
+      (test.assert-owned-string-eq
+        (match (tlci_host.tlci-validate-host-callback-table (& host))
+          [(Ok) ""]
+          [(Err message) message])
+        ""
+        "the compiled-in host registry validates"))))
 
 (cfg embedded-stdlib-tlci (import compiler_build_identity as build_identity))
 (cfg embedded-stdlib-tlci (import compiler_surface_ast as surface_ast))

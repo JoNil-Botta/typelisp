@@ -63,13 +63,11 @@
   (count i64)
   (headers i64)
   (size i64)
-  (file-size i64)
-  (tls-init i64))
+  (file-size i64))
 
 (defstruct TlsClaim
   (address i64)
   (index i64)
-  (initialized i64)
   (alignment i64)
   (first-callback i64))
 
@@ -77,7 +75,7 @@
   (make-array Span 12))
 
 (define (empty-plan) : Plan
-  (Plan (spans) 0 0 4096 0 0))
+  (Plan (spans) 0 0 4096 0))
 
 (defenum ResultPlan
   (Ok Plan)
@@ -157,9 +155,6 @@
                   4
                   s.alignment)))
             (set! r.size (+ s.offset s.size))
-            (when
-              (and (= s.class input.tls) (> (array-length s.bytes) 0))
-              (set! p.tls-init r.size))
             (when (> s.alignment r.alignment) (set! r.alignment s.alignment))
             (when
               (> r.size input.max-bytes)

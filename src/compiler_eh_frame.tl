@@ -16,8 +16,11 @@
 (import stdlib.iterator)
 (import stdlib.byte_buf_core)
 (import stdlib.byte_le)
+(import stdlib.eq)
 (import stdlib.leb128)
+(import stdlib.sort)
 (import stdlib.string)
+(import stdlib.vector)
 
 (define compiler-eh-frame-pe-udata4 : i64
   0x03)
@@ -143,6 +146,11 @@
   (initial-location i64)
   (range i64)
   (fde-address i64))
+
+(eq.gen CompilerEhFrameRow)
+
+(import (vector.vector CompilerEhFrameRow) as row_vec)
+(import (sort.vec CompilerEhFrameRow) as row_sort)
 
 (defstruct CompilerEhFrameOutput
   (bytes (__tl_dyn-array u8))
@@ -1454,56 +1462,13 @@
   (compiler-eh-frame-error code -1 -1 offset message))
 
 (define (compiler-eh-frame-row-before?
-  [rows : (& rows (__tl_dyn-array CompilerEhFrameRow))]
-  [left : i64]
-  [right : i64]) : bool
-  (let
-    [a : CompilerEhFrameRow (array-ref rows left)]
-    [b : CompilerEhFrameRow (array-ref rows right)]
-    (cond
-      [(!= a.initial-location b.initial-location)
-        (< a.initial-location b.initial-location)]
-      [(!= a.range b.range) (< a.range b.range)]
-      [else (< a.fde-address b.fde-address)])))
-
-;; Heap step over `order`, a permutation of row indexes.  Sorting indexes keeps
-;; the rows themselves in place.
-(define (compiler-eh-frame-row-sift!
-  [rows : (& rows (__tl_dyn-array CompilerEhFrameRow))]
-  [order : (&mut order (__tl_dyn-array i64))]
-  [start : i64]
-  [count : i64]) : unit
-  (let
-    [node : i64 start]
-    [done : bool false]
-    (while (not done)
-      (let
-        [left : i64 (+ (* node 2) 1)]
-        [right : i64 (+ (* node 2) 2)]
-        [largest : i64 node]
-        (when
-          (and
-            (< left count)
-            (compiler-eh-frame-row-before?
-              rows
-              (array-ref order largest)
-              (array-ref order left)))
-          (set! largest left))
-        (when
-          (and
-            (< right count)
-            (compiler-eh-frame-row-before?
-              rows
-              (array-ref order largest)
-              (array-ref order right)))
-          (set! largest right))
-        (if (= largest node)
-          (set! done true)
-          (let
-            [swap : i64 (array-ref order node)]
-            (set! (array-ref order node) (array-ref order largest))
-            (set! (array-ref order largest) swap)
-            (set! node largest)))))))
+  [a : CompilerEhFrameRow]
+  [b : CompilerEhFrameRow]) : bool
+  (cond
+    [(!= a.initial-location b.initial-location)
+      (< a.initial-location b.initial-location)]
+    [(!= a.range b.range) (< a.range b.range)]
+    [else (< a.fde-address b.fde-address)]))
 
 ;; `rows` sorted by initial location, or the first row set a binary search
 ;; could not resolve: a range that is empty or leaves the address domain, two
@@ -1513,7 +1478,7 @@
   [rows : (& rows (__tl_dyn-array CompilerEhFrameRow))]) : ResultCompilerEhFrameRows
   (let
     [count : i64 (array-length rows)]
-    [order : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [ordered : row_vec.Vec (row_vec.with-capacity count)]
     [sorted : (__tl_dyn-array CompilerEhFrameRow)
       (__tl_make-array CompilerEhFrameRow count)]
     [index : i64 0]
@@ -1533,23 +1498,14 @@
                 compiler-eh-frame-error-address
                 -1
                 "eh_frame: FDE range or address outside the supported range"))))
-        (set! (array-ref order index) index)
+        (row_vec.push-ref! (&mut ordered) row)
         (+= index 1)))
-    (set! index (- (/ count 2) 1))
-    (while (>= index 0)
-      (compiler-eh-frame-row-sift! rows (&mut order) index count)
-      (-= index 1))
-    (set! index (- count 1))
-    (while (> index 0)
-      (let
-        [swap : i64 (array-ref order 0)]
-        (set! (array-ref order 0) (array-ref order index))
-        (set! (array-ref order index) swap)
-        (compiler-eh-frame-row-sift! rows (&mut order) 0 index)
-        (-= index 1)))
+    (row_sort.sort! (&mut ordered) compiler-eh-frame-row-before?)
     (set! index 0)
     (while (< index count)
-      (set! (array-ref sorted index) (array-ref rows (array-ref order index)))
+      (set!
+        (array-ref sorted index)
+        (row_vec.get (& ordered) index (CompilerEhFrameRow 0 0 0)))
       (+= index 1))
     (set! index 1)
     (while (< index count)

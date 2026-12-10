@@ -12,6 +12,7 @@
 (import compiler_object_layout as layout)
 (import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_backend as backend)
+(import compiler_x64_mir_ipra as x64_ipra)
 (import compiler_backend_calls as be_calls)
 (import compiler_backend_scalar as be_scalar)
 (import compiler_backend_peephole as be_peephole)
@@ -5546,7 +5547,7 @@ entry:
   %2 = gt %0, %1 : i64
   branch %2, high, low
 low:
-  %3 = shl %0, 2 : i64
+  %3 = shl %0, 4 : i64
   %4 = eq %0, %1 : i64
   branch %4, same, less
 same:
@@ -5686,7 +5687,7 @@ high:
     (asm-has?
       (compiler-backend-flags-reuse-edge-asm
         (string.copy (& compiler-backend-flags-reuse-edge-flag-writer-source)))
-      "    shlq $2, %rax\n    cmpq ")
+      "    shlq $4, %rax\n    cmpq ")
     (compiler-backend-flags-reuse-edge-case?
       (string.copy (& compiler-backend-flags-reuse-edge-width-source))
       "    cmpl "
@@ -10027,7 +10028,7 @@ high:
                           (asm-lacks? add-asm "    addq $5, %rax\n")
                           (asm-has? mul-asm "    leaq (%r12,%r12,2), %r13\n")
                           (asm-lacks? mul-asm "    imulq $3, %rax\n")
-                          (asm-has? shl-asm "    shlq $2, %r13\n")
+                          (asm-has? shl-asm "    leaq (,%r12,4), %r13\n")
                           (asm-lacks? shl-asm "    movq $2, %r8\n")
                           (asm-has?
                             cmp-asm
@@ -26482,8 +26483,9 @@ entry:
               [loop (compiler-backend-asm-function-body asm "_tl_loop")]
               (and
                 (asm-has? join "movq $1," "movq $3,")
-                ;; One address formation and the final integer addition.
-                (= (backend.compiler-backend-string-count join "    leaq ") 2)
+                ;; One address formation and a 2-addr final integer addition.
+                (= (backend.compiler-backend-string-count join "    leaq ") 1)
+                (asm-has? join "    addq ")
                 (asm-has? loop "movq $41," "movq $1,")
                 ;; The entry and backedge each materialize their own address.
                 (= (backend.compiler-backend-string-count loop "    leaq ") 2)))]
@@ -27780,8 +27782,8 @@ entry:
         "    movq %r15, %rax\n"
         "    movq %r14, %rcx\n"
         "    call tl_copy_chunks_0\n"
-        "    movups 32(%rax), %xmm2\n"
-        "    movups %xmm2, 32(%rcx)\n")
+        "    movups 32(%rax), %xmm4\n"
+        "    movups %xmm4, 32(%rcx)\n")
       (lacks "    movups (%r15), %xmm2\n"))
     (asm-ok?
       (compiler-backend-copy-thunk-test-run
@@ -27796,9 +27798,9 @@ entry:
         "    movq %r13, %rax\n"
         "    movq %r12, %rcx\n"
         "    call tl_copy_chunks_0\n"
-        "    movups 16(%rax), %xmm2\n"
-        "    movups %xmm2, 16(%rcx)\n")
-      (lacks "    movups 32(%rax), %xmm2\n"))
+        "    movups 16(%rax), %xmm3\n"
+        "    movups %xmm3, 16(%rcx)\n")
+      (lacks "    movups 32(%rax),"))
     (asm-ok?
       (compiler-backend-copy-thunk-test-run
         "copy_bytes %0, %1, 32"
@@ -32528,6 +32530,7 @@ entry:
 
 (define (compiler-backend-direct-immediate-shift-asm
   [op : ir.CompilerIrBinOp]
+  [count : i64]
   [ty : ast.AstType]) : be_state.ResultCompilerBackend
   (be_scalar.compiler-backend-emit-binop
     (ast.ast-node-pool-reader-type-segment-bases)
@@ -32543,26 +32546,33 @@ entry:
     1
     op
     (Var 0)
-    (I64 3)
+    (I64 count)
     ty
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active))))
 
 (define (compiler-backend-direct-immediate-shift-home-ok?) : bool
-  (match (compiler-backend-direct-immediate-shift-asm (ShlI64) (I64))
-    [(Ok shl-asm)
-      (match (compiler-backend-direct-immediate-shift-asm (ShrI64) (I64))
-        [(Ok shr-asm)
-          (and
-            (be_state.backend-and4
-              (asm-has? shl-asm "    movq %r15, %r12\n")
-              (asm-has? shl-asm "    shlq $3, %r12\n")
-              (asm-has? shr-asm "    movq %r15, %r12\n")
-              (asm-has? shr-asm "    sarq $3, %r12\n"))
-            (asm-lacks? shl-asm "%rax")
-            (asm-lacks? shr-asm "%rax")
-            (asm-lacks? shl-asm "%rcx")
-            (asm-lacks? shr-asm "%rcx"))]
+  (match (compiler-backend-direct-immediate-shift-asm (ShlI64) 3 (I64))
+    [(Ok shl3-asm)
+      (match (compiler-backend-direct-immediate-shift-asm (ShlI64) 4 (I64))
+        [(Ok shl4-asm)
+          (match (compiler-backend-direct-immediate-shift-asm (ShrI64) 3 (I64))
+            [(Ok shr-asm)
+              (and
+                (be_state.backend-and4
+                  (asm-has? shl3-asm "    leaq (,%r15,8), %r12\n")
+                  (asm-lacks? shl3-asm "    movq %r15, %r12\n")
+                  (asm-has? shl4-asm "    movq %r15, %r12\n")
+                  (asm-has? shl4-asm "    shlq $4, %r12\n"))
+                (asm-has? shr-asm "    movq %r15, %r12\n")
+                (asm-has? shr-asm "    sarq $3, %r12\n")
+                (asm-lacks? shl3-asm "%rax")
+                (asm-lacks? shl4-asm "%rax")
+                (asm-lacks? shr-asm "%rax")
+                (asm-lacks? shl3-asm "%rcx")
+                (asm-lacks? shl4-asm "%rcx")
+                (asm-lacks? shr-asm "%rcx"))]
+            [(Err _) false])]
         [(Err _) false])]
     [(Err _) false]))
 
@@ -32895,9 +32905,10 @@ entry:
 (define (main) : i64
   (+ (div64 42 6) (mod64 22 7)))")
 
-;; An abort row names its path's own NUL-terminated bytes. ELF merges paths;
-;; fixed COFF objects pool them in the row section. The lookup counts the
-;; path's length. Each ELF abort kind's jump has its own section.
+;; An abort row is a return address and a location; the path header before
+;; it names the path's own NUL-terminated bytes. ELF merges paths, and each
+;; path's rows get a section headed once. The lookup keeps the header's path
+;; and counts its length. Each ELF abort kind's jump has its own section.
 (test
   compiler-backend-abort-row-path-and-kind-sections
   (match (backend.compiler-backend-emit-source
@@ -32910,8 +32921,10 @@ entry:
           ":\n    .tl_abort_row "
           ", .L_tl_abort_path_l"
           "    .section .text..L_tl_abort_\\kind,\"ax\",@progbits\n.L_tl_abort_\\kind:\n    jmp tl_site_\\kind\n"
-          "    movslq 4(%r10), %rax\n    leaq 4(%r10,%rax), %rax\n    movq %rax, (%rdi)\n    movq %rax, %r10\n6:\n    cmpb $0, (%r10)\n    je 7f\n    incq %r10\n    jmp 6b\n7:\n    subq %rax, %r10\n    movq %r10, 8(%rdi)\n    call *%r11\n")
-        "ELF abort rows name NUL-terminated paths and split jumps by kind")
+          "    jb 2b\n    je 5f\n    leaq -4(%r10,%rdi), %rdi\n    addq $4, %r10\n    cmpq %rax, %rdi\n    jne 2b\n"
+          "    movq (%rdi), %rax\n    movq %rax, %r10\n6:\n    cmpb $0, (%r10)\n    je 7f\n    incq %r10\n    jmp 6b\n7:\n    subq %rax, %r10\n    movq %r10, 8(%rdi)\n    call *%r11\n"
+          "5:\n    movslq (%r10), %rdi\n    addq %r10, %rdi\n    movq %rdi, 0(%rsp)\n")
+        "ELF abort rows follow a path header and split jumps by kind")
       (test.assert-true
         (asm-lacks? asm "movdqu 4(%r10" "    .section .text\n.L_tl_abort_")
         "no ELF abort path header copy or shared .text jump remains")]
@@ -32925,11 +32938,12 @@ entry:
           asm
           "    .ifndef \\path\n    .pushsection .rdata,\"dr\"\n\\path:\n    .asciz \"\\text\"\n    .popsection\n    .endif\n"
           "    .pushsection .rdata$TLAS,\"dr\",associative,\\fn\n"
-          "    cmpq $1, %rcx\n    jne 8f\n    movl 4(%r10), %ecx\n    leaq 4(%r10,%rcx), %r10\n"
+          ".L_tl_abort_table:\n    .endif\n    .long 1, \\path - .\n    .long \\pc - ., \\location\n"
           "    .section .text\n.L_tl_abort_\\kind:\n    jmp tl_site_\\kind\n"
-          "    movq %rax, (%rcx)\n"
-          "    movq %r10, 8(%rcx)\n")
-        "COFF function rows follow their COMDAT and pool their paths in .rdata")]
+          "    movq (%rcx), %rax\n"
+          "    movq %r10, 8(%rcx)\n"
+          "    movq %rcx, 32(%rsp)\n")
+        "COFF function rows follow their COMDAT, each after its path header")]
     [(Err _) (test.assert-true false "COFF abort-row source emits")])
   (test.assert-true
     (asm-has?
@@ -32937,9 +32951,36 @@ entry:
         (be_state.CompilerBackendTarget.Windows)
         false
         false)
-      "    .pushsection .rdata$TLAS,\"dr\"\n"
-      "    .ifndef \\path\n    .long 1, 9f - .\n\\path:\n    .asciz \"\\text\"\n    .balign 4\n9:\n")
-    "an unsectioned COFF object keeps rows and skippable paths in one .rdata$TLAS"))
+      "    .pushsection .rdata$TLAS\\path,\"dr\"\n"
+      "    .ifndef .L_tl_abort_head\\path\n.L_tl_abort_head\\path:\n    .long 1, \\path - .\n    .endif\n")
+    "an unsectioned COFF object heads each path's .rdata$TLAS section once")
+  (test.assert-true
+    (asm-has?
+      (be_scalar.compiler-backend-abort-table-prefix
+        (be_state.CompilerBackendTarget.Linux)
+        false
+        false)
+      "    .ifndef .L_tl_abort_key\\path\n    .pushsection .text\n.L_tl_abort_key\\path:\n    .popsection\n    .endif\n    .pushsection tl_abort_sites,\"ao\",@progbits,.L_tl_abort_key\\path\n")
+    "an executable ELF object keeps each path's rows in a section of its own")
+  (test.assert-true
+    (asm-has?
+      (be_scalar.compiler-backend-abort-table-prefix
+        (be_state.CompilerBackendTarget.Linux)
+        false
+        true)
+      "    .pushsection tl_abort_sites,\"ao\",@progbits,.text\n    .balign 4\n    .ifndef .L_tl_abort_table\n.L_tl_abort_table:\n    .endif\n    .long 1, \\path - .\n    .long \\pc - ., \\location\n")
+    "a shared object's one row section heads every row")
+  ;; The location word saturates each field at its boundary.
+  (test.assert-true
+    (and
+      (=
+        (be_scalar.compiler-backend-abort-row-location 1048575 4095)
+        4294967295)
+      (=
+        (be_scalar.compiler-backend-abort-row-location 1048576 4096)
+        4294967295)
+      (= (be_scalar.compiler-backend-abort-row-location 148705 79) 609095759))
+    "abort row locations saturate at 20 line and 12 column bits"))
 
 (define (compiler-backend-scalar-div-mod-ok?) : bool
   (match (backend.compiler-backend-emit-source
@@ -54060,93 +54101,87 @@ entry:
     [state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))]
-    [leaf-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [leaf-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "_tl_leaf:\n    .cfi_startproc\n    movl $1, %eax\n    addq %rdi, %r10\n    xorps %xmm2, %xmm2\n    movq %r10, -8(%rsp)\n    ret\n    .cfi_endproc\n"
         false
         state)]
-    [idiv-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [idiv-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    cqto\n    idivq %rcx\n    ret\n"
         false
         state)]
-    [imul2-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [imul2-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    imulq %rdi, %rsi\n    ret\n"
         false
         state)]
-    [imul1-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [imul1-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    imulq %rcx\n    ret\n"
         false
         state)]
-    [abort-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [abort-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    cmpq %rsi, %rdi\n    jb .Lok\n    call .L_tl_abort_tl_oob_abort_at\n.Lok:\n    movq %rdi, %rax\n    ret\n"
         false
         state)]
-    [syscall-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [syscall-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    syscall\n    ret\n"
         false
         state)]
-    [unknown-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [unknown-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    foobarq %rdi, %rax\n    ret\n"
         false
         state)]
-    [vgather-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [vgather-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    vgatherdps %ymm2, (%rdi,%ymm1,4), %ymm0\n    ret\n"
         false
         state)]
-    [switch-ok-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
-        "    jmp *(%r10)\n"
-        false
-        state)]
-    [tail-ind-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
-        "    jmp *%r11\n"
-        true
-        state)]
-    [movsq-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [switch-ok-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone "    jmp *(%r10)\n" false state)]
+    [tail-ind-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone "    jmp *%r11\n" true state)]
+    [movsq-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    movsq\n    ret\n"
         false
         state)]
-    [movsb-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [movsb-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    movsb\n    ret\n"
         false
         state)]
-    [movsbq-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [movsbq-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    movsbq (%rdi), %r8\n    ret\n"
         false
         state)]
-    [semi-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [semi-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    nop; movq $1, %r8\n    ret\n"
         false
         state)]
-    [semi-label-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [semi-label-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "foo: movq $1, %r8; bar:\n    ret\n"
         false
         state)]
-    [jcc-local-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [jcc-local-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    testq %rdi, %rdi\n    je .Ldone\n    jne 1f\n1:\n.Ldone:\n    ret\n"
         false
         state)]
-    [jcc-nonlocal-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [jcc-nonlocal-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    testq %rdi, %rdi\n    je _tl_other\n    ret\n"
         false
         state)]
-    [jcc-tail-merge-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [jcc-tail-merge-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    testq %rdi, %rdi\n    jne .L_tl_tail_1\n    ret\n"
         false
         state)]
@@ -54677,6 +54712,310 @@ entry:
           "phi parallel move emits reg-to-reg read of %r12 before zeroing %r12")]
       [(Err _)
         (test.assert-true false "phi edge copy emission unexpectedly failed")])))
+
+;; #10676: spilled-dst immediate BinOp reuses a register-homed `lhs` in-place
+;; iff `lhs` dies at this instruction AND no other live/coalesced value occupies
+;; its register at the next instruction (avoiding emergency save/restore).
+(test
+  backend-spill-binop-dying-lhs-reuse
+  (let
+    [all-gp : i64
+      (bit-or
+        (bit-or
+          (bit-or
+            (be_operand.compiler-backend-scavenge-reg-bit "%r9")
+            (be_operand.compiler-backend-scavenge-reg-bit "%rcx"))
+          (bit-or
+            (be_operand.compiler-backend-scavenge-reg-bit "%rdx")
+            (be_operand.compiler-backend-scavenge-reg-bit "%r10")))
+        (bit-or
+          (bit-or
+            (be_operand.compiler-backend-scavenge-reg-bit "%r11")
+            (be_operand.compiler-backend-scavenge-reg-bit "%r8"))
+          (bit-or
+            (bit-or
+              (be_operand.compiler-backend-scavenge-reg-bit "%r12")
+              (be_operand.compiler-backend-scavenge-reg-bit "%r13"))
+            (bit-or
+              (bit-or
+                (be_operand.compiler-backend-scavenge-reg-bit "%r14")
+                (be_operand.compiler-backend-scavenge-reg-bit "%r15"))
+              (bit-or
+                (bit-or
+                  (be_operand.compiler-backend-scavenge-reg-bit "%rbx")
+                  (be_operand.compiler-backend-scavenge-reg-bit "%rsi"))
+                (bit-or
+                  (be_operand.compiler-backend-scavenge-reg-bit "%rdi")
+                  (be_operand.compiler-backend-scavenge-reg-bit "%rax")))))))]
+    [r9-bit : i64 (be_operand.compiler-backend-scavenge-reg-bit "%r9")]
+    [assignments : regalloc.CompilerRegAssignmentTable
+      (regalloc.compiler-reg-assignment-table-insert
+        (regalloc.compiler-reg-assignment-table-insert
+          (regalloc.compiler-reg-assignment-table-make 4)
+          0
+          (Register cabi.compiler-reg-id-r9))
+        1
+        (Spill 5))]
+    ;; Case 1: lhs (%r9) dies at point 0 and %r9 is free at next-idx=1.
+    (let
+      [state1 : be_state.CompilerBackendState
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      [fn1 : be_state.CompilerBackendFunctionState
+        (be_state.compiler-backend-state-function-state state1)]
+      [masks1 : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+      [ends1 : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+      (set! (array-ref masks1 0) all-gp)
+      (set! (array-ref masks1 1) (bit-xor all-gp r9-bit))
+      (set! (array-ref ends1 0) 0)
+      (be_state.compiler-backend-function-scratch-set-i64-array!
+        fn1
+        be_state.compiler-backend-scratch-i64-array-scavenge-occupied-masks
+        masks1)
+      (be_state.compiler-backend-function-scratch-set-i64-array!
+        fn1
+        be_state.compiler-backend-scratch-i64-array-scavenge-ends
+        ends1)
+      (be_state.compiler-backend-function-scratch-set-i64!
+        fn1
+        be_state.compiler-backend-scratch-i64-current-instr-reserved-mask
+        r9-bit)
+      (match (be_scalar.compiler-backend-emit-binop-spill-direct-immediate
+        (ast.ast-node-pool-reader-type-segment-bases)
+        assignments
+        1
+        ""
+        (Rotr)
+        (Var 0)
+        (I64 25)
+        (U32)
+        (U32)
+        "$25"
+        state1)
+        [(Ok asm)
+          (test.assert-true
+            (asm-has? asm "    rorl $25, %r9d\n")
+            "dying %r9 lhs rotates in-place without staging copy")
+          (test.assert-true
+            (not (asm-has? asm "%xmm"))
+            "dying %r9 lhs avoids emergency xmm park")]
+        [(Err _)
+          (test.assert-true false "dying-lhs spill immediate binop failed")]))
+    ;; Case 2: lhs (%r9) is still live after point 0 (ends[0] == 2).
+    (let
+      [state2 : be_state.CompilerBackendState
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      [fn2 : be_state.CompilerBackendFunctionState
+        (be_state.compiler-backend-state-function-state state2)]
+      [masks2 : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+      [ends2 : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+      (set! (array-ref masks2 0) all-gp)
+      (set! (array-ref masks2 1) all-gp)
+      (set! (array-ref ends2 0) 2)
+      (be_state.compiler-backend-function-scratch-set-i64-array!
+        fn2
+        be_state.compiler-backend-scratch-i64-array-scavenge-occupied-masks
+        masks2)
+      (be_state.compiler-backend-function-scratch-set-i64-array!
+        fn2
+        be_state.compiler-backend-scratch-i64-array-scavenge-ends
+        ends2)
+      (be_state.compiler-backend-function-scratch-set-i64!
+        fn2
+        be_state.compiler-backend-scratch-i64-current-instr-reserved-mask
+        r9-bit)
+      (match (be_scalar.compiler-backend-emit-binop-spill-direct-immediate
+        (ast.ast-node-pool-reader-type-segment-bases)
+        assignments
+        1
+        ""
+        (Rotr)
+        (Var 0)
+        (I64 25)
+        (U32)
+        (U32)
+        "$25"
+        state2)
+        [(Ok asm)
+          (test.assert-true
+            (not (asm-has? asm "    rorl $25, %r9d\n"))
+            "live %r9 lhs must not be clobbered in-place")]
+        [(Err _)
+          (test.assert-true false "live-lhs spill immediate binop failed")]))
+    ;; Case 3: lhs ends at 0, but another coalesced alias keeps %r9 occupied at next-idx=1.
+    (let
+      [state3 : be_state.CompilerBackendState
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      [fn3 : be_state.CompilerBackendFunctionState
+        (be_state.compiler-backend-state-function-state state3)]
+      [masks3 : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+      [ends3 : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+      (set! (array-ref masks3 0) all-gp)
+      (set! (array-ref masks3 1) all-gp)
+      (set! (array-ref ends3 0) 0)
+      (be_state.compiler-backend-function-scratch-set-i64-array!
+        fn3
+        be_state.compiler-backend-scratch-i64-array-scavenge-occupied-masks
+        masks3)
+      (be_state.compiler-backend-function-scratch-set-i64-array!
+        fn3
+        be_state.compiler-backend-scratch-i64-array-scavenge-ends
+        ends3)
+      (be_state.compiler-backend-function-scratch-set-i64!
+        fn3
+        be_state.compiler-backend-scratch-i64-current-instr-reserved-mask
+        r9-bit)
+      (match (be_scalar.compiler-backend-emit-binop-spill-direct-immediate
+        (ast.ast-node-pool-reader-type-segment-bases)
+        assignments
+        1
+        ""
+        (Rotr)
+        (Var 0)
+        (I64 25)
+        (U32)
+        (U32)
+        "$25"
+        state3)
+        [(Ok asm)
+          (test.assert-true
+            (not (asm-has? asm "    rorl $25, %r9d\n"))
+            "coalesced alias in %r9 at next-idx prevents in-place overwrite")]
+        [(Err _)
+          (test.assert-true
+            false
+            "coalesced-alias spill immediate binop failed")]))
+    ;; Case 4: 2-operand Mul spill-direct-source with dying %rax lhs and spilled rhs
+    ;; reuses %rax in-place (imulq never requires %rax/%rdx exclusion).
+    (let
+      [rax-bit : i64 (be_operand.compiler-backend-scavenge-reg-bit "%rax")]
+      [mul-assign : regalloc.CompilerRegAssignmentTable
+        (regalloc.compiler-reg-assignment-table-insert
+          (regalloc.compiler-reg-assignment-table-insert
+            (regalloc.compiler-reg-assignment-table-insert
+              (regalloc.compiler-reg-assignment-table-make 4)
+              0
+              (Register cabi.compiler-reg-id-rax))
+            1
+            (Spill 2))
+          2
+          (Spill 3))]
+      [state4 : be_state.CompilerBackendState
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      [fn4 : be_state.CompilerBackendFunctionState
+        (be_state.compiler-backend-state-function-state state4)]
+      [masks4 : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+      [ends4 : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+      (set! (array-ref masks4 0) all-gp)
+      (set! (array-ref masks4 1) (bit-xor all-gp rax-bit))
+      (set! (array-ref ends4 0) 0)
+      (be_state.compiler-backend-function-scratch-set-i64-array!
+        fn4
+        be_state.compiler-backend-scratch-i64-array-scavenge-occupied-masks
+        masks4)
+      (be_state.compiler-backend-function-scratch-set-i64-array!
+        fn4
+        be_state.compiler-backend-scratch-i64-array-scavenge-ends
+        ends4)
+      (be_state.compiler-backend-function-scratch-set-i64!
+        fn4
+        be_state.compiler-backend-scratch-i64-current-instr-reserved-mask
+        rax-bit)
+      (match (be_scalar.compiler-backend-emit-binop-spill-direct-source
+        (ast.ast-node-pool-reader-type-segment-bases)
+        mul-assign
+        2
+        "imul"
+        (Mul)
+        (Var 0)
+        (Var 1)
+        (I64)
+        (I64)
+        state4)
+        [(Ok asm)
+          (test.assert-true
+            (asm-has? asm ", %rax\n")
+            "dying %rax lhs in 2-operand imulq reuses %rax directly")
+          (test.assert-true
+            (not (asm-has? asm "    movq %rax, %r8\n"))
+            "dying %rax lhs in 2-operand imulq avoids staging copy to %r8")]
+        [(Err _) (test.assert-true false "dying-rax spill source imul failed")]))
+    ;; Case 5: commutative BitXor with spilled lhs and rhs already in dst-home (%rax)
+    ;; folds the memory operand directly (`xorq slot, %rax`) without staging %rax.
+    (let
+      [comm-assign : regalloc.CompilerRegAssignmentTable
+        (regalloc.compiler-reg-assignment-table-insert
+          (regalloc.compiler-reg-assignment-table-insert
+            (regalloc.compiler-reg-assignment-table-insert
+              (regalloc.compiler-reg-assignment-table-make 4)
+              0
+              (Spill 2))
+            1
+            (Register cabi.compiler-reg-id-rax))
+          2
+          (Register cabi.compiler-reg-id-rax))]
+      [state5 : be_state.CompilerBackendState
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      (match (be_scalar.compiler-backend-emit-binop
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (regalloc.compiler-reg-var-types-empty)
+        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
+        comm-assign
+        2
+        (BitXor)
+        (Var 0)
+        (Var 1)
+        (I64)
+        state5)
+        [(Ok asm)
+          (test.assert-true
+            (asm-has? asm "    xorq ")
+            "commutative spilled-lhs BitXor emits direct xorq")
+          (test.assert-true
+            (not (asm-has? asm "    movq %rax, "))
+            "commutative spilled-lhs BitXor does not stage rhs out of dst-home")]
+        [(Err _)
+          (test.assert-true false "commutative spilled-lhs BitXor failed")]))
+    ;; Case 6: commutative BitAnd with Global lhs and rhs already in dst-home (%rax)
+    ;; keeps the `movq global(%rip), %rax ; andq %scav, %rax` RMW shape so the RMW-2
+    ;; peephole can fold a following store into one `andq %scav, global(%rip)`.
+    (let
+      [rmw-name : i64 (ci.intern "rmw_and")]
+      [rmw-assign : regalloc.CompilerRegAssignmentTable
+        (regalloc.compiler-reg-assignment-table-insert
+          (regalloc.compiler-reg-assignment-table-insert
+            (regalloc.compiler-reg-assignment-table-make 4)
+            1
+            (Register cabi.compiler-reg-id-rax))
+          2
+          (Register cabi.compiler-reg-id-rax))]
+      [state6 : be_state.CompilerBackendState
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      (match (be_scalar.compiler-backend-emit-binop
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (regalloc.compiler-reg-var-types-empty)
+        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
+        rmw-assign
+        2
+        (BitAnd)
+        (Global rmw-name)
+        (Var 1)
+        (I64)
+        state6)
+        [(Ok asm)
+          (test.assert-true
+            (asm-has? asm "    movq _tl_rmw_and(%rip), %rax\n")
+            "global-lhs BitAnd loads global into dst-home for RMW-2 folding")
+          (test.assert-true
+            (not (asm-has? asm "    andq _tl_rmw_and(%rip), %rax\n"))
+            "global-lhs BitAnd does not fold global into source operand")]
+        [(Err _)
+          (test.assert-true false "global-lhs BitAnd RMW preservation failed")]))))
 
 (define (compiler-backend-tail-call-emergency-restore-ok?
   [target : be_state.CompilerBackendTarget]) : bool

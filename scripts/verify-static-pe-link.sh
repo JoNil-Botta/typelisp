@@ -263,7 +263,10 @@ clang --target=x86_64-pc-windows-msvc -c tools/pe-static-oracle/static-tls.s -o 
 "$RUN/oracle.exe" "$RUN/tls.obj" "$RUN/tls.exe"
 "$RUN/oracle.exe" --mutations "$RUN/tls.obj"
 llvm-readobj --coff-tls-directory --unwind "$RUN/tls.exe" > "$RUN/tls.txt"
-grep -F 'SizeOfZeroFill: 0x4' "$RUN/tls.txt" >/dev/null
+grep -F 'SizeOfZeroFill: 0x0' "$RUN/tls.txt" >/dev/null
+tls_start=$(awk '/StartAddressOfRawData:/ { print $2 }' "$RUN/tls.txt")
+tls_end=$(awk '/EndAddressOfRawData:/ { print $2 }' "$RUN/tls.txt")
+[ $((tls_end - tls_start)) -ge 8 ]
 execute "$RUN/tls.exe"
 
 # Only the entry reference extracts the TLS member. Its prevailing callback

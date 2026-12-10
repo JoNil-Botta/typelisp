@@ -267,14 +267,6 @@
     (in-arena
       (unsafe
         (arena.from-raw-handle storage.arena))
-      (match source-type
-        [(Missing)
-          (pointer-proof-input-fail-at!
-            input
-            "pointer proof: missing source type"
-            (string.copy (& path))
-            span)]
-        [_ unit])
       (match span
         [(No)
           (when

@@ -10,6 +10,7 @@
 ;; and renders its checked expansion as source text. It reuses the production
 ;; expansion pipeline and never evaluates a transformer of its own.
 (import stdlib.iterator)
+(import stdlib.io)
 (import stdlib.string)
 (import stdlib.text_buf)
 (import stdlib.byte_buf_core as byte_buf)
@@ -165,10 +166,16 @@
         ""
         (ci.intern-str call-path-id))
       (cond
-        [(comptime_diagnostics.compiler-comptime-route-native? name-id)
+        [(comptime_diagnostics.compiler-comptime-route-native?
+            name-id
+            call-path-id
+            (ast.AstSourceSpan
+              (cast (array-ref frames.slots (+ base 2)) : i32)
+              (cast (array-ref frames.slots (+ base 3)) : i32)
+              (cast (array-ref frames.slots (+ base 4)) : i32)
+              (cast (- (array-ref frames.slots (+ base 5)) 1) : i32)))
           "native-tlci"]
-        [comptime_diagnostics.compiler-comptime-native-routes-truncated?
-          "unknown"]
+        [comptime_diagnostics.compiler-comptime-journal-truncated? "unknown"]
         [else "source-ctfe"])
       (array-ref frames.slots (+ base 2))
       (array-ref frames.slots (+ base 3))
@@ -199,8 +206,7 @@
 ;: from the call in the inspected source followed by the invocations inside
 ;: the generated code, a depth-1 frame starting each declaration. `truncated`
 ;: is set when frames past `compiler-expand-list-limit` or the depth bound are
-;: left out. `defstruct` and `defenum` output carries no expansion provenance
-;: yet and is not listed.
+;: left out.
 (defstruct CompilerExpandDecls
   (frames CompilerExpandFrames)
   (kinds svec.Vec)
@@ -360,22 +366,29 @@
   [walk : (& walk CompilerExpandWalk)]
   [decl : ast.AstDecl])
   (:cold) : bool
-  (let
-    [body : i64
-      (match (& decl)
-        [(or (Def _ _ _ body) (DefFn _ _ _ _ body _) (DefMacro _ _ _ _ body)
-             (Test _ body _ _))
-          body]
-        [_ -1])]
-    (and
-      (>= body 0)
-      (match (ast.ast-expr-segment-bases-get walk.expr-bases body)
-        [(Spanned inner span)
-          (match (ast.ast-expr-segment-bases-get walk.expr-bases inner)
-            [(MacroExpansion _ provenance macro-id)
-              (compiler-expand-decl-selected? walk macro-id provenance span)]
-            [_ false])]
-        [_ false]))))
+  (compiler-expand-decl-body-listed?
+    walk
+    (match (& decl)
+      [(or (Def _ _ _ body) (DefFn _ _ _ _ body _) (DefMacro _ _ _ _ body)
+           (Test _ body _ _))
+        body]
+      [_ -1])))
+
+;; Whether a generated declaration with body `body` is one a declarations
+;; walk records.
+(define (compiler-expand-decl-body-listed?
+  [walk : (& walk CompilerExpandWalk)]
+  [body : i64])
+  (:cold) : bool
+  (and
+    (>= body 0)
+    (match (ast.ast-expr-segment-bases-get walk.expr-bases body)
+      [(Spanned inner span)
+        (match (ast.ast-expr-segment-bases-get walk.expr-bases inner)
+          [(MacroExpansion _ provenance macro-id)
+            (compiler-expand-decl-selected? walk macro-id provenance span)]
+          [_ false])]
+      [_ false])))
 
 ;; Record a generated declaration whose `MacroExpansion` frame is `wrapper`,
 ;; when the frame belongs to the inspected source and covers the position
@@ -431,6 +444,31 @@
     [(Spanned inner span)
       (compiler-expand-decl-push! walk names inner span kind name-id type-text)]
     [_ unit]))
+
+;; A generated struct or enum `name-id` has no body to carry its frames: the
+;; route journal holds an expression framed as its body would be. The first
+;; one the walk selects is recorded.
+(define (compiler-expand-decl-aggregate!
+  [walk : (&mut walk CompilerExpandWalk)]
+  [names : doc_expand.DocExpandContext]
+  [name-id : i64]
+  [kind : String])
+  (:cold) : unit
+  (for [row
+    (iterator.range 0 comptime_diagnostics.compiler-comptime-journal-row-count)]
+    (let
+      [body : i64 (comptime_diagnostics.compiler-comptime-journal-word row 2)]
+      (when
+        (and
+          (=
+            (comptime_diagnostics.compiler-comptime-journal-word row 0)
+            comptime_diagnostics.compiler-comptime-journal-generated-kind)
+          (=
+            (comptime_diagnostics.compiler-comptime-journal-word row 1)
+            name-id)
+          (compiler-expand-decl-body-listed? walk body))
+        (compiler-expand-decl-body! walk names body kind name-id "")
+        (return unit)))))
 
 ;; The resolved type of `decl`, when a macro generated it, as `typelisp doc`
 ;; and the language server render it; "" otherwise.
@@ -513,6 +551,14 @@
         (when
           generated?
           (compiler-expand-decl-body! walk names body "macro" name type-text))]
+      [(or (DefStruct _ name _ _ _) (DefStructLifetimes _ name _ _ _ _))
+        (when
+          generated?
+          (compiler-expand-decl-aggregate! walk names name "struct"))]
+      [(or (DefEnum _ name _ _) (DefEnumLifetimes _ name _ _ _))
+        (when
+          generated?
+          (compiler-expand-decl-aggregate! walk names name "enum"))]
       [(Test name body _ _)
         (cond
           [generated?
@@ -1394,3 +1440,49 @@
     [(QueryFailed diagnostics) (Failed diagnostics)]
     [(Invocations _ _ diagnostics) (Failed diagnostics)]
     [(Declarations _ diagnostics) (Failed diagnostics)]))
+
+;; A route is the route of one invocation: the same macro invoked at another
+;; span, or at the same span of another file, ran in source CTFE.
+(test
+  expand-route-is-per-invocation
+  (let
+    [name-id : i64 (ci.intern "expand-route-test/m")]
+    [path-a : i64 (ci.intern "a.tl")]
+    [path-b : i64 (ci.intern "b.tl")]
+    [span-a : ast.AstSourceSpan (ast.AstSourceSpan 3 5 3 9)]
+    [span-b : ast.AstSourceSpan (ast.AstSourceSpan 4 5 4 9)]
+    [frames : CompilerExpandFrames (compiler-expand-frames-new)]
+    (comptime_diagnostics.compiler-comptime-route-journal-begin!)
+    (comptime_diagnostics.compiler-comptime-route-note-native!
+      "expand-route-test/m"
+      path-a
+      span-a)
+    (compiler-expand-frames-push!
+      (&mut frames)
+      name-id
+      (tc.macro-expansion-provenance-id path-a -1)
+      span-a
+      1)
+    (compiler-expand-frames-push!
+      (&mut frames)
+      name-id
+      (tc.macro-expansion-provenance-id path-a -1)
+      span-b
+      1)
+    (compiler-expand-frames-push!
+      (&mut frames)
+      name-id
+      (tc.macro-expansion-provenance-id path-b -1)
+      span-a
+      1)
+    (let
+      [routes : String
+        (str_cat.str-cat
+          (compiler-expand-frame-ref (& frames) 0).route
+          (compiler-expand-frame-ref (& frames) 1).route
+          (compiler-expand-frame-ref (& frames) 2).route)]
+      (comptime_diagnostics.compiler-comptime-route-journal-end!)
+      (unless
+        (string.eq (& routes) "native-tlcisource-ctfesource-ctfe")
+        (io.panic
+          "expand reports a macro's native route for another invocation")))))

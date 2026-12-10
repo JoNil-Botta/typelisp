@@ -130,6 +130,17 @@
         (live.compiler-live-set-eq? deduplicated (compiler-live-set2 31 66))))
     ok))
 
+(define (compiler-live-scratch-eq-set?
+  [words : (__tl_dyn-array i64)]
+  [active-count : i64]
+  [set : live.CompilerLiveI64Set]) : bool
+  (live.compiler-live-scratch-eq-set-from?
+    (unsafe
+      (__tl_array-data words))
+    active-count
+    (& set)
+    0))
+
 (define (compiler-live-scratch-ops-ok?) : bool
   (let
     [words : (__tl_dyn-array i64) (__tl_make-array i64 6)]
@@ -138,46 +149,43 @@
     [copy-ok : bool
       (and
         (= copy-count 5)
-        (live.compiler-live-scratch-eq-set?
+        (compiler-live-scratch-eq-set?
           (compiler-live-test-words-copy (& words))
           copy-count
           (compiler-live-set3 1 64 130)))]
-    [union-count : i64
-      (live.compiler-live-scratch-union-set!
-        (live.compiler-live-shared-view words)
-        copy-count
-        (compiler-live-set2 65 191))]
-    [union-ok : bool
+    [grown : live.CompilerLiveI64Set (compiler-live-set5 1 64 65 130 191)]
+    [grown-count : i64 (live.compiler-live-scratch-copy-set! (& words) grown)]
+    [grown-ok : bool
       (and
-        (= union-count 6)
-        (live.compiler-live-scratch-eq-set?
+        (= grown-count 6)
+        (compiler-live-scratch-eq-set?
           (compiler-live-test-words-copy (& words))
-          union-count
+          grown-count
           (compiler-live-set5 1 64 65 130 191)))]
     [step-uses : live.CompilerLiveI64Set (live.compiler-live-set1 0)]
     [step-defs : live.CompilerLiveI64Set (compiler-live-set2 1 130)]
     [step-count : i64
       (live.compiler-live-scratch-step!
         (& words)
-        union-count
+        grown-count
         step-uses
         step-defs)]
     [step-ok : bool
       (and
         (= step-count 6)
-        (live.compiler-live-scratch-eq-set?
+        (compiler-live-scratch-eq-set?
           (compiler-live-test-words-copy (& words))
           step-count
           (compiler-live-set4 0 64 65 191))
         (live.compiler-live-set-eq?
-          (live.compiler-live-scratch-freeze (& words) step-count)
+          (live.compiler-live-scratch-freeze-range (& words) 0 step-count)
           (compiler-live-set4 0 64 65 191)))]
     [short : live.CompilerLiveI64Set (live.compiler-live-set1 7)]
     [short-count : i64 (live.compiler-live-scratch-copy-set! (& words) short)]
     [short-ok : bool
       (and
         (= short-count 1)
-        (live.compiler-live-scratch-eq-set?
+        (compiler-live-scratch-eq-set?
           (compiler-live-test-words-copy (& words))
           short-count
           (live.compiler-live-set1 7))
@@ -185,7 +193,7 @@
     [_cleared : unit (live.compiler-live-scratch-clear! (& words))]
     (and
       copy-ok
-      union-ok
+      grown-ok
       step-ok
       short-ok
       (= (live.compiler-live-set-trim-length words 6) 0))))
@@ -254,8 +262,6 @@
     [ids : (__tl_dyn-array i64) (__tl_make-array i64 4)]
     [set-use-words : (__tl_dyn-array i64) (__tl_make-array i64 6)]
     [set-def-words : (__tl_dyn-array i64) (__tl_make-array i64 6)]
-    [id-use-words : (__tl_dyn-array i64) (__tl_make-array i64 6)]
-    [id-def-words : (__tl_dyn-array i64) (__tl_make-array i64 6)]
     [seed : live.CompilerLiveI64Set (compiler-live-set3 1 64 130)]
     [set-active : i64 (live.compiler-live-scratch-copy-set! (& set-words) seed)]
     [id-active : i64 (live.compiler-live-scratch-copy-set! (& id-words) seed)]
@@ -280,18 +286,12 @@
       (and
         (= set-count id-count)
         (live.compiler-live-set-eq?
-          (live.compiler-live-scratch-freeze (& set-words) set-count)
-          (live.compiler-live-scratch-freeze (& id-words) id-count)))]
+          (live.compiler-live-scratch-freeze-range (& set-words) 0 set-count)
+          (live.compiler-live-scratch-freeze-range (& id-words) 0 id-count)))]
     ;; The block use/def accumulation: `9` is already defined by an earlier
     ;; instruction, so using it here must NOT make it a block use; `70` must.
     [_seed-defs : unit
-      (begin
-        (live.compiler-live-set-builder-insert! (&mut set-def-words) 9)
-        (live.compiler-live-set-builder-insert! (&mut id-def-words) 9))]
-    [_step2-ids : unit
-      (begin
-        (set! (array-ref ids 0) 9)
-        (set! (array-ref ids 1) 70))]
+      (live.compiler-live-set-builder-insert! (&mut set-def-words) 9)]
     [instr-uses : live.CompilerLiveI64Set (compiler-live-set2 9 70)]
     [instr-defs : live.CompilerLiveI64Set (live.compiler-live-set1 130)]
     [_set-step : unit
@@ -300,31 +300,14 @@
         (& set-def-words)
         instr-uses
         instr-defs)]
-    [starts : live.CompilerLiveTransferStarts
-      (live.CompilerLiveTransferStarts 6 0)]
-    [id-use-count : i64
-      (live.compiler-live-block-use-def-step-ids!
-        (&mut id-use-words)
-        (&mut id-def-words)
-        ids
-        2
-        130
-        0
-        (&mut starts))]
     [use-def-ok : bool
       (and
-        (= id-use-count 3)
-        (= starts.uses 2)
-        (= starts.defs 0)
         (live.compiler-live-set-eq?
-          (live.compiler-live-scratch-freeze (& set-use-words) 6)
+          (live.compiler-live-scratch-freeze-range (& set-use-words) 0 6)
           (live.compiler-live-set1 70))
         (live.compiler-live-set-eq?
-          (live.compiler-live-scratch-freeze (& set-use-words) 6)
-          (live.compiler-live-scratch-freeze (& id-use-words) 6))
-        (live.compiler-live-set-eq?
-          (live.compiler-live-scratch-freeze (& set-def-words) 6)
-          (live.compiler-live-scratch-freeze (& id-def-words) 6)))]
+          (live.compiler-live-scratch-freeze-range (& set-def-words) 0 6)
+          (compiler-live-set2 9 130)))]
     ;; A use list wider than the buffer reports -1 so the caller can fall back.
     [narrow : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     [overflow-ok : bool
@@ -516,15 +499,14 @@
             (compiler-live-block-uses block)
             (live.compiler-live-set1 2))
           (live.compiler-live-set-eq?
-            (live.compiler-live-block-defs
-              (compiler-live-test-block-copy (& block)))
+            (live.clone-compiler-live-i64-set (& block.defs))
             (compiler-live-set2 0 1))
           (live.compiler-live-set-eq?
             (live.compiler-live-block-live-in
               (compiler-live-test-block-copy (& block)))
             (live.compiler-live-set1 2))
           (live.compiler-live-set-eq?
-            (live.compiler-live-block-live-out block)
+            (live.clone-compiler-live-i64-set (& block.live-out))
             (live.compiler-live-set-empty))
           (live.compiler-live-set-eq?
             (live.compiler-live-after
@@ -583,8 +565,7 @@
             (compiler-live-block-uses block)
             (compiler-live-set2 1 2))
           (live.compiler-live-set-eq?
-            (live.compiler-live-block-defs
-              (compiler-live-test-block-copy (& block)))
+            (live.clone-compiler-live-i64-set (& block.defs))
             (live.compiler-live-set1 3))
           (live.compiler-live-set-eq?
             (live.compiler-live-block-live-in block)
@@ -643,15 +624,16 @@
                             (live.compiler-live-block-live-in edge-precise-join)
                             (live.compiler-live-set-empty))
                           (live.compiler-live-set-eq?
-                            (live.compiler-live-block-live-out baseline-left)
+                            (live.clone-compiler-live-i64-set
+                              (& baseline-left.live-out))
                             (compiler-live-set2 1 2))
                           (live.compiler-live-set-eq?
-                            (live.compiler-live-block-live-out
-                              edge-precise-left)
+                            (live.clone-compiler-live-i64-set
+                              (& edge-precise-left.live-out))
                             (live.compiler-live-set1 1))
                           (live.compiler-live-set-eq?
-                            (live.compiler-live-block-live-out
-                              edge-precise-right)
+                            (live.clone-compiler-live-i64-set
+                              (& edge-precise-right.live-out))
                             (live.compiler-live-set1 2)))]
                       [(No) false])]
                   [(No) false])]
@@ -914,8 +896,7 @@
     ;; Leading phis read in parallel (see compiler-live-leading-phi-count).
     [phi-end : i64
       (if (= index 0)
-        (live.compiler-live-leading-phi-count
-          (ir.clone-compiler-ir-instr-seq (& instrs)))
+        (live.compiler-live-leading-phi-count (& instrs))
         0)]
     [out-uses : live.CompilerLiveI64Set uses]
     [out-defs : live.CompilerLiveI64Set defs]

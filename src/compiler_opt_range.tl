@@ -3965,70 +3965,29 @@
         (opt-range-trail-rollback! st tmark)
         (set! st.rel-len rmark)))))
 
-;; --- Pre-scan & dom-child CSR builder ----------------------------------------
-(define (opt-range-build-dom-children!
+;; --- Pre-scan & dom-child order --------------------------------------------
+;; Sort each parent's dom children (the optimizer's `opt-dom-children-csr`) by
+;; rpo-num so diamond arms run before their merge block.
+(define (opt-range-sort-dom-children!
   [st : (&mut OptRangeState)]
-  [reachable : (& (__tl_dyn-array bool))]
-  [rpo-num : (& (__tl_dyn-array i64))]
-  [idom : (& (__tl_dyn-array i64))]
-  [entry-id : i64]) : unit
-  (let
-    [bc : i64 st.block-count]
-    [counts : (__tl_dyn-array i64) (opt-range-i64-arr bc)]
-    (for [id (iterator.range 0 bc)]
-      (when
-        (and (array-ref reachable id) (!= id entry-id))
-        (let
-          [p : i64 (array-ref idom id)]
-          (when
-            (and (>= p 0) (< p bc))
-            (set! (array-ref counts p) (+ (array-ref counts p) 1))))))
+  [rpo-num : (& (__tl_dyn-array i64))]) : unit
+  (for [p (iterator.range 0 st.block-count)]
     (let
-      [sum : i64 0]
-      (for [id (iterator.range 0 bc)]
-        (set! (array-ref st.dom-child-off id) sum)
-        (+= sum (array-ref counts id)))
-      (set! (array-ref st.dom-child-off bc) sum)
-      (set!
-        st.dom-child-ids
-        (opt-range-i64-arr
-          (if (< sum 1)
-            1
-            sum)))
-      (let
-        [cursor : (__tl_dyn-array i64) (opt-range-i64-arr bc)]
-        (for [id (iterator.range 0 bc)]
-          (set! (array-ref cursor id) (array-ref st.dom-child-off id)))
-        (for [id (iterator.range 0 bc)]
-          (when
-            (and (array-ref reachable id) (!= id entry-id))
-            (let
-              [p : i64 (array-ref idom id)]
-              (when
-                (and (>= p 0) (< p bc))
-                (let
-                  [at : i64 (array-ref cursor p)]
-                  (set! (array-ref st.dom-child-ids at) id)
-                  (set! (array-ref cursor p) (+ at 1)))))))
-        ;; Sort each parent's dom children by rpo-num so diamond arms run
-        ;; before their merge block.
-        (for [p (iterator.range 0 bc)]
-          (let
-            [cs : i64 (array-ref st.dom-child-off p)]
-            [ce : i64 (array-ref st.dom-child-off (+ p 1))]
-            (for [i (iterator.range (+ cs 1) ce)]
-              (let
-                [key : i64 (array-ref st.dom-child-ids i)]
-                [kr : i64 (array-ref rpo-num key)]
-                [j : i64 (- i 1)]
-                (while (and
-                  (>= j cs)
-                  (> (array-ref rpo-num (array-ref st.dom-child-ids j)) kr))
-                  (set!
-                    (array-ref st.dom-child-ids (+ j 1))
-                    (array-ref st.dom-child-ids j))
-                  (-= j 1))
-                (set! (array-ref st.dom-child-ids (+ j 1)) key)))))))))
+      [cs : i64 (array-ref st.dom-child-off p)]
+      [ce : i64 (array-ref st.dom-child-off (+ p 1))]
+      (for [i (iterator.range (+ cs 1) ce)]
+        (let
+          [key : i64 (array-ref st.dom-child-ids i)]
+          [kr : i64 (array-ref rpo-num key)]
+          [j : i64 (- i 1)]
+          (while (and
+            (>= j cs)
+            (> (array-ref rpo-num (array-ref st.dom-child-ids j)) kr))
+            (set!
+              (array-ref st.dom-child-ids (+ j 1))
+              (array-ref st.dom-child-ids j))
+            (-= j 1))
+          (set! (array-ref st.dom-child-ids (+ j 1)) key))))))
 
 (define (opt-range-prescan-set-int-meta!
   [st : (&mut OptRangeState)]
@@ -4217,9 +4176,10 @@
   [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
   [reachable : (& (__tl_dyn-array bool))]
   [rpo-num : (& (__tl_dyn-array i64))]
-  [idom : (& (__tl_dyn-array i64))]
   [tin : (& (__tl_dyn-array i64))]
   [tout : (& (__tl_dyn-array i64))]
+  [dom-child-off : (__tl_dyn-array i64)]
+  [dom-child-ids : (__tl_dyn-array i64)]
   [pred-off : (& (__tl_dyn-array i64))]
   [pred-edges : (& (__tl_dyn-array i64))]
   [addr-taken-marks : (& (__tl_dyn-array bool))]
@@ -4282,8 +4242,8 @@
                   0
                   32
                   (opt-range-bool-arr block-count)
-                  (opt-range-i64-arr (+ block-count 1))
-                  (opt-range-i64-arr 1)
+                  dom-child-off
+                  dom-child-ids
                   out-blocks
                   out-changed
                   false
@@ -4291,12 +4251,7 @@
                   (opt-range-i64-arr 0)
                   0)]
               (opt-range-prescan! (&mut st) params block-dense reachable)
-              (opt-range-build-dom-children!
-                (&mut st)
-                reachable
-                rpo-num
-                idom
-                entry-id)
+              (opt-range-sort-dom-children! (&mut st) rpo-num)
               (opt-range-dfs!
                 (&mut st)
                 block-dense

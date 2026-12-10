@@ -61521,6 +61521,8 @@
       (match (opt-cfg-index-id (& context.index) context.entry-label)
         [(Some id) id]
         [(None) -1])]
+    [dom-children : OptCfgCsr
+      (opt-dom-children-csr (& context.index) (& context.doms.idom))]
     (opt_range.opt-range-cvp-blocks
       type-segment-bases
       params
@@ -61532,9 +61534,10 @@
       (& context.index.blocks)
       (& context.index.reachable)
       (& context.index.rpo-num)
-      (& context.doms.idom)
       (& context.doms.tin)
       (& context.doms.tout)
+      dom-children.offsets
+      dom-children.edges
       (& context.index.preds.offsets)
       (& context.index.preds.edges)
       (& opt-function-addr-taken.marks)
@@ -64605,7 +64608,19 @@
     functions
     library-mode?
     trace?
-    opt-ipa-build-cfg-loops))
+    opt-ipa-build-cfg-loops
+    opt-ipa-scc-of))
+
+;; ipa_pack's SCC partition of its sorted CSR call graph, by opt-scc-compute.
+(define (opt-ipa-scc-of
+  [count : i64]
+  [offsets : (__tl_dyn-array i64)]
+  [targets : (__tl_dyn-array i64)]) : (__tl_dyn-array i64)
+  (let
+    [len : i64 (array-ref offsets count)]
+    [graph : OptCallGraph
+      (OptCallGraph count offsets (opt_dense_i64_vec.Vec targets len))]
+    (opt-scc-compute (& graph)).scc-of))
 
 (define (opt-tailrec-post-o2-function-seq
   [type-segment-bases : i64]

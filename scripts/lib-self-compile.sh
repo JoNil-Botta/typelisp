@@ -1109,7 +1109,8 @@ sc_account_valid() {
 # workflow: yes when the commit's tree carries the reference workflow.
 # account:  complete when its ledger run produced a verified complete account.
 # entry:    present, pending, zero-run (confirmed empty listing), missing, or
-#           listed (in the reviewed gap list, reconstructed by this ledger).
+#           listed (in the reviewed gap list, or its push run was cancelled:
+#           reconstructed by this ledger).
 # checkpoint: yes when the reviewed checkpoint file names this commit.
 # Prints `base<TAB>anchor|account|checkpoint<TAB>commit` followed by one
 # `gap<TAB>commit` per merge to apply (`listed<TAB>commit` for a listed one),
@@ -1265,8 +1266,8 @@ sc_list_reference_runs() {
 #   Locate the newest push-to-main run of the reference workflow for COMMIT,
 #   require JOB (in that run's latest attempt) to be completed, and download
 #   ARTIFACT. Sets SC_RUN_STATUS to ok, queued, in_progress, absent, rejected or
-#   api-error, SC_RUN_ID and SC_RUN_ATTEMPT, SC_JOB_CONCLUSION, and appends
-#   reasons to DEST/reasons.
+#   api-error, SC_RUN_ID and SC_RUN_ATTEMPT, SC_RUN_CONCLUSION (the run's),
+#   SC_JOB_CONCLUSION, and appends reasons to DEST/reasons.
 sc_fetch_run_artifact() {
     _sfra_kind=$1
     _sfra_commit=$2
@@ -1277,6 +1278,7 @@ sc_fetch_run_artifact() {
     : > "$_sfra_dest/reasons"
     SC_RUN_ID=
     SC_RUN_ATTEMPT=
+    SC_RUN_CONCLUSION=
     SC_JOB_CONCLUSION=
     if ! _sfra_runs=$(sc_list_reference_runs "$_sfra_commit" "$_sfra_dest/runs.json"); then
         SC_RUN_STATUS=api-error
@@ -1300,6 +1302,7 @@ sc_fetch_run_artifact() {
     fi
     SC_RUN_ID=$(printf '%s' "$_sfra_sel" | cut -f1)
     _sfra_runstatus=$(printf '%s' "$_sfra_sel" | cut -f3)
+    SC_RUN_CONCLUSION=$(printf '%s' "$_sfra_sel" | cut -f4)
     if ! sc_api "repos/$GITHUB_REPOSITORY/actions/runs/$SC_RUN_ID/jobs?filter=all&per_page=100" \
         "$_sfra_dest/jobs.json"; then
         SC_RUN_STATUS=api-error

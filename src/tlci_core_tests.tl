@@ -519,7 +519,7 @@
   (match (tlci.tlci-emit-image (& image))
     [(Err _) false]
     [(Ok bytes)
-      (match (tlci.tlci-parse-image (& (clone.deep bytes)))
+      (match (tlci.tlci-parse-image (& (clone.deep bytes)) true)
         [(Err _) false]
         [(Ok parsed)
           (match (tlci.tlci-emit-image (& parsed))
@@ -698,7 +698,7 @@
 (define (tlci-test-parse-rejects?
   [bytes : (__tl_dyn-array u8)]
   [expected : String]) : bool
-  (match (tlci.tlci-parse-image (& bytes))
+  (match (tlci.tlci-parse-image (& bytes) true)
     [(Err message) (string.eq message expected)]
     [(Ok _) false]))
 
@@ -773,7 +773,7 @@
         (&mut bytes)
         tlci.tlci-hash-field-offset
         (tlci.tlci-content-hash bytes))
-      (match (tlci.tlci-parse-image (& bytes))
+      (match (tlci.tlci-parse-image (& bytes) true)
         [(Err message) (Rejected message)]
         [(Ok image) (tlci.tlci-image-admit-host image host-platform)])]))
 

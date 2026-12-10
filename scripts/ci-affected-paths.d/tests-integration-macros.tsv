@@ -1,0 +1,15 @@
+path	required	advisory	reason
+tests/integration/macro_struct_pattern*.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-codegen-target-parity	@corpus	Macro-produced struct patterns retain constructor ownership and binding modes across native optimization levels and targets.
+tests/integration/lambda_capture_atomic_arena_*.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-regalloc-backend-asm-shape-gates	@corpus	Captured atomic Arena roots retain allocation and destruction behavior plus both-target capture shapes.
+tests/integration/lambda_capture_lifetime_enum*.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-regalloc-backend-asm-shape-gates	@corpus	Lifetime enum capture keeps packed one/two-word and nested values while retaining memory snapshots.
+tests/integration/macro_import_order_*.tl	stage2-compile-profile-verifier	@corpus	The profile verifier constructs the repro and format-first macro-import-order source paths.
+tests/integration/enum_constructor_owner_*.tl	stage2-codegen-target-parity	@corpus	Direct target-parity fixtures and their shared owner-local struct declarations.
+tests/integration/for_macro.tl	stage2-compile-profile-verifier,stage2-prelude-macro-mutation-guard	@corpus	Direct fixture input in verify-compile-profile.sh, verify-prelude-mutation.sh.
+tests/integration/generated_import_alias_scopes.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
+tests/integration/generated_option_result_families.tl	ir-observability-golden	@corpus	Direct fixture input in verify-ir-observability.sh.
+tests/integration/lambda_capture_struct_enum.tl	stage2-backend-target-assembly-parity	@corpus	Direct fixture input in check-backend-target-asm-parity.sh, check-codegen-target-parity.sh.
+tests/integration/source_selected_generated_dep.tl	stage2-cli-build-run-and-chooser-smoke	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/source_selected_generated_export.tl	stage2-cli-build-run-and-chooser-smoke	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/source_selected_generated_macro_dep.tl	stage2-cli-build-run-and-chooser-smoke	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/source_selected_generated_shadow.tl	stage2-cli-build-run-and-chooser-smoke	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/source_selected_generated_user.tl	stage2-cli-build-run-and-chooser-smoke	@corpus	Declared primary source or suite member in the reviewed fixture inventories.

@@ -19229,8 +19229,9 @@
   [v : (& ir.CompilerIrValue)]) : bool
   (and (opt-copy-safe-source? v) (not (opt-addr-taken-value? addr-taken v))))
 
-;; Returns `dst` if `instr` is one of the 7 CSE-eligible pure forms with
-;; copy-safe (or f64 for Mov/Splat) non-address-taken operands; else MIN_I64.
+;; Returns `dst` if `instr` is one of the 8 CSE-eligible pure forms with
+;; copy-safe (or f64 for Mov/Splat/FloatMulAdd) non-address-taken operands;
+;; else MIN_I64.
 (define (opt-global-instr-probe-dst
   [addr-taken : (& addr-taken (__tl_dyn-array bool))]
   [instr : (& ir.CompilerIrInstr)]) : i64
@@ -19252,6 +19253,22 @@
       [(or (Cast dst src _ _) (UnOp dst _ src _) (Word dst src _ _))
         (if (opt-global-val-ok? addr-taken src)
           dst
+          none)]
+      [(FloatMulAdd payload)
+        (if (and
+          (or
+            (opt-copy-safe-source? (& payload.a))
+            (opt-value-f64? (& payload.a)))
+          (not (opt-addr-taken-value? addr-taken (& payload.a)))
+          (or
+            (opt-copy-safe-source? (& payload.b))
+            (opt-value-f64? (& payload.b)))
+          (not (opt-addr-taken-value? addr-taken (& payload.b)))
+          (or
+            (opt-copy-safe-source? (& payload.c))
+            (opt-value-f64? (& payload.c)))
+          (not (opt-addr-taken-value? addr-taken (& payload.c))))
+          payload.dst
           none)]
       [_ none])))
 
@@ -19300,6 +19317,24 @@
         (hash.combine
           (hash.combine (hash.i64 block) (hash.i64 calls))
           (hash.combine (hash.i64 index) (opt-global-vt-hash bases v ty))))]
+    [(FloatMulAdd payload)
+      (let
+        [swap? : bool (opt-float-mul-add-ab-swap? (& payload.a) (& payload.b))]
+        [ha : i64
+          (opt-value-hash
+            (if swap?
+              (& payload.b)
+              (& payload.a)))]
+        [hb : i64
+          (opt-value-hash
+            (if swap?
+              (& payload.a)
+              (& payload.b)))]
+        (hash.combine
+          8
+          (hash.combine
+            (hash.combine ha hb)
+            (opt-global-vt-hash bases (& payload.c) (& payload.ty)))))]
     [_ 0]))
 
 (define (opt-global-vt-eq
@@ -19361,6 +19396,19 @@
             (= ablock bblock)
             (= acalls bcalls)
             (opt-global-vt-eq bases av bv at bt))]
+        [_ false])]
+    [(FloatMulAdd ap)
+      (match b
+        [(FloatMulAdd bp)
+          (and
+            (or
+              (and
+                (opt-value-eq (& ap.a) (& bp.a))
+                (opt-value-eq (& ap.b) (& bp.b)))
+              (and
+                (opt-value-eq (& ap.a) (& bp.b))
+                (opt-value-eq (& ap.b) (& bp.a))))
+            (opt-global-vt-eq bases (& ap.c) (& bp.c) (& ap.ty) (& bp.ty)))]
         [_ false])]
     [_ false]))
 

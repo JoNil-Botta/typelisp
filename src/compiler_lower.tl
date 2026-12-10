@@ -25250,33 +25250,24 @@
   [state : LowerState]
   [args : ast.AstExprList]
   [result-ty : (& ast.AstType)]
-  [origin : ast.AstExpr]) : ResultLowerExpr
+  [origin : i64]) : ResultLowerExpr
   (if (= args.len 3)
     (let
-      [arg0 : ast.AstExpr
-        (tc_core.tc-context-expr-get
-          scope.ctx
-          (ast.ast-expr-list-get (& args) 0 0))]
-      [arg1 : ast.AstExpr
-        (tc_core.tc-context-expr-get
-          scope.ctx
-          (ast.ast-expr-list-get (& args) 1 0))]
-      [arg2 : ast.AstExpr
-        (tc_core.tc-context-expr-get
-          scope.ctx
-          (ast.ast-expr-list-get (& args) 2 0))]
-      [lowered0 (try (lower-expr-expected scope state (& arg0) result-ty arg0))]
+      [arg0 : i64 (ast.ast-expr-list-get (& args) 0 0)]
+      [arg1 : i64 (ast.ast-expr-list-get (& args) 1 0)]
+      [arg2 : i64 (ast.ast-expr-list-get (& args) 2 0)]
+      [lowered0 (try (lower-expr-expected-id scope state arg0 result-ty arg0))]
       (match lowered0
         [(Expr state0 val0 _)
           (let
             [lowered1
-              (try (lower-expr-expected scope state0 (& arg1) result-ty arg1))]
+              (try (lower-expr-expected-id scope state0 arg1 result-ty arg1))]
             (match lowered1
               [(Expr state1 val1 _)
                 (let
                   [lowered2
                     (try
-                      (lower-expr-expected scope state1 (& arg2) result-ty arg2))]
+                      (lower-expr-expected-id scope state1 arg2 result-ty arg2))]
                   (match lowered2
                     [(Expr state2 val2 _)
                       (match (lower-state-alloc-var state2)
@@ -25306,7 +25297,7 @@
                                     (ast.clone-ast-type result-ty))))]
                             (Ok
                               (Expr
-                                (lower-state-emit-at-expr
+                                (lower-state-emit-at-id
                                   scope.ctx
                                   allocated
                                   instr
@@ -25314,7 +25305,7 @@
                                 (Var var-id)
                                 (ast.clone-ast-type result-ty))))])]))]))]))
     (Err
-      (lower-err-at
+      (lower-err-at-id
         scope.ctx
         origin
         "lower: __tl_float_mul_add expects exactly three arguments"))))

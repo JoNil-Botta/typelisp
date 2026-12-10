@@ -400,6 +400,14 @@
   (:cold) : load.ResultCompilerLoadWithPaths
   (let
     [stdlib-roots : svec.Vec (svec.new)]
+    ;; In-process source tests run without embedded stdlib; mark `stdlib/` as
+    ;; the stdlib provider root so real stdlib imports keep stdlib provenance.
+    [_stdlib-root : unit
+      (begin
+        (svec.push-ref! (&mut stdlib-roots) "stdlib")
+        (load.compiler-load-session-state-note-configured-stdlib-roots!
+          (& load.compiler-load-active-session-state)
+          (& stdlib-roots)))]
     [cfgs : sym_i64_env.SymI64Env (typecheck-compiler-source-language-cfgs)]
     (match (load.compiler-load-core-macro-prelude-with-roots-cfg
       (sym_i64_env.sym-i64-empty)

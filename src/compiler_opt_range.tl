@@ -341,14 +341,6 @@
         (= (bit-and sup.kz (bit-not sub.kz)) (cast 0 : u64))
         (= (bit-and sup.ko (bit-not sub.ko)) (cast 0 : u64)))]))
 
-(define (opt-range-eq? [a : (& OptRangeVal)] [b : (& OptRangeVal)]) : bool
-  (and
-    (= a.kind b.kind)
-    (= a.lo b.lo)
-    (= a.hi b.hi)
-    (= a.kz b.kz)
-    (= a.ko b.ko)))
-
 ;; --- Type classification helpers ---------------------------------------------
 (define (opt-range-type-signed? [ty : (& ast.AstType)]) : bool
   (match ty

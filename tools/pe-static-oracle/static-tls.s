@@ -1,5 +1,16 @@
 # AMD64 /NODEFAULTLIB console fixture. Both callbacks must run in order
 # before the process entry and before each worker reads its own TLS copy.
+#
+# Exit 42 is success. Each failure has its own exit code:
+#   2       `initial` is not 20 at the entry (3, 4, 5: a callback marker,
+#           see attach_failure)
+#   6       `zero` is not 0 at the entry
+#   7, 8    the entry's `initial` or `zero` changed across the join
+#   10      CreateThread failed
+#   11, 12  WaitForSingleObject timed out or failed
+#   20+10w  worker w saw a non-zero `zero` at its start
+#   21+10w  worker w's `initial` is not 21 (22, 23, 24: a callback marker)
+#   25+10w, 26+10w  worker w's `initial` or `zero` changed across its join
 .section .tls$B,"dw"
 .p2align 4
 initial:
@@ -33,6 +44,19 @@ tls_address:
     movl _tls_index(%rip), %ecx
     movq (%rax,%rcx,8), %rax
     retq
+
+# Private leaf. Map an unexpected `initial` in %ecx to an exit code: %edx
+# for an unrecognised value, %edx+1 for on_attach's `initial` marker (-1),
+# %edx+2 for finish_attach's (-2) and %edx+3 for on_attach's `zero` (-3).
+attach_failure:
+    movl %edx, %eax
+    cmpl $-3, %ecx
+    jl attach_failure_done
+    cmpl $-1, %ecx
+    jg attach_failure_done
+    subl %ecx, %eax
+attach_failure_done:
+    retq
 .ifdef archive_tls
 .section .text$attach,"xr",discard,on_attach
 .globl on_attach
@@ -51,9 +75,12 @@ attach:
     cmpl $17, initial@SECREL32(%rax)
     jne bad_attach
     cmpl $0, zero@SECREL32(%rax)
-    jne bad_attach
+    jne bad_attach_zero
     leal 17(%rdx), %ecx
     movl %ecx, initial@SECREL32(%rax)
+    jmp done
+bad_attach_zero:
+    movl $-3, initial@SECREL32(%rax)
     jmp done
 bad_attach:
     movl $-1, initial@SECREL32(%rax)
@@ -78,8 +105,11 @@ finish_attach_check:
     jne finish_attach_bad
     addl $2, initial@SECREL32(%rax)
     jmp finish_attach_done
+# Keep on_attach's marker.
 finish_attach_bad:
-    movl $-1, initial@SECREL32(%rax)
+    cmpl $0, initial@SECREL32(%rax)
+    jl finish_attach_done
+    movl $-2, initial@SECREL32(%rax)
 finish_attach_done:
     addq $40, %rsp
     retq
@@ -100,18 +130,26 @@ spawn_and_join:
     movq $0, 40(%rsp)
     call CreateThread
     testq %rax, %rax
-    je join_failed
+    je create_failed
     movq %rax, %rcx
     movl $30000, %edx
     call WaitForSingleObject
     testl %eax, %eax
-    jne join_failed
+    je joined
+    cmpl $0x102, %eax
+    jne wait_failed
+    movl $11, %eax
+    jmp join_done
+wait_failed:
+    movl $12, %eax
+    jmp join_done
+create_failed:
+    movl $10, %eax
+    jmp join_done
+joined:
     movl 48(%rsp), %ecx
     leaq worker_results(%rip), %rdx
     movl (%rdx,%rcx,4), %eax
-    jmp join_done
-join_failed:
-    movl $1, %eax
 join_done:
     addq $56, %rsp
     retq
@@ -123,11 +161,14 @@ worker:
     .seh_stackalloc 40
     .seh_endprologue
     movl %ecx, 32(%rsp)
+    imull $10, %ecx, %edx
+    addl $20, %edx
+    movl %edx, 36(%rsp)
     call tls_address
     cmpl $0, zero@SECREL32(%rax)
-    jne bad_thread
+    jne worker_zero_bad
     cmpl $21, initial@SECREL32(%rax)
-    jne bad_thread
+    jne worker_initial_bad
     movl 32(%rsp), %ecx
     leal 51(%rcx), %edx
     movl %edx, initial@SECREL32(%rax)
@@ -135,26 +176,41 @@ worker:
     movl %edx, zero@SECREL32(%rax)
 
     # Keep the initial thread and worker 0 live while worker 1 uses TLS.
-    # Each waits for its child and then checks its original values.
+    # Each waits for its child and then checks its original values. A
+    # failed child's code passes through unchanged.
     testl %ecx, %ecx
     jne check_worker_tls
     movl $1, %ecx
     call spawn_and_join
     cmpl $42, %eax
-    jne bad_thread
+    jne exit_thread
 check_worker_tls:
     call tls_address
     movl 32(%rsp), %ecx
     leal 51(%rcx), %edx
     cmpl %edx, initial@SECREL32(%rax)
-    jne bad_thread
+    jne worker_initial_lost
     leal 61(%rcx), %edx
     cmpl %edx, zero@SECREL32(%rax)
-    jne bad_thread
+    jne worker_zero_lost
     movl $42, %eax
     jmp exit_thread
-bad_thread:
-    movl $1, %eax
+worker_zero_bad:
+    movl 36(%rsp), %eax
+    jmp exit_thread
+worker_initial_bad:
+    movl initial@SECREL32(%rax), %ecx
+    movl 36(%rsp), %edx
+    addl $1, %edx
+    call attach_failure
+    jmp exit_thread
+worker_initial_lost:
+    movl 36(%rsp), %eax
+    addl $5, %eax
+    jmp exit_thread
+worker_zero_lost:
+    movl 36(%rsp), %eax
+    addl $6, %eax
 exit_thread:
     movl 32(%rsp), %ecx
     leaq worker_results(%rip), %rdx
@@ -175,24 +231,31 @@ _tl_start:
     .seh_endprologue
     call tls_address
     cmpl $20, initial@SECREL32(%rax)
-    jne bad
+    jne start_initial_bad
+    movl $6, %ecx
     cmpl $0, zero@SECREL32(%rax)
-    jne bad
+    jne finish
     movl $97, initial@SECREL32(%rax)
     movl $98, zero@SECREL32(%rax)
     xorl %ecx, %ecx
     call spawn_and_join
+    movl %eax, %ecx
     cmpl $42, %eax
-    jne bad
+    jne finish
     call tls_address
+    movl $7, %ecx
     cmpl $97, initial@SECREL32(%rax)
-    jne bad
+    jne finish
+    movl $8, %ecx
     cmpl $98, zero@SECREL32(%rax)
-    jne bad
+    jne finish
     movl $42, %ecx
     jmp finish
-bad:
-    movl $1, %ecx
+start_initial_bad:
+    movl initial@SECREL32(%rax), %ecx
+    movl $2, %edx
+    call attach_failure
+    movl %eax, %ecx
 finish:
     call ExitProcess
     int3

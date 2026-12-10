@@ -10,6 +10,7 @@
 (import compiler_linux_asm_symbols as sym)
 (import compiler_object_archive as archive)
 (import compiler_x64_encode_operands as op)
+(import compiler_x64_mir_debug as mir_dbg)
 (import stdlib.arena)
 (import stdlib.byte_buf)
 (import stdlib.byte_buf_core as buf)
@@ -186,7 +187,8 @@
   (fn-instrs mir_instrs.Vec)
   (fn-block-starts mir_i64s.Vec)
   (fn-syms mir_strings.Vec)
-  (fn-units mir_fn_units.Vec))
+  (fn-units mir_fn_units.Vec)
+  (debug mir_dbg.MirDebugSinkHandle))
 
 (defstruct MirDataSinkHandle
   (address i64))
@@ -201,7 +203,8 @@
   (fn-instrs mir_instrs.Vec)
   (fn-block-starts mir_i64s.Vec)
   (fn-syms mir_strings.Vec)
-  (fn-units mir_fn_units.Vec))
+  (fn-units mir_fn_units.Vec)
+  (debug mir_dbg.MirDebugUnit))
 
 (defenum ResultMirObjectUnit
   (:must-use)
@@ -249,7 +252,8 @@
         (mir_instrs.new)
         (mir_i64s.new)
         (mir_strings.new)
-        (mir_fn_units.new)))
+        (mir_fn_units.new)
+        (mir_dbg.mir-debug-sink-new home)))
     (MirDataSinkHandle
       (cast
         (unsafe
@@ -293,6 +297,10 @@
 (define (mir-data-sink-raw-len [handle : MirDataSinkHandle]) : i64
   (unsafe
     (deref (mir-data-sink-ptr handle)).raw-bytes.len))
+
+(define (mir-data-sink-debug [handle : MirDataSinkHandle]) : mir_dbg.MirDebugSinkHandle
+  (unsafe
+    (deref (mir-data-sink-ptr handle)).debug))
 
 (define (mir-data-sink-append-raw-str-range!
   [handle : MirDataSinkHandle]
@@ -665,6 +673,8 @@
         [fn-block-starts : mir_i64s.Vec (deref ptr).fn-block-starts]
         [fn-syms : mir_strings.Vec (deref ptr).fn-syms]
         [fn-units : mir_fn_units.Vec (deref ptr).fn-units]
+        [debug : mir_dbg.MirDebugUnit
+          (mir_dbg.mir-debug-sink-finish (deref ptr).debug)]
         (set! (deref ptr).raw-bytes (buf.byte-buf-builder-new))
         (set! (deref ptr).items (data_items.new))
         (set! (deref ptr).units (data_units.new))
@@ -682,7 +692,8 @@
           fn-instrs
           fn-block-starts
           fn-syms
-          fn-units)))))
+          fn-units
+          debug)))))
 
 (define (mir-object-unit-from-legacy-text [coff : bool] [legacy-asm : String]) : MirObjectUnit
   (MirObjectUnit
@@ -695,7 +706,8 @@
     (mir_instrs.new)
     (mir_i64s.new)
     (mir_strings.new)
-    (mir_fn_units.new)))
+    (mir_fn_units.new)
+    (mir_dbg.mir-debug-unit-empty)))
 
 (define (mir-object-unit-function-count [object-unit : (& MirObjectUnit)]) : i64
   object-unit.fn-units.len)
@@ -1416,6 +1428,8 @@
   [archive? : bool]) : archive.ResultObject
   (let
     [parser (reader.new-reader)]
+    (try
+      (mir_dbg.apply-pre-parse-linux! (&mut parser.debug) (& object-unit.debug)))
     (when
       (> (string.string-length (& object-unit.legacy-asm)) 0)
       (try (reader.parse-final! (&mut parser) (& object-unit.legacy-asm))))
@@ -1430,10 +1444,19 @@
   [archive? : bool]) : archive.ResultObject
   (let
     [parser (reader.new-windows-reader)]
+    (try
+      (mir_dbg.apply-pre-parse-windows!
+        (&mut parser.image)
+        (&mut parser.codeview)
+        (& object-unit.debug)))
     (when
       (> (string.string-length (& object-unit.legacy-asm)) 0)
       (try (reader.parse-final! (&mut parser) (& object-unit.legacy-asm))))
     (try (mir-emit-all-functions! (&mut parser.image) object-unit))
+    (try
+      (mir_dbg.apply-post-parse-windows!
+        (&mut parser.codeview)
+        (& object-unit.debug)))
     (try (mir-emit-all-data! (&mut parser.image) object-unit))
     (windows_asm.assemble-windows-image
       (&mut parser.image)

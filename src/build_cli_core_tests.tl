@@ -17,6 +17,10 @@
 (cfg test (import git_object_core as git))
 (cfg test (import package_cache_core as cache))
 (cfg test (import doc_test))
+(cfg
+  test
+  (import (vector.vector doc_test.DocTestExample core) as doc_example_vec))
+(cfg test (import (vector.vector doc_test.DocTestError core) as doc_error_vec))
 (cfg test (import test_cli_core))
 (cfg test (import stdlib.byte_buf))
 (import stdlib.io)
@@ -1837,8 +1841,8 @@
             (string.copy path))
             [(Extraction examples errors)
               (and
-                (= (doc_test.doc-test-example-list-count (& examples)) 1)
-                (= (doc_test.doc-test-error-list-count (& errors)) 0))]))
+                (= (doc_example_vec.len (& examples)) 1)
+                (= (doc_error_vec.len (& errors)) 0))]))
         (return 2))
       (match (build-package-load-include-snapshot importer (& include-form))
         [(Ok _ _ _ _) unit]
@@ -1894,13 +1898,13 @@
             (string.copy path))
             [(Extraction examples errors)
               (and
-                (= (doc_test.doc-test-example-list-count (& examples)) 0)
-                (= (doc_test.doc-test-error-list-count (& errors)) 1))])
+                (= (doc_example_vec.len (& examples)) 0)
+                (= (doc_error_vec.len (& errors)) 1))])
           (match (doc_test.doc-test-extract-source admitted)
             [(Extraction examples errors)
               (and
-                (= (doc_test.doc-test-example-list-count (& examples)) 1)
-                (= (doc_test.doc-test-error-list-count (& errors)) 0))]))
+                (= (doc_example_vec.len (& examples)) 1)
+                (= (doc_error_vec.len (& errors)) 0))]))
         (return 3))
       (match (build-package-load-include-snapshot importer (& include-form))
         [(Err boxed)

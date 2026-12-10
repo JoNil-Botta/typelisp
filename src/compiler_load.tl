@@ -1908,6 +1908,8 @@
         [kept : (__tl_dyn-array bool) (__tl_make-array bool count)]
         [pending : (__tl_dyn-array i64) (__tl_make-array i64 count)]
         [pending-len : i64 0]
+        [deps-of : (__tl_dyn-array (__tl_dyn-array i64))
+          (__tl_make-array (__tl_dyn-array i64) count)]
         [import-root : String (compiler-load-dirname entry-path)]
         (for [i (iterator.range 0 count)]
           (let
@@ -1935,7 +1937,8 @@
             (for [k (iterator.range 0 (array-length deps))]
               (when
                 (>= (array-ref deps k) 0)
-                (set! (array-ref imported (array-ref deps k)) true)))))
+                (set! (array-ref imported (array-ref deps k)) true)))
+            (set! (array-ref deps-of i) deps)))
         (for [i (iterator.range 0 count)]
           (when
             (and (not (array-ref readable i)) (array-ref imported i))
@@ -1946,11 +1949,8 @@
           [head : i64 0]
           (while (< head pending-len)
             (let
-              [deps : (__tl_dyn-array i64)
-                (compiler-load-tli-addr-import-indices
-                  addr
-                  (& index-of)
-                  (& (svec.get (& names) (array-ref pending head) "")))]
+              [deps : (& deps-of (__tl_dyn-array i64))
+                (& (array-ref deps-of (array-ref pending head)))]
               (for [k (iterator.range 0 (array-length deps))]
                 (let
                   [j : i64 (array-ref deps k)]

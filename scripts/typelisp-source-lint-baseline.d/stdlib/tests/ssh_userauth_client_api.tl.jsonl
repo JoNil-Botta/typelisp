@@ -1,0 +1,2 @@
+{"path":"stdlib/tests/ssh_userauth_client_api.tl","owner":"decl-v1/6:define12:check-banner","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"2/1/1:(12/1:&12/4:text2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"stdlib/tests/ssh_userauth_client_api.tl","owner":"decl-v1/6:define12:check-banner","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"2/1/1:(12/1:&12/8:language2/1:)","provenance":"editable-source","occurrence":0}

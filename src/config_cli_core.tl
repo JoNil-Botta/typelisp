@@ -1277,9 +1277,11 @@
             [(CompilerLoadNoPath)
               (config-show-command-error
                 (and structured lint)
-                (load.compiler-load-render-package-diagnostic
-                  (load.compiler-load-missing-package-manifest-diagnostic
-                    "could not find typelisp.pkg from '.' or any parent directory")))]
+                (str_cat.str-cat
+                  (load.compiler-load-render-package-diagnostic
+                    (load.compiler-load-missing-package-manifest-diagnostic
+                      "could not find typelisp.pkg from '.' or any parent directory"))
+                  "\n"))]
             [(CompilerLoadSomePath path)
               (match (load.compiler-load-read-manifest (& path))
                 [(Err diagnostic)
@@ -1312,7 +1314,8 @@
                       (config-manifest-error-detail
                         (diag.compiler-diagnostic-message-ref
                           (& (deref diagnostic)))
-                        (& path))))
+                        (& path))
+                      "\n"))
                   1]
                 [(Ok manifest)
                   (let

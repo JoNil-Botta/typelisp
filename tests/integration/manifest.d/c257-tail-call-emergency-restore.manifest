@@ -1,0 +1,4 @@
+# Regression test for #11303: restore emergency-borrowed registers before tail-call and return terminators.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c257_tail_call_emergency_restore|all|0,1,2|tests/integration/c257_tail_call_emergency_restore.tl|0|-|-|-|-

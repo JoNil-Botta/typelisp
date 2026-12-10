@@ -1,0 +1,1 @@
+{"path":"tests/fixtures/direct-object-compare/main.tl","owner":"decl-v1/6:define5:check","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"0/1/1:(12/3:not1/1:(12/1:=12/3:got12/4:want2/1:)2/1:)","provenance":"editable-source","occurrence":0}

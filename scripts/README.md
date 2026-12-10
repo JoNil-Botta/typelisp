@@ -627,7 +627,8 @@ recorded at upload, and runs `ci-lane.sh aggregate` on its own checkout bytes
 Actions check through `GITHUB_TOKEN`) on the PR head: `success` only from a
 passing aggregate. A failed or cancelled lane posts `failure` or `cancelled`
 for its host, and the latest check run of a name counts, so a passing
-"Re-run failed jobs" supersedes it. The aggregate requires every lane job to
+"Re-run failed jobs" supersedes it. A pull request from a fork gets a
+read-only token, so its lanes cannot post the check and it stays blocked. The aggregate requires every lane job to
 have succeeded, or to be still running in this attempt after its envelope,
 binds each lane to the attempt that executed its job (a
 "Re-run failed jobs" copy keeps the attempt that ran it), reads its envelope

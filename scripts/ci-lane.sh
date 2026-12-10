@@ -628,6 +628,9 @@ lane_finish() {
         sleep 30
     done
     echo ready=1
+    # The aggregate reads this checkout as the reference bytes, so it must be
+    # the tree the run checked out, not one its gates rewrote.
+    git -C "$ROOT" diff --quiet HEAD -- src stdlib tests || lane_fail "tracked sources changed during the lane"
     . "$ROOT/scripts/lib-ci-bootstrap-transport.sh"
     : > "$_lf_out/digests.tsv"
     while IFS=$TAB read -r _lf_lane _lf_attempt _lf_status _lf_name _lf_id _lf_digest; do

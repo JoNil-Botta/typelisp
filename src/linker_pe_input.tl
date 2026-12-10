@@ -37,6 +37,10 @@
   9)
 (define idata : i64
   10)
+
+;; Base relocations: planned after layout, never contributed by an input.
+(define reloc : i64
+  11)
 (define codeview : i64
   -2)
 

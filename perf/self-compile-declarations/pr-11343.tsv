@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	-13692.510	Unbuildable-base fallback to f938f41 (#11325) folds main's #11297 (borrow/load-CSE), #11299 (parse-once), #11328, and #11326 into the window; this 2-line red-main repair (opt-alias-bind ... (MayAlias)) skips no work. CI M(T) 115,998,002,059 vs M(A) 117,608,355,662 (-1,610,353,603 Ir, ref run 48454704060 attempt 1).

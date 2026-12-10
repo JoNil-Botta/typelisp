@@ -5,6 +5,7 @@
 (import (vector.vector String) as cli_svec)
 (import linker_archive_core as core)
 (import linker_ar_dialect_reader as ar)
+(import linker_coff_import_member_writer as imports)
 (import linker_coff_object_reader as cor)
 (import linker_archive_output as output)
 (import stdlib.byte_buf as buf)
@@ -109,6 +110,36 @@
     (if windows?
       hint-bytes
       0)))
+
+;; Microsoft import libraries (#11281) have their own budget; the shared
+;; default's 8 MiB retained limit held a table to about 21k code exports.
+;; It retains what the largest writable library can need: every row of the
+;; u16 member space (the three support objects and the member writer's 65532
+;; short imports, plus three special members), two index symbols per import
+;; and the three support symbols, one long name (the DLL basename, at most
+;; 4096 bytes) and the shared index-name budget. Input bytes, members and
+;; work keep the default ceilings. The import-library writer admits a table
+;; against it. The COFF library reader rescans with it only an archive past the
+;; default retained or index budget whose every member is an import member, so
+;; it admits what the writer can produce and an object library keeps the
+;; default budget.
+(define import-library-max-symbols : i64
+  (+ 3 (* 2 imports.coff-import-max-exports)))
+
+(define (import-library-limits) : core.ArchiveLimits
+  (core.ArchiveLimits
+    max-archive-bytes
+    65538
+    (+
+      (* 65538 core.retained-member-bytes)
+      (* max-archive-members decoded-member-bytes)
+      (long-name-retained imports.coff-import-max-name)
+      (* import-library-max-symbols (index-retained true))
+      object.max-name-bytes)
+    3
+    import-library-max-symbols
+    65539
+    4294967296))
 
 ;; Include the keys owned by the writer's per-member duplicate lookup in the
 ;; shared admission limit. The reader obtains the same byte count from the

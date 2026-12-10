@@ -1,0 +1,5 @@
+{"path":"tests/integration/format_debug_derive_reference_slots.tl","owner":"decl-v1/6:define12:point-depth?","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"2/1/1:(12/1:&12/1:p2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"tests/integration/format_debug_derive_reference_slots.tl","owner":"decl-v1/6:define14:mutable-depth?","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"2/1/1:(12/1:&12/1:p2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"tests/integration/format_debug_derive_reference_slots.tl","owner":"decl-v1/6:define6:views?","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"2/1/1:(12/1:&12/1:r2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"tests/integration/format_debug_derive_reference_slots.tl","owner":"decl-v1/6:define6:views?","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"2/1/1:(12/1:&12/1:s2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"tests/integration/format_debug_derive_reference_slots.tl","owner":"decl-v1/6:define6:views?","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"2/1/1:(12/1:&12/1:w2/1:)","provenance":"editable-source","occurrence":0}

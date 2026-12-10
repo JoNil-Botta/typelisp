@@ -108,9 +108,6 @@
 (define (source-error-span [err : SourceError]) : SourceSpan
   err.span)
 
-(define (source-error-kind [err : SourceError]) : SourceErrorKind
-  err.kind)
-
 (define (merge-spans [start : SourceSpan] [end : SourceSpan]) : SourceSpan
   (SourceSpan
     (span-start-line start)
@@ -163,19 +160,10 @@
       (abort.compiler-abort
         "tl: token.sym-id: unexpected token kind for symbol ID\n")]))
 
-;; Symbol text of `Token.Sym` (the empty string for any other kind): resolves
-;; the interned lexeme id back to text, the way a parser reads a symbol/name.
-(define (sym [t : Token]) : String
-  (match t
-    [(Sym id) (ci.intern-id-str id)]
-    [(or (LParen) (RParen) (Int _ _) (End) (Str _) (Char _) (Float _) (LBracket)
-         (RBracket) (Quote) (Backtick) (Comma) (CommaAt))
-      ""]))
-
 ;; String text of `Token.Str` (the empty string for any other kind): projects
 ;; the sliced inner text of a `"..."` literal back out of the enum, the way a
-;; parser reads a string-literal datum. Distinct from `sym` so a
-;; `Token.Str` and a `Token.Sym` with the same characters stay distinguishable.
+;; parser reads a string-literal datum. A `Token.Sym` with the same characters
+;; reads as the empty string, so the two stay distinguishable.
 (define (str [t : Token]) : String
   (match t
     [(Str id) (ci.intern-id-str id)]

@@ -1,5 +1,5 @@
 site	covered_by	reason
-ctfe/generated/ctfe-generated-name-store	ctfe/generated	Interns the leading, prefix and tail components of a dotted name that another generated-name site already supplies.
+ctfe/generated/ctfe-generated-name-store	-	Interns the leading, prefix and tail components of a dotted name that another dynamic generated-name site already supplies; no compiler-owned generated-name literal remains after #11186.
 ctfe/generated/ctfe-generated-string-value	-	Wraps a string value that comptime code computed. User code chose the spelling, so it adds no compiler-owned name.
 ctfe/generated/ctfe-name-text-id	-	Falls back to the macro argument's own source text when the syntax has no renderable source ID.
 ctfe/generated/ctfe-pattern-list-bindings-build	-	Numbers binders after a prefix the macro caller supplied. They are hygienic pattern locals with no fixed spelling.

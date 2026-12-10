@@ -1156,6 +1156,12 @@
   (lint-policy-level-enabled?
     (lint-policy-rule-level resolution.decisions rule-id)))
 
+;: Whether a project, profile, target or CLI layer assigns any level, so the
+;: resolution is more than the built-in defaults.
+(define (lint-policy-configured?
+  [resolution : (& resolution LintPolicyResolution)]) : bool
+  (> resolution.assignments.len 0))
+
 (define (lint-policy-legacy-assignment-add
   [slots : (&mut slots (__tl_dyn-array LintPolicyAssignment))]
   [len : i64]

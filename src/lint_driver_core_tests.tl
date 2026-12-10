@@ -857,7 +857,10 @@ end
             (let
               [roots : lint_svec.Vec
                 (lint_driver.selfhost-lint-package-import-roots
-                  (& source-set)
+                  (&
+                    (lint_driver.selfhost-lint-package-entry-path
+                      (& source-set)))
+                  (& source-set.manifest-dir)
                   (& (lint_svec.new)))]
               [dead-decls : lint_driver.SelfhostLintDeadDecls
                 (match (lint_driver.selfhost-lint-package-dead-code

@@ -118,7 +118,7 @@
         [(and
             (= record.kind (ci.intern-structural-kind-macro-global))
             (>= record.left-id 0)
-            (<= record.left-id 3))
+            (<= record.left-id 4))
           (doc-expand-source-name ctx record.right-id)]
         [(and
             (= record.kind (ci.intern-structural-kind-macro-local))
@@ -331,7 +331,8 @@
     [(or (Enum name) (Struct name) (Var name)) (doc-expand-name-text ctx name)]
     [(or (EnumArgs name args) (StructArgs name args) (VarArgs name args))
       (let
-        [lifetimes : ast.AstLifetimeList (deref args)]
+        [lifetimes : ast.AstLifetimeList
+          (ast.ast-lifetime-list-from-store ctx.type-segment-bases args)]
         (str_cat.str-cat
           "("
           (doc-expand-name-text ctx name)

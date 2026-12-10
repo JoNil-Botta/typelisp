@@ -77,6 +77,7 @@ cli_transcripts_files() {
                 tests/cli/public-package-policy.cases \
                 tests/cli/public-package-tree.cases \
                 tests/cli/public-package-metadata.cases \
+                tests/cli/public-package-fetched-link-args.cases \
                 tests/cli/public-cond-diagnostics.cases
             ;;
         3)
@@ -96,8 +97,10 @@ cli_transcripts_files() {
                 tests/cli/public-resolved-config.cases \
                 tests/cli/public-lint-config.cases \
                 tests/cli/public-lint-integration.cases \
+                tests/cli/public-check-configured-lint.cases \
                 tests/cli/public-prebuilt-stdlib.cases \
                 tests/cli/public-prebuilt-module-id-policy.cases \
+                tests/cli/public-prebuilt-spmd-10962.cases \
                 tests/cli/public-prebuilt-lambda-callback.cases \
                 tests/cli/public-cross-sysroot.cases \
                 tests/cli/public-run-events.cases \

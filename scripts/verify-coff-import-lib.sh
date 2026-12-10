@@ -59,19 +59,30 @@ check_def() {
     [ -s "$RUN/$name.ours.armap" ] || { echo "$name: empty archive map" >&2; exit 1; }
 }
 
-check_def example tests/fixtures/coff_import_library_amd64/example.def
+# example.def keeps llvm-dlltool's CONSTANT for the checked-in oracle library;
+# the tool rejects it with linker_pe_def_reader's diagnostic (#7223) and is
+# compared on the rest of the file.
+example=tests/fixtures/coff_import_library_amd64/example.def
+if "$RUN/coff-import-lib" "$example" "$RUN/constant.lib" 2> "$RUN/constant.err"; then
+    echo "example: CONSTANT was accepted" >&2
+    exit 1
+fi
+grep -q 'CONST and CONSTANT are not admitted export attributes' "$RUN/constant.err" || { cat "$RUN/constant.err" >&2; echo "example: CONSTANT was not rejected by the .def reader" >&2; exit 1; }
+grep -v CONSTANT "$example" > "$RUN/example.def"
+check_def example "$RUN/example.def"
 
 # A long DLL basename (a `//` longnames member) and 2000 exports, in no name
-# order, mixing code, DATA, CONSTANT, NONAME and PRIVATE.
+# order, mixing code, DATA, NONAME, PRIVATE (never with DATA, #7223) and named
+# exports without an ordinal (the policy assigns one; named imports carry none).
 awk 'BEGIN {
     print "LIBRARY typelisp_import_library_oracle.dll"
     print "EXPORTS"
     for (i = 1; i <= 2000; i++) {
-        line = sprintf("  Export_%04d @%d", (i * 37) % 2003, i)
+        line = sprintf("  Export_%04d", (i * 37) % 2003)
+        if (i % 11 == 0 || i % 17 != 0) line = sprintf("%s @%d", line, i)
         if (i % 11 == 0) line = line " NONAME"
         if (i % 7 == 0) line = line " DATA"
-        else if (i % 17 == 0) line = line " CONSTANT"
-        if (i % 13 == 0) line = line " PRIVATE"
+        else if (i % 13 == 0) line = line " PRIVATE"
         print line
     }
 }' > "$RUN/wide.def"

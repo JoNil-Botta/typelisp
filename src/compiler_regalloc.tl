@@ -13222,9 +13222,6 @@
 (define compiler-reg-block-weights-frequency? : bool
   true)
 
-(define (compiler-reg-block-weights-set-frequency! [on : bool]) : unit
-  (set! compiler-reg-block-weights-frequency? on))
-
 ;; Iterative DFS from block 0 over the successor CSR: `post` receives the
 ;; postorder, `edge-back` marks (1) every edge that closed on a block still on
 ;; the stack. Returns the number of blocks visited.
@@ -17330,41 +17327,6 @@
 (define (compiler-reg-call-hole-max-rounds) : i64
   3)
 
-;; MEMORY candidates. A value is one when the plan put it in MEMORY (an
-;; explicit Spill -- a missing assignment is the representation of a value the
-;; planner never admitted at all), it is a GP register-eligible scalar, and it
-;; is not one of the values the planner holds ineligible (address-taken, stack
-;; call argument, non-scalar). Params qualify. Under R3S-1 there is no
-;; `is-param -> csr-only` rule, so a split param gains whenever
-;; ANY pool register is free for the pieces -- carrying its crossings away drops
-;; `spans-call`, and the pieces then reach the caller-saved prefix too, not only
-;; a free callee-saved register.
-;;
-;; P3c's loop-boundary parking round shares this predicate and wants exactly
-;; this class, so the second (csr) class below is a separate predicate rather
-;; than a widening of this one.
-(define (compiler-reg-call-hole-eligible-var?
-  [type-segment-bases : i64]
-  [type-info : CompilerRegVarTypes]
-  [assignments : CompilerRegAssignmentTable]
-  [ineligible : (& ineligible live.CompilerLiveI64Set)]
-  [var : i64]) : bool
-  (if (live.compiler-live-set-contains? ineligible var)
-    false
-    (match (compiler-reg-assignment-lookup assignments var)
-      [(No) false]
-      [(Some location)
-        (match location
-          [(Spill _)
-            (match (compiler-reg-var-types-lookup type-info var)
-              [(No) false]
-              [(Some ty)
-                (compiler-reg-cold-call-protectable-type?
-                  type-segment-bases
-                  (& (compiler-reg-var-types-representations type-info))
-                  (& ty))])]
-          [_ false])])))
-
 (define (compiler-reg-call-hole-mark-eligible!
   [type-segment-bases : i64]
   [type-info : CompilerRegVarTypes]
@@ -17479,39 +17441,6 @@
             (compiler-reg-call-hole-callee-saved-reg? target-abi low)
             (compiler-reg-call-hole-callee-saved-reg? target-abi high))]
         [_ false])]))
-
-;; P7 -- the CSR candidates. A value the plan homed in a CALLEE-SAVED register
-;; is not paying reload traffic at its references, so the memory class's
-;; benefit/cost comparison cannot see what it costs: the price is two
-;; instructions in the PROLOGUE and EPILOGUE of every call of the function --
-;; on the hot path, whether or not the arm that forced the callee-saved home
-;; ever runs. A value whose only call crossings are on a cold side arm should
-;; instead live in a caller-saved register and pay carriers around the cold
-;; calls. Under R3S-1 an unpinned param can do this directly -- once the
-;; rewrite carries its crossings away, `spans-call` is false and the class
-;; reaches the whole caller-saved prefix, not just the incoming ABI register the
-;; pin walk hands back.
-;;
-;; The type and ineligibility conditions are the memory class's, unchanged: the
-;; rewrite is the same rewrite and the replan is the same replan.
-(define (compiler-reg-call-hole-csr-candidate-var?
-  [type-segment-bases : i64]
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [type-info : CompilerRegVarTypes]
-  [assignments : CompilerRegAssignmentTable]
-  [ineligible : (& ineligible live.CompilerLiveI64Set)]
-  [var : i64]) : bool
-  (if (live.compiler-live-set-contains? ineligible var)
-    false
-    (if (compiler-reg-call-hole-csr-home? target-abi assignments var)
-      (match (compiler-reg-var-types-lookup type-info var)
-        [(No) false]
-        [(Some ty)
-          (compiler-reg-cold-call-protectable-type?
-            type-segment-bases
-            (& (compiler-reg-var-types-representations type-info))
-            (& ty))])
-      false)))
 
 ;; Both classes at once, for the P3/P7 round: `flags` is the union (what the
 ;; rewrite may select) and `csr` records which members are csr candidates, whose
@@ -38989,20 +38918,6 @@
     type-info
     (compiler-reg-assignment-table-empty)))
 
-(define (compiler-reg-plan-function-scalar-cold-with-type-segment-bases-for-abi-with-types-and-advisory-sink
-  [type-segment-bases : i64]
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [func : (& ir.CompilerIrFunction)]
-  [forced-spill-from : i64]
-  [type-info : CompilerRegVarTypes]
-  [_advisory-sink : cdiag.CompilerAdvisorySink]) : CompilerRegPlan
-  (compiler-reg-plan-function-scalar-cold-with-type-segment-bases-for-abi-with-types
-    type-segment-bases
-    target-abi
-    func
-    forced-spill-from
-    type-info))
-
 (define (compiler-reg-plan-function-scalar-cold-for-abi-with-types
   [target-abi : cabi.CompilerRegTargetAbi]
   [func : (& ir.CompilerIrFunction)]
@@ -45690,67 +45605,6 @@
             mask
             (compiler-reg-scratch-location-mask (& (array-ref items var)))))))
     mask))
-
-(define (compiler-reg-scratch-borrow-cost
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [plan : (& CompilerRegPlan)]
-  [vars : i64]
-  [seq : (& ir.CompilerIrBlockSeq)]
-  [weights : (& (__tl_dyn-array i64))]) : i64
-  (let
-    [assignments : CompilerRegAssignmentTable
-      (compiler-reg-plan-assignments plan)]
-    [index : CompilerRegIntervalIndex
-      (compiler-reg-interval-index-build
-        (&
-          (compiler-reg-plan-intervals
-            (owned_view.compiler-owned-reference-shared-view plan)))
-        vars)]
-    [candidates : i64
-      (bit-or
-        (compiler-reg-scratch-borrow-volatile-mask target-abi)
-        (bit-and
-          (compiler-reg-scratch-borrow-csr-mask target-abi)
-          (compiler-reg-scratch-plan-home-mask assignments vars)))]
-    [window : i64 (/ (compiler-reg-scratch-borrow-window) 2)]
-    [count : i64 (ir.compiler-ir-block-seq-count seq)]
-    [instruction : i64 0]
-    [total : i64 0]
-    (for [block (iterator.range 0 count)]
-      (match (ir.compiler-ir-block-seq-ref seq block)
-        [(Block _ instrs)
-          (let
-            [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
-            [len : i64 instrs.len]
-            [weight : i64
-              (if (< block (array-length weights))
-                (array-ref weights block)
-                1)]
-            (for [i (iterator.range 0 len)]
-              (let
-                [demand : i64
-                  (compiler-reg-scratch-borrow-demand
-                    assignments
-                    (& (array-ref slots i)))]
-                (if (> demand 0)
-                  (if (=
-                    (bit-and
-                      candidates
-                      (bit-xor
-                        (compiler-reg-scratch-occupied-mask
-                          assignments
-                          index
-                          vars
-                          instruction
-                          (+ instruction window))
-                        -1))
-                    0)
-                    (+= total (* 2 (* demand weight)))
-                    unit)
-                  unit)
-                (+= instruction 1)))
-            unit)]))
-    total))
 
 (define (compiler-reg-caller-save-remap-fill!
   [remap : (&mut remap (__tl_dyn-array i64))]

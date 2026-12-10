@@ -663,10 +663,6 @@
   (No)
   (Some LintFinding))
 
-(define (lint-findings-slots [items : LintFindings]) : (__tl_dyn-array
-    LintFinding)
-  items.slots)
-
 ;: Number of live findings in `items`.
 (define (lint-findings-count [items : LintFindings]) : i64
   items.len)

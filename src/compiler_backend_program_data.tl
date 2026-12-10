@@ -56,14 +56,6 @@
 (define (compiler-backend-float-set-list [set : be_state.BackendFloatSet]) : be_state.BackendFloatSeq
   set.items)
 
-(define (compiler-backend-program-collections-functions
-  [collections : be_state.CompilerBackendProgramCollections]) : be_state.BackendSymbolSeq
-  (compiler-backend-symbol-set-list collections.functions))
-
-(define (compiler-backend-program-collections-strings
-  [collections : be_state.CompilerBackendProgramCollections]) : be_state.BackendStringSeq
-  (compiler-backend-string-set-list collections.strings))
-
 (define (compiler-backend-program-collections-floats
   [collections : be_state.CompilerBackendProgramCollections]) : be_state.BackendFloatSeq
   (compiler-backend-float-set-list collections.floats))

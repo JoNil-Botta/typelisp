@@ -83846,13 +83846,6 @@
   [bound : TcStringList]) : bool
   (tc-expr-uses-free-names? expr-bases expr (One name) bound false))
 
-(define (tc-expr-sets-free-name?
-  [expr-bases : i64]
-  [expr : ast.AstExpr]
-  [name : String]
-  [bound : TcStringList]) : bool
-  (tc-expr-uses-free-names? expr-bases expr (One name) bound true))
-
 ;; The id rule for a dot-free target text: the source-name id of an env key,
 ;; or -1 when the key's display can never equal the target. Pool ids render
 ;; as their text (intern-str is injective), structural-local and hygiene

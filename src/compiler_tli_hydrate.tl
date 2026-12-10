@@ -108,11 +108,6 @@
     (codec.tli-decode-directory-for bytes build target codec.TliTrust.Lazy)
     cfg-digest))
 
-(define (tli-catalog-directory [catalog : (& catalog TliCatalog)]) : (&
-    catalog
-    codec.TliDirectory)
-  (& catalog.directory))
-
 (define (tli-catalog-ready-count [catalog : (& TliCatalog)]) : i64
   (if catalog.failed
     0
@@ -550,21 +545,6 @@
 (defenum TliNativeMacro
   (Native i64 i64 u8)
   (Unavailable))
-
-;; The resolver supplies the digest of the exact native image it has opened
-;; and the index returned by its normal identity lookup in that image.
-(define (tli-hydrate-native-macro
-  [row : (& tli.TliMacroHandle)]
-  [actual-entry : i64]
-  [catalog-digest : (& (Array u8 32))]) : TliNativeMacro
-  (if (and
-    (!= 0 (bit-and row.flags 1))
-    (= 0 (bit-and row.flags 2))
-    (>= actual-entry 0)
-    (= actual-entry row.tlci-entry-index)
-    (codec.tli-digest-eq? (& row.tlci-catalog-sha256) catalog-digest))
-    (Native (tli-hydrate-name (& row.identity)) actual-entry row.result-kind)
-    Unavailable))
 
 (define (tli-hydrate-str-lt? [a : (& str)] [b : (& str)]) : bool
   (let

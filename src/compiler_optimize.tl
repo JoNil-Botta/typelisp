@@ -22663,9 +22663,6 @@
                 jump?)))
           (Block label instrs)))]))
 
-(define (opt-loop-preheaders-new-block [preheader : i64] [header : i64]) : ir.CompilerIrBlock
-  (Block preheader (ir.compiler-ir-instr-seq1 (Jump header))))
-
 ;; Under `cfg test`, a block whose instructions are about to move out must not
 ;; share its instruction array with another block of the list, or the move
 ;; would rewrite that block too. The pipeline probe behind #9013 found no

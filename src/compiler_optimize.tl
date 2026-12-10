@@ -11457,14 +11457,12 @@
       [size : i64 (array-length opt-cfg-label-slot)]
       (while (< size count)
         (set! size (* size 2)))
+      ;; Fresh stamps are 0; keep generation monotonic (>= 1) across resizes.
       (in-arena
         (unsafe
           (arena.from-raw-handle (ir.compiler-ir-label-arena)))
         (set! opt-cfg-label-slot (__tl_make-array i64 size))
-        (set! opt-cfg-label-stamp (__tl_make-array i64 size)))
-      ;; A fresh stamp array reads as generation 0, so restart the counter
-      ;; above it rather than leaving stale entries live.
-      (set! opt-cfg-label-generation 0))))
+        (set! opt-cfg-label-stamp (__tl_make-array i64 size))))))
 
 (define (opt-cfg-label-table-begin!) : i64
   (opt-cfg-label-table-reserve! (ir.compiler-ir-label-count-value))
@@ -22719,7 +22717,7 @@
   (if (<= remaining 0)
     (OptLoopPreheadersApplyResult blocks frame)
     (let
-      [context : OptCfgContext (opt-cfg-context-build-tail-only (& blocks))]
+      [context : OptCfgContext (opt-cfg-context-build-borrowed (& blocks))]
       (match (opt-loop-preheaders-first-plan (& blocks) (& context))
         [(No) (OptLoopPreheadersApplyResult blocks frame)]
         [(Synthesize header outside preheader)
@@ -42794,7 +42792,7 @@
   [loops? : bool]) : OptMaybeBlockList
   (let
     [work : ir.CompilerIrBlockList (opt-bool-branch-clone-blocks blocks)]
-    [index : OptCfgIndex (opt-cfg-index-build-with-mode (& work) true false)]
+    [index : OptCfgIndex (opt-cfg-index-build-transient (& work))]
     [entry-label : i64 (opt-cfg-entry-label work)]
     [count : i64 (opt-cfg-index-block-count index)]
     [scratch : (__tl_dyn-array i64) (opt-used-array-new frame)]
@@ -42822,7 +42820,7 @@
                   loops?
                   (& redirect))]
               [merged-context : OptCfgContext
-                (opt-cfg-context-build-tail-only (& merged))]
+                (opt-cfg-context-build-borrowed (& merged))]
               (if (opt-cfg-merge-verified? merged merged-context)
                 (Some (opt-cfg-simplify-blocks (& merged)))
                 (No)))))))))
@@ -103312,6 +103310,7 @@
   [defs : (& defs (__tl_dyn-array i64))]
   [cfg : (& cfg OptCfgIndex)]
   [once : (& once (__tl_dyn-array bool))]
+  [changed-any? : (&mut bool)]
   [block : ir.CompilerIrBlock]) : ir.CompilerIrBlock
   (match (compiler-opt-global-shared-view block)
     [(ir.CompilerIrBlock.Block label instrs)
@@ -103362,7 +103361,8 @@
                       (while (<= at index)
                         (set! (array-ref occupied at) true)
                         (set! at (+ at 1)))
-                      (set! changed true)))]
+                      (set! changed true)
+                      (set! (deref changed-any?) true)))]
                 [_ unit])
               (set! index (+ index 1))))
           (if (not changed)
@@ -103406,24 +103406,32 @@
   (if (not (opt-ctor-fwd-blocks-have-candidate? blocks))
     blocks
     (let
-      [uses (opt-use-cache-counts cache frame (& blocks))]
-      [owned : OptMaybeCfgIndex
-        (if ctx-valid?
-          (No)
-          (Some (opt-cfg-index-build (& blocks))))]
-      [cfg (opt-cfg-index-pick (& owned) ctx)]
-      [defs : (__tl_dyn-array i64) (opt-used-array-new (+ frame 1))]
-      [once : (__tl_dyn-array bool) (opt-ctor-adopt-once-blocks cfg)]
-      (opt-def-counts-params! (&mut defs) params)
-      (opt-def-counts-blocks! (&mut defs) (& blocks))
-      (opt-blocks-map
-        blocks
-        opt-ctor-adopt-block
-        type-segment-bases
-        uses
-        defs
-        cfg
-        once))))
+      [changed? : bool false]
+      [next : ir.CompilerIrBlockList
+        (let
+          [uses (opt-use-cache-counts cache frame (& blocks))]
+          [owned : OptMaybeCfgIndex
+            (if ctx-valid?
+              (No)
+              (Some (opt-cfg-index-build (& blocks))))]
+          [cfg (opt-cfg-index-pick (& owned) ctx)]
+          [defs : (__tl_dyn-array i64) (opt-used-array-new (+ frame 1))]
+          [once : (__tl_dyn-array bool) (opt-ctor-adopt-once-blocks cfg)]
+          (opt-def-counts-params! (&mut defs) params)
+          (opt-def-counts-blocks! (&mut defs) (& blocks))
+          (opt-blocks-map
+            blocks
+            opt-ctor-adopt-block
+            type-segment-bases
+            uses
+            defs
+            cfg
+            once
+            (&mut changed?)))]
+      (when changed? (opt-use-cache-bump! cache))
+      (if changed?
+        next
+        blocks))))
 
 (define (opt-ctor-fwd-function-blocks
   [type-segment-bases : i64]
@@ -110706,15 +110714,15 @@
     [s
       (if summaries.optimize-for-size
         s
-        (opt-loop-only
-          s
-          (let
-            [_priced-on : unit (set! opt-bce-in-priced-pipeline? s.priced?)]
-            [prev-scale : i64 opt-bce-icache-scale]
-            [_scale-on : unit
-              (set! opt-bce-icache-scale summaries.icache-scale)]
-            [res : OptPassState
-              (opt-pass-observed
+        (opt-pass-observed
+          (opt-loop-only
+            s
+            (let
+              [_priced-on : unit (set! opt-bce-in-priced-pipeline? s.priced?)]
+              [prev-scale : i64 opt-bce-icache-scale]
+              [_scale-on : unit
+                (set! opt-bce-icache-scale summaries.icache-scale)]
+              [res : OptPassState
                 (opt-pass-ssa-only
                   "bce_version"
                   s
@@ -110728,11 +110736,11 @@
                       (& summaries.global-cell.len-eq-clean)
                       ctx
                       admitted?
-                      func)))
-                "bce_version")]
-            (set! opt-bce-icache-scale prev-scale)
-            (set! opt-bce-in-priced-pipeline? false)
-            res)))]
+                      func)))]
+              (set! opt-bce-icache-scale prev-scale)
+              (set! opt-bce-in-priced-pipeline? false)
+              res))
+          "bce_version"))]
     ;; P-B's late slot: the versioner has had every loop now, so the
     ;; length-equality relation is read inside loop bodies too (see
     ;; opt-len-eq-late-sweep).
@@ -110802,23 +110810,24 @@
     [s
       (if summaries.optimize-for-size
         s
-        (opt-loop-only
-          s
-          (let
-            [prev-scale : i64 opt-unroll-icache-scale]
-            [_scale-on : unit
-              (set! opt-unroll-icache-scale summaries.icache-scale)]
-            [res : OptPassState
-              (opt-stage-move
-                "unroll"
-                s
-                (opt-unroll-function-with-context-result
-                  type-segment-bases
-                  ctx
-                  verified?
-                  func))]
-            (set! opt-unroll-icache-scale prev-scale)
-            res)))]
+        (opt-stage
+          "unroll"
+          (opt-loop-only
+            s
+            (let
+              [prev-scale : i64 opt-unroll-icache-scale]
+              [_scale-on : unit
+                (set! opt-unroll-icache-scale summaries.icache-scale)]
+              [res : OptPassState
+                (opt-pass-move
+                  s
+                  (opt-unroll-function-with-context-result
+                    type-segment-bases
+                    ctx
+                    verified?
+                    func))]
+              (set! opt-unroll-icache-scale prev-scale)
+              res))))]
     ;; Byte-compose load combining runs immediately after the unroller: a
     ;; constant-trip loop unrolled THIS iteration exposes its straight-line
     ;; compose here, and the round's DCE below removes the dead byte

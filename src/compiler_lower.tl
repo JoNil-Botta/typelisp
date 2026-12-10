@@ -67510,6 +67510,7 @@
   [type-env : tc_core.TcTypeEnv]
   [site : i64]
   [expr : ast.AstExpr]) : bool
+  (set! expr (lower-context-unspan (& ctx) (& expr)))
   (match (& expr)
     [(ForeachActive _ _) true]
     [(Literal _) true]
@@ -67554,7 +67555,6 @@
               site
               (lower-context-expr-get ctx body)))])]
     [_
-      (set! expr (lower-context-unspan (& ctx) (& expr)))
       (let
         [total?
           (match (& expr)
@@ -73486,7 +73486,15 @@
       (>= spanned-inner 0)
       (lower-exposure-enter-scope! state scope.env spanned-inner)
       (return
-        (lower-tail-expr-at scope state spanned-inner expr-id ret-ty sret-var))))
+        (lower-tail-expr-at
+          scope
+          state
+          spanned-inner
+          (if (>= origin-id 0)
+            origin-id
+            expr-id)
+          ret-ty
+          sret-var))))
   (let
     [expr : ast.AstExpr (tc_core.tc-context-expr-get scope.ctx expr-id)]
     (match expr

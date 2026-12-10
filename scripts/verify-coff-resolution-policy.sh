@@ -94,8 +94,10 @@ check() {
         ours=$(loaded "$W/$name.exe")
     fi
     reference=fail
-    if "$LLD" /nologo /entry:_tl_start /subsystem:console "/out:$W/$name.lld.exe" \
-        "$W/$primary.obj" $lib >"$W/$name.lld.log" 2>&1; then
+    # Dash options and relative paths: MSYS rewrites `/option` and an
+    # embedded POSIX path into Windows paths.
+    if (cd "$W" && "$LLD" -nologo -entry:_tl_start -subsystem:console "-out:$name.lld.exe" \
+        "$primary.obj" ${lib:+"$name.lib"}) >"$W/$name.lld.log" 2>&1; then
         reference=$(loaded "$W/$name.lld.exe")
     fi
     case "$expected" in

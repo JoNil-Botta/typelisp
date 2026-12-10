@@ -12847,6 +12847,56 @@
       ty
       backend-state)))
 
+;; If `lhs` is register-homed and dead immediately after this instruction (both
+;; the value's own interval ends here and no live value or coalesced alias
+;; occupies its register at the next instruction), reuse `lhs-reg` directly as
+;; the scratch/result register of a spilled-dst BinOp instead of scavenging
+;; another register or booking an emergency save/restore.
+(define (compiler-backend-dying-lhs-reg-for-spill-binop
+  [backend-state : be_state.CompilerBackendState]
+  [lhs : (& compiler_ir_types.CompilerIrValue)]
+  [lhs-reg : (& lhs-reg str)]
+  [exclude-reg : (& exclude-reg str)]) : String
+  (when
+    (or
+      (string.eq lhs-reg "")
+      (and (not (string.eq exclude-reg "")) (string.eq lhs-reg exclude-reg))
+      (compiler-backend-value-live-after-here? backend-state lhs))
+    (return ""))
+  (let
+    [function-state : be_state.CompilerBackendFunctionState
+      (be_state.compiler-backend-state-function-state backend-state)]
+    [point : i64
+      (be_state.compiler-backend-function-state-emission-point function-state)]
+    [occupied-masks : (__tl_dyn-array i64)
+      (be_state.compiler-backend-function-scratch-i64-array
+        function-state
+        be_state.compiler-backend-scratch-i64-array-scavenge-occupied-masks)]
+    [next-idx : i64 (+ (/ point 2) 1)]
+    [reg-id : i64 (compiler_abi.compiler-abi-register-id-from-spelling lhs-reg)]
+    [bit : i64 (be_operand.compiler-backend-scavenge-reg-id-bit reg-id)]
+    [plan-mask : i64
+      (be_state.compiler-backend-function-scratch-i64
+        function-state
+        be_state.compiler-backend-scratch-i64-scavenge-plan-reg-mask)]
+    (if (and
+      (>= point 0)
+      (> (array-length occupied-masks) 0)
+      (< next-idx (array-length occupied-masks))
+      (!= bit 0)
+      (be_operand.compiler-backend-scavenge-narrow-window? function-state)
+      (=
+        (bit-and
+          (be_operand.compiler-backend-scavenge-phi-edge-mask function-state)
+          bit)
+        0)
+      (= (bit-and (array-ref occupied-masks next-idx) bit) 0)
+      (or
+        (not (be_operand.compiler-backend-callee-saved-reg? reg-id))
+        (!= (bit-and plan-mask bit) 0)))
+      (string.copy lhs-reg)
+      "")))
+
 (define (compiler-backend-emit-binop-spill-direct-immediate
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -12860,18 +12910,26 @@
   [imm : String]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
-    [result-reg : String
-      (be_operand.compiler-backend-scavenge-reg
-        dst
-        (compiler-backend-binop-scavenge-exclude-for-op op)
-        5
-        "%r8"
-        backend-state)]
     [lhs-reg : String
       (be_operand.compiler-backend-value-scalar-register
         backend-state
         assignments
         lhs)]
+    [dying-lhs : String
+      (compiler-backend-dying-lhs-reg-for-spill-binop
+        backend-state
+        (& lhs)
+        (& lhs-reg)
+        "")]
+    [result-reg : String
+      (if (not (string.eq (& dying-lhs) ""))
+        dying-lhs
+        (be_operand.compiler-backend-scavenge-reg
+          dst
+          (compiler-backend-binop-scavenge-exclude-for-op op)
+          5
+          "%r8"
+          backend-state))]
     ;; `x + 0` / `x - 0` are x at every width (wrapping included): the
     ;; staged lhs move is the whole result, so no arithmetic follows.
     [zero-addsub? : bool
@@ -13001,21 +13059,30 @@
         rhs
         operand-ty
         backend-state)]
-    [exclude : (__tl_dyn-array String)
-      (if (string.eq rhs-reg "")
-        (compiler-backend-binop-scavenge-exclude-for-op op)
-        (compiler-backend-scavenge-exclude-with rhs-reg))]
-    [exclude-n : i64
-      (if (string.eq rhs-reg "")
-        5
-        6)]
+    [lhs-reg : String
+      (be_operand.compiler-backend-value-scalar-register
+        backend-state
+        assignments
+        lhs)]
+    [dying-lhs : String
+      (compiler-backend-dying-lhs-reg-for-spill-binop
+        backend-state
+        (& lhs)
+        (& lhs-reg)
+        (& rhs-reg))]
     [result-reg : String
-      (be_operand.compiler-backend-scavenge-reg
-        dst
-        exclude
-        exclude-n
-        "%r8"
-        backend-state)]
+      (if (not (string.eq (& dying-lhs) ""))
+        dying-lhs
+        (be_operand.compiler-backend-scavenge-reg
+          dst
+          (if (string.eq rhs-reg "")
+            (compiler-backend-binop-scavenge-exclude-for-op op)
+            (compiler-backend-scavenge-exclude-with rhs-reg))
+          (if (string.eq rhs-reg "")
+            5
+            6)
+          "%r8"
+          backend-state))]
     [lhs-asm
       (try
         (be_operand.compiler-backend-emit-load-value

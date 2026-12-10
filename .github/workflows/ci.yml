@@ -248,6 +248,11 @@ jobs:
       # ci-verify.sh runs in the background across the next steps
       # (scripts/ci-lane.sh verify-*), so this lane can upload its bootstrap
       # set for its sibling while its other gates keep running.
+      - name: Sample CPU (c276 experiment, temporary)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: nohup sh -c 'while :; do printf "%s %s\n" "$(date +%s)" "$(head -1 /proc/stat)"; sleep 5; done' > target/c276-cpu.txt 2>&1 &
+
       - name: Start CI verification
         id: verification
         shell: bash
@@ -287,6 +292,11 @@ jobs:
         if: always()
         shell: bash
         run: scripts/ci-lane.sh verify-stop
+
+      - name: Print CPU samples (c276 experiment, temporary)
+        if: always() && runner.os == 'Linux'
+        shell: bash
+        run: cat target/c276-cpu.txt || true
 
       # scripts/ci-gates.d/ci-compiler-artifact-envelope-self-tests.tsv.
       - name: Upload compiler envelope fixture evidence

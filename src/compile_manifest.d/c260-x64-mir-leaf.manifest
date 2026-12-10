@@ -1,0 +1,3 @@
+# Direct binary leaf-function MIR lowering module (#7055).
+case|selfhost_x64_mir_leaf|src/compiler_x64_mir_leaf.tl|assembly|none|direct
+end

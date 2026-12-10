@@ -466,6 +466,7 @@ for mutation in parent-retention shared-write end-demand loan-join second-succes
         issue-conflict)
             original='(match (ownership-loan-access
           body
+          live
           state
           loan.place.index
           grant
@@ -537,7 +538,7 @@ for mutation in parent-retention shared-write end-demand loan-join second-succes
             0
             (bit-and'
             obligation='A direct issue after the overwrite reaches the new referent only'
-            expected='ownership-loan-crosscheck kill mismatch: mode=3807'
+            expected='ownership-loan-crosscheck kill mismatch: mode=1176'
             ;;
         lender-end)
             original='                  [else unit]))]'
@@ -597,6 +598,7 @@ for mutation in copy-destination consume-copy move-source branch return; do
             original='[(OwnershipOperation.Copy source dest)
         (match (ownership-loan-access
           body
+          live
           state
           source.index
           -1
@@ -610,6 +612,7 @@ for mutation in copy-destination consume-copy move-source branch return; do
           [(OwnershipResult.Ok)
             (ownership-loan-access
               body
+              live
               state
               dest.index
               -1
@@ -617,6 +620,7 @@ for mutation in copy-destination consume-copy move-source branch return; do
             replacement='[(OwnershipOperation.Copy source dest)
         (match (ownership-loan-access
           body
+          live
           state
           source.index
           -1
@@ -630,6 +634,7 @@ for mutation in copy-destination consume-copy move-source branch return; do
           [(OwnershipResult.Ok)
             (ownership-loan-access
               body
+              live
               state
               dest.index
               -1
@@ -658,6 +663,7 @@ for mutation in copy-destination consume-copy move-source branch return; do
         branch)
             original='(ownership-loan-access
                             body
+                            (& liveness)
                             (& loan-state)
                             condition.index
                             -1

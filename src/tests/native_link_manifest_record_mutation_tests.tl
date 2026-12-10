@@ -41,6 +41,7 @@
       (n.ProfileInput
         (n.StartupInput)
         "startup"
+        false
         (n.ProfileRowOrigin
           (clone.deep input.profile.id)
           "startup"
@@ -68,7 +69,7 @@
   native-link-every-manifest-and-profile-field-sensitive
   (let
     [before : n.NativeLinkSemanticInput (fixture)]
-    (for [i (iterator.range 0 71)]
+    (for [i (iterator.range 0 72)]
       (let
         [after : n.NativeLinkSemanticInput (clone.deep before)]
         (match i
@@ -190,6 +191,7 @@
           [68
             (set! (array-ref after.profile.search-roots 0).root-id "other-root")]
           [69 (set! (array-ref after.profile.search-roots 0).relative "lib64")]
+          [70 (set! (array-ref after.profile.inputs 0).as-needed true)]
           [_
             (set!
               (array-ref after.profile.hardening 0).helper-id

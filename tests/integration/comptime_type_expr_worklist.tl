@@ -160,7 +160,7 @@
             [scan : i64 0]
             [known : bool false]
             (while (< scan (comptime.expr-list-length work))
-              (if (__tl_string_eq
+              (if (string-eq
                 (type-key (comptime.expr-list-type-nth work scan))
                 child-key)
                 (set! known true)

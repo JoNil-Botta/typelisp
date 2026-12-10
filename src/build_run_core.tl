@@ -904,7 +904,7 @@
 (define (build-package-cli-options)
   (:cold) : String
   (str_cat.str-cat
-    "--cfg <name> --stdlib-root <dir> --target <target> --opt-level <0|1|2|s> -Os
+    "--cfg <name> --stdlib-root <dir> --max-errors <n> --target <target> --opt-level <0|1|2|s> -Os
      --debug|-g|--backtrace -o <exe> --manifest-path <file> --backend-mode <mode> "
     (cli_option.cli-package-options)
     (tli_cli.tli-sysroot-cli-options)))
@@ -3597,6 +3597,12 @@
       (source-tool-args-append args "--worker-invocation")]
     (for [index (iterator.range 0 (array-length values))]
       (set! out (source-tool-args-append out (& (array-ref values index)))))
+    (set!
+      out
+      (source-tool-worker-append-option
+        out
+        "--max-errors"
+        (string.int->string paths.max-errors)))
     (set!
       out
       (source-tool-worker-append-option

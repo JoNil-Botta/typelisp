@@ -9,10 +9,10 @@
   1073741824)
 
 (define (compiler-object-layout-string-length [text : (& text str)]) : i64
-  (__tl_string_length text))
+  (string.string-length text))
 
 (define (compiler-object-layout-string-ref [text : (& text str)] [index : i64]) : char
-  (__tl_string_ref text index))
+  (string.string-ref text index))
 
 (define (compiler-object-layout-push-u8!
   [out : (&mut out byte_buf_core.ByteBufBuilder)]

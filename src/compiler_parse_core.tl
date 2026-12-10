@@ -4018,10 +4018,18 @@
                 (if is-struct
                   (if (ast.ast-lifetime-list-empty? (& lifetimes))
                     (Struct raw-name-id)
-                    (ast.ast-ty-struct-args raw-name-id lifetimes))
+                    (StructArgs
+                      raw-name-id
+                      (ast.ast-lifetime-list-intern-with-pools
+                        (& pools)
+                        (& lifetimes))))
                   (if (ast.ast-lifetime-list-empty? (& lifetimes))
                     (Enum raw-name-id)
-                    (ast.ast-ty-enum-args raw-name-id lifetimes)))))]
+                    (EnumArgs
+                      raw-name-id
+                      (ast.ast-lifetime-list-intern-with-pools
+                        (& pools)
+                        (& lifetimes)))))))]
           [(Str _)
             (Err
               (parse-kind-message
@@ -4287,7 +4295,12 @@
                     rest
                     (compiler-parse-generic-type-policy-message
                       (compiler-parse-dispatch-syntax-id-text dispatch head))))]
-              (Ok (ast.ast-ty-var-args head-id lifetimes)))]))]
+              (Ok
+                (VarArgs
+                  head-id
+                  (ast.ast-lifetime-list-intern-with-pools
+                    (& pools)
+                    (& lifetimes)))))]))]
     [_ (Err (parse-kind-message (MalformedForm) "parse: expected type"))]))
 
 (define (compiler-parse-semantic-type-list-origins!

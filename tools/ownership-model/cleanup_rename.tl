@@ -99,7 +99,7 @@
                 (core.OwnershipCleanupUse.Through
                   (core.ownership-loan-id-copy loan)
                   (core.ownership-place-id-copy place))]))
-          (set! index (+ index 1))))
+          (+= index 1)))
       (core.OwnershipObligation
         (match (& owner.parent)
           [(core.OwnershipObligationParent.Root)
@@ -138,7 +138,7 @@
           (while (< index count)
             (begin
               (set! (array-ref seen index) false)
-              (set! index (+ index 1))))
+              (+= index 1)))
           (set! index 0)
           (while (< index count)
             (let
@@ -170,7 +170,7 @@
                       65536
                       (core.ownership-expansion-bytes owner.source.expansion)))
                   (return false))
-                (set! index (+ index 1)))))))
+                (+= index 1))))))
       (set! index 0)
       (while (< index (array-length body.blocks))
         (let
@@ -194,8 +194,8 @@
                       (has-owner? operation)
                       (not (owner-valid? (& body) operation)))
                     (return false))
-                  (set! instruction (+ instruction 1)))))
-            (set! index (+ index 1)))))
+                  (+= instruction 1))))
+            (+= index 1))))
       true)))
 
 (define (rename!
@@ -218,7 +218,7 @@
                 (renamed-obligation
                   (& (array-ref body.obligations index))
                   mapping))
-              (set! index (+ index 1))))
+              (+= index 1)))
           (set! body.obligations owners)))
       (set! index 0)
       (while (< index (array-length body.blocks))
@@ -248,8 +248,8 @@
                         (array-ref body.blocks index).instructions
                         instruction).operation
                       operation)))
-                (set! instruction (+ instruction 1))))
-            (set! index (+ index 1)))))
+                (+= instruction 1)))
+            (+= index 1))))
       true)))
 
 ;; mode0 identity, mode1 reverse, mode2 rotate by one. Fresh maps are body-local.
@@ -273,5 +273,5 @@
                     (if (= (+ index 1) count)
                       0
                       (+ index 1))]))
-              (set! index (+ index 1))))
+              (+= index 1)))
           (rename! body (& mapping)))))))

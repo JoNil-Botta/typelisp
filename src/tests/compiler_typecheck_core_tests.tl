@@ -2188,9 +2188,9 @@
     compiler-tc-reinfer-body-fact-profile-job-isolation
     (let
       [left-metrics : (__tl_dyn-array i64)
-        (__tl_make-array i64 tc_core.compiler-tc-profile-metric-count)]
+        (tc_core.compiler-tc-private-profile-metrics-new)]
       [right-metrics : (__tl_dyn-array i64)
-        (__tl_make-array i64 tc_core.compiler-tc-profile-metric-count)]
+        (tc_core.compiler-tc-private-profile-metrics-new)]
       [left : tc_core.TcJobState
         (tc_core.tc-job-state-new-with-profile-metrics-address
           (unsafe
@@ -2268,9 +2268,9 @@
     compiler-tc-splice-profile-job-isolation
     (let
       [left-metrics : (__tl_dyn-array i64)
-        (__tl_make-array i64 tc_core.compiler-tc-profile-metric-count)]
+        (tc_core.compiler-tc-private-profile-metrics-new)]
       [right-metrics : (__tl_dyn-array i64)
-        (__tl_make-array i64 tc_core.compiler-tc-profile-metric-count)]
+        (tc_core.compiler-tc-private-profile-metrics-new)]
       [left : tc_core.TcJobState
         (tc_core.tc-job-state-new-with-profile-metrics-address
           (unsafe
@@ -2354,9 +2354,9 @@
     compiler-tc-macro-program-profile-job-isolation
     (let
       [left-metrics : (__tl_dyn-array i64)
-        (__tl_make-array i64 tc_core.compiler-tc-profile-metric-count)]
+        (tc_core.compiler-tc-private-profile-metrics-new)]
       [right-metrics : (__tl_dyn-array i64)
-        (__tl_make-array i64 tc_core.compiler-tc-profile-metric-count)]
+        (tc_core.compiler-tc-private-profile-metrics-new)]
       [left : tc_core.TcJobState
         (tc_core.tc-job-state-new-with-profile-metrics-address
           (unsafe

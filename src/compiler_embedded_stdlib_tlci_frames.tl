@@ -89,7 +89,9 @@
 
 ;; Validate the whole index and the group table before allocating anything: the
 ;; group ranges must be contiguous, byte-aligned, and cover exactly the frames
-;; and the stream.
+;; and the stream. The runtime envelope is the compiler's own `.rodata`, so its
+;; index hash and frame digests are checked only by `-expand`, the build-time
+;; verifier.
 (define (compiler-embedded-stdlib-tlci-frames-parse
   [payload : (& payload (__tl_dyn-array u8))]
   [raw-limit : i64]) : ResultCompilerEmbeddedStdlibTlciFrames
@@ -110,7 +112,6 @@
       [raw-len : i64 (tlci.tlci-read-u64 payload 36)]
       [index-end : i64 (tlci.tlci-read-u64 payload 44)]
       [count : i64 (tlci.tlci-read-u64 payload 52)]
-      [expected-hash : i64 (tlci.tlci-read-u64 payload 60)]
       [stream-bytes : i64 (tlci.tlci-read-u64 payload 68)]
       [groups : i64 (tlci.tlci-read-u64 payload 76)]
       [dictionary-len : i64
@@ -146,11 +147,6 @@
               (- index-end directory)
               (compiler-embedded-stdlib-tlci-frames-record-bytes))))
         (return (Err "embedded stdlib tlci frames: invalid index bounds")))
-      (unless
-        (=
-          expected-hash
-          (compiler-embedded-stdlib-tlci-frames-index-hash payload index-end))
-        (return (Err "embedded stdlib tlci frames: index hash mismatch")))
       ;; Group table: contiguous byte ranges after the dictionary, contiguous
       ;; raw ranges, the first group exactly frame zero, and the last group
       ;; ending at the stream end.
@@ -487,13 +483,22 @@
       (set! group (+ group 1)))
     (Ok images)))
 
-;; Parse the envelope, expand every frame and rebuild the ordinary catalog.
+;; Parse the envelope, check its index hash, expand every frame and rebuild the
+;; ordinary catalog.
 (define (compiler-embedded-stdlib-tlci-frames-expand
   [payload : (& payload (__tl_dyn-array u8))]
   [raw-limit : i64]) : tlci.ResultTlciBytes
   (let
     [catalog
       (try (compiler-embedded-stdlib-tlci-frames-parse payload raw-limit))]
+    [_
+      (unless
+        (=
+          (tlci.tlci-read-u64 payload 60)
+          (compiler-embedded-stdlib-tlci-frames-index-hash
+            payload
+            catalog.index-end))
+        (return (Err "embedded stdlib tlci frames: index hash mismatch")))]
     [model (try (codec.compiler-embedded-stdlib-tlci-codec-model payload))]
     [images
       (try
@@ -520,7 +525,7 @@
       (= (array-length images) (+ (array-length names) 1)))
     (return (Err "embedded stdlib tlci frames: inconsistent image/name count")))
   (let
-    [surface (try (tlci.tlci-parse-image (& (array-ref images 0))))]
+    [surface (try (tlci.tlci-parse-image (& (array-ref images 0)) false))]
     [count : i64 (array-length names)]
     [code : buf.ByteBufBuilder (buf.byte-buf-builder-new)]
     [fixups : buf.ByteBufBuilder (buf.byte-buf-builder-new)]
@@ -542,7 +547,7 @@
       (let
         [raw : (& images (__tl_dyn-array u8))
           (& (array-ref images (+ index 1)))]
-        [image (try (tlci.tlci-parse-image raw))]
+        [image (try (tlci.tlci-parse-image raw false))]
         [old-base : i64 (tlci.tlci-read-u64 raw 88)]
         [new-base : i64 code.len]
         [table : i64

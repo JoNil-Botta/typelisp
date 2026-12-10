@@ -728,7 +728,7 @@
               (when
                 pool-owned
                 (test.assert-i64-eq
-                  (ast.ast-type-list-len (& (ast.ty-node-type-list items)))
+                  (ast.ty-node-list-len items)
                   1
                   "varargs tail tuple length after the job ends")
                 (test.assert-true

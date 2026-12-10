@@ -36144,8 +36144,7 @@
                 (for [index
                   (iterator.range
                     0
-                    (ast.ast-type-list-len
-                      (& (tc_core.tc-context-type-list ctx source))))]
+                    (tc_core.tc-context-type-list-len ctx source))]
                   (ast.ast-type-list-push
                     (&mut physical)
                     (tc_core.tc-context-type-push-value
@@ -36155,10 +36154,7 @@
                         mode
                         (tc_core.tc-context-type-get
                           ctx
-                          (ast.ast-type-list-get
-                            (& (tc_core.tc-context-type-list ctx source))
-                            index
-                            (ast.ast-type-id-fallback)))))))
+                          (tc_core.tc-context-type-list-get ctx source index))))))
                 (let
                   [size : i64 (lower-type-size ctx resolved)]
                   [align : i64 (lower-type-align ctx resolved)]
@@ -36605,9 +36601,7 @@
         [pointer-id : i64 (ast.ast-node-pool-context-type-push pools (U64))]
         (when leading-sret? (ast.ast-type-list-push (&mut params) pointer-id))
         (for [index
-          (iterator.range
-            0
-            (ast.ast-type-list-len (& (tc_core.tc-context-type-list ctx args))))]
+          (iterator.range 0 (tc_core.tc-context-type-list-len ctx args))]
           (ast.ast-type-list-push
             (&mut params)
             (ast.ast-node-pool-context-type-push
@@ -36617,10 +36611,7 @@
                 mode
                 (tc_core.tc-context-type-get
                   ctx
-                  (ast.ast-type-list-get
-                    (& (tc_core.tc-context-type-list ctx args))
-                    index
-                    (ast.ast-type-id-fallback)))))))
+                  (tc_core.tc-context-type-list-get ctx args index))))))
         (ast.ast-ty-func-with-pools
           pools
           params

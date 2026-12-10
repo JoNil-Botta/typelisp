@@ -2089,11 +2089,7 @@
               (ast.ast-param-fallback))
               [(Param _ (Func args _) false)
                 (compiler-parse-type-invalidate?
-                  (ast.ty-node-get
-                    (ast.ast-type-list-get
-                      (& (ast.ty-node-type-list args))
-                      0
-                      (ast.ast-type-id-fallback)))
+                  (ast.ty-node-get (ast.ty-node-list-get args 0))
                   (ci.intern "q"))]
               [_ false])
             (match (ast.ast-param-list-get

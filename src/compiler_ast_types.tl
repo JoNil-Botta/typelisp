@@ -3268,13 +3268,14 @@
         (set! (deref cursor).segment-count (+ segment-index 1))))))
 
 ;; --- type-pool list store ----------------------------------------------------
-;; Lists of plain i64 values carried by type nodes (the lifetime arguments of
-;; EnumArgs/StructArgs/VarArgs) are interned beside the segments, so a node
-;; holds a list id instead of a boxed list and copies as plain words. A list is
-;; `[len, item...]` at word offset `id` of one append-only buffer of the pool;
-;; id 0 is the empty list and is never stored, so word 0 holds the words in use,
-;; which lets a reader validate an untrusted list id. The buffer's address sits in the
-;; slot after the segment bases, so a `bases` reader resolves a list id exactly
+;; Lists of plain i64 values carried by type nodes (the child type ids of Func
+;; and Tuple, and the lifetime names of EnumArgs/StructArgs/VarArgs) are
+;; interned beside the segments, so a node holds a list id instead of a boxed
+;; list and copies as plain words. A list is `[len, item...]` at word offset
+;; `id` of one append-only buffer of the pool; id 0 is the empty list and is
+;; never stored, so word 0 holds the words in use, which lets a reader validate
+;; an untrusted list id (`ast-type-list-store-valid?`; the optimizer's
+;; return-storage verify still reads the installed reader pool, #11430). The buffer's address sits in the slot after the segment bases, so a `bases` reader resolves a list id exactly
 ;; as it resolves a node id, in the same pool. Interning is hash-consed: equal
 ;; contents get one id, so list equality is id equality within a pool.
 ;;

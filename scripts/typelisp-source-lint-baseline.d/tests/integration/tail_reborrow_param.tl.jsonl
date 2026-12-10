@@ -1,0 +1,4 @@
+{"path":"tests/integration/tail_reborrow_param.tl","owner":"decl-v1/6:define13:wrap-reborrow","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"0/1/1:(12/1:&12/1:l2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"tests/integration/tail_reborrow_param.tl","owner":"decl-v1/6:define14:wrap-local-ref","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"2/1/1:(12/1:&12/1:r2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"tests/integration/tail_reborrow_param.tl","owner":"decl-v1/6:define17:wrap-mut-reborrow","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"0/1/1:(12/4:&mut12/1:l2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"tests/integration/tail_reborrow_param.tl","owner":"decl-v1/6:define18:wrap-shared-of-mut","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"0/1/1:(12/1:&12/1:l2/1:)","provenance":"editable-source","occurrence":0}

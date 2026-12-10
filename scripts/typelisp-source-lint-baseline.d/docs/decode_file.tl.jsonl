@@ -1,0 +1,3 @@
+{"path":"docs/decode_file.tl","owner":"decl-v1/6:define17:with-staging-file","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"0/1/1:(12/1:&12/12:staging-path2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"docs/decode_file.tl","owner":"decl-v1/6:define17:with-staging-file","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"0/1/1:(12/1:&12/6:source2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"docs/decode_file.tl","owner":"decl-v1/6:define17:with-staging-file","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"1CE/1/1:(12/1:&12/12:staging-path2/1:)","provenance":"editable-source","occurrence":0}

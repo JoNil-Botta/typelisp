@@ -1,0 +1,1 @@
+{"path":"tests/fixtures/direct-object-compare/region-u64.tl","owner":"decl-v1/6:define3:op5","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"0/1/1:(12/3:not1/1:(12/1:=1/1:(12/2:rd12/1:a2/1:)1/1:(12/2:rd12/1:b2/1:)2/1:)2/1:)","provenance":"editable-source","occurrence":0}

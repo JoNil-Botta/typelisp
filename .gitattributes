@@ -83,6 +83,8 @@ tests/fixtures/format-rust-reference/provenance.txt text eol=lf
 tests/fixtures/format-rust-reference/*.expected binary
 
 tests/fixtures/lint-baseline/golden.jsonl text eol=lf
+# Source lint baseline shards are compared byte-exact by baseline.decode.
+scripts/typelisp-source-lint-baseline.d/** text eol=lf
 # x509 path-validation fixtures are line-parsed byte oracles (include-str).
 stdlib/tests/fixtures/x509_path/** text eol=lf
 # X.509 hex fixtures are decoded in byte pairs from include-str data.

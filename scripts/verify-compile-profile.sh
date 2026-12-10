@@ -51,6 +51,11 @@ DETACH_CHANGED_STDOUT="$WORKDIR/macro-detach-changed.stdout"
 DETACH_CHANGED_STDERR="$WORKDIR/macro-detach-changed.stderr"
 PEAK_RESET_STDOUT="$WORKDIR/profile-peak-reset.stdout"
 PEAK_RESET_STDERR="$WORKDIR/profile-peak-reset.stderr"
+NESTED_CHILD_STDOUT="$WORKDIR/profile-nested-child.stdout"
+NESTED_CHILD_STDERR="$WORKDIR/profile-nested-child.stderr"
+REPL_TOTAL_INPUT="$WORKDIR/profile-repl-total.in"
+REPL_TOTAL_STDOUT="$WORKDIR/profile-repl-total.stdout"
+REPL_TOTAL_STDERR="$WORKDIR/profile-repl-total.stderr"
 BUILD_STDOUT="$WORKDIR/profile-build.stdout"
 BUILD_STDERR="$WORKDIR/profile-build.stderr"
 CHECK_STDOUT="$WORKDIR/profile-check.stdout"
@@ -1110,6 +1115,40 @@ echo "[compile-profile] verify compile-wide peak survives nested reset"
 run_logged "$PEAK_RESET_STDOUT" "$PEAK_RESET_STDERR" "compile-wide nested peak reset fixture failed" \
     "$PROFILE_BIN" run tests/integration/compile_profile_nested_peak_reset.tl \
     --cfg compile-profile --stdlib-root . --stdlib-root stdlib --stdlib-root src
+
+echo "[compile-profile] verify nested child job peak and one run total"
+# The enclosing job notes its peak before the child starts; the child's own
+# cells absorb its phase resets, so the parent's peak covers the child's.
+run_logged "$NESTED_CHILD_STDOUT" "$NESTED_CHILD_STDERR" "nested child job peak fixture failed" \
+    "$PROFILE_BIN" run tests/integration/compile_profile_nested_child_peak.tl \
+    --cfg compile-profile --stdlib-root . --stdlib-root stdlib --stdlib-root src
+# `run` compiles its source as one source-tool job with one total row (#11220).
+profile_rows "$NESTED_CHILD_STDOUT" "$NESTED_CHILD_STDERR" <<'ROWS'
+lines 1 compile-profile|total|
+ROWS
+assert_profile_total_peak_covers_live_in \
+    "$NESTED_CHILD_STDERR" \
+    "$NESTED_CHILD_STDOUT" \
+    "$NESTED_CHILD_STDERR"
+
+echo "[compile-profile] verify one total row per REPL source-tool compile"
+# Two evaluated lines compile two source-tool jobs; the declaration only
+# typechecks.
+printf '%s\n' '(+ 1 2)' '(define answer : i64 42)' '(* answer 2)' .exit \
+    > "$REPL_TOTAL_INPUT"
+run_logged "$REPL_TOTAL_STDOUT" "$REPL_TOTAL_STDERR" "profiled REPL session failed" \
+    sh -c 'exec "$0" repl < "$1"' "$PROFILE_BIN" "$REPL_TOTAL_INPUT"
+grep -qx 'tl> 3' "$REPL_TOTAL_STDOUT" && grep -q '^tl> tl> 84$' "$REPL_TOTAL_STDOUT" || {
+    show_failure_logs "$REPL_TOTAL_STDOUT" "$REPL_TOTAL_STDERR"
+    fail "profiled REPL session printed unexpected results"
+}
+profile_rows "$REPL_TOTAL_STDOUT" "$REPL_TOTAL_STDERR" <<'ROWS'
+lines 2 compile-profile|total|
+ROWS
+assert_profile_total_peak_covers_live_in \
+    "$REPL_TOTAL_STDERR" \
+    "$REPL_TOTAL_STDOUT" \
+    "$REPL_TOTAL_STDERR"
 
 echo "[compile-profile] verify zeroed array allocation counts"
 run_logged "$WORKDIR/make-array.stdout" "$WORKDIR/make-array.stderr" "zeroed array allocation count fixture failed" \

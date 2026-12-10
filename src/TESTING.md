@@ -2018,8 +2018,7 @@ The package follows the standard layout: `typelisp build` resolves the default
   only through `tools/compiler-surface-ast-smoke.tl` with
   `--cfg compiler-surface-selftest`);
 - test-only infrastructure, such as the `compiler_ir_text.tl` IR text reader;
-- modules only a tool imports (`compiler_embedded_stdlib_tlci_encoder.tl`,
-  `doc_site_doc_bridge.tl`);
+- modules only a tool imports (`compiler_embedded_stdlib_tlci_encoder.tl`);
 - groundwork that an open issue chain builds on and that, until then, only its
   own tests reach: the stack-traffic fact boundary (#7236), the SFrame v3
   codec, the COFF import-member writer, the x64 executable template selection

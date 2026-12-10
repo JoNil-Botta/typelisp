@@ -487,8 +487,11 @@
       [before : i64 (runtime-profile.alloc-total)]
       (match (elf.read-header data (&mut check))
         [(HeaderReady parsed)
-          (elf.preflight data (& parsed) (&mut check))
-          unit]
+          (let
+            [sections : (__tl_dyn-array elf.ElfSection)
+              (elf.decode-sections data (& parsed) (&mut check))]
+            (elf.preflight data (& parsed) (& sections) (&mut check))
+            unit)]
         [(HeaderFailed _) unit])
       (let
         [allocated : i64 (- (runtime-profile.alloc-total) before)]
@@ -730,8 +733,17 @@
       [(HeaderFailed _) 0]
       [(HeaderReady header)
         (let
+          [sections : (__tl_dyn-array elf.ElfSection)
+            (elf.decode-sections
+              (& fixture-gnu-as-groups)
+              (& header)
+              (&mut check))]
           [counts : elf.ElfCounts
-            (elf.preflight (& fixture-gnu-as-groups) (& header) (&mut check))]
+            (elf.preflight
+              (& fixture-gnu-as-groups)
+              (& header)
+              (& sections)
+              (&mut check))]
           (test.assert-true check.ok "fixture preflight")
           counts.retained)])))
 

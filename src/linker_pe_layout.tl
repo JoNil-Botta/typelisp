@@ -5,6 +5,7 @@
 (import linker_pe_base_reloc as reloc)
 (import linker_pe_exports as ex)
 (import stdlib.byte_le as le)
+(import stdlib.format)
 (import stdlib.iterator)
 (import stdlib.sort)
 
@@ -268,6 +269,16 @@
     [s : (& g graph.LinkSection) (& (array-ref g.sections.slots sym.section))]
     (+ (array-ref p.sections s.class).rva s.offset sym.value)))
 
+;; A synthetic contribution's final RVA. Two-phase producers reserve a
+;; bounded contribution before layout and render after it from this address.
+(define (contribution-rva
+  [g : (& g graph.Graph)]
+  [p : (& Plan)]
+  [section : i64]) : i64
+  (let
+    [s : (& g graph.LinkSection) (& (array-ref g.sections.slots section))]
+    (+ (array-ref p.sections s.class).rva s.offset)))
+
 ;; Each class's output section RVA, by class.
 (define (class-rvas [p : (& Plan)]) : (__tl_dyn-array i64)
   (let
@@ -375,6 +386,72 @@
           (set! edge e.next)))))
   (Ok))
 
+;; Data-directory slots. Each has one owner, which claims it once after
+;; layout with its final RVA and size; an unclaimed slot stays (0, 0). An
+;; empty table claims (0, 0) and so still has its single owner.
+(define export-slot : i64
+  0)
+(define import-slot : i64
+  1)
+(define resource-slot : i64
+  2)
+(define exception-slot : i64
+  3)
+(define debug-slot : i64
+  6)
+(define tls-slot : i64
+  9)
+(define load-config-slot : i64
+  10)
+(define iat-slot : i64
+  12)
+
+(defstruct Directories
+  (rva (Array i64 16))
+  (size (Array i64 16))
+  (claimed (Array bool 16)))
+
+(define (directories) : Directories
+  (Directories (make-array i64 16) (make-array i64 16) (make-array bool 16)))
+
+(define (claim! [d : (&mut Directories)] [slot : i64] [rva : i64] [size : i64]) : graph.Status
+  (unless
+    (and (>= slot 0) (< slot 16))
+    (return (Err (format.format "unknown PE data directory {}" slot))))
+  (when
+    (array-ref d.claimed slot)
+    (return (Err (format.format "PE data directory {} claimed twice" slot))))
+  (unless
+    (and
+      (>= rva 0)
+      (>= size 0)
+      (<= rva 0xffffffff)
+      (<= size 0xffffffff)
+      (= (= rva 0) (= size 0)))
+    (return
+      (Err
+        (format.format
+          "invalid PE data directory {} claim ({:#x}, {:#x})"
+          slot
+          rva
+          size))))
+  (set! (array-ref d.claimed slot) true)
+  (set! (array-ref d.rva slot) rva)
+  (set! (array-ref d.size slot) size)
+  (Ok))
+
+;; A section-class span claims its slot whole, or (0, 0) when absent.
+(define (claim-span!
+  [d : (&mut Directories)]
+  [slot : i64]
+  [p : (& Plan)]
+  [class : i64]) : graph.Status
+  (claim!
+    d
+    slot
+    (array-ref p.sections class).rva
+    (array-ref p.sections class).size))
+
 (define (directory!
   [out : (&mut (__tl_dyn-array u8))]
   [index : i64]
@@ -389,8 +466,7 @@
   [out : (&mut (__tl_dyn-array u8))]
   [p : (& p Plan)]
   [entry : i64]
-  [imports : (& imp.Directory)]
-  [tls-directory : i64]
+  [dirs : (& Directories)]
   [rebase : (& reloc.Rebase)]
   [exports : (& ex.ImageExports)]) : unit
   (le.set-u16! out 0 0x5a4d)
@@ -444,26 +520,5 @@
           (le.set-u32! out (+ at 16) r.raw-size)
           (le.set-u32! out (+ at 20) r.file)
           (le.set-u32! out (+ at 36) (array-ref permissions c))))))
-  (directory! out 0 exports.rva exports.size)
-  (when
-    (> imports.descriptors 0)
-    (let
-      [id (array-ref p.sections input.idata).rva]
-      (directory! out 1 id imports.descriptors)
-      (directory! out 12 (+ id imports.iat) imports.iat-size)))
-  (directory!
-    out
-    2
-    (array-ref p.sections input.resource).rva
-    (array-ref p.sections input.resource).size)
-  (directory!
-    out
-    3
-    (array-ref p.sections input.pdata).rva
-    (array-ref p.sections input.pdata).size)
-  (directory!
-    out
-    reloc.directory
-    (array-ref p.sections input.reloc).rva
-    (array-ref p.sections input.reloc).size)
-  (when (> tls-directory 0) (directory! out 9 tls-directory 40)))
+  (for [slot (iterator.range 0 16)]
+    (directory! out slot (array-ref dirs.rva slot) (array-ref dirs.size slot))))

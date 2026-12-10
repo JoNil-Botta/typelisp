@@ -1,6 +1,5 @@
 shared	linux
 blocked-call-closure	function:main	unknown
-blocked-call-closure	function:stdlib.hashmap.generated.i64.i64/debug-Map	unknown
 blocked-call-closure	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	unknown
 blocked-call-closure	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode	unknown
 blocked-call-closure	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode-ref	unknown
@@ -39,21 +38,6 @@ call	function:stdlib.hashmap.generated.i64.i64/clone-map	function:stdlib.hashmap
 call	function:stdlib.hashmap.generated.i64.i64/clone-map	function:stdlib.hashmap.generated.i64.i64/publish-occupied!
 call	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?	function:stdlib.hashmap.generated.i64.i64/find-index
 call	function:stdlib.hashmap.generated.i64.i64/contains?	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	extern:stdlib.format/format-runtime-abort-string
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.debug_unordered/entry-context
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.debug_unordered/finish-map!
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.debug_unordered/take-status!
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/debug-descend
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/debug-formatter-ready?
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/debug-has-depth?
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/debug-integer
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/debug-options
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/formatter-borrow
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/formatter-write-string!
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/formatter-writer
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format_writer_core/format-writer-register
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format_writer_core/format-writer-unregister
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.hashmap.generated.i64.i64/next-occupied
 call	function:stdlib.hashmap.generated.i64.i64/deleted	function:stdlib.hashmap.generated.i64.i64/capacity
 call	function:stdlib.hashmap.generated.i64.i64/deleted	function:stdlib.hashmap.generated.i64.i64/growth-limit-for
 call	function:stdlib.hashmap.generated.i64.i64/entry-at	function:stdlib.hashmap.generated.i64.i64/capacity
@@ -222,7 +206,6 @@ decl	function:stdlib.hashmap.generated.i64.i64/clear-ref!	function	tools/stdlib-
 decl	function:stdlib.hashmap.generated.i64.i64/clone-map	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	clone-map	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	contains-borrowed?	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/contains?	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	contains?	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
-decl	function:stdlib.hashmap.generated.i64.i64/debug-Map	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.debug_unordered_hook/debug-hook	debug-Map	generated:string_32_115_116_100_108_105_98_46_104_97_115_104_109_97_112_46_103_101_110_101_114_97_116_101_100_46_105_54_52_46_105_54_52:string_38_115_116_100_108_105_98_46_100_101_98_117_103_95_117_110_111_114_100_101_114_101_100_95_104_111_111_107_47_100_101_98_117_103_45_104_111_111_107:string_9_100_101_98_117_103_45_77_97_112:decls:stdlib.debug_unordered_hook:stdlib.debug_unordered_hook/debug-hook(type_i64;type_i64;string_3_109_97_112)
 decl	function:stdlib.hashmap.generated.i64.i64/deleted	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	deleted	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/entry-at	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	entry-at	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-inserted?	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	entry-or-insert-inserted?	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
@@ -386,25 +369,6 @@ operation	function:stdlib.hashmap.generated.i64.i64/clone-map	surface:array-ref
 operation	function:stdlib.hashmap.generated.i64.i64/clone-map	surface:begin
 operation	function:stdlib.hashmap.generated.i64.i64/clone-map	surface:while
 operation	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?	surface:>=
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:!=
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:*
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:+
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:<
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:=
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_array-data
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_array-set!
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_make-array
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array-length
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array-ref
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:begin
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:cast
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:if
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr->int
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-cast
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:string-from-bytes
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:unsafe
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:while
 operation	function:stdlib.hashmap.generated.i64.i64/deleted	surface:-
 operation	function:stdlib.hashmap.generated.i64.i64/entry-at	surface:<
 operation	function:stdlib.hashmap.generated.i64.i64/entry-at	surface:>=
@@ -880,50 +844,6 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/contains?	surface:re
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/contains?	surface:shr
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/contains?	surface:unsafe
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/contains?	surface:while
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:!=
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:%
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:*
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:+
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:-
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:/
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:<
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:<=
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:=
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:>
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:>=
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_array-data
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_array-length
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_array-set!
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_box-take
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_make-array
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_string_length
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_string_ref
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array-length
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array-ref
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:atomic-cas!
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:atomic-store!
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:begin
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:bit-and
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:cast
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:if
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:not
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr->int
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-addr-of
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-cast
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-offset
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-read
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-write!
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:replace!
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:return
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:shl
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:shr
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:string-data
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:string-from-bytes
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:string-length
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:string-ref
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:unsafe
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:while
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/deleted	surface:-
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/deleted	surface:__tl_array-length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/deleted	surface:shr
@@ -2310,7 +2230,6 @@ scc	function:stdlib.hashmap.generated.i64.i64/clear-ref!	function:stdlib.hashmap
 scc	function:stdlib.hashmap.generated.i64.i64/clone-map	function:stdlib.hashmap.generated.i64.i64/clone-map
 scc	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?
 scc	function:stdlib.hashmap.generated.i64.i64/contains?	function:stdlib.hashmap.generated.i64.i64/contains?
-scc	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.hashmap.generated.i64.i64/debug-Map
 scc	function:stdlib.hashmap.generated.i64.i64/deleted	function:stdlib.hashmap.generated.i64.i64/deleted
 scc	function:stdlib.hashmap.generated.i64.i64/entry-at	function:stdlib.hashmap.generated.i64.i64/entry-at
 scc	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-inserted?	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-inserted?
@@ -2522,7 +2441,6 @@ unresolved-call	macro:stdlib.vector.generated.struct_0_11_LedgerToken/push!	unkn
 unresolved-call	macro:stdlib.vector.generated.struct_0_11_LedgerToken/set!	unknown#1
 unresolved-call	macro:stdlib.vector.generated.struct_0_11_LedgerToken/set!	unknown#2
 unsafe-declaration-path	function:main	present
-unsafe-declaration-path	function:stdlib.hashmap.generated.i64.i64/debug-Map	present
 unsafe-declaration-path	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	present
 unsafe-declaration-path	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode	present
 unsafe-declaration-path	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode-ref	present
@@ -2563,7 +2481,6 @@ unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken
 unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len	present
 shared	windows
 blocked-call-closure	function:main	unknown
-blocked-call-closure	function:stdlib.hashmap.generated.i64.i64/debug-Map	unknown
 blocked-call-closure	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	unknown
 blocked-call-closure	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode	unknown
 blocked-call-closure	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode-ref	unknown
@@ -2602,21 +2519,6 @@ call	function:stdlib.hashmap.generated.i64.i64/clone-map	function:stdlib.hashmap
 call	function:stdlib.hashmap.generated.i64.i64/clone-map	function:stdlib.hashmap.generated.i64.i64/publish-occupied!
 call	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?	function:stdlib.hashmap.generated.i64.i64/find-index
 call	function:stdlib.hashmap.generated.i64.i64/contains?	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	extern:stdlib.format/format-runtime-abort-string
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.debug_unordered/entry-context
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.debug_unordered/finish-map!
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.debug_unordered/take-status!
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/debug-descend
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/debug-formatter-ready?
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/debug-has-depth?
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/debug-integer
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/debug-options
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/formatter-borrow
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/formatter-write-string!
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/formatter-writer
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format_writer_core/format-writer-register
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format_writer_core/format-writer-unregister
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.hashmap.generated.i64.i64/next-occupied
 call	function:stdlib.hashmap.generated.i64.i64/deleted	function:stdlib.hashmap.generated.i64.i64/capacity
 call	function:stdlib.hashmap.generated.i64.i64/deleted	function:stdlib.hashmap.generated.i64.i64/growth-limit-for
 call	function:stdlib.hashmap.generated.i64.i64/entry-at	function:stdlib.hashmap.generated.i64.i64/capacity
@@ -2785,7 +2687,6 @@ decl	function:stdlib.hashmap.generated.i64.i64/clear-ref!	function	tools/stdlib-
 decl	function:stdlib.hashmap.generated.i64.i64/clone-map	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	clone-map	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	contains-borrowed?	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/contains?	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	contains?	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
-decl	function:stdlib.hashmap.generated.i64.i64/debug-Map	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.debug_unordered_hook/debug-hook	debug-Map	generated:string_32_115_116_100_108_105_98_46_104_97_115_104_109_97_112_46_103_101_110_101_114_97_116_101_100_46_105_54_52_46_105_54_52:string_38_115_116_100_108_105_98_46_100_101_98_117_103_95_117_110_111_114_100_101_114_101_100_95_104_111_111_107_47_100_101_98_117_103_45_104_111_111_107:string_9_100_101_98_117_103_45_77_97_112:decls:stdlib.debug_unordered_hook:stdlib.debug_unordered_hook/debug-hook(type_i64;type_i64;string_3_109_97_112)
 decl	function:stdlib.hashmap.generated.i64.i64/deleted	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	deleted	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/entry-at	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	entry-at	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-inserted?	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	entry-or-insert-inserted?	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
@@ -2949,25 +2850,6 @@ operation	function:stdlib.hashmap.generated.i64.i64/clone-map	surface:array-ref
 operation	function:stdlib.hashmap.generated.i64.i64/clone-map	surface:begin
 operation	function:stdlib.hashmap.generated.i64.i64/clone-map	surface:while
 operation	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?	surface:>=
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:!=
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:*
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:+
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:<
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:=
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_array-data
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_array-set!
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_make-array
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array-length
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array-ref
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:begin
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:cast
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:if
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr->int
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-cast
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:string-from-bytes
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:unsafe
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:while
 operation	function:stdlib.hashmap.generated.i64.i64/deleted	surface:-
 operation	function:stdlib.hashmap.generated.i64.i64/entry-at	surface:<
 operation	function:stdlib.hashmap.generated.i64.i64/entry-at	surface:>=
@@ -3443,50 +3325,6 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/contains?	surface:re
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/contains?	surface:shr
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/contains?	surface:unsafe
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/contains?	surface:while
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:!=
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:%
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:*
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:+
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:-
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:/
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:<
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:<=
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:=
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:>
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:>=
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_array-data
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_array-length
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_array-set!
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_box-take
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_make-array
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_string_length
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_string_ref
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array-length
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array-ref
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:atomic-cas!
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:atomic-store!
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:begin
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:bit-and
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:cast
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:if
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:not
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr->int
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-addr-of
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-cast
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-offset
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-read
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-write!
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:replace!
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:return
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:shl
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:shr
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:string-data
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:string-from-bytes
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:string-length
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:string-ref
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:unsafe
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:while
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/deleted	surface:-
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/deleted	surface:__tl_array-length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/deleted	surface:shr
@@ -4851,7 +4689,6 @@ scc	function:stdlib.hashmap.generated.i64.i64/clear-ref!	function:stdlib.hashmap
 scc	function:stdlib.hashmap.generated.i64.i64/clone-map	function:stdlib.hashmap.generated.i64.i64/clone-map
 scc	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?
 scc	function:stdlib.hashmap.generated.i64.i64/contains?	function:stdlib.hashmap.generated.i64.i64/contains?
-scc	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.hashmap.generated.i64.i64/debug-Map
 scc	function:stdlib.hashmap.generated.i64.i64/deleted	function:stdlib.hashmap.generated.i64.i64/deleted
 scc	function:stdlib.hashmap.generated.i64.i64/entry-at	function:stdlib.hashmap.generated.i64.i64/entry-at
 scc	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-inserted?	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-inserted?
@@ -5063,7 +4900,6 @@ unresolved-call	macro:stdlib.vector.generated.struct_0_11_LedgerToken/push!	unkn
 unresolved-call	macro:stdlib.vector.generated.struct_0_11_LedgerToken/set!	unknown#1
 unresolved-call	macro:stdlib.vector.generated.struct_0_11_LedgerToken/set!	unknown#2
 unsafe-declaration-path	function:main	present
-unsafe-declaration-path	function:stdlib.hashmap.generated.i64.i64/debug-Map	present
 unsafe-declaration-path	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	present
 unsafe-declaration-path	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode	present
 unsafe-declaration-path	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode-ref	present

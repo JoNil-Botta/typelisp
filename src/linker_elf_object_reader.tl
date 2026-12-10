@@ -604,26 +604,21 @@
 (define (table-kind? [kind : i64]) : bool
   (or (= kind 2) (= kind 11)))
 
-(defenum ElfLinkResult
-  (LinkedSection ElfSection)
-  (LinkFailed))
-
 (define (section-link!
-  [data : (& b (__tl_dyn-array u8))]
+  [sections : (& t (__tl_dyn-array ElfSection))]
   [header : (& h ElfHeader)]
   [check : (&mut c ElfCheck)]
   [section : (& s ElfSection)]
-  [symbol-table : bool]) : ElfLinkResult
+  [symbol-table : bool]) : bool
   (require!
     check
     (and (> section.link 0) (< section.link header.section-count))
     (BadSection)
     (+ section.id.offset 40))
   (charge! check 64 (+ header.section-offset (* section.link 64)))
-  (unless check.ok (return (LinkFailed)))
+  (unless check.ok (return false))
   (let
-    [linked : ElfSection
-      (section-at data header (& check.identity) section.link)]
+    [linked : (& t ElfSection) (& (array-ref sections section.link))]
     (require!
       check
       (if symbol-table
@@ -636,9 +631,7 @@
       (not (flag? linked.flags 2048))
       (UnsupportedCompressedMetadata)
       (+ linked.id.offset 8))
-    (if check.ok
-      (LinkedSection linked)
-      (LinkFailed))))
+    check.ok))
 
 ;; Note headers remain three 32-bit fields on x86-64. GNU property notes use
 ;; eight-byte alignment; ordinary GNU notes use four. Alignment is relative to
@@ -699,9 +692,33 @@
             (+ desc-end tail)
             end))))))
 
+;; Each header is decoded once, after the retained budget covers the table;
+;; preflight and read-sections check and complete these entries in place.
+(define (decode-sections
+  [data : (& b (__tl_dyn-array u8))]
+  [header : (& h ElfHeader)]
+  [check : (&mut c ElfCheck)]) : (__tl_dyn-array ElfSection)
+  (retained!
+    check
+    1024
+    header.section-count
+    (comptime (size-of (type ElfSection))))
+  (unless check.ok (return (__tl_make-array ElfSection 0)))
+  (let
+    [sections : (__tl_dyn-array ElfSection)
+      (__tl_make-array ElfSection header.section-count)]
+    [index : i64 0]
+    (while (< index header.section-count)
+      (set!
+        (array-ref sections index)
+        (section-at data header (& check.identity) index))
+      (+= index 1))
+    sections))
+
 (define (preflight
   [data : (& b (__tl_dyn-array u8))]
   [header : (& h ElfHeader)]
+  [sections : (& t (__tl_dyn-array ElfSection))]
   [check : (&mut c ElfCheck)]) : ElfCounts
   (let
     [counts : ElfCounts (ElfCounts 0 0 0 0 0 0 0)]
@@ -712,7 +729,7 @@
       (charge! check 64 (+ header.section-offset (* index 64)))
       (unless check.ok (return counts))
       (let
-        [section : ElfSection (section-at data header (& check.identity) index)]
+        [section : (& t ElfSection) (& (array-ref sections index))]
         [at : i64 section.id.offset]
         [kind : i64 section.section-type]
         [logical-size : u64 section.size]
@@ -875,9 +892,9 @@
               [entries : i64 (/ (cast section.size : i64) width)]
               (cond
                 [(table-kind? kind)
-                  (match (section-link! data header check (& section) false)
-                    [(LinkedSection _) unit]
-                    [(LinkFailed) (return counts)])
+                  (unless
+                    (section-link! sections header check section false)
+                    (return counts))
                   (require!
                     check
                     (and
@@ -896,9 +913,9 @@
                       (SymbolLimit)
                       (+ at 32)))]
                 [(= kind 4)
-                  (match (section-link! data header check (& section) true)
-                    [(LinkedSection _) unit]
-                    [(LinkFailed) (return counts)])
+                  (unless
+                    (section-link! sections header check section true)
+                    (return counts))
                   (require!
                     check
                     (and
@@ -916,9 +933,9 @@
                       (RelocationLimit)
                       (+ at 32)))]
                 [(= kind 17)
-                  (match (section-link! data header check (& section) true)
-                    [(LinkedSection _) unit]
-                    [(LinkFailed) (return counts)])
+                  (unless
+                    (section-link! sections header check section true)
+                    (return counts))
                   (require!
                     check
                     (and (> entries 0) (= section.flags (cast 0 : u64)))
@@ -943,19 +960,22 @@
                       (BadGroup)
                       (+ at 32)))]
                 [else
-                  (match (section-link! data header check (& section) true)
-                    [(LinkFailed) (return counts)]
-                    [(LinkedSection linked)
-                      (require!
-                        check
-                        (and
-                          (= section.info 0)
-                          (=
-                            section.size
-                            (* (/ linked.size (cast 24 : u64)) (cast 4 : u64))))
-                        (BadExtendedIndex)
-                        (+ at 32))
-                      unit])]))))
+                  (unless
+                    (section-link! sections header check section true)
+                    (return counts))
+                  (require!
+                    check
+                    (and
+                      (= section.info 0)
+                      (=
+                        section.size
+                        (*
+                          (/
+                            (array-ref sections section.link).size
+                            (cast 24 : u64))
+                          (cast 4 : u64))))
+                    (BadExtendedIndex)
+                    (+ at 32))]))))
         (when
           (= kind 7)
           (let
@@ -1068,9 +1088,18 @@
         (if (< check.left (- end start))
           (+ start check.left)
           end)]
-      [at : i64 start]
-      (while (and (< at limit) (!= (le.byte-le-at data at) 0))
-        (+= at 1))
+      [found : i64
+        (unsafe
+          (string.string-runtime-index-of-byte
+            (ptr-cast
+              (ptr-offset (__tl_array-data (deref data)) start)
+              : (Ptr u8))
+            (- limit start)
+            (cast 0 : u8)))]
+      [at : i64
+        (if (< found 0)
+          limit
+          (+ start found))]
       (when
         (< at limit)
         (charge! check (+ (- at start) 1) at)
@@ -1165,12 +1194,11 @@
 (define (read-sections
   [data : (& b (__tl_dyn-array u8))]
   [header : (& h ElfHeader)]
-  [check : (&mut c ElfCheck)]) : (__tl_dyn-array ElfSection)
+  [sections : (&mut t (__tl_dyn-array ElfSection))]
+  [check : (&mut c ElfCheck)]) : unit
   (charge-records! check header.section-count 64 header.section-offset)
-  (unless check.ok (return (__tl_make-array ElfSection 0)))
+  (unless check.ok (return unit))
   (let
-    [sections : (__tl_dyn-array ElfSection)
-      (__tl_make-array ElfSection header.section-count)]
     [index : i64 0]
     [symbols : i64 0]
     [relocations : i64 0]
@@ -1178,7 +1206,7 @@
     [notes : i64 0]
     (while (and check.ok (< index header.section-count))
       (let
-        [section : ElfSection (section-at data header (& check.identity) index)]
+        [section : (&mut t ElfSection) (&mut (array-ref sections index))]
         (unless
           (or (= section.section-type 0) (= section.section-type 8))
           (set!
@@ -1229,8 +1257,7 @@
             (while (and check.ok (< at end))
               (set! at (note-next! data check start end at alignment))
               (set! section.note-count (+ section.note-count 1))
-              (set! notes (+ notes 1)))))
-        (set! (array-ref sections index) section))
+              (set! notes (+ notes 1))))))
       (set! index (+ index 1)))
     (unless
       (= header.name-table 0)
@@ -1243,44 +1270,45 @@
     (while (and check.ok (< index header.section-count))
       (set! check.section index)
       (let
-        [section : ElfSection (array-ref sections index)]
+        [kind : i64 (array-ref sections index).section-type]
+        [name-index : i64 (array-ref sections index).name-index]
+        [at : i64 (array-ref sections index).id.offset]
         (unless
-          (= section.section-type 0)
+          (= kind 0)
           (if (= header.name-table 0)
-            (require!
-              check
-              (= section.name-index 0)
-              (BadString)
-              section.id.offset)
+            (require! check (= name-index 0) (BadString) at)
             (set!
-              section.name
+              (array-ref sections index).name
               (name-span!
                 data
                 (& (array-ref sections header.name-table))
-                section.name-index
+                name-index
                 check
-                section.id.offset)))
-          (set! section.priority (priority! data (& section) check))
+                at)))
+          (set!
+            (array-ref sections index).priority
+            (priority! data (& (array-ref sections index)) check))
           (when
-            (= section.name.size 15)
+            (= (array-ref sections index).name.size 15)
             (set!
-              section.gnu-stack
-              (name-prefix? data (& section.name) ".note.GNU-stack" check))))
+              (array-ref sections index).gnu-stack
+              (name-prefix?
+                data
+                (& (array-ref sections index).name)
+                ".note.GNU-stack"
+                check))))
         (when
-          (= section.section-type 18)
+          (= kind 18)
           (let
-            [table : ElfSection (array-ref sections section.link)]
+            [link : i64 (array-ref sections index).link]
             (require!
               check
-              (= table.extended-index -1)
+              (= (array-ref sections link).extended-index -1)
               (BadExtendedIndex)
-              (+ section.id.offset 40))
-            (set! table.extended-index index)
-            (set! (array-ref sections section.link) table)))
-        (set! (array-ref sections index) section))
+              (+ at 40))
+            (set! (array-ref sections link).extended-index index))))
       (set! index (+ index 1)))
-    (set! check.section -1)
-    sections))
+    (set! check.section -1)))
 
 (define (range-less? [left : ElfFileRange] [right : ElfFileRange]) : bool
   (or
@@ -1932,39 +1960,40 @@
       [(HeaderFailed error) (ReadFailed error)]
       [(HeaderReady header)
         (let
-          [counts : ElfCounts (preflight data (& header) (&mut check))]
+          [sections : (__tl_dyn-array ElfSection)
+            (decode-sections data (& header) (&mut check))]
+          [counts : ElfCounts
+            (preflight data (& header) (& sections) (&mut check))]
+          (unless check.ok (return (ReadFailed check.error)))
+          (read-sections data (& header) (&mut sections) (&mut check))
+          (check-overlaps! (& header) (& sections) (&mut check))
           (unless check.ok (return (ReadFailed check.error)))
           (let
-            [sections : (__tl_dyn-array ElfSection)
-              (read-sections data (& header) (&mut check))]
-            (check-overlaps! (& header) (& sections) (&mut check))
+            [symbols : (__tl_dyn-array ElfSymbol)
+              (read-symbols data (& sections) (& counts) (&mut check))]
             (unless check.ok (return (ReadFailed check.error)))
             (let
-              [symbols : (__tl_dyn-array ElfSymbol)
-                (read-symbols data (& sections) (& counts) (&mut check))]
+              [relocations : (__tl_dyn-array ElfRelocation)
+                (read-relocations data (& sections) (& counts) (&mut check))]
               (unless check.ok (return (ReadFailed check.error)))
               (let
-                [relocations : (__tl_dyn-array ElfRelocation)
-                  (read-relocations data (& sections) (& counts) (&mut check))]
+                [group-data : ElfGroupData
+                  (read-groups data (& sections) (& counts) (&mut check))]
                 (unless check.ok (return (ReadFailed check.error)))
                 (let
-                  [group-data : ElfGroupData
-                    (read-groups data (& sections) (& counts) (&mut check))]
-                  (unless check.ok (return (ReadFailed check.error)))
-                  (let
-                    [notes : (__tl_dyn-array ElfNote)
-                      (read-notes data (& sections) (& counts) (&mut check))]
-                    (if check.ok
-                      (ReadObject
-                        (ElfObject
-                          data
-                          (clone-elf-identity (& request.identity))
-                          header
-                          sections
-                          symbols
-                          relocations
-                          group-data.groups
-                          group-data.members
-                          notes
-                          (- request.limits.max-work check.left)))
-                      (ReadFailed check.error))))))))])))
+                  [notes : (__tl_dyn-array ElfNote)
+                    (read-notes data (& sections) (& counts) (&mut check))]
+                  (if check.ok
+                    (ReadObject
+                      (ElfObject
+                        data
+                        (clone-elf-identity (& request.identity))
+                        header
+                        sections
+                        symbols
+                        relocations
+                        group-data.groups
+                        group-data.members
+                        notes
+                        (- request.limits.max-work check.left)))
+                    (ReadFailed check.error)))))))])))

@@ -1,13 +1,13 @@
 # Formatter result handling
 
-The six formatter lexer and CST results transferred from #7363 to #7461
-carry source errors. The rules and CLI results also require callers to
+The five formatter lexer and CST results transferred from #7363 to #7461
+carry source errors. Character literals use the lexer's
+`ResultMaybeLexCharLiteral`, whose error names the offending byte. The rules and CLI results also require callers to
 acknowledge recoverable failures.
 
 | Result enum | Producer | Consumer and reason for `(:must-use)` |
 | --- | --- | --- |
 | `ResultFormatTokenStream` | `format-lex-mode-result`, `format-lex-result` | Strict CST parsing and lint baseline tokenization need lexical errors. Editor recovery handles its fallback explicitly. |
-| `ResultFmtMaybeCharEnd` | `fmt-char-close-error`, `fmt-scan-apostrophe-char-end-result` | The lexer treats `No` as a quote prefix, `Ok` as a character literal, and `Err` as malformed character syntax. |
 | `ResultFormatCst` | `parse-format-tokens-result`, `parse-format-source-result` | Rendering needs to propagate source parse errors. |
 | `ResultFormatParsedCst` | `fmt-parse-one-primary-result`, `fmt-parse-projection-suffix-result`, `fmt-parse-one-result` | Prefix and sequence parsing need errors from individual forms. |
 | `ResultFormatParsedCstList` | `fmt-parse-seq-result` | Delimited forms and the top-level parser need errors from nested forms. |

@@ -5678,7 +5678,7 @@
         (match (lexer.apostrophe-char-literal-result source idx n)
           [(Ok _ end) end]
           [(No) idx]
-          [(Err _) idx])]
+          [(Err _ _) idx])]
       [else idx])))
 
 ;; Whether `idx` lies inside a comment or a literal that starts on its line.

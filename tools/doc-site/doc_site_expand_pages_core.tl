@@ -6,7 +6,7 @@
 (import stdlib.str_cat)
 (import stdlib.vector)
 (import doc_site_stdlib_manifest as stdlib_manifest)
-(import doc_site_doc_bridge as doc_bridge)
+(import doc_render)
 (import (vector.vector String) as doc_site_name_vec)
 
 (define doc-site-expand-status-ok : i64
@@ -47,7 +47,7 @@
   (< (doc-site-expand-find-prefix text needle 0) (string.string-length text)))
 
 (define (doc-site-expand-item-anchor [name : (& name str)]) : String
-  (doc_bridge.bridge-doc-render-identity-anchor
+  (doc_render.doc-render-identity-anchor
     (& doc-site-expand-current-module)
     "generated"
     name))
@@ -111,7 +111,7 @@
 (define (doc-site-expand-begin-module! [module-name : (& module-name str)]) : unit
   (let
     [module : String (string.copy module-name)]
-    [identity : String (doc_bridge.bridge-doc-render-anchor (& module))]
+    [identity : String (doc_render.doc-render-anchor (& module))]
     (set! doc-site-expand-current-module (string.copy (& module)))
     (doc-site-expand-record!
       identity
@@ -198,7 +198,7 @@
   [nav : String]
   [items : String]) : String
   (let
-    [anchor : String (doc_bridge.bridge-doc-render-anchor module-name)]
+    [anchor : String (doc_render.doc-render-anchor module-name)]
     [escaped : String (doc-site-expand-html-escape module-name)]
     (str_cat.str-cat
       "<section class=\"tl-doc-module\" data-module-identity=\""

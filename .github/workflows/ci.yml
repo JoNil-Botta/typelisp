@@ -11,8 +11,10 @@ concurrency:
 permissions:
   contents: read
   # The self_compile check reads main's reference workflow runs and artifacts;
-  # the aggregators read this run's jobs and lane artifacts.
+  # each lane reads this run's jobs and lane artifacts and posts its host's
+  # required check run.
   actions: read
+  checks: write
 
 jobs:
   # TypeLisp is self-hosted. Each verification flow fetches the stage0
@@ -25,20 +27,16 @@ jobs:
   # its own bootstrap, unless its sibling lane already uploaded its converged
   # bootstrap set in this run attempt: then the lane reproduces that set's
   # stage3 on its own runner instead (scripts/lib-ci-bootstrap-transport.sh)
-  # and the aggregator binds it to the digest the producing lane sealed. The gate is
+  # and the aggregate binds it to the digest the producing lane sealed. The gate is
   # fail-closed: Linux and Windows must run every applicable gate. Lane plans
   # can omit pure CI harness self-tests on PRs that leave their inputs alone.
   # Gates run four at a time on the runners' 4 vCPUs, within 14 GiB of memory
-  # (scripts/README.md, `memory` and `locks`).
+  # (scripts/README.md, `memory` and `locks`). The last lane of a host to
+  # finish posts that host's required check (the job's last steps).
   lane:
     name: CI lane ${{ matrix.lane }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.timeout_minutes }}
-    outputs:
-      linux_1: ${{ steps.envelope.outputs.linux_1 }}
-      linux_2: ${{ steps.envelope.outputs.linux_2 }}
-      windows_1: ${{ steps.envelope.outputs.windows_1 }}
-      windows_2: ${{ steps.envelope.outputs.windows_2 }}
     strategy:
       fail-fast: true
       matrix:
@@ -302,23 +300,11 @@ jobs:
       # The lane receipt: this lane's plan, every gate's result and timing rows
       # and its compilers' hashes, sealed with its stage envelope.
       - name: Seal completed compiler stage envelope
-        id: envelope
         shell: bash
         run: |
           host=$(printf '%s' "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')
           scripts/ci-compiler-artifact.sh seal "$PWD" "$PWD/target/ci-stage-envelope" "$RUNNER_OS" \
-            "$PWD/target/ci-verify-results.tsv" "$PWD/target/ci-timing/$host.tsv" > target/ci-stage-envelope.output
-          cat target/ci-stage-envelope.output
-          printf '%s=%s\n' "$(printf '%s' "$TYPELISP_CI_LANE" | tr - _)" \
-            "$(sed -n 's/^envelope_sha=//p' target/ci-stage-envelope.output)" >> "$GITHUB_OUTPUT"
-
-      - name: Upload completed compiler stage envelope
-        uses: actions/upload-artifact@v4
-        with:
-          name: ci-stage-envelope-${{ matrix.lane }}-r${{ github.run_id }}-a${{ github.run_attempt }}
-          path: target/ci-stage-envelope/complete/
-          if-no-files-found: error
-          retention-days: 90
+            "$PWD/target/ci-verify-results.tsv" "$PWD/target/ci-timing/$host.tsv"
 
       - name: Preserve incomplete envelope evidence
         if: failure()
@@ -328,7 +314,7 @@ jobs:
           path: target/ci-stage-envelope/draft/
           if-no-files-found: warn
 
-      # The host's ci-timing artifact is the aggregator's merge of the lanes.
+      # The host's ci-timing artifact is the aggregate's merge of the lanes.
       - name: Upload CI timing artifact
         if: always()
         uses: actions/upload-artifact@v4
@@ -530,98 +516,74 @@ jobs:
           retention-days: 90
           overwrite: true
 
-  # The required checks keep their names. Each host's aggregator runs whatever
-  # happened to the lanes, so a failed, cancelled or skipped lane makes it fail
-  # rather than be skipped. It passes only when every lane job succeeded and
-  # scripts/ci-lane.sh aggregate proves, for this run and the attempt that
-  # executed each lane, that every host gate passed in its owning lane, reads
-  # each envelope against the host's checkout bytes, and matches both the
-  # converged compiler and the disk parity inputs across the lanes. The first
-  # lane supplies the embedded parity result. The aggregate also merges timing.
-  aggregate:
-    name: ${{ matrix.name }}
-    needs: lane
-    if: always()
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Test + Integration
-            host: Linux
-            host_id: linux
-            os: ubuntu-24.04
-          - name: Test + Integration (windows-latest)
-            host: Windows
-            host_id: windows
-            os: ubuntu-24.04
-    steps:
-      - name: Require every lane job to succeed
-        shell: bash
-        env:
-          LANES_RESULT: ${{ needs.lane.result }}
-        run: |
-          echo "CI lane jobs: $LANES_RESULT"
-          [ "$LANES_RESULT" = success ]
-
-      - name: Match Windows source checkout bytes
-        if: matrix.host_id == 'windows'
-        shell: bash
-        run: git config --global core.autocrlf true
-
-      - uses: actions/checkout@v4
+      # The lane's last failable step: an envelope in this attempt means the
+      # lane passed every step above, so only the steps below may follow it.
+      - name: Upload completed compiler stage envelope
+        uses: actions/upload-artifact@v4
         with:
-          ref: ${{ github.sha }}
-          fetch-depth: 2
+          name: ci-stage-envelope-${{ matrix.lane }}-r${{ github.run_id }}-a${{ github.run_attempt }}
+          path: target/ci-stage-envelope/complete/
+          if-no-files-found: error
+          retention-days: 90
 
-      # Every attempt's envelopes: a lane copied by "Re-run failed jobs" is
-      # bound to the attempt that executed it.
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: ci-stage-envelope-${{ matrix.host_id }}-*-r${{ github.run_id }}-a*
-          path: target/ci-lane-envelopes
-          github-token: ${{ github.token }}
-          run-id: ${{ github.run_id }}
-
+      # The required checks keep their names; the last lane of a host to
+      # finish proves them without waiting for another runner. Once no host
+      # lane still runs without its envelope, scripts/ci-lane.sh finish proves,
+      # for the attempt that executed each lane, that every host gate passed in
+      # its owning lane, reads each envelope against this lane's checkout bytes,
+      # and matches the converged compiler and the disk parity inputs across
+      # the lanes (the first lane supplies the embedded parity result). Two
+      # lanes finishing together both prove the same envelopes.
       - name: Prove lane coverage and identity
+        id: aggregate
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          HOST_ID: ${{ matrix.host_id }}
-          LANES_RESULT: ${{ needs.lane.result }}
-          LINUX_1: ${{ needs.lane.outputs.linux_1 }}
-          LINUX_2: ${{ needs.lane.outputs.linux_2 }}
-          WINDOWS_1: ${{ needs.lane.outputs.windows_1 }}
-          WINDOWS_2: ${{ needs.lane.outputs.windows_2 }}
         run: |
-          out=target/ci-lane-aggregate
-          mkdir -p "$out" target/ci-timing
-          scripts/ci-lane.sh fetch-api \
-            "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" \
-            "$out/jobs.json" '{jobs: [.[].jobs[]]}'
-          scripts/ci-lane.sh fetch-api \
-            "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
-            "$out/artifacts.json" '{artifacts: [.[].artifacts[]]}'
-          printf 'linux-1\t%s\nlinux-2\t%s\nwindows-1\t%s\nwindows-2\t%s\n' \
-            "$LINUX_1" "$LINUX_2" "$WINDOWS_1" "$WINDOWS_2" > "$out/digests.tsv"
-          scripts/ci-lane.sh aggregate "$HOST_ID" "$LANES_RESULT" "$PWD/target/ci-lane-envelopes" \
-            "$out/jobs.json" "$out/artifacts.json" "$out/digests.tsv" "$PWD/$out/proof"
-          cp "$out/proof/$HOST_ID.tsv" "target/ci-timing/$HOST_ID.tsv"
-          echo
-          echo "CI verification passed"
+          host=$(printf '%s' "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')
+          scripts/ci-lane.sh finish "$host" "$PWD/target/ci-lane-aggregate" >> "$GITHUB_OUTPUT"
 
-      - name: Upload CI timing artifact
+      # Evidence only: a lane finishing together with its sibling may lose the
+      # race to upload the same merged files, which must not fail the check.
+      - name: Upload host CI timing artifact
+        if: steps.aggregate.outputs.ready == '1'
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: ci-timing-${{ matrix.host }}
-          path: target/ci-timing/*.tsv
+          name: ci-timing-${{ runner.os }}
+          path: target/ci-lane-aggregate/proof/*.tsv
           if-no-files-found: error
+          overwrite: true
 
       - name: Upload lane coverage proof
-        if: always()
+        if: always() && steps.aggregate.outputs.ready == '1'
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: ci-lane-coverage-${{ matrix.host }}-r${{ github.run_id }}-a${{ github.run_attempt }}
+          name: ci-lane-coverage-${{ runner.os }}-r${{ github.run_id }}-a${{ github.run_attempt }}
           path: target/ci-lane-aggregate/
           if-no-files-found: warn
+          overwrite: true
+
+      # A failed or cancelled lane fails its host's check; success comes only
+      # from a lane whose aggregate passed. The latest check run of a name
+      # counts, so a re-run that passes supersedes an earlier failure.
+      - name: Post the host's required check
+        if: always() && (job.status != 'success' || steps.aggregate.outputs.ready == '1')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECK: Test + Integration${{ runner.os == 'Windows' && ' (windows-latest)' || '' }}
+          CONCLUSION: ${{ job.status }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          LANE: ${{ matrix.lane }}
+        run: |
+          for try in 1 2 3; do
+            gh api -X POST "repos/$GITHUB_REPOSITORY/check-runs" -f name="$CHECK" -f head_sha="$HEAD_SHA" \
+              -f status=completed -f conclusion="$CONCLUSION" \
+              -f details_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
+              -f "output[title]=CI lane $LANE: $CONCLUSION" -f "output[summary]=Run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT" \
+              --jq '"\(.name): \(.conclusion) by \(.app.slug)"' && exit 0
+            sleep 15
+          done
+          exit 1

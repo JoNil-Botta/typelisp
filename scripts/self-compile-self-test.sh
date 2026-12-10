@@ -2528,6 +2528,58 @@ st_e2e_listed_gap() {
         "110000|0"
 }
 
+# A merge burst cancelled c2's pending push run (`measure` coalesces to the
+# newest main commit): c3's ledger rebuilds c2's entry, measuring c2 once,
+# while a failed run still breaks continuity.
+st_e2e_coalesced() {
+    st_e2e_ledger_set coal - 116000050100
+    _sec_here=$PWD
+    cd "$ST_E2E/coal-repo"
+    for _sec_n in 2 3; do
+        printf 'c%s\n' "$_sec_n" > README
+        st_git commit -qam "c$_sec_n"
+        _sec_c=$(git rev-parse HEAD)
+        _sec_ir=$((116000050000 + 10000 * _sec_n))
+        eval "_sec_c$_sec_n=\$_sec_c"
+        st_e2e_pr_api "$_sec_c" "$((50 + _sec_n))" "$(printf '%040d' "$_sec_n")" "$((7050 + _sec_n))" \
+            "$((_sec_ir + 100))" "$((_sec_ir - 10000))" "$(git rev-parse HEAD^1)"
+        st_record "$ST_E2E/coal-c$_sec_n.tsv" commit="$_sec_c" tree="$(st_tree "$_sec_c")" ir_count="$_sec_ir" run.id="90$_sec_n"
+        st_reference_api "$_sec_c" "90$_sec_n" "$ST_E2E/coal-c$_sec_n.tsv"
+    done
+    cd "$_sec_here"
+    mkdir -p "$ST_E2E/coal-ir"
+    echo 116000070000 > "$ST_E2E/coal-ir/$_sec_c2"
+    # c2's run never started its jobs: no reference, no ledger.
+    _sec_drop() {
+        printf '{"total_count": 1, "workflow_runs": [{"id": 902, "run_number": 902, "run_attempt": 1, "event": "push", "head_branch": "main", "head_sha": "%s", "path": ".github/workflows/self-compile-reference.yml", "status": "completed", "conclusion": "%s", "repository": {"full_name": "%s"}, "head_repository": {"full_name": "%s"}}]}\n' \
+            "$_sec_c2" "$1" "$ST_REPO" "$ST_REPO" |
+            st_api_put "repos/$ST_REPO/actions/workflows/self-compile-reference.yml/runs?event=push&branch=main&head_sha=$_sec_c2&per_page=50"
+    }
+    printf '{"jobs": []}\n' | st_api_put "repos/$ST_REPO/actions/runs/902/jobs?filter=all&per_page=100"
+    for _sec_run in 902 903; do
+        printf '{"artifacts": [{"id": %s2, "name": "%s", "expired": false, "workflow_run": {"id": %s}}]}\n' "$_sec_run" "$SC_LEDGER_ARTIFACT" "$_sec_run" |
+            st_api_put "repos/$ST_REPO/actions/runs/$_sec_run/artifacts?name=$SC_LEDGER_ARTIFACT&per_page=100"
+    done
+    st_eq "coalesced: the account before the burst" \
+        "$(st_e2e_ledger c0 "$ST_SET_C0" 900 coal) $(st_e2e_ledger c1 "$ST_SET_C1" 901 coal)" "0 ok yes clean 1 0 ok yes clean 2"
+    _sec_drop failure
+    st_eq "coalesced: a failed run's merge is not rebuilt" \
+        "$(ST_FALLBACK_IR_DIR=$ST_E2E/coal-ir st_e2e_ledger failed "$_sec_c3" 903 coal | cut -d ' ' -f1-2)" "1 continuity-failure"
+    _sec_drop cancelled
+    printf '{"jobs": [{"run_attempt": 1, "name": "%s", "status": "completed", "conclusion": "cancelled", "started_at": "t", "steps": [{"name": "Set up job"}]}]}\n' \
+        "$SC_REFERENCE_JOB_NAME" | st_api_put "repos/$ST_REPO/actions/runs/902/jobs?filter=all&per_page=100"
+    st_eq "coalesced: a started-then-cancelled measurement is not rebuilt" \
+        "$(ST_FALLBACK_IR_DIR=$ST_E2E/coal-ir st_e2e_ledger started "$_sec_c3" 903 coal | cut -d ' ' -f1-2)" "1 continuity-failure"
+    printf '{"jobs": []}\n' | st_api_put "repos/$ST_REPO/actions/runs/902/jobs?filter=all&per_page=100"
+    st_eq "coalesced: the next ledger rebuilds a cancelled run's merge" \
+        "$(ST_FALLBACK_IR_DIR=$ST_E2E/coal-ir st_e2e_ledger burst "$_sec_c3" 903 coal)" "0 ok yes clean 4"
+    st_eq "coalesced: the skipped merge is measured once" \
+        "$(cut -d ' ' -f1 "$ST_E2E/coal-burst/fallback-args" | paste -sd ' ' -)" "$_sec_c2"
+    st_eq "coalesced: the rebuilt entry is attributed from exact records" \
+        "$(sc_record_get "$ST_E2E/coal-burst/repo/target/self-compile/ledger/listed/$_sec_c2/entry.tsv" pr) $(sc_record_get "$ST_E2E/coal-burst/repo/target/self-compile/ledger/listed/$_sec_c2/entry.tsv" pair_source)" \
+        "52 listed gap: M(m) parent record of $_sec_c3; M(p) reference (run 901)"
+}
+
 st_e2e() {
     case "$(uname -s)" in
         Linux*) ;;
@@ -2720,6 +2772,7 @@ st_e2e() {
     st_e2e_unbuildable_base
     st_e2e_dropped_push
     st_e2e_listed_gap
+    st_e2e_coalesced
     st_e2e_ledger_set e6 - 116000050100 "key.valgrind=valgrind-old key.as=GNU-assembler-2.41"
     st_eq "e2e ledger accepts agreeing same-commit measurements" "$(st_e2e_ledger c0 "$ST_SET_C0" 900 e6)" "0 ok yes clean 1"
 

@@ -118,6 +118,26 @@
     [_slept : time.ResultTimeUnit (time.sleep-ms 60000)]
     0))
 
+;; Flip one byte of the file at `path` in place: same inode, same length.
+(define (flip-in-place [path : (& str)]) : bool
+  (let
+    [bytes : byte_buf.ByteBuf (io.read-file (string.copy path))]
+    [middle : i64 (/ (byte_buf.len (& bytes)) 2)]
+    [flipped : u8
+      (cast (bit-xor (cast (byte_buf.ref (& bytes) middle) : i64) 255) : u8)]
+    (set! bytes (byte_buf.set! bytes middle flipped))
+    (match (io.try-write-file path (byte_buf.as-bytes (& bytes)))
+      [(OkIoUnit) true]
+      [(ErrIoUnit _) false])))
+
+;; Rewrite this running image's selected path in place. The probe runs a
+;; sealed snapshot, so on Linux the write succeeds without `ETXTBSY`; on
+;; Windows the pinned handle denies it.
+(define (mode-mutate) : i64
+  (if (flip-in-place (& (io.arg 1)))
+    0
+    3))
+
 ;; Replace this running image's selected path with a prepared sibling.
 (define (mode-replace) : i64
   (if (= (fs.rename-status (& (io.arg 1)) (& (io.arg 2))) 0)
@@ -134,6 +154,7 @@
     [(string.eq mode "sleep") (mode-sleep)]
     [(string.eq mode "exit") 7]
     [(string.eq mode "replace") (mode-replace)]
+    [(string.eq mode "mutate") (mode-mutate)]
     [else 99]))
 
 ;; ---- parent checks ---------------------------------------------------------
@@ -403,6 +424,52 @@
     (fs.remove-file-status (& copy))
     unit))
 
+;; A same-length in-place rewrite after pinning changes only the digest.
+(define (check-flip-before-spawn) : unit
+  (let
+    [copy : String (child-path "flipped.exe")]
+    (copy-self (& copy))
+    (let
+      [session : probe.ProbeSession (open (& copy) (probe.default-limits))]
+      (test.assert-true (flip-in-place (& copy)) "rewrite the copy in place")
+      (let
+        [changed : probe.ProbeResult
+          (probe.run (&mut session) (& (mode-request "exit" (no-args) "")))]
+        (expect-kind (& changed) "identity-changed" "in-place rewrite"))
+      (test.assert-true (not (provenance-ok? (& session))) "no provenance"))
+    (fs.remove-file-status (& copy))
+    unit))
+
+;; The running probe rewrites its own selected path in place. Linux runs the
+;; sealed snapshot, so the original is writable and the change is detected
+;; after the tree settles; Windows denies the write through the pinned handle.
+(define (check-flip-in-flight) : unit
+  (let
+    [copy : String (child-path "inflight-flip.exe")]
+    (copy-self (& copy))
+    (let
+      [session : probe.ProbeSession (open (& copy) (probe.default-limits))]
+      [result : probe.ProbeResult
+        (probe.run
+          (&mut session)
+          (& (mode-request "mutate" (one-arg (& copy)) "")))]
+      (cfg
+        windows
+        (begin
+          (match (& result)
+            [(ProbeErr (ProbeExitStatus transcript))
+              (test.assert-true
+                (= transcript.status 3)
+                "the pinned handle denies writes")]
+            [_
+              (expect-kind (& result) "exit-status" "in-flight rewrite denied")])
+          (test.assert-true (provenance-ok? (& session)) "unchanged provenance"))
+        (begin
+          (expect-kind (& result) "identity-changed" "in-flight rewrite")
+          (test.assert-true (not (provenance-ok? (& session))) "no provenance"))))
+    (fs.remove-file-status (& copy))
+    unit))
+
 (define (check-replacement-before-spawn) : unit
   (let
     [copy : String (child-path "replaced.exe")]
@@ -541,6 +608,10 @@
       (set! trail (mark trail "budget"))
       (check-mutation-before-spawn)
       (set! trail (mark trail "mutation"))
+      (check-flip-before-spawn)
+      (set! trail (mark trail "flip"))
+      (check-flip-in-flight)
+      (set! trail (mark trail "flip-in-flight"))
       (check-copied-image "guard-a.exe")
       (set! trail (mark trail "guard-a"))
       (check-copied-image "guard-b.exe")

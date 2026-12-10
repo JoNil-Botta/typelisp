@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/abort_row_paths/*	stage2-linux-shared-object-code-model	@corpus	Two-path abort-row fixture compiled into a DSO by verify-linux-shared-object-code-model.sh.

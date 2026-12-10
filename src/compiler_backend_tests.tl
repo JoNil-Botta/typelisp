@@ -33058,7 +33058,7 @@ entry:
           ":\n    .tl_abort_row "
           ", .L_tl_abort_path_l"
           "    .section .text..L_tl_abort_\\kind,\"ax\",@progbits\n.L_tl_abort_\\kind:\n    jmp tl_site_\\kind\n"
-          "    jb 2b\n    je 5f\n    leaq -4(%r10,%rdi), %rdi\n    addq $4, %r10\n    cmpq %rax, %rdi\n    jne 2b\n"
+          "    jb 2b\n    je 5f\n    cmpq $2, %rdi\n    je 8f\n    leaq -4(%r10,%rdi), %rdi\n    addq $4, %r10\n    cmpq %rax, %rdi\n    jne 2b\n4:\n"
           "    movq (%rdi), %rax\n    movq %rax, %r10\n6:\n    cmpb $0, (%r10)\n    je 7f\n    incq %r10\n    jmp 6b\n7:\n    subq %rax, %r10\n    movq %r10, 8(%rdi)\n    call *%r11\n"
           "5:\n    movslq (%r10), %rdi\n    addq %r10, %rdi\n    movq %rdi, 0(%rsp)\n")
         "ELF abort rows follow a path header and split jumps by kind")
@@ -33075,12 +33075,14 @@ entry:
           asm
           "    .ifndef \\path\n    .pushsection .rdata,\"dr\"\n\\path:\n    .asciz \"\\text\"\n    .popsection\n    .endif\n"
           "    .pushsection .rdata$TLAS,\"dr\",associative,\\fn\n"
-          ".L_tl_abort_table:\n    .endif\n    .long 1, \\path - .\n    .long \\pc - ., \\location\n"
+          ".L_tl_abort_table:\n    .endif\n    .ifndef .L_tl_abort_head\\fn\n.L_tl_abort_head\\fn:\n    .long 1, \\path - .\n    .set .L_tl_abort_is\\path\\fn, 1\n    .endif\n    .ifdef .L_tl_abort_is\\path\\fn\n    .long \\pc - ., \\location\n    .set .L_tl_abort_row\\pc, 1\n    .endif\n    .ifndef .L_tl_abort_row\\pc\n    .long 2, \\path - ., \\pc - ., \\location\n    .endif\n"
+          "    cmpq $2, %rcx\n    je 8f\n"
+          "8:\n    movslq 4(%r10), %rcx\n    leaq 4(%r10,%rcx), %rcx\n    addq $12, %r10\n    cmpq %rax, %rcx\n    jne 2b\n    movslq -12(%r10), %rax\n    leaq -12(%r10,%rax), %rax\n    movq %rax, 32(%rsp)\n    jmp 4b\n"
           "    .section .text\n.L_tl_abort_\\kind:\n    jmp tl_site_\\kind\n"
           "    movq (%rcx), %rax\n"
           "    movq %r10, 8(%rcx)\n"
           "    movq %rcx, 32(%rsp)\n")
-        "COFF function rows follow their COMDAT, each after its path header")]
+        "COFF function rows follow their COMDAT: the first row's path heads them, other paths' rows carry their own")]
     [(Err _) (test.assert-true false "COFF abort-row source emits")])
   (test.assert-true
     (asm-has?
@@ -33105,8 +33107,8 @@ entry:
         (be_state.CompilerBackendTarget.Linux)
         false
         true)
-      "    .pushsection tl_abort_sites,\"ao\",@progbits,.text\n    .balign 4\n    .ifndef .L_tl_abort_table\n.L_tl_abort_table:\n    .endif\n    .long 1, \\path - .\n    .long \\pc - ., \\location\n")
-    "a shared object's one row section heads every row")
+      "    .pushsection tl_abort_sites,\"ao\",@progbits,.text\n    .balign 4\n    .ifndef .L_tl_abort_table\n.L_tl_abort_table:\n    .endif\n    .ifndef .L_tl_abort_head\\fn\n.L_tl_abort_head\\fn:\n    .long 1, \\path - .\n    .set .L_tl_abort_is\\path\\fn, 1\n    .endif\n    .ifdef .L_tl_abort_is\\path\\fn\n    .long \\pc - ., \\location\n    .set .L_tl_abort_row\\pc, 1\n    .endif\n    .ifndef .L_tl_abort_row\\pc\n    .long 2, \\path - ., \\pc - ., \\location\n    .endif\n")
+    "a shared object's one row section heads each function's rows once")
   ;; The location word saturates each field at its boundary.
   (test.assert-true
     (and

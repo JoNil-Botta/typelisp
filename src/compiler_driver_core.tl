@@ -3117,7 +3117,8 @@
         (compiler-driver-lowered-input-retirement lower-state)
         (compiler-driver-lowered-input-chunk-bounds lower-state)
         (compiler-driver-take-pending-external-summaries!)
-        false)]
+        false
+        (compiler_lower.compiler-lower-state-zero-fill-callees lower-state))]
     [output : i64 (compiler-driver-optimize-output-begin!)]
     [result : compiler_optimize.CompilerOptimizedProgram
       (in-arena

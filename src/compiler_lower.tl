@@ -715,6 +715,9 @@
     : ir.CompilerSourceSpans
     (unobserved (ir.compiler-source-spans-empty))]
   [current-decl-generated : bool false]
+  ;; Symbols of the functions the stdlib `vector` macro generated, for the
+  ;; optimizer's ZERO-FILL rewrite.
+  [zero-fill-callees : (__tl_dyn-array i64) (__tl_make-array i64 0)]
   [active-symbols : csym.CompilerSymbols (csym.compiler-symbols-empty)]
   [active-symbols-ready : bool false]
   [active-module-name-caches
@@ -9223,6 +9226,9 @@
   (compiler-lower-state-set-current-source-path-id! lower-state 0)
   (compiler-lower-state-set-expression-source-path-id! lower-state -1)
   (compiler-lower-state-set-current-decl-generated! lower-state false)
+  (compiler-lower-state-set-zero-fill-callees!
+    lower-state
+    (__tl_make-array i64 0))
   (compiler-lower-state-set-decls-global-type-cache!
     lower-state
     (LowerTypeCache.No))
@@ -12031,8 +12037,32 @@
         (compiler-lower-state-set-reach-active-runtime-paths!
           lower-state
           runtime-paths))
-      (lower-reach-expr pools all-functions (& body-names) state body)]
+      (lower-reach-expr
+        pools
+        all-functions
+        (& body-names)
+        (lower-reach-add-zeroed all-functions (& body-names) name state)
+        body)]
     [(No) state]))
+
+;; Reaching a vector's `with-capacity` also reaches its `zeroed`, the target of
+;; the optimizer's ZERO-FILL rewrite; pruning drops it when nothing calls it.
+(define (lower-reach-add-zeroed
+  [all-functions : (& all-functions lower_i64_i64_map.Map)]
+  [names : (& names LowerNameCache)]
+  [name : i64]
+  [state : LowerReachState]) : LowerReachState
+  (if (= (tc_core.tc-qualified-name-base-id name) (ci.intern "with-capacity"))
+    (lower-reach-add-logical
+      all-functions
+      state
+      (lower-name-cache-resolve-logical-id
+        names
+        (csym.compiler-symbol-module-key-id-by-id
+          (tc_core.tc-qualified-name-module-id name)
+          (ci.intern "zeroed"))
+        -1))
+    state))
 
 (define (lower-reach-process
   [pools : (& pools ast.AstNodePoolContext)]
@@ -75283,6 +75313,43 @@
         (ir.compiler-source-spans-insert spans name span))]
     [(No) spans]))
 
+;; Record FUNCTION-SYMBOL when the stdlib `vector` macro generated DECL, for
+;; ZERO-FILL: provenance, not the module name, which a user module may spell
+;; `stdlib.vector.generated.*`.
+(define (lower-note-zero-fill-callee!
+  [lower-state : CompilerLowerState]
+  [ctx : tc_core.TcContext]
+  [decl : (& ast.AstDecl)]
+  [function-symbol : i64]) : unit
+  (match (ast.ast-decl-generated-meta decl)
+    [(Some generator _ _ _)
+      (when
+        (string.eq generator "stdlib.vector/vector")
+        (let
+          [handle : i64
+            (csym.compiler-symbols-lookup-macro-in-module-id-or
+              (tc_core.tc-context-symbols ctx)
+              (ci.intern "stdlib.vector")
+              (ci.intern "vector")
+              -1)]
+          [callees : (__tl_dyn-array i64)
+            (compiler-lower-state-zero-fill-callees lower-state)]
+          (when
+            (and
+              (>= handle 0)
+              (tc_core.tc-sync-stdlib-declaration?
+                ctx
+                (csym.compiler-symbol-handle-index handle)))
+            ;; The list outlives lowering's frontend and scratch arenas.
+            (in-arena
+              (unsafe
+                (arena.from-raw-handle
+                  (compiler-lower-arena-state-ensure-ir!
+                    (& (compiler-lower-state-arenas lower-state)))))
+              (__tl_array-push! callees function-symbol))
+            (compiler-lower-state-set-zero-fill-callees! lower-state callees))))]
+    [(No) unit]))
+
 ;; Reusable per-function lowering scratch arena. Lowering one function
 ;; allocates a fresh `LowerState` plus the transient IR/AST-walk scratch the bump
 ;; allocator never frees; summed across a large program's functions this
@@ -78873,6 +78940,12 @@
                               logical-id
                               name
                               (lower-global-shared-view logical-name))]
+                          [_zero-fill : unit
+                            (lower-note-zero-fill-callee!
+                              lower-state
+                              decl-ctx
+                              (& decl)
+                              function-symbol)]
                           (begin
                             (cfg
                               compile-profile

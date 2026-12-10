@@ -5056,7 +5056,8 @@
                           (opt.OptInputRetirement.Retain)
                           (__tl_make-array i64 0)
                           (opt.opt-external-summaries-empty)
-                          true))
+                          true
+                          (__tl_make-array i64 0)))
                         [(opt.CompilerOptimizedProgram.Program
                             opt-program
                             opt-spans)

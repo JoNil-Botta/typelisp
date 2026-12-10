@@ -2,7 +2,8 @@
 ;; optimizer turns into `zeroed`, builds the same length, capacity and contents
 ;; as the loop at every opt level, for n > 0, n = 0 and n < 0. Look-alikes that
 ;; must keep their loop (a user module's own `with-capacity`/`push-ref!`, a
-;; nonzero element, a body with another effect) keep their observable effects.
+;; nonzero element, a body with another effect, a parameter bound or element
+;; reassigned before, inside or after the loop) keep their observable effects.
 (import stdlib.vector)
 (import (vector.vector i64) as iv)
 (import (vector.vector f32 core) as fv)
@@ -77,6 +78,36 @@
       (set! i (+ i 1)))
     (+ v.len mine.pushes)))
 
+(define (bound-set-before [n : i64]) : i64
+  (let
+    [v : iv.Vec (iv.with-capacity n)]
+    [i : i64 0]
+    (set! n 3)
+    (while (< i n)
+      (iv.push-ref! (&mut v) 0)
+      (set! i (+ i 1)))
+    (iv.len (& v))))
+
+(define (bound-set-inside [n : i64]) : i64
+  (let
+    [v : iv.Vec (iv.with-capacity n)]
+    [i : i64 0]
+    (while (< i n)
+      (iv.push-ref! (&mut v) 0)
+      (set! n 3)
+      (set! i (+ i 1)))
+    (iv.len (& v))))
+
+(define (element-set-after [z : i64] [n : i64]) : i64
+  (let
+    [v : iv.Vec (iv.with-capacity n)]
+    [i : i64 0]
+    (while (< i n)
+      (iv.push-ref! (&mut v) z)
+      (set! i (+ i 1)))
+    (set! z 0)
+    (+ z (iv.get (& v) (- n 1) 9))))
+
 (define (main) : i64
   (let
     [score : i64 0]
@@ -102,6 +133,9 @@
         (= (iv.len (& (iv.zeroed -3))) 0)
         (= (iv.capacity (& (iv.zeroed -3))) 1))
       (set! score (+ score 1000000)))
-    (if (= score 1111115)
+    (when (= (bound-set-before 10) 3) (set! score (+ score 10000000)))
+    (when (= (bound-set-inside 10) 3) (set! score (+ score 100000000)))
+    (when (= (element-set-after 7 4) 7) (set! score (+ score 1000000000)))
+    (if (= score 1111111115)
       42
       (bit-and score 255))))

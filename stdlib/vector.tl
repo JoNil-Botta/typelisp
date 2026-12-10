@@ -321,9 +321,8 @@
             [(Expr.Begin decls) decls]
             [_ (expr-list-empty)])
           (expr-list-empty))]
-      ;; Only scalars (zero bits = zero value) get `zeroed`. Their `grow`
-      ;; allocates through it, which keeps it reachable for the optimizer's
-      ;; zero-push loop rewrite.
+      ;; Only scalars (zero bits = zero value) get `zeroed`. Lowering reaches
+      ;; it with `with-capacity`, for the optimizer's zero-push loop rewrite.
       [zero-fill? : bool
         (match (type-kind T)
           ["i64" true]
@@ -354,12 +353,6 @@
             [(Expr.Begin decls) decls]
             [_ (expr-list-empty)])
           (expr-list-empty))]
-      [grow-backing : Expr
-        (if zero-fill?
-          `(let
-            [fresh : Vec (zeroed new-cap)]
-            fresh.slots)
-          `(allocate-slots new-cap))]
       [clone-get-decls : ExprList
         (if clone-get?
           (match `(begin
@@ -717,7 +710,7 @@
                 (if (< old-cap 1)
                   1
                   (stdlib.checked_size.add old-cap old-cap))]
-              [bigger : (__tl_dyn-array ,T) ,grow-backing]
+              [bigger : (__tl_dyn-array ,T) (allocate-slots new-cap)]
               (begin
                 (unsafe
                   (copy-range! (&mut bigger) (__tl_array-data v.slots) 0 n))

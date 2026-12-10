@@ -170,8 +170,8 @@ call	function:stdlib.vector.generated.core.i64/capacity	function:stdlib.vector.g
 call	function:stdlib.vector.generated.core.i64/copy-range!	function:stdlib.vector.generated.core.i64/copy-range!
 call	function:stdlib.vector.generated.core.i64/get	function:stdlib.vector.generated.core.i64/len
 call	function:stdlib.vector.generated.core.i64/grow	function:stdlib.checked_size/add
+call	function:stdlib.vector.generated.core.i64/grow	function:stdlib.vector.generated.core.i64/allocate-slots
 call	function:stdlib.vector.generated.core.i64/grow	function:stdlib.vector.generated.core.i64/copy-range!
-call	function:stdlib.vector.generated.core.i64/grow	function:stdlib.vector.generated.core.i64/zeroed
 call	function:stdlib.vector.generated.core.i64/new	function:stdlib.vector.generated.core.i64/with-capacity
 call	function:stdlib.vector.generated.core.i64/push-ref!	extern:stdlib.vector/tl_oob_abort
 call	function:stdlib.vector.generated.core.i64/push-ref!	function:stdlib.vector.generated.core.i64/grow
@@ -2733,8 +2733,8 @@ call	function:stdlib.vector.generated.core.i64/capacity	function:stdlib.vector.g
 call	function:stdlib.vector.generated.core.i64/copy-range!	function:stdlib.vector.generated.core.i64/copy-range!
 call	function:stdlib.vector.generated.core.i64/get	function:stdlib.vector.generated.core.i64/len
 call	function:stdlib.vector.generated.core.i64/grow	function:stdlib.checked_size/add
+call	function:stdlib.vector.generated.core.i64/grow	function:stdlib.vector.generated.core.i64/allocate-slots
 call	function:stdlib.vector.generated.core.i64/grow	function:stdlib.vector.generated.core.i64/copy-range!
-call	function:stdlib.vector.generated.core.i64/grow	function:stdlib.vector.generated.core.i64/zeroed
 call	function:stdlib.vector.generated.core.i64/new	function:stdlib.vector.generated.core.i64/with-capacity
 call	function:stdlib.vector.generated.core.i64/push-ref!	extern:stdlib.vector/tl_oob_abort
 call	function:stdlib.vector.generated.core.i64/push-ref!	function:stdlib.vector.generated.core.i64/grow

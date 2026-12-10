@@ -754,3 +754,44 @@
           [(tli.TliSpmdExpr.If _ _ _) true]
           [_ false])
         "top-level or extracts as If"))))
+
+;; `tli-fn-spawn-callback` derives from the spawn graph (which skips `unsafe`),
+;; whereas `tli-fn-arena-callback` derives from `arena-graph` (#11283).
+(test
+  tli-spawn-callback-skips-unsafe-escape
+  (let
+    [row : tli.TliModuleRecord
+      (extract-fixture-module
+        (string.copy
+          "(module fixture)
+(define counter : i64 0)
+(define (safe-writer! [x : i64]) : unit (set! counter x))
+(define (unsafe-writer! [x : i64]) : unit (set! counter x))
+(define saved : (-> i64 unit) safe-writer!)
+(define (get-unsafe) : (-> i64 unit) (unsafe unsafe-writer!))
+(define (get-unsafe-lam) : (-> bool unit)
+  (unsafe (lambda ([b : bool]) : unit (set! counter 1))))
+"))]
+    [safe-row (extract-fixture-fn (& row) "safe-writer!")]
+    [unsafe-row (extract-fixture-fn (& row) "unsafe-writer!")]
+    [lam-row (extract-fixture-fn (& row) "<lambda fixture 0>")]
+    (test.assert-i64-eq
+      (bit-and safe-row.summary.effect-flags tli.tli-fn-spawn-callback)
+      tli.tli-fn-spawn-callback
+      "global-initializer escape sets spawn-callback")
+    (test.assert-i64-eq
+      (bit-and unsafe-row.summary.effect-flags tli.tli-fn-arena-callback)
+      tli.tli-fn-arena-callback
+      "unsafe-only escape still sets arena-callback")
+    (test.assert-i64-eq
+      (bit-and unsafe-row.summary.effect-flags tli.tli-fn-spawn-callback)
+      0
+      "unsafe-only escape clears spawn-callback")
+    (test.assert-i64-eq
+      (bit-and lam-row.summary.effect-flags tli.tli-fn-arena-callback)
+      tli.tli-fn-arena-callback
+      "unsafe-only lambda row still sets arena-callback")
+    (test.assert-i64-eq
+      (bit-and lam-row.summary.effect-flags tli.tli-fn-spawn-callback)
+      0
+      "unsafe-only lambda row clears spawn-callback")))

@@ -105251,7 +105251,9 @@
                 [(Extern _ _ extern-kind metadata ty)
                   (match (& (deref metadata))
                     [(ast.AstExternMetadata.Metadata (TypeLisp) _ _ _ _)
-                      extern-index]
+                      (match extern-kind
+                        [(Function) extern-index]
+                        [(Value) indirect])]
                     [_
                       (if (match extern-kind
                         [(Function) true]
@@ -105570,6 +105572,19 @@
                     (match annotation
                       [(Some ty) (Some (tc-resolve-type owner ty))]
                       [(No) (No)]))]
+                [(Extern _ _ extern-kind _ ty)
+                  (match extern-kind
+                    [(Function)
+                      (if called
+                        (match (tc-type-strip-region (tc-resolve-type owner ty))
+                          [(Func _ ret)
+                            (Some (tc-resolve-type owner (ast.ty-node-get ret)))]
+                          [_ (No)])
+                        (No))]
+                    [(Value)
+                      (if called
+                        (No)
+                        (Some (tc-resolve-type owner ty)))])]
                 [_ (No)])]
             [_ (No)]))))))
 
@@ -109950,7 +109965,7 @@
                     (& call-ty))]
                 (global_effects.add-call! (&mut collector.graph) index target)))))
         (when
-          (!= (bit-and row.effect-flags tli.tli-fn-arena-callback) 0)
+          (!= (bit-and row.effect-flags tli.tli-fn-spawn-callback) 0)
           (let
             [bucket : i64
               (tc-spawn-global-func-node!
@@ -146412,10 +146427,13 @@
     [(Ok decl)
       (match (ast.ast-decl-unwrapped (& decl))
         [(or (DefFn _ _ _ _ _ _) (DefDispatch _ _ _)) index]
-        [(Extern _ _ _ metadata _)
+        [(Extern _ _ extern-kind metadata _)
           (match (ast.ast-extern-metadata-abi
             (ast.ast-extern-metadata-box-shared-view metadata))
-            [(TypeLisp) index]
+            [(TypeLisp)
+              (match extern-kind
+                [(Function) index]
+                [(Value) indirect])]
             [_ -1])]
         [(or (DefStruct _ _ _ _ _) (DefStructLifetimes _ _ _ _ _ _)
              (DefEnum _ _ _ _) (DefEnumLifetimes _ _ _ _ _))

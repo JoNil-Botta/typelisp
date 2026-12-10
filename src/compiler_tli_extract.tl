@@ -722,6 +722,8 @@
   (spawn-calls (__tl_dyn-array indices.Vec))
   ;; The spawn graph's collector, which names a lambda row's bucket.
   (spawn (__tl_dyn-array tc.TcGlobalEffectCollector))
+  ;; Per declaration: whether a spawn union or bucket node calls it (skips `unsafe`).
+  (spawn-callbacks (__tl_dyn-array bool))
   (indirect (__tl_dyn-array i64))
   (global-arena (__tl_dyn-array i64))
   (param-arena (__tl_dyn-array i64))
@@ -830,8 +832,13 @@
           count
           (unsafe
             (deref (tc.tc-spawn-scan-ptr spawn.spawn-state)).next-bucket))]
+      [spawn-callbacks : (__tl_dyn-array bool) (__tl_make-array bool count)]
       ;; Put a witness on the indirect union itself so callers are detected
       ;; even when the union has no global writer.
+      (for [index (iterator.range 0 count)]
+        (set!
+          (array-ref spawn-callbacks index)
+          (tli-extract-arena-callback? (& spawn.graph) index)))
       (effects.add-write! (&mut graph) count count)
       (let
         [indirect : (__tl_dyn-array i64) (effects.summary! (&mut graph) count)]
@@ -866,10 +873,18 @@
           (indices.push-ref! (&mut parent) -1)
           (indices.push-ref! (&mut bucket-of) -1)
           (effects.add-write! (&mut arena-graph) count (- -1 count))
+          ;; Mark callers of each bucket (paths of length >= 1) so a bucket does
+          ;; not falsely reach itself when its lambdas make no indirect call.
           (for [bucket (iterator.range 0 buckets)]
             (let
               [node : i64 (+ count (+ 2 bucket))]
-              (effects.add-write! (&mut arena-graph) node (- -1 node))))
+              [cursor : i64 (array-ref arena-graph.callers node)]
+              (while (!= cursor 0)
+                (let
+                  [edge : effects.Edge
+                    (effects.link-at (& arena-graph.links) (- cursor 1))]
+                  (effects.add-write! (&mut arena-graph) edge.node (- -1 node))
+                  (set! cursor edge.next)))))
           (let
             [whole : (__tl_dyn-array i64)
               (effects.summary! (&mut arena-graph) (- -1 count))]
@@ -909,6 +924,7 @@
             spawn-reads
             spawn-calls
             (__tl_make-array spawn)
+            spawn-callbacks
             indirect
             (effects.summary!
               (&mut arena-graph)
@@ -1443,6 +1459,9 @@
           (tli-extract-arena-callback? (& facts.arena-graph) index)
           tli.tli-fn-arena-callback)
         (tli-extract-flag
+          (array-ref facts.spawn-callbacks index)
+          tli.tli-fn-spawn-callback)
+        (tli-extract-flag
           (tli-extract-spawn-calls-any? (& (array-ref facts.spawn-calls index)))
           tli.tli-fn-spawn-calls-any))
       mask
@@ -1481,11 +1500,51 @@
     ;; A spawn bucket no scanned lambda joined (every one is in `unsafe`
     ;; code) reaches nothing, as for a source spawn check.
     [spawn-known : bool (< spawn-node (array-length facts.spawn-writes))]
+    [spawn-calls-any? : bool
+      (and
+        spawn-known
+        (tli-extract-spawn-calls-any?
+          (& (array-ref facts.spawn-calls spawn-node))))]
+    [spawn-write-set : i64
+      (if spawn-known
+        (tli-extract-write-set!
+          out
+          facts
+          (& (array-ref facts.spawn-writes spawn-node)))
+        -1)]
+    [spawn-read-set : i64
+      (if spawn-known
+        (tli-extract-write-set!
+          out
+          facts
+          (& (array-ref facts.spawn-reads spawn-node)))
+        -1)]
+    [spawn-call-set : i64
+      (if spawn-known
+        (tli-extract-spawn-call-set!
+          out
+          ctx
+          roots
+          (& (array-ref facts.spawn-calls spawn-node)))
+        -1)]
+    [spawn-callback? : bool
+      (or
+        (>= spawn-write-set 0)
+        (>= spawn-read-set 0)
+        (>= spawn-call-set 0)
+        spawn-calls-any?)]
     (tli.TliFnSummary
       (+
         tli.tli-fn-arena-callback
+        (tli-extract-flag spawn-callback? tli.tli-fn-spawn-callback)
         (tli-extract-flag
-          (!= (array-ref facts.indirect indirect) 0)
+          (or
+            (not known)
+            (!= (array-ref facts.arena-any node) 0)
+            (!= (array-ref facts.arena-set node) 0)
+            (and
+              spawn-known
+              (> (indices.len (& (array-ref facts.spawn-calls spawn-node))) 0)))
           tli.tli-fn-has-indirect-effects)
         (tli-extract-flag (tli-extract-node-fact? facts.global-arena node) 16)
         (tli-extract-flag
@@ -1494,12 +1553,7 @@
         (tli-extract-flag
           (or (not known) (!= (array-ref facts.arena-any node) 0))
           tli.tli-fn-arena-calls-any)
-        (tli-extract-flag
-          (and
-            spawn-known
-            (tli-extract-spawn-calls-any?
-              (& (array-ref facts.spawn-calls spawn-node))))
-          tli.tli-fn-spawn-calls-any))
+        (tli-extract-flag spawn-calls-any? tli.tli-fn-spawn-calls-any))
       0
       (__tl_make-array i64 0)
       (if known
@@ -1514,25 +1568,9 @@
             (if (and known (< node (array-length facts.globals)))
               node
               indirect))))
-      (if spawn-known
-        (tli-extract-write-set!
-          out
-          facts
-          (& (array-ref facts.spawn-writes spawn-node)))
-        -1)
-      (if spawn-known
-        (tli-extract-write-set!
-          out
-          facts
-          (& (array-ref facts.spawn-reads spawn-node)))
-        -1)
-      (if spawn-known
-        (tli-extract-spawn-call-set!
-          out
-          ctx
-          roots
-          (& (array-ref facts.spawn-calls spawn-node)))
-        -1)
+      spawn-write-set
+      spawn-read-set
+      spawn-call-set
       -1
       (cast 0 : u8)
       0
@@ -1745,7 +1783,10 @@
         (tli-extract-flag must-use 128)
         (tli-extract-flag
           (tli-extract-arena-callback? (& facts.arena-graph) index)
-          tli.tli-fn-arena-callback))]
+          tli.tli-fn-arena-callback)
+        (tli-extract-flag
+          (array-ref facts.spawn-callbacks index)
+          tli.tli-fn-spawn-callback))]
     [mask : i64 0]
     [extra : indices.Vec (indices.new)]
     [writes-out : indices.Vec (indices.new)]
@@ -1790,7 +1831,12 @@
                 any-flags
                 (bit-and
                   row.effect-flags
-                  (bit-not (bit-or 12 tli.tli-fn-arena-callback)))))
+                  (bit-not
+                    (bit-or
+                      12
+                      (bit-or
+                        tli.tli-fn-arena-callback
+                        tli.tli-fn-spawn-callback))))))
             (set! mask (bit-or mask row.arena-arg-store-mask))
             (let
               [buckets : indices.Vec (indices.new)]

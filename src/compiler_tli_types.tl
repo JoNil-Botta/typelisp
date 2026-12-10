@@ -268,8 +268,13 @@
 ;; to every callback.
 (define tli-fn-spawn-calls-any : i64
   65536)
+
+;; The function's value escapes in its module's safe code: a spawned-task
+;; call through a function value of its signature may reach it (#11283).
+(define tli-fn-spawn-callback : i64
+  131072)
 (define tli-fn-effect-flags-mask : i64
-  131071)
+  262143)
 (define tli-macro-uses-expr-type : i64
   16)
 (define tli-compact-body-has-ir : i64

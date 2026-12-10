@@ -510,9 +510,9 @@
 (define (image-failure [reason : (& str)]) : ImageFacts
   (ImageFacts false (string.copy reason) 0 "" (cast 0 : u64) (cast 0 : u64)))
 
-;: Stream the file once under `max-bytes`, checking its native prefix and
-;: computing its exact length and SHA-256 digest.
-(define (measure-image [path : (& str)] [max-bytes : i64]) : ImageFacts
+;: Stream the file once under `max-bytes`, checking its native prefix when
+;: `native` is set and computing its exact length and SHA-256 digest.
+(define (measure-image [path : (& str)] [max-bytes : i64] [native : bool]) : ImageFacts
   (match (fs.try-file-metadata path)
     [(ErrFsMetadata _)
       (image-failure "probe: executable metadata is unavailable")]
@@ -553,6 +553,7 @@
                               [n : i64 (byte_buf.len (& bytes))]
                               (cond
                                 [(and
+                                    native
                                     (= total 0)
                                     (not (native-image-prefix? (& bytes))))
                                   (set!
@@ -598,6 +599,11 @@
                               identity.device
                               identity.file)])]))])])])]))
 
+;: Pin any regular file that is read but never run (a library or a tool
+;: imported without execution): exact length, SHA-256 and file identity.
+(define (measure-file [path : (& str)] [max-bytes : i64]) : ImageFacts
+  (measure-image path max-bytes false))
+
 ;: Acquire the caller-selected executable. It must be an absolute path to a
 ;: regular native image no larger than `limits.image-bytes`. `PATH` is never
 ;: searched.
@@ -611,7 +617,7 @@
         (ProbeInvalidPolicy "probe: executable path contains NUL"))]
     [else
       (let
-        [facts : ImageFacts (measure-image path limits.image-bytes)]
+        [facts : ImageFacts (measure-image path limits.image-bytes true)]
         (if facts.ok
           (OkPinnedExecutable
             (PinnedExecutable
@@ -626,7 +632,7 @@
 ;: pinned identity.
 (define (revalidate [pinned : (& PinnedExecutable)] [limits : (& ProbeLimits)]) : String
   (let
-    [facts : ImageFacts (measure-image (& pinned.path) limits.image-bytes)]
+    [facts : ImageFacts (measure-image (& pinned.path) limits.image-bytes true)]
     (cond
       [(not facts.ok) "probe: selected executable can no longer be measured"]
       [(or (!= facts.device pinned.device) (!= facts.file pinned.file))

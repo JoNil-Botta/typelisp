@@ -1,0 +1,5 @@
+path	required	advisory	reason
+tests/toolchain/windows-import.cases	stage2-toolchain-windows-import	@corpus	Windows toolchain import/discovery CLI cases.
+tests/toolchain/windows/*	stage2-toolchain-windows-import	@corpus	Fake VS 2022, Windows 10/11 SDK and xwin fixture layouts.
+src/toolchain_profile_windows_*.tl	stage2-toolchain-windows-import	@compiler	Windows import/discovery modules exercised by the CLI cases.
+src/toolchain_profile_cli.tl	stage2-toolchain-windows-import	@compiler	Toolchain CLI dispatch for import-windows and discover-windows.

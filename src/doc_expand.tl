@@ -331,7 +331,8 @@
     [(or (Enum name) (Struct name) (Var name)) (doc-expand-name-text ctx name)]
     [(or (EnumArgs name args) (StructArgs name args) (VarArgs name args))
       (let
-        [lifetimes : ast.AstLifetimeList (deref args)]
+        [lifetimes : ast.AstLifetimeList
+          (ast.ast-lifetime-list-from-store ctx.type-segment-bases args)]
         (str_cat.str-cat
           "("
           (doc-expand-name-text ctx name)

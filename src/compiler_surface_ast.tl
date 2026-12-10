@@ -1616,6 +1616,9 @@
     [seen : sym_i64_env.SymI64Env]
     [pools : ast.AstNodePoolContext])
     (:cold) : unit
+    (set!
+      context.type-bases
+      (ast.ast-node-pool-context-type-segment-bases (& pools)))
     (let
       [type-count : i64 (ast.ast-node-pool-context-type-len pools)]
       [expr-count : i64 (ast.ast-node-pool-context-expr-len pools)]
@@ -1786,6 +1789,7 @@
   [expr-count : i64])
   (:cold) : unit
   (ast.ast-node-pool-context-reset-to! pools 0 0)
+  (set! reader.type-pool pools.type-pool)
   (for [index (iterator.range 0 type-count)]
     (let
       [new-id : i64

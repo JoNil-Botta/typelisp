@@ -8783,7 +8783,7 @@ high:
           [ty
             (ast.AstType.StructArgs
               cbi.compiler-builtin-id-arena-type
-              (box lifetimes))]
+              (ast.ast-lifetime-list-intern (& lifetimes)))]
           (be_operand.compiler-backend-type-size 0 ty))
         8))))
 
@@ -9793,9 +9793,10 @@ high:
     [struct-args-root : ast.AstType
       (StructArgs
         root-qualified-id
-        (box (ast.clone-ast-lifetime-list (& lifetimes))))]
+        (ast.ast-lifetime-list-intern (& lifetimes)))]
     [enum-qualified : ast.AstType (Enum qualified-id)]
-    [enum-args-qualified : ast.AstType (EnumArgs qualified-id (box lifetimes))]
+    [enum-args-qualified : ast.AstType
+      (EnumArgs qualified-id (ast.ast-lifetime-list-intern (& lifetimes)))]
     [opaque-struct : ast.AstType (Struct opaque-id)]
     [qualified-type-id : i64
       (ast.ast-node-pool-reader-type-push (& enum-qualified))]

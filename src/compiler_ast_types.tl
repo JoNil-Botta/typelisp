@@ -31,7 +31,15 @@
   (storage-arena i64)
   (dedup-slots (MutPtr i64))
   (dedup-capacity i64)
-  (dedup-count i64))
+  (dedup-count i64)
+  ;; The list store (`ast-type-pool-list-intern!`): words in use and allocated,
+  ;; and its hash-consing index. Its words address lives in the segment-base
+  ;; table, where `bases` readers find it.
+  (list-len i64)
+  (list-capacity i64)
+  (list-index (MutPtr i64))
+  (list-index-capacity i64)
+  (list-index-count i64))
 
 (define ast-type-pool-next-revision : i64
   1)
@@ -65,6 +73,11 @@
           storage-arena
           (ty-node-dedup-slots-new dedup-capacity)
           dedup-capacity
+          0
+          0
+          0
+          (ptr-null : (MutPtr i64))
+          0
           0))]
     (unsafe
       (ptr->int (__tl_array-data cell)))))
@@ -574,12 +587,14 @@
   (Region i64 i64)
   (Ref i64 i64)
   (MutRef i64 i64)
+  ;; The Args variants carry a nominal name and a lifetime list id in the type
+  ;; pool's list store (`ast-type-pool-list-intern!`).
   (Enum i64)
-  (EnumArgs i64 (Box AstLifetimeList))
+  (EnumArgs i64 i64)
   (Struct i64)
-  (StructArgs i64 (Box AstLifetimeList))
+  (StructArgs i64 i64)
   (Var i64)
-  (VarArgs i64 (Box AstLifetimeList))
+  (VarArgs i64 i64)
   (Ptr i64)
   (MutPtr i64)
   ;; Borrowed, unsized contiguous view. Source syntax and runtime semantics are
@@ -859,34 +874,18 @@
       (set! (array-ref slots index) (array-ref items.slots index)))
     (AstTypeList slots items.len)))
 
-(define (clone-ast-lifetime-list [items : (& AstLifetimeList)]) : AstLifetimeList
-  (let
-    [slots : (__tl_dyn-array i64)
-      (__tl_make-array i64 (array-length items.slots))]
-    (for [index (iterator.range 0 items.len)]
-      (set! (array-ref slots index) (array-ref items.slots index)))
-    (AstLifetimeList slots items.len)))
-
 (define (clone-ast-type-boxed [ty : (& ty AstType)]) : AstType
   (match ty
     [(AstType.Func params ret)
       (AstType.Func (box (clone-ast-type-list params)) ret)]
     [(AstType.Tuple items) (AstType.Tuple (box (clone-ast-type-list items)))]
-    [(AstType.EnumArgs name lifetimes)
-      (AstType.EnumArgs name (box (clone-ast-lifetime-list lifetimes)))]
-    [(AstType.StructArgs name lifetimes)
-      (AstType.StructArgs name (box (clone-ast-lifetime-list lifetimes)))]
-    [(AstType.VarArgs name lifetimes)
-      (AstType.VarArgs name (box (clone-ast-lifetime-list lifetimes)))]
     [_
       (unsafe
         (ptr-read (int->ptr (ast-place-address ty) : (Ptr AstType))))]))
 
 (define (clone-ast-type [ty : (& ty AstType)]) : AstType
   (match ty
-    [(or (AstType.Func _ _) (AstType.Tuple _) (AstType.EnumArgs _ _)
-         (AstType.StructArgs _ _) (AstType.VarArgs _ _))
-      (clone-ast-type-boxed ty)]
+    [(or (AstType.Func _ _) (AstType.Tuple _)) (clone-ast-type-boxed ty)]
     [_
       (unsafe
         (ptr-read (int->ptr (ast-place-address ty) : (Ptr AstType))))]))
@@ -940,14 +939,6 @@
         (ptr-read (ptr-cast (ptr-addr-of value) : (Ptr i64))))]
     (unsafe
       (ptr-read (int->ptr (cast address : u64) : (Ptr AstTypeList))))))
-
-(define (ast-lifetime-list-box-shared-view [value : (Box AstLifetimeList)]) : AstLifetimeList
-  (let
-    [address : i64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of value) : (Ptr i64))))]
-    (unsafe
-      (ptr-read (int->ptr (cast address : u64) : (Ptr AstLifetimeList))))))
 
 (define (ast-pattern-list-box-shared-view [value : (Box AstPatternList)]) : AstPatternList
   (let
@@ -1986,7 +1977,7 @@
     (Named id)))
 
 (define (ast-node-pool-segment-base-table-new) : (__tl_dyn-array i64)
-  (__tl_make-array i64 ast-node-pool-max-segments))
+  (__tl_make-array i64 (+ ast-node-pool-max-segments 1)))
 
 ;; Expression storage has exactly one allocation cursor, kept in two words
 ;; after its segment-base slots. Every value copy of an expression pool state,
@@ -3275,6 +3266,15 @@
       : i64)
     (* segment-index ast-type-node-pool-segment-bytes)))
 
+;; The storage arena of segments and lists, made on first use: the installed
+;; bootstrap pool starts without one.
+(define (ast-type-pool-cursor-storage! [cursor : (MutPtr AstTypePoolCursor)]) : i64
+  (unsafe
+    (when
+      (= (deref cursor).storage-arena 0)
+      (set! (deref cursor).storage-arena (arena.tl_arena_make)))
+    (deref cursor).storage-arena))
+
 ;; The append cursor only ever needs the next segment. Its storage arena and
 ;; segment table are shared by every writer.
 (define (ast-type-pool-cursor-cover! [cursor : (MutPtr AstTypePoolCursor)]) : unit
@@ -3285,13 +3285,10 @@
         (>= segment-index ast-node-pool-max-segments)
         (ci.intern-runtime-abort-string
           "tl: type pool segment table exhausted\n"))
-      (when
-        (= (deref cursor).storage-arena 0)
-        (set! (deref cursor).storage-arena (arena.tl_arena_make)))
       (let
         [new-segment : (__tl_dyn-array AstType)
           (in-arena
-            (arena.from-raw-handle (deref cursor).storage-arena)
+            (arena.from-raw-handle (ast-type-pool-cursor-storage! cursor))
             (__tl_make-array AstType ast-type-node-pool-segment-size))]
         (ptr-write!
           (ptr-offset
@@ -3299,6 +3296,234 @@
             segment-index)
           (ast-type-node-pool-biased-segment-base new-segment segment-index))
         (set! (deref cursor).segment-count (+ segment-index 1))))))
+
+;; --- type-pool list store ----------------------------------------------------
+;; Lists of plain i64 values carried by type nodes (the lifetime arguments of
+;; EnumArgs/StructArgs/VarArgs) are interned beside the segments, so a node
+;; holds a list id instead of a boxed list and copies as plain words. A list is
+;; `[len, item...]` at word offset `id` of one append-only buffer of the pool;
+;; id 0 is the empty list and is never stored. The buffer's address sits in the
+;; slot after the segment bases, so a `bases` reader resolves a list id exactly
+;; as it resolves a node id, in the same pool. Interning is hash-consed: equal
+;; contents get one id, so list equality is id equality within a pool.
+;;
+;; The store is never truncated. A node only names lists interned before it was
+;; pushed, so every node that survives a truncation keeps a valid list, and a
+;; replay re-finds its lists instead of growing the store. A fresh pool starts
+;; with an empty store, `ast-type-pool-dedup-copy!` copies it verbatim into a
+;; clone (ids carry over), and compaction re-interns lists into its destination.
+(define ast-type-pool-list-store-slot : i64
+  ast-node-pool-max-segments)
+
+(define (ast-type-list-store-words [bases : i64]) : (MutPtr i64)
+  (unsafe
+    (int->ptr
+      (ptr-read
+        (ptr-offset (int->ptr bases : (Ptr i64)) ast-type-pool-list-store-slot))
+      : (MutPtr i64))))
+
+;: Length of list `list` in the type pool whose segment bases are `bases`.
+(define (ast-type-list-store-len [bases : i64] [list : i64]) : i64
+  (if (= list 0)
+    0
+    (unsafe
+      (ptr-read (ptr-offset (ast-type-list-store-words bases) list)))))
+
+;: Item `index` of list `list`; `index` must be below the list's length.
+(define (ast-type-list-store-get [bases : i64] [list : i64] [index : i64]) : i64
+  (unsafe
+    (ptr-read
+      (ptr-offset (ast-type-list-store-words bases) (+ list (+ index 1))))))
+
+(define (ast-type-pool-list-hash [items : (Ptr i64)] [len : i64]) : i64
+  (let
+    [h : i64 (* (+ len 1) 6364136223846793005)]
+    (for [i (iterator.range 0 len)]
+      (set!
+        h
+        (bit-xor
+          (* h 6364136223846793005)
+          (unsafe
+            (ptr-read (ptr-offset items i))))))
+    h))
+
+(define (ast-type-pool-list-words-new
+  [cursor : (MutPtr AstTypePoolCursor)]
+  [count : i64]) : (MutPtr i64)
+  (in-arena
+    (unsafe
+      (arena.from-raw-handle (ast-type-pool-cursor-storage! cursor)))
+    (let
+      [words : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+      (unsafe
+        (__tl_array-data words)))))
+
+;; Index the stored list `id` in a table of `capacity` (a power of two) slots.
+(define (ast-type-pool-list-index-put!
+  [index : (MutPtr i64)]
+  [capacity : i64]
+  [words : (MutPtr i64)]
+  [id : i64]) : unit
+  (unsafe
+    (let
+      [mask : i64 (- capacity 1)]
+      [at : i64
+        (ty-node-dedup-slot-index
+          (ast-type-pool-list-hash
+            (ptr-cast (ptr-offset words (+ id 1)) : (Ptr i64))
+            (ptr-read (ptr-offset words id)))
+          mask)]
+      (while (!= (ptr-read (ptr-offset index at)) 0)
+        (set! at (bit-and (+ at 1) mask)))
+      (ptr-write! (ptr-offset index at) id))))
+
+;; Make room for `extra` more words and one more index entry, rehashing the
+;; index at half load.
+(define (ast-type-pool-list-reserve!
+  [cursor : (MutPtr AstTypePoolCursor)]
+  [extra : i64]) : unit
+  (unsafe
+    (let
+      [bases : i64 (deref cursor).segment-bases]
+      [used : i64
+        (if (= (deref cursor).list-len 0)
+          1
+          (deref cursor).list-len)]
+      [capacity : i64 (deref cursor).list-capacity]
+      (when
+        (> (+ used extra) capacity)
+        (let
+          [new-capacity : i64 (+ (* capacity 2) (+ (+ used extra) 256))]
+          [old : (MutPtr i64) (ast-type-list-store-words bases)]
+          [words : (MutPtr i64)
+            (ast-type-pool-list-words-new cursor new-capacity)]
+          (for [i (iterator.range 0 (deref cursor).list-len)]
+            (ptr-write! (ptr-offset words i) (ptr-read (ptr-offset old i))))
+          (ptr-write!
+            (ptr-offset
+              (int->ptr bases : (MutPtr i64))
+              ast-type-pool-list-store-slot)
+            (cast (ptr->int words) : i64))
+          (set! (deref cursor).list-len used)
+          (set! (deref cursor).list-capacity new-capacity)))
+      (when
+        (>=
+          (* (+ (deref cursor).list-index-count 1) 2)
+          (deref cursor).list-index-capacity)
+        (let
+          [old-capacity : i64 (deref cursor).list-index-capacity]
+          [old-index : (MutPtr i64) (deref cursor).list-index]
+          [new-capacity : i64
+            (if (= old-capacity 0)
+              64
+              (* old-capacity 2))]
+          [index : (MutPtr i64)
+            (ast-type-pool-list-words-new cursor new-capacity)]
+          [words : (MutPtr i64) (ast-type-list-store-words bases)]
+          (for [i (iterator.range 0 old-capacity)]
+            (let
+              [id : i64 (ptr-read (ptr-offset old-index i))]
+              (when
+                (> id 0)
+                (ast-type-pool-list-index-put! index new-capacity words id))))
+          (set! (deref cursor).list-index index)
+          (set! (deref cursor).list-index-capacity new-capacity))))))
+
+;: Intern the first `len` items of `items` into the list store of the type pool
+;: whose cursor is `cell` and return the list id. Equal contents share one id.
+(define (ast-type-pool-list-intern!
+  [cell : u64]
+  [items : (& items (__tl_dyn-array i64))]
+  [len : i64]) : i64
+  (when (= len 0) (return 0))
+  (unsafe
+    (let
+      [cursor : (MutPtr AstTypePoolCursor) (ast-type-pool-cursor-ptr cell)]
+      [source : (Ptr i64)
+        (ptr-cast (__tl_array-data (deref items)) : (Ptr i64))]
+      (ast-type-pool-list-reserve! cursor (+ len 1))
+      (let
+        [words : (MutPtr i64)
+          (ast-type-list-store-words (deref cursor).segment-bases)]
+        [index : (MutPtr i64) (deref cursor).list-index]
+        [mask : i64 (- (deref cursor).list-index-capacity 1)]
+        [at : i64
+          (ty-node-dedup-slot-index (ast-type-pool-list-hash source len) mask)]
+        (while true
+          (let
+            [id : i64 (ptr-read (ptr-offset index at))]
+            (when
+              (= id 0)
+              (let
+                [fresh : i64 (deref cursor).list-len]
+                (ptr-write! (ptr-offset words fresh) len)
+                (for [i (iterator.range 0 len)]
+                  (ptr-write!
+                    (ptr-offset words (+ fresh (+ i 1)))
+                    (ptr-read (ptr-offset source i))))
+                (set! (deref cursor).list-len (+ fresh (+ len 1)))
+                (ptr-write! (ptr-offset index at) fresh)
+                (set!
+                  (deref cursor).list-index-count
+                  (+ (deref cursor).list-index-count 1))
+                (return fresh)))
+            (when
+              (and
+                (= (ptr-read (ptr-offset words id)) len)
+                (ast-type-pool-list-items-eq?
+                  (ptr-cast (ptr-offset words (+ id 1)) : (Ptr i64))
+                  source
+                  len))
+              (return id))
+            (set! at (bit-and (+ at 1) mask))))
+        0))))
+
+(define (ast-type-pool-list-items-eq?
+  [a : (Ptr i64)]
+  [b : (Ptr i64)]
+  [len : i64]) : bool
+  (for [i (iterator.range 0 len)]
+    (unless
+      (=
+        (unsafe
+          (ptr-read (ptr-offset a i)))
+        (unsafe
+          (ptr-read (ptr-offset b i))))
+      (return false)))
+  true)
+
+;; Give the independent pool `dest` a verbatim copy of `source`'s list store in
+;; its own storage arena, so every list id keeps its meaning there.
+(define (ast-type-pool-list-store-copy!
+  [source : (MutPtr AstTypePoolCursor)]
+  [dest : (MutPtr AstTypePoolCursor)]) : unit
+  (unsafe
+    (let
+      [len : i64 (deref source).list-len]
+      [capacity : i64 (deref source).list-index-capacity]
+      (when
+        (> len 0)
+        (let
+          [from : (MutPtr i64)
+            (ast-type-list-store-words (deref source).segment-bases)]
+          [words : (MutPtr i64) (ast-type-pool-list-words-new dest len)]
+          [index : (MutPtr i64) (ast-type-pool-list-words-new dest capacity)]
+          (for [i (iterator.range 0 len)]
+            (ptr-write! (ptr-offset words i) (ptr-read (ptr-offset from i))))
+          (for [i (iterator.range 0 capacity)]
+            (ptr-write!
+              (ptr-offset index i)
+              (ptr-read (ptr-offset (deref source).list-index i))))
+          (ptr-write!
+            (ptr-offset
+              (int->ptr (deref dest).segment-bases : (MutPtr i64))
+              ast-type-pool-list-store-slot)
+            (cast (ptr->int words) : i64))
+          (set! (deref dest).list-len len)
+          (set! (deref dest).list-capacity len)
+          (set! (deref dest).list-index index)
+          (set! (deref dest).list-index-capacity capacity)
+          (set! (deref dest).list-index-count (deref source).list-index-count))))))
 
 (define ty-node-pool-first-segment : (__tl_dyn-array AstType)
   (__tl_make-array AstType ast-type-node-pool-segment-size))
@@ -3323,6 +3548,13 @@
 (define ty-node-pool-exhausted : bool
   false)
 
+;: `ast-type-list-store-len` / `-get` on the installed type pool.
+(define (ty-node-list-len [list : i64]) : i64
+  (ast-type-list-store-len ty-node-pool-segment-bases list))
+
+(define (ty-node-list-get [list : i64] [index : i64]) : i64
+  (ast-type-list-store-get ty-node-pool-segment-bases list index))
+
 ;: Current type-node count (also the next ty id ty-node-push will assign).
 (define (ty-node-pool-len) : i64
   (ast-type-pool-cursor-count ty-node-pool-revision-cell))
@@ -3337,24 +3569,6 @@
 
 (define (ty-node-pool-exhausted-message) : String
   "compiler: AstType node pool exhausted")
-
-(define (ty-node-persist-lifetimes-into
-  [items : (& items AstLifetimeList)]
-  [out : (&mut out AstLifetimeList)]
-  [index : i64]) : unit
-  (unless
-    (>= index (ast-lifetime-list-len items))
-    (ast-lifetime-list-push
-      out
-      (ast-lifetime-list-get items index (ast-lifetime-fallback)))
-    (ty-node-persist-lifetimes-into items out (+ index 1))))
-
-(define (ty-node-persist-lifetimes [items : (& AstLifetimeList)]) : AstLifetimeList
-  (let
-    [out : AstLifetimeList
-      (ast-lifetime-list-with-capacity (ast-lifetime-list-len items))]
-    (ty-node-persist-lifetimes-into items (&mut out) 0)
-    out))
 
 (define (ty-node-persist-type-list-into
   [items : (& items AstTypeList)]
@@ -3386,14 +3600,6 @@
       [(Ref name inner) (Ref name inner)]
       [(MutRef name inner) (MutRef name inner)]
       [(Invalidate name inner) (Invalidate name inner)]
-      [(EnumArgs name lifetimes)
-        (EnumArgs name (box (ty-node-persist-lifetimes (& (deref lifetimes)))))]
-      [(StructArgs name lifetimes)
-        (StructArgs
-          name
-          (box (ty-node-persist-lifetimes (& (deref lifetimes)))))]
-      [(VarArgs name lifetimes)
-        (VarArgs name (box (ty-node-persist-lifetimes (& (deref lifetimes)))))]
       [(Slice elem) (Slice elem)]
       [_ fallback])))
 
@@ -3639,7 +3845,8 @@
     revision))
 
 ;; Copy the occupied slots and log into an independent pool's arena. When the
-;; log overflowed the full array is needed to retain every indexed ID.
+;; log overflowed the full array is needed to retain every indexed ID. The list
+;; store is copied whole, so list ids in the copied rows keep their meaning.
 (define (ast-type-pool-dedup-copy! [source-cell : u64] [dest-cell : u64]) : unit
   (unsafe
     (let
@@ -3662,7 +3869,8 @@
           (ptr-write! (ptr-offset copy capacity) count)))
       (set! (deref dest).dedup-slots copy)
       (set! (deref dest).dedup-capacity capacity)
-      (set! (deref dest).dedup-count (deref source).dedup-count))))
+      (set! (deref dest).dedup-count (deref source).dedup-count)
+      (ast-type-pool-list-store-copy! source dest))))
 
 ;; Upper bound on the doubling above: 2^24 slots indexes 8.4M distinct type
 ;; nodes for 128 MiB of table. No self-host workload comes within an order of
@@ -3673,19 +3881,6 @@
 
 (define (ty-node-dedup-clear!) : unit
   (ast-type-pool-dedup-clear! ty-node-pool-revision-cell))
-
-(define (ty-lifetime-list-hash-at
-  [items : (& items AstLifetimeList)]
-  [len : i64]
-  [seed : i64]) : i64
-  (for [index (iterator.range 0 len)]
-    (let
-      [name : i64 (array-ref items.slots index)]
-      (set! seed (hash.combine seed name))))
-  (hash.combine seed 11))
-
-(define (ty-lifetime-list-hash [items : (& items AstLifetimeList)] [seed : i64]) : i64
-  (ty-lifetime-list-hash-at items (ast-lifetime-list-len items) seed))
 
 (define (ty-type-list-hash-at
   [items : (& items AstTypeList)]
@@ -3751,14 +3946,12 @@
     [(Ref name inner) (hash.combine (hash.combine 25 name) inner)]
     [(MutRef name inner) (hash.combine (hash.combine 26 name) inner)]
     [(Enum name) (hash.combine 27 name)]
-    [(EnumArgs name lifetimes)
-      (ty-lifetime-list-hash (& (deref lifetimes)) (hash.combine 28 name))]
+    [(EnumArgs name lifetimes) (hash.combine (hash.combine 28 name) lifetimes)]
     [(Struct name) (hash.combine 29 name)]
     [(StructArgs name lifetimes)
-      (ty-lifetime-list-hash (& (deref lifetimes)) (hash.combine 30 name))]
+      (hash.combine (hash.combine 30 name) lifetimes)]
     [(Var name) (hash.combine 31 name)]
-    [(VarArgs name lifetimes)
-      (ty-lifetime-list-hash (& (deref lifetimes)) (hash.combine 32 name))]
+    [(VarArgs name lifetimes) (hash.combine (hash.combine 32 name) lifetimes)]
     [(CFunc signature mode)
       (hash.combine (hash.combine 38 signature) (ast-c-function-mode-key mode))]
     [(Ptr inner) (hash.combine 33 inner)]
@@ -3803,36 +3996,6 @@
           (set! h (bit-xor (* h 6364136223846793005) (array-ref items.slots i)))
           (+= i 1))
         h)]
-    [(EnumArgs name lifetimes)
-      (let
-        [items : (& node AstLifetimeList) (& (deref lifetimes))]
-        [len : i64 items.len]
-        [h : i64 (bit-xor (* (+ 28 len) 6364136223846793005) name)]
-        [i : i64 0]
-        (while (< i len)
-          (set! h (bit-xor (* h 6364136223846793005) (array-ref items.slots i)))
-          (+= i 1))
-        h)]
-    [(StructArgs name lifetimes)
-      (let
-        [items : (& node AstLifetimeList) (& (deref lifetimes))]
-        [len : i64 items.len]
-        [h : i64 (bit-xor (* (+ 30 len) 6364136223846793005) name)]
-        [i : i64 0]
-        (while (< i len)
-          (set! h (bit-xor (* h 6364136223846793005) (array-ref items.slots i)))
-          (+= i 1))
-        h)]
-    [(VarArgs name lifetimes)
-      (let
-        [items : (& node AstLifetimeList) (& (deref lifetimes))]
-        [len : i64 items.len]
-        [h : i64 (bit-xor (* (+ 32 len) 6364136223846793005) name)]
-        [i : i64 0]
-        (while (< i len)
-          (set! h (bit-xor (* h 6364136223846793005) (array-ref items.slots i)))
-          (+= i 1))
-        h)]
     [_ 0]))
 
 (define (ty-node-dedup-hash [node : (& node AstType)]) : i64
@@ -3854,7 +4017,7 @@
           (unsafe
             (ptr-read (ptr-offset words 1))))]
       [(or (Array _ _) (Region _ _) (Ref _ _) (MutRef _ _) (CFunc _ _)
-           (Invalidate _ _))
+           (Invalidate _ _) (EnumArgs _ _) (StructArgs _ _) (VarArgs _ _))
         (bit-xor
           (*
             (bit-xor
@@ -3864,8 +4027,7 @@
             1442695040888963407)
           (unsafe
             (ptr-read (ptr-offset words 2))))]
-      [(or (Func _ _) (Tuple _) (EnumArgs _ _) (StructArgs _ _) (VarArgs _ _))
-        (ty-node-dedup-hash-boxed node)])))
+      [(or (Func _ _) (Tuple _)) (ty-node-dedup-hash-boxed node)])))
 
 (define (ty-node-shallow-ptr-eq-boxed? [a : (Ptr AstType)] [b : (& b AstType)]) : bool
   (match b
@@ -3907,39 +4069,6 @@
                   (+= i 1))
                 true)))]
         [_ false])]
-    [(EnumArgs b-name b-lifetimes)
-      (match (unsafe
-        (ptr-read a))
-        [(EnumArgs a-name a-lifetimes)
-          (and
-            (= a-name b-name)
-            (let
-              [al (& (deref a-lifetimes))]
-              [bl (& (deref b-lifetimes))]
-              (and (= al.len bl.len) (ast-lifetime-list-eq-at? al bl al.len))))]
-        [_ false])]
-    [(StructArgs b-name b-lifetimes)
-      (match (unsafe
-        (ptr-read a))
-        [(StructArgs a-name a-lifetimes)
-          (and
-            (= a-name b-name)
-            (let
-              [al (& (deref a-lifetimes))]
-              [bl (& (deref b-lifetimes))]
-              (and (= al.len bl.len) (ast-lifetime-list-eq-at? al bl al.len))))]
-        [_ false])]
-    [(VarArgs b-name b-lifetimes)
-      (match (unsafe
-        (ptr-read a))
-        [(VarArgs a-name a-lifetimes)
-          (and
-            (= a-name b-name)
-            (let
-              [al (& (deref a-lifetimes))]
-              [bl (& (deref b-lifetimes))]
-              (and (= al.len bl.len) (ast-lifetime-list-eq-at? al bl al.len))))]
-        [_ false])]
     [_ false]))
 
 (define (ty-node-shallow-ptr-eq? [a : (Ptr AstType)] [b : (& b AstType)]) : bool
@@ -3969,7 +4098,7 @@
             (unsafe
               (ptr-read (ptr-offset bw 1))))]
         [(or (Array _ _) (Region _ _) (Ref _ _) (MutRef _ _) (CFunc _ _)
-             (Invalidate _ _))
+             (Invalidate _ _) (EnumArgs _ _) (StructArgs _ _) (VarArgs _ _))
           (and
             (=
               (unsafe
@@ -3981,8 +4110,7 @@
                 (ptr-read (ptr-offset aw 2)))
               (unsafe
                 (ptr-read (ptr-offset bw 2)))))]
-        [(or (Func _ _) (Tuple _) (EnumArgs _ _) (StructArgs _ _) (VarArgs _ _))
-          (ty-node-shallow-ptr-eq-boxed? a b)]))))
+        [(or (Func _ _) (Tuple _)) (ty-node-shallow-ptr-eq-boxed? a b)]))))
 
 ;; Rehash the immutable rows into a replacement index in the pool's base
 ;; arena. Publish the pointer and capacity together in the shared cursor.
@@ -5400,6 +5528,10 @@
   [node : AstType]) : i64
   (ast-type-pool-cell-push! pools.type-pool (& node)))
 
+(define (ast-type-pool-cell-cursor [type-cell-address : u64]) : u64
+  (unsafe
+    (deref (ast-type-pool-cell-ptr type-cell-address)).revision-cell))
+
 (define (ast-type-pool-cell-push!
   [type-cell-address : u64]
   [node : (& AstType)]) : i64
@@ -5620,6 +5752,29 @@
   (if ast-node-pool-reader-explicit?
     (ast-type-pool-cell-push! ast-node-pool-reader-context.type-pool node)
     (ty-node-push node)))
+
+;: Intern `lifetimes` into the list store of `pools`' type pool.
+(define (ast-lifetime-list-intern-with-pools
+  [pools : (& pools AstNodePoolContext)]
+  [lifetimes : (& lifetimes AstLifetimeList)]) : i64
+  (ast-type-pool-list-intern!
+    (ast-type-pool-cell-cursor pools.type-pool)
+    (& lifetimes.slots)
+    lifetimes.len))
+
+;: Intern `lifetimes` into the list store of the type pool that
+;: `ast-node-pool-reader-type-push` appends to.
+(define (ast-lifetime-list-intern [lifetimes : (& lifetimes AstLifetimeList)]) : i64
+  (ast-type-pool-list-intern!
+    (cond
+      [ast-node-pool-reader-explicit?
+        (ast-type-pool-cell-cursor ast-node-pool-reader-context.type-pool)]
+      [ast-node-pool-compat-context-explicit?
+        (ast-type-pool-cell-cursor
+          (array-ref ast-node-pool-compat-context-cell 0).type-pool)]
+      [else ty-node-pool-revision-cell])
+    (& lifetimes.slots)
+    lifetimes.len))
 
 (define (ast-node-pool-reader-type-exhausted?) : bool
   (if ast-node-pool-reader-explicit?
@@ -6224,7 +6379,7 @@
       (AstDecl.DefEnumLifetimes
         (clone-ast-decl-meta decl-meta)
         name
-        (clone-ast-lifetime-list lifetimes)
+        (ast-lifetime-list-copy lifetimes)
         cleanup
         (clone-ast-variant-def-list variants))]
     [(AstDecl.DefStruct decl-meta name repr cleanup fields)
@@ -6238,7 +6393,7 @@
       (AstDecl.DefStructLifetimes
         (clone-ast-decl-meta decl-meta)
         name
-        (clone-ast-lifetime-list lifetimes)
+        (ast-lifetime-list-copy lifetimes)
         (ast-struct-repr-copy repr)
         cleanup
         (clone-ast-field-def-list fields))]
@@ -6419,13 +6574,13 @@
   (Tuple (box elems)))
 
 (define (ast-ty-enum-args [name : i64] [lifetimes : AstLifetimeList]) : AstType
-  (EnumArgs name (box lifetimes)))
+  (EnumArgs name (ast-lifetime-list-intern (& lifetimes))))
 
 (define (ast-ty-struct-args [name : i64] [lifetimes : AstLifetimeList]) : AstType
-  (StructArgs name (box lifetimes)))
+  (StructArgs name (ast-lifetime-list-intern (& lifetimes))))
 
 (define (ast-ty-var-args [name : i64] [lifetimes : AstLifetimeList]) : AstType
-  (VarArgs name (box lifetimes)))
+  (VarArgs name (ast-lifetime-list-intern (& lifetimes))))
 
 (define (ast-ty-array [elem : (& AstType)] [count : i64]) : AstType
   (Array (ast-node-pool-reader-type-push elem) count))
@@ -6546,6 +6701,19 @@
 
 (define (ast-lifetime-list-new) : AstLifetimeList
   (ast-lifetime-list-with-capacity 0))
+
+;: A fresh copy of list `list` of the type pool whose segment bases are `bases`.
+(define (ast-lifetime-list-from-store [bases : i64] [list : i64]) : AstLifetimeList
+  (let
+    [len : i64 (ast-type-list-store-len bases list)]
+    [out : AstLifetimeList (ast-lifetime-list-with-capacity len)]
+    (for [i (iterator.range 0 len)]
+      (ast-lifetime-list-push (&mut out) (ast-type-list-store-get bases list i)))
+    out))
+
+;: `ast-lifetime-list-from-store` on the installed type pool.
+(define (ty-node-lifetimes [list : i64]) : AstLifetimeList
+  (ast-lifetime-list-from-store ty-node-pool-segment-bases list))
 
 (define (ast-lifetime-list-len [v : (& v AstLifetimeList)]) : i64
   v.len)
@@ -9623,16 +9791,11 @@
       [(AstType.Ref name inner) (AstType.Ref name (,t ,@x inner))]
       [(AstType.MutRef name inner) (AstType.MutRef name (,t ,@x inner))]
       [(AstType.Enum name) (AstType.Enum name)]
-      [(AstType.EnumArgs name lifetimes)
-        (AstType.EnumArgs name (box (ast-lifetime-list-copy (deref lifetimes))))]
+      [(AstType.EnumArgs name lifetimes) (AstType.EnumArgs name lifetimes)]
       [(AstType.Struct name) (AstType.Struct name)]
-      [(AstType.StructArgs name lifetimes)
-        (AstType.StructArgs
-          name
-          (box (ast-lifetime-list-copy (deref lifetimes))))]
+      [(AstType.StructArgs name lifetimes) (AstType.StructArgs name lifetimes)]
       [(AstType.Var name) (AstType.Var name)]
-      [(AstType.VarArgs name lifetimes)
-        (AstType.VarArgs name (box (ast-lifetime-list-copy (deref lifetimes))))]
+      [(AstType.VarArgs name lifetimes) (AstType.VarArgs name lifetimes)]
       [(AstType.Ptr elem) (AstType.Ptr (,t ,@x elem))]
       [(AstType.MutPtr elem) (AstType.MutPtr (,t ,@x elem))]
       [(AstType.Slice elem) (AstType.Slice (,t ,@x elem))]
@@ -9799,9 +9962,7 @@
       [(AstType.EnumArgs a-name a-lifetimes)
         (match ,r
           [(AstType.EnumArgs b-name b-lifetimes)
-            (and
-              (= a-name b-name)
-              (ast-lifetime-list-eq? (deref a-lifetimes) (deref b-lifetimes)))]
+            (and (= a-name b-name) (= a-lifetimes b-lifetimes))]
           [_ false])]
       [(AstType.Struct a-name)
         (match ,r
@@ -9810,9 +9971,7 @@
       [(AstType.StructArgs a-name a-lifetimes)
         (match ,r
           [(AstType.StructArgs b-name b-lifetimes)
-            (and
-              (= a-name b-name)
-              (ast-lifetime-list-eq? (deref a-lifetimes) (deref b-lifetimes)))]
+            (and (= a-name b-name) (= a-lifetimes b-lifetimes))]
           [_ false])]
       [(AstType.Var a-name)
         (match ,r
@@ -9821,9 +9980,7 @@
       [(AstType.VarArgs a-name a-lifetimes)
         (match ,r
           [(AstType.VarArgs b-name b-lifetimes)
-            (and
-              (= a-name b-name)
-              (ast-lifetime-list-eq? (deref a-lifetimes) (deref b-lifetimes)))]
+            (and (= a-name b-name) (= a-lifetimes b-lifetimes))]
           [_ false])]
       [(AstType.Ptr a-elem)
         (match ,r
@@ -11697,23 +11854,13 @@
 (define (ast-compaction-copy-string [text : String]) : String
   (string.copy (& text)))
 
-(define (ast-lifetime-list-copy-into
-  [lifetimes : (& lifetimes AstLifetimeList)]
-  [out : (&mut out AstLifetimeList)]
-  [index : i64]) : unit
-  (unless
-    (>= index (ast-lifetime-list-len lifetimes))
-    (ast-lifetime-list-push
-      out
-      (ast-lifetime-list-get lifetimes index (ast-lifetime-fallback)))
-    (ast-lifetime-list-copy-into lifetimes out (+ index 1))))
-
-(define (ast-lifetime-list-copy [lifetimes : AstLifetimeList]) : AstLifetimeList
+(define (ast-lifetime-list-copy [items : (& AstLifetimeList)]) : AstLifetimeList
   (let
-    [out : AstLifetimeList
-      (ast-lifetime-list-with-capacity (ast-lifetime-list-len (& lifetimes)))]
-    (ast-lifetime-list-copy-into (& lifetimes) (&mut out) 0)
-    out))
+    [slots : (__tl_dyn-array i64)
+      (__tl_make-array i64 (array-length items.slots))]
+    (for [index (iterator.range 0 items.len)]
+      (set! (array-ref slots index) (array-ref items.slots index)))
+    (AstLifetimeList slots items.len)))
 
 (define (ast-compaction-remap-type-list
   [remap : (& remap AstProgramCompactionRemap)]
@@ -11723,7 +11870,33 @@
 (define (ast-compaction-remap-type
   [remap : (& remap AstProgramCompactionRemap)]
   [ty : AstType]) : AstType
-  (ast-type-map-children ty ast-compaction-remap-type-id remap))
+  (match ty
+    [(EnumArgs name lifetimes)
+      (EnumArgs name (ast-compaction-remap-list remap lifetimes))]
+    [(StructArgs name lifetimes)
+      (StructArgs name (ast-compaction-remap-list remap lifetimes))]
+    [(VarArgs name lifetimes)
+      (VarArgs name (ast-compaction-remap-list remap lifetimes))]
+    [_ (ast-type-map-children ty ast-compaction-remap-type-id remap)]))
+
+;; A list id names an entry of the source pool's list store; re-intern its
+;; items into the destination pool's store.
+(define (ast-compaction-remap-list
+  [remap : (& remap AstProgramCompactionRemap)]
+  [list : i64]) : i64
+  (let
+    [source : u64 (ast-type-pool-cell-cursor remap.source-pools.type-pool)]
+    [dest : u64 (ast-type-pool-cell-cursor remap.dest-pools.type-pool)]
+    (if (or (= list 0) (= source dest))
+      list
+      (let
+        [bases : i64
+          (ast-node-pool-context-type-segment-bases (& remap.source-pools))]
+        [len : i64 (ast-type-list-store-len bases list)]
+        [items : (__tl_dyn-array i64) (__tl_make-array i64 len)]
+        (for [i (iterator.range 0 len)]
+          (set! (array-ref items i) (ast-type-list-store-get bases list i)))
+        (ast-type-pool-list-intern! dest (& items) len)))))
 
 (define (ast-compaction-remap-type-id
   [remap : (& remap AstProgramCompactionRemap)]
@@ -12317,7 +12490,7 @@
       (DefEnumLifetimes
         (ast-compaction-remap-decl-meta remap (& decl-meta))
         name
-        (ast-lifetime-list-copy lifetimes)
+        (ast-lifetime-list-copy (& lifetimes))
         (ast-compaction-remap-enum-cleanup cleanup)
         (ast-compaction-remap-variant-def-list remap (& variants)))]
     [(DefStruct decl-meta name repr cleanup fields)
@@ -12331,7 +12504,7 @@
       (DefStructLifetimes
         (ast-compaction-remap-decl-meta remap (& decl-meta))
         name
-        (ast-lifetime-list-copy lifetimes)
+        (ast-lifetime-list-copy (& lifetimes))
         (ast-struct-repr-copy (& repr))
         (ast-compaction-remap-struct-cleanup cleanup)
         (ast-compaction-remap-field-def-list remap (& fields)))]
@@ -12926,13 +13099,6 @@
       (return false))
     unit)
   true)
-
-(define (ast-lifetime-list-eq? [a : AstLifetimeList] [b : AstLifetimeList]) : bool
-  (let
-    [len : i64 (ast-lifetime-list-len (& a))]
-    (and
-      (= len (ast-lifetime-list-len (& b)))
-      (ast-lifetime-list-eq-at? (& a) (& b) len))))
 
 (define (ast-type-eq? [a : AstType] [b : AstType]) : bool
   (ast-type-children-eq? a b false ast-type-installed-ids-eq?))

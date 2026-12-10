@@ -47902,6 +47902,36 @@
         out)
       (tc-type-list-copy-ref types))))
 
+;; `tc-resolve-type-list-ref` on installed list `list`, pushing and interning
+;; through the reader pool like `ast-ty-func`. A list whose items all resolve to
+;; themselves keeps its id when the reader pool is the installed one, and its
+;; items are copied out only once one of them changes.
+(define (tc-resolve-type-list-id [ctx : TcContext] [list : i64]) : i64
+  (let
+    [len : i64 (ast.ty-node-list-len list)]
+    [out : (__tl_dyn-array i64) (ast.ast-id-slots-with-capacity 0)]
+    [changed : bool
+      (!=
+        (ast.ast-node-pool-reader-type-segment-bases)
+        ast.ty-node-pool-segment-bases)]
+    (when changed (set! out (ast.ast-id-slots-with-capacity len)))
+    (for [index (iterator.range 0 len)]
+      (let
+        [item : i64 (ast.ty-node-list-get list index)]
+        [resolved : i64
+          (ast.ast-node-pool-reader-type-push
+            (& (tc-resolve-type ctx (ast.ty-node-get item))))]
+        (when
+          (and (not changed) (!= resolved item))
+          (set! changed true)
+          (set! out (ast.ast-id-slots-with-capacity len))
+          (for [prefix (iterator.range 0 index)]
+            (set! (array-ref out prefix) (ast.ty-node-list-get list prefix))))
+        (when changed (set! (array-ref out index) resolved))))
+    (if changed
+      (ast.ast-id-list-intern (& out) len)
+      list)))
+
 (define (tc-resolve-type-list [ctx : TcContext] [types : ast.AstTypeList]) : ast.AstTypeList
   (let
     [pools : ast.AstNodePoolContext (tc-context-type-resolution-pools ctx)]
@@ -48102,6 +48132,22 @@
       (ast.ast-node-pool-context-type-live-revision pools)
       type-bases)
     (tc-type-list-needs-resolution-at-for-state? state types 0)))
+
+;; `tc-type-list-needs-resolution-for-job-and-pools?` on list `list` of the
+;; resolution pool, read in place.
+(define (tc-type-list-id-needs-resolution-for-job-and-pools?
+  [job-state : TcJobState]
+  [pools : ast.AstNodePoolContext]
+  [type-bases : i64]
+  [list : i64]) : bool
+  (let
+    [state : TcTypeResolutionCacheState
+      (tc-job-state-type-resolution-cache job-state)]
+    (tc-type-resolution-cache-bind!
+      state
+      (ast.ast-node-pool-context-type-live-revision pools)
+      type-bases)
+    (tc-type-list-id-needs-resolution-for-state? state list)))
 
 (define (tc-type-needs-resolution-for-job-and-pools-ref?
   [job-state : TcJobState]
@@ -52959,12 +53005,11 @@
   ;; the public resolver for children so concrete subtrees remain shared.
   (match (& ty)
     [(Func args ret)
-      (ast.ast-ty-func
-        (tc-resolve-type-list-ref ctx (& (ast.ty-node-type-list args)))
-        (& (tc-resolve-type ctx (ast.ty-node-get ret))))]
-    [(Tuple elems)
-      (ast.ast-ty-tuple
-        (tc-resolve-type-list-ref ctx (& (ast.ty-node-type-list elems))))]
+      (Func
+        (tc-resolve-type-list-id ctx args)
+        (ast.ast-node-pool-reader-type-push
+          (& (tc-resolve-type ctx (ast.ty-node-get ret)))))]
+    [(Tuple elems) (Tuple (tc-resolve-type-list-id ctx elems))]
     [(or (CFunc elem _) (Array elem _) (DynArray elem) (Slice elem) (Box elem)
          (Ptr elem) (MutPtr elem) (Ref _ elem) (MutRef _ elem) (Region _ elem)
          (Invalidate _ elem))
@@ -53207,11 +53252,11 @@
 (define (tc-type-list-resolves-to-itself? [ctx : TcContext] [types : i64]) : bool
   (let
     [pools : ast.AstNodePoolContext (tc-context-type-resolution-pools ctx)]
-    (if (tc-type-list-needs-resolution-for-job-and-pools?
+    (if (tc-type-list-id-needs-resolution-for-job-and-pools?
       (tc-context-job-state ctx)
       pools
       (ast.ast-node-pool-context-type-segment-bases pools)
-      (& (ast.ty-node-type-list types)))
+      types)
       (let
         [count : i64 (ast.ty-node-list-len types)]
         [same : bool true]

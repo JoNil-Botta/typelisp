@@ -90,7 +90,7 @@ test -s "{{dir}}/offline.s"
 step wrong-operand-without-provider-source
 run compile "{{dir}}/wrong-operand.tl" --extra-tli "{{dir}}/provider/target/dev/picks.tli" -o "{{dir}}/wrong.s" --target {{host-target}} --opt-level {{opt}}
 exit 1
-stderr contains typecheck: macro operand type mismatch: expected bool, got i64
+stderr contains typecheck: if condition must be bool: expected bool, found i64
 stderr after ^error\[E0206\]:
 next-line .*wrong-operand.tl:4:9$
 sh mv "{{dir}}/provider/src/lib.saved" "{{dir}}/provider/src/lib.tl"

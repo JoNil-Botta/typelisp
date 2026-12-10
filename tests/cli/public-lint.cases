@@ -222,6 +222,26 @@ exit nonzero
 stdout empty
 stderr contains cannot combine input paths with --manifest-path
 
+# A dry run ends without linting, so it neither rewrites nor judges a baseline.
+case lint-fix-dry-run-keeps-baseline
+sh cp "{{work}}/lint_bad.tl" "{{dir}}/debt.tl"
+step generate
+run lint "{{dir}}/debt.tl" --generate-baseline "{{dir}}/debt.jsonl"
+stdout contains lint: 1 finding(s)
+sh cp "{{dir}}/debt.jsonl" "{{dir}}/debt.orig"
+step dry-run-generate
+run lint "{{dir}}/debt.tl" --fix-dry-run --generate-baseline "{{dir}}/debt.jsonl"
+stdout contains lint: fix: no changes
+stdout not-contains lint baseline:
+stderr empty
+sh cmp "{{dir}}/debt.jsonl" "{{dir}}/debt.orig"
+step dry-run-baseline
+run lint "{{dir}}/debt.tl" --fix-dry-run --baseline "{{dir}}/debt.jsonl"
+stdout contains lint: fix: no changes
+stdout not-contains lint baseline:
+stderr empty
+sh cmp "{{dir}}/debt.jsonl" "{{dir}}/debt.orig"
+
 case lint-package-bin
 file typelisp.pkg
 (package

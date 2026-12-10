@@ -114,7 +114,6 @@
   (match kind
     [(ConfigFileTooLarge) 1]
     [(ConfigLineTooLong) 2]
-    [(ConfigTooManyRecords) 3]
     [(ConfigTooManyBindings) 5]
     [(ConfigTooManyServers) 6]
     [(ConfigTooManySuffixes) 7]
@@ -278,7 +277,6 @@
 (define (parser-boundary-checks) : unit
   (host-skip-checks)
   (resolv-skip-checks)
-  (expect-host-error (repeat-text "::1 a\n" 4097) 3 4097)
   (expect-host-error
     (repeat-text "::1 a b c d e f g h i j k l m n o p q\n" 964)
     5
@@ -307,6 +305,16 @@
           (config.binding-count (& hosts))
           1
           "dedup after record cap")]))
+  (let
+    [source : String
+      (str_cat.str-cat (repeat-text "::1 a\n" 4096) "::1 late\n")]
+    (match (config.parse-hosts (byte_buf.str-as-bytes (& source)))
+      [(HostsSnapshotErr _) (io.panic "large hosts file rejected")]
+      [(HostsSnapshotOk hosts)
+        (test.assert-i64-eq
+          (host-address-count (& hosts) "late")
+          0
+          "lines after the record cap are not read")]))
   (let
     [source : String (repeat-text "options ndots:15\n" 100)]
     (match (config.parse-linux

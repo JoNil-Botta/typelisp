@@ -2,8 +2,8 @@
 ;# These are immutable-by-API owned values: constructors publish a replacement,
 ;# accessors borrow it, and no operation mutates a published snapshot.
 ;# A malformed line or entry never fails the whole system snapshot: it is
-;# skipped, and only whole-input bounds (file size, line length, hosts record
-;# and binding counts) fail the replacement. Ignored resolv.conf directives and
+;# skipped, and only whole-input bounds (file size, line length, hosts binding
+;# count) fail the replacement; hosts lines after the 4096th are not read. Ignored resolv.conf directives and
 ;# entries keep at most 64 retained diagnostics plus a count.
 (import stdlib.byte_buf)
 (import stdlib.clone)
@@ -24,7 +24,6 @@
 (defenum ConfigErrorKind
   (ConfigFileTooLarge)
   (ConfigLineTooLong)
-  (ConfigTooManyRecords)
   (ConfigTooManyBindings)
   (ConfigTooManyServers)
   (ConfigTooManySuffixes)
@@ -366,6 +365,7 @@
 ;: Like other hosts-file readers, a line with an unparseable address is
 ;: skipped, as is each name outside the DNS name syntax (such as `my_host`),
 ;: and names after the 17th on one line; none of these fail the snapshot.
+;: Records after the 4096th are not read, so a large hosts file is truncated.
 (define (parse-hosts [input : (& input bytes)]) : HostsSnapshotResult
   (match (validate-source input (ConfigHosts))
     [(ConfigInvalid error) (return (HostsSnapshotErr error))]
@@ -393,8 +393,7 @@
           (when
             (> records 4096)
             (return
-              (HostsSnapshotErr
-                (error-at (ConfigHosts) line cursor (ConfigTooManyRecords)))))
+              (HostsSnapshotOk (finish-hosts (ParsedHosts bindings count)))))
           (let
             [address-end : i64 (token-end input cursor content)]
             (match (parse-address input cursor address-end)

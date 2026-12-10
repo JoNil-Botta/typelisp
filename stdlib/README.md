@@ -312,9 +312,10 @@ Timeouts are 1..30000 monotonic milliseconds, default 1000; Linux options,
 `LOCALDOMAIN` and `RES_OPTIONS` cannot change them or search policy.
 
 Each file is bounded to 1 MiB, each line to 8192 bytes excluding CRLF, hosts
-input to 4096 records and 16384 input name bindings (including duplicates).
-Exceeding one of these whole-input bounds fails the entire replacement with
-source path identity, one-based line, byte offset and category. A malformed
+input to 16384 input name bindings (including duplicates); hosts lines after
+the 4096th record are not read. Exceeding one of the other bounds fails the
+entire replacement with source path identity, one-based line, byte offset and
+category. A malformed
 line never does: hosts lines with an invalid address, names outside DNS name
 syntax (such as `my_host`) and names after the 17th on a line are skipped, and
 a malformed resolv.conf `nameserver`/`domain` directive, an invalid `search`

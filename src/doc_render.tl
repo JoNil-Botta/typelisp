@@ -18,14 +18,6 @@
 (import (vector.vector doc_extract.DocItem core) as doc_item_vec)
 (import (hashmap.hashmap String i64) as doc_identity_map)
 
-(define (doc-module-fallback)
-  (:cold) : DocModule
-  (Module "" (doc_extract.doc-extraction-empty)))
-
-(define (doc-module-list-count [modules : (& modules doc_module_vec.Vec)])
-  (:cold) : i64
-  (doc_module_vec.len (& modules)))
-
 (define (doc-module-copy [module : (& module DocModule)])
   (:cold) : DocModule
   (match module
@@ -51,7 +43,7 @@
     (let
       [view : (& modules (Slice DocModule)) (doc_module_vec.view modules)]
       (doc-module-copy (& (array-ref view index))))
-    (doc-module-fallback)))
+    (Module "" (doc_extract.doc-extraction-empty))))
 
 (define (doc-module-list-append
   [left : (& left doc_module_vec.Vec)]
@@ -67,11 +59,6 @@
       (doc_module_vec.push-ref! (&mut out) (doc-module-copy module)))
     out))
 
-(define (doc-module-path [module : DocModule])
-  (:cold) : String
-  (match module
-    [(Module path _) path]))
-
 (define (doc-module-docs [module : DocModule])
   (:cold) : doc_extract.DocExtraction
   (match module
@@ -80,14 +67,6 @@
 (define (doc-render-alpha? [c : char])
   (:cold) : bool
   (or (and (>= c 'A') (<= c 'Z')) (and (>= c 'a') (<= c 'z'))))
-
-(define (doc-render-digit? [c : char])
-  (:cold) : bool
-  (and (>= c '0') (<= c '9')))
-
-(define (doc-render-anchor-char? [c : char])
-  (:cold) : bool
-  (or (doc-render-alpha? c) (doc-render-digit? c) (= c '-')))
 
 (define (doc-render-hex-digit [value : i64])
   (:cold) : String
@@ -106,7 +85,7 @@
     (for [i (iterator.range 0 (string.string-length text))]
       (let
         [c : char (string.string-ref text i)]
-        (if (doc-render-anchor-char? c)
+        (if (or (doc-render-alpha? c) (and (>= c '0') (<= c '9')) (= c '-'))
           (text_buf.append! out (string.substring text i 1))
           (let
             [code : i64 (cast c : i64)]

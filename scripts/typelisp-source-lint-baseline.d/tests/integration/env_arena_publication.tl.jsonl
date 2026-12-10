@@ -1,0 +1,2 @@
+{"path":"tests/integration/env_arena_publication.tl","owner":"decl-v1/6:define4:main","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"1/3/1:[1/1:(12/3:not1/1:(12/1:=12/5:first11/1:02/1:)2/1:)12/5:first4/1:]","provenance":"editable-source","occurrence":0}
+{"path":"tests/integration/env_arena_publication.tl","owner":"decl-v1/6:define4:main","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"1/3/1:[1/1:(12/3:not1/1:(12/1:=12/6:second11/1:02/1:)2/1:)1/1:(12/1:+11/2:1012/6:second2/1:)4/1:]","provenance":"editable-source","occurrence":0}

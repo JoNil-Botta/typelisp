@@ -136925,6 +136925,24 @@
     [(Empty) false]
     [(Dense items) (opt_i64_i64_map.contains? (& items) root)]))
 
+(define (opt-scratch-root-list-count [roots : (& OptScratchRootList)]) : i64
+  (match roots
+    [(Empty) 0]
+    [(Dense items) (opt_i64_i64_map.len items)]))
+
+(define (opt-scratch-root-list-slot-or
+  [roots : (& OptScratchRootList)]
+  [root : i64]
+  [fallback : i64]) : i64
+  (match roots
+    [(Empty) fallback]
+    [(Dense items)
+      (let
+        [slot : i64 (opt_i64_i64_map.get-value-or items root 0)]
+        (if (> slot 0)
+          (- slot 1)
+          fallback))]))
+
 (define (opt-scratch-root-list-add [roots : OptScratchRootList] [root : i64]) : OptScratchRootList
   (match roots
     [(Empty)
@@ -136937,7 +136955,8 @@
         (Dense found)
         (let
           [items : opt_i64_i64_map.Map found]
-          (opt_i64_i64_map.insert-ref! (&mut items) root 1)
+          [next-slot : i64 (+ (opt_i64_i64_map.len (& items)) 1)]
+          (opt_i64_i64_map.insert-ref! (&mut items) root next-slot)
           (Dense items)))]))
 
 (define (opt-scratch-direct-alloc
@@ -136998,6 +137017,27 @@
     [(Var var) (opt-scratch-var-derived? roots facts var)]
     [_ false]))
 
+;; Whether `var` is proven to point strictly into a loop-local candidate
+;; (never outer memory). `roots` is a MAY-derived set (including Loads, Phis,
+;; Selects, and multi-def vars), so store destinations must require MUST-local
+;; provenance rather than `not (may-derived)`.
+(define (opt-scratch-var-must-local?
+  [facts : (& facts OptAliasFacts)]
+  [var : i64]) : bool
+  (match (opt-alias-lookup facts var)
+    [(Some kind)
+      (match kind
+        [(or (Unique _) (Derived _)) true]
+        [_ false])]
+    [(No) false]))
+
+(define (opt-scratch-value-must-local?
+  [facts : (& facts OptAliasFacts)]
+  [value : (& value ir.CompilerIrValue)]) : bool
+  (match value
+    [(Var var) (opt-scratch-var-must-local? facts var)]
+    [_ false]))
+
 (define (opt-scratch-maybe-value-derived?
   [roots : (& roots OptScratchRootList)]
   [facts : (& facts OptAliasFacts)]
@@ -137053,14 +137093,15 @@
                 [_ (Blocked "raw_pointer")])
               (NoBlocker)))]
         [(or (Cast _ src _ _) (Bitcast _ src _ _) (Branch src _ _)
-             (TotalEnumBranch src _ _))
+             (TotalEnumBranch src _ _) (Switch src _ _ _)
+             (TotalEnumSwitch src _ _ _ _))
           (if (opt-scratch-value-derived? roots facts src)
             (Blocked "raw_pointer")
             (NoBlocker))]
         [(or (StorePtr ptr value _) (StoreOwned ptr value _))
           (if (and
             (opt-scratch-value-derived? roots facts value)
-            (not (opt-scratch-value-derived? roots facts ptr)))
+            (not (opt-scratch-value-must-local? facts ptr)))
             (Blocked "store_outer")
             (NoBlocker))]
         [(Store _ value _)
@@ -137070,7 +137111,7 @@
         [(CopyBytes dst src _)
           (if (and
             (opt-scratch-value-derived? roots facts src)
-            (not (opt-scratch-value-derived? roots facts dst)))
+            (not (opt-scratch-value-must-local? facts dst)))
             (Blocked "store_outer")
             (if (or
               (opt-scratch-value-derived? roots facts dst)
@@ -137080,8 +137121,7 @@
         [(VectorStore payload-box)
           (if (and
             (opt-scratch-value-derived? roots facts (deref payload-box).value)
-            (not
-              (opt-scratch-value-derived? roots facts (deref payload-box).base)))
+            (not (opt-scratch-value-must-local? facts (deref payload-box).base)))
             (Blocked "store_outer")
             (if (or
               (opt-scratch-value-derived? roots facts (deref payload-box).base)
@@ -137092,8 +137132,7 @@
         [(PredicatedStore payload-box)
           (if (and
             (opt-scratch-value-derived? roots facts (deref payload-box).value)
-            (not
-              (opt-scratch-value-derived? roots facts (deref payload-box).base)))
+            (not (opt-scratch-value-must-local? facts (deref payload-box).base)))
             (Blocked "store_outer")
             (if (or
               (opt-scratch-value-derived? roots facts (deref payload-box).base)
@@ -137229,10 +137268,10 @@
           [_ false]))]
     [_ (opt-scratch-instr-reads-derived? roots instr)]))
 
-;; The scan tracks SSA provenance, which no store or other memory effect can
-;; change, so its facts never clear: forgetting a candidate after a store let a
-;; later `store_outer` escape through unnoticed. A value that may point into a
-;; candidate joins `roots` for good (not counted as an allocation).
+;; `roots` is monotone (every value that may point into a candidate joins it
+;; for good, not counted as an allocation). `facts` keeps only MUST-local
+;; address provenance from `opt-alias-update-value-facts` (direct allocs and
+;; Mov/Gep derivations), never promoting Loads/Selects/Phis to Unique.
 (define (opt-scratch-update-nonalloc-facts
   [state : OptScratchScopeState]
   [instr : (& ir.CompilerIrInstr)]) : OptScratchScopeState
@@ -137247,7 +137286,7 @@
                 allocs
                 bytes
                 (opt-scratch-root-list-add roots dst)
-                (opt-alias-mark-unique (& next) dst 0)
+                next
                 blocker)
               (State allocs bytes roots next blocker))]
           [(None) (State allocs bytes roots next blocker)]))]))
@@ -137507,11 +137546,16 @@
       (let
         [succ : i64 (opt-label-ref successors 0)]
         (and
-          (or
-            (opt-label-contains body succ)
-            (= label header)
-            (= label latch)
-            (= label mark-block))
+          ;; `tl_region_reset` runs before `latch`'s terminator, so `latch`
+          ;; may only jump back to `header` (ending the iteration) or exit
+          ;; outside `body` — never branch to another block inside `body`
+          ;; that could still read storage freed by the reset.
+          (if (= label latch)
+            (or (= succ header) (not (opt-label-contains body succ)))
+            (or
+              (opt-label-contains body succ)
+              (= label header)
+              (= label mark-block)))
           (opt-scratch-successors-loop-safe?
             body
             label
@@ -137589,44 +137633,359 @@
         roots
         body)]))
 
+(define (opt-scratch-count-function-defs
+  [params : (& ir.CompilerIrParamSeq)]
+  [frame : i64]
+  [blocks : (& blocks ir.CompilerIrBlockList)]) : (__tl_dyn-array i64)
+  (let
+    [defs : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+    (for [p (iterator.range 0 params.len)]
+      (match (ir.compiler-ir-param-seq-borrow params p)
+        [(Param _ _ var)
+          (when
+            (and (>= var 0) (< var frame))
+            (set! (array-ref defs var) (+ (array-ref defs var) 1)))]))
+    (match blocks
+      [(Array seq)
+        (for [bi (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
+          (match (ir.compiler-ir-block-seq-borrow seq bi)
+            [(Block _ instrs)
+              (for [ii
+                (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
+                (match (opt-instr-def-var
+                  (ir.compiler-ir-instr-seq-borrow instrs ii))
+                  [(Some dst)
+                    (when
+                      (and (>= dst 0) (< dst frame))
+                      (set! (array-ref defs dst) (+ (array-ref defs dst) 1)))]
+                  [(None) unit]))]))])
+    defs))
+
+(define (opt-scratch-var-single-def?
+  [defs : (& (__tl_dyn-array i64))]
+  [var : i64]) : bool
+  (and (>= var 0) (< var (array-length defs)) (= (array-ref defs var) 1)))
+
+(define (opt-scratch-loop-state-step
+  [type-segment-bases : i64]
+  [defs : (& (__tl_dyn-array i64))]
+  [count-allocs? : bool]
+  [state : OptScratchScopeState]
+  [instr : (& ir.CompilerIrInstr)]) : OptScratchScopeState
+  (match (& state)
+    [(State _ _ roots facts _)
+      (let
+        [reason : OptScratchBlockerReason
+          (opt-scratch-blocker-reason type-segment-bases roots facts instr)]
+        [blocked : OptScratchScopeState
+          (opt-scratch-state-with-blocker state reason)]
+        (match (opt-scratch-direct-alloc type-segment-bases instr)
+          [(Alloc dst bytes)
+            (match blocked
+              [(State alloc-count known-bytes b-roots b-facts b-blocker)
+                (State
+                  (if count-allocs?
+                    (+ alloc-count 1)
+                    alloc-count)
+                  (if count-allocs?
+                    (+ known-bytes bytes)
+                    known-bytes)
+                  (opt-scratch-root-list-add b-roots dst)
+                  (if (opt-scratch-var-single-def? defs dst)
+                    (opt-alias-bind b-facts dst (Unique 0))
+                    (opt-alias-mark-may-alias b-facts dst))
+                  b-blocker)])]
+          [(NoAlloc)
+            (match (opt-scratch-update-nonalloc-facts blocked instr)
+              [(State
+                  alloc-count
+                  known-bytes
+                  next-roots
+                  next-facts
+                  next-blocker)
+                (match (opt-instr-def-var instr)
+                  [(Some dst)
+                    (if (opt-scratch-var-single-def? defs dst)
+                      (State
+                        alloc-count
+                        known-bytes
+                        next-roots
+                        next-facts
+                        next-blocker)
+                      (State
+                        alloc-count
+                        known-bytes
+                        next-roots
+                        (opt-alias-mark-may-alias next-facts dst)
+                        next-blocker))]
+                  [(None)
+                    (State
+                      alloc-count
+                      known-bytes
+                      next-roots
+                      next-facts
+                      next-blocker)])])]))]))
+
+(define (opt-scratch-loop-scan-blocks-once
+  [type-segment-bases : i64]
+  [defs : (& (__tl_dyn-array i64))]
+  [count-allocs? : bool]
+  [state : OptScratchScopeState]
+  [body-blocks : (& ir.CompilerIrBlockList)]) : OptScratchScopeState
+  (let
+    [cur : OptScratchScopeState state]
+    (match body-blocks
+      [(Array seq)
+        (for [bi (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
+          (match (ir.compiler-ir-block-seq-borrow seq bi)
+            [(Block _ instrs)
+              (for [ii
+                (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
+                (set!
+                  cur
+                  (opt-scratch-loop-state-step
+                    type-segment-bases
+                    defs
+                    count-allocs?
+                    cur
+                    (ir.compiler-ir-instr-seq-borrow instrs ii))))]))])
+    cur))
+
+;; Iterate the loop-body provenance scan to a fixpoint so derived aliases and
+;; escapes across backedges or non-topological block orders are always seen.
+(define (opt-scratch-loop-scan-fixpoint
+  [type-segment-bases : i64]
+  [defs : (& (__tl_dyn-array i64))]
+  [body-blocks : (& ir.CompilerIrBlockList)]) : OptScratchScopeState
+  (let
+    [state : OptScratchScopeState
+      (opt-scratch-loop-scan-blocks-once
+        type-segment-bases
+        defs
+        true
+        (opt-scratch-state-initial)
+        body-blocks)]
+    [done : bool false]
+    (while (not done)
+      (if (not (opt-scratch-state-candidate? (& state)))
+        (set! done true)
+        (let
+          [before : i64
+            (match (& state)
+              [(State _ _ roots _ _) (opt-scratch-root-list-count roots)])]
+          [next : OptScratchScopeState
+            (opt-scratch-loop-scan-blocks-once
+              type-segment-bases
+              defs
+              false
+              state
+              body-blocks)]
+          [after : i64
+            (match (& next)
+              [(State _ _ roots _ _) (opt-scratch-root-list-count roots)])]
+          (set! state next)
+          (when (= after before) (set! done true)))))
+    state))
+
+(define (opt-scratch-mark-live-in-use!
+  [roots : (& OptScratchRootList)]
+  [live-in : (&mut (__tl_dyn-array bool))]
+  [killed : (& (__tl_dyn-array bool))]
+  [row : i64]
+  [var : i64]) : unit
+  (let
+    [slot : i64 (opt-scratch-root-list-slot-or roots var -1)]
+    (when
+      (and (>= slot 0) (not (array-ref killed (+ row slot))))
+      (set! (array-ref live-in (+ row slot)) true))))
+
+(define (opt-scratch-live-in-step-instr!
+  [roots : (& OptScratchRootList)]
+  [live-in : (&mut (__tl_dyn-array bool))]
+  [killed : (&mut (__tl_dyn-array bool))]
+  [row : i64]
+  [instr : (& ir.CompilerIrInstr)]) : unit
+  (match instr
+    [(Phi _ _ _) unit]
+    [_
+      (opt-update-instr-uses!
+        instr
+        opt-scratch-mark-live-in-use!
+        opt-scratch-mark-live-in-use!
+        roots
+        live-in
+        killed
+        row)
+      (match (opt-instr-def-var instr)
+        [(Some dst)
+          (let
+            [slot : i64 (opt-scratch-root-list-slot-or roots dst -1)]
+            (when (>= slot 0) (set! (array-ref killed (+ row slot)) true)))]
+        [(None) unit])]))
+
+;; Whether any candidate-derived var in `roots` is live-in to `header` along a
+;; path inside `body-blocks` (carried across the backedge in non-SSA or partial
+;; SSA IR after `tl_region_reset` at the latch frees its storage).
+(define (opt-scratch-loop-header-live-in-derived?
+  [index : (& OptCfgIndex)]
+  [state : (& OptScratchScopeState)]
+  [header : i64]
+  [body-blocks : (& ir.CompilerIrBlockList)]) : bool
+  (match state
+    [(State _ _ roots _ _)
+      (let
+        [root-count : i64 (opt-scratch-root-list-count roots)]
+        (if (= root-count 0)
+          false
+          (match body-blocks
+            [(Array seq)
+              (let
+                [block-count : i64 (ir.compiler-ir-block-seq-count seq)]
+                [label-to-idx : opt_i64_i64_map.Map
+                  (opt_i64_i64_map.with-capacity block-count)]
+                [labels : (__tl_dyn-array i64)
+                  (__tl_make-array i64 block-count)]
+                [header-idx : i64 -1]
+                (for [bi (iterator.range 0 block-count)]
+                  (match (ir.compiler-ir-block-seq-borrow seq bi)
+                    [(Block label _)
+                      (set! (array-ref labels bi) label)
+                      (opt_i64_i64_map.insert-ref! (&mut label-to-idx) label bi)
+                      (when (= label header) (set! header-idx bi))]))
+                (if (< header-idx 0)
+                  true
+                  (let
+                    [total : i64 (* block-count root-count)]
+                    [live-in : (__tl_dyn-array bool)
+                      (__tl_make-array bool total)]
+                    [killed : (__tl_dyn-array bool)
+                      (__tl_make-array bool total)]
+                    (for [bi (iterator.range 0 block-count)]
+                      (let
+                        [row : i64 (* bi root-count)]
+                        (match (ir.compiler-ir-block-seq-borrow seq bi)
+                          [(Block _ instrs)
+                            (for [ii
+                              (iterator.range
+                                0
+                                (ir.compiler-ir-instr-seq-count (& instrs)))]
+                              (opt-scratch-live-in-step-instr!
+                                roots
+                                (&mut live-in)
+                                (&mut killed)
+                                row
+                                (ir.compiler-ir-instr-seq-borrow instrs ii)))])))
+                    (when
+                      (> block-count 1)
+                      (let
+                        [changed : bool true]
+                        (while changed
+                          (set! changed false)
+                          (for [bi (iterator.range 0 block-count)]
+                            (let
+                              [row : i64 (* bi root-count)]
+                              [succs : OptLabelSet
+                                (opt-cfg-index-successors
+                                  index
+                                  (array-ref labels bi))]
+                              (for [si
+                                (iterator.range 0 (opt-label-count succs))]
+                                (let
+                                  [succ-label : i64 (opt-label-ref succs si)]
+                                  [succ-idx : i64
+                                    (opt_i64_i64_map.get-value-or
+                                      (& label-to-idx)
+                                      succ-label
+                                      -1)]
+                                  (when
+                                    (>= succ-idx 0)
+                                    (let
+                                      [srow : i64 (* succ-idx root-count)]
+                                      (for [r (iterator.range 0 root-count)]
+                                        (when
+                                          (and
+                                            (array-ref live-in (+ srow r))
+                                            (not (array-ref killed (+ row r)))
+                                            (not (array-ref live-in (+ row r))))
+                                          (set!
+                                            (array-ref live-in (+ row r))
+                                            true)
+                                          (set! changed true))))))))))))
+                    (let
+                      [hrow : i64 (* header-idx root-count)]
+                      (for [r (iterator.range 0 root-count)]
+                        (when (array-ref live-in (+ hrow r)) (return true)))
+                      false))))])))]))
+
 (define (opt-scratch-loop-eligible?
   [type-segment-bases : i64]
   [context : (& OptCfgContext)]
+  [params : (& ir.CompilerIrParamSeq)]
+  [frame : i64]
   [blocks : (& blocks ir.CompilerIrBlockList)]
+  [defs : (&mut (__tl_dyn-array i64))]
+  [defs-ready? : (&mut bool)]
   [loop : (& OptNaturalLoop)]) : bool
   (match (opt-scratch-reset-loop-mark-block context loop)
     [(No) false]
     [(Some mark-block)
       (let
-        [index : OptCfgIndex
-          (owned_view.compiler-owned-reference-shared-view (& context.index))]
         [header : i64 (opt-natural-loop-header loop)]
         [latch : i64 (opt-natural-loop-latch loop)]
         [body : OptLabelSet (opt-natural-loop-body loop)]
         [body-blocks : ir.CompilerIrBlockList
           (opt-natural-loop-current-body-blocks loop blocks)]
-        [state : OptScratchScopeState
-          (opt-scratch-scope-scan-blocks
-            type-segment-bases
-            (opt-scratch-state-initial)
-            (ir.compiler-ir-block-list-view body-blocks))]
-        (and
-          (opt-scratch-state-candidate? state)
-          (or
-            (= header latch)
-            (=
-              (opt-scratch-block-alloc-count type-segment-bases blocks header)
-              0))
-          (not (opt-scratch-loop-live-out? (& state) body blocks))
-          (not
-            (opt-scratch-state-loop-carried-candidate? (& state) body-blocks))
+        (if (not
           (opt-scratch-loop-blocks-exits-safe?
-            index
+            (& context.index)
             body
             header
             latch
             mark-block
-            (ir.compiler-ir-block-list-view body-blocks))))]))
+            (ir.compiler-ir-block-list-view (& body-blocks))))
+          false
+          (let
+            [quick : OptScratchScopeState
+              (opt-scratch-scope-scan-blocks
+                type-segment-bases
+                (opt-scratch-state-initial)
+                (ir.compiler-ir-block-list-view (& body-blocks)))]
+            (if (not (opt-scratch-state-candidate? (& quick)))
+              false
+              (begin
+                (when
+                  (not (deref defs-ready?))
+                  (set!
+                    (deref defs)
+                    (opt-scratch-count-function-defs params frame blocks))
+                  (set! (deref defs-ready?) true))
+                (let
+                  [state : OptScratchScopeState
+                    (opt-scratch-loop-scan-fixpoint
+                      type-segment-bases
+                      defs
+                      (& body-blocks))]
+                  (and
+                    (opt-scratch-state-candidate? (& state))
+                    (or
+                      (= header latch)
+                      (=
+                        (opt-scratch-block-alloc-count
+                          type-segment-bases
+                          blocks
+                          header)
+                        0))
+                    (not (opt-scratch-loop-live-out? (& state) body blocks))
+                    (not
+                      (opt-scratch-state-loop-carried-candidate?
+                        (& state)
+                        (& body-blocks)))
+                    (not
+                      (opt-scratch-loop-header-live-in-derived?
+                        (& context.index)
+                        (& state)
+                        header
+                        (& body-blocks))))))))))]))
 
 (define (opt-scratch-reset-mark-instr [mark-var : i64]) : ir.CompilerIrInstr
   (cbi.compiler-builtin-refresh!)
@@ -137701,20 +138060,31 @@
 (define (opt-scratch-reset-apply-loops
   [type-segment-bases : i64]
   [context : (& OptCfgContext)]
+  [params : (& ir.CompilerIrParamSeq)]
   [blocks : ir.CompilerIrBlockList]
   [frame : i64]
   [loops : (& loops (Slice OptNaturalLoop))]) : OptScratchResetApplyResult
-  (match loops
-    [(slice) (Result blocks frame false)]
-    [(slice loop & rest)
-      (if (opt-scratch-loop-eligible? type-segment-bases context blocks loop)
-        (opt-scratch-reset-apply-loop context blocks frame loop)
-        (opt-scratch-reset-apply-loops
+  (let
+    [defs : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [defs-ready? : bool false]
+    (for [index (iterator.range 0 (length loops))]
+      (when
+        (opt-scratch-loop-eligible?
           type-segment-bases
           context
-          blocks
+          params
           frame
-          rest))]))
+          (& blocks)
+          (&mut defs)
+          (&mut defs-ready?)
+          (& (array-ref loops index)))
+        (return
+          (opt-scratch-reset-apply-loop
+            context
+            blocks
+            frame
+            (& (array-ref loops index))))))
+    (Result blocks frame false)))
 
 (define (opt-scratch-reset-function-with-context-result
   [type-segment-bases : i64]
@@ -137722,7 +138092,7 @@
   [verified? : bool]
   [func : (& ir.CompilerIrFunction)]) : OptFunctionCtxResult
   (match (owned_view.compiler-owned-reference-shared-view func)
-    [(Function _ _ _ frame blocks _ _)
+    [(Function _ params _ frame blocks _ _)
       (opt-loop-function-rewrite
         "scratch_reset"
         func
@@ -137734,6 +138104,7 @@
           (opt-scratch-reset-apply-loops
             type-segment-bases
             context
+            (& params)
             (compiler-opt-global-shared-view blocks)
             frame
             (opt_natural_loop_vec.view natural-loops)))
@@ -137753,6 +138124,7 @@
           (opt-scratch-reset-apply-loops
             type-segment-bases
             (& context)
+            (& params)
             (compiler-opt-global-shared-view blocks)
             frame
             (opt_natural_loop_vec.view natural-loops)))

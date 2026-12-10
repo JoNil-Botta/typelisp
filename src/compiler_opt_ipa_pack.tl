@@ -185,45 +185,6 @@
     [(Sret values _) (& (array-ref values index))]
     [(Nil) (io.panic "ipa-pack: call arg index on empty call args")]))
 
-(define (ipa-pack-const-value? [val : (& ir.CompilerIrValue)]) : bool
-  (match val
-    [(or (I64 _) (F64 _) (Bool _) (Char _) (GlobalAddr _) (Function _)) true]
-    [_ false]))
-
-(define (ipa-pack-value-eq?
-  [a : (& ir.CompilerIrValue)]
-  [b : (& ir.CompilerIrValue)]) : bool
-  (match a
-    [(Var va)
-      (match b
-        [(Var vb) (= va vb)]
-        [_ false])]
-    [(I64 xa)
-      (match b
-        [(I64 xb) (= xa xb)]
-        [_ false])]
-    [(F64 fa)
-      (match b
-        [(F64 fb) (= fa fb)]
-        [_ false])]
-    [(Bool ba)
-      (match b
-        [(Bool bb) (= ba bb)]
-        [_ false])]
-    [(Char ca)
-      (match b
-        [(Char cb) (= ca cb)]
-        [_ false])]
-    [(GlobalAddr ga)
-      (match b
-        [(GlobalAddr gb) (ir.compiler-ir-symbol-eq? ga gb)]
-        [_ false])]
-    [(Function fa)
-      (match b
-        [(Function fb) (ir.compiler-ir-symbol-eq? fa fb)]
-        [_ false])]
-    [_ false]))
-
 ;; Bitmask of packable params: kind in {1, 2}, distinct var IDs, never redefined
 ;; or addr-taken in `blocks`.
 (define (ipa-pack-compute-packable-mask
@@ -1363,7 +1324,6 @@
   [def-blk : (& (__tl_dyn-array i64))]
   [vars : i64]
   [arg : (& ir.CompilerIrValue)]
-  [param-kind : i64]
   [target-blk : i64]) : bool
   (match arg
     [(Var v)
@@ -1376,10 +1336,9 @@
             [(= d -1) true]
             [(< d 0) false]
             [else (ipa-cfg-dominates? cfg d target-blk)])))]
-    [_ (and (= param-kind 1) (ipa-pack-const-value? arg))]))
+    [_ false]))
 
 (define (ipa-site-available-mask
-  [bases : i64]
   [cfg : (& IpaCfgLoops)]
   [def-blk : (& (__tl_dyn-array i64))]
   [caller-vars : i64]
@@ -1398,13 +1357,11 @@
             def-blk
             caller-vars
             (ipa-pack-call-arg-borrow args p)
-            (ipa-param-kind-at bases callee-params p)
             target-blk))
         (set! out (bit-or out (ipa-mask-bit p)))))
     out))
 
 (define (ipa-choose-caller-store-block
-  [bases : i64]
   [cfg : (& IpaCfgLoops)]
   [def-blk : (& (__tl_dyn-array i64))]
   [caller-vars : i64]
@@ -1420,7 +1377,6 @@
         (< (array-ref cfg.innermost 0) 0)
         (=
           (ipa-site-available-mask
-            bases
             cfg
             def-blk
             caller-vars
@@ -1442,7 +1398,6 @@
               (not (ipa-loops-contains? cfg cur pre))
               (=
                 (ipa-site-available-mask
-                  bases
                   cfg
                   def-blk
                   caller-vars
@@ -1455,7 +1410,7 @@
         (set! cur (array-ref cfg.loop-parent cur)))
       best-pre)))
 
-;; Update [best-inv, inner-words] for one candidate store block (`pre`, or -1 for entry).
+;; Update [best-inv, inner-words] for one candidate loop-preheader store block `pre`.
 (define (ipa-try-site-level!
   [bases : i64]
   [cfg : (& IpaCfgLoops)]
@@ -1470,7 +1425,6 @@
   (let
     [linv : i64
       (ipa-site-available-mask
-        bases
         cfg
         def-blk
         c-vars
@@ -1522,19 +1476,6 @@
             pre
             (&mut state))))
       (set! cur-l (array-ref cfg.loop-parent cur-l)))
-    (when
-      (< (array-ref cfg.innermost 0) 0)
-      (ipa-try-site-level!
-        bases
-        cfg
-        def-blk
-        c-vars
-        args
-        f-params
-        pmask
-        total-gp
-        -1
-        (&mut state)))
     (let
       [best : i64 (array-ref state 0)]
       (if (and
@@ -1568,43 +1509,10 @@
     (match (ir.compiler-ir-function-seq-borrow functions f)
       [(Function _ f-params _ f-vars f-blocks _ _)
         (let
-          [chosen : i64 0]
-          (if (ipa-pack-mask-ok? bases f-params inter)
-            (set! chosen inter)
-            (let
-              [cnt : i64 (- end start)]
-              [umap : ipa_i64_map.Map
-                (ipa_i64_map.with-capacity (+ (* cnt 2) 1))]
-              [umasks : (__tl_dyn-array i64) (__tl_make-array i64 cnt)]
-              [ufreq : (__tl_dyn-array i64) (__tl_make-array i64 cnt)]
-              [ucnt : i64 0]
-              [best-score : i64 0]
-              (for [k (iterator.range start end)]
-                (let
-                  [m : i64 (array-ref sites (array-ref bucket-idx k)).inv-mask]
-                  [u : i64 (ipa_i64_map.get-value-or (& umap) m -1)]
-                  (if (>= u 0)
-                    (set! (array-ref ufreq u) (+ (array-ref ufreq u) 1))
-                    (begin
-                      (ipa_i64_map.insert-ref! (&mut umap) m ucnt)
-                      (set! (array-ref umasks ucnt) m)
-                      (set! (array-ref ufreq ucnt) 1)
-                      (+= ucnt 1)))))
-              (for [u1 (iterator.range 0 ucnt)]
-                (let
-                  [cand : i64 (array-ref umasks u1)]
-                  [cw : i64 (ipa-pack-mask-words bases f-params cand)]
-                  [matches : i64 0]
-                  (for [u2 (iterator.range 0 ucnt)]
-                    (when
-                      (= (bit-and (array-ref umasks u2) cand) cand)
-                      (+= matches (array-ref ufreq u2))))
-                  (let
-                    [score : i64 (* matches cw)]
-                    (when
-                      (> score best-score)
-                      (set! best-score score)
-                      (set! chosen cand)))))))
+          [chosen : i64
+            (if (ipa-pack-mask-ok? bases f-params inter)
+              inter
+              0)]
           (when
             (!= chosen 0)
             (let
@@ -2661,27 +2569,13 @@
                 [kind : i64 (ipa-pack-param-kind bases pty)]
                 (cond
                   [(and (= kind 1) (>= s0 0))
-                    (let
-                      [val : ir.CompilerIrValue
-                        (match arg
-                          [(Var v) (ir.CompilerIrValue.Var v)]
-                          [_
-                            (let
-                              [tmp : i64 (ipa-next-var! nv)]
-                              (ir.compiler-ir-instr-builder-push!
-                                out
-                                (ir.CompilerIrInstr.Mov
-                                  tmp
-                                  (ir.compiler-ir-clone-value arg)
-                                  (ast.ty-node-persist pty)))
-                              (ir.CompilerIrValue.Var tmp))])]
-                      (ipa-emit-store-slot!
-                        out
-                        nv
-                        ctx-addr
-                        s0
-                        val
-                        (ast.ty-node-persist pty)))]
+                    (ipa-emit-store-slot!
+                      out
+                      nv
+                      ctx-addr
+                      s0
+                      (ir.compiler-ir-clone-value arg)
+                      (ast.ty-node-persist pty))]
                   [(= kind 2)
                     (ipa-emit-fat-word-store! out nv ctx-addr s0 arg 0)
                     (ipa-emit-fat-word-store! out nv ctx-addr s1 arg 1)]
@@ -2805,10 +2699,12 @@
             (when
               (and
                 (ipa-mask-has? mask p)
-                (not
-                  (ipa-pack-value-eq?
-                    (ipa-pack-call-arg-borrow rep-args p)
-                    (ipa-pack-call-arg-borrow args p))))
+                (match (ipa-pack-call-arg-borrow rep-args p)
+                  [(Var rv)
+                    (match (ipa-pack-call-arg-borrow args p)
+                      [(Var av) (!= rv av)]
+                      [_ true])]
+                  [_ true]))
               (return false)))
           true]
         [_ false])]))
@@ -2995,7 +2891,6 @@
                                             (array-ref plan.fn-mask f)]
                                           [sb : i64
                                             (ipa-choose-caller-store-block
-                                              bases
                                               cfg
                                               def-blk
                                               cvars

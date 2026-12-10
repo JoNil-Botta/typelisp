@@ -1,0 +1,63 @@
+Format: COFF-x86-64
+Arch: x86_64
+AddressSize: 64bit
+Export {
+  Ordinal: 1
+  Name: alpha
+  RVA: 0x1001
+}
+Export {
+  Ordinal: 2
+  Name: alias
+  RVA: 0x1001
+}
+Export {
+  Ordinal: 3
+  Name: beta
+  RVA: 0x1007
+}
+Export {
+  Ordinal: 4
+  Name: fwd_name
+  ForwardedTo: kernel32.HeapAlloc
+}
+Export {
+  Ordinal: 5
+  Name: fwd_ord
+  ForwardedTo: kernel32.#5
+}
+Export {
+  Ordinal: 6
+  Name: version
+  RVA: 0x20E0
+}
+Export {
+  Ordinal: 7
+  Name: 
+  RVA: 0x0
+}
+Export {
+  Ordinal: 8
+  Name: 
+  RVA: 0x0
+}
+Export {
+  Ordinal: 9
+  Name: counter
+  RVA: 0x3000
+}
+Export {
+  Ordinal: 10
+  Name: 
+  RVA: 0x0
+}
+Export {
+  Ordinal: 11
+  Name: 
+  RVA: 0x0
+}
+Export {
+  Ordinal: 12
+  Name: 
+  RVA: 0x1001
+}

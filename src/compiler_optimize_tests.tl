@@ -208,6 +208,9 @@
             (ast.ast-node-pool-reader-type-segment-bases)
             14
             (ir.clone-compiler-ir-param-seq (& params))
+            (&mut (opt.opt-use-cache-new))
+            (& (opt.opt-cfg-context-empty))
+            false
             (opt-ctor-adopt-loop-test-blocks mode false))]
         [expected : ir.CompilerIrBlockList
           (opt-ctor-adopt-loop-test-blocks mode (>= mode 3))]
@@ -235,6 +238,9 @@
             (ast.ast-node-pool-reader-type-segment-bases)
             13
             (ir.clone-compiler-ir-param-seq (& params))
+            (&mut (opt.opt-use-cache-new))
+            (& (opt.opt-cfg-context-empty))
+            false
             (opt-ctor-adopt-test-blocks mode false))]
         [expected : ir.CompilerIrBlockList
           (opt-ctor-adopt-test-blocks mode (< mode 5))]
@@ -243,6 +249,9 @@
             (ast.ast-node-pool-reader-type-segment-bases)
             13
             (ir.clone-compiler-ir-param-seq (& params))
+            (&mut (opt.opt-use-cache-new))
+            (& (opt.opt-cfg-context-empty))
+            false
             (ir.clone-compiler-ir-block-list (& out)))]
         (when
           (< mode 5)
@@ -412,6 +421,7 @@
           (opt.opt-slot-fwd-function-blocks
             23
             (opt.opt-exclusive-sret-var (& input))
+            (&mut (opt.opt-use-cache-new))
             (opt-slot-fwd-test-blocks mode false))]
         [expected : ir.CompilerIrBlockList
           (opt-slot-fwd-test-blocks mode forwards?)]
@@ -715,6 +725,7 @@
             sret-var
             (& params)
             (& clean)
+            (&mut (opt.opt-use-cache-new))
             in-blocks)]
         [out-func : ir.CompilerIrFunction
           (ir.CompilerIrFunction.Function
@@ -945,6 +956,7 @@
             (& params)
             (& clean)
             (& mem)
+            (&mut (opt.opt-use-cache-new))
             in-blocks)]
         [out-func : ir.CompilerIrFunction
           (ir.CompilerIrFunction.Function
@@ -1308,6 +1320,7 @@
             (& params)
             (& clean)
             (& mem)
+            (&mut (opt.opt-use-cache-new))
             in-blocks)]
         [out-func : ir.CompilerIrFunction
           (ir.CompilerIrFunction.Function
@@ -1542,6 +1555,7 @@
             (& params)
             (& clean)
             (& mem)
+            (&mut (opt.opt-use-cache-new))
             in-blocks)]
         [out-func : ir.CompilerIrFunction
           (ir.CompilerIrFunction.Function
@@ -36703,7 +36717,8 @@
                   (opt.opt-natural-loop-header outer)
                   (opt.opt-natural-loop-body outer)
                   blocks
-                  (opt.opt-used-array-new 64))]
+                  64
+                  (&mut (opt.opt-licm-pressure-scratch-empty)))]
               (cond
                 [(opt.opt-used-array-contains hot 10) 3]
                 [(not (opt.opt-used-array-contains hot 11)) 4]
@@ -88376,6 +88391,7 @@ exit:
           (opt.opt-cfg-context-empty)
           (opt.opt-cfg-context-build source)))
       verified?
+      (&mut (opt.opt-use-cache-new))
       (& func))
       [(Result next context changed?)
         (test.assert-true
@@ -97452,6 +97468,7 @@ i0.cont:
               (opt-bitfold-fixture shape (opt-bitfold-type type-code))]
             [after : ir.CompilerIrFunction
               (opt.opt-bitfold-function
+                (&mut (opt.opt-use-cache-new))
                 (opt-bitfold-fixture shape (opt-bitfold-type type-code)))]
             [tag : i64 (+ (* shape 100) (* type-code 10))]
             (cond
@@ -99128,12 +99145,14 @@ i0.cont:
       (opt.opt-global-fact-table 0 (& (opt.opt-global-facts-new)))]
     [gc-uses : (__tl_dyn-array i64)
       (opt.opt-collect-blocks-uses-array 8 (& gc-blocks))]
+    [gc-changed? : bool false]
     [gc-out : ir.CompilerIrBlockList
       (opt.opt-global-copy-blocks
         (& gc-facts)
         (& gc-packs)
         (& gc-doms)
         (& gc-uses)
+        (&mut gc-changed?)
         (& gc-blocks))]
     [gc-out-fn : ir.CompilerIrFunction
       (match gc-func

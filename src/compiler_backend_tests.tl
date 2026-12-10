@@ -32908,9 +32908,10 @@ entry:
 (define (main) : i64
   (+ (div64 42 6) (mod64 22 7)))")
 
-;; An abort row names its path's own NUL-terminated bytes. ELF merges paths;
-;; fixed COFF objects pool them in the row section. The lookup counts the
-;; path's length. Each ELF abort kind's jump has its own section.
+;; An abort row is a return address and a location; the path header before
+;; it names the path's own NUL-terminated bytes. ELF merges paths, and each
+;; path's rows get a section headed once. The lookup keeps the header's path
+;; and counts its length. Each ELF abort kind's jump has its own section.
 (test
   compiler-backend-abort-row-path-and-kind-sections
   (match (backend.compiler-backend-emit-source
@@ -32923,8 +32924,10 @@ entry:
           ":\n    .tl_abort_row "
           ", .L_tl_abort_path_l"
           "    .section .text..L_tl_abort_\\kind,\"ax\",@progbits\n.L_tl_abort_\\kind:\n    jmp tl_site_\\kind\n"
-          "    movslq 4(%r10), %rax\n    leaq 4(%r10,%rax), %rax\n    movq %rax, (%rdi)\n    movq %rax, %r10\n6:\n    cmpb $0, (%r10)\n    je 7f\n    incq %r10\n    jmp 6b\n7:\n    subq %rax, %r10\n    movq %r10, 8(%rdi)\n    call *%r11\n")
-        "ELF abort rows name NUL-terminated paths and split jumps by kind")
+          "    jb 2b\n    je 5f\n    leaq -4(%r10,%rdi), %rdi\n    addq $4, %r10\n    cmpq %rax, %rdi\n    jne 2b\n"
+          "    movq (%rdi), %rax\n    movq %rax, %r10\n6:\n    cmpb $0, (%r10)\n    je 7f\n    incq %r10\n    jmp 6b\n7:\n    subq %rax, %r10\n    movq %r10, 8(%rdi)\n    call *%r11\n"
+          "5:\n    movslq (%r10), %rdi\n    addq %r10, %rdi\n    movq %rdi, 0(%rsp)\n")
+        "ELF abort rows follow a path header and split jumps by kind")
       (test.assert-true
         (asm-lacks? asm "movdqu 4(%r10" "    .section .text\n.L_tl_abort_")
         "no ELF abort path header copy or shared .text jump remains")]
@@ -32938,11 +32941,12 @@ entry:
           asm
           "    .ifndef \\path\n    .pushsection .rdata,\"dr\"\n\\path:\n    .asciz \"\\text\"\n    .popsection\n    .endif\n"
           "    .pushsection .rdata$TLAS,\"dr\",associative,\\fn\n"
-          "    cmpq $1, %rcx\n    jne 8f\n    movl 4(%r10), %ecx\n    leaq 4(%r10,%rcx), %r10\n"
+          ".L_tl_abort_table:\n    .endif\n    .long 1, \\path - .\n    .long \\pc - ., \\location\n"
           "    .section .text\n.L_tl_abort_\\kind:\n    jmp tl_site_\\kind\n"
-          "    movq %rax, (%rcx)\n"
-          "    movq %r10, 8(%rcx)\n")
-        "COFF function rows follow their COMDAT and pool their paths in .rdata")]
+          "    movq (%rcx), %rax\n"
+          "    movq %r10, 8(%rcx)\n"
+          "    movq %rcx, 32(%rsp)\n")
+        "COFF function rows follow their COMDAT, each after its path header")]
     [(Err _) (test.assert-true false "COFF abort-row source emits")])
   (test.assert-true
     (asm-has?
@@ -32950,9 +32954,36 @@ entry:
         (be_state.CompilerBackendTarget.Windows)
         false
         false)
-      "    .pushsection .rdata$TLAS,\"dr\"\n"
-      "    .ifndef \\path\n    .long 1, 9f - .\n\\path:\n    .asciz \"\\text\"\n    .balign 4\n9:\n")
-    "an unsectioned COFF object keeps rows and skippable paths in one .rdata$TLAS"))
+      "    .pushsection .rdata$TLAS\\path,\"dr\"\n"
+      "    .ifndef .L_tl_abort_head\\path\n.L_tl_abort_head\\path:\n    .long 1, \\path - .\n    .endif\n")
+    "an unsectioned COFF object heads each path's .rdata$TLAS section once")
+  (test.assert-true
+    (asm-has?
+      (be_scalar.compiler-backend-abort-table-prefix
+        (be_state.CompilerBackendTarget.Linux)
+        false
+        false)
+      "    .ifndef .L_tl_abort_key\\path\n    .pushsection .text\n.L_tl_abort_key\\path:\n    .popsection\n    .endif\n    .pushsection tl_abort_sites,\"ao\",@progbits,.L_tl_abort_key\\path\n")
+    "an executable ELF object keeps each path's rows in a section of its own")
+  (test.assert-true
+    (asm-has?
+      (be_scalar.compiler-backend-abort-table-prefix
+        (be_state.CompilerBackendTarget.Linux)
+        false
+        true)
+      "    .pushsection tl_abort_sites,\"ao\",@progbits,.text\n    .balign 4\n    .ifndef .L_tl_abort_table\n.L_tl_abort_table:\n    .endif\n    .long 1, \\path - .\n    .long \\pc - ., \\location\n")
+    "a shared object's one row section heads every row")
+  ;; The location word saturates each field at its boundary.
+  (test.assert-true
+    (and
+      (=
+        (be_scalar.compiler-backend-abort-row-location 1048575 4095)
+        4294967295)
+      (=
+        (be_scalar.compiler-backend-abort-row-location 1048576 4096)
+        4294967295)
+      (= (be_scalar.compiler-backend-abort-row-location 148705 79) 609095759))
+    "abort row locations saturate at 20 line and 12 column bits"))
 
 (define (compiler-backend-scalar-div-mod-ok?) : bool
   (match (backend.compiler-backend-emit-source

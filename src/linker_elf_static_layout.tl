@@ -422,6 +422,26 @@
               (set! cursor (try (place! g j cursor))))))))
     (Ok cursor)))
 
+;; Text in a dynamic image starts with the `.init` run, then the `.fini` run,
+;; each in input order as GNU ld's output sections are: crti's `_init` and
+;; `_fini` prologues fall through into crtn's epilogues.
+(define (place-text! [g : (&mut graph.Graph)] [start : i64]) : Placement
+  (let
+    [placed : (__tl_dyn-array bool) (__tl_make-array bool g.sections.len)]
+    [runs : (Array String 2) (array ".init" ".fini")]
+    [cursor : i64 start]
+    (for [k (iterator.range 0 2)]
+      (for [i (iterator.range 0 g.sections.len)]
+        (when
+          (and
+            (placeable? g input.code (& placed) i)
+            (string.eq
+              (& (array-ref g.sections.slots i).name)
+              (& (array-ref runs k))))
+          (set! cursor (try (place! g i cursor)))
+          (set! (array-ref placed i) true))))
+    (place-sections! g input.code (& placed) cursor)))
+
 (define (place-class! [g : (&mut graph.Graph)] [class : i64] [start : i64]) : Placement
   (place-sections! g class (& (__tl_make-array bool 0)) start))
 

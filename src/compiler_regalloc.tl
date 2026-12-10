@@ -18980,6 +18980,9 @@
                 (or
                   (not is-r?)
                   (and
+                    (< v (array-length deff.starts))
+                    (< (array-ref deff.starts v) 0))
+                  (and
                     (array-ref ch.u-sub i)
                     (= (array-ref ch.c-head v) v)
                     (< (array-ref ch.c-next v) 0))))
@@ -19571,7 +19574,9 @@
                     (compiler-reg-live-union-insert-segment!
                       (& ch.occ)
                       pidx
-                      (compiler-reg-live-union-effective-start lo)
+                      (if (> lo 0)
+                        (- lo 1)
+                        (compiler-reg-live-union-effective-start 0))
                       (+ hi 1)))))]))])
     (for [v (iterator.range 0 vars)]
       (when

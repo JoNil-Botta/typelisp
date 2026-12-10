@@ -2841,6 +2841,315 @@
             cabi.compiler-reg-id-r12))]
       (and ctl-ok? sh-ok?))))
 
+;; Regression test for P3/P7 <-> eager P11b shadow lower-bound off-by-one:
+;; `caller-save-rewrite-blocks` emits `Mov w_shadow(R) <- rv` BEFORE point `lo`,
+;; so a shadow starting at `lo == end(v)` clobbers `v`'s last read at `end(v)`.
+;; `reg-ch-init!` must insert `(lo - 1, hi + 1)` so `lo == end(v)` interferes
+;; while `lo == end(v) + 2` remains free.
+(cfg
+  test
+  (define (compiler-reg-call-hole-esplit-shadow-lo-boundary-ok?) : bool
+    (let
+      [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+      [func : ir.CompilerIrFunction
+        (irt.func
+          "function @p7_shadow_lo_bound(a=%0:i64, b=%1:i64) -> i64 vars 16 {
+           entry:
+             %2 = lt %0, %1 : i64
+             branch %2, cold, hot
+           cold:
+             %3 = call f() : i64
+             jump hot
+           hot:
+             %4 = add %1, 1 : i64
+             %5 = add %1, 2 : i64
+             %6 = add %1, 3 : i64
+             %7 = add %1, 4 : i64
+             %8 = add %1, 5 : i64
+             %9 = add %1, 6 : i64
+             %10 = add %1, 7 : i64
+             %11 = add %1, 8 : i64
+             %12 = add %0, %4 : i64
+             %13 = add %5, %6 : i64
+             %14 = add %7, %8 : i64
+             %15 = add %9, %10 : i64
+             %12 = add %12, %11 : i64
+             %12 = add %12, %13 : i64
+             %12 = add %12, %14 : i64
+             %12 = add %12, %15 : i64
+             return %12
+           }")]
+      [ti : reg.CompilerRegVarTypes (reg.compiler-reg-function-var-types func)]
+      [regs : (Array i64 8)
+        (array
+          cabi.compiler-reg-id-rdi
+          cabi.compiler-reg-id-rsi
+          cabi.compiler-reg-id-rcx
+          cabi.compiler-reg-id-rdx
+          cabi.compiler-reg-id-r8
+          cabi.compiler-reg-id-r9
+          cabi.compiler-reg-id-r10
+          cabi.compiler-reg-id-r11)]
+      [lock-set : live.CompilerLiveI64Set
+        (let
+          [s : live.CompilerLiveI64Set (live.compiler-live-set1 1)]
+          (for [k (iterator.range 0 8)]
+            (set! s (live.compiler-live-set-insert s (+ 4 k))))
+          s)]
+      ;; Case A: shadow starts at lo == end(%0) on %rax (only free caller-saved reg).
+      [i-at : reg.CompilerRegScalarInitial
+        (reg.compiler-reg-plan-scalar-core
+          tsb
+          Linux
+          (& func)
+          (- 0 1)
+          (- 0 1)
+          false
+          ti
+          (reg.compiler-reg-assignment-table-empty)
+          true)]
+      [p-end : i64 (array-ref i-at.base.interval-index.ends 0)]
+      [a-at : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-plan-assignments (& i-at.plan))]
+      [_a0 : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          a-at
+          0
+          (Register cabi.compiler-reg-id-r12))]
+      [_a1 : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          a-at
+          1
+          (Register cabi.compiler-reg-id-r13))]
+      [_aocc : unit
+        (for [k (iterator.range 0 8)]
+          (let
+            [_ins : reg.CompilerRegAssignmentTable
+              (reg.compiler-reg-assignment-table-insert
+                a-at
+                (+ 4 k)
+                (Register (array-ref regs k)))]
+            unit))]
+      [sh-regs-at : (__tl_dyn-array i64) (__tl_make-array i64 16)]
+      [_sra : unit (set! (array-ref sh-regs-at 1) cabi.compiler-reg-id-rax)]
+      [plan-at : reg.CompilerRegPlan
+        (reg.CompilerRegPlan.Plan
+          a-at
+          (live.compiler-live-set-empty)
+          (reg.compiler-reg-interval-seq-empty)
+          ti
+          (reg.CompilerRegCallSplit
+            (live.clone-compiler-live-i64-set (& lock-set))
+            sh-regs-at
+            (reg.compiler-reg-call-region-seq-push
+              (reg.compiler-reg-call-region-seq-empty)
+              (reg.CompilerRegCallRegion 1 p-end (+ p-end 2) 1 0))
+            (reg.compiler-reg-call-evict-seq-empty)))]
+      [no-ev-at : (__tl_dyn-array bool) (__tl_make-array bool 16)]
+      [ev-at : reg.CompilerRegCallEvictSeq
+        (reg.compiler-reg-call-hole-split-occupancy!
+          tsb
+          Linux
+          (& func)
+          ti
+          (& plan-at)
+          (- 0 1)
+          (& i-at.ep-live)
+          (& i-at.base)
+          (& i-at.deferred.parents)
+          false
+          (reg.compiler-reg-assignment-table-empty)
+          (&mut i-at.deferred.eff-index)
+          (&mut no-ev-at))]
+      [at-ok? : bool
+        (and
+          (> p-end 0)
+          (= ev-at.len 0)
+          (compiler-reg-call-hole-plan-register?
+            (& plan-at)
+            0
+            cabi.compiler-reg-id-r12))]
+      ;; Case B (control): shadow starts at lo == end(%0) + 2 on %rax -> allowed.
+      [i-after : reg.CompilerRegScalarInitial
+        (reg.compiler-reg-plan-scalar-core
+          tsb
+          Linux
+          (& func)
+          (- 0 1)
+          (- 0 1)
+          false
+          ti
+          (reg.compiler-reg-assignment-table-empty)
+          true)]
+      [a-after : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-plan-assignments (& i-after.plan))]
+      [_b0 : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          a-after
+          0
+          (Register cabi.compiler-reg-id-r12))]
+      [_b1 : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          a-after
+          1
+          (Register cabi.compiler-reg-id-r13))]
+      [_bocc : unit
+        (for [k (iterator.range 0 8)]
+          (let
+            [_ins : reg.CompilerRegAssignmentTable
+              (reg.compiler-reg-assignment-table-insert
+                a-after
+                (+ 4 k)
+                (Register (array-ref regs k)))]
+            unit))]
+      [sh-regs-af : (__tl_dyn-array i64) (__tl_make-array i64 16)]
+      [_srf : unit (set! (array-ref sh-regs-af 1) cabi.compiler-reg-id-rax)]
+      [plan-af : reg.CompilerRegPlan
+        (reg.CompilerRegPlan.Plan
+          a-after
+          (live.compiler-live-set-empty)
+          (reg.compiler-reg-interval-seq-empty)
+          ti
+          (reg.CompilerRegCallSplit
+            lock-set
+            sh-regs-af
+            (reg.compiler-reg-call-region-seq-push
+              (reg.compiler-reg-call-region-seq-empty)
+              (reg.CompilerRegCallRegion 1 (+ p-end 2) (+ p-end 4) 1 0))
+            (reg.compiler-reg-call-evict-seq-empty)))]
+      [no-ev-af : (__tl_dyn-array bool) (__tl_make-array bool 16)]
+      [ev-af : reg.CompilerRegCallEvictSeq
+        (reg.compiler-reg-call-hole-split-occupancy!
+          tsb
+          Linux
+          (& func)
+          ti
+          (& plan-af)
+          (- 0 1)
+          (& i-after.ep-live)
+          (& i-after.base)
+          (& i-after.deferred.parents)
+          false
+          (reg.compiler-reg-assignment-table-empty)
+          (&mut i-after.deferred.eff-index)
+          (&mut no-ev-af))]
+      [af-ok? : bool
+        (and
+          (> ev-af.len 0)
+          (compiler-reg-call-hole-plan-register?
+            (& plan-af)
+            0
+            cabi.compiler-reg-id-rax))]
+      (and at-ok? af-ok?))))
+
+;; Regression test for `reg-ch-commit!` populating `deff` (`init.deferred.eff-index`)
+;; when a non-`parents`-root member (`v != parents[v]`) splits into its own
+;; `c-root` via `rrep` and is relocated with `u-sub == false`. Without updating
+;; `deff`, `deff.starts[v]` stays -1 and deferred P11b's `var-overlaps?` misses it.
+(cfg
+  test
+  (define (compiler-reg-call-hole-commit-populates-deff-split-root-ok?) : bool
+    (let
+      [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+      [func : ir.CompilerIrFunction
+        (irt.func
+          "function @p7_deff_split_root(a=%0:i64, b=%1:i64) -> i64 vars 9 {
+           entry:
+             %2 = lt %0, %1 : i64
+             branch %2, cold, hot
+           cold:
+             %4 = call f() : i64
+             jump hot
+           hot:
+             %3 = add %1, 7 : i64
+             %5 = add %0, %3 : i64
+             %6 = add %5, %3 : i64
+             return %6
+           }")]
+      [ti : reg.CompilerRegVarTypes (reg.compiler-reg-function-var-types func)]
+      [init : reg.CompilerRegScalarInitial
+        (reg.compiler-reg-plan-scalar-core
+          tsb
+          Linux
+          (& func)
+          (- 0 1)
+          (- 0 1)
+          false
+          ti
+          (reg.compiler-reg-assignment-table-empty)
+          true)]
+      [pa : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-plan-assignments (& init.plan))]
+      [_p0 : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          pa
+          0
+          (Register cabi.compiler-reg-id-r12))]
+      [_p3 : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          pa
+          3
+          (Register cabi.compiler-reg-id-rdi))]
+      [_p5 : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          pa
+          5
+          (Register cabi.compiler-reg-id-rax))]
+      ;; Make %3 a non-`parents`-root member (`parents[3] = 5`) with unpopulated
+      ;; `deff[3]` (`starts[3] = -1`, `segments[3] = empty`), while %5 is in %rax
+      ;; != %rdi so `reg-ch-init!` splits %3 via `rrep` into `c-root[3] = 3`.
+      [parents : (__tl_dyn-array i64) (__tl_make-array i64 9)]
+      [_par : unit
+        (begin
+          (for [v (iterator.range 0 9)]
+            (set! (array-ref parents v) v))
+          (set! (array-ref parents 3) 5))]
+      [def-a : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-make 9)]
+      [deff : reg.CompilerRegIntervalIndex
+        (reg.clone-compiler-reg-interval-index (& init.base.interval-index))]
+      [s3 : i64 (array-ref init.base.interval-index.starts 3)]
+      [e3 : i64 (array-ref init.base.interval-index.ends 3)]
+      [_clr : unit
+        (begin
+          (set! (array-ref deff.starts 3) -1)
+          (set! (array-ref deff.ends 3) -1)
+          (set!
+            (array-ref deff.segments 3)
+            (reg.compiler-reg-interval-seq-empty)))]
+      [no-ev : (__tl_dyn-array bool) (__tl_make-array bool 9)]
+      [ev : reg.CompilerRegCallEvictSeq
+        (reg.compiler-reg-call-hole-split-occupancy!
+          tsb
+          Linux
+          (& func)
+          ti
+          (& init.plan)
+          (- 0 1)
+          (& init.ep-live)
+          (& init.base)
+          (& parents)
+          true
+          def-a
+          (&mut deff)
+          (&mut no-ev))]
+      (and
+        (> ev.len 0)
+        (compiler-reg-call-hole-plan-register?
+          (& init.plan)
+          0
+          cabi.compiler-reg-id-rdi)
+        (not
+          (compiler-reg-call-hole-plan-register?
+            (& init.plan)
+            3
+            cabi.compiler-reg-id-rdi))
+        (reg.compiler-reg-call-hole-register-homed? def-a 3)
+        (= (array-ref deff.starts 3) s3)
+        (= (array-ref deff.ends 3) e3)
+        (> (__tl-project-field (array-ref deff.segments 3) len) 0)
+        (reg.compiler-reg-call-region-var-overlaps? (& deff) 3 s3 e3)))))
+
 ;; --- P7b the recursion exclusion --------------------------------------------
 ;; PRED_CALL's recursion exclusion on the same fixture the discount is measured
 ;; with: the two functions below differ in ONE symbol, the callee inside the
@@ -17348,6 +17657,11 @@
       (compiler-reg-call-hole-param-entry-forbidden-split-root-ok?)
       true)
     (cfg test (compiler-reg-call-hole-p7-skips-esplit-csr-shadow-ok?) true)
+    (cfg test (compiler-reg-call-hole-esplit-shadow-lo-boundary-ok?) true)
+    (cfg
+      test
+      (compiler-reg-call-hole-commit-populates-deff-split-root-ok?)
+      true)
     (cfg test (compiler-reg-call-hole-recursive-arm-ok?) true)
     (cfg test (compiler-reg-call-hole-loop-arm-self-call-ok?) true)
     (cfg test (compiler-reg-coalesce-crossing-guard-ok?) true)

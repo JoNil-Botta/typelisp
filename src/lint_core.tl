@@ -1997,6 +1997,60 @@
     (= tag (token.tag-comma))
     (= tag (token.tag-comma-at))))
 
+;; Mark the 1-based lines of every top-level form that holds a `(cfg ...)`
+;; form, read from the file's tokens: the parsed program keeps only the
+;; selected branch of a `cfg` form and no trace of the form itself, so an edit
+;; there is checked for one target only.
+(define (lint-cfg-lines [source : (& source str)]) : (__tl_dyn-array bool)
+  (let
+    [lines : (__tl_dyn-array bool)
+      (__tl_make-array
+        bool
+        (+ (array-length (source_text.source-text-line-starts source)) 2))]
+    (when
+      (string.contains source "(cfg")
+      (match (lexer.spanned-result source)
+        [(Ok toks)
+          (let
+            [depth : i64 0]
+            [first : i64 0]
+            [cfg? : bool false]
+            [index : i64 0]
+            (while (and
+              (< index (array-length toks))
+              (!= (lint-token-tag-at (& toks) index) (token.tag-end)))
+              (let
+                [tag : i64 (lint-token-tag-at (& toks) index)]
+                (cond
+                  [(lint-token-open-tag? tag)
+                    (when
+                      (= depth 0)
+                      (set! first (lint-token-line-at (& toks) index))
+                      (set! cfg? false))
+                    (when
+                      (and
+                        (= tag (token.tag-lparen))
+                        (string.eq
+                          (lint-token-name-at (& toks) (+ index 1))
+                          "cfg"))
+                      (set! cfg? true))
+                    (+= depth 1)]
+                  [(and (lint-token-close-tag? tag) (> depth 0))
+                    (-= depth 1)
+                    (when
+                      (and (= depth 0) cfg?)
+                      (for [line
+                        (iterator.range
+                          first
+                          (+ (lint-token-line-at (& toks) index) 1))]
+                        (when
+                          (and (>= line 0) (< line (array-length lines)))
+                          (set! (array-ref lines line) true))))]
+                  [else unit]))
+              (+= index 1)))]
+        [(Err _) unit]))
+    lines))
+
 (define (lint-token-open-tag? [tag : i64]) : bool
   (or (= tag (token.tag-lparen)) (= tag (token.tag-lbracket))))
 

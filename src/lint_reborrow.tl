@@ -25,8 +25,6 @@
 (import lint_core)
 (import lint_manual_result)
 (import source_text_core as source_text)
-(import lex as lexer)
-(import token)
 
 (defstruct ReborrowCandidate
   (span ast.AstSourceSpan)
@@ -75,57 +73,6 @@
     0
     (source_text.source-text-line-starts source)
     cfg-lines))
-
-;; Mark the lines of every top-level form that holds a `(cfg ...)` form.
-(define (reborrow-cfg-lines [source : (& source str)]) : (__tl_dyn-array bool)
-  (let
-    [lines : (__tl_dyn-array bool)
-      (__tl_make-array
-        bool
-        (+ (array-length (source_text.source-text-line-starts source)) 2))]
-    (when
-      (string.contains source "(cfg")
-      (match (lexer.spanned-result source)
-        [(Ok toks)
-          (let
-            [depth : i64 0]
-            [first : i64 0]
-            [cfg? : bool false]
-            [index : i64 0]
-            (while (and
-              (< index (array-length toks))
-              (!= (lint_core.lint-token-tag-at (& toks) index) (token.tag-end)))
-              (let
-                [tag : i64 (lint_core.lint-token-tag-at (& toks) index)]
-                (cond
-                  [(lint_core.lint-token-open-tag? tag)
-                    (when
-                      (= depth 0)
-                      (set! first (lint_core.lint-token-line-at (& toks) index))
-                      (set! cfg? false))
-                    (when
-                      (and
-                        (= tag (token.tag-lparen))
-                        (string.eq
-                          (lint_core.lint-token-name-at (& toks) (+ index 1))
-                          "cfg"))
-                      (set! cfg? true))
-                    (+= depth 1)]
-                  [(and (lint_core.lint-token-close-tag? tag) (> depth 0))
-                    (-= depth 1)
-                    (when
-                      (and (= depth 0) cfg?)
-                      (for [line
-                        (iterator.range
-                          first
-                          (+ (lint_core.lint-token-line-at (& toks) index) 1))]
-                        (when
-                          (and (>= line 0) (< line (array-length lines)))
-                          (set! (array-ref lines line) true))))]
-                  [else unit]))
-              (+= index 1)))]
-        [(Err _) unit]))
-    lines))
 
 ;; The byte offset of 1-based `line` and `col`, or -1.
 (define (reborrow-offset
@@ -296,7 +243,7 @@
   [source : (& source str)]
   [program : (& program ast.AstProgram)]) : ReborrowScan
   (let
-    [cfg-lines : (__tl_dyn-array bool) (reborrow-cfg-lines source)]
+    [cfg-lines : (__tl_dyn-array bool) (lint_core.lint-cfg-lines source)]
     (with-scratch (reborrow-scan-build source program cfg-lines))))
 
 (define (reborrow-pack [span : (& ast.AstSourceSpan)]) : i64

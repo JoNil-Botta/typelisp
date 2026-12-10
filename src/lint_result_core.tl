@@ -84,7 +84,12 @@
     [suggestion : String
       (match (& finding.fix)
         [(LintFixUnavailable reason help)
-          (if (string.eq reason "must-use-handling")
+          ;; These rules explain why their fix is withheld and what to write.
+          (if (or
+            (string.eq reason "must-use-handling")
+            (string.eq
+              (& finding.rule-id)
+              (lint_core.lint-rule-manual-result-propagation-id)))
             (string.copy help)
             (lint_core.lint-rule-suggestion (string.copy (& finding.rule-id))))]
         [_ (lint_core.lint-rule-suggestion (string.copy (& finding.rule-id)))])]

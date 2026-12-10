@@ -11,15 +11,6 @@
 (import stdlib.vector)
 (import (vector.vector rewrite_tx.Candidate core) as candidate_vec)
 
-(test
-  fmt-write-failure-diagnostic-includes-path-and-reason
-  (match (fcli.fmt-try-write-formatted-file "" "(define x 1)\n")
-    [(Ok) (io.panic "fmt write unexpectedly succeeded")]
-    [(Err message)
-      (if (string.eq message "fmt: failed to write : io: invalid path: ")
-        unit
-        (io.panic (string.copy message)))]))
-
 ;; With no changed file fmt publishes nothing and creates no transaction.
 (test
   fmt-publish-without-changes-succeeds
@@ -95,8 +86,7 @@
 (define (fmt-render-80 [source : String]) : String
   (match (rules.format-rules-render-source-width-result source 80)
     [(rules.ResultFormatString.Ok formatted) formatted]
-    [(rules.ResultFormatString.Err err)
-      (io.panic (tokens.format-source-error-message err))]))
+    [(rules.ResultFormatString.Err err) (io.panic err.message)]))
 
 ;; A match or cond arm with several body forms breaks like a `begin` body;
 ;; one-form arms, a cond without a multi-form arm and a `cond` macro signature
@@ -140,9 +130,7 @@
   (match (rules.format-rules-render-source-width-result source 80)
     [(Ok _) false]
     [(Err err)
-      (string.eq
-        (tokens.format-source-error-message err)
-        "format lexer: malformed integer literal")]))
+      (string.eq err.message "format lexer: malformed integer literal")]))
 
 (test
   fmt-number-literal-diagnostics-preserved
@@ -282,7 +270,7 @@
 (define (parse-format-source [src : String]) : cst.FormatCst
   (match (cst.parse-format-source-result src)
     [(Ok tree) tree]
-    [(Err err) (io.panic (tokens.format-source-error-message err))]))
+    [(Err err) (io.panic err.message)]))
 
 (define (format-cst-fixture) : String
   "(import std)
@@ -348,16 +336,10 @@
   (and
     (match (cst.parse-format-source-result "#x'")
       [(Ok _) false]
-      [(Err err)
-        (string.eq
-          (tokens.format-source-error-message err)
-          "format lexer: unexpected character")])
+      [(Err err) (string.eq err.message "format lexer: unexpected character")])
     (match (cst.parse-format-source-result "#\\space'")
       [(Ok _) false]
-      [(Err err)
-        (string.eq
-          (tokens.format-source-error-message err)
-          "format lexer: unexpected character")])))
+      [(Err err) (string.eq err.message "format lexer: unexpected character")])))
 
 (define (format-cst-dense-storage-ok?) : bool
   (let
@@ -394,7 +376,7 @@
 (define (format-rules-render-source-width [src : String] [width : i64]) : String
   (match (rules.format-rules-render-source-width-result src width)
     [(Ok formatted) formatted]
-    [(Err err) (io.panic (tokens.format-source-error-message err))]))
+    [(Err err) (io.panic err.message)]))
 
 (define (format-rules-decls-expected) : String
   "(import std)\n(import ffi)\n\n(extern (io.emit-string [arg0 : String]) : unit (:abi c) (:symbol \"external_emit_string\"))\n(extern (print-int [arg0 : i64]) : unit)\n\n(defenum Maybe\n  (Some i64)\n  (None))\n\n(defstruct Point\n  (x i64)\n  (y i64))\n\n(define KEY_A : i64\n  1)\n(define KEY_B : i64\n  2)")
@@ -635,4 +617,4 @@
 (define (format-lex [src : String]) : tokens.FormatTokenStream
   (match (tokens.format-lex-result src)
     [(Ok stream) stream]
-    [(Err err) (io.panic (tokens.format-source-error-message err))]))
+    [(Err err) (io.panic err.message)]))

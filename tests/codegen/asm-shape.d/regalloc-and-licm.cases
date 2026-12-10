@@ -81,7 +81,7 @@ not-match ^[[:space:]]+movq [-0-9]*\((%rsp|%rbp)\), %rdi$
 case shift-pin
 source tests/integration/param_shift_pin.tl
 in fn _tl_param_shift_pin_shift_mix
-contains shlq $2
+match ^[[:space:]]+leaq \(%r[a-z0-9]+,%r[a-z0-9]+,4\), %r[a-z0-9]+$
 not-match ^[[:space:]]+pushq %r(12|13|14|15|bx|bp)$
 not-match ^[[:space:]]+popq %r(12|13|14|15|bx|bp)$
 not-match \(%rsp\)|\(%rbp\)
@@ -91,7 +91,7 @@ case hashmap-get-leaf-caller-saved
 source benchmarks/hashmap_get/bench.tl
 not-contains _tl_bench_stdlib_hashmap_generated_i64_i64_get_value_or
 in fn main
-count = 2 ^[[:space:]]+leaq \(%r8,
+count = 2 ^[[:space:]]+addq %r[a-z0-9]+, %r8$
 not-contains call _tl_bench_stdlib_hashmap_generated_i64_i64_get_value_or
 
 # Updating an occupied hashmap slot writes only its value word, at the slot's

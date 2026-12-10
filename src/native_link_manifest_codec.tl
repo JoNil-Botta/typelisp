@@ -38,6 +38,7 @@
     [(n.StaticExecutable) "StaticExecutable"]
     [(n.StaticPieExecutable) "StaticPieExecutable"]
     [(n.PieExecutable) "PieExecutable"]
+    [(n.DynamicExecutable) "DynamicExecutable"]
     [(n.StaticArchive) "StaticArchive"]
     [(n.ElfSharedObject) "ElfSharedObject"]
     [(n.PeDll) "PeDll"]
@@ -75,6 +76,7 @@
     [(n.OutputStatic) "OutputStatic"]
     [(n.OutputStaticPie) "OutputStaticPie"]
     [(n.OutputPie) "OutputPie"]
+    [(n.OutputDynamic) "OutputDynamic"]
     [(n.OutputArchive) "OutputArchive"]
     [(n.OutputElfDso) "OutputElfDso"]
     [(n.OutputPeDll) "OutputPeDll"]
@@ -144,6 +146,15 @@
       (set! (array-ref keys i) (string.copy (& (array-ref items i).id))))
     (take-rows-in-order n.ProfileFile items (wire.key-order (& keys)))))
 
+(define (sort-tools [items : (__tl_dyn-array n.ProfileTool)]) : (__tl_dyn-array
+    n.ProfileTool)
+  (let
+    [count (array-length items)]
+    [keys (__tl_make-array String count)]
+    (for [i (iterator.range 0 count)]
+      (set! (array-ref keys i) (string.copy (& (array-ref items i).id))))
+    (take-rows-in-order n.ProfileTool items (wire.key-order (& keys)))))
+
 (define (sort-identities [items : (__tl_dyn-array String)]) : (__tl_dyn-array
     String)
   (take-rows-in-order String items (wire.key-order (& items))))
@@ -181,6 +192,8 @@
   (set! value.outputs (sort-outputs value.outputs))
   (set! value.roots (sort-roots value.roots))
   (set! value.files (sort-files value.files))
+  ;; Search roots keep their search order.
+  (set! value.tools (sort-tools value.tools))
   (set! value.runtime-identities (sort-identities value.runtime-identities))
   (set! value.imports (sort-imports value.imports))
   (set! value.capabilities (sort-capabilities value.capabilities))

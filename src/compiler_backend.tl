@@ -25196,6 +25196,40 @@
         ;; both (the stack-only and SIMD plans do not need it, and the
         ;; rewrites are off when scalar registers are).
         [scalar-plan? : bool (and scalar-pipeline? scalar-registers-enabled)]
+        ;; SIMD frames and SIMD caller lanes and masks need full-width homes,
+        ;; which only the colored layout gives; they also share slots, under
+        ;; debug info too. Scalar debug keeps its raw IDs.
+        ;; Stack-only (-O0/-O1) scalar functions also keep their raw IDs, one
+        ;; private home per value, unless that uncolored frame would exceed
+        ;; ≈2 KiB: coloring is paid only where it bounds frame growth.
+        ;; Stdlib crypto functions (`_tl_stdlib_crypto_`, the namespace the
+        ;; outliner and frame anchor already leave alone) always color: the
+        ;; fixed reclaim windows in stdlib/crypto_stack_scrub.tl are sized
+        ;; against their colored opt1 frames.
+        ;; On the stack-only path (`scalar-pipeline?` and not
+        ;; `scalar-registers-enabled`), call-hole splitting and call-save
+        ;; rewriting are inactive so `rewritten-vars` equals `walk-vars`.
+        [full-width-homes? : bool
+          (or
+            (not scalar-pipeline?)
+            (compiler_regalloc.compiler-reg-spmd-wide-params? (& params)))]
+        [share-stack-slots? : bool
+          (or
+            full-width-homes?
+            (and
+              (not
+                (be_state.compiler-backend-state-debug-info?
+                  program-index.backend-state))
+              (or
+                scalar-registers-enabled
+                (> (* 8 walk-vars) 2048)
+                (string.is-string-prefix-at
+                  (&
+                    (be_operand.compiler-backend-function-symbol-index
+                      program-index
+                      name))
+                  "_tl_stdlib_crypto_"
+                  0))))]
         [walk-types : compiler_regalloc.CompilerRegVarTypes
           (if scalar-plan?
             (compiler_regalloc.compiler-reg-function-var-types-with-representations-and-metrics
@@ -25226,15 +25260,14 @@
             (let
               [reg-plan : compiler_regalloc.CompilerRegPlan
                 (if scalar-pipeline?
-                  (compiler_regalloc.compiler-reg-plan-function-stack-only-with-representations-and-metrics-and-advisory-sink
+                  (compiler_regalloc.compiler-reg-plan-function-stack-only-with-representations-and-metrics
                     (& walk-func)
                     (&
                       (be_state.compiler-backend-program-index-representations
                         program-index))
                     (be_state.compiler-backend-state-metrics
                       program-index.backend-state)
-                    (be_state.compiler-backend-state-advisory-sink
-                      program-index.backend-state))
+                    share-stack-slots?)
                   (if (or
                     (be_state.compiler-backend-mode-avx2? mode)
                     (be_state.compiler-backend-mode-sse2? mode))
@@ -25388,37 +25421,6 @@
                 (& with-late)
                 (& rewritten-blocks))
               with-late))]
-        ;; SIMD frames and SIMD caller lanes and masks need full-width homes,
-        ;; which only the colored layout gives; they also share slots, under
-        ;; debug info too. Scalar debug keeps its raw IDs.
-        ;; Stack-only (-O0/-O1) scalar functions also keep their raw IDs, one
-        ;; private home per value, unless that uncolored frame would exceed
-        ;; ≈2 KiB: coloring is paid only where it bounds frame growth.
-        ;; Stdlib crypto functions (`_tl_stdlib_crypto_`, the namespace the
-        ;; outliner and frame anchor already leave alone) always color: the
-        ;; fixed reclaim windows in stdlib/crypto_stack_scrub.tl are sized
-        ;; against their colored opt1 frames.
-        [full-width-homes? : bool
-          (or
-            (not scalar-pipeline?)
-            (compiler_regalloc.compiler-reg-spmd-wide-params? (& params)))]
-        [share-stack-slots? : bool
-          (or
-            full-width-homes?
-            (and
-              (not
-                (be_state.compiler-backend-state-debug-info?
-                  program-index.backend-state))
-              (or
-                scalar-registers-enabled
-                (> (* 8 rewritten-vars) 2048)
-                (string.is-string-prefix-at
-                  (&
-                    (be_operand.compiler-backend-function-symbol-index
-                      program-index
-                      name))
-                  "_tl_stdlib_crypto_"
-                  0))))]
         ;; Address temps the gep fusion peepholes fold into their consumer.
         ;; Computed on the exact blocks and assignments the coloring pass reads,
         ;; so the ids line up; see compiler-backend-gep-fusion-pinned-vars.

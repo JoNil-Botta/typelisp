@@ -54976,12 +54976,17 @@
       [count : i64 (opt-cfg-index-block-count index)]
       [instr-count : i64
         (ir.compiler-ir-block-list-instruction-count (& blocks))]
-      [empty : OptLoadCseState
-        (opt-load-cse-state-with-caps-and-facts
-          profile-state
-          (opt-load-cse-table-cap-for-size instr-count)
-          (opt-load-cse-kinds-cap-for-size instr-count)
-          (opt-alias-seed-params type-segment-bases params))]
+      [table-cap : i64 (opt-load-cse-table-cap-for-size instr-count)]
+      [kinds-cap : i64 (opt-load-cse-kinds-cap-for-size instr-count)]
+      [seed-facts : OptAliasFacts
+        (opt-alias-seed-params type-segment-bases params)]
+      [scratch : OptMaybeLoadCseState
+        (OptMaybeLoadCseState.Some
+          (opt-load-cse-state-with-caps-and-facts
+            (opt-load-cse-state-profile-view (& profile-state))
+            table-cap
+            kinds-cap
+            (opt-alias-empty)))]
       [classes : (__tl_dyn-array i64) (__tl_make-array i64 count)]
       [exits : (__tl_dyn-array OptMaybeLoadCseState)
         (__tl_make-array OptMaybeLoadCseState count)]
@@ -54990,6 +54995,8 @@
       [seen : (__tl_dyn-array i64) (__tl_make-array i64 count)]
       [region : (__tl_dyn-array i64) (__tl_make-array i64 count)]
       [inherit : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+      [state-sizes : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+      [remaining : (__tl_dyn-array i64) (__tl_make-array i64 count)]
       [facts : OptGlobalFactTable
         (OptGlobalFactTable
           (__tl_make-array
@@ -55016,7 +55023,7 @@
         (let
           [id : i64 (opt-cfg-index-rpo-id index slot)]
           [idom : i64 (array-ref context.doms.idom id)]
-          [size : i64
+          [reg-size : i64
             (if (and verified? (> slot 0) (>= idom 0))
               (opt-dom-load-region
                 index
@@ -55028,59 +55035,138 @@
               (- 0 1))]
           [state-size : i64
             (if (and
-              (>= size 0)
-              (opt-dom-load-region-clean? (& classes) (& region) size))
-              size
+              (>= reg-size 0)
+              (opt-dom-load-region-clean? (& classes) (& region) reg-size))
+              reg-size
               (- 0 1))]
-          [state : OptLoadCseState
-            (match (&
-              (array-ref
-                exits
-                (if (>= state-size 0)
-                  idom
-                  id)))
-              [(Some exit)
-                (let
-                  [replayed : OptLoadCseState
-                    (opt-load-cse-state-clone-facts type-segment-bases exit)]
-                  (opt-dom-load-replay!
-                    (& load)
-                    (&mut canon)
-                    index
-                    (& classes)
-                    (&mut region)
-                    state-size
-                    (&mut replayed))
-                  replayed)]
-              ;; `id` itself is not walked yet: the empty state.
-              [(No)
-                (opt-load-cse-state-clone-facts type-segment-bases (& empty))])]
           (set!
             (array-ref inherit id)
-            (if (>= size 0)
+            (if (>= reg-size 0)
               idom
               (- 0 1)))
+          (set! (array-ref state-sizes id) state-size)
+          (when
+            (>= state-size 0)
+            (set! (array-ref remaining idom) (+ (array-ref remaining idom) 1)))))
+      (for [slot (iterator.range 0 index.reach-count)]
+        (let
+          [id : i64 (opt-cfg-index-rpo-id index slot)]
+          [idom : i64 (array-ref context.doms.idom id)]
+          [state-size : i64 (array-ref state-sizes id)]
+          [needs-exit? : bool (> (array-ref remaining id) 0)]
           (match (opt-cfg-index-block index id)
             [(Some (Block label instrs))
               (let
-                [rewritten : ir.CompilerIrInstrSeq
-                  (opt-dom-load-block
-                    (& load)
-                    (&mut canon)
-                    (&mut env)
-                    (&mut addrs)
-                    (&mut facts)
-                    (&mut minted)
-                    index
-                    (& inherit)
-                    id
-                    (&mut state)
-                    label
-                    (& instrs))]
-                (set!
-                  (array-ref out id)
-                  (OptGvnBlockResult.SomeBlock (Block label rewritten)))
-                (set! (array-ref exits id) (OptMaybeLoadCseState.Some state)))]
+                [take-idom? : bool
+                  (if (>= state-size 0)
+                    (let
+                      [rem : i64 (- (array-ref remaining idom) 1)]
+                      (set! (array-ref remaining idom) rem)
+                      (= rem 0))
+                    false)]
+                [use-scratch? : bool (not (or needs-exit? take-idom?))]
+                [state : OptLoadCseState
+                  (cond
+                    [take-idom?
+                      (match (replace!
+                        (array-ref exits idom)
+                        (OptMaybeLoadCseState.No))
+                        [(Some exit) exit]
+                        [(No)
+                          (opt-load-cse-state-fresh
+                            (& profile-state)
+                            table-cap
+                            kinds-cap
+                            (& seed-facts))])]
+                    [use-scratch?
+                      (let
+                        [buf : OptLoadCseState
+                          (match (replace! scratch (OptMaybeLoadCseState.No))
+                            [(Some s) s]
+                            [(No)
+                              (opt-load-cse-state-fresh
+                                (& profile-state)
+                                table-cap
+                                kinds-cap
+                                (& seed-facts))])]
+                        (match (&
+                          (array-ref
+                            exits
+                            (if (>= state-size 0)
+                              idom
+                              id)))
+                          [(Some exit)
+                            (opt-load-cse-state-copy-into!
+                              type-segment-bases
+                              (&mut buf)
+                              exit)]
+                          [(No)
+                            (opt-load-cse-state-reset!
+                              (&mut buf)
+                              (& seed-facts))])
+                        buf)]
+                    [else
+                      (match (&
+                        (array-ref
+                          exits
+                          (if (>= state-size 0)
+                            idom
+                            id)))
+                        [(Some exit)
+                          (opt-load-cse-state-clone-facts
+                            type-segment-bases
+                            exit)]
+                        [(No)
+                          (opt-load-cse-state-fresh
+                            (& profile-state)
+                            table-cap
+                            kinds-cap
+                            (& seed-facts))])])]
+                (when
+                  (> state-size 0)
+                  (let
+                    [replay-size : i64
+                      (opt-dom-load-region
+                        index
+                        (&mut seen)
+                        (&mut region)
+                        (+ index.reach-count slot 1)
+                        idom
+                        id)]
+                    (opt-dom-load-replay!
+                      (& load)
+                      (&mut canon)
+                      index
+                      (& classes)
+                      (&mut region)
+                      replay-size
+                      (&mut state))))
+                (let
+                  [rewritten : ir.CompilerIrInstrSeq
+                    (opt-dom-load-block
+                      (& load)
+                      (&mut canon)
+                      (&mut env)
+                      (&mut addrs)
+                      (&mut facts)
+                      (&mut minted)
+                      index
+                      (& inherit)
+                      id
+                      (&mut state)
+                      label
+                      (& instrs))]
+                  (set!
+                    (array-ref out id)
+                    (OptGvnBlockResult.SomeBlock (Block label rewritten)))
+                  (cond
+                    [needs-exit?
+                      (set!
+                        (array-ref exits id)
+                        (OptMaybeLoadCseState.Some state))]
+                    [use-scratch?
+                      (set! scratch (OptMaybeLoadCseState.Some state))]
+                    [else unit])))]
             [(No) unit])))
       (let
         [materialized : ir.CompilerIrBlockList
@@ -137091,21 +137177,28 @@
 ;; (opt-alias-copy-var, opt-alias-root-from-kind, opt-scratch-var-derived?), and
 ;; a state carried down a long dominator chain would otherwise hold, and copy at
 ;; every block, one entry per copied scalar above it.
+(define (opt-alias-copy-entries!
+  [dst : (&mut opt_i64_i64_map.Map)]
+  [src : (& opt_i64_i64_map.Map)]) : unit
+  (let
+    [capacity : i64 (opt_i64_i64_map.capacity src)]
+    [i : i64 (opt_i64_i64_map.next-occupied src 0)]
+    (while (< i capacity)
+      (match (opt_i64_i64_map.entry-at src i)
+        [(EntrySome var value)
+          (match (opt-alias-kind-decode value)
+            [(or (MayAlias) (Invalidated)) unit]
+            [_ (opt_i64_i64_map.insert-ref! dst var value)])]
+        [(EntryNone) unit])
+      (set! i (opt_i64_i64_map.next-occupied src (+ i 1))))))
+
 (define (opt-alias-clone [facts : (& OptAliasFacts)]) : OptAliasFacts
+  (when (= (opt_i64_i64_map.len (& facts.map)) 0) (return (opt-alias-empty)))
   (let
     [out : opt_i64_i64_map.Map
       (opt_i64_i64_map.with-capacity
         (+ (* (opt_i64_i64_map.len (& facts.map)) 2) 17))]
-    [capacity : i64 (opt_i64_i64_map.capacity (& facts.map))]
-    [i : i64 (opt_i64_i64_map.next-occupied (& facts.map) 0)]
-    (while (< i capacity)
-      (match (opt_i64_i64_map.entry-at (& facts.map) i)
-        [(EntrySome var value)
-          (match (opt-alias-kind-decode value)
-            [(or (MayAlias) (Invalidated)) unit]
-            [_ (opt_i64_i64_map.insert-ref! (&mut out) var value)])]
-        [(EntryNone) unit])
-      (set! i (opt_i64_i64_map.next-occupied (& facts.map) (+ i 1))))
+    (opt-alias-copy-entries! (&mut out) (& facts.map))
     (OptAliasFacts out)))
 
 (define (opt-alias-kind-encode [kind : OptAliasKind]) : i64
@@ -140673,11 +140766,13 @@
             (opt-load-loc-kind-encode kind))
           (opt-load-kinds-ref-add-kind! (&mut out-refs) kind 1)))
       (opt-load-kinds-sparse-state out out-refs kinds.cap))
-    (opt-load-kinds-sparse-copy
-      (& kinds.map)
-      kinds.cap
-      (+ (* (opt_i64_i64_map.len (& kinds.map)) 2) 17)
-      (- 0 1))))
+    (if (= (opt_i64_i64_map.len (& kinds.map)) 0)
+      (opt-load-kinds-empty-with-cap _profile-state kinds.cap)
+      (opt-load-kinds-sparse-copy
+        (& kinds.map)
+        kinds.cap
+        (+ (* (opt_i64_i64_map.len (& kinds.map)) 2) 17)
+        (- 0 1)))))
 
 (define (opt-load-kinds-empty) : OptLoadPtrKinds
   (opt-load-kinds-sparse-state
@@ -140880,15 +140975,13 @@
 ;; A fresh sparse env (map sized `capacity`) holding every binding of `map`
 ;; except those whose kind references `var` as a base or index -- none when
 ;; `var` is -1 -- with the refcounts rebuilt to match.
-(define (opt-load-kinds-sparse-copy
+(define (opt-load-kinds-sparse-copy-into!
+  [out : (&mut opt_i64_i64_map.Map)]
+  [out-refs : (&mut opt_i64_i64_map.Map)]
   [map : (& map opt_i64_i64_map.Map)]
-  [cap : i64]
-  [capacity : i64]
-  [var : i64]) : OptLoadPtrKinds
+  [var : i64]) : unit
   (let
     [end : i64 (opt_i64_i64_map.capacity map)]
-    [out : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity capacity)]
-    [out-refs : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 17)]
     [i : i64 (opt_i64_i64_map.next-occupied map 0)]
     (while (< i end)
       (match (opt_i64_i64_map.entry-at map i)
@@ -140897,10 +140990,20 @@
             [kind : OptLoadLocKind (opt-load-loc-kind-decode value)]
             (unless
               (opt-load-loc-kind-uses-var? kind var)
-              (opt_i64_i64_map.insert-ref! (&mut out) bound-var value)
-              (opt-load-kinds-ref-add-kind! (&mut out-refs) kind 1)))]
+              (opt_i64_i64_map.insert-ref! out bound-var value)
+              (opt-load-kinds-ref-add-kind! out-refs kind 1)))]
         [(EntryNone) unit])
-      (set! i (opt_i64_i64_map.next-occupied map (+ i 1))))
+      (set! i (opt_i64_i64_map.next-occupied map (+ i 1))))))
+
+(define (opt-load-kinds-sparse-copy
+  [map : (& map opt_i64_i64_map.Map)]
+  [cap : i64]
+  [capacity : i64]
+  [var : i64]) : OptLoadPtrKinds
+  (let
+    [out : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity capacity)]
+    [out-refs : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 17)]
+    (opt-load-kinds-sparse-copy-into! (&mut out) (&mut out-refs) map var)
     (opt-load-kinds-sparse-state out out-refs cap)))
 
 ;; Redefinition of `var`: drop its own binding, and (only when some Field kind
@@ -145331,6 +145434,65 @@
     (opt-load-global-bases-empty)
     profile-state))
 
+(define (opt-load-cse-state-profile-view
+  [profile-state : (& profile_state.CompilerProfileMetrics)]) : profile_state.CompilerProfileMetrics
+  (owned_view.compiler-owned-reference-shared-view profile-state))
+
+(define (opt-load-cse-state-fresh
+  [profile-state : (& profile_state.CompilerProfileMetrics)]
+  [table-cap : i64]
+  [kinds-cap : i64]
+  [seed : (& OptAliasFacts)]) : OptLoadCseState
+  (opt-load-cse-state-with-caps-and-facts
+    (opt-load-cse-state-profile-view profile-state)
+    table-cap
+    kinds-cap
+    (opt-alias-clone seed)))
+
+(define (opt-load-cse-map-reset! [map : (&mut opt_i64_i64_map.Map)]) : unit
+  (if (> (opt_i64_i64_map.capacity (& (deref map))) 64)
+    (set! (deref map) (opt_i64_i64_map.with-capacity 17))
+    (when
+      (or
+        (> (opt_i64_i64_map.len (& (deref map))) 0)
+        (> (opt_i64_i64_map.deleted (& (deref map))) 0))
+      (opt_i64_i64_map.clear-ref! map))))
+
+(define (opt-load-cse-state-reset!
+  [dst : (&mut OptLoadCseState)]
+  [seed : (& OptAliasFacts)]) : unit
+  (opt-load-cse-map-reset! (&mut dst.facts.map))
+  (when
+    (> (opt_i64_i64_map.len (& seed.map)) 0)
+    (opt-alias-copy-entries! (&mut dst.facts.map) (& seed.map)))
+  (opt-load-table-clear! (&mut dst.table))
+  (opt-load-cse-map-reset! (&mut dst.kinds.map))
+  (opt-load-cse-map-reset! (&mut dst.kinds.refs))
+  (set! dst.epoch 0)
+  (opt-load-global-bases-clear! (&mut dst.bases)))
+
+;; Sparse-only copy for dom-load-cse scratch reuse (dense kinds are never
+;; constructed in opt-dom-load-cse-blocks).
+(define (opt-load-cse-state-copy-into!
+  [type-segment-bases : i64]
+  [dst : (&mut OptLoadCseState)]
+  [src : (& OptLoadCseState)]) : unit
+  (opt-load-cse-state-reset! dst (& src.facts))
+  (when
+    (> src.table.len 0)
+    (set! dst.table (opt-load-table-clone type-segment-bases (& src.table))))
+  (when
+    (> (opt_i64_i64_map.len (& src.kinds.map)) 0)
+    (opt-load-kinds-sparse-copy-into!
+      (&mut dst.kinds.map)
+      (&mut dst.kinds.refs)
+      (& src.kinds.map)
+      (- 0 1)))
+  (set! dst.epoch src.epoch)
+  (when
+    (or (> src.bases.len 0) (>= src.bases.cell 0))
+    (set! dst.bases (opt-load-global-bases-clone-ref (& src.bases)))))
+
 ;; Alias facts, load table, pointer kinds, and global bases are mutable dense
 ;; tables; entering a block through a shared predecessor must process copies.
 (define (opt-load-cse-state-clone-facts
@@ -145343,7 +145505,7 @@
     state.table-cap
     state.epoch
     (opt-load-global-bases-clone-ref (& state.bases))
-    (owned_view.compiler-owned-reference-shared-view (& state.profile-state))))
+    (opt-load-cse-state-profile-view (& state.profile-state))))
 
 (cfg
   test

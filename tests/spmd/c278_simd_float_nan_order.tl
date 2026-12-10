@@ -152,6 +152,48 @@
       (set! (array-ref out i) (* (array-ref a i) (* (array-ref b i) 1.0)))
       (set! (array-ref keep i) (array-ref a i)))))
 
+;; Non-NaN constant + NaN (and NaN + non-NaN constant, and const * (a - b)):
+;; provably non-NaN constant operands allow bit-exact commuting while preserving
+;; the NaN operand's exact payload identically across Scalar/SSE2/AVX2/AVX-512.
+(define (const-lhs-mul-f32
+  [a : (& a (__tl_dyn-array f32))]
+  [out : (&mut out (__tl_dyn-array f32))]
+  [n : i64]) : unit
+  (let
+    [w : f32 (ann 0.0625 : f32)]
+    (foreach ([i : i64 0 n]) (set! (array-ref out i) (* w (array-ref a i))))))
+
+(define (const-rhs-add-f32
+  [a : (& a (__tl_dyn-array f32))]
+  [out : (&mut out (__tl_dyn-array f32))]
+  [n : i64]) : unit
+  (let
+    [w : f32 (ann 0.25 : f32)]
+    (foreach ([i : i64 0 n]) (set! (array-ref out i) (+ (array-ref a i) w)))))
+
+(define (const-lhs-scale-diff-f32
+  [a : (& a (__tl_dyn-array f32))]
+  [b : (& b (__tl_dyn-array f32))]
+  [out : (&mut out (__tl_dyn-array f32))]
+  [n : i64]) : unit
+  (let
+    [two : f32 (ann 2.0 : f32)]
+    (foreach
+      ([i : i64 0 n])
+      (set! (array-ref out i) (* two (- (array-ref a i) (array-ref b i)))))))
+
+(define (const-lhs-add-f64
+  [a : (& a (__tl_dyn-array f64))]
+  [out : (&mut out (__tl_dyn-array f64))]
+  [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref out i) (+ 1.5 (array-ref a i)))))
+
+(define (const-rhs-mul-f64
+  [a : (& a (__tl_dyn-array f64))]
+  [out : (&mut out (__tl_dyn-array f64))]
+  [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref out i) (* (array-ref a i) 2.5))))
+
 (define (check-f32-bits-array
   [got : (& got (__tl_dyn-array f32))]
   [want : (& want (__tl_dyn-array u32))]
@@ -300,6 +342,17 @@
     (live-lhs-mul-f64 (& a64) (& b64) (&mut out64) (&mut keep64) n)
     (unless (check-f64-bits-array (& out64) (& a64-bits) n) (return 31))
     (unless (check-f64-bits-array (& keep64) (& a64-bits) n) (return 32))
+    ;; Non-NaN constant + NaN preserves exact NaN payload identically across modes
+    (const-lhs-mul-f32 (& a32) (&mut out32) n)
+    (unless (check-f32-bits-array (& out32) (& a32-bits) n) (return 33))
+    (const-rhs-add-f32 (& b32) (&mut out32) n)
+    (unless (check-f32-bits-array (& out32) (& b32-bits) n) (return 34))
+    (const-lhs-scale-diff-f32 (& a32) (& b32) (&mut out32) n)
+    (unless (check-f32-bits-array (& out32) (& a32-bits) n) (return 35))
+    (const-lhs-add-f64 (& a64) (&mut out64) n)
+    (unless (check-f64-bits-array (& out64) (& a64-bits) n) (return 36))
+    (const-rhs-mul-f64 (& b64) (&mut out64) n)
+    (unless (check-f64-bits-array (& out64) (& b64-bits) n) (return 37))
     0))
 
 (define (main) : i64

@@ -1929,54 +1929,59 @@
             instr-diag
             (compiler-backend-mode-unsupported mode "vector binary op"))]
         [(be_state.compiler-backend-mode-sse2? mode)
-          (match (compiler-backend-binary-operands
-            assignments
-            dst
-            lhs
-            rhs
-            elem-ty
-            (Sse2)
-            (Registers)
-            "lhs"
-            "rhs"
-            "binop dst"
-            backend-state)
-            [(Ok lhs-asm lhs-reg rhs-asm rhs-reg dst-reg)
-              (let
-                [reg-move : String (compiler-backend-sse2-reg-move (& elem-ty))]
-                [op-asm : String
-                  (cond
-                    [(string.eq dst-reg lhs-reg)
-                      (simd-op2 mnemonic rhs-reg dst-reg)]
-                    [(and
-                        (string.eq dst-reg rhs-reg)
-                        (be_operand.compiler-backend-operand-swappable-binop?
-                          (& op)
-                          (& elem-ty)))
-                      (simd-op2 mnemonic lhs-reg dst-reg)]
-                    [(string.eq dst-reg rhs-reg)
-                      (simd-asm
-                        (insn reg-move lhs-reg "%xmm0")
-                        (insn mnemonic rhs-reg "%xmm0")
-                        (insn reg-move "%xmm0" dst-reg))]
-                    [else
-                      (simd-asm
-                        (insn reg-move lhs-reg dst-reg)
-                        (insn mnemonic rhs-reg dst-reg))])]
-                (Ok
-                  (str_cat.str-cat
-                    lhs-asm
-                    rhs-asm
-                    op-asm
-                    (compiler-backend-vector-store-dst
-                      assignments
-                      dst
-                      "xmm"
-                      elem-ty
-                      dst-reg
-                      backend-state))))]
-            [(Err message)
-              (be_state.compiler-backend-instr-error instr-diag message)])]
+          (let
+            [swappable? : bool
+              (compiler-backend-vector-binop-operands-swappable?
+                backend-state
+                (& op)
+                (& elem-ty)
+                (& lhs)
+                (& rhs))]
+            (match (compiler-backend-binary-operands
+              assignments
+              dst
+              lhs
+              rhs
+              elem-ty
+              (Sse2)
+              (Registers)
+              "lhs"
+              "rhs"
+              "binop dst"
+              backend-state)
+              [(Ok lhs-asm lhs-reg rhs-asm rhs-reg dst-reg)
+                (let
+                  [reg-move : String
+                    (compiler-backend-sse2-reg-move (& elem-ty))]
+                  [op-asm : String
+                    (cond
+                      [(string.eq dst-reg lhs-reg)
+                        (simd-op2 mnemonic rhs-reg dst-reg)]
+                      [(and (string.eq dst-reg rhs-reg) swappable?)
+                        (simd-op2 mnemonic lhs-reg dst-reg)]
+                      [(string.eq dst-reg rhs-reg)
+                        (simd-asm
+                          (insn reg-move lhs-reg "%xmm0")
+                          (insn mnemonic rhs-reg "%xmm0")
+                          (insn reg-move "%xmm0" dst-reg))]
+                      [else
+                        (simd-asm
+                          (insn reg-move lhs-reg dst-reg)
+                          (insn mnemonic rhs-reg dst-reg))])]
+                  (Ok
+                    (str_cat.str-cat
+                      lhs-asm
+                      rhs-asm
+                      op-asm
+                      (compiler-backend-vector-store-dst
+                        assignments
+                        dst
+                        "xmm"
+                        elem-ty
+                        dst-reg
+                        backend-state))))]
+              [(Err message)
+                (be_state.compiler-backend-instr-error instr-diag message)]))]
         [else
           (match (compiler-backend-binary-operands
             assignments
@@ -2262,6 +2267,7 @@
   [dst : i64]
   [op : compiler_ir_types.CompilerIrBinOp]
   [reg-value : compiler_ir_types.CompilerIrValue]
+  [load-is-lhs : bool]
   [base : compiler_ir_types.CompilerIrValue]
   [index : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
@@ -2272,6 +2278,12 @@
     (let
       [mnemonic : String
         (compiler-backend-mode-vector-binop-mnemonic mode op elem-ty)]
+      [swappable? : bool
+        (compiler-backend-vector-binop-operand-swappable?
+          backend-state
+          (& op)
+          (& elem-ty)
+          (& reg-value))]
       (if (= (string.string-length mnemonic) 0)
         (be_state.compiler-backend-instr-error
           instr-diag
@@ -2315,24 +2327,37 @@
                     [reg-move : String
                       (compiler-backend-sse2-reg-move (& elem-ty))]
                     [op-asm : String
-                      (cond
-                        [(and
-                            (not (string.eq dst-reg reg))
-                            (be_operand.compiler-backend-operand-swappable-binop?
-                              (& op)
-                              (& elem-ty)))
-                          (simd-asm
-                            (insn load-op addr dst-reg)
-                            (insn mnemonic reg dst-reg))]
-                        [(string.eq dst-reg reg)
-                          (simd-asm
-                            (insn load-op addr "%xmm0")
-                            (insn mnemonic "%xmm0" dst-reg))]
-                        [else
-                          (simd-asm
-                            (insn reg-move reg dst-reg)
-                            (insn load-op addr "%xmm0")
-                            (insn mnemonic "%xmm0" dst-reg))])]
+                      (if load-is-lhs
+                        ;; Exact order is `addr op reg` (loaded operand is LHS).
+                        (cond
+                          [(not (string.eq dst-reg reg))
+                            (simd-asm
+                              (insn load-op addr dst-reg)
+                              (insn mnemonic reg dst-reg))]
+                          [swappable?
+                            (simd-asm
+                              (insn load-op addr "%xmm0")
+                              (insn mnemonic "%xmm0" dst-reg))]
+                          [else
+                            (simd-asm
+                              (insn load-op addr "%xmm0")
+                              (insn mnemonic reg "%xmm0")
+                              (insn reg-move "%xmm0" dst-reg))])
+                        ;; Exact order is `reg op addr` (loaded operand is RHS).
+                        (cond
+                          [(string.eq dst-reg reg)
+                            (simd-asm
+                              (insn load-op addr "%xmm0")
+                              (insn mnemonic "%xmm0" dst-reg))]
+                          [swappable?
+                            (simd-asm
+                              (insn load-op addr dst-reg)
+                              (insn mnemonic reg dst-reg))]
+                          [else
+                            (simd-asm
+                              (insn reg-move reg dst-reg)
+                              (insn load-op addr "%xmm0")
+                              (insn mnemonic "%xmm0" dst-reg))]))]
                     (str_cat.str-cat
                       reg-asm
                       addr-asm
@@ -4308,49 +4333,44 @@
     [else false]))
 
 (define (compiler-backend-vector-load-binop-fold-value
-  [load-dst : i64]
-  [op : (& op compiler_ir_types.CompilerIrBinOp)]
-  [elem-ty : (& elem-ty compiler_ast_types.AstType)]
-  [lhs : compiler_ir_types.CompilerIrValue]
-  [rhs : compiler_ir_types.CompilerIrValue]) : be_state.CompilerBackendVectorMemFold
-  (if (and
-    (be_operand.compiler-backend-branch-uses-var? rhs load-dst)
-    (not (be_operand.compiler-backend-branch-uses-var? lhs load-dst)))
-    (Some lhs)
-    (if (and
-      (be_operand.compiler-backend-branch-uses-var? lhs load-dst)
-      (not (be_operand.compiler-backend-branch-uses-var? rhs load-dst))
-      (be_operand.compiler-backend-operand-swappable-binop? op elem-ty))
-      (Some rhs)
-      (No))))
-
-(define (compiler-backend-vector-load-binop-foldable?
+  [backend-state : be_state.CompilerBackendState]
+  [mode : be_state.CompilerBackendMode]
   [type-segment-bases : i64]
   [use-counts : (& use-counts (__tl_dyn-array i64))]
   [load-dst : i64]
   [load-lanes : i64]
   [load-elem-ty : compiler_ast_types.AstType]
   [op : (& op compiler_ir_types.CompilerIrBinOp)]
-  [lhs : (& compiler_ir_types.CompilerIrValue)]
-  [rhs : (& compiler_ir_types.CompilerIrValue)]
+  [lhs : compiler_ir_types.CompilerIrValue]
+  [rhs : compiler_ir_types.CompilerIrValue]
   [bin-lanes : i64]
-  [bin-elem-ty : (& compiler_ast_types.AstType)]) : bool
-  (and
+  [bin-elem-ty : (& bin-elem-ty compiler_ast_types.AstType)]) : be_state.CompilerBackendVectorLoadBinopFold
+  (if (and
     (compiler-backend-var-single-use? use-counts load-dst)
     (= load-lanes bin-lanes)
     (compiler_optimize.opt-type-eq type-segment-bases load-elem-ty bin-elem-ty)
     (compiler-backend-vector-binop-memory-source-supported?
       op
       bin-lanes
-      bin-elem-ty)
-    (match (compiler-backend-vector-load-binop-fold-value
-      load-dst
-      op
-      bin-elem-ty
-      (owned_view.compiler-owned-reference-shared-view lhs)
-      (owned_view.compiler-owned-reference-shared-view rhs))
-      [(Some _) true]
-      [(No) false])))
+      bin-elem-ty))
+    (if (and
+      (be_operand.compiler-backend-branch-uses-var? rhs load-dst)
+      (not (be_operand.compiler-backend-branch-uses-var? lhs load-dst)))
+      (LoadRhs lhs)
+      (if (and
+        (be_operand.compiler-backend-branch-uses-var? lhs load-dst)
+        (not (be_operand.compiler-backend-branch-uses-var? rhs load-dst))
+        (or
+          (be_state.compiler-backend-mode-sse2? mode)
+          (compiler-backend-vector-binop-operands-swappable?
+            backend-state
+            op
+            bin-elem-ty
+            (& lhs)
+            (& rhs))))
+        (LoadLhs rhs)
+        (No)))
+    (No)))
 
 (define (compiler-backend-vector-prefix-bool-op?
   [op : compiler_ir_types.CompilerIrVectorPrefixOp]) : bool
@@ -7547,6 +7567,196 @@
     [(Var id)
       (compiler-backend-avx2-sign-bit-mask-mode-for-var backend-state id)]
     [_ 0]))
+
+(define (compiler-backend-non-nan-float-clear!
+  [function-state : be_state.CompilerBackendFunctionState]) : unit
+  (when
+    (>
+      (array-length
+        (be_state.compiler-backend-function-state-i64-array
+          function-state
+          be_state.compiler-backend-function-i64-array-non-nan-floats))
+      0)
+    (be_state.compiler-backend-function-state-set-i64-array!
+      function-state
+      be_state.compiler-backend-function-i64-array-non-nan-floats
+      (__tl_make-array i64 0))))
+
+;; Pre-pass over a function containing packed float VectorBinOps: record each
+;; single-def SSA var whose scalar or all-lane vector value is provably non-NaN
+;; (non-NaN float literal, splat of a non-NaN float, integer->float cast, or a
+;; copy/splat chain from one). Stored per var as 1 (proven non-NaN); all other
+;; entries are conservatively treated as possibly-NaN.
+(define (compiler-backend-non-nan-float-plan!
+  [function-state : be_state.CompilerBackendFunctionState]
+  [vars : i64]
+  [params : (& params compiler_ir_types.CompilerIrParamSeq)]
+  [blocks : (& blocks compiler_ir_types.CompilerIrBlockList)]
+  [has-vector-float-binop? : bool]) : unit
+  (compiler-backend-non-nan-float-clear! function-state)
+  (when
+    (and has-vector-float-binop? (> vars 0))
+    (match blocks
+      [(Array seq)
+        (let
+          [table : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+          [has-non-nan : bool false]
+          [has-candidate : bool false]
+          [pcount : i64 (compiler_ir_types.compiler-ir-param-seq-count params)]
+          [bcount : i64 (compiler_ir_types.compiler-ir-block-seq-count seq)]
+          (for [p (iterator.range 0 pcount)]
+            (match (compiler_ir_types.compiler-ir-param-seq-borrow params p)
+              [(Param _ _ id)
+                (when (and (>= id 0) (< id vars)) (set! (array-ref table id) 2))]))
+          (for [b (iterator.range 0 bcount)]
+            (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
+              [(Block _ instrs)
+                (for [i (iterator.range 0 instrs.len)]
+                  (let
+                    [instr
+                      (compiler_ir_types.compiler-ir-instr-seq-borrow instrs i)]
+                    [dst : i64 (compiler_ir_types.compiler-ir-instr-dst instr)]
+                    (when
+                      (and (>= dst 0) (< dst vars))
+                      (if (!= (array-ref table dst) 0)
+                        (set! (array-ref table dst) 2)
+                        (let
+                          [tag : i64
+                            (match instr
+                              [(Mov _ value ty)
+                                (match (& value)
+                                  [(F64 bits)
+                                    (if (be_operand.compiler-backend-float-bits-non-nan?
+                                      ty
+                                      bits)
+                                      1
+                                      2)]
+                                  [(Var _)
+                                    (if (be_operand.compiler-backend-float-type?
+                                      ty)
+                                      3
+                                      2)]
+                                  [_ 2])]
+                              [(Splat _ value _ ty)
+                                (match (& value)
+                                  [(F64 bits)
+                                    (if (be_operand.compiler-backend-float-bits-non-nan?
+                                      ty
+                                      bits)
+                                      1
+                                      2)]
+                                  [(Var _)
+                                    (if (be_operand.compiler-backend-float-type?
+                                      ty)
+                                      3
+                                      2)]
+                                  [_ 2])]
+                              [(Cast _ _ from-ty to-ty)
+                                (if (and
+                                  (be_operand.compiler-backend-intlike-scalar-type?
+                                    from-ty)
+                                  (be_operand.compiler-backend-float-type?
+                                    to-ty))
+                                  1
+                                  2)]
+                              [_ 2])]
+                          (set! (array-ref table dst) tag)
+                          (when (= tag 1) (set! has-non-nan true))
+                          (when (= tag 3) (set! has-candidate true)))))))]))
+          (when
+            (and has-non-nan has-candidate)
+            (let
+              [changed : bool true]
+              [iters : i64 0]
+              (while (and changed (< iters 4))
+                (set! changed false)
+                (set! iters (+ iters 1))
+                (for [b (iterator.range 0 bcount)]
+                  (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
+                    [(Block _ instrs)
+                      (for [i (iterator.range 0 instrs.len)]
+                        (match (compiler_ir_types.compiler-ir-instr-seq-borrow
+                          instrs
+                          i)
+                          [(Mov dst value _)
+                            (when
+                              (and
+                                (>= dst 0)
+                                (< dst vars)
+                                (= (array-ref table dst) 3))
+                              (match (& value)
+                                [(Var src)
+                                  (when
+                                    (and
+                                      (>= src 0)
+                                      (< src vars)
+                                      (= (array-ref table src) 1))
+                                    (set! (array-ref table dst) 1)
+                                    (set! changed true))]
+                                [_ unit]))]
+                          [(Splat dst value _ _)
+                            (when
+                              (and
+                                (>= dst 0)
+                                (< dst vars)
+                                (= (array-ref table dst) 3))
+                              (match (& value)
+                                [(Var src)
+                                  (when
+                                    (and
+                                      (>= src 0)
+                                      (< src vars)
+                                      (= (array-ref table src) 1))
+                                    (set! (array-ref table dst) 1)
+                                    (set! changed true))]
+                                [_ unit]))]
+                          [_ unit]))])))))
+          (when
+            has-non-nan
+            (be_state.compiler-backend-function-state-set-i64-array!
+              function-state
+              be_state.compiler-backend-function-i64-array-non-nan-floats
+              table)))])))
+
+(define (compiler-backend-non-nan-float-value?
+  [backend-state : be_state.CompilerBackendState]
+  [elem-ty : (& elem-ty compiler_ast_types.AstType)]
+  [value : (& value compiler_ir_types.CompilerIrValue)]) : bool
+  (match value
+    [(F64 bits) (be_operand.compiler-backend-float-bits-non-nan? elem-ty bits)]
+    [(Var id)
+      (let
+        [table : (__tl_dyn-array i64)
+          (be_state.compiler-backend-function-state-i64-array
+            (be_state.compiler-backend-state-function-state backend-state)
+            be_state.compiler-backend-function-i64-array-non-nan-floats)]
+        (and (>= id 0) (< id (array-length table)) (= (array-ref table id) 1)))]
+    [_ false]))
+
+(define (compiler-backend-vector-binop-operand-swappable?
+  [backend-state : be_state.CompilerBackendState]
+  [op : (& op compiler_ir_types.CompilerIrBinOp)]
+  [elem-ty : (& elem-ty compiler_ast_types.AstType)]
+  [operand : (& operand compiler_ir_types.CompilerIrValue)]) : bool
+  (or
+    (be_operand.compiler-backend-operand-swappable-binop? op elem-ty)
+    (and
+      (be_operand.compiler-backend-float-commutative-binop? op elem-ty)
+      (compiler-backend-non-nan-float-value? backend-state elem-ty operand))))
+
+(define (compiler-backend-vector-binop-operands-swappable?
+  [backend-state : be_state.CompilerBackendState]
+  [op : (& op compiler_ir_types.CompilerIrBinOp)]
+  [elem-ty : (& elem-ty compiler_ast_types.AstType)]
+  [lhs : (& lhs compiler_ir_types.CompilerIrValue)]
+  [rhs : (& rhs compiler_ir_types.CompilerIrValue)]) : bool
+  (or
+    (be_operand.compiler-backend-operand-swappable-binop? op elem-ty)
+    (and
+      (be_operand.compiler-backend-float-commutative-binop? op elem-ty)
+      (or
+        (compiler-backend-non-nan-float-value? backend-state elem-ty lhs)
+        (compiler-backend-non-nan-float-value? backend-state elem-ty rhs)))))
 
 (define (compiler-backend-emit-avx2-sign-bit-mask
   [type-segment-bases : i64]

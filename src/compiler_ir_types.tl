@@ -5377,6 +5377,7 @@
       (match ty
         [(ast.AstType.Func args result)
           (and
+            (ast.ast-type-list-store-valid? bases args)
             (compiler-ir-return-storage-type-list-valid?
               bases
               count
@@ -5390,12 +5391,14 @@
               budget
               (- depth 1)))]
         [(ast.AstType.Tuple items)
-          (compiler-ir-return-storage-type-list-valid?
-            bases
-            count
-            (& (ast.ast-type-list-from-store bases items))
-            budget
-            (- depth 1))]
+          (and
+            (ast.ast-type-list-store-valid? bases items)
+            (compiler-ir-return-storage-type-list-valid?
+              bases
+              count
+              (& (ast.ast-type-list-from-store bases items))
+              budget
+              (- depth 1)))]
         [(ast.AstType.Array inner len)
           (and
             (>= len 0)

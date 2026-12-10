@@ -90,10 +90,6 @@
     (set! (array-ref v.slots index) value)
     (set! v.len (+ index 1))))
 
-(define (fmt-cst-list-from-vec [items : FormatCstVec])
-  (:cold) : FormatCstList
-  (FormatCstList items.slots 0 items.len))
-
 (define (fmt-cst-list-view [items : (& items FormatCstList)])
   (:cold) : (& items (Slice FormatCst))
   (slice-view items.slots items.start items.len))
@@ -148,7 +144,7 @@
   (let
     [items : FormatCstVec (FormatCstVec (__tl_make-array FormatCst 0) 0)]
     [next (try (fmt-parse-seq-into-result stream idx stop-tag (&mut items)))]
-    (Ok (ParsedList (fmt-cst-list-from-vec items) next))))
+    (Ok (ParsedList (FormatCstList items.slots 0 items.len) next))))
 
 (define (fmt-parse-one-primary-result
   [stream : (& tokens.FormatTokenStream)]

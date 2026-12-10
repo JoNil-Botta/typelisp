@@ -21,6 +21,7 @@
 (import linker_pe_resolve as pe)
 (import linker_static_graph as graph)
 (import stdlib.byte_buf as buf)
+(import stdlib.fs)
 (import stdlib.hashmap)
 (import stdlib.io)
 (import stdlib.iterator)
@@ -427,9 +428,11 @@ sections: live 7, retained 0, unreached 2, discarded 1, folded 0, not allocated 
         (& machine.text)
         "\"outcome\":\"discarded\",\"reason\":\"gc/discard/comdat-loser\"}\n"
         "COFF COMDAT loser section traced")
+      ;; The unresolved import records its kind, as an ELF undefined
+      ;; reference does.
       (assert-has
         (& machine.text)
-        "{\"seq\":17,\"kind\":\"status\",\"status\":\"failed\",\"failure\":\"unclassified\"}\n"
+        "{\"seq\":17,\"kind\":\"status\",\"status\":\"failed\",\"failure\":\"undefined-symbol\"}\n"
         "COFF failure traced"))
     (let
       [g (pe-builtin-graph)]
@@ -741,6 +744,65 @@ strong: ret
       "\"message\":\"a\\u00ffé\\\"\\u00c3\"}\n"
       "invalid UTF-8 bytes are escaped")))
 
+;; Links that share an explanation or trace path stage it under their own
+;; pid, so neither moves the other's half-written file into place. The
+;; staging sibling is moved over the path and does not remain.
+(define (assert-staged-write) : unit
+  (test.assert-string-eq
+    (& (trace.staging-path "out/link.trace" 41))
+    "out/link.trace.41.partial"
+    "staging name carries the pid")
+  (test.assert-true
+    (not
+      (string.eq (& (trace.staging-path "x" 1)) (& (trace.staging-path "x" 2))))
+    "two processes stage one path apart")
+  (match (fs.try-create-temp-dir "linker-explain")
+    [(ErrIoString error) (io.panic (io.error-message error))]
+    [(OkIoString root)
+      (let
+        [path (fs.path-join (& root) "link.trace")]
+        [staged (trace.staging-path (& path) (fs.process-id))]
+        (test.assert-string-eq
+          (& (status-text (trace.write-whole (& path) "whole\n")))
+          "ok"
+          "trace written whole")
+        (match (io.try-read-file (& path))
+          [(OkIoBytes bytes)
+            (test.assert-string-eq
+              (& (buf.to-string bytes))
+              "whole\n"
+              "published trace bytes")]
+          [(ErrIoBytes error) (io.panic (io.error-message error))])
+        (test.assert-true
+          (not (io.file-exists? staged))
+          "staging file moved into place")
+        (match (fs.try-remove-file (& path))
+          [(OkIoUnit) unit]
+          [(ErrIoUnit error) (io.panic (io.error-message error))])
+        ;; A path that cannot be replaced (a directory) fails the write and
+        ;; leaves no staging file.
+        (let
+          [blocked (fs.path-join (& root) "blocked.trace")]
+          (match (fs.try-mkdir (& blocked))
+            [(OkIoUnit) unit]
+            [(ErrIoUnit error) (io.panic (io.error-message error))])
+          (test.assert-true
+            (not
+              (string.eq
+                (& (status-text (trace.write-whole (& blocked) "whole\n")))
+                "ok"))
+            "a directory is not replaced by a trace")
+          (test.assert-true
+            (not
+              (io.file-exists? (trace.staging-path (& blocked) (fs.process-id))))
+            "a failed write leaves no staging file")
+          (match (fs.try-remove-dir (& blocked))
+            [(OkIoUnit) unit]
+            [(ErrIoUnit error) (io.panic (io.error-message error))]))
+        (match (fs.try-remove-dir (& root))
+          [(OkIoUnit) unit]
+          [(ErrIoUnit error) (io.panic (io.error-message error))]))]))
+
 (define (main) : i64
   (assert-limit-paths)
   (assert-trace-limit-fails)
@@ -750,4 +812,5 @@ strong: ret
   (assert-elf-classes)
   (assert-elf-duplicate)
   (assert-pe)
+  (assert-staged-write)
   42)

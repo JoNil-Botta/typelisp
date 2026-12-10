@@ -1,0 +1,2 @@
+{"path":"src/compiler_backend_runtime_prune.tl","owner":"decl-v1/6:define13:index-labels!","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"3/1/1:(12/1:&12/6:labels2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"src/compiler_backend_runtime_prune.tl","owner":"decl-v1/6:define13:index-labels!","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"3/1/1:(12/1:&12/6:owners2/1:)","provenance":"editable-source","occurrence":0}

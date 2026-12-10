@@ -3779,7 +3779,9 @@
 ;; section, so its lookup scans that section alone (LOCAL-TABLE?): `ld -shared`
 ;; would put linker-defined `__start_`/`__stop_` symbols in the dynamic symbol
 ;; table. There, and in a COFF function's single associative section (which
-;; bounds the object's section count), every row carries its own header.
+;; bounds the object's section count), a function's first row in the text
+;; heads its rows. Cold-stub placement reorders them, so a row of another path
+;; is a self-contained `2, path - ., pc - ., location` instead.
 (define (compiler-backend-abort-table-prefix
   [target : be_state.CompilerBackendTarget]
   [library? : bool]
@@ -3822,14 +3824,13 @@
             "\n")])
       "    .balign 4\n    .ifndef .L_tl_abort_table\n.L_tl_abort_table:\n    .endif\n"
       (if row-headers?
-        "    .long 1, \\path - .\n"
+        "    .ifndef .L_tl_abort_head\\fn\n.L_tl_abort_head\\fn:\n    .long 1, \\path - .\n    .set .L_tl_abort_is\\path\\fn, 1\n    .endif\n    .ifdef .L_tl_abort_is\\path\\fn\n    .long \\pc - ., \\location\n    .set .L_tl_abort_row\\pc, 1\n    .endif\n    .ifndef .L_tl_abort_row\\pc\n    .long 2, \\path - ., \\pc - ., \\location\n    .endif\n"
         (str_cat.str-cat
           "    .ifndef .L_tl_abort_head"
           key
           "\n.L_tl_abort_head"
           key
-          ":\n    .long 1, \\path - .\n    .endif\n"))
-      "    .long \\pc - ., \\location\n"
+          ":\n    .long 1, \\path - .\n    .endif\n    .long \\pc - ., \\location\n"))
       "    .popsection\n    .set .L_tl_abort_used_\\kind, 1\n    .endm\n")))
 
 ;; The 20-bit line and 12-bit column of an abort row. A coordinate past its
@@ -3928,15 +3929,17 @@
       site-reg
       "\n    addq $4, %r10\n    cmpq $1, "
       site-reg
-      ;; Zero is padding and 1 a path header; the row's path is saved in the
-      ;; descriptor's first word.
-      "\n    jb 2b\n    je 5f\n    leaq -4(%r10,"
+      ;; Zero is padding, 1 a path header (its path is saved in the
+      ;; descriptor's first word) and 2 a row with its own path.
+      "\n    jb 2b\n    je 5f\n    cmpq $2, "
+      site-reg
+      "\n    je 8f\n    leaq -4(%r10,"
       site-reg
       "), "
       site-reg
       "\n    addq $4, %r10\n    cmpq %rax, "
       site-reg
-      "\n    jne 2b\n    leaq "
+      "\n    jne 2b\n4:\n    leaq "
       descriptor
       "(%rsp), "
       site-reg
@@ -3949,7 +3952,17 @@
       ;; The path's byte length, counted up to its NUL.
       "), %rax\n    movq %rax, %r10\n6:\n    cmpb $0, (%r10)\n    je 7f\n    incq %r10\n    jmp 6b\n7:\n    subq %rax, %r10\n    movq %r10, 8("
       site-reg
-      ")\n    call *%r11\n    ud2\n5:\n    movslq (%r10), "
+      ")\n    call *%r11\n    ud2\n8:\n    movslq 4(%r10), "
+      site-reg
+      "\n    leaq 4(%r10,"
+      site-reg
+      "), "
+      site-reg
+      "\n    addq $12, %r10\n    cmpq %rax, "
+      site-reg
+      "\n    jne 2b\n    movslq -12(%r10), %rax\n    leaq -12(%r10,%rax), %rax\n    movq %rax, "
+      descriptor
+      "(%rsp)\n    jmp 4b\n5:\n    movslq (%r10), "
       site-reg
       "\n    addq %r10, "
       site-reg

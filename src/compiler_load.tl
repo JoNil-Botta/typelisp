@@ -9718,7 +9718,7 @@
         source
         cfgs
         pools
-        cdiag.compiler-error-budget-default)]
+        state.invocation-paths.max-errors)]
     [program-diagnostics : (Tuple ast.AstProgram cdiag.CompilerDiagnosticList)
       (match recovered
         [(Parsed program diagnostics) (tuple program (deref diagnostics))]

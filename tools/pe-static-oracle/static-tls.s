@@ -260,3 +260,29 @@ finish:
     call ExitProcess
     int3
 .seh_endproc
+.ifdef msvc_tls
+# The MSVC tlssup convention: the image consumes this `_tls_used`. Its
+# Characteristics is 0; the linker fills in the template alignment.
+.section .tls,"dw"
+_tls_start:
+    .byte 0
+.section .tls$ZZZ,"dw"
+_tls_end:
+    .byte 0
+.section .CRT$XLA,"dr"
+__xl_a:
+    .quad 0
+.section .CRT$XLZ,"dr"
+    .quad 0
+.section .rdata$T,"dr"
+.p2align 3
+.globl _tls_used
+_tls_used:
+    .quad _tls_start, _tls_end, _tls_index, __xl_a+8
+    .long 0, 0
+.bss
+.p2align 2
+.globl _tls_index
+_tls_index:
+    .long 0
+.endif

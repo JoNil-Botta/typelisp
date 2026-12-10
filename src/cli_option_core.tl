@@ -492,7 +492,9 @@
   (fetched-sources pkg_cache.PackageSourceInputs)
   (lock-controls lock_controls.PackageLockTestControls)
   (native-tools native_tools.InvocationNativeTools)
-  (package-policy pkg_policy.PackagePolicy))
+  (package-policy pkg_policy.PackagePolicy)
+  ;; Each compiled root's error budget (`--max-errors`).
+  (max-errors i64))
 
 (define (compiler-invocation-path [path : (& str)] [cwd : (& str)]) : String
   (native_tools.compiler-invocation-path path cwd))
@@ -785,7 +787,8 @@
       (pkg_cache.package-source-inputs-empty)
       lock-inputs
       native-tools
-      (pkg_policy.package-policy-default))))
+      (pkg_policy.package-policy-default)
+      cdiag.compiler-error-budget-default)))
 
 (define (clone-compiler-invocation-paths [paths : (& CompilerInvocationPaths)]) : CompilerInvocationPaths
   (CompilerInvocationPaths
@@ -808,7 +811,8 @@
     (pkg_cache.clone-package-source-inputs (& paths.fetched-sources))
     (lock_controls.clone-controls (& paths.lock-controls))
     (native_tools.clone-invocation-native-tools (& paths.native-tools))
-    (pkg_policy.clone-package-policy (& paths.package-policy))))
+    (pkg_policy.clone-package-policy (& paths.package-policy))
+    paths.max-errors))
 
 (define (compiler-invocation-paths-with-debug
   [paths : (& CompilerInvocationPaths)]
@@ -832,6 +836,7 @@
   (has-debug bool)
   (profile pkg_profile.PackageProfile)
   (has-profile bool)
+  (has-max-errors bool)
   (paths CompilerInvocationPaths))
 
 (define (cli-compile-options)
@@ -852,6 +857,7 @@
     false
     (pkg_profile.package-default-profile)
     false
+    false
     paths))
 
 (define (clone-cli-compile-options [options : (& CliCompileOptions)]) : CliCompileOptions
@@ -868,6 +874,7 @@
     options.has-debug
     (pkg_profile.clone-package-profile (& options.profile))
     options.has-profile
+    options.has-max-errors
     (clone-compiler-invocation-paths (& options.paths))))
 
 ;; Size-optimized builds default SPMD lowering to scalar (avoiding vector and
@@ -958,6 +965,55 @@
     [(Avx2) "avx2"]
     [(Avx512) "avx512"]))
 
+;; `--max-errors` takes decimal digits only (leading zeros allowed) from 1 to
+;; `compiler-error-budget-max`; -1 for anything else. The cap is checked per
+;; digit, so no input can overflow.
+(define (cli-option-max-errors [value : (& value str)])
+  (:cold) : i64
+  (let
+    [count : i64 (string.string-length value)]
+    [index : i64 0]
+    [result : i64 0]
+    [ok : bool (> count 0)]
+    (while (and ok (< index count))
+      (let
+        [c : char (string.string-ref value index)]
+        (if (and (>= c '0') (<= c '9'))
+          (begin
+            (set! result (+ (* result 10) (- (cast c : i64) (cast '0' : i64))))
+            (when (> result cdiag.compiler-error-budget-max) (set! ok false)))
+          (set! ok false)))
+      (+= index 1))
+    (if (and ok (> result 0))
+      result
+      -1)))
+
+;; The one wording every compiling command reports for `--max-errors`.
+(define (cli-option-max-errors!
+  [options : (&mut options CliCompileOptions)]
+  [args : (&mut args CliArgs)])
+  (:cold) : unit
+  (let
+    [limit : i64 (cli-option-max-errors (& (cli-args-value args)))]
+    (cond
+      [options.has-max-errors
+        (cli-args-fail!
+          args
+          (string.concat3-borrowed
+            (& args.command)
+            ": --max-errors"
+            " was provided more than once"))]
+      [(< limit 0)
+        (cli-args-fail!
+          args
+          (string.concat3-borrowed
+            (& args.command)
+            ": --max-errors"
+            " expects an integer from 1 to 1000000"))]
+      [else
+        (set! options.paths.max-errors limit)
+        (set! options.has-max-errors true)])))
+
 (define (cli-option-duplicate! [args : (&mut args CliArgs)])
   (:cold) : unit
   (cli-args-fail!
@@ -1025,6 +1081,9 @@
   [args : (&mut args CliArgs)])
   (:cold) : bool
   (cond
+    [(string.eq args.name "--max-errors")
+      (cli-option-max-errors! options args)
+      true]
     [(not (cli-compile-option? (& args.name))) false]
     [(string.eq args.name "--debug")
       (if options.has-debug

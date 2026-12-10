@@ -1,0 +1,4 @@
+path	required	advisory	reason
+src/tests/comptime_host_smoke.tl	stage2-compile-profile-verifier	@compiler	Direct fixture input in verify-compile-profile.sh.
+src/tests/scan_storage_growth.tl	stage2-compile-profile-verifier	@compiler	Direct fixture input in verify-compile-profile.sh.
+src/compiler_profile_summary.tl	stage2-inline-typelisp-tests	@compiler	Direct named source input to its owning verifier.

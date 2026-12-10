@@ -1,0 +1,16 @@
+path	required	advisory	reason
+tests/integration/stdlib_hash_generated.tl	ir-observability-golden	@corpus	Direct fixture input in verify-ir-observability.sh.
+tests/integration/maybe_result.tl	stage2-selfhost-compile-manifest	@corpus	Direct tracked input named by its owning verifier or compile manifest.
+tests/integration/stdlib_serialize_json.tl	stage2-compile-profile-verifier	@corpus	Direct tracked input named by its owning verifier or compile manifest.
+tests/integration/stdlib_text_buf.tl	stage2-compile-profile-verifier	@corpus	Direct tracked input named by its owning verifier or compile manifest.
+tests/integration/str_cat_native_arities.tl	stage2-compile-profile-verifier	@corpus	Direct tracked input named by its owning verifier or compile manifest.
+tests/integration/str_cat_scoped_region.tl	stage2-compile-profile-verifier	@corpus	Direct tracked input named by its owning verifier or compile manifest.
+tests/integration/string_append.tl	stage2-deterministic-assembly	@corpus	Direct tracked input named by its owning verifier or compile manifest.
+tests/integration/string_concat_deep.tl	stage2-compile-profile-verifier	@corpus	Direct tracked input named by its owning verifier or compile manifest.
+tests/integration/string_eq.tl	stage2-deterministic-assembly	@corpus	Direct tracked input named by its owning verifier or compile manifest.
+tests/integration/string_length.tl	stage2-deterministic-assembly,stage2-windows-coff-batch-plan	@corpus	Direct tracked input named by its owning verifier or compile manifest.
+tests/integration/string_match.tl	stage2-windows-coff-batch-plan	@corpus	Direct tracked input named by its owning verifier or compile manifest.
+tests/integration/string_record_extent.tl	stage2-windows-coff-batch-plan,stage2-native-link-generated-programs	@corpus	Direct tracked input named by its owning verifier or compile manifest.
+tests/integration/substring.tl	stage2-deterministic-assembly	@corpus	Direct tracked input named by its owning verifier or compile manifest.
+tests/integration/stdlib_math_ieee.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/string_literal_eq.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Declared primary source or suite member in the reviewed fixture inventories.

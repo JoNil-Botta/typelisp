@@ -1988,34 +1988,16 @@ extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
 profile	linux-1	linux
 decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
-profile	linux-2	linux
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
-extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
 profile	linux-24	linux
 decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
 profile	linux-25	linux
 decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
-profile	linux-26	linux
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
-extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
-profile	linux-27	linux
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
-extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
-profile	linux-3	linux
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
-extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
 profile	linux-32	linux
 decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
 profile	linux-33	linux
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
-extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
-profile	linux-34	linux
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
-extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
-profile	linux-35	linux
 decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
 profile	linux-56	linux
@@ -2024,19 +2006,10 @@ extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
 profile	linux-57	linux
 decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
-profile	linux-58	linux
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
-extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
-profile	linux-59	linux
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
-extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
 profile	windows-0	windows
 decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
 profile	windows-1	windows
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
-extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
-profile	windows-2	windows
 decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
 profile	windows-24	windows
@@ -2045,36 +2018,15 @@ extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
 profile	windows-25	windows
 decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
-profile	windows-26	windows
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
-extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
-profile	windows-27	windows
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
-extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
-profile	windows-3	windows
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
-extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
 profile	windows-32	windows
 decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
 profile	windows-33	windows
 decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
-profile	windows-34	windows
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
-extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
-profile	windows-35	windows
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
-extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy
 profile	windows-56	windows
 decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
 profile	windows-57	windows
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
-extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
-profile	windows-58	windows
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
-extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh
-profile	windows-59	windows
 decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
 extern-link	extern:stdlib.string/string-runtime-copy-bytes!	tl_memcpy_fresh

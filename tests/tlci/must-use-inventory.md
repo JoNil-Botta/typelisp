@@ -274,9 +274,10 @@ Exclusions:
 - `SpecHeldFailure` is the `held` field of `SpecSubstWalk`, never a returned
   value; the walk turns a held diagnostic into its `Err` when it ends.
 
-## Compiler driver and command frontends (#7457, partial)
+## Compiler driver and command frontends (#7457)
 
-Mark 24 declarations in the driver, compile, clean, option and test cores.
+Mark 31 declarations in the driver, check, compile, clean, option, header,
+package-fetch and test cores.
 Each carries a driver diagnostic, a command configuration error or a test
 outcome, so a discard would drop a diagnostic or run an incomplete command. Every existing consumer
 already matches, binds, returns or passes its value, so no call site changes,
@@ -295,6 +296,10 @@ holds these decisions and shares the object gate's checks.
 | `clean_cli_core` | 1 | `ResultCleanConfig` | Preserve argument errors. |
 | `cli_option_core` | 1 | `ResultCliBackendMode` | Preserve an invalid `--backend` value. |
 | `test_cli_core` | 9 | `ResultTestConfig`, `ResultTestBatchPaths`, `ResultTestSeed`, `ResultTestPackageTotals`, `ResultTestFileCheck`, `ResultTlTestPackageLinkInputs`, `ResultTlTestInlineCheck`, `TlTestChildOutcome`, `InlineCombinedLoad` | Preserve argument, `--batch` list and `--seed` errors, a failed link-input provider, inline typecheck diagnostics and the `--combined` load error, which is now reported before the single-file fallback. The mixed `ResultTestPackageTotals` and `ResultTestFileCheck` are marked: their `Failed`/`Err` states set the aggregate counts and the command exit status. `TlTestChildOutcome` is marked because its `InfrastructureFailed` carries the harness launch diagnostic. |
+| `compiler_check_core` | 4 | `ResultCompilerCheck`, `ResultCompilerCheckWithPaths`, `ResultCompilerCheckOverlay`, `ResultCompilerCheckOverlayPackage` | Preserve the check diagnostics and advisory lists of single-file, path-carrying, overlay and package checks. |
+| `check_cli_core` | 1 | `ResultSelfhostCheckConfig` | Preserve argument errors. |
+| `header_cli_core` | 1 | `ResultHeaderConfig` | Preserve argument errors. |
+| `package_fetch_cli_core` | 1 | `ResultFetchConfig` | Preserve argument errors. |
 | `repl_cli_core` | 3 | `ReplLineResult`, `ResultReplString`, `ResultReplDeclList` | Marked earlier; listed so the gate covers the module. |
 
 Exclusions:
@@ -303,10 +308,8 @@ Exclusions:
   `Unavailable` is an observation, not a failure. The cache command has no
   recoverable Result carrier.
 - `CliOptionMatch` reports whether an option was present.
-- `compiler_check_core` and the check and run command cores are left to the
-  rest of #7457.
 
-## Compiler loader (#7457, partial)
+## Compiler loader (#7457)
 
 Mark all 29 `Result*` carriers in `src/compiler_load.tl`: module loading,
 import and include resolution, package entry, `.tli` hydration and dependency
@@ -328,7 +331,7 @@ load's own diagnostic: the registry keeps the first such error and
 `compiler-load-session-state-dependency-catalog-release!` reports it once,
 ahead of any later release failure.
 
-## Unowned CLI commands (#7457, partial)
+## Unowned CLI commands (#7457)
 
 Mark 14 declarations in the run, expand, expand-query and `.tli` command
 cores. Each carries an argument error, a catalog or interface diagnostic, or

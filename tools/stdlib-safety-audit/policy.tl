@@ -11,7 +11,7 @@
 (import (vector.vector String) as strings)
 
 (define (main) : i64
-  (cost.start! 65536)
+  (cost.start! 98304)
   (unless (= (io.arg-count) 3) (io.panic "usage: policy GRAPH POLICY"))
   (let
     [p (table.lines (io.arg 2))]

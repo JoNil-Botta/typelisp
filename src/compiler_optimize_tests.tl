@@ -1,6 +1,7 @@
 ;; compiler_optimize_tests.tl - Selfhost optimizer fixtures split from production.
 (import stdlib.iterator)
 (import compiler_optimize as opt)
+(import compiler_allocation_profile as allocation_profile)
 (import compiler_opt_level as opt_level)
 (import cli_option_core as cli_option)
 (import compiler_optimize.opt-natural-loop-work-empty-slots)
@@ -207,6 +208,9 @@
             (ast.ast-node-pool-reader-type-segment-bases)
             14
             (ir.clone-compiler-ir-param-seq (& params))
+            (&mut (opt.opt-use-cache-new))
+            (& (opt.opt-cfg-context-empty))
+            false
             (opt-ctor-adopt-loop-test-blocks mode false))]
         [expected : ir.CompilerIrBlockList
           (opt-ctor-adopt-loop-test-blocks mode (>= mode 3))]
@@ -234,6 +238,9 @@
             (ast.ast-node-pool-reader-type-segment-bases)
             13
             (ir.clone-compiler-ir-param-seq (& params))
+            (&mut (opt.opt-use-cache-new))
+            (& (opt.opt-cfg-context-empty))
+            false
             (opt-ctor-adopt-test-blocks mode false))]
         [expected : ir.CompilerIrBlockList
           (opt-ctor-adopt-test-blocks mode (< mode 5))]
@@ -242,6 +249,9 @@
             (ast.ast-node-pool-reader-type-segment-bases)
             13
             (ir.clone-compiler-ir-param-seq (& params))
+            (&mut (opt.opt-use-cache-new))
+            (& (opt.opt-cfg-context-empty))
+            false
             (ir.clone-compiler-ir-block-list (& out)))]
         (when
           (< mode 5)
@@ -411,6 +421,7 @@
           (opt.opt-slot-fwd-function-blocks
             23
             (opt.opt-exclusive-sret-var (& input))
+            (&mut (opt.opt-use-cache-new))
             (opt-slot-fwd-test-blocks mode false))]
         [expected : ir.CompilerIrBlockList
           (opt-slot-fwd-test-blocks mode forwards?)]
@@ -714,6 +725,7 @@
             sret-var
             (& params)
             (& clean)
+            (&mut (opt.opt-use-cache-new))
             in-blocks)]
         [out-func : ir.CompilerIrFunction
           (ir.CompilerIrFunction.Function
@@ -944,6 +956,7 @@
             (& params)
             (& clean)
             (& mem)
+            (&mut (opt.opt-use-cache-new))
             in-blocks)]
         [out-func : ir.CompilerIrFunction
           (ir.CompilerIrFunction.Function
@@ -1307,6 +1320,7 @@
             (& params)
             (& clean)
             (& mem)
+            (&mut (opt.opt-use-cache-new))
             in-blocks)]
         [out-func : ir.CompilerIrFunction
           (ir.CompilerIrFunction.Function
@@ -1541,6 +1555,7 @@
             (& params)
             (& clean)
             (& mem)
+            (&mut (opt.opt-use-cache-new))
             in-blocks)]
         [out-func : ir.CompilerIrFunction
           (ir.CompilerIrFunction.Function
@@ -4732,7 +4747,12 @@
   [pools : ast.AstNodePoolContext]
   [input : (&mut input opt.OptOptimizerInput)]
   [survivors : ir.CompilerIrFunctionSeq]) : ir.CompilerIrFunctionSeq
-  (match (opt.opt-optimizer-input-carry pools input survivors false)
+  (match (opt.opt-optimizer-input-carry
+    (allocation_profile.compiler-allocation-profile-none)
+    pools
+    input
+    survivors
+    false)
     [(Carried carried) carried]
     [(Unplaced _) (ir.compiler-ir-function-seq-empty)]))
 
@@ -4794,7 +4814,9 @@
     (test.assert-true
       (opt-input-arena-all-placed? (& input) (& carried))
       "the carried survivors are the placed bodies")
-    (opt.opt-optimizer-input-release-all! (&mut input))))
+    (opt.opt-optimizer-input-release-all!
+      (allocation_profile.compiler-allocation-profile-none)
+      (&mut input))))
 
 ;; A survivor the stage never placed is copied into the input arena, so the
 ;; loop still reads nothing from the arena that produced it: here the source
@@ -4884,6 +4906,7 @@
         (ir.compiler-ir-function-builder-to-seq builder))]
     [refused : String
       (match (opt.opt-optimizer-input-carry
+        (allocation_profile.compiler-allocation-profile-none)
         pools
         (&mut input)
         (opt-input-arena-mixed-survivors (& candidates))
@@ -4891,7 +4914,12 @@
         [(Carried _) ""]
         [(Unplaced name) name])]
     [placed-carried : i64
-      (match (opt.opt-optimizer-input-carry pools (&mut input) placed-only true)
+      (match (opt.opt-optimizer-input-carry
+        (allocation_profile.compiler-allocation-profile-none)
+        pools
+        (&mut input)
+        placed-only
+        true)
         [(Carried carried) carried.len]
         [(Unplaced _) -1])]
     [copied : ir.CompilerIrFunctionSeq
@@ -4918,7 +4946,9 @@
         (& input)
         (ir.compiler-ir-function-seq-borrow (& copied) 1))
       "the unplaced survivor is a copy")
-    (opt.opt-optimizer-input-release-all! (&mut input))))
+    (opt.opt-optimizer-input-release-all!
+      (allocation_profile.compiler-allocation-profile-none)
+      (&mut input))))
 
 ;; Level 1 has no input arena: the stage places nothing and the loop reads the
 ;; stage's own sequence in place.
@@ -5047,14 +5077,22 @@
       "two chunks wait for the loop")
     (let
       [cursor : i64
-        (opt.opt-optimizer-input-release-passed! (&mut input.release) 0 0)]
+        (opt.opt-optimizer-input-release-passed!
+          (allocation_profile.compiler-allocation-profile-none)
+          (&mut input.release)
+          0
+          0)]
       (test.assert-i64-eq cursor 0 "after main, chunk 0 still has a reader")
       (test.assert-true
         (> (array-ref input.release.chunks 0) 0)
         "chunk 0 stays open while input_loop is ahead")
       (set!
         cursor
-        (opt.opt-optimizer-input-release-passed! (&mut input.release) 1 cursor))
+        (opt.opt-optimizer-input-release-passed!
+          (allocation_profile.compiler-allocation-profile-none)
+          (&mut input.release)
+          1
+          cursor))
       (test.assert-i64-eq cursor 1 "chunk 0 goes after input_loop")
       (test.assert-i64-eq
         (array-ref input.release.chunks 0)
@@ -5065,14 +5103,22 @@
         "chunk 1 stays open while input_leaf is ahead")
       (set!
         cursor
-        (opt.opt-optimizer-input-release-passed! (&mut input.release) 2 cursor))
+        (opt.opt-optimizer-input-release-passed!
+          (allocation_profile.compiler-allocation-profile-none)
+          (&mut input.release)
+          2
+          cursor))
       (test.assert-i64-eq
         (array-ref input.release.chunks 1)
         0
         "chunk 1 goes after input_leaf")
       (set!
         cursor
-        (opt.opt-optimizer-input-release-passed! (&mut input.release) 3 cursor))
+        (opt.opt-optimizer-input-release-passed!
+          (allocation_profile.compiler-allocation-profile-none)
+          (&mut input.release)
+          3
+          cursor))
       (test.assert-i64-eq cursor 2 "the copy releases no chunk")
       (let
         [copy-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks copy)]
@@ -5082,7 +5128,9 @@
             "input_leaf")
           1
           "the copied survivor outlives every chunk"))
-      (opt.opt-optimizer-input-release-all! (&mut input)))))
+      (opt.opt-optimizer-input-release-all!
+        (allocation_profile.compiler-allocation-profile-none)
+        (&mut input)))))
 
 ;; The production level-2 path destroys the inline arena before its
 ;; per-function loop, so every body the loop reads must already be resident in
@@ -5575,7 +5623,9 @@
         [lifetimes : ast.AstLifetimeList
           (ast.ast-lifetime-cons 71 (& (ast.ast-lifetime-list-new)))]
         [nominal : ast.AstType
-          (StructArgs (opt-test-symbol "retained") (box lifetimes))]
+          (StructArgs
+            (opt-test-symbol "retained")
+            (ast.ast-lifetime-list-intern-with-pools (& job) (& lifetimes)))]
         [array : ast.AstType (ast.ast-ty-array-with-pools job (& nominal) 4)]
         [boxed : ast.AstType (ast.ast-ty-box-with-pools job (& array))]
         [reference : ast.AstType (ast.ast-ty-ref-with-pools job 71 (& boxed))]
@@ -7032,7 +7082,7 @@
     [bounds : ir.CompilerIrInstrSeq
       (opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (Nil)
+        (opt.opt-bounds-facts-empty)
         (Empty)
         (ir.clone-compiler-ir-instr-seq (& instrs)))]
     [vector-cse : ir.CompilerIrInstrSeq
@@ -14013,7 +14063,10 @@
   [rhs : ir.CompilerIrValue]
   [ty : ast.AstType]
   [value : bool]) : opt.OptDomCmpFacts
-  (opt.opt-dom-cmp-facts-cons (Fact op lhs rhs ty value 0) (Nil)))
+  (let
+    [facts : opt.OptDomCmpFacts (opt.opt-dom-cmp-facts-empty)]
+    (opt.opt-dom-cmp-facts-push! (&mut facts) (Fact op lhs rhs ty value 0))
+    facts))
 
 (define (opt-rule-a-probe
   [fact-op : ir.CompilerIrBinOp]
@@ -14354,32 +14407,31 @@
   [head-op : ir.CompilerIrBinOp]
   [mid-op : ir.CompilerIrBinOp]
   [op : ir.CompilerIrBinOp]) : i64
-  (match (opt.opt-dom-cmp-lookup-chained
-    (ast.ast-node-pool-reader-type-segment-bases)
-    (&
-      (opt.opt-dom-cmp-facts-cons
-        (Fact
-          head-op
-          (opt-rule-a-var)
-          (opt-rule-a-other)
-          (opt-rule-a-i64)
-          true
-          0)
-        (opt-rule-a-chain-tail-facts mid-op)))
-    (& op)
-    (& (opt-rule-a-var))
-    (& (Var 3))
-    (& (opt-rule-a-i64)))
-    [(No) 0]
-    [(Some decided)
-      (if decided
-        1
-        2)]))
+  (let
+    [facts : opt.OptDomCmpFacts (opt-rule-a-chain-tail-facts mid-op)]
+    (opt.opt-dom-cmp-facts-push!
+      (&mut facts)
+      (Fact head-op (opt-rule-a-var) (opt-rule-a-other) (opt-rule-a-i64) true 0))
+    (match (opt.opt-dom-cmp-lookup-chained
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (& facts)
+      (& op)
+      (& (opt-rule-a-var))
+      (& (Var 3))
+      (& (opt-rule-a-i64)))
+      [(No) 0]
+      [(Some decided)
+        (if decided
+          1
+          2)])))
 
 (define (opt-rule-a-chain-tail-facts [mid-op : ir.CompilerIrBinOp]) : opt.OptDomCmpFacts
-  (opt.opt-dom-cmp-facts-cons
-    (Fact mid-op (opt-rule-a-other) (Var 3) (opt-rule-a-i64) true 0)
-    (Nil)))
+  (let
+    [facts : opt.OptDomCmpFacts (opt.opt-dom-cmp-facts-empty)]
+    (opt.opt-dom-cmp-facts-push!
+      (&mut facts)
+      (Fact mid-op (opt-rule-a-other) (Var 3) (opt-rule-a-i64) true 0))
+    facts))
 
 ;; `i < n` chained through `n <mid-op> len`, queried as `i <op> len`.
 (define (opt-rule-a-chain-probe
@@ -14927,37 +14979,37 @@
     [duplicate : ir.CompilerIrInstrSeq
       (opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (Nil)
+        (opt.opt-bounds-facts-empty)
         (Empty)
         (opt-bounds-duplicate-instrs))]
     [different : ir.CompilerIrInstrSeq
       (opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (Nil)
+        (opt.opt-bounds-facts-empty)
         (Empty)
         (opt-bounds-different-instrs))]
     [redef : ir.CompilerIrInstrSeq
       (opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (Nil)
+        (opt.opt-bounds-facts-empty)
         (Empty)
         (opt-bounds-redef-instrs))]
     [call : ir.CompilerIrInstrSeq
       (opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (Nil)
+        (opt.opt-bounds-facts-empty)
         (Empty)
         (opt-bounds-call-instrs))]
     [branch : ir.CompilerIrInstrSeq
       (opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (Nil)
+        (opt.opt-bounds-facts-empty)
         (Empty)
         (opt-bounds-branch-instrs))]
     [copy : ir.CompilerIrInstrSeq
       (opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (Nil)
+        (opt.opt-bounds-facts-empty)
         (Empty)
         (opt-test-copy-instrs (opt.opt-copy-env-empty) (opt-bounds-copy-instrs)))]
     [dce : ir.CompilerIrInstrSeq
@@ -14978,13 +15030,13 @@
     [index-cast : ir.CompilerIrInstrSeq
       (opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (Nil)
+        (opt.opt-bounds-facts-empty)
         (Empty)
         (opt-bounds-index-cast-instrs))]
     [index-cast-redef : ir.CompilerIrInstrSeq
       (opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (Nil)
+        (opt.opt-bounds-facts-empty)
         (Empty)
         (opt-bounds-index-cast-redef-instrs))]
     (cond
@@ -15981,11 +16033,182 @@
       [(opt.opt-callgraph-has-edge? (& graph) a main) false]
       [else true])))
 
+;; IR-text names are symbols in the test intern table.
+(define (opt-cold-infer-test-cold?
+  [functions : (& functions ir.CompilerIrFunctionSeq)]
+  [name : String]) : bool
+  (let
+    [symbol : i64 (opt-test-symbol name)]
+    (for [slot (iterator.range 0 functions.len)]
+      (match (ir.compiler-ir-function-seq-borrow functions slot)
+        [(Function found _ _ _ _ _ cold?)
+          (when (ir.compiler-ir-symbol-eq? found symbol) (return cold?))]))
+    false))
+
+;; `c` is hand-cold. Its straight-line callee `b` and b's callees `lonely` and
+;; `spin` become cold. `self` is its own hot caller, `leaf` keeps hot caller
+;; `a`, `address_taken` is pinned by the `fn@` operand in `main`, and `looped`
+;; and `inner` are called inside loops of cold callers.
+(define (compiler-optimize-cold-infer-ok?) : bool
+  (match (irt.program
+    "function @main() -> i64 vars 3 {
+     entry:
+       %0 = call a() : i64
+       %1 = call c(0) : i64
+       %2 = mov fn@address_taken : i64
+       return %0
+     }
+     function @a() -> i64 vars 1 {
+     entry:
+       %0 = call leaf() : i64
+       return %0
+     }
+     function @c(n=%0:i64) -> i64 vars 4 cold {
+     entry:
+       %1 = call b() : i64
+       %2 = call leaf() : i64
+       %3 = call address_taken() : i64
+       jump head
+     head:
+       %3 = call looped() : i64
+       branch %0, head, exit
+     exit:
+       return %1
+     }
+     function @b() -> i64 vars 3 {
+     entry:
+       %0 = call self() : i64
+       %1 = call lonely() : i64
+       %2 = call spin(1) : i64
+       return %1
+     }
+     function @self() -> i64 vars 1 {
+     entry:
+       %0 = call self() : i64
+       return %0
+     }
+     function @spin(n=%0:i64) -> i64 vars 2 {
+     entry:
+       jump head
+     head:
+       %1 = call inner() : i64
+       branch %0, head, exit
+     exit:
+       return 0
+     }
+     function @lonely() -> i64 vars 0 {
+     entry:
+       return 0
+     }
+     function @leaf() -> i64 vars 0 {
+     entry:
+       return 0
+     }
+     function @inner() -> i64 vars 0 {
+     entry:
+       return 0
+     }
+     function @looped() -> i64 vars 0 {
+     entry:
+       return 0
+     }
+     function @address_taken() -> i64 vars 0 {
+     entry:
+       return 0
+     }")
+    [(Program globals functions externs _)
+      (let
+        [out : ir.CompilerIrFunctionSeq
+          (opt.opt-infer-cold-functions (& globals) (& externs) functions)]
+        (and
+          (opt-cold-infer-test-cold? (& out) "c")
+          (opt-cold-infer-test-cold? (& out) "b")
+          (opt-cold-infer-test-cold? (& out) "lonely")
+          (opt-cold-infer-test-cold? (& out) "spin")
+          (not (opt-cold-infer-test-cold? (& out) "main"))
+          (not (opt-cold-infer-test-cold? (& out) "a"))
+          (not (opt-cold-infer-test-cold? (& out) "self"))
+          (not (opt-cold-infer-test-cold? (& out) "inner"))
+          (not (opt-cold-infer-test-cold? (& out) "leaf"))
+          (not (opt-cold-infer-test-cold? (& out) "looped"))
+          (not (opt-cold-infer-test-cold? (& out) "address_taken"))))]))
+
+;; A plain callee reached only from cold `c` becomes cold, but an SPMD kernel at
+;; the same site stays hot: cold size code generation never runs a kernel.
+(define (compiler-optimize-cold-infer-spmd-ok?) : bool
+  (let
+    [kernel : i64 (opt-test-symbol "kernel")]
+    [abi : ir.CompilerIrSpmdPrivateAbi
+      (ir.CompilerIrSpmdPrivateAbi
+        (ir.CompilerIrSpmdPrivateAbiSchema.V1)
+        kernel
+        (ir.CompilerIrSpmdBackend.Avx2)
+        4
+        (ir.CompilerIrSpmdPrivateParamSeq
+          (__tl_make-array ir.CompilerIrSpmdPrivateParam 0)
+          0)
+        (ir.CompilerIrSpmdPrivateIndex.None)
+        (ir.CompilerIrSpmdPrivateResult.Unit))]
+    [c-body : ir.CompilerIrInstrSeq
+      (opt-test-instrs
+        (ir.CompilerIrInstr.SpmdCall
+          (box
+            (ir.CompilerIrInstrSpmdCallPayload
+              kernel
+              (ir.CompilerIrSpmdBackend.Avx2)
+              4
+              (ir.CompilerIrValue.Bool true)
+              (ir.CompilerIrSpmdCallArgSeq
+                (__tl_make-array ir.CompilerIrSpmdCallArg 0)
+                0)
+              (ir.CompilerIrSpmdCallResult.Unit)
+              (ir.CompilerIrSpmdCallOrigin.Private (box abi)))))
+        (ir.CompilerIrInstr.Call 0 (opt-test-symbol "plain") Nil (I64))
+        (irt.instr "return 0"))]
+    [functions : ir.CompilerIrFunctionSeq (ir.compiler-ir-function-seq-empty)]
+    (set!
+      functions
+      (ir.compiler-ir-function-seq-prepend
+        (& (opt-test-function-named "kernel" (opt-callgraph-return-instrs)))
+        (& functions)))
+    (set!
+      functions
+      (ir.compiler-ir-function-seq-prepend
+        (& (opt-test-function-named "plain" (opt-callgraph-return-instrs)))
+        (& functions)))
+    (set!
+      functions
+      (ir.compiler-ir-function-seq-prepend
+        (&
+          (match (opt-test-function-named "c" c-body)
+            [(Function name params ret frame blocks abi _)
+              (Function name params ret frame blocks abi true)]))
+        (& functions)))
+    (set!
+      functions
+      (ir.compiler-ir-function-seq-prepend
+        (&
+          (opt-test-function-named
+            "main"
+            (opt-callgraph-call-instrs (opt-test-symbol "c"))))
+        (& functions)))
+    (let
+      [out : ir.CompilerIrFunctionSeq
+        (opt.opt-infer-cold-functions
+          (& (ir.compiler-ir-global-seq-empty))
+          (& (ir.compiler-ir-extern-seq-empty))
+          functions)]
+      (and
+        (opt-cold-infer-test-cold? (& out) "plain")
+        (not (opt-cold-infer-test-cold? (& out) "kernel"))))))
+
 (define (compiler-optimize-callgraph-self-test) : i64
   (cond
     [(not (compiler-optimize-callgraph-acyclic-ok?)) 1]
     [(not (compiler-optimize-callgraph-recursive-ok?)) 2]
     [(not (compiler-optimize-callgraph-sorted-rows-ok?)) 3]
+    [(not (compiler-optimize-cold-infer-ok?)) 4]
+    [(not (compiler-optimize-cold-infer-spmd-ok?)) 5]
     [else 42]))
 
 (define (opt-inline-frame-params) : ir.CompilerIrParamSeq
@@ -36669,7 +36892,8 @@
                   (opt.opt-natural-loop-header outer)
                   (opt.opt-natural-loop-body outer)
                   blocks
-                  (opt.opt-used-array-new 64))]
+                  64
+                  (&mut (opt.opt-licm-pressure-scratch-empty)))]
               (cond
                 [(opt.opt-used-array-contains hot 10) 3]
                 [(not (opt.opt-used-array-contains hot 11)) 4]
@@ -46971,13 +47195,11 @@ exit:
 
 (define (opt-pcd-join-test-table [start : i64] [count : i64]) : opt.OptPureCallTable
   (let
-    [table : opt.OptPureCallTable (Nil)]
+    [table : opt.OptPureCallTable (opt.opt-pure-call-table-empty)]
     (for [i (iterator.range 0 count)]
-      (set!
-        table
-        (Cons
-          (opt.OptPureCallEntry (opt-pcd-test-pure) (One (Var 0)) (+ start i))
-          (box table))))
+      (opt.opt-pure-call-table-push!
+        (&mut table)
+        (opt.OptPureCallEntry (opt-pcd-test-pure) (One (Var 0)) (+ start i))))
     table))
 
 (test
@@ -46988,17 +47210,14 @@ exit:
         (& (opt-pcd-join-test-table 0 70))
         (& (opt-pcd-join-test-table 0 70)))]
     [expected : i64 69]
-    [done : bool false]
-    (while (not done)
-      (match table
-        [(Nil) (set! done true)]
-        [(Cons entry rest)
-          (test.assert-i64-eq
-            entry.dst
-            expected
-            "the bounded intersection preserves available-result order")
-          (-= expected 1)
-          (set! table (deref rest))]))
+    [i : i64 (- table.len 1)]
+    (while (>= i 0)
+      (test.assert-i64-eq
+        (array-ref table.slots i).dst
+        expected
+        "the bounded intersection preserves available-result order")
+      (-= expected 1)
+      (-= i 1))
     (test.assert-i64-eq expected 5 "only the most recent 64 entries survive")
     (test.assert-true
       (let
@@ -72900,14 +73119,15 @@ done:
         (& cells.arg-global)
         (& (opt-le-params 1)))]
     [copies (opt.OptBoundsDomVarRows (opt.opt-used-array-new 0))]
+    [cmp-facts : opt.OptDomCmpFacts (opt.opt-dom-cmp-facts-empty)]
+    (opt.opt-dom-cmp-facts-push!
+      (&mut cmp-facts)
+      (Fact (Lt) (Var 0) (Var 2) (I64) true 0))
     (opt.opt-len-eq-field-guarded?
       type-segment-bases
       use
       copies
-      (&
-        (opt.opt-dom-cmp-facts-cons
-          (Fact (Lt) (Var 0) (Var 2) (I64) true 0)
-          (Nil)))
+      (& cmp-facts)
       0
       (& (Var 0))
       (& (Var 6)))))
@@ -88342,6 +88562,7 @@ exit:
           (opt.opt-cfg-context-empty)
           (opt.opt-cfg-context-build source)))
       verified?
+      (&mut (opt.opt-use-cache-new))
       (& func))
       [(Result next context changed?)
         (test.assert-true
@@ -97418,6 +97639,7 @@ i0.cont:
               (opt-bitfold-fixture shape (opt-bitfold-type type-code))]
             [after : ir.CompilerIrFunction
               (opt.opt-bitfold-function
+                (&mut (opt.opt-use-cache-new))
                 (opt-bitfold-fixture shape (opt-bitfold-type type-code)))]
             [tag : i64 (+ (* shape 100) (* type-code 10))]
             (cond
@@ -99094,12 +99316,14 @@ i0.cont:
       (opt.opt-global-fact-table 0 (& (opt.opt-global-facts-new)))]
     [gc-uses : (__tl_dyn-array i64)
       (opt.opt-collect-blocks-uses-array 8 (& gc-blocks))]
+    [gc-changed? : bool false]
     [gc-out : ir.CompilerIrBlockList
       (opt.opt-global-copy-blocks
         (& gc-facts)
         (& gc-packs)
         (& gc-doms)
         (& gc-uses)
+        (&mut gc-changed?)
         (& gc-blocks))]
     [gc-out-fn : ir.CompilerIrFunction
       (match gc-func

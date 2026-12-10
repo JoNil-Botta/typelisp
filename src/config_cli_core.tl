@@ -103,22 +103,6 @@
   [value : json.Json]
   [origin : String]
   [reason : String]
-  [shadowed : bool]) : unit
-  (config-emit-row
-    output
-    key
-    value
-    origin
-    reason
-    shadowed
-    (json.member-list-empty)))
-
-(define (config-emit-row
-  [output : (&mut ConfigOutput)]
-  [key : String]
-  [value : json.Json]
-  [origin : String]
-  [reason : String]
   [shadowed : bool]
   [fields : json.JsonMemberSeq]) : unit
   (if output.structured
@@ -161,7 +145,8 @@
     value
     (config-origin-name origin)
     (load.resolved-compiler-origin-reason origin)
-    shadowed))
+    shadowed
+    (json.member-list-empty)))
 
 (define (config-emit-resolved
   [output : (&mut ConfigOutput)]
@@ -192,7 +177,8 @@
     (json.JsonArray (box (json.list-empty)))
     "builtin"
     "no configured entries"
-    false))
+    false
+    (json.member-list-empty)))
 
 (define (config-emit-list
   [output : (&mut ConfigOutput)]
@@ -463,7 +449,8 @@
         value
         "user"
         "machine-local user configuration"
-        false)
+        false
+        (json.member-list-empty))
       (config-emit-when verbose output key fallback Builtin true))
     (config-emit-resolved output key fallback Builtin false)))
 
@@ -487,7 +474,8 @@
       (json.JsonString "<redacted>")
       origin
       (string.copy reason)
-      false)))
+      false
+      (json.member-list-empty))))
 
 (define (config-emit-native-tools
   [output : (&mut ConfigOutput)]
@@ -511,7 +499,8 @@
         (json.JsonString "<redacted>")
         "derived"
         "native tool lookup"
-        false))))
+        false
+        (json.member-list-empty)))))
 
 (define (config-emit-operational
   [output : (&mut ConfigOutput)]
@@ -571,7 +560,8 @@
           [environment? "environment"]
           [else "builtin"])
         (cli.compiler-invocation-origin paths Sysroot)
-        false)
+        false
+        (json.member-list-empty))
       (when
         (and verbose sysroot.disabled explicit?)
         (config-emit
@@ -585,7 +575,8 @@
             false)
           "cli"
           "--sysroot"
-          true)))
+          true
+          (json.member-list-empty))))
     (when
       (and
         verbose
@@ -597,7 +588,8 @@
         (json.JsonString "<redacted>")
         "environment"
         "TYPELISP_SYSROOT"
-        true))
+        true
+        (json.member-list-empty)))
     (let
       [remap? : bool (not (string.eq (& paths.debug-path-remap) ""))]
       [lazy-origin : String (cli.compiler-invocation-origin paths LazyImports)]
@@ -615,7 +607,8 @@
           "environment"
           "builtin")
         (cli.compiler-invocation-origin paths DebugPathRemap)
-        false)
+        false
+        (json.member-list-empty))
       (config-emit
         output
         "temporary-root"
@@ -624,7 +617,8 @@
           "builtin"
           "environment")
         temp-origin
-        false)
+        false
+        (json.member-list-empty))
       (config-emit
         output
         "lazy-imports"
@@ -635,7 +629,8 @@
           "builtin"
           "environment")
         lazy-origin
-        false))
+        false
+        (json.member-list-empty)))
     (config-emit-resolved
       output
       "package-policy"
@@ -693,7 +688,8 @@
                 "manifest-target"]
               [else "manifest-project"])
             (string.copy reason)
-            duplicate))))))
+            duplicate
+            (json.member-list-empty)))))))
 
 (define (config-emit-document
   [command : String]
@@ -759,7 +755,7 @@
     [location : lint_policy.LintPolicyOrigin
       (lint_policy.clone-lint-policy-origin origin)]
     (set! location.path (config-redact (& file) false))
-    (config-emit-row
+    (config-emit
       output
       key
       value
@@ -874,7 +870,8 @@
         (config-text-value (& resolved.source) false)
         "cli"
         "explicit source file"
-        false)
+        false
+        (json.member-list-empty))
       (config-emit
         (&mut output)
         "package"
@@ -886,7 +883,8 @@
               (& directory)
               (& resolved.manifest)))
           false)
-        false))
+        false
+        (json.member-list-empty)))
     (for [i (iterator.range 0 resolved.policy.decisions.len)]
       (let
         [decision (& (array-ref resolved.policy.decisions.slots i))]
@@ -1039,7 +1037,8 @@
         [(not package) "explicit source file"]
         [explicit-location "explicit package manifest"]
         [else "nearest package manifest"])
-      false)
+      false
+      (json.member-list-empty))
     (config-emit-values (&mut output) (& resolved))
     (config-emit-operational (&mut output) (& options.paths) deps-only verbose)
     (config-emit-native-tools

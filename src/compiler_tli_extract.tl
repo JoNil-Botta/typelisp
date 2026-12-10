@@ -232,18 +232,33 @@
     [(EnumArgs nominal lives)
       (tli.TliType.EnumArgs
         (tli-extract-nominal-name roots nominal)
-        (tli-extract-lifetimes (& (__tl-box-place lives))))]
+        (tli-extract-lifetimes
+          (&
+            (ast.ast-lifetime-list-from-store
+              (ast.ast-node-pool-context-type-segment-bases
+                (& (tc.tc-context-pools ctx)))
+              lives))))]
     [(Struct nominal)
       (tli.TliType.Struct (tli-extract-nominal-name roots nominal))]
     [(StructArgs nominal lives)
       (tli.TliType.StructArgs
         (tli-extract-nominal-name roots nominal)
-        (tli-extract-lifetimes (& (__tl-box-place lives))))]
+        (tli-extract-lifetimes
+          (&
+            (ast.ast-lifetime-list-from-store
+              (ast.ast-node-pool-context-type-segment-bases
+                (& (tc.tc-context-pools ctx)))
+              lives))))]
     [(Var nominal) (tli.TliType.Var (tli-extract-nominal-name roots nominal))]
     [(VarArgs nominal lives)
       (tli.TliType.VarArgs
         (tli-extract-nominal-name roots nominal)
-        (tli-extract-lifetimes (& (__tl-box-place lives))))]
+        (tli-extract-lifetimes
+          (&
+            (ast.ast-lifetime-list-from-store
+              (ast.ast-node-pool-context-type-segment-bases
+                (& (tc.tc-context-pools ctx)))
+              lives))))]
     [(Func params ret)
       (tli.TliType.Func
         (tli-extract-types-in ctx roots (& (__tl-box-place params)))
@@ -2372,6 +2387,15 @@
             (ast.ast-expr-list-get items i 0)))))
     (Ok out)))
 
+(define (tli-extract-spmd-name-ok? [ctx : tc.TcContext] [name-id : i64])
+  (:cold) : bool
+  (let
+    [session (tc.tc-context-structural-session ctx)]
+    (and
+      (intern.intern-renderable-id? name-id)
+      (not (tc.tc-hygiene-local-name-id? session name-id))
+      (not (tc.tc-hygiene-global-name-id? session name-id)))))
+
 (define (tli-extract-spmd-expr-node
   [ctx : tc.TcContext]
   [st : (&mut TliSpmdExtractCtx)]
@@ -2381,7 +2405,7 @@
   (when (or (<= st.budget 0) (> st.depth 48)) (return (Err unit)))
   (-= st.budget 1)
   (match (tc.tc-context-expr-get ctx expr-id)
-    [(Spanned inner-id _)
+    [(or (Spanned inner-id _) (MacroExpansion inner-id _ _))
       (+= st.budget 1)
       (tli-extract-spmd-expr-node ctx st locals inner-id)]
     [(Literal lit)
@@ -2395,6 +2419,7 @@
             [(String sid) (tli.TliSpmdLiteral.String (tli-extract-name sid))]
             [(Unit) (tli.TliSpmdLiteral.Unit)])))]
     [(Var name-id)
+      (unless (tli-extract-spmd-name-ok? ctx name-id) (return (Err unit)))
       (let
         [raw : String (tli-extract-name name-id)]
         [resolved : String
@@ -2413,7 +2438,7 @@
                   qual-id
                   (symbols.compiler-symbols-missing-handle))]
               (if (symbols.compiler-symbols-handle-found? handle)
-                (tli-extract-name qual-id)
+                (str_cat.str-cat (tli-extract-name st.module-id) "." raw)
                 raw)))]
         (Ok (tli.TliSpmdExpr.Var resolved)))]
     [(Unary op inner-id)
@@ -2462,6 +2487,9 @@
                 i
                 (ast.ast-let-binding-fallback))
                 [(Binding bname maybe-ty init-id)
+                  (unless
+                    (tli-extract-spmd-name-ok? ctx bname)
+                    (return (Err unit)))
                   (let
                     [init-e : tli.TliSpmdExpr
                       (try (tli-extract-spmd-child ctx st cur-locals init-id))]
@@ -2509,6 +2537,7 @@
           (try (tli-extract-spmd-child ctx st locals idx-id))]
         (Ok (tli.TliSpmdExpr.ArrayRef (box base) (box idx))))]
     [(StructGet base-id field-id)
+      (unless (tli-extract-spmd-name-ok? ctx field-id) (return (Err unit)))
       (Ok
         (tli.TliSpmdExpr.StructGet
           (box (try (tli-extract-spmd-child ctx st locals base-id)))
@@ -4722,7 +4751,8 @@
                 (match (codec.tli-decode-directory-for
                   (& encoded)
                   producer-identity
-                  target-triple)
+                  target-triple
+                  codec.TliTrust.Verify)
                   [(Err fail) (return (Err fail.message))]
                   [(Ok dir)
                     (when

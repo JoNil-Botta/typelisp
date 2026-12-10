@@ -3451,14 +3451,14 @@
             source
             (lsp-test-default-cfgs))
             [(Parsed program _)
-              (lsp.lsp-lint-syntax-findings
+              (lsp.lsp-lint-syntax
                 "lsp-lint-policy.tl"
                 source
                 (& program)
                 (& (lsp_svec.new))
                 (lsp-test-default-cfgs)
                 (& policy)
-                (arena.tl_arena_current))]
+                (arena.tl_arena_current)).findings]
             [(Fatal _) (lint.lint-findings-empty)])
           (& policy))]
       (json.stringify-list (lsp.lsp-lint-result-to-json source 1 (& result))))))

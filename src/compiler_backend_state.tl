@@ -118,7 +118,7 @@
       state
       compiler-backend-profile-start-live-metric
       (profile.alloc-live))
-    (profile.alloc-reset-peak)))
+    (profile_state.compiler-profile-state-peak-reset-runtime! state)))
 
 (cfg
   compile-profile
@@ -294,7 +294,7 @@
 
 (define (compiler-backend-string-shared-view [value : (& value str)]) : String
   (unsafe
-    (string-from-bytes (string-data value) (__tl_string_length value))))
+    (string-from-bytes (string-data value) (string.string-length value))))
 
 (defmacro (compiler-backend-global-array-element-shared-view
   [items : Expr]
@@ -1255,7 +1255,9 @@
   (debug-types CompilerBackendDebugTypes)
   ;; Direct %rsp FPO operand cache (owned by lazy-table-arena, invalidated by slot-cache-epoch).
   (rsp-offset-cache-values (__tl_dyn-array String))
-  (rsp-offset-cache-epochs (__tl_dyn-array i64)))
+  (rsp-offset-cache-epochs (__tl_dyn-array i64))
+  ;; Optional MirDataSinkHandle address for direct binary static data emission.
+  (mir-data-sink-address i64))
 
 (defstruct CompilerBackendState
   (address i64))
@@ -1495,7 +1497,8 @@
         compiler_ir_types.CompilerDebugFormals.None
         (CompilerBackendDebugTypes.None)
         (__tl_make-array String 0)
-        (__tl_make-array i64 0)))
+        (__tl_make-array i64 0)
+        0))
     (CompilerBackendState
       (cast
         (unsafe
@@ -1901,6 +1904,19 @@
               (offset-of (type CompilerBackendStateData) function-state-address)))
           : u64)
         : (MutPtr i64))
+      address)))
+
+(define (compiler-backend-state-mir-data-sink-address
+  [state : CompilerBackendState]) : i64
+  (unsafe
+    (deref (compiler-backend-state-view state)).mir-data-sink-address))
+
+(define (compiler-backend-state-set-mir-data-sink-address!
+  [state : CompilerBackendState]
+  [address : i64]) : unit
+  (unsafe
+    (set!
+      (deref (compiler-backend-state-ptr state)).mir-data-sink-address
       address)))
 
 (define (compiler-backend-stream-state-ptr [state : CompilerBackendStreamState]) : (MutPtr

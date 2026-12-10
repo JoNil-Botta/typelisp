@@ -1,0 +1,29 @@
+# AMD64 DLL export fixture (#7125, #7126): code, data and read-only data
+# exports, an internal name behind an alias, and a link-visible global that no
+# export source names.
+.text
+.globl _tl_start
+_tl_start:
+    ret
+.globl alpha
+alpha:
+    movl $1, %eax
+    ret
+.globl beta_impl
+beta_impl:
+    movl $2, %eax
+    ret
+.globl visible
+visible:
+    movl $3, %eax
+    ret
+.data
+.globl counter
+.p2align 2
+counter:
+    .long 7
+.section .rdata,"dr"
+.globl version
+.p2align 2
+version:
+    .long 3

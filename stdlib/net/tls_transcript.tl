@@ -105,21 +105,25 @@
 
 ;: A new transcript or a resource configuration error.
 (defenum TlsTranscriptNewResult
+  (:must-use)
   (TlsTranscriptNewOk TlsTranscript)
   (TlsTranscriptNewErr TlsTranscriptError))
 
 ;: An operation succeeds completely or leaves the state unchanged.
 (defenum TlsTranscriptStatus
+  (:must-use)
   (TlsTranscriptOk)
   (TlsTranscriptErr TlsTranscriptError))
 
 ;: An exact ordinary public digest or a checked failure.
 (defenum TlsTranscriptDigestResult
+  (:must-use)
   (TlsTranscriptDigestOk sha.Sha256Digest)
   (TlsTranscriptDigestErr TlsTranscriptError))
 
 ;: A fresh opaque arena-owned snapshot pointer, or a refusal before allocation.
 (defenum TlsTranscriptHashResult
+  (:must-use)
   (TlsTranscriptHashOk (Ptr TlsTranscriptHash))
   (TlsTranscriptHashErr TlsTranscriptError))
 

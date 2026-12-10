@@ -1,4 +1,4 @@
 path	required	advisory	reason
-src/toolchain_profile*.tl	stage2-inline-typelisp-tests,stage2-native-integration-corpus	@compiler	Bounded probe runner, Linux GCC/Clang discovery, its CLI and their focused inline tests.
+src/toolchain_profile*.tl	stage2-inline-typelisp-tests,stage2-native-integration-corpus,toolchain-discovery-real-host	@compiler	Bounded probe runner, Linux GCC/Clang discovery, its CLI and their focused inline tests.
 src/tests/toolchain_profile_*.tl	stage2-native-integration-corpus	@corpus	Fake-tool runner smoke on both hosts and the Linux real GCC/Clang discovery smoke.
 tests/integration/manifest.d/toolchain-profile-probe.manifest	stage2-native-integration-corpus	@corpus	Registers the probe runner and Linux discovery smokes.

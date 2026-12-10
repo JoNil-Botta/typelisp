@@ -356,6 +356,16 @@ normalize_asm() {
                 if (!active) entry_align = 0
                 next
             }
+            # A pushed COFF COMDAT `.text` block is a separate symbol, not body
+            # code: the shared located-abort operand thunks are defined once
+            # per emission after the group that first calls them, so where
+            # they land depends on codegen grouping, not on the function they
+            # follow. Skip the block whole; its `.globl` names the thunk.
+            if (line ~ /^\.pushsection[ \t]+\.text,"xr",discard,/) {
+                in_unwind = 1
+                if (!active) entry_align = 0
+                next
+            }
 
             # Function entry alignment (runtime_prune.function-entry-align)
             # sits right before the `.globl` of the function it aligns. ELF

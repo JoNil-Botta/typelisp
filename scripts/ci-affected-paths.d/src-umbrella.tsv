@@ -1,0 +1,7 @@
+path	required	advisory	reason
+src/*.tl	stage2-codegen-target-parity,compiler-state-schema-boundary,zero-cons-fixture-and-embedded-source-invariant,selfhost-linked-size-attribution-parser-self-tests	@compiler	Any compiler source can carry target references; source guards read source content and module paths directly.
+src/compiler_*	stage2-codegen-target-parity	@compiler	Compiler data and target references retain the target boundary check.
+src/compiler_backend*	x64-executable-template-registry-coverage	@compiler	Backend source families include the executable-template registry's direct inputs.
+src/compiler_x64*	x64-executable-template-registry-coverage	@compiler	Executable-template code and catalog data are read by the registry guard.
+src/compile_manifest.d/*	stage2-selfhost-compile-manifest,stage2-deterministic-assembly	@compiler	Exact compiler-manifest fragments, expectations and standalone coverage.
+src/TESTING.md	stage2-docs-pages-build-path	@docs	Published testing documentation and links.

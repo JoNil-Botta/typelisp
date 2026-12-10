@@ -53,6 +53,13 @@
   (reason String)
   (args (__tl_dyn-array LinkArg)))
 
+;: Probe-runner measurements of one discovery run: probe count, retained
+;: output bytes and wall time. They vary between runs, so `render` omits them.
+(defstruct DiscoveryMetrics
+  (probes i64)
+  (output-bytes i64)
+  (elapsed-ms i64))
+
 ;: The discovered explicit Linux import request.
 (defstruct LinuxDiscoveredImportRequest
   (schema u32)
@@ -68,7 +75,8 @@
   (assembler DiscoveredTool)
   (linker DiscoveredTool)
   (archiver DiscoveredTool)
-  (plans (__tl_dyn-array DiscoveredLinkPlan)))
+  (plans (__tl_dyn-array DiscoveredLinkPlan))
+  (metrics DiscoveryMetrics))
 
 ;: Schema version of `LinuxDiscoveredImportRequest`.
 (define discovered-request-schema : u32

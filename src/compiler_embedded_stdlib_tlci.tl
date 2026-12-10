@@ -187,14 +187,6 @@
 (define compiler-embedded-stdlib-tlci-model : (__tl_dyn-array
     lzss.CompilerLzssModel)
   (__tl_make-array lzss.CompilerLzssModel 1))
-
-;; The shared dictionary every group is coded after, expanded into the table
-;; owner on the first group lookup: 0 not yet, 1 expanded, -1 invalid.
-(define compiler-embedded-stdlib-tlci-dictionary : (__tl_dyn-array
-    (__tl_dyn-array u8))
-  (__tl_make-array (__tl_dyn-array u8) 1))
-(define compiler-embedded-stdlib-tlci-dictionary-state : i64
-  0)
 (define compiler-embedded-stdlib-tlci-active : (__tl_dyn-array i64)
   (__tl_make-array i64 0))
 (define compiler-embedded-stdlib-tlci-active-count : i64
@@ -294,24 +286,9 @@
         (set! compiler-embedded-stdlib-tlci-table-owner owner)
         true))))
 
-(define (compiler-embedded-stdlib-tlci-dictionary-ensure!) : bool
-  (when
-    (= compiler-embedded-stdlib-tlci-dictionary-state 0)
-    (in-arena
-      (unsafe
-        (arena.from-raw-handle compiler-embedded-stdlib-tlci-table-owner))
-      (match (frames.compiler-embedded-stdlib-tlci-frames-dictionary
-        (& payload.embedded-stdlib-tlci-bytes)
-        (& (array-ref compiler-embedded-stdlib-tlci-frames 0))
-        (& (array-ref compiler-embedded-stdlib-tlci-model 0)))
-        [(Ok bytes)
-          (set! (array-ref compiler-embedded-stdlib-tlci-dictionary 0) bytes)
-          (set! compiler-embedded-stdlib-tlci-dictionary-state 1)]
-        [(Err _) (set! compiler-embedded-stdlib-tlci-dictionary-state -1)])))
-  (= compiler-embedded-stdlib-tlci-dictionary-state 1))
-
 ;; A cached group's bytes start with the dictionary, so the decoder's matches
-;; reach into it; frame offsets within the group are shifted past it.
+;; reach into it; frame offsets within the group are shifted past it. The
+;; dictionary is stored raw at the start of the stream.
 (define (compiler-embedded-stdlib-tlci-cached-group-extend!
   [cached : (&mut cached CompilerEmbeddedStdlibTlciCachedGroup)]
   [catalog : (& catalog frames.CompilerEmbeddedStdlibTlciFrames)]
@@ -320,43 +297,40 @@
   (unless
     (or cached.ready cached.failed)
     ;; The catalog parser has already checked the group ranges.
-    (if (compiler-embedded-stdlib-tlci-dictionary-ensure!)
-      (let
-        [record : i64
-          (frames.compiler-embedded-stdlib-tlci-frames-group-record group)]
-        [start : i64
-          (+
-            catalog.index-end
-            (tlci.tlci-read-u64 (& payload.embedded-stdlib-tlci-bytes) record))]
-        [size : i64
-          (tlci.tlci-read-u64
-            (& payload.embedded-stdlib-tlci-bytes)
-            (+ record 8))]
-        [raw : i64
-          (tlci.tlci-read-u64
-            (& payload.embedded-stdlib-tlci-bytes)
-            (+ record 24))]
-        [base : i64 catalog.dictionary-len]
-        (in-arena
-          (unsafe
-            (arena.from-raw-handle
-              compiler-embedded-stdlib-tlci-group-cache-owner))
-          (let
-            [bytes : (__tl_dyn-array u8) (__tl_make-array u8 (+ base raw))]
-            (lzss.compiler-lzss-copy-bytes!
-              (unsafe
-                (__tl_array-data bytes))
-              (unsafe
+    (let
+      [record : i64
+        (frames.compiler-embedded-stdlib-tlci-frames-group-record group)]
+      [start : i64
+        (+
+          catalog.index-end
+          (tlci.tlci-read-u64 (& payload.embedded-stdlib-tlci-bytes) record))]
+      [size : i64
+        (tlci.tlci-read-u64 (& payload.embedded-stdlib-tlci-bytes) (+ record 8))]
+      [raw : i64
+        (tlci.tlci-read-u64
+          (& payload.embedded-stdlib-tlci-bytes)
+          (+ record 24))]
+      [base : i64 catalog.dictionary-len]
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle
+            compiler-embedded-stdlib-tlci-group-cache-owner))
+        (let
+          [bytes : (__tl_dyn-array u8) (__tl_make-array u8 (+ base raw))]
+          (lzss.compiler-lzss-copy-bytes!
+            (unsafe
+              (__tl_array-data bytes))
+            (unsafe
+              (ptr-offset
                 (ptr-cast
-                  (__tl_array-data
-                    (array-ref compiler-embedded-stdlib-tlci-dictionary 0))
-                  : (Ptr u8)))
-              base)
-            (set! cached.bytes bytes)))
-        (set! cached.reader (lzss.compiler-lzss-reader start size))
-        (set! cached.reader.produced base)
-        (set! cached.ready true))
-      (set! cached.failed true)))
+                  (__tl_array-data payload.embedded-stdlib-tlci-bytes)
+                  : (Ptr u8))
+                catalog.index-end))
+            base)
+          (set! cached.bytes bytes)))
+      (set! cached.reader (lzss.compiler-lzss-reader start size))
+      (set! cached.reader.produced base)
+      (set! cached.ready true)))
   (when
     (and cached.ready (not cached.failed) (> needed cached.reader.produced))
     (let
@@ -416,17 +390,18 @@
           (& (array-ref compiler-embedded-stdlib-tlci-group-cache group).bytes)
           (+ catalog.dictionary-len offset)
           raw)))
-    (if (not (compiler-embedded-stdlib-tlci-dictionary-ensure!))
-      (__tl_make-array u8 0)
-      (match (frames.compiler-embedded-stdlib-tlci-frames-decode-group-prefix
-        (& payload.embedded-stdlib-tlci-bytes)
-        catalog
-        group
-        (& (array-ref compiler-embedded-stdlib-tlci-dictionary 0))
-        (+ offset raw)
-        (& (array-ref compiler-embedded-stdlib-tlci-model 0)))
-        [(Ok bytes) (tlci.tlci-slice-bytes (& bytes) offset raw)]
-        [(Err _) (__tl_make-array u8 0)]))))
+    (match (frames.compiler-embedded-stdlib-tlci-frames-decode-group-prefix
+      (& payload.embedded-stdlib-tlci-bytes)
+      catalog
+      group
+      (&
+        (frames.compiler-embedded-stdlib-tlci-frames-dictionary
+          (& payload.embedded-stdlib-tlci-bytes)
+          catalog))
+      (+ offset raw)
+      (& (array-ref compiler-embedded-stdlib-tlci-model 0)))
+      [(Ok bytes) (tlci.tlci-slice-bytes (& bytes) offset raw)]
+      [(Err _) (__tl_make-array u8 0)])))
 
 ;; Frame `index`, expanded from its group and checked against the record's
 ;; checksum word.
@@ -493,41 +468,16 @@
     (make-array u8 32)))
 
 (define (compiler-embedded-stdlib-tlci-copy) : (__tl_dyn-array u8)
-  (if (or
-    (= (array-length payload.embedded-stdlib-tlci-bytes) 0)
-    (not (compiler-embedded-stdlib-tlci-frames-ensure!)))
+  (if (= (array-length payload.embedded-stdlib-tlci-bytes) 0)
     (__tl_make-array u8 0)
-    (let
-      [catalog : frames.CompilerEmbeddedStdlibTlciFrames
-        (array-ref compiler-embedded-stdlib-tlci-frames 0)]
-      [names : (__tl_dyn-array String)
-        (__tl_make-array String (- catalog.count 1))]
-      [index : i64 0]
-      (while (< index (- catalog.count 1))
-        (set!
-          (array-ref names index)
-          (frames.compiler-embedded-stdlib-tlci-frames-name
-            (& payload.embedded-stdlib-tlci-bytes)
-            catalog
-            (+ index 1)))
-        (set! index (+ index 1)))
-      (let
-        [images : (__tl_dyn-array (__tl_dyn-array u8))
-          (__tl_make-array (__tl_dyn-array u8) catalog.count)]
-        (set! index 0)
-        (while (< index catalog.count)
-          (set!
-            (array-ref images index)
-            (compiler-embedded-stdlib-tlci-decode-frame index false))
-          (set! index (+ index 1)))
-        (match (frames.compiler-embedded-stdlib-tlci-frames-aggregate
-          (& images)
-          (& names))
-          [(Ok bytes) bytes]
-          [(Err _)
-            (abort.compiler-abort
-              "tl: compiler_embedded_stdlib_tlci.compiler-embedded-stdlib-tlci-copy: invalid embedded TLCI catalog\n")
-            (__tl_make-array u8 0)])))))
+    (match (frames.compiler-embedded-stdlib-tlci-frames-expand
+      (& payload.embedded-stdlib-tlci-bytes)
+      (compiler-embedded-stdlib-tlci-raw-limit))
+      [(Ok bytes) bytes]
+      [(Err _)
+        (abort.compiler-abort
+          "tl: compiler_embedded_stdlib_tlci.compiler-embedded-stdlib-tlci-copy: invalid embedded TLCI catalog\n")
+        (__tl_make-array u8 0)])))
 
 ;; Publish the owner only after its immutable bytes are complete. Nested users
 ;; borrow the enclosing owner's bytes and cannot release that owner.
@@ -581,7 +531,7 @@
     (let
       [bytes : (__tl_dyn-array u8)
         (compiler-embedded-stdlib-tlci-surface-bytes owner)]
-      (match (tlci.tlci-parse-image (& bytes))
+      (match (tlci.tlci-parse-image (& bytes) false)
         [(Err message) (Unavailable message)]
         [(Ok image)
           (Ok
@@ -602,7 +552,8 @@
           (match (loader.tlci-loader-bind-embedded-frame
             (compiler-comptime-host-load-from-bytes
               (compiler-embedded-stdlib-tlci-session-arena)
-              (& bytes))
+              (& bytes)
+              true)
             index)
             [(Err message)
               (set!
@@ -769,6 +720,27 @@
       (set! compiler-embedded-stdlib-tlci-session-arena-handle 0)
       (ast.compiler-arena-retire-protected-owner! owner))))
 
+;; Runtime sessions decode frames through the group cache, which no content
+;; hash checks per load. Every cached frame must equal its SHA-256-checked
+;; whole-group expansion, the build-time verifier's path.
+(define (compiler-embedded-stdlib-tlci-cache-parity-ok?) : bool
+  (if (not (compiler-embedded-stdlib-tlci-frames-ensure!))
+    false
+    (match (frames.compiler-embedded-stdlib-tlci-frames-decode-images
+      (& payload.embedded-stdlib-tlci-bytes)
+      (& (array-ref compiler-embedded-stdlib-tlci-frames 0))
+      (& (array-ref compiler-embedded-stdlib-tlci-model 0)))
+      [(Err _) false]
+      [(Ok images)
+        (for [index (iterator.range 0 (array-length images))]
+          (let
+            [frame : (__tl_dyn-array u8)
+              (compiler-embedded-stdlib-tlci-decode-frame index true)]
+            (unless
+              (tlci.tlci-bytes-eq? (& frame) (& (array-ref images index)))
+              (return false))))
+        true])))
+
 ;; Map the embedded image through the production W^X loader, execute its image
 ;; registration entry, validate every registered macro record, and release the
 ;; mapping. Callback addresses are nonzero sentinels because validation never
@@ -784,7 +756,8 @@
         (try
           (compiler-comptime-host-load-from-bytes
             (arena.tl_arena_current)
-            (& bytes)))]
+            (& bytes)
+            true))]
       [count : i64 loaded.macro-entry-count]
       [has-native-sentinel : bool
         (match (loader.tlci-loader-find-macro-entry
@@ -793,9 +766,12 @@
           [(Ok _) true]
           [(Err _) false])]
       [_ (try (loader.tlci-loader-release loaded))]
-      (if (and (> count 0) has-native-sentinel)
-        (Ok count)
-        (Err "embedded stdlib tlci is missing its macro catalog")))))
+      (cond
+        [(not (and (> count 0) has-native-sentinel))
+          (Err "embedded stdlib tlci is missing its macro catalog")]
+        [(not (compiler-embedded-stdlib-tlci-cache-parity-ok?))
+          (Err "embedded stdlib tlci group cache differs from its frames")]
+        [else (Ok count)]))))
 
 ;; --- compiler-owned native-comptime host session (refs #5212) -----------------
 ;;
@@ -4968,6 +4944,7 @@
               3
               (if shared?
                 (ctfe_support.ctfe-expr-shared-let-scope-node
+                  (host-session-macro-state-value)
                   (host-session-pools)
                   name-id
                   init-node
@@ -6036,32 +6013,22 @@
       registry.callbacks
       registry.len)))
 
-;; Whether this process has checked the compiled-in import registry. Every
-;; `compiler-comptime-host-table` has the same names (compile-time rows) and
-;; callbacks (this process's addresses), so the registry check -- nonempty,
-;; distinct names and nonzero callbacks -- needs to pass only once (#9449). The
-;; table itself is rebuilt for each load in the caller's arena.
-(define host-registry-checked : bool
-  false)
-
 ;: `loader.tlci-loader-load-from-bytes-with-host` on a fresh compiled-in host
-;: table: the same checks, in the same order and with the same messages, except
-;: that the registry part runs on the first load only.
+;: table. Its import registry -- nonempty, distinct names and nonzero
+;: callbacks -- is the compiler's own static row list bound to this process's
+;: function addresses, so nothing a loaded image supplies can change it; the
+;: `compiler-comptime-host-table-registry` test checks it instead of every
+;: process (#9449, #11271). The header is still checked on each load. An
+;: `embedded?` image is expanded from this compiler's `.rodata`, so its content
+;: hash is not checked.
 (define (compiler-comptime-host-load-from-bytes
   [owner-arena : i64]
-  [bytes : (& (__tl_dyn-array u8))]) : loader.ResultTlciLoadedImage
+  [bytes : (& (__tl_dyn-array u8))]
+  [embedded? : bool]) : loader.ResultTlciLoadedImage
   (let
     [host : tlci.TlciHostCallbackTable (compiler-comptime-host-table)]
-    (if host-registry-checked
-      (loader.tlci-loader-load-from-bytes-with-checked-registry
-        owner-arena
-        bytes
-        (& host))
-      (match (tlci.tlci-validate-host-callback-table (& host))
-        [(Err message) (Err message)]
-        [(Ok)
-          (set! host-registry-checked true)
-          (loader.tlci-loader-load-from-bytes-with-checked-registry
-            owner-arena
-            bytes
-            (& host))]))))
+    (loader.tlci-loader-load-from-bytes-with-checked-registry
+      owner-arena
+      bytes
+      (& host)
+      (not embedded?))))

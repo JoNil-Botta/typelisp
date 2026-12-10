@@ -17,6 +17,8 @@
 (import compiler_liveness)
 (import stdlib.text_buf)
 (import compiler_machine_x64 as mx)
+(import compiler_x64_mir_debug as mir_dbg)
+(import compiler_x64_mir_object as mir_obj)
 (import compiler_intern as ci)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as backend_string_i64_map)
@@ -3455,10 +3457,84 @@
                     "\"\n"))))))))
     (text_buf.render out)))
 
+(define (compiler-backend-record-dwarf-types!
+  [debug-sink : mir_dbg.MirDebugSinkHandle]
+  [graph : (& graph compiler_ir_types.CompilerDebugTypeGraph)]) : unit
+  (for [i (iterator.range 0 graph.node-count)]
+    (let
+      [node : (& graph compiler_ir_types.CompilerDebugTypeNode)
+        (& (array-ref graph.nodes i))]
+      [encoding
+        (if (= node.kind compiler_ir_types.compiler-debug-type-scalar)
+          (compiler-backend-dwarf-scalar-encoding (& node.name))
+          0)]
+      [tag : i64
+        (cond
+          [(> encoding 0) 0x24]
+          [(= node.kind compiler_ir_types.compiler-debug-type-struct) 0x13]
+          [(= node.kind compiler_ir_types.compiler-debug-type-pointer) 0x0f]
+          [(= node.kind compiler_ir_types.compiler-debug-type-forward) 0]
+          [else 0x3b])]
+      [operand : i64
+        (if (> encoding 0)
+          encoding
+          node.target)]
+      (mir_dbg.mir-debug-sink-push-dwarf-type!
+        debug-sink
+        tag
+        node.size
+        operand
+        (& node.name))
+      (when
+        (= tag 0x13)
+        (for [m
+          (iterator.range
+            node.first-member
+            (+ node.first-member node.member-count))]
+          (let
+            [member : (& graph compiler_ir_types.CompilerDebugTypeMember)
+              (& (array-ref graph.members m))]
+            (mir_dbg.mir-debug-sink-push-dwarf-member!
+              debug-sink
+              member.type
+              member.offset
+              (& member.name))))))))
+
 (define (compiler-backend-dwarf-unit-directive
   [target : be_state.CompilerBackendTarget]
   [index : (& be_state.CompilerBackendSourceSpanIndex)]
   [spans : (& compiler_ir_types.CompilerSourceSpans)]) : String
+  (when
+    (compiler-backend-dwarf-unit? target index)
+    (let
+      [backend-state : be_state.CompilerBackendState
+        (be_state.CompilerBackendState index.backend-state.address)]
+      [sink-addr : i64
+        (be_state.compiler-backend-state-mir-data-sink-address backend-state)]
+      (when
+        (!= sink-addr 0)
+        (let
+          [debug-sink : mir_dbg.MirDebugSinkHandle
+            (mir_obj.mir-data-sink-debug
+              (mir_obj.mir-data-sink-from-address sink-addr))]
+          [main-file
+            (match (compiler_ir_types.compiler-source-spans-lookup-location
+              spans
+              (compiler_ir_types.compiler-ir-symbol-typed-id
+                cbi.compiler-builtin-id-fix-main))
+              [(Some (compiler_ir_types.CompilerSourceLocation path-id _))
+                (be_state.compiler-backend-debug-file-number index path-id)]
+              [(No) 0])]
+          (mir_dbg.mir-debug-sink-set-dwarf-primary-file!
+            debug-sink
+            (if (> main-file 0)
+              main-file
+              1))
+          (match (be_state.compiler-backend-state-debug-types backend-state)
+            [(Graph graph)
+              (compiler-backend-record-dwarf-types! debug-sink (& graph))]
+            [(None) unit])
+          (return "")))))
   (if (compiler-backend-dwarf-unit? target index)
     (let
       [types
@@ -3518,15 +3594,19 @@
 
 (define (compiler-backend-debug-file-directives
   [target : be_state.CompilerBackendTarget]
-  [index : be_state.CompilerBackendSourceSpanIndex]) : String
-  (if (not (be_state.compiler-backend-state-debug-info? index.backend-state))
+  [index : (& be_state.CompilerBackendSourceSpanIndex)]) : String
+  (if (not
+    (be_state.compiler-backend-state-debug-info?
+      (be_state.CompilerBackendState index.backend-state.address)))
     ""
-    (match index.debug-files
+    (match (& index.debug-files)
       [(No) ""]
       [(Files _ paths count)
         (let
           [buf : text_buf.TextBuf (text_buf.empty)]
-          [backend (be_state.compiler-backend-state-data index.backend-state)]
+          [backend
+            (be_state.compiler-backend-state-data
+              (be_state.CompilerBackendState index.backend-state.address))]
           [elf? (be_state.compiler-backend-target-elf? target)]
           [cwd : String
             (if elf?
@@ -3537,7 +3617,8 @@
               [path-id : i64 (array-ref paths path-index)]
               [source-path
                 (ci.intern-compat-state-str
-                  (be_state.compiler-backend-state-intern index.backend-state)
+                  (be_state.compiler-backend-state-intern
+                    (be_state.CompilerBackendState index.backend-state.address))
                   path-id)]
               [path : String
                 (be_facts.compiler-backend-escape-string
@@ -3563,6 +3644,55 @@
                       "\"\n")
                     (str_cat.str-cat "    .file " file-number " \"" path "\"\n"))))))
           (text_buf.render buf))])))
+
+(define (compiler-backend-record-debug-files!
+  [debug-sink : mir_dbg.MirDebugSinkHandle]
+  [target : be_state.CompilerBackendTarget]
+  [index : (& be_state.CompilerBackendSourceSpanIndex)]) : unit
+  (let
+    [backend-state : be_state.CompilerBackendState
+      (be_state.CompilerBackendState index.backend-state.address)]
+    (match (& index.debug-files)
+      [(No) unit]
+      [(Files _ paths count)
+        (let
+          [backend (be_state.compiler-backend-state-data backend-state)]
+          [elf? (be_state.compiler-backend-target-elf? target)]
+          [cwd : String
+            (if elf?
+              (fs.current-dir)
+              "")]
+          (for [path-index (iterator.range 0 count)]
+            (let
+              [path-id : i64 (array-ref paths path-index)]
+              [source-path
+                (ci.intern-compat-state-str
+                  (be_state.compiler-backend-state-intern backend-state)
+                  path-id)]
+              [path : String
+                (if elf?
+                  (compiler-backend-elf-debug-path
+                    (& backend.debug-path-remap)
+                    source-path
+                    (& cwd))
+                  (compiler_ir_types.compiler-debug-path-remap
+                    (& backend.debug-path-remap)
+                    source-path))]
+              (mir_dbg.mir-debug-sink-push-file! debug-sink (& path)))))])))
+
+(define (compiler-backend-record-cv-function-ids!
+  [debug-sink : mir_dbg.MirDebugSinkHandle]
+  [functions : (& funcs compiler_ir_types.CompilerIrFunctionSeq)]
+  [program-index : be_state.CompilerBackendProgramIndex]) : unit
+  (for [index (iterator.range 0 functions.len)]
+    (match (& (array-ref functions.slots index))
+      [(Function name _ _ _ _ _ _)
+        (match (be_operand.compiler-backend-index-function-slot
+          program-index
+          name)
+          [(LookupFound function-id)
+            (mir_dbg.mir-debug-sink-push-cv-function-id! debug-sink function-id)]
+          [(LookupMissing) unit])])))
 
 (define (compiler-backend-debug-cv-function-ids-from
   [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
@@ -3612,7 +3742,30 @@
   [target : be_state.CompilerBackendTarget]
   [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
   [program-index : be_state.CompilerBackendProgramIndex]
-  [span-index : be_state.CompilerBackendSourceSpanIndex]) : String
+  [span-index : (& be_state.CompilerBackendSourceSpanIndex)]) : String
+  (when
+    (be_state.compiler-backend-state-debug-info? program-index.backend-state)
+    (let
+      [sink-addr : i64
+        (be_state.compiler-backend-state-mir-data-sink-address
+          program-index.backend-state)]
+      (when
+        (!= sink-addr 0)
+        (let
+          [debug-sink : mir_dbg.MirDebugSinkHandle
+            (mir_obj.mir-data-sink-debug
+              (mir_obj.mir-data-sink-from-address sink-addr))]
+          (when
+            (be_state.compiler-backend-target-coff? target)
+            (mir_dbg.mir-debug-sink-set-cv-stringtable! debug-sink))
+          (compiler-backend-record-debug-files! debug-sink target span-index)
+          (when
+            (be_state.compiler-backend-target-coff? target)
+            (compiler-backend-record-cv-function-ids!
+              debug-sink
+              functions
+              program-index))
+          (return "")))))
   (if (not
     (be_state.compiler-backend-state-debug-info? program-index.backend-state))
     ""
@@ -3728,7 +3881,19 @@
 
 (define (compiler-backend-debug-trailer
   [target : be_state.CompilerBackendTarget]
-  [debug? : bool]) : String
+  [debug? : bool]
+  [backend-state : be_state.CompilerBackendState]) : String
+  (when
+    (and debug? (be_state.compiler-backend-target-coff? target))
+    (let
+      [sink-addr : i64
+        (be_state.compiler-backend-state-mir-data-sink-address backend-state)]
+      (when
+        (!= sink-addr 0)
+        (mir_dbg.mir-debug-sink-set-cv-checksums!
+          (mir_obj.mir-data-sink-debug
+            (mir_obj.mir-data-sink-from-address sink-addr)))
+        (return ""))))
   (if (not debug?)
     ""
     (if (be_state.compiler-backend-target-coff? target)
@@ -3763,53 +3928,73 @@
 
 ;; The row travels with its call through speculative function emission and
 ;; cold-stub placement. Only an assembled row marks the table and its kind as
-;; used. A row is 12 bytes: the return address and the path's NUL-terminated
-;; bytes, each relative to its own field, then `line << 12 | column`. The first
-;; row naming a path in an object also defines those bytes. On ELF they sit in
-;; a mergeable string section, so the linker keeps one copy of each path across
-;; objects and drops the copies no surviving row names. Every row of the image
-;; lands in one table that a single lookup scans, so no object keeps a table
-;; of its own. A library object gives every function its own section, and each
-;; row follows its function: an ELF SHF_LINK_ORDER section, or a COFF
-;; associative COMDAT, is kept exactly when the function is. An executable
-;; object keeps its functions in one section, so its rows follow that section.
-;; A shared object is one closed object whose rows all share one section, so
-;; its lookup scans that section alone (LOCAL-TABLE?): `ld -shared` would put
-;; linker-defined `__start_`/`__stop_` symbols in the dynamic symbol table.
+;; used. A row is 8 bytes: the return address, relative to its field, then
+;; `line << 12 | column`. A path header `1, path - .` sets the path of the rows
+;; after it (a row's return address is in another section, so it is never 1).
+;; Each path's rows get their own section that starts with its header, so a
+;; header is paid once per path, not per row. The path's NUL-terminated bytes
+;; are defined by the first row naming it; on ELF they sit in a mergeable
+;; string section, so the linker keeps one copy of each path across objects.
+;; Every row of the image lands in one table that a single lookup scans, so no
+;; object keeps a table of its own. A library object gives every function its
+;; own section, and each row follows its function: an ELF SHF_LINK_ORDER
+;; section, or a COFF associative COMDAT, is kept exactly when the function is.
+;; An executable object keeps its functions in one section, so its rows follow
+;; that section. A shared object is one closed object whose rows all share one
+;; section, so its lookup scans that section alone (LOCAL-TABLE?): `ld -shared`
+;; would put linker-defined `__start_`/`__stop_` symbols in the dynamic symbol
+;; table. There, and in a COFF function's single associative section (which
+;; bounds the object's section count), every row carries its own header.
 (define (compiler-backend-abort-table-prefix
   [target : be_state.CompilerBackendTarget]
   [library? : bool]
   [local-table? : bool]) : String
   (let
     [windows? : bool (be_state.compiler-backend-target-coff? target)]
-    ;; A fixed COFF object has one row section, so every path displacement can
-    ;; be resolved there. For associative sections, keep one separate pool
-    ;; rather than repeat a path in each function that needs it.
-    [inline-paths? : bool (and windows? (not library?))]
+    [row-headers? : bool (or local-table? (and windows? library?))]
+    ;; An ELF path section links to a label of its own in the function's
+    ;; section (or `.text`), which keeps it apart from other paths' sections.
+    [key : String
+      (if library?
+        "\\path\\fn"
+        "\\path")]
     (str_cat.str-cat
-      "    .macro .tl_abort_row fn, pc, path, text, location, kind\n"
-      (if inline-paths?
-        ""
-        (str_cat.str-cat
-          "    .ifndef \\path\n"
-          (if windows?
-            "    .pushsection .rdata,\"dr\"\n"
-            "    .pushsection .rodata.str1.1,\"aMS\",@progbits,1\n")
-          "\\path:\n    .asciz \"\\text\"\n    .popsection\n    .endif\n"))
+      "    .macro .tl_abort_row fn, pc, path, text, location, kind\n    .ifndef \\path\n"
+      (if windows?
+        "    .pushsection .rdata,\"dr\"\n"
+        "    .pushsection .rodata.str1.1,\"aMS\",@progbits,1\n")
+      "\\path:\n    .asciz \"\\text\"\n    .popsection\n    .endif\n"
       (cond
-        [(not windows?)
-          (if (and library? (not local-table?))
-            "    .pushsection tl_abort_sites,\"ao\",@progbits,\\fn\n"
-            "    .pushsection tl_abort_sites,\"ao\",@progbits,.text\n")]
-        [library? "    .pushsection .rdata$TLAS,\"dr\",associative,\\fn\n"]
-        [else "    .pushsection .rdata$TLAS,\"dr\"\n"])
+        [(and windows? library?)
+          "    .pushsection .rdata$TLAS,\"dr\",associative,\\fn\n"]
+        [windows? "    .pushsection .rdata$TLAS\\path,\"dr\"\n"]
+        [local-table?
+          "    .pushsection tl_abort_sites,\"ao\",@progbits,.text\n"]
+        [else
+          (str_cat.str-cat
+            "    .ifndef .L_tl_abort_key"
+            key
+            (if library?
+              "\n"
+              "\n    .pushsection .text\n")
+            ".L_tl_abort_key"
+            key
+            (if library?
+              ":\n    .endif\n"
+              ":\n    .popsection\n    .endif\n")
+            "    .pushsection tl_abort_sites,\"ao\",@progbits,.L_tl_abort_key"
+            key
+            "\n")])
       "    .balign 4\n    .ifndef .L_tl_abort_table\n.L_tl_abort_table:\n    .endif\n"
-      ;; Tag 1 precedes a path and its padding. A row's return address is in
-      ;; a different section and cannot be one byte into the row.
-      (if inline-paths?
-        "    .ifndef \\path\n    .long 1, 9f - .\n\\path:\n    .asciz \"\\text\"\n    .balign 4\n9:\n    .endif\n"
-        "")
-      "    .long \\pc - ., \\path - ., \\location\n"
+      (if row-headers?
+        "    .long 1, \\path - .\n"
+        (str_cat.str-cat
+          "    .ifndef .L_tl_abort_head"
+          key
+          "\n.L_tl_abort_head"
+          key
+          ":\n    .long 1, \\path - .\n    .endif\n"))
+      "    .long \\pc - ., \\location\n"
       "    .popsection\n    .set .L_tl_abort_used_\\kind, 1\n    .endm\n")))
 
 ;; The 20-bit line and 12-bit column of an abort row. A coordinate past its
@@ -3849,6 +4034,10 @@
       (if windows?
         "%rcx"
         "%rdi")]
+    [descriptor : String
+      (if windows?
+        "32"
+        "0")]
     [table-begin : String
       (cond
         [windows? "tl_abort_rows_begin"]
@@ -3902,34 +4091,38 @@
       site-reg
       ", %r10\n    jae 3f\n    movslq (%r10), "
       site-reg
-      "\n    testq "
+      "\n    addq $4, %r10\n    cmpq $1, "
       site-reg
-      ", "
+      ;; Zero is padding and 1 a path header; the row's path is saved in the
+      ;; descriptor's first word.
+      "\n    jb 2b\n    je 5f\n    leaq -4(%r10,"
       site-reg
-      "\n    jnz 5f\n    addq $4, %r10\n    jmp 2b\n5:\n"
-      (if windows?
-        "    cmpq $1, %rcx\n    jne 8f\n    movl 4(%r10), %ecx\n    leaq 4(%r10,%rcx), %r10\n    jmp 2b\n8:\n"
-        "")
-      "    addq %r10, "
+      "), "
       site-reg
-      "\n    cmpq %rax, "
+      "\n    addq $4, %r10\n    cmpq %rax, "
       site-reg
-      "\n    je 4f\n    addq $12, %r10\n    jmp 2b\n3:\n    ud2\n4:\n    leaq "
-      (if windows?
-        "32"
-        "0")
+      "\n    jne 2b\n    leaq "
+      descriptor
       "(%rsp), "
       site-reg
-      "\n    movl 8(%r10), %eax\n    shrl $12, %eax\n    movq %rax, 16("
+      "\n    movl -4(%r10), %eax\n    shrl $12, %eax\n    movq %rax, 16("
       site-reg
-      ")\n    movl 8(%r10), %eax\n    andl $4095, %eax\n    movq %rax, 24("
+      ")\n    movl -4(%r10), %eax\n    andl $4095, %eax\n    movq %rax, 24("
       site-reg
-      ")\n    movslq 4(%r10), %rax\n    leaq 4(%r10,%rax), %rax\n    movq %rax, ("
+      ")\n    movq ("
       site-reg
       ;; The path's byte length, counted up to its NUL.
-      ")\n    movq %rax, %r10\n6:\n    cmpb $0, (%r10)\n    je 7f\n    incq %r10\n    jmp 6b\n7:\n    subq %rax, %r10\n    movq %r10, 8("
+      "), %rax\n    movq %rax, %r10\n6:\n    cmpb $0, (%r10)\n    je 7f\n    incq %r10\n    jmp 6b\n7:\n    subq %rax, %r10\n    movq %r10, 8("
       site-reg
-      ")\n    call *%r11\n    ud2\n"
+      ")\n    call *%r11\n    ud2\n5:\n    movslq (%r10), "
+      site-reg
+      "\n    addq %r10, "
+      site-reg
+      "\n    movq "
+      site-reg
+      ", "
+      descriptor
+      "(%rsp)\n    addq $4, %r10\n    jmp 2b\n3:\n    ud2\n"
       (cond
         [(not debug?) ""]
         [windows? "    .globl tl_abort_lookup_end\ntl_abort_lookup_end:\n"]
@@ -12873,6 +13066,12 @@
         function-state
         be_state.compiler-backend-scratch-i64-array-scavenge-occupied-masks)]
     [next-idx : i64 (+ (/ point 2) 1)]
+    ;; Indices past the end of `occupied-masks` carry no live register-homed
+    ;; values, matching `compiler-backend-scavenge-occupied-mask-at-point`.
+    [next-mask : i64
+      (if (and (>= next-idx 0) (< next-idx (array-length occupied-masks)))
+        (array-ref occupied-masks next-idx)
+        0)]
     [reg-id : i64 (compiler_abi.compiler-abi-register-id-from-spelling lhs-reg)]
     [bit : i64 (be_operand.compiler-backend-scavenge-reg-id-bit reg-id)]
     [plan-mask : i64
@@ -12882,7 +13081,6 @@
     (if (and
       (>= point 0)
       (> (array-length occupied-masks) 0)
-      (< next-idx (array-length occupied-masks))
       (!= bit 0)
       (be_operand.compiler-backend-scavenge-narrow-window? function-state)
       (=
@@ -12890,7 +13088,7 @@
           (be_operand.compiler-backend-scavenge-phi-edge-mask function-state)
           bit)
         0)
-      (= (bit-and (array-ref occupied-masks next-idx) bit) 0)
+      (= (bit-and next-mask bit) 0)
       (or
         (not (be_operand.compiler-backend-callee-saved-reg? reg-id))
         (!= (bit-and plan-mask bit) 0)))

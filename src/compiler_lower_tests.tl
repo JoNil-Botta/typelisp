@@ -59,23 +59,27 @@
   (let
     [all-functions : lower_i64_i64_map.Map (lower_i64_i64_map.new)]
     [owner : lower.CompilerLowerState (lower.compiler-lower-state-new)]
+    [state : lower.LowerReachState
+      (lower.LowerReachState
+        (lower_i64_i64_map.new)
+        (lower.lower-id-set-empty)
+        owner.address
+        0
+        false
+        (ast.ast-expr-list-empty-shared))]
     ;; A failed resolution is not a function identity, even if a table happens
     ;; to contain that word. This distinguishes rejecting the sentinel before
     ;; membership from relying on a particular empty bucket after probing.
     (lower_i64_i64_map.insert-ref! (&mut all-functions) -1 0)
-    (match (lower.lower-reach-add-logical
-      (& all-functions)
-      (State (lower_i64_i64_map.new) (lower.lower-id-set-empty) owner)
-      -1)
-      [(State reachable worklist _)
-        (test.assert-i64-eq
-          (lower_i64_i64_map.len (& reachable))
-          0
-          "an unresolved ID never adds a reachable slot")
-        (test.assert-i64-eq
-          worklist.len
-          0
-          "an unresolved ID never enters the worklist")])))
+    (lower.lower-reach-add-logical! (& all-functions) (&mut state) -1)
+    (test.assert-i64-eq
+      (lower_i64_i64_map.len (& state.reachable))
+      0
+      "an unresolved ID never adds a reachable slot")
+    (test.assert-i64-eq
+      state.worklist.len
+      0
+      "an unresolved ID never enters the worklist")))
 
 (test
   compiler-lower-logical-function-dense-slots
@@ -113,20 +117,22 @@
               cbi.compiler-builtin-id-fix-empty
               (lower_i64_i64_map.with-capacity 1))]
           [state : lower.LowerReachState
-            (State (lower_i64_i64_map.new) (lower.lower-id-set-empty) owner)]
+            (lower.LowerReachState
+              (lower_i64_i64_map.new)
+              (lower.lower-id-set-empty)
+              owner.address
+              0
+              false
+              (ast.ast-expr-list-empty-shared))]
           (test.assert-i64-eq
             (lower_i64_i64_map.len (& all-functions))
             count
             "duplicate declarations keep one dense slot across growth")
-          (set!
-            state
-            (lower.lower-reach-add-logical (& all-functions) state -1))
-          (set!
-            state
-            (lower.lower-reach-add-logical
-              (& all-functions)
-              state
-              9223372036854775807))
+          (lower.lower-reach-add-logical! (& all-functions) (&mut state) -1)
+          (lower.lower-reach-add-logical!
+            (& all-functions)
+            (&mut state)
+            9223372036854775807)
           (for [index (iterator.range 0 count)]
             (let
               [id : i64
@@ -137,38 +143,32 @@
                 (lower_i64_i64_map.get-value-or (& all-functions) id -1)
                 index
                 "slots follow first declaration order")
-              (set!
-                state
-                (lower.lower-reach-add-logical (& all-functions) state id))
-              (set!
-                state
-                (lower.lower-reach-add-logical (& all-functions) state id))))
-          (match state
-            [(State reachable worklist _)
+              (lower.lower-reach-add-logical! (& all-functions) (&mut state) id)
+              (lower.lower-reach-add-logical! (& all-functions) (&mut state) id)))
+          (test.assert-i64-eq
+            (lower_i64_i64_map.len (& state.reachable))
+            count
+            "each slot is reached once")
+          (test.assert-i64-eq
+            state.worklist.len
+            count
+            "missing and repeated IDs add no work")
+          (for [index (iterator.range 0 count)]
+            (let
+              [id : i64
+                (if (= index 0)
+                  0
+                  (+ base (* (- index 1) 65536)))]
               (test.assert-i64-eq
-                (lower_i64_i64_map.len (& reachable))
-                count
-                "each slot is reached once")
-              (test.assert-i64-eq
-                worklist.len
-                count
-                "missing and repeated IDs add no work")
-              (for [index (iterator.range 0 count)]
-                (let
-                  [id : i64
-                    (if (= index 0)
-                      0
-                      (+ base (* (- index 1) 65536)))]
-                  (test.assert-i64-eq
-                    (array-ref worklist.slots index)
-                    id
-                    "the worklist retains logical IDs")
-                  (test.assert-true
-                    (lower.lower-reach-slot-set-contains-id?
-                      (& all-functions)
-                      (& reachable)
-                      id)
-                    "high-bit IDs resolve through their dense slots")))]))))))
+                (array-ref state.worklist.slots index)
+                id
+                "the worklist retains logical IDs")
+              (test.assert-true
+                (lower.lower-reach-slot-set-contains-id?
+                  (& all-functions)
+                  (& state.reachable)
+                  id)
+                "high-bit IDs resolve through their dense slots"))))))))
 
 (test
   compiler-lower-native-lane-table
@@ -331,6 +331,11 @@
           (if (= count 0)
             (Literal (ast.ast-lit-int 42))
             (Var first))
+          (ast.ast-node-pool-context-expr-push
+            (tc_core.tc-context-pools ctx)
+            (if (= count 0)
+              (Literal (ast.ast-lit-int 42))
+              (Var first)))
           (Known -1 0)
           (ir.compiler-source-spans-empty)
           (lower.lower-name-cache-from-env owner Nil)
@@ -369,6 +374,9 @@
       (ast.ast-param-list-new)
       (I64)
       (Var missing)
+      (ast.ast-node-pool-context-expr-push
+        (tc_core.tc-context-pools ctx)
+        (Var missing))
       (Known -1 0)
       (ir.compiler-source-spans-empty)
       names
@@ -639,6 +647,63 @@
     paths
     (lower.CompilerLowerMode.Scalar)))
 
+(define (lower-compiler-stdlib-source-with-mode
+  [path : String]
+  [src : (& str)]
+  [mode : lower.CompilerLowerMode]) : lower.ResultCompilerLower
+  (let
+    [saved-roots : svec.Vec (load.compiler-load-session-stdlib-roots-snapshot)]
+    [_note : unit
+      (load.compiler-load-session-state-note-stdlib-root!
+        (& load.compiler-load-active-session-state)
+        "stdlib")]
+    [result : lower.ResultCompilerLower
+      (lower.lower-compiler-source-with-path-mode path src mode)]
+    (load.compiler-load-session-state-embedded-provenance-reset!
+      (& load.compiler-load-active-session-state))
+    (load.compiler-load-session-restore-stdlib-roots! (& saved-roots))
+    result))
+
+(define (lower-compiler-stdlib-source [path : String] [src : (& str)]) : lower.ResultCompilerLower
+  (lower-compiler-stdlib-source-with-mode
+    path
+    src
+    (lower.CompilerLowerMode.Scalar)))
+
+(define (lower-compiler-stdlib-source-with-request
+  [path : String]
+  [src : String]
+  [request : (& request lower.CompilerLowerRequest)]) : lower.ResultCompilerLower
+  (let
+    [saved-roots : svec.Vec (load.compiler-load-session-stdlib-roots-snapshot)]
+    [_note : unit
+      (load.compiler-load-session-state-note-stdlib-root!
+        (& load.compiler-load-active-session-state)
+        "stdlib")]
+    [result : lower.ResultCompilerLower
+      (lower.lower-compiler-source-with-request path src request)]
+    (load.compiler-load-session-state-embedded-provenance-reset!
+      (& load.compiler-load-active-session-state))
+    (load.compiler-load-session-restore-stdlib-roots! (& saved-roots))
+    result))
+
+(define (lower-compiler-stdlib-program-with-decl-paths
+  [entry-path : String]
+  [program : ast.AstProgram]
+  [paths : ast.AstDeclPathList]) : lower.ResultCompilerLower
+  (let
+    [saved-roots : svec.Vec (load.compiler-load-session-stdlib-roots-snapshot)]
+    [_note : unit
+      (load.compiler-load-session-state-note-stdlib-root!
+        (& load.compiler-load-active-session-state)
+        "stdlib")]
+    [result : lower.ResultCompilerLower
+      (lower-compiler-program-with-decl-paths entry-path program paths)]
+    (load.compiler-load-session-state-embedded-provenance-reset!
+      (& load.compiler-load-active-session-state))
+    (load.compiler-load-session-restore-stdlib-roots! (& saved-roots))
+    result))
+
 ;; --- self-test ---------------------------------------------------------------
 (define (compiler-lower-smoke-source) : String
   "(extern (print-i64 [arg0 : i64]) : unit)
@@ -825,8 +890,8 @@
   (RefBox text owned true))
 (define (ref-box-length [item : (RefBox text)]) : i64
   (if item.is-owned
-    (__tl_string_length item.owned)
-    (__tl_string_length item.borrowed)))
+    (length item.owned)
+    (length item.borrowed)))
 (define (main [text : String] [owned : String] [owned2 : String]) : i64
   (let
     [borrowed : (RefBox text) (ref-box-borrowed (& text) owned)]
@@ -855,12 +920,12 @@
   (ReplaceResult text old replacement owned true))
 (define (replace-score [item : (ReplaceResult text old replacement)]) : i64
   (+
-    (__tl_string_length item.old-text)
+    (length item.old-text)
     (+
-      (__tl_string_length item.replacement-text)
+      (length item.replacement-text)
       (if item.is-owned
-        (__tl_string_length item.owned)
-        (__tl_string_length item.borrowed)))))
+        (length item.owned)
+        (length item.borrowed)))))
 (define (main [text : String] [old : String] [replacement : String] [owned : String] [owned2 : String]) : i64
   (let
     [borrowed : (ReplaceResult text old replacement)
@@ -880,15 +945,15 @@
   (RefChoiceOwned owned))
 (define (choice-length [choice : (RefChoice text)]) : i64
   (match choice
-    [(RefChoiceBorrowed value) (__tl_string_length value)]
-    [(RefChoiceOwned value) (__tl_string_length value)]))
+    [(RefChoiceBorrowed value) (length value)]
+    [(RefChoiceOwned value) (length value)]))
 (define (choice-loop [choice : (RefChoice text)] [count : i64]) : i64
   (match choice
     [(RefChoiceBorrowed value)
       (if (> count 0)
         (choice-loop (RefChoiceBorrowed value) (- count 1))
-        (__tl_string_length value))]
-    [(RefChoiceOwned value) (__tl_string_length value)]))
+        (length value))]
+    [(RefChoiceOwned value) (length value)]))
 (define (main [text : String] [owned : String]) : i64
   (+
     (choice-length (borrowed-choice (& text)))
@@ -1137,7 +1202,7 @@
     [a : (__tl_dyn-array i64) (__tl_make-array i64 2)]
     (begin
       (set! (array-ref a 0) n)
-      ((lambda () : i64 (+ (__tl_string_length s) (array-ref a 0)))))))")
+      ((lambda () : i64 (+ (length s) (array-ref a 0)))))))")
 
 (define (compiler-lower-capturing-lambda-aggregate-source) : String
   "(defstruct Point (x i64) (y i64))
@@ -1379,19 +1444,17 @@
   (let
     [span : ast.AstSourceSpan (ast.ast-source-span 11 3 11 9)]
     [value-id : i64 (ci.intern-generated-name "value")]
-    [inner : i64 (ast.ast-node-push (Var value-id))]
-    [spanned-inner : i64 (ast.ast-expr-spanned inner span)]
-    [wrapped : i64 (ast.ast-expr-cast spanned-inner (& (I64)))]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [spanned-inner : i64
+      (ast.ast-expr-push-with-source-span pools (Var value-id) span)]
+    [wrapped : i64 (ast.ast-expr-cast spanned-inner (& (I64)))]
     [diag : cdiag.CompilerDiagnostic
-      (lower.lower-diagnostic-at-expr-with-pools
+      (lower.lower-diagnostic-at-expr-id-with-pools
         pools
-        (ast.ast-node-get wrapped)
+        wrapped
         "lower: nested expression diagnostic")]
     [found-span : ir.CompilerMaybeSourceSpan
-      (lower.lower-ast-expr-span
-        pools
-        (& (ast.ast-node-get (ast.ast-expr-return spanned-inner))))]
+      (lower.lower-expr-id-span pools (ast.ast-expr-return spanned-inner))]
     [diag-ok : bool
       (and
         (string.eq
@@ -1403,16 +1466,177 @@
     (and diag-ok span-ok)))
 
 (test
+  compiler-lower-respan-view-span
+  (let
+    [inner-span : ast.AstSourceSpan (ast.ast-source-span 5 4 5 10)]
+    [outer-span : ast.AstSourceSpan (ast.ast-source-span 12 2 12 20)]
+    [macro-span : ast.AstSourceSpan (ast.ast-source-span 20 1 20 15)]
+    [path-id : i64 (ci.intern-generated-name "respan_test.tl")]
+    [name-id : i64 (ci.intern-generated-name "respan_var")]
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [inner : i64
+      (ast.ast-expr-push-with-source-span pools (Var name-id) inner-span)]
+    [outer : i64 (ast.ast-expr-source-view-with-pools pools inner outer-span)]
+    [bare : i64 (ast.ast-node-pool-context-expr-push pools (Literal Unit))]
+    [macro-bare : i64
+      (ast.ast-node-pool-context-expr-push
+        pools
+        (ast.AstExpr.MacroExpansion bare -1 -1))]
+    [macro-respan : i64
+      (ast.ast-expr-source-view-with-pools pools macro-bare macro-span)]
+    [macro-spanned : i64
+      (ast.ast-node-pool-context-expr-push
+        pools
+        (ast.AstExpr.MacroExpansion inner -1 -1))]
+    [macro-spanned-outer : i64
+      (ast.ast-expr-source-view-with-pools pools macro-spanned macro-span)]
+    (test.assert-true
+      (compiler-lower-maybe-span-start-ok?
+        (lower.lower-expr-id-span pools outer)
+        12
+        2)
+      "lower-expr-id-span reads the outer ReSpan view span")
+    (test.assert-true
+      (match (lower.lower-wrapped-expr-location pools outer path-id)
+        [(Some location)
+          (and
+            (= location.path-id path-id)
+            (ast.ast-source-span-eq? location.span outer-span))]
+        [(No) false])
+      "lower-wrapped-expr-location preserves the outer ReSpan view span")
+    (test.assert-true
+      (match (ast.ast-expr-canonical-span outer)
+        [(Some span) (ast.ast-source-span-eq? span inner-span)]
+        [(No) false])
+      "canonical span stays on the inner source span")
+    (test.assert-true
+      (match (lower.lower-expr-id-location pools path-id macro-respan)
+        [(Some location)
+          (and
+            (= location.path-id path-id)
+            (ast.ast-source-span-eq? location.span macro-span))]
+        [(No) false])
+      "generated MacroExpansion root falls back to the outer ReSpan view span")
+    (test.assert-true
+      (match (lower.lower-expr-id-location pools path-id macro-spanned-outer)
+        [(Some location)
+          (and
+            (= location.path-id path-id)
+            (ast.ast-source-span-eq? location.span macro-span))]
+        [(No) false])
+      "same-file MacroExpansion keeps the outer ReSpan view span")))
+
+(define (lower-test-function-has-instr-span-at-line?
+  [program : (& ir.CompilerIrProgram)]
+  [spans : (& ir.CompilerSourceSpans)]
+  [name : String]
+  [want-line : i64]) : bool
+  (match program
+    [(ir.CompilerIrProgram.Program _ functions _ _)
+      (let
+        [found : bool false]
+        (match (lower-test-function-seq-find functions name)
+          [(LowerTestMaybeFunction.No) false]
+          [(LowerTestMaybeFunction.Some func)
+            (match func
+              [(ir.CompilerIrFunction.Function fname _ _ _ blocks _ _)
+                (let
+                  [dense : ir.CompilerIrBlockSeq
+                    (ir.compiler-ir-block-list-seq blocks)]
+                  (for [b (iterator.range 0 dense.len)]
+                    (match (ir.compiler-ir-block-seq-ref dense b)
+                      [(ir.CompilerIrBlock.Block _ instructions)
+                        (for [i
+                          (iterator.range
+                            0
+                            (ir.compiler-ir-instr-seq-count instructions))]
+                          (let
+                            [instr : ir.CompilerIrInstr
+                              (ir.compiler-ir-instr-seq-ref instructions i)]
+                            (match (ir.compiler-source-spans-lookup-instr
+                              spans
+                              (ir.compiler-ir-symbol-typed-id fname)
+                              (& instr))
+                              [(Some span)
+                                (when
+                                  (=
+                                    (ast.ast-source-span-start-line span)
+                                    want-line)
+                                  (set! found true))]
+                              [(No) unit])))]))
+                  found)])]))]))
+
+(test
+  compiler-lower-expr-id-preserves-foreach-and-sret-spans
+  (let
+    [foreach-src : String
+      "(define (f [a : i64] [b : i64] [dst : (&mut (Array i64 4))]) : unit\n  (foreach ([i : i64 0 (/ a b)])\n    (set! (array-ref dst i) i)))\n(define (main) : i64 0)"]
+    [foreach-ok : bool
+      (match (lower.lower-compiler-source foreach-src)
+        [(lower.ResultCompilerLower.Ok program spans lower-owner)
+          (let
+            [ok : bool
+              (lower-test-function-has-instr-span-at-line?
+                (& program)
+                (& spans)
+                "f"
+                2)]
+            (lower.compiler-lower-arena-state-release!
+              (lower.compiler-lower-state-arenas lower-owner))
+            ok)]
+        [(lower.ResultCompilerLower.Err _) false])]
+    [expected-src : String
+      "(define (sv [arr : (Array i64 4)] [a : i64] [b : i64]) : unit\n  (let [_s (slice-view (& arr)\n    (/ a b)\n    4)]\n    unit))\n(define (main) : i64 0)"]
+    [expected-ok : bool
+      (match (lower.lower-compiler-source expected-src)
+        [(lower.ResultCompilerLower.Ok program spans lower-owner)
+          (let
+            [ok : bool
+              (lower-test-function-has-instr-span-at-line?
+                (& program)
+                (& spans)
+                "sv"
+                3)]
+            (lower.compiler-lower-arena-state-release!
+              (lower.compiler-lower-state-arenas lower-owner))
+            ok)]
+        [(lower.ResultCompilerLower.Err _) false])]
+    [sret-src : String
+      "(defstruct Big (a i64) (b i64) (c i64))\n(define (mk-big [a : i64] [b : i64]) : Big\n  (if (> a 0)\n    (Big (/ a b) 2 3)\n    (Big 1 2 3)))\n(define (main) : i64 0)"]
+    [sret-ok : bool
+      (match (lower.lower-compiler-source sret-src)
+        [(lower.ResultCompilerLower.Ok program spans lower-owner)
+          (let
+            [ok : bool
+              (lower-test-function-has-instr-span-at-line?
+                (& program)
+                (& spans)
+                "mk-big"
+                4)]
+            (lower.compiler-lower-arena-state-release!
+              (lower.compiler-lower-state-arenas lower-owner))
+            ok)]
+        [(lower.ResultCompilerLower.Err _) false])]
+    (test.assert-true
+      foreach-ok
+      "foreach upper-bound division preserves its source span")
+    (test.assert-true
+      expected-ok
+      "lower-expr-expected-id preserves division span in slice-view index")
+    (test.assert-true sret-ok "sret return preserves division span")))
+
+(test
   compiler-lower-typecheck-error-transport
   (let
     [primary : ast.AstSourceSpan (ast.ast-source-span 23 7 23 11)]
     [secondary : ast.AstSourceSpan (ast.ast-source-span 19 2 19 8)]
     [outer : ast.AstSourceSpan (ast.ast-source-span 41 3 41 16)]
-    [expr-id : i64
-      (ast.ast-expr-spanned
-        (ast.ast-node-push (Literal (ast.AstLiteral.Int 0 "0")))
-        outer)]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [expr-id : i64
+      (ast.ast-expr-push-with-source-span
+        pools
+        (Literal (ast.AstLiteral.Int 0 "0"))
+        outer)]
     [messages : (Array String 2)
       (array
         (tc_core.tc-located-error
@@ -1431,9 +1655,9 @@
           [diag : cdiag.CompilerDiagnostic
             (if (= route 0)
               (lower.lower-diagnostic message)
-              (lower.lower-diagnostic-at-expr-with-pools
+              (lower.lower-diagnostic-at-expr-id-with-pools
                 pools
-                (ast.ast-node-get expr-id)
+                expr-id
                 message))]
           [labels : cdiag.CompilerDiagnosticLabelList
             (cdiag.compiler-diagnostic-secondary-spans (& diag))]
@@ -1466,9 +1690,10 @@
     [b-id : i64 (ci.intern-generated-name "b")]
     [i-id : i64 (ci.intern-generated-name "i")]
     [prefix-id : i64 (ci.intern-generated-name "prefix")]
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [plain : i64 (ast.ast-node-push (Literal Unit))]
-    [inner : i64 (ast.ast-node-push (Var compound-value-id))]
-    [spanned-inner : i64 (ast.ast-expr-spanned inner span)]
+    [spanned-inner : i64
+      (ast.ast-expr-push-with-source-span pools (Var compound-value-id) span)]
     [items : ast.AstExprList
       (ast.ast-expr-cons
         plain
@@ -1494,16 +1719,20 @@
           (ast.ast-resource-binding-cons
             (ast.ast-resource-binding-id b-id spanned-inner plain)
             (& (ast.ast-resource-binding-list-new)))))]
-    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     (and
       (compiler-lower-maybe-span-start-ok?
-        (lower.lower-ast-expr-span pools (& (Binary (Add) plain spanned-inner)))
+        (lower.lower-expr-id-span
+          pools
+          (ast.ast-node-pool-context-expr-push
+            pools
+            (Binary (Add) plain spanned-inner)))
         17
         5)
       (compiler-lower-maybe-span-start-ok?
-        (lower.lower-ast-expr-span
+        (lower.lower-expr-id-span
           pools
-          (&
+          (ast.ast-node-pool-context-expr-push
+            pools
             (SpmdCompact
               (box
                 (ast.AstSpmdCompact.Compact
@@ -1519,31 +1748,42 @@
         17
         5)
       (compiler-lower-maybe-span-start-ok?
-        (lower.lower-ast-expr-span
+        (lower.lower-expr-id-span
           pools
-          (& (Call plain (ast.clone-ast-expr-list (& items)))))
+          (ast.ast-node-pool-context-expr-push
+            pools
+            (Call plain (ast.clone-ast-expr-list (& items)))))
         17
         5)
       (compiler-lower-maybe-span-start-ok?
-        (lower.lower-ast-expr-span pools (& (If plain plain spanned-inner)))
+        (lower.lower-expr-id-span
+          pools
+          (ast.ast-node-pool-context-expr-push
+            pools
+            (If plain plain spanned-inner)))
         17
         5)
       (compiler-lower-maybe-span-start-ok?
-        (lower.lower-ast-expr-span
+        (lower.lower-expr-id-span
           pools
-          (& (Let (box (ast.AstLet.Let bindings plain)))))
+          (ast.ast-node-pool-context-expr-push
+            pools
+            (Let (box (ast.AstLet.Let bindings plain)))))
         17
         5)
       (compiler-lower-maybe-span-start-ok?
-        (lower.lower-ast-expr-span
+        (lower.lower-expr-id-span
           pools
-          (& (Match (box (ast.AstMatch.Match plain arms)))))
+          (ast.ast-node-pool-context-expr-push
+            pools
+            (Match (box (ast.AstMatch.Match plain arms)))))
         17
         5)
       (compiler-lower-maybe-span-start-ok?
-        (lower.lower-ast-expr-span
+        (lower.lower-expr-id-span
           pools
-          (&
+          (ast.ast-node-pool-context-expr-push
+            pools
             (WithResource
               (box
                 (ast.AstWithResource.WithResource
@@ -1552,9 +1792,10 @@
         17
         5)
       (compiler-lower-maybe-span-start-ok?
-        (lower.lower-ast-expr-span
+        (lower.lower-expr-id-span
           pools
-          (&
+          (ast.ast-node-pool-context-expr-push
+            pools
             (SpmdScan
               (box
                 (ast.AstSpmdScan.Scan
@@ -1571,7 +1812,9 @@
         17
         5)
       (compiler-lower-maybe-span-start-ok?
-        (lower.lower-ast-expr-span pools (& (Syscall items)))
+        (lower.lower-expr-id-span
+          pools
+          (ast.ast-node-pool-context-expr-push pools (Syscall items)))
         17
         5))))
 
@@ -1884,6 +2127,7 @@
       (lower.LowerBodyProofScan
         false
         false
+        false
         address-budget
         carrier-budget
         carrier-budget
@@ -1891,6 +2135,7 @@
         (lower_i64_i64_map.new)
         (ast.ast-expr-list-empty-shared)
         (tc_core.tc-context-expr-segment-bases ctx)
+        (ci.intern-capacity)
         (__tl_make-array i64 0))]
     [canonical : bool
       (lower.lower-exposure-has-address?
@@ -1899,9 +2144,9 @@
         false
         (&mut canonical-budget))]
     [complete : bool
-      (lower.lower-body-proof-node!
+      (lower.lower-body-proof-expr!
         ctx
-        expr
+        (& expr)
         0
         false
         (lower.LowerBodyWriteMode.ScanWrites)
@@ -1927,11 +2172,11 @@
         (lower.lower-clone-ast-expr (& expr))
         false
         (&mut budget))]
-    (lower.lower-function-state-scan-body-proofs! ctx state expr)
+    (lower.lower-function-facts-scan! ctx state (& expr))
     (let
       [cached : i64
         (unsafe
-          (deref (lower.compiler-lower-function-state-view state)).address-precheck)]
+          (deref (lower.compiler-lower-function-state-view state)).facts.address-precheck)]
       [ok : bool
         (and (>= cached 0) (= (!= cached 0) canonical) (= canonical want))]
       ok)))
@@ -2176,7 +2421,7 @@
                 plain
                 plain
                 spmd-set)))))
-      (lower.lower-function-state-scan-body-proofs! ctx state (Begin body)))
+      (lower.lower-function-facts-scan! ctx state (& (Begin body))))
     (test.assert-true
       (and
         (lower.compiler-lower-function-state-set-in-loop? state inside)
@@ -2203,16 +2448,16 @@
       (lower.compiler-lower-function-state-new owner)]
     (test.assert-i64-eq
       (unsafe
-        (deref (lower.compiler-lower-function-state-view state)).address-precheck)
+        (deref (lower.compiler-lower-function-state-view state)).facts.address-precheck)
       -1
       "an unscanned state requires the canonical fallback")
     (unsafe
       (set!
-        (deref (lower.compiler-lower-function-state-ptr state)).address-precheck
+        (deref (lower.compiler-lower-function-state-ptr state)).facts.address-precheck
         0))
     (unsafe
       (set!
-        (deref (lower.compiler-lower-function-state-ptr state)).address-exposure-mode
+        (deref (lower.compiler-lower-function-state-ptr state)).facts.address-exposure-mode
         1))
     (lower.compiler-lower-function-state-raw-address-free-set! state true)
     (lower.compiler-lower-function-state-body-proofs-invalidate! state)
@@ -2220,11 +2465,11 @@
       (and
         (=
           (unsafe
-            (deref (lower.compiler-lower-function-state-view state)).address-precheck)
+            (deref (lower.compiler-lower-function-state-view state)).facts.address-precheck)
           -1)
         (=
           (unsafe
-            (deref (lower.compiler-lower-function-state-view state)).address-exposure-mode)
+            (deref (lower.compiler-lower-function-state-view state)).facts.address-exposure-mode)
           -1)
         (not (lower.compiler-lower-function-state-raw-address-free? state)))
       "the helper-splice path invalidates the cached summary and census together")
@@ -2271,10 +2516,10 @@
           false
           (&mut budget))
         "canonical exhaustion conservatively requires the census")
-      (lower.lower-function-state-scan-body-proofs! ctx state body)
+      (lower.lower-function-facts-scan! ctx state (& body))
       (test.assert-i64-eq
         (unsafe
-          (deref (lower.compiler-lower-function-state-view state)).address-precheck)
+          (deref (lower.compiler-lower-function-state-view state)).facts.address-precheck)
         -1
         "the incomplete production carrier leaves the standalone fallback available")
       (test.assert-true
@@ -3218,9 +3463,9 @@
 ;; as `array-length`: both lay out the i64 length at offset 8.
 (define (compiler-lower-string-length-source) : String
   "(define (str-len [s : String]) : i64 (__tl_string_length s))
-(define (str-len-alias [s : String]) : i64 (__tl_string_length s))
-(define (str-len-borrow [s : String]) : i64 (__tl_string_length (& s)))
-(define (str-len-alias-borrow [s : String]) : i64 (__tl_string_length (& s)))
+(define (str-len-alias [s : String]) : i64 (length s))
+(define (str-len-borrow [s : String]) : i64 (length (& s)))
+(define (str-len-alias-borrow [s : String]) : i64 (length (& s)))
 (define (core-str-len [s : String]) : i64 (length s))
 (define (core-str-len-borrow [s : (& s str)]) : i64 (length s))
 (define (main) : i64 0)")
@@ -3360,8 +3605,8 @@
     (begin
       (io.emit-string (& joined))
       (io.emit-str (& extended))
-      (+ (__tl_string_length (& joined))
-        (+ (__tl_string_length (& extended))
+      (+ (length (& joined))
+        (+ (length (& extended))
           (+ (__tl_string_to_int (& digits))
             (+ (if (__tl_string_eq (& joined) (& extended)) 1 0)
               (cast (__tl_string_ref (& spaced) 0) : i64))))))))")
@@ -3380,8 +3625,8 @@
       (string.append
         \"a\"
         (string.append \"b\" (string.append \"c\" (string.append \"d\" \"e\"))))]
-    (+ (__tl_string_length three)
-      (+ (__tl_string_length four) (__tl_string_length five)))))")
+    (+ (length three)
+      (+ (length four) (length five)))))")
 
 (define (compiler-lower-emit-string-stdlib-source) : String
   "(define (io.emit-string [text : (& text str)]) : unit
@@ -3396,7 +3641,7 @@
 
 (define (compiler-lower-borrowed-str-param-source) : String
   "(define (borrowed-score [path : (& path str)]) : i64
-  (__tl_string_length path))
+  (length path))
 (define (main [path : String]) : i64
   (borrowed-score (& path)))")
 
@@ -3455,8 +3700,8 @@
   (begin
     (flush-stdout)
     (if (stdin-eof?)
-        (__tl_string_length (read-stdin-line))
-        (__tl_string_length (io.read-stdin-bytes 3)))))")
+        (length (read-stdin-line))
+        (length (io.read-stdin-bytes 3)))))")
 
 (define (compiler-lower-stdio-builtin-source) : String
   "(define stdin-eof-state : bool false)
@@ -3474,8 +3719,8 @@
   (begin
     (flush-stdout)
     (if (stdin-eof?)
-        (__tl_string_length (read-stdin-line))
-        (__tl_string_length (io.read-stdin-bytes count)))))")
+        (length (read-stdin-line))
+        (length (io.read-stdin-bytes count)))))")
 
 (define (compiler-lower-env-builtin-source) : String
   "(define (var-exists? [name : (& name str)]) : bool true)
@@ -3486,8 +3731,8 @@
     [separator : String (path-separator)]
     [value : String (var-value (& name))]
     (if (var-exists? (& name))
-      (+ (__tl_string_length value) (__tl_string_length separator))
-      (__tl_string_length separator))))")
+      (+ (length value) (length separator))
+      (length separator))))")
 
 (define (compiler-lower-cpu-builtin-source) : String
   "(define (main) : i64
@@ -3507,10 +3752,10 @@
 (define (read-dir [path : String]) : String path)
 (define (file-kind-status [path : String]) : i64 0)
 (define (file-size-status [path : String]) : i64 0)
-(define (file-size [path : String]) : i64 (__tl_string_length path))
+(define (file-size [path : String]) : i64 (length path))
 (define (main) : i64
   (+ (current-dir-status)
-    (+ (__tl_string_length (current-dir))
+    (+ (length (current-dir))
       (+ (process-id)
         (+ (mkdir-status \"target/typelisp-fs\")
           (+ (remove-file-status \"target/typelisp-fs/artifact.o\")
@@ -3519,7 +3764,7 @@
                   \"target/typelisp-fs/from name\"
                   \"target/typelisp-fs/to name\")
                 (+ (read-dir-status \"target/typelisp-fs\")
-                  (+ (__tl_string_length (read-dir \"target/typelisp-fs\"))
+                  (+ (length (read-dir \"target/typelisp-fs\"))
                     (+ (file-kind-status \"target/typelisp-fs\")
                       (+ (file-size-status \"target/typelisp-fs\")
                         (file-size \"target/typelisp-fs\")))))))))))))")
@@ -3760,7 +4005,7 @@
 (module main)
 (import stdlib.maybe_string)
 (define (main) : i64
-  (__tl_string_length
+  (length
     (match (maybe_string.maybe-string-single \"a\")
       [(maybe_string.MaybeString.No) \"\"]
       [(maybe_string.MaybeString.Some head) head])))")
@@ -3994,7 +4239,7 @@
 (define (main) : i64
   (+
     (match (first-helper false)
-      [(FirstResult.Err message) (__tl_string_length message)]
+      [(FirstResult.Err message) (length message)]
       [(FirstResult.Ok value) value])
     (second-value-or (second-helper 40) 0)))")
 
@@ -4020,7 +4265,7 @@
     (second-value-or (second-helper 40) 0)
     (match (first-helper false)
       [(FirstResult.Ok value) value]
-      [(FirstResult.Err message) (__tl_string_length message)])))")
+      [(FirstResult.Err message) (length message)])))")
 
 (define (compiler-lower-inline-struct-shape-ok?) : bool
   (match (lower-test-functions
@@ -4567,7 +4812,7 @@
   "(defenum Item (Named String) (Empty))
 (define (score-item [item : Item]) : i64
   (match (& item)
-    [(Named s) (__tl_string_length s)]
+    [(Named s) (length s)]
     [Empty 0]))
 (define (main [text : String]) : i64 (score-item (Named text)))")
 
@@ -6773,7 +7018,7 @@
 
 (define (compiler-lower-dotted-import-string-call-source) : String
   "(module pkg.string)
-(define (eq [left : (& left str)] [right : (& right str)]) : bool (= (__tl_string_length left) (__tl_string_length right)))
+(define (eq [left : (& left str)] [right : (& right str)]) : bool (= (length left) (length right)))
 (module pkg.args)
 (import pkg.string)
 (defstruct ArgsOptionSpec (long String))
@@ -8650,7 +8895,8 @@
     [_ false]))
 
 (define (compiler-lower-string-runtime-shape-ok? [src : String]) : bool
-  (match (lower-test-functions (lower.lower-compiler-source src))
+  (match (lower-test-functions
+    (lower-compiler-stdlib-source "stdlib/string.tl" (& src)))
     [(Some functions)
       (and
         (= (lower-test-functions-call-count functions "tl_substring") 0)
@@ -8710,7 +8956,7 @@
     (& (compiler-lower-stdlib-hash-string-source)))
     [(Ok program)
       (match (lower-test-functions
-        (lower-compiler-program-with-decl-paths
+        (lower-compiler-stdlib-program-with-decl-paths
           "app.tl"
           program
           (compiler-lower-stdlib-hash-string-paths)))
@@ -9312,7 +9558,7 @@
   (with-arena r
     (let
       [s : String (string.int->string 41)]
-      (__tl_string_length s))))")
+      (length s))))")
 
 (define (compiler-lower-region-shape-ok?) : bool
   (match (lower-test-functions
@@ -11719,15 +11965,16 @@
       (ast.ast-node-pool-context-new-with-capacities 4 1)]
     [pools-b : ast.AstNodePoolContext
       (ast.ast-node-pool-context-new-with-capacities 4 1)]
-    [inner-a : i64
-      (ast.ast-node-pool-context-expr-push
-        pools-a
-        (Literal (ast.ast-lit-int 1)))]
     [_inner-b : i64
-      (ast.ast-node-pool-context-expr-push
+      (ast.ast-expr-push-with-source-span
         pools-b
-        (Spanned 0 (ast.ast-source-span 99 1 99 2)))]
-    [origin-a : ast.AstExpr (Spanned inner-a (ast.ast-source-span 9 4 9 12))]
+        (Literal (ast.ast-lit-int 2))
+        (ast.ast-source-span 99 1 99 2))]
+    [origin-a : i64
+      (ast.ast-expr-push-with-source-span
+        pools-a
+        (Literal (ast.ast-lit-int 1))
+        (ast.ast-source-span 9 4 9 12))]
     [item-a : ast.AstImportedSpmdSpecialization
       (ast.AstImportedSpmdSpecialization
         (ci.intern-id-from-renderable link-a)
@@ -11846,8 +12093,9 @@
       "uses unsupported private ABI `spmd-call-v2`"]
     [duplicate-message-fragment : String "has duplicate TLCI specializations"]
     [avx2-message-fragment : String "is not supported in AVX2 backend mode"]
-    [origin : ast.AstExpr (Literal (ast.ast-lit-int 0))]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [origin : i64
+      (ast.ast-node-pool-context-expr-push pools (Literal (ast.ast-lit-int 0)))]
     (ast.ast-imported-spmd-specialization-list-push
       (&mut specializations)
       (ast.AstImportedSpmdSpecialization
@@ -12954,22 +13202,22 @@
     [_ false]))
 
 (define (compiler-lower-string-length-ok?) : bool
-  (match (parser.parse-ast-source (& (compiler-lower-string-length-source)))
-    [(Ok program)
-      (match (lower-test-functions (lower-compiler-program program))
-        [(Some functions)
-          (and
-            (> (lower-test-count functions "core-str-len" (Word)) 0)
-            (>
-              (lower-test-count functions "core-str-len-borrow" (GepOffset 1))
-              0)
-            (= (lower-test-functions-direct-call-count functions "length") 0))]
-        [_ false])]
-    [(Err _) false]))
+  (match (lower-test-functions
+    (lower-compiler-stdlib-source
+      "stdlib/string.tl"
+      (& (compiler-lower-string-length-source))))
+    [(Some functions)
+      (and
+        (> (lower-test-count functions "core-str-len" (Word)) 0)
+        (> (lower-test-count functions "core-str-len-borrow" (GepOffset 1)) 0)
+        (= (lower-test-functions-direct-call-count functions "length") 0))]
+    [_ false]))
 
 (define (compiler-lower-float-bitcast-ok?) : bool
   (match (lower-test-functions
-    (lower.lower-compiler-source (compiler-lower-float-bitcast-source)))
+    (lower-compiler-stdlib-source
+      "stdlib/math.tl"
+      (& (compiler-lower-float-bitcast-source))))
     [(Some functions)
       (and
         (= (lower-test-count functions "f64-bits" (Bitcast)) 1)
@@ -12991,7 +13239,9 @@
 
 (define (compiler-lower-literal-float-to-bits-ok?) : bool
   (match (lower-test-functions
-    (lower.lower-compiler-source (compiler-lower-literal-float-to-bits-source)))
+    (lower-compiler-stdlib-source
+      "stdlib/math.tl"
+      (& (compiler-lower-literal-float-to-bits-source))))
     [(Some functions)
       (and
         (= (lower-test-functions-bitcast-count functions) 0)
@@ -13007,7 +13257,7 @@
     (& (compiler-lower-public-literal-float-to-bits-source)))
     [(Ok program)
       (match (lower-test-functions
-        (lower-compiler-program-with-decl-paths
+        (lower-compiler-stdlib-program-with-decl-paths
           "stdlib/math.tl"
           program
           (compiler-lower-public-literal-float-to-bits-paths)))
@@ -13016,16 +13266,15 @@
     [(Err _) false]))
 
 (define (compiler-lower-string-runtime-ok?) : bool
-  (match (parser.parse-ast-source (& (compiler-lower-string-runtime-source)))
-    [(Ok program)
-      (match (lower-compiler-program program)
-        [(Ok _ _ lower-owner)
-          (let
-            [ok : bool true]
-            (lower.compiler-lower-arena-state-release!
-              (lower.compiler-lower-state-arenas lower-owner))
-            ok)]
-        [(Err _) false])]
+  (match (lower-compiler-stdlib-source
+    "stdlib/string.tl"
+    (& (compiler-lower-string-runtime-source)))
+    [(Ok _ _ lower-owner)
+      (let
+        [ok : bool true]
+        (lower.compiler-lower-arena-state-release!
+          (lower.compiler-lower-state-arenas lower-owner))
+        ok)]
     [(Err _) false]))
 
 (define (compiler-lower-stdio-ok?) : bool
@@ -18980,10 +19229,10 @@
     (lower_i64_i64_map.insert-ref! (&mut scan.facts.scopes) scope scope)
     (unsafe
       (set!
-        (deref (lower.compiler-lower-function-state-ptr function-state)).address-exposure
+        (deref (lower.compiler-lower-function-state-ptr function-state)).facts.address-exposure
         (lower.lower-clone-address-exposure (& scan.facts)))
       (set!
-        (deref (lower.compiler-lower-function-state-ptr function-state)).address-exposure-mode
+        (deref (lower.compiler-lower-function-state-ptr function-state)).facts.address-exposure-mode
         1))
     (for [i (iterator.range 0 5)]
       (let
@@ -20643,7 +20892,10 @@
     (set! (array-ref out i) (stdlib.math.f64-copy-sign 3.0 (array-ref xs i)))))
 (define (main) : i64 0)"]
     (match (lower-test-functions
-      (lower.lower-compiler-source-with-mode src (lower.CompilerLowerMode.Avx2)))
+      (lower-compiler-stdlib-source-with-mode
+        "stdlib/math.tl"
+        (& src)
+        (lower.CompilerLowerMode.Avx2)))
       [(Some functions)
         (test.assert-true
           (=
@@ -20716,8 +20968,9 @@
       (set! (array-ref out-f32 i) (from32 1065353216)))))
 (define (main) : i64 0)"]
     (match (lower-test-functions
-      (lower.lower-compiler-source-with-mode
-        src
+      (lower-compiler-stdlib-source-with-mode
+        "stdlib/math.tl"
+        (& src)
         (lower.CompilerLowerMode.Scalar)))
       [(Some functions)
         (test.assert-true
@@ -22165,14 +22418,14 @@
 (define (run [n : i64]) : i64
   (with-arena r
     (let [s : String (string.int->string n)]
-      (__tl_string_length s))))"]
+      (length s))))"]
     [export-src : String
       "(define (string.int->string [value : i64]) : String
   \"41\")
 (define (helper [n : i64]) (:export-symbol \"helper\") : i64
   (with-arena r
     (let [s : String (string.int->string n)]
-      (__tl_string_length s))))
+      (length s))))
 (define (main) : i64
   (helper 41))"]
     [closed-src : String (compiler-lower-region-source)]
@@ -22386,3 +22639,216 @@
         (test.assert-true
           parsed-ok
           "plan-only reachability walk survives outer scratch destruction and state reset")))))
+
+(test
+  compiler-lower-prune-keep-plan-type-cleanup
+  ;; Regression for #10831: non-root type-level (:cleanup ...) declarations
+  ;; are indexed as functions so reached cleanups keep their owning type
+  ;; (and transitively nested field types) while unreferenced ones still prune.
+  (let
+    [saved : ast.AstPoolSelection (ast.ast-pool-selection-save)]
+    [parse-pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 16 16)]
+    [_install : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! parse-pools))]
+    [src : String
+      "(import mod_res)
+(define (main) : i64
+  (mod_res.close-outer 0)
+  (mod_res.close-enum 0)
+  0)
+(module mod_res)
+(defstruct InnerRes
+  (:cleanup close-inner)
+  (v i64))
+(defstruct OuterRes
+  (:cleanup close-outer)
+  (inner InnerRes (:owned)))
+(defstruct UnusedRes
+  (:cleanup close-unused)
+  (v i64))
+(defenum UsedEnum
+  (:cleanup close-enum)
+  (Tag i64))
+(defenum UnusedEnum
+  (:cleanup close-unused-enum)
+  (Dead i64))"]
+    [ok : bool
+      (match (parser.parse-ast-source (& src))
+        [(Ok program)
+          (match (parser.parse-ast-source (& src))
+            [(Ok program-apply)
+              (let
+                [mod-res-id : i64 (ci.intern "mod_res")]
+                [paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
+                [decls-count : i64
+                  (match (& program)
+                    [(Program decls) (ast.ast-decl-list-len decls)])]
+                (for [index (iterator.range 0 decls-count)]
+                  (if (< index 2)
+                    (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+                      (&mut paths)
+                      "entry.tl"
+                      cbi.compiler-builtin-id-fix-empty
+                      cbi.compiler-builtin-id-fix-empty)
+                    (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+                      (&mut paths)
+                      "mod_res.tl"
+                      mod-res-id
+                      cbi.compiler-builtin-id-fix-empty)))
+                (let
+                  [lower-state : lower.CompilerLowerState
+                    (lower.compiler-lower-state-new)]
+                  [names : lower.LowerNameEnv
+                    (match (& program)
+                      [(Program decls)
+                        (lower.lower-name-env-from-decls-with-state
+                          lower-state
+                          decls
+                          (& paths)
+                          "entry.tl"
+                          (lower.LowerNameEnv.Nil))])]
+                  [plan : lower.LowerDeclKeepPlan
+                    (lower.lower-prune-unreachable-functions-keep-plan
+                      lower-state
+                      parse-pools
+                      "entry.tl"
+                      program
+                      paths
+                      names)]
+                  [applied : ast.AstProgram
+                    (lower.lower-decl-keep-plan-apply (& plan) program-apply)]
+                  [kept-count : i64
+                    (match (& applied)
+                      [(Program decls) (ast.ast-decl-list-len decls)])]
+                  [result : bool
+                    (and
+                      (= plan.source-count 8)
+                      (= (array-ref plan.keep 1) 1)
+                      (= (array-ref plan.keep 3) 1)
+                      (= (array-ref plan.keep 4) 1)
+                      (= (array-ref plan.keep 5) 0)
+                      (= (array-ref plan.keep 6) 1)
+                      (= (array-ref plan.keep 7) 0)
+                      (= kept-count 6))]
+                  (lower.compiler-lower-state-release-arenas! lower-state)
+                  result))]
+            [(Err _) false])]
+        [(Err _) false])]
+    (unsafe
+      (ast.ast-pool-selection-restore! saved))
+    (test.assert-true
+      ok
+      "keep-plan keeps reached type-level cleanups (and nested fields) while pruning unreferenced ones")))
+
+(test
+  compiler-lower-named-module-flat-import-shadow-name-env
+  ;; Regression for #10696: a named module's own declaration beats a flat
+  ;; import in both the shared global name cache (M::len) and the module-local
+  ;; alias overlay (bare len), while unshadowed flat imports stay visible.
+  (let
+    [saved : ast.AstPoolSelection (ast.ast-pool-selection-save)]
+    [parse-pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 16 16)]
+    [_install : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! parse-pools))]
+    [src : String
+      "(module gen_b)
+(define (len [v : bool]) : bool v)
+(define (only-b [x : i64]) : i64 x)
+(module m)
+(import gen_b.*)
+(define (len [x : i64]) : i64 (+ x 1))"]
+    [ok : bool
+      (match (parser.parse-ast-source (& src))
+        [(Ok program)
+          (let
+            [gen-b-id : i64 (ci.intern "gen_b")]
+            [m-id : i64 (ci.intern "m")]
+            [len-id : i64 (ci.intern "len")]
+            [only-b-id : i64 (ci.intern "only-b")]
+            [m-len-id : i64 (lower.lower-module-name-key-id-by-id m-id len-id)]
+            [m-only-b-id : i64
+              (lower.lower-module-name-key-id-by-id m-id only-b-id)]
+            [gen-b-only-b-id : i64
+              (lower.lower-module-name-key-id-by-id gen-b-id only-b-id)]
+            [paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
+            [decls-count : i64
+              (match (& program)
+                [(Program decls) (ast.ast-decl-list-len decls)])]
+            (for [index (iterator.range 0 decls-count)]
+              (if (< index 3)
+                (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+                  (&mut paths)
+                  "gen_b.tl"
+                  gen-b-id
+                  cbi.compiler-builtin-id-fix-empty)
+                (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+                  (&mut paths)
+                  "m.tl"
+                  m-id
+                  cbi.compiler-builtin-id-fix-empty)))
+            (let
+              [lower-state : lower.CompilerLowerState
+                (lower.compiler-lower-state-new)]
+              [result : bool
+                (match (& program)
+                  [(Program decls)
+                    (let
+                      [names : lower.LowerNameEnv
+                        (lower.lower-name-env-from-decls-with-state
+                          lower-state
+                          decls
+                          (& paths)
+                          "m.tl"
+                          (lower.LowerNameEnv.Nil))]
+                      [base-cache : lower.LowerNameCache
+                        (lower.lower-name-cache-from-env-ref
+                          lower-state
+                          (& names))]
+                      [overlay : lower.LowerNameEnv
+                        (lower.lower-name-env-with-import-aliases-in-module-cache
+                          decls
+                          (lower.LowerNameEnv.Nil)
+                          (& base-cache)
+                          m-id)]
+                      [overlay-cache : lower.LowerNameCache
+                        (lower.lower-name-cache-overlay-ref
+                          lower-state
+                          (& overlay)
+                          m-id)]
+                      [global-m-len : i64
+                        (lower.lower-name-cache-lookup-logical-id
+                          (& base-cache)
+                          m-len-id
+                          -1)]
+                      [global-m-only-b : i64
+                        (lower.lower-name-cache-lookup-logical-id
+                          (& base-cache)
+                          m-only-b-id
+                          -1)]
+                      [overlay-len : i64
+                        (lower.lower-name-cache-lookup-logical-id
+                          (& overlay-cache)
+                          len-id
+                          -1)]
+                      [overlay-only-b : i64
+                        (lower.lower-name-cache-lookup-logical-id
+                          (& overlay-cache)
+                          only-b-id
+                          -1)]
+                      (and
+                        (= global-m-len m-len-id)
+                        (= global-m-only-b gen-b-only-b-id)
+                        (= overlay-len -1)
+                        (= overlay-only-b gen-b-only-b-id)))])]
+              (lower.compiler-lower-state-release-arenas! lower-state)
+              result))]
+        [(Err _) false])]
+    (unsafe
+      (ast.ast-pool-selection-restore! saved))
+    (test.assert-true
+      ok
+      "named module local decl beats flat import in global cache and module overlay")))

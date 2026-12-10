@@ -8862,13 +8862,13 @@
       (compiler-ir-nominal-lifetime-render
         structural-session
         (ast.ast-nominal-name-id-display name)
-        (& (deref lifetimes)))]
+        (& (ast.ast-lifetime-list-from-store type-segment-bases lifetimes)))]
     [(Var name) (compiler-ir-syntax-name-render structural-session name)]
     [(VarArgs name lifetimes)
       (compiler-ir-nominal-lifetime-render
         structural-session
         (compiler-ir-syntax-name-render structural-session name)
-        (& (deref lifetimes)))]
+        (& (ast.ast-lifetime-list-from-store type-segment-bases lifetimes)))]
     [(Ptr elem)
       (str_cat.str-cat
         "(Ptr "
@@ -12177,7 +12177,7 @@
       (compiler-ir-nominal-lifetime-render
         (cis.InternStructuralSessionHandle 0)
         (ast.ast-nominal-name-id-display name)
-        (& (deref lifetimes)))]
+        (& (ast.ast-lifetime-list-from-store type-segment-bases lifetimes)))]
     [(Var name)
       (str_cat.str-cat
         "'"
@@ -12191,7 +12191,7 @@
         (compiler-ir-syntax-name-render
           (cis.InternStructuralSessionHandle 0)
           name)
-        (& (deref lifetimes)))]
+        (& (ast.ast-lifetime-list-from-store type-segment-bases lifetimes)))]
     [(Ptr elem)
       (str_cat.str-cat
         "(Ptr "

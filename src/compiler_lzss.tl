@@ -139,18 +139,17 @@
   [n : i64]
   [limit : i64]) : bool
   (let
-    [index : i64 0]
+    [max : i64 (compiler-lzss-max-code-bits)]
+    [index : i64 start]
+    [end : i64 (+ start n)]
     [total : i64 0]
-    [ok : bool true]
-    (while (and ok (< index n))
+    (while (< index end)
       (let
-        [length : i64 (array-ref lengths (+ start index))]
-        (cond
-          [(< length 1) (set! ok false)]
-          [(> length (compiler-lzss-max-code-bits)) (set! ok false)]
-          [else (+= total (shl 1 (- (compiler-lzss-max-code-bits) length)))]))
-      (set! index (+ index 1)))
-    (and ok (<= total limit))))
+        [length : i64 (array-ref lengths index)]
+        (when (or (< length 1) (> length max)) (return false))
+        (+= total (shl 1 (- max length))))
+      (+= index 1))
+    (<= total limit)))
 
 ;; Bytes of one stored model: every table's code lengths as 'A' + length.
 (define (compiler-lzss-model-spec-bytes) : i64
@@ -255,7 +254,9 @@
 
 ;; --- structures ---------------------------------------------------------------
 (defstruct CompilerLzssDecode
-  ;; per code length: symbol count, first code, first symbol index
+  ;; per code length: symbol count, first code, and (for codes longer than
+  ;; the primary table only) first index into `symbols`, which lists just
+  ;; those long-code symbols by length and then by code
   (counts (__tl_dyn-array i64))
   (firsts (__tl_dyn-array i64))
   (starts (__tl_dyn-array i64))
@@ -407,30 +408,12 @@
       (set! (array-ref firsts i) code)
       (set! i (+ i 1)))))
 
-;; Canonical codes for `n` symbols whose lengths are `lengths[start..]`.
-(define (compiler-lzss-fill-codes!
-  [lengths : (& lengths (__tl_dyn-array i64))]
-  [codes : (&mut codes (__tl_dyn-array i64))]
-  [start : i64]
-  [n : i64]) : unit
-  (let
-    [limit : i64 (+ (compiler-lzss-max-code-bits) 1)]
-    [counts : (__tl_dyn-array i64) (__tl_make-array i64 limit)]
-    [next : (__tl_dyn-array i64) (__tl_make-array i64 limit)]
-    [i : i64 0]
-    (compiler-lzss-canonical-prefix! lengths start n (&mut counts) (&mut next))
-    (while (< i n)
-      (let
-        [length : i64 (array-ref lengths (+ start i))]
-        (if (> length 0)
-          (begin
-            (set! (array-ref codes (+ start i)) (array-ref next length))
-            (set! (array-ref next length) (+ (array-ref next length) 1)))
-          unit))
-      (set! i (+ i 1)))))
-
+;; Canonical codes for `n` symbols whose lengths are `lengths[start..]`, and
+;; the decoding table for them: `bits`-bit primary entries at `offset` for the
+;; codes that fit, and the per-length walk for the longer ones.
 (define (compiler-lzss-fill-lookup!
   [entries : (&mut entries (__tl_dyn-array i64))]
+  [codes : (&mut codes (__tl_dyn-array i64))]
   [offset : i64]
   [lengths : (& lengths (__tl_dyn-array i64))]
   [start : i64]
@@ -442,10 +425,21 @@
     [firsts : (__tl_dyn-array i64) (__tl_make-array i64 limit)]
     [next : (__tl_dyn-array i64) (__tl_make-array i64 limit)]
     [starts : (__tl_dyn-array i64) (__tl_make-array i64 limit)]
-    [cursor : (__tl_dyn-array i64) (__tl_make-array i64 limit)]
+    ;; Only codes longer than the primary table take the canonical walk, so
+    ;; only they are listed, by length and then by code.
     [symbols : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    [table-end : i64 (+ offset (shl 1 bits))]
     [placed : i64 0]
     [i : i64 1]
+    (when
+      (or
+        (< offset 0)
+        (> table-end (array-length (deref entries)))
+        (< start 0)
+        (> (+ start n) (array-length (deref codes)))
+        (> (+ start n) (array-length (deref lengths))))
+      (abort.compiler-abort
+        "tl: compiler_lzss.compiler-lzss-fill-lookup!: table out of range\n"))
     (compiler-lzss-canonical-prefix!
       lengths
       start
@@ -455,31 +449,58 @@
     (while (< i limit)
       (set! (array-ref next i) (array-ref firsts i))
       (set! (array-ref starts i) placed)
-      (set! (array-ref cursor i) placed)
-      (set! placed (+ placed (array-ref counts i)))
+      (when (> i bits) (+= placed (array-ref counts i)))
       (set! i (+ i 1)))
-    (set! i 0)
-    (while (< i n)
-      (let
-        [length : i64 (array-ref lengths (+ start i))]
-        (if (> length 0)
-          (begin
-            (set! (array-ref symbols (array-ref cursor length)) i)
-            (set! (array-ref cursor length) (+ (array-ref cursor length) 1))
-            (if (<= length bits)
-              (let
-                [first : i64 (shl (array-ref next length) (- bits length))]
-                [span : i64 (shl 1 (- bits length))]
-                [k : i64 0]
-                (while (< k span)
-                  (set!
-                    (array-ref entries (+ offset first k))
-                    (+ (* i 16) length))
-                  (set! k (+ k 1)))
-                (set! (array-ref next length) (+ (array-ref next length) 1)))
-              unit))
-          unit))
-      (set! i (+ i 1)))
+    (let
+      [length-at : (Ptr i64)
+        (unsafe
+          (ptr-offset
+            (ptr-cast (__tl_array-data (deref lengths)) : (Ptr i64))
+            start))]
+      [code-at : (MutPtr i64)
+        (unsafe
+          (ptr-offset (__tl_array-data (deref codes)) start))]
+      [table : (MutPtr i64)
+        (unsafe
+          (__tl_array-data (deref entries)))]
+      (set! i 0)
+      (while (< i n)
+        (let
+          [length : i64
+            (unsafe
+              (ptr-read (ptr-offset length-at i)))]
+          (when
+            (> length 0)
+            ;; `canonical-prefix!` counted this length, so it indexes `next`.
+            (let
+              [code : i64 (array-ref next length)]
+              (unsafe
+                (ptr-write! (ptr-offset code-at i) code))
+              (set! (array-ref next length) (+ code 1))
+              (if (<= length bits)
+                (let
+                  [first : i64 (+ offset (shl code (- bits length)))]
+                  [span : i64 (shl 1 (- bits length))]
+                  [entry : i64 (+ (* i 16) length)]
+                  [k : i64 0]
+                  ;; A code past the table would mean a model that claims more
+                  ;; code space than a prefix code has.
+                  (when
+                    (> (+ first span) table-end)
+                    (abort.compiler-abort
+                      "tl: compiler_lzss.compiler-lzss-fill-lookup!: oversubscribed code\n"))
+                  (while (< k span)
+                    (unsafe
+                      (ptr-write! (ptr-offset table (+ first k)) entry))
+                    (+= k 1)))
+                (set!
+                  (array-ref
+                    symbols
+                    (+
+                      (array-ref starts length)
+                      (- code (array-ref firsts length))))
+                  i)))))
+        (set! i (+ i 1))))
     (CompilerLzssDecode counts firsts starts symbols)))
 
 ;; --- model -------------------------------------------------------------------
@@ -535,31 +556,11 @@
         "tl: compiler_lzss.compiler-lzss-model-from-lengths: short model spec\n"))
     ;; Canonical codes restart in 0 for every table.
     (while (< context contexts)
-      (compiler-lzss-fill-codes!
-        (& lengths)
-        (&mut codes)
-        (* context main-symbols)
-        main-symbols)
-      (set! context (+ context 1)))
-    (compiler-lzss-fill-codes!
-      (& lengths)
-      (&mut codes)
-      length-start
-      length-symbols)
-    (set! context 0)
-    (while (< context buckets)
-      (compiler-lzss-fill-codes!
-        (& lengths)
-        (&mut codes)
-        (+ distance-start (* context distance-symbols))
-        distance-symbols)
-      (set! context (+ context 1)))
-    (set! context 0)
-    (while (< context contexts)
       (set!
         (array-ref main-code context)
         (compiler-lzss-fill-lookup!
           (&mut primary)
+          (&mut codes)
           (shl context (compiler-lzss-main-lookup-bits))
           (& lengths)
           (* context main-symbols)
@@ -572,6 +573,7 @@
         (array-ref dist-code context)
         (compiler-lzss-fill-lookup!
           (&mut primary)
+          (&mut codes)
           (+
             (compiler-lzss-distance-table-start)
             (shl context (compiler-lzss-distance-lookup-bits)))
@@ -584,6 +586,7 @@
       [length-code : CompilerLzssDecode
         (compiler-lzss-fill-lookup!
           (&mut primary)
+          (&mut codes)
           (compiler-lzss-length-table-start)
           (& lengths)
           length-start
@@ -748,22 +751,26 @@
                     (Err "compiler lzss: impossible raw length")))])))])))
 
 ;; --- bit reader --------------------------------------------------------------
+;; The big-endian value of a little-endian loaded word.
+(defmacro (compiler-lzss-swap-word [loaded : Expr]) : u64
+  `(let
+    [word : u64 ,loaded]
+    [halves : u64 (bit-or (shl word 32) (shr word 32))]
+    [pairs : u64
+      (bit-or
+        (shl (bit-and halves 281470681808895) 16)
+        (bit-and (shr halves 16) 281470681808895))]
+    (bit-or
+      (shl (bit-and pairs 71777214294589695) 8)
+      (bit-and (shr pairs 8) 71777214294589695))))
+
 ;; Read up to eight bytes, high bits first, with zero padding at the end.
 ;; The unaligned word load is used only when it lies entirely in the payload.
 (define (compiler-lzss-read-word [input : (Ptr u8)] [pos : i64] [size : i64]) : u64
   (if (= size 8)
-    (let
-      [word : u64
-        (unsafe
-          (ptr-read (ptr-cast (ptr-offset input pos) : (Ptr u64))))]
-      [halves : u64 (bit-or (shl word 32) (shr word 32))]
-      [pairs : u64
-        (bit-or
-          (shl (bit-and halves 281470681808895) 16)
-          (bit-and (shr halves 16) 281470681808895))]
-      (bit-or
-        (shl (bit-and pairs 71777214294589695) 8)
-        (bit-and (shr pairs 8) 71777214294589695)))
+    (compiler-lzss-swap-word
+      (unsafe
+        (ptr-read (ptr-cast (ptr-offset input pos) : (Ptr u64)))))
     (let
       [word : u64 0]
       [end : i64 (+ pos size)]
@@ -783,6 +790,8 @@
 
 ;; Reload at the byte containing the next bit. Shifting off the consumed part
 ;; leaves the next `count` bits in the high end of `buf`, zero-filled below.
+;; A whole word inside the payload is loaded in place; only the last few bytes
+;; of a stream take the padded read.
 (defmacro (compiler-lzss-ensure-bits!
   [input : Expr]
   [limit : Expr]
@@ -796,13 +805,21 @@
       [skip : i64 (bit-and (- 0 ,count) 7)]
       [start : i64 (- ,pos (shr (+ ,count 7) 3))]
       [left : i64 (- ,limit start)]
-      [size : i64
-        (if (>= left 8)
-          8
-          left)]
-      (set! ,buf (shl (compiler-lzss-read-word ,input start size) skip))
-      (set! ,pos (+ start size))
-      (set! ,count (- (* size 8) skip)))))
+      (if (>= left 8)
+        (begin
+          (set!
+            ,buf
+            (shl
+              (compiler-lzss-swap-word
+                (unsafe
+                  (ptr-read (ptr-cast (ptr-offset ,input start) : (Ptr u64)))))
+              skip))
+          (set! ,pos (+ start 8))
+          (set! ,count (- 64 skip)))
+        (begin
+          (set! ,buf (shl (compiler-lzss-read-word ,input start left) skip))
+          (set! ,pos (+ start left))
+          (set! ,count (- (* left 8) skip)))))))
 
 ;; Finish a code longer than the primary table. Like a primary lookup this
 ;; returns the packed symbol and width, or zero if no code fits.
@@ -812,13 +829,34 @@
   [count : i64]
   [bits : i64]) : i64
   (let
+    [max : i64 (compiler-lzss-max-code-bits)]
+    ;; Both tables hold `max-code-bits + 1` lengths and `len` stays within it.
+    [firsts : (Ptr i64)
+      (unsafe
+        (ptr-cast (__tl_array-data code.firsts) : (Ptr i64)))]
+    [counts : (Ptr i64)
+      (unsafe
+        (ptr-cast (__tl_array-data code.counts) : (Ptr i64)))]
     [len : i64 (+ bits 1)]
-    (while (and (<= len count) (<= len (compiler-lzss-max-code-bits)))
+    (when
+      (or
+        (< (array-length code.firsts) (+ max 1))
+        (< (array-length code.counts) (+ max 1)))
+      (return 0))
+    (while (and (<= len count) (<= len max))
       (let
         [index : i64
-          (- (cast (shr buf (- 64 len)) : i64) (array-ref code.firsts len))]
+          (-
+            (cast (shr buf (- 64 len)) : i64)
+            (unsafe
+              (ptr-read (ptr-offset firsts len))))]
         (when
-          (and (>= index 0) (< index (array-ref code.counts len)))
+          (and
+            (>= index 0)
+            (<
+              index
+              (unsafe
+                (ptr-read (ptr-offset counts len)))))
           (return
             (+
               (*
@@ -839,20 +877,22 @@
   [count : Expr]
   [error : Expr]) : i64
   `(let
-    [entry : i64
+    [direct : i64
       (unsafe
         (ptr-read
           (ptr-offset ,primary (+ ,base (cast (shr ,buf (- 64 ,bits)) : i64)))))]
-    (when
-      (= entry 0)
-      (set! entry (compiler-lzss-long-entry ,code ,buf ,count ,bits))
-      (when (= entry 0) (return ,error)))
-    (let
-      [need : i64 (bit-and entry 15)]
-      (when (> need ,count) (return ,error))
-      (set! ,buf (shl ,buf need))
-      (-= ,count need)
-      (shr entry 4))))
+    [entry : i64
+      (if (= direct 0)
+        (let
+          [long : i64 (compiler-lzss-long-entry ,code ,buf ,count ,bits)]
+          (when (= long 0) (return ,error))
+          long)
+        direct)]
+    [need : i64 (bit-and entry 15)]
+    (when (> need ,count) (return ,error))
+    (set! ,buf (shl ,buf need))
+    (-= ,count need)
+    (shr entry 4)))
 
 ;; The extra widths are positive and bounded by the length/distance ladders.
 ;; Reducing the negative width modulo 64 gives the high-bit shift.
@@ -915,12 +955,27 @@
           (ptr-write!
             (ptr-cast (ptr-offset dst last) : (MutPtr i64))
             (ptr-read (ptr-cast (ptr-offset src last) : (Ptr i64))))))
-      (while (< copied ,length)
-        (unsafe
-          (ptr-write!
-            (ptr-offset dst copied)
-            (ptr-read (ptr-offset src copied))))
-        (+= copied 1)))))
+      (if (and (>= ,distance 8) (>= ,length 4))
+        ;; Four to seven bytes from a source that ends before `dst`: the
+        ;; first and last four bytes, which may overlap each other.
+        (let
+          [last : i64 (- ,length 4)]
+          [head : u32
+            (unsafe
+              (ptr-read (ptr-cast src : (Ptr u32))))]
+          [tail : u32
+            (unsafe
+              (ptr-read (ptr-cast (ptr-offset src last) : (Ptr u32))))]
+          (unsafe
+            (ptr-write! (ptr-cast dst : (MutPtr u32)) head))
+          (unsafe
+            (ptr-write! (ptr-cast (ptr-offset dst last) : (MutPtr u32)) tail)))
+        (while (< copied ,length)
+          (unsafe
+            (ptr-write!
+              (ptr-offset dst copied)
+              (ptr-read (ptr-offset src copied))))
+          (+= copied 1))))))
 
 ;; --- decode ------------------------------------------------------------------
 ;; Fill through `end` under `model`, based on the saved token boundary.
@@ -983,17 +1038,19 @@
     [rep2 : i64 reader.rep2]
     [rep3 : i64 reader.rep3]
     [out-index : i64 reader.produced]
+    ;; The byte before the output position selects the literal context.
+    [previous : i64
+      (if (> out-index 0)
+        (cast
+          (unsafe
+            (ptr-read (ptr-offset data-ro (- out-index 1))))
+          : i64)
+        0)]
     (while (< out-index end)
-      ;; A main and length code take up to 15 bits each, plus five extra bits.
-      (compiler-lzss-ensure-bits! input limit pos buf count 35)
+      ;; A main code takes up to 15 bits.
+      (compiler-lzss-ensure-bits! input limit pos buf count 15)
       (let
-        [previous : i64
-          (if (> out-index 0)
-            (cast
-              (unsafe
-                (ptr-read (ptr-offset data-ro (- out-index 1))))
-              : i64)
-            0)]
+        ;; A literal class is at most 7, so the context stays below 16.
         [context : i64
           (+
             (cast
@@ -1004,7 +1061,7 @@
         [symbol : i64
           (compiler-lzss-take-symbol!
             primary
-            (shl (bit-and context 15) (compiler-lzss-main-lookup-bits))
+            (shl context (compiler-lzss-main-lookup-bits))
             (& (array-ref model.main-code context))
             (compiler-lzss-main-lookup-bits)
             buf
@@ -1014,17 +1071,24 @@
           [(< symbol 256)
             (unsafe
               (ptr-write! (ptr-offset data out-index) (cast symbol : u8)))
+            (set! previous symbol)
             (+= out-index 1)]
           [(>= symbol 261)
             (when
               (or (<= rep0 0) (> rep0 out-index) (> rep0 window))
               (return "compiler lzss: invalid repeat distance"))
+            (set!
+              previous
+              (cast
+                (unsafe
+                  (ptr-read (ptr-offset data-ro (- out-index rep0))))
+                : i64))
             (unsafe
-              (ptr-write!
-                (ptr-offset data out-index)
-                (ptr-read (ptr-offset data-ro (- out-index rep0)))))
+              (ptr-write! (ptr-offset data out-index) (cast previous : u8)))
             (+= out-index 1)]
           [else
+            ;; A length code takes up to 15 bits, plus five extra bits.
+            (compiler-lzss-ensure-bits! input limit pos buf count 20)
             (let
               [kind : i64 (- symbol 256)]
               [slot : i64
@@ -1121,7 +1185,13 @@
                 (or (> distance out-index) (> distance window))
                 (return "compiler lzss: backreference before output"))
               (compiler-lzss-copy-match! data out-index distance length)
-              (+= out-index length))])))
+              (+= out-index length)
+              (set!
+                previous
+                (cast
+                  (unsafe
+                    (ptr-read (ptr-offset data-ro (- out-index 1))))
+                  : i64)))])))
     (set! reader.consumed (- (* pos 8) count))
     (set! reader.produced out-index)
     (set! reader.rep0 rep0)
@@ -1771,7 +1841,26 @@
   [count : i64]) : unit
   (let
     [copied : i64 0]
+    [blocks : i64 (- count 31)]
     [words : i64 (- count 7)]
+    ;; Four words per step, then single words, then the last bytes.
+    (while (< copied blocks)
+      (let
+        [to : (MutPtr i64)
+          (unsafe
+            (ptr-cast (ptr-offset dst copied) : (MutPtr i64)))]
+        [from : (Ptr i64)
+          (unsafe
+            (ptr-cast (ptr-offset src copied) : (Ptr i64)))]
+        (unsafe
+          (ptr-write! to (ptr-read from)))
+        (unsafe
+          (ptr-write! (ptr-offset to 1) (ptr-read (ptr-offset from 1))))
+        (unsafe
+          (ptr-write! (ptr-offset to 2) (ptr-read (ptr-offset from 2))))
+        (unsafe
+          (ptr-write! (ptr-offset to 3) (ptr-read (ptr-offset from 3)))))
+      (set! copied (+ copied 32)))
     (while (< copied words)
       (unsafe
         (ptr-write!

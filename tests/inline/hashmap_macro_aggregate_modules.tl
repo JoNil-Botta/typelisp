@@ -409,6 +409,6 @@
       42
       "generated clone helper resolves the exact duplicate-name owner")
     (test.assert-i64-eq
-      (__tl_string_length other-owner.text)
+      (string-length other-owner.text)
       6
       "second duplicate-name clone helper remains independently reachable")))

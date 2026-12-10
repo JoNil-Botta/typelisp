@@ -94,28 +94,43 @@ else
     BOUNDED_POOL_POLL_SECONDS=1
 fi
 
-# Ubuntu 26.04's uutils mkdir returns 0 to the loser of a race on the same
-# new directory (Ubuntu bug #2171333), so `mkdir "$pool/lock"` is not an
-# exclusive claim there. A noclobber redirection opens with O_EXCL in the
-# shell and admits exactly one winner under GNU and uutils coreutils.
+# The lock file records its owner as `pid name` and never exists without it:
+# the record is written in full to a file of the acquiring process, then
+# hard-linked into place. link(2) admits exactly one winner, unlike Ubuntu
+# 26.04's uutils mkdir, which returns 0 to the loser of a race (Ubuntu bug
+# #2171333), and unlike a noclobber redirection, which creates the lock before
+# its record and leaves it ownerless when the write fails or the writer dies.
 #
-# `bounded_pool_lock DIR [OWNER_PID OWNER_NAME]`. The lock file records its
-# owner as `pid name`; only pool workers pass their own process id, and other
-# callers record `-`. A waiter fails at once when a recorded owner is itself
-# or no longer runs, since neither can ever release the lock, and otherwise
-# after BOUNDED_POOL_LOCK_SECONDS of wall-clock time: on MSYS2 every poll
-# forks, so a count of polls can take many times as long.
+# `bounded_pool_lock DIR [OWNER_PID OWNER_NAME]`. Only pool workers pass their
+# own process id; other callers record `-`. A waiter fails at once when the
+# recorded owner is itself, no longer runs, or is missing, since none can ever
+# release the lock, and otherwise after BOUNDED_POOL_LOCK_SECONDS of
+# wall-clock time: on MSYS2 every poll forks, so a count of polls can take
+# many times as long.
 bounded_pool_lock() {
     _bp_lock_deadline=
-    until (set -C; printf '%s %s\n' "${2:--}" "${3:-script pid $$}" > "$1/lock") 2>/dev/null; do
+    _bp_lock_error=
+    # Each process writes its own record: `$$` names the parent in a subshell.
+    _bp_lock_record=$1/lock.${2:-$(exec sh -c 'echo "$PPID"')}
+    printf '%s %s\n' "${2:--}" "${3:-script pid $$}" > "$_bp_lock_record" ||
+        _bp_lock_error="pool lock owner record could not be written: $_bp_lock_record"
+    until [ -n "$_bp_lock_error" ] || ln -- "$_bp_lock_record" "$1/lock" 2>/dev/null; do
         _bp_lock_pid=
         _bp_lock_owner=
         read -r _bp_lock_pid _bp_lock_owner 2>/dev/null < "$1/lock" || :
         case $_bp_lock_pid in
-            '' | *[!0-9]*) ;;
+            '')
+                # A released lock is gone and a taken one is complete, so an
+                # empty lock was not taken here and will never be released.
+                if [ -e "$1/lock" ] && [ ! -s "$1/lock" ]; then
+                    _bp_lock_error="pool lock has no owner record (modified $(date -u -r "$1/lock" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo '?')); lock: $1/lock"
+                    break
+                fi
+                ;;
+            *[!0-9]*) ;;
             "${2:-}")
-                echo "[$BOUNDED_POOL_LABEL] pool lock is already held by this worker: $_bp_lock_owner; lock: $1/lock" >&2
-                return 2
+                _bp_lock_error="pool lock is already held by this worker: $_bp_lock_owner; lock: $1/lock"
+                break
                 ;;
             *)
                 # A dead owner cannot release or retake the lock, so a lock
@@ -124,8 +139,8 @@ bounded_pool_lock() {
                     _bp_lock_recheck=
                     read -r _bp_lock_recheck _bp_lock_rest 2>/dev/null < "$1/lock" || :
                     if [ "$_bp_lock_recheck" = "$_bp_lock_pid" ]; then
-                        echo "[$BOUNDED_POOL_LABEL] pool lock holder exited without releasing it: $_bp_lock_owner; lock: $1/lock" >&2
-                        return 2
+                        _bp_lock_error="pool lock holder exited without releasing it: $_bp_lock_owner; lock: $1/lock"
+                        break
                     fi
                 fi
                 ;;
@@ -134,11 +149,16 @@ bounded_pool_lock() {
         [ -n "$_bp_lock_deadline" ] ||
             _bp_lock_deadline=$((_bp_lock_now + BOUNDED_POOL_LOCK_SECONDS))
         if [ "$_bp_lock_now" -ge "$_bp_lock_deadline" ]; then
-            echo "[$BOUNDED_POOL_LABEL] pool lock was not released within ${BOUNDED_POOL_LOCK_SECONDS}s: held by ${_bp_lock_owner:-an unknown owner}; lock: $1/lock" >&2
-            return 2
+            _bp_lock_error="pool lock was not released within ${BOUNDED_POOL_LOCK_SECONDS}s: held by ${_bp_lock_owner:-an owner whose record could not be read}; lock: $1/lock"
+            break
         fi
         sleep 0.1
     done
+    rm -f -- "$_bp_lock_record" || :
+    [ -z "$_bp_lock_error" ] || {
+        echo "[$BOUNDED_POOL_LABEL] $_bp_lock_error" >&2
+        return 2
+    }
 }
 
 bounded_pool_unlock() {

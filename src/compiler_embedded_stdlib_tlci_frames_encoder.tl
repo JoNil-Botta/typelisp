@@ -197,26 +197,15 @@
       (tlci.tlci-push-u64! (&mut out) history)
       (tlci.tlci-push-u64! (&mut out) 0)
       (buf.byte-buf-builder-append-string (&mut out) spec)
-      ;; The dictionary's stream comes first, coded on its own.
-      (when
-        (> history 0)
-        (let
-          [source : String
-            (compiler-embedded-stdlib-tlci-frames-source (& dictionary))]
-          [tokens : (__tl_dyn-array lzss.CompilerLzssToken)
-            (lzss.compiler-lzss-tokenize (& source) 0 (& model))]
-          [writer : lzss.CompilerLzssWriter (lzss.compiler-lzss-writer)]
-          (lzss.compiler-lzss-emit
-            (& source)
-            0
-            (& tokens)
-            (& model)
-            (&mut writer))
-          (let
-            [bytes : String (lzss.compiler-lzss-finish-writer (&mut writer))]
-            (set! dictionary-stream (string.string-length (& bytes)))
-            (set! group-stream-offset dictionary-stream)
-            (buf.byte-buf-builder-append-string (&mut stream) bytes))))
+      ;; The dictionary comes first in the stream, raw: every reader needs all
+      ;; of it, so copying it beats expanding it.
+      (set! dictionary-stream history)
+      (set! group-stream-offset history)
+      (buf.byte-buf-builder-append-array-range
+        (&mut stream)
+        (& dictionary)
+        0
+        history)
       ;; Tokenize and emit one group at a time, recording its stream range.
       (set! index 0)
       (while (< index groups)

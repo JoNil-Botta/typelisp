@@ -499,8 +499,14 @@
     [index : i64 0]
     [count : i64 host-table.import-count]
     [found : i64 -1]
+    [name-len : i64 (string.string-length name)]
+    ;; Most rows differ in length; only equal lengths compare bytes.
     (while (and (< found 0) (< index count))
-      (if (string.eq (array-ref host-table.import-names index) name)
+      (if (and
+        (=
+          (string.string-length (array-ref host-table.import-names index))
+          name-len)
+        (string.eq (array-ref host-table.import-names index) name))
         (set! found index)
         (+= index 1)))
     (if (< found 0)
@@ -816,9 +822,10 @@
 (define (tlci-loader-load-from-bytes-with-registration
   [owner-arena : i64]
   [bytes : (& (__tl_dyn-array u8))]
-  [host-table : (& tlci.TlciHostCallbackTable)]) : ResultTlciLoadedImage
+  [host-table : (& tlci.TlciHostCallbackTable)]
+  [check-content-hash? : bool]) : ResultTlciLoadedImage
   (let
-    [parsed (try (tlci.tlci-parse-image bytes))]
+    [parsed (try (tlci.tlci-parse-image bytes check-content-hash?))]
     [native-table : i64 (tlci-loader-native-table-offset parsed)]
     [loaded
       (try (tlci-loader-load-parsed owner-arena bytes (& parsed) host-table))]
@@ -983,7 +990,7 @@
 
 (define (tlci-loader-load-from-bytes [bytes : (& (__tl_dyn-array u8))]) : ResultTlciLoadedImage
   (let
-    [image (try (tlci.tlci-parse-image bytes))]
+    [image (try (tlci.tlci-parse-image bytes true))]
     [host-table : tlci.TlciHostCallbackTable (tlci-loader-empty-host-table)]
     (tlci-loader-load-parsed
       (arena.tl_arena_current)
@@ -1002,19 +1009,29 @@
   [host-table : (& tlci.TlciHostCallbackTable)]) : ResultTlciLoadedImage
   (let
     [_ (try (tlci.tlci-validate-host-callback-table host-table))]
-    (tlci-loader-load-from-bytes-with-registration owner-arena bytes host-table)))
+    (tlci-loader-load-from-bytes-with-registration
+      owner-arena
+      bytes
+      host-table
+      true)))
 
 ;: As `tlci-loader-load-from-bytes-with-host`, for a host table whose import
 ;: registry has already passed `tlci.tlci-validate-host-callback-registry` and
 ;: cannot have changed since; only its header is checked again. The compiled-in
-;: registry is the one such table (#9449).
+;: registry is the one such table (#9449). `check-content-hash?` is false only
+;: for an image expanded from the compiler's own `.rodata`.
 (define (tlci-loader-load-from-bytes-with-checked-registry
   [owner-arena : i64]
   [bytes : (& (__tl_dyn-array u8))]
-  [host-table : (& tlci.TlciHostCallbackTable)]) : ResultTlciLoadedImage
+  [host-table : (& tlci.TlciHostCallbackTable)]
+  [check-content-hash? : bool]) : ResultTlciLoadedImage
   (let
     [_ (try (tlci.tlci-validate-host-callback-header host-table))]
-    (tlci-loader-load-from-bytes-with-registration owner-arena bytes host-table)))
+    (tlci-loader-load-from-bytes-with-registration
+      owner-arena
+      bytes
+      host-table
+      check-content-hash?)))
 
 (define (tlci-loader-address-range-contained?
   [addr : i64]

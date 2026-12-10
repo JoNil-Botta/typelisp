@@ -5,10 +5,8 @@
 ;# by core.validate; support is never inherited from another mode.
 (import native_link_manifest_types as n)
 (import native_link_manifest_core as core)
-(import native_link_manifest_codec as codec)
-(import native_link_manifest_builder as builder)
 (import toolchain_profile_linux_import_types as t)
-(import stdlib.byte_buf)
+(import toolchain_profile_admit as admit)
 (import stdlib.clone)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -38,7 +36,8 @@
 (define (fail [reason : t.LinuxImportReason] [field : String] [detail : String]) : Check
   (ErrCheck (t.LinuxImportError reason field detail)))
 
-;; Role indices 0..16 are runtime files; 17..20 are tools.
+;; Role indices 0..16 are the fixed runtime files, 17 a driver-added runtime
+;; library, 18..21 tools.
 (define (role-index [role : (& r t.LinuxFileRole)]) : i64
   (match role
     [(t.Crt1) 0]
@@ -58,13 +57,55 @@
     [(t.LibgccEh) 14]
     [(t.LibgccShared) 15]
     [(t.Loader) 16]
-    [(t.Assembler) 17]
-    [(t.Archiver) 18]
-    [(t.Linker) 19]
-    [(t.Driver) 20]))
+    [(t.DriverRuntimeLibrary) 17]
+    [(t.Assembler) 18]
+    [(t.Archiver) 19]
+    [(t.Linker) 20]
+    [(t.Driver) 21]))
 
 (define first-tool-role : i64
+  18)
+
+;: The role index of a driver-added runtime library.
+(define runtime-library-role : i64
   17)
+
+;: The runtime libraries a driver may add beyond the fixed schedule, by
+;: `-l` name. Each is a runtime row, archive or shared object by its leaf.
+(define (driver-runtime-library-names) : (Array String 1)
+  (array "atomic"))
+
+;: Whether `leaf` names an admitted driver runtime library: `lib<name>.a` or
+;: `lib<name>.so[.<version>]`.
+(define (driver-runtime-library? [leaf : (& s str)]) : bool
+  (let
+    [names : (Array String 1) (driver-runtime-library-names)]
+    (any? [i (iterator.range 0 1)]
+      (let
+        [stem : String
+          (str_cat.str-cat "lib" (string.copy (& (array-ref names i))))]
+        (or
+          (string.eq leaf (& (str_cat.str-cat (string.copy (& stem)) ".a")))
+          (string.eq leaf (& (str_cat.str-cat (string.copy (& stem)) ".so")))
+          (string.is-string-prefix-at
+            leaf
+            (& (str_cat.str-cat (string.copy (& stem)) ".so."))
+            0))))))
+
+;: 0 object, 1 archive, 2 shared object, 3 executable, by role and, for a
+;: driver runtime library, by its leaf.
+(define (file-kind [file : (& f t.LinuxImportFile)]) : i64
+  (let
+    [role : i64 (role-index (& file.role))]
+    [name : String (admit.leaf (& file.relative))]
+    [n : i64 (string.string-length (& name))]
+    (if (= role runtime-library-role)
+      (if (and
+        (>= n 2)
+        (string.eq (& (string.substring (& name) (- n 2) 2)) ".a"))
+        1
+        2)
+      (role-kind role))))
 
 ;; The root role each file role lives in: 0 sysroot (crt1/Scrt1/rcrt1,
 ;; crti/crtn, libc files, loader, and libgcc_s.so.1, which distributions
@@ -120,8 +161,8 @@
     [(t.ObservedSymlink) 4]
     [(t.ObservedOther) 5]))
 
-(define (native-file-kind [role : i64]) : n.NativeFileKind
-  (match (role-kind role)
+(define (native-file-kind [kind : i64]) : n.NativeFileKind
+  (match kind
     [0 (n.ObjectFile)]
     [1 (n.StaticArchiveFile)]
     [_ (n.SharedObjectFile)]))
@@ -228,13 +269,10 @@
     [(= index 2) "constructors"]
     [else "unwind"]))
 
-(define (leaf [text : (& s str)]) : String
-  (let
-    [length : i64 (string.string-length text)]
-    [start : i64 0]
-    (for [i (iterator.range 0 length)]
-      (when (= (cast (string.string-ref text i) : i64) 47) (set! start (+ i 1))))
-    (string.substring text start (- length start))))
+;: An absolute runtime path without its leading `/`: the relative spelling
+;: an ExplicitInterpreter carries (PT_INTERP renders it as `/` + relative).
+(define (runtime-relative [text : (& s str)]) : String
+  (string.substring text 1 (- (string.string-length text) 1)))
 
 (define (file-index [request : (& r t.LinuxImportRequest)] [id : (& s str)]) : i64
   (for [i (iterator.range 0 (array-length (& request.files)))]
@@ -436,7 +474,7 @@
     (when
       (!=
         (observed-kind (& (array-ref binding.observations found).kind))
-        (role-kind (role-index (& file.role))))
+        (file-kind file))
       (return
         (fail
           (t.ObservationMismatch)
@@ -497,7 +535,9 @@
                 "path is not a normalized non-escaping relative path: "
                 (string.copy (& file.id))))))
         (when
-          (!= (root-kind request root) (role-root role))
+          (if (= role runtime-library-role)
+            (> (root-kind request root) 1)
+            (!= (root-kind request root) (role-root role)))
           (return
             (fail
               (t.InvalidFile)
@@ -509,7 +549,9 @@
           (let
             [prior : (& r t.LinuxImportFile) (& (array-ref request.files j))]
             (when
-              (= (role-index (& prior.role)) role)
+              (and
+                (= (role-index (& prior.role)) role)
+                (!= role runtime-library-role))
               (return
                 (fail
                   (t.DuplicateRow)
@@ -536,9 +578,20 @@
               "request.files.role"
               "libc_nonshared is a glibc file")))
         (when
-          (< role first-tool-role)
+          (and
+            (= role runtime-library-role)
+            (not (driver-runtime-library? (& (admit.leaf (& file.relative))))))
+          (return
+            (fail
+              (t.InvalidFile)
+              "request.files.relative"
+              (str_cat.str-cat
+                "file is not an admitted driver runtime library: "
+                (string.copy (& file.id))))))
+        (when
+          (and (< role first-tool-role) (!= role runtime-library-role))
           (let
-            [name : String (leaf (& file.relative))]
+            [name : String (admit.leaf (& file.relative))]
             (when
               (not (string.eq (& name) (& (role-leaf role musl))))
               (return
@@ -747,7 +800,40 @@
             prefix
             (str_cat.str-cat
               "row names an undeclared file: "
-              (string.copy (& (array-ref support.rows i).file-id)))))))
+              (string.copy (& (array-ref support.rows i).file-id))))))
+      ;; A driver runtime library is a runtime row of a final link, and only
+      ;; an archive in a static one; it sits outside the fixed schedule.
+      (let
+        [file : (& r t.LinuxImportFile)
+          (&
+            (array-ref
+              request.files
+              (file-index request (& (array-ref support.rows i).file-id))))]
+        (when
+          (= (role-index (& file.role)) runtime-library-role)
+          (when
+            (or
+              (= mode 0)
+              (!= (position-index (& (array-ref support.rows i).position)) 3))
+            (return
+              (fail
+                (t.SwappedRow)
+                prefix
+                "a driver runtime library is only a runtime row of a final link")))
+          (when
+            (and (or (= mode 3) (= mode 4)) (!= (file-kind file) 1))
+            (return
+              (fail
+                (t.InvalidMode)
+                prefix
+                "a static link admits only archive driver runtime libraries"))))
+        (when
+          (and (array-ref support.rows i).as-needed (!= (file-kind file) 2))
+          (return
+            (fail
+              (t.InvalidMode)
+              prefix
+              "only a shared object row is as-needed")))))
     (for [position (iterator.range 0 4)]
       (let
         [expected : (Array i64 3) (expected-roles mode musl position)]
@@ -758,7 +844,15 @@
           (let
             [row : (& s t.LinuxModeRow) (& (array-ref support.rows i))]
             (when
-              (= (position-index (& row.position)) position)
+              (and
+                (= (position-index (& row.position)) position)
+                (!=
+                  (role-index
+                    (&
+                      (array-ref
+                        request.files
+                        (file-index request (& row.file-id))).role))
+                  runtime-library-role))
               (set!
                 (array-ref actual count)
                 (role-index
@@ -821,7 +915,7 @@
             (t.InvalidInterpreter)
             "request.modes.interpreter"
             "dynamic executable requires the loader interpreter")))]
-    [(t.LoaderFile id)
+    [(t.LoaderFile id spelling)
       (let
         [file : i64 (file-index request (& id))]
         (when
@@ -839,7 +933,26 @@
             (fail
               (t.InvalidInterpreter)
               "request.modes.interpreter"
-              "interpreter must name the selected loader file"))))])
+              "interpreter must name the selected loader file")))
+        (when
+          (not
+            (and
+              (> (string.string-length (& spelling)) 1)
+              (= (cast (string.string-ref (& spelling) 0) : i64) 47)
+              (core.relative? (& (runtime-relative (& spelling))))
+              (string.eq
+                (& (admit.leaf (& spelling)))
+                (&
+                  (role-leaf
+                    16
+                    (match request.runtime
+                      [(t.LinuxMusl) true]
+                      [_ false]))))))
+          (return
+            (fail
+              (t.InvalidInterpreter)
+              "request.modes.interpreter"
+              "interpreter spelling is not an absolute normalized path to the libc loader"))))])
   (when
     (!=
       (executable-mode? mode)
@@ -853,44 +966,6 @@
         "request.modes.entry"
         "executables name an entry; relocatable and DSO modes use NoEntry")))
   (OkCheck))
-
-(define (capability-kinds) : (Array n.CapabilityKind 35)
-  (array
-    (n.ObjectInputs)
-    (n.ArchiveInputs)
-    (n.SharedInputs)
-    (n.ImportLibraryInputs)
-    (n.LibrarySearch)
-    (n.Groups)
-    (n.WholeArchive)
-    (n.StaticDynamicPreference)
-    (n.DefaultLibraries)
-    (n.Directives)
-    (n.Exports)
-    (n.DefinitionFiles)
-    (n.VersionMaps)
-    (n.Resources)
-    (n.Tls)
-    (n.Ifunc)
-    (n.Constructors)
-    (n.Unwind)
-    (n.Dwarf)
-    (n.CodeView)
-    (n.Relocations)
-    (n.DelayLoad)
-    (n.ExternalArguments)
-    (n.RuntimeHelpers)
-    (n.SystemImports)
-    (n.OutputRelocatable)
-    (n.OutputFreestandingStatic)
-    (n.OutputStatic)
-    (n.OutputStaticPie)
-    (n.OutputPie)
-    (n.OutputArchive)
-    (n.OutputElfDso)
-    (n.OutputPeDll)
-    (n.OutputImportLibrary)
-    (n.OutputDynamic)))
 
 ;; Evidence row `k` is supported in a mode only when the row names that mode
 ;; and one of its cited files is a row of that mode; evidence is never copied
@@ -964,6 +1039,35 @@
           (n.Supported (n.Implemented))
           (n.Unsupported (n.RequiresTargetConsumer)))])))
 
+;; The runtime contract, then each distinct helper contract a required
+;; hardening row of this mode names.
+(define (mode-identities
+  [contract : (& c str)]
+  [support : (& s t.LinuxModeSupport)]) : (__tl_dyn-array String)
+  (let
+    [helpers : (Array String 9) (make-array String 9)]
+    [count : i64 0]
+    (for [i (iterator.range 0 (array-length (& support.hardening)))]
+      (let
+        [row : (& s n.HardeningRow) (& (array-ref support.hardening i))]
+        (when
+          (and
+            (match row.requirement
+              [(n.Required) true]
+              [_ false])
+            (< count 9)
+            (not
+              (any? [k (iterator.range 0 count)]
+                (string.eq (& (array-ref helpers k)) (& row.helper-id)))))
+          (set! (array-ref helpers count) (string.copy (& row.helper-id)))
+          (+= count 1))))
+    (let
+      [out : (__tl_dyn-array String) (__tl_make-array String (+ count 1))]
+      (set! (array-ref out 0) (string.copy contract))
+      (for [k (iterator.range 0 count)]
+        (set! (array-ref out (+ k 1)) (string.copy (& (array-ref helpers k)))))
+      out)))
+
 (define (mode-profile
   [request : (& r t.LinuxImportRequest)]
   [binding : (& b t.LinuxImportBinding)]
@@ -999,10 +1103,11 @@
         (__tl_make-array n.ProfileFile file-count)]
       [inputs : (__tl_dyn-array n.ProfileInput)
         (__tl_make-array n.ProfileInput (array-length (& support.rows)))]
-      [identities : (__tl_dyn-array String) (__tl_make-array String 1)]
+      [identities : (__tl_dyn-array String)
+        (mode-identities (& contract) support)]
       [capabilities : (__tl_dyn-array n.CapabilityRow)
         (__tl_make-array n.CapabilityRow 35)]
-      [kinds : (Array n.CapabilityKind 35) (capability-kinds)]
+      [kinds : (Array n.CapabilityKind 35) (admit.capability-kinds)]
       [evidence : (Array n.CapabilitySupport 4)
         (array
           (mode-evidence request support mode 0)
@@ -1016,7 +1121,6 @@
       [interpreter : n.InterpreterPolicy (n.NoInterpreter)]
       [next : i64 0]
       (set! (array-ref outputs 0) (mode-output mode))
-      (set! (array-ref identities 0) (string.copy (& contract)))
       (for [i (iterator.range 0 (array-length (& request.roots)))]
         (set!
           (array-ref roots i)
@@ -1035,15 +1139,22 @@
                 (n.NativePathRef
                   (string.copy (& file.root-id))
                   (string.copy (& file.relative))
-                  (native-file-kind role)
+                  (native-file-kind (file-kind file))
                   (n.ExactContent
                     (clone.deep
                       (array-ref binding.observations (array-ref observed i)).content)))]
               (match support.interpreter
-                [(t.LoaderFile loader)
+                [(t.LoaderFile loader spelling)
                   (when
                     (string.eq (& loader) (& file.id))
-                    (set! interpreter (n.ExplicitInterpreter (clone.deep path))))]
+                    (set!
+                      interpreter
+                      (n.ExplicitInterpreter
+                        (n.NativePathRef
+                          (string.copy (& path.root-id))
+                          (runtime-relative (& spelling))
+                          (clone.deep path.kind)
+                          (clone.deep path.content)))))]
                 [_ unit])
               (set!
                 (array-ref files next)
@@ -1058,6 +1169,7 @@
             (n.ProfileInput
               (clone.deep row.position)
               (string.copy (& row.file-id))
+              row.as-needed
               (n.ProfileRowOrigin (string.copy (& id)) "inputs" (cast i : u64))))))
       (for [k (iterator.range 0 35)]
         (let
@@ -1120,70 +1232,20 @@
         capabilities
         (clone.deep support.hardening)))))
 
-;; Admit one mode profile through the common validator against a minimal
-;; manifest carrying only the explicit v1 controls. Validation encodes the
-;; profile once; that frame and the manifest's checked digest are the result.
 (define (admit-profile [profile : n.NativeToolchainProfile] [mode : i64]) : ModeResult
   (let
-    [limits : core.NativeLinkLimits (core.default-limits)]
-    [events : builder.NativeEventBuilder (builder.event-builder 32)]
-    [output : n.NativeOutputKind (mode-output mode)]
-    (builder.append-profile-controls!
-      (&mut events)
-      (& profile)
-      (& output)
-      (& limits))
-    (when
-      (= mode 5)
-      (builder.append!
-        (&mut events)
-        (n.ProfileRowOrigin
-          (string.copy (& profile.id))
-          "soname"
-          (cast 0 : u64))
-        (n.Control
-          (n.SonameControl
-            (str_cat.str-cat "lib" (string.copy (& profile.id)) ".so")))))
-    (match (builder.finish
-      events
-      (& profile)
-      (mode-output mode)
-      "toolchain-profile-import"
-      (__tl_make-array n.LogicalRoot 0)
-      (n.HermeticInputs)
-      (& limits))
-      [(builder.BuildRejected text)
-        (ErrMode
-          (t.LinuxImportError (t.ProfileInvalid) "profile.controls" text))]
-      [(builder.BuiltManifest manifest)
-        (let
-          [input : n.NativeLinkSemanticInput
-            (n.NativeLinkSemanticInput manifest profile)]
-          [frame : byte_buf.ByteBuf (byte_buf.new)]
-          [validation : core.NativeLinkValidation
-            (core.validate-into!
-              (& input)
-              (& limits)
-              (codec.RetainProfileFrame (&mut frame)))]
-          (when
-            (not validation.ok)
-            (return
-              (ErrMode
-                (t.LinuxImportError
-                  (t.ProfileInvalid)
-                  (if (> validation.count 0)
-                    (clone.deep (array-ref validation.diagnostics 0).field)
-                    "profile")
-                  (if (> validation.count 0)
-                    (clone.deep (array-ref validation.diagnostics 0).detail)
-                    "profile validation incomplete")))))
-          (OkMode
-            (t.LinuxModeOutcome
-              (mode-kind mode)
-              (t.ModeProfile
-                (clone.deep input.profile)
-                (byte_buf.to-array frame)
-                (clone.deep input.manifest.profile.content)))))])))
+    [soname : String
+      (if (= mode 5)
+        (str_cat.str-cat "lib" (string.copy (& profile.id)) ".so")
+        "")]
+    (match (admit.admit profile (mode-output mode) soname)
+      [(admit.AdmitRejected field detail)
+        (ErrMode (t.LinuxImportError (t.ProfileInvalid) field detail))]
+      [(admit.Admitted admitted frame identity)
+        (OkMode
+          (t.LinuxModeOutcome
+            (mode-kind mode)
+            (t.ModeProfile admitted frame identity)))])))
 
 (define (import-mode
   [request : (& r t.LinuxImportRequest)]

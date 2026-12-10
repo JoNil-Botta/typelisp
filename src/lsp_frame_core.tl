@@ -2743,12 +2743,14 @@
                 (cast (ptr->int (__tl_array-data storage)) : i64))]
             (LspLintBaseline storage address stamp "")))])))
 
-;: Rules whose finding depends on the whole module (every reference, or the
-;: entry roots): a form the recovery parse dropped could refute them.
-(define (lsp-lint-module-rule? [rule-id : (& str)]) : bool
+;: Rules a form the recovery parse dropped could refute: module-wide ones
+;: (every reference, or the entry roots) and unused-unsafe, whose blocks the
+;: unchecked recovery cannot prove.
+(define (lsp-lint-recovery-unreliable? [rule-id : (& str)]) : bool
   (or
     (string.eq rule-id (lint.lint-rule-unused-import-id))
-    (string.eq rule-id (lint.lint-rule-dead-code-id))))
+    (string.eq rule-id (lint.lint-rule-dead-code-id))
+    (string.eq rule-id (lint.lint-rule-unused-unsafe-id))))
 
 ;: The findings of a recovered parse that stay reliable: per-form syntax
 ;: findings. Module-wide ones fail closed, as checked ones do by never running.
@@ -2758,7 +2760,8 @@
     [out : lint.LintFindings (lint.lint-findings-empty)]
     (for [index (iterator.range 0 findings.len)]
       (unless
-        (lsp-lint-module-rule? (& (array-ref findings.slots index).rule-id))
+        (lsp-lint-recovery-unreliable?
+          (& (array-ref findings.slots index).rule-id))
         (set!
           out
           (lint.lint-findings-add
@@ -2939,23 +2942,30 @@
         observer
         track-unsafe?))))
 
-(define (lsp-lint-syntax-findings
+(define (lsp-lint-syntax
   [path : (& str)]
   [text : (& str)]
   [program : (& ast.AstProgram)]
   [stdlib-roots : (& lsp_svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [policy : (& lint_policy.LintPolicyResolution)]
-  [session : i64]) : lint.LintFindings
+  [session : i64]) : lint_driver_core.SelfhostLintSyntax
+  ;; Never let a prior request's unsafe-surface cache survive into this one,
+  ;; and leave no cache pointer into the session after the pass.
   (lsp-in-compiler-session
     session
-    (lint_driver_core.selfhost-lint-parsed-source-findings
-      path
-      text
-      program
-      stdlib-roots
-      cfgs
-      policy)))
+    (lint_driver_core.selfhost-lint-unsafe-surface-cache-reset!)
+    (let
+      [syntax : lint_driver_core.SelfhostLintSyntax
+        (lint_driver_core.selfhost-lint-program-syntax
+          path
+          text
+          program
+          stdlib-roots
+          cfgs
+          policy)]
+      (lint_driver_core.selfhost-lint-unsafe-surface-cache-release!)
+      syntax)))
 
 (define (lsp-parse-clean? [parsed : (& parser.ResultAstProgramRecovery)]) : bool
   (match parsed
@@ -3018,12 +3028,21 @@
         [parsed : parser.ResultAstProgramRecovery
           (lsp-parse-document path text cfgs session)]
         [clean? : bool (lsp-parse-clean? (& parsed))]
-        [syntax : lint.LintFindings
+        [baseline : LspLintBaseline (lsp-lint-baseline-prepare config root cwd)]
+        [collector : lint_driver_core.SelfhostLintMustUseCollector
+          (lint_driver_core.selfhost-lint-must-use-baseline-collector
+            path
+            baseline.run
+            text)]
+        ;; The parse's syntax findings seed the collector with the scans of
+        ;; the semantic rules its check observes; the unused-unsafe blocks
+        ;; the classifier cannot decide are tracked in that same check.
+        [unknown-unsafe : i64
           (match (& parsed)
             [(Parsed program _)
               (let
-                [found : lint.LintFindings
-                  (lsp-lint-syntax-findings
+                [syntax : lint_driver_core.SelfhostLintSyntax
+                  (lsp-lint-syntax
                     path
                     text
                     program
@@ -3031,22 +3050,18 @@
                     cfgs
                     (& config.policy)
                     session)]
-                (if clean?
-                  found
-                  (lsp-lint-recovered-findings found)))]
-            [(Fatal _) (lint.lint-findings-empty)])]
-        [baseline : LspLintBaseline (lsp-lint-baseline-prepare config root cwd)]
-        [collector : lint_driver_core.SelfhostLintMustUseCollector
-          (lint_driver_core.selfhost-lint-must-use-baseline-collector
-            path
-            baseline.run
-            text)]
-        [track-unsafe? : bool
-          (and
-            clean?
-            (lint_policy.lint-policy-rule-enabled?
-              (& config.policy)
-              "unused-unsafe"))]
+                [unknown : i64 syntax.unknown-unsafe]
+                (unless
+                  clean?
+                  (set!
+                    syntax.findings
+                    (lsp-lint-recovered-findings syntax.findings)))
+                (lint_driver_core.selfhost-lint-collector-add-syntax!
+                  (&mut collector)
+                  syntax)
+                unknown)]
+            [(Fatal _) 0])]
+        [track-unsafe? : bool (and clean? (> unknown-unsafe 0))]
         [facts-arena : arena.Arena (arena.make)]
         [checked : sem.ResultCompilerCheckWithSemanticIndex
           (lsp-check-document-index
@@ -3062,6 +3077,8 @@
                 (lint_policy.lint-policy-rule-enabled?
                   (& config.policy)
                   "unused-must-use-value")
+                (lint_driver_core.selfhost-lint-collector-scanning?
+                  (& collector))
                 (!= baseline.run 0)))
               (compiler_check_core.CompilerCheckObserver.Observed
                 (lint_driver_core.selfhost-lint-must-use-observation
@@ -3087,9 +3104,7 @@
             collector
             path
             text
-            (lint_driver_core.selfhost-lint-findings-append
-              syntax
-              unsafe-findings)
+            unsafe-findings
             (& config.policy))]
         [lint-diags : json.JsonSeq
           (lsp-lint-baseline-diagnostic

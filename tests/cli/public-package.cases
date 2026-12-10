@@ -505,6 +505,7 @@ file vendor/depabi/typelisp.pkg
 (package (name "depabi") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
 end-file
 file vendor/depabi/src/lib.tl
+(import stdlib.string)
 (defstruct Word (x i64))
 (defstruct Pair (x i64) (y i64))
 (defstruct Triple (x i64) (y i64) (z i64))
@@ -535,7 +536,7 @@ file vendor/depabi/src/lib.tl
 (define (mixed-value [first : f64] [a : i64] [p : Mixed] [last : f64]) : i64
   (+ (cast first : i64) a p.x (cast p.y : i64) (cast last : i64)))
 (define (clobber [x : f64]) : f64 x)
-(define (length [s : (& str)]) : i64 (__tl_string_length s))
+(define (length [s : (& str)]) : i64 (string.string-length s))
 (define (make-tuple [x : i64]) : (Tuple i64 i64) (tuple x (+ x 1)))
 end-file
 file src/main.tl

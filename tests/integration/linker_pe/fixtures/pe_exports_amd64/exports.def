@@ -1,0 +1,11 @@
+; The fixture DLL's .def source: explicit, automatic and sparse ordinals,
+; an alias, a NONAME entry and forwarders by name and by ordinal.
+LIBRARY sample
+EXPORTS
+  alpha @1
+  beta = beta_impl
+  alias = alpha
+  counter @9 DATA
+  hidden = alpha @12 NONAME
+  fwd_name = kernel32.HeapAlloc
+  fwd_ord = kernel32.#5 PRIVATE

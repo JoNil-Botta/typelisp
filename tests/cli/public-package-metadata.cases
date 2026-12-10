@@ -338,3 +338,26 @@ stdout empty
 stderr contains invalid package lock
 run metadata --help
 stderr contains typelisp metadata [--manifest-path <typelisp.pkg>]
+# A dependency that is not a static library fails as the build does.
+file notlib/typelisp.pkg
+(package (name "notlib") (version "1") (kind bin))
+end-file
+file notlib/src/main.tl
+(define (main) : i64 0)
+end-file
+file uses/typelisp.pkg
+(package (name "uses") (version "1") (kind bin) (dependencies (dep "../notlib")))
+end-file
+file uses/src/main.tl
+(define (main) : i64 0)
+end-file
+run build --manifest-path "{{dir}}/uses/typelisp.pkg"
+exit 1
+stderr contains must be a staticlib package
+sh grep "must be a staticlib package" "{{stderr}}" > "{{dir}}/built.err"
+run metadata --manifest-path "{{dir}}/uses/typelisp.pkg"
+exit 1
+stdout empty
+sh grep "must be a staticlib package" "{{stderr}}" > "{{dir}}/meta.err"
+same "{{dir}}/built.err" "{{dir}}/meta.err"
+test ! -e "{{dir}}/uses/target"

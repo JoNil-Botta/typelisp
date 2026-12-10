@@ -3816,32 +3816,47 @@
             (Err (DependencyManifestFailure resolved-dep.alias diag))]
           [_ (Err failure)])]
       [(Ok dep-manifest)
-        (let
-          [_
-            (try
-              (build-package-validate-fetched-checkout
-                (& provenance)
-                (& dep-manifest)))]
-          (if (not (build-package-kind-lib? dep-manifest.kind))
-            (Err
-              (build-package-failure
-                DependencyGraph
-                (string.copy (& dep-manifest-path))
-                (str_cat.str-cat
-                  "build: dependency `"
-                  resolved-dep.alias
-                  "` at "
-                  dep-manifest-path
-                  " must be a staticlib package")))
-            ;; Do not resolve or read the acquired library's lock. Its
-            ;; dependency-free invariant is checked when the node enters
-            ;; the graph below.
-            (Ok
-              (BuildPackageGraphNode
-                dep-manifest-path
-                dep-manifest
-                provenance
-                production))))])))
+        (build-package-admitted-dep-node
+          dep-manifest-path
+          dep-manifest
+          (& resolved-dep.alias)
+          provenance
+          production)])))
+
+;; The graph node of a dependency manifest that was read: its fetched checkout
+;; must pass the audit and it must be a static library. Do not resolve or read
+;; the acquired library's lock; its dependency-free invariant is checked when
+;; the node enters the graph (build-package-graph-add-node).
+(define (build-package-admitted-dep-node
+  [dep-manifest-path : String]
+  [dep-manifest : load.CompilerPkgManifest]
+  [alias : (& str)]
+  [provenance : BuildPackageSourceProvenance]
+  [production : bool])
+  (:cold) : ResultBuildPackageGraphNode
+  (let
+    [_
+      (try
+        (build-package-validate-fetched-checkout
+          (& provenance)
+          (& dep-manifest)))]
+    (if (not (build-package-kind-lib? dep-manifest.kind))
+      (Err
+        (build-package-failure
+          DependencyGraph
+          (string.copy (& dep-manifest-path))
+          (str_cat.str-cat
+            "build: dependency `"
+            (string.copy alias)
+            "` at "
+            dep-manifest-path
+            " must be a staticlib package")))
+      (Ok
+        (BuildPackageGraphNode
+          dep-manifest-path
+          dep-manifest
+          provenance
+          production)))))
 
 (define (build-package-acquired-library-dependency-message
   [node : (& node BuildPackageGraphNode)]

@@ -22,7 +22,6 @@
 (import package_profile_core as pkg_profile)
 (import package_tree_cli_core as tree)
 (import compiler_target_cfg_core as target_cfg)
-(import stdlib.fs)
 (import stdlib.iterator)
 (import stdlib.json)
 (import stdlib.process)
@@ -110,36 +109,47 @@
     (jvec.push-ref! (&mut out) (json-object record))
     (json-array out)))
 
+;; A package record. Its manifest is the one the graph admitted, found by
+;; path among `nodes`; a source that was never read has null fields.
 (define (metadata-package
   [id : (& str)]
   [edge-remote : (& str)]
   [commit : (& str)]
   [availability : (& str)]
   [manifest-path : (& str)]
+  [nodes : (& nodes build.BuildPackageGraphNodeVec)]
   [profile : (& pkg_profile.PackageProfile)]
   [target : be_state.CompilerBackendTarget]) : json.Json
   (let
     [record : jmvec.Vec (jmvec.new)]
+    [found : bool false]
     (put! (&mut record) "id" (json-text id))
     (put! (&mut record) "remote" (json-opt edge-remote))
     (put! (&mut record) "commit" (json-opt commit))
     (put! (&mut record) "availability" (json-text availability))
     (put! (&mut record) "manifest" (json-opt manifest-path))
-    (if (string.eq manifest-path "")
-      (begin
-        (put! (&mut record) "name" (json.JsonNull))
-        (put! (&mut record) "version" (json.JsonNull))
-        (put! (&mut record) "targets" (json.JsonArray (box (json.list-empty)))))
-      (match (build.build-admit-manifest (string.copy manifest-path) false)
-        [(Ok manifest)
-          (put! (&mut record) "name" (json-text (& manifest.name)))
-          (put! (&mut record) "version" (json-text (& manifest.version)))
+    (for [index
+      (iterator.range 0 (build.build-package-graph-node-vec-len nodes))]
+      (let
+        [node : (& nodes build.BuildPackageGraphNode)
+          (& (array-ref nodes.slots index))]
+        (when
+          (and
+            (not found)
+            (not (string.eq manifest-path ""))
+            (string.eq (& node.manifest-path) manifest-path))
+          (set! found true)
+          (put! (&mut record) "name" (json-text (& node.manifest.name)))
+          (put! (&mut record) "version" (json-text (& node.manifest.version)))
           (put!
             (&mut record)
             "targets"
-            (metadata-targets id manifest-path (& manifest) profile target))]
-        ;; Changed since the query admitted it: report what the query saw.
-        [(Err _) unit]))
+            (metadata-targets id manifest-path (& node.manifest) profile target)))))
+    (unless
+      found
+      (put! (&mut record) "name" (json.JsonNull))
+      (put! (&mut record) "version" (json.JsonNull))
+      (put! (&mut record) "targets" (json.JsonArray (box (json.list-empty)))))
     (json-object record)))
 
 (define (metadata-activation
@@ -229,16 +239,20 @@
                         (build.build-package-cache-remote
                           (& dep.path)
                           (& checkout))))]
-                  (match (build.build-package-graph-add-node
-                    (build.BuildPackageGraphNode
-                      (string.copy (& edge.manifest-path))
-                      manifest
-                      provenance
-                      production-pass)
-                    state)
+                  (match (build.build-package-admitted-dep-node
+                    (string.copy (& edge.manifest-path))
+                    manifest
+                    (& dep.alias)
+                    provenance
+                    production-pass)
                     [(Err failure)
                       (return (build.ResultBuildPackageGraphState.Err failure))]
-                    [(Ok next) (set! state next)]))])))))
+                    [(Ok node)
+                      (match (build.build-package-graph-add-node node state)
+                        [(Err failure)
+                          (return
+                            (build.ResultBuildPackageGraphState.Err failure))]
+                        [(Ok next) (set! state next)])]))])))))
     (build.ResultBuildPackageGraphState.Ok state)))
 
 ;; The production link plan in build order: the root manifest's `(link ...)`
@@ -304,6 +318,7 @@
   [seen : (&mut svec.Vec)]
   [edge : (& tree.TreeEdge)]
   [availability : (& str)]
+  [nodes : (& build.BuildPackageGraphNodeVec)]
   [profile : (& pkg_profile.PackageProfile)]
   [target : be_state.CompilerBackendTarget]) : unit
   (let
@@ -318,16 +333,17 @@
           (& edge.commit)
           availability
           (& edge.manifest-path)
+          nodes
           profile
           target))
       (svec.push-ref! seen id))))
 
+;; The document, or `failed` after a printed graph or link failure. The graph
+;; is built first; every package record takes the manifest it admitted.
 (define (metadata-document
-  [path : String]
-  [manifest : (& load.CompilerPkgManifest)]
+  [query : (& query tree.TreeQuery)]
   [resolved : (& load.ResolvedCompilerConfig)]
   [force-source? : bool]
-  [all : (& all tree_edges.Vec)]
   [failed : (&mut bool)]) : json.Json
   (let
     [profile : pkg_profile.PackageProfile
@@ -335,10 +351,9 @@
     [target : be_state.CompilerBackendTarget
       (build_run_core.source-tool-backend-target
         (target_cfg.clone-compiler-target-cfg (& resolved.values.target)))]
-    [target-name : String
-      (target_cfg.compiler-target-name
-        (target_cfg.clone-compiler-target-cfg (& resolved.values.target)))]
-    [edges : (& all (__tl_dyn-array tree.TreeEdge)) (tree_edges.slots all)]
+    [all : (& query tree_edges.Vec) (& query.edges)]
+    [edges : (& query (__tl_dyn-array tree.TreeEdge)) (tree_edges.slots all)]
+    [deps : (& query load.CompilerPkgDepList) (& query.manifest.deps.ordered)]
     [settings : config.ConfigOutput
       (config.ConfigOutput true (jvec.new) (jvec.new))]
     [packages : jvec.Vec (jvec.new)]
@@ -346,26 +361,61 @@
     [seen : svec.Vec (svec.new)]
     [complete : bool true]
     [document : jmvec.Vec (jmvec.new)]
+    [graph : build.BuildPackageGraphState
+      (match (metadata-graph (string.copy (& query.path)) all deps)
+        [(Ok graph) graph]
+        [(Err failure)
+          (build.build-package-print-failure failure)
+          (set! (deref failed) true)
+          (return (json.JsonNull))])]
+    [dep-inputs : build_run_core.SourceToolLinkInputs
+      (match (build.build-package-graph-link-inputs
+        force-source?
+        true
+        (& graph.order)
+        (pkg_profile.clone-package-profile (& profile))
+        (be_state.clone-compiler-backend-target (& target)))
+        [(Ok inputs) inputs]
+        [(Err failure)
+          (build.build-package-print-failure failure)
+          (set! (deref failed) true)
+          (return (json.JsonNull))])]
+    [nodes : build.BuildPackageGraphNodeVec
+      (build.build-package-graph-node-vec-push
+        graph.order
+        (&
+          (build.BuildPackageGraphNode
+            (string.copy (& query.path))
+            (load.clone-compiler-pkg-manifest (& query.manifest))
+            (build.BuildPackageSourceProvenance.Local)
+            true)))]
     (config.config-emit-values (&mut settings) resolved)
     (jvec.push-ref!
       (&mut packages)
-      (metadata-package "root" "" "" "available" (& path) (& profile) target))
+      (metadata-package
+        "root"
+        ""
+        ""
+        "available"
+        (& query.path)
+        (& nodes)
+        (& profile)
+        (be_state.clone-compiler-backend-target (& target))))
     ;; The first edge that is not omitted decides a package's availability;
     ;; every such edge to one identity resolves the same way.
     (for [index (iterator.range 0 (tree_edges.len all))]
       (let
-        [edge : (& all tree.TreeEdge) (& (array-ref edges index))]
-        [dep : load.CompilerPkgDep
-          (load.compiler-pkg-dep-list-at (& manifest.deps.ordered) index)]
+        [edge : (& query tree.TreeEdge) (& (array-ref edges index))]
+        [dep : load.CompilerPkgDep (load.compiler-pkg-dep-list-at deps index)]
         (jvec.push-ref!
           (&mut edge-records)
-          (metadata-edge edge (& dep) (& target-name)))
+          (metadata-edge edge (& dep) (& query.target)))
         (when
           (and
             (package_dep_core.package-dep-active?
               (& dep.activation)
               (package_dep_core.PackageDepContext.NormalContext)
-              (& target-name))
+              (& query.target))
             (not (string.eq (& edge.status) "active")))
           (set! complete false))
         (unless
@@ -378,6 +428,7 @@
               (if (string.eq (& edge.status) "active")
                 "available"
                 (string.copy (& edge.status))))
+            (& nodes)
             (& profile)
             (be_state.clone-compiler-backend-target (& target))))))
     ;; Identities that only omitted edges reach are never opened.
@@ -387,113 +438,72 @@
         (&mut seen)
         (& (array-ref edges index))
         "inactive"
+        (& nodes)
         (& profile)
         (be_state.clone-compiler-backend-target (& target))))
     (put! (&mut document) "schema_version" (json.i64->number 1))
     (put! (&mut document) "command" (json.JsonString "metadata"))
-    (put! (&mut document) "target" (json.JsonString target-name))
+    (put!
+      (&mut document)
+      "target"
+      (json.JsonString (string.copy (& query.target))))
     (put! (&mut document) "root" (json.JsonString "root"))
     (put! (&mut document) "config" (json-array settings.settings))
     (put! (&mut document) "packages" (json-array packages))
     (put! (&mut document) "edges" (json-array edge-records))
-    (match (metadata-graph (string.copy (& path)) all (& manifest.deps.ordered))
-      [(Err failure)
-        (build.build-package-print-failure failure)
-        (set! (deref failed) true)]
-      [(Ok graph)
-        (match (build.build-package-graph-link-inputs
-          force-source?
-          true
-          (& graph.order)
-          (pkg_profile.clone-package-profile (& profile))
-          (be_state.clone-compiler-backend-target (& target)))
-          [(Err failure)
-            (build.build-package-print-failure failure)
-            (set! (deref failed) true)]
-          [(Ok dep-inputs)
-            (put!
-              (&mut document)
-              "native_link"
-              (metadata-native-link
-                (& path)
-                manifest
-                (& dep-inputs)
-                complete
-                target))])])
+    (put!
+      (&mut document)
+      "native_link"
+      (metadata-native-link
+        (& query.path)
+        (& query.manifest)
+        (& dep-inputs)
+        complete
+        target))
     (json-object document)))
 
+;; The test context opens every dependency either context activates; each
+;; edge also records its normal activation.
 (define (metadata-package-run
   [manifest-path : String]
   [options : cli_option.CliCompileOptions]) : i64
-  (let
-    [path : String
-      (load.compiler-load-canonical-path-at
-        (& (fs.current-dir))
-        (& manifest-path))]
-    (match (build.build-load-manifest (string.copy (& path)))
-      [(Err failure)
-        (build.build-package-print-failure failure)
-        1]
-      [(Ok manifest)
+  (match (tree.tree-query
+    manifest-path
+    (& options)
+    (& (package_dep_core.PackageDepContext.TestContext)))
+    [(Err) 1]
+    [(Ok query)
+      (let
+        [resolved : load.ResolvedCompilerConfig
+          (load.compiler-pkg-resolve-root-config
+            (& query.manifest.settings)
+            (& (load.compiler-load-dirname (string.copy (& query.path))))
+            (& options))]
+        [failed : bool query.failed]
+        (unless
+          (build_run_core.source-tool-validate-package-target-cfg
+            (& query.path)
+            (& resolved.values))
+          (return 1))
+        (when failed (return 1))
         (let
-          [manifest-dir : String
-            (load.compiler-load-dirname (string.copy (& path)))]
-          [resolved : load.ResolvedCompilerConfig
-            (load.compiler-pkg-resolve-root-config
-              (& manifest.settings)
-              (& manifest-dir)
-              (& options))]
-          (unless
-            (build_run_core.source-tool-validate-package-target-cfg
-              (& path)
-              (& resolved.values))
-            (return 1))
-          (match (build.build-load-package-lock
-            (& options.paths.lock-controls)
-            (& path)
-            (& manifest.source-text)
-            (& manifest.lock-input)
-            false)
-            [(Err failure)
-              (build.build-package-print-failure failure)
-              1]
-            [(Ok state)
-              (let
-                [failed : bool false]
-                ;; The test context opens every dependency either context
-                ;; activates; each edge also records its normal activation.
-                [all : tree_edges.Vec
-                  (tree.tree-edges
-                    (& manifest-dir)
-                    (& state)
-                    (& manifest.deps.ordered)
-                    (& (package_dep_core.PackageDepContext.TestContext))
-                    (&
-                      (target_cfg.compiler-target-name
-                        (target_cfg.clone-compiler-target-cfg
-                          (& resolved.values.target))))
-                    (&mut failed))]
-                (when failed (return 1))
-                (let
-                  [document : json.Json
-                    (metadata-document
-                      path
-                      (& manifest)
-                      (& resolved)
-                      options.paths.force-dependency-source
-                      (& all)
-                      (&mut failed))]
-                  (cond
-                    [failed 1]
-                    [(=
-                        (events.write-guarded
-                          1
-                          (& (str_cat.str-cat (json.stringify document) "\n")))
-                        0)
-                      0]
-                    [else
-                      (events.report-error "metadata: failed to write stdout\n")
-                      1])))]))])))
+          [document : json.Json
+            (metadata-document
+              (& query)
+              (& resolved)
+              options.paths.force-dependency-source
+              (&mut failed))]
+          (cond
+            [failed 1]
+            [(=
+                (events.write-guarded
+                  1
+                  (& (str_cat.str-cat (json.stringify document) "\n")))
+                0)
+              0]
+            [else
+              (events.report-error "metadata: failed to write stdout\n")
+              1])))]))
 
 (define (metadata-run-from [idx : i64] [count : i64]) : i64
   (let

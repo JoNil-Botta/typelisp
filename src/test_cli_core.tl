@@ -6525,7 +6525,8 @@
   [cli-options : cli_option.CliCompileOptions]
   [resolved : compiler_load.ResolvedCompilerConfig]
   [test-mode : TestMode]
-  [invocation : (&mut TestInvocation)]) : i64
+  [invocation : (&mut TestInvocation)])
+  (:cold) : i64
   (let
     [manifest (& source-set.manifest)]
     [manifest-dir (& source-set.manifest-dir)]

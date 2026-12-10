@@ -339,8 +339,8 @@ a failed expansion query, so a discard would run a command on an incomplete
 configuration or drop its diagnostics. Every consumer already matches, binds,
 returns or passes its value, so no call site changes, and error precedence,
 exit codes and output are unchanged. The inspect, explain, config, scaffold,
-event, discovery and schema cores, `compiler_diagnostic` and
-`diagnostic_explain_workflows` declare no recoverable Result carrier.
+event, discovery and schema cores and `compiler_diagnostic` declare no
+recoverable Result carrier.
 `cli-command-check-must-use-inventory!` in
 [`src/compiler_object_must_use_tests.tl`](../../src/compiler_object_must_use_tests.tl)
 holds these decisions.

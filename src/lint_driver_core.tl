@@ -151,7 +151,8 @@
      --target <target> --debug|-g|--backtrace --backend-mode <mode> --opt-level <0|1|2|s> -Os --stdlib-root <dir> --extra-tli <file> --manifest-path <file>"
     (cli_option.cli-package-options)))
 
-(define (selfhost-lint-config-from [start : i64] [count : i64]) : ResultSelfhostLintConfig
+(define (selfhost-lint-config-from [start : i64] [count : i64])
+  (:cold) : ResultSelfhostLintConfig
   (let
     [options : cli_option.CliCompileOptions (cli_option.cli-compile-options)]
     [args : cli_option.CliArgs
@@ -4978,7 +4979,8 @@
   [options : baseline.Options]
   [cwd : (& str)]
   [root : (& str)]
-  [storage : (&mut (__tl_dyn-array baseline.Run))]) : LintBaselineStart
+  [storage : (&mut (__tl_dyn-array baseline.Run))])
+  (:cold) : LintBaselineStart
   (when
     (config_cli.config-report-lint-errors false resolved)
     (return
@@ -5043,7 +5045,8 @@
   [flags : lint_config.LintCompatibility]
   [flat-output : bool]
   [fix : SelfhostLintFix]
-  [baseline-options : baseline.Options]) : i64
+  [baseline-options : baseline.Options])
+  (:cold) : i64
   (let
     [compiler : compiler_load.ResolvedCompilerConfig
       (compiler_load.compiler-pkg-resolve-root-config
@@ -6140,7 +6143,8 @@
     (lint_manual_result.manual-result-finish-summary!)
     status))
 
-(define (selfhost-lint-run-config-from [start : i64] [count : i64]) : i64
+(define (selfhost-lint-run-config-from [start : i64] [count : i64])
+  (:cold) : i64
   (match (selfhost-lint-config-from start count)
     [(Ok config baseline-options)
       (match config

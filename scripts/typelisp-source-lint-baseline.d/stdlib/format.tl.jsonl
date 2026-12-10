@@ -1,0 +1,2 @@
+{"path":"stdlib/format.tl","owner":"decl-v1/6:define11:bn-shl-bits","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"1E/1/1:(12/3:not1/1:(12/1:=12/9:bit-shift11/1:02/1:)2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"stdlib/format.tl","owner":"decl-v1/6:define23:debug-render-mut-bytes!","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"0/1/1:(12/1:&12/4:view2/1:)","provenance":"editable-source","occurrence":0}

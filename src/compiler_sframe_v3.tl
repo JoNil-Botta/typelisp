@@ -64,11 +64,7 @@
 (define compiler-sframe-v3-error-dialect : i64
   15)
 
-(define (compiler-sframe-v3-dialect) : String
-  "gnu-sframe-v3-binutils-2.47-amd64-le-v1")
-
-;; Callers persist the textual dialect id in toolchain capabilities and pass
-;; this compact policy revision at the codec boundary.  Unknown future
+;; Callers pass this compact policy revision at the codec boundary.  Unknown future
 ;; revisions fail closed instead of being interpreted as today's v3 profile.
 (defstruct CompilerSframeV3Policy
   (dialect-revision i64))
@@ -172,11 +168,6 @@
   (:must-use)
   (Err CompilerSframeV3Error)
   (Ok CompilerSframeV3Rule))
-
-(defenum ResultCompilerSframeV3RowIndex
-  (:must-use)
-  (Err CompilerSframeV3Error)
-  (Ok i64))
 
 (define (compiler-sframe-v3-error
   [code : i64]
@@ -324,28 +315,6 @@
   [out : (&mut out byte_buf_core.ByteBufBuilder)]
   [value : i64]) : unit
   (byte_buf_core.byte-buf-builder-push out (compiler-sframe-v3-byte value)))
-
-(define (compiler-sframe-v3-push-u16!
-  [out : (&mut out byte_buf_core.ByteBufBuilder)]
-  [value : i64]) : unit
-  (compiler-sframe-v3-push-u8! out value)
-  (compiler-sframe-v3-push-u8! out (shr value 8)))
-
-(define (compiler-sframe-v3-push-u32!
-  [out : (&mut out byte_buf_core.ByteBufBuilder)]
-  [value : i64]) : unit
-  (compiler-sframe-v3-push-u16! out value)
-  (compiler-sframe-v3-push-u16! out (shr value 16)))
-
-(define (compiler-sframe-v3-push-i64!
-  [out : (&mut out byte_buf_core.ByteBufBuilder)]
-  [value : i64]) : unit
-  (let
-    [bits : u64 (cast value : u64)]
-    (for [index (iterator.range 0 8)]
-      (compiler-sframe-v3-push-u8!
-        out
-        (cast (bit-and (shr bits (* index 8)) (cast 255 : u64)) : i64)))))
 
 (define (compiler-sframe-v3-push-word!
   [out : (&mut out byte_buf_core.ByteBufBuilder)]
@@ -1484,7 +1453,7 @@
       [out : byte_buf_core.ByteBufBuilder
         (byte_buf_core.byte-buf-builder-with-capacity plan.total-bytes)]
       [fre-cursor : i64 0]
-      (compiler-sframe-v3-push-u16! (&mut out) compiler-sframe-v3-magic)
+      (byte_le.push-u16! (&mut out) compiler-sframe-v3-magic)
       (compiler-sframe-v3-push-u8! (&mut out) compiler-sframe-v3-version)
       (compiler-sframe-v3-push-u8!
         (&mut out)
@@ -1497,11 +1466,11 @@
       (compiler-sframe-v3-push-u8! (&mut out) image.fixed-fp-offset)
       (compiler-sframe-v3-push-u8! (&mut out) image.fixed-ra-offset)
       (compiler-sframe-v3-push-u8! (&mut out) 0)
-      (compiler-sframe-v3-push-u32! (&mut out) plan.function-count)
-      (compiler-sframe-v3-push-u32! (&mut out) plan.row-count)
-      (compiler-sframe-v3-push-u32! (&mut out) plan.fre-bytes)
-      (compiler-sframe-v3-push-u32! (&mut out) 0)
-      (compiler-sframe-v3-push-u32!
+      (byte_le.push-u32! (&mut out) plan.function-count)
+      (byte_le.push-u32! (&mut out) plan.row-count)
+      (byte_le.push-u32! (&mut out) plan.fre-bytes)
+      (byte_le.push-u32! (&mut out) 0)
+      (byte_le.push-u32!
         (&mut out)
         (* plan.function-count compiler-sframe-v3-index-size))
       ;; Index entries.  Planning each row again is bounded by max-work
@@ -1533,9 +1502,9 @@
                     compiler-sframe-v3-error-address
                     index-offset
                     "sframe v3: field-PC-relative start does not fit i64"))))
-            (compiler-sframe-v3-push-i64! (&mut out) raw-start))
-          (compiler-sframe-v3-push-u32! (&mut out) function.size)
-          (compiler-sframe-v3-push-u32! (&mut out) fre-cursor)
+            (byte_le.push-u64! (&mut out) raw-start))
+          (byte_le.push-u32! (&mut out) function.size)
+          (byte_le.push-u32! (&mut out) fre-cursor)
           (let
             [start-width : i64
               (compiler-sframe-v3-row-start-width function.size)]
@@ -1563,7 +1532,7 @@
             (compiler-sframe-v3-type-for-width
               (compiler-sframe-v3-row-start-width function.size))]
           [row-index : i64 0]
-          (compiler-sframe-v3-push-u16! (&mut out) function.row-count)
+          (byte_le.push-u16! (&mut out) function.row-count)
           (compiler-sframe-v3-push-u8!
             (&mut out)
             (+
@@ -1604,53 +1573,6 @@
             -1
             "sframe v3: internal encoder size-plan mismatch"))
         (Ok (byte_buf_core.byte-buf-builder-finish-array (& out)))))))
-
-;: Find the semantic row for an absolute PC.  MASK lookup first subtracts the
-;; relocated function start and then applies general modulo, including for
-;; non-power-of-two repetition sizes.
-(define (compiler-sframe-v3-row-index-for-pc
-  [function : (& function CompilerSframeV3Function)]
-  [rows : (& rows (__tl_dyn-array CompilerSframeV3Row))]
-  [pc : i64]) : ResultCompilerSframeV3RowIndex
-  (if (or
-    (< pc function.start-address)
-    (not (compiler-sframe-v3-safe-add? function.start-address function.size))
-    (>= pc (+ function.start-address function.size))
-    (< function.row-start 0)
-    (< function.row-count 0)
-    (> function.row-start (array-length rows))
-    (> function.row-count (- (array-length rows) function.row-start)))
-    (Err
-      (compiler-sframe-v3-error
-        compiler-sframe-v3-error-address
-        -1
-        "sframe v3: PC is outside the function"))
-    (let
-      [relative : i64 (- pc function.start-address)]
-      [lookup-offset : i64
-        (if function.mask-pc?
-          (if (> function.repetition-size 0)
-            (% relative function.repetition-size)
-            -1)
-          relative)]
-      [row-count : i64 function.row-count]
-      [row-index : i64 0]
-      [selected : i64 -1]
-      (while (< row-index row-count)
-        (let
-          [row : (& rows CompilerSframeV3Row)
-            (& (array-ref rows (+ function.row-start row-index)))]
-          (if (<= row.start-offset lookup-offset)
-            (set! selected row-index)
-            (set! row-index row-count))
-          (when (< row-index row-count) (+= row-index 1))))
-      (if (< selected 0)
-        (Err
-          (compiler-sframe-v3-error
-            compiler-sframe-v3-error-row
-            -1
-            "sframe v3: function has no applicable row"))
-        (Ok selected)))))
 
 ;: Decode through an explicit persisted dialect policy.
 (define (compiler-sframe-v3-decode-with-policy

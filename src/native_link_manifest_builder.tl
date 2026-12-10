@@ -120,7 +120,7 @@
     [executable : bool
       (match output
         [(or (n.FreestandingStaticExecutable) (n.StaticExecutable)
-             (n.StaticPieExecutable) (n.PieExecutable))
+             (n.StaticPieExecutable) (n.PieExecutable) (n.DynamicExecutable))
           true]
         [_ false])]
     (budget.observe n.NativeToolchainProfile (deref profile) (&mut check))

@@ -1,0 +1,3 @@
+# Native integration case: fmt-style publication through one rewrite transaction on Windows.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+c230_fmt_rewrite_tx_windows|windows|0,1,2|tests/integration/c230_fmt_rewrite_tx.tl|42|-|-|rewrite_tx_publish.tl rewrite_tx_core.tl rewrite_tx_driver.tl rewrite_tx_windows.tl|stage-stdlib

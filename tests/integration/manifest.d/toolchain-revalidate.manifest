@@ -1,0 +1,5 @@
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+# Use-time revalidation of sealed toolchain files beneath logical root
+# bindings: escape, symlink, node-kind, size and digest rejection (#7508),
+# and the Linux importer observations produced through it (#7510).
+toolchain_revalidate|linux|-|tests/integration/toolchain_revalidate.tl|42|-|-|compiler_abort.tl compiler_runtime_bindings.tl native_link_manifest_binary.tl native_link_manifest_binary_reader.tl native_link_manifest_budget.tl native_link_manifest_builder.tl native_link_manifest_codec.tl native_link_manifest_core.tl native_link_manifest_encoder.tl native_link_manifest_profiles.tl native_link_manifest_records.tl native_link_manifest_types.tl native_link_manifest_windows_imports.tl native_link_manifest_wire.tl toolchain_profile_linux_import.tl toolchain_profile_linux_import_core.tl toolchain_profile_linux_import_types.tl toolchain_profile_revalidate.tl|-

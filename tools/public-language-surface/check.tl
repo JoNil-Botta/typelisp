@@ -58,6 +58,20 @@
       (unless (and (>= c 48) (<= c 57)) (return false))))
   true)
 
+(define (inventory-issue? [issue : (& str)]) : bool
+  (match (string.parse-i64
+    (& (string.substring issue 1 (- (string.string-length issue) 1))))
+    [(string.ResultParseI64.OkParseI64 value) (= value 7069)]
+    [(string.ResultParseI64.ErrParseI64 _) false]))
+
+;; Ordinary-source exposure only grows along this order. An unassessed row has
+;; no reviewed exposure, so any assessment above unavailable is new.
+(define (exposure [source : (& str)]) : i64
+  (cond
+    [(string.eq source "reachable") 2]
+    [(string.eq source "conditional") 1]
+    [else 0]))
+
 (define (repository-file? [path : (& str)]) : bool
   (and
     (> (string.string-length path) 0)
@@ -260,9 +274,56 @@
               (string.eq (field previous 3) "private-fallback")
               (string.eq (field previous 6) "reachable"))))
         (fail (& id) "ordinary source newly resolves a private fallback")))
+    ;; The same exposure ratchet for every other compiler-private identity.
+    ;; Probes verify the private fallbacks; other rows carry the reviewed value.
+    (when
+      (and
+        (not initial?)
+        (string.eq class "compiler-private")
+        (not (string.eq (field cells 3) "private-fallback"))
+        (>
+          (exposure (& source))
+          (cond
+            [(string.eq previous-class "compiler-private")
+              (exposure (& (field previous 6)))]
+            ;; A newly inventoried row records existing exposure only with
+            ;; an issue that owns closing it.
+            [(and
+                (= (strings.len previous) 0)
+                (issue-number? (& issue))
+                (not (inventory-issue? (& issue))))
+              (exposure (& source))]
+            [else 0])))
+      (fail
+        (& id)
+        (cat.str-cat
+          "ordinary source exposure grows for a compiler-private identity at "
+          sites)))
+    ;; Leaving compiler-private is a language decision, never a relabel.
+    (when
+      (and
+        (not initial?)
+        (string.eq previous-class "compiler-private")
+        (not (one-of? (& class) "|compiler-private|public|")))
+      (fail (& id) "compiler-private identity reclassified"))
+    ;; New rows are assessed when they land, and assessments do not regress.
+    (unless
+      initial?
+      (let
+        [columns : (Array i64 3) (array 5 6 14)]
+        (for [k (iterator.range 0 3)]
+          (let
+            [i : i64 (array-ref columns k)]
+            (when
+              (and
+                (string.eq (field cells i) "unassessed")
+                (or
+                  (= (strings.len previous) 0)
+                  (not (string.eq (field previous i) "unassessed"))))
+              (fail (& id) "assess safety, ordinary source and availability"))))))
     (when
       (and (string.eq class "compiler-private") (string.contains sites "lsp/"))
-      (fail (& id) "private identity offered by language completion"))
+      (fail (& id) "private identity offered by language completion or hover"))
     (when
       (string.eq class "transitional")
       (unless
@@ -270,7 +331,12 @@
         (fail (& id) "transition needs a removal issue"))
       (unless
         (or initial? (string.eq previous-class "transitional"))
-        (fail (& id) "transitional budget cannot grow")))
+        (fail (& id) "transitional budget cannot grow"))
+      (when
+        (inventory-issue? (& issue))
+        (fail
+          (& id)
+          "transition needs its own removal issue, not the #7069 inventory")))
     (if (string.eq decision "-")
       (when
         (and

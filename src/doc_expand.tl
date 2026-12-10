@@ -20,10 +20,6 @@
 (import compiler_typecheck_core as tc)
 (import compiler_typecheck_api)
 
-(define (doc-cat2 [a : String] [b : String])
-  (:cold) : String
-  (str_cat.str-cat a b))
-
 (defenum DocMaybeItem
   (No)
   (Some doc_extract.DocItem))
@@ -598,7 +594,7 @@
   (:cold) : String
   (match maybe-ty
     [(No) ""]
-    [(Some ty) (doc-cat2 " : " (doc-ast-type-source ctx ty))]))
+    [(Some ty) (str_cat.str-cat " : " (doc-ast-type-source ctx ty))]))
 
 (define (doc-ast-param-source [ctx : DocExpandContext] [param : ast.AstParam])
   (:cold) : String

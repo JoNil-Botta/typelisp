@@ -1,0 +1,1 @@
+{"path":"tests/integration/stdlib_text_buf.tl","owner":"decl-v1/6:define37:text-buf-write-shapes-integration-ok?","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"1/3/1:[1/1:(12/3:not1/1:(12/1:=1/1:(12/19:text_buf.write-file1/1:(12/1:&12/12:missing-path2/1:)12/7:nothing2/1:)11/1:12/1:)2/1:)11/2:234/1:]","provenance":"editable-source","occurrence":0}

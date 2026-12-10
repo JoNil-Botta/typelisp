@@ -468,41 +468,16 @@
     (make-array u8 32)))
 
 (define (compiler-embedded-stdlib-tlci-copy) : (__tl_dyn-array u8)
-  (if (or
-    (= (array-length payload.embedded-stdlib-tlci-bytes) 0)
-    (not (compiler-embedded-stdlib-tlci-frames-ensure!)))
+  (if (= (array-length payload.embedded-stdlib-tlci-bytes) 0)
     (__tl_make-array u8 0)
-    (let
-      [catalog : frames.CompilerEmbeddedStdlibTlciFrames
-        (array-ref compiler-embedded-stdlib-tlci-frames 0)]
-      [names : (__tl_dyn-array String)
-        (__tl_make-array String (- catalog.count 1))]
-      [index : i64 0]
-      (while (< index (- catalog.count 1))
-        (set!
-          (array-ref names index)
-          (frames.compiler-embedded-stdlib-tlci-frames-name
-            (& payload.embedded-stdlib-tlci-bytes)
-            catalog
-            (+ index 1)))
-        (set! index (+ index 1)))
-      (let
-        [images : (__tl_dyn-array (__tl_dyn-array u8))
-          (__tl_make-array (__tl_dyn-array u8) catalog.count)]
-        (set! index 0)
-        (while (< index catalog.count)
-          (set!
-            (array-ref images index)
-            (compiler-embedded-stdlib-tlci-decode-frame index false))
-          (set! index (+ index 1)))
-        (match (frames.compiler-embedded-stdlib-tlci-frames-aggregate
-          (& images)
-          (& names))
-          [(Ok bytes) bytes]
-          [(Err _)
-            (abort.compiler-abort
-              "tl: compiler_embedded_stdlib_tlci.compiler-embedded-stdlib-tlci-copy: invalid embedded TLCI catalog\n")
-            (__tl_make-array u8 0)])))))
+    (match (frames.compiler-embedded-stdlib-tlci-frames-expand
+      (& payload.embedded-stdlib-tlci-bytes)
+      (compiler-embedded-stdlib-tlci-raw-limit))
+      [(Ok bytes) bytes]
+      [(Err _)
+        (abort.compiler-abort
+          "tl: compiler_embedded_stdlib_tlci.compiler-embedded-stdlib-tlci-copy: invalid embedded TLCI catalog\n")
+        (__tl_make-array u8 0)])))
 
 ;; Publish the owner only after its immutable bytes are complete. Nested users
 ;; borrow the enclosing owner's bytes and cannot release that owner.

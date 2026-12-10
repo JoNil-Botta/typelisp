@@ -254,7 +254,9 @@
 
 ;; --- structures ---------------------------------------------------------------
 (defstruct CompilerLzssDecode
-  ;; per code length: symbol count, first code, first symbol index
+  ;; per code length: symbol count, first code, and (for codes longer than
+  ;; the primary table only) first index into `symbols`, which lists just
+  ;; those long-code symbols by length and then by code
   (counts (__tl_dyn-array i64))
   (firsts (__tl_dyn-array i64))
   (starts (__tl_dyn-array i64))

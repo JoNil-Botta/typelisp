@@ -3000,7 +3000,12 @@
 (define (tlci-section-error [name : String]) : ResultTlciImage
   (Err (str_cat.str-cat "tlci: section `" name "` extends past end")))
 
-(define (tlci-parse-image [bytes : (& (__tl_dyn-array u8))]) : ResultTlciImage
+;; Structure, bounds, version and identity are always checked. The content hash
+;; is skipped only for an image expanded from the compiler's own `.rodata`,
+;; which is part of the running compiler image.
+(define (tlci-parse-image
+  [bytes : (& (__tl_dyn-array u8))]
+  [check-content-hash? : bool]) : ResultTlciImage
   (let
     [actual-size : i64 (array-length bytes)]
     (if (< actual-size tlci-header-size)
@@ -3150,7 +3155,9 @@
                     (tlci-import-section-validation-error imports imports-count))))]
             [(not (= declared-size content-end))
               (Err "tlci: file has trailing bytes")]
-            [(not (= expected-hash (tlci-content-hash bytes)))
+            [(and
+                check-content-hash?
+                (!= expected-hash (tlci-content-hash bytes)))
               (Err "tlci: content hash mismatch")]
             [else
               (let

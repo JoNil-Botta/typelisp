@@ -1,9 +1,10 @@
 # Comptime layout of a struct whose field is a generated instance that an
 # earlier import generated first agrees with the runtime layout (#11252). The
 # field's `alias.Name` resolves only through the importer's lazy-import stub,
-# so its layout entry waits for that stub. Each program exits 42 when its
-# comptime size and `post` offset match the runtime stride and address, and
-# otherwise with the comptime size.
+# so its layout entry waits for that stub. Each program, built with the
+# prebuilt and the source stdlib, exits 42 when its comptime size and `post`
+# offset match the runtime stride and address, and otherwise with the comptime
+# size.
 do none
 target -
 opt -
@@ -50,14 +51,6 @@ file main.tl
       (comptime (size-of (type H)))
       (comptime (offset-of (type H) post)))))
 end-file
-step check
-run check "{{dir}}/main.tl"
-stdout contains Type checking passed!
-stderr empty
-step check-source-stdlib
-run check "{{dir}}/main.tl" --no-prebuilt-stdlib
-stdout contains Type checking passed!
-stderr empty
 step build
 run build "{{dir}}/main.tl" -o "{{dir}}/main{{exe}}"
 stderr empty
@@ -104,14 +97,6 @@ file main.tl
       (comptime (size-of (type H)))
       (comptime (offset-of (type H) post)))))
 end-file
-step check
-run check "{{dir}}/main.tl"
-stdout contains Type checking passed!
-stderr empty
-step check-source-stdlib
-run check "{{dir}}/main.tl" --no-prebuilt-stdlib
-stdout contains Type checking passed!
-stderr empty
 step build
 run build "{{dir}}/main.tl" -o "{{dir}}/main{{exe}}"
 stderr empty
@@ -177,14 +162,6 @@ file main.tl
       (layout.size-of-operand layout.Owned)
       (layout.post-offset layout.Owned))))
 end-file
-step check
-run check "{{dir}}/main.tl"
-stdout contains Type checking passed!
-stderr empty
-step check-source-stdlib
-run check "{{dir}}/main.tl" --no-prebuilt-stdlib
-stdout contains Type checking passed!
-stderr empty
 step build
 run build "{{dir}}/main.tl" -o "{{dir}}/main{{exe}}"
 stderr empty

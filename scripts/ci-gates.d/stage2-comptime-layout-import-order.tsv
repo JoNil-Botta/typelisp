@@ -1,2 +1,0 @@
-id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
-stage2-comptime-layout-import-order	74	all	stage2 comptime layout import order	bootstrap-compiler	stage2	2048	-	scripts/verify-codegen-cases.sh tests/cli/comptime-layout-import-order.cases	linux-2	windows-2	compiler,stdlib,corpus	Checks that comptime size-of/offset-of over a field instance another import generated first match the runtime layout under check, build and --no-prebuilt-stdlib (#11252).

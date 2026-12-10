@@ -3482,6 +3482,7 @@
 (define (tc-job-state-reset-file-state! [state : TcJobState]) : unit
   (tc-job-state-reset-advisories! state)
   (tc-job-state-reset-derived-caches! state)
+  (tc-job-state-set-opaque-program! state 0)
   (tc-module-decl-index-reset! (tc-job-state-macro-state state))
   (tc-inlay-hints-reset-for-state! (tc-job-state-inlay-hints state))
   (tc-unused-unsafe-tracking-clear! (tc-job-state-unused-unsafe state))
@@ -55404,12 +55405,22 @@
             [(Nil) (ast.ast-decl-path-list-new)])]
         (match (tc-global-shared-view decl)
           [(Module next-module)
-            (tc-source-decl-list-policy-diagnostic-in-module
-              ctx
-              rest
-              rest-paths
-              fallback-path
-              next-module)]
+            (let
+              [skip : i64
+                (macro-hydrated-inert-run-length
+                  (tc-context-expr-bases ctx)
+                  (& rest)
+                  (& rest-paths)
+                  0
+                  (ast.ast-decl-list-len (& rest))
+                  next-module
+                  (tc-tli-hydrated-module-provenance-id ctx next-module))]
+              (tc-source-decl-list-policy-diagnostic-in-module
+                ctx
+                (tc-decl-list-drop rest skip)
+                (tc-decl-path-list-drop rest-paths skip)
+                fallback-path
+                next-module))]
           [(ModuleBody target-module body-box)
             (let
               [prev-provider : i64 (tc-context-provider-id ctx)]
@@ -106173,6 +106184,14 @@
     false
     (tli_hydrate.tli-hydrated-facts-module-hydrated? (& facts) module-id)))
 
+(define (tc-tli-hydrated-module-provenance-id
+  [ctx : TcContext]
+  [module-id : i64]) : i64
+  (tc-with-tli-facts
+    [facts ctx]
+    -1
+    (tli_hydrate.tli-hydrated-facts-module-provenance-id (& facts) module-id)))
+
 (define (tc-tli-cleanup-link-symbol [ctx : TcContext] [ty : (& ast.AstType)]) : i64
   (match (ast.ast-aggregate-type-key (tc-context-type-bases ctx) ty)
     [(Some key)
@@ -125412,7 +125431,10 @@
       ;; storage declaration.  Keep the runtime policy for every nested shape
       ;; while validating the element recursively.
       (tc-source-type-policy-ok ctx (& (ast.ty-node-get elem)))]
-    [_ (tc-source-type-policy-ok ctx ty)]))
+    ;; A top-level macro type operand may name a foreign opaque aggregate,
+    ;; matching `(type T)`: CTFE gates representation queries and post-macro
+    ;; source policy checks any generated runtime storage (#8735).
+    [_ (tc-source-type-policy-ok-at ctx ty true)]))
 
 (define (macro-type-arg
   [ctx : TcContext]
@@ -137711,6 +137733,34 @@
       (macro-hydrated-decl-inert-kind? expr-bases (& (deref inner-box)))]
     [_ false]))
 
+;; The rows of `decls` from `start` (before `limit`) that a prebuilt `.tli`
+;; projected for `module-id` with `provenance-id` (-1: not hydrated) and the
+;; expander passes through unchanged. The interface was written from source
+;; this compiler build already checked and expanded under the same cfg, so the
+;; source-policy pass and the expansion walk both pass this run over without
+;; visiting each row. The provenance keeps out source rows that claim the
+;; module id, such as a root declaring `(module stdlib.string)`.
+(define (macro-hydrated-inert-run-length
+  [expr-bases : i64]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)]
+  [start : i64]
+  [limit : i64]
+  [module-id : i64]
+  [provenance-id : i64]) : i64
+  (let
+    [index : i64 start]
+    (while (and
+      (>= provenance-id 0)
+      (< index limit)
+      (= (ast.ast-decl-path-list-owner-id paths index -1) module-id)
+      (= (ast.ast-decl-path-list-provenance-id paths index -1) provenance-id)
+      (macro-hydrated-decl-inert-kind?
+        expr-bases
+        (ast.ast-decl-list-ref-borrowed decls index)))
+      (+= index 1))
+    (- index start)))
+
 ;; The pre-expansion CTFE prescan records two whole-program facts in the macro
 ;; state:
 ;; - `ctfe-needs-metadata`: the program contains a `(type T)` literal
@@ -139495,6 +139545,36 @@
       (tc-global-shared-view next-paths))
     (MacroSegmentedProgramFlatView next-out next-paths)))
 
+;; The length of the run after the current `.tli`-hydrated module marker that
+;; `macro-hydrated-inert-run-length` accepts. The run stays inside the marker's
+;; segment of the walk's input program, where no splice, output scope or
+;; generated key can start, so the walk shares it without visiting each row.
+(define (macro-segmented-program-hydrated-run-length
+  [walk-state : TcJobState]
+  [expr-bases : i64]
+  [module-id : i64]
+  [provenance-id : i64]) : i64
+  (when (< provenance-id 0) (return 0))
+  (let
+    [data : MacroSegmentedProgramViewData
+      (macro-segmented-program-normalize-head! walk-state)]
+    [node : MacroProgramSegmentNodeData
+      (macro-program-segment-node-data data.head)]
+    [len : i64 (ast.ast-decl-list-len (& node.decls))]
+    [end : i64 (+ data.cursor data.queue-len)]
+    (if (!= node.expansion-generation 0)
+      0
+      (macro-hydrated-inert-run-length
+        expr-bases
+        (& node.decls)
+        (& node.paths)
+        (+ data.cursor 1)
+        (if (< len end)
+          len
+          end)
+        module-id
+        provenance-id))))
+
 (define (macro-live-prescan-refresh-after-splice!
   [macro-state : TcMacroState]
   [next-decls : ast.AstDeclList]) : unit
@@ -139795,6 +139875,18 @@
               (match (& decl)
                 [(Module next-module)
                   (let
+                    [hydrated-provenance-id : i64
+                      (if cur-can-share
+                        (tc-tli-hydrated-module-provenance-id
+                          cur-ctx
+                          next-module)
+                        -1)]
+                    [run : i64
+                      (macro-segmented-program-hydrated-run-length
+                        walk-state
+                        (tc-context-expr-bases cur-ctx)
+                        next-module
+                        hydrated-provenance-id)]
                     [shared : MacroSegmentedProgramFlatView
                       (macro-expand-decls-share-current
                         walk-state
@@ -139805,6 +139897,20 @@
                         decl-provenance-id)]
                     (set! out-rev shared.decls)
                     (set! out-paths-rev shared.paths)
+                    ;; A hydrated module's inert run shares row by row here,
+                    ;; past the per-declaration walk.
+                    (for [_ (iterator.range 0 run)]
+                      (let
+                        [row : MacroSegmentedProgramFlatView
+                          (macro-expand-decls-share-current
+                            walk-state
+                            out-rev
+                            out-paths-rev
+                            (macro-segmented-program-current-path walk-state)
+                            next-module
+                            hydrated-provenance-id)]
+                        (set! out-rev row.decls)
+                        (set! out-paths-rev row.paths)))
                     (set! cur-module (tc-env-key-name-text next-module))
                     (set! cur-module-id next-module))]
                 [_
@@ -141202,6 +141308,7 @@
         (macro-dependency-catalog-slot-cache-reset!
           (tc-job-state-macro-state job-state))
         (macro-provider-caches-reset! (tc-job-state-macro-state job-state))
+        (tc-job-state-set-opaque-program! job-state 0)
         ;; Snapshot this load session's exact intern-owned module trust set before
         ;; macro dispatch. Another job may reset or replace its own provenance
         ;; carrier without changing this walk's routing decisions.
@@ -145546,13 +145653,18 @@
       (tc-plain-effect-func-node! ctx ty true indirect)]
     [(typed.TypedTypeResult.Err _) indirect]))
 
-;; The entries of the call keyed `key` with effect-graph node `callee` (none
-;; when negative): each global the callee may assign, or may still be found
-;; to while the graph grows (a probe).
+;; The entries keyed `key` (a call, class or owner) with effect-graph node
+;; `callee` (none when negative): each global the callee may assign, or may
+;; still be found to while the graph grows (a probe). Each lane takes one
+;; column: the key, global binder, callee, global node and pending flag.
 (define (tc-selected-global-writes-add!
   [ctx : TcContext]
   [state : (MutPtr TcGlobalCallEffects)]
-  [out : (&mut out ownership_normalize.OwnershipNormalizeGlobalWrites)]
+  [keys : (&mut keys (__tl_dyn-array i64))]
+  [entry-binders : (&mut entry-binders (__tl_dyn-array i64))]
+  [callees : (&mut callees (__tl_dyn-array i64))]
+  [entry-globals : (&mut entry-globals (__tl_dyn-array i64))]
+  [pending : (&mut pending (__tl_dyn-array bool))]
   [key : i64]
   [callee : i64]
   [binders : (& binders (__tl_dyn-array i64))]
@@ -145576,15 +145688,11 @@
               0)]
           (when
             (or known? growing?)
-            (tc-selected-i64s-push! (&mut out.calls) key)
-            (tc-selected-i64s-push!
-              (&mut out.binders)
-              (array-ref binders global))
-            (tc-selected-i64s-push! (&mut out.callees) callee)
-            (tc-selected-i64s-push!
-              (&mut out.globals)
-              (array-ref globals global))
-            (tc-selected-bools-push! (&mut out.pending?) (not known?))))
+            (__tl_array-push! keys key)
+            (__tl_array-push! entry-binders (array-ref binders global))
+            (__tl_array-push! callees callee)
+            (__tl_array-push! entry-globals (array-ref globals global))
+            (__tl_array-push! pending (not known?))))
         (set! global (+ global 1))))))
 
 ;; The effect-graph node of the safe spawn at occurrence `index` (-1 when the
@@ -145668,7 +145776,11 @@
         (tc-selected-global-writes-add!
           ctx
           state
-          (&mut out)
+          (&mut out.calls)
+          (&mut out.binders)
+          (&mut out.callees)
+          (&mut out.globals)
+          (&mut out.pending?)
           (- -2 index)
           (let
             [syntax : i64
@@ -145782,7 +145894,11 @@
           (tc-selected-global-writes-add!
             ctx
             state
-            (&mut out)
+            (&mut out.calls)
+            (&mut out.binders)
+            (&mut out.callees)
+            (&mut out.globals)
+            (&mut out.pending?)
             index
             callee
             (& binders)
@@ -145800,79 +145916,36 @@
                 (& (array-ref table.representatives index))))]
           (when
             (csym.compiler-symbols-handle-found? handle)
-            (let
-              [cleanup : i64 (csym.compiler-symbol-handle-index handle)]
-              [global : i64 0]
-              [growing? : bool false]
-              (tc-global-call-effects-collect! ctx state cleanup false)
-              (set! growing? (tc-global-effects-growing? state))
-              (while (< global (array-length globals))
-                (let
-                  [known? : bool
-                    (>
-                      (effect_words.len
-                        (&
-                          (tc-global-effect-witness!
-                            state
-                            cleanup
-                            (array-ref globals global))))
-                      0)]
-                  (when
-                    (or known? growing?)
-                    (tc-selected-i64s-push! (&mut out.cleanup-keys) key)
-                    (tc-selected-i64s-push!
-                      (&mut out.cleanup-binders)
-                      (array-ref binders global))
-                    (tc-selected-i64s-push! (&mut out.cleanup-callees) cleanup)
-                    (tc-selected-i64s-push!
-                      (&mut out.cleanup-globals)
-                      (array-ref globals global))
-                    (tc-selected-bools-push!
-                      (&mut out.cleanup-pending?)
-                      (not known?))))
-                (set! global (+ global 1))))))
+            (tc-selected-global-writes-add!
+              ctx
+              state
+              (&mut out.cleanup-keys)
+              (&mut out.cleanup-binders)
+              (&mut out.cleanup-callees)
+              (&mut out.cleanup-globals)
+              (&mut out.cleanup-pending?)
+              key
+              (csym.compiler-symbol-handle-index handle)
+              (& binders)
+              (& globals))))
         (set! index (+ index 1)))
       (set! index 0)
       (while (< index (array-length owners))
-        (let
-          [cleanup : i64
-            (tc-global-effect-expr-node
-              ctx
-              (array-ref owner-exprs index)
-              indirect)]
-          (when
-            (>= cleanup 0)
-            (tc-global-call-effects-collect! ctx state cleanup false)
-            (let
-              [global : i64 0]
-              [growing? : bool (tc-global-effects-growing? state)]
-              (while (< global (array-length globals))
-                (let
-                  [known? : bool
-                    (>
-                      (effect_words.len
-                        (&
-                          (tc-global-effect-witness!
-                            state
-                            cleanup
-                            (array-ref globals global))))
-                      0)]
-                  (when
-                    (or known? growing?)
-                    (tc-selected-i64s-push!
-                      (&mut out.owners)
-                      (array-ref owners index))
-                    (tc-selected-i64s-push!
-                      (&mut out.owner-binders)
-                      (array-ref binders global))
-                    (tc-selected-i64s-push! (&mut out.owner-callees) cleanup)
-                    (tc-selected-i64s-push!
-                      (&mut out.owner-globals)
-                      (array-ref globals global))
-                    (tc-selected-bools-push!
-                      (&mut out.owner-pending?)
-                      (not known?))))
-                (set! global (+ global 1))))))
+        (tc-selected-global-writes-add!
+          ctx
+          state
+          (&mut out.owners)
+          (&mut out.owner-binders)
+          (&mut out.owner-callees)
+          (&mut out.owner-globals)
+          (&mut out.owner-pending?)
+          (array-ref owners index)
+          (tc-global-effect-expr-node
+            ctx
+            (array-ref owner-exprs index)
+            indirect)
+          (& binders)
+          (& globals))
         (set! index (+ index 1)))
       out)))
 
@@ -145929,7 +146002,7 @@
 ;; Normalize a selected body. Only a body some loan of which borrows a module
 ;; value can conflict with a call's effect on a global (#7904), so only such
 ;; a body asks the global effect graph, and is normalized again with the
-;; global writes its calls and cleanups make.
+;; global writes its calls and cleanups make, if any.
 ;; A certified body's mutable views are noted for lowering
 ;; (`tc-selected-mutable-view?`).
 (define (tc-selected-normalize-body
@@ -145968,16 +146041,19 @@
                     (& again)
                     (& output.borrowed-globals)
                     false)]
-                (ownership_normalize.ownership-normalize-with-products!
-                  store
-                  lease
-                  root
-                  return-type
-                  again.classes
-                  again.products
-                  again.variances
-                  writes
-                  limits))
+                ;; Without a write the inputs are the first pass's.
+                (if (tc-selected-global-writes-none? (& writes))
+                  (ownership_normalize.OwnershipNormalizeResult.Ok output)
+                  (ownership_normalize.ownership-normalize-with-products!
+                    store
+                    lease
+                    root
+                    return-type
+                    again.classes
+                    again.products
+                    again.variances
+                    writes
+                    limits)))
               (ownership_normalize.OwnershipNormalizeResult.Ok output))]
           ;; An ownership error the first pass finds may come after a call that
           ;; assigns a borrowed global: normalized again with every global's
@@ -145996,12 +146072,7 @@
                     (& again)
                     (& none)
                     true)]
-                (if (=
-                  (+
-                    (array-length writes.calls)
-                    (array-length writes.cleanup-keys)
-                    (array-length writes.owners))
-                  0)
+                (if (tc-selected-global-writes-none? (& writes))
                   (ownership_normalize.OwnershipNormalizeResult.Err failure)
                   (match (ownership_normalize.ownership-normalize-with-products!
                     store
@@ -146049,6 +146120,16 @@
               (tc-body-state-data-set! (tc-context-body-state ctx) data))))]
       [_ unit])
     result))
+
+;; Whether no call, cleanup or owner of the body may write a global.
+(define (tc-selected-global-writes-none?
+  [writes : (& writes ownership_normalize.OwnershipNormalizeGlobalWrites)]) : bool
+  (=
+    (+
+      (array-length writes.calls)
+      (array-length writes.cleanup-keys)
+      (array-length writes.owners))
+    0))
 
 ;; Whether the source expression `expr-id` of the module being lowered reads
 ;; or copies a mutable view: a view a write goes through, which shares the
@@ -149633,6 +149714,7 @@
       (if preserve-lazy-imports
         unit
         (tc-lazy-import-stubs-reset-for-job! job-state))
+      (tc-job-state-set-opaque-program! job-state 0)
       (tc-reset-shared-macro-and-job-caches! job-state macro-state))))
 
 (define (compiler-typecheck-reset-file-state-for-job! [job-state : TcJobState]) : unit

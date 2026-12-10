@@ -270,7 +270,7 @@
     [o1 (url.http-url-origin (& u1))]
     [o2 (url.http-url-origin (& u2))]
     [o3 (url.http-url-origin (& u3))]
-    [pol (connector.HttpPlainTcp)]
+    [pol (connector.HttpTlsOff)]
     [id1 (connector.transport-identity (& o1) (& pol))]
     [id2 (connector.transport-identity (& o2) (& pol))]
     [id3 (connector.transport-identity (& o3) (& pol))]
@@ -1770,7 +1770,7 @@
       (match (redirect.plan-redirect (& req) (& resp-head) (& rpolicy) (& hist))
         [(HttpRedirectFreshExchange p) p]
         [_ (io.panic "plan redirect")])]
-    [pol (connector.HttpPlainTcp)]
+    [pol (connector.HttpTlsOff)]
     (expect
       (connector.redirect-plan-origin-valid? (& plan))
       "fresh redirect plan approved")

@@ -95,6 +95,7 @@
 
 ;: A complete list or a redacted error.
 (defenum HttpAuthParseResult
+  (:must-use)
   (OkHttpAuthParse HttpAuthChallenges)
   (ErrHttpAuthParse HttpAuthError))
 
@@ -133,6 +134,7 @@
 
 ;: Result of a parser step that only updates parser state.
 (defenum AuthStep
+  (:must-use)
   (OkAuth unit)
   (ErrAuth HttpAuthError))
 
@@ -146,6 +148,7 @@
 
 ;: Allocation-free result of scanning a parameter value.
 (defenum AuthValueResult
+  (:must-use)
   (OkAuthValue AuthValue)
   (ErrAuthValue HttpAuthError))
 
@@ -173,7 +176,7 @@
   [offset : i64]) : AuthStep
   (when
     (> size budget.retained-left)
-    (return (ErrAuth (auth-error (& budget) (HttpAuthRetainedLimit) offset))))
+    (return (ErrAuth (auth-error budget (HttpAuthRetainedLimit) offset))))
   (set! budget.retained-left (- budget.retained-left size))
   (OkAuth unit))
 
@@ -308,7 +311,7 @@
     [i : i64 0]
     (when
       (>= count budget.limits.max-params-per-challenge)
-      (return (ErrAuth (auth-error (& budget) (HttpAuthTooManyParams) start))))
+      (return (ErrAuth (auth-error budget (HttpAuthTooManyParams) start))))
     (while (< i count)
       (let
         [prior : (& challenge HttpAuthParam) (param-ref challenge i)]
@@ -317,7 +320,7 @@
           (or
             (= budget.work-left 0)
             (and same-size (> size (/ (- budget.work-left 1) 2))))
-          (return (ErrAuth (auth-error (& budget) (HttpAuthWorkLimit) start))))
+          (return (ErrAuth (auth-error budget (HttpAuthWorkLimit) start))))
         (set! budget.work-left (- budget.work-left 1))
         (when
           same-size
@@ -327,7 +330,7 @@
               name
               (byte_buf.as-bytes (& prior.name)))
             (return
-              (ErrAuth (auth-error (& budget) (HttpAuthDuplicateParam) start)))))
+              (ErrAuth (auth-error budget (HttpAuthDuplicateParam) start)))))
         (+= i 1)))
     (try (reserve-bytes! budget size start))
     (try (reserve-bytes! budget range.decoded-size range.start))
@@ -372,12 +375,12 @@
         [after : i64 (http_head_codec.skip-ows value end)]
         (when
           (= end pos)
-          (return (ErrAuth (auth-error (& budget) (HttpAuthSyntax) pos))))
-        (try (check-token-size (& budget) pos end))
+          (return (ErrAuth (auth-error budget (HttpAuthSyntax) pos))))
+        (try (check-token-size budget pos end))
         (if (and can-add-param (= (byte_buf.bytes-get value after 0) 61))
           (let
             [start : i64 (http_head_codec.skip-ows value (+ after 1))]
-            [range : AuthValue (try (scan-auth-value value start (& budget)))]
+            [range : AuthValue (try (scan-auth-value value start budget))]
             [next : i64
               (http_head_codec.skip-ows
                 value
@@ -388,7 +391,7 @@
                     0)))]
             (unless
               (or (= next len) (= (byte_buf.bytes-get value next 0) 44))
-              (return (ErrAuth (auth-error (& budget) (HttpAuthSyntax) next))))
+              (return (ErrAuth (auth-error budget (HttpAuthSyntax) next))))
             (let
               [last : i64 (- (challenge-count list) 1)]
               (try
@@ -406,8 +409,7 @@
             (when
               (>= (challenge-count list) budget.limits.max-challenges)
               (return
-                (ErrAuth
-                  (auth-error (& budget) (HttpAuthTooManyChallenges) pos))))
+                (ErrAuth (auth-error budget (HttpAuthTooManyChallenges) pos))))
             (while (= (byte_buf.bytes-get value payload 0) 32)
               (+= payload 1))
             (let
@@ -445,8 +447,7 @@
                         (> name-end payload)
                         (= (byte_buf.bytes-get value equals 0) 61))
                       (return
-                        (ErrAuth
-                          (auth-error (& budget) (HttpAuthSyntax) equals)))))
+                        (ErrAuth (auth-error budget (HttpAuthSyntax) equals)))))
                   (append-challenge!
                     list
                     (normalized-name value pos end)
@@ -454,8 +455,7 @@
                   (set! pos payload)
                   (set! can-add-param true)]
                 [else
-                  (return
-                    (ErrAuth (auth-error (& budget) (HttpAuthSyntax) after)))]))))))
+                  (return (ErrAuth (auth-error budget (HttpAuthSyntax) after)))]))))))
     (OkAuth unit)))
 
 ;: Enumerate WWW-Authenticate challenges in a checked response head. A head

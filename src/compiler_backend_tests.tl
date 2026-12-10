@@ -1588,6 +1588,98 @@
     [(Ok obj) (> (string.string-length (& obj)) 0)]
     [(Err _) false]))
 
+(define (compiler-backend-lower-stdlib-source-for-target
+  [path : String]
+  [src : String]
+  [target : be_state.CompilerBackendTarget]) : lower.ResultCompilerLower
+  (let
+    [request : lower.CompilerLowerRequest
+      (lower.compiler-lower-request
+        (backend.compiler-backend-lower-mode-for-target target (Scalar)))]
+    (set! request.executable true)
+    (lower_tests.lower-compiler-stdlib-source-with-request path src (& request))))
+
+(define (compiler-backend-emit-stdlib-source [path : String] [src : String]) : be_state.ResultCompilerBackend
+  (match (lower_tests.lower-compiler-stdlib-source path (& src))
+    [(Ok program spans lower-owner)
+      (let
+        [result : be_state.ResultCompilerBackend
+          (compiler-backend-emit-program-with-spans-for-target-and-entry
+            program
+            spans
+            (be_state.CompilerBackendTarget.Linux)
+            true)]
+        (lower.compiler-lower-arena-state-release!
+          (lower.compiler-lower-state-arenas lower-owner))
+        result)]
+    [(Err diag) (Err diag)]))
+
+(define (compiler-backend-emit-stdlib-source-for-target
+  [path : String]
+  [src : String]
+  [target : be_state.CompilerBackendTarget]
+  [emit-entry : bool]) : be_state.ResultCompilerBackend
+  (match (compiler-backend-lower-stdlib-source-for-target path src target)
+    [(Ok program spans lower-owner)
+      (let
+        [result : be_state.ResultCompilerBackend
+          (compiler-backend-emit-program-with-spans-for-target-and-entry
+            program
+            spans
+            target
+            emit-entry)]
+        (lower.compiler-lower-arena-state-release!
+          (lower.compiler-lower-state-arenas lower-owner))
+        result)]
+    [(Err diag) (Err diag)]))
+
+(define (compiler-backend-emit-stdlib-source-opt2-for-target-and-entry
+  [path : String]
+  [source : String]
+  [target : be_state.CompilerBackendTarget]
+  [emit-entry : bool]) : be_state.ResultCompilerBackend
+  (match (compiler-backend-lower-stdlib-source-for-target path source target)
+    [(Ok program spans lower-owner)
+      (let
+        [result : be_state.ResultCompilerBackend
+          (match (opt.optimize-program-with-spans-and-level (& program) spans 2)
+            [(Program optimized optimized-spans)
+              (let
+                [backend-state : be_state.CompilerBackendState
+                  (be_state.compiler-backend-state-new
+                    (ci.intern-compat-state-capture-active))]
+                (be_state.compiler-backend-state-set-scalar-registers-enabled!
+                  backend-state
+                  true)
+                (be_state.compiler-backend-state-set-optimize-for-size!
+                  backend-state
+                  false)
+                (compiler-backend-test-emit-program-with-state
+                  backend-state
+                  target
+                  optimized
+                  optimized-spans
+                  emit-entry))])]
+        (lower.compiler-lower-arena-state-release!
+          (lower.compiler-lower-state-arenas lower-owner))
+        result)]
+    [(Err diag) (Err diag)]))
+
+(define (compiler-backend-final-stdlib-source-assembles?
+  [path : String]
+  [source : String]
+  [target : be_state.CompilerBackendTarget]) : bool
+  (match (compiler-backend-emit-stdlib-source-for-target
+    path
+    source
+    target
+    true)
+    [(Ok asm)
+      (match (source_tests.assemble-for-target (& asm) target)
+        [(Ok obj) (> (string.string-length (& obj)) 0)]
+        [(Err _) false])]
+    [(Err _) false]))
+
 (define (compiler-backend-final-scalar-coverage-ok?) : bool
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
@@ -1615,10 +1707,14 @@
             [(Ok _) true]
             [(Err _) false])]
         [(Err _) false])
-      (compiler-backend-final-source-assembles?
+      (compiler-backend-final-stdlib-source-assembles?
+        "stdlib/math.tl"
         (string.copy (& source))
         (Linux))
-      (compiler-backend-final-source-assembles? source (Windows)))))
+      (compiler-backend-final-stdlib-source-assembles?
+        "stdlib/math.tl"
+        source
+        (Windows)))))
 
 (define (compiler-backend-final-call-abis-ok?) : bool
   (let
@@ -1816,7 +1912,7 @@
 (define (answer) : i64 42)
 (define callback : (-> i64) answer)
 (define (main) : i64
-  (__tl_string_length greeting))")
+  (length greeting))")
 
 (define (compiler-backend-pic-extern-source) : String
   "(extern (foreign-call [arg0 : i64]) : i64 (:abi c) (:symbol \"foreign_exact\"))
@@ -2446,10 +2542,10 @@
     (+
       (__tl_string_to_int s)
       (+
-        (__tl_string_length (string.int->string 42))
+        (length (string.int->string 42))
         (+
-          (__tl_string_length (string.substring s 0 1))
-          (__tl_string_length (string.concat s \"!\")))))))
+          (length (string.substring s 0 1))
+          (length (string.concat s \"!\")))))))
 (define (emit-stdout [s : (& s str)]) : unit
   (begin
     (io.emit-string s)
@@ -2460,7 +2556,8 @@
     (parse-and-render \"42\")))")
 
 (define (compiler-backend-string-runtime-ok?) : bool
-  (match (backend.compiler-backend-emit-source
+  (match (compiler-backend-emit-stdlib-source
+    "stdlib/string.tl"
     (compiler-backend-string-runtime-source))
     [(Ok asm)
       (let
@@ -2526,8 +2623,8 @@
   (= (cast a : i64) (cast b : i64)))
 (define (string.eq [left : String] [right : String]) : bool
   (let
-    [left-len : i64 (__tl_string_length left)]
-    [right-len : i64 (__tl_string_length right)]
+    [left-len : i64 (length left)]
+    [right-len : i64 (length right)]
     (if (not (= left-len right-len))
       false
       (let
@@ -2545,7 +2642,7 @@
   left)
 (define (string.>int [text : String]) : i64
   (let
-    [n : i64 (__tl_string_length text)]
+    [n : i64 (length text)]
     [i : i64 0]
     [negative : bool false]
     [value : i64 0]
@@ -2576,7 +2673,8 @@
     0))")
 
 (define (compiler-backend-shadowed-string-helpers-ok?) : bool
-  (match (backend.compiler-backend-emit-source
+  (match (compiler-backend-emit-stdlib-source
+    "stdlib/string.tl"
     (compiler-backend-shadowed-string-helpers-source))
     [(Ok asm)
       (and
@@ -3690,7 +3788,7 @@
 (define (io.arg [index : i64]) : String
   (runtime-arg index))
 (define (main) : i64
-  (__tl_string_length (io.arg 0)))")
+  (length (io.arg 0)))")
 
 (define (compiler-backend-arg-runtime-abort-ok?) : bool
   (and
@@ -3736,7 +3834,8 @@
 (define (main) : i64 0)")
 
 (define (compiler-backend-string-ref-shape-ok?) : bool
-  (match (backend.compiler-backend-emit-source
+  (match (compiler-backend-emit-stdlib-source
+    "stdlib/string.tl"
     (compiler-backend-string-ref-source))
     [(Ok asm)
       (and
@@ -3887,7 +3986,7 @@
 (define (main) : i64
   (let [point : Point (mk-point)]
     (+ (match (mk-shape) [(Circle r) r] [(Square s) s] [Nothing 0])
-      (+ point.y (__tl_string_length (mk-string))))))")
+      (+ point.y (length (mk-string))))))")
 
 (define (compiler-backend-aggregate-return-shape-ok?) : bool
   (match (backend.compiler-backend-emit-source
@@ -3925,10 +4024,10 @@
 (define nested : Nested (Nested (string.concat \"o\" \"k\") (Some 3)))
 
 (define (main) : i64
-  (+ (+ (+ (__tl_string_length greeting) (length cells))
+  (+ (+ (+ (length greeting) (length cells))
         (+ pair.x pair.y))
      (+ (match choice [(Some n) n] [None 0])
-        (+ (__tl_string_length nested.label)
+        (+ (length nested.label)
            (match nested.choice [(Some n) n] [None 0])))))")
 
 (define (compiler-backend-runtime-global-shape-ok?
@@ -4056,7 +4155,7 @@
         [mk-array : (-> (__tl_dyn-array i64)) __tl_lambda_main_2]
         [mk-struct : (-> Pair) __tl_lambda_main_3]
         [pair : Pair (mk-struct)]
-    (+ (__tl_string_length (mk-string))
+    (+ (length (mk-string))
       (+ (match (mk-enum) [(BoxI n) n])
         (+ (array-length (mk-array)) pair.y)))))")
 
@@ -8684,7 +8783,7 @@ high:
           [ty
             (ast.AstType.StructArgs
               cbi.compiler-builtin-id-arena-type
-              (box lifetimes))]
+              (ast.ast-lifetime-list-intern (& lifetimes)))]
           (be_operand.compiler-backend-type-size 0 ty))
         8))))
 
@@ -9694,9 +9793,10 @@ high:
     [struct-args-root : ast.AstType
       (StructArgs
         root-qualified-id
-        (box (ast.clone-ast-lifetime-list (& lifetimes))))]
+        (ast.ast-lifetime-list-intern (& lifetimes)))]
     [enum-qualified : ast.AstType (Enum qualified-id)]
-    [enum-args-qualified : ast.AstType (EnumArgs qualified-id (box lifetimes))]
+    [enum-args-qualified : ast.AstType
+      (EnumArgs qualified-id (ast.ast-lifetime-list-intern (& lifetimes)))]
     [opaque-struct : ast.AstType (Struct opaque-id)]
     [qualified-type-id : i64
       (ast.ast-node-pool-reader-type-push (& enum-qualified))]
@@ -11689,6 +11789,33 @@ high:
         (asm-has? out-both "    movq %rbp, %rsp\n    popq %rbx\n")
         (asm-has? out-both "    addq $40, %rsp\n    popq %rbx\n"))
       "Win64 intra-tails never splits mismatched movq/addq epilogues on either block")))
+
+;; The -O2 plan shares a 22-byte cross-function tail but keeps the short
+;; epilogue tails (under 19 bytes) inline.
+(test
+  peephole-outline-speed-tails-threshold
+  (let
+    [stores : String
+      "    movq %rax, 8(%rbx)\n    movq %rax, 16(%rbx)\n    movq %rax, 24(%rbx)\n    movq %rax, 32(%rbx)\n    movq %rax, 40(%rbx)\n    popq %rbx\n    ret\n"]
+    [long : String
+      (be_peephole.compiler-backend-machine-outline
+        (str_cat.str-cat
+          "long_a:\n    movl $1, %eax\n"
+          stores
+          "long_b:\n    movl $2, %eax\n"
+          stores)
+        false
+        false)]
+    [short : String
+      (be_peephole.compiler-backend-machine-outline
+        (str_cat.str-cat
+          "short_a:\n    movl $1, %eax\n    popq %rbx\n    popq %r12\n    ret\n"
+          "short_b:\n    movl $2, %eax\n    popq %rbx\n    popq %r12\n    ret\n")
+        false
+        false)]
+    (test.assert-true
+      (and (asm-has? long "jmp .L_tl_tail_") (asm-lacks? short ".L_tl_tail_"))
+      "speed plans share only cross-function tails of at least 19 bytes")))
 
 (test
   peephole-outline-win64-no-prologue-jump-in
@@ -17380,9 +17507,9 @@ f:
   (let
     [message : String \"syscall-ok\\n\"]
     [addr : i64 (ptr-i64 (unsafe (string-data message)))]
-    [wrote : i64 (unsafe (syscall 1 1 addr (__tl_string_length message)))]
+    [wrote : i64 (unsafe (syscall 1 1 addr (length message)))]
     [bad-read : i64 (unsafe (syscall 0 -1 addr 1))]
-    (if (if (= wrote (__tl_string_length message)) (= bad-read -9) false)
+    (if (if (= wrote (length message)) (= bad-read -9) false)
       (begin
         (unsafe (syscall 231 42))
         1)
@@ -30364,7 +30491,7 @@ entry:
   (with-arena r
     (let
       [s : String (string.int->string 41)]
-      (__tl_string_length s))))")
+      (length s))))")
 
 (define (compiler-backend-region-ok?) : bool
   (match (backend.compiler-backend-emit-source (compiler-backend-region-source))
@@ -30475,8 +30602,8 @@ entry:
 (extern (path-separator) : String)
 (define (main) : i64
   (if (var-exists? \"TYPELISP_TEST_ENV\")
-    (__tl_string_length (var-value \"TYPELISP_TEST_ENV\"))
-    (__tl_string_length (path-separator))))")
+    (length (var-value \"TYPELISP_TEST_ENV\"))
+    (length (path-separator))))")
 
 ;; Environment helpers are not emitted as backend asm — `stdlib/env.tl`
 ;; implements them in TypeLisp. A program that externs the legacy symbols sees
@@ -30516,11 +30643,11 @@ entry:
 (unsafe (extern (env-ffi-strlen [arg0 : (Ptr u8)]) : i64 (:symbol \"strlen\")))
 (define (var-exists? [name : (& name str)]) : bool
   (let
-    [_ : i64 (__tl_string_length name)]
+    [_ : i64 (length name)]
     (not (ptr-null? (unsafe (env-ffi-getenv (ptr-null : (Ptr u8))))))))
 (define (var-value [name : (& name str)]) : String
   (let
-    [_ : i64 (__tl_string_length name)]
+    [_ : i64 (length name)]
     (let
       [_ : i64 (unsafe (env-ffi-strlen (ptr-null : (Ptr u8))))]
       \"\")))
@@ -30530,8 +30657,8 @@ entry:
   (let
     [name : String \"TYPELISP_TEST_ENV\"]
     (if (var-exists? name)
-      (__tl_string_length (var-value name))
-      (__tl_string_length (path-separator)))))")
+      (length (var-value name))
+      (length (path-separator)))))")
 
 (define (compiler-backend-stdlib-env-runtime-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
@@ -30642,58 +30769,58 @@ entry:
     [path : String \"target/private-runtime.txt\"]
     [data : String \"x\"]
     (begin
-      (runtime-read-file (unsafe (string-data path)) (__tl_string_length path))
+      (runtime-read-file (unsafe (string-data path)) (length path))
       (runtime-write-file
         (unsafe (string-data path))
-        (__tl_string_length path)
+        (length path)
         (unsafe (string-data data))
-        (__tl_string_length data))
+        (length data))
       (runtime-file-exists?
         (unsafe (string-data path))
-        (__tl_string_length path))
+        (length path))
       (runtime-read-file-status
         (unsafe (string-data path))
-        (__tl_string_length path))
+        (length path))
       (runtime-write-file-status
         (unsafe (string-data path))
-        (__tl_string_length path)
+        (length path)
         (unsafe (string-data data))
-        (__tl_string_length data))
+        (length data))
       (runtime-append-file-status
         (unsafe (string-data path))
-        (__tl_string_length path)
+        (length path)
         (unsafe (string-data data))
-        (__tl_string_length data))
+        (length data))
       (runtime-file-exists-status
         (unsafe (string-data path))
-        (__tl_string_length path))
+        (length path))
       (runtime-file-open-status
         (unsafe (string-data path))
-        (__tl_string_length path)
+        (length path)
         0)
       (runtime-file-close-status 1)
       (runtime-file-write-status
         1
         (unsafe (string-data data))
-        (__tl_string_length data))
+        (length data))
       (runtime-file-flush-status 1)
       (runtime-file-read-chunk-status 1 8)
       (runtime-file-read-chunk-bytes 1)
       (runtime-file-read-chunk-eof 1)
       (runtime-fs-mkdir-status
         (unsafe (string-data path))
-        (__tl_string_length path))
+        (length path))
       (runtime-fs-remove-file-status
         (unsafe (string-data path))
-        (__tl_string_length path))
+        (length path))
       (runtime-fs-remove-dir-status
         (unsafe (string-data path))
-        (__tl_string_length path))
+        (length path))
       (runtime-fs-rename-status
         (unsafe (string-data path))
-        (__tl_string_length path)
+        (length path)
         (unsafe (string-data data))
-        (__tl_string_length data))
+        (length data))
       (runtime-fs-process-id)
       (runtime-read-stdin-line)
       (runtime-read-stdin-bytes 1)
@@ -30827,13 +30954,13 @@ entry:
 (define (current-dir) : String
   (tl_fs_current_dir))
 (define (main) : i64
-  (+ (current-dir-status) (__tl_string_length (current-dir))))")
+  (+ (current-dir-status) (length (current-dir))))")
 
 (define (compiler-backend-fs-current-dir-extern-source) : String
   "(extern (tl_fs_current_dir_status) : i64)
 (extern (tl_fs_current_dir) : String)
 (define (main) : i64
-  (+ (tl_fs_current_dir_status) (__tl_string_length (tl_fs_current_dir))))")
+  (+ (tl_fs_current_dir_status) (length (tl_fs_current_dir))))")
 
 (define (compiler-backend-fs-current-dir-extern-only-source-ok?
   [source : String]) : bool
@@ -31165,9 +31292,11 @@ entry:
 (define (compiler-backend-float-sqrt-source-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
   (asm-ok?
-    (backend.compiler-backend-emit-source-for-target
+    (compiler-backend-emit-stdlib-source-for-target
+      "stdlib/math.tl"
       (compiler-backend-float-sqrt-source)
-      target)
+      target
+      true)
     (has "    sqrtsd " "    sqrtss ")
     (lacks "__tl_float_sqrt")))
 
@@ -31195,9 +31324,11 @@ entry:
 (define (compiler-backend-float-bitcast-source-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
   (asm-ok?
-    (backend.compiler-backend-emit-source-for-target
+    (compiler-backend-emit-stdlib-source-for-target
+      "stdlib/math.tl"
       (compiler-backend-float-bitcast-source)
-      target)
+      target
+      true)
     (has "    movq " "    movd ")
     (lacks "__tl_float_to_bits" "__tl_float_from_bits" "tl_alloc")))
 
@@ -31309,18 +31440,24 @@ entry:
   [target : be_state.CompilerBackendTarget]) : bool
   (and
     (compiler-backend-literal-float-to-bits-asm-ok?
-      (compiler-backend-emit-library-source-for-target
-        (compiler-backend-literal-float-to-bits-source)
-        target)
-      (compiler-backend-emit-library-source-for-target
-        (compiler-backend-integer-float-bits-source)
-        target))
-    (compiler-backend-literal-float-to-bits-asm-ok?
-      (compiler-backend-emit-source-opt2-for-target-and-entry
+      (compiler-backend-emit-stdlib-source-for-target
+        "stdlib/math.tl"
         (compiler-backend-literal-float-to-bits-source)
         target
         false)
-      (compiler-backend-emit-source-opt2-for-target-and-entry
+      (compiler-backend-emit-stdlib-source-for-target
+        "stdlib/math.tl"
+        (compiler-backend-integer-float-bits-source)
+        target
+        false))
+    (compiler-backend-literal-float-to-bits-asm-ok?
+      (compiler-backend-emit-stdlib-source-opt2-for-target-and-entry
+        "stdlib/math.tl"
+        (compiler-backend-literal-float-to-bits-source)
+        target
+        false)
+      (compiler-backend-emit-stdlib-source-opt2-for-target-and-entry
+        "stdlib/math.tl"
         (compiler-backend-integer-float-bits-source)
         target
         false))))
@@ -32905,9 +33042,10 @@ entry:
 (define (main) : i64
   (+ (div64 42 6) (mod64 22 7)))")
 
-;; An abort row names its path's own NUL-terminated bytes. ELF merges paths;
-;; fixed COFF objects pool them in the row section. The lookup counts the
-;; path's length. Each ELF abort kind's jump has its own section.
+;; An abort row is a return address and a location; the path header before
+;; it names the path's own NUL-terminated bytes. ELF merges paths, and each
+;; path's rows get a section headed once. The lookup keeps the header's path
+;; and counts its length. Each ELF abort kind's jump has its own section.
 (test
   compiler-backend-abort-row-path-and-kind-sections
   (match (backend.compiler-backend-emit-source
@@ -32920,8 +33058,10 @@ entry:
           ":\n    .tl_abort_row "
           ", .L_tl_abort_path_l"
           "    .section .text..L_tl_abort_\\kind,\"ax\",@progbits\n.L_tl_abort_\\kind:\n    jmp tl_site_\\kind\n"
-          "    movslq 4(%r10), %rax\n    leaq 4(%r10,%rax), %rax\n    movq %rax, (%rdi)\n    movq %rax, %r10\n6:\n    cmpb $0, (%r10)\n    je 7f\n    incq %r10\n    jmp 6b\n7:\n    subq %rax, %r10\n    movq %r10, 8(%rdi)\n    call *%r11\n")
-        "ELF abort rows name NUL-terminated paths and split jumps by kind")
+          "    jb 2b\n    je 5f\n    cmpq $2, %rdi\n    je 8f\n    leaq -4(%r10,%rdi), %rdi\n    addq $4, %r10\n    cmpq %rax, %rdi\n    jne 2b\n4:\n"
+          "    movq (%rdi), %rax\n    movq %rax, %r10\n6:\n    cmpb $0, (%r10)\n    je 7f\n    incq %r10\n    jmp 6b\n7:\n    subq %rax, %r10\n    movq %r10, 8(%rdi)\n    call *%r11\n"
+          "5:\n    movslq (%r10), %rdi\n    addq %r10, %rdi\n    movq %rdi, 0(%rsp)\n")
+        "ELF abort rows follow a path header and split jumps by kind")
       (test.assert-true
         (asm-lacks? asm "movdqu 4(%r10" "    .section .text\n.L_tl_abort_")
         "no ELF abort path header copy or shared .text jump remains")]
@@ -32935,11 +33075,14 @@ entry:
           asm
           "    .ifndef \\path\n    .pushsection .rdata,\"dr\"\n\\path:\n    .asciz \"\\text\"\n    .popsection\n    .endif\n"
           "    .pushsection .rdata$TLAS,\"dr\",associative,\\fn\n"
-          "    cmpq $1, %rcx\n    jne 8f\n    movl 4(%r10), %ecx\n    leaq 4(%r10,%rcx), %r10\n"
+          ".L_tl_abort_table:\n    .endif\n    .ifndef .L_tl_abort_head\\fn\n.L_tl_abort_head\\fn:\n    .long 1, \\path - .\n    .set .L_tl_abort_is\\path\\fn, 1\n    .endif\n    .ifdef .L_tl_abort_is\\path\\fn\n    .long \\pc - ., \\location\n    .set .L_tl_abort_row\\pc, 1\n    .endif\n    .ifndef .L_tl_abort_row\\pc\n    .long 2, \\path - ., \\pc - ., \\location\n    .endif\n"
+          "    cmpq $2, %rcx\n    je 8f\n"
+          "8:\n    movslq 4(%r10), %rcx\n    leaq 4(%r10,%rcx), %rcx\n    addq $12, %r10\n    cmpq %rax, %rcx\n    jne 2b\n    movslq -12(%r10), %rax\n    leaq -12(%r10,%rax), %rax\n    movq %rax, 32(%rsp)\n    jmp 4b\n"
           "    .section .text\n.L_tl_abort_\\kind:\n    jmp tl_site_\\kind\n"
-          "    movq %rax, (%rcx)\n"
-          "    movq %r10, 8(%rcx)\n")
-        "COFF function rows follow their COMDAT and pool their paths in .rdata")]
+          "    movq (%rcx), %rax\n"
+          "    movq %r10, 8(%rcx)\n"
+          "    movq %rcx, 32(%rsp)\n")
+        "COFF function rows follow their COMDAT: the first row's path heads them, other paths' rows carry their own")]
     [(Err _) (test.assert-true false "COFF abort-row source emits")])
   (test.assert-true
     (asm-has?
@@ -32947,9 +33090,36 @@ entry:
         (be_state.CompilerBackendTarget.Windows)
         false
         false)
-      "    .pushsection .rdata$TLAS,\"dr\"\n"
-      "    .ifndef \\path\n    .long 1, 9f - .\n\\path:\n    .asciz \"\\text\"\n    .balign 4\n9:\n")
-    "an unsectioned COFF object keeps rows and skippable paths in one .rdata$TLAS"))
+      "    .pushsection .rdata$TLAS\\path,\"dr\"\n"
+      "    .ifndef .L_tl_abort_head\\path\n.L_tl_abort_head\\path:\n    .long 1, \\path - .\n    .endif\n")
+    "an unsectioned COFF object heads each path's .rdata$TLAS section once")
+  (test.assert-true
+    (asm-has?
+      (be_scalar.compiler-backend-abort-table-prefix
+        (be_state.CompilerBackendTarget.Linux)
+        false
+        false)
+      "    .ifndef .L_tl_abort_key\\path\n    .pushsection .text\n.L_tl_abort_key\\path:\n    .popsection\n    .endif\n    .pushsection tl_abort_sites,\"ao\",@progbits,.L_tl_abort_key\\path\n")
+    "an executable ELF object keeps each path's rows in a section of its own")
+  (test.assert-true
+    (asm-has?
+      (be_scalar.compiler-backend-abort-table-prefix
+        (be_state.CompilerBackendTarget.Linux)
+        false
+        true)
+      "    .pushsection tl_abort_sites,\"ao\",@progbits,.text\n    .balign 4\n    .ifndef .L_tl_abort_table\n.L_tl_abort_table:\n    .endif\n    .ifndef .L_tl_abort_head\\fn\n.L_tl_abort_head\\fn:\n    .long 1, \\path - .\n    .set .L_tl_abort_is\\path\\fn, 1\n    .endif\n    .ifdef .L_tl_abort_is\\path\\fn\n    .long \\pc - ., \\location\n    .set .L_tl_abort_row\\pc, 1\n    .endif\n    .ifndef .L_tl_abort_row\\pc\n    .long 2, \\path - ., \\pc - ., \\location\n    .endif\n")
+    "a shared object's one row section heads each function's rows once")
+  ;; The location word saturates each field at its boundary.
+  (test.assert-true
+    (and
+      (=
+        (be_scalar.compiler-backend-abort-row-location 1048575 4095)
+        4294967295)
+      (=
+        (be_scalar.compiler-backend-abort-row-location 1048576 4096)
+        4294967295)
+      (= (be_scalar.compiler-backend-abort-row-location 148705 79) 609095759))
+    "abort row locations saturate at 20 line and 12 column bits"))
 
 (define (compiler-backend-scalar-div-mod-ok?) : bool
   (match (backend.compiler-backend-emit-source
@@ -36247,7 +36417,7 @@ entry:
 
 (define (compiler-backend-export-symbol-stdlib-runtime-collision-source) : String
   "(define (own-int-to-string) (:export-symbol \"tl_int_to_string\") : String \"0\")
-(define (main) : i64 (__tl_string_length (own-int-to-string)))")
+(define (main) : i64 (length (own-int-to-string)))")
 
 (define (compiler-backend-export-symbol-main-source) : String
   "(define (main) (:export-symbol \"tl_not_main\") : i64 0)")
@@ -45260,7 +45430,7 @@ b_keep:
 (define (view-length [text : (& text str)]) : i64
   (let
     [view : (& text str) (unsafe (tl_str_view text 1 2))]
-    (__tl_string_length view)))
+    (length view)))
 (define (main) : i64
   (let
     [text : String \"abcdef\"]
@@ -55367,3 +55537,563 @@ entry:
     (compiler-backend-return-emergency-restore-ok?
       (be_state.CompilerBackendTarget.Windows))
     "Win64 Return and BinOp+Return restore emergency-borrowed regs before leave/ret and shared-return jmp"))
+
+(define (compiler-backend-float-vector-load-fold-program
+  [ir-body : String]
+  [vars : i64]) : ir.CompilerIrProgram
+  (compiler-backend-vector-home-program
+    (Function
+      (ci.intern "vector_float_load_binop_nan_order")
+      (ir.compiler-ir-param-seq-empty)
+      (Unit)
+      vars
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "entry")
+          (irt.instrs ir-body)))
+      Ordinary
+      false)))
+
+(define (compiler-backend-emit-sse2-vector-binop-test
+  [assignments : regalloc.CompilerRegAssignmentTable]
+  [op : ir.CompilerIrBinOp]
+  [elem-ty : ast.AstType]
+  [lanes : i64]) : be_state.ResultCompilerBackend
+  (be_simd.compiler-backend-emit-vector-binop
+    (Sse2)
+    (ast.ast-node-pool-reader-type-segment-bases)
+    assignments
+    2
+    op
+    (Var 0)
+    (Var 1)
+    lanes
+    elem-ty
+    (cdiag.compiler-diagnostic-at-start "" "")
+    (be_state.compiler-backend-state-new
+      (ci.intern-compat-state-capture-active))))
+
+(define (compiler-backend-emit-sse2-mem-source-test
+  [assignments : regalloc.CompilerRegAssignmentTable]
+  [op : ir.CompilerIrBinOp]
+  [load-is-lhs : bool]
+  [elem-ty : ast.AstType]
+  [lanes : i64]) : be_state.ResultCompilerBackend
+  (be_simd.compiler-backend-emit-vector-binop-memory-source
+    (Sse2)
+    (ast.ast-node-pool-reader-type-segment-bases)
+    assignments
+    3
+    op
+    (Var 0)
+    load-is-lhs
+    (Var 1)
+    (Var 2)
+    lanes
+    elem-ty
+    (cdiag.compiler-diagnostic-at-start "" "")
+    (be_state.compiler-backend-state-new
+      (ci.intern-compat-state-capture-active))))
+
+(test
+  backend-simd-float-nan-operand-order
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [dst-eq-rhs : regalloc.CompilerRegAssignmentTable
+      (reg-homes "%0=%vec6 %1=%vec7 %2=%vec7")]
+    [dst-eq-lhs : regalloc.CompilerRegAssignmentTable
+      (reg-homes "%0=%vec6 %1=%vec7 %2=%vec6")]
+    [mem-dst-diff : regalloc.CompilerRegAssignmentTable
+      (reg-homes "%0=%vec6 %1=%r12 %2=%r8 %3=%vec8")]
+    [mem-dst-same : regalloc.CompilerRegAssignmentTable
+      (reg-homes "%0=%vec6 %1=%r12 %2=%r8 %3=%vec6")]
+    ;; (1) SSE2 reg-reg dst == rhs preserves lhs op rhs for f32/f64 Add/Mul when
+    ;; both operands may be NaN, while integer commutative swap and dst == lhs
+    ;; stay intact.
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-sse2-vector-binop-test dst-eq-rhs (Add) (F32) 4)
+        (has
+          "    movaps %xmm6, %xmm0\n    addps %xmm7, %xmm0\n    movaps %xmm0, %xmm7\n")
+        (lacks "    addps %xmm6, %xmm7\n"))
+      "SSE2 f32 Add with dst == rhs preserves lhs + rhs via %xmm0")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-sse2-vector-binop-test dst-eq-rhs (Mul) (F32) 4)
+        (has
+          "    movaps %xmm6, %xmm0\n    mulps %xmm7, %xmm0\n    movaps %xmm0, %xmm7\n")
+        (lacks "    mulps %xmm6, %xmm7\n"))
+      "SSE2 f32 Mul with dst == rhs preserves lhs * rhs via %xmm0")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-sse2-vector-binop-test dst-eq-rhs (Add) (F64) 2)
+        (has
+          "    movapd %xmm6, %xmm0\n    addpd %xmm7, %xmm0\n    movapd %xmm0, %xmm7\n")
+        (lacks "    addpd %xmm6, %xmm7\n"))
+      "SSE2 f64 Add with dst == rhs preserves lhs + rhs via %xmm0")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-sse2-vector-binop-test dst-eq-rhs (Mul) (F64) 2)
+        (has
+          "    movapd %xmm6, %xmm0\n    mulpd %xmm7, %xmm0\n    movapd %xmm0, %xmm7\n")
+        (lacks "    mulpd %xmm6, %xmm7\n"))
+      "SSE2 f64 Mul with dst == rhs preserves lhs * rhs via %xmm0")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-sse2-vector-binop-test dst-eq-lhs (Add) (F32) 4)
+        (has "    addps %xmm7, %xmm6\n")
+        (lacks "%xmm0"))
+      "SSE2 f32 Add with dst == lhs keeps single-instruction form")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-sse2-vector-binop-test dst-eq-rhs (Add) (I64) 2)
+        (has "    paddq %xmm6, %xmm7\n")
+        (lacks "%xmm0"))
+      "SSE2 i64 Add with dst == rhs keeps integer commutative swap")
+    ;; (2) SSE2 memory-source emitter:
+    ;; - load-is-lhs = false (`reg op addr`): preserves reg op addr for f32/f64
+    ;;   Add/Mul when reg may be NaN; integer keeps the swap.
+    ;; - load-is-lhs = true (`addr op reg`): `load addr, dst; op reg, dst`
+    ;;   computes exact `addr op reg` without swap when dst != reg, and uses
+    ;;   %xmm0 to preserve `addr op reg` when dst == reg.
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-sse2-mem-source-test
+          mem-dst-diff
+          (Add)
+          false
+          (F32)
+          4)
+        (has
+          "    movaps %xmm6, %xmm8\n    movups (%r12,%r8,4), %xmm0\n    addps %xmm0, %xmm8\n")
+        (lacks "    addps %xmm6, %xmm8\n"))
+      "SSE2 f32 Add RHS mem-source with dst != reg computes reg + addr")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-sse2-mem-source-test
+          mem-dst-diff
+          (Mul)
+          false
+          (F32)
+          4)
+        (has
+          "    movaps %xmm6, %xmm8\n    movups (%r12,%r8,4), %xmm0\n    mulps %xmm0, %xmm8\n")
+        (lacks "    mulps %xmm6, %xmm8\n"))
+      "SSE2 f32 Mul RHS mem-source with dst != reg computes reg * addr")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-sse2-mem-source-test
+          mem-dst-diff
+          (Add)
+          false
+          (F64)
+          2)
+        (has
+          "    movapd %xmm6, %xmm8\n    movupd (%r12,%r8,8), %xmm0\n    addpd %xmm0, %xmm8\n")
+        (lacks "    addpd %xmm6, %xmm8\n"))
+      "SSE2 f64 Add RHS mem-source with dst != reg computes reg + addr")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-sse2-mem-source-test
+          mem-dst-diff
+          (Mul)
+          false
+          (F64)
+          2)
+        (has
+          "    movapd %xmm6, %xmm8\n    movupd (%r12,%r8,8), %xmm0\n    mulpd %xmm0, %xmm8\n")
+        (lacks "    mulpd %xmm6, %xmm8\n"))
+      "SSE2 f64 Mul RHS mem-source with dst != reg computes reg * addr")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-sse2-mem-source-test
+          mem-dst-same
+          (Add)
+          false
+          (F64)
+          2)
+        (has "    movupd (%r12,%r8,8), %xmm0\n    addpd %xmm0, %xmm6\n"))
+      "SSE2 f64 Add RHS mem-source with dst == reg computes reg + addr")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-sse2-mem-source-test
+          mem-dst-diff
+          (Add)
+          true
+          (F32)
+          4)
+        (has "    movups (%r12,%r8,4), %xmm8\n    addps %xmm6, %xmm8\n")
+        (lacks "%xmm0"))
+      "SSE2 f32 Add LHS mem-source with dst != reg computes exact addr + reg")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-sse2-mem-source-test
+          mem-dst-same
+          (Add)
+          true
+          (F64)
+          2)
+        (has
+          "    movupd (%r12,%r8,8), %xmm0\n    addpd %xmm6, %xmm0\n    movapd %xmm0, %xmm6\n"))
+      "SSE2 f64 Add LHS mem-source with dst == reg preserves addr + reg via %xmm0")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-sse2-mem-source-test
+          mem-dst-diff
+          (Add)
+          false
+          (I64)
+          2)
+        (has "    movdqu (%r12,%r8,8), %xmm8\n    paddq %xmm6, %xmm8\n")
+        (lacks "%xmm0"))
+      "SSE2 i64 Add RHS mem-source with dst != reg keeps integer swap")
+    ;; (3) Full-program vector_load + vector_binop fold across AVX2, AVX-512,
+    ;; and SSE2:
+    ;; - When BOTH operands may be NaN (two loads or a NaN splat):
+    ;;   * AVX2/AVX-512 fold RHS loads (`reg op mem`) and reject LHS loads.
+    ;;   * SSE2 folds LHS loads in exact `addr op reg` order.
+    ;; - When one operand is a provably non-NaN constant splat:
+    ;;   * AVX2/AVX-512 safely fold LHS loads (`const op mem` == `mem op const`).
+    ;;   * SSE2 safely swaps RHS load with non-NaN LHS splat to 2 insns (no movaps).
+    (let
+      [avx2-f32-rhs-add-nan
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = splat float-bits:2143289344 lanes 8 : f32
+             %1 = vector_load 0, 0 lanes 8 : f32
+             %2 = vector_add %0, %1 lanes 8 : f32
+             return"
+            3)
+          (be_state.CompilerBackendTarget.Linux)
+          (Avx2)
+          (ir.compiler-source-spans-empty)
+          true)]
+      [avx2-f32-lhs-add-nan
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = splat float-bits:2143289344 lanes 8 : f32
+             %1 = vector_load 0, 0 lanes 8 : f32
+             %2 = vector_add %1, %0 lanes 8 : f32
+             return"
+            3)
+          (be_state.CompilerBackendTarget.Linux)
+          (Avx2)
+          (ir.compiler-source-spans-empty)
+          true)]
+      [avx2-f64-rhs-mul-nan
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = splat float-bits:9221120237041090560 lanes 4 : f64
+             %1 = vector_load 0, 0 lanes 4 : f64
+             %2 = vector_mul %0, %1 lanes 4 : f64
+             return"
+            3)
+          (be_state.CompilerBackendTarget.Linux)
+          (Avx2)
+          (ir.compiler-source-spans-empty)
+          true)]
+      [avx2-f64-lhs-mul-nan
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = splat float-bits:9221120237041090560 lanes 4 : f64
+             %1 = vector_load 0, 0 lanes 4 : f64
+             %2 = vector_mul %1, %0 lanes 4 : f64
+             return"
+            3)
+          (be_state.CompilerBackendTarget.Linux)
+          (Avx2)
+          (ir.compiler-source-spans-empty)
+          true)]
+      [avx512-f32-rhs-mul-nan
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = splat float-bits:2143289344 lanes 16 : f32
+             %1 = vector_load 0, 0 lanes 16 : f32
+             %2 = vector_mul %0, %1 lanes 16 : f32
+             return"
+            3)
+          (be_state.CompilerBackendTarget.Linux)
+          (Avx512)
+          (ir.compiler-source-spans-empty)
+          true)]
+      [avx512-f32-lhs-mul-nan
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = splat float-bits:2143289344 lanes 16 : f32
+             %1 = vector_load 0, 0 lanes 16 : f32
+             %2 = vector_mul %1, %0 lanes 16 : f32
+             return"
+            3)
+          (be_state.CompilerBackendTarget.Linux)
+          (Avx512)
+          (ir.compiler-source-spans-empty)
+          true)]
+      [avx512-f64-rhs-add-nan
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = splat float-bits:9221120237041090560 lanes 8 : f64
+             %1 = vector_load 0, 0 lanes 8 : f64
+             %2 = vector_add %0, %1 lanes 8 : f64
+             return"
+            3)
+          (be_state.CompilerBackendTarget.Linux)
+          (Avx512)
+          (ir.compiler-source-spans-empty)
+          true)]
+      [avx512-f64-lhs-add-nan
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = splat float-bits:9221120237041090560 lanes 8 : f64
+             %1 = vector_load 0, 0 lanes 8 : f64
+             %2 = vector_add %1, %0 lanes 8 : f64
+             return"
+            3)
+          (be_state.CompilerBackendTarget.Linux)
+          (Avx512)
+          (ir.compiler-source-spans-empty)
+          true)]
+      [avx2-f32-lhs-add-non-nan
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = splat float-bits:1031798784 lanes 8 : f32
+             %1 = vector_load 0, 0 lanes 8 : f32
+             %2 = vector_add %1, %0 lanes 8 : f32
+             return"
+            3)
+          (be_state.CompilerBackendTarget.Linux)
+          (Avx2)
+          (ir.compiler-source-spans-empty)
+          true)]
+      [avx512-f64-lhs-mul-non-nan
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = splat float-bits:4611686018427387904 lanes 8 : f64
+             %1 = vector_load 0, 0 lanes 8 : f64
+             %2 = vector_mul %1, %0 lanes 8 : f64
+             return"
+            3)
+          (be_state.CompilerBackendTarget.Linux)
+          (Avx512)
+          (ir.compiler-source-spans-empty)
+          true)]
+      [sse2-f64-rhs-add-nan
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = splat float-bits:9221120237041090560 lanes 2 : f64
+             %1 = vector_load 0, 0 lanes 2 : f64
+             %2 = vector_add %0, %1 lanes 2 : f64
+             return"
+            3)
+          (be_state.CompilerBackendTarget.Linux)
+          (Sse2)
+          (ir.compiler-source-spans-empty)
+          true)]
+      [sse2-f64-lhs-add-nan
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = splat float-bits:9221120237041090560 lanes 2 : f64
+             %1 = vector_load 0, 0 lanes 2 : f64
+             %2 = vector_add %1, %0 lanes 2 : f64
+             return"
+            3)
+          (be_state.CompilerBackendTarget.Linux)
+          (Sse2)
+          (ir.compiler-source-spans-empty)
+          true)]
+      [sse2-f32-rhs-mul-non-nan-live
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = splat float-bits:1031798784 lanes 4 : f32
+             %1 = vector_load 0, 0 lanes 4 : f32
+             %2 = vector_mul %0, %1 lanes 4 : f32
+             %3 = vector_load 16, 0 lanes 4 : f32
+             %4 = vector_mul %0, %3 lanes 4 : f32
+             %5 = vector_add %2, %4 lanes 4 : f32
+             return"
+            6)
+          (be_state.CompilerBackendTarget.Linux)
+          (Sse2)
+          (ir.compiler-source-spans-empty)
+          true)]
+      [avx2-f32-lhs-add-mov-splat-non-nan
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = mov float-bits:1031798784 : f32
+             %1 = splat %0 lanes 8 : f32
+             %2 = vector_load 0, 0 lanes 8 : f32
+             %3 = vector_add %2, %1 lanes 8 : f32
+             return"
+            4)
+          (be_state.CompilerBackendTarget.Linux)
+          (Avx2)
+          (ir.compiler-source-spans-empty)
+          true)]
+      [avx2-f32-lhs-add-addrof-splat
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = mov float-bits:1031798784 : f32
+             %1 = addr_of %0
+             store_ptr %1, float-bits:2143289344 : f32
+             %2 = splat %0 lanes 8 : f32
+             %3 = vector_load 0, 0 lanes 8 : f32
+             %4 = vector_add %3, %2 lanes 8 : f32
+             return"
+            5)
+          (be_state.CompilerBackendTarget.Linux)
+          (Avx2)
+          (ir.compiler-source-spans-empty)
+          true)]
+      [avx2-f32-lhs-add-splat-then-addrof
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = mov float-bits:1031798784 : f32
+             %1 = splat %0 lanes 8 : f32
+             %2 = addr_of %0
+             %3 = vector_load 0, 0 lanes 8 : f32
+             %4 = vector_add %3, %1 lanes 8 : f32
+             return"
+            5)
+          (be_state.CompilerBackendTarget.Linux)
+          (Avx2)
+          (ir.compiler-source-spans-empty)
+          true)]
+      [avx512-f64-lhs-mul-addrof-splat
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = mov float-bits:4611686018427387904 : f64
+             %1 = addr_of %0
+             store_ptr %1, float-bits:9221120237041090560 : f64
+             %2 = splat %0 lanes 8 : f64
+             %3 = vector_load 0, 0 lanes 8 : f64
+             %4 = vector_mul %3, %2 lanes 8 : f64
+             return"
+            5)
+          (be_state.CompilerBackendTarget.Linux)
+          (Avx512)
+          (ir.compiler-source-spans-empty)
+          true)]
+      [sse2-f32-rhs-mul-addrof-live
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = mov float-bits:1031798784 : f32
+             %1 = addr_of %0
+             store_ptr %1, float-bits:2143289344 : f32
+             %2 = splat %0 lanes 4 : f32
+             %3 = vector_load 0, 0 lanes 4 : f32
+             %4 = vector_mul %2, %3 lanes 4 : f32
+             %5 = vector_load 16, 0 lanes 4 : f32
+             %6 = vector_mul %2, %5 lanes 4 : f32
+             %7 = vector_add %4, %6 lanes 4 : f32
+             return"
+            8)
+          (be_state.CompilerBackendTarget.Linux)
+          (Sse2)
+          (ir.compiler-source-spans-empty)
+          true)]
+      (test.assert-true
+        (asm-ok?
+          avx2-f32-rhs-add-nan
+          (has "    vaddps (%r8), ")
+          (lacks "    vmovups (%r8), "))
+        "AVX2 f32 RHS load+Add folds to vaddps mem, reg, dst")
+      (test.assert-true
+        (asm-ok?
+          avx2-f32-lhs-add-nan
+          (has "    vmovups (%r8), ")
+          (lacks "    vaddps (%r8), "))
+        "AVX2 f32 LHS load+Add with NaN splat MUST NOT fold")
+      (test.assert-true
+        (asm-ok?
+          avx2-f64-rhs-mul-nan
+          (has "    vmulpd (%r8), ")
+          (lacks "    vmovupd (%r8), "))
+        "AVX2 f64 RHS load+Mul folds to vmulpd mem, reg, dst")
+      (test.assert-true
+        (asm-ok?
+          avx2-f64-lhs-mul-nan
+          (has "    vmovupd (%r8), ")
+          (lacks "    vmulpd (%r8), "))
+        "AVX2 f64 LHS load+Mul with NaN splat MUST NOT fold")
+      (test.assert-true
+        (asm-ok?
+          avx512-f32-rhs-mul-nan
+          (has "    vmulps (%r8), ")
+          (lacks "    vmovups (%r8), "))
+        "AVX-512 f32 RHS load+Mul folds to vmulps mem, reg, dst")
+      (test.assert-true
+        (asm-ok?
+          avx512-f32-lhs-mul-nan
+          (has "    vmovups (%r8), ")
+          (lacks "    vmulps (%r8), "))
+        "AVX-512 f32 LHS load+Mul with NaN splat MUST NOT fold")
+      (test.assert-true
+        (asm-ok?
+          avx512-f64-rhs-add-nan
+          (has "    vaddpd (%r8), ")
+          (lacks "    vmovupd (%r8), "))
+        "AVX-512 f64 RHS load+Add folds to vaddpd mem, reg, dst")
+      (test.assert-true
+        (asm-ok?
+          avx512-f64-lhs-add-nan
+          (has "    vmovupd (%r8), ")
+          (lacks "    vaddpd (%r8), "))
+        "AVX-512 f64 LHS load+Add with NaN splat MUST NOT fold")
+      (test.assert-true
+        (asm-ok?
+          avx2-f32-lhs-add-non-nan
+          (has "    vaddps (%r8), ")
+          (lacks "    vmovups (%r8), "))
+        "AVX2 f32 LHS load+Add with non-NaN splat safely folds")
+      (test.assert-true
+        (asm-ok?
+          avx512-f64-lhs-mul-non-nan
+          (has "    vmulpd (%r8), ")
+          (lacks "    vmovupd (%r8), "))
+        "AVX-512 f64 LHS load+Mul with non-NaN splat safely folds")
+      (test.assert-true
+        (asm-ok?
+          sse2-f64-rhs-add-nan
+          (has "    movupd (%r8), %xmm0\n    addpd %xmm0, "))
+        "SSE2 f64 RHS load+Add with NaN splat preserves reg + addr via %xmm0")
+      (test.assert-true
+        (asm-ok?
+          sse2-f64-lhs-add-nan
+          (has "    movupd (%r8), %xmm")
+          (lacks "    movupd (%r8), %xmm0\n")
+          (lacks "    addpd %xmm0, "))
+        "SSE2 f64 LHS load+Add with NaN splat preserves exact addr + reg")
+      (test.assert-true
+        (asm-ok?
+          sse2-f32-rhs-mul-non-nan-live
+          (has "    movups (%r8), %xmm")
+          (lacks "    movaps "))
+        "SSE2 f32 live non-NaN splat * load folds to 2 insns without movaps")
+      (test.assert-true
+        (asm-ok?
+          avx2-f32-lhs-add-mov-splat-non-nan
+          (has "    vaddps (%r8), ")
+          (lacks "    vmovups (%r8), "))
+        "AVX2 f32 LHS load+Add with non-address-taken mov+splat safely folds")
+      (test.assert-true
+        (asm-ok?
+          avx2-f32-lhs-add-addrof-splat
+          (has "    vmovups (%r8), ")
+          (lacks "    vaddps (%r8), "))
+        "AVX2 f32 LHS load+Add with addr_of+store_ptr+splat MUST NOT fold")
+      (test.assert-true
+        (asm-ok?
+          avx2-f32-lhs-add-splat-then-addrof
+          (has "    vmovups (%r8), ")
+          (lacks "    vaddps (%r8), "))
+        "AVX2 f32 LHS load+Add with splat before addr_of MUST NOT fold")
+      (test.assert-true
+        (asm-ok?
+          avx512-f64-lhs-mul-addrof-splat
+          (has "    vmovupd (%r8), ")
+          (lacks "    vmulpd (%r8), "))
+        "AVX-512 f64 LHS load+Mul with addr_of+store_ptr+splat MUST NOT fold")
+      (test.assert-true
+        (asm-ok?
+          sse2-f32-rhs-mul-addrof-live
+          (has "    movups (%r8), %xmm0\n    mulps %xmm0, "))
+        "SSE2 f32 live addr_of+store_ptr+splat * load preserves LHS order via %xmm0"))))

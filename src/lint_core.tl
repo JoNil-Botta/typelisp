@@ -5678,7 +5678,7 @@
         (match (lexer.apostrophe-char-literal-result source idx n)
           [(Ok _ end) end]
           [(No) idx]
-          [(Err _) idx])]
+          [(Err _ _) idx])]
       [else idx])))
 
 ;; Whether `idx` lies inside a comment or a literal that starts on its line.
@@ -7393,11 +7393,13 @@
          (MutRef name inner))
       (lint-unused-variable-type-lifetime name inner state)]
     [(or (EnumArgs _ lifetimes) (StructArgs _ lifetimes))
-      (lint-unused-variable-lifetime-list (deref lifetimes) state)]
+      (lint-unused-variable-lifetime-list
+        (& (ast.ty-node-lifetimes lifetimes))
+        state)]
     [(Var name) (lint-unused-variable-read-id state name)]
     [(VarArgs name lifetimes)
       (lint-unused-variable-lifetime-list
-        (deref lifetimes)
+        (& (ast.ty-node-lifetimes lifetimes))
         (lint-unused-variable-read-id state name))]
     [_ state]))
 

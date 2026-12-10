@@ -74,15 +74,16 @@
 ;; The owner clone hook clone-out uses (`stdlib.clone`). Extraction contains
 ;; only scalar locations, expectations and owned strings. Copy live rows
 ;; explicitly; vector capacity can include uninitialized slots.
-(define (clone-doc-test-extraction [extraction : (& DocTestExtraction)])
+(define (clone-doc-test-extraction
+  [extraction : (& extraction DocTestExtraction)])
   (:cold) : DocTestExtraction
   (match extraction
     [(Extraction examples errors)
       (let
         [out-examples : doc_example_vec.Vec (doc_example_vec.new)]
         [out-errors : doc_error_vec.Vec (doc_error_vec.new)]
-        (for [index (iterator.range 0 (doc_example_vec.len examples))]
-          (match (doc-test-example-list-ref examples index)
+        (for [example (doc_example_vec.view examples)]
+          (match example
             [(Example ordinal line expectation code)
               (doc_example_vec.push-ref!
                 (&mut out-examples)
@@ -95,8 +96,8 @@
                     [(Run status stdout stderr)
                       (Run status (string.copy stdout) (string.copy stderr))])
                   (string.copy code)))]))
-        (for [index (iterator.range 0 (doc_error_vec.len errors))]
-          (match (doc-test-error-list-ref errors index)
+        (for [err (doc_error_vec.view errors)]
+          (match err
             [(Error line message)
               (doc_error_vec.push-ref!
                 (&mut out-errors)
@@ -111,11 +112,12 @@
     (match (compiler_load.compiler-load-try-read-optional-file-text (& path))
       [(OkIoString text) (doc-test-extract-source text)]
       [(ErrIoString error)
-        (Extraction
-          (doc-test-example-list-empty)
-          (doc-test-error-list-append
-            (doc-test-error-list-empty)
-            (DocTestError.Error 1 (io.error-message error))))])))
+        (let
+          [errors : doc_error_vec.Vec (doc_error_vec.new)]
+          (doc_error_vec.push-ref!
+            (&mut errors)
+            (DocTestError.Error 1 (io.error-message error)))
+          (Extraction (doc_example_vec.new) errors))])))
 
 (defenum DocTestPackageDiscovery
   (Readable bool)
@@ -151,8 +153,18 @@
   (check-config compiler_check_core.CompilerCheckPackageConfig)
   (link-inputs build_run_core.SourceToolLinkInputs))
 
+;; How a file's examples are checked. `Check` typechecks each example as its
+;; own source under the cfgs; `Standalone` also builds and runs runnable
+;; examples on the host and typechecks the rest under the language cfgs.
+;; `PackageCheck` typechecks each example inside the package; `Package` also
+;; builds and runs runnable examples there.
 (defenum DocTestExecution
+  (Check cfg_core.CompilerCfgSnapshot)
   (Standalone)
+  (PackageCheck
+    String
+    compiler_load.CompilerPkgDeps
+    compiler_check_core.CompilerCheckPackageConfig)
   (Package DocTestPackageRun))
 
 (defenum DocTestFenceInfo
@@ -182,99 +194,6 @@
 
 (defenum DocTestScanState
   (State doc_example_vec.Vec doc_error_vec.Vec i64))
-
-(define (doc-test-example-list-empty) : doc_example_vec.Vec
-  (doc_example_vec.new))
-
-(define (doc-test-example-list-count
-  [examples : (& examples doc_example_vec.Vec)]) : i64
-  (doc_example_vec.len examples))
-
-(define (doc-test-line-copy [line : (& line DocTestLine)])
-  (:cold) : DocTestLine
-  (match line
-    [(Line line-number text) (Line line-number (string.copy text))]))
-
-(define (doc-test-expectation-copy
-  [expectation : (& expectation DocTestExpectation)])
-  (:cold) : DocTestExpectation
-  (match expectation
-    [(Pass) (Pass)]
-    [(Error) (Error)]
-    [(Run status stdout stderr)
-      (Run status (string.copy stdout) (string.copy stderr))]))
-
-(define (doc-test-example-list-ref
-  [examples : (& examples doc_example_vec.Vec)]
-  [index : i64])
-  (:cold) : DocTestExample
-  (if (and (>= index 0) (< index (doc_example_vec.len examples)))
-    (let
-      [view : (& examples (Slice DocTestExample))
-        (doc_example_vec.view examples)]
-      (match (& (array-ref view index))
-        [(Example ordinal line expectation code)
-          (Example
-            ordinal
-            line
-            (doc-test-expectation-copy expectation)
-            (string.copy code))]))
-    (Example 0 0 (Pass) "")))
-
-(define (doc-test-example-list-append
-  [examples : doc_example_vec.Vec]
-  [example : DocTestExample])
-  (:cold) : doc_example_vec.Vec
-  (let
-    [out : doc_example_vec.Vec examples]
-    (doc_example_vec.push-ref! (&mut out) example)
-    out))
-
-(define (doc-test-error-list-empty) : doc_error_vec.Vec
-  (doc_error_vec.new))
-
-(define (doc-test-error-list-count [errors : (& errors doc_error_vec.Vec)]) : i64
-  (doc_error_vec.len errors))
-
-(define (doc-test-error-list-ref
-  [errors : (& errors doc_error_vec.Vec)]
-  [index : i64])
-  (:cold) : DocTestError
-  (if (and (>= index 0) (< index (doc_error_vec.len errors)))
-    (let
-      [view : (& errors (Slice DocTestError)) (doc_error_vec.view errors)]
-      (match (& (array-ref view index))
-        [(Error line message) (DocTestError.Error line (string.copy message))]))
-    (DocTestError.Error 0 "")))
-
-(define (doc-test-error-list-append
-  [errors : doc_error_vec.Vec]
-  [err : DocTestError])
-  (:cold) : doc_error_vec.Vec
-  (let
-    [out : doc_error_vec.Vec errors]
-    (doc_error_vec.push-ref! (&mut out) err)
-    out))
-
-(define (doc-test-error-list-append-all
-  [errors : doc_error_vec.Vec]
-  [more : (& more doc_error_vec.Vec)])
-  (:cold) : doc_error_vec.Vec
-  (let
-    [out : doc_error_vec.Vec errors]
-    (for [index (iterator.range 0 (doc-test-error-list-count more))]
-      (doc_error_vec.push-ref! (&mut out) (doc-test-error-list-ref more index)))
-    out))
-
-(define (doc-test-line-text [line : DocTestLine])
-  (:cold) : String
-  (match line
-    [(Line _ text) text]))
-
-(define (doc-test-example-code [example : DocTestExample])
-  (:cold) : String
-  (match example
-    [(Example _ _ _ code) code]))
 
 (define (doc-test-expectation-error? [expectation : (& DocTestExpectation)])
   (:cold) : bool
@@ -519,12 +438,11 @@
     (doc_line_vec.len (& lines))
     (let
       [view : (& lines (Slice DocTestLine)) (doc_line_vec.view lines)]
-      [line : DocTestLine (doc-test-line-copy (& (array-ref view index)))]
-      (if (source_text.starts-with?
-        (doc-test-trim-left (doc-test-line-text line))
-        "```")
-        (+ index 1)
-        (doc-test-skip-ignored-fence-from lines (+ index 1))))))
+      (match (& (array-ref view index))
+        [(Line _ text)
+          (if (source_text.starts-with? (doc-test-trim-left text) "```")
+            (+ index 1)
+            (doc-test-skip-ignored-fence-from lines (+ index 1)))]))))
 
 (define (doc-test-collect-code-inner
   [lines : (& lines doc_line_vec.Vec)]
@@ -536,19 +454,20 @@
     (Collect (doc_line_vec.len (& lines)) code collected false)
     (let
       [view : (& lines (Slice DocTestLine)) (doc_line_vec.view lines)]
-      [line : DocTestLine (doc-test-line-copy (& (array-ref view index)))]
-      (if (source_text.starts-with?
-        (doc-test-trim-left (doc-test-line-text (doc-test-line-copy (& line))))
-        "```")
-        (Collect (+ index 1) code collected true)
-        (let
-          [out : doc_line_vec.Vec collected]
-          (doc_line_vec.push-ref! (&mut out) (doc-test-line-copy (& line)))
-          (doc-test-collect-code-inner
-            lines
-            (+ index 1)
-            (str_cat.str-cat code (doc-test-line-text line) "\n")
-            out))))))
+      (match (& (array-ref view index))
+        [(Line line-number text)
+          (if (source_text.starts-with? (doc-test-trim-left text) "```")
+            (Collect (+ index 1) code collected true)
+            (let
+              [out : doc_line_vec.Vec collected]
+              (doc_line_vec.push-ref!
+                (&mut out)
+                (Line line-number (string.copy text)))
+              (doc-test-collect-code-inner
+                lines
+                (+ index 1)
+                (str_cat.str-cat code (string.copy text) "\n")
+                out)))]))))
 
 (define (doc-test-collect-code
   [lines : (& lines doc_line_vec.Vec)]
@@ -663,49 +582,35 @@
       (match state
         [(State examples errors next-index)
           (if closed
-            (if (doc-test-string-blank? code)
+            (begin
+              (if (doc-test-string-blank? code)
+                (doc_error_vec.push-ref!
+                  (&mut errors)
+                  (Error source-line "empty TypeLisp doctest fence"))
+                (match (match mode
+                  [(Check expectation) (DocTestRunMetadataParse.Ok expectation)]
+                  [(Run) (doc-test-parse-run-metadata source-line code-lines)])
+                  [(Ok expectation)
+                    (doc_example_vec.push-ref!
+                      (&mut examples)
+                      (Example next-index source-line expectation code))
+                    (set! next-index (+ next-index 1))]
+                  [(Err metadata-errors)
+                    (for [err (doc_error_vec.view (& metadata-errors))]
+                      (match err
+                        [(Error line message)
+                          (doc_error_vec.push-ref!
+                            (&mut errors)
+                            (Error line (string.copy message)))]))]))
               (doc-test-scan-doc-block-from
                 lines
                 remaining
-                (State
-                  examples
-                  (doc-test-error-list-append
-                    errors
-                    (Error source-line "empty TypeLisp doctest fence"))
-                  next-index))
-              (doc-test-scan-doc-block-from
-                lines
-                remaining
-                (match mode
-                  [(Check expectation)
-                    (State
-                      (doc-test-example-list-append
-                        examples
-                        (Example next-index source-line expectation code))
-                      errors
-                      (+ next-index 1))]
-                  [(Run)
-                    (match (doc-test-parse-run-metadata source-line code-lines)
-                      [(Ok expectation)
-                        (State
-                          (doc-test-example-list-append
-                            examples
-                            (Example next-index source-line expectation code))
-                          errors
-                          (+ next-index 1))]
-                      [(Err metadata-errors)
-                        (State
-                          examples
-                          (doc-test-error-list-append-all
-                            errors
-                            metadata-errors)
-                          next-index)])])))
-            (State
-              examples
-              (doc-test-error-list-append
-                errors
+                (State examples errors next-index)))
+            (begin
+              (doc_error_vec.push-ref!
+                (&mut errors)
                 (Error source-line "unterminated TypeLisp doctest fence"))
-              next-index))])]))
+              (State examples errors next-index)))])]))
 
 (define (doc-test-scan-doc-block-from
   [lines : (& lines doc_line_vec.Vec)]
@@ -736,13 +641,11 @@
                   [(Malformed err)
                     (match state
                       [(State examples errors next-index)
+                        (doc_error_vec.push-ref! (&mut errors) err)
                         (doc-test-scan-doc-block-from
                           lines
                           (doc-test-skip-ignored-fence-from lines (+ index 1))
-                          (State
-                            examples
-                            (doc-test-error-list-append errors err)
-                            next-index))])]
+                          (State examples errors next-index))])]
                   [(TypeLisp expectation)
                     (doc-test-scan-type-lisp-fence
                       lines
@@ -767,7 +670,7 @@
     [published : doc_extract.DocPublishedDecls
       (doc_extract.doc-published-decls)]
     [state : DocTestScanState
-      (State (doc-test-example-list-empty) (doc-test-error-list-empty) 1)]
+      (State (doc_example_vec.new) (doc_error_vec.new) 1)]
     (while (< pos n)
       (let
         [step : doc_extract.DocScanStep (doc_extract.doc-scan-step src pos)]
@@ -823,17 +726,19 @@
 (defenum DocTestRunReport
   (Report i64 doc_run_failure_vec.Vec String))
 
-(define (clone-doc-test-run-report [report : (& DocTestRunReport)])
+(define (clone-doc-test-run-report [report : (& report DocTestRunReport)])
   (:cold) : DocTestRunReport
   (match report
     [(Report count failures advisories)
       (let
         [copied : doc_run_failure_vec.Vec
           (doc_run_failure_vec.with-capacity (doc_run_failure_vec.len failures))]
-        (for [index (iterator.range 0 (doc_run_failure_vec.len failures))]
-          (doc_run_failure_vec.push-ref!
-            (&mut copied)
-            (doc-test-run-failure-list-ref failures index)))
+        (for [failure (doc_run_failure_vec.view failures)]
+          (match failure
+            [(Failure path line index message)
+              (doc_run_failure_vec.push-ref!
+                (&mut copied)
+                (Failure (string.copy path) line index (string.copy message)))]))
         (Report count copied (string.copy advisories)))]))
 
 (defenum DocTestMaybeFailure
@@ -880,23 +785,6 @@
 (define (doc-test-run-failure-list-empty) : doc_run_failure_vec.Vec
   (doc_run_failure_vec.new))
 
-(define (doc-test-run-failure-list-count
-  [failures : (& failures doc_run_failure_vec.Vec)]) : i64
-  (doc_run_failure_vec.len (& failures)))
-
-(define (doc-test-run-failure-list-ref
-  [failures : (& failures doc_run_failure_vec.Vec)]
-  [index : i64])
-  (:cold) : DocTestRunFailure
-  (if (and (>= index 0) (< index (doc_run_failure_vec.len failures)))
-    (let
-      [view : (& failures (Slice DocTestRunFailure))
-        (doc_run_failure_vec.view failures)]
-      (match (& (array-ref view index))
-        [(Failure path line ordinal message)
-          (Failure (string.copy path) line ordinal (string.copy message))]))
-    (Failure "" 0 0 "")))
-
 (define (doc-test-run-report-ok? [report : (& DocTestRunReport)]) : bool
   (match report
     [(Report _ failures _) (= (doc_run_failure_vec.len failures) 0)]))
@@ -912,7 +800,7 @@
 ;; Render a failure as `path:line: message`. Fence-level extraction
 ;; errors use index `-1`; example failures include the example number in their
 ;; message.
-(define (doc-test-run-failure-render [failure : DocTestRunFailure])
+(define (doc-test-run-failure-render [failure : (& DocTestRunFailure)])
   (:cold) : String
   (match failure
     [(Failure path line index message)
@@ -1035,7 +923,7 @@
 
 (define (doc-test-runnable-mismatch-message
   [index : i64]
-  [expectation : DocTestExpectation]
+  [expectation : (& DocTestExpectation)]
   [target : be_state.CompilerBackendTarget]
   [output : process.ProcessOutput])
   (:cold) : String
@@ -1100,108 +988,105 @@
     (doc-test-emit-source-advisories! virtual-path code advisories)
     (doc-test-append-advisories! advisories-out advisories)))
 
+(define (doc-test-diagnostic-err
+  [virtual-path : (& str)]
+  [code : (& str)]
+  [diag : (& cdiag.CompilerDiagnostic)])
+  (:cold) : build_run_core.ResultSourceToolString
+  (doc-example-emit-diagnostic! virtual-path code diag)
+  (Err (cdiag.compiler-diagnostic-render-tool-source diag)))
+
+;; The emit tail both runnable paths share: record the advisories, then turn
+;; the assembly into the linkable source-tool result.
+(define (doc-test-runnable-emitted
+  [virtual-path : (& str)]
+  [code : (& str)]
+  [target : be_state.CompilerBackendTarget]
+  [emitted : driver.ResultCompilerDriver]
+  [advisories-out : (&mut advisories-out doc_svec.Vec)])
+  (:cold) : build_run_core.ResultSourceToolString
+  (match emitted
+    [(Ok asm advisories)
+      (doc-test-runnable-advisories!
+        virtual-path
+        code
+        advisories-out
+        (& advisories))
+      (Ok (build_run_core.source-tool-augment-assembly-for-target asm target))]
+    [(Err diag advisories)
+      (doc-test-runnable-advisories!
+        virtual-path
+        code
+        advisories-out
+        (& advisories))
+      (doc-test-diagnostic-err virtual-path code (deref diag))]))
+
 (define (doc-test-emit-runnable-assembly
-  [path : String]
-  [example : DocTestExample]
-  [stdlib-roots : doc_svec.Vec]
+  [virtual-path : (& str)]
+  [code : (& str)]
+  [stdlib-roots : (& doc_svec.Vec)]
   [target : be_state.CompilerBackendTarget]
   [advisories-out : (&mut advisories-out doc_svec.Vec)])
   (:cold) : build_run_core.ResultSourceToolString
   (driver.compiler-driver-reset-file-state!)
   (driver.compiler-driver-state-clear-pool-backed-caches!)
-  (match example
-    [(Example index _ _ code)
-      (let
-        [virtual-path : String (doc-test-example-virtual-path path index)]
-        [cfgs : sym_i64_env.SymI64Env
-          (driver.compiler-driver-target-cfgs
-            target
-            (cfg_core.compiler-cfg-empty))]
-        [pools : ast.AstNodePoolContext
-          (ast.ast-node-pool-context-capture-active)]
-        [result : build_run_core.ResultSourceToolString
-          (match (driver.compiler-driver-load-source-with-runtime-with-pools
+  (let
+    [cfgs : sym_i64_env.SymI64Env
+      (driver.compiler-driver-target-cfgs target (cfg_core.compiler-cfg-empty))]
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [result : build_run_core.ResultSourceToolString
+      (match (driver.compiler-driver-load-source-with-runtime-with-pools
+        (string.copy virtual-path)
+        (string.copy code)
+        (doc_svec.clone-vec stdlib-roots)
+        cfgs
+        pools)
+        [(Ok decls paths _ _)
+          ;; Lower for the target the example is emitted for, as `compile`
+          ;; does: the return-storage authority records the lowering ABI and
+          ;; the backend refuses one captured for another target.
+          (match (lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools
             (string.copy virtual-path)
-            (string.copy (& code))
+            (ast.ast-program decls)
+            paths
+            (driver.compiler-driver-lower-mode-for-target
+              target
+              (be_state.CompilerBackendMode.Scalar))
             (doc_svec.clone-vec stdlib-roots)
             cfgs
+            (tc.tc-prefix-default-cache-scope)
             pools)
-            [(Ok decls paths _ _)
-              ;; Lower for the target the example is emitted for, as `compile`
-              ;; does: the return-storage authority records the lowering ABI and
-              ;; the backend refuses one captured for another target.
-              (match (lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools
-                (string.copy virtual-path)
-                (ast.ast-program decls)
-                paths
-                (driver.compiler-driver-lower-mode-for-target
-                  target
-                  (be_state.CompilerBackendMode.Scalar))
-                stdlib-roots
-                cfgs
-                (tc.tc-prefix-default-cache-scope)
-                pools)
-                [(Ok program spans lower-state)
-                  (let
-                    [emitted : driver.ResultCompilerDriver
-                      (driver.compiler-driver-emit-lowered-with-level
-                        (string.copy (& virtual-path))
-                        program
-                        spans
-                        target
-                        true
-                        (opt.compiler-optimize-default-level)
-                        lower-state)]
-                    [result : build_run_core.ResultSourceToolString
-                      (match emitted
-                        [(Ok asm advisories)
-                          (doc-test-runnable-advisories!
-                            (& virtual-path)
-                            (& code)
-                            advisories-out
-                            (& advisories))
-                          (Ok
-                            (build_run_core.source-tool-augment-assembly-for-target
-                              asm
-                              target))]
-                        [(Err diag advisories)
-                          (doc-test-runnable-advisories!
-                            (& virtual-path)
-                            (& code)
-                            advisories-out
-                            (& advisories))
-                          (doc-example-emit-diagnostic!
-                            (& virtual-path)
-                            (& code)
-                            (deref diag))
-                          (Err
-                            (cdiag.compiler-diagnostic-render-tool-source
-                              (deref diag)))])]
-                    (driver.compiler-driver-release-lower-arenas-after-emit!
+            [(Ok program spans lower-state)
+              (let
+                [result : build_run_core.ResultSourceToolString
+                  (doc-test-runnable-emitted
+                    virtual-path
+                    code
+                    target
+                    (driver.compiler-driver-emit-lowered-with-level
+                      (string.copy virtual-path)
+                      program
+                      spans
+                      target
+                      true
+                      (opt.compiler-optimize-default-level)
                       lower-state)
-                    result)]
-                [(Err diag)
-                  (doc-example-emit-diagnostic!
-                    (& virtual-path)
-                    (& code)
-                    (deref diag))
-                  (Err
-                    (cdiag.compiler-diagnostic-render-tool-source (deref diag)))])]
+                    advisories-out)]
+                (driver.compiler-driver-release-lower-arenas-after-emit!
+                  lower-state)
+                result)]
             [(Err diag)
-              (doc-example-emit-diagnostic!
-                (& virtual-path)
-                (& code)
-                (deref diag))
-              (Err (cdiag.compiler-diagnostic-render-tool-source (deref diag)))])]
-        (driver.compiler-driver-state-clear-pool-backed-caches!)
-        (driver.compiler-driver-reset-file-state!)
-        result)]))
+              (doc-test-diagnostic-err virtual-path code (deref diag))])]
+        [(Err diag) (doc-test-diagnostic-err virtual-path code (deref diag))])]
+    (driver.compiler-driver-state-clear-pool-backed-caches!)
+    (driver.compiler-driver-reset-file-state!)
+    result))
 
 (define (doc-test-emit-package-runnable-in-scope
   [scope : (&mut driver.CompilerDriverPackageRuntimeScope)]
-  [path : String]
-  [code : String]
-  [roots : doc_svec.Vec]
+  [path : (& str)]
+  [code : (& str)]
+  [roots : (& doc_svec.Vec)]
   [target : be_state.CompilerBackendTarget]
   [package-run : (& DocTestPackageRun)]
   [advisories-out : (&mut advisories-out doc_svec.Vec)])
@@ -1219,11 +1104,11 @@
       (compiler_load.clone-compiler-pkg-deps (& package-run.deps)))
     (match (driver.compiler-driver-package-runtime-open-tli!
       scope
-      (& path)
+      path
       (& package-run.manifest-dir)
       (& package-run.deps)
       target
-      (& roots)
+      roots
       cfgs
       (cfg_core.compiler-cfg-snapshot-to-env
         (& package-run.check-config.graph.cfgs))
@@ -1231,77 +1116,62 @@
       opt-level
       true)
       [(Err diag)
-        (doc-example-emit-diagnostic! (& path) (& code) (deref diag))
+        (doc-example-emit-diagnostic! path code (deref diag))
         (return
           (Err
             (compiler_load.compiler-load-render-package-diagnostic (deref diag))))]
       [(Ok) unit])
     (match (driver.compiler-driver-package-runtime-load-entry
       scope
-      (& path)
+      path
       (compiler_load.CompilerLoadMaybeString.CompilerLoadSomeString
-        (string.copy (& code)))
-      (& roots)
+        (string.copy code))
+      roots
       (& package-run.manifest-dir)
       (& package-run.deps)
       true
       cfgs)
-      [(Err diag)
-        (doc-example-emit-diagnostic! (& path) (& code) (deref diag))
-        (Err (cdiag.compiler-diagnostic-render-tool-source (deref diag)))]
+      [(Err diag) (doc-test-diagnostic-err path code (deref diag))]
       [(Ok decls paths _ _)
         (let
           [owned-paths : ast.AstDeclPathList
             (compiler_load.compiler-load-package-owned-paths-for-decls
               (& package-run.name)
               (& package-run.manifest-dir)
-              (& roots)
-              (& path)
+              roots
+              path
               (& decls)
               (& paths))]
-          (match (driver.compiler-driver-emit-lowered-result-with-level-mode-entry-and-crt
-            (string.copy (& path))
-            (driver.compiler-driver-package-runtime-lower
-              scope
-              (string.copy (& package-run.name))
-              target
-              (be_state.clone-compiler-backend-mode (& package-run.mode))
-              decls
-              owned-paths
-              cfgs
-              opt-level)
+          (doc-test-runnable-emitted
+            path
+            code
             target
-            true
-            (be_state.clone-compiler-backend-mode (& package-run.mode))
-            opt-level
-            true
-            (build_run_core.source-tool-linux-crt-entry?
+            (driver.compiler-driver-emit-lowered-result-with-level-mode-entry-and-crt
+              (string.copy path)
+              (driver.compiler-driver-package-runtime-lower
+                scope
+                (string.copy (& package-run.name))
+                target
+                (be_state.clone-compiler-backend-mode (& package-run.mode))
+                decls
+                owned-paths
+                cfgs
+                opt-level)
               target
-              (& package-run.link-inputs))
-            false)
-            [(Ok asm advisories)
-              (doc-test-runnable-advisories!
-                (& path)
-                (& code)
-                advisories-out
-                (& advisories))
-              (Ok
-                (build_run_core.source-tool-augment-assembly-for-target
-                  asm
-                  target))]
-            [(Err diag advisories)
-              (doc-test-runnable-advisories!
-                (& path)
-                (& code)
-                advisories-out
-                (& advisories))
-              (doc-example-emit-diagnostic! (& path) (& code) (deref diag))
-              (Err (cdiag.compiler-diagnostic-render-tool-source (deref diag)))]))])))
+              true
+              (be_state.clone-compiler-backend-mode (& package-run.mode))
+              opt-level
+              true
+              (build_run_core.source-tool-linux-crt-entry?
+                target
+                (& package-run.link-inputs))
+              false)
+            advisories-out))])))
 
 (define (doc-test-emit-package-runnable-assembly
-  [path : String]
-  [code : String]
-  [roots : doc_svec.Vec]
+  [path : (& str)]
+  [code : (& str)]
+  [roots : (& doc_svec.Vec)]
   [target : be_state.CompilerBackendTarget]
   [package-run : (& DocTestPackageRun)]
   [advisories-out : (&mut advisories-out doc_svec.Vec)])
@@ -1369,173 +1239,164 @@
         (events.finish-record! out)))))
 
 (define (doc-test-run-runnable-output
-  [path : String]
-  [example : DocTestExample]
-  [stdlib-roots : doc_svec.Vec]
+  [path : (& str)]
+  [example : (& DocTestExample)]
+  [stdlib-roots : (& doc_svec.Vec)]
   [target : be_state.CompilerBackendTarget]
   [temp-dir : String]
   [execution : (& DocTestExecution)]
   [advisories-out : (&mut advisories-out doc_svec.Vec)])
   (:cold) : DocTestMaybeFailure
-  (let
-    [index : i64
-      (match (& example)
-        [(Example index _ _ _) index])]
-    [source-line : i64
-      (match (& example)
-        [(Example _ line _ _) line])]
-    [expectation : DocTestExpectation
-      (match (& example)
-        [(Example _ _ expectation _) (doc-test-expectation-copy expectation)])]
-    [virtual-path : String (doc-test-example-virtual-path path index)]
-    [files : build_run_core.SourceToolTempFiles
-      (build_run_core.source-tool-temp-files
-        temp-dir
-        (string.copy (& virtual-path))
-        target)]
-    [message : DocTestMaybeString
-      (match (match execution
-        [(Standalone)
-          (doc-test-emit-runnable-assembly
-            (string.copy (& path))
-            example
-            stdlib-roots
-            target
-            advisories-out)]
-        [(Package package-run)
-          (doc-test-emit-package-runnable-assembly
-            virtual-path
-            (doc-test-example-code example)
-            stdlib-roots
-            target
-            package-run
-            advisories-out)])
-        [(Err message) (Some (doc-test-runnable-compile-message index message))]
-        [(Ok asm)
-          (match (build_run_core.source-tool-link-and-run
-            (build_run_core.SourceToolLinkRequest
-              ""
-              (Assembly asm)
-              target
-              (opt.compiler-optimize-default-level)
-              (Scalar)
-              (compiler_load.compiler-load-invocation-debug-info?)
-              (match execution
-                [(Standalone) (build_run_core.source-tool-link-inputs-empty)]
-                [(Package package-run)
-                  (build_run_core.clone-source-tool-link-inputs
-                    (& package-run.link-inputs))])
-              (build_run_core.SourceToolTempFiles
-                (string.copy (& files.dir))
-                (string.copy (& files.asm))
-                (string.copy (& files.obj))
-                (string.copy (& files.bin)))
-              "doctest: failed to write assembly artifact")
-            (process.args-empty)
-            (process.env-empty)
-            false)
-            [(LinkFailed message)
-              (Some (doc-test-runnable-build-message index message))]
-            [(Ran output)
-              (doc-test-runnable-output-record!
-                (& path)
-                source-line
-                index
-                (& expectation)
+  (match example
+    [(Example index source-line expectation code)
+      (let
+        [virtual-path : String (doc-test-example-virtual-path path index)]
+        [files : build_run_core.SourceToolTempFiles
+          (build_run_core.source-tool-temp-files
+            temp-dir
+            (string.copy (& virtual-path))
+            target)]
+        [message : DocTestMaybeString
+          (match (match execution
+            [(Package package-run)
+              (doc-test-emit-package-runnable-assembly
+                (& virtual-path)
+                code
+                stdlib-roots
                 target
-                (& output))
-              (if (doc-test-runnable-output-matches? expectation target output)
-                (No)
-                (Some
-                  (doc-test-runnable-mismatch-message
+                package-run
+                advisories-out)]
+            [_
+              (doc-test-emit-runnable-assembly
+                (& virtual-path)
+                code
+                stdlib-roots
+                target
+                advisories-out)])
+            [(Err message)
+              (Some (doc-test-runnable-compile-message index message))]
+            [(Ok asm)
+              (match (build_run_core.source-tool-link-and-run
+                (build_run_core.SourceToolLinkRequest
+                  ""
+                  (Assembly asm)
+                  target
+                  (opt.compiler-optimize-default-level)
+                  (Scalar)
+                  (compiler_load.compiler-load-invocation-debug-info?)
+                  (match execution
+                    [(Package package-run)
+                      (build_run_core.clone-source-tool-link-inputs
+                        (& package-run.link-inputs))]
+                    [_ (build_run_core.source-tool-link-inputs-empty)])
+                  (build_run_core.SourceToolTempFiles
+                    (string.copy (& files.dir))
+                    (string.copy (& files.asm))
+                    (string.copy (& files.obj))
+                    (string.copy (& files.bin)))
+                  "doctest: failed to write assembly artifact")
+                (process.args-empty)
+                (process.env-empty)
+                false)
+                [(LinkFailed message)
+                  (Some (doc-test-runnable-build-message index message))]
+                [(Ran output)
+                  (doc-test-runnable-output-record!
+                    path
+                    source-line
                     index
                     expectation
                     target
-                    output)))]
-            [(SpawnFailed error)
-              (Some
-                (doc-test-runnable-exec-message
-                  index
-                  (process.error-message error)))])])]
-    (match message
-      [(No)
-        (match (build_run_core.source-tool-clean-temp-files files true)
-          [(Ok) (No)]
-          [(Err cleanup)
-            (Some
-              (Failure
-                path
-                source-line
-                index
-                (doc-test-runnable-exec-message index cleanup)))])]
-      [(Some text)
-        (let
-          ;; First error wins: the example failure stands over cleanup.
-          [_cleanup (build_run_core.source-tool-clean-temp-files files true)]
-          (Some (Failure path source-line index text)))])))
+                    (& output))
+                  (if (doc-test-runnable-output-matches?
+                    expectation
+                    target
+                    output)
+                    (No)
+                    (Some
+                      (doc-test-runnable-mismatch-message
+                        index
+                        expectation
+                        target
+                        output)))]
+                [(SpawnFailed error)
+                  (Some
+                    (doc-test-runnable-exec-message
+                      index
+                      (process.error-message error)))])])]
+        (match message
+          [(No)
+            (match (build_run_core.source-tool-clean-temp-files files true)
+              [(Ok) (No)]
+              [(Err cleanup)
+                (Some
+                  (Failure
+                    (string.copy path)
+                    source-line
+                    index
+                    (doc-test-runnable-exec-message index cleanup)))])]
+          [(Some text)
+            (let
+              ;; First error wins: the example failure stands over cleanup.
+              [_cleanup
+                (build_run_core.source-tool-clean-temp-files files true)]
+              (Some (Failure (string.copy path) source-line index text)))]))]))
 
-(define (doc-test-run-runnable-example-with-roots
-  [path : String]
-  [example : DocTestExample]
-  [stdlib-roots : doc_svec.Vec]
+(define (doc-test-run-runnable-example
+  [path : (& str)]
+  [example : (& DocTestExample)]
+  [stdlib-roots : (& doc_svec.Vec)]
   [execution : (& DocTestExecution)]
   [advisories-out : (&mut advisories-out doc_svec.Vec)])
   (:cold) : DocTestMaybeFailure
-  (let
-    [index : i64
-      (match (& example)
-        [(Example index _ _ _) index])]
-    [source-line : i64
-      (match (& example)
-        [(Example _ line _ _) line])]
-    [target : be_state.CompilerBackendTarget
-      (match execution
-        [(Standalone) (build_run_core.source-tool-default-target)]
-        [(Package package-run)
-          (be_state.clone-compiler-backend-target (& package-run.target))])]
-    (match (& example)
-      [(Example _ _ _ code)
-        (doc-test-virtual-source! (& path) source-line index code)])
-    (let
-      [failure : DocTestMaybeFailure
-        (if (doc-test-runnable-target-supported? target)
-          (match (build_run_core.source-tool-create-temp-dir "typelisp-doctest")
-            [(Ok temp-dir)
-              (doc-test-run-runnable-output
-                (string.copy (& path))
-                example
-                stdlib-roots
-                target
-                temp-dir
-                execution
-                advisories-out)]
-            [(Err message)
-              (Some
-                (Failure
-                  (string.copy (& path))
-                  source-line
-                  index
-                  (doc-test-runnable-build-message
+  (match example
+    [(Example index source-line _ code)
+      (doc-test-virtual-source! path source-line index code)
+      (let
+        [target : be_state.CompilerBackendTarget
+          (match execution
+            [(Package package-run)
+              (be_state.clone-compiler-backend-target (& package-run.target))]
+            [_ (build_run_core.source-tool-default-target)])]
+        [failure : DocTestMaybeFailure
+          (if (doc-test-runnable-target-supported? target)
+            (match (build_run_core.source-tool-create-temp-dir
+              "typelisp-doctest")
+              [(Ok temp-dir)
+                (doc-test-run-runnable-output
+                  path
+                  example
+                  stdlib-roots
+                  target
+                  temp-dir
+                  execution
+                  advisories-out)]
+              [(Err message)
+                (Some
+                  (Failure
+                    (string.copy path)
+                    source-line
                     index
-                    (str_cat.str-cat
-                      "doctest: failed to create temp dir: "
-                      message))))])
-          (Some
-            (Failure
-              (string.copy (& path))
-              source-line
-              index
-              (doc-test-runnable-unsupported-message index target))))]
-      (doc-test-publish-failure-result!
-        (& path)
-        source-line
-        index
-        "run"
-        (& failure))
-      failure)))
+                    (doc-test-runnable-build-message
+                      index
+                      (str_cat.str-cat
+                        "doctest: failed to create temp dir: "
+                        message))))])
+            (Some
+              (Failure
+                (string.copy path)
+                source-line
+                index
+                (doc-test-runnable-unsupported-message index target))))]
+        (doc-test-publish-failure-result!
+          path
+          source-line
+          index
+          "run"
+          (& failure))
+        failure)]))
 
-;; Check one extracted example through the virtual-source typechecker, comparing
-;; the outcome against its expectation. Imports inside the example resolve
+;; An example's own source path. Imports inside the example resolve
 ;; relative to a sibling of `path` (the doc'd source file), so examples may
 ;; import the doc'd file without colliding with the virtual source root.
 (define (doc-test-example-virtual-path [path : (& str)] [index : i64])
@@ -1730,303 +1591,145 @@
       (& failure))
     failure))
 
-(define (doc-test-typecheck-example-with-roots-and-cfg
+;; Check one example. A runnable example is built and run when the execution
+;; runs examples; every other example is typechecked as its own program.
+(define (doc-test-check-example
   [path : (& str)]
-  [example : DocTestExample]
+  [example : (& DocTestExample)]
   [stdlib-roots : (& doc_svec.Vec)]
-  [cfg-snapshot : (& cfg_core.CompilerCfgSnapshot)]
-  [advisories-out : (&mut advisories-out doc_svec.Vec)])
-  (:cold) : DocTestMaybeFailure
-  (match example
-    [(Example index source-line expectation code)
-      (let
-        ;; Each check-only example is its own program. The check resets its pools
-        ;; but not the interner, so reset that to the session floor first, as lint
-        ;; does per file: otherwise an example inherits what the previous one
-        ;; interned and generated, and after one instantiated
-        ;; `(vector.vector i64)` the next one's `push!` lost `push-ref!` (#8580).
-        ;; The session's program cache survives, so examples still share loaded
-        ;; dependencies. Runnable examples get the full driver reset instead.
-        [_reset : unit (compiler_check_core.compiler-check-reset-interns!)]
-        ;; Cfg keys are interned names, and the reset retires every name above the
-        ;; floor, so the cfgs travel as a snapshot of name strings and are interned
-        ;; again here, after the reset (#8663).
-        [cfgs : sym_i64_env.SymI64Env
-          (cfg_core.compiler-cfg-snapshot-to-env (& cfg-snapshot))]
-        [expect-error : bool (doc-test-expectation-error? (& expectation))]
-        (doc-test-handle-check-result!
-          (string.copy path)
-          source-line
-          index
-          expect-error
-          (& code)
-          (compiler_check_core.compiler-check-source-with-roots-and-cfg
-            (doc-test-example-virtual-path path index)
-            (string.copy (& code))
-            (doc_svec.clone-vec stdlib-roots)
-            cfgs)
-          advisories-out))]))
-
-(define (doc-test-typecheck-example-with-roots
-  [path : (& str)]
-  [example : DocTestExample]
-  [stdlib-roots : (& doc_svec.Vec)]
-  [advisories-out : (&mut advisories-out doc_svec.Vec)])
-  (:cold) : DocTestMaybeFailure
-  (doc-test-typecheck-example-with-roots-and-cfg
-    path
-    example
-    stdlib-roots
-    (&
-      (cfg_core.compiler-cfg-snapshot-from-env
-        (compiler_check_core.compiler-check-language-cfgs)))
-    advisories-out))
-
-(define (doc-test-typecheck-package-example-with-roots-and-cfg
-  [path : (& str)]
-  [example : DocTestExample]
-  [stdlib-roots : (& doc_svec.Vec)]
-  [manifest-dir : (& str)]
-  [deps : (& compiler_load.CompilerPkgDeps)]
-  [config : (& compiler_check_core.CompilerCheckPackageConfig)]
-  [advisories-out : (&mut advisories-out doc_svec.Vec)])
-  (:cold) : DocTestMaybeFailure
-  (compiler_check_core.compiler-check-reset-interns!)
-  (match example
-    [(Example index source-line expectation code)
-      (let
-        [expect-error : bool (doc-test-expectation-error? (& expectation))]
-        (doc-test-handle-check-result!
-          (string.copy path)
-          source-line
-          index
-          expect-error
-          (& code)
-          (compiler_check_core.compiler-check-package-source-with-roots-and-cfg
-            (doc-test-example-virtual-path path index)
-            (string.copy (& code))
-            (doc_svec.clone-vec stdlib-roots)
-            (string.copy manifest-dir)
-            (compiler_load.clone-compiler-pkg-deps deps)
-            config)
-          advisories-out))]))
-
-(define (doc-test-check-example-with-roots
-  [path : (& str)]
-  [example : DocTestExample]
-  [stdlib-roots : (& doc_svec.Vec)]
-  [advisories-out : (&mut advisories-out doc_svec.Vec)])
-  (:cold) : DocTestMaybeFailure
-  (if (match (& example)
-    [(Example _ _ (Run _ _ _) _) true]
-    [_ false])
-    (doc-test-run-runnable-example-with-roots
-      (string.copy path)
-      example
-      (doc_svec.clone-vec stdlib-roots)
-      (& (DocTestExecution.Standalone))
-      advisories-out)
-    (doc-test-typecheck-example-with-roots
-      path
-      example
-      stdlib-roots
-      advisories-out)))
-
-(define (doc-test-run-examples-with-roots
-  [path : (& str)]
-  [examples : doc_example_vec.Vec]
-  [failures : doc_run_failure_vec.Vec]
-  [stdlib-roots : doc_svec.Vec]
-  [advisories-out : (&mut advisories-out doc_svec.Vec)])
-  (:cold) : doc_run_failure_vec.Vec
-  (let
-    [count : i64 (doc-test-example-list-count (& examples))]
-    [out : doc_run_failure_vec.Vec failures]
-    (for [index (iterator.range 0 count)]
-      (let
-        [example : DocTestExample
-          (doc-test-example-list-ref (& examples) index)]
-        (match (doc-test-check-example-with-roots
-          path
-          example
-          stdlib-roots
-          advisories-out)
-          [(No) unit]
-          [(Some failure) (doc_run_failure_vec.push-ref! (&mut out) failure)])))
-    out))
-
-(define (doc-test-typecheck-examples-with-roots-and-cfg
-  [path : (& str)]
-  [examples : doc_example_vec.Vec]
-  [failures : doc_run_failure_vec.Vec]
-  [stdlib-roots : doc_svec.Vec]
-  [cfgs : sym_i64_env.SymI64Env]
-  [advisories-out : (&mut advisories-out doc_svec.Vec)]) : doc_run_failure_vec.Vec
-  (let
-    ;; Taken before the first example's interner reset; see
-    ;; doc-test-typecheck-example-with-roots-and-cfg.
-    [cfg-snapshot : cfg_core.CompilerCfgSnapshot
-      (cfg_core.compiler-cfg-snapshot-from-env cfgs)]
-    [count : i64 (doc-test-example-list-count (& examples))]
-    [out : doc_run_failure_vec.Vec failures]
-    (for [index (iterator.range 0 count)]
-      (let
-        [example : DocTestExample
-          (doc-test-example-list-ref (& examples) index)]
-        (match (doc-test-typecheck-example-with-roots-and-cfg
-          path
-          example
-          stdlib-roots
-          cfg-snapshot
-          advisories-out)
-          [(No) unit]
-          [(Some failure) (doc_run_failure_vec.push-ref! (&mut out) failure)])))
-    out))
-
-(define (doc-test-typecheck-package-examples-with-roots-and-cfg
-  [path : (& str)]
-  [examples : doc_example_vec.Vec]
-  [failures : doc_run_failure_vec.Vec]
-  [stdlib-roots : (& doc_svec.Vec)]
-  [manifest-dir : (& str)]
-  [deps : (& compiler_load.CompilerPkgDeps)]
-  [config : (& compiler_check_core.CompilerCheckPackageConfig)]
   [execution : (& DocTestExecution)]
   [advisories-out : (&mut advisories-out doc_svec.Vec)])
-  (:cold) : doc_run_failure_vec.Vec
-  (let
-    [count : i64 (doc-test-example-list-count (& examples))]
-    [out : doc_run_failure_vec.Vec failures]
-    (for [index (iterator.range 0 count)]
+  (:cold) : DocTestMaybeFailure
+  (match example
+    [(Example index source-line expectation code)
+      (if (and
+        (match expectation
+          [(Run _ _ _) true]
+          [_ false])
+        (match execution
+          [(or (Standalone) (Package _)) true]
+          [_ false]))
+        (doc-test-run-runnable-example
+          path
+          example
+          stdlib-roots
+          execution
+          advisories-out)
+        (let
+          ;; The check resets its pools but not the interner, so reset that to
+          ;; the session floor first, as lint does per file: otherwise an
+          ;; example inherits what the previous one interned and generated, and
+          ;; after one instantiated `(vector.vector i64)` the next one's `push!`
+          ;; lost `push-ref!` (#8580). The session's program cache survives, so
+          ;; examples still share loaded dependencies. Runnable examples get the
+          ;; full driver reset instead.
+          [_reset : unit (compiler_check_core.compiler-check-reset-interns!)]
+          [virtual-path : String (doc-test-example-virtual-path path index)]
+          [source : String (string.copy code)]
+          [roots : doc_svec.Vec (doc_svec.clone-vec stdlib-roots)]
+          (doc-test-handle-check-result!
+            (string.copy path)
+            source-line
+            index
+            (doc-test-expectation-error? expectation)
+            code
+            ;; Cfg keys are interned names, and the reset retires every name
+            ;; above the floor, so cfgs travel as a snapshot of name strings and
+            ;; are interned again here, after the reset (#8663).
+            (match execution
+              [(Check cfgs)
+                (compiler_check_core.compiler-check-source-with-roots-and-cfg
+                  virtual-path
+                  source
+                  roots
+                  (cfg_core.compiler-cfg-snapshot-to-env cfgs))]
+              [(Standalone)
+                (compiler_check_core.compiler-check-source-with-roots-and-cfg
+                  virtual-path
+                  source
+                  roots
+                  (compiler_check_core.compiler-check-language-cfgs))]
+              [(PackageCheck manifest-dir deps config)
+                (compiler_check_core.compiler-check-package-source-with-roots-and-cfg
+                  virtual-path
+                  source
+                  roots
+                  (string.copy manifest-dir)
+                  (compiler_load.clone-compiler-pkg-deps deps)
+                  config)]
+              [(Package package-run)
+                (compiler_check_core.compiler-check-package-source-with-roots-and-cfg
+                  virtual-path
+                  source
+                  roots
+                  (string.copy (& package-run.manifest-dir))
+                  (compiler_load.clone-compiler-pkg-deps (& package-run.deps))
+                  (& package-run.check-config))])
+            advisories-out)))]))
+
+;; Check every example of an extraction, in order. A malformed/empty/unterminated
+;; fence is a runner failure too; it has no example index, so it is recorded
+;; first, with index `-1`.
+(define (doc-test-check-extraction
+  [path : (& str)]
+  [extraction : DocTestExtraction]
+  [stdlib-roots : (& doc_svec.Vec)]
+  [execution : (& DocTestExecution)]
+  [advisories-out : (&mut advisories-out doc_svec.Vec)])
+  (:cold) : DocTestRunReport
+  (match extraction
+    [(Extraction examples errors)
       (let
-        [example : DocTestExample
-          (doc-test-example-list-ref (& examples) index)]
-        (match (if (and
-          (match execution
-            [(Package _) true]
-            [(Standalone) false])
-          (match (& example)
-            [(Example _ _ (Run _ _ _) _) true]
-            [_ false]))
-          (doc-test-run-runnable-example-with-roots
-            (string.copy (& path))
-            example
-            (doc_svec.clone-vec (& stdlib-roots))
-            execution
-            advisories-out)
-          (doc-test-typecheck-package-example-with-roots-and-cfg
+        [failures : doc_run_failure_vec.Vec (doc_run_failure_vec.new)]
+        (for [err (doc_error_vec.view (& errors))]
+          (match err
+            [(Error line message)
+              (doc-test-result! path line -1 "extract" false message)
+              (doc_run_failure_vec.push-ref!
+                (&mut failures)
+                (Failure (string.copy path) line -1 (string.copy message)))]))
+        (for [example (doc_example_vec.view (& examples))]
+          (match (doc-test-check-example
             path
             example
             stdlib-roots
-            manifest-dir
-            deps
-            config
-            advisories-out))
-          [(No) unit]
-          [(Some failure) (doc_run_failure_vec.push-ref! (&mut out) failure)])))
-    out))
+            execution
+            advisories-out)
+            [(No) unit]
+            [(Some failure)
+              (doc_run_failure_vec.push-ref! (&mut failures) failure)]))
+        (Report (doc_example_vec.len (& examples)) failures ""))]))
 
-;; A malformed/empty/unterminated fence is a runner failure too; it has no
-;; example index, so it is recorded with index `-1`.
-(define (doc-test-errors-to-failures
+;; One file's report, carrying the advisories captured while checking it.
+(define (doc-test-check-source
   [path : (& str)]
-  [errors : (& errors doc_error_vec.Vec)]
-  [failures : doc_run_failure_vec.Vec]) : doc_run_failure_vec.Vec
-  (for [err (doc_error_vec.view errors)]
-    (match err
-      [(Error line message)
-        (doc-test-result! path line -1 "extract" false message)
-        (doc_run_failure_vec.push-ref!
-          (&mut failures)
-          (Failure (string.copy path) line -1 (string.copy message)))]))
-  failures)
+  [extraction : DocTestExtraction]
+  [stdlib-roots : (& doc_svec.Vec)]
+  [execution : (& DocTestExecution)])
+  (:cold) : DocTestRunReport
+  (let
+    [advisories : doc_svec.Vec (doc_svec.new)]
+    [report : DocTestRunReport
+      (doc-test-check-extraction
+        path
+        extraction
+        stdlib-roots
+        execution
+        (&mut advisories))]
+    (doc-test-run-report-with-advisories
+      report
+      (doc-test-join-advisories (& advisories)))))
 
 (define (doc-test-run-source-with-roots
   [path : String]
   [source : String]
   [stdlib-roots : doc_svec.Vec])
   (:cold) : DocTestRunReport
-  (match (doc-test-extract-source source)
-    [(Extraction examples errors)
-      (let
-        [count : i64 (doc-test-example-list-count (& examples))]
-        [advisories-out : doc_svec.Vec (doc_svec.new)]
-        [failures : doc_run_failure_vec.Vec
-          (doc-test-run-examples-with-roots
-            path
-            examples
-            (doc-test-errors-to-failures
-              path
-              errors
-              (doc-test-run-failure-list-empty))
-            stdlib-roots
-            (&mut advisories-out))]
-        (Report count failures (doc-test-join-advisories (& advisories-out))))]))
-
-(define (doc-test-typecheck-source-with-roots-and-cfg
-  [path : String]
-  [source : String]
-  [stdlib-roots : doc_svec.Vec]
-  [cfgs : sym_i64_env.SymI64Env]) : DocTestRunReport
-  (doc-test-typecheck-extraction-with-roots-and-cfg
-    path
+  (doc-test-check-source
+    (& path)
     (doc-test-extract-source source)
-    stdlib-roots
-    cfgs))
-
-(define (doc-test-typecheck-extraction-with-roots-and-cfg
-  [path : String]
-  [extraction : DocTestExtraction]
-  [stdlib-roots : doc_svec.Vec]
-  [cfgs : sym_i64_env.SymI64Env]) : DocTestRunReport
-  (match extraction
-    [(Extraction examples errors)
-      (let
-        [count : i64 (doc-test-example-list-count (& examples))]
-        [advisories-out : doc_svec.Vec (doc_svec.new)]
-        [failures : doc_run_failure_vec.Vec
-          (doc-test-typecheck-examples-with-roots-and-cfg
-            path
-            examples
-            (doc-test-errors-to-failures
-              path
-              errors
-              (doc-test-run-failure-list-empty))
-            stdlib-roots
-            cfgs
-            (&mut advisories-out))]
-        (Report count failures (doc-test-join-advisories (& advisories-out))))]))
-
-(define (doc-test-typecheck-package-extraction-with-roots-and-cfg
-  [path : (& str)]
-  [extraction : DocTestExtraction]
-  [stdlib-roots : (& doc_svec.Vec)]
-  [manifest-dir : (& str)]
-  [deps : (& compiler_load.CompilerPkgDeps)]
-  [config : (& compiler_check_core.CompilerCheckPackageConfig)]
-  [execution : (& DocTestExecution)]
-  [advisories-out : (&mut advisories-out doc_svec.Vec)])
-  (:cold) : DocTestRunReport
-  (match extraction
-    [(Extraction examples errors)
-      (let
-        [count : i64 (doc-test-example-list-count (& examples))]
-        (Report
-          count
-          (doc-test-typecheck-package-examples-with-roots-and-cfg
-            path
-            examples
-            (doc-test-errors-to-failures
-              path
-              errors
-              (doc-test-run-failure-list-empty))
-            stdlib-roots
-            manifest-dir
-            deps
-            config
-            execution
-            advisories-out)
-          ""))]))
+    (& stdlib-roots)
+    (& (DocTestExecution.Standalone))))
 
 (define (doc-test-typecheck-file-with-roots-and-cfg
   [path : String]
@@ -2034,13 +1737,13 @@
   [cfgs : sym_i64_env.SymI64Env]) : DocTestRunReport
   ;; Preflight leaves unreadable-file diagnostics to the owning command.
   (match (io.try-read-file (& path))
-    [(ErrIoBytes _) (Report 0 (doc-test-run-failure-list-empty) "")]
+    [(ErrIoBytes _) (Report 0 (doc_run_failure_vec.new) "")]
     [(OkIoBytes contents)
-      (doc-test-typecheck-source-with-roots-and-cfg
-        path
-        (byte_buf.to-string contents)
-        (doc_svec.clone-vec stdlib-roots)
-        cfgs)]))
+      (doc-test-check-source
+        (& path)
+        (doc-test-extract-source (byte_buf.to-string contents))
+        (& stdlib-roots)
+        (& (Check (cfg_core.compiler-cfg-snapshot-from-env cfgs))))]))
 
 (define (doc-test-path-under-root? [path : (& path str)] [root : (& root str)])
   (:cold) : bool
@@ -2083,16 +1786,16 @@
 
 (define (doc-test-typecheck-package-path-list-with-roots-from
   [paths : ast.AstDeclPathList]
-  [stdlib-roots : doc_svec.Vec]
-  [manifest-dir : String]
-  [deps : compiler_load.CompilerPkgDeps]
-  [config : (& compiler_check_core.CompilerCheckPackageConfig)]
+  [stdlib-roots : (& doc_svec.Vec)]
+  [manifest-dir : (& str)]
+  [deps : (& compiler_load.CompilerPkgDeps)]
+  [execution : (& DocTestExecution)]
   [last-path : String]
   [count : i64]
   [advisories-out : (&mut advisories-out doc_svec.Vec)])
   (:cold) : DocTestRunReport
   (match (ast.ast-decl-path-list-step paths)
-    [(Nil) (Report count (doc-test-run-failure-list-empty) "")]
+    [(Nil) (Report count (doc_run_failure_vec.new) "")]
     [(Cons path rest)
       (let
         [rest : ast.AstDeclPathList rest]
@@ -2111,7 +1814,7 @@
             normalized
             (compiler_load.compiler-load-stdlib-owned-path-from-roots
               (string.copy rooted)
-              (& stdlib-roots)))]
+              stdlib-roots))]
         [manifest-stdlib-root : String
           (compiler_load.compiler-load-normalize-path
             (compiler_load.compiler-load-join-root-path
@@ -2135,12 +1838,11 @@
         (if (and package-local (not (string.eq rooted last-path)))
           (let
             [report : DocTestRunReport
-              (doc-test-typecheck-package-file-text-with-roots
-                rooted
+              (doc-test-check-extraction
+                (& rooted)
+                (doc-test-extract-package-file-text (string.copy (& rooted)))
                 stdlib-roots
-                manifest-dir
-                deps
-                config
+                execution
                 advisories-out)]
             (if (doc-test-run-report-ok? (& report))
               (doc-test-typecheck-package-path-list-with-roots-from
@@ -2148,7 +1850,7 @@
                 stdlib-roots
                 manifest-dir
                 deps
-                config
+                execution
                 rooted
                 (+ count (doc-test-run-report-count-ref (& report)))
                 advisories-out)
@@ -2158,76 +1860,28 @@
             stdlib-roots
             manifest-dir
             deps
-            config
+            execution
             last-path
             count
             advisories-out)))]))
-
-(define (doc-test-typecheck-package-file-text-with-roots
-  [path : (& str)]
-  [stdlib-roots : (& doc_svec.Vec)]
-  [manifest-dir : (& str)]
-  [deps : (& compiler_load.CompilerPkgDeps)]
-  [config : (& compiler_check_core.CompilerCheckPackageConfig)]
-  [advisories-out : (&mut advisories-out doc_svec.Vec)])
-  (:cold) : DocTestRunReport
-  (doc-test-typecheck-package-extraction-with-roots-and-cfg
-    path
-    (doc-test-extract-package-file-text (string.copy path))
-    stdlib-roots
-    manifest-dir
-    deps
-    config
-    (& (DocTestExecution.Standalone))
-    advisories-out))
 
 (define (doc-test-run-package-file-with-roots
   [path : String]
   [stdlib-roots : doc_svec.Vec]
   [execution : (& DocTestExecution)])
   (:cold) : DocTestRunReport
-  (let
-    [advisories : doc_svec.Vec (doc_svec.new)]
-    [report : DocTestRunReport
-      (match execution
-        [(Package config)
-          (doc-test-typecheck-package-extraction-with-roots-and-cfg
-            (string.copy (& path))
-            (doc-test-extract-package-file-text (string.copy path))
-            stdlib-roots
-            (& config.manifest-dir)
-            (& config.deps)
-            (& config.check-config)
-            execution
-            (&mut advisories))]
-        [(Standalone) (io.panic "doctest: expected package execution")])]
-    (doc-test-run-report-with-advisories
-      report
-      (doc-test-join-advisories (& advisories)))))
-
-(define (doc-test-typecheck-package-paths-with-roots
-  [paths : ast.AstDeclPathList]
-  [stdlib-roots : doc_svec.Vec]
-  [manifest-dir : String]
-  [deps : compiler_load.CompilerPkgDeps])
-  (:cold) : DocTestRunReport
-  (doc-test-typecheck-package-paths-with-roots-and-cfg
-    paths
-    stdlib-roots
-    manifest-dir
-    deps
-    (&
-      (compiler_check_core.compiler-check-package-config
-        (compiler_check_core.compiler-check-language-cfgs)
-        (compiler_check_core.compiler-check-language-cfgs)
-        (doc_svec.new)))))
+  (doc-test-check-source
+    (& path)
+    (doc-test-extract-package-file-text (string.copy (& path)))
+    (& stdlib-roots)
+    execution))
 
 (define (doc-test-typecheck-package-paths-with-roots-and-cfg
   [paths : ast.AstDeclPathList]
   [stdlib-roots : doc_svec.Vec]
   [manifest-dir : String]
   [deps : compiler_load.CompilerPkgDeps]
-  [config : (& compiler_check_core.CompilerCheckPackageConfig)])
+  [config : compiler_check_core.CompilerCheckPackageConfig])
   (:cold) : DocTestRunReport
   (let
     [home : arena.Arena (arena.current)]
@@ -2247,10 +1901,14 @@
                 [checked : DocTestRunReport
                   (doc-test-typecheck-package-path-list-with-roots-from
                     paths
-                    stdlib-roots
-                    manifest-dir
-                    deps
-                    config
+                    (& stdlib-roots)
+                    (& manifest-dir)
+                    (& deps)
+                    (&
+                      (PackageCheck
+                        (string.copy (& manifest-dir))
+                        (compiler_load.clone-compiler-pkg-deps (& deps))
+                        config))
                     ""
                     0
                     (&mut advisories))]
@@ -2297,28 +1955,29 @@
           ;; A file without doctests has nothing to typecheck, so it does not
           ;; build the language cfgs (and their builtin-id table) either.
           (if (and
-            (= (doc-test-example-list-count (& examples)) 0)
-            (= (doc-test-error-list-count (& errors)) 0))
+            (= (doc_example_vec.len (& examples)) 0)
+            (= (doc_error_vec.len (& errors)) 0))
             0
             (doc-test-report-status
-              (doc-test-typecheck-extraction-with-roots-and-cfg
-                path
+              (doc-test-check-source
+                (& path)
                 (Extraction examples errors)
-                stdlib-roots
-                (driver.compiler-driver-target-cfgs
-                  target
-                  (target_cfg.compiler-target-user-cfgs names)))))])]))
+                (& stdlib-roots)
+                (&
+                  (Check
+                    (cfg_core.compiler-cfg-snapshot-from-env
+                      (driver.compiler-driver-target-cfgs
+                        target
+                        (target_cfg.compiler-target-user-cfgs names))))))))])]))
 
 ;; Render every failure as `path:line: ...`, one per line, in extraction order.
-(define (doc-test-run-failures-render [failures : (& doc_run_failure_vec.Vec)])
+(define (doc-test-run-failures-render
+  [failures : (& failures doc_run_failure_vec.Vec)])
   (:cold) : String
   (let
     [out : text_buf.TextBuf (text_buf.empty)]
-    (for [index (iterator.range 0 (doc-test-run-failure-list-count failures))]
-      (text_buf.append!
-        out
-        (doc-test-run-failure-render
-          (doc-test-run-failure-list-ref failures index)))
+    (for [failure (doc_run_failure_vec.view failures)]
+      (text_buf.append! out (doc-test-run-failure-render failure))
       (text_buf.append! out "\n"))
     (text_buf.render out)))
 
@@ -2330,7 +1989,7 @@
   (:cold) : String
   (match report
     [(Report count failures _)
-      (if (= (doc-test-run-failure-list-count failures) 0)
+      (if (= (doc_run_failure_vec.len (& failures)) 0)
         (str_cat.str-cat
           "Doc tests passed: "
           (string.int->string count)
@@ -2338,7 +1997,7 @@
         (str_cat.str-cat
           (str_cat.str-cat
             "doc tests failed: "
-            (string.int->string (doc-test-run-failure-list-count failures))
+            (string.int->string (doc_run_failure_vec.len (& failures)))
             " failure(s) across "
             (string.int->string count)
             " example(s)\n")

@@ -9,6 +9,7 @@
 (import linker_pe_icf as icf)
 (import linker_pe_imports as imp)
 (import linker_pe_input as input)
+(import linker_pe_exports as ex)
 (import linker_pe_layout as layout)
 (import linker_pe_resolve as resolve)
 (import linker_pe_static as linker)
@@ -89,7 +90,7 @@
         (linker.VerifiedImage
           (buf.new)
           0
-          (layout.TlsClaim 0 0 0 0)
+          (layout.TlsClaim 0 0 0 0 0)
           0
           (reloc.fixed)
           (linker.Selection.Omitted)))]))
@@ -118,7 +119,8 @@
     l.image.entry
     (& l.image.tls)
     l.image.thunk
-    (& l.image.relocations))
+    (& l.image.relocations)
+    (& (ex.none)))
     [(Ok) ""]
     [(Err why) why]))
 
@@ -380,11 +382,11 @@
           (+ at 32)
           4
           4
-          "invalid PE static TLS directory")
+          "invalid PE static TLS directory: SizeOfZeroFill")
         (rejects
           (&mut out)
           (& l)
           (+ at 8)
           8
           (+ layout.base-va start 4)
-          "invalid PE static TLS directory"))]))
+          "invalid PE static TLS directory: raw data bounds"))]))

@@ -1013,3 +1013,30 @@
       (__tl_array-data records.sweep-boundaries)
       records.sweep-boundary-len
       state)))
+
+;; Record an exact clobber summary for a function emitted directly via typed
+;; MIR (bypassing the textual peephole/stream records) into the active IPRA
+;; fold context so bottom-up callers receive exact register clobber masks.
+(define (mir-ipra-record-function-summary!
+  [ctx-addr : i64]
+  [fidx : i64]
+  [scc : i64]
+  [clobber-gp : i64]
+  [clobber-xmm : i64]
+  [fail-closed? : bool]) : unit
+  (when
+    (and (!= ctx-addr 0) (>= fidx 0) (>= scc 0))
+    (unsafe
+      (let
+        [ctx : (Ptr MirIpraStreamFoldCtx)
+          (int->ptr (cast ctx-addr : u64) : (Ptr MirIpraStreamFoldCtx))]
+        (ptr-write! (ptr-offset (deref ctx).fn-seen fidx) true)
+        (ptr-write!
+          (ptr-offset (deref ctx).scc-gp scc)
+          (bit-or (ptr-read (ptr-offset (deref ctx).scc-gp scc)) clobber-gp))
+        (ptr-write!
+          (ptr-offset (deref ctx).scc-xmm scc)
+          (bit-or (ptr-read (ptr-offset (deref ctx).scc-xmm scc)) clobber-xmm))
+        (when
+          fail-closed?
+          (ptr-write! (ptr-offset (deref ctx).scc-fail scc) true))))))

@@ -1212,9 +1212,11 @@
     [plain : ast.AstType (Var name)]
     [life : i64 (ci.intern "type-variable-life")]
     [args : ast.AstType
-      (ast.ast-ty-var-args
+      (VarArgs
         name
-        (ast.ast-lifetime-cons life (& (ast.ast-lifetime-list-new))))]
+        (ast.ast-lifetime-list-intern-with-pools
+          (& pools)
+          (& (ast.ast-lifetime-cons life (& (ast.ast-lifetime-list-new))))))]
     [nested : ast.AstType
       (ast.ast-ty-slice-with-pools
         pools
@@ -1398,11 +1400,11 @@
           "'TypeParameter'")
         (string.eq
           (compiler_ir_types.compiler-ir-type-name
-            0
+            (ast.ast-node-pool-reader-type-segment-bases)
             (&
               (ast.ast-ty-var-args
                 name
-                (ast.clone-ast-lifetime-list (& lifetimes)))))
+                (ast.ast-lifetime-list-copy (& lifetimes)))))
           "(TypeParameter scope)"))]
     [_install-decoy : unit (ci.intern-compat-state-install! (& decoy))]
     [explicit-ok : bool
@@ -1422,11 +1424,11 @@
         (string.eq
           (compiler_ir_types.compiler-ir-type-render
             session
-            0
+            (ast.ast-node-pool-reader-type-segment-bases)
             (&
               (ast.ast-ty-var-args
                 name
-                (ast.clone-ast-lifetime-list (& lifetimes)))))
+                (ast.ast-lifetime-list-copy (& lifetimes)))))
           "(TypeParameter scope)")
         (string.eq
           (compiler_ir_types.compiler-ir-type-render
@@ -1451,7 +1453,7 @@
         (string.eq
           (compiler_ir_types.compiler-ir-type-render
             session
-            0
+            (ast.ast-node-pool-reader-type-segment-bases)
             (& (ast.ast-ty-var-args unknown lifetimes)))
           (str_cat.str-cat "(" (string.copy unknown-text) " scope)"))
         (string.eq

@@ -10,4 +10,4 @@
     (match (& item)
       [(Named (Payload text))
         (set! item (Named (Payload "changed")))
-        (__tl_string_length text)])))
+        (length text)])))

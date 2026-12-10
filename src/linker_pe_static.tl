@@ -6,6 +6,7 @@
 (import linker_pe_resolve as resolve)
 (import linker_ar_dialect_reader as ar)
 (import linker_pe_imports as imp)
+(import linker_pe_exports as ex)
 (import linker_pe_layout as layout)
 (import linker_pe_base_reloc as reloc)
 (import linker_pe_icf as icf)
@@ -25,6 +26,7 @@
 (import stdlib.byte_buf_core as bytes)
 (import stdlib.byte_le as le)
 (import stdlib.string)
+(import stdlib.format)
 (import stdlib.iterator)
 (cfg test (import stdlib.test))
 (cfg test (import linker_archive_core as archive))
@@ -32,11 +34,14 @@
 (cfg test (import (vector.vector cv.Contribution core) as contributions))
 (cfg test (import (vector.vector cv.Module core) as compilands))
 
+;; `end-owner` is the `.tls` contribution holding a consumed directory's
+;; EndAddressOfRawData target, or -1.
 (defstruct Tls
   (directory i64)
   (index i64)
   (skip-sentinel bool)
-  (synthesize bool))
+  (synthesize bool)
+  (end-owner i64))
 
 (defenum ResultTls
   (Ok Tls)
@@ -62,6 +67,138 @@
   (Ok VerifiedImage)
   (Err String))
 
+;; The section a symbol's winner is defined in, or -1.
+(define (section-of [g : (& g graph.Graph)] [symbol : i64]) : i64
+  (let
+    [id (graph.winner g symbol)]
+    (if (< id 0)
+      -1
+      (array-ref g.symbols.slots id).section)))
+
+(define (class-of [g : (& g graph.Graph)] [section : i64]) : i64
+  (if (and (>= section 0) (graph.live? g section))
+    (array-ref g.sections.slots section).class
+    -1))
+
+;; Each 8-byte row of a live non-sentinel `.CRT$XL*` contribution is one
+;; callback the loader calls in array order: exactly one ADDR64 with no
+;; addend to a function in live code. Equal targets stay separate rows.
+(define (callback-rows! [g : (& g graph.Graph)] [section : i64]) : graph.Status
+  (let
+    [s : (& g graph.LinkSection) (& (array-ref g.sections.slots section))]
+    [seen (__tl_make-array bool (/ s.size 8))]
+    [edge s.first-edge]
+    (while (>= edge 0)
+      (let
+        [e : (& g graph.LinkEdge) (& (array-ref g.edges.slots edge))]
+        (unless
+          (and
+            (= e.kind 1)
+            (= (% e.offset 8) 0)
+            (>= e.offset 0)
+            (< e.offset s.size)
+            (not (array-ref seen (/ e.offset 8))))
+          (return (tls-row-failure s e.offset "is not one ADDR64 relocation")))
+        (unless
+          (= (class-of g (section-of g e.symbol)) input.code)
+          (return
+            (tls-row-failure
+              s
+              e.offset
+              "does not target a function in live code")))
+        (set! (array-ref seen (/ e.offset 8)) true)
+        (set! edge e.next)))
+    (for [row (iterator.range 0 (/ s.size 8))]
+      (unless
+        (array-ref seen row)
+        (return (tls-row-failure s (* 8 row) "has no callback relocation")))
+      (unless
+        (= (le.read-u64 (& s.bytes) (* 8 row)) 0)
+        (return (tls-row-failure s (* 8 row) "has a nonzero addend"))))
+    (Ok)))
+
+(define (tls-row-failure
+  [s : (& graph.LinkSection)]
+  [offset : i64]
+  [why : (& str)]) : graph.Status
+  (Err
+    (format.format
+      "TLS callback row {}+{:#x} {}"
+      (string.copy (& s.name))
+      offset
+      (string.copy why))))
+
+(define (tls-directory-failure [field : (& str)]) : ResultTls
+  (Err
+    (format.format "invalid TLS directory _tls_used: {}" (string.copy field))))
+
+;; A consumed `_tls_used` follows the MSVC tlssup convention: one 40-byte
+;; PE32+ record in live read-only data whose StartAddressOfRawData and
+;; EndAddressOfRawData relocate into `.tls`, AddressOfIndex into
+;; `_tls_index`, and AddressOfCallBacks into the callback array or is null.
+;; SizeOfZeroFill is 0 and Characteristics has no bits outside the alignment
+;; nibble, which the layout fills in.
+(define (input-directory!
+  [g : (& g graph.Graph)]
+  [dir : i64]
+  [idx : i64]
+  [start? : bool]) : ResultTls
+  (let
+    [sym : (& g graph.LinkSymbol) (& (array-ref g.symbols.slots dir))]
+    [targets : (Array i64 4) (array -1 -1 -1 -1)]
+    (unless
+      (= (class-of g sym.section) input.rodata)
+      (return (tls-directory-failure "not in live read-only data")))
+    (let
+      [s : (& g graph.LinkSection) (& (array-ref g.sections.slots sym.section))]
+      [at sym.value]
+      [edge s.first-edge]
+      (unless
+        (and (>= at 0) (<= (+ at 40) (array-length s.bytes)))
+        (return (tls-directory-failure "not a 40-byte record")))
+      (while (>= edge 0)
+        (let
+          [e : (& g graph.LinkEdge) (& (array-ref g.edges.slots edge))]
+          [field (/ (- e.offset at) 8)]
+          (when
+            (and (>= e.offset at) (< e.offset (+ at 40)))
+            (unless
+              (and
+                (= e.kind 1)
+                (= (% (- e.offset at) 8) 0)
+                (< field 4)
+                (< (array-ref targets field) 0))
+              (return
+                (tls-directory-failure "relocation is not one ADDR64 per field")))
+            (set! (array-ref targets field) e.symbol))
+          (set! edge e.next)))
+      (unless
+        (and
+          (>= (array-ref targets 0) 0)
+          (>= (array-ref targets 1) 0)
+          (= (class-of g (section-of g (array-ref targets 0))) input.tls)
+          (= (class-of g (section-of g (array-ref targets 1))) input.tls))
+        (return
+          (tls-directory-failure "raw data bounds do not relocate into .tls")))
+      (unless
+        (and
+          (>= (array-ref targets 2) 0)
+          (= (graph.winner g (array-ref targets 2)) idx))
+        (return (tls-directory-failure "AddressOfIndex is not _tls_index")))
+      (unless
+        (if (< (array-ref targets 3) 0)
+          (= (le.read-u64 (& s.bytes) (+ at 24)) 0)
+          (= (class-of g (section-of g (array-ref targets 3))) input.callbacks))
+        (return
+          (tls-directory-failure "AddressOfCallBacks is not the callback array")))
+      (unless
+        (= (le.read-u32 (& s.bytes) (+ at 32)) 0)
+        (return (tls-directory-failure "nonzero SizeOfZeroFill")))
+      (unless
+        (= (bit-and (le.read-u32 (& s.bytes) (+ at 36)) 0xff0fffff) 0)
+        (return (tls-directory-failure "reserved Characteristics bits")))
+      (Ok (Tls dir idx start? false (section-of g (array-ref targets 1)))))))
+
 (define (prepare-tls! [g : (&mut g graph.Graph)]) : ResultTls
   (let
     [template? false]
@@ -82,6 +219,11 @@
               (= (% s.size 8) 0)
               (return (Err "partial TLS callback pointer")))
             (set! has-callbacks? true)
+            (unless
+              (or
+                (string.eq (& s.name) ".CRT$XLA")
+                (string.eq (& s.name) ".CRT$XLZ"))
+              (try (callback-rows! g i)))
             (when
               (string.eq (& s.name) ".CRT$XLA")
               (when
@@ -107,7 +249,7 @@
       (when
         (or has-callbacks? (>= dir 0) (>= idx 0))
         (return (Err "TLS metadata without template")))
-      (return (Ok (Tls -1 -1 false false))))
+      (return (Ok (Tls -1 -1 false false -1))))
     (when
       (and has-callbacks? (not end?))
       (imp.section! g ".CRT$XLZ" input.callbacks 8 8 (gc.TlsCallback)))
@@ -119,13 +261,54 @@
         (set! idx g.symbols.len)
         (try (imp.symbol! g "_tls_index" section 0 true))))
     (if (>= dir 0)
-      (Ok (Tls dir idx start? false))
+      (input-directory! g dir idx start?)
       (let
         [section g.sections.len]
         [symbol g.symbols.len]
         (imp.section! g ".rdata" input.rodata 8 40 (gc.Tls))
         (try (imp.symbol! g "_tls_used" section 0 true))
-        (Ok (Tls symbol idx start? true))))))
+        (Ok (Tls symbol idx start? true -1))))))
+
+;; A consumed directory's relocated EndAddressOfRawData, as an RVA. Only the
+;; end marker's contribution may reach past it, so no template byte is lost.
+(defenum ResultEnd
+  (Ok i64)
+  (Err String))
+
+(define (template-end
+  [g : (& g graph.Graph)]
+  [p : (& p layout.Plan)]
+  [tls : (& Tls)]) : ResultEnd
+  (let
+    [sym : (& g graph.LinkSymbol) (& (array-ref g.symbols.slots tls.directory))]
+    [r : (& p layout.Span) (& (array-ref p.sections input.tls))]
+    [end
+      (-
+        (le.read-u64
+          (& (array-ref g.sections.slots sym.section).bytes)
+          (+ sym.value 8))
+        layout.base-va)]
+    (unless
+      (and (> end r.rva) (<= end (+ r.rva r.size)))
+      (return
+        (Err
+          "invalid TLS directory _tls_used: EndAddressOfRawData outside .tls")))
+    (for [i (iterator.range 1 g.sections.len)]
+      (let
+        [s : (& g graph.LinkSection) (& (array-ref g.sections.slots i))]
+        (when
+          (and
+            (graph.section-live? g s)
+            (= s.class input.tls)
+            (!= i tls.end-owner)
+            (> s.size 0)
+            (> (+ r.rva s.offset s.size) end))
+          (return
+            (Err
+              (format.format
+                "TLS template contribution {} ends past EndAddressOfRawData"
+                (string.copy (& s.name))))))))
+    (Ok end)))
 
 ;; `rebase` is the output profile's typed rebasing decision. The EXE profile
 ;; stays fixed-base until #7037 selects dynamic base for it.
@@ -135,8 +318,21 @@
   [inspect? : bool]
   [rebase : reloc.Rebase]) : ResultImage
   (let
+    [exports (ex.empty)]
+    (image-with-exports! g s inspect? rebase (&mut exports))))
+
+;; A DLL image carries `exports` in data directory 0; an empty table is an
+;; executable.
+(define (image-with-exports!
+  [g : (&mut g graph.Graph)]
+  [s : (& imp.State)]
+  [inspect? : bool]
+  [rebase : reloc.Rebase]
+  [exports : (&mut ex.ExportTable)]) : ResultImage
+  (let
     [imports (try (imp.layout! g s))]
     [tls (try (prepare-tls! g))]
+    [_ (try (ex.bind! g exports))]
     ;; Every base relocation site exists before layout, so the `.reloc`
     ;; header is reserved before any file offset is fixed.
     [reserve?
@@ -146,31 +342,27 @@
     [p (try (layout.plan! g reserve?))]
     [entry
       (layout.rva g (& p) (graph.global g (& runtime.windows-process-entry)))]
-    [claim (layout.TlsClaim 0 0 0 0)]
+    [claim (layout.TlsClaim 0 0 0 0 0)]
     [sites (reloc.new)]
     (try (layout.relocate! g (& p) (&mut sites)))
     (when
       (>= tls.directory 0)
-      (let
-        [id (array-ref g.symbols.slots tls.directory).section]
-        (unless
-          (and
-            (>= id 0)
-            (= (array-ref g.sections.slots id).class input.rodata)
-            (graph.live? g id))
-          (return (Err "invalid TLS directory symbol"))))
       (let
         [r : (& p layout.Span) (& (array-ref p.sections input.tls))]
         [cb : (& p layout.Span) (& (array-ref p.sections input.callbacks))]
         [id (array-ref g.symbols.slots tls.index).section]
         [align r.alignment]
         [bits : i64 1]
+        [end (+ r.rva r.size)]
         (unless
           (and (>= id 0) (graph.live? g id))
           (return (Err "invalid TLS index symbol")))
         (while (> align 1)
           (set! align (/ align 2))
           (+= bits 1))
+        (when
+          (>= tls.end-owner 0)
+          (set! end (try (template-end g (& p) (& tls)))))
         (set!
           claim
           (layout.TlsClaim
@@ -184,7 +376,8 @@
                 (if tls.skip-sentinel
                   8
                   0))
-              0))))
+              0)
+            end)))
       ;; The synthesized directory's raw-data bounds, index address and any
       ;; callback array are virtual addresses.
       (when
@@ -207,6 +400,8 @@
       (try (layout.place-reloc! (&mut p) reserve? (reloc.size (& relocations))))
       (let
         [out (__tl_make-array u8 p.file-size)]
+        [image-exports
+          (ex.image-exports g exports (& (layout.class-rvas (& p))))]
         (for [i (iterator.range 1 g.sections.len)]
           (let
             [sec : (& g graph.LinkSection) (& (array-ref g.sections.slots i))]
@@ -230,10 +425,21 @@
                 (& (array-ref p.sections input.rodata))
                 claim.address)]
             (le.set-u64! (&mut out) at (+ layout.base-va r.rva))
-            (le.set-u64! (&mut out) (+ at 8) (+ layout.base-va r.rva r.size))
+            (le.set-u64! (&mut out) (+ at 8) (+ layout.base-va claim.end))
             (le.set-u64! (&mut out) (+ at 16) (+ layout.base-va claim.index))
-            (le.set-u64! (&mut out) (+ at 24) claim.first-callback)
-            (le.set-u32! (&mut out) (+ at 36) claim.alignment)))
+            (le.set-u64! (&mut out) (+ at 24) claim.first-callback)))
+        ;; Like lld, the layout owns the template alignment nibble, also of a
+        ;; consumed directory.
+        (when
+          (> claim.address 0)
+          (le.set-u32!
+            (&mut out)
+            (+
+              (verify.file-at
+                (& (array-ref p.sections input.rodata))
+                claim.address)
+              36)
+            claim.alignment))
         (bytes.byte-buf-builder-copy-array-range-into
           (&mut out)
           (array-ref p.sections input.reloc).file
@@ -246,7 +452,8 @@
           entry
           (& imports)
           claim.address
-          (& relocations.rebase))
+          (& relocations.rebase)
+          (& image-exports))
         (verify.sort-functions!
           (&mut out)
           (array-ref p.sections input.pdata).file
@@ -258,7 +465,15 @@
               (+
                 (array-ref p.sections input.code).rva
                 (array-ref g.sections.slots imports.thunks).offset))]
-          (try (verify.verify (& out) s entry (& claim) thunk (& relocations)))
+          (try
+            (verify.verify
+              (& out)
+              s
+              entry
+              (& claim)
+              thunk
+              (& relocations)
+              (& image-exports)))
           (Ok
             (VerifiedImage
               (buf.from-array out)
@@ -281,6 +496,17 @@
   [s : (&mut imp.State)]
   [inspect : (&mut resolve.Inspection)]
   [g : (&mut graph.Graph)]) : graph.Status
+  (let
+    [exports (ex.empty)]
+    (resolve-graph-with-exports! object libraries s inspect g (&mut exports))))
+
+(define (resolve-graph-with-exports!
+  [object : (& str)]
+  [libraries : (& process.ProcessStringList)]
+  [s : (&mut imp.State)]
+  [inspect : (&mut resolve.Inspection)]
+  [g : (&mut graph.Graph)]
+  [exports : (&mut ex.ExportTable)]) : graph.Status
   (let
     [libs (resolve.new)]
     (graph.add-section!
@@ -317,7 +543,25 @@
             inspect
             (input.primary)
             (buf.to-array contents)))])
-    (try (resolve.select! g (&mut libs) s inspect))
+    ;; The export directory roots its local targets before marking, so the
+    ;; walk extracts their members; a target nothing defines is named with
+    ;; its export origin.
+    (try (ex.attach! g exports))
+    (match (resolve.select! g (&mut libs) s inspect)
+      [(Err why)
+        (let
+          [missing (ex.missing g exports)]
+          (return
+            (Err
+              ;; Only an undefined symbol is an export's to name; capacity
+              ;; and invariant failures keep their own text.
+              (match (& g.failure)
+                [(UndefinedSymbol)
+                  (if (> (string.string-length (& missing)) 0)
+                    missing
+                    why)]
+                [_ why]))))]
+      [(Ok) unit])
     ;; Fold before the ledger renders, so an explanation names each fold. A
     ;; debug link keeps every function: link.exe /DEBUG implies /OPT:NOICF.
     (if inspect.enabled
@@ -383,12 +627,37 @@
   [natives : i64]
   [explain? : bool]) : Explained
   (let
+    [exports (ex.empty)]
+    (link-with-exports
+      object
+      libraries
+      natives
+      explain?
+      (reloc.Fixed)
+      (&mut exports))))
+
+;; The release link of a DLL whose normalized `exports` (`policy.normalize`)
+;; are bound to their targets in place, ready for the import library.
+(define (link-with-exports
+  [object : (& str)]
+  [libraries : (& process.ProcessStringList)]
+  [natives : i64]
+  [explain? : bool]
+  [rebase : reloc.Rebase]
+  [exports : (&mut ex.ExportTable)]) : Explained
+  (let
     [s (imp.new)]
     [g (graph.new)]
     [inspect (resolve.inspection false)]
     [_ (explain.set-enabled! (&mut g.explain) explain?)]
     [resolved
-      (resolve-graph! object libraries (&mut s) (&mut inspect) (&mut g))]
+      (resolve-graph-with-exports!
+        object
+        libraries
+        (&mut s)
+        (&mut inspect)
+        (&mut g)
+        exports)]
     (match (& resolved)
       [(Err message)
         (return
@@ -405,7 +674,12 @@
     ;; directory roots the image adds keep their reasons in it, as in ELF.
     (let
       [result : ResultLink
-        (match (image! (&mut g) (& s) inspect.enabled (reloc.Fixed))
+        (match (image-with-exports!
+          (&mut g)
+          (& s)
+          inspect.enabled
+          rebase
+          exports)
           [(Ok image) (Linked image)]
           [(Err message)
             (link-failure (& s) natives (graph.failed (& g) message))])]

@@ -11,4 +11,4 @@
 (define (main) : i64
   (let
     [seed : i64 1]
-    (__tl_string_length (bad (& seed)))))
+    (length (bad (& seed)))))

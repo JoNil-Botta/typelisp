@@ -4,7 +4,6 @@
 (import doc_html)
 (import doc_render)
 (import doc_extract)
-(import doc_site_doc_bridge as bridge)
 (import (vector.vector doc_render.DocModule core) as doc_module_vec)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
@@ -129,25 +128,29 @@
 ;: Qualified fields.
 (defstruct T (pkg:alpha i64) (pkg:beta i64 (:opaque)))"]
     [page : String
-      (bridge.bridge-doc-html-module-section-source-url
-        "types.tl"
-        (string.copy (& source))
+      (doc_html.doc-html-module-section-with-source-url
+        (doc_render.DocModule.Module
+          "types.tl"
+          (doc_extract.doc-extract-source (string.copy (& source))))
         "https://example.test/types.tl")]
     [search : String
-      (bridge.bridge-doc-html-search-records-for-module
+      (doc_html.doc-html-search-records-for-module
         "types.html"
-        "types.tl"
-        (string.copy (& source)))]
+        (doc_render.DocModule.Module
+          "types.tl"
+          (doc_extract.doc-extract-source (string.copy (& source)))))]
     [second-page : String
-      (bridge.bridge-doc-html-module-section-source-url
-        "other.tl"
-        (string.copy (& source))
+      (doc_html.doc-html-module-section-with-source-url
+        (doc_render.DocModule.Module
+          "other.tl"
+          (doc_extract.doc-extract-source (string.copy (& source))))
         "")]
     [second : String
-      (bridge.bridge-doc-html-search-records-for-module
+      (doc_html.doc-html-search-records-for-module
         "types.html"
-        "other.tl"
-        (string.copy (& source)))]
+        (doc_render.DocModule.Module
+          "other.tl"
+          (doc_extract.doc-extract-source (string.copy (& source)))))]
     [markdown : String
       (doc_render.doc-render-markdown (doc_extract.doc-extract-source source))]
     (and

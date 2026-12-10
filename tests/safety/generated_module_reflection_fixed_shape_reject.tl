@@ -4,7 +4,7 @@
     [module-name : Expr
       (expr-var
         (string-append "generated.reflection_fixed_shape." (type-key T)))]
-    (if (__tl_string_eq (type-kind T) "i64")
+    (if (string-eq (type-kind T) "i64")
       `(begin
         (module ,module-name)
         (define fixed : (Array i64 2)

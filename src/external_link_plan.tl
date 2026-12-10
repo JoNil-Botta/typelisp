@@ -481,7 +481,11 @@
         (cond
           [required
             (option! step "-z")
-            (option! step "relro")]
+            (option! step "relro")
+            (when
+              (string.eq (& row.helper-id) n.elf-full-relro-contract)
+              (option! step "-z")
+              (option! step "now"))]
           [forbidden
             (option! step "-z")
             (option! step "norelro")]
@@ -502,7 +506,6 @@
   [control : (& control n.NativeControl)]
   [mode : (& mode ExternalLinkMode)]
   [output : (& output n.NativeOutputKind)]
-  [roots : (& roots (__tl_dyn-array n.NativeRootBinding))]
   [profile : (& profile n.NativeToolchainProfile)]
   [ordinal : i64]) : ExternalCheck
   (let
@@ -593,23 +596,17 @@
                     ordinal
                     "a dynamic executable needs an interpreter")]
                 [_ (ExternalFine)])]
+            ;; PT_INTERP is the target's runtime path `/` + relative, never
+            ;; a host spelling beneath the root's binding (as the native ELF
+            ;; linker renders it).
             [(n.ExplicitInterpreter path)
               (match output
                 [(or (n.PieExecutable) (n.DynamicExecutable))
-                  (let
-                    [bound : (Tuple bool String)
-                      (root-host roots (& path.root-id))]
-                    (if (tuple-ref bound 0)
-                      (option-value!
-                        step
-                        "-dynamic-linker"
-                        (&
-                          (join-host (& (tuple-ref bound 1)) (& path.relative)))
-                        ordinal)
-                      (reject
-                        (MissingRootBinding)
-                        ordinal
-                        "interpreter root has no binding")))]
+                  (option-value!
+                    step
+                    "-dynamic-linker"
+                    (& (str_cat.str-cat "/" (string.copy (& path.relative))))
+                    ordinal)]
                 [_
                   (reject
                     (UnsupportedEvent)
@@ -678,9 +675,19 @@
                     (UnsupportedEvent)
                     ordinal
                     "file kind has no ELF link input")])]
-            [(n.ProfileFileInput _ path)
+            ;; An as-needed input is bracketed by --as-needed and the plan's
+            ;; own default, --no-as-needed.
+            [(n.ProfileFileInput _ path as-needed)
               (if c-runtime
-                (file! step (& request.roots) path ordinal)
+                (if as-needed
+                  (begin
+                    (option! step "--as-needed")
+                    (let
+                      [check : ExternalCheck
+                        (file! step (& request.roots) path ordinal)]
+                      (option! step "--no-as-needed")
+                      check))
+                  (file! step (& request.roots) path ordinal))
                 (reject
                   (UnsupportedProfile)
                   ordinal
@@ -813,7 +820,6 @@
                 control
                 (& mode)
                 (& manifest.output)
-                (& request.roots)
                 profile
                 ordinal)]
             [_
@@ -1017,7 +1023,7 @@
     (when
       (match (& (array-ref manifest.events i).payload)
         [(or (n.LibraryLookup _) (n.SearchRoot _) (n.DefaultLibrary _ _)
-             (n.ProfileFileInput _ _) (n.ExternalArgument _))
+             (n.ProfileFileInput _ _ _) (n.ExternalArgument _))
           true]
         [(n.FileInput path)
           (match path.kind

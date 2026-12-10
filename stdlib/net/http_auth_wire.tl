@@ -73,6 +73,7 @@
 ;: Classify the secret field value as valid, malformed, or over the parameter-
 ;: count limit.
 (defenum CredentialCheck
+  (:must-use)
   (SyntaxOk)
   (SyntaxError)
   (ParameterLimit))
@@ -217,6 +218,7 @@
 ;: Return the prepared request or the reason replay, header capacity, or target
 ;: approval failed.
 (defenum ApprovedResult
+  (:must-use)
   (Approved ApprovedHead)
   (BadChallenges)
   (HeaderLimit)
@@ -393,6 +395,7 @@
 ;: Transfer a ready frame or report a scope, syntax, or size failure before
 ;: opening a transport.
 (defenum FrameResult
+  (:must-use)
   (:cleanup drop-frame-result)
   (FrameReady AuthFrame (:owned))
   (InvalidCredential)
@@ -551,12 +554,14 @@
 ;: Transfer ownership of the fresh bound transport, or report that opening it
 ;: failed.
 (defenum OpenResult
+  (:must-use)
   (:cleanup drop-open)
   (Opened AuthTransport (:owned))
   (OpenFailed))
 
 ;: An owned public head exchange or the reason the fresh open failed.
 (defenum PublicStart
+  (:must-use)
   (:cleanup drop-public-start)
   (PublicPending exchange.HttpExchangePending (:owned))
   (PublicFailed AuthFailure))
@@ -607,6 +612,7 @@
 ;: Transfer the final response head and body from one fresh exchange, or its
 ;: redacted failure.
 (defenum Round
+  (:must-use)
   (:cleanup drop-round)
   (RoundResponse exchange.HttpExchangeBody (:owned))
   (RoundFailed AuthFailure))
@@ -626,6 +632,7 @@
 
 ;: An attested sensitive head was fully accepted, or its send ended early.
 (defenum FrameWrite
+  (:must-use)
   (FrameAccepted i64)
   (FrameWriteFailed AuthFailure))
 
@@ -763,6 +770,7 @@
 
 ;: A source attempt still needs stepping, or ended before transport I/O.
 (defenum SourceStart
+  (:must-use)
   (:lifetimes input)
   (:cleanup drop-source-start)
   (SourcePending (exchange.HttpExchangeSourcePending input) (:owned))
@@ -793,6 +801,7 @@
 
 ;: The exchange driver transfers the unread final response and source report.
 (defenum SourceRound
+  (:must-use)
   (:cleanup drop-source-round)
   (SourceResponse
     exchange.HttpExchangeBody

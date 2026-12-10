@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/public-package-metadata.cases	stage2-public-tool-cli-transcripts-2	-	`typelisp metadata` snapshot transcripts, its reference consumer, and the native-link sidecar comparison.

@@ -516,6 +516,58 @@ selector is an alias first, then a package name; a package name that several
 sources provide is ambiguous and the error lists their aliases. An unknown
 selector lists the declared aliases.
 
+`typelisp metadata [--manifest-path <file>] [--target <target>]
+[--profile <name>|--release] [--cfg <name>]...` prints one JSON document on
+stdout for tools, and nothing else; diagnostics go to stderr. It runs `tree`'s
+dependency query in the `test` context, so it reads the same manifest, lock and
+package cache and never fetches, writes, builds or links. Paths are absolute;
+equivalent invocations, from any subdirectory, print the same bytes. Remote
+credentials and private cache components are redacted as in the event stream.
+`schema_version` is `1` and, like the other JSON documents, follows the
+compiler until language 1.0: a field change bumps it, and no older shape is
+kept. Top-level fields:
+
+- `target`: the effective target. `root`: the root package's id, `"root"`.
+- `config`: the effective `target`, `profile`, `opt-level`, `backend-mode`,
+  `debug`, `cfg` and `stdlib-root`, each `{key, value, origin, reason}` exactly
+  as `config show --format json` reports it.
+- `packages`: the root, then each source the edges reach in manifest order.
+  `id` is `path:<directory>/` for a local source, `git:<remote>@<commit>` for
+  a locked remote (or its `rev` pin, or `#<pin-kind>=<value>` while unlocked),
+  and `invalid:<alias>` for a source that does not parse; aliases of one source
+  share one package and distinct commits stay distinct. `remote` and `commit`
+  are the declared remote and exact locked commit (`null` for a path).
+  `availability` is `available`, `inactive` (only omitted edges reach it; it is
+  never opened), or the edge's `unresolved: ...` reason. `manifest`, `name` and
+  `version` are `null` unless the manifest was read. `targets` holds the one
+  implicit target per package, `{id, kind, artifacts}`, whose `runtime`, `tli`
+  and `tlci` are the paths a build of the selected profile and target would
+  write; they need not exist.
+- `edges`: each declared dependency in manifest order: `id` (`root/<alias>`),
+  `from`, `to` (a package id), `alias`, `declared` (the source as written),
+  `test_only`, `normal` and `test` (`{active, reason}` for that context), and
+  `status` as `tree` prints it.
+- `native_link`: the production link plan in the build's order: the root
+  manifest's `(link ...)` inputs, then each normal dependency's static archive
+  and native inputs for the target. `entries` are `{kind, value, declared_by}`
+  with the same values as the built binary's `.runtime-inputs`
+  `native-link`/`native-link-value`/`native-link-declared-by` fields, and
+  `linker_args` is the native linker's argument list, including the Linux
+  `--start-group`/`--end-group` boundary. Test-only dependencies never appear.
+  `scope` is `"manifest"`: a source's `extern` link metadata needs a compile
+  and is not included. `complete` is false when a normal dependency is
+  unresolved, so the plan lacks its inputs.
+
+A missing or invalid root manifest, lock or dependency manifest fails with its
+diagnostic and no document. A consumer checks the version and the references:
+
+```sh
+typelisp metadata > meta.json
+jq -e '.schema_version == 1
+  and ([.packages[].id] as $ids | all(.edges[]; .to as $to | $ids | index($to)))' meta.json
+jq -r '.native_link.entries[] | "\(.kind) \(.value)"' meta.json
+```
+
 Macro-free packages use a metadata-only image. Macro-defining packages include
 one deterministic registration-table record per package-owned macro. Supported
 expression/value transformer bodies compile into native template (nested calls,

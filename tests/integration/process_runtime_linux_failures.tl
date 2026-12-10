@@ -1737,7 +1737,8 @@
       (+= round 1))))
 
 ;; Sealed launch image faults. Every failure releases its descriptors, and a
-;; sealed launch passes the child no descriptor beyond a path launch's.
+;; sealed launch passes the child no descriptor beyond a contained path
+;; launch's (both close inherited foreign descriptors).
 (define (image-capture-limits) : process.ProcessCaptureLimits
   (match (process.capture-limits 65536 65536 (process.FailAndTerminate))
     [(OkProcessCaptureLimits limits) limits]
@@ -1877,13 +1878,26 @@
                 (process.command
                   "/usr/bin/ls"
                   (process.args-single "/proc/self/fd")))]
+            ;; The same contained launch by path: only the image differs.
             [by-path : String
-              (match (process.output
+              (match (process.start-bounded
                 (process.command
                   "/usr/bin/ls"
-                  (process.args-single "/proc/self/fd")))
-                [(OkProcessOutput output) output.stdout]
-                [(ErrProcessOutput _) "<path-launch-failed>"])]
+                  (process.args-single "/proc/self/fd"))
+                (& (image-capture-limits)))
+                [(ErrProcessChild _) "<path-launch-failed>"]
+                [(OkProcessChild started)
+                  (with
+                    ([child started process.cleanup-process-child])
+                    (match (process.wait-for-capture (&mut child) 10000)
+                      [(ProcessCaptureReady output)
+                        (byte_buf.to-string output.stdout.bytes)]
+                      [(ProcessCaptureOutputLimit _) "<output-limit>"]
+                      [(ProcessCaptureTimeout live)
+                        (with
+                          ([_late live process.cleanup-process-child])
+                          "<timeout>")]
+                      [(ProcessCaptureWaitErr _) "<wait-failed>"]))])]
             (process.cleanup-process-sealed-image ls)
             (test.assert-string-eq
               (& sealed)

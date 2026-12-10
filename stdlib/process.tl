@@ -1608,6 +1608,7 @@
 (define process-image-max-read-bytes : i64
   16777216)
 
+;: Append the native error code to a fixed sealed image diagnostic.
 (define (image-code-text [prefix : (& str)] [code : i64]) : String
   (string.concat4-borrowed
     prefix
@@ -1615,6 +1616,7 @@
     (& (string.int->string code))
     ")"))
 
+;: Translate a runtime sealed image failure kind into its public failure.
 (define (image-failure-public [kind : i64] [code : i64]) : ProcessImageFailure
   (cond
     [(= kind process_runtime.process-image-unsupported)

@@ -9029,6 +9029,7 @@
   (mode i64)
   (size i64))
 
+;: A failed sealed image result of `kind` with its native `code`.
 (define (image-failure [kind : i64] [code : i64]) : ProcessRuntimeImage
   (ProcessRuntimeImage -1 kind code))
 

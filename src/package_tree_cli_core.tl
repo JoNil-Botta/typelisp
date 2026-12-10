@@ -143,7 +143,8 @@
   [edge : (&mut TreeEdge)]
   [manifest-path : (& str)]
   [failed : (&mut bool)]) : unit
-  (if (not (io.file-exists? (string.copy manifest-path)))
+  ;; A probe failure, such as a name the host rejects, is no manifest either.
+  (if (!= (io.file-exists-status (string.copy manifest-path)) 0)
     (set! edge.status "unresolved: no typelisp.pkg in the dependency directory")
     (match (build.build-admit-manifest (string.copy manifest-path) false)
       [(Ok manifest)
@@ -204,9 +205,15 @@
     [entry : String (cache.package-cache-entry-path (& root) (& key))]
     (match (cache.package-cache-entry-state (& entry) (& key))
       [(CompleteHit _)
+        ;; Normalized like the build's dependency manifest path
+        ;; (build-package-dep-manifest-path), so paths agree on every host.
         (tree-read-package!
           edge
-          (& (load.compiler-load-join-root-path entry "typelisp.pkg"))
+          (&
+            (load.compiler-load-normalize-path
+              (load.compiler-load-join-root-path
+                (load.compiler-load-normalize-path (& entry))
+                "typelisp.pkg")))
           failed)]
       [(Miss _) (set! edge.status "unresolved: not in the package cache")]
       [(PartialOrCorrupt _ _)

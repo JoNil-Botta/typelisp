@@ -237,7 +237,8 @@ tr -d '\r' < "$1" | awk '
 end-file
 sh inputs=$(jq -r '.packages[0].targets[0].artifacts.runtime' "{{dir}}/m.json" | tr -d '\r').runtime-inputs && test -s "$inputs" && sh "{{dir}}/sidecar" "$inputs" > "{{dir}}/built"
 sh jq -r '.native_link.entries[] | "\(.kind)|\(.value)|\(.declared_by)"' "{{dir}}/m.json" | tr -d '\r' > "{{dir}}/planned"
-same "{{dir}}/built" "{{dir}}/planned"
+exec diff "{{dir}}/built" "{{dir}}/planned"
+stdout empty
 sh test "$(wc -l < "{{dir}}/planned")" -ge 4
 sh jq -e '.native_link.complete and ([.native_link.entries[].kind] | index("archive") != null) and all(.native_link.entries[]; .value != "testonlylib")' "{{dir}}/m.json" > /dev/null
 sh jq -e '[.packages[].targets[].artifacts.runtime] as $a | all(.native_link.entries[] | select(.kind == "archive"); .value as $v | $a | index($v) != null)' "{{dir}}/m.json" > /dev/null

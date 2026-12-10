@@ -2152,8 +2152,11 @@ E0900: error limit reached
 Description:
     Parsing or type checking stopped after reporting the error limit for
     this compilation root: 50 by default, or the value given with
-    `--max-errors <N>` (1 to 1000000). Type checking reports how many later
-    declarations it did not check.
+    `--max-errors <N>` (1 to 1000000). The limit keeps the first errors of
+    the file in source order, parse and type errors alike. Type checking
+    reports how many later declarations it did not check. Exactly the limit
+    is followed by this error when later declarations were left unchecked,
+    and by nothing when no declaration was left out.
 
 Setup in an empty directory (shell):
     awk 'BEGIN { for (i = 1; i <= 51; i++) print "(define)" }' > main.tl

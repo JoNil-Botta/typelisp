@@ -1577,8 +1577,9 @@
     (& source)
     (check_core.compiler-check-language-cfgs))
     [(Parsed program diagnostics)
-      (check_core.compiler-check-result-with-parse-diagnostics
+      (check_core.compiler-check-result-within-budget
         (deref diagnostics)
+        (tc_core.tc-job-state-error-budget (tc_core.tc-serial-job-state))
         (match program
           [(Program decls-box)
             (check_core.compiler-check-program

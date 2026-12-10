@@ -1992,17 +1992,6 @@
       0
       -1)))
 
-;; Typecheck receives what the root's `spent` parse errors left.
-(define (compiler-error-budget-spend-parse!
-  [budget : CompilerErrorBudget]
-  [spent : i64]) : unit
-  (let
-    [data : CompilerErrorBudgetData (compiler-error-budget-data budget)]
-    (when
-      (>= data.budget 0)
-      (set! data.remaining (- data.budget spent))
-      (compiler-error-budget-data-set! budget data))))
-
 ;; Count one reported error; true when that spent the budget.
 (define (compiler-error-budget-spend! [budget : CompilerErrorBudget]) : bool
   (let
@@ -2027,9 +2016,6 @@
     [data : CompilerErrorBudgetData (compiler-error-budget-data budget)]
     (set! data.unchecked unchecked)
     (compiler-error-budget-data-set! budget data)))
-
-(define (compiler-error-budget-tripped? [budget : CompilerErrorBudget]) : bool
-  (>= (compiler-error-budget-data budget).unchecked 0))
 
 (define (compiler-error-budget-suppressed [budget : CompilerErrorBudget]) : i64
   (compiler-error-budget-data budget).suppressed)
@@ -2058,7 +2044,7 @@
       (string.int->string reported)
       " errors; the rest of the file was not parsed")))
 
-;; The trailer of a root whose typecheck spent its whole budget.
+;; The trailer of a root whose budget left declarations unreported.
 (define (compiler-diagnostic-typecheck-budget-summary
   [budget : CompilerErrorBudget])
   (:cold) : CompilerDiagnostic
@@ -2069,6 +2055,33 @@
       " errors; "
       (string.int->string (compiler-error-budget-unchecked budget))
       " later declarations were not checked")))
+
+;; Apply a root's budget once to its source-ordered `diagnostics`: keep the
+;; first `budget` errors and end with the E0900 trailer when anything was left
+;; out. Each dropped error counts as one more unchecked declaration. Exactly
+;; `budget` errors with nothing left out end without a trailer.
+(define (compiler-error-budget-apply!
+  [budget : CompilerErrorBudget]
+  [diagnostics : (&mut diagnostics CompilerDiagnosticList)])
+  (:cold) : unit
+  (let
+    [data : CompilerErrorBudgetData (compiler-error-budget-data budget)]
+    [dropped : i64 (- diagnostics.len data.budget)]
+    (when
+      (and (>= data.budget 0) (or (> dropped 0) (>= data.unchecked 0)))
+      (when
+        (> dropped 0)
+        (set! diagnostics.len data.budget)
+        (compiler-error-budget-trip!
+          budget
+          (+
+            dropped
+            (if (< data.unchecked 0)
+              0
+              data.unchecked))))
+      (compiler-diagnostic-list-push!
+        diagnostics
+        (compiler-diagnostic-typecheck-budget-summary budget)))))
 
 (define (compiler-diagnostic-budget-summary? [diag : (& CompilerDiagnostic)]) : bool
   (match (& diag.code)

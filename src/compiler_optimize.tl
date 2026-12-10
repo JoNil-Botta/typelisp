@@ -137224,9 +137224,11 @@
   (Some OptAliasKind))
 
 (define (opt-alias-lookup [facts : (& OptAliasFacts)] [var : i64]) : OptMaybeAliasKind
-  (match (opt_i64_i64_map.get (& facts.map) var)
-    [(LookupFound value) (Some (opt-alias-kind-decode value))]
-    [(LookupMissing) (No)]))
+  (if (= (opt_i64_i64_map.len (& facts.map)) 0)
+    (No)
+    (match (opt_i64_i64_map.get (& facts.map) var)
+      [(LookupFound value) (Some (opt-alias-kind-decode value))]
+      [(LookupMissing) (No)])))
 
 (define (opt-alias-remove-var! [facts : (&mut OptAliasFacts)] [var : i64]) : unit
   (if (> (opt_i64_i64_map.len (& facts.map)) 0)
@@ -137297,6 +137299,37 @@
         [(Derived root) (opt-alias-bind! facts dst (Derived root))]
         [(or (MayAlias) (Invalidated)) (opt-alias-mark-may-alias! facts dst)])]
     [(No) (opt-alias-mark-may-alias! facts dst)]))
+
+;; Sparse root-only copy/derive for load-CSE: every reader treats an absent var
+;; identically to MayAlias, so leaving untracked vars absent keeps alias maps
+;; from accumulating dead MayAlias entries along taken dominator-chain states.
+(define (opt-alias-copy-root!
+  [facts : (&mut OptAliasFacts)]
+  [dst : i64]
+  [src : i64]) : unit
+  (match (opt-alias-lookup (& (deref facts)) src)
+    [(Some kind)
+      (unless
+        (= dst src)
+        (match kind
+          [(or (Unique _) (ExclusiveRef) (SharedRef))
+            (opt-alias-bind! facts dst (Derived src))]
+          [(Derived root) (opt-alias-bind! facts dst (Derived root))]
+          [(or (MayAlias) (Invalidated)) unit]))]
+    [(No) unit]))
+
+(define (opt-alias-derive-root!
+  [facts : (&mut OptAliasFacts)]
+  [dst : i64]
+  [base : i64]) : unit
+  (match (opt-alias-lookup (& (deref facts)) base)
+    [(Some kind)
+      (match kind
+        [(or (Unique _) (ExclusiveRef) (SharedRef))
+          (opt-alias-bind! facts dst (Derived base))]
+        [(Derived root) (opt-alias-bind! facts dst (Derived root))]
+        [(or (MayAlias) (Invalidated)) unit])]
+    [(No) unit]))
 
 ;; A Fresh root carries (canonical root var, allocation epoch); the other roots
 ;; are parameter storage that predates every allocation and carry no epoch.
@@ -141412,7 +141445,9 @@
 ;; make an unchanged checked-reference parameter stop being exclusive. A load
 ;; from byte offset 0 of a recognized descriptor header is the descriptor's
 ;; data pointer and inherits the descriptor's canonical checked/allocation
-;; root; ordinary loads remain MayAlias.
+;; root; ordinary loads and untracked copies stay absent (equivalent to
+;; MayAlias for every reader) so moved dominator-chain states do not grow
+;; linearly with scalar copies.
 ;; `epoch` is the state's allocation counter AFTER `opt-load-cse-epoch-step`,
 ;; i.e. the epoch a fresh allocation in `instr` must be tagged with.
 (define (opt-load-alias-update-facts!
@@ -141422,26 +141457,27 @@
   [kinds : (& kinds OptLoadPtrKinds)]
   [instr : (& instr ir.CompilerIrInstr)]
   [epoch : i64]) : unit
+  (match (opt-instr-def-var instr)
+    [(Some dst) (opt-alias-remove-var! facts dst)]
+    [(None) unit])
   (match instr
     [(Load dst src ty)
-      (opt-alias-remove-var! facts dst)
       (match src
         [(Var ptr)
           (match (opt-load-kinds-lookup kinds ptr)
             [(OptLoadLocField _ off _ header?)
-              (if (and
-                header?
-                (= off 0)
-                (= (opt-load-loc-type-size type-segment-bases ty) 8))
-                (opt-alias-derive-var! facts dst ptr)
-                (opt-alias-mark-may-alias! facts dst))]
-            [_ (opt-alias-mark-may-alias! facts dst)])]
-        [_ (opt-alias-mark-may-alias! facts dst)])]
+              (when
+                (and
+                  header?
+                  (= off 0)
+                  (= (opt-load-loc-type-size type-segment-bases ty) 8))
+                (opt-alias-derive-root! facts dst ptr))]
+            [_ unit])]
+        [_ unit])]
     ;; Word zero of a native Slice parameter is its data pointer. The header
     ;; set distinguishes that by-value register group from general aggregate
     ;; Word operations, whose backing may be mutable.
     [(Word dst source index ty)
-      (opt-alias-remove-var! facts dst)
       (when
         (and
           (= index 0)
@@ -141452,11 +141488,22 @@
           [(Var source-var)
             (when
               (opt-load-slice-var? hs source-var)
-              (match (opt-alias-lookup (& (deref facts)) source-var)
-                [(Some _) (opt-alias-copy-var! facts dst source-var)]
-                [(No) unit]))]
+              (opt-alias-copy-root! facts dst source-var))]
           [_ unit]))]
-    [_ (opt-alias-update-value-facts! facts instr epoch)]))
+    [(Alloc dst _) (opt-alias-bind! facts dst (Unique epoch))]
+    [(Gep dst source _ _)
+      (match source
+        [(Var base-var) (opt-alias-derive-root! facts dst base-var)]
+        [_ unit])]
+    [(or (Mov dst value _) (Cast dst value _ _) (Bitcast dst value _ _))
+      (match value
+        [(Var src) (opt-alias-copy-root! facts dst src)]
+        [_ unit])]
+    [(Call dst name _ _)
+      (when
+        (ir.compiler-ir-symbol-eq? name cbi.compiler-builtin-id-tl-alloc)
+        (opt-alias-bind! facts dst (Unique epoch)))]
+    [_ unit]))
 
 ;; Allocation-epoch counter discipline: a fresh allocation increments the
 ;; counter, everything else leaves it alone. The counter never decreases along

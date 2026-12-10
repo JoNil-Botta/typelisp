@@ -313,40 +313,35 @@
   [cfgs : sym_i64_env.SymI64Env]
   [emit-entry : bool]
   [force-assembly : bool]) : ResultCompilerWindowsBatchArtifact
-  (begin
-    (cfg
-      compile-profile
-      (compiler_driver_core.compiler-driver-profile-start-total
-        (compiler_driver_core.compiler-driver-state-profile state)))
-    (let
-      [target : be_state.CompilerBackendTarget (Windows)]
-      [lowered : compiler_driver_core.ResultCompilerDriverLowered
-        (compiler_driver_core.compiler-driver-load-and-lower-escaping-with-state-and-retirement
-          state
-          (owned_view.compiler-owned-shared-view input-path)
-          target
-          stdlib-roots
-          mode
-          (compiler_driver_core.compiler-driver-state-target-cfgs
-            state
-            target
-            cfgs)
-          (>= opt-level 1)
-          opt-level)]
-      ;; No builtin reinstall here; this state's parse-derived table is still
-      ;; installed and id values are spelling-derived and state-independent.
-      (compiler-windows-batch-emit-lowered-result
-        input-path
-        lowered
+  (let
+    [target : be_state.CompilerBackendTarget (Windows)]
+    [lowered : compiler_driver_core.ResultCompilerDriverLowered
+      (compiler_driver_core.compiler-driver-load-and-lower-escaping-with-state-and-retirement
+        state
+        (owned_view.compiler-owned-shared-view input-path)
+        target
+        stdlib-roots
         mode
-        opt-level
-        emit-entry
-        (compiler_driver_core.compiler-driver-closed-executable-image?
+        (compiler_driver_core.compiler-driver-state-target-cfgs
+          state
           target
-          opt-level
-          cfgs
-          emit-entry)
-        force-assembly))))
+          cfgs)
+        (>= opt-level 1)
+        opt-level)]
+    ;; No builtin reinstall here; this state's parse-derived table is still
+    ;; installed and id values are spelling-derived and state-independent.
+    (compiler-windows-batch-emit-lowered-result
+      input-path
+      lowered
+      mode
+      opt-level
+      emit-entry
+      (compiler_driver_core.compiler-driver-closed-executable-image?
+        target
+        opt-level
+        cfgs
+        emit-entry)
+      force-assembly)))
 
 (cfg
   test

@@ -2655,10 +2655,8 @@
   (let
     [profile-state : profile_state.CompilerProfileState
       (profile_state.compiler-profile-state-new)]
-    (begin
-      (cfg
-        compile-profile
-        (driver.compiler-driver-profile-start-total profile-state))
+    (driver.compiler-driver-profile-total
+      profile-state
       (driver.compiler-driver-emit-lowered-result-pic-with-level-mode-entry-and-crt
         (& input-path)
         (driver.compiler-driver-load-and-lower-pic-image-and-profile-state

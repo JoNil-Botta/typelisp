@@ -974,26 +974,22 @@
   [mode : be_state.CompilerBackendMode]
   [user-cfgs : sym_i64_env.SymI64Env]
   [link-inputs : (&mut SourceToolLinkInputs)]
-  [observing : (& compiler_check_core.CompilerCheckObserverState)])
+  [observing : (& compiler_check_core.CompilerCheckObserverState)]
+  [profile : profile_state.CompilerProfileState])
   (:cold) : compiler_driver_core.ResultCompilerDriverLowered
   (let
-    [profile : profile_state.CompilerProfileState
-      (profile_state.compiler-profile-state-new)]
     [cfgs : sym_i64_env.SymI64Env
       (compiler_check_core.compiler-check-observer-cfgs
         observing
         (compiler_driver_core.compiler-driver-target-cfgs target user-cfgs))]
-    [_profile : unit
-      (cfg
-        compile-profile
-        (compiler_driver_core.compiler-driver-profile-start-total profile))]
     [loaded : load.ResultCompilerLoadWithPaths
       (compiler_driver_core.compiler-driver-load-escaping-with-opt-level
         source
         target
         (& stdlib-roots)
         cfgs
-        opt-level)]
+        opt-level
+        profile)]
     (match (& loaded)
       [(Ok decls paths _ _)
         (let
@@ -1108,6 +1104,35 @@
   [lint : SourceToolLint]
   [link-inputs : (&mut SourceToolLinkInputs)])
   (:cold) : ResultSourceToolString
+  ;; One source-tool compile is one job: it reports one compile-profile
+  ;; `total` row, with its own compile-wide peak, on every exit.
+  (let
+    [profile : profile_state.CompilerProfileState
+      (profile_state.compiler-profile-state-new)]
+    (compiler_driver_core.compiler-driver-profile-total
+      profile
+      (source-tool-emit-assembly-for-job
+        source
+        target
+        stdlib-roots
+        opt-level
+        mode
+        cfgs
+        lint
+        link-inputs
+        profile))))
+
+(define (source-tool-emit-assembly-for-job
+  [source : String]
+  [target : be_state.CompilerBackendTarget]
+  [stdlib-roots : cli_svec.Vec]
+  [opt-level : i64]
+  [mode : be_state.CompilerBackendMode]
+  [cfgs : sym_i64_env.SymI64Env]
+  [lint : SourceToolLint]
+  [link-inputs : (&mut SourceToolLinkInputs)]
+  [profile : profile_state.CompilerProfileState])
+  (:cold) : ResultSourceToolString
   (let
     [telemetry-source : String
       (if (events.compiler-telemetry?)
@@ -1129,7 +1154,8 @@
         mode
         cfgs
         link-inputs
-        (& observing))]
+        (& observing)
+        profile)]
     [_observed : unit
       (compiler_check_core.compiler-check-observer-finish! observing)]
     ;; The lint result of the production check: warnings are printed, and a

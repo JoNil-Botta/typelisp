@@ -1853,6 +1853,66 @@
             (& holder.multi)
             package-root))))))
 
+;; Load each `--extra-tli` module from source when ENTRY-PATH's import resolves
+;; it to a readable file. A bundle is built for its own compile's cfg, so it
+;; lacks the `(cfg test ...)` items that test code reaches; an interface-only
+;; module (no source on the roots) is still served by its bundle.
+(define (compiler-load-session-state-tli-prefer-readable-sources!
+  [state : (& CompilerLoadSessionState)]
+  [entry-path : (& str)]
+  [stdlib-roots : (& svec.Vec)]) : unit
+  (let
+    [addr : i64 (array-ref state.tli-catalog-ptr 0)]
+    (when
+      (!= addr 0)
+      (let
+        [names : svec.Vec
+          (unsafe
+            (let
+              [holder : CompilerLoadTliCatalogBox
+                (ptr-read
+                  (int->ptr (cast addr : u64) : (Ptr CompilerLoadTliCatalogBox)))]
+              (tli_hydrate.tli-multi-catalog-extra-module-names
+                (& holder.multi))))]
+        [import-root : String (compiler-load-dirname entry-path)]
+        (for [i (iterator.range 0 (svec.len (& names)))]
+          (let
+            [name : String (svec.get (& names) i "")]
+            (when
+              (match (compiler-load-resolve-module-import-with-roots
+                entry-path
+                (string.copy (& import-root))
+                (& name)
+                stdlib-roots)
+                [(Ok path)
+                  (match (io.try-file-exists? (& path))
+                    [(OkIoBool found) found]
+                    [(ErrIoBool _) false])]
+                [_ false])
+              (unsafe
+                (let
+                  [p-ro : (Ptr CompilerLoadTliCatalogBox)
+                    (int->ptr
+                      (cast addr : u64)
+                      : (Ptr CompilerLoadTliCatalogBox))]
+                  [p-rw : (MutPtr CompilerLoadTliCatalogBox)
+                    (int->ptr
+                      (cast addr : u64)
+                      : (MutPtr CompilerLoadTliCatalogBox))]
+                  [holder : CompilerLoadTliCatalogBox (ptr-read p-ro)]
+                  (match holder
+                    [(CompilerLoadTliCatalogBox multi-v facts-v needed-v hits-v)
+                      (tli_hydrate.tli-multi-catalog-forget-module!
+                        (&mut multi-v)
+                        (& name))
+                      (ptr-write!
+                        p-rw
+                        (CompilerLoadTliCatalogBox
+                          multi-v
+                          facts-v
+                          needed-v
+                          hits-v))]))))))))))
+
 (define (compiler-load-tli-addr-module-path
   [addr : i64]
   [module-name : (& str)]) : String

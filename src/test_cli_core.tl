@@ -1145,6 +1145,13 @@
   (tc_core.tc-job-state-set-parser-control!
     (tc_core.tc-serial-job-state)
     (parser.compiler-parse-control-from-cfg cfgs))
+  ;; Lowering retains the unexpanded source program, dropping what the prune
+  ;; changed, when checked destination pools are active and no macro changed it.
+  (when
+    (and
+      inline-harness?
+      (lower.compiler-lower-checked-dest-pools-active? lower-state))
+    (io.panic "test harness: checked lowering pools would drop the prune"))
   (lower.lower-compiler-program-with-decl-paths-mode-cache-and-state
     lower-state
     entry-path
@@ -2552,9 +2559,8 @@
       (+= i 1))
     found))
 
-;; Only the stdlib catalog: an `--extra-tli` bundle of a `compile` whose inline
-;; tests are checked here was built for that compile's cfg, without the
-;; `(cfg test ...)` items test code reaches, so its modules load from source.
+;; Test code is loaded with `--cfg test`, so an `--extra-tli` module whose
+;; source is readable loads from that source instead of its bundle.
 (define (tltest-open-stdlib-tli-for-session!
   [entry-path : (& str)]
   [allow-prebuilt : bool]
@@ -2568,16 +2574,21 @@
     [load-state : compiler_load.CompilerLoadSessionState
       (compiler_load.compiler-load-serial-test-session-state)]
     (if (and allow-prebuilt (not (tltest-stdlib-source-path? entry-path)))
-      (begin
-        (driver.compiler-driver-clear-last-hydrated-archive-path!)
-        (tli_cli.tli-open-stdlib-catalog-for-session!
-          (& load-state)
-          entry-path
-          target
-          stdlib-roots
-          (tltest-stdlib-tli-cfgs cfgs)
-          opt-level
-          require-archive))
+      (match (driver.compiler-driver-open-tli-catalog-for-session!
+        (& load-state)
+        entry-path
+        target
+        stdlib-roots
+        (tltest-stdlib-tli-cfgs cfgs)
+        opt-level
+        require-archive)
+        [(Ok)
+          (compiler_load.compiler-load-session-state-tli-prefer-readable-sources!
+            (& load-state)
+            entry-path
+            stdlib-roots)
+          tli_cli.ResultTliCatalogOpen.Ok]
+        [(Err msg) (tli_cli.ResultTliCatalogOpen.Err msg)])
       (begin
         (driver.compiler-driver-clear-last-hydrated-archive-path!)
         (compiler_load.compiler-load-session-state-tli-release! (& load-state))

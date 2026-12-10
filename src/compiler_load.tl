@@ -1856,6 +1856,136 @@
             (& holder.multi)
             package-root))))))
 
+;; Bundled modules that the bundled MODULE-NAME imports, as indices into
+;; INDEX-OF.
+(define (compiler-load-tli-addr-import-indices
+  [addr : i64]
+  [index-of : (& load_path_map.Map)]
+  [module-name : (& str)]) : (__tl_dyn-array i64)
+  (let
+    [imports : svec.Vec
+      (unsafe
+        (let
+          [holder : CompilerLoadTliCatalogBox
+            (ptr-read
+              (int->ptr (cast addr : u64) : (Ptr CompilerLoadTliCatalogBox)))]
+          (tli_hydrate.tli-multi-catalog-module-import-names
+            (& holder.multi)
+            module-name)))]
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 (svec.len (& imports)))]
+    (for [k (iterator.range 0 (svec.len (& imports)))]
+      (set!
+        (array-ref out k)
+        (load_path_map.get-value-or index-of (svec.get (& imports) k "") -1)))
+    out))
+
+;; Load each `--extra-tli` module from source when ENTRY-PATH's import resolves
+;; it to a readable file. A bundle is built for its own compile's cfg, so it
+;; lacks the `(cfg test ...)` items that test code reaches. A module without
+;; readable source stays served by its bundle, and when another bundled module
+;; imports it, so does everything it imports: hydrating it needs them. A bundle
+;; root (the producer's entry, imported by no bundled module) does not pin its
+;; imports, or the producer's `main` would pin the whole bundle.
+(define (compiler-load-session-state-tli-prefer-readable-sources!
+  [state : (& CompilerLoadSessionState)]
+  [entry-path : (& str)]
+  [stdlib-roots : (& svec.Vec)]) : unit
+  (let
+    [addr : i64 (array-ref state.tli-catalog-ptr 0)]
+    (when
+      (!= addr 0)
+      (let
+        [p-ro : (Ptr CompilerLoadTliCatalogBox)
+          (unsafe
+            (int->ptr (cast addr : u64) : (Ptr CompilerLoadTliCatalogBox)))]
+        [names : svec.Vec
+          (unsafe
+            (let
+              [holder : CompilerLoadTliCatalogBox (ptr-read p-ro)]
+              (tli_hydrate.tli-multi-catalog-extra-module-names
+                (& holder.multi))))]
+        [count : i64 (svec.len (& names))]
+        [index-of : load_path_map.Map (load_path_map.with-capacity count)]
+        [readable : (__tl_dyn-array bool) (__tl_make-array bool count)]
+        [imported : (__tl_dyn-array bool) (__tl_make-array bool count)]
+        [kept : (__tl_dyn-array bool) (__tl_make-array bool count)]
+        [pending : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+        [pending-len : i64 0]
+        [deps-of : (__tl_dyn-array (__tl_dyn-array i64))
+          (__tl_make-array (__tl_dyn-array i64) count)]
+        [import-root : String (compiler-load-dirname entry-path)]
+        (for [i (iterator.range 0 count)]
+          (let
+            [name : String (svec.get (& names) i "")]
+            (load_path_map.insert-ref! (&mut index-of) (string.copy (& name)) i)
+            (set!
+              (array-ref readable i)
+              (match (compiler-load-resolve-module-import-with-roots
+                entry-path
+                (string.copy (& import-root))
+                (& name)
+                stdlib-roots)
+                [(Ok path)
+                  (match (io.try-file-exists? (& path))
+                    [(OkIoBool found) found]
+                    [(ErrIoBool _) false])]
+                [_ false]))))
+        (for [i (iterator.range 0 count)]
+          (let
+            [deps : (__tl_dyn-array i64)
+              (compiler-load-tli-addr-import-indices
+                addr
+                (& index-of)
+                (& (svec.get (& names) i "")))]
+            (for [k (iterator.range 0 (array-length deps))]
+              (when
+                (>= (array-ref deps k) 0)
+                (set! (array-ref imported (array-ref deps k)) true)))
+            (set! (array-ref deps-of i) deps)))
+        (for [i (iterator.range 0 count)]
+          (when
+            (and (not (array-ref readable i)) (array-ref imported i))
+            (set! (array-ref kept i) true)
+            (set! (array-ref pending pending-len) i)
+            (+= pending-len 1)))
+        (let
+          [head : i64 0]
+          (while (< head pending-len)
+            (let
+              [deps : (& deps-of (__tl_dyn-array i64))
+                (& (array-ref deps-of (array-ref pending head)))]
+              (for [k (iterator.range 0 (array-length deps))]
+                (let
+                  [j : i64 (array-ref deps k)]
+                  (when
+                    (and (>= j 0) (not (array-ref kept j)))
+                    (set! (array-ref kept j) true)
+                    (set! (array-ref pending pending-len) j)
+                    (+= pending-len 1))))
+              (+= head 1))))
+        (for [i (iterator.range 0 count)]
+          (when
+            (and (array-ref readable i) (not (array-ref kept i)))
+            (unsafe
+              (let
+                [p-rw : (MutPtr CompilerLoadTliCatalogBox)
+                  (int->ptr
+                    (cast addr : u64)
+                    : (MutPtr CompilerLoadTliCatalogBox))]
+                [holder : CompilerLoadTliCatalogBox (ptr-read p-ro)]
+                (match holder
+                  [(CompilerLoadTliCatalogBox multi-v facts-v needed-v hits-v)
+                    (tli_hydrate.tli-multi-catalog-forget-module!
+                      (&mut multi-v)
+                      (& (svec.get (& names) i "")))
+                    (ptr-write!
+                      p-rw
+                      (CompilerLoadTliCatalogBox
+                        multi-v
+                        facts-v
+                        needed-v
+                        hits-v))])))))))))
+
 (define (compiler-load-tli-addr-module-path
   [addr : i64]
   [module-name : (& str)]) : String

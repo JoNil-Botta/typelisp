@@ -3744,6 +3744,41 @@
         source
         ""))))
 
+;; Read only the import list of record `index`, which follows its fixed header;
+;; empty when the record is malformed (its full decode reports that).
+(define (tli-peek-record-imports-at
+  [directory : (& directory TliDirectory)]
+  [index : i64]) : (__tl_dyn-array tli.TliImport)
+  (when
+    (or (< index 0) (>= index (array-length directory.entries)))
+    (return (__tl_make-array tli.TliImport 0)))
+  (let
+    [entry (& (array-ref directory.entries index))]
+    [start : i64 entry.record-offset]
+    [length : i64 entry.record-len]
+    (when
+      (not
+        (cursor.range-present?
+          (array-length (array-ref directory.snapshot 0))
+          start
+          length))
+      (return (__tl_make-array tli.TliImport 0)))
+    (let
+      [rd : binary.CompilerIncrementalBinaryReader
+        (tli-section-reader directory start length 0)]
+      [_name : String (tli-read-name! (&mut rd) (& directory.pool))]
+      [_source : String (tli-read-name! (&mut rd) (& directory.pool))]
+      ;; Skip the source digest, cfg digest and flags.
+      [_header : unit
+        (when
+          (cursor.consume! (&mut rd.cursor) 68)
+          (cursor.skip! (&mut rd.cursor) 68))]
+      [imports : (__tl_dyn-array tli.TliImport)
+        (tli-read-imports! (&mut rd) (& directory.pool))]
+      (if rd.cursor.ok?
+        imports
+        (__tl_make-array tli.TliImport 0)))))
+
 ;; An extra TLI emitted for one configuration carries the same fingerprint
 ;; in every record. The validated directory already owns the wire bytes.
 (define (tli-directory-cfg-matches?

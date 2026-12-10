@@ -3,8 +3,8 @@
 Published diagnostic codes are append-only. Never change the meaning of an
 existing number or reuse a retired number. The executable registry lives in
 `src/compiler_diagnostic.tl`. Each row has a detailed entry in
-`src/explain_cli_core.tl` or, for package and source-tool workflows,
-`src/diagnostic_explain_workflows.tl`. Its registry test in `src/cli_core_tests.tl` rejects
+`src/diagnostic_explain_catalog.txt`, which `src/explain_cli_core.tl` embeds
+compressed and decodes on lookup. Its registry test in `src/cli_core_tests.tl` rejects
 missing prose, while `src/compiler_diagnostic_tests.tl` rejects empty and
 duplicate rows.
 

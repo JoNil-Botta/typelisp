@@ -85,4 +85,4 @@ c254_9262_global_owner_joined_ok|run-exit|tests/safety/c254_9262_global_owner_jo
 c254_9262_lambda_outer_region_destroy_ok|run-exit|tests/safety/c254_9262_lambda_outer_region_destroy_ok.tl|42|-
 c254_9262_lambda_param_region_destroy_ok|run-exit|tests/safety/c254_9262_lambda_param_region_destroy_ok.tl|42|-
 c254_9262_local_struct_wrap_lambda_joined_ok|run-exit|tests/safety/c254_9262_local_struct_wrap_lambda_joined_ok.tl|42|-
-c254_9262_recursive_enum_list_destroy_ok|run-exit|tests/safety/c254_9262_recursive_enum_list_destroy_ok.tl|42|-
+c254_9262_recursive_enum_tree_destroy_ok|run-exit|tests/safety/c254_9262_recursive_enum_tree_destroy_ok.tl|42|-

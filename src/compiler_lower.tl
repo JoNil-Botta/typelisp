@@ -73532,9 +73532,7 @@
                   scope.ctx
                   state
                   (ir.CompilerDebugScopeKind.Let)
-                  (if (>= origin-id 0)
-                    origin-id
-                    expr-id))]
+                  expr-id)]
               [bound-result : ResultLowerState
                 (match (lower-let-bindings scope state bindings body-box)
                   [(Ok binding-state body-env body-type-env)

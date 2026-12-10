@@ -1,0 +1,7 @@
+# Safety corpus cases: opt 2/s scratch-reset non-SSA loop-carried Box UAF (#11149).
+# Both cases enable tl_arena_poison_enable so any latch reset of the loop-carried Box poisons its storage.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+c264_11149_reassigned_tuple_loop_box_ok|run-exit|tests/safety/c264_11149_reassigned_tuple_loop_box_ok.tl|115|-
+c264_11149_branch_tuple_loop_box_ok|run-exit|tests/safety/c264_11149_branch_tuple_loop_box_ok.tl|2|-
+c264_11149_nested_latch_loop_box_ok|run-exit|tests/safety/c264_11149_nested_latch_loop_box_ok.tl|175|-

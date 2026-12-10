@@ -1052,7 +1052,8 @@ run build --direct --manifest-path "{{dir}}/typelisp.pkg"
 exit nonzero
 stdout empty
 stderr contains error[E0301]: compiler-load: cannot read import
-stderr match math[/\\]src[/\\]lib\.tl:1:1
+stderr match cannot read import .*math[/\\]src[/\\]lib\.tl
+stderr match src[/\\]main\.tl:1:1
 file typelisp.pkg
 (package
   (name "selfhost_missing_dep")

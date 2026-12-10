@@ -1,0 +1,1 @@
+{"path":"src/linker_version_map.tl","owner":"decl-v1/6:define11:parse-node!","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"1/3/1:[1/1:(12/3:not1/1:(12/1:=12/5:scope11/1:22/1:)2/1:)1/1:(12/5:fail!12/6:parser13/42:\"unsupported glob '*' outside local scope\"2/1:)4/1:]","provenance":"editable-source","occurrence":0}

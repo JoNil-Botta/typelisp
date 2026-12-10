@@ -1,3 +1,3 @@
 # Native integration case: fmt-style publication through one rewrite transaction.
 # Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
-c230_fmt_rewrite_tx|linux|0,1,2|tests/integration/c230_fmt_rewrite_tx.tl|42|-|-|rewrite_tx_publish.tl rewrite_tx_core.tl rewrite_tx_linux.tl|stage-stdlib
+c230_fmt_rewrite_tx|linux|0,1,2|tests/integration/c230_fmt_rewrite_tx.tl|42|-|-|rewrite_tx_publish.tl rewrite_tx_core.tl rewrite_tx_driver.tl rewrite_tx_linux.tl|stage-stdlib

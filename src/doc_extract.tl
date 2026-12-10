@@ -50,6 +50,31 @@
 (defenum DocExtraction
   (Extraction String doc_item_vec.Vec))
 
+;; The documented declarations one source has published so far. Doc output and
+;; doctest collection share it, so an item's examples run once per published
+;; item.
+(defstruct DocPublishedDecls
+  (aliases doc_alias_set.Set))
+
+(define (doc-published-decls)
+  (:cold) : DocPublishedDecls
+  (DocPublishedDecls (doc_alias_set.new)))
+
+;; Record a documented declaration and say whether it is published. An import
+;; alias publishes its first documented occurrence only.
+(define (doc-publish-decl!
+  [published : (&mut published DocPublishedDecls)]
+  [kind : (& DocItemKind)]
+  [name : (& name str)])
+  (:cold) : bool
+  (match kind
+    [(ImportAlias)
+      (let
+        [count : i64 (doc_alias_set.len (& published.aliases))]
+        (doc_alias_set.insert-ref! (&mut published.aliases) (string.copy name))
+        (< count (doc_alias_set.len (& published.aliases))))]
+    [_ true]))
+
 (define (doc-extraction-empty)
   (:cold) : DocExtraction
   (Extraction "" (doc_item_vec.new)))
@@ -703,7 +728,7 @@
     [pending-doc : String ""]
     [pending-has : bool false]
     [items : (__tl_dyn-array DocItem) (__tl_make-array DocItem 0)]
-    [seen-aliases : doc_alias_set.Set (doc_alias_set.new)]
+    [published : DocPublishedDecls (doc-published-decls)]
     [line : i64 1]
     [line-pos : i64 0]
     (while (< i n)
@@ -727,17 +752,8 @@
               (if pending-has
                 (match (doc-decl-info signature)
                   [(DocDeclInfo kind name)
-                    (unless
-                      (match kind
-                        [(ImportAlias)
-                          ;; Publish the first documented occurrence only.
-                          (let
-                            [count : i64 (doc_alias_set.len (& seen-aliases))]
-                            (doc_alias_set.insert-ref!
-                              (&mut seen-aliases)
-                              (string.copy (& name)))
-                            (= count (doc_alias_set.len (& seen-aliases))))]
-                        [_ false])
+                    (when
+                      (doc-publish-decl! (&mut published) (& kind) (& name))
                       (+= line (doc-newlines-between src line-pos line-start))
                       (set! line-pos line-start)
                       (__tl_array-push!

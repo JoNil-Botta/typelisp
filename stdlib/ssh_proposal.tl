@@ -96,6 +96,7 @@
 
 ;: Intersection or a policy failure.
 (defenum Selection
+  (:must-use)
   (Candidate Intersection)
   (NoMatch))
 

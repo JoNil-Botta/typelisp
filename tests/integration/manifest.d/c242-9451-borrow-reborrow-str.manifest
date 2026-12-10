@@ -1,0 +1,4 @@
+# Native integration case: borrow/reborrow fast-path str/ref typing and macro region fact conflicts.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c242_9451_borrow_reborrow_str|all|0,1,2|tests/integration/c242_9451_borrow_reborrow_str.tl|48|-|-|-|-

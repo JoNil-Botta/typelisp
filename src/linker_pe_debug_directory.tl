@@ -49,7 +49,7 @@
     (< (array-length image) layout.table)
     (return (Err "short debug directory image")))
   (let
-    [sections (make-array layout.Span 11)]
+    [sections (layout.spans)]
     [entry (le.read-u32 image (+ layout.optional 16))]
     (try (verify.read-layout! image entry (&mut sections)))
     (let
@@ -91,7 +91,7 @@
     [rva (+ ro.rva owner.offset)]
     [at (+ ro.file owner.offset)]
     [size (array-length payload)]
-    [sections (make-array layout.Span 11)]
+    [sections (layout.spans)]
     (try
       (verify.read-layout!
         image

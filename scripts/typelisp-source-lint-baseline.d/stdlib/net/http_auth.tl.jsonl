@@ -1,0 +1,11 @@
+{"path":"stdlib/net/http_auth.tl","owner":"decl-v1/6:define13:append-param!","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"1/1/1:(12/1:&12/6:budget2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"stdlib/net/http_auth.tl","owner":"decl-v1/6:define13:append-param!","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"2/1/1:(12/1:&12/6:budget2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"stdlib/net/http_auth.tl","owner":"decl-v1/6:define13:append-param!","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"2/1/1:(12/1:&12/6:budget2/1:)","provenance":"editable-source","occurrence":1}
+{"path":"stdlib/net/http_auth.tl","owner":"decl-v1/6:define14:reserve-bytes!","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"0/1/1:(12/1:&12/6:budget2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"stdlib/net/http_auth.tl","owner":"decl-v1/6:define17:parse-auth-field!","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"2/1/1:(12/1:&12/6:budget2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"stdlib/net/http_auth.tl","owner":"decl-v1/6:define17:parse-auth-field!","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"2/1/1:(12/1:&12/6:budget2/1:)","provenance":"editable-source","occurrence":1}
+{"path":"stdlib/net/http_auth.tl","owner":"decl-v1/6:define17:parse-auth-field!","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"3E/1/1:(12/1:&12/6:budget2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"stdlib/net/http_auth.tl","owner":"decl-v1/6:define17:parse-auth-field!","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"3T/1/1:(12/1:&12/6:budget2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"stdlib/net/http_auth.tl","owner":"decl-v1/6:define17:parse-auth-field!","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"3T/1/1:(12/1:&12/6:budget2/1:)","provenance":"editable-source","occurrence":1}
+{"path":"stdlib/net/http_auth.tl","owner":"decl-v1/6:define17:parse-auth-field!","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"4E/1/1:(12/1:&12/6:budget2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"stdlib/net/http_auth.tl","owner":"decl-v1/6:define17:parse-auth-field!","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"5E/1/1:(12/1:&12/6:budget2/1:)","provenance":"editable-source","occurrence":0}

@@ -732,7 +732,8 @@
       (outcome-is?
         (rooted.unlink-entry dir "drift" never).operation
         rooted.NotFound)
-      (outcome-is? (rooted.flush-directory dir never) rooted.Unsupported))
+      (outcome-is? (rooted.flush-directory dir never) rooted.Unsupported)
+      (ok? (rooted.publication-volume dir)))
     (return 73))
   ;; A rejected name opens nothing; a target rejected after the exact entry
   ;; was opened closes that one handle and leaves the entry in place.
@@ -871,7 +872,8 @@
       (unless
         (and
           (ok? (rooted.close-directory! (&mut child)))
-          (closed? (rooted.close-directory! (&mut child))))
+          (closed? (rooted.close-directory! (&mut child)))
+          (closed? (rooted.publication-volume (& child))))
         (return 12)))
     (with
       ([pub (rooted.open-root "publication" never) rooted.drop-directory])

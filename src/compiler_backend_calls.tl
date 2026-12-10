@@ -9216,7 +9216,7 @@
                 (be_operand.compiler-backend-emit-call-space-add call-space)
                 return-normalize
                 (be_scalar.compiler-backend-return-tail
-                  program-index.backend-state
+                  backend-state
                   source-function
                   assignments
                   vars
@@ -12247,35 +12247,49 @@
   (let
     [function-state : be_state.CompilerBackendFunctionState
       (be_state.compiler-backend-state-function-state backend-state)]
+    [target-reg-id : i64
+      (compiler_abi.compiler-abi-gp-register-id-from-spelling (& target-reg))]
+    [target-borrowed : bool
+      (or
+        (< target-reg-id 0)
+        (>=
+          (be_operand.compiler-backend-emergency-index
+            function-state
+            target-reg-id)
+          0))]
     [target-idx : i64
       (be_state.compiler-backend-function-scratch-i64
         function-state
         be_state.compiler-backend-scratch-i64-emergency-pending-count)]
     [target-slot : String
-      (be_operand.compiler-backend-frame-offset-with-backend-state
-        backend-state
-        (be_scalar.compiler-backend-emergency-reg-offset
-          function-state
-          target-idx))]
+      (if target-borrowed
+        (be_operand.compiler-backend-frame-offset-with-backend-state
+          backend-state
+          (be_scalar.compiler-backend-emergency-reg-offset
+            function-state
+            target-idx))
+        "")]
     [_reserve-target-slot : unit
-      (begin
-        ;; T1-6 (b): this dedicated stash slot is a REAL frame slot even when
-        ;; every borrowed register is XMM-parked, so the emergency frame region
-        ;; must be reserved for it explicitly.
-        (be_state.compiler-backend-function-scratch-set-bool!
-          function-state
-          be_state.compiler-backend-scratch-bool-emergency-used
-          true)
-        (if (<
-          (be_state.compiler-backend-function-scratch-i64
+      (if target-borrowed
+        (begin
+          ;; T1-6 (b): this dedicated stash slot is a REAL frame slot even when
+          ;; every borrowed register is XMM-parked, so the emergency frame region
+          ;; must be reserved for it explicitly.
+          (be_state.compiler-backend-function-scratch-set-bool!
             function-state
-            be_state.compiler-backend-scratch-i64-emergency-used-count)
-          (+ target-idx 1))
-          (be_state.compiler-backend-function-scratch-set-i64!
-            function-state
-            be_state.compiler-backend-scratch-i64-emergency-used-count
+            be_state.compiler-backend-scratch-bool-emergency-used
+            true)
+          (if (<
+            (be_state.compiler-backend-function-scratch-i64
+              function-state
+              be_state.compiler-backend-scratch-i64-emergency-used-count)
             (+ target-idx 1))
-          unit))]
+            (be_state.compiler-backend-function-scratch-set-i64!
+              function-state
+              be_state.compiler-backend-scratch-i64-emergency-used-count
+              (+ target-idx 1))
+            unit))
+        unit)]
     [done-label : String
       (be_operand.compiler-backend-asm-label
         function
@@ -12346,15 +12360,21 @@
       (if total-switch
         ""
         (str_cat.str-cat done-label ":\n"))
-      "    movq "
-      target-reg
-      ", "
-      target-slot
-      "\n"
-      restore
-      "    jmp *"
-      target-slot
-      "\n")))
+      (if target-borrowed
+        (str_cat.str-cat
+          "    movq "
+          target-reg
+          ", "
+          target-slot
+          "\n"
+          restore
+          "    jmp *"
+          target-slot
+          "\n")
+        ;; When `target-reg` is a genuinely free scratch (only `table-reg` or
+        ;; `base-reg` was borrowed), `restore` leaves `target-reg` untouched so
+        ;; the jump stays register-indirect without allocating a stash slot.
+        (str_cat.str-cat restore "    jmp *" target-reg "\n")))))
 
 ;; May a switch dispatch compute in the index's own register home?
 ;;
@@ -12466,9 +12486,26 @@
         (be_state.compiler-backend-state-function-state backend-state)
         be_state.compiler-backend-scratch-bool-compact-switch)]
     [use-absolute : bool (and absolute (not compact))]
-    [table-exclude : (__tl_dyn-array String)
+    ;; Scavenge `target-reg` BEFORE `table-reg`: `target-reg` must survive past
+    ;; the emergency restore into `jmp *target-reg`, whereas `table-reg` dies
+    ;; right after the table lookup. Giving `target-reg` first claim on the last
+    ;; free register avoids a frame stash slot (`jmp *slot`) whenever at least
+    ;; one GP register is free.
+    [target-exclude : (__tl_dyn-array String)
       (be_operand.compiler-backend-one-exclude
         (be_scalar.compiler-backend-register-spelling index-reg))]
+    [target-reg : String
+      (if (or index-dies need-index-scratch)
+        (string.copy (& index-reg))
+        (be_operand.compiler-backend-scavenge-reg-here
+          target-exclude
+          1
+          "%r10"
+          backend-state))]
+    [table-exclude : (__tl_dyn-array String)
+      (be_operand.compiler-backend-two-exclude
+        (be_scalar.compiler-backend-register-spelling index-reg)
+        (be_scalar.compiler-backend-register-spelling target-reg))]
     ;; A relative entry is an offset from the table or intra-function base, so
     ;; that form always needs a base register. A 32-bit absolute entry is the
     ;; address itself, so the non-PIC form addresses the table directly.
@@ -12477,42 +12514,26 @@
         ""
         (be_operand.compiler-backend-scavenge-reg-here
           table-exclude
-          1
+          2
           "%r9"
           backend-state))]
     ;; When `base` does not fit signed imm32, materialize it in a scratch
-    ;; distinct from `index-reg`. Reuse `table-reg` when already scavenged
-    ;; (it is written later by the table lookup); in absolute mode scavenge a
-    ;; scratch before the emergency-pending check so any borrow is restored.
+    ;; distinct from `index-reg` and `target-reg`. Reuse `table-reg` when
+    ;; already scavenged (it is written later by the table lookup); in absolute
+    ;; mode scavenge a scratch before the emergency-pending check so any borrow
+    ;; is restored.
     [base-reg : String
       (if (be_operand.compiler-backend-imm32? base)
         ""
         (if (not (string.eq table-reg ""))
           (string.copy (& table-reg))
           (be_operand.compiler-backend-scavenge-reg-here
-            (be_operand.compiler-backend-one-exclude
-              (be_scalar.compiler-backend-register-spelling index-reg))
-            1
+            (be_operand.compiler-backend-two-exclude
+              (be_scalar.compiler-backend-register-spelling index-reg)
+              (be_scalar.compiler-backend-register-spelling target-reg))
+            2
             "%r9"
             backend-state)))]
-    ;; The target address is computed in a scratch that is dead at the transfer.
-    ;; The index register is that scratch when it is a loaded copy, or the index
-    ;; home itself when nothing is carried in it past the dispatch (`index-dies`);
-    ;; otherwise the index home is still live here (a successor block can read
-    ;; it), so the target takes a second scratch.
-    [target-exclude : (__tl_dyn-array String)
-      (be_operand.compiler-backend-two-exclude
-        (be_scalar.compiler-backend-register-spelling index-reg)
-        (be_scalar.compiler-backend-register-spelling table-reg))]
-    [target-exclude-n : i64 2]
-    [target-reg : String
-      (if (or index-dies need-index-scratch)
-        (string.copy (& index-reg))
-        (be_operand.compiler-backend-scavenge-reg-here
-          target-exclude
-          target-exclude-n
-          "%r10"
-          backend-state))]
     [index-load : be_state.ResultCompilerBackend
       (if need-index-scratch
         (be_operand.compiler-backend-emit-load-value

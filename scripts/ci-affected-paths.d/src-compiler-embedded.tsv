@@ -1,0 +1,5 @@
+path	required	advisory	reason
+src/compiler_embedded_stdlib_payload.tl	stage2-selfhost-compile-manifest,embedded-stdlib-build-payload,stage0-size-ratchet,stage2-safety-corpus	@compiler	The safety corpus uses the payload inventory to stage source-only stdlib modules for the native TLCI route.
+src/compiler_embedded_stdlib.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_lzss.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_embedded_stdlib_tlci_payload.tl	stage0-size-ratchet	@compiler	Direct named source input to its owning verifier.

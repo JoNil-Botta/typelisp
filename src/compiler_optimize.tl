@@ -110536,9 +110536,9 @@
     ;; constant-enables induction, bce_version, and unrolling below, and
     ;; a descriptor-stored length global forwards as the SAME literal the
     ;; compares see (mixed symbolic/literal state would defeat the
-    ;; ctor_fwd equality eliminations). Wide power-of-two global multiplies are
-    ;; folded directly to shifts in `opt-const-divisor-rewrite-instr-with-size`;
-    ;; the map is empty in the common case, making this a length check per function.
+    ;; ctor_fwd equality eliminations). The map is shared with the final
+    ;; multiply-to-shift rewrite (opt-const-global-mul-shift-final) and empty
+    ;; in the common case, which makes this a length check per function.
     [s
       (opt-pass-with-immutable-blocks
         (opt-const-length-rewrite-summary-blocks
@@ -112504,6 +112504,17 @@
                     (opt-pass-func s))
                   s))
               "licm_unswitch"))]
+        ;; A wide power-of-two global multiply becomes a shift only here, after
+        ;; every pass that treats a shift as a possible abort
+        ;; (opt-const-global-mul-shift-final).
+        [s
+          (opt-pass-observed
+            (opt-pass-with-immutable-func
+              (opt-const-global-mul-shift-final
+                (& summaries.const-divisors)
+                (opt-pass-func s))
+              s)
+            "mul_shift")]
         [s
           (opt-pass-with-changed
             (and
@@ -129925,17 +129936,213 @@
         -1)]
     [_ -1]))
 
-(define (opt-const-global-wide-power-of
-  [const-divisors : (& opt_i64_i64_map.Map)]
-  [v : (& ir.CompilerIrValue)]) : i64
-  (match v
-    [(Global name)
-      (match (opt_i64_i64_map.get
-        const-divisors
-        (ir.compiler-ir-symbol-id name))
+;; --- wide power-of-two multiply as a shift (final slot) -----------------------
+;;
+;; A 64-bit multiply by a never-written global whose literal is a positive power
+;; of two past imm32 (2^31 .. 2^62) is the shift by its exponent: wrapping
+;; multiplication and a left shift compute the same low 64 bits for every
+;; input, signed or unsigned. Without this the multiplier is a `movabs` held in
+;; a register and the product an `imul`, three cycles of latency on a serial
+;; recurrence where the shift is one.
+;;
+;; WHY THE FINAL SLOT. The early constant-global rewrite keeps a wide literal
+;; out of every operand, so until here the product is a `Mul` of a Global
+;; operand: a pure, non-trapping BinOp. An IR `Shl` is not one to the passes
+;; that ask `ir.compiler-ir-binop-may-fault?` -- LICM, rotation, DCE, range
+;; analysis all treat every shift as a possible abort -- so rewriting early would
+;; make them keep an invariant product in its loop, leave a loop unrotated and a
+;; dead product in place. After unswitch and the derived-counter pass no pass
+;; that asks that question runs on the function, and the whole-program inline
+;; stage ran before any of this, so the shift is never re-examined as a hazard.
+;; The count is a literal in [31, 62], valid for the 64-bit operand: the shift
+;; cannot abort at run time either.
+;;
+;; The multiplier is recognized as the Global operand itself, or through the
+;; single-definition copy global-cell promotion leaves in a preheader. The other
+;; operand must not be a literal: `c * g` is a constant, and as a shift of two
+;; literals a later fold turns it into a wide literal that a loop then
+;; rematerializes on every trip, where the `imul` of the hoisted product ran
+;; once.
+(define (opt-const-global-mul-shift-power
+  [constants : (& constants opt_i64_i64_map.Map)]
+  [copies : (& copies opt_i64_i64_map.Map)]
+  [counts : (& counts opt_i64_i64_map.Map)]
+  [value : (& value ir.CompilerIrValue)]) : i64
+  (let
+    [symbol : i64
+      (match value
+        [(Global name) (ir.compiler-ir-symbol-id name)]
+        [(Var var)
+          (match (opt_i64_i64_map.get (& counts) var)
+            [(LookupFound 1)
+              (match (opt_i64_i64_map.get (& copies) var)
+                [(LookupFound id) id]
+                [_ (- 0 1)])]
+            [_ (- 0 1)])]
+        [_ (- 0 1)])]
+    (if (< symbol 0)
+      (- 0 1)
+      (match (opt_i64_i64_map.get (& constants) symbol)
         [(LookupFound n) (opt-const-global-wide-power-shift (& (I64 n)))]
-        [_ -1])]
-    [_ -1]))
+        [_ (- 0 1)]))))
+
+(define (opt-const-global-mul-shift-literal?
+  [value : (& value ir.CompilerIrValue)]) : bool
+  (match value
+    [(I64 _) true]
+    [_ false]))
+
+;; One instruction: an i64/u64 `Mul` with a wide-power multiplier on either side
+;; becomes `Shl` of the other operand; everything else is returned as is.
+(define (opt-const-global-mul-shift-instr
+  [constants : (& constants opt_i64_i64_map.Map)]
+  [copies : (& copies opt_i64_i64_map.Map)]
+  [counts : (& counts opt_i64_i64_map.Map)]
+  [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
+  (match instr
+    [(BinOp dst op lhs rhs ty)
+      (if (and
+        (opt-binop-eq (& op) (& (Mul)))
+        (match (& ty)
+          [(or (I64) (U64)) true]
+          [_ false]))
+        (let
+          [right : i64
+            (opt-const-global-mul-shift-power constants copies counts rhs)]
+          [left : i64
+            (opt-const-global-mul-shift-power constants copies counts lhs)]
+          (cond
+            [(opt-const-global-mul-shift-literal? lhs)
+              (BinOp dst op lhs rhs ty)]
+            [(opt-const-global-mul-shift-literal? rhs)
+              (BinOp dst op lhs rhs ty)]
+            [(>= right 0) (BinOp dst (ShlI64) lhs (I64 right) ty)]
+            [(>= left 0) (BinOp dst (ShlI64) rhs (I64 left) ty)]
+            [else (BinOp dst op lhs rhs ty)]))
+        (BinOp dst op lhs rhs ty))]
+    [_ instr]))
+
+;; var -> global symbol id for `Mov var (Global g)`, and var -> definition count.
+(define (opt-const-global-mul-shift-note!
+  [copies : (&mut copies opt_i64_i64_map.Map)]
+  [counts : (&mut counts opt_i64_i64_map.Map)]
+  [instr : ir.CompilerIrInstr]) : unit
+  (match (opt-instr-def-var (& instr))
+    [(Some var)
+      (opt_i64_i64_map.insert-ref!
+        counts
+        var
+        (match (opt_i64_i64_map.get counts var)
+          [(LookupFound n) (+ n 1)]
+          [_ 1]))]
+    [(None) unit])
+  (match instr
+    [(Mov dst (Global name) _)
+      (unless
+        (opt-value-tainted? (& (ir.CompilerIrValue.Var dst)))
+        (opt_i64_i64_map.insert-ref! copies dst (ir.compiler-ir-symbol-id name)))]
+    [_ unit]))
+
+(define (opt-const-global-mul-shift-count-params!
+  [counts : (&mut counts opt_i64_i64_map.Map)]
+  [params : (& ir.CompilerIrParamSeq)]) : unit
+  (for [position (iterator.range 0 params.len)]
+    (match (ir.compiler-ir-param-seq-borrow params position)
+      [(Param _ _ var)
+        (opt_i64_i64_map.insert-ref!
+          (&mut counts)
+          var
+          (match (opt_i64_i64_map.get (& counts) var)
+            [(LookupFound n) (+ n 1)]
+            [_ 1]))])))
+
+(define (opt-const-global-mul-shift-blocks
+  [constants : (& constants opt_i64_i64_map.Map)]
+  [copies : (& copies opt_i64_i64_map.Map)]
+  [counts : (& counts opt_i64_i64_map.Map)]
+  [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
+  (opt-blocks-map-seq
+    blocks
+    opt-const-global-mul-shift-seq
+    constants
+    copies
+    counts))
+
+(define (opt-const-global-mul-shift-seq
+  [constants : (& constants opt_i64_i64_map.Map)]
+  [copies : (& copies opt_i64_i64_map.Map)]
+  [counts : (& counts opt_i64_i64_map.Map)]
+  [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
+  (let
+    [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
+    [builder : ir.CompilerIrInstrBuilder
+      (ir.compiler-ir-instr-builder-with-capacity count)]
+    (for [index (iterator.range 0 count)]
+      (ir.compiler-ir-instr-builder-push!
+        (&mut builder)
+        (let
+          [instr (ir.compiler-ir-instr-seq-ref instrs index)]
+          (if (match (& instr)
+            [(BinOp dst (Mul) lhs rhs _)
+              (or
+                (opt-value-tainted? (& lhs))
+                (opt-value-tainted? (& rhs))
+                (opt-value-tainted? (& (ir.CompilerIrValue.Var dst))))]
+            [_ false])
+            instr
+            (opt-const-global-mul-shift-instr constants copies counts instr)))))
+    (ir.compiler-ir-instr-builder-to-seq builder)))
+
+;; The raw matcher rewrites only i64/u64 Mul. Without one, neither its
+;; candidate tables nor the function's taint closure can enable a rewrite.
+(define (opt-const-global-mul-shift-candidate-op? [instr : ir.CompilerIrInstr]) : bool
+  (match instr
+    [(BinOp _ (Mul) _ _ ty)
+      (match ty
+        [(or (I64) (U64)) true]
+        [_ false])]
+    [_ false]))
+
+(define (opt-const-global-mul-shift-final
+  [constants : (& opt_i64_i64_map.Map)]
+  [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+  (if (= (opt_i64_i64_map.len constants) 0)
+    func
+    (match func
+      [(Function name params ret-ty frame blocks function-abi cold?)
+        (unless
+          (opt-blocks-any? blocks opt-const-global-mul-shift-candidate-op?)
+          (return (Function name params ret-ty frame blocks function-abi cold?)))
+        ;; The taint gate installs the set for the function, which the copy
+        ;; walk below reads.
+        (when
+          (opt-value-function-branches-tainted? frame (& blocks))
+          (return (Function name params ret-ty frame blocks function-abi cold?)))
+        (let
+          [copies : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 8)]
+          [counts : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 64)]
+          ;; A parameter is a definition too. When SSA construction fell
+          ;; back, `(set! x g)` on a parameter is `%x = mov @g` in place, the
+          ;; only definition the block scan sees, and a use of %x before it
+          ;; still reads the argument.
+          (opt-const-global-mul-shift-count-params! (&mut counts) (& params))
+          (opt-blocks-visit
+            blocks
+            opt-const-global-mul-shift-note!
+            (&mut copies)
+            (&mut counts))
+          (Function
+            name
+            params
+            ret-ty
+            frame
+            (opt-const-global-mul-shift-blocks
+              constants
+              copies
+              counts
+              (& blocks))
+            function-abi
+            cold?))])))
 
 ;; The early rewrite substitutes every scalar operand position whose literal
 ;; the round-1 local fold and the loop passes can both consume: BinOp operands
@@ -129951,9 +130158,10 @@
 ;; the backend's magic-multiply path. Load/StorePtr/Gep and
 ;; the vector arms keep the global's hidden-load form: their operand is an
 ;; address or a descriptor pointer, not a scalar the fold can use.
-;; A wide power-of-two global stays a Global operand for general scalar uses,
-;; while an i64/u64 Mul against a non-literal operand folds directly to ShlI64
-;; in `opt-const-divisor-rewrite-instr-with-size`.
+;; A wide power-of-two global stays a Global operand here like every other
+;; wide constant: its multiply becomes a shift only in the final pipeline slot
+;; (opt-const-global-mul-shift-final), after every pass that reads
+;; ir.compiler-ir-binop-may-fault? has seen it as the pure Mul it is.
 (define (opt-const-global-subst-eligible?
   [const-divisors : (& opt_i64_i64_map.Map)]
   [v : (& ir.CompilerIrValue)]) : bool
@@ -130091,29 +130299,7 @@
           (if (ir.compiler-ir-binop-shift? (& op))
             raw-rhs
             (opt-normalize-value-for-type raw-rhs (& ty)))]
-        (if (and
-          (opt-binop-eq (& op) (& (Mul)))
-          (match (& ty)
-            [(or (I64) (U64)) true]
-            [_ false])
-          (match (& new-lhs)
-            [(I64 _) false]
-            [_ true])
-          (match (& new-rhs)
-            [(I64 _) false]
-            [_ true]))
-          (let
-            [right-shift : i64
-              (opt-const-global-wide-power-of const-divisors (& new-rhs))]
-            [left-shift : i64
-              (opt-const-global-wide-power-of const-divisors (& new-lhs))]
-            (cond
-              [(>= right-shift 0)
-                (BinOp dst (ShlI64) new-lhs (I64 right-shift) ty)]
-              [(>= left-shift 0)
-                (BinOp dst (ShlI64) new-rhs (I64 left-shift) ty)]
-              [else (BinOp dst op new-lhs new-rhs ty)]))
-          (BinOp dst op new-lhs new-rhs ty)))]
+        (BinOp dst op new-lhs new-rhs ty))]
     [(Mov dst src ty)
       (Mov
         dst

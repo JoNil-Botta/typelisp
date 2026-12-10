@@ -88589,9 +88589,26 @@ exit:
           variable
           constant)
         ty)]
+    ;; The early rewrite keeps the product a pure Mul of the Global operand,
+    ;; so LICM, rotation and DCE still see a non-trapping BinOp.
+    [early : ir.CompilerIrInstr
+      (opt.opt-const-divisor-rewrite-instr
+        table
+        (ir.clone-compiler-ir-instr (& product)))]
     [out : ir.CompilerIrInstr
-      (opt.opt-const-divisor-rewrite-instr table product)]
+      (let
+        [copies (opt_i64_i64_map.with-capacity 1)]
+        [counts (opt_i64_i64_map.with-capacity 1)]
+        (opt.opt-const-global-mul-shift-instr table copies counts product))]
     (and
+      (match early
+        [(BinOp 9 (Mul) lhs rhs _)
+          (opt-const-divisor-test-is-global?
+            (if left?
+              lhs
+              rhs)
+            "wide_power")]
+        [_ false])
       (match out
         [(BinOp 9 op (Var 7) (I64 shift) _)
           (and (ir.compiler-ir-binop-shl? (& op)) (= shift power))]
@@ -88602,11 +88619,14 @@ exit:
           (opt.opt-const-global-subst-value table v))
         "wide_power"))))
 
-;; `instr` passes through the const-divisor rewrite unchanged, with the wide_power table.
-(define (opt-wide-power-mul-shift-kept? [instr : ir.CompilerIrInstr]) : bool
+;; `instr` passes through the final slot unchanged, with the wide_power table.
+(define (opt-wide-power-mul-shift-kept?
+  [instr : ir.CompilerIrInstr]
+  [copies : opt_i64_i64_map.Map]
+  [counts : opt_i64_i64_map.Map]) : bool
   (match (let
     [constants (opt-wide-power-table 34)]
-    (opt.opt-const-divisor-rewrite-instr constants instr))
+    (opt.opt-const-global-mul-shift-instr constants copies counts instr))
     [(BinOp 9 (Mul) _ _ _) true]
     [_ false]))
 
@@ -88624,11 +88644,69 @@ exit:
       [functions (ir.compiler-ir-function-seq-empty)]
       (opt-test-const-divisors globals functions))))
 
+;; Global-cell promotion leaves `%5 = mov @wide_power` in a preheader and the
+;; product reads %5. With `definitions` copies of %5 in the function.
+(define (opt-wide-power-mul-shift-copy? [definitions : i64]) : bool
+  (let
+    [copies : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 1)]
+    [counts : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 1)]
+    (opt_i64_i64_map.insert-ref!
+      (&mut copies)
+      5
+      (ir.compiler-ir-symbol-id (opt-test-symbol "wide_power")))
+    (opt_i64_i64_map.insert-ref! (&mut counts) 5 definitions)
+    (match (let
+      [constants (opt-wide-power-table 34)]
+      (opt.opt-const-global-mul-shift-instr
+        constants
+        copies
+        counts
+        (irt.instr "%9 = mul %7, %5 : i64")))
+      [(BinOp 9 op (Var 7) (I64 34) _) (ir.compiler-ir-binop-shl? (& op))]
+      [_ false])))
+
+;; A function SSA construction gave up on: `(set! x big)` on parameter %0 is
+;; `%0 = mov @wide_power` in place, AFTER `%4 = mul %1, %0` read the argument.
+;; %0 has two definitions -- the parameter and the Mov -- so neither product
+;; may treat it as the constant.
+(define (opt-wide-power-mul-shift-param-redefined?) : bool
+  (let
+    [func : ir.CompilerIrFunction
+      (irt.func
+        "function @wide_power_param(x=%0:i64, y=%1:i64) -> i64 vars 8 {
+         entry:
+           %4 = mul %1, %0 : i64
+           %0 = mov @wide_power : i64
+           %5 = mul %1, %0 : i64
+           %6 = add %4, %5 : i64
+           return %6
+         }")]
+    [out : ir.CompilerIrFunction
+      (opt.opt-const-global-mul-shift-final (& (opt-wide-power-table 34)) func)]
+    [out-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks out)]
+    [shifts : i64 0]
+    (match (ir.compiler-ir-block-list-view out-blocks)
+      [(slice block & _)
+        (match block
+          [(Block _ instrs)
+            (for [index
+              (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+              (match (ir.compiler-ir-instr-seq-borrow instrs index)
+                [(BinOp _ op _ _ _)
+                  (when (ir.compiler-ir-binop-shl? op) (+= shifts 1))]
+                [_ unit]))])]
+      [_ (set! shifts -1)])
+    (= shifts 0)))
+
 (define (opt-wide-power-mul-shift-both?) : bool
   (match (let
     [constants (opt-wide-power-table 34)]
-    (opt.opt-const-divisor-rewrite-instr
+    [copies (opt_i64_i64_map.with-capacity 1)]
+    [counts (opt_i64_i64_map.with-capacity 1)]
+    (opt.opt-const-global-mul-shift-instr
       constants
+      copies
+      counts
       (irt.instr "%9 = mul @wide_power, @wide_power : i64")))
     [(BinOp 9 op (Global _) (I64 34) _) (ir.compiler-ir-binop-shl? (& op))]
     [_ false]))
@@ -88659,21 +88737,39 @@ exit:
     "literal products from unrolling stay in their existing reduction path")
   (test.assert-true
     (opt-wide-power-mul-shift-kept?
-      (irt.instr "%9 = mul %7, 281474976710656 : i64"))
-    "literal product is not rewritten")
+      (irt.instr "%9 = mul %7, 281474976710656 : i64")
+      (opt_i64_i64_map.with-capacity 1)
+      (opt_i64_i64_map.with-capacity 1))
+    "the final slot does not rewrite a literal product either")
   (test.assert-true
     (opt-wide-power-mul-shift-kept?
-      (irt.instr "%9 = mul %7, @wide_power : i32"))
+      (irt.instr "%9 = mul %7, @wide_power : i32")
+      (opt_i64_i64_map.with-capacity 1)
+      (opt_i64_i64_map.with-capacity 1))
     "an i32 multiply is not rewritten")
   (test.assert-true
     (opt-wide-power-mul-shift-kept?
-      (irt.instr "%9 = mul %7, @wide_power : u32"))
+      (irt.instr "%9 = mul %7, @wide_power : u32")
+      (opt_i64_i64_map.with-capacity 1)
+      (opt_i64_i64_map.with-capacity 1))
     "a u32 multiply is not rewritten")
+  (test.assert-true
+    (opt-wide-power-mul-shift-copy? 1)
+    "a single-definition copy of the global in a preheader is the multiplier")
+  (test.assert-true
+    (not (opt-wide-power-mul-shift-copy? 2))
+    "a copy with two definitions names no single value")
   (test.assert-true
     (opt-wide-power-mul-shift-both?)
     "with wide powers on both sides the right one is the count")
   (test.assert-true
-    (opt-wide-power-mul-shift-kept? (irt.instr "%9 = mul 5, @wide_power : i64"))
+    (opt-wide-power-mul-shift-param-redefined?)
+    "a parameter redefined from the global is not a single-definition copy")
+  (test.assert-true
+    (opt-wide-power-mul-shift-kept?
+      (irt.instr "%9 = mul 5, @wide_power : i64")
+      (opt_i64_i64_map.with-capacity 1)
+      (opt_i64_i64_map.with-capacity 1))
     "a constant product stays a multiply, not a wide literal to rematerialize")
   (test.assert-i64-eq
     (opt.opt-const-global-wide-power-shift (& (I64 1099511628211)))

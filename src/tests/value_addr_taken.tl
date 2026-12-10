@@ -112,6 +112,52 @@
           (- 1 mode)
           "ordinary divisor keeps nonzero optimization")))))
 
+(define (constants) : imap.Map
+  (let
+    [table (imap.with-capacity 1)]
+    [instr (irt.instr "%0 = mov @wide_power : i64")]
+    (match instr
+      [(Mov _ (Global name) _)
+        (imap.insert-ref!
+          (&mut table)
+          (ir.compiler-ir-symbol-id name)
+          4294967296)]
+      [_ unit])
+    table))
+
+(define (mul-function [mutable : bool]) : ir.CompilerIrFunction
+  (irt.func
+    (cat.str-cat
+      "function @mul_storage(n=%0:i64) -> i64 vars 8 {
+     entry:
+     %1 = mov @wide_power : i64\n"
+      (if mutable
+        "%2 = addr_of %1\n"
+        "%2 = mov 0 : u64\n")
+      "store_ptr %2, 3 : i64
+     %3 = mul %0, %1 : i64
+     return %3
+     }")))
+
+(test
+  value-gate-mul-shift
+  (for [mode (iterator.range 0 2)]
+    (reset!)
+    (let
+      [func (mul-function (= mode 1))]
+      [_addr-taken (install! (& func))]
+      [_valid (valid! (& func))]
+      [out (opt.opt-const-global-mul-shift-final (& (constants)) func)]
+      (valid! (& out))
+      (test.assert-i64-eq
+        (count (& out) 4)
+        mode
+        "mutable multiplier stays a multiply")
+      (test.assert-i64-eq
+        (count (& out) 2)
+        (- 1 mode)
+        "ordinary multiplier becomes a shift"))))
+
 (define (call-memory) : imap.Map
   (let
     [table (imap.with-capacity 1)]
@@ -310,6 +356,14 @@
       1
       "cvp_range reads the installed set rather than the stale taint")
     (let
+      [func (mul-function false)]
+      [_addr-taken (install! (& func))]
+      [out (opt.opt-const-global-mul-shift-final (& (constants)) func)]
+      (test.assert-i64-eq
+        (count (& out) 2)
+        1
+        "mul_shift reads the installed set rather than the stale taint"))
+    (let
       [func (call-function false)]
       [_addr-taken (install! (& func))]
       [out
@@ -355,13 +409,18 @@
        return %10
        }")]
     [_valid (valid! (& func))]
-    [div (div-run func)]
+    [mul (opt.opt-const-global-mul-shift-final (& (constants)) func)]
+    [div (div-run mul)]
     [out
       (opt.opt-pure-call-dedupe-function-sites
         (& (call-memory))
         (& (opt.opt-pure-call-table-empty))
         div)]
     (valid! (& out))
+    (test.assert-i64-eq
+      (count (& out) 2)
+      1
+      "unrelated storage keeps multiply rewrite")
     (test.assert-i64-eq
       (count (& out) 1)
       1
@@ -372,12 +431,17 @@
       "unrelated storage keeps call dedupe")))
 
 ;; Even a clean divisor cannot make a mutable operand/result a value fact.
-(define (scalar-function [mode : i64]) : ir.CompilerIrFunction
+(define (scalar-function [mul? : bool] [mode : i64]) : ir.CompilerIrFunction
   (irt.func
     (cat.str-cat
       "function @scalar(n=%0:i64) -> i64 vars 8 {
      entry:
-     %3 = div %0, 2 : i64\n"
+     %1 = mov @wide_power : i64
+     %3 = "
+      (if mul?
+        "mul %0, %1"
+        "div %0, 2")
+      " : i64\n"
       (cond
         [(= mode 1) "%2 = addr_of %0\n"]
         [(= mode 2) "%2 = addr_of %3\n"]
@@ -387,20 +451,60 @@
 
 (test
   value-gate-scalar-operands-and-destination
-  (for [mode (iterator.range 0 3)]
-    (reset!)
+  (for [kind (iterator.range 0 2)]
+    (for [mode (iterator.range 0 3)]
+      (reset!)
+      (let
+        [func (scalar-function (= kind 1) mode)]
+        [_addr-taken (install! (& func))]
+        [_valid (valid! (& func))]
+        [out
+          (if (= kind 1)
+            (opt.opt-const-global-mul-shift-final (& (constants)) func)
+            (div-run func))]
+        (valid! (& out))
+        (test.assert-i64-eq
+          (count
+            (& out)
+            (if (= kind 1)
+              2
+              1))
+          (if (= mode 0)
+            1
+            0)
+          "only untainted scalar reads and results rewrite")))))
+
+(test
+  value-gate-mul-copy-fact-and-stale-rhs
+  (let
+    [func (mul-function true)]
+    [blocks (opt.opt-function-blocks func)]
+    [_install (taint! 8 (& blocks))]
+    [copies (imap.with-capacity 1)]
+    [counts (imap.with-capacity 1)]
+    [mov (irt.instr "%1 = mov @wide_power : i64")]
+    (opt.opt-const-global-mul-shift-note! (&mut copies) (&mut counts) mov)
+    (test.assert-i64-eq
+      (imap.len (& copies))
+      0
+      "mutable global copy is not a constant fact")
+    ;; Deliberately inject a stale fact to test the rewrite boundary as well.
+    (match (irt.instr "%1 = mov @wide_power : i64")
+      [(Mov _ (Global name) _)
+        (imap.insert-ref! (&mut copies) 1 (ir.compiler-ir-symbol-id name))]
+      [_ unit])
     (let
-      [func (scalar-function mode)]
-      [_addr-taken (install! (& func))]
-      [_valid (valid! (& func))]
-      [out (div-run func)]
-      (valid! (& out))
-      (test.assert-i64-eq
-        (count (& out) 1)
-        (if (= mode 0)
-          1
-          0)
-        "only untainted scalar reads and results rewrite"))))
+      [out
+        (opt.opt-const-global-mul-shift-seq
+          (& (constants))
+          (& copies)
+          (& counts)
+          (irt.instrs "%3 = mul %0, %1 : i64"))]
+      (test.assert-true
+        (match (ir.compiler-ir-instr-seq-borrow out 0)
+          [(BinOp _ (Mul) _ _ _) true]
+          [_ false])
+        "a stale multiplier fact cannot bypass the RHS gate"))))
 
 (define (fact-function [mode : i64]) : ir.CompilerIrFunction
   (irt.func
@@ -556,6 +660,23 @@
   (let
     [old (div-function true)]
     [old-blocks (opt.opt-function-blocks old)]
+    [_old (taint! 8 (& old-blocks))]
+    [no-mul
+      (opt.opt-const-global-mul-shift-final
+        (& (constants))
+        (scalar-function false 0))]
+    (test.assert-i64-eq
+      (count (& no-mul) 0)
+      1
+      "no Mul leaves the function unchanged")
+    (let
+      [func (mul-function false)]
+      [_addr-taken (install! (& func))]
+      [clean (opt.opt-const-global-mul-shift-final (& (constants)) func)]
+      (test.assert-i64-eq
+        (count (& clean) 2)
+        1
+        "next Mul candidate reads the installed set"))
     (taint! 8 (& old-blocks))
     (let
       [func

@@ -16892,11 +16892,13 @@
     [ctx : tc_core.TcContext (tc-selected-test-context pools)]
     [name : i64 (ci.intern "selected-tuple-parameter")]
     [type : ast.AstType
-      (ast.ast-ty-tuple
+      (ast.ast-ty-tuple-with-pools
+        pools
         (ast.ast-type-cons-with-pools
           pools
           (&
-            (ast.ast-ty-tuple
+            (ast.ast-ty-tuple-with-pools
+              pools
               (ast.ast-type-cons-with-pools
                 pools
                 (& (ast.AstType.I64))

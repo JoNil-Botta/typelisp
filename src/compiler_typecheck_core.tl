@@ -65082,15 +65082,14 @@
       [(Array elem _)
         (tc-plain-equality? ctx (tc-context-type-get ctx elem) hidden)]
       [(Tuple boxed)
-        (begin
-          (for [i (iterator.range 0 (ast.ty-node-list-len boxed))]
-            (unless
-              (tc-plain-equality?
-                ctx
-                (tc-context-type-get ctx (ast.ty-node-list-get boxed i))
-                hidden)
-              (return false)))
-          true)]
+        (for [i (iterator.range 0 (ast.ty-node-list-len boxed))]
+          (unless
+            (tc-plain-equality?
+              ctx
+              (tc-context-type-get ctx (ast.ty-node-list-get boxed i))
+              hidden)
+            (return false)))
+        true]
       [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
         (when
           (tc-cleanup-owning-aggregate-type?
@@ -111035,15 +111034,14 @@
     [(or (DynArray elem) (Box elem) (Array elem _))
       (tc-spawn-global-type-sync? ctx (& (ast.ty-node-get elem)) stack)]
     [(Tuple elems)
-      (begin
-        (for [i (iterator.range 0 (ast.ty-node-list-len elems))]
-          (unless
-            (tc-spawn-global-type-sync?
-              ctx
-              (& (ast.ty-node-get (ast.ty-node-list-get elems i)))
-              stack)
-            (return false)))
-        true)]
+      (for [i (iterator.range 0 (ast.ty-node-list-len elems))]
+        (unless
+          (tc-spawn-global-type-sync?
+            ctx
+            (& (ast.ty-node-get (ast.ty-node-list-get elems i)))
+            stack)
+          (return false)))
+      true]
     [(StructArgs name lifetimes)
       (and (= lifetimes 0) (tc-spawn-global-nominal-sync? ctx name stack false))]
     [(EnumArgs name lifetimes)

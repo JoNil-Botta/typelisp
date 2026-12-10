@@ -3937,7 +3937,8 @@
       (ctfe.ctfe-materialize-generated-name-id "owner-region")]
     [text-region : i64 (ctfe.ctfe-materialize-generated-name-id "text-region")]
     [expected : ast.AstType
-      (ast.ast-ty-tuple
+      (ast.ast-ty-tuple-with-pools
+        pools
         (ast.ast-type-cons-with-pools
           pools
           (&
@@ -4080,7 +4081,8 @@
     [text-region : i64
       (ctfe.ctfe-materialize-generated-name-id "lambda1-text-region")]
     [parameter-type : ast.AstType
-      (ast.ast-ty-tuple
+      (ast.ast-ty-tuple-with-pools
+        pools
         (ast.ast-type-cons-with-pools
           pools
           (&

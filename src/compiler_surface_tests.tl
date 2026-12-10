@@ -1247,7 +1247,8 @@
           (match (ast.ast-node-pool-context-type-get pools signature)
             [(Func args result)
               (let
-                [items : ast.AstTypeList (ast.ty-node-type-list args)]
+                [items : ast.AstTypeList
+                  (ast.ast-node-pool-context-type-list pools args)]
                 (and
                   (= (ast.ast-type-list-len (& items)) 1)
                   (match (ast.ast-node-pool-context-type-get

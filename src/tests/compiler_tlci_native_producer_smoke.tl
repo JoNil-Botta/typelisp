@@ -2122,7 +2122,8 @@
     [owner-region : i64 (ci.intern "lambda-owner-region")]
     [text-region : i64 (ci.intern "lambda-text-region")]
     [lambda-ty : ast.AstType
-      (ast.ast-ty-tuple
+      (ast.ast-ty-tuple-with-pools
+        pools
         (ast.ast-type-cons-with-pools
           pools
           (&
@@ -2172,7 +2173,8 @@
   (match actual
     [(Tuple elems-box)
       (let
-        [elems : ast.AstTypeList (ast.ty-node-type-list elems-box)]
+        [elems : ast.AstTypeList
+          (ast.ast-node-pool-context-type-list (deref pools) elems-box)]
         (and
           (= (ast.ast-type-list-len (& elems)) 2)
           (match (ast.ast-node-pool-context-type-get
@@ -2250,7 +2252,8 @@
     [owner-region : i64 (ci.intern "lambda1-owner-region")]
     [text-region : i64 (ci.intern "lambda1-text-region")]
     [lambda-ty : ast.AstType
-      (ast.ast-ty-tuple
+      (ast.ast-ty-tuple-with-pools
+        pools
         (ast.ast-type-cons-with-pools
           pools
           (&

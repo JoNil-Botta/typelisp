@@ -695,7 +695,8 @@
   (match (host.compiler-comptime-host-result-value)
     [(Type (Tuple elems-box))
       (let
-        [elems : ast.AstTypeList (ast.ty-node-type-list elems-box)]
+        [elems : ast.AstTypeList
+          (ast.ast-node-pool-context-type-list (deref pools) elems-box)]
         (and
           (= (ast.ast-type-list-len (& elems)) 2)
           (match (ast.ast-node-pool-context-type-get

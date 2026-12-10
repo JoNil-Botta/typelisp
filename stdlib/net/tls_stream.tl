@@ -354,6 +354,7 @@
 
 ;: A started client session or the reason it could not start.
 (defenum Session
+  (:must-use)
   (:cleanup close-session)
   (SessionReady tls.Client (:owned))
   (SessionFailed TlsError))

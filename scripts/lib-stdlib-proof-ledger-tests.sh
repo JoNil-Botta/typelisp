@@ -451,22 +451,22 @@ cat "$w/pin" "$w/pin" > "$w/duplicate"
 expect_failure 'duplicate ID' check_constant "$w/decl" "$w/duplicate"
 expect_failure 'identity without proof owner' "$w/verify$suffix" "$w/decl" "$w/empty" "$w/empty" "$tool/open-gaps.txt" "$w/pin"
 
-# 72 owners suffice for 5,121 distinct resolved edges. Cross the production
+# 102 owners suffice for 10,241 distinct resolved edges. Cross the production
 # limit by changing one edge only, with every endpoint declared.
 awk 'BEGIN {
-    for (i=0; i<72; i++)
+    for (i=0; i<102; i++)
         printf "decl\tf%d\tfunction\ttest.tl\t1\t1\tordinary\t-\t-\t-\n", i
-    for (i=0; i<5120; i++) printf "call\tf%d\tf%d\n", int(i/72), i%72
+    for (i=0; i<10240; i++) printf "call\tf%d\tf%d\n", int(i/102), i%102
 }' > "$w/edge-limit"
 "$w/graph$suffix" "$w/edge-limit" >/dev/null
-printf 'call\tf71\tf8\n' >> "$w/edge-limit"
+printf 'call\tf101\tf8\n' >> "$w/edge-limit"
 expect_failure 'resolved edge cap exceeded' "$w/graph$suffix" "$w/edge-limit"
 awk 'BEGIN {
     print "decl\tf\tfunction\ttest.tl\t1\t1\tordinary\t-\t-\t-"
-    for (i=0; i<10240; i++) printf "operation\tf\tsurface:op%d\n", i
+    for (i=0; i<16384; i++) printf "operation\tf\tsurface:op%d\n", i
 }' > "$w/op-limit"
 "$w/graph$suffix" "$w/op-limit" >/dev/null
-printf 'operation\tf\tsurface:op10240\n' >> "$w/op-limit"
+printf 'operation\tf\tsurface:op16384\n' >> "$w/op-limit"
 expect_failure 'operation edge cap exceeded' "$w/graph$suffix" "$w/op-limit"
 
 # The same small, valid graph must fail when the run has spent its byte budget.

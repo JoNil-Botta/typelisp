@@ -1,0 +1,14 @@
+# A root that declares a prebuilt stdlib module's id (#11272): its rows share
+# the hydrated module id but not the interface's provenance, so the
+# source-types policy pass and the expansion walk never skip them as part of
+# the hydrated module's run (gate stage2-public-tool-cli-transcripts-4).
+# Run by scripts/verify-public-tools.sh.
+do none
+target -
+opt -
+
+case prebuilt-stdlib-root-claims-hydrated-module-id
+sh printf '%s\n' '(module stdlib.string)' '(import stdlib.io)' '(define bad : (& str) "x")' '(define (main) : i64 (io.print "hi") 0)' > "{{dir}}/claim.tl"
+run compile "{{dir}}/claim.tl" --target {{host-target}} -o "{{dir}}/claim.s"
+exit nonzero
+stderr contains elided reference lifetime is only allowed in function signatures

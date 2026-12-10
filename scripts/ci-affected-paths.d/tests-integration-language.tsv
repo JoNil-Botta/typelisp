@@ -1,0 +1,38 @@
+path	required	advisory	reason
+tests/integration/internal_abi_six_positions.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-codegen-target-parity	@corpus	Internal argument windows, C export bridges, callback and package boundaries run at every native optimization level.
+tests/integration/runtime_atomic_raw_pointer.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-regalloc-backend-asm-shape-gates	@corpus	Raw atomic C entries and ordinary Internal bodies retain independent call and assembly coverage.
+tests/integration/char_comparisons.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Unsigned byte comparisons are pinned through value, branch and conditional-move assembly on both targets.
+tests/integration/argv.tl	stage2-deterministic-assembly	@corpus	Direct fixture input in check-deterministic-asm.sh.
+tests/integration/arithmetic.tl	stage2-allocation-profile-verifier,stage2-compile-profile-verifier,stage2-deterministic-assembly	@corpus	Direct fixture input in verify-allocation-profile.sh, check-codegen-target-parity.sh, verify-compile-profile.sh, check-deterministic-asm.sh.
+tests/integration/calc.tl	stage2-deterministic-assembly,stage2-selfhost-compile-manifest	@corpus	Direct fixture input in check-deterministic-asm.sh.
+tests/integration/comptime_type_expr_worklist.tl	ir-observability-golden	@corpus	Direct fixture input in verify-ir-observability.sh.
+tests/integration/comptime_type_specialization.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
+tests/integration/cond.tl	stage2-prelude-macro-mutation-guard,ci-affected-selector-self-test,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4,stage2-public-tool-corpora	@corpus	Direct fixture in the prelude mutation guard and public conditional diagnostic matrix.
+tests/integration/control_flow.tl	stage2-deterministic-assembly	@corpus	Direct fixture input in check-codegen-target-parity.sh, check-deterministic-asm.sh.
+tests/integration/enum_match.tl	stage2-deterministic-assembly,stage2-windows-coff-batch-plan	@corpus	Direct fixture input in check-codegen-target-parity.sh, check-deterministic-asm.sh, verify-compile-batch-windows-coff.sh.
+tests/integration/enum_string_payload.tl	stage2-deterministic-assembly	@corpus	Direct fixture input in check-deterministic-asm.sh.
+tests/integration/factored_addresses.tl	ir-observability-golden	@corpus	Direct fixture input in verify-ir-observability.sh.
+tests/integration/factorial.tl	stage2-deterministic-assembly	@corpus	Direct fixture input in check-deterministic-asm.sh.
+tests/integration/fibonacci.tl	stage2-deterministic-assembly	@corpus	Direct fixture input in check-deterministic-asm.sh.
+tests/integration/functions.tl	stage2-allocation-profile-verifier,stage2-backend-target-assembly-parity,stage2-compile-profile-verifier,stage2-deterministic-assembly	@corpus	Direct fixture input in verify-allocation-profile.sh, check-backend-target-asm-parity.sh, check-codegen-target-parity.sh, verify-compile-profile.sh, check-deterministic-asm.sh.
+tests/integration/hash_length_chain.tl	ir-observability-golden	@corpus	Direct fixture input in verify-ir-observability.sh.
+tests/integration/hello.tl	stage2-deterministic-assembly,stage2-windows-coff-batch-plan,stage2-static-pe-link	@corpus	Direct fixture input for deterministic assembly, Windows COFF emission and PE linking.
+tests/integration/implicit_core_prelude.tl	stage2-prelude-macro-mutation-guard	@corpus	Direct fixture input in verify-prelude-mutation.sh.
+tests/integration/integer_literal_boundary_matrix.tl	stage2-windows-coff-batch-plan	@corpus	Direct fixture input in verify-compile-batch-windows-coff.sh.
+tests/integration/lexer.tl	stage2-deterministic-assembly,stage2-selfhost-compile-manifest	@corpus	Direct fixture input in check-deterministic-asm.sh.
+tests/integration/many_args.tl	stage2-backend-target-assembly-parity,stage2-deterministic-assembly	@corpus	Direct fixture input in check-backend-target-asm-parity.sh, check-codegen-target-parity.sh, check-deterministic-asm.sh.
+tests/integration/modules_main.tl	stage2-deterministic-assembly	@corpus	Direct fixture input in check-deterministic-asm.sh.
+tests/integration/narrow_div_mod.tl	stage2-deterministic-assembly	@corpus	Direct fixture input in check-deterministic-asm.sh.
+tests/integration/nested_eval.tl	stage2-deterministic-assembly,stage2-selfhost-compile-manifest	@corpus	Direct fixture input in check-deterministic-asm.sh.
+tests/integration/nullary_variant_call.tl	stage2-deterministic-assembly,stage2-selfhost-compile-manifest	@corpus	Direct fixture input in check-deterministic-asm.sh.
+tests/integration/parser.tl	stage2-deterministic-assembly,stage2-selfhost-compile-manifest	@corpus	Direct fixture input in check-deterministic-asm.sh.
+tests/integration/print_char.tl	stage2-deterministic-assembly	@corpus	Direct fixture input in check-deterministic-asm.sh.
+tests/integration/print_string.tl	stage2-deterministic-assembly	@corpus	Direct fixture input in check-deterministic-asm.sh.
+tests/integration/print.tl	stage2-deterministic-assembly	@corpus	Direct fixture input in check-deterministic-asm.sh.
+tests/integration/token.tl	stage2-deterministic-assembly	@corpus	Direct tracked input named by its owning verifier or compile manifest.
+tests/integration/tree.tl	stage2-deterministic-assembly	@corpus	Direct tracked input named by its owning verifier or compile manifest.
+tests/integration/u64_float_casts.tl	stage2-windows-coff-batch-plan	@corpus	Direct tracked input named by its owning verifier or compile manifest.
+tests/integration/unit_functions.tl	stage2-deterministic-assembly	@corpus	Direct tracked input named by its owning verifier or compile manifest.
+tests/integration/unit_main.tl	stage2-deterministic-assembly	@corpus	Direct tracked input named by its owning verifier or compile manifest.
+tests/integration/early_return.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Declared primary source or suite member in the reviewed fixture inventories.
+tests/integration/float_comparisons.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Declared primary source or suite member in the reviewed fixture inventories.

@@ -5,6 +5,7 @@
 (import compiler_backend as backend)
 (import compiler_backend_scalar as be_scalar)
 (import compiler_assemble_linux_x64 as asm)
+(import compiler_x64_mir_object as mir_obj)
 (import stdlib.vector)
 (import (vector.vector String) as roots)
 (import sym_i64_env as cfg)
@@ -95,12 +96,12 @@
           (string.>int (io.arg 3))
           (be_state.CompilerBackendMode.Scalar)
           (&mut link-inputs))
-          [(Ok text)
-            (match (build.source-tool-assemble-text
+          [(Ok object-unit)
+            (match (mir_obj.emit-obj
+              (& object-unit)
               (be_state.CompilerBackendTarget.Linux)
               (io.arg 2)
-              (io.arg 4)
-              (& text))
+              (io.arg 4))
               [(Ok) 0]
               [(Err message)
                 (io.eprintln "{}" message)

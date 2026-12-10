@@ -1075,7 +1075,7 @@
     (match (tlci-loader-test-emit-with-real-fixup)
       [(Err _) false]
       [(Ok bytes)
-        (match (tlci.tlci-parse-image (& bytes))
+        (match (tlci.tlci-parse-image (& bytes) true)
           [(Err _) false]
           [(Ok parsed)
             (let

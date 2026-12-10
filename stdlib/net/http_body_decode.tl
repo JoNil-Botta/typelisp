@@ -231,6 +231,7 @@
 
 ;: Validated decoder or a construction failure at wire offset zero.
 (defenum HttpBodyDecoderNewResult
+  (:must-use)
   (HttpBodyDecoderNewOk HttpBodyDecoder)
   (HttpBodyDecoderNewErr HttpBodyDecodeError))
 
@@ -252,6 +253,7 @@
 
 ;: Exactly one outcome from a feed, with its decoder or data continuation.
 (defenum HttpBodyStep
+  (:must-use)
   (:lifetimes input)
   (HttpBodyNeedInput HttpBodyDecoder)
   (HttpBodyData (HttpBodyDataStep input))
@@ -266,16 +268,19 @@
 
 ;: Terminal outcome after delivering a transport event.
 (defenum HttpBodyFinishResult
+  (:must-use)
   (HttpBodyFinishComplete HttpBodyDecoder)
   (HttpBodyFinishErr HttpBodyDecoder HttpBodyDecodeError))
 
 ;: Consuming extraction of the final counts and ordered trailers.
 (defenum HttpBodyCompletionResult
+  (:must-use)
   (HttpBodyCompletionOk HttpBodyCompletion)
   (HttpBodyCompletionUnavailable HttpBodyDecoder))
 
 ;: Internal outcome of scanning one byte of chunk framing.
 (defenum HttpBodyFramingByteResult
+  (:must-use)
   (HttpBodyFramingByteOk)
   (HttpBodyFramingByteErr HttpBodyErrorKind HttpBodyPhase))
 

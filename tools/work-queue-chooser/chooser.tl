@@ -100,7 +100,7 @@
         (set!
           (array-ref dst index)
           (replace! (array-ref src index) (Candidate 0 0 "" 0)))
-        (set! index (+ index 1))))))
+        (+= index 1)))))
 
 (define (cand-builder-grow! [builder : (&mut builder CandBuilder)]) : unit
   (let
@@ -193,9 +193,9 @@
                   out
                   (string.substring input segment-start (- i segment-start)))
                 "?"))
-            (set! i (+ i 1))
+            (+= i 1)
             (set! segment-start i))
-          (set! i (+ i 1)))))
+          (+= i 1))))
     (string.append
       out
       (string.substring input segment-start (- n segment-start)))))
@@ -247,7 +247,7 @@
             (set! found true)
             unit)]
         [(JsonMissing) unit])
-      (set! i (+ i 1)))
+      (+= i 1))
     found))
 
 ;: PR labels use GitHub's array of objects with string `name` fields. Validate
@@ -270,7 +270,7 @@
                   [_ false])]
               [(JsonMissing) false])]
           [(JsonMissing) false]))
-      (set! index (+ index 1)))
+      (+= index 1))
     valid))
 
 ;: Missing labels retain legacy snapshot compatibility; explicit malformed
@@ -295,7 +295,7 @@
         [(JsonFound item)
           (unless (pr-labels-valid? item) (set! invalid-index index))]
         [(JsonMissing) unit])
-      (set! index (+ index 1)))
+      (+= index 1))
     (if (< invalid-index 0)
       ""
       (string.append
@@ -382,7 +382,7 @@
             unit
             (set! ok false))]
         [(JsonMissing) unit])
-      (set! i (+ i 1)))
+      (+= i 1))
     ok))
 
 ;: Missing or empty `statusCheckRollup` means the PR has no checks and remains
@@ -444,7 +444,7 @@
             (cand-builder-push! out (pr-candidate head))
             unit)]
         [(JsonMissing) unit])
-      (set! i (+ i 1)))))
+      (+= i 1))))
 
 ;: Shortest digit run treated as an issue reference inside a branch name or PR
 ;: title. Four digits keeps `cycle28-divmod-hoist` and `perf-opt2-cycle1` from
@@ -481,7 +481,7 @@
             (string.is-string-prefix-at (& text) (& needle) i))
             (set! found true)
             unit)
-          (set! i (+ i 1)))))
+          (+= i 1))))
     found))
 
 (define (chooser-digit? [c : char]) : bool
@@ -539,7 +539,7 @@
             (set! found true)
             unit)]
         [(JsonMissing) unit])
-      (set! i (+ i 1)))
+      (+= i 1))
     found))
 
 ;: Append a JSON array of issue objects as candidates, preserving source order.
@@ -568,7 +568,7 @@
             unit
             (cand-builder-push! out (issue-candidate head)))]
         [(JsonMissing) unit])
-      (set! i (+ i 1)))))
+      (+= i 1))))
 
 ;: Look up the JSON array stored at `field`, or an empty sequence when absent.
 (define (json-field-array [value : json.Json] [field : String]) : json.JsonSeq
@@ -611,9 +611,9 @@
         [(JsonFound head)
           (if (json-field-bool head "isDraft")
             unit
-            (set! open (+ open 1)))]
+            (+= open 1))]
         [(JsonMissing) unit])
-      (set! i (+ i 1)))
+      (+= i 1))
     open))
 
 ;: Claims may explain an empty review lane at any backlog size. Count from the
@@ -625,10 +625,9 @@
     [claimed : i64 0]
     (while (< index count)
       (match (json.list-get-index (chooser-shared-view items) index)
-        [(JsonFound item)
-          (when (pr-review-claimed? item) (set! claimed (+ claimed 1)))]
+        [(JsonFound item) (when (pr-review-claimed? item) (+= claimed 1))]
         [(JsonMissing) unit])
-      (set! index (+ index 1)))
+      (+= index 1))
     claimed))
 
 ;: Count issue-lane exclusions that explain an empty saturated queue. A ready
@@ -650,13 +649,11 @@
                 (json-field-number (chooser-shared-view head) "number"))]
             [ready : bool (issue-ready? (chooser-shared-view head))]
             (cond
-              [(and ready (not claimed))
-                (set! ready-held-back (+ ready-held-back 1))]
-              [(and (not ready) claimed)
-                (set! research-claimed (+ research-claimed 1))]
+              [(and ready (not claimed)) (+= ready-held-back 1)]
+              [(and (not ready) claimed) (+= research-claimed 1)]
               [else unit]))]
         [(JsonMissing) unit])
-      (set! i (+ i 1)))
+      (+= i 1))
     (SaturationCounts ready-held-back research-claimed)))
 
 ;: Render the stable, single-line successful signal for intentional
@@ -753,7 +750,7 @@
       (if (= (__tl-project-field (cand-nth cands i) kind) target-kind)
         (set! found true)
         unit)
-      (set! i (+ i 1)))
+      (+= i 1))
     found))
 
 (cfg
@@ -807,7 +804,7 @@
             (string.append
               (string.int->string (+ 7000 index))
               ",\"labels\":[{\"name\":\"ready-for-implementation\"},{\"name\":\"p0\"}]}"))))
-      (set! index (+ index 1)))
+      (+= index 1))
     (set! text (string.append text "]}"))
     (match (json.parse (& text))
       [(OkJson root)

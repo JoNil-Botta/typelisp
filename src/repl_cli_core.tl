@@ -1283,6 +1283,8 @@
         (driver.compiler-driver-package-runtime-release-entry! scope))
       result)))
 
+;; The row keeps the lifetime schema but prints `-` for peak_delta: each line's
+;; peak is measured by its nested source-tool job, not the REPL's (#11220).
 (defmacro (repl-with-source-scratch
   [_owner : Expr]
   [_lifetime : Expr]
@@ -1292,17 +1294,21 @@
     `(with-scratch
       (let
         [start-total : i64 (profile.alloc-total)]
-        [start-peak : i64 (profile.compile-wide-peak-current)]
         [result ,body]
+        [cumulative-alloc : i64 (- (profile.alloc-total) start-total)]
+        [retained-live : i64
+          (driver.compiler-driver-profile-arena-bytes (arena.tl_arena_current))]
         (io.print-error
-          (driver.compiler-driver-profile-lifetime-line
-            "repl-source-release"
+          (str_cat.str-cat
+            "compile-profile-lifetime|repl-source-release|"
             ,_owner
+            "|"
             ,_lifetime
-            (- (profile.alloc-total) start-total)
-            (driver.compiler-driver-profile-arena-bytes
-              (arena.tl_arena_current))
-            (- (profile.compile-wide-peak-current) start-peak)))
+            "|"
+            (string.int->string cumulative-alloc)
+            "|"
+            (string.int->string retained-live)
+            "|-\n"))
         result))
     `(with-scratch ,body)))
 

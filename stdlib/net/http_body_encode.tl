@@ -100,23 +100,27 @@
 
 ;: Checked encoder construction or an initialization failure.
 (defenum HttpRequestBodyNewResult
+  (:must-use)
   (HttpRequestBodyNewOk HttpRequestBodyEncoder)
   (HttpRequestBodyNewErr HttpRequestBodyError))
 
 ;: NoFrame consumes zero bytes. Frame carries its consumed count and wire
 ;: bytes. A terminal frame consumes zero producer bytes.
 (defenum HttpRequestBodyStep
+  (:must-use)
   (HttpRequestBodyNoFrame)
   (HttpRequestBodyFrame i64 byte_buf.ByteBuf)
   (HttpRequestBodyErr HttpRequestBodyError))
 
 ;: Result of preflighting all cumulative counters for a frame.
 (defenum HttpRequestBodyProgressResult
+  (:must-use)
   (HttpRequestBodyProgressOk HttpRequestBodyProgress)
   (HttpRequestBodyProgressErr HttpRequestBodyErrorKind))
 
 ;: Preflighted wire size of the terminal frame or a limit error.
 (defenum HttpRequestBodyTerminalSizeResult
+  (:must-use)
   (HttpRequestBodyTerminalSizeOk i64)
   (HttpRequestBodyTerminalSizeErr HttpRequestBodyErrorKind))
 

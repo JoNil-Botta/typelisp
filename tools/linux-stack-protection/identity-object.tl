@@ -2,6 +2,7 @@
 ;; identity. Source roots under test are supplied separately from its backend.
 (import compiler_backend_state as be_state)
 (import build_run_core as build)
+(import compiler_x64_mir_object as mir_obj)
 (import stdlib.vector)
 (import (vector.vector String) as roots)
 (import sym_i64_env as cfg)
@@ -22,17 +23,16 @@
     (roots.push-ref! (&mut search) (io.arg 6))
     (match (build.source-tool-emit-program-assembly
       (io.arg 2)
-      (build.SourceToolProgram.Source search (cfg.sym-i64-empty))
+      (build.SourceToolProgram.Source
+        search
+        (cfg.sym-i64-empty)
+        build.SourceToolLint.Disabled)
       target
       (string.>int (io.arg 3))
       (be_state.CompilerBackendMode.Scalar)
       (&mut link-inputs))
-      [(Ok text)
-        (match (build.source-tool-assemble-text
-          target
-          (io.arg 2)
-          (io.arg 4)
-          (& text))
+      [(Ok object-unit)
+        (match (mir_obj.emit-obj (& object-unit) target (io.arg 2) (io.arg 4))
           [(Ok) 0]
           [(Err message)
             (io.eprintln "{}" message)

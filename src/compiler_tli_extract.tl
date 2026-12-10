@@ -4737,7 +4737,8 @@
                 (match (codec.tli-decode-directory-for
                   (& encoded)
                   producer-identity
-                  target-triple)
+                  target-triple
+                  codec.TliTrust.Verify)
                   [(Err fail) (return (Err fail.message))]
                   [(Ok dir)
                     (when

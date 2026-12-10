@@ -78253,6 +78253,27 @@
           -1))
       -1)))
 
+;; `__tl_float_mul_add` has no lane-wise SPMD lowering, so foreach accepts it
+;; only with uniform operands, like the exact stdlib fallback it replaces.
+(define (tc-spmd-uniform-only-intrinsic?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [raw-name : i64]
+  [arg-count : i64]) : bool
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (tc-context-structural-session ctx)]
+    (and
+      (cbi.compiler-builtin-typecheck-float-mul-add-id?
+        (tc-builtin-call-spelling-id
+          session
+          raw-name
+          (tc-hygiene-global-name-id? session raw-name)))
+      (let
+        [builtin : TcCallBuiltinName
+          (tc-call-builtin-name ctx env raw-name arg-count)]
+        (= builtin.arm 23)))))
+
 (define (tc-spmd-inline-helper-resolve-name
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -81953,7 +81974,9 @@
             (match (try (tc-spmd-expr-list ctx expr-bases env spmd-env args))
               [(TcSpmdExprListInfo class next-env)
                 (tc-spmd-finish expr-ty class next-env)])]
-          [(= ps-kind 3)
+          [(or
+              (= ps-kind 3)
+              (tc-spmd-uniform-only-intrinsic? ctx env raw-name args.len))
             (tc-spmd-uniform-args-call ctx expr-bases env spmd-env expr-ty args)]
           [(>= ps-kind 0) (tc-spmd-finish expr-ty Uniform spmd-env)]
           [else

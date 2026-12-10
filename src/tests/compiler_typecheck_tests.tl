@@ -8120,6 +8120,24 @@
     (compiler-typecheck-stdlib-math-source-check?
       "(define (main) : f32 (__tl_float_mul_add (cast 2.0 : f32) (cast 3.0 : f32) (cast 4.0 : f64)))"
       "typecheck: __tl_float_mul_add operands must have the same float type")
+    ;; No lane-wise SPMD lowering: foreach admits uniform operands only.
+    (compiler-typecheck-stdlib-math-source-check?
+      "(define (main) : i64
+  (let
+    [a : f64 3.0]
+    [out : (Array f64 4) (array 0.0 0.0 0.0 0.0)]
+    (foreach ([i : i64 0 4]) (set! (array-ref out i) (__tl_float_mul_add a 2.0 1.0)))
+    0))"
+      "")
+    (compiler-typecheck-stdlib-math-source-check?
+      "(define (main) : i64
+  (let
+    [xs : (Array f64 4) (array 1.0 2.0 3.0 4.0)]
+    [out : (Array f64 4) (array 0.0 0.0 0.0 0.0)]
+    (foreach ([i : i64 0 4])
+      (set! (array-ref out i) (__tl_float_mul_add (array-ref xs i) 2.0 1.0)))
+    0))"
+      "typecheck: foreach calls with varying arguments are not supported")
     (compiler-typecheck-error-ok?
       "(define (main) : f64 (__tl_float_mul_add 2.0 3.0 4.0))"
       "typecheck: unbound name __tl_float_mul_add")

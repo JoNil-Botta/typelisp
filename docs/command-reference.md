@@ -657,19 +657,24 @@ Options:
 
 ```text
 Usage:
-    typelisp toolchain discover-linux --driver <path> --dialect <gcc|clang> --scratch <dir>
+    typelisp toolchain discover-linux --driver <path> --dialect <gcc|clang> --scratch <dir> --runtime-floor <ver> [--profile-id <id>] [--out-dir <dir>]
 
 Summary:
     Run bounded, clean-environment probes of one installed x86-64 Linux GCC or
-    Clang driver and print the discovered import request. PATH is never
-    searched and no command the driver emits is executed. Probes run in a new
-    private directory inside --scratch, removed afterwards; nothing else in
-    --scratch is written.
+    Clang driver, print the discovered import request, then hand it to the
+    explicit Linux importer and print one sealed profile fingerprint or
+    unsupported reason per output mode. PATH is never searched and no command
+    the driver emits is executed. Probes run in a new private directory inside
+    --scratch, removed afterwards; nothing else in --scratch is written. The
+    libc runtime floor is declared by the caller, never discovered.
 
 Options:
     --driver <path>                Absolute path of the driver to probe
     --dialect <gcc|clang>          Declared driver command-line dialect
     --scratch <dir>                Existing absolute directory to hold the private probe directory
+    --runtime-floor <ver>          Declared libc runtime floor, MAJOR.MINOR[.PATCH]
+    --profile-id <id>              Profile id prefix (default linux-<dialect>)
+    --out-dir <dir>                Existing directory to write each sealed profile frame into
 ```
 
 ## typelisp tree

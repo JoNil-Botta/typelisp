@@ -192,6 +192,9 @@
               length
               stop)]
           [tag : i64 (cast (string.string-ref spec start) : i64)]
+          ;; A trailing `?` marks an as-needed row.
+          [as-needed : bool
+            (= (cast (string.string-ref spec (- end 1)) : i64) 63)]
           (set!
             (array-ref out k)
             (t.LinuxModeRow
@@ -200,7 +203,17 @@
                 [(= tag 69) (n.EndInput)]
                 [(= tag 68) (n.DefaultInput)]
                 [else (n.RuntimeInput)])
-              (string.substring spec (+ start 2) (- end (+ start 2)))))
+              (string.substring
+                spec
+                (+ start 2)
+                (-
+                  end
+                  (+
+                    start
+                    (if as-needed
+                      3
+                      2))))
+              as-needed))
           (set! start (+ end 1))))
       out)))
 
@@ -231,20 +244,25 @@
 (define (supported
   [kind : t.LinuxModeKind]
   [spec : (& s str)]
-  [interpreter : bool]
+  [interpreter : (& i str)]
   [executable : bool]) : t.LinuxImportMode
   (t.LinuxImportMode
     kind
     (t.ModeSupported
       (t.LinuxModeSupport
         (rows spec)
-        (if interpreter
-          (t.LoaderFile "loader")
+        (if (> (string.string-length interpreter) 0)
+          (t.LoaderFile "loader" (string.copy interpreter))
           (t.NoLinuxInterpreter))
         (if executable
           (n.RuntimeEntry "_start")
           (n.NoEntry))
         (hardening)))))
+
+(define (loader-spelling [musl : bool]) : String
+  (if musl
+    "/lib/ld-musl-x86_64.so.1"
+    "/lib64/ld-linux-x86-64.so.2"))
 
 (define (fake-modes [musl : bool]) : (__tl_dyn-array t.LinuxImportMode)
   (let
@@ -253,7 +271,7 @@
         "D:loader"
         "D:libc-so D:libc-nonshared D:loader")]
     (__tl_make-array
-      (supported (t.ModeRelocatable) "" false false)
+      (supported (t.ModeRelocatable) "" "" false)
       (supported
         (t.ModeDynNonPie)
         (&
@@ -261,7 +279,7 @@
             "S:crt1 S:crti S:crtbegin "
             (string.copy (& dynamic-libc))
             " R:libgcc R:libgcc-s E:crtend E:crtn"))
-        true
+        (loader-spelling musl)
         true)
       (supported
         (t.ModePie)
@@ -270,17 +288,17 @@
             "S:scrt1 S:crti S:crtbegins "
             (string.copy (& dynamic-libc))
             " R:libgcc R:libgcc-s E:crtends E:crtn"))
-        true
+        (loader-spelling musl)
         true)
       (supported
         (t.ModeStatic)
         "S:crt1 S:crti S:crtbegint D:libc-a R:libgcc R:libgcc-eh R:libc-a E:crtend E:crtn"
-        false
+        ""
         true)
       (supported
         (t.ModeStaticPie)
         "S:rcrt1 S:crti S:crtbegins D:libc-a R:libgcc R:libgcc-eh R:libc-a E:crtends E:crtn"
-        false
+        ""
         true)
       (supported
         (t.ModeDso)
@@ -289,7 +307,7 @@
             "S:crti S:crtbegins "
             (string.copy (& dynamic-libc))
             " R:libgcc R:libgcc-s E:crtends E:crtn"))
-        false
+        ""
         false))))
 
 (define (all-modes) : (__tl_dyn-array t.LinuxModeKind)
@@ -366,8 +384,12 @@
       (__tl_make-array (n.ProfileSearchRoot "sysroot" "usr/lib"))
       (n.DebugPolicy (n.DwarfDebug) (n.NoBuildId) (n.NoPdb) true))))
 
-(define (observed-kind [role : (& r t.LinuxFileRole)]) : t.LinuxObservedKind
-  (match role
+(define (observed-kind [row : (& r t.LinuxImportFile)]) : t.LinuxObservedKind
+  (match row.role
+    [(t.DriverRuntimeLibrary)
+      (if (string.contains (& row.relative) ".so")
+        (t.ObservedSharedObject)
+        (t.ObservedArchive))]
     [(or (t.LibcArchive) (t.LibcNonshared) (t.Libgcc) (t.LibgccEh))
       (t.ObservedArchive)]
     [(or (t.LibcShared) (t.LibgccShared) (t.Loader)) (t.ObservedSharedObject)]
@@ -413,7 +435,7 @@
           (observe
             (string.copy (& row.root-id))
             (string.copy (& row.relative))
-            (observed-kind (& row.role))
+            (observed-kind row)
             (str_cat.str-cat
               (string.copy (& request.target-triple))
               ":"
@@ -609,6 +631,51 @@
         [_ unit]))))
 
 (test
+  linux-import-as-needed-rows-round-trip-through-the-v2-frame
+  (let
+    [request : t.LinuxImportRequest
+      (with-mode
+        false
+        2
+        (supported
+          (t.ModePie)
+          "S:scrt1 S:crti S:crtbegins D:libc-so D:libc-nonshared D:loader? R:libgcc R:libgcc-s? E:crtends E:crtn"
+          "/lib64/ld-linux-x86-64.so.2"
+          true))]
+    [result : t.LinuxImportResult (imported (run (& request)))]
+    [limits : core.NativeLinkLimits (core.default-limits)]
+    (match (& (array-ref result.modes 2).status)
+      [(t.ModeProfile _ bytes _)
+        (match (reader.decode bytes (binary.ProfileDocument) (& limits.wire))
+          [(reader.Decoded tree)
+            (match (profile_schema.decode (ann tree : wire.Value))
+              [(profile_schema.Ok decoded)
+                (test.assert-i64-eq
+                  (cast decoded.schema-version : i64)
+                  2
+                  "as-needed rows live in the v2 profile schema")
+                (for [i (iterator.range 0 (array-length (& decoded.inputs)))]
+                  (let
+                    [row : (& decoded n.ProfileInput)
+                      (& (array-ref decoded.inputs i))]
+                    (test.assert-true
+                      (=
+                        row.as-needed
+                        (or
+                          (string.eq (& row.file-id) "loader")
+                          (string.eq (& row.file-id) "libgcc-s")))
+                      "decoded rows keep exactly their as-needed state")))
+                (match (codec.encode-profile-record (& decoded) (& limits.wire))
+                  [(codec.NativeBytes again)
+                    (test.assert-true
+                      (codec.bytes-equal? (& again) bytes)
+                      "the decoded profile re-encodes to identical bytes")]
+                  [_ (test.assert-true false "re-encode failed")])]
+              [_ (test.assert-true false "profile schema decode failed")])]
+          [_ (test.assert-true false "profile bytes do not decode")])]
+      [_ (test.assert-true false "the as-needed PIE mode is sealed")])))
+
+(test
   linux-import-host-root-independent
   (let
     [request : t.LinuxImportRequest (fake-request false)]
@@ -656,7 +723,7 @@
         (supported
           (t.ModeStatic)
           "E:crtend E:crtn S:crt1 S:crti S:crtbegint D:libc-a R:libgcc R:libgcc-eh R:libc-a"
-          false
+          ""
           true))
       (test.assert-false
         (same-identity?
@@ -684,6 +751,48 @@
     [request : t.LinuxImportRequest (fake-request musl)]
     (set! (array-ref request.modes index) mode)
     request))
+
+(test
+  linux-import-as-needed-rows-are-shared-objects-and-sealed
+  (let
+    [pie : String
+      "S:scrt1 S:crti S:crtbegins D:libc-so D:libc-nonshared D:loader? R:libgcc R:libgcc-s? E:crtends E:crtn"]
+    [base : t.LinuxImportResult (imported (run (& (fake-request false))))]
+    [needed : t.LinuxImportResult
+      (imported
+        (run
+          (&
+            (with-mode
+              false
+              2
+              (supported (t.ModePie) (& pie) "/lib64/ld-linux-x86-64.so.2" true)))))]
+    (test.assert-false
+      (same-identity? (mode-identity (& base) 2) (mode-identity (& needed) 2))
+      "the as-needed state is part of the sealed profile")
+    (test.assert-true
+      (rejects-request?
+        (with-mode
+          false
+          2
+          (supported
+            (t.ModePie)
+            "S:scrt1 S:crti S:crtbegins D:libc-so D:libc-nonshared? D:loader R:libgcc R:libgcc-s E:crtends E:crtn"
+            "/lib64/ld-linux-x86-64.so.2"
+            true))
+        (t.InvalidMode))
+      "an archive row is never as-needed")
+    (test.assert-true
+      (rejects-request?
+        (with-mode
+          false
+          2
+          (supported
+            (t.ModePie)
+            "S:scrt1? S:crti S:crtbegins D:libc-so D:libc-nonshared D:loader R:libgcc R:libgcc-s E:crtends E:crtn"
+            "/lib64/ld-linux-x86-64.so.2"
+            true))
+        (t.InvalidMode))
+      "an object row is never as-needed")))
 
 (test
   linux-import-rejects-target-and-family-mixing
@@ -735,7 +844,7 @@
         (supported
           (t.ModePie)
           "S:scrt1 S:crtbegins D:libc-so D:libc-nonshared D:loader R:libgcc R:libgcc-s E:crtends E:crtn"
-          true
+          "/lib64/ld-linux-x86-64.so.2"
           true))
       (t.MissingRow))
     "missing crti is rejected")
@@ -747,7 +856,7 @@
         (supported
           (t.ModePie)
           "S:crti S:scrt1 S:crtbegins D:libc-so D:libc-nonshared D:loader R:libgcc R:libgcc-s E:crtends E:crtn"
-          true
+          "/lib64/ld-linux-x86-64.so.2"
           true))
       (t.SwappedRow))
     "swapped startup rows are rejected")
@@ -759,7 +868,7 @@
         (supported
           (t.ModeStatic)
           "S:crt1 S:crti S:crti S:crtbegint D:libc-a R:libgcc R:libgcc-eh R:libc-a E:crtend E:crtn"
-          false
+          ""
           true))
       (t.DuplicateRow))
     "duplicate CRT row is rejected")
@@ -771,7 +880,7 @@
         (supported
           (t.ModeStaticPie)
           "S:rcrt1 S:crti S:crtbegins D:libc-a R:libgcc-eh R:libc-a E:crtends E:crtn"
-          false
+          ""
           true))
       (t.MissingRow))
     "missing runtime row is rejected")
@@ -783,7 +892,7 @@
         (supported
           (t.ModeStaticPie)
           "S:rcrt1 S:crti S:crtbegins D:libc-a R:libgcc R:libgcc-s R:libc-a E:crtends E:crtn"
-          false
+          ""
           true))
       (t.MissingRow))
     "a dynamic runtime row cannot stand in for libgcc_eh")
@@ -795,10 +904,30 @@
         (supported
           (t.ModePie)
           "S:scrt1 S:crti S:crtbegins D:libc-so D:libc-nonshared D:loader R:libgcc R:libgcc-s E:crtends E:crtn"
-          false
+          ""
           true))
       (t.InvalidInterpreter))
     "dynamic executable without loader is rejected")
+  (let
+    [spellings : (Array String 4)
+      (array
+        "lib64/ld-linux-x86-64.so.2"
+        "/lib64/../lib/ld-linux-x86-64.so.2"
+        "/lib64/libc.so.6"
+        "/")]
+    (for [i (iterator.range 0 4)]
+      (test.assert-true
+        (rejects-request?
+          (with-mode
+            false
+            2
+            (supported
+              (t.ModePie)
+              "S:scrt1 S:crti S:crtbegins D:libc-so D:libc-nonshared D:loader R:libgcc R:libgcc-s E:crtends E:crtn"
+              (& (array-ref spellings i))
+              true))
+          (t.InvalidInterpreter))
+        "the interpreter spelling is an absolute normalized loader path")))
   (test.assert-true
     (rejects-request?
       (with-mode
@@ -807,7 +936,7 @@
         (supported
           (t.ModeDso)
           "S:crti S:crtbegins D:libc-so D:libc-nonshared R:libgcc R:libgcc-s E:crtends E:crtn"
-          false
+          ""
           false))
       (t.MissingRow))
     "glibc dynamic default rows need the loader for __tls_get_addr")
@@ -819,7 +948,7 @@
         (supported
           (t.ModeStatic)
           "S:crt1 S:crti S:crtbegint D:libc-a R:libgcc R:libgcc-eh E:crtend E:crtn"
-          false
+          ""
           true))
       (t.MissingRow))
     "static runtime rows repeat libc.a after libgcc_eh")
@@ -831,13 +960,13 @@
         (supported
           (t.ModeStatic)
           "S:crt1 S:crti S:crtbegint D:libc-a D:libm-a R:libgcc R:libgcc-eh R:libc-a E:crtend E:crtn"
-          false
+          ""
           true))
       (t.UndeclaredRow))
     "row naming an undeclared file is rejected")
   (test.assert-true
     (rejects-request?
-      (with-mode false 3 (supported (t.ModeStatic) "" false true))
+      (with-mode false 3 (supported (t.ModeStatic) "" "" true))
       (t.EmptySupportedMode))
     "supported linking mode without rows is rejected")
   (let
@@ -1092,3 +1221,56 @@
         (linux_import.import-linux-profiles (& request) (& binding))
         (t.ObservationMismatch))
       "an observation that matches no selected file is rejected")))
+
+;; The glibc request with one more driver runtime library file and its
+;; static-mode rows replaced by `spec`.
+(define (with-runtime-library [relative : String] [spec : (& s str)]) : t.LinuxImportRequest
+  (let
+    [request : t.LinuxImportRequest (fake-request false)]
+    [count : i64 (array-length (& request.files))]
+    [files : (__tl_dyn-array t.LinuxImportFile)
+      (__tl_make-array t.LinuxImportFile (+ count 1))]
+    (for [i (iterator.range 0 count)]
+      (set! (array-ref files i) (clone.deep (array-ref request.files i))))
+    (set!
+      (array-ref files count)
+      (file "libatomic" (t.DriverRuntimeLibrary) "gcc" relative))
+    (set! request.files files)
+    (set! (array-ref request.modes 3) (supported (t.ModeStatic) spec "" true))
+    request))
+
+(test
+  linux-import-admits-allowlisted-driver-runtime-libraries
+  (let
+    [static : String
+      "S:crt1 S:crti S:crtbegint D:libc-a R:libgcc R:libgcc-eh R:libatomic R:libc-a E:crtend E:crtn"]
+    (test.assert-true
+      (profile-modes?
+        (&
+          (imported
+            (run
+              (&
+                (with-runtime-library
+                  "lib/gcc/x86_64-linux-gnu/13/libatomic.a"
+                  (& static))))))
+        "fake-glibc")
+      "an allowlisted runtime archive is a static runtime row")
+    (test.assert-true
+      (rejects-request?
+        (with-runtime-library "lib/gcc/x86_64-linux-gnu/13/libfoo.a" (& static))
+        (t.InvalidFile))
+      "a library outside the allowlist is rejected")
+    (test.assert-true
+      (rejects-request?
+        (with-runtime-library
+          "lib/gcc/x86_64-linux-gnu/13/libatomic.so.1"
+          (& static))
+        (t.InvalidMode))
+      "a static link admits only archive runtime libraries")
+    (test.assert-true
+      (rejects-request?
+        (with-runtime-library
+          "lib/gcc/x86_64-linux-gnu/13/libatomic.a"
+          "S:crt1 S:libatomic S:crti S:crtbegint D:libc-a R:libgcc R:libgcc-eh R:libc-a E:crtend E:crtn")
+        (t.SwappedRow))
+      "a runtime library is only a runtime row")))

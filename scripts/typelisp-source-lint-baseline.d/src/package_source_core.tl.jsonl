@@ -1,0 +1,5 @@
+{"path":"src/package_source_core.tl","owner":"decl-v1/6:define29:package-source-vec-copy-range","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"1/1/1:(12/1:&12/5:items2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"src/package_source_core.tl","owner":"decl-v1/6:define32:package-source-sort-entries-from","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"0C/1/1:(12/1:&12/7:entries2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"src/package_source_core.tl","owner":"decl-v1/6:define32:package-source-sort-entries-from","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"1E/1/1:(12/1:&12/7:entries2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"src/package_source_core.tl","owner":"decl-v1/6:define35:package-source-vec-insert-slot-from","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"0C/1/1:(12/1:&12/5:items2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"src/package_source_core.tl","owner":"decl-v1/6:define35:package-source-vec-insert-slot-from","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"1E/1/1:(12/1:&12/5:items2/1:)","provenance":"editable-source","occurrence":0}

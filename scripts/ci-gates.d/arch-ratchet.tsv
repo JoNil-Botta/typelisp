@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+arch-ratchet	971	linux	architecture net-LOC ratchet	-	-	256	-	scripts/check-arch-ratchet.sh --self-test && scripts/check-arch-ratchet.sh	linux-2	-	compiler	Sums the base-relative net LOC of the retiring compiler sources named in scripts/arch-ratchet.tsv.

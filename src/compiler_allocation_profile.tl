@@ -1,19 +1,36 @@
 ;; compiler_allocation_profile.tl - Opt-in compiler arena ownership telemetry.
 ;;
-;; Keep the inactive footprint deliberately small: one state word and one
+;; Keep the inactive footprint deliberately small: one owner word and one
 ;; control function. No accounting is added to tl_alloc or the inline bump
-;; allocator. Actions are 0=query, 1=start, 2=snapshot, and 3=finish.
+;; allocator. Actions are 0=query and 2=snapshot.
+;;
+;; The compile command that selects `--profile-allocations` owns the session as
+;; a one-word value: zero when inactive, otherwise the entry arena handle with
+;; its low bit set (arena headers are word aligned, so a zero entry arena stays
+;; distinguishable). The job carries the word in its `CompilerProfileState`, so
+;; two jobs never share or clobber one active flag or entry arena.
 (import stdlib.arena)
 (import stdlib.io)
 (import stdlib.string)
 
-(define compiler-allocation-profile-active : i64
-  0)
-(define compiler-allocation-profile-entry-arena : i64
-  0)
+(defstruct CompilerAllocationProfile
+  (word i64))
 
-(define (compiler-allocation-profile-entry-arena-handle) : i64
-  compiler-allocation-profile-entry-arena)
+(define (compiler-allocation-profile-none) : CompilerAllocationProfile
+  (CompilerAllocationProfile 0))
+
+(define (compiler-allocation-profile-for-entry-arena [entry-arena : i64]) : CompilerAllocationProfile
+  (CompilerAllocationProfile (bit-or entry-arena 1)))
+
+;; Start a session at the current arena and print the row header.
+(define (compiler-allocation-profile-start) : CompilerAllocationProfile
+  (io.print-error
+    "compile-allocation-profile|phase|owner|arena_root|bump_bytes|committed_bytes|reserved_bytes|segments\n")
+  (compiler-allocation-profile-for-entry-arena (arena.tl_arena_current)))
+
+(define (compiler-allocation-profile-entry-arena-handle
+  [profile : CompilerAllocationProfile]) : i64
+  (bit-and profile.word (bit-not 1)))
 
 ;; Return the allocator-accounted live payload owned by one arena root. This is
 ;; the same bump-byte quantity used by `tl_profile_alloc_live`, restricted to a
@@ -73,25 +90,18 @@
       used)))
 
 (define (compiler-allocation-profile-control!
+  [profile : CompilerAllocationProfile]
   [action : i64]
   [phase : (& phase str)]
   [owner : String]
   [arena-handle : i64]) : i64
   (match action
     [0
-      (if (= compiler-allocation-profile-active 0)
+      (if (= profile.word 0)
         0
         1)]
-    [1
-      (when
-        (= compiler-allocation-profile-active 0)
-        (set! compiler-allocation-profile-entry-arena (arena.tl_arena_current))
-        (set! compiler-allocation-profile-active 1)
-        (io.print-error
-          "compile-allocation-profile|phase|owner|arena_root|bump_bytes|committed_bytes|reserved_bytes|segments\n"))
-      0]
     [2
-      (if (= compiler-allocation-profile-active 0)
+      (if (= profile.word 0)
         0
         (let
           [root-candidate : i64
@@ -213,7 +223,4 @@
             (io.print-error (string.int->string segments))
             (io.print-error "\n")
             0)))]
-    [_
-      (set! compiler-allocation-profile-active 0)
-      (set! compiler-allocation-profile-entry-arena 0)
-      0]))
+    [_ 0]))

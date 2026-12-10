@@ -258,7 +258,7 @@
   (when m.live (set! m.acc (gen.mix m.acc x))))
 
 (define (m-hit! [m : (&mut m Model)] [x : i64]) : unit
-  (when m.live (set! m.hits (+ m.hits x))))
+  (when m.live (+= m.hits x)))
 
 (define (m-return! [m : (&mut m Model)] [value : i64]) : unit
   (when m.live (set! m.ret value) (set! m.done true) (set! m.live false)))
@@ -858,7 +858,7 @@
               (array-ref args 0)
               (array-ref args 1)
               (array-ref args 2))))
-        (set! body.len (+ body.len 1))))
+        (+= body.len 1)))
     (gen.emit!
       g
       (str_cat.str-cat
@@ -1038,7 +1038,7 @@
       (+= j 1))
     (gen.emit! g "      )")
     ;; The cleanup runs on every exit, including an early return inside.
-    (when entered (set! m.hits (+ m.hits a)))
+    (when entered (+= m.hits a))
     unit))
 
 ;; ---------------------------------------------------------------------------
@@ -1281,24 +1281,7 @@
 ;; Programs
 (define (emit-prelude! [g : (&mut g gen.GenState)]) : unit
   (gen.emit! g "(import stdlib.runtime)")
-  (gen.emit! g "")
-  (gen.emit! g "(extern (tl_arena_poison_enable) : unit)")
-  (gen.emit! g "")
-  (gen.emit! g "(define (write-str [s : (& s str)]) : unit")
-  (gen.emit! g "  (let [len : i64 (runtime.string-length s)]")
-  (gen.emit! g "    (unsafe (runtime.os-write 1 (string-data s) len))")
-  (gen.emit! g "    unit))")
-  (gen.emit! g "")
-  (gen.emit! g "(define (report [out : i64] [hits : i64]) : unit")
-  (gen.emit!
-    g
-    "  (let [s1 : String (runtime.int-to-string out)] [s2 : String (runtime.int-to-string hits)]")
-  (gen.emit! g "    (write-str \"out=\")")
-  (gen.emit! g "    (write-str (& s1))")
-  (gen.emit! g "    (write-str \" hits=\")")
-  (gen.emit! g "    (write-str (& s2))")
-  (gen.emit! g "    (write-str \"\\n\")))")
-  (gen.emit! g "")
+  (gen.emit-report-prelude! g)
   (gen.emit! g "(define cleanup-hits : i64 0)")
   (gen.emit! g "")
   (gen.emit! g "(define (drop-i64 [v : i64]) : unit")
@@ -1408,24 +1391,9 @@
             (if m.done
               m.ret
               m.acc)))
-        (set! hits (+ hits m.hits)))
+        (+= hits m.hits))
       (+= j 1))
-    (gen.emit! g "(define (main) : i64")
-    (gen.emit! g "  (tl_arena_poison_enable)")
-    (gen.emit! g "  (let [out : i64 0]")
-    (set! j 0)
-    (while (< j nscen)
-      (gen.emit!
-        g
-        (str_cat.str-cat
-          "    (set! out (mix out (sc"
-          (gen.num j)
-          " "
-          (gen.num (array-ref ks j))
-          ")))"))
-      (+= j 1))
-    (gen.emit! g "    (report out cleanup-hits)")
-    (gen.emit! g "    0))")
+    (gen.emit-main! g (& ks) nscen "cleanup-hits")
     (str_cat.str-cat "out=" (gen.num out) " hits=" (gen.num hits))))
 
 ;; ---------------------------------------------------------------------------

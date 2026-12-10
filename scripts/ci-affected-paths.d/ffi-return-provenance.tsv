@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tests/cli/ffi-return-provenance.cases	stage2-ffi-return-provenance	@corpus	Raw-pointer C export result provenance cases for `typelisp header`.
+src/compiler_ffi_abi_return_provenance.tl	stage2-ffi-return-provenance	@compiler	The return-provenance analysis these cases exercise.

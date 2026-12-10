@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-ffi-return-provenance	74	all	stage2 FFI return provenance	bootstrap-compiler	stage2	2048	-	scripts/verify-codegen-cases.sh tests/cli/ffi-return-provenance.cases	linux-2	windows-2	compiler,stdlib,corpus	Checks that `typelisp header` admits raw-pointer C export results only with proven post-return provenance (#7690).

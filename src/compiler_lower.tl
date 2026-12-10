@@ -16289,17 +16289,6 @@
         extent)
       8)))
 
-(define (lower-variant-fields-storage-size
-  [ctx : tc_core.TcContext]
-  [fields : ast.AstTypeList]) : i64
-  (lower-align-up (lower-type-list-extent ctx fields 8) 8))
-
-(define (lower-variant-storage-size
-  [ctx : tc_core.TcContext]
-  [variant : ast.AstVariantDef]) : i64
-  (match variant
-    [(Def _ fields _) (lower-variant-fields-storage-size ctx fields)]))
-
 (define (lower-nullary-variant-object-symbol
   [intern-state : ci.InternCompatState]
   [enum-name-id : i64]
@@ -16352,40 +16341,6 @@
           variants
           (+ tag 1)
           globals)])))
-
-(define (lower-enum-variants-storage-size
-  [ctx : tc_core.TcContext]
-  [variants : ast.AstVariantDefList]
-  [max-size : i64]) : i64
-  (lower-enum-variants-storage-size-at ctx (& variants) max-size))
-
-(define (lower-enum-variants-storage-size-at
-  [ctx : tc_core.TcContext]
-  [variants : (& variants ast.AstVariantDefList)]
-  [max-size : i64]) : i64
-  (for [index (iterator.range 0 variants.len)]
-    (let
-      [size : i64
-        (lower-variant-storage-size
-          ctx
-          (ast.ast-variant-def-list-get
-            variants
-            index
-            (ast.ast-variant-def-fallback)))]
-      (set!
-        max-size
-        (if (> size max-size)
-          size
-          max-size))))
-  max-size)
-
-(define (lower-enum-storage-size
-  [ctx : tc_core.TcContext]
-  [enum-name-id : i64]
-  [enum-name : String]) : i64
-  (match (tc_core.tc-context-enum-variants-id ctx enum-name-id enum-name)
-    [(Ok variants) (lower-enum-variants-storage-size ctx variants 8)]
-    [(Err _) 8]))
 
 (define (lower-struct-fields-at-handle
   [ctx : tc_core.TcContext]
@@ -22182,57 +22137,58 @@
   [state : LowerState]
   [value : ir.CompilerIrValue]
   [ty : (& ast.AstType)]) : ResultLowerExpr
-  (match (tc_core.tc-resolve-type scope.ctx (ast.clone-ast-type ty))
-    [(String) (lower-capture-snapshot-string-value scope.ctx state value)]
-    [(DynArray elem-ty)
-      (lower-capture-snapshot-dynarray-value
-        scope.ctx
-        state
-        value
-        (tc_core.tc-type-without-regions
-          (tc_core.tc-context-type-get scope.ctx elem-ty))
-        (ast.clone-ast-type ty))]
-    [(Tuple elem-tys)
-      (lower-copy-tuple-value
-        scope
-        state
-        value
-        (deref elem-tys)
-        (ast.clone-ast-type ty))]
-    [(Array elem-ty count)
-      (lower-copy-fixed-array-value
-        scope
-        state
-        value
-        (tc_core.tc-type-without-regions
-          (tc_core.tc-context-type-get scope.ctx elem-ty))
-        count
-        (ast.clone-ast-type ty))]
-    ;; A register-resident aggregate is word-class POD held in a register;
-    ;; its capture snapshot is the value itself (nothing on the heap to copy).
-    [(or (Struct name) (StructArgs name _))
-      (if (lower-type-register-resident? scope.ctx ty)
-        (Ok (Expr state value (ast.clone-ast-type ty)))
-        (lower-capture-snapshot-struct-value
+  (let
+    [resolved : ast.AstType
+      (tc_core.tc-type-strip-region
+        (tc_core.tc-resolve-type scope.ctx (ast.clone-ast-type ty)))]
+    [result-ty : ast.AstType (ast.clone-ast-type (& resolved))]
+    (match resolved
+      [(String) (lower-capture-snapshot-string-value scope.ctx state value)]
+      [(DynArray elem-ty)
+        (lower-capture-snapshot-dynarray-value
+          scope.ctx
+          state
+          value
+          (tc_core.tc-type-without-regions
+            (tc_core.tc-context-type-get scope.ctx elem-ty))
+          result-ty)]
+      [(Tuple elem-tys)
+        (lower-copy-tuple-value scope state value (deref elem-tys) result-ty)]
+      [(Array elem-ty count)
+        (lower-copy-fixed-array-value
           scope
           state
           value
-          (tc_core.tc-nominal-name-id-display name)
-          (ast.clone-ast-type ty)))]
-    [(or (Enum name) (EnumArgs name _))
-      (if (lower-type-register-resident? scope.ctx ty)
-        (Ok (Expr state value (ast.clone-ast-type ty)))
-        (lower-capture-snapshot-enum-value
-          scope
-          state
-          value
-          name
-          (tc_core.tc-nominal-name-id-display name)
-          (ast.clone-ast-type ty)))]
-    ;; A `(Box T)` capture moves its 8-byte arena/heap pointer handle into the
-    ;; closure environment without cloning the pointee; ownership checking
-    ;; rejects any outer use-after-move. `(Unit)` carries no runtime storage.
-    [_ (Ok (Expr state value (ast.clone-ast-type ty)))]))
+          (tc_core.tc-type-without-regions
+            (tc_core.tc-context-type-get scope.ctx elem-ty))
+          count
+          result-ty)]
+      ;; A register-resident aggregate is word-class POD held in a register;
+      ;; its capture snapshot is the value itself (nothing on the heap to copy).
+      [(or (Struct name) (StructArgs name _))
+        (if (lower-type-register-resident? scope.ctx (& result-ty))
+          (Ok (Expr state value result-ty))
+          (lower-capture-snapshot-struct-value
+            scope
+            state
+            value
+            name
+            (tc_core.tc-nominal-name-id-display name)
+            result-ty))]
+      [(or (Enum name) (EnumArgs name _))
+        (if (lower-type-register-resident? scope.ctx (& result-ty))
+          (Ok (Expr state value result-ty))
+          (lower-capture-snapshot-enum-value
+            scope
+            state
+            value
+            name
+            (tc_core.tc-nominal-name-id-display name)
+            result-ty))]
+      ;; A `(Box T)` capture moves its 8-byte arena/heap pointer handle into the
+      ;; closure environment without cloning the pointee; ownership checking
+      ;; rejects any outer use-after-move. `(Unit)` carries no runtime storage.
+      [_ (Ok (Expr state value (ast.clone-ast-type ty)))])))
 
 (define (lower-capture-snapshot-string-value
   [ctx : tc_core.TcContext]
@@ -22507,44 +22463,186 @@
                 count))]
           (Ok (Expr done-state dst result-ty)))])))
 
+(define (lower-capture-snapshot-inline-field
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [src : (& ir.CompilerIrValue)]
+  [dst : (& ir.CompilerIrValue)]
+  [offset : i64]
+  [ty : ast.AstType]) : ResultLowerState
+  (let
+    [resolved : ast.AstType
+      (tc_core.tc-type-without-regions (tc_core.tc-resolve-type scope.ctx ty))]
+    [size : i64 (lower-type-size scope.ctx (& resolved))]
+    (if (> size 0)
+      (match (lower-load-inline-value-at-offset
+        scope.ctx
+        state
+        src
+        offset
+        (& resolved))
+        [(Expr load-state field-value _)
+          (match (try
+            (lower-capture-snapshot-value
+              scope
+              load-state
+              field-value
+              (& resolved)))
+            [(Expr copy-state copy-value _)
+              (Ok
+                (lower-store-inline-value-at-offset
+                  scope.ctx
+                  copy-state
+                  dst
+                  offset
+                  copy-value
+                  (& resolved)
+                  size))])])
+      (Ok state))))
+
+(define (lower-capture-snapshot-struct-fields
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [src : (& ir.CompilerIrValue)]
+  [dst : (& ir.CompilerIrValue)]
+  [fields : (& fields ast.AstFieldDefList)]
+  [layout : (& layout tc_core.TcInlineAggregateLayout)]
+  [index : i64]) : ResultLowerState
+  (if (>= index fields.len)
+    (Ok state)
+    (match (ast.ast-field-def-list-get
+      fields
+      index
+      (ast.ast-field-def-fallback))
+      [(Def name field-ty _ _)
+        (let
+          [offset : i64
+            (tc_core.tc-inline-aggregate-layout-field-offset-at
+              layout
+              index
+              (ci.intern-syntax-id-value name))]
+          [next-state
+            (if (< offset 0)
+              (return
+                (Err
+                  (lower-err
+                    (str_cat.str-cat
+                      "lower: inline struct layout missing field "
+                      (tc_core.tc-env-key-name-text
+                        (ci.intern-syntax-id-value name))))))
+              (try
+                (lower-capture-snapshot-inline-field
+                  scope
+                  state
+                  src
+                  dst
+                  offset
+                  field-ty)))]
+          (lower-capture-snapshot-struct-fields
+            scope
+            next-state
+            src
+            dst
+            fields
+            layout
+            (+ index 1)))])))
+
 (define (lower-capture-snapshot-struct-value
   [scope : LowerExprScope]
   [state : LowerState]
   [value : ir.CompilerIrValue]
+  [struct-name-id : i64]
   [struct-name : String]
   [result-ty : ast.AstType]) : ResultLowerExpr
-  (if (lower-struct-repr-c-id?
-    scope.ctx
-    (lower-struct-type-name-id-or result-ty -1))
+  (if (lower-struct-repr-c-id? scope.ctx struct-name-id)
     (Err
       (lower-err
         "lower: repr-c aggregate lambda captures need repr-c snapshot lowering"))
-    (match (lower-struct-fields-id
-      scope.ctx
-      (lower-struct-type-name-id-or result-ty -1)
-      struct-name)
-      [(Ok fields)
-        (let
-          [field-types : ast.AstTypeList
-            (tc_core.tc-field-type-list scope.ctx (& fields))]
-          (match (lower-reserve-heap-storage
+    (let
+      [owner-ctx : tc_core.TcContext
+        (lower-context-with-nominal-owner-module-id scope.ctx struct-name-id)]
+      (match (lower-struct-fields-id owner-ctx struct-name-id (& struct-name))
+        [(Ok fields)
+          ;; Read only integer size/offsets from the cached layout; resolve the
+          ;; declared AST field types afresh in the struct's defining module so
+          ;; boxed types like `(Tuple ...)` never dangle across scratch resets.
+          (match (tc_core.tc-inline-aggregate-layout-for-id
+            scope.ctx
+            struct-name-id)
+            [(Ok layout)
+              (match (& layout)
+                [(Struct size _ _)
+                  (let
+                    [owner-scope : LowerExprScope
+                      (LowerExprScope owner-ctx scope.env scope.type-env)]
+                    [storage-size : i64
+                      (lower-align-up
+                        (if (= size 0)
+                          1
+                          size)
+                        8)]
+                    (match (lower-reserve-heap-storage
+                      state
+                      storage-size
+                      result-ty
+                      (lower-tl-alloc-symbol))
+                      [(Expr dst-state dst _)
+                        (let
+                          [done-state
+                            (try
+                              (lower-capture-snapshot-struct-fields
+                                owner-scope
+                                dst-state
+                                (& value)
+                                (& dst)
+                                (& fields)
+                                (& layout)
+                                0))]
+                          (Ok (Expr done-state dst result-ty)))]))]
+                [(Enum _ _ _)
+                  (Err
+                    (lower-err
+                      (str_cat.str-cat
+                        "lower: inline layout for struct is enum "
+                        struct-name)))])]
+            [(Err message) (Err (lower-err message))])]
+        [(Err message) (Err (lower-err message))]))))
+
+(define (lower-capture-snapshot-enum-payloads
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [src : (& ir.CompilerIrValue)]
+  [dst : (& ir.CompilerIrValue)]
+  [field-types : (& field-types ast.AstTypeList)]
+  [payloads : (& payloads tc_core.TcInlinePayloadLayoutList)]
+  [index : i64]) : ResultLowerState
+  (if (>= index (ast.ast-type-list-len field-types))
+    (Ok state)
+    (let
+      [payload-ty : ast.AstType
+        (tc_core.tc-context-type-get
+          scope.ctx
+          (ast.ast-type-list-get field-types index (ast.ast-type-id-fallback)))]
+      [offset : i64
+        (match (tc_core.tc-inline-payload-layout-list-ref payloads index)
+          [(Payload _ _ payload-offset) payload-offset])]
+      [next-state
+        (try
+          (lower-capture-snapshot-inline-field
+            scope
             state
-            (lower-type-list-storage-size scope.ctx field-types)
-            result-ty
-            (lower-tl-alloc-symbol))
-            [(Expr dst-state dst _)
-              (let
-                [done-state
-                  (try
-                    (lower-copy-type-list
-                      scope
-                      dst-state
-                      value
-                      dst
-                      field-types
-                      0))]
-                (Ok (Expr done-state dst result-ty)))]))]
-      [(Err message) (Err (lower-err message))])))
+            src
+            dst
+            offset
+            payload-ty))]
+      (lower-capture-snapshot-enum-payloads
+        scope
+        next-state
+        src
+        dst
+        field-types
+        payloads
+        (+ index 1)))))
 
 (define (lower-capture-snapshot-enum-variants
   [scope : LowerExprScope]
@@ -22552,65 +22650,84 @@
   [src : ir.CompilerIrValue]
   [dst : (& ir.CompilerIrValue)]
   [tag : (& ir.CompilerIrValue)]
-  [variants : ast.AstVariantDefList]
+  [ast-variants : (& ast-variants ast.AstVariantDefList)]
+  [layout-variants : (& layout-variants tc_core.TcInlineVariantLayoutList)]
   [index : i64]
   [done-label : i64]) : ResultLowerState
-  (if (>= index variants.len)
+  (if (>= index ast-variants.len)
     (Ok
       (lower-state-finish-block
         (lower-state-emit state (Jump done-label))
         done-label))
-    (let
-      [variant : ast.AstVariantDef
-        (ast.ast-variant-def-list-get
-          (& variants)
-          index
-          (ast.ast-variant-def-fallback))]
-      (match (lower-state-fresh-label state "capture_enum_variant")
-        [(Label variant-label-state variant-label)
-          (match (lower-state-fresh-label
-            variant-label-state
-            "capture_enum_next")
-            [(Label next-label-state next-label)
-              (match (lower-state-alloc-var next-label-state)
-                [(Alloc cond-state cond-var)
-                  (let
-                    [branch-state : LowerState
-                      (lower-state-finish-block
-                        (lower-state-emit
-                          (lower-state-emit
-                            cond-state
-                            (BinOp
-                              cond-var
-                              Eq
-                              (ir.compiler-ir-clone-value tag)
-                              (I64 index)
-                              (I64)))
-                          (Branch (Var cond-var) variant-label next-label))
-                        variant-label)]
-                    (match variant
-                      [(Def _ fields _)
-                        (let
-                          [copied-state
-                            (try
-                              (lower-copy-type-list
-                                scope
-                                branch-state
-                                (& src)
-                                dst
-                                fields
-                                8))]
-                          (lower-capture-snapshot-enum-variants
-                            scope
-                            (lower-state-finish-block
-                              (lower-state-emit copied-state (Jump done-label))
-                              next-label)
-                            src
-                            dst
-                            tag
-                            variants
-                            (+ index 1)
-                            done-label))]))])])]))))
+    (match (ast.ast-variant-def-list-get
+      ast-variants
+      index
+      (ast.ast-variant-def-fallback))
+      [(Def _ field-types _)
+        (if (ast.ast-type-list-empty? (& field-types))
+          (lower-capture-snapshot-enum-variants
+            scope
+            state
+            src
+            dst
+            tag
+            ast-variants
+            layout-variants
+            (+ index 1)
+            done-label)
+          (match (tc_core.tc-inline-variant-layout-list-ref
+            layout-variants
+            index)
+            [(Variant _ _ _ payloads)
+              (match (lower-state-fresh-label state "capture_enum_variant")
+                [(Label variant-label-state variant-label)
+                  (match (lower-state-fresh-label
+                    variant-label-state
+                    "capture_enum_next")
+                    [(Label next-label-state next-label)
+                      (match (lower-state-alloc-var next-label-state)
+                        [(Alloc cond-state cond-var)
+                          (let
+                            [branch-state : LowerState
+                              (lower-state-finish-block
+                                (lower-state-emit
+                                  (lower-state-emit
+                                    cond-state
+                                    (BinOp
+                                      cond-var
+                                      Eq
+                                      (ir.compiler-ir-clone-value tag)
+                                      (I64 index)
+                                      (I64)))
+                                  (Branch
+                                    (Var cond-var)
+                                    variant-label
+                                    next-label))
+                                variant-label)]
+                            [copied-state
+                              (try
+                                (lower-capture-snapshot-enum-payloads
+                                  scope
+                                  branch-state
+                                  (& src)
+                                  dst
+                                  (& field-types)
+                                  (& payloads)
+                                  0))]
+                            (lower-capture-snapshot-enum-variants
+                              scope
+                              (lower-state-finish-block
+                                (lower-state-emit
+                                  copied-state
+                                  (Jump done-label))
+                                next-label)
+                              src
+                              dst
+                              tag
+                              ast-variants
+                              layout-variants
+                              (+ index 1)
+                              done-label))])])])]))])))
 
 (define (lower-capture-snapshot-enum-value
   [scope : LowerExprScope]
@@ -22619,35 +22736,70 @@
   [enum-name-id : i64]
   [enum-name : String]
   [result-ty : ast.AstType]) : ResultLowerExpr
-  (match (tc_core.tc-context-enum-variants-id
-    scope.ctx
-    enum-name-id
-    (lower-global-shared-view enum-name))
-    [(Ok variants)
-      (match (lower-reserve-heap-storage
-        state
-        (lower-enum-storage-size scope.ctx enum-name-id enum-name)
-        result-ty
-        (lower-tl-alloc-symbol))
-        [(Expr dst-state dst _)
-          (match (lower-load-at-offset dst-state value 0 (& (I64)))
-            [(Expr tag-state tag _)
-              (match (lower-state-fresh-label tag-state "capture_enum_done")
-                [(Label done-state done-label)
-                  (let
-                    [final-state
-                      (try
-                        (lower-capture-snapshot-enum-variants
-                          scope
-                          (lower-store-at-offset done-state dst 0 (& tag) (I64))
-                          value
-                          dst
-                          (& tag)
-                          variants
-                          0
-                          done-label))]
-                    (Ok (Expr final-state dst result-ty)))])])])]
-    [(Err message) (Err (lower-err message))]))
+  (let
+    [owner-ctx : tc_core.TcContext
+      (lower-context-with-nominal-owner-module-id scope.ctx enum-name-id)]
+    (match (tc_core.tc-context-enum-variants-id
+      owner-ctx
+      enum-name-id
+      (string.copy (& enum-name)))
+      [(Ok ast-variants)
+        ;; Read only integer size/offsets from the cached layout; resolve the
+        ;; declared AST payload types afresh in the enum's defining module.
+        (match (tc_core.tc-inline-aggregate-layout-for-id
+          scope.ctx
+          enum-name-id)
+          [(Ok layout)
+            (match layout
+              [(Enum size _ layout-variants)
+                (let
+                  [owner-scope : LowerExprScope
+                    (LowerExprScope owner-ctx scope.env scope.type-env)]
+                  [storage-size : i64
+                    (lower-align-up
+                      (if (= size 0)
+                        1
+                        size)
+                      8)]
+                  (match (lower-reserve-heap-storage
+                    state
+                    storage-size
+                    result-ty
+                    (lower-tl-alloc-symbol))
+                    [(Expr dst-state dst _)
+                      (match (lower-load-at-offset dst-state value 0 (& (I64)))
+                        [(Expr tag-state tag _)
+                          (match (lower-state-fresh-label
+                            tag-state
+                            "capture_enum_done")
+                            [(Label done-state done-label)
+                              (let
+                                [final-state
+                                  (try
+                                    (lower-capture-snapshot-enum-variants
+                                      owner-scope
+                                      (lower-store-at-offset
+                                        done-state
+                                        dst
+                                        0
+                                        (& tag)
+                                        (I64))
+                                      value
+                                      (& dst)
+                                      (& tag)
+                                      (& ast-variants)
+                                      (& layout-variants)
+                                      0
+                                      done-label))]
+                                (Ok (Expr final-state dst result-ty)))])])]))]
+              [(Struct _ _ _)
+                (Err
+                  (lower-err
+                    (str_cat.str-cat
+                      "lower: inline layout for enum is struct "
+                      enum-name)))])]
+          [(Err message) (Err (lower-err message))])]
+      [(Err message) (Err (lower-err message))])))
 
 (define (lower-capture-plan-scan
   [ctx : tc_core.TcContext]
@@ -34785,7 +34937,9 @@
     [(Ok layout)
       (match layout
         [(Struct _ _ fields)
-          (lower-c-abi-inline-fields-win64-register? ctx fields)]
+          (lower-c-abi-inline-fields-win64-register?
+            (lower-context-with-nominal-owner-module-id ctx name-id)
+            fields)]
         [(Enum _ _ _) false])]
     [(Err _) false]))
 
@@ -35086,7 +35240,13 @@
   [base-offset : i64]
   [slots : LowerCAbiSysvSlots]) : LowerCAbiSysvSlots
   (match (tc_core.tc-inline-aggregate-layout-for-id ctx name-id)
-    [(Ok layout) (lower-sysv-classify-layout abi ctx layout base-offset slots)]
+    [(Ok layout)
+      (lower-sysv-classify-layout
+        abi
+        (lower-context-with-nominal-owner-module-id ctx name-id)
+        layout
+        base-offset
+        slots)]
     [(Err _) (Unsupported)]))
 
 (define (lower-sysv-classify-type
@@ -35382,7 +35542,7 @@
   (match (tc_core.tc-inline-aggregate-layout-for-id ctx name-id)
     [(Ok layout)
       (lower-c-abi-aggregate-class-from-layout
-        ctx
+        (lower-context-with-nominal-owner-module-id ctx name-id)
         mode
         resolved
         layout
@@ -79577,7 +79737,11 @@
       [node : ir.CompilerDebugTypeNode
         (match (tc_core.tc-inline-aggregate-layout-for-id ctx name-id)
           [(tc_core.ResultTcInlineAggregateLayout.Ok layout)
-            (lower-debug-aggregate-node ctx types name layout)]
+            (lower-debug-aggregate-node
+              (lower-context-with-nominal-owner-module-id ctx name-id)
+              types
+              name
+              layout)]
           [(tc_core.ResultTcInlineAggregateLayout.Err _)
             (lower-debug-node ir.compiler-debug-type-opaque name 0 1 -1 -1)])]
       (ir.compiler-debug-type-graph-set-node! (&mut types.graph) id node))

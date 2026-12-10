@@ -2,6 +2,7 @@
 ;; The C profiles stand in for #7510 imports: one profile per output mode,
 ;; startup/end files under explicit logical roots, no discovery.
 (import native_link_manifest_types as n)
+(import toolchain_profile_revalidate as rv)
 (import compiler_abort as abort)
 (import native_link_manifest_profiles as profiles)
 (import native_link_manifest_builder as builder)
@@ -192,10 +193,6 @@
       (match output
         [(n.ElfSharedObject) false]
         [_ true])]
-    [static : bool
-      (match output
-        [(n.StaticExecutable) true]
-        [_ false])]
     [files : (__tl_dyn-array CFile)
       (__tl_make-array
         CFile
@@ -211,7 +208,7 @@
           "crt1"
           "crt"
           (match output
-            [(n.StaticExecutable) "crt1.o"]
+            [(or (n.StaticExecutable) (n.DynamicExecutable)) "crt1.o"]
             [(n.StaticPieExecutable) "rcrt1.o"]
             [_ "Scrt1.o"])
           (n.StartupInput)))
@@ -222,27 +219,31 @@
       (CFile
         "crtbegin"
         "gcc"
-        (if static
-          "crtbeginT.o"
-          "crtbeginS.o")
+        (match output
+          [(n.StaticExecutable) "crtbeginT.o"]
+          [(n.DynamicExecutable) "crtbegin.o"]
+          [_ "crtbeginS.o"])
         (n.StartupInput)))
     (set!
       (array-ref files (+ at 2))
       (CFile
         "crtend"
         "gcc"
-        (if static
-          "crtend.o"
-          "crtendS.o")
+        (match output
+          [(or (n.StaticExecutable) (n.DynamicExecutable)) "crtend.o"]
+          [_ "crtendS.o"])
         (n.EndInput)))
     (set! (array-ref files (+ at 3)) (CFile "crtn" "crt" "crtn.o" (n.EndInput)))
     files))
 
-;: One sealed profile for exactly `output`; `seals` names each file's identity.
+;: One sealed profile for exactly `output`; `seals` names each file's identity
+;: and `tools` its tool rows. The non-PIE dynamic profile also declares default
+;: search roots, as an imported profile does.
 (define (c-profile
   [musl : bool]
   [output : n.NativeOutputKind]
-  [seals : (& s Seals)]) : n.NativeToolchainProfile
+  [seals : (& s Seals)]
+  [tools : (__tl_dyn-array n.ProfileTool)]) : n.NativeToolchainProfile
   (let
     [profile : n.NativeToolchainProfile
       (profiles.freestanding-profile (n.LinuxX86_64))]
@@ -286,7 +287,7 @@
     (set!
       profile.interpreter
       (match output
-        [(n.PieExecutable)
+        [(or (n.PieExecutable) (n.DynamicExecutable))
           (n.ExplicitInterpreter
             (n.NativePathRef
               "loader"
@@ -296,16 +297,22 @@
               (n.SharedObjectFile)
               (n.UnspecifiedContent)))]
         [_ (n.NoInterpreter)]))
-    (set! profile.roots (__tl_make-array n.LogicalRoot 3))
     (set!
-      (array-ref profile.roots 0)
-      (n.LogicalRoot "crt" (n.UnspecifiedContent)))
-    (set!
-      (array-ref profile.roots 1)
-      (n.LogicalRoot "gcc" (n.UnspecifiedContent)))
-    (set!
-      (array-ref profile.roots 2)
-      (n.LogicalRoot "loader" (n.UnspecifiedContent)))
+      profile.roots
+      (__tl_make-array
+        (n.LogicalRoot "crt" (n.UnspecifiedContent))
+        (n.LogicalRoot "gcc" (n.UnspecifiedContent))
+        (n.LogicalRoot "loader" (n.UnspecifiedContent))
+        (n.LogicalRoot "tools" (n.UnspecifiedContent))))
+    (set! profile.tools tools)
+    (match output
+      [(n.DynamicExecutable)
+        (set!
+          profile.search-roots
+          (__tl_make-array
+            (n.ProfileSearchRoot "crt" "")
+            (n.ProfileSearchRoot "gcc" "plugin")))]
+      [_ unit])
     (set! profile.files (__tl_make-array n.ProfileFile count))
     (set! profile.inputs (__tl_make-array n.ProfileInput count))
     (for [i (iterator.range 0 count)]
@@ -347,6 +354,10 @@
               (match output
                 [(n.PieExecutable) true]
                 [_ false])]
+            [(n.OutputDynamic)
+              (match output
+                [(n.DynamicExecutable) true]
+                [_ false])]
             [(n.OutputElfDso)
               (match output
                 [(n.ElfSharedObject) true]
@@ -377,10 +388,11 @@
   [musl : bool]
   [output : n.NativeOutputKind]
   [seals : (& s Seals)]
+  [tools : (__tl_dyn-array n.ProfileTool)]
   [wrapper : bool]) : n.NativeLinkSemanticInput
   (let
     [profile : n.NativeToolchainProfile
-      (c-profile musl (clone.deep output) seals)]
+      (c-profile musl (clone.deep output) seals tools)]
     [limits : core.NativeLinkLimits (core.default-limits)]
     [events : builder.NativeEventBuilder (builder.event-builder 64)]
     [static : bool
@@ -482,7 +494,8 @@
     (binding "libs" work)
     (binding "crt" crt)
     (binding "gcc" gcc)
-    (binding "loader" loader)))
+    (binding "loader" loader)
+    (binding "tools" "/usr/bin")))
 
 ;: First validation diagnostic, for fixture failures.
 (define (validation-text [input : (& i n.NativeLinkSemanticInput)]) : String
@@ -499,6 +512,27 @@
 (define (fake-c-bindings) : (__tl_dyn-array n.NativeRootBinding)
   (c-bindings "/private/work" "/sysroot/lib" "/sysroot/gcc" "/lib64"))
 
+(define (no-profile-tools) : (__tl_dyn-array n.ProfileTool)
+  (__tl_make-array n.ProfileTool 0))
+
+;: GCC and the real `ld.bfd` beneath the `tools` root.
+(define (fake-profile-tools) : (__tl_dyn-array n.ProfileTool)
+  (__tl_make-array
+    (n.ProfileTool
+      "gcc"
+      (n.DriverRole)
+      "tools"
+      "gcc"
+      (cast 4 : u64)
+      (identity 4))
+    (n.ProfileTool
+      "ld"
+      (n.LinkerRole)
+      "tools"
+      "ld.bfd"
+      (cast 1 : u64)
+      (identity 1))))
+
 (define (c-request
   [musl : bool]
   [output : n.NativeOutputKind]
@@ -506,7 +540,14 @@
   [helpers : (__tl_dyn-array plan.ExternalToolBinding)]
   [wrapper : bool]) : plan.ExternalLinkRequest
   (request
-    (c-input musl output (& (fake-seals (n.ExactContent (identity 5)))) wrapper)
+    (c-input
+      musl
+      (clone.deep output)
+      (& (fake-seals (n.ExactContent (identity 5))))
+      (match output
+        [(n.DynamicExecutable) (fake-profile-tools)]
+        [_ (no-profile-tools)])
+      wrapper)
     (fake-c-bindings)
     tool
     helpers
@@ -559,11 +600,11 @@
                 (string.substring (& hex) (% b 16) 1)))))
         out)]))
 
-(define (shape-text [shape : (& shape plan.ExternalFileShape)]) : String
+(define (shape-text [shape : (& shape rv.FileShape)]) : String
   (match shape
-    [(plan.ElfFile) "elf"]
-    [(plan.ArchiveFile) "archive"]
-    [(plan.AnyFile) "file"]))
+    [(rv.ElfFile) "elf"]
+    [(rv.ArchiveFile) "archive"]
+    [(rv.AnyFile) "file"]))
 
 ;: Deterministic text for goldens; never executed.
 (define (step-text [step : (& t plan.ExternalStep)]) : String
@@ -605,7 +646,7 @@
       (set! out (str_cat.str-cat out "arg " (svec.get (& step.argv) i "") "\n")))
     (for [i (iterator.range 0 step.input-count)]
       (let
-        [check : (& t plan.ExternalFileCheck) (& (array-ref step.inputs i))]
+        [check : (& t rv.ToolchainFileSeal) (& (array-ref step.inputs i))]
         (set!
           out
           (str_cat.str-cat
@@ -613,7 +654,7 @@
             "check "
             (shape-text (& check.shape))
             " "
-            (string.copy (& check.root-host))
+            (tuple-ref (plan.root-host (& step.roots) (& check.root-id)) 1)
             " "
             (string.copy (& check.relative))
             " "
@@ -662,7 +703,7 @@
 ;: Every golden plan, in order, separated by `---` lines.
 (define (golden-plans) : String
   (let
-    [texts : (Array String 13)
+    [texts : (Array String 14)
       (array
         (result-text
           (&
@@ -748,9 +789,19 @@
                   (n.PieExecutable)
                   (sealed-tool (plan.GccDriver) "/usr/bin/gcc" 4)
                   (one-tool (sealed-tool (plan.GnuLd) "/usr/bin/ld" 1))
-                  false))))))]
+                  false)))))
+        (result-text
+          (&
+            (cplan.render
+              (&
+                (c-request
+                  false
+                  (n.DynamicExecutable)
+                  (sealed-tool (plan.GccDriver) "/usr/bin/gcc" 4)
+                  (one-tool (sealed-tool (plan.GnuLd) "/usr/bin/ld.bfd" 1))
+                  true))))))]
     [out : String ""]
-    (for [i (iterator.range 0 13)]
+    (for [i (iterator.range 0 14)]
       (set!
         out
         (str_cat.str-cat out (string.copy (& (array-ref texts i))) "---\n")))

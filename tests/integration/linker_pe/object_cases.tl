@@ -16,8 +16,10 @@
 (import linker_explain as explain)
 (import linker_explain_render as render)
 (import linker_gc_core as gc)
+(import linker_pe_base_reloc as reloc)
 (import linker_pe_imports as imp)
 (import linker_pe_input as input)
+(import linker_pe_layout as layout)
 (import linker_pe_resolve as resolve)
 (import linker_pe_static as linker)
 (import linker_static_graph as graph)
@@ -189,11 +191,52 @@
         (&mut inspect)
         (&mut g))
       "resolve")
-    (match (linker.image! (&mut g) (& s) false)
+    (match (linker.image! (&mut g) (& s) false (reloc.Fixed))
       [(Ok image) (Resolved g (buf.to-string image.bytes))]
       [(Err why)
         (test.assert-true false why)
         (Resolved g "")])))
+
+;; With a dynamic base, the TLS directory's four virtual addresses and each
+;; callback pointer are base relocation sites the verifier re-reads.
+(define (has-site? [sites : (& (__tl_dyn-array i64))] [rva : i64]) : bool
+  (for [i (iterator.range 0 (array-length sites))]
+    (when (= (array-ref (deref sites) i) rva) (return true)))
+  false)
+
+(define (dynamic-tls-tests [dir : (& str)]) : unit
+  (let
+    [in
+      (inputs!
+        dir
+        (owned (& start-bytes))
+        (library-of (owned (& member-bytes)) (& member-bytes)))]
+    [g (graph.new)]
+    [s (imp.new)]
+    [inspect (resolve.inspection false)]
+    (check
+      (linker.resolve-graph!
+        (& in.object)
+        (& in.libraries)
+        (&mut s)
+        (&mut inspect)
+        (&mut g))
+      "resolve")
+    (match (linker.image! (&mut g) (& s) false (reloc.Dynamic))
+      [(Ok image)
+        (test.assert-true (> image.tls.first-callback 0) "TLS callbacks")
+        (for [field (iterator.range 0 4)]
+          (test.assert-true
+            (has-site?
+              (& image.relocations.sites)
+              (+ image.tls.address (* 8 field)))
+            "TLS directory address is rebased"))
+        (test.assert-true
+          (has-site?
+            (& image.relocations.sites)
+            (- image.tls.first-callback layout.base-va))
+          "TLS callback pointer is rebased")]
+      [(Err why) (test.assert-true false why)])))
 
 (define (live-with [g : (& graph.Graph)] [reason : i64]) : i64
   (let
@@ -554,6 +597,7 @@
       (bigobj-tests (& dir))
       (constructor-tests)
       (root-tests (& dir))
+      (dynamic-tls-tests (& dir))
       (gc-disabled-tests (& dir))
       (lazy-library-tests (& dir))
       (gnu-library-tests (& dir))

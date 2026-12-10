@@ -25590,6 +25590,7 @@
               emit-vars
               (be_scalar.compiler-backend-frame-slots-emergency-max
                 slot-vars
+                assignments
                 program-index.backend-state)
               function-state
               program-index.backend-state)
@@ -25733,6 +25734,7 @@
                 (+
                   (be_scalar.compiler-backend-frame-slots-emergency-max
                     slot-vars
+                    assignments
                     program-index.backend-state)
                   (be_state.compiler-backend-function-scratch-i64
                     function-state
@@ -25874,6 +25876,7 @@
                 (+
                   (be_scalar.compiler-backend-frame-slots-emergency-max
                     slot-vars
+                    assignments
                     program-index.backend-state)
                   const-hoist-count)
                 (be_scalar.compiler-backend-frame-slots-with-groups
@@ -26212,6 +26215,7 @@
                                 ;; slots never overlap on-demand CSR saves.
                                 (be_scalar.compiler-backend-frame-slots-emergency-max
                                   slot-vars
+                                  assignments
                                   program-index.backend-state)
                                 ;; Nothing named a frame slot: the slot
                                 ;; region is dead. Leaf helpers stop paying

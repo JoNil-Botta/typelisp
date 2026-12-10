@@ -5854,8 +5854,11 @@
 (define (parse-ast-dispatch-isa
   [dispatch : sym_i64_env.SymI64Env]
   [name : ci.InternSyntaxId]) : ResultAstDispatchIsa
+  ;; The ISA is a keyword, read by its spelling: a macro template's keyword
+  ;; arrives with its hygiene identity and names no binding.
   (let
-    [name-id : i64 (ci.intern-syntax-id-value name)]
+    [raw : i64 (ci.intern-syntax-id-value name)]
+    [name-id : i64 (ci.intern-active-syntax-source-name-id-or raw true raw)]
     (cond
       [(= name-id (cbi.compiler-builtin-ctfe "scalar")) (Ok (Scalar))]
       [(= name-id (cbi.compiler-builtin-ctfe "avx2")) (Ok (Avx2))]

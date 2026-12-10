@@ -418,8 +418,15 @@
 (cfg
   (not windows)
   (define (compiler-image-path) : String
+    (read-link "/proc/self/exe")))
+
+;: The target text of the symlink at `path` (Linux `readlink`), or empty
+;: when `path` is not a symlink or its target exceeds 4095 bytes.
+(cfg
+  (not windows)
+  (define (read-link [path : (& str)]) : String
     (let
-      [name : (__tl_dyn-array u8) (io.c-string "/proc/self/exe")]
+      [name : (__tl_dyn-array u8) (io.c-string path)]
       [capacity : i64 4096]
       [bytes : (__tl_dyn-array u8) (__tl_make-array u8 capacity)]
       [size : i64
@@ -433,6 +440,12 @@
         ""
         (unsafe
           (string-from-bytes (ptr-cast (__tl_array-data bytes) : (Ptr u8)) size))))))
+
+;: Windows has no POSIX symlink text here; nothing resolves.
+(cfg
+  windows
+  (define (read-link [_path : (& str)]) : String
+    ""))
 
 (defstruct TliSysrootOptions
   (explicit-root String)

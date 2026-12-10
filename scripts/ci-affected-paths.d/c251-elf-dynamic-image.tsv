@@ -1,5 +1,6 @@
 path	required	advisory	reason
 src/linker_elf_dynamic_image*.tl	stage2-elf-dynamic-image-oracle	-	The dynamic image writer and its inline tests.
+src/linker_elf_static_layout.tl	stage2-elf-dynamic-image-oracle	-	The shared layout and linker-boundary provider of the dynamic image.
 src/linker_elf_dynamic_bind.tl	stage2-elf-dynamic-image-oracle	-	The binding plan the dynamic image writer emits.
 src/linker_elf_dynamic_loader.tl	stage2-elf-dynamic-image-oracle	-	The loader plan the dynamic image writer emits.
 src/linker_elf_dynamic.tl	stage2-elf-dynamic-image-oracle	-	Encodes the dynamic image's .dynamic, .dynsym, .dynstr and .gnu.hash.

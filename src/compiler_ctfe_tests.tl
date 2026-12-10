@@ -1597,14 +1597,10 @@
         (Enum cbi.compiler-builtin-id-fix-Point)
         env)
       (compiler-ctfe-align-unknown?
-        (EnumArgs
-          cbi.compiler-builtin-id-fix-Point
-          (box (ast.ast-lifetime-list-new)))
+        (EnumArgs cbi.compiler-builtin-id-fix-Point 0)
         env)
       (compiler-ctfe-type-layout-error-is?
-        (StructArgs
-          cbi.compiler-builtin-id-fix-Point
-          (box (ast.ast-lifetime-list-new)))
+        (StructArgs cbi.compiler-builtin-id-fix-Point 0)
         env
         (string.copy unknown))
       (compiler-ctfe-type-layout-error-is?
@@ -2385,17 +2381,19 @@
         env
         (StructArgs
           cbi.compiler-builtin-id-fix-Point
-          (box (ast.clone-ast-lifetime-list (& lifetimes)))))
+          (ast.ast-lifetime-list-intern-with-pools (& pools) (& lifetimes))))
       (compiler-ctfe-type-expr-roundtrip-one?
         env
         (EnumArgs
           cbi.compiler-builtin-id-fix-Maybe
-          (box (ast.clone-ast-lifetime-list (& lifetimes)))))
+          (ast.ast-lifetime-list-intern-with-pools (& pools) (& lifetimes))))
       (compiler-ctfe-type-expr-roundtrip-one? env (Var unknown))
       (compiler-ctfe-type-expr-roundtrip-one? env (Var qualified-status))
       (compiler-ctfe-type-expr-roundtrip-one?
         env
-        (VarArgs unknown (box lifetimes)))
+        (VarArgs
+          unknown
+          (ast.ast-lifetime-list-intern-with-pools (& pools) (& lifetimes))))
       (not (= left-same right-same))
       (compiler-ctfe-type-expr-roundtrip-one? env (Struct right-same))
       (compiler-ctfe-type-expr-roundtrip-one? env (Struct left-same))
@@ -3946,9 +3944,11 @@
         type-name
         (& (Type (ast.clone-ast-type (& expected)))))]
     [type-unquote : ast.AstType
-      (ast.ast-ty-var-args
+      (VarArgs
         cbi.compiler-builtin-id-fix-unquote
-        (ast.ast-lifetime-cons type-name (& (ast.ast-lifetime-list-new))))]
+        (ast.ast-lifetime-list-intern-with-pools
+          (& pools)
+          (& (ast.ast-lifetime-cons type-name (& (ast.ast-lifetime-list-new))))))]
     [body : i64 (ctfe.ctfe-ast-push env (Var param-name))]
     [lambda-node : i64
       (ast.ast-expr-lambda-with-pools
@@ -3997,9 +3997,11 @@
     [type-name : i64 (ctfe.ctfe-materialize-generated-name-id "BindingType")]
     [name : i64 (ctfe.ctfe-materialize-generated-name-id "value")]
     [type-unquote : ast.AstType
-      (ast.ast-ty-var-args
+      (VarArgs
         cbi.compiler-builtin-id-fix-unquote
-        (ast.ast-lifetime-cons type-name (& (ast.ast-lifetime-list-new))))]
+        (ast.ast-lifetime-list-intern-with-pools
+          (& pools)
+          (& (ast.ast-lifetime-cons type-name (& (ast.ast-lifetime-list-new))))))]
     [pattern : ast.AstPattern
       (ast.ast-pat-tuple
         (ast.ast-pattern-cons

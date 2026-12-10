@@ -312,6 +312,7 @@ awk -v outdir="$LINT_CHUNK_DIR" -v size="$LINT_BATCH_SIZE" -v tli="$SRC_CORE_TLI
     FILENAME == ARGV[1] { inline_tests[$0] = 1; next }
     {
         source_rules = ($0 ~ /^src\//)
+        stdlib_source = ($0 ~ /^stdlib\//)
         windows_compiler_consumer = ($0 == "tests/fixtures/archive_cancel_windows.tl")
         compiler_consumer = ($0 == "tools/build-stdlib-sysroot/main.tl" ||
                              $0 == "tools/compiler-dependency-boundary/boundary_core.tl" ||
@@ -330,6 +331,7 @@ awk -v outdir="$LINT_CHUNK_DIR" -v size="$LINT_BATCH_SIZE" -v tli="$SRC_CORE_TLI
                                $0 ~ /^src\/test_cli_core/))
         group = windows_compiler_consumer ? 4 : 2 * large + test_tli
         if (count[group] == 0 || count[group] == chunk_size || source_rules != previous_rules[group] ||
+            stdlib_source != previous_stdlib[group] ||
             compiler_consumer != previous_consumer[group] || test_cfg != previous_test_cfg[group]) {
             if (count[group] != 0) close(paths_by_group[group])
             count[group] = 0
@@ -338,6 +340,10 @@ awk -v outdir="$LINT_CHUNK_DIR" -v size="$LINT_BATCH_SIZE" -v tli="$SRC_CORE_TLI
             if (compiler_consumer) {
                 print "" > (path ".compiler")
                 close(path ".compiler")
+            }
+            if (stdlib_source) {
+                print "" > (path ".stdlib")
+                close(path ".stdlib")
             }
             if (windows_compiler_consumer) {
                 print "" > (path ".windows")
@@ -355,6 +361,7 @@ awk -v outdir="$LINT_CHUNK_DIR" -v size="$LINT_BATCH_SIZE" -v tli="$SRC_CORE_TLI
         print $0 >> paths_by_group[group]
         count[group]++
         previous_rules[group] = source_rules
+        previous_stdlib[group] = stdlib_source
         previous_consumer[group] = compiler_consumer
         previous_test_cfg[group] = test_cfg
     }
@@ -577,6 +584,8 @@ bounded_pool_run_job() {
         set -- --deprecated-string-concat --redundant-begin --stdlib-root "$ROOT/stdlib" --stdlib-root "$ROOT/src" "$@"
     elif [ -f "$_lint_chunk.compiler" ]; then
         set -- --stdlib-root "$ROOT/src" "$@"
+    elif [ -f "$_lint_chunk.stdlib" ]; then
+        set -- --stdlib-root "$ROOT/stdlib" "$@"
     fi
     if [ "$NAME_CASE_CURRENT" -eq 1 ]; then
         set -- --name-case "$@"

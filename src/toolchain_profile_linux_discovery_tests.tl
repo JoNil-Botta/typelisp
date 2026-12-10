@@ -47,6 +47,14 @@
     "\" \"-pie\" \"-dynamic-linker\" \"/lib64/ld-linux-x86-64.so.2\" \"-o\" \"/s/typelisp-probe.out\""
     " \"/usr/lib/x86_64-linux-gnu/Scrt1.o\" \"/s/typelisp-probe.o\" \"-lc\"\n"))
 
+;; GCC 16's reported program directories (`-print-search-dirs`).
+(define (gcc16-programs) : svec.Vec
+  (let
+    [dirs : svec.Vec (svec.new)]
+    (svec.push-ref! (&mut dirs) "/usr/lib/gcc/x86_64-pc-linux-gnu/16/")
+    (svec.push-ref! (&mut dirs) "/usr/lib/gcc/x86_64-pc-linux-gnu/")
+    dirs))
+
 (define (tokens-of [text : (& str)]) : svec.Vec
   (match (parse.single-command text)
     [(TokensOk tokens) tokens]
@@ -95,9 +103,20 @@
             (parse.wrapper-error
               (& (d.DialectGcc))
               (& (svec.get (& tokens) 0 ""))
-              "/usr/bin/ld")))
+              "/usr/bin/ld"
+              (& (gcc16-programs)))))
         0)
       "collect2 is admitted for GCC")
+    (test.assert-true
+      (string.eq
+        (&
+          (parse.wrapper-error
+            (& (d.DialectGcc))
+            (& (svec.get (& tokens) 0 ""))
+            "/usr/bin/ld"
+            (& (svec.new))))
+        "collect2 is outside the driver program directories")
+      "collect2 must live in a driver program directory")
     (test.assert-true
       (string.eq
         (& (parse.dynamic-loader (& tokens)))
@@ -140,7 +159,8 @@
             (parse.wrapper-error
               (& (d.DialectClang))
               (& (svec.get (& tokens) 0 ""))
-              "/usr/bin/ld")))
+              "/usr/bin/ld"
+              (& (svec.new)))))
         0)
       "Clang names the resolved linker")
     (test.assert-true
@@ -150,7 +170,8 @@
             (parse.wrapper-error
               (& (d.DialectClang))
               (& (svec.get (& tokens) 0 ""))
-              "/usr/bin/ld.lld")))
+              "/usr/bin/ld.lld"
+              (& (svec.new)))))
         0)
       "a different linker is unsupported")
     (test.assert-true
@@ -160,13 +181,19 @@
             (parse.wrapper-error
               (& (d.DialectGcc))
               (& (svec.get (& tokens) 0 ""))
-              "/usr/bin/ld")))
+              "/usr/bin/ld"
+              (& (gcc16-programs)))))
         0)
       "GCC must emit collect2")
     (test.assert-true
       (>
         (string.string-length
-          (& (parse.wrapper-error (& (d.DialectGcc)) "collect2" "/usr/bin/ld")))
+          (&
+            (parse.wrapper-error
+              (& (d.DialectGcc))
+              "collect2"
+              "/usr/bin/ld"
+              (& (gcc16-programs)))))
         0)
       "a relative program is unsupported")
     (test.assert-true
@@ -176,7 +203,8 @@
             (parse.wrapper-error
               (& (d.DialectGcc))
               "/usr/lib/gcc/x86_64-linux-gnu/13/collect2"
-              "")))
+              ""
+              (& (gcc16-programs)))))
         0)
       "an unresolved linker is unsupported")
     (test.assert-true
@@ -481,7 +509,8 @@
             (d.ToolUnsupported "none")
             (d.ToolResolved (d.DiscoveredFile "/usr/bin/ld" 9 "cd"))
             (d.ToolUnsupported "none")
-            plans)]
+            plans
+            (d.DiscoveryMetrics 1 2 3))]
         (test.assert-true
           (string.eq
             (& (discovery.render (& request)))

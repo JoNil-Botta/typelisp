@@ -237,4 +237,13 @@ readelf -lW -d -r "$WORK/lazy" > "$WORK/lazy.readelf"
 expect "$WORK/lazy.readelf" 'R_X86_64_JUMP_SLOT +0+ puts@GLIBC_2\.2\.5'
 expect "$WORK/lazy.readelf" '\(PLTGOT\)'
 reject "$WORK/lazy.readelf" 'GNU_RELRO|BIND_NOW|Flags: NOW'
+
+# Linker boundaries (#11290): a weak `__start_mysec` names the image's start of
+# the C-identifier section `mysec`, as GNU ld defines it.
+gcc -O1 -fPIE -fno-asynchronous-unwind-tables -c -x c "$SRC/dynamic-start-stop.c.in" \
+    -o "$WORK/start-stop.o"
+"$WORK/oracle" --dynamic-link pie "$WORK/start-stop" _start "$WORK/start-stop.o" "$LIBC" "$LDSO"
+status=0
+"$WORK/start-stop" || status=$?
+[ "$status" -eq 7 ] || fail "__start_mysec PIE exited with $status, expected 7"
 echo "ELF dynamic image oracle: PIE and DSO images, with TLS and unwind tables, load and run."

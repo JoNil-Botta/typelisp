@@ -92,24 +92,38 @@
     [(= kind ex.const-kind) "const"]
     [else "unspecified"]))
 
-;: The import-library rows (#7127) of a bound table.
+;: The import-library rows (#7127) of a table in declaration order (each
+;: export's canonically first origin), the member order llvm-dlltool gives a
+;: `.def` file. A local export `bind!` has not resolved (a `.def` file alone,
+;: with no linked graph) takes its declared kind: data for DATA, else code.
 (define (rows [table : (& t ex.ExportTable)]) : (__tl_dyn-array
     export_row.CoffExport)
   (let
-    [out (__tl_make-array export_row.CoffExport table.exports.len)]
-    (for [i (iterator.range 0 table.exports.len)]
-      (let
-        [r : (& t export_row.CoffExport)
-          (& (array-ref table.exports.slots i).row)]
-        (set!
-          (array-ref out i)
-          (export_row.CoffExport
-            (string.copy (& r.public-name))
-            (string.copy (& r.emitted-name))
-            r.ordinal
-            r.kind
-            r.private))))
-    out))
+    [keys (strings.with-capacity table.exports.len)]
+    (for [e (& table.exports)]
+      (strings.push-ref!
+        (&mut keys)
+        (origin-key (& (array-ref e.origins.slots 0)))))
+    (let
+      [order (ex.sorted-order (& keys))]
+      [out (__tl_make-array export_row.CoffExport table.exports.len)]
+      (for [i (iterator.range 0 table.exports.len)]
+        (let
+          [e : (& t ex.Export)
+            (& (array-ref table.exports.slots (array-ref order i)))]
+          [r : (& t export_row.CoffExport) (& e.row)]
+          (set!
+            (array-ref out i)
+            (export_row.CoffExport
+              (string.copy (& r.public-name))
+              (string.copy (& r.emitted-name))
+              r.ordinal
+              (cond
+                [(!= r.kind ex.unset) r.kind]
+                [(= e.kind-constraint ex.unset) ex.code-kind]
+                [else e.kind-constraint])
+              r.private))))
+      out)))
 
 (define (default-limits) : ExportLimits
   (ExportLimits 262144 65535 64 4096 16777216 64))
@@ -121,6 +135,24 @@
 
 (define (sources [dll : String]) : ExportSources
   (ExportSources dll (package_vec.new) false (def.empty "") (record_vec.new)))
+
+(defenum ResultDefTable
+  (:must-use)
+  (Ok ex.ExportTable)
+  (Err String))
+
+;: The normalized table of the `.def` file `source` alone, whose LIBRARY
+;: statement names the DLL (tools/coff-import-lib): the reader's diagnostic,
+;: or every policy diagnostic one per line.
+(define (def-table [source : (& str)] [data : (& d (__tl_dyn-array u8))]) : ResultDefTable
+  (match (def.read source data (& (def.default-limits)))
+    [(Err e) (Err (string.copy (& e.message)))]
+    [(Ok file)
+      (match (normalize
+        (& (ExportSources "" (package_vec.new) true file (record_vec.new)))
+        (& (default-limits)))
+        [(Ok table) (Ok table)]
+        [(Err diags) (Err (ex.messages (& diags)))])]))
 
 (define (padded [n : i64]) : String
   (let

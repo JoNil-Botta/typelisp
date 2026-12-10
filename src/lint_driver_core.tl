@@ -1666,16 +1666,24 @@
   [path : (& str)]
   [facts-arena : i64]) : compiler_check_core.CompilerCheckObservation
   (let
-    [none : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [propagation : (__tl_dyn-array i64)
+      (lint_manual_result.manual-result-ranges
+        (& (array-ref collector.batch 0).propagation))]
+    [coverage : (__tl_dyn-array i64)
+      (lint_match_coverage.coverage-positions
+        (& (array-ref collector.batch 0).coverage))]
+    [reborrow : (__tl_dyn-array i64)
+      (lint_reborrow.reborrow-positions
+        (& (array-ref collector.batch 0).reborrow))]
     (semantic.compiler-semantic-check-observation
       path
       (unsafe
         (arena.from-raw-handle facts-arena))
       (baseline.generated? (array-ref collector.batch 0).baseline-file)
       (= collector.baseline 0)
-      (& none)
-      (& none)
-      (& none)
+      (& propagation)
+      (& coverage)
+      (& reborrow)
       (unsafe
         (cast (ptr->int (__tl_array-data collector.batch)) : i64))
       selfhost-lint-collect-must-use!)))
@@ -1702,22 +1710,35 @@
   (let
     [run : i64 collector.baseline]
     [file collector.file]
+    (selfhost-lint-baseline-result
+      run
+      (&mut file)
+      text
+      (selfhost-lint-must-use-collector-finish!
+        (SelfhostLintMustUseCollector
+          collector.batch
+          0
+          (__tl_make-array baseline.File 0))
+        path
+        text)
+      policy)))
+
+;: `findings` of the source `text` composed once under `policy`; under the
+;: baseline `run` (or 0), the debt `file` records drops out first.
+(define (selfhost-lint-baseline-result
+  [run : i64]
+  [file : (&mut (__tl_dyn-array baseline.File))]
+  [text : (& str)]
+  [findings : lint_core.LintFindings]
+  [policy : (& lint_policy.LintPolicyResolution)]) : lint_result.LintResult
+  (let
     [result : lint_result.LintResult
-      (selfhost-lint-compose-source
-        text
-        (selfhost-lint-must-use-collector-finish!
-          (SelfhostLintMustUseCollector
-            collector.batch
-            0
-            (__tl_make-array baseline.File 0))
-          path
-          text)
-        policy)]
+      (selfhost-lint-compose-source text findings policy)]
     (if (= run 0)
       result
       (selfhost-lint-compose-source
         text
-        (baseline.unrecorded run (&mut (array-ref file 0)) (& result))
+        (baseline.unrecorded run (&mut (array-ref (deref file) 0)) (& result))
         policy))))
 
 ;: Compose `findings` of the source `text` once under `policy`, honoring its
@@ -2319,6 +2340,72 @@
           (set! out (lint_core.lint-findings-add finding out)))))
     out))
 
+;; The syntax findings of one parse and the scans of the semantic rules
+;; the policy enables, read before a check mutates that parse. The
+;; `unused-unsafe` blocks the syntax classifier cannot decide (`unknown-unsafe`)
+;; are left to a check that tracks them.
+(defstruct SelfhostLintSyntax
+  (findings lint_core.LintFindings)
+  (unknown-unsafe i64)
+  (propagation lint_manual_result.ManualResultScan)
+  (coverage lint_match_coverage.CoverageScan)
+  (reborrow lint_reborrow.ReborrowScan))
+
+(define (selfhost-lint-program-syntax
+  [path : (& str)]
+  [source : (& str)]
+  [program : (& ast.AstProgram)]
+  [stdlib-roots : (& lint_svec.Vec)]
+  [cfgs : sym_i64_env.SymI64Env]
+  [policy : (& lint_policy.LintPolicyResolution)]) : SelfhostLintSyntax
+  (if (lint_policy.lint-policy-rule-enabled? policy "unused-unsafe")
+    (selfhost-lint-unsafe-surface-prepare! path program stdlib-roots cfgs)
+    (lint_core.lint-unused-unsafe-classifier-reset!))
+  (let
+    ;; Each scan is empty and allocation-free when its rule is off.
+    [propagation : lint_manual_result.ManualResultScan
+      (if (lint_policy.lint-policy-rule-enabled?
+        policy
+        "manual-result-propagation")
+        (lint_manual_result.manual-result-scan-program program)
+        (lint_manual_result.manual-result-scan-disabled))]
+    [coverage : lint_match_coverage.CoverageScan
+      (if (lint_policy.lint-policy-rule-enabled? policy "covered-match-arm")
+        (lint_match_coverage.coverage-scan-program program)
+        (lint_match_coverage.coverage-scan-disabled))]
+    [reborrow : lint_reborrow.ReborrowScan
+      (if (lint_policy.lint-policy-rule-enabled? policy "redundant-reborrow")
+        (lint_reborrow.reborrow-scan-program source program)
+        (lint_reborrow.reborrow-scan-disabled))]
+    [ordinary : lint_core.LintFindings
+      (selfhost-lint-program-findings-with-policy
+        path
+        (string.copy source)
+        program
+        stdlib-roots
+        cfgs
+        policy)]
+    [unknown-count : i64
+      (lint_core.lint-unused-unsafe-classifier-unknown-count)]
+    (+=
+      selfhost-lint-unused-unsafe-surface-required-count
+      (lint_core.lint-unused-unsafe-classifier-required-count))
+    (+=
+      selfhost-lint-unused-unsafe-surface-unused-count
+      (lint_core.lint-unused-unsafe-classifier-unused-count))
+    (+= selfhost-lint-unused-unsafe-surface-unknown-count unknown-count)
+    (when
+      (> unknown-count 0)
+      (+= selfhost-lint-unused-unsafe-fallback-file-count 1))
+    (SelfhostLintSyntax
+      (if (> unknown-count 0)
+        (selfhost-lint-findings-without-unused-unsafe ordinary)
+        ordinary)
+      unknown-count
+      propagation
+      coverage
+      reborrow)))
+
 ;; Syntax findings come from lint's one pre-expansion parse; the checked
 ;; findings from one production check that loads that same parse, plus one
 ;; test-phase check when the source has inline tests.
@@ -2334,48 +2421,24 @@
   [baseline-file : i64]) : lint_core.LintFindings
   (set! selfhost-lint-typed-error "")
   (set! selfhost-lint-semantic-skipped false)
-  (if (lint_policy.lint-policy-rule-enabled? policy "unused-unsafe")
-    (selfhost-lint-unsafe-surface-prepare! path (& program) stdlib-roots cfgs)
-    (lint_core.lint-unused-unsafe-classifier-reset!))
   (let
+    [syntax : SelfhostLintSyntax
+      (selfhost-lint-program-syntax
+        path
+        (& source)
+        (& program)
+        stdlib-roots
+        cfgs
+        policy)]
+    [unknown-count : i64 syntax.unknown-unsafe]
+    [propagation : lint_manual_result.ManualResultScan syntax.propagation]
+    [coverage : lint_match_coverage.CoverageScan syntax.coverage]
+    [reborrow : lint_reborrow.ReborrowScan syntax.reborrow]
     [tests? : bool (selfhost-lint-program-has-tests? (& program))]
     [typed-cfgs : sym_i64_env.SymI64Env
       (if tests?
         (parser.compiler-cfg-enable cfgs "test")
         cfgs)]
-    [manual-result-propagation? : bool
-      (lint_policy.lint-policy-rule-enabled? policy "manual-result-propagation")]
-    ;; Collected from this lint parse before the check mutates it; empty and
-    ;; allocation-free when the rule is off.
-    [propagation : lint_manual_result.ManualResultScan
-      (if manual-result-propagation?
-        (lint_manual_result.manual-result-scan-program (& program))
-        (lint_manual_result.manual-result-scan-disabled))]
-    [covered-match-arm? : bool
-      (lint_policy.lint-policy-rule-enabled? policy "covered-match-arm")]
-    ;; The same contract as `propagation`: empty when the rule is off.
-    [coverage : lint_match_coverage.CoverageScan
-      (if covered-match-arm?
-        (lint_match_coverage.coverage-scan-program (& program))
-        (lint_match_coverage.coverage-scan-disabled))]
-    ;; The same contract as `propagation`: empty when the rule is off.
-    [reborrow : lint_reborrow.ReborrowScan
-      (if (lint_policy.lint-policy-rule-enabled? policy "redundant-reborrow")
-        (lint_reborrow.reborrow-scan-program (& source) (& program))
-        (lint_reborrow.reborrow-scan-disabled))]
-    [ordinary : lint_core.LintFindings
-      (selfhost-lint-program-findings-with-policy
-        path
-        (string.copy (& source))
-        (& program)
-        stdlib-roots
-        cfgs
-        policy)]
-    [unknown-count : i64
-      (lint_core.lint-unused-unsafe-classifier-unknown-count)]
-    [required-count : i64
-      (lint_core.lint-unused-unsafe-classifier-required-count)]
-    [unused-count : i64 (lint_core.lint-unused-unsafe-classifier-unused-count)]
     [observed? : bool (selfhost-lint-observed? policy)]
     [typed
       : lint_core.LintFindings
@@ -2485,18 +2548,8 @@
                 coverage
                 reborrow)]))
         (lint_core.lint-findings-empty))]
-    [base : lint_core.LintFindings
-      (if (> unknown-count 0)
-        (selfhost-lint-findings-without-unused-unsafe ordinary)
-        ordinary)]
-    (+= selfhost-lint-unused-unsafe-surface-required-count required-count)
-    (+= selfhost-lint-unused-unsafe-surface-unused-count unused-count)
-    (+= selfhost-lint-unused-unsafe-surface-unknown-count unknown-count)
-    (if (> unknown-count 0)
-      (+= selfhost-lint-unused-unsafe-fallback-file-count 1)
-      unit)
     (lint_core.lint-unused-unsafe-classifier-disable!)
-    (selfhost-lint-findings-append base typed)))
+    (selfhost-lint-findings-append syntax.findings typed)))
 
 (defenum SelfhostLintSourceFindings
   (:must-use)
@@ -2545,6 +2598,81 @@
         (parser.compiler-parse-array-data-addr parse-state.semantic-origins))
       (set! selfhost-lint-file-surface-parse surface-parse)
       result)))
+
+;: Seed `collector` with the syntax findings of the source it collects, and
+;: collect the semantic rules `syntax` scanned that source for.
+(define (selfhost-lint-collector-add-syntax!
+  [collector : (&mut SelfhostLintMustUseCollector)]
+  [syntax : SelfhostLintSyntax]) : unit
+  (set! (array-ref collector.batch 0).findings syntax.findings)
+  (set! (array-ref collector.batch 0).propagation syntax.propagation)
+  (set! (array-ref collector.batch 0).coverage syntax.coverage)
+  (set! (array-ref collector.batch 0).reborrow syntax.reborrow))
+
+;: Whether `collector` collects a scanned semantic rule, so its check is
+;: observed even when must-use is off.
+(define (selfhost-lint-collector-scanning?
+  [collector : (& SelfhostLintMustUseCollector)]) : bool
+  (or
+    (array-ref collector.batch 0).propagation.enabled
+    (array-ref collector.batch 0).coverage.enabled
+    (array-ref collector.batch 0).reborrow.enabled))
+
+;: The syntax lint of `source` from a parse-only pass into the reset session
+;: pools, for a source `check` lints beside its check. A source that does not
+;: parse has none; `unused-unsafe` blocks the classifier cannot decide stay
+;: unreported.
+(define (selfhost-lint-source-syntax
+  [path : (& str)]
+  [source : (& str)]
+  [stdlib-roots : (& lint_svec.Vec)]
+  [cfgs : sym_i64_env.SymI64Env]
+  [policy : (& lint_policy.LintPolicyResolution)]) : SelfhostLintSyntax
+  (selfhost-lint-unsafe-surface-cache-reset!)
+  (compiler_check_core.compiler-check-reset-pools!)
+  (+= selfhost-lint-parse-count 1)
+  (let
+    [syntax : SelfhostLintSyntax
+      (match (parser.parse-ast-source-diagnostic-with-cfg
+        (string.copy path)
+        source
+        cfgs)
+        [(Ok program)
+          (selfhost-lint-program-syntax
+            path
+            source
+            (& program)
+            stdlib-roots
+            cfgs
+            policy)]
+        [(Err _)
+          (SelfhostLintSyntax
+            (lint_core.lint-findings-empty)
+            0
+            (lint_manual_result.manual-result-scan-disabled)
+            (lint_match_coverage.coverage-scan-disabled)
+            (lint_reborrow.reborrow-scan-disabled))])]
+    (lint_core.lint-unused-unsafe-classifier-disable!)
+    (selfhost-lint-unsafe-surface-cache-release!)
+    syntax))
+
+;: The composed syntax lint of a checked package closure's source other than
+;: its entry.
+(define (selfhost-lint-source-syntax-result
+  [path : (& str)]
+  [source : (& str)]
+  [stdlib-roots : (& lint_svec.Vec)]
+  [cfgs : sym_i64_env.SymI64Env]
+  [policy : (& lint_policy.LintPolicyResolution)]
+  [run : i64]) : lint_result.LintResult
+  (let
+    [file (baseline.file-storage run path source)]
+    (selfhost-lint-baseline-result
+      run
+      (&mut file)
+      source
+      (selfhost-lint-source-syntax path source stdlib-roots cfgs policy).findings
+      policy)))
 
 (define (selfhost-lint-source-with-roots-and-all-options-with-cfg
   [path : (& str)]
@@ -3730,17 +3858,18 @@
 ;; Package sources commonly live below `src/`, while package test roots under
 ;; `src/tests/` import them by module name. Make the entry directory available
 ;; to the per-file lint loader without classifying it as stdlib-owned source.
+;: The import roots of a package whose entry is `entry-path`: the stdlib
+;: roots and the entry's directory (or `manifest-dir`).
 (define (selfhost-lint-package-import-roots
-  [source-set : (& package_source_core.PackageSourceSet)]
+  [entry-path : (& str)]
+  [manifest-dir : (& str)]
   [stdlib-roots : (& lint_svec.Vec)]) : lint_svec.Vec
   (let
-    [entry-dir : String
-      (compiler_load.compiler-load-dirname
-        (selfhost-lint-package-entry-path source-set))]
+    [entry-dir : String (compiler_load.compiler-load-dirname entry-path)]
     [source-root : String
       (compiler_load.compiler-load-normalize-path
         (if (= (string.string-length entry-dir) 0)
-          (string.copy (& source-set.manifest-dir))
+          (string.copy manifest-dir)
           entry-dir))]
     [roots : lint_svec.Vec (lint_svec.clone-vec stdlib-roots)]
     (unless
@@ -4442,7 +4571,10 @@
   [invocation : (& SelfhostLintInvocation)]) : ResultSelfhostLintDeadSources
   (let
     [package-roots : lint_svec.Vec
-      (selfhost-lint-package-import-roots source-set stdlib-roots)]
+      (selfhost-lint-package-import-roots
+        (& (selfhost-lint-package-entry-path source-set))
+        (& source-set.manifest-dir)
+        stdlib-roots)]
     [explicit-roots : lint_svec.Vec
       (selfhost-lint-package-dead-compile-manifest-roots source-set)]
     (if (selfhost-lint-package-kind-entry? (& source-set.manifest.kind))
@@ -5117,7 +5249,10 @@
     (let
       [stdlib-roots : lint_svec.Vec resolved.compiler.stdlib-bindings]
       [package-roots : lint_svec.Vec
-        (selfhost-lint-package-import-roots (& source-set) (& stdlib-roots))]
+        (selfhost-lint-package-import-roots
+          (& (selfhost-lint-package-entry-path (& source-set)))
+          (& source-set.manifest-dir)
+          (& stdlib-roots))]
       [package? : bool
         (>
           (compiler_load.compiler-pkg-dep-list-count

@@ -1,0 +1,138 @@
+# `check --package` publishes the configured lint result (#7428): with a
+# project lint policy or baseline, the entry's syntax and semantic findings
+# and the syntax findings of the closure's other package sources render as
+# `lint` renders them, after the check's own diagnostics; deny fails the
+# command without the passed line. Without one, output is unchanged.
+do none
+target -
+opt -
+
+case check-configured-lint
+file pkg/typelisp.pkg
+(package (name "root") (version "1") (kind "bin")
+  (lint (rule unused-variable deny) (rule covered-match-arm allow))
+  (dependencies (dep "dep")))
+end-file
+file pkg/src/main.tl
+(import helper)
+(import dep.src.lib)
+
+(defenum Kind (Name) (Tilde))
+
+(define (kind-code [k : Kind]) : i64
+  (match k
+    [(Name) 1]
+    [(Tilde) 2]
+    [_ 3]))
+
+(define (main) : i64 (+ (helper.value 1) (+ (lib.dep-value 2) (kind-code (Name)))))
+end-file
+file pkg/src/helper.tl
+(define (value [x : i64]) : i64
+  (let [y : i64 2] x))
+end-file
+file pkg/dep/typelisp.pkg
+(package (name "dep") (version "1") (kind "lib") (entry "src/lib.tl")
+  (lint (rule unused-variable warn)))
+end-file
+file pkg/dep/src/lib.tl
+(define (dep-value [x : i64]) : i64
+  (let [z : i64 2] x))
+end-file
+file passed.txt
+Type checking passed!
+end-file
+file unconfigured.pkg
+(package (name "root") (version "1") (kind "bin")
+  (dependencies (dep "dep")))
+end-file
+file warn.pkg
+(package (name "root") (version "1") (kind "bin")
+  (lint (rule unused-variable warn) (rule covered-match-arm warn))
+  (dependencies (dep "dep")))
+end-file
+file baseline.pkg
+(package (name "root") (version "1") (kind "bin")
+  (lint (rule unused-variable deny) (rule covered-match-arm deny)
+        (baseline check "debt.jsonl"))
+  (dependencies (dep "dep")))
+end-file
+file type-error.tl
+(import helper)
+(import dep.src.lib)
+
+(define (main) : i64 (helper.value "text"))
+end-file
+file failing-inline.tl
+(define (value [x : i64]) : i64
+  (let [y : i64 2] x))
+
+(test bad-inline
+  (+ true 1))
+end-file
+cwd pkg
+# A non-entry source's denied finding: the text `lint` prints for it, the
+# same failing status, and no passed line. The dependency keeps its own
+# policy and is not linted as part of the root's check.
+step non-entry-deny-lint
+exec "{{compiler}}" lint > "{{dir}}/lint.out"
+exit 1
+step non-entry-deny
+exec "{{compiler}}" check 2> "{{dir}}/check.err"
+exit 1
+stdout empty
+sh grep -v -e '^--- ' -e '^lint: ' "{{dir}}/lint.out" > "{{dir}}/lint.diag"
+same "{{dir}}/lint.diag" "{{dir}}/check.err"
+sh grep -q 'error\[unused-variable\]' "{{dir}}/check.err"
+sh ! grep -q 'dep-value\|covered-match-arm' "{{dir}}/check.err"
+# Warnings print, the entry's semantic findings among them, and check passes.
+step warn-passes
+sh cp "{{dir}}/warn.pkg" "{{dir}}/pkg/typelisp.pkg"
+exec "{{compiler}}" check
+exit 0
+stdout contains Type checking passed!
+stderr contains warning[covered-match-arm]
+stderr contains warning[unused-variable]
+stderr not-contains dep-value
+# Recorded debt is silent, even under deny.
+step baseline-generate
+sh sed 's/baseline check/baseline generate/' "{{dir}}/baseline.pkg" > "{{dir}}/pkg/typelisp.pkg"
+exec "{{compiler}}" lint
+step baseline-silent
+sh cp "{{dir}}/baseline.pkg" "{{dir}}/pkg/typelisp.pkg"
+exec "{{compiler}}" check
+exit 0
+stdout contains Type checking passed!
+stderr empty
+# The check's diagnostics stay the status authority and come first; the
+# reliable lint findings follow.
+step type-error-first
+sh cp "{{dir}}/warn.pkg" "{{dir}}/pkg/typelisp.pkg" && cp "{{dir}}/pkg/src/main.tl" "{{dir}}/main.tl" && cp "{{dir}}/type-error.tl" "{{dir}}/pkg/src/main.tl"
+exec "{{compiler}}" check 2> "{{dir}}/check.err"
+exit 1
+stdout empty
+sh awk '/type mismatch/ { t = NR } /warning\[unused-variable\]/ { w = NR } END { exit !(t && w && t < w) }' "{{dir}}/check.err"
+sh cp "{{dir}}/main.tl" "{{dir}}/pkg/src/main.tl"
+# A failing inline test stays the status authority: its failure, not the lint.
+step inline-failure-wins
+sh cp "{{dir}}/pkg/src/helper.tl" "{{dir}}/helper.tl" && cp "{{dir}}/failing-inline.tl" "{{dir}}/pkg/src/helper.tl" && sed 's/(baseline check "debt.jsonl")//' "{{dir}}/baseline.pkg" > "{{dir}}/pkg/typelisp.pkg"
+exec "{{compiler}}" check
+exit 1
+stdout empty
+stderr contains inline preflight failed
+sh cp "{{dir}}/helper.tl" "{{dir}}/pkg/src/helper.tl"
+# Without a project lint policy, check prints exactly what it printed before.
+step unconfigured-unchanged
+sh cp "{{dir}}/unconfigured.pkg" "{{dir}}/pkg/typelisp.pkg"
+exec "{{compiler}}" check
+exit 0
+same "{{dir}}/passed.txt" "{{stdout}}"
+stderr empty
+# A dependency checked on its own uses its own policy.
+cwd pkg/dep
+step dependency-own-policy
+exec "{{compiler}}" check
+exit 0
+stdout contains Type checking passed!
+stderr contains warning[unused-variable]
+stderr not-contains covered-match-arm

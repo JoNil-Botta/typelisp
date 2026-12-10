@@ -223,6 +223,15 @@
   (Disabled)
   (Enabled lint_policy.LintPolicyResolution i64))
 
+;; Whether a project policy or baseline configures the lint: a check then
+;; publishes lint's whole result, otherwise only its must-use findings.
+(define (selfhost-check-lint-configured? [lint : (& SelfhostCheckLint)])
+  (:cold) : bool
+  (match lint
+    [(Enabled policy run)
+      (or (lint_policy.lint-policy-configured? policy) (!= run 0))]
+    [(Disabled) false]))
+
 ;; Start the baseline `resolved` configures, reporting its configuration
 ;; problems as `typelisp lint` does.
 (define (selfhost-check-start-lint
@@ -259,7 +268,9 @@
   (:cold) : compiler_check_core.CompilerCheckObserver
   (match lint
     [(Enabled policy _)
-      (if (lint_policy.lint-policy-rule-enabled? policy "unused-must-use-value")
+      (if (or
+        (lint_policy.lint-policy-rule-enabled? policy "unused-must-use-value")
+        (lint_driver_core.selfhost-lint-collector-scanning? collector))
         (compiler_check_core.CompilerCheckObserver.Observed
           (lint_driver_core.selfhost-lint-must-use-observation
             collector
@@ -284,18 +295,25 @@
   (:cold) : SelfhostCheckLintReport
   (match lint
     [(Enabled policy _)
-      (let
-        [result : lint_result.LintResult
-          (lint_driver_core.selfhost-lint-must-use-collector-result
-            collector
-            path
-            source
-            policy)]
-        (SelfhostCheckLintReport
-          (lint_driver_core.selfhost-lint-render-result path source (& result))
-          result.len
-          result.denied))]
+      (selfhost-check-lint-result-report
+        path
+        source
+        (lint_driver_core.selfhost-lint-must-use-collector-result
+          collector
+          path
+          source
+          policy))]
     [(Disabled) (SelfhostCheckLintReport "" 0 false)]))
+
+(define (selfhost-check-lint-result-report
+  [path : (& str)]
+  [source : (& str)]
+  [result : lint_result.LintResult])
+  (:cold) : SelfhostCheckLintReport
+  (SelfhostCheckLintReport
+    (lint_driver_core.selfhost-lint-render-result path source (& result))
+    result.len
+    result.denied))
 
 (define (selfhost-check-file-outcome
   [input-path : String]
@@ -601,6 +619,55 @@
   (compiler_load.compiler-load-normalize-path
     (compiler_load.compiler-load-join-root-path manifest-dir manifest.entry)))
 
+;; A configured lint's findings in the checked closure's sources other than
+;; the entry, each from a parse-only pass, in closure order.
+(define (selfhost-check-closure-syntax-report
+  [lint : (& SelfhostCheckLint)]
+  [sources : (& svec.Vec)]
+  [entry-path : (& str)]
+  [roots : (& svec.Vec)]
+  [cfgs : sym_i64_env.SymI64Env])
+  (:cold) : SelfhostCheckLintReport
+  (let
+    [out : SelfhostCheckLintReport (SelfhostCheckLintReport "" 0 false)]
+    [entry : String (compiler_load.compiler-load-normalize-path entry-path)]
+    (match lint
+      [(Enabled policy run)
+        (when
+          (selfhost-check-lint-configured? lint)
+          (for [index (iterator.range 0 (svec.len sources))]
+            (let
+              [path : String (svec.get sources index "")]
+              (unless
+                (string.eq
+                  (& (compiler_load.compiler-load-normalize-path (& path)))
+                  (& entry))
+                (let
+                  [text : String
+                    (match (compiler_load.compiler-load-session-try-read-source-text
+                      (& path))
+                      [(OkIoString text) text]
+                      [(ErrIoString _) ""])]
+                  [report : SelfhostCheckLintReport
+                    (selfhost-check-lint-result-report
+                      (& path)
+                      (& text)
+                      (lint_driver_core.selfhost-lint-source-syntax-result
+                        (& path)
+                        (& text)
+                        roots
+                        cfgs
+                        policy
+                        run))]
+                  (set!
+                    out
+                    (SelfhostCheckLintReport
+                      (str_cat.str-cat out.rendered report.rendered)
+                      (+ out.findings report.findings)
+                      (or out.denied report.denied))))))))]
+      [(Disabled) unit])
+    out))
+
 (define (selfhost-check-package-has-inline-tests? [sources : (& svec.Vec)])
   (:cold) : bool
   (for [index (iterator.range 0 (svec.len sources))]
@@ -700,6 +767,43 @@
             (events.report-error message)])
         (return 1)])
     (let
+      ;; The entry's must-use facts come from its one check; the observation
+      ;; covers its parse so macro origins match `typelisp lint`. A configured
+      ;; lint adds the syntax findings of a parse-only pass, taken before the
+      ;; check loads the closure, and the semantic rules they scan for.
+      [entry-source : String
+        (match (compiler_load.compiler-load-session-try-read-source-text
+          (& entry-path))
+          [(OkIoString text) text]
+          [(ErrIoString _) ""])]
+      [lint-roots : svec.Vec
+        (lint_driver_core.selfhost-lint-package-import-roots
+          (& entry-path)
+          (& manifest-dir)
+          (& options.stdlib-bindings))]
+      [collector : lint_driver_core.SelfhostLintMustUseCollector
+        (selfhost-check-must-use-collector
+          (& lint)
+          (& entry-path)
+          (& entry-source))]
+      [_entry-syntax : unit
+        (match (& lint)
+          [(Enabled policy _)
+            (when
+              (selfhost-check-lint-configured? (& lint))
+              (lint_driver_core.selfhost-lint-collector-add-syntax!
+                (&mut collector)
+                (lint_driver_core.selfhost-lint-source-syntax
+                  (& entry-path)
+                  (& entry-source)
+                  (& lint-roots)
+                  (compiler_load.compiler-pkg-graph-cfgs
+                    (target_cfg.clone-compiler-target-cfg
+                      (& options.values.target))
+                    (& options.values.cfgs)
+                    options.values.debug)
+                  policy)))]
+          [(Disabled) unit])]
       [_reset-file-state : unit
         (compiler_driver_core.compiler-driver-reset-file-state!)]
       [job : tc.TcJobState (tc.tc-serial-job-state)]
@@ -734,18 +838,6 @@
           (return 1)]
         [(Ok) unit])
       (let
-        ;; The entry's must-use facts come from its one check; the observation
-        ;; covers its parse so macro origins match `typelisp lint`.
-        [entry-source : String
-          (match (compiler_load.compiler-load-session-try-read-source-text
-            (& entry-path))
-            [(OkIoString text) text]
-            [(ErrIoString _) ""])]
-        [collector : lint_driver_core.SelfhostLintMustUseCollector
-          (selfhost-check-must-use-collector
-            (& lint)
-            (& entry-path)
-            (& entry-source))]
         [facts-arena : arena.Arena (arena.make)]
         [observing : compiler_check_core.CompilerCheckObserverState
           (compiler_check_core.compiler-check-observer-begin!
@@ -783,6 +875,7 @@
             (& manifest-dir)
             (& options.stdlib-bindings)
             (& cli-options.paths))]
+        [closure-sources : svec.Vec (svec.clone-vec (& sources))]
         [checked : compiler_check_core.ResultCompilerCheckWithPaths
           (if (selfhost-check-package-has-inline-tests? (& sources))
             (begin
@@ -861,11 +954,23 @@
             collector
             (& entry-path)
             (& entry-source))]
+        ;; The closure's other sources follow the entry, in closure order.
+        [closure : SelfhostCheckLintReport
+          (selfhost-check-closure-syntax-report
+            (& lint)
+            (& closure-sources)
+            (& entry-path)
+            (& lint-roots)
+            (compiler_load.compiler-pkg-graph-cfgs
+              (target_cfg.clone-compiler-target-cfg (& options.values.target))
+              (& options.values.cfgs)
+              options.values.debug))]
         (match checked
           [(Ok _ _ advisories)
             (compiler_driver_core.compiler-driver-print-advisories
               (& advisories))
             (selfhost-check-print-lint report.rendered)
+            (selfhost-check-print-lint closure.rendered)
             (let
               [_reset-after-entry : unit
                 (begin
@@ -892,7 +997,7 @@
                         cli-options.stdlib-roots))))]
               (cond
                 [(!= doctest-status 0) doctest-status]
-                [report.denied 1]
+                [(or report.denied closure.denied) 1]
                 [else (selfhost-check-print-passed)]))]
           [(Err diag advisories)
             (compiler_driver_core.compiler-driver-print-advisories
@@ -900,6 +1005,7 @@
             (selfhost-check-report-diagnostics
               (cdiag.compiler-diagnostic-list-box-shared-view diag))
             (selfhost-check-print-lint report.rendered)
+            (selfhost-check-print-lint closure.rendered)
             1])))))
 
 ;; Run the `check` command over arguments starting at `start`.

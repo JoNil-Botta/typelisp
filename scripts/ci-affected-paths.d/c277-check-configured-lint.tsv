@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tests/cli/public-check-configured-lint.cases	stage2-public-tool-cli-transcripts-4	-	check --package publishes the configured lint result as lint does (#7428).
+src/check_cli_core.tl	stage2-public-tool-cli-transcripts-4	@compiler	check publishes the configured lint result.

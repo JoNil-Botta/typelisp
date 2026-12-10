@@ -242,6 +242,42 @@ for target in "$linux_target" "$windows_target" ""; do
     expect_status 1 $target --baseline "$base" --baseline-ratchet stale
 done
 
+# The repository baseline is sharded per source (lib-lint-baseline.sh): a new
+# finding in one source rewrites only that source's shard, a source whose debt
+# is gone loses its shard, and selection reassembles the canonical artifact.
+shards="$case_dir/shards"
+row() {
+    printf '{"path":"%s","owner":"decl-v1/6:define1:%s","rule":"dead-code","kind":"tokens-v1","anchor":"a","provenance":"editable-source","occurrence":0}\n' "$1" "$2"
+}
+artifact() {
+    printf '%s\n' "$LINT_BASELINE_HEADER"
+    for spec in "$@"; do row "${spec%:*}" "${spec#*:}"; done
+}
+shard_list() { (cd "$shards" && find . -type f | LC_ALL=C sort); }
+artifact src/a.tl:f src/b.tl:f tests/c.tl:f > "$case_dir/sharded.jsonl"
+lint_baseline_write "$case_dir/sharded.jsonl" "$shards"
+cp -R "$shards" "$case_dir/shards.before"
+artifact src/a.tl:f src/b.tl:f src/b.tl:g tests/c.tl:f > "$case_dir/sharded.jsonl"
+lint_baseline_write "$case_dir/sharded.jsonl" "$shards"
+cmp "$shards/src/a.tl.jsonl" "$case_dir/shards.before/src/a.tl.jsonl"
+cmp "$shards/tests/c.tl.jsonl" "$case_dir/shards.before/tests/c.tl.jsonl"
+! cmp -s "$shards/src/b.tl.jsonl" "$case_dir/shards.before/src/b.tl.jsonl" || exit 1
+test "$(shard_list)" = "$(printf './src/a.tl.jsonl\n./src/b.tl.jsonl\n./tests/c.tl.jsonl')"
+printf 'tests/c.tl\nsrc/unlisted.tl\nsrc/b.tl\nsrc/a.tl\n' > "$case_dir/selected"
+(LINT_BASELINE=$shards && lint_baseline_select "$case_dir/selected" "$case_dir/reassembled.jsonl")
+cmp "$case_dir/sharded.jsonl" "$case_dir/reassembled.jsonl"
+printf 'src/unlisted.tl\n' > "$case_dir/selected"
+! (LINT_BASELINE=$shards && lint_baseline_select "$case_dir/selected" "$case_dir/none.jsonl") || exit 1
+test ! -e "$case_dir/none.jsonl"
+artifact src/b.tl:f src/b.tl:g tests/c.tl:f > "$case_dir/sharded.jsonl"
+lint_baseline_write "$case_dir/sharded.jsonl" "$shards"
+test "$(shard_list)" = "$(printf './src/b.tl.jsonl\n./tests/c.tl.jsonl')"
+artifact src/b.tl:f tests/c.tl:f src/b.tl:g > "$case_dir/sharded.jsonl"
+! lint_baseline_write "$case_dir/sharded.jsonl" "$shards" 2> "$log" || exit 1
+has 'not contiguous'
+test "$(shard_list)" = "$(printf './src/b.tl.jsonl\n./tests/c.tl.jsonl')"
+test ! -e "$shards.tmp"
+
 echo '(package (name "fixture") (version "0.1.0") (kind "bin"))' > "$dir/typelisp.pkg"
 echo '(define (main) : i64 0)' > "$dir/src/input.tl"
 mv "$dir/src/input.tl" "$dir/src/main.tl"

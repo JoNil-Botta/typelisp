@@ -113513,6 +113513,186 @@
 (define (opt-callgraph-build [index : (& index OptFunctionIndex)]) : OptCallGraph
   (opt-callgraph-build-with index false))
 
+;; --- call-graph cold inference ----------------------------------------------
+;;
+;; A function becomes cold when it is not a root, nothing takes its address,
+;; and every distinct direct caller is cold and calls it only outside that
+;; caller's natural loops (a self-recursive function is its own hot caller):
+;; each run then follows one entry into code already cold. Roots are `main`,
+;; provided externs, functions a global initializer names, and the runtime
+;; prelude helpers calls resolve by leaf name; any symbol operand naming a
+;; function pins it, so indirect-call targets stay hot. A FIFO worklist in slot
+;; order reaches the fixed point deterministically. Cold functions then take
+;; the size pipeline and the backend's cold-range outlining.
+(define (opt-cold-infer-pin!
+  [index : (& index OptFunctionIndex)]
+  [pinned : (&mut pinned (__tl_dyn-array bool))]
+  [value : (& value ir.CompilerIrValue)]) : unit
+  (match value
+    [(or (Global name) (GlobalAddr name) (Function name) (RuntimeGlobal name))
+      (match (opt-function-index-slot index name)
+        [(Some slot) (set! (array-ref pinned slot) true)]
+        [(None) unit])]
+    [_ unit]))
+
+(define (opt-cold-infer-pin-instr!
+  [index : (& index OptFunctionIndex)]
+  [pinned : (&mut pinned (__tl_dyn-array bool))]
+  [uses : (&mut uses ir.CompilerIrUseList)]
+  [instr : ir.CompilerIrInstr]) : unit
+  (set! uses.len 0)
+  (ir.compiler-ir-instr-symbol-uses-into! (& instr) uses)
+  (for [position (iterator.range 0 uses.len)]
+    (opt-cold-infer-pin!
+      index
+      pinned
+      (& (ir.compiler-ir-use-value (& (array-ref uses.slots position)))))))
+
+;; Set `looped[callee] = stamp` for each callee `blocks` calls inside a loop.
+(define (opt-cold-infer-mark!
+  [index : (& index OptFunctionIndex)]
+  [looped : (&mut looped (__tl_dyn-array i64))]
+  [stamp : i64]
+  [name : i64]) : unit
+  (match (opt-function-index-slot index name)
+    [(Some slot) (set! (array-ref looped slot) stamp)]
+    [(None) unit]))
+
+(define (opt-cold-infer-mark-looped!
+  [index : (& index OptFunctionIndex)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [looped : (&mut looped (__tl_dyn-array i64))]
+  [stamp : i64]) : unit
+  (match blocks
+    [(Array seq)
+      (when
+        (>= seq.len 2)
+        (let
+          [depths : (__tl_dyn-array i64)
+            (reg.compiler-reg-function-loop-depths blocks)]
+          (for [i (iterator.range 0 (array-length (& depths)))]
+            (when
+              (and (< i seq.len) (> (array-ref depths i) 0))
+              (match (ir.compiler-ir-block-seq-borrow seq i)
+                [(Block _ instrs)
+                  (for [k (iterator.range 0 instrs.len)]
+                    (match (ir.compiler-ir-instr-seq-borrow instrs k)
+                      [(or (Call _ name _ _) (TailCall name _ _))
+                        (opt-cold-infer-mark! index looped stamp name)]
+                      [(CallCAbiStoreResult payload)
+                        (opt-cold-infer-mark! index looped stamp payload.name)]
+                      [(SpmdCall payload)
+                        (opt-cold-infer-mark! index looped stamp payload.callee)]
+                      [_ unit]))])))))]))
+
+(define (opt-infer-cold-functions
+  [globals : (& globals ir.CompilerIrGlobalSeq)]
+  [externs : (& externs ir.CompilerIrExternSeq)]
+  [functions : ir.CompilerIrFunctionSeq]) : ir.CompilerIrFunctionSeq
+  (when
+    (not (opt-function-seq-defines? (& functions) "main"))
+    (return functions))
+  (let
+    [index : OptFunctionIndex (opt-function-index-build (& functions))]
+    [graph : OptCallGraph (opt-callgraph-build (& index))]
+    [count : i64 (opt-function-index-count (& index))]
+    [pinned : (__tl_dyn-array bool) (__tl_make-array bool count)]
+    [cold : (__tl_dyn-array bool) (__tl_make-array bool count)]
+    [hot-callers : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [looped : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
+    [work : opt_dense_i64_vec.Vec (opt_dense_i64_vec.new)]
+    [next : i64 0]
+    (for [slot (iterator.range 0 count)]
+      (match (opt-function-index-at-slot (& index) slot)
+        [(Function name _ _ _ blocks _ cold?)
+          (let
+            [text : String (ir.compiler-ir-symbol-text name)]
+            (when
+              cold?
+              (set! (array-ref cold slot) true)
+              (opt_dense_i64_vec.push-ref! (&mut work) slot))
+            (when
+              (or
+                (opt-symbol-leaf-matches-from?
+                  (& text)
+                  (array-ref index.leaf-starts slot)
+                  "main")
+                (match (opt-runtime-prelude-string-helper (& text))
+                  [(No) false]
+                  [_ true]))
+              (set! (array-ref pinned slot) true))
+            (opt-blocks-visit
+              blocks
+              opt-cold-infer-pin-instr!
+              (& index)
+              (&mut pinned)
+              (&mut uses)))]))
+    (for [position (iterator.range 0 globals.len)]
+      (match (ir.compiler-ir-global-seq-borrow globals position)
+        [(Global _ _ value _)
+          (opt-cold-infer-pin! (& index) (&mut pinned) value)]))
+    (for [position (iterator.range 0 externs.len)]
+      (match (ir.compiler-ir-extern-seq-borrow externs position)
+        [(Extern name-id _ _ _ _ _ _ provided _ _ _ _)
+          (when
+            provided
+            (match (opt-function-index-slot-id (& index) name-id)
+              [(Some slot) (set! (array-ref pinned slot) true)]
+              [(None) unit]))]))
+    (for [at (iterator.range 0 (opt_dense_i64_vec.len (& graph.targets)))]
+      (+= (array-ref hot-callers (opt-callgraph-target (& graph) at)) 1))
+    (let
+      [seeds : i64 (opt_dense_i64_vec.len (& work))]
+      ;; Each cold caller releases the callees it calls outside its loops.
+      (while (< next (opt_dense_i64_vec.len (& work)))
+        (let
+          [caller : i64 (array-ref work.slots next)]
+          [stamp : i64 (+ caller 1)]
+          (match (opt-function-index-at-slot (& index) caller)
+            [(Function _ _ _ _ blocks _ _)
+              (opt-cold-infer-mark-looped!
+                (& index)
+                (& blocks)
+                (&mut looped)
+                stamp)])
+          (+= next 1)
+          (for [at
+            (iterator.range
+              (opt-callgraph-row-start (& graph) caller)
+              (opt-callgraph-row-end (& graph) caller))]
+            (let
+              [callee : i64 (opt-callgraph-target (& graph) at)]
+              (when
+                (!= (array-ref looped callee) stamp)
+                (-= (array-ref hot-callers callee) 1)
+                (when
+                  (and
+                    (= (array-ref hot-callers callee) 0)
+                    (not (array-ref cold callee))
+                    (not (array-ref pinned callee)))
+                  (set! (array-ref cold callee) true)
+                  (opt_dense_i64_vec.push-ref! (&mut work) callee)))))))
+      (if (= (opt_dense_i64_vec.len (& work)) seeds)
+        functions
+        (let
+          [builder : ir.CompilerIrFunctionBuilder
+            (ir.compiler-ir-function-builder-with-capacity functions.len)]
+          (for [slot (iterator.range 0 functions.len)]
+            (match (ir.compiler-ir-function-seq-ref (& functions) slot)
+              [(Function name params ret frame blocks abi _)
+                (ir.compiler-ir-function-builder-push!
+                  (&mut builder)
+                  (Function
+                    name
+                    params
+                    ret
+                    frame
+                    blocks
+                    abi
+                    (array-ref cold slot)))]))
+          (ir.compiler-ir-function-builder-to-seq builder))))))
+
 ;; --- loop-depth-weighted reference counting ---------------------------------
 ;;
 ;; A static reference count answers "how many places name this callee", and
@@ -136440,6 +136620,13 @@
                         (opt-release-optimizer-input-arena
                           "optimize-inline"
                           inline-arena))]
+                    [optimizer-functions : ir.CompilerIrFunctionSeq
+                      (if (opt_level.opt-level-speed? level)
+                        (opt-infer-cold-functions
+                          (& pruned-globals)
+                          (& externs)
+                          optimizer-functions)
+                        optimizer-functions)]
                     [summaries : OptProgramSummaries
                       (opt-build-program-summaries
                         type-segment-bases

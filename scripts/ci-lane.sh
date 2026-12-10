@@ -6,7 +6,8 @@ set -eu
 #   scripts/ci-lane.sh check
 #   scripts/ci-lane.sh setup LANE
 #   scripts/ci-lane.sh fetch-api ENDPOINT OUT [JQ]
-#   scripts/ci-lane.sh aggregate HOST LANES_RESULT DOWNLOADS JOBS ARTIFACTS DIGESTS OUT
+#   scripts/ci-lane.sh aggregate HOST DOWNLOADS JOBS ARTIFACTS DIGESTS OUT
+#   scripts/ci-lane.sh finish HOST OUT
 #   scripts/ci-lane.sh verify-start CI_VERIFY_ARGS...
 #   scripts/ci-lane.sh verify-bootstrap-set
 #   scripts/ci-lane.sh verify-finish
@@ -28,11 +29,12 @@ set -eu
 # the self_compile check, and its build-invariance worker count of four where
 # that gate is planned.
 #
-# aggregate is a host's required check. LANES_RESULT is the lane jobs' needs
-# result, DOWNLOADS holds the downloaded lane envelopes, JOBS and ARTIFACTS are
-# the run's all-attempt job and artifact listings, and DIGESTS has one
-# `LANE<TAB>DIGEST` line per lane job output. For each lane of HOST it binds
-# the attempt that executed the lane job, reads that attempt's envelope back
+# aggregate proves a host's required check. DOWNLOADS holds the downloaded
+# lane envelopes, JOBS and ARTIFACTS are the run's all-attempt job and artifact
+# listings, and DIGESTS has one `LANE<TAB>DIGEST` line per lane envelope. For
+# each lane of HOST it binds the attempt that executed the lane job (completed
+# successfully, or still running in this attempt after uploading its envelope,
+# its last failable step), reads that attempt's envelope back
 # against the trusted context (scripts/ci-compiler-artifact.sh verify), and
 # requires its receipt to plan and pass exactly the lane's assigned gates and
 # their closure. It then requires one checkout path (the converged compiler
@@ -46,6 +48,12 @@ set -eu
 # "Re-run failed jobs" re-ran the sibling after the consumer, in the
 # consumer's attempt, whose ci-bootstrap artifact alone is then fetched and
 # checked; at most one lane per host consumes. Anything else fails.
+#
+# finish runs in every lane job after its envelope upload. Once no lane of HOST
+# is still running without its envelope (a lane uploads before it lists, so the
+# last to finish sees every envelope), it prints ready=1, downloads each lane's
+# executed-attempt envelope by id, requires the server's digest of the uploaded
+# archive, and runs aggregate into OUT/proof. Otherwise it prints ready=0.
 #
 # The verify-* commands split a lane job's scripts/ci-verify.sh run over
 # workflow steps, so the job can upload its bootstrap set while its other
@@ -440,10 +448,9 @@ LANE_JQ_EXECUTED='def executed(j):
     then executed(j[:-1]) else j[-1] end;'
 
 lane_aggregate() {
-    [ "$#" -eq 7 ] || usage
-    _la_host=$1 _la_result=$2 _la_downloads=$3 _la_jobs=$4 _la_artifacts=$5 _la_digests=$6 _la_out=$7
+    [ "$#" -eq 6 ] || usage
+    _la_host=$1 _la_downloads=$2 _la_jobs=$3 _la_artifacts=$4 _la_digests=$5 _la_out=$6
     case "$_la_host" in linux | windows) ;; *) lane_fail "invalid host: $_la_host" ;; esac
-    [ "$_la_result" = success ] || lane_fail "the lane jobs did not all succeed (needs result: ${_la_result:-none})"
     [ "${GITHUB_ACTIONS:-}" = true ] || lane_fail 'aggregate runs only in GitHub Actions'
     case "${GITHUB_RUN_ID:-}:${GITHUB_RUN_ATTEMPT:-}" in
         *[!0-9:]* | :* | *:) lane_fail 'run id/attempt missing' ;;
@@ -467,7 +474,8 @@ lane_aggregate() {
               else executed(.) | [(.run_attempt | tostring), .status, (.conclusion // "")] | @tsv end' "$_la_jobs" | tr -d '\r')
         [ -n "$_la_state" ] || lane_fail "$_la_job has no single instance per attempt in this run"
         _la_attempt=$(printf '%s\n' "$_la_state" | cut -f 1)
-        [ "$(printf '%s\n' "$_la_state" | cut -f 2-3)" = "completed${TAB}success" ] ||
+        _la_status=$(printf '%s\n' "$_la_state" | cut -f 2-3)
+        [ "$_la_status" = "completed${TAB}success" ] || { [ "$_la_status" = "in_progress$TAB" ] && [ "$_la_attempt" = "$GITHUB_RUN_ATTEMPT" ]; } ||
             lane_fail "$_la_job did not succeed in attempt $_la_attempt: $(printf '%s' "$_la_state" | cut -f 2-3 | tr '\t' ' ')"
         [ "$_la_attempt" -le "$GITHUB_RUN_ATTEMPT" ] || lane_fail "$_la_job attempt $_la_attempt is later than this run attempt"
         _la_name=ci-stage-envelope-$_la_lane-r$GITHUB_RUN_ID-a$_la_attempt
@@ -596,6 +604,43 @@ lane_aggregate() {
     echo "[ci-lane] $_la_host: $(awk 'END { print NR }' "$LANE_WORK/gates.tsv") gates passed in their owning lanes ($(printf '%s ' $_la_lanes)); one converged compiler"
     jq -r '.[] | select(.transport.role == "transported") | "[ci-lane] \(.lane) consumed \(.transport.sibling)'"'"'s bootstrap set \(.transport.set_sha256) and reproduced stage3.s and the converged compiler on its own runner"' \
         "$LANE_WORK/proof-lanes.json"
+}
+
+lane_finish() {
+    [ "$#" -eq 2 ] || usage
+    _lf_host=$1 _lf_out=$2 _lf_env=$LANE_WORK/envelopes _lf_try=1
+    mkdir -p "$_lf_out" "$_lf_env"
+    while :; do
+        lane_fetch_api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" "$_lf_out/jobs.json" '{jobs: [.[].jobs[]]}'
+        lane_fetch_api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" "$_lf_out/artifacts.json" '{artifacts: [.[].artifacts[]]}'
+        # Each host lane's executed instance and that attempt's envelope.
+        jq -r --arg p "CI lane $_lf_host-" --argjson run "$GITHUB_RUN_ID" --slurpfile arts "$_lf_out/artifacts.json" "$LANE_JQ_EXECUTED"'
+            [.jobs[] | select(.run_id == $run and (.name | startswith($p)))] | group_by(.name)[] | sort_by(.run_attempt) | executed(.) |
+            (.name | ltrimstr("CI lane ")) as $l | "ci-stage-envelope-\($l)-r\($run)-a\(.run_attempt)" as $n |
+            [$arts[0].artifacts[] | select(.name == $n and .expired == false)] as $a |
+            [$l, .run_attempt, .status, $n, (if ($a | length) == 1 then $a[0].id, $a[0].digest else "-", "-" end)] | @tsv' \
+            "$_lf_out/jobs.json" | tr -d '\r' > "$_lf_out/lanes.tsv"
+        awk -F '\t' -v a="$GITHUB_RUN_ATTEMPT" '$3 != "completed" && ($2 != a || $5 == "-") { print "[ci-lane] " $1 " is still running"; n++ }
+            END { exit n ? 0 : 1 }' "$_lf_out/lanes.tsv" >&2 || break
+        # A lane uploads before it lists; one more look covers listing lag.
+        [ "$_lf_try" -eq 1 ] || { echo "[ci-lane] the last $_lf_host lane to finish aggregates" >&2; echo ready=0; return 0; }
+        _lf_try=2
+        sleep 30
+    done
+    echo ready=1
+    . "$ROOT/scripts/lib-ci-bootstrap-transport.sh"
+    : > "$_lf_out/digests.tsv"
+    while IFS=$TAB read -r _lf_lane _lf_attempt _lf_status _lf_name _lf_id _lf_digest; do
+        [ "$_lf_id" != - ] || continue
+        _lf_dir=$_lf_env/$_lf_name
+        mkdir -p "$_lf_dir"
+        ci_bootstrap_transport_download "$_lf_id" "$_lf_dir" "$_lf_name" < /dev/null || lane_fail "could not download $_lf_name"
+        [ "sha256:$(ci_bootstrap_transport_sha256 "$_lf_dir/set.zip")" = "$_lf_digest" ] ||
+            lane_fail "$_lf_name differs from the archive its lane uploaded"
+        rm -f "$_lf_dir/set.zip" "$_lf_dir/download.stderr" "$_lf_dir/unzip.stderr"
+        printf '%s\t%s\n' "$_lf_lane" "$(ci_bootstrap_transport_sha256 "$_lf_dir/bundle.json")" >> "$_lf_out/digests.tsv"
+    done < "$_lf_out/lanes.tsv"
+    lane_aggregate "$_lf_host" "$_lf_env" "$_lf_out/jobs.json" "$_lf_out/artifacts.json" "$_lf_out/digests.tsv" "$_lf_out/proof" >&2
 }
 
 lane_attempt_export_name() {
@@ -825,6 +870,10 @@ case "${1:-}" in
     aggregate)
         shift
         lane_aggregate "$@"
+        ;;
+    finish)
+        shift
+        lane_finish "$@"
         ;;
     *) usage ;;
 esac

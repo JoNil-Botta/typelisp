@@ -153,10 +153,10 @@
     [(= mode 4) "static-pie"]
     [else "dso"]))
 
-;; dyn-nonpie has no v1 output kind (#7037); callers never ask for it here.
 (define (mode-output [mode : i64]) : n.NativeOutputKind
   (cond
     [(= mode 0) (n.Relocatable)]
+    [(= mode 1) (n.DynamicExecutable)]
     [(= mode 2) (n.PieExecutable)]
     [(= mode 3) (n.StaticExecutable)]
     [(= mode 4) (n.StaticPieExecutable)]
@@ -587,7 +587,7 @@
   [request : (& r t.LinuxImportRequest)]
   [binding : (& b t.LinuxImportBinding)]
   [observed : (& o (__tl_dyn-array i64))]
-  [out : (&mut t (__tl_dyn-array t.LinuxToolIdentity))]) : Check
+  [out : (&mut t (__tl_dyn-array n.ProfileTool))]) : Check
   (let
     [count : i64 0]
     [found : (Array i64 4) (array -1 -1 -1 -1)]
@@ -607,8 +607,8 @@
             "request.files.role"
             "assembler, archiver and linker identities are required"))))
     (let
-      [tools : (__tl_dyn-array t.LinuxToolIdentity)
-        (__tl_make-array t.LinuxToolIdentity count)]
+      [tools : (__tl_dyn-array n.ProfileTool)
+        (__tl_make-array n.ProfileTool count)]
       [next : i64 0]
       (for [k (iterator.range 0 4)]
         (let
@@ -621,9 +621,13 @@
                 (& (array-ref binding.observations (array-ref observed i)))]
               (set!
                 (array-ref tools next)
-                (t.LinuxToolIdentity
+                (n.ProfileTool
                   (string.copy (& file.id))
-                  (clone.deep file.role)
+                  (match k
+                    [0 (n.AssemblerRole)]
+                    [1 (n.ArchiverRole)]
+                    [2 (n.LinkerRole)]
+                    [_ (n.DriverRole)])
                   (string.copy (& file.root-id))
                   (string.copy (& file.relative))
                   seen.size
@@ -661,6 +665,20 @@
                   (t.MissingEvidence)
                   field
                   "supported capability cites no evidence file")))
+            (when
+              (= (array-length (& row.modes)) 0)
+              (return
+                (fail
+                  (t.MissingEvidence)
+                  field
+                  "supported capability names no mode")))
+            (for [j (iterator.range 0 (array-length (& row.modes)))]
+              (for [m (iterator.range 0 j)]
+                (when
+                  (=
+                    (mode-index (& (array-ref row.modes j)))
+                    (mode-index (& (array-ref row.modes m))))
+                  (return (fail (t.InvalidEvidence) field "mode named twice")))))
             (when
               (and musl (= k 1))
               (return
@@ -836,7 +854,7 @@
         "executables name an entry; relocatable and DSO modes use NoEntry")))
   (OkCheck))
 
-(define (capability-kinds) : (Array n.CapabilityKind 34)
+(define (capability-kinds) : (Array n.CapabilityKind 35)
   (array
     (n.ObjectInputs)
     (n.ArchiveInputs)
@@ -871,13 +889,16 @@
     (n.OutputArchive)
     (n.OutputElfDso)
     (n.OutputPeDll)
-    (n.OutputImportLibrary)))
+    (n.OutputImportLibrary)
+    (n.OutputDynamic)))
 
-;; Evidence row `k` is supported in a mode only when one of its cited files
-;; is a row of that mode; evidence is never copied across modes.
+;; Evidence row `k` is supported in a mode only when the row names that mode
+;; and one of its cited files is a row of that mode; evidence is never copied
+;; across modes.
 (define (mode-evidence
   [request : (& r t.LinuxImportRequest)]
   [support : (& s t.LinuxModeSupport)]
+  [mode : i64]
   [k : i64]) : n.CapabilitySupport
   (for [i (iterator.range 0 (array-length (& request.evidence)))]
     (let
@@ -886,6 +907,10 @@
         (= (evidence-index (& row.kind)) k)
         (match row.support
           [(n.Supported _)
+            (unless
+              (any? [j (iterator.range 0 (array-length (& row.modes)))]
+                (= (mode-index (& (array-ref row.modes j))) mode))
+              (return (n.Unsupported (n.NotImplemented))))
             (for [j (iterator.range 0 (array-length (& row.file-ids)))]
               (for [m (iterator.range 0 (array-length (& support.rows)))]
                 (when
@@ -897,12 +922,14 @@
           [_ (return (clone.deep row.support))]))))
   (n.Unsupported (n.NotImplemented)))
 
-;; Only rows backed by this mode's schedule, the debug policy or this mode's
-;; evidence are supported; everything else stays unsupported with a reason.
+;; Only rows backed by this mode's schedule, the debug policy, the declared
+;; search roots or this mode's evidence are supported; everything else stays
+;; unsupported with a reason.
 (define (capability-support
   [kind : (& k n.CapabilityKind)]
   [mode : i64]
   [dwarf : bool]
+  [searchable : bool]
   [evidence : (& e (Array n.CapabilitySupport 4))]) : n.CapabilitySupport
   (let
     [output : n.NativeOutputKind (mode-output mode)]
@@ -916,6 +943,10 @@
       [(or (n.ImportLibraryInputs) (n.CodeView) (n.DelayLoad) (n.SystemImports)
            (n.OutputPeDll) (n.OutputImportLibrary))
         (n.Unsupported (n.TargetMismatch))]
+      [(n.LibrarySearch)
+        (if (and searchable (!= mode 0))
+          (n.Supported (n.Implemented))
+          (n.Unsupported (n.RequiresTargetConsumer)))]
       [(n.Tls) (clone.deep (array-ref evidence 0))]
       [(n.Ifunc) (clone.deep (array-ref evidence 1))]
       [(n.Constructors) (clone.deep (array-ref evidence 2))]
@@ -937,6 +968,7 @@
   [request : (& r t.LinuxImportRequest)]
   [binding : (& b t.LinuxImportBinding)]
   [observed : (& o (__tl_dyn-array i64))]
+  [tools : (& t (__tl_dyn-array n.ProfileTool))]
   [mode : i64]
   [support : (& s t.LinuxModeSupport)]) : n.NativeToolchainProfile
   (let
@@ -953,8 +985,7 @@
     [root-count : i64 0]
     [file-count : i64 0]
     [startup : bool false]
-    (for [i (iterator.range 0 (array-length (& request.roots)))]
-      (when (< (root-kind request i) 2) (set! root-count (+ root-count 1))))
+    (set! root-count (array-length (& request.roots)))
     (for [i (iterator.range 0 (array-length (& request.files)))]
       (when
         (< (role-index (& (array-ref request.files i).role)) first-tool-role)
@@ -970,14 +1001,14 @@
         (__tl_make-array n.ProfileInput (array-length (& support.rows)))]
       [identities : (__tl_dyn-array String) (__tl_make-array String 1)]
       [capabilities : (__tl_dyn-array n.CapabilityRow)
-        (__tl_make-array n.CapabilityRow 34)]
-      [kinds : (Array n.CapabilityKind 34) (capability-kinds)]
+        (__tl_make-array n.CapabilityRow 35)]
+      [kinds : (Array n.CapabilityKind 35) (capability-kinds)]
       [evidence : (Array n.CapabilitySupport 4)
         (array
-          (mode-evidence request support 0)
-          (mode-evidence request support 1)
-          (mode-evidence request support 2)
-          (mode-evidence request support 3))]
+          (mode-evidence request support mode 0)
+          (mode-evidence request support mode 1)
+          (mode-evidence request support mode 2)
+          (mode-evidence request support mode 3))]
       [dwarf : bool
         (match request.debug.form
           [(n.DwarfDebug) true]
@@ -987,14 +1018,11 @@
       (set! (array-ref outputs 0) (mode-output mode))
       (set! (array-ref identities 0) (string.copy (& contract)))
       (for [i (iterator.range 0 (array-length (& request.roots)))]
-        (when
-          (< (root-kind request i) 2)
-          (set!
-            (array-ref roots next)
-            (n.LogicalRoot
-              (string.copy (& (array-ref request.roots i).id))
-              (n.UnspecifiedContent)))
-          (set! next (+ next 1))))
+        (set!
+          (array-ref roots i)
+          (n.LogicalRoot
+            (string.copy (& (array-ref request.roots i).id))
+            (n.UnspecifiedContent))))
       (set! next 0)
       (for [i (iterator.range 0 (array-length (& request.files)))]
         (let
@@ -1031,11 +1059,16 @@
               (clone.deep row.position)
               (string.copy (& row.file-id))
               (n.ProfileRowOrigin (string.copy (& id)) "inputs" (cast i : u64))))))
-      (for [k (iterator.range 0 34)]
+      (for [k (iterator.range 0 35)]
         (let
           [kind : n.CapabilityKind (clone.deep (array-ref kinds k))]
           [value : n.CapabilitySupport
-            (capability-support (& kind) mode dwarf (& evidence))]
+            (capability-support
+              (& kind)
+              mode
+              dwarf
+              (> (array-length (& request.search-roots)) 0)
+              (& evidence))]
           [helper : String
             (match value
               [(n.Supported _) (string.copy (& contract))]
@@ -1048,7 +1081,7 @@
               "typelisp.native-link.capability.v1"
               helper))))
       (n.NativeToolchainProfile
-        (cast 1 : u32)
+        n.profile-schema-version
         (cast 0 : u32)
         id
         request.profile-version
@@ -1063,6 +1096,10 @@
         roots
         files
         inputs
+        (clone.deep (deref tools))
+        (if (= mode 0)
+          (__tl_make-array n.ProfileSearchRoot 0)
+          (clone.deep request.search-roots))
         identities
         (clone.deep support.entry)
         (if startup
@@ -1152,6 +1189,7 @@
   [request : (& r t.LinuxImportRequest)]
   [binding : (& b t.LinuxImportBinding)]
   [observed : (& o (__tl_dyn-array i64))]
+  [tools : (& t (__tl_dyn-array n.ProfileTool))]
   [mode : i64]) : ModeResult
   (let
     [found : i64 -1]
@@ -1192,14 +1230,9 @@
         (match (check-rows request mode (& support))
           [(ErrCheck error) (ErrMode error)]
           [(OkCheck)
-            (if (= mode 1)
-              (OkMode
-                (t.LinuxModeOutcome
-                  (mode-kind mode)
-                  (t.ModeNotSupported (t.NoSchemaOutputKind))))
-              (admit-profile
-                (mode-profile request binding observed mode (& support))
-                mode))])])))
+            (admit-profile
+              (mode-profile request binding observed tools mode (& support))
+              mode)])])))
 
 (define (import-request
   [request : (& r t.LinuxImportRequest)]
@@ -1209,15 +1242,14 @@
   (let
     [observed : (__tl_dyn-array i64)
       (__tl_make-array i64 (array-length (& request.files)))]
-    [tools : (__tl_dyn-array t.LinuxToolIdentity)
-      (__tl_make-array t.LinuxToolIdentity 0)]
+    [tools : (__tl_dyn-array n.ProfileTool) (__tl_make-array n.ProfileTool 0)]
     [modes : (__tl_dyn-array t.LinuxModeOutcome)
       (__tl_make-array t.LinuxModeOutcome mode-count)]
     (try (check-files request binding (&mut observed)))
     (try (tool-identities request binding (& observed) (&mut tools)))
     (try (check-evidence request))
     (for [mode (iterator.range 0 mode-count)]
-      (match (import-mode request binding (& observed) mode)
+      (match (import-mode request binding (& observed) (& tools) mode)
         [(ErrMode error) (return (t.ErrLinuxImport error))]
         [(OkMode outcome) (set! (array-ref modes mode) outcome)]))
-    (t.OkLinuxImport (t.LinuxImportResult modes tools))))
+    (t.OkLinuxImport (t.LinuxImportResult modes))))

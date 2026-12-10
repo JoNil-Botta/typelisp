@@ -9216,7 +9216,7 @@
                 (be_operand.compiler-backend-emit-call-space-add call-space)
                 return-normalize
                 (be_scalar.compiler-backend-return-tail
-                  program-index.backend-state
+                  backend-state
                   source-function
                   assignments
                   vars

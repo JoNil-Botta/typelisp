@@ -820,6 +820,23 @@ native-link-v1 {
         "helper-id": "",
         "kind": {
           "payload": [],
+          "tag": "OutputDynamic"
+        },
+        "schema-id": "typelisp.native-link.capability.v1",
+        "support": {
+          "payload": [
+            {
+              "payload": [],
+              "tag": "RequiresTargetConsumer"
+            }
+          ],
+          "tag": "Unsupported"
+        }
+      },
+      {
+        "helper-id": "",
+        "kind": {
+          "payload": [],
           "tag": "OutputElfDso"
         },
         "schema-id": "typelisp.native-link.capability.v1",
@@ -1292,7 +1309,8 @@ native-link-v1 {
       "typelisp.linux-syscalls.v1",
       "typelisp.runtime.v1"
     ],
-    "schema-version": 1,
+    "schema-version": 2,
+    "search-roots": [],
     "startup": {
       "payload": [
         "typelisp.compiler-startup.v1"
@@ -1304,6 +1322,7 @@ native-link-v1 {
       "tag": "LinuxX86_64"
     },
     "target-triple": "x86_64-unknown-linux-gnu",
+    "tools": [],
     "version": 1,
     "windows": {
       "file-alignment": 0,

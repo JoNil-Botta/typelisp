@@ -203,3 +203,95 @@
         (words.len (& (effects.witness! (&mut graph) 130 9223372036854775806)))
         0
         "adjacent full-width global identities remain distinct"))))
+
+(test
+  global-effects-incremental-reaches-and-exact-witness-parity
+  ;; Interleave edge/writer additions, bitset word-boundary growth, and queries,
+  ;; verifying both boolean reachability and exact shortest-BFS witnesses.
+  (let
+    [graph : effects.Graph (effects.new 64)]
+    ;; Chain across bit 63/64 boundary after reserve-node!
+    (effects.reserve-node! (&mut graph) 130)
+    (effects.add-call! (&mut graph) 0 1)
+    (effects.add-call! (&mut graph) 1 63)
+    (effects.add-call! (&mut graph) 63 64)
+    (effects.add-call! (&mut graph) 64 127)
+    (effects.add-write! (&mut graph) 127 7)
+    (test.assert-true
+      (effects.reaches! (&mut graph) 0 7)
+      "initial bitset reachability crosses word boundaries")
+    (test.assert-i64-eq
+      (effects.reaches-cached (& graph) 0 7)
+      1
+      "synced positive query hits read-only cache")
+    (test.assert-i64-eq
+      (effects.reaches-cached (& graph) 130 7)
+      0
+      "synced negative query hits read-only cache")
+    ;; Add edges in reverse dependency order: (130 -> 128) BEFORE (128 -> 64).
+    ;; Incremental sync must propagate through both via reverse BFS.
+    (effects.add-call! (&mut graph) 130 128)
+    (effects.add-call! (&mut graph) 128 64)
+    (test.assert-i64-eq
+      (effects.reaches-cached (& graph) 130 7)
+      -1
+      "new call edges mark cached bitset for incremental sync")
+    (test.assert-true
+      (effects.reaches! (&mut graph) 130 7)
+      "incremental sync follows reverse-order edge chains")
+    ;; Growing callers past a new 64-bit word boundary must preserve old bits
+    ;; and accept new high-index nodes.
+    (effects.reserve-node! (&mut graph) 195)
+    (effects.add-call! (&mut graph) 195 130)
+    (test.assert-true
+      (effects.reaches! (&mut graph) 195 7)
+      "bitset growth preserves existing reachability and adds new words")
+    (test.assert-true
+      (effects.reaches! (&mut graph) 0 7)
+      "bitset growth keeps lower-word nodes reachable")
+    ;; Adding a shorter path after prior witness must produce the exact shorter
+    ;; BFS witness, not a stale longer path.
+    (let
+      [before : words.Vec (effects.witness! (&mut graph) 0 7)]
+      (test.assert-i64-eq
+        (words.len (& before))
+        5
+        "initial witness has length 5"))
+    (effects.add-call! (&mut graph) 0 127)
+    (let
+      [shorter : words.Vec (effects.witness! (&mut graph) 0 7)]
+      (test.assert-i64-eq
+        (words.len (& shorter))
+        2
+        "shorter edge updates exact witness length")
+      (test.assert-i64-eq
+        (words.get (& shorter) 0 -1)
+        0
+        "shorter witness starts at caller")
+      (test.assert-i64-eq
+        (words.get (& shorter) 1 -1)
+        127
+        "shorter witness jumps directly to writer"))
+    ;; Adding a direct write on an already-reaching node shortens witness to 1.
+    (effects.add-write! (&mut graph) 0 7)
+    (let
+      [direct : words.Vec (effects.witness! (&mut graph) 0 7)]
+      (test.assert-i64-eq
+        (words.len (& direct))
+        1
+        "new direct writer shortens witness to length 1")
+      (test.assert-i64-eq
+        (words.get (& direct) 0 -1)
+        0
+        "direct witness is the node itself"))
+    ;; Unrelated global remains unaffected and unsynced-free.
+    (test.assert-false
+      (effects.reaches! (&mut graph) 0 99)
+      "unwritten global is unreachable")
+    (effects.add-write! (&mut graph) 128 99)
+    (test.assert-true
+      (effects.reaches! (&mut graph) 195 99)
+      "late direct writer propagates through existing call edges")
+    (test.assert-false
+      (effects.reaches! (&mut graph) 0 99)
+      "unrelated callers stay unreachable for late writer")))

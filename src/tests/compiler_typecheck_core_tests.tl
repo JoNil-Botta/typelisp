@@ -13852,7 +13852,15 @@
               false
               (effect_words.new)
               (effect_words.new)
-              0)]
+              0
+              (__tl_make-array i64 256)
+              (effect_words.new)
+              (tc_i64_i64_map.with-capacity 0)
+              (tc_i64_i64_map.with-capacity 0)
+              -1
+              -1
+              false
+              (effect_words.new))]
           [outer : tc_core.TcNameIdList
             (tc_core.tc-global-effect-bind!
               (&mut collector)

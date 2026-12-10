@@ -114,7 +114,7 @@
     [b : i64 lo]
     (while (<= b hi)
       (set! cur (cclass-set-ci cur b ci))
-      (set! b (+ b 1)))
+      (+= b 1))
     cur))
 
 (define (cclass-add-posix [cc : CharClass] [name : (& name str)] [ci : bool]) : CharClass
@@ -190,7 +190,7 @@
           [(= inst.op op-split)
             (rc-emit-unit! rc op-split (+ inst.a delta) (+ inst.b delta))]
           [else (rc-emit-unit! rc inst.op inst.a inst.b)]))
-      (set! i (+ i 1)))))
+      (+= i 1))))
 
 ;; Parse '[...]' starting right after '['.
 (define (rc-parse-cclass! [rc : (&mut rc RegexCompiler)]) : unit
@@ -199,13 +199,13 @@
     [cc : CharClass (cclass-empty)]
     [closed : bool false]
     [first : bool true]
-    (when (= (rc-peek rc) 94) (set! neg true) (set! rc.pos (+ rc.pos 1)))
+    (when (= (rc-peek rc) 94) (set! neg true) (+= rc.pos 1))
     (while (and (< rc.pos rc.len) (not closed))
       (let
         [ch : i64 (rc-peek rc)]
         (cond
           [(and (not first) (= ch 93))
-            (set! rc.pos (+ rc.pos 1))
+            (+= rc.pos 1)
             (set! closed true)]
           [(and
               (= ch 91)
@@ -218,7 +218,7 @@
               (if (< end-pos 0)
                 (begin
                   (set! cc (cclass-set-ci cc 91 rc.case-insensitive))
-                  (set! rc.pos (+ rc.pos 1))
+                  (+= rc.pos 1)
                   (set! first false))
                 (let
                   [cname : String
@@ -232,7 +232,7 @@
           [else
             (let
               [c1 : i64 ch]
-              (set! rc.pos (+ rc.pos 1))
+              (+= rc.pos 1)
               (set! first false)
               (if (and
                 (< (+ rc.pos 1) rc.len)
@@ -240,7 +240,7 @@
                 (!= (util.byte-at (& rc.pat) (+ rc.pos 1)) 93))
                 (let
                   [c2 : i64 (util.byte-at (& rc.pat) (+ rc.pos 1))]
-                  (set! rc.pos (+ rc.pos 2))
+                  (+= rc.pos 2)
                   (set! cc (cclass-add-range cc c1 c2 rc.case-insensitive)))
                 (set! cc (cclass-set-ci cc c1 rc.case-insensitive))))])))
     (if (not closed)
@@ -267,11 +267,11 @@
     (if (!= (rc-peek rc) 123)
       (BoundResult false 0 0)
       (begin
-        (set! rc.pos (+ rc.pos 1))
+        (+= rc.pos 1)
         (let
           [m-start : i64 rc.pos]
           (while (and (< rc.pos rc.len) (util.is-digit-byte? (rc-peek rc)))
-            (set! rc.pos (+ rc.pos 1)))
+            (+= rc.pos 1))
           (if (= rc.pos m-start)
             (begin
               (set! rc.pos saved)
@@ -283,20 +283,20 @@
               [ch : i64 (rc-peek rc)]
               (cond
                 [(= ch 125)
-                  (set! rc.pos (+ rc.pos 1))
+                  (+= rc.pos 1)
                   (BoundResult true m m)]
                 [(= ch 44)
-                  (set! rc.pos (+ rc.pos 1))
+                  (+= rc.pos 1)
                   (if (= (rc-peek rc) 125)
                     (begin
-                      (set! rc.pos (+ rc.pos 1))
+                      (+= rc.pos 1)
                       (BoundResult true m -1))
                     (let
                       [n-start : i64 rc.pos]
                       (while (and
                         (< rc.pos rc.len)
                         (util.is-digit-byte? (rc-peek rc)))
-                        (set! rc.pos (+ rc.pos 1)))
+                        (+= rc.pos 1))
                       (if (and (> rc.pos n-start) (= (rc-peek rc) 125))
                         (let
                           [n-str : String
@@ -305,7 +305,7 @@
                               n-start
                               (- rc.pos n-start))]
                           [n-val : i64 (util.parse-u64-strict (& n-str)).value]
-                          (set! rc.pos (+ rc.pos 1))
+                          (+= rc.pos 1)
                           (if (< n-val m)
                             (begin
                               (set! rc.ok false)
@@ -318,6 +318,79 @@
                   (set! rc.pos saved)
                   (BoundResult false 0 0)]))))))))
 
+;; Move instructions [from, top) up one slot into the slot already emitted at
+;; `top`, retargeting the moved jumps and splits by one.
+(define (rc-shift-up! [rc : (&mut rc RegexCompiler)] [from : i64] [top : i64]) : unit
+  (let
+    [i : i64 top]
+    (while (> i from)
+      (let
+        [prev : RegexInst (instvec.get (& rc.insts) (- i 1) (RegexInst 0 0 0))]
+        (cond
+          [(= prev.op op-jmp)
+            (instvec.set-ref!
+              (&mut rc.insts)
+              i
+              (RegexInst op-jmp (+ prev.a 1) 0))]
+          [(= prev.op op-split)
+            (instvec.set-ref!
+              (&mut rc.insts)
+              i
+              (RegexInst op-split (+ prev.a 1) (+ prev.b 1)))]
+          [else (instvec.set-ref! (&mut rc.insts) i prev)]))
+      (-= i 1))))
+
+;; atom* -> SPLIT(atom, after) [atom] JMP(split)
+(define (rc-star!
+  [rc : (&mut rc RegexCompiler)]
+  [atom-start : i64]
+  [atom-end : i64]) : unit
+  (let
+    [count : i64 (- atom-end atom-start)]
+    (rc-emit! rc op-jmp atom-start 0)
+    (rc-emit! rc op-jmp 0 0)
+    (rc-shift-up! rc atom-start (+ atom-end 1))
+    (instvec.set-ref!
+      (&mut rc.insts)
+      (+ atom-start count 1)
+      (RegexInst op-jmp atom-start 0))
+    (instvec.set-ref!
+      (&mut rc.insts)
+      atom-start
+      (RegexInst op-split (+ atom-start 1) (+ atom-start count 2)))))
+
+;; atom? -> SPLIT(atom, after) [atom]
+(define (rc-optional!
+  [rc : (&mut rc RegexCompiler)]
+  [atom-start : i64]
+  [atom-end : i64]) : unit
+  (let
+    [count : i64 (- atom-end atom-start)]
+    (rc-emit! rc op-jmp 0 0)
+    (rc-shift-up! rc atom-start atom-end)
+    (instvec.set-ref!
+      (&mut rc.insts)
+      atom-start
+      (RegexInst op-split (+ atom-start 1) (+ atom-start count 1)))))
+
+;; Append `copies` optional copies of [from, to), each SPLIT(copy, after).
+(define (rc-optional-copies!
+  [rc : (&mut rc RegexCompiler)]
+  [from : i64]
+  [to : i64]
+  [copies : i64]) : unit
+  (let
+    [k : i64 0]
+    (while (< k copies)
+      (let
+        [sp : i64 (rc-emit! rc op-split 0 0)]
+        (rc-clone-slice! rc from to)
+        (instvec.set-ref!
+          (&mut rc.insts)
+          sp
+          (RegexInst op-split (+ sp 1) (instvec.len (& rc.insts)))))
+      (+= k 1))))
+
 ;; Apply quantifier (*, +, ?, {m,n}) to atom emitted at [atom-start, atom-end).
 (define (rc-apply-quantifier! [rc : (&mut rc RegexCompiler)] [atom-start : i64]) : unit
   (let
@@ -325,226 +398,73 @@
     [ch : i64 (rc-peek rc)]
     (cond
       [(= ch 42)
-        ;; atom* -> SPLIT(copy, end) [atom] JMP(split)
-        ;; Rewrite by inserting SPLIT at atom-start? Easier: shift instructions up by 1!
-        (set! rc.pos (+ rc.pos 1))
-        (let
-          [count : i64 (- atom-end atom-start)]
-          (rc-emit! rc op-jmp atom-start 0)
-          ;; Move [atom-start..atom-end+1) up by 1 so SPLIT sits at atom-start
-          (rc-emit! rc op-jmp 0 0)
-          (let
-            [i : i64 (+ atom-end 1)]
-            (while (> i atom-start)
-              (let
-                [prev : RegexInst
-                  (instvec.get (& rc.insts) (- i 1) (RegexInst 0 0 0))]
-                (cond
-                  [(= prev.op op-jmp)
-                    (instvec.set-ref!
-                      (&mut rc.insts)
-                      i
-                      (RegexInst op-jmp (+ prev.a 1) 0))]
-                  [(= prev.op op-split)
-                    (instvec.set-ref!
-                      (&mut rc.insts)
-                      i
-                      (RegexInst op-split (+ prev.a 1) (+ prev.b 1)))]
-                  [else (instvec.set-ref! (&mut rc.insts) i prev)]))
-              (set! i (- i 1))))
-          ;; Fix back-jump at atom-end+1 to point to atom-start (the SPLIT)
-          (instvec.set-ref!
-            (&mut rc.insts)
-            (+ atom-start count 1)
-            (RegexInst op-jmp atom-start 0))
-          (instvec.set-ref!
-            (&mut rc.insts)
-            atom-start
-            (RegexInst op-split (+ atom-start 1) (+ atom-start count 2))))]
+        (+= rc.pos 1)
+        (rc-star! rc atom-start atom-end)]
       [(= ch 43)
         ;; atom+ -> [atom] SPLIT(atom-start, after)
-        (set! rc.pos (+ rc.pos 1))
+        (+= rc.pos 1)
         (let
           [after : i64 (+ (instvec.len (& rc.insts)) 1)]
           (rc-emit! rc op-split atom-start after)
           unit)]
       [(= ch 63)
-        ;; atom? -> SPLIT(atom-start+1, after) [shifted atom]
-        (set! rc.pos (+ rc.pos 1))
-        (let
-          [count : i64 (- atom-end atom-start)]
-          (rc-emit! rc op-jmp 0 0)
-          (let
-            [i : i64 atom-end]
-            (while (> i atom-start)
-              (let
-                [prev : RegexInst
-                  (instvec.get (& rc.insts) (- i 1) (RegexInst 0 0 0))]
-                (cond
-                  [(= prev.op op-jmp)
-                    (instvec.set-ref!
-                      (&mut rc.insts)
-                      i
-                      (RegexInst op-jmp (+ prev.a 1) 0))]
-                  [(= prev.op op-split)
-                    (instvec.set-ref!
-                      (&mut rc.insts)
-                      i
-                      (RegexInst op-split (+ prev.a 1) (+ prev.b 1)))]
-                  [else (instvec.set-ref! (&mut rc.insts) i prev)]))
-              (set! i (- i 1))))
-          (instvec.set-ref!
-            (&mut rc.insts)
-            atom-start
-            (RegexInst op-split (+ atom-start 1) (+ atom-start count 1))))]
+        (+= rc.pos 1)
+        (rc-optional! rc atom-start atom-end)]
       [(= ch 123)
         (let
           [b : BoundResult (rc-parse-bound! rc)]
+          [min-r : i64 b.min-rep]
+          [max-r : i64 b.max-rep]
+          [count : i64 (- atom-end atom-start)]
           (when
             b.ok
-            (let
-              [min-r : i64 b.min-rep]
-              [max-r : i64 b.max-rep]
-              (cond
-                [(and (= min-r 0) (= max-r 0))
-                  ;; Drop atom by jumping over it (prefix jump)
-                  (let
-                    [count : i64 (- atom-end atom-start)]
-                    (rc-emit! rc op-jmp 0 0)
-                    (let
-                      [i : i64 atom-end]
-                      (while (> i atom-start)
-                        (instvec.set-ref!
-                          (&mut rc.insts)
-                          i
-                          (instvec.get (& rc.insts) (- i 1) (RegexInst 0 0 0)))
-                        (set! i (- i 1))))
+            (cond
+              [(and (= min-r 0) (= max-r 0))
+                ;; Drop atom by jumping over it (prefix jump)
+                (rc-emit! rc op-jmp 0 0)
+                (let
+                  [i : i64 atom-end]
+                  (while (> i atom-start)
                     (instvec.set-ref!
                       (&mut rc.insts)
-                      atom-start
-                      (RegexInst op-jmp (+ atom-start count 1) 0)))]
-                [(= min-r 0)
-                  ;; First copy becomes optional; then emit max-r - 1 optional copies (or * if max-r < 0)
-                  (if (< max-r 0)
-                    ;; {0,} is '*'
-                    (let
-                      [count : i64 (- atom-end atom-start)]
-                      (rc-emit! rc op-jmp atom-start 0)
-                      (rc-emit! rc op-jmp 0 0)
-                      (let
-                        [i : i64 (+ atom-end 1)]
-                        (while (> i atom-start)
-                          (let
-                            [prev : RegexInst
-                              (instvec.get
-                                (& rc.insts)
-                                (- i 1)
-                                (RegexInst 0 0 0))]
-                            (cond
-                              [(= prev.op op-jmp)
-                                (instvec.set-ref!
-                                  (&mut rc.insts)
-                                  i
-                                  (RegexInst op-jmp (+ prev.a 1) 0))]
-                              [(= prev.op op-split)
-                                (instvec.set-ref!
-                                  (&mut rc.insts)
-                                  i
-                                  (RegexInst op-split (+ prev.a 1) (+ prev.b 1)))]
-                              [else (instvec.set-ref! (&mut rc.insts) i prev)]))
-                          (set! i (- i 1))))
-                      (instvec.set-ref!
-                        (&mut rc.insts)
-                        (+ atom-start count 1)
-                        (RegexInst op-jmp atom-start 0))
-                      (instvec.set-ref!
-                        (&mut rc.insts)
-                        atom-start
-                        (RegexInst
-                          op-split
-                          (+ atom-start 1)
-                          (+ atom-start count 2))))
-                    ;; {0,n}: wrap first copy in SPLIT, then emit n-1 optional copies
-                    (let
-                      [count : i64 (- atom-end atom-start)]
-                      (rc-emit! rc op-jmp 0 0)
-                      (let
-                        [i : i64 atom-end]
-                        (while (> i atom-start)
-                          (let
-                            [prev : RegexInst
-                              (instvec.get
-                                (& rc.insts)
-                                (- i 1)
-                                (RegexInst 0 0 0))]
-                            (cond
-                              [(= prev.op op-jmp)
-                                (instvec.set-ref!
-                                  (&mut rc.insts)
-                                  i
-                                  (RegexInst op-jmp (+ prev.a 1) 0))]
-                              [(= prev.op op-split)
-                                (instvec.set-ref!
-                                  (&mut rc.insts)
-                                  i
-                                  (RegexInst op-split (+ prev.a 1) (+ prev.b 1)))]
-                              [else (instvec.set-ref! (&mut rc.insts) i prev)]))
-                          (set! i (- i 1))))
-                      (instvec.set-ref!
-                        (&mut rc.insts)
-                        atom-start
-                        (RegexInst
-                          op-split
-                          (+ atom-start 1)
-                          (+ atom-start count 1)))
-                      (let
-                        [src-start : i64 (+ atom-start 1)]
-                        [src-end : i64 (+ atom-start 1 count)]
-                        [k : i64 1]
-                        (while (< k max-r)
-                          (let
-                            [sp : i64 (rc-emit! rc op-split 0 0)]
-                            (rc-clone-slice! rc src-start src-end)
-                            (let
-                              [after : i64 (instvec.len (& rc.insts))]
-                              (instvec.set-ref!
-                                (&mut rc.insts)
-                                sp
-                                (RegexInst op-split (+ sp 1) after))))
-                          (set! k (+ k 1))))))]
-                [else
-                  ;; min-r >= 1: already have 1 copy at [atom-start, atom-end)
+                      i
+                      (instvec.get (& rc.insts) (- i 1) (RegexInst 0 0 0)))
+                    (-= i 1)))
+                (instvec.set-ref!
+                  (&mut rc.insts)
+                  atom-start
+                  (RegexInst op-jmp (+ atom-start count 1) 0))]
+              ;; {0,} is '*'
+              [(and (= min-r 0) (< max-r 0)) (rc-star! rc atom-start atom-end)]
+              [(= min-r 0)
+                ;; {0,n}: the first copy becomes optional, then n-1 more
+                (rc-optional! rc atom-start atom-end)
+                (rc-optional-copies!
+                  rc
+                  (+ atom-start 1)
+                  (+ atom-start 1 count)
+                  (- max-r 1))]
+              [else
+                ;; min-r >= 1: already have 1 copy at [atom-start, atom-end)
+                (let
+                  [k : i64 1]
+                  (while (< k min-r)
+                    (rc-clone-slice! rc atom-start atom-end)
+                    (+= k 1)))
+                (if (< max-r 0)
+                  ;; {m,}: add atom* at the end
                   (let
-                    [k : i64 1]
-                    (while (< k min-r)
-                      (rc-clone-slice! rc atom-start atom-end)
-                      (set! k (+ k 1))))
-                  (if (< max-r 0)
-                    ;; {m,}: add atom* at the end
+                    [sp : i64 (rc-emit! rc op-split 0 0)]
+                    (rc-clone-slice! rc atom-start atom-end)
+                    (rc-emit! rc op-jmp sp 0)
                     (let
-                      [sp : i64 (rc-emit! rc op-split 0 0)]
-                      (rc-clone-slice! rc atom-start atom-end)
-                      (rc-emit! rc op-jmp sp 0)
-                      (let
-                        [after : i64 (instvec.len (& rc.insts))]
-                        (instvec.set-ref!
-                          (&mut rc.insts)
-                          sp
-                          (RegexInst op-split (+ sp 1) after))))
-                    ;; {m,n}: add (n - m) optional copies
-                    (let
-                      [k : i64 min-r]
-                      (while (< k max-r)
-                        (let
-                          [sp : i64 (rc-emit! rc op-split 0 0)]
-                          (rc-clone-slice! rc atom-start atom-end)
-                          (let
-                            [after : i64 (instvec.len (& rc.insts))]
-                            (instvec.set-ref!
-                              (&mut rc.insts)
-                              sp
-                              (RegexInst op-split (+ sp 1) after))))
-                        (set! k (+ k 1)))))]))))]
+                      [after : i64 (instvec.len (& rc.insts))]
+                      (instvec.set-ref!
+                        (&mut rc.insts)
+                        sp
+                        (RegexInst op-split (+ sp 1) after))))
+                  ;; {m,n}: add (n - m) optional copies
+                  (rc-optional-copies! rc atom-start atom-end (- max-r min-r)))])))]
       [else unit])))
 
 (define (rc-parse-atom! [rc : (&mut rc RegexCompiler)]) : bool
@@ -557,34 +477,34 @@
           [atom-start : i64 (instvec.len (& rc.insts))]
           (cond
             [(= ch 94)
-              (set! rc.pos (+ rc.pos 1))
+              (+= rc.pos 1)
               (rc-emit! rc op-bol 0 0)
               unit]
             [(= ch 36)
-              (set! rc.pos (+ rc.pos 1))
+              (+= rc.pos 1)
               (rc-emit! rc op-eol 0 0)
               unit]
             [(= ch 46)
-              (set! rc.pos (+ rc.pos 1))
+              (+= rc.pos 1)
               (rc-emit! rc op-any 0 0)
               unit]
             [(= ch 91)
-              (set! rc.pos (+ rc.pos 1))
+              (+= rc.pos 1)
               (rc-parse-cclass! rc)]
             [(= ch 40)
-              (set! rc.pos (+ rc.pos 1))
-              (set! rc.group-count (+ rc.group-count 1))
+              (+= rc.pos 1)
+              (+= rc.group-count 1)
               (let
                 [gid : i64 rc.group-count]
                 (when (= gid 1) (rc-emit-unit! rc op-save 2 0))
                 (rc-parse-alt! rc)
                 (if (= (rc-peek rc) 41)
-                  (set! rc.pos (+ rc.pos 1))
+                  (+= rc.pos 1)
                   (set! rc.ok false))
                 (when (= gid 1) (rc-emit-unit! rc op-save 3 0))
                 unit)]
             [(= ch 92)
-              (set! rc.pos (+ rc.pos 1))
+              (+= rc.pos 1)
               (if (< rc.pos rc.len)
                 (let
                   [esc : i64 (rc-peek rc)]
@@ -592,7 +512,7 @@
                     (if rc.case-insensitive
                       (util.ascii-lower-byte esc)
                       esc)]
-                  (set! rc.pos (+ rc.pos 1))
+                  (+= rc.pos 1)
                   (rc-emit! rc op-char val 0)
                   unit)
                 (begin
@@ -604,7 +524,7 @@
                   (if rc.case-insensitive
                     (util.ascii-lower-byte ch)
                     ch)]
-                (set! rc.pos (+ rc.pos 1))
+                (+= rc.pos 1)
                 (rc-emit! rc op-char val 0)
                 unit)])
           (when rc.ok (rc-apply-quantifier! rc atom-start))
@@ -621,32 +541,14 @@
     [first-start : i64 (instvec.len (& rc.insts))]
     (rc-parse-concat! rc)
     (while (and rc.ok (= (rc-peek rc) 124))
-      (set! rc.pos (+ rc.pos 1))
+      (+= rc.pos 1)
       ;; Wrap existing branch [first-start..mid) with SPLIT at first-start, JMP at end of branch 1.
       (let
         [mid : i64 (instvec.len (& rc.insts))]
         (rc-emit! rc op-jmp 0 0)
         ;; Shift [first-start..mid] up by 1 to make room for SPLIT at first-start.
         (rc-emit! rc op-jmp 0 0)
-        (let
-          [i : i64 (+ mid 1)]
-          (while (> i first-start)
-            (let
-              [prev : RegexInst
-                (instvec.get (& rc.insts) (- i 1) (RegexInst 0 0 0))]
-              (cond
-                [(= prev.op op-jmp)
-                  (instvec.set-ref!
-                    (&mut rc.insts)
-                    i
-                    (RegexInst op-jmp (+ prev.a 1) 0))]
-                [(= prev.op op-split)
-                  (instvec.set-ref!
-                    (&mut rc.insts)
-                    i
-                    (RegexInst op-split (+ prev.a 1) (+ prev.b 1)))]
-                [else (instvec.set-ref! (&mut rc.insts) i prev)]))
-            (set! i (- i 1))))
+        (rc-shift-up! rc first-start (+ mid 1))
         (let
           [jmp-pos : i64 (+ mid 1)]
           [alt-start : i64 (+ mid 2)]
@@ -747,7 +649,7 @@
               [next-pos : i64 (+ pos 1)]
               [clen : i64 (ivec.len (& curr))]
               [k : i64 0]
-              (set! gen (+ gen 1))
+              (+= gen 1)
               (set! next (ivec.with-capacity 16))
               (while (and (not matched) (< k clen))
                 (let
@@ -775,7 +677,7 @@
                         next-pos
                         llen)
                       (set! matched true))))
-                (set! k (+ k 1)))
+                (+= k 1))
               (when
                 (and (not matched) (not prog.anchored-bol))
                 (when
@@ -971,7 +873,7 @@
         [next-pos : i64 (+ pos 1)]
         [clen : i64 (ctvec.len (& curr))]
         [k : i64 0]
-        (set! gen (+ gen 1))
+        (+= gen 1)
         (set! next (ctvec.with-capacity 16))
         (while (< k clen)
           (let
@@ -1000,7 +902,7 @@
                 next-pos
                 llen
                 (&mut best))))
-          (set! k (+ k 1)))
+          (+= k 1))
         (set! curr next)
         (set! pos next-pos)))
     (RegexMatch
@@ -1033,7 +935,7 @@
           [m : RegexMatch (regex-match-from prog line s)]
           (if m.matched
             (set! result m)
-            (set! s (+ s 1)))))
+            (+= s 1))))
       result)))
 
 (define (regex-find-line [prog : (& prog RegexProg)] [line : (& line str)]) : RegexMatch
@@ -1057,8 +959,8 @@
               [line : String (string.substring text start (- i start))]
               (when (regex-match-line? prog (& line)) (set! found true)))
             (set! start (+ i 1))
-            (set! i (+ i 1)))
-          (set! i (+ i 1))))
+            (+= i 1))
+          (+= i 1)))
       (when
         (and (not found) (< start n))
         (let
@@ -1091,15 +993,15 @@
           (begin
             (let
               [line : String (string.substring text start (- i start))]
-              (when (regex-match-line? prog (& line)) (set! count (+ count 1))))
+              (when (regex-match-line? prog (& line)) (+= count 1)))
             (set! start (+ i 1))
-            (set! i (+ i 1)))
-          (set! i (+ i 1))))
+            (+= i 1))
+          (+= i 1)))
       (when
         (< start n)
         (let
           [line : String (string.substring text start (- n start))]
-          (when (regex-match-line? prog (& line)) (set! count (+ count 1)))))
+          (when (regex-match-line? prog (& line)) (+= count 1))))
       count)))
 
 ;; Count matching lines in text (grep -E | wc -l semantics). Returns -1 on invalid regex.

@@ -226,12 +226,11 @@ require a schema version increment.
   `call_site`. `truncated` is true when invocations nested deeper than
   `max_depth` or beyond `limit` entries were left out.
 - **`macro-declarations`** is the answer of `expand --generated-declarations`:
-  `declarations`, each with its `kind` (`define`, `function`, `macro`, `test`
-  or `declarations` for a declaration-generating import), nullable `name`,
+  `declarations`, each with its `kind` (`define`, `function`, `macro`, `test`,
+  `struct`, `enum` or `declarations` for a declaration-generating import), nullable `name`,
   and the generating invocation's `macro`, `defined_in` and `call_site`. With
   `--at`, only the declarations of invocations covering the position are
-  listed. `note` states that `defstruct` and `defenum` output carries no
-  expansion provenance yet and is not listed.
+  listed.
 - **`tlci-image`** is the answer of `inspect` for a comptime image. It carries
   the image `path` (relative as for `macro-expansion`, or
   `embedded:stdlib.tlci`), `format_version`, `host_platform` and

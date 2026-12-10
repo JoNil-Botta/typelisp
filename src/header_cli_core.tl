@@ -5,6 +5,8 @@
 ;; file, builds the validated `compiler_ffi_abi` table for the exports named
 ;; with `--export`, and prints `ffi_header_core`'s rendering (or, with
 ;; `--emit-abi`, the table's canonical serialization) to stdout or `--out`.
+;; An export with a raw-pointer result is admitted only when an unoptimized
+;; lowering of the same source proves the pointer post-return safe (#7690).
 ;; It never assembles, archives, links, runs a preprocessor or needs a C
 ;; compiler.
 (import stdlib.str_cat_runtime as str_cat)
@@ -27,6 +29,9 @@
 (import compiler_typecheck_core as tc)
 (import compiler_abi)
 (import compiler_ffi_abi as abi)
+(import compiler_ffi_abi_return_provenance as provenance)
+(import compiler_lower as lower)
+(import compiler_pointer_proof_input as proof)
 (import ffi_header_core as header)
 
 (defstruct HeaderConfig
@@ -79,12 +84,73 @@
             (- len start))]
         (string.substring path start stem-len)))))
 
+;; Admit TABLE only when every raw-pointer result is post-return safe, proven
+;; from the evidence of an unoptimized lowering of SOURCE (#7690).
+(define (header-check-return-provenance
+  [path : String]
+  [source : String]
+  [stdlib-roots : header_svec.Vec]
+  [cfg-names : header_svec.Vec]
+  [target : compiler_abi.CompilerRegTargetAbi]
+  [table : abi.FfiAbiTable])
+  (:cold) : abi.ResultFfiAbiTable
+  (if (not (provenance.ffi-abi-table-has-pointer-result? (& table)))
+    (Ok table)
+    (let
+      [input : proof.PointerProofInput (proof.pointer-proof-input-new)]
+      [request : lower.CompilerLowerRequest
+        (lower.compiler-lower-request
+          (match target
+            [(Linux) lower.CompilerLowerMode.LinuxScalar]
+            [(Windows) lower.CompilerLowerMode.WindowsScalar]))]
+      (set! request.pointer-proof (Requested input))
+      (set! request.stdlib-roots stdlib-roots)
+      (set! request.cfg-names cfg-names)
+      (let
+        [lowered : lower.ResultCompilerLower
+          (lower.lower-compiler-source-with-request path source (& request))]
+        ;; The lowering's arenas, released on every path once the verdicts
+        ;; and diagnostics no longer need them.
+        [owner-address : i64
+          (match (& lowered)
+            [(Ok _ _ owner) owner.address]
+            [(Err _) 0])]
+        [diagnostics : cdiag.CompilerDiagnosticList
+          (match (lower.lower-compiler-pointer-proof-result (& request) lowered)
+            [(Err error)
+              (let
+                ;; The cause may name strings of the evidence arena, which is
+                ;; released below.
+                [cause : cdiag.CompilerDiagnostic
+                  (cdiag.compiler-diagnostic-copy (deref error))]
+                [found : cdiag.CompilerDiagnosticList
+                  (provenance.ffi-abi-table-unproven-return-provenance
+                    (& table)
+                    (cdiag.compiler-diagnostic-message (& cause)))]
+                (cdiag.compiler-diagnostic-list-push! (&mut found) cause)
+                found)]
+            [(Ok program _ _ _)
+              (provenance.ffi-abi-table-check-return-provenance
+                (& table)
+                (& program)
+                input)])]
+        (when
+          (!= owner-address 0)
+          (compiler_driver_core.compiler-driver-release-lower-arenas-after-emit!
+            (lower.compiler-lower-state-from-address owner-address)))
+        (proof.pointer-proof-input-release! input)
+        (if (> (cdiag.compiler-diagnostic-list-count diagnostics) 0)
+          (Err diagnostics)
+          (Ok table))))))
+
 ;; Load and typecheck SOURCE as the entry file PATH, then build the validated
 ;; C export table for REQUESTED. The flow is `compiler-expand-source-at`'s.
+;; CFG-NAMES are the user cfgs within CFGS.
 (define (header-table-from-source
   [path : String]
   [source : String]
   [stdlib-roots : header_svec.Vec]
+  [cfg-names : header_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [target : compiler_abi.CompilerRegTargetAbi]
   [requested : (& header_svec.Vec)])
@@ -139,18 +205,27 @@
                   (match (tc_api.typecheck-compiler-program-with-paths-checked-cache
                     (ast.ast-program decls)
                     (ast.clone-ast-decl-path-list paths)
-                    stdlib-roots
+                    (header_svec.clone-vec (& stdlib-roots))
                     cfgs
                     "typecheck-prefix-header")
                     [(Ok _ ctx _ _)
-                      (abi.ffi-abi-table-from-checked
+                      (match (abi.ffi-abi-table-from-checked
                         ctx
                         (& paths)
                         (& path)
                         (& source)
                         module
                         target
-                        requested)]
+                        requested)
+                        [(Ok table)
+                          (header-check-return-provenance
+                            path
+                            source
+                            stdlib-roots
+                            cfg-names
+                            target
+                            table)]
+                        [(Err diagnostics) (Err diagnostics)])]
                     [(Partial diagnostics _ _ _) (Err (deref diagnostics))]
                     [(Err diagnostics) (Err (deref diagnostics))]))]))])]))
 
@@ -248,6 +323,7 @@
         (string.copy (& config.input-path))
         (byte_buf.to-string contents)
         (header_svec.clone-vec (& config.options.stdlib-bindings))
+        (header_svec.clone-vec (& config.options.values.cfgs))
         (target_cfg.compiler-target-cfgs-with-names
           config.options.values.target
           (header_svec.clone-vec (& config.options.values.cfgs)))

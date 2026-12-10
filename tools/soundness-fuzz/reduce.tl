@@ -116,30 +116,8 @@
 (define (newline-byte) : u8
   (cast 10 : u8))
 
-(define (split-lines [text : (& text str)]) : svec.Vec
-  (let
-    [lines : svec.Vec (svec.new)]
-    [n : i64 (string.string-length text)]
-    [start : i64 0]
-    (while (< start n)
-      (let
-        [nl : i64 (string.index-of-byte text start (newline-byte))]
-        [end : i64
-          (if (< nl 0)
-            n
-            nl)]
-        (svec.push-ref!
-          (&mut lines)
-          (string.substring text start (- end start)))
-        (set! start (+ end 1))))
-    lines))
-
 (define (prefix? [text : (& text str)] [prefix : (& prefix str)]) : bool
-  (let
-    [n : i64 (string.string-length prefix)]
-    (and
-      (<= n (string.string-length text))
-      (string.eq (string.slice-view text 0 n) prefix))))
+  (string.is-string-prefix-at text prefix 0))
 
 ;; Index of the first `needle` in `text`, or -1.
 (define (find [text : (& text str)] [needle : (& needle str)]) : i64
@@ -181,7 +159,7 @@
 ;; with `error[E`, as text, or "none".
 (define (first-error-line [err : (& err str)]) : String
   (let
-    [lines : svec.Vec (split-lines err)]
+    [lines : svec.Vec (gen.split-lines err)]
     [n : i64 (svec.len (& lines))]
     [i : i64 0]
     [in-error : bool false]
@@ -221,8 +199,8 @@
 ;; First 1-based line where `bad` differs from `good`, or 0.
 (define (first-diff-line [good : (& good str)] [bad : (& bad str)]) : i64
   (let
-    [a : svec.Vec (split-lines good)]
-    [b : svec.Vec (split-lines bad)]
+    [a : svec.Vec (gen.split-lines good)]
+    [b : svec.Vec (gen.split-lines bad)]
     [i : i64 0]
     [found : i64 0]
     (while (and (= found 0) (< i (svec.len (& b))))
@@ -655,7 +633,7 @@
 ;; The 1-based column of the first non-blank character of line `line`.
 (define (line-column [text : (& text str)] [line : i64]) : i64
   (let
-    [lines : svec.Vec (split-lines text)]
+    [lines : svec.Vec (gen.split-lines text)]
     [l : String (svec.get (& lines) (- line 1) "")]
     (+
       1

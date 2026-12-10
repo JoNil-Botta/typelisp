@@ -36,6 +36,16 @@
     [(Ok source-set) source-set]
     [(Err message) (io.panic message)]))
 
+(define (package-dependency-transition-prepare!
+  [state : (& load.CompilerLoadSessionState)]
+  [manifest-path : String]) : i64
+  (let
+    [source-set : package_source.PackageSourceSet
+      (package-dependency-transition-source-set manifest-path)]
+    (dependency_tlci.compiler-dependency-tlci-prepare-source-set!
+      state
+      (& source-set))))
+
 (define (package-dependency-transition-capability
   [state : (& state load.CompilerLoadSessionState)]
   [slot : i64]
@@ -120,9 +130,9 @@
     [state : load.CompilerLoadSessionState
       (load.compiler-load-session-state-new)]
     [old-slot : i64
-      (dependency_tlci.compiler-dependency-tlci-prepare-source-set!
-        (owned_view.compiler-owned-shared-view state)
-        (package-dependency-transition-source-set (string.copy manifest-path)))]
+      (package-dependency-transition-prepare!
+        (& state)
+        (string.copy manifest-path))]
     [old-observed : load.CompilerLoadDependencyCatalogObservation
       (load.compiler-load-dependency-catalog-observe state)]
     [old-capability : load.CompilerLoadDependencyCatalogCapability
@@ -140,9 +150,9 @@
       (string.copy source-path))
     (let
       [stale-slot : i64
-        (dependency_tlci.compiler-dependency-tlci-prepare-source-set!
-          (owned_view.compiler-owned-shared-view state)
-          (package-dependency-transition-source-set (string.copy manifest-path)))]
+        (package-dependency-transition-prepare!
+          (& state)
+          (string.copy manifest-path))]
       [stale-observed : load.CompilerLoadDependencyCatalogObservation
         (load.compiler-load-dependency-catalog-observe state)]
       [stale : PackageDependencyTransitionStale
@@ -162,10 +172,9 @@
         (string.copy artifact-path))
       (let
         [rebuilt-slot : i64
-          (dependency_tlci.compiler-dependency-tlci-prepare-source-set!
-            (owned_view.compiler-owned-shared-view state)
-            (package-dependency-transition-source-set
-              (string.copy manifest-path)))]
+          (package-dependency-transition-prepare!
+            (& state)
+            (string.copy manifest-path))]
         [rebuilt-observed : load.CompilerLoadDependencyCatalogObservation
           (load.compiler-load-dependency-catalog-observe state)]
         [rebuilt-capability : load.CompilerLoadDependencyCatalogCapability
@@ -192,10 +201,9 @@
           (string.copy artifact-path))
         (let
           [restored-slot : i64
-            (dependency_tlci.compiler-dependency-tlci-prepare-source-set!
-              (owned_view.compiler-owned-shared-view state)
-              (package-dependency-transition-source-set
-                (string.copy manifest-path)))]
+            (package-dependency-transition-prepare!
+              (& state)
+              (string.copy manifest-path))]
           [restored-observed : load.CompilerLoadDependencyCatalogObservation
             (load.compiler-load-dependency-catalog-observe state)]
           [restored-capability : load.CompilerLoadDependencyCatalogCapability
@@ -204,9 +212,7 @@
               restored-slot
               (string.copy identity))]
           [reused-slot : i64
-            (dependency_tlci.compiler-dependency-tlci-prepare-source-set!
-              (owned_view.compiler-owned-shared-view state)
-              (package-dependency-transition-source-set manifest-path))]
+            (package-dependency-transition-prepare! (& state) manifest-path)]
           [reused-observed : load.CompilerLoadDependencyCatalogObservation
             (load.compiler-load-dependency-catalog-observe state)]
           (package-dependency-transition-require

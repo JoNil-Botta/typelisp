@@ -340,13 +340,21 @@
           dry-run
           (build_cli_core.build-package-pdb-path (& path)))
         0)]
-    (clean-merge-status
-      (clean-merge-status runtime-status symbols-status)
+    [fingerprint-status
       (clean-remove-package-file
-        manifest-dir
+        (string.copy (& manifest-dir))
         name
         dry-run
-        (build_cli_core.build-package-runtime-fingerprint-path path)))))
+        (build_cli_core.build-package-runtime-fingerprint-path (& path)))]
+    (clean-merge-status
+      (clean-merge-status runtime-status symbols-status)
+      (clean-merge-status
+        fingerprint-status
+        (clean-remove-package-file
+          manifest-dir
+          name
+          dry-run
+          (build_cli_core.build-package-lint-stamp-path path))))))
 
 (define (clean-remove-package-dir
   [manifest-dir : String]

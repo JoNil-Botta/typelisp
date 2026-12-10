@@ -49,6 +49,10 @@
 ;; Merged GNU SFrame: input tables and the synthetic output share the class.
 (define sframe : i64
   11)
+
+;; Initialized TLS (`.tdata`): only a dynamic image carries its template.
+(define tdata : i64
+  12)
 (define first-map : i64
   -7)
 (define past-map : i64
@@ -180,7 +184,7 @@
   (and
     (elf.flag? flags gnu-retain)
     (>= class code)
-    (<= class tbss)
+    (or (<= class tbss) (= class tdata))
     (!= class abort-rows)))
 
 (define (storage [s : (& elf.ElfSection)] [name : (& str)] [strip-debug : bool]) : i64
@@ -247,6 +251,7 @@
       [(and (= flags 3) (>= (array-kind s.section-type) 0)) data]
       [(and (= flags 3) (= s.section-type 8)) bss]
       [(and (= flags 1027) (= s.section-type 8)) tbss]
+      [(and (= flags 1027) (= s.section-type 1)) tdata]
       [else -1])))
 
 (define (symbol-index

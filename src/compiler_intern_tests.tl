@@ -8,6 +8,8 @@
 (import compiler_str_cat as str_cat)
 (import stdlib.string)
 
+(extern (tl_arena_poison_enable) : unit)
+
 ;; Layout queries need the struct names unqualified. Lint does not count a use
 ;; inside `(type ...)`.
 ;; lint-allow: unused-import
@@ -2112,6 +2114,170 @@
     [_rest : unit (ci.intern-compat-state-install! (& saved))]
     (and isolated? captured-sync? reset-sync?)))
 
+(define (intern-capture-active-session-scratch-stale-tests-ok?) : bool
+  (tl_arena_poison_enable)
+  (let
+    [saved : ci.InternCompatState (ci.intern-compat-state-capture-active)]
+    [state : ci.InternCompatState (ci.intern-compat-state-new)]
+    [_inst : unit (ci.intern-compat-state-install! (& state))]
+    [_r0 : unit (ci.intern-reset!)]
+    [anchor-id : i64 (ci.intern "scratch_session_anchor")]
+    [handle : ci.InternSourceNameSessionHandle
+      (with-scratch (ci.intern-source-name-session-capture-active-handle))]
+    [session : ci.InternSourceNameSession
+      (ci.intern-source-name-session-handle-session handle)]
+    [identity : ci.InternSyntaxTextIdentity
+      (ci.intern-source-name-session-identity (& session) anchor-id)]
+    [ok : bool true]
+    (match (ci.intern-source-name-session-resolve
+      (& session)
+      identity
+      "scratch_session_anchor")
+      [(ParsedIdentity resolved-id)
+        (when (!= resolved-id anchor-id) (set! ok false))]
+      [_ (set! ok false)])
+    (ci.intern-reset!)
+    (match (ci.intern-source-name-session-resolve
+      (& session)
+      identity
+      "scratch_session_anchor")
+      [(StaleGeneration) unit]
+      [_ (set! ok false)])
+    (ci.intern-compat-state-install! (& saved))
+    ok))
+
+(define (intern-state-persistent-arena-mark
+  [state : (& state ci.InternCompatState)]) : i64
+  (let
+    [prev : i64 (ci.tl_arena_current)]
+    (unsafe
+      (ci.tl_arena_set (ci.intern-compat-state-persistent-arena state)))
+    (let
+      [mark : i64 (ci.tl_region_mark)]
+      (unsafe
+        (ci.tl_arena_set prev))
+      mark)))
+
+(define (intern-persistent-floor-map-reuse-tests-ok?) : bool
+  (tl_arena_poison_enable)
+  (let
+    [state : ci.InternCompatState (ci.intern-compat-state-new)]
+    [kept-id : i64
+      (ci.intern-compat-state-intern (&mut state) "floor_map_keep")]
+    [ok : bool true]
+    (ci.intern-compat-state-persistent-arena-floor-refresh! (&mut state))
+    (let
+      [floor-map-cap : i64 (array-length (array-ref state.core 0).map-id-slots)]
+      [floor-map-addr : u64
+        (unsafe
+          (ptr->int (__tl_array-data (array-ref state.core 0).map-id-slots)))]
+      [floor-map-gen : i64 (array-ref state.core 0).floor-map-alloc-gen]
+      [floor-mark : i64
+        (ci.intern-compat-state-persistent-arena-floor-mark (& state))]
+      (for [cycle (iterator.range 0 2)]
+        (for [i (iterator.range 0 5000)]
+          (ci.intern-compat-state-intern
+            (&mut state)
+            (&
+              (str_cat.str-cat
+                "floor_cycle_"
+                (string.int->string cycle)
+                "_"
+                (string.int->string i))))
+          unit)
+        (let
+          [core : (& state ci.CompilerInternCore) (& (array-ref state.core 0))]
+          (when
+            (or
+              (<= (array-length core.map-id-slots) floor-map-cap)
+              (= core.map-alloc-gen floor-map-gen))
+            (set! ok false)))
+        (ci.intern-compat-state-reset-to! (&mut state) (+ kept-id 1))
+        (ci.intern-compat-state-persistent-arena-reset-to-floor! (&mut state))
+        (let
+          [core : (& state ci.CompilerInternCore) (& (array-ref state.core 0))]
+          [restored-addr : u64
+            (unsafe
+              (ptr->int (__tl_array-data core.map-id-slots)))]
+          (when
+            (or
+              (!= (array-length core.map-id-slots) floor-map-cap)
+              (!= restored-addr floor-map-addr)
+              (!= core.map-alloc-gen floor-map-gen)
+              (!= core.map-resizes 0)
+              (not core.map-ready)
+              (!= (intern-state-persistent-arena-mark (& state)) floor-mark))
+            (set! ok false)))
+        (when
+          (or
+            (!=
+              (ci.intern-compat-state-intern (&mut state) "floor_map_keep")
+              kept-id)
+            (not
+              (string.eq
+                (ci.intern-compat-state-str state kept-id)
+                "floor_map_keep")))
+          (set! ok false)))
+      ;; Grow pre-floor so map-dirty-log lives pre-floor (cap 16384), then grow
+      ;; post-floor (16384 -> 32768) so dirty-log records >=16384 slot indices,
+      ;; rewind to floor, and verify both pre-floor map reuse and zeroed dirty-log.
+      (for [i (iterator.range 0 5000)]
+        (ci.intern-compat-state-intern
+          (&mut state)
+          (& (str_cat.str-cat "floor_pre16k_" (string.int->string i))))
+        unit)
+      (let
+        [pre16k-mark : i64 (ci.intern-compat-state-pool-len (& state))]
+        (ci.intern-compat-state-persistent-arena-floor-refresh! (&mut state))
+        (let
+          [pre16k-cap : i64
+            (array-length (array-ref state.core 0).map-id-slots)]
+          [pre16k-addr : u64
+            (unsafe
+              (ptr->int (__tl_array-data (array-ref state.core 0).map-id-slots)))]
+          [pre16k-gen : i64 (array-ref state.core 0).floor-map-alloc-gen]
+          [pre16k-resizes : i64 (array-ref state.core 0).floor-map-resizes]
+          [pre16k-floor-mark : i64
+            (ci.intern-compat-state-persistent-arena-floor-mark (& state))]
+          (for [i (iterator.range 0 5000)]
+            (ci.intern-compat-state-intern
+              (&mut state)
+              (& (str_cat.str-cat "floor_post32k_" (string.int->string i))))
+            unit)
+          (when
+            (<= (array-length (array-ref state.core 0).map-id-slots) pre16k-cap)
+            (set! ok false))
+          (ci.intern-compat-state-reset-to! (&mut state) pre16k-mark)
+          (ci.intern-compat-state-persistent-arena-reset-to-floor! (&mut state))
+          (let
+            [core : (& state ci.CompilerInternCore)
+              (& (array-ref state.core 0))]
+            [restored-addr : u64
+              (unsafe
+                (ptr->int (__tl_array-data core.map-id-slots)))]
+            (when
+              (or
+                (!= (array-length core.map-id-slots) pre16k-cap)
+                (!= restored-addr pre16k-addr)
+                (!= core.map-alloc-gen pre16k-gen)
+                (!= core.map-resizes pre16k-resizes)
+                (not core.map-ready)
+                (!=
+                  (intern-state-persistent-arena-mark (& state))
+                  pre16k-floor-mark))
+              (set! ok false)))
+          (ci.intern-compat-state-reset-to! (&mut state) (+ kept-id 1))
+          (when
+            (or
+              (!=
+                (ci.intern-compat-state-intern (&mut state) "floor_map_keep")
+                kept-id)
+              (!=
+                (ci.intern-compat-state-intern (&mut state) "floor_after_32k")
+                (+ kept-id 1)))
+            (set! ok false)))))
+    ok))
+
 (define (intern-qualified-metadata-tests-ok?) : bool
   (ci.intern-reset!)
   (let
@@ -2181,6 +2347,8 @@
         (intern-hash-map-growth-rehash-tests-ok?)
         (intern-captured-views-across-growth-tests-ok?)
         (intern-persistent-floor-growth-tests-ok?)
-        (intern-capture-active-generation-isolation-tests-ok?))]
+        (intern-capture-active-generation-isolation-tests-ok?)
+        (intern-capture-active-session-scratch-stale-tests-ok?)
+        (intern-persistent-floor-map-reuse-tests-ok?))]
     (ci.intern-reset!)
     ok))

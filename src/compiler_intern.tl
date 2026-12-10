@@ -227,42 +227,6 @@
                   same)
                 false))))))))
 
-(defmacro (intern-private-string-eq-places [left : Expr] [right : Expr]) : bool
-  `(let
-    [left-len : i64 (__tl_string_length ,left)]
-    [right-len : i64 (__tl_string_length ,right)]
-    (if (!= left-len right-len)
-      false
-      (unsafe
-        (let
-          [lp : (Ptr u8) (string-data (& ,left))]
-          [rp : (Ptr u8) (string-data (& ,right))]
-          (if (= (ptr->int lp) (ptr->int rp))
-            true
-            (let
-              [lw : (Ptr i64) (ptr-cast lp : (Ptr i64))]
-              [rw : (Ptr i64) (ptr-cast rp : (Ptr i64))]
-              [words : i64 (shr left-len 3)]
-              [i : i64 0]
-              [same : bool true]
-              (while (and same (< i words))
-                (if (=
-                  (ptr-read (ptr-offset lw i))
-                  (ptr-read (ptr-offset rw i)))
-                  (set! i (+ i 1))
-                  (set! same false)))
-              (if same
-                (let
-                  [j : i64 (* words 8)]
-                  (while (and same (< j left-len))
-                    (if (=
-                      (cast (ptr-read (ptr-offset lp j)) : i64)
-                      (cast (ptr-read (ptr-offset rp j)) : i64))
-                      (set! j (+ j 1))
-                      (set! same false)))
-                  same)
-                false))))))))
-
 ;: Capacity must stay a power of two so the bucket index is a mask, not a modulo.
 ;: It bounds one compile's live ids: source ids grow up from 0 and generated
 ;: ids grow down from capacity-1, so the two lanes together must fit.
@@ -713,6 +677,8 @@
   (floor-map-dirty-alloc-gen i64)
   (map-resizes i64)
   (floor-map-resizes i64)
+  (floor-map-id-slots (__tl_dyn-array InternSlotId))
+  (floor-map-hash-slots (__tl_dyn-array i64))
   ;; Lazy growable generated canonical dedup map (512 -> 262144).
   (gen-map-id-slots (__tl_dyn-array InternSlotId))
   (gen-map-hash-slots (__tl_dyn-array i64))
@@ -790,6 +756,8 @@
         0
         0
         0
+        (__tl_make-array InternSlotId 0)
+        (__tl_make-array i64 0)
         (__tl_make-array InternSlotId 0)
         (__tl_make-array i64 0)
         (__tl_make-array i32 0)
@@ -2813,18 +2781,6 @@
     (intern-generated-slot-at core-ptr id first-dot-slots (cast -1 : i32))
     (cast 0 : i32)))
 
-(define (intern-core-dotted? [core-ptr : (Ptr CompilerInternCore)] [id : i64]) : bool
-  (if (<
-    (cast id : u64)
-    (cast
-      (unsafe
-        (deref core-ptr).pool-count)
-      : u64))
-    (>=
-      (intern-source-fast-read core-ptr source-first-dot-slots i32 id)
-      (cast 0 : i32))
-    (intern-core-dotted-generated? core-ptr id)))
-
 (define (intern-core-leading-dot-id-generated
   [core-ptr : (Ptr CompilerInternCore)]
   [id : i64]) : i64
@@ -3081,6 +3037,12 @@
       (+= core.map-alloc-gen 1)
       (cfg (any compile-profile test) (intern-profile-sync-storage! core)))))
 
+(define (intern-core-snapshot-floor-map!
+  [core-ptr : (MutPtr CompilerInternCore)]) : unit
+  (unsafe
+    (set! (deref core-ptr).floor-map-id-slots (deref core-ptr).map-id-slots)
+    (set! (deref core-ptr).floor-map-hash-slots (deref core-ptr).map-hash-slots)))
+
 (define (intern-core-grow-source-map! [core : (&mut core CompilerInternCore)]) : unit
   (let
     [old-cap : i64 (array-length core.map-id-slots)]
@@ -3092,6 +3054,14 @@
           doubled))]
     (when
       (> new-cap old-cap)
+      (when
+        (and
+          (> core.persistent-arena-floor-mark 0)
+          (= core.map-alloc-gen core.floor-map-alloc-gen))
+        (intern-core-snapshot-floor-map!
+          (unsafe
+            (ptr-read
+              (ptr-cast (ptr-addr-of core) : (Ptr (MutPtr CompilerInternCore)))))))
       (let
         [next-ids : (__tl_dyn-array InternSlotId)
           (in-arena
@@ -3310,9 +3280,7 @@
       (+= s 1))))
 
 ;; --- Core reset & persistent arena lifecycle ---
-(define (intern-core-reset!
-  [core : (&mut core CompilerInternCore)]
-  [reset-expansion? : bool]) : unit
+(define (intern-core-reset! [core : (&mut core CompilerInternCore)]) : unit
   (let
     [active? : bool (intern-core-active? core)]
     (set! core.pool-count 0)
@@ -3327,7 +3295,7 @@
       (set! (array-ref core.reset-generation-cell 0) next-gen))
     (set! core.map-ready true)
     (cfg (any compile-profile test) (intern-profile-sync-storage! core))
-    (when reset-expansion? (intern-expansion-reset!))))
+    (intern-expansion-reset!)))
 
 (define (intern-core-reset-to!
   [core : (&mut core CompilerInternCore)]
@@ -3349,7 +3317,7 @@
     (cfg (any compile-profile test) (intern-profile-sync-storage! core))))
 
 (define (intern-core-ensure-ready! [core : (&mut core CompilerInternCore)]) : unit
-  (unless core.map-ready (intern-core-reset! core true)))
+  (unless core.map-ready (intern-core-reset! core)))
 
 (define (intern-core-restore-floor-source!
   [core-ptr : (MutPtr CompilerInternCore)]) : unit
@@ -3372,37 +3340,77 @@
         (deref core-ptr).source-macro-prefix-class-slots
         saved.macro-prefix-class-slots))))
 
+(define (intern-core-restore-floor-map!
+  [core-ptr : (MutPtr CompilerInternCore)]) : unit
+  (unsafe
+    (set! (deref core-ptr).map-id-slots (deref core-ptr).floor-map-id-slots)
+    (set! (deref core-ptr).map-hash-slots (deref core-ptr).floor-map-hash-slots)))
+
+(define (intern-core-persistent-arena-floor-refresh-ptr!
+  [core-ptr : (MutPtr CompilerInternCore)]) : unit
+  (let
+    [prev-arena : i64 (tl_arena_current)]
+    [persistent : i64
+      (unsafe
+        (deref core-ptr).persistent-arena)]
+    (unsafe
+      (tl_arena_set persistent))
+    (let
+      [mark : i64 (tl_region_mark)]
+      (unsafe
+        (tl_arena_set prev-arena))
+      (unsafe
+        (set! (deref core-ptr).persistent-arena-floor-mark mark)
+        (set!
+          (deref core-ptr).floor-source-alloc-gen
+          (deref core-ptr).source-alloc-gen)
+        (set!
+          (deref core-ptr).floor-source-resizes
+          (deref core-ptr).source-resizes)
+        (set!
+          (deref core-ptr).floor-generated-seg-count
+          (deref core-ptr).generated-seg-count)
+        (set!
+          (deref core-ptr).floor-generated-dir-ready
+          (> (array-length (deref core-ptr).generated-segments) 0))
+        (set!
+          (deref core-ptr).floor-generated-resizes
+          (deref core-ptr).generated-resizes)
+        (set!
+          (deref core-ptr).floor-map-alloc-gen
+          (deref core-ptr).map-alloc-gen)
+        (set!
+          (deref core-ptr).floor-map-dirty-alloc-gen
+          (deref core-ptr).map-dirty-alloc-gen)
+        (set! (deref core-ptr).floor-map-resizes (deref core-ptr).map-resizes)
+        (set!
+          (deref core-ptr).floor-gen-map-alloc-gen
+          (deref core-ptr).gen-map-alloc-gen)
+        (set!
+          (deref core-ptr).floor-gen-map-dirty-alloc-gen
+          (deref core-ptr).gen-map-dirty-alloc-gen)
+        (set!
+          (deref core-ptr).floor-gen-map-resizes
+          (deref core-ptr).gen-map-resizes)
+        (let
+          [table-ptr : (MutPtr InternStructuralTable)
+            (ptr-cast
+              (__tl_array-data (deref core-ptr).structural-table-cell)
+              : (MutPtr InternStructuralTable))]
+          (set!
+            (deref table-ptr).floor-cache-alloc-gen
+            (deref table-ptr).cache-alloc-gen)
+          (when
+            (= (deref table-ptr).owner intern-active-structural-owner)
+            (set! intern-persistent-arena-floor-mark mark)))))))
+
 (define (intern-core-persistent-arena-floor-refresh!
   [core-cell : (&mut core-cell (__tl_dyn-array CompilerInternCore))]) : unit
-  (let
-    [core : (&mut core-cell CompilerInternCore) (&mut (array-ref core-cell 0))]
-    [prev-arena : i64 (tl_arena_current)]
+  (intern-core-persistent-arena-floor-refresh-ptr!
     (unsafe
-      (tl_arena_set core.persistent-arena))
-    (set! core.persistent-arena-floor-mark (tl_region_mark))
-    (unsafe
-      (tl_arena_set prev-arena))
-    (set! core.floor-source-alloc-gen core.source-alloc-gen)
-    (set! core.floor-source-resizes core.source-resizes)
-    (set! core.floor-generated-seg-count core.generated-seg-count)
-    (set!
-      core.floor-generated-dir-ready
-      (> (array-length core.generated-segments) 0))
-    (set! core.floor-generated-resizes core.generated-resizes)
-    (set! core.floor-map-alloc-gen core.map-alloc-gen)
-    (set! core.floor-map-dirty-alloc-gen core.map-dirty-alloc-gen)
-    (set! core.floor-map-resizes core.map-resizes)
-    (set! core.floor-gen-map-alloc-gen core.gen-map-alloc-gen)
-    (set! core.floor-gen-map-dirty-alloc-gen core.gen-map-dirty-alloc-gen)
-    (set! core.floor-gen-map-resizes core.gen-map-resizes)
-    (set!
-      (array-ref core.structural-table-cell 0).floor-cache-alloc-gen
-      (__tl-project-field
-        (array-ref core.structural-table-cell 0)
-        cache-alloc-gen))
-    (when
-      (intern-core-active? core)
-      (set! intern-persistent-arena-floor-mark core.persistent-arena-floor-mark))))
+      (ptr-cast
+        (__tl_array-data (deref core-cell))
+        : (MutPtr CompilerInternCore)))))
 
 (define (intern-core-persistent-arena-floor-ensure!
   [core-cell : (&mut core-cell (__tl_dyn-array CompilerInternCore))]) : unit
@@ -3423,14 +3431,21 @@
       (!=
         (array-ref core-cell 0).source-alloc-gen
         (array-ref core-cell 0).floor-source-alloc-gen)]
+    [source-map-rewound? : bool
+      (!=
+        (array-ref core-cell 0).map-alloc-gen
+        (array-ref core-cell 0).floor-map-alloc-gen)]
+    [has-floor-map? : bool
+      (and
+        source-map-rewound?
+        (> (array-length (array-ref core-cell 0).floor-map-id-slots) 0))]
     (when source-rewound? (intern-core-restore-floor-source! core-ptr))
+    (when has-floor-map? (intern-core-restore-floor-map! core-ptr))
     (let
       [core : (&mut core-cell CompilerInternCore)
         (&mut (array-ref core-cell 0))]
       [prev-arena : i64 (tl_arena_current)]
       [active? : bool (intern-core-active? core)]
-      [source-map-rewound? : bool
-        (!= core.map-alloc-gen core.floor-map-alloc-gen)]
       [source-dirty-rewound? : bool
         (!= core.map-dirty-alloc-gen core.floor-map-dirty-alloc-gen)]
       [gen-map-rewound? : bool
@@ -3464,14 +3479,19 @@
           (set! core.generated-next-id min-next-id)))
       (when
         source-map-rewound?
-        (set! core.map-id-slots (__tl_make-array InternSlotId 0))
-        (set! core.map-hash-slots (__tl_make-array i64 0))
+        (unless
+          has-floor-map?
+          (set! core.map-id-slots (__tl_make-array InternSlotId 0))
+          (set! core.map-hash-slots (__tl_make-array i64 0)))
         (set! core.map-alloc-gen core.floor-map-alloc-gen)
-        (set! core.map-resizes 0))
+        (set! core.map-resizes core.floor-map-resizes))
       (when
         source-dirty-rewound?
         (set! core.map-dirty-log (__tl_make-array i32 0))
         (set! core.map-dirty-alloc-gen core.floor-map-dirty-alloc-gen))
+      (when
+        (and source-map-rewound? (> (array-length core.map-dirty-log) 0))
+        (set! (array-ref core.map-dirty-log 0) (cast 0 : i32)))
       (when
         gen-map-rewound?
         (set! core.gen-map-id-slots (__tl_make-array InternSlotId 0))
@@ -3483,17 +3503,32 @@
         gen-dirty-rewound?
         (set! core.gen-map-dirty-log (__tl_make-array i32 0))
         (set! core.gen-map-dirty-alloc-gen core.floor-gen-map-dirty-alloc-gen))
+      (when
+        (and gen-map-rewound? (> (array-length core.gen-map-dirty-log) 0))
+        (set! (array-ref core.gen-map-dirty-log 0) (cast 0 : i32)))
       (set! core.name-cache-ready false)
       (unsafe
         (tl_arena_set core.persistent-arena)
         (tl_region_reset core.persistent-arena-floor-mark))
       (unsafe
         (tl_arena_set prev-arena))
-      ;; If the source map was allocated post-floor while pre-floor source ids
-      ;; remain live, rebuild the source map cleanly in the rewound arena.
+      ;; If the source map was rewound, clear all slots in any restored pre-floor
+      ;; map and rebuild live source ids directly into it so subsequent resets
+      ;; stay pre-floor with zero post-floor allocations.
       (when
-        (and source-map-rewound? (> core.pool-count 0))
-        (intern-core-source-map-rebuild-prefix! core core.pool-count))
+        source-map-rewound?
+        (let
+          [cap : i64 (array-length core.map-id-slots)]
+          [i : i64 0]
+          (while (< i cap)
+            (set! (array-ref core.map-id-slots i) (intern-id-slot-empty))
+            (+= i 1)))
+        (when
+          (> core.pool-count 0)
+          (intern-core-source-map-rebuild-prefix! core core.pool-count))
+        (when
+          (or has-floor-map? (> core.pool-count 0))
+          (set! core.map-ready true)))
       (when active? (intern-core-sync-active-structural! core))
       (cfg (any compile-profile test) (intern-profile-sync-storage! core)))))
 
@@ -3540,6 +3575,8 @@
     (set! core.floor-map-dirty-alloc-gen 0)
     (set! core.map-resizes 0)
     (set! core.floor-map-resizes 0)
+    (set! core.floor-map-id-slots (__tl_make-array InternSlotId 0))
+    (set! core.floor-map-hash-slots (__tl_make-array i64 0))
     (set! core.gen-map-id-slots (__tl_make-array InternSlotId 0))
     (set! core.gen-map-hash-slots (__tl_make-array i64 0))
     (set! core.gen-map-dirty-log (__tl_make-array i32 0))
@@ -3807,6 +3844,7 @@
           (if done
             (+ steps 1)
             steps))
+        (unless done (intern-pool-capacity-abort))
         out))))
 
 (define (intern-core-intern-slice-ready!
@@ -3935,6 +3973,7 @@
           (if done
             (+ steps 1)
             steps))
+        (unless done (intern-pool-capacity-abort))
         out))))
 
 (define (intern-core-lookup
@@ -4394,6 +4433,8 @@
         0
         (__tl_make-array InternSlotId 0)
         (__tl_make-array i64 0)
+        (__tl_make-array InternSlotId 0)
+        (__tl_make-array i64 0)
         (__tl_make-array i32 0)
         0
         0
@@ -4557,7 +4598,7 @@
   (intern-core-persistent-arena-reset! (&mut state.core)))
 
 (define (intern-compat-state-reset! [state : (&mut state InternCompatState)]) : unit
-  (intern-core-reset! (&mut (array-ref state.core 0)) true)
+  (intern-core-reset! (&mut (array-ref state.core 0)))
   (set!
     (array-ref state.reset-generation 0)
     (array-ref state.core 0).reset-generation))
@@ -4775,69 +4816,7 @@
   (intern-core-persistent-arena-reset! (&mut intern-active-core)))
 
 (define (intern-persistent-arena-floor-refresh!) : unit
-  (let
-    [prev-arena : i64 (tl_arena_current)]
-    [persistent : i64
-      (__tl-project-field (array-ref intern-active-core 0) persistent-arena)]
-    (unsafe
-      (tl_arena_set persistent))
-    (let
-      [mark : i64 (tl_region_mark)]
-      (unsafe
-        (tl_arena_set prev-arena))
-      (set! (array-ref intern-active-core 0).persistent-arena-floor-mark mark)
-      (set! intern-persistent-arena-floor-mark mark)))
-  (set!
-    (array-ref intern-active-core 0).floor-source-alloc-gen
-    (__tl-project-field (array-ref intern-active-core 0) source-alloc-gen))
-  (set!
-    (array-ref intern-active-core 0).floor-source-resizes
-    (__tl-project-field (array-ref intern-active-core 0) source-resizes))
-  (set!
-    (array-ref intern-active-core 0).floor-generated-seg-count
-    (__tl-project-field (array-ref intern-active-core 0) generated-seg-count))
-  (set!
-    (array-ref intern-active-core 0).floor-generated-dir-ready
-    (>
-      (array-length
-        (__tl-project-field (array-ref intern-active-core 0) generated-segments))
-      0))
-  (set!
-    (array-ref intern-active-core 0).floor-generated-resizes
-    (__tl-project-field (array-ref intern-active-core 0) generated-resizes))
-  (set!
-    (array-ref intern-active-core 0).floor-map-alloc-gen
-    (__tl-project-field (array-ref intern-active-core 0) map-alloc-gen))
-  (set!
-    (array-ref intern-active-core 0).floor-map-dirty-alloc-gen
-    (__tl-project-field (array-ref intern-active-core 0) map-dirty-alloc-gen))
-  (set!
-    (array-ref intern-active-core 0).floor-map-resizes
-    (__tl-project-field (array-ref intern-active-core 0) map-resizes))
-  (set!
-    (array-ref intern-active-core 0).floor-gen-map-alloc-gen
-    (__tl-project-field (array-ref intern-active-core 0) gen-map-alloc-gen))
-  (set!
-    (array-ref intern-active-core 0).floor-gen-map-dirty-alloc-gen
-    (__tl-project-field
-      (array-ref intern-active-core 0)
-      gen-map-dirty-alloc-gen))
-  (set!
-    (array-ref intern-active-core 0).floor-gen-map-resizes
-    (__tl-project-field (array-ref intern-active-core 0) gen-map-resizes))
-  (set!
-    (array-ref
-      (__tl-project-field
-        (array-ref intern-active-core 0)
-        structural-table-cell)
-      0).floor-cache-alloc-gen
-    (__tl-project-field
-      (array-ref
-        (__tl-project-field
-          (array-ref intern-active-core 0)
-          structural-table-cell)
-        0)
-      cache-alloc-gen)))
+  (intern-core-persistent-arena-floor-refresh-ptr! (intern-active-core-mut-ptr)))
 
 (define (intern-persistent-arena-floor-ensure!) : unit
   (intern-core-persistent-arena-floor-ensure! (&mut intern-active-core)))
@@ -5675,7 +5654,7 @@
 
 ;; --- Global source interning, lookup, and rendering APIs ---
 (define (intern-reset!) : unit
-  (intern-core-reset! (&mut (array-ref intern-active-core 0)) true))
+  (intern-core-reset! (&mut (array-ref intern-active-core 0))))
 
 (define (intern-reset-to! [mark : i64]) : unit
   (intern-core-reset-to! (&mut (array-ref intern-active-core 0)) mark))
@@ -5684,27 +5663,29 @@
   (unless
     (unsafe
       (deref (intern-active-core-ptr)).map-ready)
-    (intern-core-reset! (&mut (array-ref intern-active-core 0)) true))
+    (intern-core-reset! (&mut (array-ref intern-active-core 0))))
   (let
     [core-ptr : (Ptr CompilerInternCore) (intern-active-core-ptr)]
     (when
-      (and
-        (unsafe
-          (deref core-ptr).name-cache-ready)
-        (<
-          (unsafe
-            (deref core-ptr).name-cache-id)
-          (unsafe
-            (deref core-ptr).pool-count)))
+      (unsafe
+        (deref core-ptr).name-cache-ready)
       (let
         [cached-id : i64
           (unsafe
             (deref core-ptr).name-cache-id)]
-        [cached-str : String
-          (intern-source-fast-read core-ptr source-slots String cached-id)]
         (when
-          (intern-private-string-eq (& cached-str) (& name))
-          (return cached-id))))
+          (<
+            (cast cached-id : u64)
+            (cast
+              (unsafe
+                (deref core-ptr).pool-count)
+              : u64))
+          (let
+            [cached-str : String
+              (intern-source-fast-read core-ptr source-slots String cached-id)]
+            (when
+              (intern-private-string-eq (& cached-str) (& name))
+              (return cached-id))))))
     (cfg
       compile-profile
       (intern-profile-note-intern
@@ -5726,7 +5707,7 @@
   (unless
     (unsafe
       (deref (intern-active-core-ptr)).map-ready)
-    (intern-core-reset! (&mut (array-ref intern-active-core 0)) true))
+    (intern-core-reset! (&mut (array-ref intern-active-core 0))))
   (intern-core-intern-slice-ready!
     (&mut (array-ref intern-active-core 0))
     text
@@ -5768,26 +5749,44 @@
     (InternLookupMissing)))
 
 ;; --- Source-name session APIs ---
-(define (intern-source-name-session-from-state
-  [state : (& state InternCompatState)]) : InternSourceNameSession
+(define (intern-source-name-session-make
+  [core-cell : (& core-cell (__tl_dyn-array CompilerInternCore))]
+  [reset-generation-cell : (& reset-generation-cell (__tl_dyn-array i64))]
+  [structural-table-cell
+    : (& structural-table-cell (__tl_dyn-array InternStructuralTable))]
+  [table-id : i64]
+  [reset-generation : i64]
+  [source-count : i64]) : InternSourceNameSession
   (let
-    [core : (& state CompilerInternCore) (& (array-ref state.core 0))]
+    [core : (& core-cell CompilerInternCore) (& (array-ref core-cell 0))]
     (InternSourceNameSession
       (owned_view.compiler-owned-reference-shared-view (& core.table-id-cell))
-      (owned_view.compiler-owned-reference-shared-view
-        (& state.reset-generation))
-      (owned_view.compiler-owned-reference-shared-view (& state.core))
-      (owned_view.compiler-owned-reference-shared-view
-        (& state.structural-table-cell))
-      (intern-compat-state-table-id state)
-      (intern-compat-state-generation state)
-      (intern-compat-state-pool-len state)
-      (__tl-project-field (array-ref state.structural-table-cell 0) owner))))
+      (owned_view.compiler-owned-reference-shared-view reset-generation-cell)
+      (owned_view.compiler-owned-reference-shared-view core-cell)
+      (owned_view.compiler-owned-reference-shared-view structural-table-cell)
+      table-id
+      reset-generation
+      source-count
+      (__tl-project-field (array-ref structural-table-cell 0) owner))))
+
+(define (intern-source-name-session-from-state
+  [state : (& state InternCompatState)]) : InternSourceNameSession
+  (intern-source-name-session-make
+    (& state.core)
+    (& state.reset-generation)
+    (& state.structural-table-cell)
+    (intern-compat-state-table-id state)
+    (intern-compat-state-generation state)
+    (intern-compat-state-pool-len state)))
 
 (define (intern-source-name-session-capture-active) : InternSourceNameSession
-  (let
-    [state : InternCompatState (intern-compat-state-capture-active)]
-    (intern-source-name-session-from-state (& state))))
+  (intern-source-name-session-make
+    (& intern-active-core)
+    (& (array-ref intern-active-core 0).reset-generation-cell)
+    (& (array-ref intern-active-core 0).structural-table-cell)
+    (array-ref (array-ref intern-active-core 0).table-id-cell 0)
+    (array-ref intern-active-core 0).reset-generation
+    (array-ref intern-active-core 0).pool-count))
 
 (define (intern-source-name-session-handle [session : InternSourceNameSession]) : InternSourceNameSessionHandle
   (in-arena

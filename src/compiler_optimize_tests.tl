@@ -7080,7 +7080,7 @@
     [bounds : ir.CompilerIrInstrSeq
       (opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (Nil)
+        (opt.opt-bounds-facts-empty)
         (Empty)
         (ir.clone-compiler-ir-instr-seq (& instrs)))]
     [vector-cse : ir.CompilerIrInstrSeq
@@ -14061,7 +14061,10 @@
   [rhs : ir.CompilerIrValue]
   [ty : ast.AstType]
   [value : bool]) : opt.OptDomCmpFacts
-  (opt.opt-dom-cmp-facts-cons (Fact op lhs rhs ty value 0) (Nil)))
+  (let
+    [facts : opt.OptDomCmpFacts (opt.opt-dom-cmp-facts-empty)]
+    (opt.opt-dom-cmp-facts-push! (&mut facts) (Fact op lhs rhs ty value 0))
+    facts))
 
 (define (opt-rule-a-probe
   [fact-op : ir.CompilerIrBinOp]
@@ -14402,32 +14405,31 @@
   [head-op : ir.CompilerIrBinOp]
   [mid-op : ir.CompilerIrBinOp]
   [op : ir.CompilerIrBinOp]) : i64
-  (match (opt.opt-dom-cmp-lookup-chained
-    (ast.ast-node-pool-reader-type-segment-bases)
-    (&
-      (opt.opt-dom-cmp-facts-cons
-        (Fact
-          head-op
-          (opt-rule-a-var)
-          (opt-rule-a-other)
-          (opt-rule-a-i64)
-          true
-          0)
-        (opt-rule-a-chain-tail-facts mid-op)))
-    (& op)
-    (& (opt-rule-a-var))
-    (& (Var 3))
-    (& (opt-rule-a-i64)))
-    [(No) 0]
-    [(Some decided)
-      (if decided
-        1
-        2)]))
+  (let
+    [facts : opt.OptDomCmpFacts (opt-rule-a-chain-tail-facts mid-op)]
+    (opt.opt-dom-cmp-facts-push!
+      (&mut facts)
+      (Fact head-op (opt-rule-a-var) (opt-rule-a-other) (opt-rule-a-i64) true 0))
+    (match (opt.opt-dom-cmp-lookup-chained
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (& facts)
+      (& op)
+      (& (opt-rule-a-var))
+      (& (Var 3))
+      (& (opt-rule-a-i64)))
+      [(No) 0]
+      [(Some decided)
+        (if decided
+          1
+          2)])))
 
 (define (opt-rule-a-chain-tail-facts [mid-op : ir.CompilerIrBinOp]) : opt.OptDomCmpFacts
-  (opt.opt-dom-cmp-facts-cons
-    (Fact mid-op (opt-rule-a-other) (Var 3) (opt-rule-a-i64) true 0)
-    (Nil)))
+  (let
+    [facts : opt.OptDomCmpFacts (opt.opt-dom-cmp-facts-empty)]
+    (opt.opt-dom-cmp-facts-push!
+      (&mut facts)
+      (Fact mid-op (opt-rule-a-other) (Var 3) (opt-rule-a-i64) true 0))
+    facts))
 
 ;; `i < n` chained through `n <mid-op> len`, queried as `i <op> len`.
 (define (opt-rule-a-chain-probe
@@ -14975,37 +14977,37 @@
     [duplicate : ir.CompilerIrInstrSeq
       (opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (Nil)
+        (opt.opt-bounds-facts-empty)
         (Empty)
         (opt-bounds-duplicate-instrs))]
     [different : ir.CompilerIrInstrSeq
       (opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (Nil)
+        (opt.opt-bounds-facts-empty)
         (Empty)
         (opt-bounds-different-instrs))]
     [redef : ir.CompilerIrInstrSeq
       (opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (Nil)
+        (opt.opt-bounds-facts-empty)
         (Empty)
         (opt-bounds-redef-instrs))]
     [call : ir.CompilerIrInstrSeq
       (opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (Nil)
+        (opt.opt-bounds-facts-empty)
         (Empty)
         (opt-bounds-call-instrs))]
     [branch : ir.CompilerIrInstrSeq
       (opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (Nil)
+        (opt.opt-bounds-facts-empty)
         (Empty)
         (opt-bounds-branch-instrs))]
     [copy : ir.CompilerIrInstrSeq
       (opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (Nil)
+        (opt.opt-bounds-facts-empty)
         (Empty)
         (opt-test-copy-instrs (opt.opt-copy-env-empty) (opt-bounds-copy-instrs)))]
     [dce : ir.CompilerIrInstrSeq
@@ -15026,13 +15028,13 @@
     [index-cast : ir.CompilerIrInstrSeq
       (opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (Nil)
+        (opt.opt-bounds-facts-empty)
         (Empty)
         (opt-bounds-index-cast-instrs))]
     [index-cast-redef : ir.CompilerIrInstrSeq
       (opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (Nil)
+        (opt.opt-bounds-facts-empty)
         (Empty)
         (opt-bounds-index-cast-redef-instrs))]
     (cond
@@ -47020,13 +47022,11 @@ exit:
 
 (define (opt-pcd-join-test-table [start : i64] [count : i64]) : opt.OptPureCallTable
   (let
-    [table : opt.OptPureCallTable (Nil)]
+    [table : opt.OptPureCallTable (opt.opt-pure-call-table-empty)]
     (for [i (iterator.range 0 count)]
-      (set!
-        table
-        (Cons
-          (opt.OptPureCallEntry (opt-pcd-test-pure) (One (Var 0)) (+ start i))
-          (box table))))
+      (opt.opt-pure-call-table-push!
+        (&mut table)
+        (opt.OptPureCallEntry (opt-pcd-test-pure) (One (Var 0)) (+ start i))))
     table))
 
 (test
@@ -47037,17 +47037,14 @@ exit:
         (& (opt-pcd-join-test-table 0 70))
         (& (opt-pcd-join-test-table 0 70)))]
     [expected : i64 69]
-    [done : bool false]
-    (while (not done)
-      (match table
-        [(Nil) (set! done true)]
-        [(Cons entry rest)
-          (test.assert-i64-eq
-            entry.dst
-            expected
-            "the bounded intersection preserves available-result order")
-          (-= expected 1)
-          (set! table (deref rest))]))
+    [i : i64 (- table.len 1)]
+    (while (>= i 0)
+      (test.assert-i64-eq
+        (array-ref table.slots i).dst
+        expected
+        "the bounded intersection preserves available-result order")
+      (-= expected 1)
+      (-= i 1))
     (test.assert-i64-eq expected 5 "only the most recent 64 entries survive")
     (test.assert-true
       (let
@@ -72949,14 +72946,15 @@ done:
         (& cells.arg-global)
         (& (opt-le-params 1)))]
     [copies (opt.OptBoundsDomVarRows (opt.opt-used-array-new 0))]
+    [cmp-facts : opt.OptDomCmpFacts (opt.opt-dom-cmp-facts-empty)]
+    (opt.opt-dom-cmp-facts-push!
+      (&mut cmp-facts)
+      (Fact (Lt) (Var 0) (Var 2) (I64) true 0))
     (opt.opt-len-eq-field-guarded?
       type-segment-bases
       use
       copies
-      (&
-        (opt.opt-dom-cmp-facts-cons
-          (Fact (Lt) (Var 0) (Var 2) (I64) true 0)
-          (Nil)))
+      (& cmp-facts)
       0
       (& (Var 0))
       (& (Var 6)))))

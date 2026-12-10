@@ -1332,10 +1332,10 @@ sc_ledger_walk_line() {
     esac
     # A merge without its own entry is reconstructed by this ledger
     # (sc_ledger_listed_entries) when the reviewed gap list names it or its
-    # push run was cancelled: `measure` coalesces to the newest main commit,
-    # so a burst cancels the pending runs it supersedes before they start.
+    # push run was coalesced (sc_run_coalesced): a merge burst cancelled it
+    # before its measurement started.
     if [ "$_slwl_entry" != present ] && [ "$SC_RUN_STATUS" != api-error ] &&
-        { [ "$SC_RUN_CONCLUSION" = cancelled ] || sc_listed_gap "$_slwl_x"; }; then
+        { [ "$SC_RUN_COALESCED" = yes ] || sc_listed_gap "$_slwl_x"; }; then
         _slwl_entry=listed
     fi
     printf '%s\tyes\t%s\t%s\t%s\n' "$_slwl_x" "$_slwl_account" "$_slwl_entry" "$_slwl_checkpoint"

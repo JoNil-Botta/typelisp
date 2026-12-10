@@ -52,6 +52,10 @@ publishes the `insn-exec-reference` artifact on every push to `main` and checks
   (while keeping the declaration diff scoped to `B..head`). If no valid
   ancestor is found within the bound, a buildable commit fails fallback, or any
   API error occurs, the check fails closed.
+- **Coalesced merges:** a merge whose push run was cancelled before `measure`
+  started (a burst coalesces `measure` to the newest main commit) is measured
+  once by the next run's `main-check` and checked against its own parent under
+  its own declarations, exactly as its own run would have.
 
 ### Local comparison & refreshing C baselines
 
@@ -325,9 +329,9 @@ these compact records. Every unresolved failure stays listed.
 - A merge whose push runs can no longer produce its ledger entry (its runs
   cannot measure it again, such as a re-run that bootstraps with a newer
   stage0) is named by a reviewed `gap<TAB>commit<TAB>reference` row in the
-  checkpoint file, or has a cancelled newest push run: `measure` coalesces to
-  the newest main commit, so a merge burst cancels the pending runs it
-  supersedes. The ledger rebuilds the entry of each listed merge without
+  checkpoint file, or its newest push run was cancelled before its `measure`
+  job started: `measure` coalesces to the newest main commit, so a merge burst
+  cancels the pending runs it supersedes. The ledger rebuilds the entry of each listed merge without
   one: M(m) is m's own verified reference, else the parent record its child's
   entry measured, else measured on the ledger runner seeded with
   `fetch-stage0.sh --at-commit`; M(m^1) is the previous merge's record, else its

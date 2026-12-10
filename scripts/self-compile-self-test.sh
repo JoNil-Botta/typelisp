@@ -2566,6 +2566,11 @@ st_e2e_coalesced() {
     st_eq "coalesced: a failed run's merge is not rebuilt" \
         "$(ST_FALLBACK_IR_DIR=$ST_E2E/coal-ir st_e2e_ledger failed "$_sec_c3" 903 coal | cut -d ' ' -f1-2)" "1 continuity-failure"
     _sec_drop cancelled
+    printf '{"jobs": [{"run_attempt": 1, "name": "%s", "status": "completed", "conclusion": "cancelled", "started_at": "t", "steps": [{"name": "Set up job"}]}]}\n' \
+        "$SC_REFERENCE_JOB_NAME" | st_api_put "repos/$ST_REPO/actions/runs/902/jobs?filter=all&per_page=100"
+    st_eq "coalesced: a started-then-cancelled measurement is not rebuilt" \
+        "$(ST_FALLBACK_IR_DIR=$ST_E2E/coal-ir st_e2e_ledger started "$_sec_c3" 903 coal | cut -d ' ' -f1-2)" "1 continuity-failure"
+    printf '{"jobs": []}\n' | st_api_put "repos/$ST_REPO/actions/runs/902/jobs?filter=all&per_page=100"
     st_eq "coalesced: the next ledger rebuilds a cancelled run's merge" \
         "$(ST_FALLBACK_IR_DIR=$ST_E2E/coal-ir st_e2e_ledger burst "$_sec_c3" 903 coal)" "0 ok yes clean 4"
     st_eq "coalesced: the skipped merge is measured once" \

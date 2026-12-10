@@ -2307,15 +2307,15 @@
       [(Err why) (test.assert-owned-string-eq why "" "add reference")])
     index))
 
-;; Linker boundaries (#11290): .data words name `__start_mysec`,
-;; `__stop_mysec` (strong or `weak`), `__init_array_start` and
-;; `__init_array_end`. With `present`, two `mysec` sections sit around an
-;; `other` one and an .init_array holds one pointer.
+;; Linker boundaries (#11290): the four words of .data.rel.ro, alone in its
+;; output section, name `__start_mysec`, `__stop_mysec` (strong or `weak`),
+;; `__init_array_start` and `__init_array_end`. With `present`, two `mysec`
+;; sections sit around an `other` one and an .init_array holds one pointer.
 (define (link-bounds [weak : bool] [present : bool]) : image.ImageResult
   (let
     [g : graph.Graph (graph.new)]
     [text : i64 (section! (&mut g) ".text" input.code 16)]
-    [data : i64 (section! (&mut g) ".data" input.data 32)]
+    [data : i64 (section! (&mut g) ".data.rel.ro" input.data 32)]
     [_start : i64 (symbol! (&mut g) "_start" text 0 2)]
     [start : i64 (boundary-ref! (&mut g) "__start_mysec" weak)]
     [stop : i64 (boundary-ref! (&mut g) "__stop_mysec" weak)]
@@ -2351,27 +2351,32 @@
       (& (pie-plan))
       "_start")))
 
-;; The R_X86_64_RELATIVE addend of the `n`th word of the input .data, the
-;; first row by offset that does not name `_start` (the start of .text), or
-;; -1.
-(define (word-target [i : (& i image.DynamicImage)] [n : i64]) : i64
+;; The dynamic relocation of the `n`th boundary word, or -1.
+(define (word-relocation [i : (& r image.DynamicImage)] [n : i64]) : i64
+  (relocation-at
+    (& i.relocations)
+    (+ (section-of i ".data.rel.ro").address (* n 8))))
+
+;; The R_X86_64_RELATIVE addend of the `n`th boundary word, or -1.
+(define (word-target [i : (& r image.DynamicImage)] [n : i64]) : i64
   (let
-    [text : i64 (section-of i ".text").address]
-    [base : i64 -1]
-    (for [k (iterator.range 0 (array-length i.relocations))]
-      (let
-        [r : (& i image.DynamicRelocation) (& (array-ref i.relocations k))]
-        (when
-          (and
-            (= r.kind image.r-relative)
-            (!= r.addend text)
-            (or (< base 0) (< r.offset base)))
-          (set! base r.offset))))
-    (let
-      [k : i64 (relocation-at (& i.relocations) (+ base (* n 8)))]
-      (if (and (>= k 0) (= (array-ref i.relocations k).kind image.r-relative))
-        (array-ref i.relocations k).addend
-        -1))))
+    [k : i64 (word-relocation i n)]
+    (if (and (>= k 0) (= (array-ref i.relocations k).kind image.r-relative))
+      (array-ref i.relocations k).addend
+      -1)))
+
+;; Whether the `n`th boundary word resolves to 0: an R_X86_64_64 with addend
+;; 0, or no relocation over zero bytes.
+(define (word-zero? [i : (& r image.DynamicImage)] [n : i64]) : bool
+  (let
+    [k : i64 (word-relocation i n)]
+    [at : i64 (+ (section-of i ".data.rel.ro").offset (* n 8))]
+    (if (>= k 0)
+      (and
+        (= (array-ref i.relocations k).kind image.r-64)
+        (= (array-ref i.relocations k).addend 0))
+      (all? [b (iterator.range at (+ at 8))]
+        (= (array-ref i.bytes b) 0)))))
 
 (define (check-present-bounds [weak : bool]) : unit
   (match (link-bounds weak true)
@@ -2410,22 +2415,14 @@
   ;; strong one fails; the empty arrays' boundaries are equal.
   (match (link-bounds true false)
     [(Ok i)
+      (test.assert-true (> (word-target (& i) 2) 0) "__init_array_start")
       (test.assert-i64-eq
-        (word-target (& i) 0)
-        (word-target (& i) 1)
+        (word-target (& i) 2)
+        (word-target (& i) 3)
         "empty init_array")
-      (test.assert-i64-eq (word-target (& i) 2) -1 "no RELATIVE for mysec")
-      (for [k (iterator.range 0 (array-length i.relocations))]
-        (when
-          (!= (array-ref i.relocations k).kind image.r-relative)
-          (test.assert-i64-eq
-            (array-ref i.relocations k).kind
-            image.r-64
-            "a weak import word binds at run time")
-          (test.assert-i64-eq
-            (array-ref i.relocations k).addend
-            0
-            "to 0 when nothing defines it")))]
+      (for [n (iterator.range 0 2)]
+        (test.assert-i64-eq (word-target (& i) n) -1 "no RELATIVE for mysec")
+        (test.assert-true (word-zero? (& i) n) "a weak absent bound is 0"))]
     [(Err why) (test.assert-owned-string-eq why "" "weak absent")])
   (match (link-bounds false false)
     [(Ok _) (test.assert-true false "a strong absent __start_mysec linked")]

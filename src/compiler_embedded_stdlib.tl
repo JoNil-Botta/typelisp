@@ -616,7 +616,7 @@
                 (when (= depth 1) (+= elements 1))
                 (set! i end)]
               [(No) (+= i 1)]
-              [(Err _) (set! valid false)])]
+              [(Err _ _) (set! valid false)])]
           [(= c '`')
             (set! line-has-code true)
             (+= i 1)]

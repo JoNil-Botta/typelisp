@@ -9,6 +9,7 @@
 (import compiler_backend_simd as be_simd)
 (import compiler_backend_program_data as be_data)
 (import compiler_x64_mir_object as mir_obj)
+(import compiler_x64_mir_leaf as mir_leaf)
 (import compiler_backend_runtime_prune as runtime_prune)
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_program_facts as be_facts)
@@ -28738,6 +28739,7 @@
         (be_state.compiler-backend-state-scalar-registers-enabled?
           backend-state)
         (> fn-count 1))]
+    [mir-leaf-active? : bool (mir_leaf.mir-leaf-active? backend-state)]
     [abi : compiler_abi.CompilerRegTargetAbi
       (be_state.compiler-backend-target-policy-new target).abi]
     [full-gp : i64 (compiler_regalloc.compiler-reg-abi-caller-saved-gp-mask)]
@@ -28991,6 +28993,33 @@
                 [caller-arena : arena.Arena (arena.current)]
                 [chunk-start : i64 0]
                 [byte-start : i64 0]
+                (when
+                  mir-leaf-active?
+                  (match (mir_leaf.mir-try-emit-leaf-function!
+                    type-segment-bases
+                    target
+                    program-index
+                    (& func)
+                    scratch)
+                    [(Some clobber)
+                      (when
+                        scc-needs-scan?
+                        (let
+                          [gp : i64 (bit-and clobber 0xffff)]
+                          [xmm : i64 (bit-and (shr clobber 16) 0xffff)]
+                          (if streaming?
+                            (x64_ipra.mir-ipra-record-function-summary!
+                              ipra-ctx-addr
+                              index
+                              si
+                              gp
+                              xmm
+                              false)
+                            (begin
+                              (set! scc-acc.gp (bit-or scc-acc.gp gp))
+                              (set! scc-acc.xmm (bit-or scc-acc.xmm xmm))))))
+                      (continue)]
+                    [(None) unit]))
                 (cond
                   [(and streaming? (>= outline-mode 0))
                     (compiler-backend-assembly-stream-flush-batch!

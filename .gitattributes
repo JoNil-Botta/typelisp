@@ -13,6 +13,8 @@ tests/tlci/corpus/*.stderr text eol=lf
 tests/tlci/corpus/SHA256SUMS text eol=lf
 tests/tlci/corpus/*.tlci binary
 tests/integration/include_str_comptime_payload.txt text eol=lf
+# `explain` prints this include-str-lzss catalog byte for byte.
+src/diagnostic_explain_catalog.txt text eol=lf
 # OpenSSH crypto fixtures are include-str'd and split on LF by the stdlib tests.
 stdlib/tests/fixtures/openssh-*/*.txt text eol=lf
 # The authenticated-manifest test verifies this fixture's committed Git blob ID.

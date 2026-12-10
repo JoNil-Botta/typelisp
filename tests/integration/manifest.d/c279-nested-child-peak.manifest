@@ -1,0 +1,6 @@
+# c279: nested child job compile-wide peak fixture (#11220). Without
+# compile-profile it only keeps its profile import live; verify-compile-profile.sh
+# runs the nested-child checks under --cfg compile-profile.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+compile_profile_nested_child_peak|all|-|tests/integration/compile_profile_nested_child_peak.tl|42|-|-|stdlib/profile.tl|-

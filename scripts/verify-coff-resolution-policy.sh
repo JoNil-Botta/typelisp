@@ -12,6 +12,7 @@ W="$RUN/coff-policy"
 rm -rf "$W"
 mkdir -p "$W"
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) windows=1;; *) windows=0;; esac
+without_reference=
 LLD=$(command -v lld-link) || { echo 'COFF resolution policy oracle requires lld-link.' >&2; exit 127; }
 
 # asm NAME: assemble stdin into $W/NAME.obj.
@@ -93,17 +94,19 @@ check() {
     if "$ORACLE" "$W/$primary.obj" "$W/$name.exe" $lib 2>"$W/$name.log"; then
         ours=$(loaded "$W/$name.exe")
     fi
-    reference=fail
-    # Dash options and relative paths: MSYS rewrites `/option` and an
-    # embedded POSIX path into Windows paths.
-    if (cd "$W" && "$LLD" -nologo -entry:_tl_start -subsystem:console "-out:$name.lld.exe" \
-        "$primary.obj" ${lib:+"$name.lib"}) >"$W/$name.lld.log" 2>&1; then
-        reference=$(loaded "$W/$name.lld.exe")
+    if [ -z "$without_reference" ]; then
+        reference=fail
+        # Dash options and relative paths: MSYS rewrites `/option` and an
+        # embedded POSIX path into Windows paths.
+        if (cd "$W" && "$LLD" -nologo -entry:_tl_start -subsystem:console "-out:$name.lld.exe" \
+            "$primary.obj" ${lib:+"$name.lib"}) >"$W/$name.lld.log" 2>&1; then
+            reference=$(loaded "$W/$name.lld.exe")
+        fi
+        case "$expected" in
+            fail:*) [ "$reference" = fail ] ;;
+            *) [ "$reference" = "$expected" ] ;;
+        esac || { echo "$name: lld-link gave $reference, expected $expected" >&2; cat "$W/$name.lld.log" >&2; exit 1; }
     fi
-    case "$expected" in
-        fail:*) [ "$reference" = fail ] ;;
-        *) [ "$reference" = "$expected" ] ;;
-    esac || { echo "$name: lld-link gave $reference, expected $expected" >&2; cat "$W/$name.lld.log" >&2; exit 1; }
     case "$expected" in
         fail:*)
             [ "$ours" = fail ] || { echo "$name: linked, expected failure" >&2; exit 1; }
@@ -266,7 +269,11 @@ pull:
 .weak e
 .set e, d
 ASM
+# lld-link 23 rejects the cycle as undefined; lld-link 18 (Linux CI's LLVM)
+# follows weak aliases without a visited set and never returns.
+without_reference=1
 check weak-cycle fail:'is cyclic or deeper than' weak-cycle reader-cycle
+without_reference=
 asm weak-again <<'ASM'
 .text
 .globl pull

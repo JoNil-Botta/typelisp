@@ -1,0 +1,3 @@
+{"path":"src/compiler_tli_extract.tl","owner":"decl-v1/6:define29:tli-emit-partitioned-modules!","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"5E/1/1:(12/1:&12/9:fn-blocks2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"src/compiler_tli_extract.tl","owner":"decl-v1/6:define33:tli-partition-collect-module-refs","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"1/1/1:(12/1:&12/5:value2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"src/compiler_tli_extract.tl","owner":"decl-v1/6:define39:tli-partition-cross-module-tiny-helper?","rule":"covered-match-arm","kind":"tokens-v1","anchor":"0/3/1:[12/1:_12/5:false4/1:]","provenance":"editable-source","occurrence":0}

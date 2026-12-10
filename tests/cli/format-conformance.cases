@@ -316,6 +316,13 @@ exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{
 exit 0
 stderr empty
 
+case format-conformance-owner-hook-direct-ambiguous
+source tests/diagnostics/format/owner-hook-direct-ambiguous.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/diagnostics/format/owner-hook-direct-ambiguous.tl" "{{root}}/tests/diagnostics/format/owner-hook-direct-ambiguous.expected" compile-fail none "{{each}}"
+exit 0
+stderr empty
+
 case format-conformance-owner-hook-missing
 source tests/diagnostics/format/owner-hook-missing.tl
 each source embedded

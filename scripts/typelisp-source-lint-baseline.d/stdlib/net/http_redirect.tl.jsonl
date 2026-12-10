@@ -1,0 +1,2 @@
+{"path":"stdlib/net/http_redirect.tl","owner":"decl-v1/6:define23:redirect-field-decision","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"1/1/1:(12/1:&12/6:origin2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"stdlib/net/http_redirect.tl","owner":"decl-v1/6:define23:redirect-field-decision","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"1/1/1:(12/1:&12/9:permitted2/1:)","provenance":"editable-source","occurrence":0}

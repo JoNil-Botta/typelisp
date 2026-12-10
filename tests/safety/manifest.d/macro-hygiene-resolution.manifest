@@ -1,0 +1,3 @@
+# Safety corpus cases: macro hygiene keeps ownership verdicts under same-spelling binders (#10963).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+macro_hygiene_moved_capture_reject|check-fail|tests/safety/macro_hygiene_resolution/moved_capture.tl|-|typecheck: use of moved value `s`

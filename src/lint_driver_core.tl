@@ -831,7 +831,7 @@
   (match (selfhost-lint-program-with-selected-items path stdlib-roots parsed)
     [(Program decls-box)
       (let
-        [decls : ast.AstDeclList (ast.ast-decl-list-box-shared-view decls-box)]
+        [decls : ast.AstDeclList (deref decls-box)]
         [deprecated-enabled
           (lint_policy.lint-policy-rule-enabled?
             policy
@@ -858,8 +858,8 @@
           (lint_policy.lint-policy-rule-enabled? policy "identical-if-branches")]
         [base : lint_core.LintFindings
           (lint_core.lint-program-with-source-options
-            (owned_view.compiler-owned-shared-view source)
-            (ast.ast-program (owned_view.compiler-owned-shared-view decls))
+            (& source)
+            (& decls)
             (lint_core.lint-default-ladder-threshold)
             deprecated-enabled
             name-case-enabled)]
@@ -878,7 +878,7 @@
         [with-redundant : lint_core.LintFindings
           (if redundant-enabled
             (lint_core.lint-redundant-function-names-in-program
-              (owned_view.compiler-owned-shared-view source)
+              (& source)
               (ast.ast-program decls)
               with-if-forms)
             with-if-forms)]
@@ -2440,6 +2440,7 @@
     (selfhost-lint-findings-append base typed)))
 
 (defenum SelfhostLintSourceFindings
+  (:must-use)
   (Ok lint_core.LintFindings)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -2778,13 +2779,6 @@
   [items : (& items SelfhostLintDeadDecls)]
   [index : i64]) : SelfhostLintDeadDecl
   (owned_view.compiler-owned-element-view items.slots index))
-
-(define (selfhost-lint-dead-decls-set
-  [items : SelfhostLintDeadDecls]
-  [index : i64]
-  [decl : SelfhostLintDeadDecl]) : SelfhostLintDeadDecls
-  (set! (array-ref items.slots index) decl)
-  items)
 
 (define (selfhost-lint-dead-root-add [roots : lint_svec.Vec] [name : String]) : lint_svec.Vec
   (if (lint_svec.contains? (& roots) (& name))
@@ -3146,8 +3140,9 @@
   (let
     [allow-report : bool
       (and requested-report (not (ast.ast-decl-comptime-only? decl)))]
+    [generated : ast.AstGeneratedDeclMeta (ast.ast-decl-generated-meta decl)]
     [result : SelfhostLintDeadScan
-      (match (owned_view.compiler-owned-shared-view decl)
+      (match decl
         [(ModuleBody name body-box)
           (selfhost-lint-dead-scan-decls
             scan
@@ -3220,7 +3215,7 @@
       result
       (selfhost-lint-dead-names-refs
         (lint_core.lint-generated-meta-names
-          (ast.ast-decl-generated-meta decl)
+          generated
           (lint_core.lint-names-empty true))))))
 
 ;; An extern, type or dispatch declaration: a node without a source span.
@@ -3299,7 +3294,7 @@
             (& rest))])]))
 
 (define (selfhost-lint-dead-import-aliases-from-decls
-  [decls : ast.AstDeclList]
+  [decls : (& ast.AstDeclList)]
   [aliases : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
   (match (ast.ast-decl-list-step decls)
     [(Nil) aliases]
@@ -3307,18 +3302,18 @@
       (match decl
         [(Import _ (Spec (Module) _ (Some target) (Some alias) _))
           (selfhost-lint-dead-import-aliases-from-decls
-            rest
+            (& rest)
             (sym_i64_env.sym-i64-bind-id
               aliases
               alias
               (parser.parse-ast-dotted-import-default-alias-id target)))]
         [(ModuleBody _ body-box)
           (selfhost-lint-dead-import-aliases-from-decls
-            rest
+            (& rest)
             (selfhost-lint-dead-import-aliases-from-decls
-              (deref body-box)
+              (& (deref body-box))
               aliases))]
-        [_ (selfhost-lint-dead-import-aliases-from-decls rest aliases)])]))
+        [_ (selfhost-lint-dead-import-aliases-from-decls (& rest) aliases)])]))
 
 (define (selfhost-lint-dead-scan-source-with-cfgs
   [scan : SelfhostLintDeadScan]
@@ -3335,12 +3330,11 @@
       (match program
         [(Program decls-box)
           (let
-            [decls : ast.AstDeclList
-              (ast.ast-decl-list-box-shared-view decls-box)]
+            [decls : ast.AstDeclList (deref decls-box)]
             (set!
               selfhost-lint-dead-import-aliases
               (selfhost-lint-dead-import-aliases-from-decls
-                (owned_view.compiler-owned-shared-view decls)
+                (& decls)
                 (sym_i64_env.sym-i64-empty)))
             (selfhost-lint-dead-scan-decls
               scan
@@ -3539,40 +3533,27 @@
 
 (define (selfhost-lint-dead-mark-refs-from
   [items : SelfhostLintDeadDecls]
-  [refs : lint_svec.Vec]
+  [decl-index : i64]
   [index : i64]) : SelfhostLintDeadDecls
-  (if (>= index (lint_svec.len (& refs)))
+  (if (>= index (lint_svec.len (& (array-ref items.slots decl-index).refs)))
     items
-    (selfhost-lint-dead-mark-refs-from
-      (selfhost-lint-dead-mark-reachable-ref
-        items
-        (lint_svec.get (& refs) index ""))
-      refs
-      (+ index 1))))
+    (let
+      [ref : String
+        (lint_svec.get (& (array-ref items.slots decl-index).refs) index "")]
+      (selfhost-lint-dead-mark-refs-from
+        (selfhost-lint-dead-mark-reachable-ref items ref)
+        decl-index
+        (+ index 1)))))
 
 (define (selfhost-lint-dead-mark-reachable-index
   [items : SelfhostLintDeadDecls]
   [index : i64]) : SelfhostLintDeadDecls
-  (let
-    [decl : SelfhostLintDeadDecl (selfhost-lint-dead-decls-ref items index)]
-    (if decl.root
-      items
-      (let
-        [marked : SelfhostLintDeadDecl
-          (SelfhostLintDeadDecl
-            decl.path
-            decl.name
-            decl.key
-            decl.span
-            decl.refs
-            true
-            decl.reportable)]
-        [updated : SelfhostLintDeadDecls
-          (selfhost-lint-dead-decls-set
-            items
-            index
-            (owned_view.compiler-owned-shared-view marked))]
-        (selfhost-lint-dead-mark-refs-from updated marked.refs 0)))))
+  (if (array-ref items.slots index).root
+    items
+    (let
+      [marked : SelfhostLintDeadDecls items]
+      (set! (array-ref marked.slots index).root true)
+      (selfhost-lint-dead-mark-refs-from marked index 0))))
 
 (define (selfhost-lint-dead-mark-reachable-name
   [items : SelfhostLintDeadDecls]
@@ -4118,7 +4099,7 @@
             [nested
               (try
                 (selfhost-lint-package-dead-import-paths-from-decls
-                  (ast.ast-decl-list-box-shared-view body-box)
+                  (deref body-box)
                   importer-scan-decls
                   importer-path
                   import-root
@@ -4200,8 +4181,7 @@
                     (match program
                       [(Program decls-box)
                         (let
-                          [decls : ast.AstDeclList
-                            (ast.ast-decl-list-box-shared-view decls-box)]
+                          [decls : ast.AstDeclList (deref decls-box)]
                           [importer-scan-decls : ast.AstDeclList
                             (compiler_load.compiler-load-importer-scan-decls
                               (& decls))]

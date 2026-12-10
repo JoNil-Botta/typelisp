@@ -1,0 +1,6 @@
+LIBRARY example.dll
+EXPORTS
+  ByName
+  ByOrd @7 NONAME
+  DataVar DATA
+  ConstVar CONSTANT

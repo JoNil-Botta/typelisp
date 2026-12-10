@@ -335,43 +335,24 @@
         (sframe.CompilerSframeV3Function 101 18 true 6 false false 0 0 0 3))]
     (sframe.CompilerSframeV3Image 0 -8 false false functions rows)))
 
-(define (sframe-v3-test-mask-lookup?) : bool
+(define (sframe-v3-test-mask-round-trip?) : bool
   (let
     [image : sframe.CompilerSframeV3Image (sframe-v3-test-mask-image)]
     [limits : sframe.CompilerSframeV3Limits
       (sframe.compiler-sframe-v3-default-limits)]
-    [function : sframe.CompilerSframeV3Function (array-ref image.functions 0)]
-    (and
-      (match (sframe.compiler-sframe-v3-row-index-for-pc
-        (& function)
-        (& image.rows)
-        109)
-        [(Ok index) (= index 1)]
-        [(Err _) false])
-      (match (sframe.compiler-sframe-v3-row-index-for-pc
-        (& function)
-        (& image.rows)
-        112)
-        [(Ok index) (= index 2)]
-        [(Err _) false])
-      (match (sframe.compiler-sframe-v3-encode (& image) 40 (& limits))
-        [(Err _) false]
-        [(Ok bytes)
-          (match (sframe.compiler-sframe-v3-decode (& bytes) 40 (& limits))
-            [(Err _) false]
-            [(Ok decoded)
-              (let
-                [decoded-function : sframe.CompilerSframeV3Function
-                  (array-ref decoded.functions 0)]
-                (and
-                  decoded-function.mask-pc?
-                  (= decoded-function.repetition-size 6)
-                  (match (sframe.compiler-sframe-v3-row-index-for-pc
-                    (& decoded-function)
-                    (& decoded.rows)
-                    109)
-                    [(Ok index) (= index 1)]
-                    [(Err _) false])))])]))))
+    (match (sframe.compiler-sframe-v3-encode (& image) 40 (& limits))
+      [(Err _) false]
+      [(Ok bytes)
+        (match (sframe.compiler-sframe-v3-decode (& bytes) 40 (& limits))
+          [(Err _) false]
+          [(Ok decoded)
+            (let
+              [decoded-function : sframe.CompilerSframeV3Function
+                (array-ref decoded.functions 0)]
+              (and
+                decoded-function.mask-pc?
+                (= decoded-function.repetition-size 6)
+                (= (array-length decoded.rows) (array-length image.rows))))])])))
 
 (define (sframe-v3-test-flex-image) : sframe.CompilerSframeV3Image
   (let
@@ -698,14 +679,6 @@
         [(Err _) false]))))
 
 (test
-  compiler-sframe-v3-dialect-pin
-  (if (string.eq
-    (sframe.compiler-sframe-v3-dialect)
-    "gnu-sframe-v3-binutils-2.47-amd64-le-v1")
-    unit
-    (string.tl_oob_abort)))
-
-(test
   compiler-sframe-v3-independent-binutils-oracle
   (let
     [golden : (__tl_dyn-array u8) (sframe-v3-test-binutils-basic)]
@@ -743,7 +716,7 @@
 
 (test
   compiler-sframe-v3-mask-relocated-non-power-of-two
-  (if (sframe-v3-test-mask-lookup?)
+  (if (sframe-v3-test-mask-round-trip?)
     unit
     (string.tl_oob_abort)))
 

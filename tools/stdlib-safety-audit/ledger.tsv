@@ -3652,14 +3652,8 @@ evidence	function:stdlib.fs/read-dir	untrusted-input	inline|stdlib/tests/fs_api.
 evidence	function:stdlib.fs/read-dir-append-bounded-entry!	aliasing	-	-
 evidence	function:stdlib.fs/read-dir-append-bounded-entry!	memory-validity	-	-
 evidence	function:stdlib.fs/read-dir-append-bounded-entry!	untrusted-input	-	-
-evidence	function:stdlib.fs/read-dir-append-entry!	lifetime-ownership	-	-
-evidence	function:stdlib.fs/read-dir-append-entry!	memory-validity	-	-
-evidence	function:stdlib.fs/read-dir-append-entry!	untrusted-input	-	-
 evidence	function:stdlib.fs/read-dir-bytes-string	lifetime-ownership	-	-
 evidence	function:stdlib.fs/read-dir-bytes-string	memory-validity	-	-
-evidence	function:stdlib.fs/read-dir-dot-entry?	lifetime-ownership	-	-
-evidence	function:stdlib.fs/read-dir-dot-entry?	memory-validity	-	-
-evidence	function:stdlib.fs/read-dir-dot-entry?	untrusted-input	-	-
 evidence	function:stdlib.fs/read-dir-payload	lifetime-ownership	-	-
 evidence	function:stdlib.fs/read-dir-payload	memory-validity	inline|stdlib/tests/fs_api.tl|fs-api|linux-0	-
 evidence	function:stdlib.fs/read-dir-payload	resource-state	inline|stdlib/tests/msvc_api.tl|msvc-toolset-read-dir|linux-0	inline|stdlib/tests/fs_api.tl|fs-api|linux-0
@@ -8583,9 +8577,7 @@ proof	function:stdlib.fs/path-unc-anchor-end	safe-wrapper	blocked	Retain the seg
 proof	function:stdlib.fs/process-id	safe-wrapper	blocked	Select the target's current-process ID query.	A pid is a naming hint. Only exclusive creation establishes ownership of a generated name.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.fs/read-dir	safe-wrapper	blocked	Supply the returned initialized payload and use its actual separator.	The legacy read-dir collapses errors to an empty String. Splitting copies nonempty delimited entries without acquiring directory authority.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.fs/read-dir-append-bounded-entry!	unsafe-public-api	blocked	Capacity bounds the readable initialized name field and output builder is exclusively borrowed.	Search for a terminator within capacity before accepting an entry. Skip dot names and delimit the accepted payload.	Retain the complete field during validation and copying and exclude aliases into builder storage.	JoNil-Botta/typelisp#7468
-proof	function:stdlib.fs/read-dir-append-entry!	unsafe-public-api	blocked	The current directory record contains a complete name.	The dot checks may inspect three bytes. The append loop copies through the first terminator and appends a newline separator.	Establish an initialized terminated name within the returned native record. For byte access, prove offset in that extent.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.fs/read-dir-bytes-string	safe-wrapper	blocked	Only the initialized directory payload bytes may be exposed for copying.	Materialize the accumulated directory bytes as a String in the destination arena.	-	JoNil-Botta/typelisp#7468
-proof	function:stdlib.fs/read-dir-dot-entry?	unsafe-public-api	blocked	The current directory record contains a complete name.	Check the terminator after one or two dots to exclude exactly the self and parent entries.	Supply a complete terminated entry name and keep it immutable through the comparison.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.fs/read-dir-payload	safe-wrapper	blocked	Supply a path and separator byte.	Return one scan’s owned directory payload or its host error, with the directory search resource closed.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.fs/read-dir-split	safe-wrapper	blocked	Supply the returned initialized payload and use its actual separator.	The legacy read-dir collapses errors to an empty String. Splitting copies nonempty delimited entries without acquiring directory authority.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.fs/read-dir-split-vec	safe-wrapper	blocked	Supply the returned initialized payload and use its actual separator.	The legacy read-dir collapses errors to an empty String. Splitting copies nonempty delimited entries without acquiring directory authority.	-	JoNil-Botta/typelisp#7468

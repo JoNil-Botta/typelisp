@@ -1,0 +1,2 @@
+# #11264: raw dynamic-array pushes and directory listings allocate O(n) arena bytes.
+array_push_amortized|all|0,1,2|tests/integration/array_push_amortized.tl|42|-|-|-|-

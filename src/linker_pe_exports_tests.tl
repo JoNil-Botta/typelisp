@@ -5,6 +5,7 @@
 (import linker_coff_directive_reader as drectve)
 (import linker_gc_core as gc)
 (import linker_pe_def_reader as def)
+(import linker_pe_export_policy as policy)
 (import linker_pe_exports as ex)
 (import linker_pe_exports_test_dump as dump)
 (import linker_pe_layout as layout)
@@ -18,7 +19,7 @@
 (import stdlib.string)
 (import stdlib.test)
 (import stdlib.vector)
-(import (vector.vector ex.PackageExport core) as packages)
+(import (vector.vector policy.PackageExport core) as packages)
 (import (vector.vector drectve.CoffDirectiveRecord core) as records)
 
 (define (def-file [text : (& str)]) : def.DefFile
@@ -39,34 +40,37 @@
     (cat.str-cat "/EXPORT:" (string.copy payload))
     (drectve.CoffDirective.Export (string.copy payload))))
 
-(define (with-def [dll : (& str)] [text : (& str)]) : ex.ExportSources
+(define (with-def [dll : (& str)] [text : (& str)]) : policy.ExportSources
   (let
-    [s (ex.sources (string.copy dll))]
+    [s (policy.sources (string.copy dll))]
     (set! s.has-def true)
     (set! s.def (def-file text))
     s))
 
-(define (add-directive! [s : (&mut ex.ExportSources)] [payload : (& str)]) : unit
+(define (add-directive! [s : (&mut policy.ExportSources)] [payload : (& str)]) : unit
   (records.push-ref!
     (&mut s.directives)
     (directive payload (* s.directives.len 100))))
 
-(define (normalized [s : (& ex.ExportSources)] [origins? : bool]) : String
-  (match (ex.normalize s (& (ex.default-limits)))
+(define (normalized [s : (& policy.ExportSources)] [origins? : bool]) : String
+  (match (policy.normalize s (& (policy.default-limits)))
     [(Ok table) (dump.dump (& table) origins?)]
     [(Err diags) (cat.str-cat "error: " (ex.messages (& diags)))]))
 
-(define (table-of [s : (& ex.ExportSources)]) : ex.ExportTable
-  (match (ex.normalize s (& (ex.default-limits)))
+(define (table-of [s : (& policy.ExportSources)]) : ex.ExportTable
+  (match (policy.normalize s (& (policy.default-limits)))
     [(Ok table) table]
     [(Err diags)
       (test.assert-true false (ex.messages (& diags)))
       (ex.empty)]))
 
-(define (expect [s : ex.ExportSources] [text : (& str)] [what : String]) : unit
+(define (expect [s : policy.ExportSources] [text : (& str)] [what : String]) : unit
   (test.assert-string-eq (& (normalized (& s) false)) text what))
 
-(define (expect-error [s : ex.ExportSources] [text : (& str)] [what : String]) : unit
+(define (expect-error
+  [s : policy.ExportSources]
+  [text : (& str)]
+  [what : String]) : unit
   (test.assert-string-eq
     (& (normalized (& s) false))
     (& (cat.str-cat "error: " (string.copy text)))
@@ -79,7 +83,7 @@
       (with-def
         "eq"
         "EXPORTS\n  f\n  g = f @5\n  h @7 NONAME\n  d @3 DATA\n  fw = other.thing\n  fo = other.#9\n")]
-    [from-directives (ex.sources "eq")]
+    [from-directives (policy.sources "eq")]
     (add-directive! (&mut from-directives) "f")
     (add-directive! (&mut from-directives) "g=f,@5")
     (add-directive! (&mut from-directives) "h,@7,NONAME")
@@ -99,7 +103,7 @@
     [s (with-def "lib.dll" "EXPORTS\n  foo = _tl_foo @3\n")]
     (packages.push-ref!
       (&mut s.package)
-      (ex.PackageExport "foo" "_tl_foo" ex.code-kind "pkg/ffi.tl" 7 2))
+      (policy.PackageExport "foo" "_tl_foo" ex.code-kind "pkg/ffi.tl" 7 2))
     (add-directive! (&mut s) "foo=_tl_foo")
     (test.assert-string-eq
       (& (normalized (& s) true))
@@ -148,7 +152,7 @@
     [s (with-def "lib" "EXPORTS\n  foo DATA\n")]
     (packages.push-ref!
       (&mut s.package)
-      (ex.PackageExport "foo" "foo" ex.code-kind "pkg/ffi.tl" 1 1))
+      (policy.PackageExport "foo" "foo" ex.code-kind "pkg/ffi.tl" 1 1))
     (expect-error
       s
       "export `foo`: conflicting kind: code (pkg/ffi.tl:1:1 (package C ABI)) data (x.def:2:3)"
@@ -157,7 +161,7 @@
     [s (with-def "lib" "EXPORTS\n  foo DATA\n")]
     (packages.push-ref!
       (&mut s.package)
-      (ex.PackageExport "foo" "foo" ex.const-kind "pkg/ffi.tl" 1 1))
+      (policy.PackageExport "foo" "foo" ex.const-kind "pkg/ffi.tl" 1 1))
     (expect
       s
       "dll lib.dll\n@1 foo const local `foo`\n"
@@ -184,7 +188,7 @@
     "dll lib.dll\n@1 ns.f unspecified local `ns.f`\n"
     "dotted .def name stays local")
   (let
-    [s (ex.sources "lib")]
+    [s (policy.sources "lib")]
     (add-directive! (&mut s) "ns.f,DATA")
     (expect
       s
@@ -229,7 +233,7 @@
     "dll o.dll\n@1 low unspecified local `low`\n@65535 top unspecified local `top`\n"
     "maximum ordinal")
   (let
-    [s (ex.sources "o")]
+    [s (policy.sources "o")]
     (add-directive! (&mut s) "a,@1,NONAME")
     (expect
       s
@@ -277,10 +281,10 @@
           (cat.str-cat "forwarder rejection: " result)))))
   ;; A package target is always a local identity, even with a dot.
   (let
-    [s (ex.sources "f")]
+    [s (policy.sources "f")]
     (packages.push-ref!
       (&mut s.package)
-      (ex.PackageExport "p" "_tl_mod.p" ex.code-kind "pkg/ffi.tl" 1 1))
+      (policy.PackageExport "p" "_tl_mod.p" ex.code-kind "pkg/ffi.tl" 1 1))
     (expect
       s
       "dll f.dll\n@1 p code local `_tl_mod.p`\n"
@@ -336,7 +340,7 @@
         "malformed ordinal digits")]
     (for [i (iterator.range 0 7)]
       (let
-        [s (ex.sources "d")]
+        [s (policy.sources "d")]
         (add-directive! (&mut s) (& (array-ref bad i)))
         (expect-error
           s
@@ -354,28 +358,28 @@
 (define (limit-tests) : unit
   (let
     [s (with-def "l" "EXPORTS\n  a\n  b\n  c\n")]
-    (match (ex.normalize (& s) (& (ex.ExportLimits 2 10 10 10 100 10)))
+    (match (policy.normalize (& s) (& (policy.ExportLimits 2 10 10 10 100 10)))
       [(Ok _) (test.assert-true false "source budget")]
       [(Err d)
         (test.assert-string-eq
           (& (ex.messages (& d)))
           "more than 2 export declarations"
           "source budget")])
-    (match (ex.normalize (& s) (& (ex.ExportLimits 10 2 10 10 100 10)))
+    (match (policy.normalize (& s) (& (policy.ExportLimits 10 2 10 10 100 10)))
       [(Ok _) (test.assert-true false "export budget")]
       [(Err d)
         (test.assert-string-eq
           (& (ex.messages (& d)))
           "more than 2 exports"
           "export budget")])
-    (match (ex.normalize (& s) (& (ex.ExportLimits 10 10 10 10 2 10)))
+    (match (policy.normalize (& s) (& (policy.ExportLimits 10 10 10 10 2 10)))
       [(Ok _) (test.assert-true false "string budget")]
       [(Err d)
         (test.assert-string-eq
           (& (ex.messages (& d)))
           "export names exceed 2 bytes"
           "string budget")])
-    (match (ex.normalize (& s) (& (ex.ExportLimits 0 10 10 10 100 10)))
+    (match (policy.normalize (& s) (& (policy.ExportLimits 0 10 10 10 100 10)))
       [(Ok _) (test.assert-true false "limits")]
       [(Err d)
         (test.assert-string-eq
@@ -386,16 +390,16 @@
     [s (with-def "l" "EXPORTS\n  a\n")]
     (add-directive! (&mut s) "a")
     (add-directive! (&mut s) "a")
-    (match (ex.normalize (& s) (& (ex.ExportLimits 10 10 2 10 100 10)))
+    (match (policy.normalize (& s) (& (policy.ExportLimits 10 10 2 10 100 10)))
       [(Ok _) (test.assert-true false "origin budget")]
       [(Err d)
         (test.assert-string-eq
           (& (ex.messages (& d)))
           "export `a` has more than 2 declarations"
           "origin budget")]))
-  (match (ex.normalize
+  (match (policy.normalize
     (& (with-def "l" "EXPORTS\n  abcdefghijk\n"))
-    (& (ex.ExportLimits 10 10 10 10 100 10)))
+    (& (policy.ExportLimits 10 10 10 10 100 10)))
     [(Ok _) (test.assert-true false "name budget")]
     [(Err d)
       (test.assert-string-eq
@@ -407,12 +411,12 @@
       (with-def
         "l"
         "EXPORTS\n  a @1\n  a2 @1\n  b @2\n  b2 @2\n  c @3\n  c2 @3\n")]
-    (match (ex.normalize (& s) (& (ex.ExportLimits 10 10 10 10 100 2)))
+    (match (policy.normalize (& s) (& (policy.ExportLimits 10 10 10 10 100 2)))
       [(Ok _) (test.assert-true false "diagnostic cap")]
       [(Err d) (test.assert-i64-eq d.len 2 "diagnostics are capped")]))
-  (match (ex.normalize
+  (match (policy.normalize
     (& (with-def "l" "EXPORTS\n  \"café\"\n"))
-    (& (ex.default-limits)))
+    (& (policy.default-limits)))
     [(Ok _) (test.assert-true false "non-ASCII name")]
     [(Err d)
       (test.assert-string-eq
@@ -454,7 +458,7 @@
       (symbol! (&mut g) "abs" graph.absolute))
     g))
 
-(define (bound [s : ex.ExportSources]) : String
+(define (bound [s : policy.ExportSources]) : String
   (let
     [g (bind-graph)]
     [table (table-of (& s))]
@@ -467,7 +471,7 @@
     [s (with-def "b" "EXPORTS\n  f\n  d\n  dd = d DATA\n  c\n  fw = k.x\n")]
     (packages.push-ref!
       (&mut s.package)
-      (ex.PackageExport "cc" "c" ex.const-kind "pkg/ffi.tl" 1 1))
+      (policy.PackageExport "cc" "c" ex.const-kind "pkg/ffi.tl" 1 1))
     (test.assert-string-eq
       (& (bound s))
       "dll b.dll\n@1 c data local `c`\n@2 cc const local `c`\n@3 d data local `d`\n@4 dd data local `d`\n@5 f code local `f`\n@6 fw code forward `k.x`\n"
@@ -481,13 +485,13 @@
       "error: export `f` (x.def:2:3): data export target `f` is code\nexport `w` (x.def:6:3): target `nowhere` is not defined in a selected section\nexport `y` (x.def:4:3): target `gone` is not defined in a selected section\nexport `z` (x.def:5:3): target `abs` is an absolute symbol"
       "missing, dead, absolute and wrong-kind targets")
     (let
-      [p (ex.sources "b")]
+      [p (policy.sources "b")]
       (packages.push-ref!
         (&mut p.package)
-        (ex.PackageExport "pf" "d" ex.code-kind "pkg/ffi.tl" 2 1))
+        (policy.PackageExport "pf" "d" ex.code-kind "pkg/ffi.tl" 2 1))
       (packages.push-ref!
         (&mut p.package)
-        (ex.PackageExport "pc" "d" ex.const-kind "pkg/ffi.tl" 3 1))
+        (policy.PackageExport "pc" "d" ex.const-kind "pkg/ffi.tl" 3 1))
       (test.assert-string-eq
         (& (bound p))
         "error: export `pc` (pkg/ffi.tl:3:1 (package C ABI)): const export target `d` is not read-only data\nexport `pf` (pkg/ffi.tl:2:1 (package C ABI)): code export target `d` is data"

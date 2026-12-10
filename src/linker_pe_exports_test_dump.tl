@@ -2,6 +2,7 @@
 ;; shared by the policy tests, and an independent reader of a PE image's
 ;; export directory rendered as `llvm-readobj --coff-exports` prints it, for
 ;; the in-process comparison with checked-in LLVM views.
+(import linker_pe_export_policy as policy)
 (import linker_pe_exports as ex)
 (import stdlib.byte_buf as buf)
 (import stdlib.byte_le as le)
@@ -283,7 +284,7 @@
                             (Err "forwarder string overlaps the export tables")))
                         (match (text-at out (& empty.sections) rva limit)
                           [(Ok text)
-                            (match (ex.forwarder (& text))
+                            (match (policy.forwarder (& text))
                               [(Ok _) unit]
                               [(Err why)
                                 (return

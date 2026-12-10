@@ -11,6 +11,7 @@
 (import linker_coff_directive_reader as drectve)
 (import linker_coff_import_library as implib)
 (import linker_pe_def_reader as def)
+(import linker_pe_export_policy as policy)
 (import linker_pe_exports as ex)
 (import linker_pe_exports_test_dump as dump)
 (import linker_pe_static as linker)
@@ -24,7 +25,7 @@
 (import stdlib.string)
 (import stdlib.test)
 (import stdlib.vector)
-(import (vector.vector ex.PackageExport core) as packages)
+(import (vector.vector policy.PackageExport core) as packages)
 (import (vector.vector drectve.CoffDirectiveRecord core) as records)
 
 (include-bin object-bytes "fixtures/pe_exports_amd64/exports.bin")
@@ -55,9 +56,9 @@
     (drectve.CoffDirective.Export (string.copy payload))))
 
 ;; The fixture's sources; `reversed?` lists the directives the other way round.
-(define (fixture-sources [def-text : (& str)] [reversed? : bool]) : ex.ExportSources
+(define (fixture-sources [def-text : (& str)] [reversed? : bool]) : policy.ExportSources
   (let
-    [s (ex.sources "")]
+    [s (policy.sources "")]
     [data (buf.to-array (buf.from-string (string.copy def-text)))]
     (match (def.read "exports.def" (& data) (& (def.default-limits)))
       [(Ok file)
@@ -66,7 +67,7 @@
       [(Err e) (test.assert-true false (string.copy (& e.message)))])
     (packages.push-ref!
       (&mut s.package)
-      (ex.PackageExport "version" "version" ex.const-kind "pkg/ffi.tl" 4 1))
+      (policy.PackageExport "version" "version" ex.const-kind "pkg/ffi.tl" 4 1))
     (if reversed?
       (begin
         (records.push-ref! (&mut s.directives) (directive "alias=alpha" 30))
@@ -76,8 +77,8 @@
         (records.push-ref! (&mut s.directives) (directive "alias=alpha" 30))))
     s))
 
-(define (table-of [s : (& ex.ExportSources)]) : ex.ExportTable
-  (match (ex.normalize s (& (ex.default-limits)))
+(define (table-of [s : (& policy.ExportSources)]) : ex.ExportTable
+  (match (policy.normalize s (& (policy.default-limits)))
     [(Ok table) table]
     [(Err diags)
       (test.assert-true false (ex.messages (& diags)))

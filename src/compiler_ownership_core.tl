@@ -1871,36 +1871,42 @@
         [(OwnershipProjection.Field parent _) (set! current parent.index)]))
     current))
 
-;; The root place a Copy or Move overwrites whole, or -1.
-(define (ownership-overwritten-root
-  [body : (& body OwnershipBody)]
-  [op : (& op OwnershipOperation)]) : i64
-  (match op
-    [(or (OwnershipOperation.Copy _ dest) (OwnershipOperation.Move _ dest))
-      (if (ownership-root-place? body dest.index)
-        dest.index
-        -1)]
-    [_ -1]))
+;; Bottom-up SCCs via iterative Tarjan's algorithm (empty when `has-backedge?`
+;; is false, since blocks `blocks-1 .. 0` are already reverse-topological).
+(defstruct OwnershipScc
+  (cyclic (__tl_dyn-array bool))
+  (order (__tl_dyn-array i64))
+  (span (__tl_dyn-array i64))
+  (ok? bool))
 
-;; The source place of a Copy or Move, or -1.
-(define (ownership-transfer-source [op : (& op OwnershipOperation)]) : i64
-  (match op
-    [(or (OwnershipOperation.Copy source _) (OwnershipOperation.Move source _))
-      source.index]
-    [_ -1]))
-
-;; Whether each block lies on a cycle of the control-flow graph, by Tarjan's
-;; strongly connected components (iterative, so a deep graph uses no stack). A
-;; loan defined in such a block can be issued again while a reference still
-;; holds its earlier issue. An empty result means the work limit was reached.
-(define (ownership-cyclic-blocks
-  [body : (& body OwnershipBody)]
+(define (ownership-scc
+  [blocks : i64]
+  [successors : (& successors (__tl_dyn-array i64))]
+  [has-backedge? : bool]
   [work : (&mut work i64)]
-  [limit : i64]) : (__tl_dyn-array bool)
+  [limit : i64]) : OwnershipScc
   (let
-    [blocks : i64 (array-length body.blocks)]
+    [ok? : bool
+      (ownership-charge!
+        work
+        limit
+        (if has-backedge?
+          (* 8 blocks)
+          blocks))]
+    (when
+      (or (not has-backedge?) (not ok?))
+      (return
+        (OwnershipScc
+          (__tl_make-array bool 0)
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          ok?))))
+  (let
     [cyclic : (__tl_dyn-array bool) (__tl_make-array bool blocks)]
+    [scc-order : (__tl_dyn-array i64) (__tl_make-array i64 blocks)]
+    [scc-span : (__tl_dyn-array i64) (__tl_make-array i64 blocks)]
     [on-stack : (__tl_dyn-array bool) (__tl_make-array bool blocks)]
+    ;; 1-based discovery order (0 = unvisited).
     [order : (__tl_dyn-array i64) (__tl_make-array i64 blocks)]
     [low : (__tl_dyn-array i64) (__tl_make-array i64 blocks)]
     [stack : (__tl_dyn-array i64) (__tl_make-array i64 blocks)]
@@ -1908,60 +1914,46 @@
     [edges : (__tl_dyn-array i64) (__tl_make-array i64 blocks)]
     [top : i64 0]
     [depth : i64 0]
-    [counter : i64 0]
+    [counter : i64 1]
+    [scc-pos : i64 0]
     [root : i64 0]
-    ;; Each block is entered, popped and scanned for once, and has two edges.
-    (unless
-      (ownership-charge! work limit (* 8 blocks))
-      (return (__tl_make-array bool 0)))
-    (while (< root blocks)
-      (set! (array-ref cyclic root) false)
-      (set! (array-ref on-stack root) false)
-      (set! (array-ref order root) -1)
-      (set! root (+ root 1)))
-    (set! root 0)
     (while (< root blocks)
       (when
-        (< (array-ref order root) 0)
-        (set! (array-ref order root) counter)
-        (set! (array-ref low root) counter)
-        (set! counter (+ counter 1))
-        (set! (array-ref stack top) root)
-        (set! top (+ top 1))
-        (set! (array-ref on-stack root) true)
+        (= (array-ref order root) 0)
         (set! (array-ref frames 0) root)
-        (set! (array-ref edges 0) 0)
+        (set! (array-ref edges 0) -1)
         (set! depth 1)
         (while (> depth 0)
           (let
             [v : i64 (array-ref frames (- depth 1))]
             [edge : i64 (array-ref edges (- depth 1))]
-            (if (< edge 2)
-              (let
-                [w : i64
-                  (ownership-successor
-                    (& (array-ref body.blocks v).terminator)
-                    edge)]
-                (set! (array-ref edges (- depth 1)) (+ edge 1))
-                (when (= w v) (set! (array-ref cyclic v) true))
-                (cond
-                  [(< w 0) unit]
-                  [(< (array-ref order w) 0)
-                    (set! (array-ref order w) counter)
-                    (set! (array-ref low w) counter)
-                    (set! counter (+ counter 1))
-                    (set! (array-ref stack top) w)
-                    (set! top (+ top 1))
-                    (set! (array-ref on-stack w) true)
-                    (set! (array-ref frames depth) w)
-                    (set! (array-ref edges depth) 0)
-                    (set! depth (+ depth 1))]
-                  [(and
-                      (array-ref on-stack w)
-                      (< (array-ref order w) (array-ref low v)))
-                    (set! (array-ref low v) (array-ref order w))]
-                  [else unit]))
-              (begin
+            (cond
+              [(< edge 0)
+                (set! (array-ref order v) counter)
+                (set! (array-ref low v) counter)
+                (set! counter (+ counter 1))
+                (set! (array-ref stack top) v)
+                (set! top (+ top 1))
+                (set! (array-ref on-stack v) true)
+                (set! (array-ref edges (- depth 1)) 0)]
+              [(< edge 2)
+                (let
+                  [w : i64 (array-ref successors (+ (* 2 v) edge))]
+                  (set! (array-ref edges (- depth 1)) (+ edge 1))
+                  (when (= w v) (set! (array-ref cyclic v) true))
+                  (when
+                    (>= w 0)
+                    (if (= (array-ref order w) 0)
+                      (begin
+                        (set! (array-ref frames depth) w)
+                        (set! (array-ref edges depth) -1)
+                        (set! depth (+ depth 1)))
+                      (when
+                        (and
+                          (array-ref on-stack w)
+                          (< (array-ref order w) (array-ref low v)))
+                        (set! (array-ref low v) (array-ref order w))))))]
+              [else
                 (set! depth (- depth 1))
                 (when
                   (and
@@ -1974,38 +1966,24 @@
                     (array-ref low v)))
                 (when
                   (= (array-ref low v) (array-ref order v))
-                  ;; v roots a component: the stack from v up. More than one
-                  ;; member means each lies on a cycle through another.
                   (let
                     [base : i64 (- top 1)]
                     (while (!= (array-ref stack base) v)
                       (set! base (- base 1)))
                     (let
-                      [many? : bool (> (- top base) 1)]
+                      [count : i64 (- top base)]
+                      [many? : bool (> count 1)]
+                      (set! (array-ref scc-span scc-pos) count)
                       (while (> top base)
                         (set! top (- top 1))
-                        (set! (array-ref on-stack (array-ref stack top)) false)
-                        (when
-                          many?
-                          (set! (array-ref cyclic (array-ref stack top)) true)))))))))))
+                        (let
+                          [u : i64 (array-ref stack top)]
+                          (set! (array-ref on-stack u) false)
+                          (when many? (set! (array-ref cyclic u) true))
+                          (set! (array-ref scc-order scc-pos) u)
+                          (set! scc-pos (+ scc-pos 1)))))))]))))
       (set! root (+ root 1)))
-    cyclic))
-
-;; The place an operation writes into without overwriting a whole root through
-;; a Copy or Move: a part of a root, or a root an Assign or Initialize writes,
-;; or a referent written through a reference. -1 for any other operation.
-(define (ownership-written-place [op : (& op OwnershipOperation)]) : i64
-  (match op
-    [(or (OwnershipOperation.Copy _ dest) (OwnershipOperation.Move _ dest))
-      dest.index]
-    [(or (OwnershipOperation.Assign place)
-         (OwnershipOperation.Initialize place))
-      place.index]
-    [(OwnershipOperation.AccessThrough _ place access)
-      (match access
-        [(OwnershipAccess.Write) place.index]
-        [(OwnershipAccess.Read) -1])]
-    [_ -1]))
+    (OwnershipScc cyclic scc-order scc-span true)))
 
 ;; Holder-keyed demands of a body's MayUseLoan operations, for
 ;; `ownership-loan-liveness`. A pair is a (holder, loan) demand; a MayUseLoan
@@ -2015,33 +1993,27 @@
 ;; cycle (`reissued`) every holder gets pairs: a reference may still hold the
 ;; earlier issue there, so the definition ends none of them, and each ends
 ;; only where its holder is overwritten whole.
+;; Link and point-index tables store 1-based indices (0 = none), so zeroed
+;; allocation needs no fill; `point-source` and `point-run` are valid only
+;; where `point-kill > 0` and use -1 for none.
 (defstruct OwnershipLoanDemands
   (pairs i64)
   (pair-holder (__tl_dyn-array i64))
   (pair-loan (__tl_dyn-array i64))
-  ;; Per pair of a holder that can be overwritten (a Copy or Move destination
-  ;; or a reborrow temporary): the pair of its loan's parent through the same
-  ;; holder, or -1 (any other holder demands ancestors plainly).
   (pair-parent (__tl_dyn-array i64))
-  ;; Per liveness point (block offset plus instruction): the pair its
-  ;; MayUseLoan demands, or -1; the root overwritten whole there, or -1. That
-  ;; is the destination of a Copy or Move, or a temporary's single Assign (a
-  ;; root with no other write and no exclusive loan). Then the transfer's
-  ;; source root (-1 for an Assign), and the first instruction of the
-  ;; MayUseLoan run that reads that source just before the transfer (for a
-  ;; reborrow temporary's Assign, its lender's run), or -1.
   (point-pair (__tl_dyn-array i64))
   (point-kill (__tl_dyn-array i64))
   (point-source (__tl_dyn-array i64))
   (point-run (__tl_dyn-array i64))
-  ;; The pairs of one holder (first per place, next per pair), and of one loan
-  ;; (first per loan, next per pair).
   (holder-first (__tl_dyn-array i64))
   (holder-next (__tl_dyn-array i64))
   (loan-first (__tl_dyn-array i64))
   (loan-next (__tl_dyn-array i64))
-  ;; Per loan: its definition lies in a block on a control-flow cycle.
-  (reissued (__tl_dyn-array bool)))
+  (reissued (__tl_dyn-array bool))
+  ;; Per-block flags: bit 0=MayUseLoan, 1=lending Assign, 2=loan op, 3=active kill, 4=write.
+  (block-flags (__tl_dyn-array i64))
+  (active-mask i64)
+  (has-reborrow? bool))
 
 (defenum OwnershipLoanDemandsResult
   (Ok OwnershipLoanDemands)
@@ -2074,15 +2046,14 @@
     [n : i64 (array-length cells)]
     (when
       (> n 0)
-      (let
-        [p : (MutPtr i64)
-          (unsafe
-            (ptr-cast (__tl_array-data (deref cells)) : (MutPtr i64)))]
-        [i : i64 0]
-        (while (< i n)
-          (unsafe
-            (ptr-write! (ptr-offset p i) value))
-          (set! i (+ i 1)))))))
+      (unsafe
+        (let
+          [p : (MutPtr i64)
+            (ptr-cast (__tl_array-data (deref cells)) : (MutPtr i64))]
+          [i : i64 0]
+          (while (< i n)
+            (ptr-write! (ptr-offset p i) value)
+            (set! i (+ i 1))))))))
 
 ;; The lender run of a reborrow temporary's Assign at `at` (of root
 ;; `temporary`): the first instruction of the MayUseLoan run that reads the
@@ -2172,14 +2143,14 @@
         (match (& (array-ref instructions k).operation)
           [(OwnershipOperation.Reborrow issue)
             (let
-              [p : i64 (array-ref (deref loan-first) issue.index)]
+              [p1 : i64 (array-ref (deref loan-first) issue.index)]
               [held? : bool false]
-              (while (and (not held?) (>= p 0))
+              (while (and (not held?) (> p1 0))
                 (unless (ownership-charge! work limit 1) (return -2))
                 (when
-                  (= (array-ref (deref pair-holder) p) temporary)
+                  (= (array-ref (deref pair-holder) (- p1 1)) temporary)
                   (set! held? true))
-                (set! p (array-ref (deref loan-next) p)))
+                (set! p1 (array-ref (deref loan-next) (- p1 1))))
               (unless held? (return 0)))]
           [(OwnershipOperation.UseLoan used)
             (let
@@ -2199,13 +2170,13 @@
     1))
 
 ;; A reborrow temporary whose window is not its own keeps plain demands: its
-;; ancestor pairs then end at its Assign like the rest. Only the blocks marked
-;; `lending` hold a lender run. -1, or the block where work ran out (with its
-;; instruction in `at`).
+;; ancestor pairs then end at its Assign like the rest. Only blocks with bit 1
+;; set in `block-flags` hold a lender run. -1, or the block where work ran out
+;; (with its instruction in `at`).
 (define (ownership-reborrow-windows!
   [body : (& body OwnershipBody)]
   [offsets : (& offsets (__tl_dyn-array i64))]
-  [lending : (& lending (__tl_dyn-array bool))]
+  [block-flags : (& block-flags (__tl_dyn-array i64))]
   [point-kill : (& point-kill (__tl_dyn-array i64))]
   [point-source : (& point-source (__tl_dyn-array i64))]
   [point-run : (&mut point-run (__tl_dyn-array i64))]
@@ -2219,7 +2190,7 @@
     [b : i64 0]
     (while (< b (array-length body.blocks))
       (when
-        (array-ref lending b)
+        (!= (bit-and (array-ref block-flags b) 2) 0)
         (let
           [instructions : (& body (__tl_dyn-array OwnershipInstruction))
             (& (array-ref body.blocks b).instructions)]
@@ -2227,31 +2198,49 @@
           (while (< j (array-length instructions))
             (let
               [point : i64 (+ (array-ref offsets b) j)]
-              [run : i64 (array-ref point-run point)]
+              [kill1 : i64 (array-ref point-kill point)]
               (when
-                (and (>= run 0) (< (array-ref point-source point) 0))
+                (> kill1 0)
                 (let
-                  [verdict : i64
-                    (ownership-reborrow-window
-                      body
-                      instructions
-                      run
-                      j
-                      (array-ref point-kill point)
-                      pair-holder
-                      loan-first
-                      loan-next
-                      work
-                      limit)]
-                  (when (= verdict -2) (set! (deref at) j) (return b))
-                  (when (= verdict 0) (set! (array-ref point-run point) -1)))))
+                  [run : i64 (array-ref point-run point)]
+                  (when
+                    (and (>= run 0) (< (array-ref point-source point) 0))
+                    (let
+                      [verdict : i64
+                        (ownership-reborrow-window
+                          body
+                          instructions
+                          run
+                          j
+                          (- kill1 1)
+                          pair-holder
+                          loan-first
+                          loan-next
+                          work
+                          limit)]
+                      (when (= verdict -2) (set! (deref at) j) (return b))
+                      (when (= verdict 0) (set! (array-ref point-run point) -1)))))))
             (set! j (+ j 1)))))
       (set! b (+ b 1)))
     -1))
 
+(define (ownership-demands-err
+  [body : (& body OwnershipBody)]
+  [block : i64]
+  [instruction : i64])
+  (:cold) : OwnershipLoanDemandsResult
+  (OwnershipLoanDemandsResult.Err
+    (ownership-liveness-exhausted body block instruction)))
+
+(define (ownership-pick [ok? : bool] [a : i64] [b : i64]) : i64
+  (if ok?
+    a
+    b))
+
 (define (ownership-loan-demands
   [body : (& body OwnershipBody)]
   [offsets : (& offsets (__tl_dyn-array i64))]
+  [cyclic : (& cyclic (__tl_dyn-array bool))]
   [points : i64]
   [work : (&mut work i64)]
   [limit : i64]) : OwnershipLoanDemandsResult
@@ -2259,326 +2248,394 @@
     [places : i64 (array-length body.places)]
     [loans : i64 (array-length body.loans)]
     [blocks : i64 (array-length body.blocks)]
-    [killable : (__tl_dyn-array bool) (__tl_make-array bool places)]
-    ;; Per root: a reborrow temporary (`ownership-reborrow-run`).
-    [lent : (__tl_dyn-array bool) (__tl_make-array bool places)]
-    ;; Per holder: the ancestor steps of the loans its MayUseLoans name. Per
-    ;; block: whether an Assign there found a lender run.
-    [ancestors : (__tl_dyn-array i64) (__tl_make-array i64 places)]
-    [lending : (__tl_dyn-array bool) (__tl_make-array bool blocks)]
-    ;; Per root: its whole Assign operations, and whether anything else can
-    ;; give it a value (any other write into it, or an exclusive loan of it).
-    [assigns : (__tl_dyn-array i64) (__tl_make-array i64 places)]
-    [tainted : (__tl_dyn-array bool) (__tl_make-array bool places)]
+    [has-cyclic? : bool (> (array-length cyclic) 0)]
+    [has-reborrow? : bool
+      (let
+        [k : i64 0]
+        [r : bool false]
+        (while (and (not r) (< k loans))
+          (when
+            (>= (ownership-loan-parent (& (array-ref body.loans k))) 0)
+            (set! r true))
+          (set! k (+ k 1)))
+        r)]
+    [holder-local : (__tl_dyn-array bool)
+      (__tl_make-array bool (array-length body.locals))]
+    [ancestors : (__tl_dyn-array i64)
+      (__tl_make-array i64 (ownership-pick has-reborrow? places 0))]
     [reissued : (__tl_dyn-array bool) (__tl_make-array bool loans)]
-    [point-pair : (__tl_dyn-array i64) (__tl_make-array i64 points)]
-    [point-kill : (__tl_dyn-array i64) (__tl_make-array i64 points)]
-    [point-source : (__tl_dyn-array i64) (__tl_make-array i64 points)]
-    [point-run : (__tl_dyn-array i64) (__tl_make-array i64 points)]
-    [holder-first : (__tl_dyn-array i64) (__tl_make-array i64 places)]
-    [loan-first : (__tl_dyn-array i64) (__tl_make-array i64 loans)]
-    [cyclic : (__tl_dyn-array bool) (ownership-cyclic-blocks body work limit)]
+    [block-flags : (__tl_dyn-array i64) (__tl_make-array i64 blocks)]
     [candidates : i64 0]
-    [pairs : i64 0]
+    [any-reissued? : bool false]
     [b : i64 0]
     [j : i64 0]
     (unless
-      (and
-        (= (array-length cyclic) blocks)
-        (ownership-charge!
-          work
-          limit
-          (+ (* 6 places) (* 2 loans) (* 5 points) blocks)))
-      (return
-        (OwnershipLoanDemandsResult.Err (ownership-liveness-exhausted body 0 0))))
-    ;; `__tl_make-array` zero/false-initializes `killable`, `lent`,
-    ;; `ancestors`, `lending`, `tainted`, `reissued`, and `assigns`.
-    (ownership-i64-fill! (&mut point-pair) -1)
-    (ownership-i64-fill! (&mut point-kill) -1)
-    (ownership-i64-fill! (&mut point-source) -1)
-    (ownership-i64-fill! (&mut point-run) -1)
-    (ownership-i64-fill! (&mut holder-first) -1)
-    (ownership-i64-fill! (&mut loan-first) -1)
-    ;; The overwritten roots and the runs before them, the other writes, the
-    ;; loans issued on a cycle, and how many uses may need a pair.
+      (ownership-charge!
+        work
+        limit
+        (+ (* 3 places) (* 2 loans) (* 2 points) blocks))
+      (return (ownership-demands-err body 0 0)))
+    ;; Pass 1: discover MayUseLoan holders, loan ops, reissued defs, and write blocks.
     (while (< b blocks)
       (let
         [instructions : (& body (__tl_dyn-array OwnershipInstruction))
           (& (array-ref body.blocks b).instructions)]
+        [n : i64 (array-length instructions)]
+        [bflags : i64 0]
+        [cyclic-b? : bool (and has-cyclic? (array-ref cyclic b))]
+        (unless
+          (ownership-charge! work limit n)
+          (return (ownership-demands-err body b 0)))
         (set! j 0)
-        (while (< j (array-length instructions))
-          (unless
-            (ownership-charge! work limit 1)
-            (return
-              (OwnershipLoanDemandsResult.Err
-                (ownership-liveness-exhausted body b j))))
-          (let
-            [op : (& body OwnershipOperation)
-              (& (array-ref instructions j).operation)]
-            [point : i64 (+ (array-ref offsets b) j)]
-            [root : i64 (ownership-overwritten-root body op)]
-            [written : i64 (ownership-written-place op)]
-            (cond
-              [(>= root 0)
-                (let
-                  [source : i64
-                    (ownership-place-root body (ownership-transfer-source op))]
-                  [first : i64 j]
-                  [reads-source? : bool false]
-                  (unless
-                    (ownership-charge!
-                      work
-                      limit
-                      (+
-                        1
-                        (ownership-place-depth
-                          body
-                          (ownership-transfer-source op))))
-                    (return
-                      (OwnershipLoanDemandsResult.Err
-                        (ownership-liveness-exhausted body b j))))
-                  (set! (array-ref killable root) true)
-                  (set! (array-ref point-kill point) root)
-                  (set! (array-ref point-source point) source)
-                  ;; Cleanup elaboration may place a RequireEmpty of the
-                  ;; destination between the source's run and the transfer.
-                  (while (and
-                    (> first 0)
-                    (match (& (array-ref instructions (- first 1)).operation)
-                      [(OwnershipOperation.RequireEmpty _) true]
-                      [_ false]))
-                    (unless
-                      (ownership-charge! work limit 1)
-                      (return
-                        (OwnershipLoanDemandsResult.Err
-                          (ownership-liveness-exhausted body b j))))
-                    (set! first (- first 1)))
-                  (while (and
-                    (> first 0)
-                    (match (& (array-ref instructions (- first 1)).operation)
-                      [(OwnershipOperation.MayUseLoan _ _) true]
-                      [_ false]))
-                    (unless
-                      (ownership-charge! work limit 1)
-                      (return
-                        (OwnershipLoanDemandsResult.Err
-                          (ownership-liveness-exhausted body b j))))
-                    (set! first (- first 1))
-                    (match (& (array-ref instructions first).operation)
-                      [(OwnershipOperation.MayUseLoan _ via)
-                        (when (= via.index source) (set! reads-source? true))]
-                      [_ unit]))
-                  (when reads-source? (set! (array-ref point-run point) first)))]
-              [(>= written 0)
-                (unless
-                  (ownership-charge!
-                    work
-                    limit
-                    (+ 1 (ownership-place-depth body written)))
-                  (return
-                    (OwnershipLoanDemandsResult.Err
-                      (ownership-liveness-exhausted body b j))))
-                (if (and
-                  (ownership-root-place? body written)
-                  (match op
-                    [(OwnershipOperation.Assign _) true]
-                    [_ false]))
-                  (let
-                    ;; Most Assigns follow no issue, so they have no lender
-                    ;; run; that first step is taken here, charged the same.
-                    [run : i64
-                      (cond
-                        [(= j 0) -1]
-                        [(match (& (array-ref instructions (- j 1)).operation)
-                            [(or (OwnershipOperation.Borrow _)
-                                 (OwnershipOperation.Reborrow _)
-                                 (OwnershipOperation.UseLoan _))
-                              true]
-                            [_ false])
-                          (ownership-reborrow-run
-                            body
-                            instructions
-                            j
-                            written
-                            work
-                            limit)]
-                        [(ownership-charge! work limit 1) -1]
-                        [else -2])]
-                    (when
-                      (= run -2)
-                      (return
-                        (OwnershipLoanDemandsResult.Err
-                          (ownership-liveness-exhausted body b j))))
-                    (set!
-                      (array-ref assigns written)
-                      (+ (array-ref assigns written) 1))
-                    (set! (array-ref point-kill point) written)
-                    (set! (array-ref point-run point) run)
-                    (when (>= run 0) (set! (array-ref lending b) true)))
-                  (set!
-                    (array-ref tainted (ownership-place-root body written))
-                    true))]
-              [else unit])
-            (let
-              [definition : i64 (ownership-loan-definition op)]
-              (when
-                (>= definition 0)
-                (set! (array-ref reissued definition) (array-ref cyclic b))))
-            (match op
-              [(OwnershipOperation.MayUseLoan loan holder)
-                (set! candidates (+ candidates 1))
-                ;; Its ancestors need pairs too if the holder turns out to be
-                ;; overwritable (counted below, once that is known).
-                (let
-                  [cursor : i64
+        (while (< j n)
+          (match (& (array-ref instructions j).operation)
+            [(OwnershipOperation.MayUseLoan loan holder)
+              (set! bflags (bit-or bflags 5))
+              (set! candidates (+ candidates 1))
+              (set!
+                (array-ref
+                  holder-local
+                  (array-ref body.places holder.index).local.index)
+                true)
+              (let
+                [cursor : i64
+                  (if has-reborrow?
                     (ownership-loan-parent
-                      (& (array-ref body.loans loan.index)))]
-                  (while (>= cursor 0)
-                    (unless
-                      (ownership-charge! work limit 1)
-                      (return
-                        (OwnershipLoanDemandsResult.Err
-                          (ownership-liveness-exhausted body b j))))
-                    (set!
-                      (array-ref ancestors holder.index)
-                      (+ (array-ref ancestors holder.index) 1))
-                    (set!
-                      cursor
-                      (ownership-loan-parent (& (array-ref body.loans cursor))))))]
-              [_ unit]))
+                      (& (array-ref body.loans loan.index)))
+                    -1)]
+                (while (>= cursor 0)
+                  (unless
+                    (ownership-charge! work limit 1)
+                    (return (ownership-demands-err body b j)))
+                  (set!
+                    (array-ref ancestors holder.index)
+                    (+ (array-ref ancestors holder.index) 1))
+                  (set!
+                    cursor
+                    (ownership-loan-parent (& (array-ref body.loans cursor))))))]
+            [(or (OwnershipOperation.Borrow issue)
+                 (OwnershipOperation.Reborrow issue))
+              (set! bflags (bit-or bflags 4))
+              (when
+                cyclic-b?
+                (set! (array-ref reissued issue.index) true)
+                (set! any-reissued? true))]
+            [(or (OwnershipOperation.UseLoan _) (OwnershipOperation.EndLoan _)
+                 (OwnershipOperation.AccessThrough _ _ (OwnershipAccess.Read)))
+              (set! bflags (bit-or bflags 4))]
+            [(OwnershipOperation.AccessThrough _ _ (OwnershipAccess.Write))
+              (set! bflags (bit-or bflags 20))]
+            [(or (OwnershipOperation.Copy _ _) (OwnershipOperation.Move _ _)
+                 (OwnershipOperation.Assign _)
+                 (OwnershipOperation.Initialize _))
+              (set! bflags (bit-or bflags 16))]
+            [_ unit])
           (set! j (+ j 1)))
+        (set! (array-ref block-flags b) bflags)
         (set! b (+ b 1))))
-    ;; An exclusive loan of a root, or a cleanup obligation on it, can also
-    ;; give it a value.
-    (set! j 0)
-    (while (< j loans)
-      (let
-        [place : i64 (array-ref body.loans j).place.index]
-        (unless
-          (ownership-charge!
-            work
-            limit
-            (+ 1 (ownership-place-depth body place)))
-          (return
-            (OwnershipLoanDemandsResult.Err
-              (ownership-liveness-exhausted body 0 0))))
-        (when
-          (ownership-loan-exclusive? (& (array-ref body.loans j)))
-          (set! (array-ref tainted (ownership-place-root body place)) true)))
-      (set! j (+ j 1)))
-    (set! j 0)
-    (while (< j (array-length body.obligations))
-      (let
-        [place : i64 (array-ref body.obligations j).place.index]
-        (unless
-          (ownership-charge!
-            work
-            limit
-            (+ 1 (ownership-place-depth body place)))
-          (return
-            (OwnershipLoanDemandsResult.Err
-              (ownership-liveness-exhausted body 0 0))))
-        (set! (array-ref tainted (ownership-place-root body place)) true))
-      (set! j (+ j 1)))
-    ;; An Assign overwrites a root whole only when it is that root's single
-    ;; write: an indexed store may assign the root it updates in place.
-    (set! j 0)
-    (while (< j points)
-      (let
-        [root : i64 (array-ref point-kill j)]
-        (when
-          (and (>= root 0) (< (array-ref point-source j) 0))
-          (if (and
-            (= (array-ref assigns root) 1)
-            (not (array-ref tainted root))
-            (not (array-ref killable root)))
-            ;; A reborrow temporary's demands end at its Assign or continue
-            ;; as its lender's (`ownership-live-kill-holder!`), so they are
-            ;; keyed by it.
-            (when
-              (>= (array-ref point-run j) 0)
-              (set! (array-ref lent root) true))
-            (begin
-              (set! (array-ref point-kill j) -1)
-              (set! (array-ref point-run j) -1)))))
-      (set! j (+ j 1)))
-    ;; A demand keyed by a holder that can be overwritten keys its loan's
-    ;; ancestors by that holder too: each stays live exactly while its
-    ;; descendant does through it, not plainly up to its own definition, which
-    ;; on a cycle would keep an earlier trip's issue across the next one.
-    ;; Each ancestor needs a pair.
-    (set! j 0)
-    (while (< j places)
-      (when
-        (or (array-ref killable j) (array-ref lent j))
-        (set! candidates (+ candidates (array-ref ancestors j))))
-      (set! j (+ j 1)))
     (let
-      [pair-holder : (__tl_dyn-array i64) (__tl_make-array i64 candidates)]
-      [pair-loan : (__tl_dyn-array i64) (__tl_make-array i64 candidates)]
-      [pair-parent : (__tl_dyn-array i64) (__tl_make-array i64 candidates)]
-      [holder-next : (__tl_dyn-array i64) (__tl_make-array i64 candidates)]
-      [loan-next : (__tl_dyn-array i64) (__tl_make-array i64 candidates)]
-      (unless
-        (ownership-charge! work limit (* 5 candidates))
-        (return
-          (OwnershipLoanDemandsResult.Err
-            (ownership-liveness-exhausted body 0 0))))
-      (ownership-i64-fill! (&mut pair-parent) -1)
-      ;; One pair per distinct (holder, loan): the loan's chain is searched.
-      (set! b 0)
-      (while (< b blocks)
-        (let
-          [instructions : (& body (__tl_dyn-array OwnershipInstruction))
-            (& (array-ref body.blocks b).instructions)]
-          (set! j 0)
-          (while (< j (array-length instructions))
-            (match (& (array-ref instructions j).operation)
-              [(OwnershipOperation.MayUseLoan loan holder)
+      [has-cands? : bool (> candidates 0)]
+      [d-places : i64 (ownership-pick has-cands? places 0)]
+      [d-points : i64 (ownership-pick has-cands? points 0)]
+      [killable : (__tl_dyn-array bool) (__tl_make-array bool d-places)]
+      [lent : (__tl_dyn-array bool) (__tl_make-array bool d-places)]
+      [assigns : (__tl_dyn-array i64) (__tl_make-array i64 d-places)]
+      [assign-point : (__tl_dyn-array i64) (__tl_make-array i64 d-places)]
+      [assign-run : (__tl_dyn-array i64) (__tl_make-array i64 d-places)]
+      [kill-block : (__tl_dyn-array i64) (__tl_make-array i64 d-places)]
+      [tainted : (__tl_dyn-array bool) (__tl_make-array bool d-places)]
+      [point-kill : (__tl_dyn-array i64) (__tl_make-array i64 d-points)]
+      [point-source : (__tl_dyn-array i64) (__tl_make-array i64 d-points)]
+      [point-run : (__tl_dyn-array i64) (__tl_make-array i64 d-points)]
+      [pairs : i64 0]
+      [any-lending? : bool false]
+      [any-killable? : bool false]
+      [multi-kill-holder? : bool false]
+      (when
+        has-cands?
+        (unless
+          (ownership-charge! work limit (+ (* 3 places) (* 2 points)))
+          (return (ownership-demands-err body 0 0)))
+        (set! j 0)
+        (while (< j loans)
+          (let
+            [p : i64 (array-ref body.loans j).place.index]
+            (when
+              (and
+                (ownership-loan-exclusive? (& (array-ref body.loans j)))
+                (array-ref holder-local (array-ref body.places p).local.index))
+              (unless
+                (ownership-charge! work limit (ownership-place-depth body p))
+                (return (ownership-demands-err body 0 0)))
+              (set! (array-ref tainted (ownership-place-root body p)) true)))
+          (set! j (+ j 1)))
+        (set! j 0)
+        (while (< j (array-length body.obligations))
+          (let
+            [p : i64 (array-ref body.obligations j).place.index]
+            (when
+              (array-ref holder-local (array-ref body.places p).local.index)
+              (unless
+                (ownership-charge! work limit (ownership-place-depth body p))
+                (return (ownership-demands-err body 0 0)))
+              (set! (array-ref tainted (ownership-place-root body p)) true)))
+          (set! j (+ j 1)))
+        ;; Pass 2: record overwrites, runs, and taints only for MayUseLoan holder locals.
+        (set! b 0)
+        (while (< b blocks)
+          (when
+            (!= (bit-and (array-ref block-flags b) 16) 0)
+            (let
+              [instructions : (& body (__tl_dyn-array OwnershipInstruction))
+                (& (array-ref body.blocks b).instructions)]
+              [n : i64 (array-length instructions)]
+              [base : i64 (array-ref offsets b)]
+              (set! j 0)
+              (while (< j n)
+                (let
+                  [op : (& body OwnershipOperation)
+                    (& (array-ref instructions j).operation)]
+                  [written : i64
+                    (match op
+                      [(or (OwnershipOperation.Copy _ p)
+                           (OwnershipOperation.Move _ p)
+                           (OwnershipOperation.Assign p)
+                           (OwnershipOperation.Initialize p)
+                           (OwnershipOperation.AccessThrough
+                             _
+                             p
+                             (OwnershipAccess.Write)))
+                        p.index]
+                      [_ -1])]
+                  (when
+                    (and
+                      (>= written 0)
+                      (array-ref
+                        holder-local
+                        (array-ref body.places written).local.index))
+                    (let
+                      [taint? : bool (not (ownership-root-place? body written))]
+                      (unless
+                        taint?
+                        (match op
+                          [(or (OwnershipOperation.Copy source _)
+                               (OwnershipOperation.Move source _))
+                            (let
+                              [point : i64 (+ base j)]
+                              [src-root : i64
+                                (ownership-place-root body source.index)]
+                              [first : i64 j]
+                              [reads-source? : bool false]
+                              [kb : i64 (array-ref kill-block written)]
+                              (unless
+                                (ownership-charge!
+                                  work
+                                  limit
+                                  (+
+                                    1
+                                    (ownership-place-depth body source.index)))
+                                (return (ownership-demands-err body b j)))
+                              (set!
+                                (array-ref kill-block written)
+                                (if (and
+                                  (array-ref killable written)
+                                  (!= kb (+ b 1)))
+                                  -1
+                                  (+ b 1)))
+                              (set! (array-ref killable written) true)
+                              (set! any-killable? true)
+                              (set! (array-ref point-kill point) (+ written 1))
+                              (set! (array-ref point-source point) src-root)
+                              (while (and
+                                (> first 0)
+                                (match (&
+                                  (array-ref instructions (- first 1)).operation)
+                                  [(OwnershipOperation.RequireEmpty _) true]
+                                  [_ false]))
+                                (unless
+                                  (ownership-charge! work limit 1)
+                                  (return (ownership-demands-err body b j)))
+                                (set! first (- first 1)))
+                              (let
+                                [scanning : bool true]
+                                (while (and scanning (> first 0))
+                                  (match (&
+                                    (array-ref instructions (- first 1)).operation)
+                                    [(OwnershipOperation.MayUseLoan _ via)
+                                      (unless
+                                        (ownership-charge! work limit 1)
+                                        (return
+                                          (ownership-demands-err body b j)))
+                                      (set! first (- first 1))
+                                      (when
+                                        (= via.index src-root)
+                                        (set! reads-source? true))]
+                                    [_ (set! scanning false)])))
+                              (set!
+                                (array-ref point-run point)
+                                (ownership-pick reads-source? first -1)))]
+                          [(OwnershipOperation.Assign _)
+                            (let
+                              [prev-assigns : i64 (array-ref assigns written)]
+                              (set!
+                                (array-ref assigns written)
+                                (+ prev-assigns 1))
+                              (when
+                                (and
+                                  (= prev-assigns 0)
+                                  (not (array-ref tainted written))
+                                  (not (array-ref killable written)))
+                                (unless
+                                  (ownership-charge! work limit 1)
+                                  (return (ownership-demands-err body b j)))
+                                (let
+                                  [run : i64
+                                    (ownership-reborrow-run
+                                      body
+                                      instructions
+                                      j
+                                      written
+                                      work
+                                      limit)]
+                                  (when
+                                    (= run -2)
+                                    (return (ownership-demands-err body b j)))
+                                  (set! (array-ref kill-block written) (+ b 1))
+                                  (set!
+                                    (array-ref assign-point written)
+                                    (+ base j))
+                                  (set! (array-ref assign-run written) run)
+                                  (when
+                                    (>= run 0)
+                                    (set!
+                                      (array-ref block-flags b)
+                                      (bit-or (array-ref block-flags b) 2))
+                                    (set! any-lending? true)))))]
+                          [_ (set! taint? true)]))
+                      (when
+                        taint?
+                        (unless
+                          (ownership-charge!
+                            work
+                            limit
+                            (ownership-place-depth body written))
+                          (return (ownership-demands-err body b j)))
+                        (set!
+                          (array-ref
+                            tainted
+                            (ownership-place-root body written))
+                          true)))))
+                (set! j (+ j 1)))))
+          (set! b (+ b 1)))
+        ;; Commit single-Assign overwrites and count ancestor pair candidates.
+        (set! j 0)
+        (while (< j places)
+          (when
+            (array-ref holder-local (array-ref body.places j).local.index)
+            (if (and
+              (= (array-ref assigns j) 1)
+              (not (array-ref tainted j))
+              (not (array-ref killable j)))
+              (let
+                [pt : i64 (array-ref assign-point j)]
+                [run : i64 (array-ref assign-run j)]
+                (set! (array-ref point-kill pt) (+ j 1))
+                (set! (array-ref point-source pt) -1)
+                (set! (array-ref point-run pt) run)
                 (when
-                  (or
-                    (array-ref killable holder.index)
-                    (array-ref lent holder.index)
-                    (array-ref reissued loan.index))
-                  ;; The pair of the loan, then for a holder that can be
-                  ;; overwritten those of its ancestors, each linked from its
-                  ;; child's pair.
-                  (let
-                    [cursor : i64 loan.index]
-                    [child : i64 -1]
-                    (while (>= cursor 0)
-                      (let
-                        [found : i64 -1]
-                        [p : i64 (array-ref loan-first cursor)]
-                        (while (and (< found 0) (>= p 0))
+                  (>= run 0)
+                  (set! (array-ref lent j) true)
+                  (set! any-killable? true)))
+              (when
+                (not (array-ref killable j))
+                (set! (array-ref kill-block j) 0)))
+            (when
+              (and has-reborrow? (or (array-ref killable j) (array-ref lent j)))
+              (set! candidates (+ candidates (array-ref ancestors j)))))
+          (set! j (+ j 1))))
+      (let
+        [need-pairs? : bool (and has-cands? (or any-killable? any-reissued?))]
+        [cap : i64 (ownership-pick need-pairs? candidates 0)]
+        [point-pair : (__tl_dyn-array i64)
+          (__tl_make-array i64 (ownership-pick need-pairs? points 0))]
+        [holder-first : (__tl_dyn-array i64)
+          (__tl_make-array i64 (ownership-pick need-pairs? places 0))]
+        [loan-first : (__tl_dyn-array i64)
+          (__tl_make-array i64 (ownership-pick need-pairs? loans 0))]
+        [pair-holder : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
+        [pair-loan : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
+        [pair-parent : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
+        [holder-next : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
+        [loan-next : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
+        (unless
+          (ownership-charge!
+            work
+            limit
+            (ownership-pick need-pairs? (+ points places loans (* 5 cap)) 0))
+          (return (ownership-demands-err body 0 0)))
+        ;; Pass 3: one pair per distinct (holder, loan), visiting only MayUseLoan blocks.
+        (set! b 0)
+        (while (and need-pairs? (< b blocks))
+          (let
+            [instructions : (& body (__tl_dyn-array OwnershipInstruction))
+              (& (array-ref body.blocks b).instructions)]
+            [n : i64
+              (ownership-pick
+                (!= (bit-and (array-ref block-flags b) 1) 0)
+                (array-length instructions)
+                0)]
+            [base : i64 (array-ref offsets b)]
+            (set! j 0)
+            (while (< j n)
+              (match (& (array-ref instructions j).operation)
+                [(OwnershipOperation.MayUseLoan loan holder)
+                  (when
+                    (or
+                      (array-ref killable holder.index)
+                      (array-ref lent holder.index)
+                      (array-ref reissued loan.index))
+                    (let
+                      [cursor : i64 loan.index]
+                      [child : i64 -1]
+                      [found : i64 -1]
+                      [p1 : i64 0]
+                      (while (>= cursor 0)
+                        (set! found -1)
+                        (set! p1 (array-ref loan-first cursor))
+                        (while (and (< found 0) (> p1 0))
                           (unless
                             (ownership-charge! work limit 1)
-                            (return
-                              (OwnershipLoanDemandsResult.Err
-                                (ownership-liveness-exhausted body b j))))
+                            (return (ownership-demands-err body b j)))
                           (when
-                            (= (array-ref pair-holder p) holder.index)
-                            (set! found p))
-                          (set! p (array-ref loan-next p)))
+                            (= (array-ref pair-holder (- p1 1)) holder.index)
+                            (set! found (- p1 1)))
+                          (set! p1 (array-ref loan-next (- p1 1))))
                         (when
                           (< found 0)
+                          (let
+                            [kb : i64 (array-ref kill-block holder.index)]
+                            (if (> kb 0)
+                              (set!
+                                (array-ref block-flags (- kb 1))
+                                (bit-or (array-ref block-flags (- kb 1)) 8))
+                              (when (< kb 0) (set! multi-kill-holder? true))))
                           (set! found pairs)
                           (set! (array-ref pair-holder found) holder.index)
                           (set! (array-ref pair-loan found) cursor)
                           (set!
                             (array-ref holder-next found)
                             (array-ref holder-first holder.index))
-                          (set! (array-ref holder-first holder.index) found)
+                          (set!
+                            (array-ref holder-first holder.index)
+                            (+ found 1))
                           (set!
                             (array-ref loan-next found)
                             (array-ref loan-first cursor))
-                          (set! (array-ref loan-first cursor) found)
+                          (set! (array-ref loan-first cursor) (+ found 1))
                           (set! pairs (+ pairs 1)))
                         (if (< child 0)
-                          (set!
-                            (array-ref point-pair (+ (array-ref offsets b) j))
-                            found)
-                          (set! (array-ref pair-parent child) found))
+                          (set! (array-ref point-pair (+ base j)) (+ found 1))
+                          (set! (array-ref pair-parent child) (+ found 1)))
                         (set! child found)
                         (set!
                           cursor
@@ -2587,45 +2644,49 @@
                             (array-ref lent holder.index))
                             (ownership-loan-parent
                               (& (array-ref body.loans cursor)))
-                            -1))))))]
-              [_ unit])
-            (set! j (+ j 1)))
-          (set! b (+ b 1))))
-      (set!
-        b
-        (ownership-reborrow-windows!
-          body
-          offsets
-          (& lending)
-          (& point-kill)
-          (& point-source)
-          (&mut point-run)
-          (& pair-holder)
-          (& loan-first)
-          (& loan-next)
-          (&mut j)
-          work
-          limit))
-      (when
-        (>= b 0)
-        (return
-          (OwnershipLoanDemandsResult.Err
-            (ownership-liveness-exhausted body b j))))
-      (OwnershipLoanDemandsResult.Ok
-        (OwnershipLoanDemands
-          pairs
-          pair-holder
-          pair-loan
-          pair-parent
-          point-pair
-          point-kill
-          point-source
-          point-run
-          holder-first
-          holder-next
-          loan-first
-          loan-next
-          reissued)))))
+                            -1)))))]
+                [_ unit])
+              (set! j (+ j 1))))
+          (set! b (+ b 1)))
+        (when
+          (and (> pairs 0) any-lending?)
+          (set!
+            b
+            (ownership-reborrow-windows!
+              body
+              offsets
+              (& block-flags)
+              (& point-kill)
+              (& point-source)
+              (&mut point-run)
+              (& pair-holder)
+              (& loan-first)
+              (& loan-next)
+              (&mut j)
+              work
+              limit))
+          (when (>= b 0) (return (ownership-demands-err body b j))))
+        (OwnershipLoanDemandsResult.Ok
+          (OwnershipLoanDemands
+            pairs
+            pair-holder
+            pair-loan
+            pair-parent
+            point-pair
+            point-kill
+            point-source
+            point-run
+            holder-first
+            holder-next
+            loan-first
+            loan-next
+            reissued
+            block-flags
+            (ownership-pick
+              need-pairs?
+              (ownership-pick multi-kill-holder? 28 12)
+              4)
+            has-reborrow?))))))
 
 ;; The reborrows of each loan in increasing index order: `children` holds the
 ;; first child of each loan, then each loan's next sibling (-1 for none).
@@ -2658,45 +2719,41 @@
   [limit : i64]) : bool
   (let
     [loans : i64 (array-length body.loans)]
-    [child : i64 (array-ref children definition)]
-    ;; The later loans scanned for children so far, each one unit: every
-    ;; loan after the definition up to the retaining child, or to the end.
+    [child : i64
+      (if (> (array-length children) 0)
+        (array-ref children definition)
+        -1)]
     [scanned : i64 definition]
     [units : i64 0]
     [retained? : bool false]
-    ;; Liveness is ancestor-closed. A demanded descendant therefore has a
-    ;; demanded immediate child on this chain, directly or through a holder.
-    ;; Removing only a leaf preserves that invariant and keeps the old
-    ;; generation alive across parent reissue.
     (while (and (not retained?) (>= child 0))
       (set! units (+ units (- child scanned)))
       (set! scanned child)
       (when (ownership-loan-bit? state 0 child) (set! retained? true))
-      (let
-        [p : i64 (array-ref demands.loan-first child)]
-        (while (and (not retained?) (>= p 0))
-          (set! units (+ units 1))
-          (when (ownership-loan-bit? state 0 (+ loans p)) (set! retained? true))
-          (set! p (array-ref demands.loan-next p))))
+      (when
+        (and (not retained?) (> demands.pairs 0))
+        (let
+          [p1 : i64 (array-ref demands.loan-first child)]
+          (while (and (not retained?) (> p1 0))
+            (set! units (+ units 1))
+            (when
+              (ownership-loan-bit? state 0 (+ loans (- p1 1)))
+              (set! retained? true))
+            (set! p1 (array-ref demands.loan-next (- p1 1))))))
       (set! child (array-ref children (+ loans child))))
     (unless retained? (set! units (+ units (- (- loans 1) scanned))))
-    ;; Work only grows: the sum runs out exactly when a unit of it would.
     (unless (ownership-charge! work limit units) (return false))
-    ;; The plain demands end here: each is the new issue's own (its retention
-    ;; and its first uses), or comes with a holder's demand of the same use. A
-    ;; holder's demand ends here only when the loan cannot be issued again: on
-    ;; a cycle, the holder may still carry the earlier issue past this point.
     (unless
       retained?
       (ownership-loan-bit-set! state 0 definition false)
-      (unless
-        (array-ref demands.reissued definition)
+      (when
+        (and (> demands.pairs 0) (not (array-ref demands.reissued definition)))
         (let
-          [p : i64 (array-ref demands.loan-first definition)]
-          (while (>= p 0)
+          [p1 : i64 (array-ref demands.loan-first definition)]
+          (while (> p1 0)
             (unless (ownership-charge! work limit 1) (return false))
-            (ownership-loan-bit-set! state 0 (+ loans p) false)
-            (set! p (array-ref demands.loan-next p))))))
+            (ownership-loan-bit-set! state 0 (+ loans (- p1 1)) false)
+            (set! p1 (array-ref demands.loan-next (- p1 1)))))))
     true))
 
 ;; A use through pair `pair`. Its loan's ancestors stay live with it: through
@@ -2710,8 +2767,8 @@
     [loans : i64 (array-length body.loans)]
     [p : i64 pair]
     (ownership-loan-bit-set! state 0 (+ loans p) true)
-    (while (>= (array-ref demands.pair-parent p) 0)
-      (set! p (array-ref demands.pair-parent p))
+    (while (> (array-ref demands.pair-parent p) 0)
+      (set! p (- (array-ref demands.pair-parent p) 1))
       (ownership-loan-bit-set! state 0 (+ loans p) true))
     (let
       [parent : i64
@@ -2727,38 +2784,15 @@
   [work : (&mut work i64)]
   [limit : i64]) : i64
   (let
-    [p : i64 (array-ref demands.loan-first loan)]
-    (while (>= p 0)
+    [p1 : i64 (array-ref demands.loan-first loan)]
+    (while (> p1 0)
       (unless (ownership-charge! work limit 1) (return -2))
-      (when (= (array-ref demands.pair-holder p) holder) (return p))
-      (set! p (array-ref demands.loan-next p)))
+      (when
+        (= (array-ref demands.pair-holder (- p1 1)) holder)
+        (return (- p1 1)))
+      (set! p1 (array-ref demands.loan-next (- p1 1))))
     -1))
 
-;; A Copy or Move at `instruction` overwrites its holder root whole: the value
-;; a later use reads from it is the one stored here, so the demands of reads
-;; through the holder end. A demanded loan the new value may carry must stay
-;; demanded across the transfer itself, or the forward walk would expire it
-;; at this point and stop checking it. A transfer the normalizer emits reads
-;; its source, and that use's MayUseLoan operations, one per loan of the
-;; source's origin, precede it (cleanup elaboration may put a RequireEmpty in
-;; between). Each names the root holding its loan: the source, or for a loan
-;; of a borrowed referent, the borrowed root. A demanded loan among them
-;; continues as that MayUseLoan's own demand (another use's operations in the
-;; same run only keep more loans), and one missing from them cannot be in the
-;; new value and ends here.
-;; Without such operations (a source with no recorded origin, or a Move
-;; synthesized by cleanup elaboration) the loans the transfer carries are
-;; unknown, so each demand continues as the source's demand of its loan if it
-;; has one, or else as a plain demand. The single Assign of a temporary
-;; overwrites it whole too; the operands it is computed from were read with
-;; their own demands, and each demand of the temporary continues as a plain one.
-;; A reborrow temporary (`ownership-reborrow-run`) is computed from its
-;; lender's current value and the reborrow's issues, as Rust's `'r: 'c`: a
-;; demand of a loan issued there stays plain, one of a loan in the lender's run
-;; continues as that run's demand, and any other loan (one the lender held
-;; before an overwrite) cannot be in it and ends here. The run is complete
-;; because it is the read's own use demand; a window that is not the
-;; reborrow's own (`ownership-reborrow-window`) keeps plain demands.
 (define (ownership-live-kill-holder!
   [body : (& body OwnershipBody)]
   [demands : (& demands OwnershipLoanDemands)]
@@ -2776,7 +2810,11 @@
     [instructions : (& body (__tl_dyn-array OwnershipInstruction))
       (& (array-ref body.blocks block).instructions)]
     [p : i64
-      (array-ref demands.holder-first (array-ref demands.point-kill point))]
+      (-
+        (array-ref
+          demands.holder-first
+          (- (array-ref demands.point-kill point) 1))
+        1)]
     (while (>= p 0)
       (unless (ownership-charge! work limit 1) (return false))
       (when
@@ -2807,7 +2845,7 @@
                   [(>= found 0)
                     (let
                       [bridge : i64
-                        (array-ref demands.point-pair (+ offset found))]
+                        (- (array-ref demands.point-pair (+ offset found)) 1)]
                       (if (>= bridge 0)
                         (ownership-live-pair-use! body demands state bridge)
                         (ownership-live-use! body state loan)))]
@@ -2821,323 +2859,300 @@
                   (ownership-live-pair-use! body demands state bridge)
                   (ownership-live-use! body state loan)))]
             [else (ownership-live-use! body state loan)])))
-      (set! p (array-ref demands.holder-next p)))
+      (set! p (- (array-ref demands.holder-next p) 1)))
     true))
 
-;; One bit per loan from the demand rows: a loan is live where any of its
-;; demands is.
-(define (ownership-loan-liveness-project
+;; Project `state` (`wide` words) directly into `live[live-base .. live-base + stride - 1]`.
+(define (ownership-live-project-row!
   [demands : (& demands OwnershipLoanDemands)]
-  [inner : (& inner (__tl_dyn-array i64))]
-  [points : i64]
-  [loans : i64]
-  [wide : i64]
-  [work : (&mut work i64)]
-  [limit : i64]) : (__tl_dyn-array i64)
-  (let
-    [stride : i64 (ownership-loan-words loans)]
-    [live : (__tl_dyn-array i64) (__tl_make-array i64 (* points stride))]
-    [tail : i64 (bit-and loans 63)]
-    [tail-mask : i64
-      (if (!= tail 0)
-        (- (shl 1 tail) 1)
-        -1)]
-    [pair-first-mask : i64
-      (if (!= tail 0)
-        (shl -1 tail)
-        -1)]
-    [loan-word-start : i64 (shr loans 6)]
-    [has-pairs? : bool (> demands.pairs 0)]
-    [inner-ptr : (Ptr i64)
-      (unsafe
-        (ptr-cast (__tl_array-data (deref inner)) : (Ptr i64)))]
-    [live-ptr : (MutPtr i64)
-      (unsafe
-        (ptr-cast (__tl_array-data live) : (MutPtr i64)))]
-    [pair-loan-ptr : (Ptr i64)
-      (unsafe
-        (ptr-cast (__tl_array-data demands.pair-loan) : (Ptr i64)))]
-    [point : i64 0]
-    (unless
-      (ownership-product-charge! work limit points (+ stride demands.pairs))
-      (return (__tl_make-array i64 0)))
-    (while (< point points)
-      (let
-        [inner-base : i64 (* point wide)]
-        [live-base : i64 (* point stride)]
-        [w : i64 0]
-        (while (< w stride)
-          (let
-            [word : i64
-              (unsafe
-                (ptr-read (ptr-offset inner-ptr (+ inner-base w))))]
-            (unsafe
-              (ptr-write!
-                (ptr-offset live-ptr (+ live-base w))
-                (if (= w (- stride 1))
-                  (bit-and word tail-mask)
-                  word))))
-          (set! w (+ w 1)))
-        ;; Pair bits follow the loan bits; only the set ones are visited.
-        (when
-          has-pairs?
+  [state : (& state (__tl_dyn-array i64))]
+  [live : (&mut live (__tl_dyn-array i64))]
+  [live-base : i64]
+  [loans : i64]) : unit
+  (unsafe
+    (let
+      [wide : i64 (array-length state)]
+      [stride : i64 (ownership-loan-words loans)]
+      [tail : i64 (bit-and loans 63)]
+      [tail-mask : i64 (ownership-pick (!= tail 0) (- (shl 1 tail) 1) -1)]
+      [sptr : (Ptr i64) (ptr-cast (__tl_array-data (deref state)) : (Ptr i64))]
+      [lptr : (MutPtr i64)
+        (ptr-offset
+          (ptr-cast (__tl_array-data (deref live)) : (MutPtr i64))
+          live-base)]
+      [w : i64 0]
+      (while (< w stride)
+        (let
+          [word : i64 (ptr-read (ptr-offset sptr w))]
+          (ptr-write!
+            (ptr-offset lptr w)
+            (ownership-pick (= w (- stride 1)) (bit-and word tail-mask) word)))
+        (set! w (+ w 1)))
+      (when
+        (> demands.pairs 0)
+        (let
+          [pair-first-mask : i64 (ownership-pick (!= tail 0) (shl -1 tail) -1)]
+          [loan-word-start : i64 (shr loans 6)]
+          [pair-loan-ptr : (Ptr i64)
+            (ptr-cast (__tl_array-data demands.pair-loan) : (Ptr i64))]
           (set! w loan-word-start)
           (while (< w wide)
             (let
-              [raw : i64
-                (unsafe
-                  (ptr-read (ptr-offset inner-ptr (+ inner-base w))))]
+              [raw : i64 (ptr-read (ptr-offset sptr w))]
               [rest : i64
-                (if (= w loan-word-start)
+                (ownership-pick
+                  (= w loan-word-start)
                   (bit-and raw pair-first-mask)
                   raw)]
               [base-p : i64 (- (shl w 6) loans)]
               (while (!= rest 0)
                 (let
-                  [bit : i64 (ownership-ctz64 rest)]
                   [loan : i64
-                    (unsafe
-                      (ptr-read (ptr-offset pair-loan-ptr (+ base-p bit))))]
-                  [lw : i64 (+ live-base (shr loan 6))]
-                  (unsafe
-                    (ptr-write!
-                      (ptr-offset live-ptr lw)
-                      (bit-or
-                        (ptr-read (ptr-offset live-ptr lw))
-                        (shl 1 (bit-and loan 63)))))
+                    (ptr-read
+                      (ptr-offset
+                        pair-loan-ptr
+                        (+ base-p (ownership-ctz64 rest))))]
+                  [lw : i64 (shr loan 6)]
+                  (ptr-write!
+                    (ptr-offset lptr lw)
+                    (bit-or
+                      (ptr-read (ptr-offset lptr lw))
+                      (shl 1 (bit-and loan 63))))
                   (set! rest (bit-and rest (- rest 1))))))
-            (set! w (+ w 1)))))
-      (set! point (+ point 1)))
-    live))
+            (set! w (+ w 1))))))))
 
-;; Each block's two successors (-1 for none): `2b` and `2b + 1`.
-(define (ownership-live-successors [body : (& body OwnershipBody)]) : (__tl_dyn-array
-    i64)
-  (let
-    [successors : (__tl_dyn-array i64)
-      (__tl_make-array i64 (* 2 (array-length body.blocks)))]
-    [b : i64 0]
-    (while (< b (array-length body.blocks))
-      (set!
-        (array-ref successors (* 2 b))
-        (ownership-successor (& (array-ref body.blocks b).terminator) 0))
-      (set!
-        (array-ref successors (+ (* 2 b) 1))
-        (ownership-successor (& (array-ref body.blocks b).terminator) 1))
-      (set! b (+ b 1)))
-    successors))
-
-;; Whether block `b` has not been visited, or a successor's entry row changed
-;; since its last visit (`ownership-loan-liveness`).
-(define (ownership-live-stale?
-  [successors : (& successors (__tl_dyn-array i64))]
-  [seen : (& seen (__tl_dyn-array i64))]
-  [stamp : (& stamp (__tl_dyn-array i64))]
-  [b : i64]) : bool
-  (let
-    [first : i64 (array-ref successors (* 2 b))]
-    [second : i64 (array-ref successors (+ (* 2 b) 1))]
-    (or
-      (< (array-ref seen b) 0)
-      (and (>= first 0) (> (array-ref stamp first) (array-ref seen b)))
-      (and (>= second 0) (> (array-ref stamp second) (array-ref seen b))))))
-
-;; One visit of block `b` in the backward demand solve: the successors' entry
-;; rows are joined, the instructions run backward, and each point's row joins
-;; the state there. Bit 1 of `flags` reports a changed row, and bit 2 a changed
-;; entry row (the block's first point). The result is -1, or the instruction
-;; where the work budget ran out (the instruction count for the block's own
-;; reservation). A reservation of one unit and `wide` words twice (four
-;; times for the block) is a single sum: work only grows, so the sum runs out
-;; exactly when one of its parts would.
-(define (ownership-live-visit!
+;; Backward pass over block `b`: join successors into `state`, step
+;; instructions, and when `materialize?` write projected loan bits into `live`.
+(define (ownership-live-run-block!
   [body : (& body OwnershipBody)]
   [demands : (& demands OwnershipLoanDemands)]
   [children : (& children (__tl_dyn-array i64))]
   [offsets : (& offsets (__tl_dyn-array i64))]
-  [inner : (&mut inner (__tl_dyn-array i64))]
+  [successors : (& successors (__tl_dyn-array i64))]
+  [block-in : (& block-in (__tl_dyn-array i64))]
   [state : (&mut state (__tl_dyn-array i64))]
+  [live : (&mut live (__tl_dyn-array i64))]
   [b : i64]
+  [materialize? : bool]
   [work : (&mut work i64)]
-  [limit : i64]
-  [flags : (&mut flags i64)]) : i64
+  [limit : i64]) : i64
   (let
     [wide : i64 (array-length state)]
+    [loans : i64 (array-length body.loans)]
+    [stride : i64 (ownership-loan-words loans)]
     [block : (& body OwnershipBlock) (& (array-ref body.blocks b))]
+    [n : i64 (array-length block.instructions)]
+    [block-offset : i64 (array-ref offsets b)]
     [i : i64 0]
     [edge : i64 0]
-    [j : i64 (array-length block.instructions)]
-    [step : i64 (+ 1 (* 2 wide))]
     [state-ptr : (MutPtr i64)
       (unsafe
         (ptr-cast (__tl_array-data (deref state)) : (MutPtr i64)))]
-    [inner-ptr : (Ptr i64)
+    [in-ptr : (Ptr i64)
       (unsafe
-        (ptr-cast (__tl_array-data (deref inner)) : (Ptr i64)))]
-    (unless (ownership-charge! work limit (+ 1 (* 4 wide))) (return j))
-    (while (< i wide)
+        (ptr-cast (__tl_array-data (deref block-in)) : (Ptr i64)))]
+    [lptr : (MutPtr i64)
       (unsafe
-        (ptr-write! (ptr-offset state-ptr i) 0))
-      (set! i (+ i 1)))
+        (ptr-cast (__tl_array-data (deref live)) : (MutPtr i64)))]
+    (unless (ownership-charge! work limit (+ 1 (* 4 wide))) (return n))
+    (unsafe
+      (while (< i wide)
+        (ptr-write! (ptr-offset state-ptr i) 0)
+        (set! i (+ i 1))))
     (while (< edge 2)
       (let
-        [target : i64 (ownership-successor (& block.terminator) edge)]
+        [target : i64 (array-ref successors (+ (* 2 b) edge))]
         (when
           (>= target 0)
           (set! i 0)
           (while (< i wide)
             (let
-              [cell : i64 (+ (* (array-ref offsets target) wide) i)]
+              [cell : i64 (+ (* target wide) i)]
               (unsafe
                 (ptr-write!
                   (ptr-offset state-ptr i)
                   (bit-or
                     (ptr-read (ptr-offset state-ptr i))
-                    (ptr-read (ptr-offset inner-ptr cell))))))
+                    (ptr-read (ptr-offset in-ptr cell))))))
             (set! i (+ i 1))))
         (set! edge (+ edge 1))))
-    (let
-      [block-offset : i64 (array-ref offsets b)]
-      [pair-ptr : (Ptr i64)
+    (when
+      (= (bit-and (array-ref demands.block-flags b) demands.active-mask) 0)
+      (when
+        materialize?
+        (unless
+          (ownership-charge! work limit (+ 1 (* (+ n 1) stride)))
+          (return n))
         (unsafe
-          (ptr-cast (__tl_array-data demands.point-pair) : (Ptr i64)))]
-      [kill-ptr : (Ptr i64)
-        (unsafe
-          (ptr-cast (__tl_array-data demands.point-kill) : (Ptr i64)))]
-      [inner-mut-ptr : (MutPtr i64)
-        (unsafe
-          (ptr-cast (__tl_array-data (deref inner)) : (MutPtr i64)))]
-      [one-word? : bool (= wide 1)]
-      (if one-word?
-        (let
-          [row : i64 (+ block-offset j)]
-          [prior : i64
-            (unsafe
-              (ptr-read (ptr-offset inner-mut-ptr row)))]
-          [joined : i64
-            (bit-or
-              prior
-              (unsafe
-                (ptr-read state-ptr)))]
+          (set! i 0)
+          (while (and (< i wide) (= (ptr-read (ptr-offset state-ptr i)) 0))
+            (set! i (+ i 1)))
           (when
-            (!= joined prior)
-            (unsafe
-              (ptr-write! (ptr-offset inner-mut-ptr row) joined))
-            (set!
-              (deref flags)
-              (if (= j 0)
-                3
-                1))))
+            (< i wide)
+            (let
+              [first-base : i64 (* block-offset stride)]
+              [dst : i64 (+ first-base stride)]
+              [end : i64 (* (+ block-offset n 1) stride)]
+              (ownership-live-project-row! demands state live first-base loans)
+              (while (< dst end)
+                (ptr-write!
+                  (ptr-offset lptr dst)
+                  (ptr-read (ptr-offset lptr (- dst stride))))
+                (set! dst (+ dst 1)))))))
+      (return -1))
+    (let
+      [j : i64 n]
+      [step : i64 (+ 1 (* 2 wide))]
+      [bulk-charged? : bool (ownership-charge! work limit (* n step))]
+      [one-loan-word? : bool (= stride 1)]
+      [no-reborrow? : bool (not demands.has-reborrow?)]
+      [has-pairs? : bool (> demands.pairs 0)]
+      [tail : i64 (bit-and loans 63)]
+      [tail-mask : i64 (ownership-pick (!= tail 0) (- (shl 1 tail) 1) -1)]
+      [proj0 : i64 0]
+      (when
+        materialize?
+        (ownership-live-project-row!
+          demands
+          state
+          live
+          (* (+ block-offset j) stride)
+          loans)
         (when
-          (ownership-live-join-row! inner state (* (+ block-offset j) wide))
+          one-loan-word?
           (set!
-            (deref flags)
-            (if (= j 0)
-              3
-              1))))
+            proj0
+            (unsafe
+              (ptr-read (ptr-offset lptr (+ block-offset j)))))))
       (while (> j 0)
         (set! j (- j 1))
-        (unless (ownership-charge! work limit step) (return j))
+        (unless
+          (or bulk-charged? (ownership-charge! work limit step))
+          (return j))
         (let
-          [op : (& body OwnershipOperation)
-            (& (array-ref block.instructions j).operation)]
-          [definition : i64 (ownership-loan-definition op)]
           [point : i64 (+ block-offset j)]
-          [pair : i64
-            (unsafe
-              (ptr-read (ptr-offset pair-ptr point)))]
-          [overwritten : i64
-            (unsafe
-              (ptr-read (ptr-offset kill-ptr point)))]
-          (when
-            (>= definition 0)
-            (unless
-              (ownership-live-kill-definition!
-                body
-                demands
-                children
-                state
-                definition
-                work
-                limit)
-              (return j))
-            (let
-              [parent : i64
-                (ownership-loan-parent (& (array-ref body.loans definition)))]
-              (when (>= parent 0) (ownership-live-use! body state parent))))
-          (when
-            (>= overwritten 0)
-            (unless
-              (ownership-live-kill-holder!
-                body
-                demands
-                state
-                b
-                j
-                block-offset
-                work
-                limit)
-              (return j)))
-          (if (>= pair 0)
-            (ownership-live-pair-use! body demands state pair)
-            (let
-              [used : i64 (ownership-loan-used op)]
-              (when (>= used 0) (ownership-live-use! body state used))))
-          (if one-word?
-            (let
-              [prior : i64
-                (unsafe
-                  (ptr-read (ptr-offset inner-mut-ptr point)))]
-              [joined : i64
-                (bit-or
-                  prior
-                  (unsafe
-                    (ptr-read state-ptr)))]
+          ;; 0 = unchanged (+ optional add-loan), 1 = OR state[0..stride], 2 = reproject.
+          [update-mode : i64 0]
+          [add-loan : i64 -1]
+          (match (& (array-ref block.instructions j).operation)
+            [(or (OwnershipOperation.Borrow issue)
+                 (OwnershipOperation.Reborrow issue))
+              (unless
+                (ownership-live-kill-definition!
+                  body
+                  demands
+                  children
+                  state
+                  issue.index
+                  work
+                  limit)
+                (return j))
+              (let
+                [parent : i64
+                  (ownership-loan-parent (& (array-ref body.loans issue.index)))]
+                (when (>= parent 0) (ownership-live-use! body state parent)))
+              (set! update-mode 2)]
+            [(or (OwnershipOperation.MayUseLoan loan _)
+                 (OwnershipOperation.UseLoan loan)
+                 (OwnershipOperation.EndLoan loan)
+                 (OwnershipOperation.AccessThrough loan _ _))
+              (let
+                [pair1 : i64
+                  (if has-pairs?
+                    (array-ref demands.point-pair point)
+                    0)]
+                (cond
+                  [no-reborrow?
+                    (let
+                      [bit : i64
+                        (ownership-pick
+                          (> pair1 0)
+                          (+ loans (- pair1 1))
+                          loan.index)]
+                      [cw : i64 (shr bit 6)]
+                      (unsafe
+                        (ptr-write!
+                          (ptr-offset state-ptr cw)
+                          (bit-or
+                            (ptr-read (ptr-offset state-ptr cw))
+                            (shl 1 (bit-and bit 63)))))
+                      (if one-loan-word?
+                        (set! proj0 (bit-or proj0 (shl 1 loan.index)))
+                        (set! add-loan loan.index)))]
+                  [(> pair1 0)
+                    (ownership-live-pair-use! body demands state (- pair1 1))
+                    (set! update-mode 2)]
+                  [else
+                    (ownership-live-use! body state loan.index)
+                    (set! update-mode 1)]))]
+            [(or (OwnershipOperation.Copy _ _) (OwnershipOperation.Move _ _)
+                 (OwnershipOperation.Assign _))
               (when
-                (!= joined prior)
+                has-pairs?
+                (let
+                  [kill1 : i64 (array-ref demands.point-kill point)]
+                  (when
+                    (and
+                      (> kill1 0)
+                      (> (array-ref demands.holder-first (- kill1 1)) 0))
+                    (unless
+                      (ownership-live-kill-holder!
+                        body
+                        demands
+                        state
+                        b
+                        j
+                        block-offset
+                        work
+                        limit)
+                      (return j))
+                    (set! update-mode 2))))]
+            [_ unit])
+          (when
+            materialize?
+            (if one-loan-word?
+              (if (and (= update-mode 2) has-pairs?)
+                (begin
+                  (ownership-live-project-row! demands state live point loans)
+                  (set!
+                    proj0
+                    (unsafe
+                      (ptr-read (ptr-offset lptr point)))))
                 (unsafe
-                  (ptr-write! (ptr-offset inner-mut-ptr point) joined))
-                (set!
-                  (deref flags)
-                  (bit-or
-                    (deref flags)
-                    (if (= j 0)
-                      3
-                      1)))))
-            (when
-              (ownership-live-join-row! inner state (* point wide))
-              (set!
-                (deref flags)
-                (bit-or
-                  (deref flags)
-                  (if (= j 0)
-                    3
-                    1))))))))
+                  (when
+                    (= update-mode 1)
+                    (set!
+                      proj0
+                      (bit-or proj0 (bit-and (ptr-read state-ptr) tail-mask))))
+                  (when (= update-mode 2) (set! proj0 (ptr-read state-ptr)))
+                  (when (!= proj0 0) (ptr-write! (ptr-offset lptr point) proj0))))
+              (if (= update-mode 0)
+                (unsafe
+                  (let
+                    [dst : i64 (* point stride)]
+                    [w : i64 0]
+                    (while (< w stride)
+                      (ptr-write!
+                        (ptr-offset lptr (+ dst w))
+                        (ptr-read (ptr-offset lptr (+ dst stride w))))
+                      (set! w (+ w 1)))
+                    (when
+                      (>= add-loan 0)
+                      (let
+                        [lw : i64 (+ dst (shr add-loan 6))]
+                        (ptr-write!
+                          (ptr-offset lptr lw)
+                          (bit-or
+                            (ptr-read (ptr-offset lptr lw))
+                            (shl 1 (bit-and add-loan 63))))))))
+                (ownership-live-project-row!
+                  demands
+                  state
+                  live
+                  (* point stride)
+                  loans)))))))
     -1))
 
-;; The table is body-owned and solved from graph uses; no caller-supplied end
-;; point or liveness fact is accepted. PRECONDITION: ownership-validate succeeded
-;; for this immutable body and these limits; all dimensions were reserved there.
-;;
-;; Demands are solved backward. A loan's own bit is a demand that ends only at
-;; the loan's definition: a UseLoan, EndLoan or AccessThrough, a reborrow's
-;; parent, an ancestor of a used loan, or a MayUseLoan whose holder is never
-;; overwritten whole. A pair bit is a MayUseLoan's demand through its holder,
-;; the root whose value holds the loan. Like the liveness of the variable a Rust
-;; reference lives in, it also ends where a Copy or Move overwrites that whole
-;; root: the value read later was stored there, and the transfer is itself a
-;; use of its source (`normalize-emit!` records it), whose loans are therefore
-;; demanded before it. A reference joined from several branches in a loop thus
-;; demands a branch's loan only on paths through that branch's assignment.
-;;
-;; A loan defined on a control-flow cycle is issued again on each trip, while
-;; a reference may still hold the issue of an earlier trip and be read later
-;; (`prev` in `(set! prev cur)` after `cur` borrows again). Its holder demands
-;; therefore end only where the holder is overwritten whole, never at the
-;; definition, which ends only the plain bit; the loan stays live across the
-;; loop back edge exactly while such a reference may be read. The forward walk
-;; then sees the loan active at its next definition: a shared issue joins the
-;; held one, and an exclusive issue is rejected.
 ;; The liveness rows `live`, with each local's row of the loans whose place lies
 ;; in it (`OwnershipLoanLiveness`): a row only for a local some loan is in.
 (define (ownership-loan-liveness-by-local
@@ -3182,127 +3197,130 @@
   (let
     [loans : i64 (array-length body.loans)]
     [blocks : i64 (array-length body.blocks)]
-    (if (= loans 0)
-      (OwnershipLoanLivenessResult.Ok
-        (OwnershipLoanLiveness
-          (__tl_make-array i64 0)
-          0
-          (__tl_make-array i64 0)
-          (__tl_make-array i64 0)
-          (__tl_make-array i64 0)))
-      (let
-        [offsets : (__tl_dyn-array i64) (__tl_make-array i64 (+ blocks 1))]
-        [stride : i64 (ownership-loan-words loans)]
-        [points : i64 0]
-        [b : i64 0]
-        [work : i64 0]
-        (while (< b blocks)
+    (when
+      (= loans 0)
+      (return
+        (OwnershipLoanLivenessResult.Ok
+          (OwnershipLoanLiveness
+            (__tl_make-array i64 0)
+            0
+            (__tl_make-array i64 0)
+            (__tl_make-array i64 0)
+            (__tl_make-array i64 0)))))
+    (let
+      [offsets : (__tl_dyn-array i64) (__tl_make-array i64 (+ blocks 1))]
+      [successors : (__tl_dyn-array i64) (__tl_make-array i64 (* 2 blocks))]
+      [stride : i64 (ownership-loan-words loans)]
+      [points : i64 0]
+      [has-backedge? : bool false]
+      [b : i64 0]
+      [work : i64 0]
+      (while (< b blocks)
+        (let
+          [block : (& body OwnershipBlock) (& (array-ref body.blocks b))]
+          [s0 : i64 (ownership-successor (& block.terminator) 0)]
+          [s1 : i64 (ownership-successor (& block.terminator) 1)]
           (set! (array-ref offsets b) points)
-          (set!
-            points
-            (+ points 1 (array-length (array-ref body.blocks b).instructions)))
-          (set! b (+ b 1)))
-        (set! (array-ref offsets blocks) points)
-        (match (ownership-loan-demands
-          body
-          (& offsets)
-          points
-          (&mut work)
-          limits.max-work)
-          [(OwnershipLoanDemandsResult.Err error)
-            (OwnershipLoanLivenessResult.Err error)]
-          [(OwnershipLoanDemandsResult.Ok demands)
-            (let
-              [wide : i64 (ownership-loan-words (+ loans demands.pairs))]
-              [inner : (__tl_dyn-array i64)
-                (__tl_make-array i64 (* points wide))]
-              [state : (__tl_dyn-array i64) (__tl_make-array i64 wide)]
-              [children : (__tl_dyn-array i64) (ownership-loan-children body)]
-              ;; Per block: the clock at its last visit (-1 before any), the
-              ;; clock when its entry row last changed, and the work its last
-              ;; visit charged. The clock counts entry row changes.
-              [seen : (__tl_dyn-array i64) (__tl_make-array i64 blocks)]
-              [stamp : (__tl_dyn-array i64) (__tl_make-array i64 blocks)]
-              ;; The successors of block `b` (-1 for none) at `2b` and `2b + 1`.
-              [successors : (__tl_dyn-array i64)
-                (ownership-live-successors body)]
-              [cost : (__tl_dyn-array i64) (__tl_make-array i64 blocks)]
-              [clock : i64 0]
-              [flags : i64 0]
-              [changed : bool true]
-              (ownership-i64-fill! (&mut seen) -1)
-              (while changed
-                (set! changed false)
-                (set! b blocks)
-                (while (> b 0)
-                  (set! b (- b 1))
-                  ;; A block whose successors' entry rows are unchanged since
-                  ;; its last visit would repeat that visit exactly: the same
-                  ;; rows and the same work. The work is charged again without
-                  ;; the visit; when that charge fails, the visit finds where.
-                  (when
-                    (or
-                      (ownership-live-stale?
-                        (& successors)
-                        (& seen)
-                        (& stamp)
-                        b)
-                      (not
-                        (ownership-charge!
-                          (&mut work)
-                          limits.max-work
-                          (array-ref cost b))))
-                    (let
-                      [before : i64 work]
-                      [stop : i64 0]
-                      (set! (array-ref seen b) clock)
-                      (set! flags 0)
-                      (set!
-                        stop
-                        (ownership-live-visit!
-                          body
-                          (& demands)
-                          (& children)
-                          (& offsets)
-                          (&mut inner)
-                          (&mut state)
-                          b
-                          (&mut work)
-                          limits.max-work
-                          (&mut flags)))
-                      (when
-                        (>= stop 0)
-                        (return
-                          (OwnershipLoanLivenessResult.Err
-                            (ownership-liveness-exhausted body b stop))))
-                      (set! (array-ref cost b) (- work before))
-                      (when (!= flags 0) (set! changed true))
-                      (when
-                        (!= (bit-and flags 2) 0)
-                        (set! clock (+ clock 1))
-                        (set! (array-ref stamp b) clock))))))
-              (if (= demands.pairs 0)
-                (OwnershipLoanLivenessResult.Ok
-                  (ownership-loan-liveness-by-local body offsets stride inner))
-                (let
-                  [live : (__tl_dyn-array i64)
-                    (ownership-loan-liveness-project
-                      (& demands)
-                      (& inner)
-                      points
-                      loans
-                      wide
-                      (&mut work)
-                      limits.max-work)]
-                  (if (= (array-length live) (* points stride))
-                    (OwnershipLoanLivenessResult.Ok
-                      (ownership-loan-liveness-by-local
+          (set! points (+ points 1 (array-length block.instructions)))
+          (set! (array-ref successors (* 2 b)) s0)
+          (set! (array-ref successors (+ (* 2 b) 1)) s1)
+          (when
+            (or (and (>= s0 0) (<= s0 b)) (and (>= s1 0) (<= s1 b)))
+            (set! has-backedge? true)))
+        (set! b (+ b 1)))
+      (set! (array-ref offsets blocks) points)
+      (let
+        [scc : OwnershipScc
+          (ownership-scc
+            blocks
+            (& successors)
+            has-backedge?
+            (&mut work)
+            limits.max-work)]
+        [demands : OwnershipLoanDemands
+          (if (not scc.ok?)
+            (return
+              (OwnershipLoanLivenessResult.Err
+                (ownership-liveness-exhausted body 0 0)))
+            (match (ownership-loan-demands
+              body
+              (& offsets)
+              (& scc.cyclic)
+              points
+              (&mut work)
+              limits.max-work)
+              [(OwnershipLoanDemandsResult.Err error)
+                (return (OwnershipLoanLivenessResult.Err error))]
+              [(OwnershipLoanDemandsResult.Ok value) value]))]
+        [wide : i64 (ownership-loan-words (+ loans demands.pairs))]
+        [block-in : (__tl_dyn-array i64) (__tl_make-array i64 (* blocks wide))]
+        [live : (__tl_dyn-array i64) (__tl_make-array i64 (* points stride))]
+        [state : (__tl_dyn-array i64) (__tl_make-array i64 wide)]
+        [children : (__tl_dyn-array i64)
+          (if demands.has-reborrow?
+            (ownership-loan-children body)
+            (__tl_make-array i64 0))]
+        [stop : i64 0]
+        [idx : i64 0]
+        [scc-len : i64 (array-length scc.order)]
+        ;; Bottom-up SCC order: acyclic blocks run once; cyclic SCCs converge `block-in` first.
+        (while (< idx blocks)
+          (let
+            [span : i64
+              (if (= scc-len 0)
+                1
+                (array-ref scc.span idx))]
+            [first-b : i64
+              (if (= scc-len 0)
+                (- (- blocks 1) idx)
+                (array-ref scc.order idx))]
+            [cyclic-scc? : bool
+              (and (> scc-len 0) (or (> span 1) (array-ref scc.cyclic first-b)))]
+            [pass : i64 (ownership-pick (not cyclic-scc?) 1 0)]
+            (while (<= pass 1)
+              (let
+                [changed : bool false]
+                [k : i64 0]
+                [mat? : bool (= pass 1)]
+                (while (< k span)
+                  (let
+                    [cb : i64
+                      (if (= k 0)
+                        first-b
+                        (array-ref scc.order (+ idx k)))]
+                    (set!
+                      stop
+                      (ownership-live-run-block!
                         body
-                        offsets
-                        stride
-                        live))
-                    (OwnershipLoanLivenessResult.Err
-                      (ownership-liveness-exhausted body 0 0))))))])))))
+                        (& demands)
+                        (& children)
+                        (& offsets)
+                        (& successors)
+                        (& block-in)
+                        (&mut state)
+                        (&mut live)
+                        cb
+                        mat?
+                        (&mut work)
+                        limits.max-work))
+                    (when
+                      (>= stop 0)
+                      (return
+                        (OwnershipLoanLivenessResult.Err
+                          (ownership-liveness-exhausted body cb stop))))
+                    (when
+                      (and
+                        (or (not cyclic-scc?) (not mat?))
+                        (ownership-live-join-row!
+                          (&mut block-in)
+                          (& state)
+                          (* cb wide)))
+                      (set! changed true)))
+                  (set! k (+ k 1)))
+                (when (or mat? (not changed)) (set! pass (+ pass 1)))))
+            (set! idx (+ idx span))))
+        (OwnershipLoanLivenessResult.Ok
+          (ownership-loan-liveness-by-local body offsets stride live))))))
 
 ;; An active loan the graph no longer demands at `point` ends: its state bit 2
 ;; becomes bit 4, a word of loans at a time (`ownership-loan-code`).
@@ -4968,15 +4986,10 @@
                     (when
                       (not
                         (and
-                          (ownership-charge! (&mut work) limits.max-work 1)
-                          (ownership-charge! (&mut work) limits.max-work words)
-                          (ownership-product-charge!
+                          (ownership-charge!
                             (&mut work)
                             limits.max-work
-                            loans
-                            4)
-                          (ownership-charge! (&mut work) limits.max-work words)
-                          (ownership-charge! (&mut work) limits.max-work words)
+                            (+ 1 (* 3 words) (* 4 loans)))
                           (ownership-terminator-charge!
                             (&mut work)
                             limits.max-work
@@ -5042,10 +5055,26 @@
                             (& (array-ref block.instructions j))]
                           [op-kind : i64
                             (match (& instr.operation)
-                              [(OwnershipOperation.MayUseLoan _ _) 1]
-                              [(OwnershipOperation.RequireEmpty _) 2]
-                              [_ 0])]
-                          [may-use? : bool (= op-kind 1)]
+                              [(or (OwnershipOperation.MayUseLoan _ _)
+                                   (OwnershipOperation.RequireEmpty _))
+                                0]
+                              [(or (OwnershipOperation.Read _)
+                                   (OwnershipOperation.Assign _)
+                                   (OwnershipOperation.Initialize _)
+                                   (OwnershipOperation.Invalidate _)
+                                   (OwnershipOperation.Consume _)
+                                   (OwnershipOperation.Copy _ _)
+                                   (OwnershipOperation.Move _ _))
+                                2]
+                              [(or (OwnershipOperation.Borrow _)
+                                   (OwnershipOperation.Reborrow _)
+                                   (OwnershipOperation.AccessThrough _ _ _))
+                                3]
+                              [(or (OwnershipOperation.UseLoan _)
+                                   (OwnershipOperation.EndLoan _)
+                                   (OwnershipOperation.KillLoans _))
+                                4]
+                              [_ 1])]
                           (unless
                             (ownership-charge! (&mut work) limits.max-work 1)
                             (return
@@ -5143,10 +5172,23 @@
                                     j
                                     block.source
                                     "ownership observation work exhausted"))))
-                            ;; Deferring and recording an Ok result are no-ops,
-                            ;; and so is the transfer of a MayUseLoan.
-                            (unless
-                              may-use?
+                            ;; Skip loan step on loan-noop ops, and on plain place
+                            ;; accesses when no loan is active or killed.
+                            (when
+                              (or
+                                (>= op-kind 3)
+                                (and
+                                  (= op-kind 2)
+                                  (or
+                                    (not one-loan-word?)
+                                    (unsafe
+                                      (!=
+                                        (bit-or
+                                          (ptr-read
+                                            (ptr-offset loan-state-ptr 1))
+                                          (ptr-read
+                                            (ptr-offset loan-state-ptr 3)))
+                                        0)))))
                               (let
                                 [loan-res : OwnershipResult
                                   (ownership-loan-step!
@@ -5180,12 +5222,10 @@
                                           error
                                           deferred))]
                                     [(OwnershipResult.Ok) unit])))))
-                          ;; A `RequireEmpty` has no effect; it is checked once the
-                          ;; states are final, so its report says what a place
-                          ;; holds on every path rather than on the paths joined so
-                          ;; far. A MayUseLoan neither reads nor writes a place.
+                          ;; Skip place transfer on RequireEmpty, MayUseLoan,
+                          ;; UseLoan, EndLoan, and KillLoans (all no-ops on places).
                           (when
-                            (= op-kind 0)
+                            (and (> op-kind 0) (< op-kind 4))
                             (let
                               [step-res : OwnershipResult
                                 (ownership-transfer-indexed!

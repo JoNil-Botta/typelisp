@@ -76657,9 +76657,29 @@
       original)
     result))
 
+;; Return the lowering module view for a foreign defdispatch variant's defining
+;; module, reusing the active cached view when present or building one on top
+;; of the global top-level environment.
+(define (lower-dispatch-variant-module-view
+  [lower-state : CompilerLowerState]
+  [ctx : tc_core.TcContext]
+  [global-top-env : tc_core.TcTypeEnv]
+  [owner-module : (& owner-module str)]
+  [owner-module-id : i64]) : ResultLowerModuleLocalView
+  (match (lower-active-module-local-view-lookup lower-state owner-module-id)
+    [(Some view) (Ok view)]
+    [(No)
+      (lower-module-local-view-build
+        lower-state
+        ctx
+        global-top-env
+        owner-module
+        owner-module-id)]))
+
 (define (lower-dispatch-lower-variant
   [ctx : tc_core.TcContext]
   [top-env : tc_core.TcTypeEnv]
+  [global-top-env : tc_core.TcTypeEnv]
   [type-cache : LowerTypeCache]
   [dispatch-symbol : i64]
   [variant : ast.AstDispatchVariant]
@@ -76680,21 +76700,56 @@
         [handle : i64
           (tc_core.tc-dispatch-variant-handle ctx module-id variant-name)]
         (if (csym.compiler-symbols-handle-found? handle)
-          (match (csym.compiler-symbols-decl-at-index
-            (tc_core.tc-context-symbols ctx)
-            (csym.compiler-symbol-handle-index handle))
-            [(Ok decl)
-              (lower-dispatch-lower-variant-decl
-                ctx
-                top-env
-                type-cache
-                internal-name
-                isa
-                decl
-                spans
-                names
-                mode)]
-            [(Err message) (Err (lower-err message))])
+          (let
+            [decl-index : i64 (csym.compiler-symbol-handle-index handle)]
+            (match (csym.compiler-symbols-decl-at-index
+              (tc_core.tc-context-symbols ctx)
+              decl-index)
+              [(Ok decl)
+                (let
+                  [owner-module-id : i64
+                    (csym.compiler-symbols-owner-module-id-at-index-or
+                      (tc_core.tc-context-symbols ctx)
+                      decl-index
+                      module-id)]
+                  (if (= owner-module-id module-id)
+                    (lower-dispatch-lower-variant-decl
+                      ctx
+                      top-env
+                      type-cache
+                      internal-name
+                      isa
+                      decl
+                      spans
+                      names
+                      mode)
+                    (let
+                      [lower-state : CompilerLowerState
+                        (compiler-lower-state-from-name-cache (& names))]
+                      [owner-module : String
+                        (lower-name-id-text lower-state owner-module-id)]
+                      (match (lower-dispatch-variant-module-view
+                        lower-state
+                        ctx
+                        global-top-env
+                        (& owner-module)
+                        owner-module-id)
+                        [(Ok view)
+                          (lower-dispatch-lower-variant-decl
+                            (tc_core.tc-context-with-module-id
+                              ctx
+                              (& owner-module)
+                              owner-module-id)
+                            view.local-top-env
+                            view.type-cache
+                            internal-name
+                            isa
+                            decl
+                            spans
+                            view.name-cache
+                            mode)]
+                        [(Err message) (Err (lower-err message))]))))]
+              [(Err message) (Err (lower-err message))]))
           (Err
             (lower-err
               (str_cat.str-cat
@@ -76705,6 +76760,7 @@
 
 (define (lower-dispatch-lower-variants-from
   [pass : LowerDeclPassContext]
+  [global-top-env : tc_core.TcTypeEnv]
   [type-cache : LowerTypeCache]
   [dispatch-symbol : i64]
   [variants : (& variants ast.AstDispatchVariantList)]
@@ -76718,6 +76774,7 @@
     (match (lower-dispatch-lower-variant
       pass.ctx
       pass.top-env
+      global-top-env
       (lower-global-shared-view type-cache)
       dispatch-symbol
       (ast.ast-dispatch-variant-list-get
@@ -76736,6 +76793,7 @@
             (& lowered-functions))
           (lower-dispatch-lower-variants-from
             pass
+            global-top-env
             type-cache
             dispatch-symbol
             variants
@@ -76749,6 +76807,7 @@
 (define (lower-dispatch-lower-variants
   [ctx : tc_core.TcContext]
   [top-env : tc_core.TcTypeEnv]
+  [global-top-env : tc_core.TcTypeEnv]
   [type-cache : LowerTypeCache]
   [dispatch-symbol : i64]
   [variants : (& variants ast.AstDispatchVariantList)]
@@ -76758,6 +76817,7 @@
   [mode : CompilerLowerMode]) : ResultLowerFunction
   (lower-dispatch-lower-variants-from
     (LowerDeclPassContext ctx top-env mode)
+    global-top-env
     type-cache
     dispatch-symbol
     (& variants)
@@ -76769,6 +76829,7 @@
 
 (define (lower-dispatch-decl
   [pass : LowerDeclPassContext]
+  [global-top-env : tc_core.TcTypeEnv]
   [type-cache : LowerTypeCache]
   [name-id : i64]
   [variants : ast.AstDispatchVariantList]
@@ -76815,6 +76876,7 @@
           (match (lower-dispatch-lower-variants
             decl-ctx
             pass.top-env
+            global-top-env
             type-cache
             logical-symbol
             variants
@@ -78297,6 +78359,7 @@
                             pass.ctx
                             cur-local-top-env
                             pass.mode)
+                          pass.top-env
                           (lower-global-shared-view cur-type-cache)
                           name
                           variants

@@ -34700,9 +34700,14 @@
   (let
     [store-handle : i64 env.store]
     [_note-marker : unit
-      (if (= name-id (tc-cleanup-owner-marker-id))
-        (+= tc-cleanup-owner-marker-bind-count 1)
-        unit)]
+      (cond
+        [(= name-id (tc-cleanup-owner-marker-id))
+          (+= tc-cleanup-owner-marker-bind-count 1)]
+        [(= name-id (tc-ordinary-arena-owner-marker-id))
+          (set! tc-ordinary-arena-owner-seen? true)]
+        [(= name-id (tc-atomic-arena-owner-marker-id))
+          (set! tc-atomic-arena-owner-seen? true)]
+        [else unit])]
     [index : i64
       (let
         [binding : TcTypeEnvBinding (TcTypeEnvBinding name-id ty env.head)]
@@ -36578,6 +36583,10 @@
         (>= marker-tag 4)
         (if (tc-type-env-scoped-marker-tag-lifetime-source? marker-tag)
           (begin
+            (cond
+              [(= marker-tag 7) (set! tc-ordinary-arena-owner-seen? true)]
+              [(= marker-tag 8) (set! tc-atomic-arena-owner-seen? true)]
+              [else unit])
             (tc-type-env-scoped-state-mark-marker-lifetimes!
               stack.state-address
               stack.lookup-epoch
@@ -37781,6 +37790,10 @@
           (set! slot.marker-kind-tag new-tag))
         (when
           (>= new-tag 4)
+          (cond
+            [(= new-tag 7) (set! tc-ordinary-arena-owner-seen? true)]
+            [(= new-tag 8) (set! tc-atomic-arena-owner-seen? true)]
+            [else unit])
           (if (and
             (tc-type-env-scoped-marker-tag-lifetime-source? new-tag)
             (not (tc-type-env-scoped-marker-tag-lifetime-source? old-tag)))

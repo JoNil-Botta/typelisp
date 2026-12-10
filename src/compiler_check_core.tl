@@ -176,10 +176,12 @@
     observing.previous-parser-control))
 
 (defenum ResultCompilerCheck
+  (:must-use)
   (Ok tc.CompilerTypecheckSummary cdiag.CompilerAdvisoryList)
   (Err (Box cdiag.CompilerDiagnosticList) cdiag.CompilerAdvisoryList))
 
 (defenum ResultCompilerCheckWithPaths
+  (:must-use)
   (Ok
     tc.CompilerTypecheckSummary
     ast.AstDeclPathList
@@ -193,6 +195,7 @@
   (ledger source_overlay.CompilerSourceLedger))
 
 (defenum ResultCompilerCheckOverlay
+  (:must-use)
   (Checked CompilerCheckOverlayResult)
   (Rejected source_overlay.CompilerSourceOverlayError))
 
@@ -201,6 +204,7 @@
   (ledger source_overlay.CompilerSourceLedger))
 
 (defenum ResultCompilerCheckOverlayPackage
+  (:must-use)
   (Checked CompilerCheckOverlayPackageResult)
   (Rejected source_overlay.CompilerSourceOverlayError))
 

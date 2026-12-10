@@ -112,7 +112,10 @@
   (trace-passes bool)
   (prefix-cache-stats bool)
   (paths cli_option.CompilerInvocationPaths)
-  (shared-object bool))
+  (shared-object bool)
+  ;; The running `--profile-allocations` session; jobs this command creates
+  ;; report to it.
+  (allocation-profile-session allocation_profile.CompilerAllocationProfile))
 
 (define (compile-cli-request) : CompileCliRequest
   (CompileCliRequest
@@ -125,7 +128,8 @@
     false
     (cli_option.clone-compiler-invocation-paths
       (& load.compiler-load-process-invocation-paths))
-    (compile-cli-shared-object-requested?)))
+    (compile-cli-shared-object-requested?)
+    (allocation_profile.compiler-allocation-profile-none)))
 
 (defenum CompileCliConfig
   (Config
@@ -1679,15 +1683,19 @@
       [scratch-end : i64 (arena.raw-handle scratch)]
       (begin
         (allocation_profile.compiler-allocation-profile-control!
+          (compiler_driver_core.compiler-driver-state-allocation-profile state)
           2
           "batch-pre-release"
           "entry-scratch-saved"
           scratch-end)
         (allocation_profile.compiler-allocation-profile-control!
+          (compiler_driver_core.compiler-driver-state-allocation-profile state)
           2
           "batch-pre-release"
           "compiler-entry"
-          (allocation_profile.compiler-allocation-profile-entry-arena-handle))
+          (allocation_profile.compiler-allocation-profile-entry-arena-handle
+            (compiler_driver_core.compiler-driver-state-allocation-profile
+              state)))
         (unsafe
           (arena.set! compat))
         ;; Clear compile state while the entry scratch arena is still mapped:
@@ -1699,6 +1707,7 @@
             ordinal)
           (compiler_driver_core.compiler-driver-state-release-file-state! state))
         (allocation_profile.compiler-allocation-profile-control!
+          (compiler_driver_core.compiler-driver-state-allocation-profile state)
           2
           "batch-post-release"
           "entry-scratch-saved"
@@ -1724,6 +1733,7 @@
           "batch-steady"
           (compiler_driver_core.compiler-driver-state-owned-lower-state state))
         (allocation_profile.compiler-allocation-profile-control!
+          (compiler_driver_core.compiler-driver-state-allocation-profile state)
           2
           "batch-steady"
           "batch-compat-reset"
@@ -1945,15 +1955,19 @@
             [(Err entry-status) entry-status]))]
       (begin
         (allocation_profile.compiler-allocation-profile-control!
+          (compiler_driver_core.compiler-driver-state-allocation-profile state)
           2
           "batch-pre-release"
           "entry-scratch-saved"
           scratch-end)
         (allocation_profile.compiler-allocation-profile-control!
+          (compiler_driver_core.compiler-driver-state-allocation-profile state)
           2
           "batch-pre-release"
           "compiler-entry"
-          (allocation_profile.compiler-allocation-profile-entry-arena-handle))
+          (allocation_profile.compiler-allocation-profile-entry-arena-handle
+            (compiler_driver_core.compiler-driver-state-allocation-profile
+              state)))
         (unsafe
           (arena.set! compat))
         (cfg
@@ -1963,6 +1977,7 @@
             ordinal)
           (compiler_driver_core.compiler-driver-state-release-file-state! state))
         (allocation_profile.compiler-allocation-profile-control!
+          (compiler_driver_core.compiler-driver-state-allocation-profile state)
           2
           "batch-post-release"
           "entry-scratch-saved"
@@ -1982,6 +1997,7 @@
           "batch-steady"
           (compiler_driver_core.compiler-driver-state-owned-lower-state state))
         (allocation_profile.compiler-allocation-profile-control!
+          (compiler_driver_core.compiler-driver-state-allocation-profile state)
           2
           "batch-steady"
           "batch-compat-reset"
@@ -2243,7 +2259,9 @@
         (compiler_driver_core.compiler-driver-state-new-for-compile-with-load-session
           (load.compiler-load-session-state-new-with-paths
             false
-            (& request.paths))))]
+            (& request.paths))
+          (allocation_profile.CompilerAllocationProfile
+            request.allocation-profile-session.word)))]
     (match config
       [(Config
           batch-path
@@ -2714,7 +2732,9 @@
                 (compiler_driver_core.compiler-driver-state-new-for-compile-with-load-session
                   (load.compiler-load-session-state-new-with-paths
                     false
-                    (& request.paths)))]
+                    (& request.paths))
+                  (allocation_profile.CompilerAllocationProfile
+                    request.allocation-profile-session.word))]
               [_state-end : unit
                 (cfg
                   compile-startup-profile
@@ -2756,8 +2776,11 @@
     [profile? : bool request.allocation-profile]
     (if profile?
       (begin
-        (allocation_profile.compiler-allocation-profile-control! 1 "" "" 0)
+        (set!
+          request.allocation-profile-session
+          (allocation_profile.compiler-allocation-profile-start))
         (compiler_driver_core.compiler-driver-allocation-profile-snapshot!
+          request.allocation-profile-session
           "start"))
       unit)
     (let
@@ -2775,8 +2798,8 @@
               (events.write-progress "\n")
               (io.print-error "\n")))
           (compiler_driver_core.compiler-driver-allocation-profile-snapshot!
+            request.allocation-profile-session
             "complete")
-          (allocation_profile.compiler-allocation-profile-control! 3 "" "" 0)
           unit)
         unit)
       status)))

@@ -966,7 +966,7 @@
       state
       compiler-opt-profile-start-live-metric
       (profile.alloc-live))
-    (profile.alloc-reset-peak)))
+    (profile_state.compiler-profile-state-peak-reset-runtime! state)))
 
 (cfg
   compile-profile
@@ -112788,8 +112788,12 @@
 ;; Both kinds of optimizer-input arena report under the same mid-phase label:
 ;; each is read at its high-water mark and destroyed before the "optimize"
 ;; phase snapshot, so none belongs in that snapshot's unique-root total.
-(define (opt-release-optimizer-input-arena [owner : String] [handle : i64]) : unit
+(define (opt-release-optimizer-input-arena
+  [profile : allocation_profile.CompilerAllocationProfile]
+  [owner : String]
+  [handle : i64]) : unit
   (allocation_profile.compiler-allocation-profile-control!
+    profile
     2
     "optimize.inline"
     owner
@@ -112798,13 +112802,14 @@
     (arena.tl_arena_destroy handle)))
 
 (define (opt-optimizer-input-release-chunk!
+  [profile : allocation_profile.CompilerAllocationProfile]
   [release : (&mut release OptOptimizerInputRelease)]
   [chunk : i64]) : unit
   (let
     [handle : i64 (array-ref release.chunks chunk)]
     (unless
       (= handle 0)
-      (opt-release-optimizer-input-arena "optimizer-input" handle)
+      (opt-release-optimizer-input-arena profile "optimizer-input" handle)
       (set! (array-ref release.chunks chunk) 0))))
 
 ;; What `opt-optimizer-input-carry` hands the loop: its input sequence, or the
@@ -112836,6 +112841,7 @@
 ;; the first such survivor instead. Builds the release schedule and releases
 ;; the chunks no survivor is in.
 (define (opt-optimizer-input-carry
+  [profile : allocation_profile.CompilerAllocationProfile]
   [pools : ast.AstNodePoolContext]
   [input : (&mut input OptOptimizerInput)]
   [funcs : ir.CompilerIrFunctionSeq]
@@ -112895,6 +112901,7 @@
                     (unless
                       (= (array-ref chunks i) 0)
                       (opt-release-optimizer-input-arena
+                        profile
                         "optimizer-input"
                         (array-ref chunks i))
                       (set! (array-ref chunks i) 0))
@@ -112929,6 +112936,7 @@
 ;; Release every input chunk whose last reader is at or before loop position
 ;; POSITION, starting from `order[cursor]`, and return the next cursor.
 (define (opt-optimizer-input-release-passed!
+  [profile : allocation_profile.CompilerAllocationProfile]
   [release : (&mut release OptOptimizerInputRelease)]
   [position : i64]
   [cursor : i64]) : i64
@@ -112938,6 +112946,7 @@
       (< next (array-length release.order))
       (<= (array-ref release.last (array-ref release.order next)) position))
       (opt-optimizer-input-release-chunk!
+        profile
         release
         (array-ref release.order next))
       (+= next 1))
@@ -112946,13 +112955,14 @@
 ;; Release whatever input arenas remain once the loop has run: any chunk still
 ;; open, then the carrier.
 (define (opt-optimizer-input-release-all!
+  [profile : allocation_profile.CompilerAllocationProfile]
   [input : (&mut input OptOptimizerInput)]) : unit
   (let
     [i : i64 0]
     (while (< i (array-length input.release.chunks))
-      (opt-optimizer-input-release-chunk! (&mut input.release) i)
+      (opt-optimizer-input-release-chunk! profile (&mut input.release) i)
       (+= i 1))
-    (opt-release-optimizer-input-arena "optimizer-input" input.arena)))
+    (opt-release-optimizer-input-arena profile "optimizer-input" input.arena)))
 
 ;; Per-function arena escape. The optimizer fixpoint allocates throwaway IR
 ;; copies per pass and per iteration, none freed by the bump allocator. To cap
@@ -112987,6 +112997,8 @@
           input
           avail-externs)]
       (allocation_profile.compiler-allocation-profile-control!
+        (profile_state.compiler-profile-state-allocation-profile
+          (& summaries.profile-state))
         2
         "optimize"
         "optimizer-scratch"
@@ -113087,6 +113099,8 @@
           (set!
             release-cursor
             (opt-optimizer-input-release-passed!
+              (profile_state.compiler-profile-state-allocation-profile
+                (& summaries.profile-state))
               (&mut input.release)
               index
               release-cursor))
@@ -113124,6 +113138,8 @@
             (set!
               release-cursor
               (opt-optimizer-input-release-passed!
+                (profile_state.compiler-profile-state-allocation-profile
+                  (& summaries.profile-state))
                 (&mut input.release)
                 index
                 release-cursor))))))
@@ -136423,6 +136439,8 @@
                     ;; the lower-IR arena; only its function bodies retire.
                     [optimizer-functions : ir.CompilerIrFunctionSeq
                       (match (opt-optimizer-input-carry
+                        (profile_state.compiler-profile-state-allocation-profile
+                          (& profile-state))
                         pools
                         (&mut optimizer-input)
                         pruned-functions
@@ -136438,6 +136456,8 @@
                       (if (= carrier 0)
                         unit
                         (opt-release-optimizer-input-arena
+                          (profile_state.compiler-profile-state-allocation-profile
+                            (& profile-state))
                           "optimize-inline"
                           inline-arena))]
                     [summaries : OptProgramSummaries
@@ -136472,6 +136492,8 @@
                       (when
                         (not (= carrier 0))
                         (opt-optimizer-input-release-all!
+                          (profile_state.compiler-profile-state-allocation-profile
+                            (& profile-state))
                           (&mut optimizer-input)))]
                     (begin
                       (cfg
@@ -136551,6 +136573,8 @@
                           (ast.ast-node-pool-context-type-segment-bases pools)]
                         [late-functions : ir.CompilerIrFunctionSeq
                           (opt-late-function-seq-with-level
+                            (profile_state.compiler-profile-state-allocation-profile
+                              (& profile-state))
                             pools
                             post-pack-bases
                             packed-functions
@@ -136580,6 +136604,8 @@
                           (when
                             (= carrier 0)
                             (opt-release-optimizer-input-arena
+                              (profile_state.compiler-profile-state-allocation-profile
+                                (& profile-state))
                               "optimize-inline"
                               inline-arena))]
                         [_clear-ext : unit (opt-external-summaries-clear!)]
@@ -138890,6 +138916,7 @@
     (ir.compiler-ir-function-builder-to-seq builder)))
 
 (define (opt-late-function-seq-with-level
+  [profile : allocation_profile.CompilerAllocationProfile]
   [pools : ast.AstNodePoolContext]
   [type-segment-bases : i64]
   [functions : ir.CompilerIrFunctionSeq]
@@ -138908,6 +138935,7 @@
       ;; by clone when a rewrite changed it, otherwise never copied out of
       ;; the enclosing arena in the first place. Nothing points into scratch.
       (allocation_profile.compiler-allocation-profile-control!
+        profile
         2
         "optimize"
         "optimizer-late-scratch"

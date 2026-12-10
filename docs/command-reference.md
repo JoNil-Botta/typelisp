@@ -326,7 +326,7 @@ Output:
 ```text
 Usage:
     typelisp expand <file.tl> [--at <line>:<column>] [--generated-declarations] [--types] [--max-bytes <n>] [--max-depth <n>] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...]
-    typelisp expand [<file.tl>] --manifest-path <typelisp.pkg> [--at <line>:<column>] [--generated-declarations] [--types] [--max-bytes <n>] [--max-depth <n>]
+    typelisp expand [<file.tl>] --manifest-path <typelisp.pkg> [--dependency-macros-from-source] [--at <line>:<column>] [--generated-declarations] [--types] [--max-bytes <n>] [--max-depth <n>]
 
 Summary:
     Check a source file and show the checked expansion of the innermost macro
@@ -337,8 +337,11 @@ Summary:
     The expansion is the production expansion the check used; inspecting it
     never builds the inspected source or runs code. Each invocation reports the route that ran its
     transformer, native TLCI code, source CTFE, or unknown once more native
-    macros ran than the route journal holds; the route never changes the
+    invocations ran than the route journal holds; the route never changes the
     expansion. Generated declarations list the invocations nested inside them.
+    --dependency-macros-from-source loads the package's dependencies from
+    source, so their macros run in source CTFE; comparing the two reports
+    checks the native TLCI route against source CTFE.
 
 Options:
     --message-format <human|json>  Write versioned macro records to stdout in json mode
@@ -348,6 +351,7 @@ Options:
     --generated-declarations       List the declarations invocations generated
     --types                        List generated declarations with their resolved types
     --manifest-path <file>         Inspect a source of this package, the entry by default
+    --dependency-macros-from-source Run the dependencies' macros in source CTFE
     --target <target>              linux-x86_64 or windows-x86_64
     --cfg <name>                   Enable a compile-time cfg predicate name
     --backend-mode <mode>          Validate scalar, sse2, avx2, or avx512; no code is emitted
@@ -670,18 +674,48 @@ Options:
 ```text
 Usage:
     typelisp toolchain discover-linux --driver <path> --dialect <gcc|clang> --scratch <dir>
+    typelisp toolchain import-windows --vc-lib <dir> --ucrt-lib <dir> --um-lib <dir> --linker <path> --archiver <path> --toolset-version <v> --sdk-version <v> [options]
+    typelisp toolchain discover-windows --sdk-root <dir> (--vs-root <dir> | --vswhere <path> --scratch <dir>) [options]
+
+Commands:
+    discover-linux    Probe one x86-64 Linux GCC or Clang driver in a clean
+                      environment and print the discovered import request
+    import-windows    Pin explicit x64 MSVC/UCRT library roots and tools (VS,
+                      SDK or xwin-style trees) and print the imported profiles;
+                      nothing is executed
+    discover-windows  Derive those roots from one Visual Studio installation,
+                      named directly or selected through a caller-named vswhere,
+                      and one Windows SDK root, then import them
 
 Summary:
-    Run bounded, clean-environment probes of one installed x86-64 Linux GCC or
-    Clang driver and print the discovered import request. PATH is never
-    searched and no command the driver emits is executed. Probes run in a new
+    PATH is never searched. Probes run with an empty environment in a new
     private directory inside --scratch, removed afterwards; nothing else in
-    --scratch is written.
+    --scratch is written. Discovery never picks the newest of several
+    installations or SDK versions: name one exactly.
 
 Options:
-    --driver <path>                Absolute path of the driver to probe
-    --dialect <gcc|clang>          Declared driver command-line dialect
-    --scratch <dir>                Existing absolute directory to hold the private probe directory
+    --driver <path>                discover-linux: absolute path of the driver to probe
+    --dialect <gcc|clang>          discover-linux: declared driver command-line dialect
+    --scratch <dir>                Existing absolute directory for private probe files
+    --vc-lib <dir>                 import-windows: VC toolset lib/x64 directory
+    --ucrt-lib <dir>               import-windows: SDK UCRT x64 library directory
+    --um-lib <dir>                 import-windows: SDK UM x64 library directory
+    --compiler <path>              import-windows: compiler identity to pin
+    --linker <path>                import-windows: linker identity to pin
+    --archiver <path>              import-windows: archiver identity to pin
+    --assembler <path>             import-windows: assembler identity to pin
+    --vs-root <dir>                discover-windows: Visual Studio installation
+    --vswhere <path>               discover-windows: trusted vswhere.exe to run
+    --instance <id|path>           discover-windows: vswhere instance to select
+    --prerelease                   discover-windows: admit prerelease instances
+    --sdk-root <dir>               discover-windows: Windows SDK root
+    --arch <x64>                   discover-windows: host and target architecture
+    --probe-crt                    discover-windows: run the four CRT probes
+    --family <msvc|llvm>           Tool family (default msvc)
+    --toolset-version <v>          Exact VC toolset version
+    --sdk-version <v>              Exact Windows SDK version
+    --crt-modes <list>             Comma list of md, mdd, mt, mtd (default all)
+    --profile-id <id>              Profile id prefix (default windows-msvc)
 ```
 
 ## typelisp tree

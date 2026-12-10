@@ -538,7 +538,7 @@
         "embedded-loader-macro-count: "
         (string.int->string loader-macros)
         "\n")))
-  (match (tlci_core.tlci-parse-image (& bytes))
+  (match (tlci_core.tlci-parse-image (& bytes) true)
     [(Err message)
       (events.report-error (& (tlci-inspect-error path message)))
       1]

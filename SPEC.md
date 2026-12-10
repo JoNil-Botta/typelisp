@@ -11655,6 +11655,17 @@ slots, with the fifth and later arguments on the stack after shadow space.
   The runtime's platform import libraries are `kernel32.lib` and `ntdll.lib`.
   Section 6.2 defines argv construction, the main fiber stack, and termination.
 
+**C export pointer results.** `typelisp header` admits a C export with a raw
+pointer result only when the unoptimized lowering proves the pointer outlives
+the call: every returned value is an unchanged, cast or offset caller pointer
+parameter, image-lifetime static storage, or null. A stack address, a scratch
+or runtime allocation, a foreign or indirect call result, an integer-derived
+pointer, a pointer loaded from memory or an aggregate, a join of different
+origins, or unclassified evidence is rejected at the export's declaration with
+one deterministic witness and call chain. The proof establishes only that
+TypeLisp did not return entry-local storage; the caller stays responsible for
+the pointee's validity, bounds, lifetime and synchronization.
+
 ### 11.3 Data layout
 
 Default TypeLisp aggregate layout is stable source metadata. Structs use

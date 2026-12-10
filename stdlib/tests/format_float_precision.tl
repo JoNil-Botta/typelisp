@@ -36,7 +36,7 @@
   (set! (array-ref bits 7) 0x3ff4000000000001)
   (set! (array-ref precision 7) 1)
   (set! (array-ref expected 7) "1.3")
-  (set! (array-ref bits 8) (__tl_float_to_bits (cast 9.999 : f64)))
+  (set! (array-ref bits 8) (math.f64-to-bits (cast 9.999 : f64)))
   (set! (array-ref precision 8) 2)
   (set! (array-ref expected 8) "10.00")
   (set! (array-ref bits 9) 0x7ff0000000000000)

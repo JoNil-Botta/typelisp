@@ -294,7 +294,7 @@
 
 (define (compiler-backend-string-shared-view [value : (& value str)]) : String
   (unsafe
-    (string-from-bytes (string-data value) (__tl_string_length value))))
+    (string-from-bytes (string-data value) (string.string-length value))))
 
 (defmacro (compiler-backend-global-array-element-shared-view
   [items : Expr]

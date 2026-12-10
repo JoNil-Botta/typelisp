@@ -999,6 +999,14 @@
     [sources : (__tl_dyn-array extract.TliSource)
       (__tl_make-array extract.TliSource (array-length files))]
     [roots : strings.Vec (strings.new)]
+    [stdlib-roots : strings.Vec (strings.new)]
+    ;; As in the sysroot builder, `stdlib/` sources are the stdlib provider.
+    [_stdlib-root : unit
+      (begin
+        (strings.push-ref! (&mut stdlib-roots) "stdlib")
+        (load.compiler-load-session-state-note-configured-stdlib-roots!
+          (& load.compiler-load-active-session-state)
+          (& stdlib-roots)))]
     [cfgs : sym_i64_env.SymI64Env
       (target_cfg.compiler-target-cfgs
         (target_cfg.compiler-target-cfg-host)

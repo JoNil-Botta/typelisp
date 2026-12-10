@@ -20741,6 +20741,15 @@
     cis.intern-macro-global-runtime-owned?
     (macro-hygiene-global-runtime-binding-id? ,session ,raw-name)))
 
+;; A call head carrying the trusted RuntimePrivateIntrinsic role minted strictly
+;; under admitted stdlib provenance during macro hygiene (#11186).
+(defmacro (tc-runtime-private-intrinsic-head?
+  [session : Expr]
+  [raw-name : Expr]) : bool
+  `(and
+    cis.intern-macro-global-runtime-private-intrinsic?
+    (macro-hygiene-global-runtime-private-intrinsic-id? ,session ,raw-name)))
+
 ;; Slice-view classification of a call head. A runtime identity means the builtin
 ;; whatever the caller binds, so its shadow checks are off while it is classified.
 (define (tc-slice-view-call-kind-for-head
@@ -65785,14 +65794,25 @@
           -2)
         module-id))))
 
+(define (tc-private-intrinsic-provider-admitted? [provider : i64]) : bool
+  (or
+    (= provider (cload.compiler-load-provider-stdlib))
+    (= provider (ctfe_support.ctfe-provider-admitted))))
+
+(define (tc-private-intrinsic-admitted? [ctx : TcContext]) : bool
+  (if tc-builtin-classify-runtime-private-intrinsic?
+    true
+    (tc-private-intrinsic-provider-admitted? (tc-context-provider-id ctx))))
+
 (define (tc-private-intrinsic-unshadowed-id?
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name-id : i64]) : bool
   (and
     (cbi.compiler-builtin-private-intrinsic-id? name-id)
+    (tc-private-intrinsic-admitted? ctx)
     (or
-      tc-builtin-classify-unshadowed?
+      tc-builtin-classify-runtime-private-intrinsic?
       (and
         ;; Function parameters and lexical bindings always shadow, including in an
         ;; imported body.  The scoped runtime holds the hot local stack separately;
@@ -65821,6 +65841,13 @@
 ;; job's scoped local stack is visible from any environment, hence a flag and not
 ;; a substitute environment.
 (define tc-builtin-classify-unshadowed? : bool
+  false)
+
+;; True only while classifying a call head carrying the trusted
+;; RuntimePrivateIntrinsic role minted under admitted stdlib provenance (#11186).
+;; Kept distinct from `tc-builtin-classify-unshadowed?` so an ordinary
+;; `stdlib.runtime` MacroGlobal never grants private-intrinsic admission.
+(define tc-builtin-classify-runtime-private-intrinsic? : bool
   false)
 
 (define (tc-source-value-bound-id?
@@ -74147,7 +74174,19 @@
   (let
     [runtime-head? : bool
       (tc-runtime-identity-head? (tc-context-structural-session ctx) raw-name)]
-    [_ : unit (when runtime-head? (set! tc-builtin-classify-unshadowed? true))]
+    [runtime-private-head? : bool
+      (and
+        runtime-head?
+        (tc-runtime-private-intrinsic-head?
+          (tc-context-structural-session ctx)
+          raw-name))]
+    [_ : unit
+      (when
+        runtime-head?
+        (set! tc-builtin-classify-unshadowed? true)
+        (when
+          runtime-private-head?
+          (set! tc-builtin-classify-runtime-private-intrinsic? true)))]
     [raw-text : String
       (tc-hygiene-name-text-id-for-session
         (tc-context-structural-session ctx)
@@ -74214,6 +74253,9 @@
               (tc-arena-safe-call-kind-id ctx env raw-name)
               (tc-arena-safe-call-kind-declared ctx declared)))]
         (when runtime-head? (set! tc-builtin-classify-unshadowed? false))
+        (when
+          runtime-private-head?
+          (set! tc-builtin-classify-runtime-private-intrinsic? false))
         (TcCallBuiltinName
           name
           name-id
@@ -74250,6 +74292,7 @@
             ;; `length` can also name an ordinary function of another arity.
             [(and
                 (cbi.compiler-builtin-typecheck-length-call-id? name-id)
+                (not (cbi.compiler-builtin-private-intrinsic-id? name-id))
                 (or
                   (< arg-count 0)
                   (= arg-count 1)
@@ -74257,7 +74300,7 @@
               5]
             [(and
                 (cbi.compiler-builtin-typecheck-string-ref-call-id? name-id)
-                (not (tc-source-value-bound-id? ctx env name-id)))
+                (tc-private-intrinsic-unshadowed-id? ctx env name-id))
               6]
             [(tc-string-ref-helper-call-id? ctx env name-id lookup-id) 7]
             [(and
@@ -74272,6 +74315,7 @@
               13]
             [(and
                 (cbi.compiler-builtin-typecheck-borrowed-string-id? name-id)
+                (tc-private-intrinsic-unshadowed-id? ctx env name-id)
                 (tc-default-builtin-unshadowed-id? env name-id))
               14]
             [(tc-string-eq-helper-call-id? ctx env name-id lookup-id) 15]
@@ -74347,6 +74391,9 @@
                 (tc-arena-safe-call-kind-declared ctx declared)))
             0)]
         (when runtime-head? (set! tc-builtin-classify-unshadowed? false))
+        (when
+          runtime-private-head?
+          (set! tc-builtin-classify-runtime-private-intrinsic? false))
         (TcCallBuiltinName
           name
           name-id
@@ -78613,17 +78660,30 @@
         (let
           [owner : TcContext
             (tc-context-with-nominal-owner-index-module ctx index)]
-          (tc-spmd-scalar-expr?
-            owner
-            (tc-spmd-inline-helper-env
+          [prev-provider : i64 (tc-context-provider-id owner)]
+          [prev-prov-id : i64 (tc-context-provider-provenance-id owner)]
+          [helper-prov-id : i64
+            (csym.compiler-symbols-provenance-id-at-index-or
+              (tc-context-symbols owner)
+              index
+              -1)]
+          [_set-provider : unit
+            (tc-context-set-provenance-id! owner helper-prov-id)]
+          [ok? : bool
+            (tc-spmd-scalar-expr?
               owner
-              env
-              (tc-context-module owner)
-              (tc-context-module-id owner))
-            locals
-            (tc-name-id-list-add stack index)
-            proof
-            body)))]
+              (tc-spmd-inline-helper-env
+                owner
+                env
+                (tc-context-module owner)
+                (tc-context-module-id owner))
+              locals
+              (tc-name-id-list-add stack index)
+              proof
+              body)]
+          [_restore-provider : unit
+            (tc-context-restore-provider! owner prev-provider prev-prov-id)]
+          ok?))]
     [(Ok (DefStruct _ _ _ (No) fields))
       (for [i (iterator.range 0 fields.len)]
         (match (ast.ast-field-def-list-get
@@ -79509,6 +79569,13 @@
                   (tc-spmd-inline-helper-stack-push-for-state!
                     traversal
                     name-id)]
+                [prev-provider : i64 (tc-context-provider-id helper-ctx)]
+                [prev-prov-id : i64
+                  (tc-context-provider-provenance-id helper-ctx)]
+                [helper-prov-id : i64
+                  (tc-spmd-helper-source-path-id helper-ctx name-id)]
+                [_set-provider : unit
+                  (tc-context-set-provenance-id! helper-ctx helper-prov-id)]
                 [result : ResultTcSpmdExprInfo
                   (tc-spmd-expr
                     helper-ctx
@@ -79516,6 +79583,10 @@
                     helper-env
                     body-spmd-env
                     body)]
+                (tc-context-restore-provider!
+                  helper-ctx
+                  prev-provider
+                  prev-prov-id)
                 (tc-spmd-inline-helper-stack-restore-for-state!
                   traversal
                   previous)
@@ -79589,6 +79660,13 @@
                 (tc-job-state-spmd-traversal (tc-context-job-state helper-ctx))]
               [previous : TcNameIdList
                 (tc-spmd-inline-helper-stack-push-for-state! traversal name-id)]
+              [prev-provider : i64 (tc-context-provider-id helper-ctx)]
+              [prev-prov-id : i64
+                (tc-context-provider-provenance-id helper-ctx)]
+              [helper-prov-id : i64
+                (tc-spmd-helper-source-path-id helper-ctx name-id)]
+              [_set-provider : unit
+                (tc-context-set-provenance-id! helper-ctx helper-prov-id)]
               [result : ResultTcUnit
                 (tc-spmd-masked-if-expr
                   helper-ctx
@@ -79596,6 +79674,10 @@
                   helper-env
                   helper-spmd-env
                   body)]
+              (tc-context-restore-provider!
+                helper-ctx
+                prev-provider
+                prev-prov-id)
               (tc-spmd-inline-helper-stack-restore-for-state!
                 traversal
                 previous)
@@ -86857,12 +86939,14 @@
 (define (tc-ctfe-env [ctx : TcContext]) : ctfe_support.CtfeEnv
   (let
     [state : TcMacroState (tc-context-macro-state ctx)]
+    [provider : i64 (tc-context-provider-id ctx)]
     [representation : ctfe_support.CtfeRepresentation
       (ctfe_support.CtfeRepresentation
         (tc-context-module-id ctx)
         (tc-opaque-provider-key
-          (tc-context-provider-id ctx)
+          provider
           (tc-context-provider-provenance-id ctx))
+        provider
         (tc-opaque-module-providers ctx))]
     (if (tc-macro-walk-field state macro-expand-ctfe-env-ready)
       (ctfe_support.ctfe-env-rebase-pools-and-representation
@@ -105258,10 +105342,18 @@
               (cbi.compiler-builtin-lower-cpuid-id? builtin)
               (>= (tc-cpu-query-spelling-kind builtin) 0)
               (>= (tc-process-syscall-spelling-kind builtin) 0)
-              (cbi.compiler-builtin-typecheck-length-call-id? builtin)
-              (cbi.compiler-builtin-typecheck-string-ref-call-id? builtin)
+              (and
+                (cbi.compiler-builtin-typecheck-length-call-id? builtin)
+                (not (cbi.compiler-builtin-private-intrinsic-id? builtin)))
               (cbi.compiler-builtin-typecheck-public-string-ref-id? builtin)
-              (cbi.compiler-builtin-private-intrinsic-id? builtin)
+              (and
+                (cbi.compiler-builtin-private-intrinsic-id? builtin)
+                (or
+                  (tc-runtime-private-intrinsic-head?
+                    (tc-context-structural-session ctx)
+                    name)
+                  (tc-private-intrinsic-provider-admitted?
+                    (tc-context-provider-id ctx))))
               (cbi.compiler-builtin-typecheck-syntactic-unsafe-call-id? builtin)
               (let
                 [text : String (tc-env-key-name-text builtin)]
@@ -119864,6 +119956,84 @@
           target-module-id
           base-id)))))
 
+(define (macro-surface-call-decl-source-path-id
+  [state : TcMacroState]
+  [target-module-id : i64]
+  [base-id : i64]) : i64
+  (let
+    [summaries : cload.CompilerLoadSurfaceSummaryList
+      (cload.compiler-load-surface-summaries)]
+    (macro-surface-index-ensure! state (& summaries))
+    (let
+      [position : i64
+        (let
+          [cache : (Ptr TcMacroSurfaceCallStateData)
+            (tc-macro-surface-call-state-view state)]
+          (unsafe
+            (let
+              [mask : i64 (- (array-length (deref cache).index-modules) 1)]
+              [module-key : i64 (+ target-module-id 1)]
+              [slot : i64 (macro-surface-index-slot mask module-key base-id)]
+              [found : i64 -1]
+              [done : bool false]
+              (while (not done)
+                (let
+                  [present : i64 (array-ref (deref cache).index-modules slot)]
+                  (cond
+                    [(= present 0) (set! done true)]
+                    [(and
+                      (= present module-key)
+                      (= (array-ref (deref cache).index-names slot) base-id))
+                      (set!
+                        found
+                        (array-ref (deref cache).index-positions slot))
+                      (set! done true)]
+                    [else (set! slot (bit-and (+ slot 1) mask))])))
+              found)))]
+      (if (< position 0)
+        -1
+        (let
+          [count : i64
+            (cload.compiler-load-surface-summary-list-count (& summaries))]
+          [physical : i64 (shr position 32)]
+          [summary : cload.CompilerLoadSurfaceSummary
+            (cload.compiler-load-surface-summary-list-at
+              summaries
+              (- (- count physical) 1))]
+          summary.source-path-id)))))
+
+(define (macro-hygiene-definition-provider-id
+  [ctx : TcContext]
+  [declaration-id : i64]
+  [definition-module-id : i64]
+  [macro-name-id : i64]) : i64
+  (let
+    [prov-id : i64
+      (if (>= declaration-id 0)
+        (csym.compiler-symbols-provenance-id-at-index-or
+          (tc-context-symbols ctx)
+          declaration-id
+          -1)
+        (let
+          [handle : i64
+            (csym.compiler-symbols-lookup-macro-in-module-id-or
+              (tc-context-symbols ctx)
+              definition-module-id
+              macro-name-id
+              (csym.compiler-symbols-missing-handle))]
+          (if (csym.compiler-symbols-handle-found? handle)
+            (csym.compiler-symbols-provenance-id-at-index-or
+              (tc-context-symbols ctx)
+              (csym.compiler-symbol-handle-index handle)
+              -1)
+            (macro-surface-call-decl-source-path-id
+              (tc-context-macro-state ctx)
+              definition-module-id
+              macro-name-id))))]
+    (if (>= prov-id 0)
+      (tc-provider-id-for-provenance ctx prov-id)
+      (cload.compiler-load-provider-unknown))))
+
 (define (macro-surface-call-decl-fill-in-module
   [expr-bases : i64]
   [state : TcMacroState]
@@ -120083,6 +120253,16 @@
       module-id
       source-name-id)))
 
+(define (macro-hygiene-runtime-private-intrinsic-id
+  [session : cis.InternStructuralSessionHandle]
+  [source-name-id : i64]) : i64
+  (cis.intern-macro-global-identity-raw
+    (cis.intern-structural-session-macro-global-identity
+      session
+      RuntimePrivateIntrinsic
+      cbi.compiler-builtin-id-runtime-module
+      source-name-id)))
+
 ;; Classify an already-decoded structural record without revalidating its key.
 ;; Macro locals additionally prove that their definition lane names a definition
 ;; record in the same explicit session.
@@ -120114,7 +120294,7 @@
     [(and
         (= record.kind (ci.intern-structural-kind-macro-global))
         (>= record.left-id 0)
-        (<= record.left-id 3))
+        (<= record.left-id 4))
       record.right-id]
     [(and
         (= record.kind (ci.intern-structural-kind-macro-local))
@@ -120211,6 +120391,23 @@
       [(No) false]
       [(Some record)
         (= record.definition-module-id cbi.compiler-builtin-id-runtime-module)])))
+
+;; Does the macro-hygiene global `name-id` carry the trusted
+;; RuntimePrivateIntrinsic role minted strictly under admitted stdlib
+;; provenance (#11186)?
+(define (macro-hygiene-global-runtime-private-intrinsic-id?
+  [session : cis.InternStructuralSessionHandle]
+  [name-id : i64]) : bool
+  (if (< name-id (ci.intern-structural-key-base))
+    false
+    (match (cis.intern-structural-session-macro-global-record-for-raw
+      session
+      name-id)
+      [(No) false]
+      [(Some record)
+        (match record.role
+          [(RuntimePrivateIntrinsic) true]
+          [_ false])])))
 
 (define (macro-hygiene-global-module-id
   [session : cis.InternStructuralSessionHandle]
@@ -121185,21 +121382,33 @@
             [(Some target-module-id)
               (if (< (tc-name-first-dot-id session tail-id) 0)
                 (let
-                  [binding-owner-module-id : i64
+                  [resolved-owner-module-id : i64
                     (macro-hygiene-binding-owner-module-id-or
                       hygiene
                       target-module-id
                       tail-id
-                      target-module-id)]
-                  (macro-hygiene-global-id
-                    session
-                    binding-owner-module-id
-                    (macro-hygiene-binding-item-name-id
-                      hygiene
-                      target-module-id
-                      tail-id
-                      binding-owner-module-id)
-                    false))
+                      -2)]
+                  (cond
+                    [(>= resolved-owner-module-id -1)
+                      (macro-hygiene-global-id
+                        session
+                        resolved-owner-module-id
+                        (macro-hygiene-binding-item-name-id
+                          hygiene
+                          target-module-id
+                          tail-id
+                          resolved-owner-module-id)
+                        false)]
+                    [(= target-module-id cbi.compiler-builtin-id-runtime-module)
+                      ;; Do not mint a runtime-module MacroGlobal for an
+                      ;; unbound `runtime.<tail>` spelling (#11186).
+                      source-name-id]
+                    [else
+                      (macro-hygiene-global-id
+                        session
+                        target-module-id
+                        tail-id
+                        false)]))
                 (macro-hygiene-global-id session target-module-id tail-id false))]
             [(No)
               (let
@@ -121380,6 +121589,24 @@
                                       source-id)]
                                   [(and
                                       tc-macro-hygiene-call-head?
+                                      (cbi.compiler-builtin-private-intrinsic-id?
+                                        source-id))
+                                    (if (tc-private-intrinsic-provider-admitted?
+                                      (macro-hygiene-definition-provider-id
+                                        macro-name.use-context
+                                        macro-name.declaration-id
+                                        macro-name.definition-module-id
+                                        macro-name.macro-name-id))
+                                      (macro-hygiene-runtime-private-intrinsic-id
+                                        session
+                                        source-id)
+                                      (macro-hygiene-free-local-id
+                                        env
+                                        macro-name
+                                        depth
+                                        source-id))]
+                                  [(and
+                                      tc-macro-hygiene-call-head?
                                       (let
                                         [ctx : TcContext macro-name.use-context]
                                         (or
@@ -121388,6 +121615,11 @@
                                               (macro-hygiene-definition-context
                                                 ctx
                                                 macro-name.definition-module-id)
+                                              (macro-hygiene-definition-provider-id
+                                                ctx
+                                                macro-name.declaration-id
+                                                macro-name.definition-module-id
+                                                macro-name.macro-name-id)
                                               source-id)
                                             0)
                                           (csym.compiler-symbols-handle-found?
@@ -121840,6 +122072,7 @@
 ;; dispatch, the two default-environment intrinsics, or the runtime module.
 (define (macro-hygiene-definition-builtin-id
   [definition-ctx : TcContext]
+  [definition-provider : i64]
   [source-id : i64]) : i64
   (let
     [symbols : (& definition-ctx csym.CompilerSymbols)
@@ -121863,8 +122096,17 @@
           "string-length")))
       cbi.compiler-builtin-id-tl-private-string-length
       (let
+        [prev-provider : i64 (tc-context-provider-id definition-ctx)]
+        [prev-prov-id : i64 (tc-context-provider-provenance-id definition-ctx)]
+        [_set-provider : unit
+          (tc-context-restore-provider! definition-ctx definition-provider -1)]
         [info : TcCallBuiltinName
           (tc-call-builtin-name definition-ctx (tc-default-env) source-id -1)]
+        [_restore-provider : unit
+          (tc-context-restore-provider!
+            definition-ctx
+            prev-provider
+            prev-prov-id)]
         (cond
           [(= info.arm 2) cbi.compiler-builtin-id-tl-private-string-length]
           [(or
@@ -121883,123 +122125,153 @@
   [macro-name : MacroHygieneContext]
   [depth : i64]
   [source-id : i64]) : i64
-  (match (tc-macro-walk-field env.state macro-hygiene-callee)
-    [(No) source-id]
-    [(Some ctx decls type-env)
-      (let
-        [session : cis.InternStructuralSessionHandle
-          (macro-hygiene-env-structural-session env)]
-        [captured? : bool
-          (let
-            [state : TcMacroState env.state]
-            (or
-              (tc-name-lexically-bound-id? type-env source-id)
-              (and
-                (macro-hygiene-cross-module? ctx macro-name)
-                (or
-                  (and
-                    (tc-source-name-bound-exact-id? type-env source-id)
-                    (not (tc-default-builtin-unshadowed-id? type-env source-id)))
-                  (match (tc-current-module-source-lookup-key-id
-                    ctx
-                    type-env
-                    source-id)
-                    [(Some _) true]
-                    [(No) false])
-                  (tc-constructor-source-name-id? ctx source-id)
-                  (macro-hygiene-use-site-import-alias?
-                    ctx
-                    state
-                    macro-name
-                    source-id)
-                  (match (tc-macro-walk-field state macro-hygiene-callee)
-                    [(Some _ decls _)
-                      (and
-                        tc-macro-hygiene-call-head?
-                        (macro-call-callee-maybe-macro-ref?
-                          (tc-context-expr-bases ctx)
-                          state
-                          (& (ast.AstExpr.Var source-id)))
-                        (match (macro-call-decl
-                          ctx
-                          (ast.AstExpr.Var source-id)
-                          decls
-                          (ast.AstExpr.Var source-id))
-                          [(Ok
-                              (MacroMaybeDecl.Some _ definition-module _ _ _ _))
-                            (not
-                              (macro-hygiene-prelude-macro-module?
-                                definition-module))]
-                          [_ false]))]
-                    [(No) false])))))]
-        (cond
-          [(and
-              (or captured? (macro-hygiene-cross-module? ctx macro-name))
-              (let
-                [registries : (& ctx csym.CompilerRegistries)
-                  (tc-context-registries ctx)]
-                (match (csym.compiler-registries-lookup-variant-key-id
-                  registries
-                  (csym.compiler-symbol-name-id-key
-                    (if (csym.compiler-symbol-root-module-id?
-                      macro-name.definition-module-id)
-                      source-id
-                      (csym.compiler-composite-pair-key-id
-                        macro-name.definition-module-id
-                        source-id))))
-                  [(Some _) true]
-                  [(None) false])))
-            (macro-hygiene-global-id
-              session
-              macro-name.definition-module-id
-              source-id
-              false)]
-          [(or
-              captured?
-              (and
-                tc-macro-hygiene-call-head?
-                (= source-id cbi.compiler-builtin-id-string-length)))
-            (cond
-              ;; Only a call head can mean a builtin or prelude macro. In operand
-              ;; position the name may be a binder a nested macro introduces.
-              [(not tc-macro-hygiene-call-head?)
-                (macro-hygiene-free-local-id env macro-name depth source-id)]
-              [else
-                (let
-                  [definition-ctx : TcContext
-                    (macro-hygiene-definition-context
+  (if (and
+    tc-macro-hygiene-call-head?
+    (cbi.compiler-builtin-private-intrinsic-id? source-id))
+    (if (tc-private-intrinsic-provider-admitted?
+      (macro-hygiene-definition-provider-id
+        macro-name.use-context
+        macro-name.declaration-id
+        macro-name.definition-module-id
+        macro-name.macro-name-id))
+      (macro-hygiene-runtime-private-intrinsic-id
+        (macro-hygiene-env-structural-session env)
+        source-id)
+      (macro-hygiene-free-local-id env macro-name depth source-id))
+    (match (tc-macro-walk-field env.state macro-hygiene-callee)
+      [(No) source-id]
+      [(Some ctx decls type-env)
+        (let
+          [session : cis.InternStructuralSessionHandle
+            (macro-hygiene-env-structural-session env)]
+          [captured? : bool
+            (let
+              [state : TcMacroState env.state]
+              (or
+                (tc-name-lexically-bound-id? type-env source-id)
+                (and
+                  (macro-hygiene-cross-module? ctx macro-name)
+                  (or
+                    (and
+                      (tc-source-name-bound-exact-id? type-env source-id)
+                      (not
+                        (tc-default-builtin-unshadowed-id? type-env source-id)))
+                    (match (tc-current-module-source-lookup-key-id
                       ctx
-                      macro-name.definition-module-id)]
-                  (match (if (macro-call-callee-maybe-macro-ref?
-                    (tc-context-expr-bases ctx)
-                    env.state
-                    (& (ast.AstExpr.Var source-id)))
-                    (macro-call-decl
-                      definition-ctx
-                      (ast.AstExpr.Var source-id)
-                      decls
-                      (ast.AstExpr.Var source-id))
-                    (ResultMacroCallDecl.Ok (MacroMaybeDecl.No)))
-                    [(Ok (MacroMaybeDecl.Some _ owner _ _ _ _))
-                      (macro-hygiene-global-id session owner source-id false)]
-                    [_
-                      (let
-                        [builtin : i64
-                          (macro-hygiene-definition-builtin-id
-                            definition-ctx
-                            source-id)]
-                        (if (>= builtin 0)
-                          (macro-hygiene-global-id
-                            session
-                            cbi.compiler-builtin-id-runtime-module
-                            builtin
-                            false)
-                          (macro-hygiene-free-local-id
-                            env
-                            macro-name
-                            depth
-                            source-id)))]))])]
-          [else source-id]))]))
+                      type-env
+                      source-id)
+                      [(Some _) true]
+                      [(No) false])
+                    (tc-constructor-source-name-id? ctx source-id)
+                    (macro-hygiene-use-site-import-alias?
+                      ctx
+                      state
+                      macro-name
+                      source-id)
+                    (match (tc-macro-walk-field state macro-hygiene-callee)
+                      [(Some _ decls _)
+                        (and
+                          tc-macro-hygiene-call-head?
+                          (macro-call-callee-maybe-macro-ref?
+                            (tc-context-expr-bases ctx)
+                            state
+                            (& (ast.AstExpr.Var source-id)))
+                          (match (macro-call-decl
+                            ctx
+                            (ast.AstExpr.Var source-id)
+                            decls
+                            (ast.AstExpr.Var source-id))
+                            [(Ok
+                                (MacroMaybeDecl.Some
+                                  _
+                                  definition-module
+                                  _
+                                  _
+                                  _
+                                  _))
+                              (not
+                                (macro-hygiene-prelude-macro-module?
+                                  definition-module))]
+                            [_ false]))]
+                      [(No) false])))))]
+          (cond
+            [(and
+                (or captured? (macro-hygiene-cross-module? ctx macro-name))
+                (let
+                  [registries : (& ctx csym.CompilerRegistries)
+                    (tc-context-registries ctx)]
+                  (match (csym.compiler-registries-lookup-variant-key-id
+                    registries
+                    (csym.compiler-symbol-name-id-key
+                      (if (csym.compiler-symbol-root-module-id?
+                        macro-name.definition-module-id)
+                        source-id
+                        (csym.compiler-composite-pair-key-id
+                          macro-name.definition-module-id
+                          source-id))))
+                    [(Some _) true]
+                    [(None) false])))
+              (macro-hygiene-global-id
+                session
+                macro-name.definition-module-id
+                source-id
+                false)]
+            [(or
+                captured?
+                (and
+                  tc-macro-hygiene-call-head?
+                  (= source-id cbi.compiler-builtin-id-string-length)))
+              (cond
+                ;; Only a call head can mean a builtin or prelude macro. In operand
+                ;; position the name may be a binder a nested macro introduces.
+                [(not tc-macro-hygiene-call-head?)
+                  (macro-hygiene-free-local-id env macro-name depth source-id)]
+                [else
+                  (let
+                    [definition-ctx : TcContext
+                      (macro-hygiene-definition-context
+                        ctx
+                        macro-name.definition-module-id)]
+                    (match (if (macro-call-callee-maybe-macro-ref?
+                      (tc-context-expr-bases ctx)
+                      env.state
+                      (& (ast.AstExpr.Var source-id)))
+                      (macro-call-decl
+                        definition-ctx
+                        (ast.AstExpr.Var source-id)
+                        decls
+                        (ast.AstExpr.Var source-id))
+                      (ResultMacroCallDecl.Ok (MacroMaybeDecl.No)))
+                      [(Ok (MacroMaybeDecl.Some _ owner _ _ _ _))
+                        (macro-hygiene-global-id session owner source-id false)]
+                      [_
+                        (let
+                          [builtin : i64
+                            (macro-hygiene-definition-builtin-id
+                              definition-ctx
+                              (macro-hygiene-definition-provider-id
+                                ctx
+                                macro-name.declaration-id
+                                macro-name.definition-module-id
+                                macro-name.macro-name-id)
+                              source-id)]
+                          (if (>= builtin 0)
+                            (if (cbi.compiler-builtin-private-intrinsic-id?
+                              builtin)
+                              (macro-hygiene-runtime-private-intrinsic-id
+                                session
+                                builtin)
+                              (macro-hygiene-global-id
+                                session
+                                cbi.compiler-builtin-id-runtime-module
+                                builtin
+                                false))
+                            (macro-hygiene-free-local-id
+                              env
+                              macro-name
+                              depth
+                              source-id)))]))])]
+            [else source-id]))])))
 
 ;; A dotted free reference. A leading segment that only a binding at the use
 ;; site supplies, a lexical local or an import alias, takes the free-name
@@ -129407,8 +129679,11 @@
     cfgs))
 
 (define (tc-provenance-display-path [provenance-id : i64]) : String
-  (tli_hydrate.tli-hydrate-strip-stdlib-provenance-prefix
-    (& (ci.intern-str provenance-id))))
+  (let
+    [stripped : String
+      (tli_hydrate.tli-hydrate-strip-stdlib-provenance-prefix
+        (& (ci.intern-str provenance-id)))]
+    (cload.compiler-load-strip-embedded-stdlib-provenance-prefix (& stripped))))
 
 (defenum MacroTliFallbackBody
   (:must-use)
@@ -130083,10 +130358,16 @@
         (tc-context-pools ctx))
       (match (ctfe_support.ctfe-eval-node
         (& eval-body)
-        (ctfe_support.ctfe-env-extend-id
-          literal-env
-          (ctfe_support.ctfe-hygiene-enabled-id)
-          (& (Bool true)))
+        (ctfe_support.ctfe-env-with-private-intrinsic-provider
+          (ctfe_support.ctfe-env-extend-id
+            literal-env
+            (ctfe_support.ctfe-hygiene-enabled-id)
+            (& (Bool true)))
+          (macro-hygiene-definition-provider-id
+            ctx
+            declaration-id
+            fallback-module-id
+            macro-name-id))
         (ctfe_support.ctfe-fuel-limit))
         [(Ok value _)
           (begin

@@ -647,6 +647,63 @@
     paths
     (lower.CompilerLowerMode.Scalar)))
 
+(define (lower-compiler-stdlib-source-with-mode
+  [path : String]
+  [src : (& str)]
+  [mode : lower.CompilerLowerMode]) : lower.ResultCompilerLower
+  (let
+    [saved-roots : svec.Vec (load.compiler-load-session-stdlib-roots-snapshot)]
+    [_note : unit
+      (load.compiler-load-session-state-note-stdlib-root!
+        (& load.compiler-load-active-session-state)
+        "stdlib")]
+    [result : lower.ResultCompilerLower
+      (lower.lower-compiler-source-with-path-mode path src mode)]
+    (load.compiler-load-session-state-embedded-provenance-reset!
+      (& load.compiler-load-active-session-state))
+    (load.compiler-load-session-restore-stdlib-roots! (& saved-roots))
+    result))
+
+(define (lower-compiler-stdlib-source [path : String] [src : (& str)]) : lower.ResultCompilerLower
+  (lower-compiler-stdlib-source-with-mode
+    path
+    src
+    (lower.CompilerLowerMode.Scalar)))
+
+(define (lower-compiler-stdlib-source-with-request
+  [path : String]
+  [src : String]
+  [request : (& request lower.CompilerLowerRequest)]) : lower.ResultCompilerLower
+  (let
+    [saved-roots : svec.Vec (load.compiler-load-session-stdlib-roots-snapshot)]
+    [_note : unit
+      (load.compiler-load-session-state-note-stdlib-root!
+        (& load.compiler-load-active-session-state)
+        "stdlib")]
+    [result : lower.ResultCompilerLower
+      (lower.lower-compiler-source-with-request path src request)]
+    (load.compiler-load-session-state-embedded-provenance-reset!
+      (& load.compiler-load-active-session-state))
+    (load.compiler-load-session-restore-stdlib-roots! (& saved-roots))
+    result))
+
+(define (lower-compiler-stdlib-program-with-decl-paths
+  [entry-path : String]
+  [program : ast.AstProgram]
+  [paths : ast.AstDeclPathList]) : lower.ResultCompilerLower
+  (let
+    [saved-roots : svec.Vec (load.compiler-load-session-stdlib-roots-snapshot)]
+    [_note : unit
+      (load.compiler-load-session-state-note-stdlib-root!
+        (& load.compiler-load-active-session-state)
+        "stdlib")]
+    [result : lower.ResultCompilerLower
+      (lower-compiler-program-with-decl-paths entry-path program paths)]
+    (load.compiler-load-session-state-embedded-provenance-reset!
+      (& load.compiler-load-active-session-state))
+    (load.compiler-load-session-restore-stdlib-roots! (& saved-roots))
+    result))
+
 ;; --- self-test ---------------------------------------------------------------
 (define (compiler-lower-smoke-source) : String
   "(extern (print-i64 [arg0 : i64]) : unit)
@@ -833,8 +890,8 @@
   (RefBox text owned true))
 (define (ref-box-length [item : (RefBox text)]) : i64
   (if item.is-owned
-    (__tl_string_length item.owned)
-    (__tl_string_length item.borrowed)))
+    (length item.owned)
+    (length item.borrowed)))
 (define (main [text : String] [owned : String] [owned2 : String]) : i64
   (let
     [borrowed : (RefBox text) (ref-box-borrowed (& text) owned)]
@@ -863,12 +920,12 @@
   (ReplaceResult text old replacement owned true))
 (define (replace-score [item : (ReplaceResult text old replacement)]) : i64
   (+
-    (__tl_string_length item.old-text)
+    (length item.old-text)
     (+
-      (__tl_string_length item.replacement-text)
+      (length item.replacement-text)
       (if item.is-owned
-        (__tl_string_length item.owned)
-        (__tl_string_length item.borrowed)))))
+        (length item.owned)
+        (length item.borrowed)))))
 (define (main [text : String] [old : String] [replacement : String] [owned : String] [owned2 : String]) : i64
   (let
     [borrowed : (ReplaceResult text old replacement)
@@ -888,15 +945,15 @@
   (RefChoiceOwned owned))
 (define (choice-length [choice : (RefChoice text)]) : i64
   (match choice
-    [(RefChoiceBorrowed value) (__tl_string_length value)]
-    [(RefChoiceOwned value) (__tl_string_length value)]))
+    [(RefChoiceBorrowed value) (length value)]
+    [(RefChoiceOwned value) (length value)]))
 (define (choice-loop [choice : (RefChoice text)] [count : i64]) : i64
   (match choice
     [(RefChoiceBorrowed value)
       (if (> count 0)
         (choice-loop (RefChoiceBorrowed value) (- count 1))
-        (__tl_string_length value))]
-    [(RefChoiceOwned value) (__tl_string_length value)]))
+        (length value))]
+    [(RefChoiceOwned value) (length value)]))
 (define (main [text : String] [owned : String]) : i64
   (+
     (choice-length (borrowed-choice (& text)))
@@ -1145,7 +1202,7 @@
     [a : (__tl_dyn-array i64) (__tl_make-array i64 2)]
     (begin
       (set! (array-ref a 0) n)
-      ((lambda () : i64 (+ (__tl_string_length s) (array-ref a 0)))))))")
+      ((lambda () : i64 (+ (length s) (array-ref a 0)))))))")
 
 (define (compiler-lower-capturing-lambda-aggregate-source) : String
   "(defstruct Point (x i64) (y i64))
@@ -3406,9 +3463,9 @@
 ;; as `array-length`: both lay out the i64 length at offset 8.
 (define (compiler-lower-string-length-source) : String
   "(define (str-len [s : String]) : i64 (__tl_string_length s))
-(define (str-len-alias [s : String]) : i64 (__tl_string_length s))
-(define (str-len-borrow [s : String]) : i64 (__tl_string_length (& s)))
-(define (str-len-alias-borrow [s : String]) : i64 (__tl_string_length (& s)))
+(define (str-len-alias [s : String]) : i64 (length s))
+(define (str-len-borrow [s : String]) : i64 (length (& s)))
+(define (str-len-alias-borrow [s : String]) : i64 (length (& s)))
 (define (core-str-len [s : String]) : i64 (length s))
 (define (core-str-len-borrow [s : (& s str)]) : i64 (length s))
 (define (main) : i64 0)")
@@ -3548,8 +3605,8 @@
     (begin
       (io.emit-string (& joined))
       (io.emit-str (& extended))
-      (+ (__tl_string_length (& joined))
-        (+ (__tl_string_length (& extended))
+      (+ (length (& joined))
+        (+ (length (& extended))
           (+ (__tl_string_to_int (& digits))
             (+ (if (__tl_string_eq (& joined) (& extended)) 1 0)
               (cast (__tl_string_ref (& spaced) 0) : i64))))))))")
@@ -3568,8 +3625,8 @@
       (string.append
         \"a\"
         (string.append \"b\" (string.append \"c\" (string.append \"d\" \"e\"))))]
-    (+ (__tl_string_length three)
-      (+ (__tl_string_length four) (__tl_string_length five)))))")
+    (+ (length three)
+      (+ (length four) (length five)))))")
 
 (define (compiler-lower-emit-string-stdlib-source) : String
   "(define (io.emit-string [text : (& text str)]) : unit
@@ -3584,7 +3641,7 @@
 
 (define (compiler-lower-borrowed-str-param-source) : String
   "(define (borrowed-score [path : (& path str)]) : i64
-  (__tl_string_length path))
+  (length path))
 (define (main [path : String]) : i64
   (borrowed-score (& path)))")
 
@@ -3643,8 +3700,8 @@
   (begin
     (flush-stdout)
     (if (stdin-eof?)
-        (__tl_string_length (read-stdin-line))
-        (__tl_string_length (io.read-stdin-bytes 3)))))")
+        (length (read-stdin-line))
+        (length (io.read-stdin-bytes 3)))))")
 
 (define (compiler-lower-stdio-builtin-source) : String
   "(define stdin-eof-state : bool false)
@@ -3662,8 +3719,8 @@
   (begin
     (flush-stdout)
     (if (stdin-eof?)
-        (__tl_string_length (read-stdin-line))
-        (__tl_string_length (io.read-stdin-bytes count)))))")
+        (length (read-stdin-line))
+        (length (io.read-stdin-bytes count)))))")
 
 (define (compiler-lower-env-builtin-source) : String
   "(define (var-exists? [name : (& name str)]) : bool true)
@@ -3674,8 +3731,8 @@
     [separator : String (path-separator)]
     [value : String (var-value (& name))]
     (if (var-exists? (& name))
-      (+ (__tl_string_length value) (__tl_string_length separator))
-      (__tl_string_length separator))))")
+      (+ (length value) (length separator))
+      (length separator))))")
 
 (define (compiler-lower-cpu-builtin-source) : String
   "(define (main) : i64
@@ -3695,10 +3752,10 @@
 (define (read-dir [path : String]) : String path)
 (define (file-kind-status [path : String]) : i64 0)
 (define (file-size-status [path : String]) : i64 0)
-(define (file-size [path : String]) : i64 (__tl_string_length path))
+(define (file-size [path : String]) : i64 (length path))
 (define (main) : i64
   (+ (current-dir-status)
-    (+ (__tl_string_length (current-dir))
+    (+ (length (current-dir))
       (+ (process-id)
         (+ (mkdir-status \"target/typelisp-fs\")
           (+ (remove-file-status \"target/typelisp-fs/artifact.o\")
@@ -3707,7 +3764,7 @@
                   \"target/typelisp-fs/from name\"
                   \"target/typelisp-fs/to name\")
                 (+ (read-dir-status \"target/typelisp-fs\")
-                  (+ (__tl_string_length (read-dir \"target/typelisp-fs\"))
+                  (+ (length (read-dir \"target/typelisp-fs\"))
                     (+ (file-kind-status \"target/typelisp-fs\")
                       (+ (file-size-status \"target/typelisp-fs\")
                         (file-size \"target/typelisp-fs\")))))))))))))")
@@ -3948,7 +4005,7 @@
 (module main)
 (import stdlib.maybe_string)
 (define (main) : i64
-  (__tl_string_length
+  (length
     (match (maybe_string.maybe-string-single \"a\")
       [(maybe_string.MaybeString.No) \"\"]
       [(maybe_string.MaybeString.Some head) head])))")
@@ -4182,7 +4239,7 @@
 (define (main) : i64
   (+
     (match (first-helper false)
-      [(FirstResult.Err message) (__tl_string_length message)]
+      [(FirstResult.Err message) (length message)]
       [(FirstResult.Ok value) value])
     (second-value-or (second-helper 40) 0)))")
 
@@ -4208,7 +4265,7 @@
     (second-value-or (second-helper 40) 0)
     (match (first-helper false)
       [(FirstResult.Ok value) value]
-      [(FirstResult.Err message) (__tl_string_length message)])))")
+      [(FirstResult.Err message) (length message)])))")
 
 (define (compiler-lower-inline-struct-shape-ok?) : bool
   (match (lower-test-functions
@@ -4755,7 +4812,7 @@
   "(defenum Item (Named String) (Empty))
 (define (score-item [item : Item]) : i64
   (match (& item)
-    [(Named s) (__tl_string_length s)]
+    [(Named s) (length s)]
     [Empty 0]))
 (define (main [text : String]) : i64 (score-item (Named text)))")
 
@@ -6961,7 +7018,7 @@
 
 (define (compiler-lower-dotted-import-string-call-source) : String
   "(module pkg.string)
-(define (eq [left : (& left str)] [right : (& right str)]) : bool (= (__tl_string_length left) (__tl_string_length right)))
+(define (eq [left : (& left str)] [right : (& right str)]) : bool (= (length left) (length right)))
 (module pkg.args)
 (import pkg.string)
 (defstruct ArgsOptionSpec (long String))
@@ -8838,7 +8895,8 @@
     [_ false]))
 
 (define (compiler-lower-string-runtime-shape-ok? [src : String]) : bool
-  (match (lower-test-functions (lower.lower-compiler-source src))
+  (match (lower-test-functions
+    (lower-compiler-stdlib-source "stdlib/string.tl" (& src)))
     [(Some functions)
       (and
         (= (lower-test-functions-call-count functions "tl_substring") 0)
@@ -8898,7 +8956,7 @@
     (& (compiler-lower-stdlib-hash-string-source)))
     [(Ok program)
       (match (lower-test-functions
-        (lower-compiler-program-with-decl-paths
+        (lower-compiler-stdlib-program-with-decl-paths
           "app.tl"
           program
           (compiler-lower-stdlib-hash-string-paths)))
@@ -9500,7 +9558,7 @@
   (with-arena r
     (let
       [s : String (string.int->string 41)]
-      (__tl_string_length s))))")
+      (length s))))")
 
 (define (compiler-lower-region-shape-ok?) : bool
   (match (lower-test-functions
@@ -13144,22 +13202,22 @@
     [_ false]))
 
 (define (compiler-lower-string-length-ok?) : bool
-  (match (parser.parse-ast-source (& (compiler-lower-string-length-source)))
-    [(Ok program)
-      (match (lower-test-functions (lower-compiler-program program))
-        [(Some functions)
-          (and
-            (> (lower-test-count functions "core-str-len" (Word)) 0)
-            (>
-              (lower-test-count functions "core-str-len-borrow" (GepOffset 1))
-              0)
-            (= (lower-test-functions-direct-call-count functions "length") 0))]
-        [_ false])]
-    [(Err _) false]))
+  (match (lower-test-functions
+    (lower-compiler-stdlib-source
+      "stdlib/string.tl"
+      (& (compiler-lower-string-length-source))))
+    [(Some functions)
+      (and
+        (> (lower-test-count functions "core-str-len" (Word)) 0)
+        (> (lower-test-count functions "core-str-len-borrow" (GepOffset 1)) 0)
+        (= (lower-test-functions-direct-call-count functions "length") 0))]
+    [_ false]))
 
 (define (compiler-lower-float-bitcast-ok?) : bool
   (match (lower-test-functions
-    (lower.lower-compiler-source (compiler-lower-float-bitcast-source)))
+    (lower-compiler-stdlib-source
+      "stdlib/math.tl"
+      (& (compiler-lower-float-bitcast-source))))
     [(Some functions)
       (and
         (= (lower-test-count functions "f64-bits" (Bitcast)) 1)
@@ -13181,7 +13239,9 @@
 
 (define (compiler-lower-literal-float-to-bits-ok?) : bool
   (match (lower-test-functions
-    (lower.lower-compiler-source (compiler-lower-literal-float-to-bits-source)))
+    (lower-compiler-stdlib-source
+      "stdlib/math.tl"
+      (& (compiler-lower-literal-float-to-bits-source))))
     [(Some functions)
       (and
         (= (lower-test-functions-bitcast-count functions) 0)
@@ -13197,7 +13257,7 @@
     (& (compiler-lower-public-literal-float-to-bits-source)))
     [(Ok program)
       (match (lower-test-functions
-        (lower-compiler-program-with-decl-paths
+        (lower-compiler-stdlib-program-with-decl-paths
           "stdlib/math.tl"
           program
           (compiler-lower-public-literal-float-to-bits-paths)))
@@ -13206,16 +13266,15 @@
     [(Err _) false]))
 
 (define (compiler-lower-string-runtime-ok?) : bool
-  (match (parser.parse-ast-source (& (compiler-lower-string-runtime-source)))
-    [(Ok program)
-      (match (lower-compiler-program program)
-        [(Ok _ _ lower-owner)
-          (let
-            [ok : bool true]
-            (lower.compiler-lower-arena-state-release!
-              (lower.compiler-lower-state-arenas lower-owner))
-            ok)]
-        [(Err _) false])]
+  (match (lower-compiler-stdlib-source
+    "stdlib/string.tl"
+    (& (compiler-lower-string-runtime-source)))
+    [(Ok _ _ lower-owner)
+      (let
+        [ok : bool true]
+        (lower.compiler-lower-arena-state-release!
+          (lower.compiler-lower-state-arenas lower-owner))
+        ok)]
     [(Err _) false]))
 
 (define (compiler-lower-stdio-ok?) : bool
@@ -20833,7 +20892,10 @@
     (set! (array-ref out i) (stdlib.math.f64-copy-sign 3.0 (array-ref xs i)))))
 (define (main) : i64 0)"]
     (match (lower-test-functions
-      (lower.lower-compiler-source-with-mode src (lower.CompilerLowerMode.Avx2)))
+      (lower-compiler-stdlib-source-with-mode
+        "stdlib/math.tl"
+        (& src)
+        (lower.CompilerLowerMode.Avx2)))
       [(Some functions)
         (test.assert-true
           (=
@@ -20906,8 +20968,9 @@
       (set! (array-ref out-f32 i) (from32 1065353216)))))
 (define (main) : i64 0)"]
     (match (lower-test-functions
-      (lower.lower-compiler-source-with-mode
-        src
+      (lower-compiler-stdlib-source-with-mode
+        "stdlib/math.tl"
+        (& src)
         (lower.CompilerLowerMode.Scalar)))
       [(Some functions)
         (test.assert-true
@@ -22355,14 +22418,14 @@
 (define (run [n : i64]) : i64
   (with-arena r
     (let [s : String (string.int->string n)]
-      (__tl_string_length s))))"]
+      (length s))))"]
     [export-src : String
       "(define (string.int->string [value : i64]) : String
   \"41\")
 (define (helper [n : i64]) (:export-symbol \"helper\") : i64
   (with-arena r
     (let [s : String (string.int->string n)]
-      (__tl_string_length s))))
+      (length s))))
 (define (main) : i64
   (helper 41))"]
     [closed-src : String (compiler-lower-region-source)]

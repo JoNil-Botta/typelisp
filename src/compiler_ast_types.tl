@@ -11220,7 +11220,16 @@
   (ast-decl-path-cons-with-owner-and-provenance-id head owner-id owner-id rest))
 
 (define (ast-decl-root-path-cons [head : String] [rest : AstDeclPathList]) : AstDeclPathList
-  (ast-decl-path-cons-with-owner-id head cbi.compiler-builtin-id-fix-empty rest))
+  (let
+    [provenance-id : i64
+      (if (= (string.string-length (& head)) 0)
+        cbi.compiler-builtin-id-fix-empty
+        (ci.intern (string.copy (& head))))]
+    (ast-decl-path-cons-with-owner-and-provenance-id
+      head
+      cbi.compiler-builtin-id-fix-empty
+      provenance-id
+      rest)))
 
 (define (ast-decl-module-list-with-capacity [capacity : i64]) : AstDeclModuleList
   (let
@@ -12198,7 +12207,7 @@
 
 (define (ast-string-same-storage? [left : (& left str)] [right : (& right str)]) : bool
   (and
-    (= (__tl_string_length left) (__tl_string_length right))
+    (= (string.string-length left) (string.string-length right))
     (unsafe
       (= (ptr->int (string-data left)) (ptr->int (string-data right))))))
 

@@ -41031,11 +41031,17 @@
                       [name-id : i64 source-key-id]
                       [builtin-available : bool
                         (or
-                          (and
-                            cis.intern-macro-global-runtime-owned?
-                            (tc_core.macro-hygiene-global-runtime-binding-id?
+                          (if (cbi.compiler-builtin-private-intrinsic-id?
+                            name-id)
+                            (tc_core.tc-runtime-private-intrinsic-head?
                               (tc_core.tc-context-structural-session scope.ctx)
-                              raw-name))
+                              raw-name)
+                            (and
+                              cis.intern-macro-global-runtime-owned?
+                              (tc_core.macro-hygiene-global-runtime-binding-id?
+                                (tc_core.tc-context-structural-session
+                                  scope.ctx)
+                                raw-name)))
                           (lower-top-level-builtin-available-id?
                             scope.ctx
                             scope.type-env
@@ -79308,15 +79314,33 @@
                     [(Err diag) (Err diag)]
                     [(Ok specialized)
                       (let
+                        [entry-path : String
+                          (if (= (string.string-length (& path)) 0)
+                            "<source>"
+                            (string.copy (& path)))]
+                        [decl-count : i64
+                          (match (& specialized)
+                            [(Program decls) (ast.ast-decl-list-len (& decls))])]
                         [paths : ast.AstDeclPathList
-                          (ast.ast-decl-path-list-new)]
+                          (if (string.eq (& entry-path) "<source>")
+                            (ast.ast-decl-path-list-new)
+                            (let
+                              [out : ast.AstDeclPathList
+                                (ast.ast-decl-path-list-with-capacity
+                                  decl-count)]
+                              [provenance-id : i64
+                                (ci.intern (string.copy (& entry-path)))]
+                              (for [_ (iterator.range 0 decl-count)]
+                                (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+                                  (&mut out)
+                                  (string.copy (& entry-path))
+                                  cbi.compiler-builtin-id-fix-empty
+                                  provenance-id))
+                              out))]
                         [pools : ast.AstNodePoolContext
                           (ast.ast-node-pool-context-capture-active)]
                         [keep-plan : LowerDeclKeepPlan
-                          (match (& specialized)
-                            [(Program decls)
-                              (lower-decl-keep-plan-all
-                                (ast.ast-decl-list-len (& decls)))])]
+                          (lower-decl-keep-plan-all decl-count)]
                         [alias-names : LowerNameEnv
                           (match (& specialized)
                             [(Program decls-box)
@@ -79324,12 +79348,12 @@
                                 lower-state
                                 (deref decls-box)
                                 paths
-                                "<source>"
+                                (string.copy (& entry-path))
                                 Nil
                                 false)])]
                         (lower-driver-typecheck-and-lower
                           (lower-driver-context-serial lower-state mode pools)
-                          "<source>"
+                          entry-path
                           specialized
                           paths
                           keep-plan
@@ -79646,56 +79670,62 @@
   [src : (& str)]
   [request : (& request CompilerLowerRequest)]
   [context : (& context tc_api.TypecheckRequest)]) : ResultCompilerLower
-  (load.compiler-load-session-state-program-cache-disable!
-    (owned_view.compiler-owned-reference-shared-view (& context.load-state)))
-  (tc_core.tc-job-state-set-parser-control!
-    (lower-clone-tc-job-state (& context.job-state))
-    (parser.compiler-parse-control-from-cfg
-      (lower-clone-sym-i64-env (& context.cfgs))))
-  (tc_core.tc-macro-state-bind-source-names!
-    (tc_core.tc-job-state-macro-state
-      (lower-clone-tc-job-state (& context.job-state)))
-    (ci.intern-source-name-session-capture-active-handle))
   (let
-    [loaded : load.ResultCompilerLoadWithPaths
-      (lower-source-load (& path) src context request)]
-    [result : ResultCompilerLower
-      (match loaded
-        [(Ok decls paths modules _)
-          (lower-driver-run-program
-            (LowerDriverContext
-              lower-state
-              (lower-clone-tc-job-state (& context.job-state))
-              (lower-request-mode request)
-              (lower-clone-ast-node-pool-context (& context.pools))
-              (ci.intern-source-name-session-capture-active-handle)
-              (owned_view.compiler-owned-reference-shared-view
-                (& context.load-state))
-              (owned_view.compiler-owned-reference-shared-view
-                (& context.prefix-cache))
-              (ci.intern-compat-state-capture-active)
-              (cbi.state-capture))
-            path
-            (ast.ast-program decls)
-            (ast.ast-decl-path-list-with-modules paths (& modules))
-            (svec.clone-vec (& context.stdlib-roots))
-            (lower-clone-sym-i64-env (& context.cfgs))
-            (string.copy (& context.cache-scope)))]
-        [(Err diagnostic) (Err diagnostic)])]
-    ;; No checked context escapes this boundary: successful IR and spans own
-    ;; their escaped data, and failures already live in the caller's arena.
-    (tc_core.tc-job-state-retire-owned-storage!
-      (lower-clone-tc-job-state (& context.job-state)))
-    (tc_core.tc-prefix-snapshot-cache-clear-for-state! (& context.prefix-cache))
-    (load.compiler-load-session-state-dotted-path-cache-reset!
+    [previous-load : load.CompilerLoadSessionState
+      (load.compiler-load-serial-test-session-state)]
+    (load.compiler-load-session-state-use! (& context.load-state))
+    (load.compiler-load-session-state-program-cache-disable!
       (owned_view.compiler-owned-reference-shared-view (& context.load-state)))
-    (load.compiler-load-session-state-release-stdlib-proofs!
-      (& context.load-state))
-    (load.compiler-load-session-state-embedded-provenance-reset!
-      (& context.load-state))
-    (load.compiler-load-session-state-surface-summaries-reset!
-      (& context.load-state))
-    result))
+    (tc_core.tc-job-state-set-parser-control!
+      (lower-clone-tc-job-state (& context.job-state))
+      (parser.compiler-parse-control-from-cfg
+        (lower-clone-sym-i64-env (& context.cfgs))))
+    (tc_core.tc-macro-state-bind-source-names!
+      (tc_core.tc-job-state-macro-state
+        (lower-clone-tc-job-state (& context.job-state)))
+      (ci.intern-source-name-session-capture-active-handle))
+    (let
+      [loaded : load.ResultCompilerLoadWithPaths
+        (lower-source-load (& path) src context request)]
+      [result : ResultCompilerLower
+        (match loaded
+          [(Ok decls paths modules _)
+            (lower-driver-run-program
+              (LowerDriverContext
+                lower-state
+                (lower-clone-tc-job-state (& context.job-state))
+                (lower-request-mode request)
+                (lower-clone-ast-node-pool-context (& context.pools))
+                (ci.intern-source-name-session-capture-active-handle)
+                (owned_view.compiler-owned-reference-shared-view
+                  (& context.load-state))
+                (owned_view.compiler-owned-reference-shared-view
+                  (& context.prefix-cache))
+                (ci.intern-compat-state-capture-active)
+                (cbi.state-capture))
+              path
+              (ast.ast-program decls)
+              (ast.ast-decl-path-list-with-modules paths (& modules))
+              (svec.clone-vec (& context.stdlib-roots))
+              (lower-clone-sym-i64-env (& context.cfgs))
+              (string.copy (& context.cache-scope)))]
+          [(Err diagnostic) (Err diagnostic)])]
+      ;; No checked context escapes this boundary: successful IR and spans own
+      ;; their escaped data, and failures already live in the caller's arena.
+      (tc_core.tc-job-state-retire-owned-storage!
+        (lower-clone-tc-job-state (& context.job-state)))
+      (tc_core.tc-prefix-snapshot-cache-clear-for-state!
+        (& context.prefix-cache))
+      (load.compiler-load-session-state-dotted-path-cache-reset!
+        (owned_view.compiler-owned-reference-shared-view (& context.load-state)))
+      (load.compiler-load-session-state-release-stdlib-proofs!
+        (& context.load-state))
+      (load.compiler-load-session-state-embedded-provenance-reset!
+        (& context.load-state))
+      (load.compiler-load-session-state-surface-summaries-reset!
+        (& context.load-state))
+      (load.compiler-load-session-state-restore! previous-load)
+      result)))
 
 (define (lower-source-request
   [lower-state : CompilerLowerState]

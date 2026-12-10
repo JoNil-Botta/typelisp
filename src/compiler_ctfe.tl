@@ -46,7 +46,8 @@
   ;; Hash-table backing arrays outlive per-file scratch arenas. Growth switches
   ;; to this owning compiler-job arena before publishing a replacement array.
   (map-storage-arena i64)
-  (expansion-module-id i64))
+  (expansion-module-id i64)
+  (shared-local-ordinal i64))
 
 (defstruct CompilerCtfeMacroState
   (address i64))
@@ -68,7 +69,8 @@
         false
         (ci.InternSourceNameSessionHandle 0)
         (arena.tl_arena_current)
-        -1))
+        -1
+        0))
     (CompilerCtfeMacroState
       (cast
         (unsafe
@@ -100,6 +102,30 @@
         (cast state.address : u64)
         : (MutPtr CompilerCtfeMacroStateData))
       data)))
+
+(define (ctfe-fresh-shared-local-id
+  [state : CompilerCtfeMacroState]
+  [base-name : String]) : i64
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (compiler-ctfe-macro-state-structural-session state)]
+    [active-session : cis.InternStructuralSessionHandle
+      (if (cis.intern-structural-session-valid? session)
+        session
+        (cis.intern-structural-session-handle-from-source-names
+          (ci.intern-source-name-session-capture-active-handle)))]
+    [ordinal : i64
+      (unsafe
+        (deref (compiler-ctfe-macro-state-view state)).shared-local-ordinal)]
+    (unsafe
+      (set!
+        (deref (compiler-ctfe-macro-state-ptr state)).shared-local-ordinal
+        (+ ordinal 1)))
+    (cis.intern-fresh-local-identity-raw
+      (cis.intern-structural-session-fresh-local-identity
+        active-session
+        ordinal
+        (ci.intern base-name)))))
 
 (define (compiler-ctfe-macro-state-bind-source-names!
   [state : CompilerCtfeMacroState]
@@ -672,10 +698,10 @@
     (ctfe-builtin-expr-binding-clause-list-inspector-id? name-id)))
 
 (defmacro (ctfe-private-string-length [text : Expr]) : i64
-  `(__tl_string_length ,text))
+  `(string.string-length ,text))
 
 (defmacro (ctfe-private-string-ref [text : Expr] [index : Expr]) : char
-  `(__tl_string_ref ,text ,index))
+  `(string.string-ref ,text ,index))
 
 ;; A compile-time value. Scalars; Expr / ExprList aggregates
 ;; for macro transformers; TypeInfo pseudo-values back the
@@ -1521,6 +1547,7 @@
 (defstruct CtfeRepresentation
   (module i64)
   (provider i64)
+  (private-intrinsic-provider i64)
   (module-providers ctfe_key_map.Map))
 
 (defstruct CtfeEnvMetadata
@@ -1620,6 +1647,7 @@
     macro-state
     (CtfeRepresentation
       (ctfe-representation-unchecked)
+      -1
       -1
       (ctfe-empty-module-providers))))
 
@@ -2360,6 +2388,46 @@
 ;; it keeps the module-family test, not the provider's (#8733).
 (define (ctfe-provider-admitted) : i64
   -5)
+
+;; The loader's stdlib provider (`compiler-load-provider-stdlib`, #11186).
+(define (ctfe-provider-stdlib) : i64
+  -2)
+
+;; Update only the private-intrinsic definition-site provider on `env` while
+;; preserving its caller-side (:opaque) representation authority (#11186).
+(define (ctfe-env-with-private-intrinsic-provider
+  [env : CtfeEnv]
+  [provider : i64]) : CtfeEnv
+  (let
+    [metadata : CtfeEnvMetadata (ctfe-env-metadata-read env.metadata)]
+    (set! metadata.representation.private-intrinsic-provider provider)
+    (set! env.metadata (ctfe-env-metadata-box-new metadata))
+    env))
+
+(define (ctfe-private-intrinsic-admitted?
+  [env : (& env CtfeEnv)]
+  [head-id : i64]) : bool
+  (let
+    [view : CtfeEnv (deref env)]
+    [provider : i64
+      (__tl-project-field
+        (__tl-project-field
+          (ctfe-env-metadata-read view.metadata)
+          representation)
+        private-intrinsic-provider)]
+    (or
+      (= provider (ctfe-provider-admitted))
+      (= provider (ctfe-provider-stdlib))
+      (and
+        cis.intern-macro-global-runtime-private-intrinsic?
+        (match (cis.intern-structural-session-macro-global-record-for-raw
+          (ctfe-env-structural-session env)
+          head-id)
+          [(Some record)
+            (match record.role
+              [(RuntimePrivateIntrinsic) true]
+              [_ false])]
+          [(No) false])))))
 
 ;; The representation module of an evaluation no module's code runs, such as
 ;; a lowering-time refold of a comptime form typecheck already admitted.
@@ -8479,7 +8547,7 @@
       (& (ast.ast-expr-cons value-node (& (ast.ast-expr-list-new)))))
     (let
       [value-name : i64
-        (ctfe-materialize-generated-name-id "__tl_shared_call_value")]
+        (ctfe-fresh-shared-local-id state "__tl_ctfe_shared_call")]
       [bindings : ast.AstLetBindingList (ast.ast-let-binding-list-new)]
       [local-node : i64
         (ast.ast-node-pool-context-expr-push pools (Var value-name))]
@@ -9917,6 +9985,7 @@
 ;; place: an rvalue first gets a hidden lexical owner, mirroring
 ;; `expr-shared-call1` while allowing multiple uses in `body`.
 (define (ctfe-expr-shared-let-scope-node
+  [state : CompilerCtfeMacroState]
   [pools : ast.AstNodePoolContext]
   [name-id : i64]
   [init-node : i64]
@@ -9925,9 +9994,13 @@
     [direct? : bool
       (ctfe-expr-borrowable-place-node-with-pools? (& pools) init-node)]
     [owner-name : i64
-      (ctfe-materialize-generated-name-id "__tl_shared_scope_value")]
+      (if direct?
+        -1
+        (ctfe-fresh-shared-local-id state "__tl_ctfe_shared_scope"))]
     [owner-node : i64
-      (ast.ast-node-pool-context-expr-push pools (Var owner-name))]
+      (if direct?
+        -1
+        (ast.ast-node-pool-context-expr-push pools (Var owner-name)))]
     [borrow-node : i64
       (ast.ast-expr-borrow-with-pools
         pools
@@ -10160,6 +10233,7 @@
                           env
                           (if shared?
                             (ctfe-expr-shared-let-scope-node
+                              (ctfe-env-macro-state env)
                               (ctfe-env-syntax-pool-context env)
                               name-id
                               init-node
@@ -10767,10 +10841,16 @@
                 (if (= call-id lookup-id)
                   (string.copy lookup-name)
                   (ci.intern-str call-id))]
+              [private-admitted? : bool
+                (or
+                  (not (cbi.compiler-builtin-private-intrinsic-id? lookup-id))
+                  (ctfe-private-intrinsic-admitted? (& env) name))]
               [string-helper-candidate : bool
-                (ctfe-string-helper-candidate-name-id?
-                  (& lookup-name)
-                  lookup-id)]
+                (and
+                  private-admitted?
+                  (ctfe-string-helper-candidate-name-id?
+                    (& lookup-name)
+                    lookup-id))]
               (cond
                 [(or
                     (string.eq call-name "expr-for-owned-state")
@@ -10882,7 +10962,9 @@
                     fuel)]
                 [(ctfe-builtin-comptime-error-id? call-id)
                   (ctfe-eval-comptime-error-call args expr env fuel)]
-                [(cbi.compiler-builtin-typecheck-float-sqrt-id? lookup-id)
+                [(and
+                    private-admitted?
+                    (cbi.compiler-builtin-typecheck-float-sqrt-id? lookup-id))
                   (ctfe-eval-error
                     expr
                     "compile-time square root is not supported; use __tl_float_sqrt at runtime")]

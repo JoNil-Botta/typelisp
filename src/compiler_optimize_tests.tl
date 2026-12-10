@@ -91255,6 +91255,139 @@ exit:
                         "prod -O2 and --verify-ir -O2 match on GlobalAddr sret program"))])])])])))
 
 (test
+  ssa-construct-return-storage-tailcall-and-return-loops
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+    [reps : ir.CompilerIrRepresentationIndex
+      (ir.compiler-ir-representation-index-empty)]
+    [session : cis.InternStructuralSessionHandle
+      (cis.InternStructuralSessionHandle 0)]
+    [raw : ir.CompilerIrProgram
+      (irt.program
+        "function @mix(out=%0:u64, x=%1:i64) -> u64 vars 2 abi return-storage internal-leading arg 0 bytes 24 align 8 output SretValue result u64 params (u64 i64) source (-> i64 SretValue) {
+         entry:
+           store_ptr %0, %1 : i64
+           return %0
+         }
+         function @tail_loop(out=%0:u64, x=%1:i64) -> u64 vars 5 abi return-storage internal-leading arg 0 bytes 24 align 8 output SretValue result u64 params (u64 i64) source (-> i64 SretValue) cold {
+         entry__ssa_entry:
+           jump entry
+         entry:
+           %2 = lt %1, 0 : i64
+           branch %2, loop, exit
+         loop:
+           %3 = sub %1, 1 : i64
+           %0 = mov %0 : u64
+           %1 = mov %3 : i64
+           jump entry
+         exit:
+           tailcall mix(%0, %1) : u64
+         }
+         function @ret_loop(out=%0:u64, x=%1:i64) -> u64 vars 5 abi return-storage internal-leading arg 0 bytes 24 align 8 output SretValue result u64 params (u64 i64) source (-> i64 SretValue) {
+         entry__ssa_entry:
+           jump entry
+         entry:
+           %2 = lt %1, 0 : i64
+           branch %2, loop, exit
+         loop:
+           %3 = sub %1, 1 : i64
+           %0 = mov %0 : u64
+           %1 = mov %3 : i64
+           jump entry
+         exit:
+           store_ptr %0, %1 : i64
+           return %0
+         }")]
+    (match raw
+      [(Program _ fns _ _)
+        (let
+          [tail-fn (ir.compiler-ir-function-seq-borrow (& fns) 1)]
+          [ret-fn (ir.compiler-ir-function-seq-borrow (& fns) 2)]
+          [tail-ctx : opt.OptCfgContext
+            (opt.opt-cfg-context-build (opt.opt-function-blocks tail-fn))]
+          [ret-ctx : opt.OptCfgContext
+            (opt.opt-cfg-context-build (opt.opt-function-blocks ret-fn))]
+          [prev-prod : opt.CompilerOptDebugScope
+            (opt.compiler-opt-debug-enter! session false "" false)]
+          [tail-prod : opt.OptSsaConstructResult
+            (opt.opt-ssa-construct-function-from-context-and-representations-result
+              bases
+              (& reps)
+              (ir.clone-compiler-ir-function tail-fn)
+              (& tail-ctx)
+              true)]
+          [ret-prod : opt.OptSsaConstructResult
+            (opt.opt-ssa-construct-function-from-context-and-representations-result
+              bases
+              (& reps)
+              (ir.clone-compiler-ir-function ret-fn)
+              (& ret-ctx)
+              true)]
+          [_leave-prod : unit (opt.compiler-opt-debug-leave! prev-prod)]
+          [prev-ver : opt.CompilerOptDebugScope
+            (opt.compiler-opt-debug-enter! session false "" true)]
+          [tail-ver : opt.OptSsaConstructResult
+            (opt.opt-ssa-construct-function-from-context-and-representations-result
+              bases
+              (& reps)
+              (ir.clone-compiler-ir-function tail-fn)
+              (& tail-ctx)
+              true)]
+          [ret-ver : opt.OptSsaConstructResult
+            (opt.opt-ssa-construct-function-from-context-and-representations-result
+              bases
+              (& reps)
+              (ir.clone-compiler-ir-function ret-fn)
+              (& ret-ctx)
+              true)]
+          [_leave-ver : unit (opt.compiler-opt-debug-leave! prev-ver)]
+          (match tail-prod
+            [(Result prod-out _ prod-verdict)
+              (match tail-ver
+                [(Result ver-out _ ver-verdict)
+                  (test.assert-true
+                    (match prod-verdict
+                      [(Accepted) true]
+                      [_ false])
+                    "prod accepts SSA on return-storage tailcall loop")
+                  (test.assert-true
+                    (match ver-verdict
+                      [(Accepted) true]
+                      [_ false])
+                    "--verify-ir accepts SSA on return-storage tailcall loop")
+                  (test.assert-true
+                    (not (opt.opt-function-eq bases (& prod-out) tail-fn))
+                    "return-storage tailcall loop is renamed to SSA")
+                  (test.assert-true
+                    (opt.opt-function-eq bases (& prod-out) (& ver-out))
+                    "prod and --verify-ir SSA match on return-storage tailcall loop")
+                  (test.assert-true
+                    (opt.opt-verify-ok?
+                      (& (opt.opt-verify-function (& prod-out))))
+                    "committed return-storage tailcall loop verifies")])])
+          (match ret-prod
+            [(Result prod-out _ prod-verdict)
+              (match ret-ver
+                [(Result ver-out _ ver-verdict)
+                  (test.assert-true
+                    (match prod-verdict
+                      [(Refused) true]
+                      [_ false])
+                    "prod refuses SSA on return-storage loop whose return uses hidden phi")
+                  (test.assert-true
+                    (match ver-verdict
+                      [(Refused) true]
+                      [_ false])
+                    "--verify-ir refuses SSA on return-storage loop whose return uses hidden phi")
+                  (test.assert-true
+                    (opt.opt-function-eq bases (& prod-out) ret-fn)
+                    "prod rolls back refused return-storage loop unchanged")
+                  (test.assert-true
+                    (opt.opt-function-eq bases (& prod-out) (& ver-out))
+                    "prod and --verify-ir rollback match on return-storage return loop")])]))])))
+
+(test
   full-verifier-pass-mutation-coverage
   (tl_arena_poison_enable)
   (opt.opt-verify-test-start!)

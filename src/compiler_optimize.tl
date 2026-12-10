@@ -12943,7 +12943,8 @@
   [context : (& OptCfgContext)]
   [blocks : ir.CompilerIrBlockList]
   [frame : i64]
-  [strict? : bool]) : OptFunctionPassResult
+  [strict? : bool]
+  [verify-return-storage? : bool]) : OptFunctionPassResult
   (let
     [next : ir.CompilerIrFunction
       (opt-function-with-frame-blocks fallback frame blocks)]
@@ -12952,12 +12953,16 @@
         (& context.index)
         (& (opt-function-blocks (& next))))]
     [diagnostics? : bool (opt-verify-diagnostics-active?)]
-    (if (or diagnostics? (not (opt-cfg-context-all-blocks-reachable? context)))
-      (match (if diagnostics?
-        (opt-verify-post-at
-          pass
-          (opt-verify-function-with-context (& next) context))
-        (opt-verify-function-with-context (& next) context))
+    [full-verify? : bool
+      (or diagnostics? (not (opt-cfg-context-all-blocks-reachable? context)))]
+    (if (or full-verify? verify-return-storage?)
+      (match (cond
+        [diagnostics?
+          (opt-verify-post-at
+            pass
+            (opt-verify-function-with-context (& next) context))]
+        [full-verify? (opt-verify-function-with-context (& next) context)]
+        [else (opt-verify-function-return-storage (& next))])
         [(Ok) (Result next true)]
         [(Err reason)
           (opt-cfg-index-refresh-blocks!
@@ -14823,6 +14828,18 @@
     (+= opt-verify-test-pass-count 1)
     (set! opt-verify-test-active? true)))
 
+(define (opt-verify-function-return-storage
+  [func : (& func ir.CompilerIrFunction)]) : ResultCompilerOptimizeVerify
+  (let
+    [catalog : ir.CompilerIrReturnStorageIndex
+      (ir.compiler-ir-return-storage-index-empty)]
+    (opt-verify-return-storage-function-with-bases
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (ir.compiler-ir-type-pool-count
+        (ast.ast-node-pool-reader-context-current))
+      func
+      (& catalog))))
+
 (define (opt-verify-function-with-context
   [func : (& func ir.CompilerIrFunction)]
   [context : (& context OptCfgContext)]) : ResultCompilerOptimizeVerify
@@ -14839,14 +14856,7 @@
             (& context.index)
             (& (opt-function-blocks func))))]
       [_ (try (opt-verify-function-body-with-context (& func) context))]
-      [catalog : ir.CompilerIrReturnStorageIndex
-        (ir.compiler-ir-return-storage-index-empty)]
-      (opt-verify-return-storage-function-with-bases
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (ir.compiler-ir-type-pool-count
-          (ast.ast-node-pool-reader-context-current))
-        (& func)
-        (& catalog)))))
+      (opt-verify-function-return-storage (& func)))))
 
 ;; Pipeline-level verification consolidation: the opt2 pipeline verifies the
 ;; SSA function once per iteration before the loop-pass cluster and threads
@@ -18048,7 +18058,8 @@
               context
               next-blocks
               next-frame
-              false)
+              false
+              true)
               [(Result func committed?)
                 (OptSsaConstructResult.Result
                   func
@@ -18132,21 +18143,6 @@
               phi-next
               blocks)))])))
 
-(define (opt-ssa-facts-mark-return-storage-hidden
-  [abi : (& ir.CompilerIrFunctionAbi)]
-  [params : (& ir.CompilerIrParamSeq)]
-  [facts : OptSsaFacts]) : OptSsaFacts
-  (match abi
-    [(ir.CompilerIrFunctionAbi.ReturnStorage boxed)
-      (let
-        [hidden-index : i64 (deref boxed).index]
-        (if (and (>= hidden-index 0) (< hidden-index params.len))
-          (match (ir.compiler-ir-param-seq-borrow params hidden-index)
-            [(ir.CompilerIrParam.Param _ _ hidden-var)
-              (opt-ssa-facts-bad-var facts hidden-var)])
-          facts))]
-    [_ facts]))
-
 ;; `entry-context` is consumed only when `entry-context-valid?` reports that it
 ;; was built for `func`'s current blocks; otherwise this builds its own, exactly
 ;; as before. The pre-SSA rotation pass hands its context down this way.
@@ -18157,7 +18153,7 @@
   [entry-context : (& OptCfgContext)]
   [entry-context-valid? : bool]) : OptSsaConstructResult
   (match (& func)
-    [(Function _ params _ frame blocks function-abi _)
+    [(Function _ params _ frame blocks _ _)
       (let
         [context : OptCfgContext
           (if entry-context-valid?
@@ -18181,14 +18177,11 @@
           [else
             (let
               [facts : OptSsaFacts
-                (opt-ssa-facts-mark-return-storage-hidden
-                  (& function-abi)
+                (opt-ssa-facts-from-function-with-representations
+                  type-segment-bases
+                  representations
                   (& params)
-                  (opt-ssa-facts-from-function-with-representations
-                    type-segment-bases
-                    representations
-                    (& params)
-                    blocks))]
+                  blocks)]
               (cond
                 ;; Pre-existing lowerer phis are fine (their inputs are rewritten
                 ;; per edge during materialization); only a phi DST that is
@@ -101216,6 +101209,7 @@
                   context
                   next
                   next-frame
+                  false
                   false))))]))
     (Result func false)))
 
@@ -101818,7 +101812,8 @@
                   context
                   next
                   (opt-function-frame (& func))
-                  true))
+                  true
+                  false))
               (Result func false))])))))
 
 (define (opt-uniform-phi-function-pass

@@ -11227,6 +11227,8 @@ Common Command Options:
   --backend-mode <mode>          scalar, sse2, avx2, or avx512
   --manifest-path <file>         Package manifest path
   --stdlib-root <dir>            Search root for stdlib/... imports
+  --max-errors <n>               Errors reported per compiled root before
+                                 stopping (1 to 1000000; default 50)
   --opt-level <0|1|2|s>|-Os            Select optimizer level
   --debug, -g                    Emit source line and unwind debug information
   --backtrace                    Alias for --debug (includes fatal-backtrace metadata)

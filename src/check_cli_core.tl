@@ -63,7 +63,7 @@
 (define (check-cli-options)
   (:cold) : String
   (str_cat.str-cat
-    "--stdlib-root <dir> --cfg <name> --target <target> --backend-mode <mode> --opt-level <0|1|2|s> -Os --debug|-g|--backtrace --manifest-path <file> --batch <file> "
+    "--stdlib-root <dir> --max-errors <n> --cfg <name> --target <target> --backend-mode <mode> --opt-level <0|1|2|s> -Os --debug|-g|--backtrace --manifest-path <file> --batch <file> "
     (cli_option.cli-package-options)
     (tli_cli.tli-sysroot-cli-options)))
 
@@ -115,6 +115,8 @@
     (when
       (or has-input has-batch)
       (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true))
+    (compiler_driver_core.compiler-driver-use-error-limit!
+      options.paths.max-errors)
     (cond
       [args.failed (Err args.error)]
       [(and
@@ -155,7 +157,9 @@
   (:cold) : unit
   (when
     (events.machine?)
-    (compiler_driver_core.compiler-driver-emit-diagnostics! (& diagnostics))
+    (compiler_driver_core.compiler-driver-emit-checked-diagnostics!
+      (& diagnostics)
+      (tc.tc-job-state-error-budget (tc.tc-serial-job-state)))
     (return unit))
   (let
     [count : i64 (cdiag.compiler-diagnostic-list-count diagnostics)]
@@ -173,7 +177,9 @@
   (:cold) : text_buf.TextBuf
   (when
     (events.machine?)
-    (compiler_driver_core.compiler-driver-emit-diagnostics! (& diagnostics))
+    (compiler_driver_core.compiler-driver-emit-checked-diagnostics!
+      (& diagnostics)
+      (tc.tc-job-state-error-budget (tc.tc-serial-job-state)))
     (return err-buf))
   (let
     [count : i64 (cdiag.compiler-diagnostic-list-count diagnostics)]

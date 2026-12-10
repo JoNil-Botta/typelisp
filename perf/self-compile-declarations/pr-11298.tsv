@@ -1,1 +1,0 @@
-self_compile/compile_cli_opt1	6600	PE DLL export pipeline (.def reader, export policy, export directory): ~3k new compiler lines, no hot-path change

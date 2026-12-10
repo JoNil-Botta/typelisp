@@ -3,6 +3,7 @@
 (import linker_elf_static_build_id as build_id)
 (import linker_elf_static_input as input)
 (import compiler_object_layout as layout)
+(import linker_gc_core as gc)
 (import stdlib.iterator)
 (import stdlib.sort)
 (import (sort.vec i64) as array_sort)
@@ -72,18 +73,20 @@
       input.data]
     [else 0]))
 
+;; A constructor array boundary (`boundary-class` `input.data`) in `arrays`:
+;; the even ids start each array, the odd ids end it.
+(define (array-boundary [arrays : (& (Array Range 3))] [section : i64]) : i64
+  (let
+    [offset : i64 (- input.first-array section)]
+    [r : Range (array-ref arrays (/ offset 2))]
+    (if (= (% offset 2) 0)
+      r.start
+      r.end)))
+
 (define (boundary-address [p : (& Plan)] [section : i64]) : i64
   (when
     (= (boundary-class section) input.data)
-    (let
-      [offset : i64 (- input.first-array section)]
-      [r : Range (array-ref p.arrays (/ offset 2))]
-      (return
-        (+
-          image-base
-          (if (= (% offset 2) 0)
-            r.start
-            r.end)))))
+    (return (+ image-base (array-boundary (& p.arrays) section))))
   (let
     [r : Range (array-ref p.ranges (boundary-class section))]
     (+
@@ -110,6 +113,218 @@
     (if (> cursor max-image)
       (Err (graph.capacity! g "static ELF image exceeds layout limit"))
       (Ok cursor))))
+
+;; Whether `name` is a C identifier, which gives its output section GNU's
+;; `__start_<name>` and `__stop_<name>`.
+(define (c-identifier? [name : (& str)]) : bool
+  (let
+    [n : i64 (string.string-length name)]
+    (and
+      (> n 0)
+      (all? [k (iterator.range 0 n)]
+        (let
+          [c : i64 (cast (string.char-at name k) : i64)]
+          (or
+            (= c 95)
+            (and (>= c 65) (<= c 90))
+            (and (>= c 97) (<= c 122))
+            (and (> k 0) (>= c 48) (<= c 57))))))))
+
+;; The output classes whose C-identifier sections get start/stop symbols.
+(define (bounded-class? [class : i64]) : bool
+  (or
+    (= class input.code)
+    (= class input.rodata)
+    (= class input.data)
+    (= class input.bss)))
+
+;; Define the linker boundary `name` at `section` + `value` for a reference
+;; to it: hidden, so never exported. An input definition conflicts, except
+;; for the abort rows; only the backtrace tables define theirs unreferenced.
+(define (provide-boundary!
+  [g : (&mut graph.Graph)]
+  [name : String]
+  [section : i64]
+  [value : i64]) : graph.Status
+  (let
+    [prior : i64 (graph.global g (& name))]
+    (when
+      (and (>= prior 0) (!= (boundary-class section) input.abort-rows))
+      (return
+        (Err (cat.str-cat "conflicting linker boundary definition: " name))))
+    (if (or
+      (= prior graph.undefined)
+      (= prior graph.weak-undefined)
+      (and
+        (= prior graph.absent)
+        (or
+          (= (boundary-class section) input.backtrace-map)
+          (= (boundary-class section) input.backtrace-strings))))
+      (graph.add-symbol!
+        g
+        (graph.LinkSymbol name section value true false false false 16 2 0))
+      (Ok))))
+
+;; `__<kind>_array_<suffix>` for constructor array `kind`.
+(define (array-bound-name [kind : i64] [suffix : (& str)]) : String
+  (cat.str-cat
+    (match kind
+      [0 "__preinit_array_"]
+      [1 "__init_array_"]
+      [_ "__fini_array_"])
+    suffix))
+
+;; `__{preinit,init,fini}_array_{start,end}`, equal when an array is empty.
+(define (provide-array-bounds! [g : (&mut graph.Graph)]) : graph.Status
+  (for [kind (iterator.range 0 3)]
+    (try
+      (provide-boundary!
+        g
+        (array-bound-name kind "start")
+        (input.array-first kind)
+        0))
+    (try
+      (provide-boundary!
+        g
+        (array-bound-name kind "end")
+        (- (input.array-first kind) 1)
+        0)))
+  (Ok))
+
+;; Whether section `i` may carry GNU's start/stop symbols: a bounded class
+;; and a C-identifier name.
+(define (bounded? [g : (& r graph.Graph)] [i : i64]) : bool
+  (let
+    [s : (& r graph.LinkSection) (& (array-ref g.sections.slots i))]
+    (and (bounded-class? s.class) (c-identifier? (& s.name)))))
+
+;; The live sections of `name` in a bounded class: the first, the last and
+;; their class, or a first of -1 when there is none and a class of -1 when
+;; they span classes.
+(defstruct Run
+  (first i64)
+  (last i64)
+  (class i64))
+
+(define (run-of [g : (& r graph.Graph)] [name : (& str)]) : Run
+  (let
+    [run : Run (Run -1 -1 0)]
+    (for [i (iterator.range 0 g.sections.len)]
+      (let
+        [s : (& r graph.LinkSection) (& (array-ref g.sections.slots i))]
+        (when
+          (and
+            (graph.live? g i)
+            (bounded-class? s.class)
+            (string.eq (& s.name) name))
+          (cond
+            [(< run.first 0) (set! run (Run i i s.class))]
+            [(!= s.class run.class) (set! run (Run run.first i -1))]
+            [else (set! run.last i)]))))
+    run))
+
+;; GNU's `__start_<name>`/`__stop_<name>` for each live output section named
+;; after a C identifier that a reference names: the start of the run of its
+;; sections (`place-sections!`) and the end of the last. A name whose sections
+;; span output classes has no single run and fails closed.
+(define (provide-section-bounds! [g : (&mut graph.Graph)]) : graph.Status
+  (for [i (iterator.range 0 g.sections.len)]
+    (when
+      (and (graph.live? g i) (bounded? g i))
+      (let
+        [name : String (string.copy (& (array-ref g.sections.slots i).name))]
+        [run : Run (run-of g (& name))]
+        (when
+          (= run.first i)
+          (let
+            [start : String (cat.str-cat "__start_" (string.copy (& name)))]
+            [stop : String (cat.str-cat "__stop_" (string.copy (& name)))]
+            (when
+              (and (< run.class 0) (bound-referenced? g i))
+              (return
+                (Err
+                  (cat.str-cat
+                    "sections named "
+                    name
+                    " span output classes; "
+                    start
+                    " has no single range"))))
+            (when
+              (>= run.class 0)
+              (try (provide-boundary! g start run.first 0))
+              (try
+                (provide-boundary!
+                  g
+                  stop
+                  run.last
+                  (array-ref g.sections.slots run.last).size))))))))
+  (Ok))
+
+;; The linker boundaries of a C-class link: the constructor arrays' and every
+;; referenced C-identifier section's.
+(define (provide-boundaries! [g : (&mut graph.Graph)]) : graph.Status
+  (try (provide-array-bounds! g))
+  (provide-section-bounds! g))
+
+;; Section GC keeps every section named `X` when an input references
+;; `__start_X` or `__stop_X`, as GNU ld does without -z start-stop-gc.
+(define (retain-bounded! [g : (&mut graph.Graph)]) : unit
+  (for [i (iterator.range 0 g.sections.len)]
+    (when
+      (and (bounded? g i) (bound-referenced? g i))
+      (graph.root! g i (gc.Retain)))))
+
+;; Whether an input references `__start_<name>` or `__stop_<name>` of section
+;; `i`'s name.
+(define (bound-referenced? [g : (& r graph.Graph)] [i : i64]) : bool
+  (let
+    [name : (& r str) (& (array-ref g.sections.slots i).name)]
+    (or
+      (referenced? g (& (cat.str-cat "__start_" (string.copy name))))
+      (referenced? g (& (cat.str-cat "__stop_" (string.copy name)))))))
+
+(define (referenced? [g : (& graph.Graph)] [name : (& str)]) : bool
+  (let
+    [at : i64 (graph.global g name)]
+    (or (= at graph.undefined) (= at graph.weak-undefined))))
+
+;; The names `provide-boundaries!` may define, for provider selection to
+;; treat as defined by the output.
+(define (boundary-names [g : (& r graph.Graph)]) : (__tl_dyn-array String)
+  (let
+    [count : i64 6]
+    (for [i (iterator.range 0 g.sections.len)]
+      (when (named-run? g i) (+= count 2)))
+    (let
+      [out : (__tl_dyn-array String) (__tl_make-array String count)]
+      [n : i64 0]
+      (for [kind (iterator.range 0 3)]
+        (set! (array-ref out n) (array-bound-name kind "start"))
+        (set! (array-ref out (+ n 1)) (array-bound-name kind "end"))
+        (+= n 2))
+      (for [i (iterator.range 0 g.sections.len)]
+        (when
+          (named-run? g i)
+          (let
+            [name : (& r str) (& (array-ref g.sections.slots i).name)]
+            (set! (array-ref out n) (cat.str-cat "__start_" (string.copy name)))
+            (set!
+              (array-ref out (+ n 1))
+              (cat.str-cat "__stop_" (string.copy name)))
+            (+= n 2))))
+      out)))
+
+;; Whether section `i` is the first of a C-identifier name in a bounded class.
+(define (named-run? [g : (& r graph.Graph)] [i : i64]) : bool
+  (and
+    (bounded? g i)
+    (let
+      [name : (& r str) (& (array-ref g.sections.slots i).name)]
+      (not
+        (any? [j (iterator.range 0 i)]
+          (and
+            (bounded-class? (array-ref g.sections.slots j).class)
+            (string.eq (& (array-ref g.sections.slots j).name) name)))))))
 
 ;; The static profile emits no SHT_*_ARRAY output sections: its start code
 ;; walks each array through `__<kind>_array_start/end`, so the arrays are runs
@@ -146,6 +361,19 @@
         (set! (array-ref p.arrays kind).end cursor)))
     (Ok cursor)))
 
+(define (placeable?
+  [g : (& graph.Graph)]
+  [class : i64]
+  [placed : (& (__tl_dyn-array bool))]
+  [i : i64]) : bool
+  (and
+    (graph.live? g i)
+    (= (array-ref g.sections.slots i).class class)
+    (not (and (< i (array-length placed)) (array-ref placed i)))))
+
+;; Input order, except that the sections named after a C identifier follow
+;; the first of their name, as GNU ld's output sections do, so
+;; `__start_<name>` and `__stop_<name>` bound one run (`provide-section-bounds!`).
 (define (place-sections!
   [g : (&mut graph.Graph)]
   [class : i64]
@@ -153,13 +381,22 @@
   [start : i64]) : Placement
   (let
     [cursor : i64 start]
+    [grouped : (__tl_dyn-array bool) (__tl_make-array bool g.sections.len)]
     (for [i (iterator.range 0 g.sections.len)]
       (when
-        (and
-          (graph.live? g i)
-          (= (array-ref g.sections.slots i).class class)
-          (not (and (< i (array-length placed)) (array-ref placed i))))
-        (set! cursor (try (place! g i cursor)))))
+        (and (placeable? g class placed i) (not (array-ref grouped i)))
+        (set! cursor (try (place! g i cursor)))
+        (when
+          (c-identifier? (& (array-ref g.sections.slots i).name))
+          (for [j (iterator.range (+ i 1) g.sections.len)]
+            (when
+              (and
+                (placeable? g class placed j)
+                (string.eq
+                  (& (array-ref g.sections.slots j).name)
+                  (& (array-ref g.sections.slots i).name)))
+              (set! (array-ref grouped j) true)
+              (set! cursor (try (place! g j cursor))))))))
     (Ok cursor)))
 
 (define (place-class! [g : (&mut graph.Graph)] [class : i64] [start : i64]) : Placement
@@ -302,3 +539,109 @@
             (graph.array-key-section (array-ref entries.slots i))
             (array-ref want i)
             "constructor array order"))))))
+
+(cfg
+  test
+  (define (bounds-section!
+    [g : (&mut graph.Graph)]
+    [name : (& str)]
+    [class : i64]) : i64
+    (let
+      [index : i64 g.sections.len]
+      (graph.add-section!
+        g
+        (graph.LinkSection
+          (string.copy name)
+          class
+          8
+          8
+          (__tl_make-array u8 8)
+          -1
+          -1
+          0))
+      index)))
+
+(cfg
+  test
+  (define (bounds-ref! [g : (&mut graph.Graph)] [name : (& str)]) : unit
+    (match (graph.add-symbol!
+      g
+      (graph.LinkSymbol
+        (string.copy name)
+        graph.undefined
+        0
+        true
+        false
+        false
+        false
+        16
+        0
+        0))
+      [(Ok) unit]
+      [(Err why) (test.assert-owned-string-eq why "" "add reference")])))
+
+;; GNU's start/stop names: C identifiers only. A referenced name's sections
+;; are retained and run together around other sections; one whose sections
+;; span output classes fails closed.
+(cfg
+  test
+  (test
+    c-identifier-section-bounds
+    (test.assert-true (c-identifier? "my_sec1") "identifier")
+    (test.assert-false (c-identifier? ".data") "dotted")
+    (test.assert-false (c-identifier? "1sec") "leading digit")
+    (test.assert-false (c-identifier? "") "empty")
+    (let
+      [g : graph.Graph (graph.new)]
+      [a : i64 (bounds-section! (&mut g) "mysec" input.data)]
+      [other : i64 (bounds-section! (&mut g) "other" input.data)]
+      [b : i64 (bounds-section! (&mut g) "mysec" input.data)]
+      (bounds-ref! (&mut g) "__start_mysec")
+      (bounds-ref! (&mut g) "__stop_mysec")
+      (graph.resolve-winners! (&mut g))
+      (retain-bounded! (&mut g))
+      (match (graph.mark! (&mut g))
+        [(Ok) unit]
+        [(Err why) (test.assert-owned-string-eq why "" "mark")])
+      (test.assert-true (graph.live? (& g) b) "a referenced run is retained")
+      (test.assert-false (graph.live? (& g) other) "others are collected")
+      (match (place-sections!
+        (&mut g)
+        input.data
+        (& (__tl_make-array bool 0))
+        0)
+        [(Ok end) (test.assert-i64-eq end 16 "the run is contiguous")]
+        [(Err why) (test.assert-owned-string-eq why "" "place")])
+      (match (provide-section-bounds! (&mut g))
+        [(Ok) unit]
+        [(Err why) (test.assert-owned-string-eq why "" "provide")])
+      (graph.resolve-winners! (&mut g))
+      (let
+        [start : i64 (graph.global (& g) "__start_mysec")]
+        [stop : i64 (graph.global (& g) "__stop_mysec")]
+        (test.assert-i64-eq
+          (array-ref g.symbols.slots start).section
+          a
+          "__start_mysec at the first")
+        (test.assert-i64-eq
+          (array-ref g.symbols.slots stop).section
+          b
+          "__stop_mysec at the last")
+        (test.assert-i64-eq
+          (array-ref g.symbols.slots stop).value
+          8
+          "past its end")))
+    (let
+      [g : graph.Graph (graph.new)]
+      [_a : i64 (bounds-section! (&mut g) "mysec" input.data)]
+      [_b : i64 (bounds-section! (&mut g) "mysec" input.rodata)]
+      (bounds-ref! (&mut g) "__start_mysec")
+      (graph.resolve-winners! (&mut g))
+      (retain-bounded! (&mut g))
+      (match (graph.mark! (&mut g))
+        [(Ok) unit]
+        [(Err why) (test.assert-owned-string-eq why "" "mark")])
+      (match (provide-section-bounds! (&mut g))
+        [(Ok) (test.assert-true false "a run across classes was bounded")]
+        [(Err why)
+          (test.assert-true (string.contains (& why) "span output classes") why)]))))

@@ -2283,3 +2283,155 @@
           ""
           "accepted without RELRO")]
       [(Err why) (test.assert-owned-string-eq why "" "link without RELRO")])))
+
+;; An undefined reference to `name`, `weak` or strong.
+(define (boundary-ref! [g : (&mut graph.Graph)] [name : (& str)] [weak : bool]) : i64
+  (let
+    [index : i64 g.symbols.len]
+    (match (graph.add-symbol!
+      g
+      (graph.LinkSymbol
+        (string.copy name)
+        graph.undefined
+        0
+        true
+        weak
+        false
+        false
+        (if weak
+          32
+          16)
+        0
+        0))
+      [(Ok) unit]
+      [(Err why) (test.assert-owned-string-eq why "" "add reference")])
+    index))
+
+;; Linker boundaries (#11290): .data words name `__start_mysec`,
+;; `__stop_mysec` (strong or `weak`), `__init_array_start` and
+;; `__init_array_end`. With `present`, two `mysec` sections sit around an
+;; `other` one and an .init_array holds one pointer.
+(define (link-bounds [weak : bool] [present : bool]) : image.ImageResult
+  (let
+    [g : graph.Graph (graph.new)]
+    [text : i64 (section! (&mut g) ".text" input.code 16)]
+    [data : i64 (section! (&mut g) ".data" input.data 32)]
+    [_start : i64 (symbol! (&mut g) "_start" text 0 2)]
+    [start : i64 (boundary-ref! (&mut g) "__start_mysec" weak)]
+    [stop : i64 (boundary-ref! (&mut g) "__stop_mysec" weak)]
+    [first : i64 (boundary-ref! (&mut g) "__init_array_start" false)]
+    [last : i64 (boundary-ref! (&mut g) "__init_array_end" false)]
+    [names : (__tl_dyn-array String) (__tl_make-array "puts" "stdout")]
+    [rows : (__tl_dyn-array bind.Provider) (providers)]
+    (when
+      present
+      (let
+        [a : i64 (section! (&mut g) "mysec" input.data 8)]
+        [_other : i64 (section! (&mut g) "other" input.data 8)]
+        [_b : i64 (section! (&mut g) "mysec" input.data 8)]
+        [array : i64 (section! (&mut g) ".init_array" input.data 8)]
+        (graph.add-init-array! (&mut g) array 1 -1)
+        (edge! (&mut g) a 0 _start r-64 0)))
+    (edge! (&mut g) data 0 start r-64 0)
+    (edge! (&mut g) data 8 stop r-64 0)
+    (edge! (&mut g) data 16 first r-64 0)
+    (edge! (&mut g) data 24 last r-64 0)
+    (graph.resolve-winners! (&mut g))
+    (image.link!
+      (&mut g)
+      (&
+        (bind.Policy
+          (bind.Pie)
+          false
+          true
+          (bind.ExportReferenced)
+          (__tl_make-array String 0)))
+      (slice-view rows 0 2)
+      (& (selection (& names)))
+      (& (pie-plan))
+      "_start")))
+
+;; The R_X86_64_RELATIVE addend of the `n`th word of the input .data, the
+;; first row by offset that does not name `_start` (the start of .text), or
+;; -1.
+(define (word-target [i : (& i image.DynamicImage)] [n : i64]) : i64
+  (let
+    [text : i64 (section-of i ".text").address]
+    [base : i64 -1]
+    (for [k (iterator.range 0 (array-length i.relocations))]
+      (let
+        [r : (& i image.DynamicRelocation) (& (array-ref i.relocations k))]
+        (when
+          (and
+            (= r.kind image.r-relative)
+            (!= r.addend text)
+            (or (< base 0) (< r.offset base)))
+          (set! base r.offset))))
+    (let
+      [k : i64 (relocation-at (& i.relocations) (+ base (* n 8)))]
+      (if (and (>= k 0) (= (array-ref i.relocations k).kind image.r-relative))
+        (array-ref i.relocations k).addend
+        -1))))
+
+(define (check-present-bounds [weak : bool]) : unit
+  (match (link-bounds weak true)
+    [(Ok i)
+      (let
+        [data : image.ImageSection (section-of (& i) ".data")]
+        [start : i64 (word-target (& i) 0)]
+        [stop : i64 (word-target (& i) 1)]
+        [first : i64 (word-target (& i) 2)]
+        [last : i64 (word-target (& i) 3)]
+        (test.assert-true (> start data.address) "__start_mysec in .data")
+        (test.assert-i64-eq
+          (- stop start)
+          24
+          "the two 16-aligned mysec sections run without `other`")
+        (test.assert-i64-eq (- last first) 8 "one init_array pointer")
+        (test.assert-i64-eq
+          (dynamic-value (& i) dynamic.dt-init-array)
+          first
+          "__init_array_start is DT_INIT_ARRAY")
+        (for [k (iterator.range 0 (array-length i.symbols))]
+          (test.assert-false
+            (string.contains (& (array-ref i.symbols k).name) "mysec")
+            "boundaries are not exported"))
+        (test.assert-owned-string-eq
+          (first-reason (& i.bytes))
+          ""
+          "validator accepts"))]
+    [(Err why) (test.assert-owned-string-eq why "" "present bounds")]))
+
+(test
+  dynamic-image-linker-boundaries
+  (check-present-bounds false)
+  (check-present-bounds true)
+  ;; Without `mysec` a weak reference stays 0, as GNU ld leaves it, and a
+  ;; strong one fails; the empty arrays' boundaries are equal.
+  (match (link-bounds true false)
+    [(Ok i)
+      (test.assert-i64-eq
+        (word-target (& i) 0)
+        (word-target (& i) 1)
+        "empty init_array")
+      (test.assert-i64-eq (word-target (& i) 2) -1 "no RELATIVE for mysec")
+      (for [k (iterator.range 0 (array-length i.relocations))]
+        (when
+          (!= (array-ref i.relocations k).kind image.r-relative)
+          (test.assert-i64-eq
+            (array-ref i.relocations k).kind
+            image.r-64
+            "a weak import word binds at run time")
+          (test.assert-i64-eq
+            (array-ref i.relocations k).addend
+            0
+            "to 0 when nothing defines it")))]
+    [(Err why) (test.assert-owned-string-eq why "" "weak absent")])
+  (match (link-bounds false false)
+    [(Ok _) (test.assert-true false "a strong absent __start_mysec linked")]
+    [(Err why)
+      (test.assert-true
+        (and
+          (string.contains (& why) "mysec")
+          (string.contains (& why) "undefined symbol"))
+        why)]))

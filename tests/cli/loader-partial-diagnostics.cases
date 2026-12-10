@@ -129,15 +129,18 @@ stderr count-fixed = 2 error[
 # One load parses each source once and reuses it for every later import of the
 # same file (#10495), without changing which file an import selects: a nested
 # package importer keeps its sibling `helper.tl` over the package root's copy,
-# while a load rooted at the entry's directory selects the root copy.
+# while a load rooted at the entry's directory selects the root copy. When the
+# entry imports the root copy too, both moduleless helpers load under their
+# path identities and each importer binds its own (#11301).
 
 case loader-shared-sources-nested-importer-keeps-sibling-helper
 file typelisp.pkg
 (package (name "shadow") (version "0.1.0") (kind "bin") (entry "src/main.tl"))
 end-file
 file src/main.tl
+(import helper as top)
 (import nested.user as u)
-(define (main) : i64 (u.use))
+(define (main) : i64 (+ (top.root-only) (u.use)))
 end-file
 file src/root_main.tl
 (import nested.root_user as r)

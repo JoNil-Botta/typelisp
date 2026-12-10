@@ -6202,6 +6202,82 @@
         (Some module-id)
         alias))))
 
+;; True when the trailing components of `dir` (a dirname, ending in a
+;; separator) spell the dotted `module` segments.
+(define (compiler-load-dir-spells-module? [dir : (& str)] [module : (& str)]) : bool
+  (let
+    [i : i64 (- (string.string-length dir) 2)]
+    [j : i64 (- (string.string-length module) 1)]
+    [ok : bool
+      (and
+        (>= i 0)
+        (compiler-load-path-separator? (string.string-ref dir (+ i 1))))]
+    (while (and ok (>= j 0))
+      (let
+        [c : char (string.string-ref module j)]
+        (set!
+          ok
+          (and
+            (>= i 0)
+            (if (string.char-eq c '.')
+              (compiler-load-path-separator? (string.string-ref dir i))
+              (string.char-eq c (string.string-ref dir i)))))
+        (-= i 1)
+        (-= j 1)))
+    (and
+      ok
+      (or (< i 0) (compiler-load-path-separator? (string.string-ref dir i))))))
+
+;; A dotted import resolves next to its importer, so the spelling alone does
+;; not name the file: `helper` from `src/nested/user.tl` and from
+;; `src/main.tl` are different sources. One found beside a nested importer
+;; rather than at the load root (#11301) takes the importer's directory
+;; identity as prefix, the identity its path gives relative to the root, when
+;; the importer's own identity spells its directory. A declared module still
+;; overrides this loader identity.
+(define (compiler-load-resolved-import-beside-importer
+  [import : CompilerLoadResolvedImport]
+  [importer-path : (& str)]
+  [importer-module : (& str)]
+  [root : (& str)]) : CompilerLoadResolvedImport
+  (let
+    [dot : i64 (compiler-load-dotted-module-last-dot importer-module)]
+    (if (or
+      (< dot 0)
+      (compiler-load-string-prefix-at? (& import.module-name) "stdlib." 0)
+      (match import.kind
+        [(or (Module) (ModuleAll) (ModuleItem _)) false]
+        [_ true]))
+      import
+      (let
+        [importer-dir : String (compiler-load-dirname importer-path)]
+        [prefix : String (string.substring importer-module 0 dot)]
+        [module-path : String
+          (compiler-load-dotted-module-path-uncached (& import.module-name))]
+        (if (and
+          (compiler-load-dir-spells-module? (& importer-dir) (& prefix))
+          (string.eq
+            import.resolved
+            (compiler-load-normalize-path
+              (compiler-load-join-root-path
+                importer-dir
+                (string.copy module-path))))
+          (not
+            (string.eq
+              import.resolved
+              (compiler-load-normalize-path
+                (compiler-load-join-root-path (string.copy root) module-path)))))
+          (let
+            [module-name : String
+              (str_cat.str-cat prefix "." import.module-name)]
+            (CompilerLoadResolvedImport
+              import.resolved
+              import.kind
+              (string.copy module-name)
+              (Some (compiler-load-import-module-id (& module-name)))
+              import.alias))
+          import)))))
+
 (define (compiler-load-invalid-selected-import-message
   [import-path : (& str)]
   [module-name : String]) : String
@@ -13720,8 +13796,14 @@
                 expected-module
                 alias
                 stdlib-roots)
-                [(Ok import)
+                [(Ok resolved-import)
                   (let
+                    [import : CompilerLoadResolvedImport
+                      (compiler-load-resolved-import-beside-importer
+                        resolved-import
+                        (& importer-path)
+                        importer-source-module
+                        (& import-root))]
                     [resolved : String import.resolved]
                     [kind : ast.AstImportKind import.kind]
                     [import-path : String import.module-name]
@@ -17101,8 +17183,14 @@
                 stdlib-roots
                 (owned_view.compiler-owned-shared-view manifest-dir)
                 deps)
-                [(Ok import)
+                [(Ok resolved-import)
                   (let
+                    [import : CompilerLoadResolvedImport
+                      (compiler-load-resolved-import-beside-importer
+                        resolved-import
+                        (& importer-path)
+                        importer-source-module
+                        (& manifest-dir))]
                     [resolved : String import.resolved]
                     [kind : ast.AstImportKind import.kind]
                     [import-path : String import.module-name]

@@ -14,18 +14,24 @@ echo "unexpected external assembler" >&2
 exit 97
 end-file
 
-# Source builds keep the final assembly beside the object until the linker
-# returns. Verify the staged assembly at the link boundary. The marker is
-# written only after the check, so a build that bypasses this linker fails the
-# per-invocation marker assertion instead of passing silently.
+# Source builds emit the object directly in-process via MirObjectUnit without
+# staging a .s file beside it. Verify at the link boundary that no .s file is
+# staged beside the .o and that the .o has the in-process assembler section
+# order (.note.GNU-stack before .symtab). The marker is written only after the
+# check, so a build that bypasses this linker fails the per-invocation marker
+# assertion instead of passing silently.
 file no-assembler-bin/cc
 #!/usr/bin/env sh
 if [ -n "${TL_TEST_ASSEMBLY_HANDOFF:-}" ]; then
     for arg do
         case "$arg" in
             *.o)
-                if [ ! -s "${arg%.o}.s" ]; then
-                    echo "missing staged assembly for $arg" >&2
+                if [ -e "${arg%.o}.s" ]; then
+                    echo "unexpected staged assembly for $arg" >&2
+                    exit 97
+                fi
+                if ! readelf -SW "$arg" | awk '/\.note\.GNU-stack / { note = NR } /\.symtab / { symtab = NR } END { exit !(note && symtab && note < symtab) }'; then
+                    echo "missing assembler section order in $arg" >&2
                     exit 97
                 fi
                 if [ -n "${TL_TEST_ASSEMBLY_MARKER:-}" ]; then
@@ -421,9 +427,10 @@ stdout empty
 stderr empty
 
 # ---------------------------------------------------------------- in-process ELF objects
-# An external assembler fails these builds. The linker shim checks that the
-# canonical assembly was staged alongside its object. An explicit C library
-# selects the configured CRT driver so the shim can inspect each staged input.
+# An external assembler fails these builds. The linker shim checks that each
+# object was emitted directly in-process (no .s staged beside it, and
+# .note.GNU-stack before .symtab). An explicit C library selects the configured
+# CRT driver so the shim can inspect each staged object input.
 case direct-object
 file main.tl
 (define (main) : i64 42)

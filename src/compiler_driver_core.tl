@@ -18,6 +18,7 @@
 (import compiler_profile_state as profile_state)
 (cfg (any compile-profile test) (import compiler_profile_counters as counters))
 (import compiler_backend)
+(import compiler_x64_mir_object as mir_obj)
 (import compiler_ast_types)
 (import compiler_typecheck_core)
 (import compiler_parse_core)
@@ -3085,6 +3086,7 @@
 (defenum CompilerDriverOutputRoute
   (Assembly)
   (Buffer)
+  (MirObject)
   (Pic)
   (Ir))
 
@@ -3092,6 +3094,7 @@
   (:must-use)
   (Assembly String)
   (Buffer text_buf.TextBuf)
+  (MirObject mir_obj.MirObjectUnit)
   (Pic be_state.CompilerBackendPicOutput)
   (Err (Box compiler_diagnostic.CompilerDiagnostic)))
 
@@ -3325,6 +3328,19 @@
                   profile-state)
                   [(Ok buf) (Buffer buf)]
                   [(Err diagnostic) (Err diagnostic)])]
+              [(MirObject)
+                (match (compiler_backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                  backend-state
+                  pools
+                  optimized
+                  emit-target
+                  mode
+                  optimized-spans
+                  emit-entry
+                  crt-entry
+                  profile-state)
+                  [(Ok unit-out) (MirObject unit-out)]
+                  [(Err diagnostic) (Err diagnostic)])]
               [(Pic)
                 (match (compiler_backend.compiler-backend-emit-program-pic-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
                   backend-state
@@ -3457,6 +3473,7 @@
     (match route
       [(Assembly) true]
       [(Buffer) true]
+      [(MirObject) true]
       [_ false])))
 
 (defenum CompilerDriverEmitted

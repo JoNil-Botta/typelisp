@@ -2224,6 +2224,623 @@
         (reg.compiler-reg-call-hole-register-homed? sa 3)
         (= (reg.compiler-reg-call-hole-plan-csr-count Linux 9 (& split)) 0)))))
 
+;; Regression test for Finding #1: P7 RegisterPair eviction must reject
+;; caller-unsafe (#4740) and multi-member group-pair components, and must
+;; restrict replacement registers to `compiler-reg-group-pair-caller-saved`
+;; (`{r8, r9}` on Linux) rather than all caller-saved GP registers.
+(cfg
+  test
+  (define (test-ch-pair-eq?
+    [a : reg.CompilerRegAssignmentTable]
+    [v : i64]
+    [e0 : i64]
+    [e1 : i64]) : bool
+    (match (reg.compiler-reg-assignment-lookup a v)
+      [(Some (RegisterPair r0 r1)) (and (= r0 e0) (= r1 e1))]
+      [_ false])))
+
+(cfg
+  test
+  (define (test-ch-pair-is-r8-or-r9?
+    [a : reg.CompilerRegAssignmentTable]
+    [v : i64]
+    [keep-csr : i64]) : bool
+    (match (reg.compiler-reg-assignment-lookup a v)
+      [(Some (RegisterPair r0 r1))
+        (or
+          (and
+            (= r1 keep-csr)
+            (or (= r0 cabi.compiler-reg-id-r8) (= r0 cabi.compiler-reg-id-r9)))
+          (and
+            (= r0 keep-csr)
+            (or (= r1 cabi.compiler-reg-id-r8) (= r1 cabi.compiler-reg-id-r9))))]
+      [_ false])))
+
+(cfg
+  test
+  (define (test-ch-run-occ-with-init
+    [abi : cabi.CompilerRegTargetAbi]
+    [func : (& ir.CompilerIrFunction)]
+    [init : (&mut reg.CompilerRegScalarInitial)]) : reg.CompilerRegCallEvictSeq
+    (let
+      [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+      [ti : reg.CompilerRegVarTypes (reg.compiler-reg-function-var-types func)]
+      [vars : i64
+        (match func
+          [(Function _ _ _ v _ _ _) v])]
+      [no-ev : (__tl_dyn-array bool)
+        (__tl_make-array
+          bool
+          (if (< vars 1)
+            1
+            vars))]
+      (reg.compiler-reg-call-hole-split-occupancy!
+        tsb
+        abi
+        func
+        ti
+        (& init.plan)
+        (- 0 1)
+        (& init.ep-live)
+        (& init.base)
+        (& init.deferred.parents)
+        false
+        (reg.compiler-reg-assignment-table-empty)
+        (&mut init.deferred.eff-index)
+        (&mut no-ev)))))
+
+(cfg
+  test
+  (define (compiler-reg-call-hole-p7-pair-pool-and-safety-ok?) : bool
+    (let
+      [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+      ;; 1a: singleton safe pair on (r12, r13) with {r8, r9} occupied vs free.
+      [f-pool : ir.CompilerIrFunction
+        (irt.func
+          "function @p7_pair_pool(a=%0:i64, b=%1:i64) -> i64 vars 12 {
+           entry:
+             %2 = lt %0, %1 : i64
+             branch %2, cold, hot
+           cold:
+             %3 = call f() : i64
+             jump hot
+           hot:
+             %5 = add %0, 1 : i64
+             %6 = add %5, 2 : i64
+             %4 = pack [%5, %6] : String
+             %7 = word %4, 0 : i64
+             %8 = word %4, 1 : i64
+             %9 = add %7, %5 : i64
+             %10 = add %9, %6 : i64
+             %11 = add %10, %8 : i64
+             return %11
+           }")]
+      [ti-pool : reg.CompilerRegVarTypes
+        (reg.compiler-reg-function-var-types (& f-pool))]
+      ;; Blocked {r8, r9} -> must NOT move %4 into rax/rsi/rdi/rcx/rdx/r10/r11.
+      [i-blk : reg.CompilerRegScalarInitial
+        (reg.compiler-reg-plan-scalar-core
+          tsb
+          Linux
+          (& f-pool)
+          (- 0 1)
+          (- 0 1)
+          false
+          ti-pool
+          (reg.compiler-reg-assignment-table-empty)
+          true)]
+      [a-blk : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-plan-assignments (& i-blk.plan))]
+      [_b0 : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          a-blk
+          0
+          (Register cabi.compiler-reg-id-r12))]
+      [_b1 : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          a-blk
+          4
+          (RegisterPair cabi.compiler-reg-id-r12 cabi.compiler-reg-id-r13))]
+      [_b2 : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          a-blk
+          5
+          (Register cabi.compiler-reg-id-r8))]
+      [_b3 : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          a-blk
+          6
+          (Register cabi.compiler-reg-id-r9))]
+      [_b4 : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          a-blk
+          7
+          (Register cabi.compiler-reg-id-rax))]
+      [ev-blk : reg.CompilerRegCallEvictSeq
+        (test-ch-run-occ-with-init Linux (& f-pool) (&mut i-blk))]
+      [blk-ok? : bool
+        (and
+          (= ev-blk.len 0)
+          (test-ch-pair-eq?
+            a-blk
+            4
+            cabi.compiler-reg-id-r12
+            cabi.compiler-reg-id-r13))]
+      ;; Free {r8, r9} -> may evict r12 half of %4 strictly into r8 or r9.
+      [i-ok : reg.CompilerRegScalarInitial
+        (reg.compiler-reg-plan-scalar-core
+          tsb
+          Linux
+          (& f-pool)
+          (- 0 1)
+          (- 0 1)
+          false
+          ti-pool
+          (reg.compiler-reg-assignment-table-empty)
+          true)]
+      [a-ok : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-plan-assignments (& i-ok.plan))]
+      [_o0 : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          a-ok
+          0
+          (Register cabi.compiler-reg-id-r12))]
+      [_o1 : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          a-ok
+          4
+          (RegisterPair cabi.compiler-reg-id-r12 cabi.compiler-reg-id-r13))]
+      [_o2 : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          a-ok
+          5
+          (Register cabi.compiler-reg-id-rcx))]
+      [_o3 : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          a-ok
+          6
+          (Register cabi.compiler-reg-id-rdx))]
+      [_o4 : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          a-ok
+          7
+          (Register cabi.compiler-reg-id-rax))]
+      [ev-ok : reg.CompilerRegCallEvictSeq
+        (test-ch-run-occ-with-init Linux (& f-pool) (&mut i-ok))]
+      [free-ok? : bool
+        (and
+          (> ev-ok.len 0)
+          (test-ch-pair-is-r8-or-r9? a-ok 4 cabi.compiler-reg-id-r13))]
+      ;; 1b: caller-unsafe pair (#4740, passed to indirect call) -> must refuse.
+      [f-cu : ir.CompilerIrFunction
+        (irt.func
+          "function @p7_pair_cu(a=%0:i64, b=%1:i64, fn=%2:i64) -> i64 vars 8 {
+           entry:
+             %3 = lt %0, %1 : i64
+             branch %3, cold, hot
+           cold:
+             %4 = call f() : i64
+             jump hot
+           hot:
+             %7 = add %0, 1 : i64
+             %5 = pack [%7, %7] : String
+             %6 = call* %2(%5) : i64
+             return %6
+           }")]
+      [ti-cu : reg.CompilerRegVarTypes
+        (reg.compiler-reg-function-var-types (& f-cu))]
+      [i-cu : reg.CompilerRegScalarInitial
+        (reg.compiler-reg-plan-scalar-core
+          tsb
+          Linux
+          (& f-cu)
+          (- 0 1)
+          (- 0 1)
+          false
+          ti-cu
+          (reg.compiler-reg-assignment-table-empty)
+          true)]
+      [a-cu : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-plan-assignments (& i-cu.plan))]
+      [_c0 : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          a-cu
+          0
+          (Register cabi.compiler-reg-id-r12))]
+      [_c1 : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          a-cu
+          5
+          (RegisterPair cabi.compiler-reg-id-r12 cabi.compiler-reg-id-r13))]
+      [_c2 : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          a-cu
+          2
+          (Register cabi.compiler-reg-id-r14))]
+      [ev-cu : reg.CompilerRegCallEvictSeq
+        (test-ch-run-occ-with-init Linux (& f-cu) (&mut i-cu))]
+      [cu-ok? : bool
+        (and
+          (= ev-cu.len 0)
+          (test-ch-pair-eq?
+            a-cu
+            5
+            cabi.compiler-reg-id-r12
+            cabi.compiler-reg-id-r13))]
+      ;; 1c: multi-member group-pair component (%5 = mov %4) -> must refuse.
+      [f-mm : ir.CompilerIrFunction
+        (irt.func
+          "function @p7_pair_mm(a=%0:i64, b=%1:i64) -> i64 vars 10 {
+           entry:
+             %2 = lt %0, %1 : i64
+             branch %2, cold, hot
+           cold:
+             %3 = call f() : i64
+             jump hot
+           hot:
+             %9 = add %0, 1 : i64
+             %4 = pack [%9, %9] : String
+             %5 = mov %4 : String
+             %6 = word %4, 0 : i64
+             %7 = word %5, 1 : i64
+             %8 = add %6, %7 : i64
+             return %8
+           }")]
+      [ti-mm : reg.CompilerRegVarTypes
+        (reg.compiler-reg-function-var-types (& f-mm))]
+      [i-mm : reg.CompilerRegScalarInitial
+        (reg.compiler-reg-plan-scalar-core
+          tsb
+          Linux
+          (& f-mm)
+          (- 0 1)
+          (- 0 1)
+          false
+          ti-mm
+          (reg.compiler-reg-assignment-table-empty)
+          true)]
+      [a-mm : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-plan-assignments (& i-mm.plan))]
+      [_m0 : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          a-mm
+          0
+          (Register cabi.compiler-reg-id-r12))]
+      [_m1 : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          a-mm
+          4
+          (RegisterPair cabi.compiler-reg-id-r12 cabi.compiler-reg-id-r13))]
+      [_m2 : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          a-mm
+          5
+          (RegisterPair cabi.compiler-reg-id-r12 cabi.compiler-reg-id-r13))]
+      [ev-mm : reg.CompilerRegCallEvictSeq
+        (test-ch-run-occ-with-init Linux (& f-mm) (&mut i-mm))]
+      [mm-ok? : bool
+        (and
+          (= ev-mm.len 0)
+          (test-ch-pair-eq?
+            a-mm
+            4
+            cabi.compiler-reg-id-r12
+            cabi.compiler-reg-id-r13))]
+      (and blk-ok? free-ok? cu-ok? mm-ok?))))
+
+;; Regression test for Finding #2: a block-ending non-Never fall-through call
+;; (`idx == last`) is unsplit by `reg-ch-plan-blk!`; `reg-ch-pick!` must still
+;; guard both the ABI-home fast path and the general `reg-ch-fmask` path against
+;; `clobber-points` so neither a param (%0) nor a local (%6) moves into a
+;; caller-saved register across the unsplit call.
+(cfg
+  test
+  (define (compiler-reg-call-hole-block-ending-fallthrough-call-ok?) : bool
+    (let
+      [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+      [func : ir.CompilerIrFunction
+        (irt.func
+          "function @p7_fallthrough_call(a=%0:i64, b=%1:i64) -> i64 vars 8 {
+           entry:
+             %6 = add %0, %1 : i64
+             %2 = lt %0, %1 : i64
+             branch %2, cold, fall
+           cold:
+             %3 = call f() : i64
+             jump done
+           fall:
+             %4 = call g() : i64
+           done:
+             %5 = add %0, %4 : i64
+             %7 = add %5, %6 : i64
+             return %7
+           }")]
+      [ti : reg.CompilerRegVarTypes (reg.compiler-reg-function-var-types func)]
+      [init : reg.CompilerRegScalarInitial
+        (reg.compiler-reg-plan-scalar-core
+          tsb
+          Linux
+          (& func)
+          (- 0 1)
+          (- 0 1)
+          false
+          ti
+          (reg.compiler-reg-assignment-table-empty)
+          true)]
+      [init-a : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-plan-assignments (& init.plan))]
+      [init-ok? : bool
+        (and
+          (test-ch-csr-home? Linux init-a 0)
+          (test-ch-csr-home? Linux init-a 6))]
+      ;; Model live-through across fall's block-ending fall-through call (pt 10):
+      ;; segments [0, 16] span both cold's interior call (pt 6) and fall's
+      ;; unsplit idx==last call (pt 10).
+      [_s0 : unit
+        (set!
+          (array-ref init.base.interval-index.segments 0)
+          (reg.compiler-reg-interval-seq-append
+            (& (reg.compiler-reg-interval-seq-empty))
+            (reg.CompilerRegInterval 0 0 16)))]
+      [_s6 : unit
+        (set!
+          (array-ref init.base.interval-index.segments 6)
+          (reg.compiler-reg-interval-seq-append
+            (& (reg.compiler-reg-interval-seq-empty))
+            (reg.CompilerRegInterval 6 0 16)))]
+      [ev : reg.CompilerRegCallEvictSeq
+        (test-ch-run-occ-with-init Linux (& func) (&mut init))]
+      (and
+        init-ok?
+        (= ev.len 0)
+        (test-ch-csr-home? Linux init-a 0)
+        (test-ch-csr-home? Linux init-a 6)))))
+
+;; Regression test for Finding #3: when a coalesced param splits via `rrep` so
+;; `c-root[param] != parents[param]`, `reg-ch-init!` must fold
+;; `param-entry-forbidden[parents[param]]` into `ch.pf-mask[c-root[param]]` so
+;; P7 never assigns param 0 (%0) into later param 1's incoming register (%rsi).
+(cfg
+  test
+  (define (compiler-reg-call-hole-param-entry-forbidden-split-root-ok?) : bool
+    (let
+      [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+      [func : ir.CompilerIrFunction
+        (irt.func
+          "function @p7_pf_split_root(a=%0:i64, b=%1:i64) -> i64 vars 16 {
+           entry:
+             %2 = lt %0, %1 : i64
+             branch %2, cold, hot
+           cold:
+             %3 = call f() : i64
+             jump hot
+           hot:
+             %4 = add %1, 1 : i64
+             %5 = add %1, 2 : i64
+             %6 = add %1, 3 : i64
+             %7 = add %1, 4 : i64
+             %8 = add %1, 5 : i64
+             %9 = add %1, 6 : i64
+             %10 = add %1, 7 : i64
+             %11 = add %1, 8 : i64
+             %12 = add %0, %4 : i64
+             %13 = add %5, %6 : i64
+             %14 = add %7, %8 : i64
+             %15 = add %9, %10 : i64
+             %12 = add %12, %11 : i64
+             %12 = add %12, %13 : i64
+             %12 = add %12, %14 : i64
+             %12 = add %12, %15 : i64
+             return %12
+           }")]
+      [ti : reg.CompilerRegVarTypes (reg.compiler-reg-function-var-types func)]
+      [init : reg.CompilerRegScalarInitial
+        (reg.compiler-reg-plan-scalar-core
+          tsb
+          Linux
+          (& func)
+          (- 0 1)
+          (- 0 1)
+          false
+          ti
+          (reg.compiler-reg-assignment-table-empty)
+          true)]
+      [pa : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-plan-assignments (& init.plan))]
+      ;; Occupy every caller-saved GP reg EXCEPT %rsi across %0's hot uses, and
+      ;; put %0 on CSR %r12 with parents[0] = 4 (whose home is %rax != %r12) so
+      ;; `reg-ch-init!` splits %0 into c-root = 0 != parents[0] = 4.
+      [regs : (Array i64 8)
+        (array
+          cabi.compiler-reg-id-rax
+          cabi.compiler-reg-id-rdi
+          cabi.compiler-reg-id-rcx
+          cabi.compiler-reg-id-rdx
+          cabi.compiler-reg-id-r8
+          cabi.compiler-reg-id-r9
+          cabi.compiler-reg-id-r10
+          cabi.compiler-reg-id-r11)]
+      [_p0 : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          pa
+          0
+          (Register cabi.compiler-reg-id-r12))]
+      [_p1 : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          pa
+          1
+          (Register cabi.compiler-reg-id-r13))]
+      [_occ : unit
+        (for [k (iterator.range 0 8)]
+          (let
+            [_ins : reg.CompilerRegAssignmentTable
+              (reg.compiler-reg-assignment-table-insert
+                pa
+                (+ 4 k)
+                (Register (array-ref regs k)))]
+            unit))]
+      [lock-set : live.CompilerLiveI64Set
+        (let
+          [s : live.CompilerLiveI64Set (live.compiler-live-set1 1)]
+          (for [k (iterator.range 0 8)]
+            (set! s (live.compiler-live-set-insert s (+ 4 k))))
+          s)]
+      [plan-lk : reg.CompilerRegPlan
+        (reg.CompilerRegPlan.Plan
+          pa
+          (live.compiler-live-set-empty)
+          (reg.compiler-reg-interval-seq-empty)
+          ti
+          (reg.CompilerRegCallSplit
+            lock-set
+            (__tl_make-array i64 0)
+            (reg.compiler-reg-call-region-seq-empty)
+            (reg.compiler-reg-call-evict-seq-empty)))]
+      [parents : (__tl_dyn-array i64) (__tl_make-array i64 16)]
+      [no-ev : (__tl_dyn-array bool) (__tl_make-array bool 16)]
+      [_par : unit
+        (begin
+          (for [v (iterator.range 0 16)]
+            (set! (array-ref parents v) v))
+          (set! (array-ref parents 0) 4))]
+      [ev : reg.CompilerRegCallEvictSeq
+        (reg.compiler-reg-call-hole-split-occupancy!
+          tsb
+          Linux
+          (& func)
+          ti
+          (& plan-lk)
+          (- 0 1)
+          (& init.ep-live)
+          (& init.base)
+          (& parents)
+          init.deferred.pending?
+          init.deferred.assignments
+          (&mut init.deferred.eff-index)
+          (&mut no-ev))]
+      (and
+        (= ev.len 0)
+        (not
+          (compiler-reg-call-hole-plan-register?
+            (& plan-lk)
+            0
+            cabi.compiler-reg-id-rsi))
+        (test-ch-csr-home? Linux pa 0)))))
+
+;; Regression test for Finding #4: when eager P11b (`esplit.sh-regions`) places
+;; a loop shadow on CSR `ci`, P7 must skip eviction on `ci` instead of paying
+;; split cost without eliminating `ci`'s push/pop.
+(cfg
+  test
+  (define (compiler-reg-call-hole-p7-skips-esplit-csr-shadow-ok?) : bool
+    (let
+      [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+      [func : ir.CompilerIrFunction
+        (irt.func
+          "function @p7_esplit_csr_shadow(a=%0:i64, b=%1:i64) -> i64 vars 7 {
+           entry:
+             %2 = lt %0, %1 : i64
+             branch %2, cold, hot
+           cold:
+             %3 = call f() : i64
+             jump hot
+           hot:
+             %4 = add %0, 1 : i64
+             %5 = add %4, %0 : i64
+             return %5
+           }")]
+      [ti : reg.CompilerRegVarTypes (reg.compiler-reg-function-var-types func)]
+      ;; Control: empty esplit -> P7 evicts %0 from CSR %r12 into %rdi.
+      [i-ctl : reg.CompilerRegScalarInitial
+        (reg.compiler-reg-plan-scalar-core
+          tsb
+          Linux
+          (& func)
+          (- 0 1)
+          (- 0 1)
+          false
+          ti
+          (reg.compiler-reg-assignment-table-empty)
+          true)]
+      [a-ctl : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-plan-assignments (& i-ctl.plan))]
+      [_c0 : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          a-ctl
+          0
+          (Register cabi.compiler-reg-id-r12))]
+      [ev-ctl : reg.CompilerRegCallEvictSeq
+        (test-ch-run-occ-with-init Linux (& func) (&mut i-ctl))]
+      [ctl-ok? : bool
+        (and
+          (> ev-ctl.len 0)
+          (compiler-reg-call-hole-plan-register?
+            (& i-ctl.plan)
+            0
+            cabi.compiler-reg-id-rdi))]
+      ;; With an eager P11b shadow region referencing CSR %r12 -> P7 must skip.
+      [i-sh : reg.CompilerRegScalarInitial
+        (reg.compiler-reg-plan-scalar-core
+          tsb
+          Linux
+          (& func)
+          (- 0 1)
+          (- 0 1)
+          false
+          ti
+          (reg.compiler-reg-assignment-table-empty)
+          true)]
+      [a-sh : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-plan-assignments (& i-sh.plan))]
+      [_s0 : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          a-sh
+          0
+          (Register cabi.compiler-reg-id-r12))]
+      [sh-regs : (__tl_dyn-array i64) (__tl_make-array i64 7)]
+      [_sr : unit (set! (array-ref sh-regs 1) cabi.compiler-reg-id-r12)]
+      [sh-regions : reg.CompilerRegCallRegionSeq
+        (reg.compiler-reg-call-region-seq-push
+          (reg.compiler-reg-call-region-seq-empty)
+          (reg.CompilerRegCallRegion 1 6 8 1 0))]
+      [esplit : reg.CompilerRegCallSplit
+        (reg.CompilerRegCallSplit
+          (live.compiler-live-set-empty)
+          sh-regs
+          sh-regions
+          (reg.compiler-reg-call-evict-seq-empty))]
+      [plan-sh : reg.CompilerRegPlan
+        (reg.CompilerRegPlan.Plan
+          a-sh
+          (live.compiler-live-set-empty)
+          (reg.compiler-reg-interval-seq-empty)
+          ti
+          esplit)]
+      [no-ev : (__tl_dyn-array bool) (__tl_make-array bool 7)]
+      [ev-sh : reg.CompilerRegCallEvictSeq
+        (reg.compiler-reg-call-hole-split-occupancy!
+          tsb
+          Linux
+          (& func)
+          ti
+          (& plan-sh)
+          (- 0 1)
+          (& i-sh.ep-live)
+          (& i-sh.base)
+          (& i-sh.deferred.parents)
+          i-sh.deferred.pending?
+          i-sh.deferred.assignments
+          (&mut i-sh.deferred.eff-index)
+          (&mut no-ev))]
+      [sh-ok? : bool
+        (and
+          (= ev-sh.len 0)
+          (compiler-reg-call-hole-plan-register?
+            (& plan-sh)
+            0
+            cabi.compiler-reg-id-r12))]
+      (and ctl-ok? sh-ok?))))
+
 ;; --- P7b the recursion exclusion --------------------------------------------
 ;; PRED_CALL's recursion exclusion on the same fixture the discount is measured
 ;; with: the two functions below differ in ONE symbol, the callee inside the
@@ -16724,6 +17341,13 @@
     (cfg test (compiler-reg-call-hole-csr-cost-strict-ok?) true)
     (cfg test (compiler-reg-call-hole-p7-atomic-rollback-ok?) true)
     (cfg test (compiler-reg-call-hole-p7-param-pin-reloc-ok?) true)
+    (cfg test (compiler-reg-call-hole-p7-pair-pool-and-safety-ok?) true)
+    (cfg test (compiler-reg-call-hole-block-ending-fallthrough-call-ok?) true)
+    (cfg
+      test
+      (compiler-reg-call-hole-param-entry-forbidden-split-root-ok?)
+      true)
+    (cfg test (compiler-reg-call-hole-p7-skips-esplit-csr-shadow-ok?) true)
     (cfg test (compiler-reg-call-hole-recursive-arm-ok?) true)
     (cfg test (compiler-reg-call-hole-loop-arm-self-call-ok?) true)
     (cfg test (compiler-reg-coalesce-crossing-guard-ok?) true)

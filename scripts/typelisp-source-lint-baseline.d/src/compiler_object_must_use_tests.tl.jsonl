@@ -1,0 +1,1 @@
+{"path":"src/compiler_object_must_use_tests.tl","owner":"decl-v1/6:define32:must-use-inventory-check-module!","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"3/1/1:(12/1:&12/8:variants2/1:)","provenance":"editable-source","occurrence":0}

@@ -2,12 +2,15 @@
 (import linker_static_graph as graph)
 (import linker_pe_input as input)
 (import linker_pe_imports as imp)
+(import linker_pe_base_reloc as reloc)
 (import stdlib.byte_le as le)
 (import stdlib.iterator)
 (import stdlib.sort)
 
-;; A fixed-base AMD64 console image follows the driver's /DYNAMICBASE:NO ABI.
-;; Each class has one output section. Contributions retain their graph identity.
+;; An AMD64 console image. Its rebasing profile (`reloc.Rebase`) decides the
+;; base relocation section and the matching header characteristics; the EXE
+;; profile still follows the driver's /DYNAMICBASE:NO ABI. Each class has one
+;; output section. Contributions retain their graph identity.
 (define base-va : i64
   0x140000000)
 (define pe : i64
@@ -17,8 +20,8 @@
 (define table : i64
   328)
 (define class-count : i64
-  10)
-(define section-names : (Array String 11)
+  11)
+(define section-names : (Array String 12)
   (array
     ""
     ".text"
@@ -30,8 +33,9 @@
     ".rsrc"
     ".tls"
     ".CRT"
-    ".idata"))
-(define permissions : (Array i64 11)
+    ".idata"
+    ".reloc"))
+(define permissions : (Array i64 12)
   (array
     0
     0x60000020
@@ -43,7 +47,8 @@
     0x40000040
     0xc0000040
     0x40000040
-    0xc0000040))
+    0xc0000040
+    0x42000040))
 
 (defstruct Span
   (size i64)
@@ -54,19 +59,23 @@
   (alignment i64))
 
 (defstruct Plan
-  (sections (Array Span 11))
+  (sections (Array Span 12))
   (count i64)
   (headers i64)
   (size i64)
-  (file-size i64)
-  (tls-init i64))
+  (file-size i64))
 
 (defstruct TlsClaim
   (address i64)
   (index i64)
-  (initialized i64)
   (alignment i64)
   (first-callback i64))
+
+(define (spans) : (Array Span 12)
+  (make-array Span 12))
+
+(define (empty-plan) : Plan
+  (Plan (spans) 0 0 4096 0))
 
 (defenum ResultPlan
   (Ok Plan)
@@ -114,9 +123,11 @@
         (set! width (* 2 width))))
     rows))
 
-(define (plan! [g : (&mut g graph.Graph)]) : ResultPlan
+;; `reloc?` reserves the `.reloc` section header before any file offset is
+;; fixed; `place-reloc!` sizes it once relocation has registered every site.
+(define (plan! [g : (&mut g graph.Graph)] [reloc? : bool]) : ResultPlan
   (let
-    [p (Plan (make-array Span 11) 0 0 4096 0 0)]
+    [p (empty-plan)]
     [rows (order g)]
     (for [i (iterator.range 0 g.sections.len)]
       (let
@@ -126,7 +137,7 @@
         (when
           live
           (unless
-            (and (> s.class 0) (<= s.class class-count))
+            (and (> s.class 0) (< s.class input.reloc))
             (return (Err "invalid live section class")))
           (let
             [r : (&mut p Span) (&mut (array-ref p.sections s.class))]
@@ -144,15 +155,13 @@
                   4
                   s.alignment)))
             (set! r.size (+ s.offset s.size))
-            (when
-              (and (= s.class input.tls) (> (array-length s.bytes) 0))
-              (set! p.tls-init r.size))
             (when (> s.alignment r.alignment) (set! r.alignment s.alignment))
             (when
               (> r.size input.max-bytes)
               (return (Err "PE section exceeds size limit")))))))
     (for [c (iterator.range 1 (+ class-count 1))]
       (when (> (array-ref p.sections c).size 0) (+= p.count 1)))
+    (when reloc? (+= p.count 1))
     (set! p.headers (imp.align (+ table (* p.count 40)) 512))
     (set! p.file-size p.headers)
     (let
@@ -176,13 +185,90 @@
       (return (Err "PE image exceeds size limit")))
     (Ok p)))
 
+;; The `.reloc` section follows every other section, so its blocks move no
+;; contribution.
+(define (place-reloc! [p : (&mut p Plan)] [reserved? : bool] [size : i64]) : graph.Status
+  (unless
+    (= reserved? (> size 0))
+    (return (Err "base relocation section changed after layout")))
+  (when
+    (> size 0)
+    (let
+      [r : (&mut p Span) (&mut (array-ref p.sections input.reloc))]
+      (set! r.size size)
+      (set! r.rva p.size)
+      (set! r.file p.file-size)
+      (set! r.raw-size (imp.align size 512))
+      (set! r.number p.count)
+      (set! r.alignment 4)
+      (+= p.size (imp.align size 4096))
+      (+= p.file-size r.raw-size))
+    (when
+      (> p.size input.max-bytes)
+      (return (Err "PE image exceeds size limit"))))
+  (Ok))
+
+;; An ADDR64 to a section-relative target holds a virtual address the loader
+;; adjusts when it rebases the image; one to an absolute symbol does not.
+(define (rebased-sites? [g : (& g graph.Graph)]) : bool
+  (for [i (iterator.range 1 g.sections.len)]
+    (let
+      [edge
+        (if (graph.section-live? g (& (array-ref g.sections.slots i)))
+          (array-ref g.sections.slots i).first-edge
+          -1)]
+      (while (>= edge 0)
+        (let
+          [e : (& g graph.LinkEdge) (& (array-ref g.edges.slots edge))]
+          [id (graph.winner g e.symbol)]
+          (when
+            (and
+              (= e.kind 1)
+              (>= id 0)
+              (!= (array-ref g.symbols.slots id).section graph.absolute))
+            (return true))
+          (set! edge e.next)))))
+  false)
+
+;; Mapped initialized bytes a base relocation may patch: every present section
+;; except `.bss`, the sorted `.pdata` and `.reloc` itself.
+(define (patchable? [sections : (& (Array Span 12))] [c : i64]) : bool
+  (and
+    (> (array-ref (deref sections) c).size 0)
+    (!= c input.bss)
+    (!= c input.pdata)
+    (!= c input.reloc)))
+
+(define (extents [sections : (& s (Array Span 12))]) : (__tl_dyn-array
+    reloc.Extent)
+  (let
+    [count : i64 0]
+    (for [c (iterator.range 1 (+ class-count 1))]
+      (when (patchable? sections c) (+= count 1)))
+    (let
+      [out (__tl_make-array reloc.Extent count)]
+      [next : i64 0]
+      (for [c (iterator.range 1 (+ class-count 1))]
+        (when
+          (patchable? sections c)
+          (set!
+            (array-ref out next)
+            (reloc.Extent
+              (array-ref (deref sections) c).rva
+              (array-ref (deref sections) c).size))
+          (+= next 1)))
+      out)))
+
 (define (rva [g : (& g graph.Graph)] [p : (& Plan)] [id : i64]) : i64
   (let
     [sym : (& g graph.LinkSymbol) (& (array-ref g.symbols.slots id))]
     [s : (& g graph.LinkSection) (& (array-ref g.sections.slots sym.section))]
     (+ (array-ref p.sections s.class).rva s.offset sym.value)))
 
-(define (relocate! [g : (&mut g graph.Graph)] [p : (& Plan)]) : graph.Status
+(define (relocate!
+  [g : (&mut g graph.Graph)]
+  [p : (& Plan)]
+  [sites : (&mut reloc.Registry)]) : graph.Status
   (for [i (iterator.range 1 g.sections.len)]
     (let
       [s : (& g graph.LinkSection) (& (array-ref g.sections.slots i))]
@@ -238,6 +324,11 @@
                     (when
                       (or (> add (- 9223372036854775807 va)) (< add (- 0 va)))
                       (return (Err "ADDR64 overflow")))
+                    (unless
+                      absolute?
+                      (reloc.register!
+                        sites
+                        (reloc.Site (+ source at) reloc.dir64 8 i -1)))
                     (le.set-u64! out at (+ va add)))]
                 [(= k 10)
                   (let
@@ -288,14 +379,15 @@
   [p : (& p Plan)]
   [entry : i64]
   [imports : (& imp.Directory)]
-  [tls-directory : i64]) : unit
+  [tls-directory : i64]
+  [rebase : (& reloc.Rebase)]) : unit
   (le.set-u16! out 0 0x5a4d)
   (le.set-u32! out 60 pe)
   (le.set-u32! out pe 0x4550)
   (le.set-u16! out (+ pe 4) 0x8664)
   (le.set-u16! out (+ pe 6) p.count)
   (le.set-u16! out (+ pe 20) 240)
-  (le.set-u16! out (+ pe 22) 0x23)
+  (le.set-u16! out (+ pe 22) (reloc.file-characteristics rebase))
   (le.set-u16! out optional 0x20b)
   (le.set-u32! out (+ optional 4) (array-ref p.sections input.code).raw-size)
   (le.set-u32!
@@ -313,7 +405,7 @@
   (le.set-u32! out (+ optional 56) p.size)
   (le.set-u32! out (+ optional 60) p.headers)
   (le.set-u16! out (+ optional 68) 3)
-  (le.set-u16! out (+ optional 70) 0x100)
+  (le.set-u16! out (+ optional 70) (reloc.dll-characteristics rebase))
   (le.set-u64! out (+ optional 72) runtime.windows-stack-reserve)
   (le.set-u64! out (+ optional 80) 4096)
   (le.set-u64! out (+ optional 88) 1048576)
@@ -348,4 +440,9 @@
     3
     (array-ref p.sections input.pdata).rva
     (array-ref p.sections input.pdata).size)
+  (directory!
+    out
+    reloc.directory
+    (array-ref p.sections input.reloc).rva
+    (array-ref p.sections input.reloc).size)
   (when (> tls-directory 0) (directory! out 9 tls-directory 40)))

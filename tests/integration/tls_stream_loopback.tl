@@ -388,12 +388,7 @@
               [relay-port (net.socket-addr-port address)]
               (match (thread_i64.spawn
                 (lambda () : i64
-                  ;; The spawn-task global check reports a write to the constant
-                  ;; `stdlib.crypto_p256/p256-order-modulus` for any task that calls
-                  ;; the Linux net adapter (a lone `tcp-stream-try-read!` is enough).
-                  ;; Nothing writes it, and only this worker runs TLS.
-                  (unsafe
-                    (truncated-client relay-port))))
+                  (truncated-client relay-port)))
                 [(thread_i64.I64SpawnErr _) (failed "truncated: spawn" 0 38)]
                 [(thread_i64.I64SpawnOk worker)
                   (let

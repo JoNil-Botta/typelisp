@@ -1,0 +1,132 @@
+# Packed equal-width float<->bits bitcast lowering (#10959).
+target -
+
+case c257-spmd-bitcast-runtime
+source tests/spmd/c257_spmd_bitcast.tl
+opt 0 1 2
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+case c257-spmd-bitcast-fallback-runtime
+source tests/spmd/c257_spmd_bitcast_fallback.tl
+opt 0 1 2
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+case c257-spmd-bitcast-cast-fallback-runtime
+source tests/spmd/c257_spmd_bitcast_cast_fallback.tl
+opt 0 1 2
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+case c257-spmd-bitcast-sse2-shape
+source tests/spmd/c257_spmd_bitcast.tl
+mode sse2
+opt 2
+in fn _tl_c257_spmd_bitcast_abs64_map
+contains movupd
+contains pand
+in fn _tl_c257_spmd_bitcast_abs32_map
+contains movups
+contains pand
+in fn _tl_c257_spmd_bitcast_copysign64_map
+contains movupd
+contains pand
+contains por
+in fn _tl_c257_spmd_bitcast_copysign32_map
+contains movups
+contains pand
+contains por
+in fn _tl_c257_spmd_bitcast_roundtrip64_map
+contains movupd
+contains pxor
+in fn _tl_c257_spmd_bitcast_roundtrip32_map
+contains movups
+contains pxor
+in fn _tl_c257_spmd_bitcast_to_bits64_map
+contains movupd
+contains movdqu
+in fn _tl_c257_spmd_bitcast_from_bits64_map
+contains movdqu
+contains movupd
+
+case c257-spmd-bitcast-avx2-shape
+source tests/spmd/c257_spmd_bitcast.tl
+mode avx2
+opt 2
+in fn _tl_c257_spmd_bitcast_abs64_map
+contains vmovupd
+contains vpand
+contains %ymm
+in fn _tl_c257_spmd_bitcast_abs32_map
+contains vmovups
+contains vpand
+contains %ymm
+in fn _tl_c257_spmd_bitcast_copysign64_map
+contains vmovupd
+contains vpand
+contains vpor
+contains %ymm
+in fn _tl_c257_spmd_bitcast_copysign32_map
+contains vmovups
+contains vpand
+contains vpor
+contains %ymm
+in fn _tl_c257_spmd_bitcast_roundtrip64_map
+contains vmovupd
+contains vpxor
+contains %ymm
+in fn _tl_c257_spmd_bitcast_roundtrip32_map
+contains vmovups
+contains vpxor
+contains %ymm
+in fn _tl_c257_spmd_bitcast_to_bits64_map
+contains vmovupd
+contains vmovdqu
+contains %ymm
+in fn _tl_c257_spmd_bitcast_from_bits64_map
+contains vmovdqu
+contains vmovupd
+contains %ymm
+
+case c257-spmd-bitcast-avx512-shape
+source tests/spmd/c257_spmd_bitcast.tl
+mode avx512
+opt 2
+in fn _tl_c257_spmd_bitcast_abs64_map
+contains vmovupd
+contains vpandq
+contains %zmm
+in fn _tl_c257_spmd_bitcast_abs32_map
+contains vmovups
+contains vpandd
+contains %zmm
+in fn _tl_c257_spmd_bitcast_copysign64_map
+contains vmovupd
+contains vpandq
+contains vporq
+contains %zmm
+in fn _tl_c257_spmd_bitcast_copysign32_map
+contains vmovups
+contains vpandd
+contains vpord
+contains %zmm
+in fn _tl_c257_spmd_bitcast_roundtrip64_map
+contains vmovupd
+contains vpxorq
+contains %zmm
+in fn _tl_c257_spmd_bitcast_roundtrip32_map
+contains vmovups
+contains vpxord
+contains %zmm
+in fn _tl_c257_spmd_bitcast_to_bits64_map
+contains vmovupd
+contains vmovdqu64
+contains %zmm
+in fn _tl_c257_spmd_bitcast_from_bits64_map
+contains vmovdqu64
+contains vmovupd
+contains %zmm

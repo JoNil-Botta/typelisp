@@ -20,6 +20,7 @@
 (import linker_elf_static_input as input)
 (import linker_elf_static_layout as layout)
 (import linker_elf_dynamic_bind as bind)
+(import linker_elf_dynamic_image_got as relaxation)
 (import linker_elf_dynamic_loader as loader)
 (import linker_elf_dynamic as dynamic)
 (import linker_elf_version_codec as versions)
@@ -250,9 +251,9 @@
     (cond [(or (<= low 0) (>= low page)) page] [(< low 8) 8] [else low])))
 
 ;; GOT and PLT slots, copy space and dynamic relocation counts from the
-;; plan's edge forms. A GOT-form access keeps its slot even when the plan
-;; binds it locally: the slot then takes an R_X86_64_RELATIVE and the
-;; instruction is never rewritten.
+;; plan's edge forms. A GOT access the plan binds locally and whose
+;; instruction relaxes (`relaxation.edge-relaxation`) takes no slot; any other keeps
+;; one, which takes an R_X86_64_RELATIVE when its symbol is local.
 (define (plan-slots
   [g : (& r graph.Graph)]
   [p : (& r bind.Plan)]
@@ -289,7 +290,11 @@
                 (cond
                   [(got-kind? edge.kind)
                     (when
-                      (< (array-ref s.got target) 0)
+                      (and
+                        (< (array-ref s.got target) 0)
+                        (=
+                          (relaxation.edge-relaxation g p section e)
+                          relaxation.relax-none))
                       (set! (array-ref s.got target) s.got-symbols.len)
                       (i64_vec.push-ref! (&mut s.got-symbols) target)
                       (when (got-relative? g p target) (+= s.relative 1)))]
@@ -759,7 +764,7 @@
     [place : i64 (+ section.offset edge.offset)]
     [value : i64 (address-of g s l target)]
     [width : i64
-      (if (or (= edge.kind 1) (= edge.kind 24))
+      (if (or (= edge.kind 1) (= edge.kind 24) (= edge.kind 25))
         8
         4)]
     (unless
@@ -803,10 +808,28 @@
         (le.set-u64! out place (- (+ value edge.addend) place))
         (Ok)]
       [(got-kind? edge.kind)
-        (set-pc32!
+        (let
+          [relax : i64 (relaxation.edge-relaxation g p section e)]
+          (cond
+            [(= relax relaxation.relax-none)
+              (set-pc32!
+                out
+                place
+                (-
+                  (+ (got-address l (array-ref s.got target)) edge.addend)
+                  place))]
+            [(relaxation.relax! out place relax value edge.addend) (Ok)]
+            [else (Err "dynamic image: PC-relative relocation out of range")]))]
+      [(= edge.kind 25)
+        (le.set-u64!
           out
           place
-          (- (+ (got-address l (array-ref s.got target)) edge.addend) place))]
+          (-
+            (+ value edge.addend)
+            (if (> (range-size l got-plt) 0)
+              (array-ref l.ranges got-plt).start
+              (array-ref l.ranges got).start)))
+        (Ok)]
       [(= edge.kind 26)
         (set-pc32!
           out
@@ -828,6 +851,8 @@
             (string.int->string edge.kind)
             " in "
             (string.copy (& section.name))
+            " at offset "
+            (string.int->string edge.offset)
             " is not supported"))])))
 
 (define (phdr!
@@ -1764,6 +1789,25 @@
                 0))))
         (for [i (iterator.range 0 symbolic.len)]
           (reloc_vec.push-ref! (&mut relocations) (array-ref symbolic.slots i)))
+        ;; RELATIVE rows first by offset, every other row in emission order.
+        (let
+          [order : i64_vec.Vec (i64_vec.new)]
+          [sorted : reloc_vec.Vec (reloc_vec.new)]
+          (for [i (iterator.range 0 relocations.len)]
+            (i64_vec.push-ref!
+              (&mut order)
+              (relaxation.order-key
+                (array-ref relocations.slots i).kind
+                (array-ref relocations.slots i).offset
+                i)))
+          (relaxation.order! (&mut order))
+          (for [i (iterator.range 0 order.len)]
+            (reloc_vec.push-ref!
+              (&mut sorted)
+              (array-ref
+                relocations.slots
+                (relaxation.order-index (array-ref order.slots i)))))
+          (set! relocations sorted))
         ;; The rows written fill exactly the .rela.dyn the slot plan sized.
         (unless
           (= (* relocations.len 24) (range-size l rela-dyn))
@@ -1867,7 +1911,16 @@
               (&mut n)
               dynamic.dt-relasz
               (range-size l rela-dyn))
-            (dynamic-row (&mut rows) (&mut n) dynamic.dt-relaent 24))
+            (dynamic-row (&mut rows) (&mut n) dynamic.dt-relaent 24)
+            (let
+              [count : i64 0]
+              (while (and
+                (< count relocations.len)
+                (= (array-ref relocations.slots count).kind r-relative))
+                (+= count 1))
+              (when
+                (> count 0)
+                (dynamic-row (&mut rows) (&mut n) dynamic.dt-relacount count))))
           (when
             (> verneed-count 0)
             (dynamic-row

@@ -1,0 +1,1 @@
+{"path":"tests/integration/spmd_shuffle_simd.tl","owner":"decl-v1/6:define6:same64","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"1C/1/1:(12/3:not1/1:(12/1:=1/1:(12/9:array-ref12/10:left-slots12/1:i2/1:)1/1:(12/9:array-ref12/11:right-slots12/1:i2/1:)2/1:)2/1:)","provenance":"editable-source","occurrence":0}

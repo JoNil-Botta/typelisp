@@ -1,0 +1,1 @@
+{"path":"src/compiler_ir_text.tl","owner":"decl-v1/6:define13:ir-text-word!","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"1/1/1:(12/3:not1/1:(12/1:=1/1:(12/14:string.char-at12/8:cur.line12/7:cur.pos2/1:)14/3:' '2/1:)2/1:)","provenance":"editable-source","occurrence":0}

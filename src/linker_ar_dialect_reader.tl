@@ -623,6 +623,8 @@
               [hints : (__tl_dyn-array ArSymbolHint)
                 (__tl_make-array ArSymbolHint count)]
               [next-name : i64 strings]
+              [last-offset : i64 -1]
+              [last-cost : i64 0]
               (while (and check.ok (< at count))
                 (set! check.error.entry at)
                 (let
@@ -651,7 +653,19 @@
                       (symbol-end! check directory.bytes name strings-end)]
                     (unless check.ok (return empty))
                     (set! session.work-left check.work-left)
-                    (match (archive.map-index! directory session offset true)
+                    ;; A member's rows are adjacent: a repeated offset reuses
+                    ;; the previous row's id and charges what its search did.
+                    (match (if (and
+                      (= offset last-offset)
+                      (< session.index-entries session.limits.max-index-entries)
+                      (>= session.work-left last-cost))
+                      (begin
+                        (+= session.index-entries 1)
+                        (-= session.work-left last-cost)
+                        (archive.IndexMapped
+                          (match (array-ref hints (- at 1)).target
+                            [id id])))
+                      (archive.map-index! directory session offset true))
                       [(IndexFailed error)
                         (fail!
                           check
@@ -659,6 +673,8 @@
                           offset-at
                           (cast offset : u64))]
                       [(IndexMapped id)
+                        (set! last-offset offset)
+                        (set! last-cost (- check.work-left session.work-left))
                         (set!
                           (array-ref hints at)
                           (ArSymbolHint name (- name-end name) id))])

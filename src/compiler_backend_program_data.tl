@@ -2818,6 +2818,53 @@
                 (bit-or features.leaf-mask (bit-and used 96))])))))
     features))
 
+;; A freestanding Linux program linked against the sysroot libstdlib.a takes
+;; that archive's runtime member for the default runtime variant.
+(define (compiler-backend-runtime-archive-member?
+  [target : be_state.CompilerBackendTarget]
+  [backend-state : be_state.CompilerBackendState]
+  [features : runtime_common.CompilerBackendRuntimeFeatures]
+  [crt-entry : bool]) : bool
+  (and
+    (be_facts.compiler-backend-target-linux? target)
+    (not
+      (or
+        crt-entry
+        (be_state.compiler-backend-state-emission-target-policy backend-state).shared-object))
+    (be_state.compiler-backend-state-stdlib-archive? backend-state)
+    (not
+      (or
+        features.arena-debug
+        features.profile
+        features.tlci-macro-entry
+        features.startup-profile
+        features.backtrace))
+    (= features.leaf-mask 63)))
+
+;; libstdlib.a's runtime member: the default archive runtime's data and one
+;; section per function.
+(define (compiler-backend-runtime-archive-member-text) : String
+  (let
+    [features
+      (runtime_common.CompilerBackendRuntimeFeatures
+        true
+        true
+        true
+        false
+        false
+        false
+        false
+        false
+        63)]
+    (str_cat.str-cat
+      (runtime_linux.compiler-backend-runtime-data features true)
+      (compiler-backend-runtime-functions-for-target
+        (be_state.CompilerBackendTarget.Linux)
+        features
+        false
+        true
+        true))))
+
 (define (compiler-backend-runtime-data-for-target
   [target : be_state.CompilerBackendTarget]
   [features : runtime_common.CompilerBackendRuntimeFeatures]
@@ -3663,7 +3710,7 @@
   (let
     [null-arena-init-asm : String
       (if init-null-arena
-        "    movb $17, .L_tl_null_arena+48(%rip)\n"
+        "    movb $17, __tl_null_arena+48(%rip)\n"
         "")]
     [startup-profile-asm : String
       (if startup-profile
@@ -3907,14 +3954,24 @@
                       (text_buf.append
                         switch-buf
                         (if emit-entry
-                          (compiler-backend-runtime-data-for-target
-                            target
-                            runtime-features
-                            (not
-                              (or
-                                crt-entry
-                                (be_state.compiler-backend-state-emission-target-policy
-                                  program-index.backend-state).shared-object)))
+                          (str_cat.str-cat
+                            (if (compiler-backend-runtime-archive-member?
+                              target
+                              program-index.backend-state
+                              runtime-features
+                              crt-entry)
+                              ""
+                              (compiler-backend-runtime-data-for-target
+                                target
+                                runtime-features
+                                (not
+                                  (or
+                                    crt-entry
+                                    (be_state.compiler-backend-state-emission-target-policy
+                                      program-index.backend-state).shared-object))))
+                            ;; The entry's argument words stay beside it.
+                            (runtime_common.compiler-backend-runtime-argv-data)
+                            (runtime_common.compiler-backend-runtime-env-data))
                           ""))]
                     (begin
                       (cfg

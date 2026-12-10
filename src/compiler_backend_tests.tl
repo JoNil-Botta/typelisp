@@ -36704,7 +36704,7 @@ entry:
         false
         false)
       (has
-        "    movq .L_tl_global_aggregate_arena+56(%rip), %r9\n    movq 16(%r9), %rax\n"
+        "    movq __tl_global_aggregate_arena+56(%rip), %r9\n    movq 16(%r9), %rax\n"
         "_retry:\n    leaq 16(%rax), %r8\n"
         bound
         "    lock cmpxchgq %r8, 16(%r9)\n    jne "
@@ -45628,7 +45628,7 @@ b_keep:
     (has
       ".section .tbss,\"awT\",@nobits\n    .balign 8\n    .globl tl_current_arena\ntl_current_arena:\n    .zero 8\n"
       "    .section .bss\n    .balign 8\n    .globl __tl_null_arena\n__tl_null_arena:\n.L_tl_null_arena:\n    .zero 64\n"
-      "_tl_start:\n    movb $17, .L_tl_null_arena+48(%rip)\n"
+      "_tl_start:\n    movb $17, __tl_null_arena+48(%rip)\n"
       "    leaq .L_tl_null_arena(%rip), %rsi\n    movq %rsi, %fs:tl_current_arena@tpoff\n    ret\n"
       "tl_thread_init:\n"
       "tl_arena_make_atomic:\n"

@@ -1521,6 +1521,9 @@
   (when
     (> (array-length compiler-driver-last-hydrated-archive-paths-state) 0)
     (be_state.compiler-backend-state-set-archive-runtime! backend-state true)
+    (be_state.compiler-backend-state-set-stdlib-archive!
+      backend-state
+      compiler-driver-last-hydrated-stdlib-state)
     (be_state.compiler-backend-state-set-startup-init-symbols!
       backend-state
       (compiler-driver-copy-string-array
@@ -1537,6 +1540,10 @@
         (compiler_load.compiler-load-session-state-tli-startup-symbols
           load-state)]
       (be_state.compiler-backend-state-set-archive-runtime! backend-state true)
+      (be_state.compiler-backend-state-set-stdlib-archive!
+        backend-state
+        (compiler_load.compiler-load-session-state-tli-stdlib-hydrated?
+          load-state))
       (be_state.compiler-backend-state-set-startup-init-symbols!
         backend-state
         (compiler-driver-copy-string-array (& startup)))
@@ -1555,6 +1562,7 @@
       ;; A batch reuses one backend state, so a source-stdlib entry must not
       ;; inherit the archive runtime of a prebuilt-stdlib entry before it.
       (be_state.compiler-backend-state-set-archive-runtime! backend-state false)
+      (be_state.compiler-backend-state-set-stdlib-archive! backend-state false)
       (be_state.compiler-backend-state-set-startup-init-symbols!
         backend-state
         (__tl_make-array String 0))

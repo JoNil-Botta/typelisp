@@ -184,7 +184,7 @@
     (str_cat.str-cat
       (if global-storage?
         (str_cat.str-cat
-          "    movq .L_tl_global_aggregate_arena+56(%rip), "
+          "    movq __tl_global_aggregate_arena+56(%rip), "
           head-reg
           "\n    movq 16("
           head-reg
@@ -257,7 +257,7 @@
             (&
               (runtime_common.compiler-backend-runtime-fast-alloc-label
                 size
-                false))))
+                (be_state.compiler-backend-state-archive-runtime? backend-state)))))
         done-label
         ":\n"))))
 
@@ -9932,13 +9932,9 @@
   [target : be_state.CompilerBackendTarget]
   [convention : compiler_abi.CompilerCallConvention]
   [name-id : i64]
-  [library-object? : bool]
   [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]) : be_state.ResultCompilerBackend
   (let
-    [null-arena-sym : String
-      (if library-object?
-        "__tl_null_arena"
-        ".L_tl_null_arena")]
+    [null-arena-sym : String "__tl_null_arena"]
     (cond
       [(cbi.compiler-builtin-backend-tls-current-arena-load-id? name-id)
         (Ok
@@ -10226,7 +10222,6 @@
                 target
                 convention
                 name
-                (be_state.compiler-backend-state-library-object? backend-state)
                 instr-diag)
               (be_state.ResultCompilerBackend.Ok
                 (compiler-backend-inline-memory-call-asm
@@ -10435,7 +10430,10 @@
                 (&
                   (runtime_common.compiler-backend-runtime-fast-alloc-label
                     fast-alloc-size
-                    library-object?))))
+                    (or
+                      library-object?
+                      (be_state.compiler-backend-state-archive-runtime?
+                        backend-state))))))
             (be_operand.compiler-backend-emit-store-typed-var
               assignments
               dst

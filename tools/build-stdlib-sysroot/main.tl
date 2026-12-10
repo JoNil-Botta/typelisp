@@ -9,6 +9,7 @@
 (import linker_ar_dialect_reader as ar)
 (import linker_archive_core as archive_core)
 (import compiler_ast_types as ast)
+(import compiler_backend_program_data as be_data)
 (import compiler_backend_state as be_state)
 (import compiler_cfg_core as cfg_core)
 (import compiler_diagnostic as diag)
@@ -525,5 +526,14 @@
       (& manifest-out)
       (& target-name)
       opt-level
-      (& producer-identity)))
+      (& producer-identity))
+    ;; A program linked against this archive takes its default Linux runtime
+    ;; from this member (`compiler-backend-runtime-archive-member?`).
+    (when
+      (string.eq (& target-name) "linux-x86_64")
+      (let
+        [path : String (fs.path-join (& asm-dir) "tl_runtime.s")]
+        [text : String (be_data.compiler-backend-runtime-archive-member-text)]
+        (io.write-file (& path) (byte_buf.str-as-bytes (& text))))
+      (io.append-file (& manifest-out) (byte_buf.str-as-bytes "tl_runtime.s\n"))))
   0)

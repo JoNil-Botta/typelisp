@@ -377,6 +377,8 @@ __tl_envp:
       (compiler-backend-runtime-features-leaf? features 32))
       "    .section .data
     .balign 8
+    .globl __tl_global_aggregate_arena
+__tl_global_aggregate_arena:
 .L_tl_global_aggregate_arena:
     .quad 0
     .quad .L_tl_global_aggregate_storage
@@ -399,9 +401,7 @@ __tl_envp:
     (compiler-backend-runtime-profile-data features.profile)
     (if features.region-reset
       (compiler-backend-runtime-region-reset-data)
-      "")
-    (compiler-backend-runtime-argv-data)
-    (compiler-backend-runtime-env-data)))
+      "")))
 
 ;; Implicit global storage must survive the caller's temporary arena. The
 ;; private atomic root starts with one static page and reuses ordinary arena

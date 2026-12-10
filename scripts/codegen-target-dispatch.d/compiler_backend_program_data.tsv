@@ -7,3 +7,5 @@ src/compiler_backend_program_data.tl	compiler-backend-runtime-features-for-emiss
 src/compiler_backend_program_data.tl	compiler-backend-runtime-functions-for-target	adapter	runtime	CompilerBackendTarget[.]Linux|CompilerBackendTarget[.]Windows	2	Selects the runtime leaf's functions.
 src/compiler_backend_program_data.tl	compiler-backend-target-entry-text-with-crt	adapter	entry	CompilerBackendTarget[.]Linux|CompilerBackendTarget[.]Windows	2	Selects the platform entry section text.
 src/compiler_backend_program_data.tl	compiler-backend-emit-global	policy	object-format	[(]Linux[)]|[(]Windows[)]	2	Library global data section per object format (ELF or COFF).
+src/compiler_backend_program_data.tl	compiler-backend-runtime-archive-member?	adapter	runtime	compiler-backend-target-linux[?]	1	Only the Linux sysroot archive carries a runtime member.
+src/compiler_backend_program_data.tl	compiler-backend-runtime-archive-member-text	adapter	runtime	CompilerBackendTarget[.]Linux	1	Renders the Linux runtime leaf as the sysroot archive member.

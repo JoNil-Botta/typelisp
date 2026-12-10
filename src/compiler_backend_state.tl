@@ -1251,6 +1251,7 @@
   (closed-executable bool)
   (debug-info bool)
   (archive-runtime bool)
+  (stdlib-archive bool)
   (library-object bool)
   (function-sections bool)
   (test-harness-entry bool)
@@ -1497,6 +1498,7 @@
         false
         false
         false
+        false
         (__tl_make-array String 0)
         (compiler_ir_types.compiler-debug-path-remap-parse debug-path-remap)
         compiler_ir_types.CompilerDebugFormals.None
@@ -1556,6 +1558,16 @@
   [enabled : bool]) : unit
   (unsafe
     (set! (deref (compiler-backend-state-ptr state)).archive-runtime enabled)))
+
+(define (compiler-backend-state-stdlib-archive? [state : CompilerBackendState]) : bool
+  (unsafe
+    (deref (compiler-backend-state-view state)).stdlib-archive))
+
+(define (compiler-backend-state-set-stdlib-archive!
+  [state : CompilerBackendState]
+  [enabled : bool]) : unit
+  (unsafe
+    (set! (deref (compiler-backend-state-ptr state)).stdlib-archive enabled)))
 
 (define (compiler-backend-state-library-object? [state : CompilerBackendState]) : bool
   (unsafe

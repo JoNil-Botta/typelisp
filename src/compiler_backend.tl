@@ -8574,8 +8574,6 @@
             target
             convention
             name
-            (be_state.compiler-backend-state-library-object?
-              program-index.backend-state)
             instr-diag)
             [(Ok inline-asm)
               (be_state.compiler-backend-direct-rsp-taint-if-nonzero!
@@ -29987,7 +29985,14 @@ tl_shared_object_init:
                               (str_cat.str-cat
                                 (be_scalar.compiler-backend-copy-thunk-text
                                   program-index)
-                                (if emit-entry
+                                (if (and
+                                  emit-entry
+                                  (not
+                                    (be_data.compiler-backend-runtime-archive-member?
+                                      target
+                                      program-index.backend-state
+                                      runtime-features
+                                      crt-entry)))
                                   (be_data.compiler-backend-runtime-functions-for-target
                                     target
                                     runtime-features

@@ -6581,71 +6581,18 @@
         expected
         source
         sink)]
-    ;; A comparison of move-only values (strings, aggregates) reads both
-    ;; operands through shared borrows, as Rust's `PartialEq::eq(&a, &b)`.
     [(ast.AstExpr.Binary op left-id right-id)
-      (if (and
-        (match (& sink)
-          [(TcSelectedSink.Capture _ _ _) true]
-          [_ false])
-        (match op
-          [(ast.AstBinOp.Eq) true]
-          [(ast.AstBinOp.Ne) true]
-          [(ast.AstBinOp.Lt) true]
-          [(ast.AstBinOp.Le) true]
-          [(ast.AstBinOp.Gt) true]
-          [(ast.AstBinOp.Ge) true]
-          [_ false])
-        (match (tc-expr-id ctx env left-id)
-          [(ResultTcType.Ok ty) (not (tc-type-copyable-ref? ctx (& ty)))]
-          [(ResultTcType.Err _) false]))
-        (match (tc-infer-adapt-result
-          ctx
-          env
-          (tc-clone-ast-maybe-type (& expected))
-          false
-          (tc-infer-binary-actual
-            ctx
-            env
-            op
-            (tc-context-expr-get ctx left-id)
-            (tc-context-expr-get ctx right-id)))
-          [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]
-          [(ResultTcType.Ok ty)
-            (tc-infer-selected-form-typed
-              ctx
-              env
-              ty
-              146
-              (tc-selected-ids2 left-id right-id)
-              (tc-selected-ids2 0 0)
-              syntax
-              source
-              sink)])
-        (match expected
-          [(ast.AstMaybeType.Some want)
-            (tc-infer-selected-binary
-              ctx
-              env
-              expr
-              syntax
-              op
-              left-id
-              right-id
-              want
-              source
-              sink)]
-          [(ast.AstMaybeType.No)
-            (tc-infer-selected-binary-plain
-              ctx
-              env
-              expr
-              syntax
-              op
-              left-id
-              right-id
-              source
-              sink)]))]
+      (tc-infer-selected-binary
+        ctx
+        env
+        expr
+        syntax
+        op
+        left-id
+        right-id
+        expected
+        source
+        sink)]
     [(ast.AstExpr.If condition then-branch else-branch)
       (tc-infer-selected-if
         ctx
@@ -62572,18 +62519,6 @@
     [(TcSelectedBinOpResult.Ok types _ _ _) (ResultTcBinOpTypes.Ok types)]
     [(TcSelectedBinOpResult.Err message _) (ResultTcBinOpTypes.Err message)]))
 
-(define (tc-infer-binary-actual
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [op : ast.AstBinOp]
-  [left : ast.AstExpr]
-  [right : ast.AstExpr]) : ResultTcType
-  (match (tc-binop-expr-types ctx env op left right)
-    [(ResultTcBinOpTypes.Err message) (Err message)]
-    [(ResultTcBinOpTypes.Ok types)
-      (match types
-        [(TcBinOpTypes _ _ ty) (Ok ty)])]))
-
 ;; Retain only literal payload and metadata during syntax classification. This
 ;; performs no type inference. Its leased payload is published only after the
 ;; canonical literal validation/narrowing selects the operand type.
@@ -62688,6 +62623,34 @@
         (typed.TypedOperation.Literal literal)
         (tc-selected-no-occurrences)
         sink)]))
+
+(define (tc-selected-probe-start
+  [attempt? : bool]
+  [sink : (TcSelectedSink store lease intern bind)]) : (TcSelectedProbeStart
+    store
+    lease
+    intern
+    bind)
+  (match sink
+    [(TcSelectedSink.Query)
+      (TcSelectedProbeStart.Ok TcSelectedProbe.Query TcSelectedSink.Query)]
+    [(TcSelectedSink.Capture store lease bindings)
+      (if attempt?
+        (match (typed.typed-attempt-begin!
+          store
+          lease
+          typed.TypedMode.Executable)
+          [(typed.TypedAttemptResult.Err error)
+            (TcSelectedProbeStart.Err
+              (tc-selected-error error)
+              (TcSelectedSink.Capture store lease bindings))]
+          [(typed.TypedAttemptResult.Ok attempt)
+            (TcSelectedProbeStart.Ok
+              (TcSelectedProbe.Attempt attempt bindings.len)
+              (TcSelectedSink.Capture store lease bindings))])
+        (TcSelectedProbeStart.Ok
+          TcSelectedProbe.Query
+          (TcSelectedSink.Capture store lease bindings)))]))
 
 (define (tc-selected-probe-finish
   [probe : TcSelectedProbe]
@@ -62920,26 +62883,7 @@
               [(ResultTcType.Err message)
                 (TcSelectedBinOpResult.Err message next)]
               [(ResultTcType.Ok left-ty)
-                (match (let
-                  [sink : (TcSelectedSink store lease intern bind) next]
-                  (match sink
-                    [(TcSelectedSink.Query)
-                      (TcSelectedProbeStart.Ok
-                        TcSelectedProbe.Query
-                        TcSelectedSink.Query)]
-                    [(TcSelectedSink.Capture store lease bindings)
-                      (match (typed.typed-attempt-begin!
-                        store
-                        lease
-                        typed.TypedMode.Executable)
-                        [(typed.TypedAttemptResult.Err error)
-                          (TcSelectedProbeStart.Err
-                            (tc-selected-error error)
-                            (TcSelectedSink.Capture store lease bindings))]
-                        [(typed.TypedAttemptResult.Ok attempt)
-                          (TcSelectedProbeStart.Ok
-                            (TcSelectedProbe.Attempt attempt bindings.len)
-                            (TcSelectedSink.Capture store lease bindings))])]))
+                (match (tc-selected-probe-start true next)
                   [(TcSelectedProbeStart.Err message ready)
                     (TcSelectedBinOpResult.Err message ready)]
                   [(TcSelectedProbeStart.Ok probe ready)
@@ -63804,6 +63748,10 @@
       (tc-checked-expr-type-fact-hit-type ctx fact erase-regions?))
     TcBodyTypeFact.Miss))
 
+;; A comparison of move-only values (strings, aggregates) reads both operands
+;; through shared borrows, as Rust's `PartialEq::eq(&a, &b)`: a captured
+;; comparison selects its operands in an attempt and, when the left operand is
+;; not Copy, discards them for the borrowing form 146.
 (define (tc-infer-selected-binary-plain
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -63812,43 +63760,94 @@
   [op : ast.AstBinOp]
   [left-id : i64]
   [right-id : i64]
+  [expected : ast.AstMaybeType]
   [source : ownership.OwnershipSource]
   [sink : (TcSelectedSink store lease intern bind)]) : (TcSelectedResult
     store
     lease
     intern
     bind)
-  (match (tc-infer-selected-binop-types
-    ctx
-    env
-    op
-    (tc-context-expr-get ctx left-id)
-    (tc-context-expr-get ctx right-id)
-    (typed.TypedSyntax.Source left-id)
-    (typed.TypedSyntax.Source right-id)
-    (& source)
+  (match (tc-selected-probe-start
+    (match (& op)
+      [(or (Eq) (Ne) (Lt) (Le) (Gt) (Ge)) true]
+      [_ false])
     sink)
-    [(TcSelectedBinOpResult.Err message next)
-      (TcSelectedResult.Err message next)]
-    [(TcSelectedBinOpResult.Ok types left-child right-child next)
-      (match types
-        [(TcBinOpTypes left-ty right-ty result-ty)
-          (tc-checked-binary-fact-record!
-            ctx
-            (& expr)
-            (& op)
-            0
-            (& left-ty)
-            (& right-ty)
-            (& result-ty))
-          (tc-selected-publish-binary
-            (ResultTcType.Ok result-ty)
-            syntax
-            source
-            op
-            left-child
-            right-child
-            next)])]))
+    [(TcSelectedProbeStart.Err message ready)
+      (TcSelectedResult.Err message ready)]
+    [(TcSelectedProbeStart.Ok probe started)
+      (match (tc-infer-selected-binop-types
+        ctx
+        env
+        op
+        (tc-context-expr-get ctx left-id)
+        (tc-context-expr-get ctx right-id)
+        (typed.TypedSyntax.Source left-id)
+        (typed.TypedSyntax.Source right-id)
+        (& source)
+        started)
+        [(TcSelectedBinOpResult.Err message next)
+          (tc-selected-probe-finish
+            probe
+            false
+            (TcSelectedResult.Err message next))]
+        [(TcSelectedBinOpResult.Ok types left-child right-child next)
+          (match types
+            [(TcBinOpTypes left-ty right-ty result-ty)
+              (cond
+                [(and
+                    (match (& probe)
+                      [(TcSelectedProbe.Attempt _ _) true]
+                      [_ false])
+                    (not (tc-type-copyable-ref? ctx (& left-ty))))
+                  (match (tc-selected-probe-finish
+                    probe
+                    false
+                    (TcSelectedResult.Ok
+                      ast.AstType.Unit
+                      TcSelectedOccurrence.Unrepresented
+                      next))
+                    [(TcSelectedResult.Err message after)
+                      (TcSelectedResult.Err message after)]
+                    [(TcSelectedResult.Ok _ _ after)
+                      (match (tc-infer-adapt-result
+                        ctx
+                        env
+                        expected
+                        false
+                        (ResultTcType.Ok result-ty))
+                        [(ResultTcType.Err message)
+                          (TcSelectedResult.Err message after)]
+                        [(ResultTcType.Ok ty)
+                          (tc-infer-selected-form-typed
+                            ctx
+                            env
+                            ty
+                            146
+                            (tc-selected-ids2 left-id right-id)
+                            (tc-selected-ids2 0 0)
+                            syntax
+                            source
+                            after)])])]
+                [else
+                  (tc-checked-binary-fact-record!
+                    ctx
+                    (& expr)
+                    (& op)
+                    0
+                    (& left-ty)
+                    (& right-ty)
+                    (& result-ty))
+                  (tc-selected-probe-finish
+                    probe
+                    true
+                    (tc-selected-publish-binary
+                      (ResultTcType.Ok result-ty)
+                      syntax
+                      source
+                      op
+                      left-child
+                      right-child
+                      next))])])])]))
 
 (define (tc-binop-contextual-operand-type
   [op : ast.AstBinOp]
@@ -63933,7 +63932,7 @@
   [op : ast.AstBinOp]
   [left-id : i64]
   [right-id : i64]
-  [expected : ast.AstType]
+  [expected : ast.AstMaybeType]
   [source : ownership.OwnershipSource]
   [sink : (TcSelectedSink store lease intern bind)]) : (TcSelectedResult
     store
@@ -63943,9 +63942,14 @@
   (let
     [literal-right? : bool
       (tc-integer-literal-expr? ctx (tc-context-expr-get ctx right-id))]
-    [operand-expected : ast.AstType
-      (tc-type-without-regions (tc-resolve-type-ref ctx (& expected)))]
-    (match (tc-binop-contextual-operand-type op operand-expected)
+    ;; A unit result types no operator's operands.
+    [want : ast.AstType
+      (match (& expected)
+        [(ast.AstMaybeType.Some ty) (ast.clone-ast-type ty)]
+        [(ast.AstMaybeType.No) ast.AstType.Unit])]
+    (match (tc-binop-contextual-operand-type
+      op
+      (tc-type-without-regions (tc-resolve-type-ref ctx (& want))))
       [(ast.AstMaybeType.No)
         (tc-infer-selected-binary-plain
           ctx
@@ -63955,25 +63959,11 @@
           op
           left-id
           right-id
+          expected
           source
           sink)]
       [(ast.AstMaybeType.Some operand-ty)
-        (match (match sink
-          [(TcSelectedSink.Query)
-            (TcSelectedProbeStart.Ok TcSelectedProbe.Query TcSelectedSink.Query)]
-          [(TcSelectedSink.Capture store lease bindings)
-            (match (typed.typed-attempt-begin!
-              store
-              lease
-              typed.TypedMode.Executable)
-              [(typed.TypedAttemptResult.Err error)
-                (TcSelectedProbeStart.Err
-                  (tc-selected-error error)
-                  (TcSelectedSink.Capture store lease bindings))]
-              [(typed.TypedAttemptResult.Ok attempt)
-                (TcSelectedProbeStart.Ok
-                  (TcSelectedProbe.Attempt attempt bindings.len)
-                  (TcSelectedSink.Capture store lease bindings))])])
+        (match (tc-selected-probe-start true sink)
           [(TcSelectedProbeStart.Err message ready)
             (TcSelectedResult.Err message ready)]
           [(TcSelectedProbeStart.Ok probe started)
@@ -64010,8 +64000,7 @@
                       (tc-global-shared-view right-ty))
                       [(ResultTcType.Ok result-ty)
                         (let
-                          [expected-tag
-                            (tc-checked-binary-scalar-tag (& expected))]
+                          [expected-tag (tc-checked-binary-scalar-tag (& want))]
                           (when
                             (> expected-tag 0)
                             (tc-checked-binary-fact-record!
@@ -64026,12 +64015,10 @@
                           probe
                           true
                           (tc-selected-publish-binary
-                            (if (tc-type-compatible-ref?
-                              (& expected)
-                              (& result-ty))
+                            (if (tc-type-compatible-ref? (& want) (& result-ty))
                               (ResultTcType.Ok
                                 (tc-contextual-result-type-inline
-                                  expected
+                                  want
                                   result-ty))
                               (ResultTcType.Ok result-ty))
                             syntax
@@ -64059,6 +64046,7 @@
                               op
                               left-id
                               right-id
+                              expected
                               source
                               after)])])]
                   [(TcSelectedResult.Err message ready)

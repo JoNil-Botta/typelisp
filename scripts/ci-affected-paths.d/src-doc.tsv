@@ -1,0 +1,11 @@
+path	required	advisory	reason
+src/tests/doc_test_smoke.tl	stage2-compile-profile-verifier,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Direct fixture input in verify-compile-profile.sh.
+src/doc_expand.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/doc_extract.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/doc_html.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/doc_render.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/doc_test.tl	stage2-selfhost-compile-manifest,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4	@compiler	Shared doctest event producer and compile manifest module.
+src/tests/doc_expand_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
+src/tests/doc_extract_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
+src/tests/doc_html_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
+src/tests/doc_render_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.

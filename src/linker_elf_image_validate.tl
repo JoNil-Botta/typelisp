@@ -11,6 +11,12 @@
 ;; "no overlap". W^X is checked per page over every PT_LOAD declaration, and
 ;; RELRO is the interval glibc actually protects:
 ;; [floor(start), floor(start + memsz)) in pages.
+;;
+;; A dynamically linked image (a shared object, or one with an interpreter)
+;; whose sections include an allocated `.eh_frame` must carry
+;; PT_GNU_EH_FRAME, read-only, over a well-formed `.eh_frame_hdr` with a
+;; sorted search table; PT_TLS must be aligned; and when the image has RELRO,
+;; `.data.rel.ro*` sections must lie inside its interval.
 (import stdlib.byte_le as le)
 (import stdlib.byte_reader as reader)
 (import stdlib.eq)
@@ -94,6 +100,12 @@
   (RelroMissing)
   (RelroNotWritable)
   (RelroCoverage)
+  ;; Unwind and TLS segments.
+  (EhFrameHdrMissing)
+  (EhFrameHdrPlacement)
+  (EhFrameHdrMalformed)
+  (TlsMisaligned)
+  (RelroDataUncovered)
   ;; Dynamic section and relocations.
   (DynamicMissing)
   (DynamicNotWritable)
@@ -476,7 +488,55 @@
 ;; Facts about the program headers needed by the later passes.
 (defstruct Supplement
   (dynamic i64)
-  (relro i64))
+  (relro i64)
+  (eh-frame i64))
+
+(define (read-s32 [image : (& (__tl_dyn-array u8))] [at : i64]) : i64
+  (let
+    [v : i64 (le.read-u32 image at)]
+    (if (>= v 2147483648)
+      (- v 4294967296)
+      v)))
+
+;; The `.eh_frame_hdr` under PT_GNU_EH_FRAME (version 1): when its table
+;; encoding is DW_EH_PE_datarel|sdata4 with a udata4 count, the table fits the
+;; segment and its initial locations strictly ascend, so a binary search over
+;; it is sound. Other encodings carry no checked table.
+(define (check-eh-frame-hdr!
+  [image : (& (__tl_dyn-array u8))]
+  [segs : (& (__tl_dyn-array Segment))]
+  [s : Segment]
+  [i : i64]
+  [out : (&mut Report)]) : unit
+  (let
+    [at : i64 (file-offset segs s.vaddr s.filesz)]
+    (when
+      (or (< at 0) (< s.filesz 4) (!= (le.byte-le-at image at) 1))
+      (fail! out (EhFrameHdrMalformed) i s.vaddr)
+      (return unit))
+    (when
+      (and
+        (= (le.byte-le-at image (+ at 1)) 27)
+        (= (le.byte-le-at image (+ at 2)) 3)
+        (= (le.byte-le-at image (+ at 3)) 59))
+      (let
+        [count : i64
+          (if (>= s.filesz 12)
+            (le.read-u32 image (+ at 8))
+            -1)]
+        (when
+          (or (< count 0) (> count (/ (- s.filesz 12) 8)))
+          (fail! out (EhFrameHdrMalformed) i count)
+          (return unit))
+        (for [k (iterator.range 1 count)]
+          (let
+            [prior : i64 (read-s32 image (+ at (+ 12 (* (- k 1) 8))))]
+            [next : i64 (read-s32 image (+ at (+ 12 (* k 8))))]
+            (unless
+              (< prior next)
+              (fail! out (EhFrameHdrMalformed) i k)
+              (return unit)))))))
+  unit)
 
 (define (check-supplementary!
   [image : (& (__tl_dyn-array u8))]
@@ -492,6 +552,8 @@
     [stacks : i64 0]
     [dynamic : i64 -1]
     [relro : i64 -1]
+    [eh-frame : i64 -1]
+    [tls : i64 -1]
     (for [i (iterator.range 0 count)]
       (when
         (and (= (array-ref segs i).kind pt-load) (= first-load count))
@@ -560,12 +622,44 @@
                 (if (>= relro 0)
                   (fail! out (DuplicateHeader) i s.kind)
                   (set! relro i))]
+              [(= s.kind pt-tls)
+                (cond
+                  [(>= tls 0) (fail! out (DuplicateHeader) i s.kind)]
+                  [(or
+                    (and (> s.align 1) (not (power-of-two? s.align)))
+                    (and (> s.align 1) (!= (% s.vaddr s.align) 0)))
+                    (set! tls i)
+                    (fail! out (TlsMisaligned) i s.align)]
+                  [else (set! tls i)])]
+              [(= s.kind pt-gnu-eh-frame)
+                (cond
+                  [(>= eh-frame 0) (fail! out (DuplicateHeader) i s.kind)]
+                  [(!= where 0) (set! eh-frame i)]
+                  [(not (read-only-memory? segs s.vaddr s.memsz))
+                    (set! eh-frame i)
+                    (fail! out (EhFrameHdrPlacement) i s.vaddr)]
+                  [else
+                    (set! eh-frame i)
+                    (check-eh-frame-hdr! image segs s i out)])]
               [else unit])))))
     (when (= stacks 0) (fail! out (StackMissing) -1 0))
     (when
       (and (= interps 0) (> (string-length (& policy.interp)) 0))
       (fail! out (InterpMismatch) -1 0))
-    (Supplement dynamic relro)))
+    (Supplement dynamic relro eh-frame)))
+
+;; Whether the PT_LOAD holding [start, start+size) is not writable.
+(define (read-only-memory?
+  [segs : (& (__tl_dyn-array Segment))]
+  [start : i64]
+  [size : i64]) : bool
+  (for [i (iterator.range 0 (array-length segs))]
+    (let
+      [s : Segment (array-ref segs i)]
+      (when
+        (and (load? s) (memory-in? s start size))
+        (return (not (flag? s pf-w))))))
+  false)
 
 ;; Any PT_LOAD that holds the bytes, writable and not executable.
 (define (writable-target?
@@ -1058,10 +1152,16 @@
   [shnum : i64]
   [shstrndx : i64]
   [dynamic : i64]
+  [unwind : bool]
+  ;; The RELRO interval, and whether `.data.rel.ro*` must lie inside it.
+  [relro : (Tuple i64 i64)]
+  [relro-data : bool]
   [out : (&mut Report)]) : unit
   (let
     [n : i64 (array-length image)]
     [dynamic-sections : i64 0]
+    [names-at : i64 -1]
+    [names-end : i64 -1]
     (when
       (!= shstrndx 0)
       ;; Read the entry only once its index is inside the decoded table.
@@ -1076,13 +1176,15 @@
               64))]
         [offset : i64 (le.read-u64 image (+ at 24))]
         [size : i64 (le.read-u64 image (+ at 32))]
-        (unless
-          (and
-            (< shstrndx shnum)
-            (= (le.read-u32 image (+ at 4)) 3)
-            (> size 0)
-            (reader.range-present? n offset size)
-            (= (le.byte-le-at image (+ offset (- size 1))) 0))
+        (if (and
+          (< shstrndx shnum)
+          (= (le.read-u32 image (+ at 4)) 3)
+          (> size 0)
+          (reader.range-present? n offset size)
+          (= (le.byte-le-at image (+ offset (- size 1))) 0))
+          (begin
+            (set! names-at offset)
+            (set! names-end (+ offset size)))
           (fail! out (BadShstrndx) -1 shstrndx))))
     (for [i (iterator.range 1 shnum)]
       (let
@@ -1119,6 +1221,26 @@
                     (set! held true))))
               (unless held (fail! out (SectionOutsideLoad) i addr)))]
           [else unit])
+        (when
+          (and (>= names-at 0) (!= (bit-and flags 2) 0) (> size 0))
+          (let
+            [name : i64 (+ names-at (le.read-u32 image at))]
+            (when
+              (and unwind (name-at? image name names-end ".eh_frame"))
+              (fail! out (EhFrameHdrMissing) i addr))
+            (when
+              (and
+                relro-data
+                (< (+ name 12) names-end)
+                (text-at? image name 12 ".data.rel.ro")
+                (or
+                  (= (le.byte-le-at image (+ name 12)) 0)
+                  (= (le.byte-le-at image (+ name 12)) 46))
+                (not
+                  (and
+                    (>= addr (tuple-ref relro 0))
+                    (<= (+ addr size) (tuple-ref relro 1)))))
+              (fail! out (RelroDataUncovered) i addr))))
         (when
           (= kind 6)
           (set! dynamic-sections (+ dynamic-sections 1))
@@ -1241,6 +1363,20 @@
             shnum
             shstrndx
             facts.dynamic
+            ;; A dynamically linked image unwinds through PT_GNU_EH_FRAME;
+            ;; a static one registers its frames itself.
+            (and
+              (< facts.eh-frame 0)
+              (or
+                (match policy.kind
+                  [(Shared) true]
+                  [_ false])
+                (> (string-length (& policy.interp)) 0)))
+            relro
+            ;; Without RELRO (a profile may turn it off) nothing is protected.
+            (or
+              policy.relro-required
+              (< (tuple-ref relro 0) (tuple-ref relro 1)))
             out)))))
   unit)
 
@@ -1293,6 +1429,11 @@
     [(RelroMissing) "missing RELRO"]
     [(RelroNotWritable) "RELRO outside writable non-executable memory"]
     [(RelroCoverage) "RELRO does not cover PT_DYNAMIC"]
+    [(EhFrameHdrMissing) ".eh_frame without PT_GNU_EH_FRAME"]
+    [(EhFrameHdrPlacement) "PT_GNU_EH_FRAME outside read-only load memory"]
+    [(EhFrameHdrMalformed) "malformed .eh_frame_hdr"]
+    [(TlsMisaligned) "PT_TLS alignment or address invalid"]
+    [(RelroDataUncovered) ".data.rel.ro outside RELRO"]
     [(DynamicMissing) "missing PT_DYNAMIC"]
     [(DynamicNotWritable) "PT_DYNAMIC not writable"]
     [(DynamicMalformed) "malformed dynamic section"]

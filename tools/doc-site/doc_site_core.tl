@@ -157,7 +157,7 @@
               (doc_site_guides.push-ref!
                 (&mut out)
                 (doc-site-guide-page-list-ref guides i))
-              (set! i (+ i 1)))
+              (+= i 1))
             (Guide (string.copy title) out))]
         [(ApiTree tree)
           (match tree
@@ -171,7 +171,7 @@
                   (doc_site_modules.push-ref!
                     (&mut out)
                     (doc-site-module-list-ref modules i))
-                  (set! i (+ i 1)))
+                  (+= i 1))
                 (ApiTree (ApiTree (string.copy slug) (string.copy title) out)))])]))
     (Guide "" (doc-site-guide-page-list-empty))))
 
@@ -249,7 +249,7 @@
           (Module
             (stdlib_manifest.doc-site-stdlib-module-source (& name))
             (stdlib_manifest.doc-site-stdlib-module-page (& name))))
-        (set! i (+ i 1))))
+        (+= i 1)))
     modules))
 
 (define (doc-site-language-guides) : doc_site_guides.Vec
@@ -389,7 +389,7 @@
         (if (string.eq output (doc-site-module-output module))
           (set! found true)
           unit)
-        (set! i (+ i 1))))
+        (+= i 1)))
     found))
 
 (define (doc-site-output-reserved? [output : (& output str)]) : bool
@@ -417,7 +417,7 @@
           (doc-site-output-in-list-from? output modules (+ i 1)))
           (set! duplicate true)
           unit)
-        (set! i (+ i 1))))
+        (+= i 1)))
     duplicate))
 
 ;; Completeness against stdlib/ is a filesystem question, and
@@ -456,7 +456,7 @@
       (if (doc_bridge.bridge-doc-string-prefix-at? text prefix i)
         (set! found i)
         unit)
-      (set! i (+ i 1)))
+      (+= i 1))
     found))
 
 (define (doc-site-href-anchor? [target : (& target str)]) : bool
@@ -499,7 +499,7 @@
         (if (string.eq target (doc-site-guide-source guide))
           (set! output (doc-site-guide-output guide))
           unit)
-        (set! i (+ i 1))))
+        (+= i 1)))
     output))
 
 (define (doc-site-module-output-for-source
@@ -515,7 +515,7 @@
         (if (string.eq target (doc-site-module-source module))
           (set! output (doc-site-module-output module))
           unit)
-        (set! i (+ i 1))))
+        (+= i 1)))
     output))
 
 (define (doc-site-section-output-for-source
@@ -541,7 +541,7 @@
         (doc-site-section-output-for-source
           target
           (doc-site-section-list-ref sections i)))
-      (set! i (+ i 1)))
+      (+= i 1))
     output))
 
 (define (doc-site-rewrite-language-link-target
@@ -933,7 +933,7 @@ pre {
           out
           (doc-site-index-module-entry (doc-site-module-list-ref modules i))
           ""))
-      (set! i (+ i 1)))
+      (+= i 1))
     out))
 
 (define (doc-site-index-guide-entry [guide : DocSiteGuidePage]) : String
@@ -956,7 +956,7 @@ pre {
           out
           (doc-site-index-guide-entry (doc-site-guide-page-list-ref guides i))
           ""))
-      (set! i (+ i 1)))
+      (+= i 1))
     out))
 
 (define (doc-site-render-guide-index-section
@@ -1001,7 +1001,7 @@ pre {
           out
           (doc-site-render-index-section (doc-site-section-list-ref sections i))
           ""))
-      (set! i (+ i 1)))
+      (+= i 1))
     out))
 
 (define (doc-site-module-label [module : (& module DocSiteModule)]) : String
@@ -1019,7 +1019,7 @@ pre {
       (if (= (string.string-ref source i) '.')
         (set! end i)
         unit)
-      (set! i (+ i 1)))
+      (+= i 1))
     (string.substring source start (- end start))))
 
 (define (doc-site-sidebar-link-open [href : String] [current : (& current str)]) : String
@@ -1077,7 +1077,7 @@ pre {
             (doc-site-guide-page-list-ref guides i)
             current)
           ""))
-      (set! i (+ i 1)))
+      (+= i 1))
     out))
 
 (define (doc-site-sidebar-module-entry
@@ -1106,7 +1106,7 @@ pre {
             (doc-site-module-list-ref modules i)
             current)
           ""))
-      (set! i (+ i 1)))
+      (+= i 1))
     out))
 
 (define (doc-site-sidebar-guide-section
@@ -1156,7 +1156,7 @@ pre {
             (doc-site-section-list-ref sections i)
             current)
           ""))
-      (set! i (+ i 1)))
+      (+= i 1))
     out))
 
 (define (doc-site-sidebar
@@ -1319,7 +1319,7 @@ pre {
         (with-arena
           page
           (doc-site-write-module-page output-dir sections module))
-        (set! i (+ i 1))))))
+        (+= i 1)))))
 
 (define (doc-site-write-guide-page
   [output-dir : (& output-dir str)]
@@ -1342,7 +1342,7 @@ pre {
       (let
         [guide : DocSiteGuidePage (doc-site-guide-page-list-ref guides i)]
         (with-arena page (doc-site-write-guide-page output-dir sections guide))
-        (set! i (+ i 1))))))
+        (+= i 1)))))
 
 (define (doc-site-write-api-tree
   [output-dir : (& output-dir str)]
@@ -1376,7 +1376,7 @@ pre {
         output-dir
         sections
         (doc-site-section-list-ref remaining i))
-      (set! i (+ i 1)))))
+      (+= i 1))))
 
 (define (doc-site-search-module-records
   [modules : (& modules doc_site_modules.Vec)]) : String
@@ -1397,7 +1397,7 @@ pre {
               (doc-site-module-output module)
               (string.copy (& source))
               (doc-site-read-module-source source))))
-        (set! i (+ i 1))))
+        (+= i 1)))
     out))
 
 (define (doc-site-search-guide-heading-records-from
@@ -1478,7 +1478,7 @@ pre {
           (doc-site-search-guide-record
             (doc-site-guide-page-list-ref (& guides) i))
           ""))
-      (set! i (+ i 1)))
+      (+= i 1))
     out))
 
 (define (doc-site-search-section-records [section : DocSiteSection]) : String
@@ -1501,7 +1501,7 @@ pre {
           (doc-site-search-section-records
             (doc-site-section-list-ref sections i))
           ""))
-      (set! i (+ i 1)))
+      (+= i 1))
     (if (> (string.string-length out) 0)
       (string.substring out 1 (- (string.string-length out) 1))
       "")))

@@ -129,6 +129,25 @@
 (define form-symbolic : i64
   6)
 
+;; TLS access forms (x86-64 psABI TLS models). `tls-le` writes the
+;; thread-pointer offset in place; an executable relaxes every
+;; general-dynamic, local-dynamic and initial-exec sequence of a locally bound
+;; symbol to it. `tls-ie` reads that offset from a GOT slot
+;; (R_X86_64_TPOFF64); an executable relaxes general-dynamic access to an
+;; imported symbol to it. `tls-gd` is a GOT pair (DTPMOD64, DTPOFF64) for
+;; `__tls_get_addr`, `tls-ld` the module's one shared pair, and `tls-dtpoff`
+;; an offset in the module's TLS block.
+(define form-tls-le : i64
+  7)
+(define form-tls-ie : i64
+  8)
+(define form-tls-gd : i64
+  9)
+(define form-tls-ld : i64
+  10)
+(define form-tls-dtpoff : i64
+  11)
+
 ;; Row bits: class (0-3), .dynsym (4), exported definition (5), copy
 ;; relocation (6), canonical PLT address (7), referenced (8), a copy shared
 ;; with another symbol at the same DSO address (9), the union of edge forms
@@ -205,7 +224,12 @@
     [3 "plt"]
     [4 "copy"]
     [5 "relative"]
-    [_ "symbolic"]))
+    [6 "symbolic"]
+    [7 "tls-le"]
+    [8 "tls-ie"]
+    [9 "tls-gd"]
+    [10 "tls-ld"]
+    [_ "tls-dtpoff"]))
 
 ;; A provider's st_type as a provider kind; GNU IFUNCs bind like functions.
 (define (symbol-provider-kind [kind : (& elf.ElfSymbolType)]) : i64
@@ -338,10 +362,14 @@
     [_ true]))
 
 (define (selected-class? [class : i64]) : bool
-  (and (> class 0) (<= class input.unwind-index)))
+  (or (and (> class 0) (<= class input.unwind-index)) (= class input.tdata)))
 
 (define (writable-class? [class : i64]) : bool
-  (or (= class input.data) (= class input.bss) (= class input.tbss)))
+  (or
+    (= class input.data)
+    (= class input.bss)
+    (= class input.tbss)
+    (= class input.tdata)))
 
 (defstruct Builder
   (:lifetimes g)
@@ -361,7 +389,10 @@
   (forms (__tl_dyn-array u8))
   ;; Per canonical symbol: the most constraining st_other visibility of the
   ;; definition and every reference to its name.
-  (visibility (__tl_dyn-array u8)))
+  (visibility (__tl_dyn-array u8))
+  ;; Per edge, in an executable: `tls-relaxed-call` for the `__tls_get_addr`
+  ;; call a relaxed TLS sequence overwrites.
+  (tls-calls (__tl_dyn-array u8)))
 
 ;; The graph symbol whose row stands for `index`: its winner, or for an
 ;; unresolved global the first symbol of that name.
@@ -706,6 +737,180 @@
   (Ok i64)
   (Err String))
 
+;; A thread-local target: an STT_TLS symbol, or a section symbol of a TLS
+;; template section.
+(define (tls-symbol? [g : (& graph.Graph)] [s : (& graph.LinkSymbol)]) : bool
+  (or
+    s.tls
+    (and
+      (>= s.section 0)
+      (let
+        [class : i64 (array-ref g.sections.slots s.section).class]
+        (or (= class input.tbss) (= class input.tdata))))))
+
+;; `tls-calls` marks.
+(define tls-relaxed-call : u8
+  (cast 1 : u8))
+
+;; The canonical symbol `__tls_get_addr` names, or -1.
+(define (tls-get-addr [b : (& (Builder g))]) : i64
+  (let
+    [global : i64 (graph.global b.g "__tls_get_addr")]
+    (if (>= global 0)
+      (canonical b global)
+      (lookup (& b.unresolved) "__tls_get_addr"))))
+
+;; An executable relaxes every general- and local-dynamic sequence, which
+;; overwrites its `__tls_get_addr` call: in the same section, 8 bytes after a
+;; TLSGD field (`call` or `call *GOT`), or 5 (`call`) or 6 (`call *GOT`) after
+;; a TLSLD field. Each such call is marked; a sequence without one, or whose
+;; call names another symbol, is refused rather than relaxed. The image checks
+;; the instruction bytes before it rewrites them.
+(define (pair-tls-calls! [b : (&mut (Builder g))]) : graph.Status
+  (let
+    [get : i64 (tls-get-addr b)]
+    (for [i (iterator.range 0 b.g.sections.len)]
+      (when
+        (selected? b i)
+        (let
+          [count : i64 0]
+          [first : i64 (array-ref b.g.sections.slots i).first-edge]
+          [e : i64 first]
+          (while (>= e 0)
+            (let
+              [edge : (& g graph.LinkEdge) (& (array-ref b.g.edges.slots e))]
+              (when (or (= edge.kind 19) (= edge.kind 20)) (+= count 1))
+              (set! e edge.next)))
+          (when
+            (> count 0)
+            (let
+              [sequences : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+              [paired : (__tl_dyn-array bool) (__tl_make-array bool count)]
+              [at : i64 0]
+              (set! e first)
+              (while (>= e 0)
+                (let
+                  [edge : (& g graph.LinkEdge)
+                    (& (array-ref b.g.edges.slots e))]
+                  (when
+                    (or (= edge.kind 19) (= edge.kind 20))
+                    (set! (array-ref sequences at) e)
+                    (+= at 1))
+                  (set! e edge.next)))
+              (set! e first)
+              (while (>= e 0)
+                (let
+                  [edge : (& g graph.LinkEdge)
+                    (& (array-ref b.g.edges.slots e))]
+                  (when
+                    (and
+                      (>= get 0)
+                      (or
+                        (= edge.kind 4)
+                        (= edge.kind 9)
+                        (= edge.kind 41)
+                        (= edge.kind 42))
+                      (= (canonical b edge.symbol) get))
+                    (for [k (iterator.range 0 count)]
+                      (let
+                        [tls : (& g graph.LinkEdge)
+                          (&
+                            (array-ref b.g.edges.slots (array-ref sequences k)))]
+                        [gap : i64 (- edge.offset tls.offset)]
+                        (when
+                          (or
+                            (and (= tls.kind 19) (= gap 8))
+                            (and (= tls.kind 20) (or (= gap 5) (= gap 6))))
+                          (set! (array-ref b.tls-calls e) tls-relaxed-call)
+                          (set! (array-ref paired k) true)))))
+                  (set! e edge.next)))
+              (for [k (iterator.range 0 count)]
+                (unless
+                  (array-ref paired k)
+                  (return
+                    (Err
+                      (fail-at
+                        b
+                        (array-ref b.g.edges.slots (array-ref sequences k)).symbol
+                        i
+                        "TLS sequence without its __tls_get_addr call cannot be relaxed"))))))))))
+    (Ok)))
+
+;; The TLS model of one access. An executable relaxes toward local-exec; a
+;; shared object keeps the dynamic models and needs PIC code.
+(define (tls-form-of
+  [b : (& (Builder g))]
+  [section : i64]
+  [edge : (& graph.LinkEdge)]
+  [row : i64]
+  [s : (& g graph.LinkSymbol)]) : FormResult
+  (let
+    [executable : bool (executable? (& b.policy.output))]
+    [local : bool (and (not (dynamic-class? row)) (defined-symbol? s))]
+    [kind : i64 edge.kind]
+    (when
+      (and (not local) (not (dynamic-class? row)))
+      (return
+        (Err
+          (fail-at
+            b
+            edge.symbol
+            section
+            "TLS access to an undefined weak or unresolved symbol"))))
+    (cond
+      ;; TPOFF32, TPOFF64: local-exec.
+      [(or (= kind 23) (= kind 18))
+        (if (and executable local)
+          (Ok form-tls-le)
+          (Err
+            (fail-at
+              b
+              edge.symbol
+              section
+              (if executable
+                "local-exec TLS access to a symbol defined in a shared object"
+                "local-exec TLS access in a shared object; recompile with -fPIC"))))]
+      ;; GOTTPOFF: initial-exec.
+      [(= kind 22)
+        (Ok
+          (if (and executable local)
+            form-tls-le
+            form-tls-ie))]
+      ;; TLSGD: general-dynamic.
+      [(= kind 19)
+        (Ok
+          (cond
+            [(and executable local) form-tls-le]
+            [executable form-tls-ie]
+            [else form-tls-gd]))]
+      ;; TLSLD, DTPOFF32, DTPOFF64: local-dynamic, own module only.
+      [(or (= kind 20) (= kind 21) (= kind 17))
+        (cond
+          [(not local)
+            (Err
+              (fail-at
+                b
+                edge.symbol
+                section
+                "local-dynamic TLS access to a preemptible or imported symbol"))]
+          [(and executable (!= kind 17)) (Ok form-tls-le)]
+          [(= kind 20) (Ok form-tls-ld)]
+          [else (Ok form-tls-dtpoff)])]
+      [(or (= kind 34) (= kind 35) (= kind 36))
+        (Err
+          (fail-at
+            b
+            edge.symbol
+            section
+            "TLS descriptors (-mtls-dialect=gnu2) are not supported"))]
+      [else
+        (Err
+          (fail-at
+            b
+            edge.symbol
+            section
+            "TLS relocation kind not planned for dynamic output"))])))
+
 ;; Pass B: the access form of one edge, with copy and canonical PLT decided.
 (define (edge-form-of
   [b : (& (Builder g))]
@@ -755,11 +960,9 @@
             edge.symbol
             section
             "PC-relative relocation against an absolute symbol is disallowed in position-independent output"))]
-      [(tls-kind? (& kind))
-        (if (and (executable? output) (defined-symbol? s))
-          (Ok form-direct)
-          (Err
-            (fail-at b edge.symbol section "dynamic TLS access is not planned")))]
+      [(!= (tls-kind? (& kind)) (tls-symbol? b.g s))
+        (Err (fail-at b edge.symbol section "TLS relocation type mismatch"))]
+      [(tls-kind? (& kind)) (tls-form-of b section edge row s)]
       [(match kind
           [(elf.Plt32) true]
           [_ false])
@@ -847,24 +1050,28 @@
         (while (>= edge 0)
           (let
             [e : (& g graph.LinkEdge) (& (array-ref b.g.edges.slots edge))]
-            (if assign
-              (match (edge-form-of b i e)
-                [(Ok form)
-                  (let
-                    [target : i64 (canonical b e.symbol)]
-                    (set! (array-ref b.forms edge) (cast form : u8))
-                    (set!
-                      (array-ref b.rows target)
-                      (bit-or (array-ref b.rows target) (shl 1 (+ 16 form)))))]
-                [(Err why)
-                  (return
-                    (Err
-                      (cat.str-cat
-                        why
-                        " (offset "
-                        (string.int->string e.offset)
-                        ")")))])
-              (try (scan-edge! b i e)))
+            (cond
+              ;; A relaxed sequence overwrites its `__tls_get_addr` call.
+              [(= (array-ref b.tls-calls edge) tls-relaxed-call)
+                (set! (array-ref b.forms edge) (cast form-none : u8))]
+              [assign
+                (match (edge-form-of b i e)
+                  [(Ok form)
+                    (let
+                      [target : i64 (canonical b e.symbol)]
+                      (set! (array-ref b.forms edge) (cast form : u8))
+                      (set!
+                        (array-ref b.rows target)
+                        (bit-or (array-ref b.rows target) (shl 1 (+ 16 form)))))]
+                  [(Err why)
+                    (return
+                      (Err
+                        (cat.str-cat
+                          why
+                          " (offset "
+                          (string.int->string e.offset)
+                          ")")))])]
+              [else (try (scan-edge! b i e))])
             (set! edge e.next))))))
   (Ok))
 
@@ -899,7 +1106,8 @@
         marked
         (__tl_make-array i64 n)
         (__tl_make-array u8 g.edges.len)
-        (__tl_make-array u8 n))]
+        (__tl_make-array u8 n)
+        (__tl_make-array u8 g.edges.len))]
     (for [i (iterator.range 0 (array-length providers))]
       (let
         [p : (& l Provider) (& (array-ref providers i))]
@@ -947,6 +1155,11 @@
         (match (bind-symbol (&mut b) i)
           [(Ok) unit]
           [(Err why) (return (Err why))])))
+    (when
+      (executable? (& policy.output))
+      (match (pair-tls-calls! (&mut b))
+        [(Ok) unit]
+        [(Err why) (return (Err why))]))
     (match (walk-edges! (&mut b) false)
       [(Ok) unit]
       [(Err why) (return (Err why))])

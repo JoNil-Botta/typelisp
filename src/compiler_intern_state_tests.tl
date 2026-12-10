@@ -5,6 +5,10 @@
 (import stdlib.test)
 (import compiler_allocation_profile as allocation_profile)
 (import stdlib.arena)
+(import stdlib.string)
+(import compiler_str_cat as str_cat)
+
+(extern (tl_arena_poison_enable) : unit)
 
 ;; Layout queries need the struct names unqualified. Lint does not count a use
 ;; inside `(type ...)`.
@@ -394,14 +398,15 @@
 (define (intern-lookup-image [state : (& state ci.InternCompatState)]) : (__tl_dyn-array
     i64)
   (let
+    [core : (& state ci.CompilerInternCore) (& (array-ref state.core 0))]
     [table : (& state ci.InternStructuralTable)
       (& (array-ref state.structural-table-cell 0))]
     [image : (__tl_dyn-array i64)
       (__tl_make-array
         i64
         (+
-          16
-          30
+          20
+          22
           (* (array-length table.kinds) 1)
           (* (array-length table.lefts) 8)
           (* (array-length table.middles) 8)
@@ -409,19 +414,21 @@
           (*
             (array-length table.rendered-names)
             (comptime (size-of (type String))))
-          (* (array-length table.generated-symbol-handles) 8)
+          (*
+            (array-length table.generated-symbol-handles)
+            (comptime (size-of (type ci.InternSlotId))))
           (* (array-length table.map-slots) 8)
           (* (array-length table.structural-cache-raws) 8)
-          (* (array-length state.table-id) 8)
+          (* (array-length core.table-id-cell) 8)
           (* (array-length state.reset-generation) 8)
-          (* (array-length state.pool-count) 8)
-          (* (array-length state.generated-next-id) 8)
-          (* (array-length state.persistent-arena) 8)
-          (* (array-length state.persistent-arena-floor-mark) 8)
           (*
             (array-length
               (__tl-project-field
-                (array-ref ci.intern-structural-table-cell 0)
+                (array-ref
+                  (__tl-project-field
+                    (array-ref ci.intern-active-core 0)
+                    structural-table-cell)
+                  0)
                 structural-cache-raws))
             8)))]
     [cursor : i64 0]
@@ -433,19 +440,35 @@
     (+= cursor 1)
     (set! (array-ref image cursor) table.map-arena)
     (+= cursor 1)
-    (set! (array-ref image cursor) ci.intern-pool-count)
+    (set! (array-ref image cursor) core.pool-count)
     (+= cursor 1)
-    (set! (array-ref image cursor) ci.intern-generated-next-id)
+    (set! (array-ref image cursor) core.generated-next-id)
     (+= cursor 1)
-    (set! (array-ref image cursor) ci.intern-active-table-id-value)
+    (set! (array-ref image cursor) core.persistent-arena)
     (+= cursor 1)
-    (set! (array-ref image cursor) ci.intern-reset-generation)
+    (set! (array-ref image cursor) core.persistent-arena-floor-mark)
+    (+= cursor 1)
+    (set! (array-ref image cursor) (ci.intern-pool-len))
+    (+= cursor 1)
+    (set! (array-ref image cursor) (ci.intern-generated-count))
+    (+= cursor 1)
+    (set! (array-ref image cursor) (ci.intern-active-table-id))
+    (+= cursor 1)
+    (set! (array-ref image cursor) (ci.intern-generation))
     (+= cursor 1)
     (set! (array-ref image cursor) ci.intern-active-structural-owner)
     (+= cursor 1)
-    (set! (array-ref image cursor) ci.intern-active-structural-prefix)
+    (set!
+      (array-ref image cursor)
+      (__tl-project-field
+        (array-ref ci.intern-active-core 0)
+        active-structural-first-raw))
     (+= cursor 1)
-    (set! (array-ref image cursor) ci.intern-active-structural-len)
+    (set!
+      (array-ref image cursor)
+      (__tl-project-field
+        (array-ref ci.intern-active-core 0)
+        active-structural-len))
     (+= cursor 1)
     (set!
       (array-ref image cursor)
@@ -465,7 +488,11 @@
     (+= cursor 1)
     (set!
       (array-ref image cursor)
-      (cast ci.intern-active-structural-cache-raws-address : i64))
+      (cast
+        (__tl-project-field
+          (array-ref ci.intern-active-core 0)
+          active-structural-cache-raws-address)
+        : i64))
     (+= cursor 1)
     (intern-lookup-image-array! image cursor table.kinds 1)
     (intern-lookup-image-array! image cursor table.lefts 8)
@@ -476,24 +503,24 @@
       cursor
       table.rendered-names
       (comptime (size-of (type String))))
-    (intern-lookup-image-array! image cursor table.generated-symbol-handles 8)
-    (intern-lookup-image-array! image cursor table.map-slots 8)
-    (intern-lookup-image-array! image cursor table.structural-cache-raws 8)
-    (intern-lookup-image-array! image cursor state.table-id 8)
-    (intern-lookup-image-array! image cursor state.reset-generation 8)
-    (intern-lookup-image-array! image cursor state.pool-count 8)
-    (intern-lookup-image-array! image cursor state.generated-next-id 8)
-    (intern-lookup-image-array! image cursor state.persistent-arena 8)
     (intern-lookup-image-array!
       image
       cursor
-      state.persistent-arena-floor-mark
-      8)
+      table.generated-symbol-handles
+      (comptime (size-of (type ci.InternSlotId))))
+    (intern-lookup-image-array! image cursor table.map-slots 8)
+    (intern-lookup-image-array! image cursor table.structural-cache-raws 8)
+    (intern-lookup-image-array! image cursor core.table-id-cell 8)
+    (intern-lookup-image-array! image cursor state.reset-generation 8)
     (intern-lookup-image-array!
       image
       cursor
       (__tl-project-field
-        (array-ref ci.intern-structural-table-cell 0)
+        (array-ref
+          (__tl-project-field
+            (array-ref ci.intern-active-core 0)
+            structural-table-cell)
+          0)
         structural-cache-raws)
       8)
     (test.assert-i64-eq cursor (array-length image) "complete snapshot")
@@ -509,7 +536,8 @@
   (let
     [before : (__tl_dyn-array i64) (intern-lookup-image state)]
     [current : i64 (arena.tl_arena_current)]
-    [persistent : i64 (array-ref state.persistent-arena 0)]
+    [persistent : i64
+      (__tl-project-field (array-ref state.core 0) persistent-arena)]
     [table : (& state ci.InternStructuralTable)
       (& (array-ref state.structural-table-cell 0))]
     [current-bump : i64
@@ -631,3 +659,67 @@
       [fresh : cis.InternStructuralSessionHandle
         (intern-identity-test-session (& state))]
       (intern-lookup-unchanged! (& state) fresh left middle right -1))))
+
+;; Floor reset under `tl_arena_poison_enable` overwrites every post-floor byte
+;; with 0xA5, proving no segment, map, dirty log, or structural cache descriptor
+;; retains a dangling pointer across `reset-to-floor!`.
+(test
+  compiler-intern-persistent-floor-poison-growth
+  (tl_arena_poison_enable)
+  (let
+    [state : ci.InternCompatState (ci.intern-compat-state-new)]
+    [kept-id : i64
+      (ci.intern-compat-state-intern (&mut state) "poison_floor_keep")]
+    (ci.intern-compat-state-persistent-arena-floor-refresh! (&mut state))
+    (for [i (iterator.range 0 5000)]
+      (ci.intern-compat-state-intern
+        (&mut state)
+        (& (str_cat.str-cat "poison_post_src_" (string.int->string i))))
+      unit)
+    (for [i (iterator.range 0 1100)]
+      (ci.intern-compat-state-generated-canonical-name
+        (&mut state)
+        (str_cat.str-cat "poison_post_gen_" (string.int->string i)))
+      unit)
+    (for [i (iterator.range 0 1100)]
+      (ci.intern-compat-state-composite-pair-id
+        (&mut state)
+        (+ 6000 i)
+        (+ 10000 i))
+      unit)
+    (ci.intern-compat-state-reset-to! (&mut state) (+ kept-id 1))
+    (ci.intern-compat-state-persistent-arena-reset-to-floor! (&mut state))
+    (test.assert-true
+      (string.eq (ci.intern-compat-state-str state kept-id) "poison_floor_keep")
+      "pre-floor spelling survives poisoned floor reset")
+    (test.assert-i64-eq
+      (ci.intern-compat-state-intern (&mut state) "poison_floor_keep")
+      kept-id
+      "pre-floor source map lookup survives poisoned floor reset")
+    (let
+      [reused : i64
+        (ci.intern-compat-state-intern (&mut state) "poison_post_reuse")]
+      [reused-gen : i64
+        (ci.intern-compat-state-generated-canonical-name
+          (&mut state)
+          "poison_post_gen_reuse")]
+      [reused-pair : i64
+        (ci.intern-compat-state-composite-pair-id (&mut state) 77 88)]
+      (test.assert-i64-eq
+        reused
+        (+ kept-id 1)
+        "post-floor source allocation resumes cleanly after poisoned rewind")
+      (test.assert-true
+        (string.eq
+          (ci.intern-compat-state-str state reused)
+          "poison_post_reuse")
+        "post-floor source spelling readable after poisoned rewind")
+      (test.assert-true
+        (string.eq
+          (ci.intern-compat-state-str state reused-gen)
+          "poison_post_gen_reuse")
+        "post-floor generated spelling readable after poisoned rewind")
+      (test.assert-i64-eq
+        (ci.intern-compat-state-composite-pair-id (&mut state) 77 88)
+        reused-pair
+        "post-floor structural pair cache works cleanly after poisoned rewind"))))

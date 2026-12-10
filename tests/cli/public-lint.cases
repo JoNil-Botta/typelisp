@@ -222,6 +222,26 @@ exit nonzero
 stdout empty
 stderr contains cannot combine input paths with --manifest-path
 
+# A dry run ends without linting, so it neither rewrites nor judges a baseline.
+case lint-fix-dry-run-keeps-baseline
+sh cp "{{work}}/lint_bad.tl" "{{dir}}/debt.tl"
+step generate
+run lint "{{dir}}/debt.tl" --generate-baseline "{{dir}}/debt.jsonl"
+stdout contains lint: 1 finding(s)
+sh cp "{{dir}}/debt.jsonl" "{{dir}}/debt.orig"
+step dry-run-generate
+run lint "{{dir}}/debt.tl" --fix-dry-run --generate-baseline "{{dir}}/debt.jsonl"
+stdout contains lint: fix: no changes
+stdout not-contains lint baseline:
+stderr empty
+sh cmp "{{dir}}/debt.jsonl" "{{dir}}/debt.orig"
+step dry-run-baseline
+run lint "{{dir}}/debt.tl" --fix-dry-run --baseline "{{dir}}/debt.jsonl"
+stdout contains lint: fix: no changes
+stdout not-contains lint baseline:
+stderr empty
+sh cmp "{{dir}}/debt.jsonl" "{{dir}}/debt.orig"
+
 case lint-package-bin
 file typelisp.pkg
 (package
@@ -568,11 +588,14 @@ same "{{dir}}/step3.stdout" "{{stdout}}"
 step embedded-effects
 run run --direct observational_enum_discards.tl
 exit 42
-stderr empty
+# run publishes the must-use result of its own check, as build does (#7429).
+stderr count-fixed = 1 warning[unused-must-use-value]: unused must-use value of type RecoverableResult
+stderr contains observational_enum_discards.tl:85:3
 step source-effects
 run run --direct observational_enum_discards.tl --stdlib-root source-stdlib
 exit 42
-stderr empty
+stderr count-fixed = 1 warning[unused-must-use-value]: unused must-use value of type RecoverableResult
+stderr contains observational_enum_discards.tl:85:3
 step format-discards
 run fmt --check observational_enum_discards.tl
 exit 0

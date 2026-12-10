@@ -530,10 +530,8 @@
         (and
           (> t.size 0)
           (= (le.read-u64 out at) (+ layout.base-va t.rva))
-          (=
-            (le.read-u64 out (+ at 8))
-            (+ layout.base-va t.rva claim.initialized))
-          (= (le.read-u32 out (+ at 32)) (- t.size claim.initialized))
+          (= (le.read-u64 out (+ at 8)) (+ layout.base-va t.rva t.size))
+          (= (le.read-u32 out (+ at 32)) 0)
           (= (le.read-u32 out (+ at 36)) claim.alignment)
           (= callbacks claim.first-callback)
           (= index claim.index)

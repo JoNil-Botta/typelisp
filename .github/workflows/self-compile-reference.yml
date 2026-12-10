@@ -1,7 +1,7 @@
 name: Self-Compile Reference
 
 # The CI-owned self_compile reference of every main commit, and the ledger that
-# accounts for each merge (#9307, council decision D-C15-9307, perf/README.md).
+# accounts for each merge (#9307, perf/README.md).
 #
 # `measure` bootstraps once via `bootstrap-compiler`, then overlaps
 # `self-compile.sh measure` (the `linux-self-compile-measurement` gate command)

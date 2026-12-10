@@ -59,8 +59,11 @@ acyclic and rooted at it. `compiler_backend_state` holds shared state and
 `compiler_backend_div_magic` plans constant division, without backend imports.
 `compiler_backend_operands` builds on state, `compiler_backend_program_facts`
 on operands, `compiler_backend_program_data` owns program literals,
-globals and runtime plans. The final assembly is the compiler's object
-emission boundary. The target assemblers share x86-64 instruction encoding,
+globals and runtime plans. The target pipeline is typed MIR, then the binary
+encoder, then the object, with no assembly text in between. Today the backend
+still renders final assembly text that `compiler_linux_asm_reader`
+(`parse-final!`) reads back into the assembler; that legacy path is retiring
+under #7055 and #11277. The target assemblers share x86-64 instruction encoding,
 section layout and symbol resolution, then serialize ELF or COFF. PIC and
 native TLCI images consume the resolved section and relocation facts from
 the same assembler. `compiler_backend_peephole` owns post-emission
@@ -337,6 +340,21 @@ publication validate both destination identities under the guard. The loader
 keeps admitted manifest bytes, and dependency workers receive the associated
 optional lock snapshot before dispatch. See the [package reader and recovery
 protocol](packages.md) for stage ownership, conflict handling and durability.
+
+## Architectural anti-patterns
+
+These are not added, extended or worked around; replacing one removes it.
+
+- In-process text serialize/re-parse round-trips: assembly, DWARF, IPRA, SWB,
+  ICF or static data passed as text between compiler stages.
+- New mutated process globals in `src/compiler_*.tl`; state lives in an owned
+  context passed by borrow.
+- Un-gated whole-function IR verification or rollback clones in production
+  `-O2`; verification belongs behind `--verify-ir`.
+- Fat struct copies to make a borrow, or per-instruction by-value state
+  threading.
+- Cryptographic hashing or eager decompression of trusted compiler-embedded
+  `.rodata` or sysroot blobs.
 
 ## Evolving the design
 

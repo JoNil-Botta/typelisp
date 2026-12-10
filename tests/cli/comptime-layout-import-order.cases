@@ -1,0 +1,197 @@
+# Comptime layout of a struct whose field is a generated instance that an
+# earlier import generated first agrees with the runtime layout (#11252). The
+# field's `alias.Name` resolves only through the importer's lazy-import stub,
+# so its layout entry waits for that stub. Each program exits 42 when its
+# comptime size and `post` offset match the runtime stride and address, and
+# otherwise with the comptime size.
+do none
+target -
+opt -
+
+case comptime-layout-provider-generated-first
+file provider.tl
+(import stdlib.vector)
+(import (vector.vector i64 core) as ints)
+
+(define (one) : i64
+  1)
+end-file
+file main.tl
+(import provider)
+(import stdlib.vector)
+(import (vector.vector i64 core) as ints)
+(import stdlib.comptime)
+
+(defmacro (address [place : Expr]) : Expr
+  `(unsafe
+    (cast (ptr->int (ptr-cast (ptr-addr-of ,place) : (Ptr u8))) : i64)))
+
+;; 42 when `size` and `post` match the runtime layout of `pair`, an array of
+;; two values of the queried struct.
+(defmacro (agrees [pair : Expr] [size : Expr] [post : Expr]) : Expr
+  `(let
+    [base : i64 (address (array-ref ,pair 0))]
+    [stride : i64 (- (address (array-ref ,pair 1)) base)]
+    [offset : i64 (- (address (array-ref ,pair 0).post) base)]
+    (if (and (= ,size stride) (= ,post offset))
+      42
+      ,size)))
+
+(defstruct H
+  (pre u8)
+  (f ints.Vec)
+  (post u8))
+
+(define (main) : i64
+  (let
+    [pair (array (H 1 (ints.new) 2) (H 3 (ints.new) 4))]
+    (agrees
+      pair
+      (comptime (size-of (type H)))
+      (comptime (offset-of (type H) post)))))
+end-file
+step check
+run check "{{dir}}/main.tl"
+stdout contains Type checking passed!
+stderr empty
+step check-source-stdlib
+run check "{{dir}}/main.tl" --no-prebuilt-stdlib
+stdout contains Type checking passed!
+stderr empty
+step build
+run build "{{dir}}/main.tl" -o "{{dir}}/main{{exe}}"
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 42
+step build-source-stdlib
+run build "{{dir}}/main.tl" --no-prebuilt-stdlib -o "{{dir}}/source{{exe}}"
+stderr empty
+exec "{{dir}}/source{{exe}}"
+exit 42
+
+case comptime-layout-stdlib-generated-first
+file main.tl
+(import stdlib.thread)
+(import stdlib.vector)
+(import (vector.vector i64) as ints)
+(import stdlib.comptime)
+
+(defmacro (address [place : Expr]) : Expr
+  `(unsafe
+    (cast (ptr->int (ptr-cast (ptr-addr-of ,place) : (Ptr u8))) : i64)))
+
+;; 42 when `size` and `post` match the runtime layout of `pair`, an array of
+;; two values of the queried struct.
+(defmacro (agrees [pair : Expr] [size : Expr] [post : Expr]) : Expr
+  `(let
+    [base : i64 (address (array-ref ,pair 0))]
+    [stride : i64 (- (address (array-ref ,pair 1)) base)]
+    [offset : i64 (- (address (array-ref ,pair 0).post) base)]
+    (if (and (= ,size stride) (= ,post offset))
+      42
+      ,size)))
+
+(defstruct H
+  (pre u8)
+  (f ints.Vec)
+  (post u8))
+
+(define (main) : i64
+  (let
+    [pair (array (H 1 (ints.new) 2) (H 3 (ints.new) 4))]
+    (agrees
+      pair
+      (comptime (size-of (type H)))
+      (comptime (offset-of (type H) post)))))
+end-file
+step check
+run check "{{dir}}/main.tl"
+stdout contains Type checking passed!
+stderr empty
+step check-source-stdlib
+run check "{{dir}}/main.tl" --no-prebuilt-stdlib
+stdout contains Type checking passed!
+stderr empty
+step build
+run build "{{dir}}/main.tl" -o "{{dir}}/main{{exe}}"
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 42
+step build-source-stdlib
+run build "{{dir}}/main.tl" --no-prebuilt-stdlib -o "{{dir}}/source{{exe}}"
+stderr empty
+exec "{{dir}}/source{{exe}}"
+exit 42
+
+case comptime-layout-type-macro-generated-first
+file provider.tl
+(import stdlib.vector)
+(import (vector.vector i64 core) as ints)
+
+(define (one) : i64
+  1)
+end-file
+file layout.tl
+(import stdlib.comptime)
+(import stdlib.vector)
+(import (vector.vector i64 core) as ints)
+
+(defstruct Owned
+  (pre u8)
+  (f ints.Vec)
+  (post u8))
+
+(defmacro (size-of-operand [T : type]) : i64
+  (comptime.expr-int (size-of T)))
+
+(defmacro (post-offset [T : type (:kind struct)]) : i64
+  (comptime.expr-int (offset-of T post)))
+end-file
+file main.tl
+(import provider)
+(import stdlib.vector)
+(import (vector.vector i64 core) as ints)
+(import layout)
+(import stdlib.comptime)
+
+(defmacro (address [place : Expr]) : Expr
+  `(unsafe
+    (cast (ptr->int (ptr-cast (ptr-addr-of ,place) : (Ptr u8))) : i64)))
+
+;; 42 when `size` and `post` match the runtime layout of `pair`, an array of
+;; two values of the queried struct.
+(defmacro (agrees [pair : Expr] [size : Expr] [post : Expr]) : Expr
+  `(let
+    [base : i64 (address (array-ref ,pair 0))]
+    [stride : i64 (- (address (array-ref ,pair 1)) base)]
+    [offset : i64 (- (address (array-ref ,pair 0).post) base)]
+    (if (and (= ,size stride) (= ,post offset))
+      42
+      ,size)))
+
+(define (main) : i64
+  (let
+    [pair (array (layout.Owned 1 (ints.new) 2) (layout.Owned 3 (ints.new) 4))]
+    (agrees
+      pair
+      (layout.size-of-operand layout.Owned)
+      (layout.post-offset layout.Owned))))
+end-file
+step check
+run check "{{dir}}/main.tl"
+stdout contains Type checking passed!
+stderr empty
+step check-source-stdlib
+run check "{{dir}}/main.tl" --no-prebuilt-stdlib
+stdout contains Type checking passed!
+stderr empty
+step build
+run build "{{dir}}/main.tl" -o "{{dir}}/main{{exe}}"
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 42
+step build-source-stdlib
+run build "{{dir}}/main.tl" --no-prebuilt-stdlib -o "{{dir}}/source{{exe}}"
+stderr empty
+exec "{{dir}}/source{{exe}}"
+exit 42

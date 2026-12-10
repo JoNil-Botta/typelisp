@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/comptime-layout-import-order.cases	stage2-comptime-layout-import-order	@corpus	Comptime layout cases over field instances another import generated first.

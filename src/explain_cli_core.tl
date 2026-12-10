@@ -86,26 +86,29 @@
         (and (>= c '0') (<= c '9'))))
     (= (string.string-ref text (+ at 5)) ':')))
 
-(define (diagnostic-explain-lookup [code : String])
+;; The whole catalog, decoded. Callers that look up many codes decode it once.
+(define (diagnostic-explain-catalog-text)
+  (:cold) : String
+  (let
+    [none : (__tl_dyn-array u8) (__tl_make-array u8 0)]
+    (match (lzss.compiler-lzss-decode
+      (& diagnostic-explain-catalog)
+      (& none)
+      1048576)
+      [(Ok bytes) (byte_buf.to-string (byte_buf.from-array bytes))]
+      [(Err message) (io.panic (str_cat.str-cat "explain: " message))])))
+
+;; The entry for `code` in the decoded catalog `text`.
+(define (diagnostic-explain-find [text : (& text str)] [code : (& code str)])
   (:cold) : DiagnosticExplainLookup
   (when
     (or
-      (!= (string.string-length (& code)) 5)
-      (!=
-        (diagnostic-explain-ascii-fold-char (string.string-ref (& code) 0))
-        'e'))
+      (!= (string.string-length code) 5)
+      (!= (diagnostic-explain-ascii-fold-char (string.string-ref code 0)) 'e'))
     (return DiagnosticExplainUnknown))
   (let
-    [key : String (str_cat.str-cat "E" (string.substring (& code) 1 4) ":")]
-    [none : (__tl_dyn-array u8) (__tl_make-array u8 0)]
-    [text : String
-      (match (lzss.compiler-lzss-decode
-        (& diagnostic-explain-catalog)
-        (& none)
-        1048576)
-        [(Ok bytes) (byte_buf.to-string (byte_buf.from-array bytes))]
-        [(Err message) (io.panic (str_cat.str-cat "explain: " message))])]
-    [n : i64 (string.string-length (& text))]
+    [key : String (str_cat.str-cat "E" (string.substring code 1 4) ":")]
+    [n : i64 (string.string-length text)]
     [at : i64 0]
     [start : i64 -1]
     (unless
@@ -113,15 +116,15 @@
       (return DiagnosticExplainUnknown))
     (while (< at n)
       (when
-        (diagnostic-explain-entry-at? (& text) at)
+        (diagnostic-explain-entry-at? text at)
         (when
           (>= start 0)
           (return
             (DiagnosticExplainDetailed
-              (string.substring (& text) start (- at start)))))
-        (when (string.is-string-prefix-at (& text) (& key) at) (set! start at)))
+              (string.substring text start (- at start)))))
+        (when (string.is-string-prefix-at text (& key) at) (set! start at)))
       (let
-        [newline : i64 (string.index-of-byte (& text) at (cast '\n' : u8))]
+        [newline : i64 (string.index-of-byte text at (cast '\n' : u8))]
         (set!
           at
           (if (< newline 0)
@@ -129,7 +132,13 @@
             (+ newline 1)))))
     (if (< start 0)
       DiagnosticExplainUnknown
-      (DiagnosticExplainDetailed (string.substring (& text) start (- n start))))))
+      (DiagnosticExplainDetailed (string.substring text start (- n start))))))
+
+(define (diagnostic-explain-lookup [code : String])
+  (:cold) : DiagnosticExplainLookup
+  (let
+    [text : String (diagnostic-explain-catalog-text)]
+    (diagnostic-explain-find (& text) (& code))))
 
 ;; The body under `heading` (a whole line, such as "Fix:") in a rendered
 ;; explanation: the indented lines that follow it, dedented, with blank lines
@@ -299,11 +308,12 @@
   (let
     [count : i64 (cdiag.compiler-diagnostic-code-registry-count)]
     [matches : i64 0]
+    [catalog : String (diagnostic-explain-catalog-text)]
     (for [index (iterator.range 0 count)]
       (let
         [code : String (cdiag.compiler-diagnostic-code-registry-code index)]
         [title : String (cdiag.compiler-diagnostic-code-registry-title index)]
-        (match (diagnostic-explain-lookup (string.copy (& code)))
+        (match (diagnostic-explain-find (& catalog) (& code))
           [(DiagnosticExplainDetailed text)
             (when
               (or

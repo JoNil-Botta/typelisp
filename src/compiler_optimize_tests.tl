@@ -16081,12 +16081,82 @@
           (not (opt-cold-infer-test-cold? (& out) "looped"))
           (not (opt-cold-infer-test-cold? (& out) "address_taken"))))]))
 
+;; A plain callee reached only from cold `c` becomes cold, but an SPMD kernel at
+;; the same site stays hot: cold size code generation never runs a kernel.
+(define (compiler-optimize-cold-infer-spmd-ok?) : bool
+  (let
+    [kernel : i64 (opt-test-symbol "kernel")]
+    [abi : ir.CompilerIrSpmdPrivateAbi
+      (ir.CompilerIrSpmdPrivateAbi
+        (ir.CompilerIrSpmdPrivateAbiSchema.V1)
+        kernel
+        (ir.CompilerIrSpmdBackend.Avx2)
+        4
+        (ir.CompilerIrSpmdPrivateParamSeq
+          (__tl_make-array ir.CompilerIrSpmdPrivateParam 0)
+          0)
+        (ir.CompilerIrSpmdPrivateIndex.None)
+        (ir.CompilerIrSpmdPrivateResult.Unit))]
+    [c-body : ir.CompilerIrInstrSeq
+      (opt-test-instrs
+        (ir.CompilerIrInstr.SpmdCall
+          (box
+            (ir.CompilerIrInstrSpmdCallPayload
+              kernel
+              (ir.CompilerIrSpmdBackend.Avx2)
+              4
+              (ir.CompilerIrValue.Bool true)
+              (ir.CompilerIrSpmdCallArgSeq
+                (__tl_make-array ir.CompilerIrSpmdCallArg 0)
+                0)
+              (ir.CompilerIrSpmdCallResult.Unit)
+              (ir.CompilerIrSpmdCallOrigin.Private (box abi)))))
+        (ir.CompilerIrInstr.Call 0 (opt-test-symbol "plain") Nil (I64))
+        (irt.instr "return 0"))]
+    [functions : ir.CompilerIrFunctionSeq (ir.compiler-ir-function-seq-empty)]
+    (set!
+      functions
+      (ir.compiler-ir-function-seq-prepend
+        (& (opt-test-function-named "kernel" (opt-callgraph-return-instrs)))
+        (& functions)))
+    (set!
+      functions
+      (ir.compiler-ir-function-seq-prepend
+        (& (opt-test-function-named "plain" (opt-callgraph-return-instrs)))
+        (& functions)))
+    (set!
+      functions
+      (ir.compiler-ir-function-seq-prepend
+        (&
+          (match (opt-test-function-named "c" c-body)
+            [(Function name params ret frame blocks abi _)
+              (Function name params ret frame blocks abi true)]))
+        (& functions)))
+    (set!
+      functions
+      (ir.compiler-ir-function-seq-prepend
+        (&
+          (opt-test-function-named
+            "main"
+            (opt-callgraph-call-instrs (opt-test-symbol "c"))))
+        (& functions)))
+    (let
+      [out : ir.CompilerIrFunctionSeq
+        (opt.opt-infer-cold-functions
+          (& (ir.compiler-ir-global-seq-empty))
+          (& (ir.compiler-ir-extern-seq-empty))
+          functions)]
+      (and
+        (opt-cold-infer-test-cold? (& out) "plain")
+        (not (opt-cold-infer-test-cold? (& out) "kernel"))))))
+
 (define (compiler-optimize-callgraph-self-test) : i64
   (cond
     [(not (compiler-optimize-callgraph-acyclic-ok?)) 1]
     [(not (compiler-optimize-callgraph-recursive-ok?)) 2]
     [(not (compiler-optimize-callgraph-sorted-rows-ok?)) 3]
     [(not (compiler-optimize-cold-infer-ok?)) 4]
+    [(not (compiler-optimize-cold-infer-spmd-ok?)) 5]
     [else 42]))
 
 (define (opt-inline-frame-params) : ir.CompilerIrParamSeq

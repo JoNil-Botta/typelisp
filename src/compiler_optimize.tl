@@ -113546,7 +113546,15 @@
     (opt-cold-infer-pin!
       index
       pinned
-      (& (ir.compiler-ir-use-value (& (array-ref uses.slots position)))))))
+      (& (ir.compiler-ir-use-value (& (array-ref uses.slots position))))))
+  ;; Cold size code generation has never run an SPMD kernel: keep them hot.
+  (match instr
+    [(SpmdCall payload-box)
+      (opt-cold-infer-pin!
+        index
+        pinned
+        (& (ir.CompilerIrValue.Function (deref payload-box).callee)))]
+    [_ unit]))
 
 ;; Set `looped[callee] = stamp` for each callee `blocks` calls inside a loop.
 (define (opt-cold-infer-mark!

@@ -157,7 +157,7 @@
                 "identical links give identical images")]
             [(Failure why) (test.assert-true false why)])
           ;; The bound table is the import library's contract as is.
-          (match (implib.write (& table.dll) (& (ex.rows (& table))))
+          (match (implib.write (& table.dll) (& (policy.rows (& table))))
             [(Ok _) unit]
             [(Err why) (test.assert-true false why)]))])
     ;; A dynamically rebased DLL carries the same verified exports beside its

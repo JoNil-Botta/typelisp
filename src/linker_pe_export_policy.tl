@@ -44,14 +44,15 @@
 (import (vector.vector PackageExport core) as package_vec)
 
 ;: One partial constraint. `target` is "" and `ordinal` -1 when unspecified;
-;: `noname`/`private` are -1/0/1 and `kind` -1 or a kind (a DATA flag is
-;: `ex.data-kind`, satisfied by data or const).
+;: `noname`/`private` say NONAME/PRIVATE was written (an unwritten flag
+;: constrains nothing, so the flags never conflict); `kind` is -1 or a kind (a
+;: DATA flag is `ex.data-kind`, satisfied by data or const).
 (defstruct ExportDecl
   (public String)
   (target String)
   (ordinal i64)
-  (noname i64)
-  (private i64)
+  (noname bool)
+  (private bool)
   (kind i64)
   (origin ex.ExportOrigin))
 
@@ -71,6 +72,42 @@
   (max-name-bytes i64)
   (max-string-bytes i64)
   (max-diagnostics i64))
+
+(define (copy-origin [o : (& ex.ExportOrigin)]) : ex.ExportOrigin
+  (ex.ExportOrigin
+    o.kind
+    (string.copy (& o.source))
+    o.section
+    o.start
+    o.end
+    o.line
+    o.column))
+
+(define (kind-text [kind : i64]) : String
+  (cond
+    [(= kind ex.code-kind) "code"]
+    [(= kind ex.data-kind) "data"]
+    [(= kind ex.const-kind) "const"]
+    [else "unspecified"]))
+
+;: The import-library rows (#7127) of a bound table.
+(define (rows [table : (& t ex.ExportTable)]) : (__tl_dyn-array
+    export_row.CoffExport)
+  (let
+    [out (__tl_make-array export_row.CoffExport table.exports.len)]
+    (for [i (iterator.range 0 table.exports.len)]
+      (let
+        [r : (& t export_row.CoffExport)
+          (& (array-ref table.exports.slots i).row)]
+        (set!
+          (array-ref out i)
+          (export_row.CoffExport
+            (string.copy (& r.public-name))
+            (string.copy (& r.emitted-name))
+            r.ordinal
+            r.kind
+            r.private))))
+    out))
 
 (define (default-limits) : ExportLimits
   (ExportLimits 262144 65535 64 4096 16777216 64))
@@ -129,12 +166,8 @@
     (if e.has-ordinal
       e.ordinal
       ex.unset)
-    (if e.noname
-      1
-      ex.unset)
-    (if e.private
-      1
-      ex.unset)
+    e.noname
+    e.private
     (if e.data
       ex.data-kind
       ex.unset)
@@ -152,8 +185,8 @@
     (string.copy (& p.name))
     (string.copy (& p.link))
     ex.unset
-    ex.unset
-    ex.unset
+    false
+    false
     p.kind
     (ex.ExportOrigin
       ex.package-origin
@@ -175,7 +208,7 @@
     [n (string.string-length payload)]
     [fields (strings.new)]
     [from : i64 0]
-    [decl (ExportDecl "" "" ex.unset ex.unset ex.unset ex.unset origin)]
+    [decl (ExportDecl "" "" ex.unset false false ex.unset origin)]
     (for [i (iterator.range 0 (+ n 1))]
       (when
         (or (= i n) (= (string.string-ref payload i) ','))
@@ -220,7 +253,7 @@
             (when
               (or (= decl.ordinal ex.unset) (!= i 2))
               (return (Err "NONAME must directly follow @ordinal")))
-            (set! decl.noname 1)]
+            (set! decl.noname true)]
           [(string.eq f "DATA")
             (when
               (!= i (- fields.len 1))
@@ -276,16 +309,10 @@
     ""
     (cat.str-cat "@" (string.int->string d.ordinal))))
 
-(define (noname-value [d : (& ExportDecl)]) : String
-  (cond [(= d.noname 1) "NONAME"] [(= d.noname 0) "named"] [else ""]))
-
-(define (private-value [d : (& ExportDecl)]) : String
-  (cond [(= d.private 1) "PRIVATE"] [(= d.private 0) "public"] [else ""]))
-
 (define (kind-value [d : (& ExportDecl)]) : String
   (if (= d.kind ex.unset)
     ""
-    (ex.kind-text d.kind)))
+    (kind-text d.kind)))
 
 ;; A field that two declarations supply with unequal values.
 (define conflicted : i64
@@ -540,7 +567,7 @@
         (decl_vec.push-ref! (&mut decls) (def-decl (& sources.def.source) e))))
     (for [r (& sources.directives)]
       (match (& r.directive)
-        [(ex.Export payload)
+        [(drectve.CoffDirective.Export payload)
           (let
             [origin
               (ex.ExportOrigin
@@ -654,8 +681,8 @@
     [target ""]
     [package-target false]
     [ordinal ex.unset]
-    [noname ex.unset]
-    [private ex.unset]
+    [noname false]
+    [private false]
     [kind ex.unset]
     [origins (origin_vec.new)]
     (unless
@@ -700,7 +727,7 @@
     (for [k (iterator.range from to)]
       (let
         [d : (& d ExportDecl) (& (array-ref decls.slots (array-ref order k)))]
-        (origin_vec.push-ref! (&mut origins) (ex.copy-origin (& d.origin)))
+        (origin_vec.push-ref! (&mut origins) (copy-origin (& d.origin)))
         (when
           (> (string.string-length (& d.target)) 0)
           (cond
@@ -712,18 +739,13 @@
             [else unit])
           (when (= d.origin.kind ex.package-origin) (set! package-target true)))
         (set! ordinal (merged ordinal d.ordinal))
-        (set! noname (merged noname d.noname))
-        (set! private (merged private d.private))
+        (when d.noname (set! noname true))
+        (when d.private (set! private true))
         (set! kind (merge-kind kind d.kind))
         (cond
           [(= ordinal conflicted)
             (return
               (Err (conflict decls order from to "ordinal" ordinal-value)))]
-          [(= noname conflicted)
-            (return (Err (conflict decls order from to "NONAME" noname-value)))]
-          [(= private conflicted)
-            (return
-              (Err (conflict decls order from to "PRIVATE" private-value)))]
           [(= kind conflicted)
             (return (Err (conflict decls order from to "kind" kind-value)))]
           [else unit])))
@@ -741,7 +763,7 @@
               (string.int->string ordinal)
               " is outside 1..65535")))))
     (when
-      (and (= noname 1) (= ordinal ex.unset))
+      (and noname (= ordinal ex.unset))
       (return
         (Err
           (ex.diag
@@ -782,7 +804,7 @@
         (ex.Export
           (export_row.CoffExport
             (string.copy public)
-            (if (= noname 1)
+            (if noname
               ""
               (string.copy public))
             ordinal
@@ -792,7 +814,7 @@
                 (if (= kind ex.unset)
                   ex.code-kind
                   kind)])
-            (= private 1))
+            private)
           resolved
           kind
           origins)))))

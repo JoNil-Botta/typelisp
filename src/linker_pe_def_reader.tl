@@ -3,8 +3,8 @@
 ;; Reads one source byte stream into typed syntax records with exact
 ;; provenance. Reading is pure: it never resolves symbols, assigns ordinals,
 ;; classifies a right-hand side as a local symbol or forwarder, merges export
-;; declarations or picks the final DLL name; #7125 (linker_pe_exports) owns
-;; what the records mean.
+;; declarations or picks the final DLL name; #7125 (linker_pe_export_policy)
+;; owns what the records mean.
 ;;
 ;; Admitted grammar, one statement or entry per physical line:
 ;;
@@ -720,7 +720,12 @@
                   " lines")))))
         (let
           [end
-            (if (and (> stop pos) (= (byte-at data (- stop 1)) 13))
+            ;; Only a CR directly before an LF ends a line; one at the end
+            ;; of the file is a bare CR.
+            (if (and
+              (< stop size)
+              (> stop pos)
+              (= (byte-at data (- stop 1)) 13))
               (- stop 1)
               stop)]
           [first pos]

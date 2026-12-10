@@ -356,6 +356,10 @@
     "MissingTarget"
     "exports.def:2:5: `=` must be followed by an internal name or forwarder")
   (rejected
+    "EXPORTS\n  f\r"
+    "BareCarriageReturn"
+    "exports.def:2:4: carriage return outside a CRLF line end")
+  (rejected
     "EXPORTS\r  f\n"
     "BareCarriageReturn"
     "exports.def:1:8: carriage return outside a CRLF line end")

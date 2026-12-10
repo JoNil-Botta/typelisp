@@ -39,7 +39,7 @@
             " PRIVATE"
             "")
           " "
-          (ex.kind-text
+          (policy.kind-text
             (if (= e.row.kind ex.unset)
               e.kind-constraint
               e.row.kind))
@@ -357,9 +357,6 @@
                 (set! view.sections empty.sections)
                 (Ok view)))))))))
 
-;: Verify an image's export directory against what the link intended: every
-;: export at its ordinal with its name, forwarder text or exact local RVA in a
-;: section of the right kind, and nothing else.
 (define (hex [value : i64]) : String
   (let
     [digits "0123456789ABCDEF"]

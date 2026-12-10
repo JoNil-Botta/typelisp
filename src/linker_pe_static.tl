@@ -446,8 +446,8 @@
       (reloc.Fixed)
       (&mut exports))))
 
-;; The release link of a DLL whose normalized `exports` (`ex.normalize`) are
-;; bound to their targets in place, ready for the import library.
+;; The release link of a DLL whose normalized `exports` (`policy.normalize`)
+;; are bound to their targets in place, ready for the import library.
 (define (link-with-exports
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]

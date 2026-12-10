@@ -60,16 +60,6 @@
   (line i64)
   (column i64))
 
-(define (copy-origin [o : (& ExportOrigin)]) : ExportOrigin
-  (ExportOrigin
-    o.kind
-    (string.copy (& o.source))
-    o.section
-    o.start
-    o.end
-    o.line
-    o.column))
-
 (import (vector.vector ExportOrigin core) as origin_vec)
 
 ;: A local symbol, or a forwarder to `dll` by `name` or by `ordinal` (the
@@ -127,13 +117,6 @@
 ;: An empty request: an executable, or no DLL at all.
 (define (empty) : ExportTable
   (ExportTable "" (export_vec.new) -1 -1))
-
-(define (kind-text [kind : i64]) : String
-  (cond
-    [(= kind code-kind) "code"]
-    [(= kind data-kind) "data"]
-    [(= kind const-kind) "const"]
-    [else "unspecified"]))
 
 (define (origin-text [o : (& ExportOrigin)]) : String
   (cond
@@ -197,25 +180,6 @@
 
 (define (first-origin [e : (& Export)]) : String
   (origin-text (& (array-ref e.origins.slots 0))))
-
-;: The import-library rows (#7127) of a bound table.
-(define (rows [table : (& t ExportTable)]) : (__tl_dyn-array
-    export_row.CoffExport)
-  (let
-    [out (__tl_make-array export_row.CoffExport table.exports.len)]
-    (for [i (iterator.range 0 table.exports.len)]
-      (let
-        [r : (& t export_row.CoffExport)
-          (& (array-ref table.exports.slots i).row)]
-        (set!
-          (array-ref out i)
-          (export_row.CoffExport
-            (string.copy (& r.public-name))
-            (string.copy (& r.emitted-name))
-            r.ordinal
-            r.kind
-            r.private))))
-    out))
 
 ;; ---------------------------------------------------------------------------
 ;; Binding against the linked graph.
@@ -366,15 +330,12 @@
 
 ;: The unrelocated directory: every RVA field holds its offset in the
 ;: directory (for a `self` fixup, `symbol` "") or 0 (for a local target).
-;: Counts and byte totals feed the #7047 ledger.
 (defstruct Directory
   (bytes (__tl_dyn-array u8))
   (fixups fixup_vec.Vec)
   (base i64)
   (slots i64)
-  (names i64)
-  (forwarders i64)
-  (string-bytes i64))
+  (names i64))
 
 (defenum ResultDirectory
   (:must-use)
@@ -382,7 +343,7 @@
   (Err String))
 
 (define (no-directory) : Directory
-  (Directory (__tl_make-array u8 0) (fixup_vec.new) 0 0 0 0 0))
+  (Directory (__tl_make-array u8 0) (fixup_vec.new) 0 0 0))
 
 (define max-directory-bytes : i64
   16777216)
@@ -407,7 +368,6 @@
     [names (strings.new)]
     [named (ints.new)]
     [string-bytes : i64 (+ (string.string-length (& table.dll)) 1)]
-    [forwarders : i64 0]
     (when (= n 0) (return (Ok (no-directory))))
     (for [i (iterator.range 0 n)]
       (let
@@ -426,7 +386,6 @@
           (+= string-bytes (+ (string.string-length (& e.row.emitted-name)) 1)))
         (match (& e.target)
           [(Forward dll name ordinal)
-            (+= forwarders 1)
             (+=
               string-bytes
               (+ (string.string-length (& (forward-text dll name ordinal))) 1))]
@@ -488,7 +447,7 @@
                 (set!
                   at
                   (put-text! (&mut out) at (& (forward-text dll name ordinal))))])))
-        (Ok (Directory out fixups base slots names.len forwarders string-bytes))))))
+        (Ok (Directory out fixups base slots names.len))))))
 
 (define addr32nb : i64
   3)

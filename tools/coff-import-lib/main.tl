@@ -1,9 +1,9 @@
 ;; coff-import-lib <exports.def> <out.lib>: write a deterministic Microsoft
 ;; AMD64 import library with linker_coff_import_library (#7127).
 ;;
-;; STAND-IN for #7125: the DEF reader below accepts only the subset needed to
-;; spell a final, normalized export table, and is replaced by #7125's
-;; normalized exports once they land:
+;; STAND-IN until #11347: the DEF reader below accepts only the subset needed
+;; to spell a final, normalized export table, and is replaced by
+;; linker_pe_def_reader and linker_pe_export_policy there:
 ;;
 ;;   LIBRARY <dll basename>
 ;;   EXPORTS

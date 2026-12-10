@@ -110517,6 +110517,12 @@
   (macro-expression-observed bool)
   (macro-expression-rewalking-pending bool)
   (macro-expression-capture-roots MacroPendingOperands)
+  ;; Whether the walk is in code the main typecheck checks once as written: a
+  ;; runtime function body with no comptime parameter, outside `comptime`.
+  (macro-bool-operands-main-checked bool)
+  ;; Pairs of caller-origin node and operand ID whose `bool` operand check
+  ;; waits for the expansion (`macro-bool-operand-deferred?`).
+  (macro-deferred-bool-operands ast.AstExprList)
   ;; Count of scratch forms expanded with no expected type, so lazy
   ;; expected-type providers retry if a macro synthesized a scratch form.
   (scratch-without-expected-count i64)
@@ -110671,6 +110677,8 @@
     false
     false
     (MacroPendingOperands.Unchecked)
+    false
+    (ast.ast-expr-list-with-capacity 0)
     0
     false
     false
@@ -125898,6 +125906,103 @@
         args
         (+ index 1)))))
 
+;; The main typecheck gives an `if` condition the verdict a `bool` operand
+;; check would (`tc-type-compatible-ref?`), so where it checks code as written
+;; that check waits for the expansion, which may make the operand one.
+(define (macro-bool-operand-deferred?
+  [ctx : TcContext]
+  [resolved-expected : (& resolved-expected ast.AstType)]) : bool
+  (and
+    (tc-type-eq-ref resolved-expected (& (Bool)))
+    (tc-macro-walk-field
+      (tc-context-macro-state ctx)
+      macro-bool-operands-main-checked)))
+
+(define (macro-deferred-bool-operand-push!
+  [ctx : TcContext]
+  [node : i64]
+  [arg-id : i64]) : unit
+  (let
+    [state : TcMacroState (tc-context-macro-state ctx)]
+    [ids : ast.AstExprList
+      (tc-macro-walk-field state macro-deferred-bool-operands)]
+    ;; The list outlives the scratch arenas a nested expansion opens.
+    (unsafe
+      (in-arena
+        (arena.from-raw-handle (tc-macro-state-owner-arena state))
+        (ast.ast-expr-list-push (&mut ids) node)
+        (ast.ast-expr-list-push (&mut ids) arg-id)))
+    (tc-macro-walk-set! state macro-deferred-bool-operands ids)))
+
+;; How often OPERAND is the condition of an `if` reached from ROOT through
+;; `if` and span nodes; 2 when such a walk reaches it in another position.
+(define (macro-if-condition-uses [ctx : TcContext] [root : i64] [operand : i64]) : i64
+  (if (= root operand)
+    2
+    (match (tc-context-expr-get ctx root)
+      [(Spanned inner _) (macro-if-condition-uses ctx inner operand)]
+      [(If cond-id then-id else-id)
+        (+
+          (if (= cond-id operand)
+            1
+            (macro-if-condition-uses ctx cond-id operand))
+          (macro-if-condition-uses ctx then-id operand)
+          (macro-if-condition-uses ctx else-id operand))]
+      [_ 0])))
+
+;; Mark each operand deferred since MARK that the macro's output EXPANDED makes
+;; exactly one `if` condition, before the rewalk rebuilds that output.
+(define (macro-confirm-deferred-bool-operands!
+  [ctx : TcContext]
+  [mark : i64]
+  [expanded : i64]) : unit
+  (let
+    [ids : ast.AstExprList
+      (tc-macro-walk-field
+        (tc-context-macro-state ctx)
+        macro-deferred-bool-operands)]
+    (for [pair (iterator.range 0 (/ (- ids.len mark) 2))]
+      (let
+        [index : i64 (+ mark (* pair 2))]
+        (when
+          (=
+            (macro-if-condition-uses
+              ctx
+              expanded
+              (ast.ast-expr-list-get (& ids) index -1))
+            1)
+          (ast.ast-expr-list-set! (&mut ids) index -1))))))
+
+;; Drop the deferrals since MARK, checking each one the expansion did not
+;; confirm; a failed check replaces EXPANSION, as it would have preceded it.
+(define (macro-settle-deferred-bool-operands
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [mark : i64]
+  [expansion : ResultMacroExpr]) : ResultMacroExpr
+  (let
+    [state : TcMacroState (tc-context-macro-state ctx)]
+    [ids : ast.AstExprList
+      (tc-macro-walk-field state macro-deferred-bool-operands)]
+    [kept : ast.AstExprList
+      (tc-macro-walk-field state macro-deferred-bool-operands)]
+    (ast.ast-expr-list-truncate! (&mut kept) mark)
+    (tc-macro-walk-set! state macro-deferred-bool-operands kept)
+    (for [pair (iterator.range 0 (/ (- ids.len mark) 2))]
+      (let
+        [index : i64 (+ mark (* pair 2))]
+        (when
+          (>= (ast.ast-expr-list-get (& ids) index -1) 0)
+          (try
+            (macro-check-operand-with-resolved
+              ctx
+              env
+              (& (Bool))
+              (tc-context-expr-get
+                ctx
+                (ast.ast-expr-list-get (& ids) (+ index 1) -1)))))))
+    expansion))
+
 (define (macro-param-expr-binding-clause?
   [ctx : TcContext]
   [fallback-module : (& str)]
@@ -126187,13 +126292,13 @@
 ;; CTFE constructors do not allocate over the checked operands.
 (define (macro-caller-origin-expr-list
   [ctx : TcContext]
-  [args : ast.AstExprList]) : ast.AstExprList
+  [args : (& args ast.AstExprList)]) : ast.AstExprList
   (let
     [count : i64 args.len]
     [out : ast.AstExprList (ast.ast-expr-list-with-capacity count)]
     (for [index (iterator.range 0 count)]
       (let
-        [arg-id : i64 (ast.ast-expr-list-get (& args) index 0)]
+        [arg-id : i64 (ast.ast-expr-list-get args index 0)]
         [arg : ast.AstExpr (tc-context-expr-get ctx arg-id)]
         (ast.ast-expr-list-push
           (&mut out)
@@ -126383,58 +126488,71 @@
             clauses)))]
     [else
       (let
+        [type-param? : bool (tc-macro-type-param-kind? (& ty))]
+        ;; Resolve the shared signature type once for the whole operand list
+        ;; instead of once per operand.
+        [resolved-expected : ast.AstType
+          (if type-param?
+            ty
+            (macro-resolve-signature-type-id
+              ctx
+              (& fallback-module)
+              fallback-module-id
+              ty))]
+        [deferred? : bool
+          (and
+            (not type-param?)
+            (macro-bool-operand-deferred? ctx (& resolved-expected)))]
         [_
           (try
-            (let
-              [env : TcTypeEnv type-env]
-              [expected : ast.AstType ty]
-              (if (tc-macro-type-param-kind? (& expected))
+            (cond
+              [type-param?
                 (macro-check-variadic-operands-at
                   ctx
-                  env
+                  type-env
                   (& fallback-module)
                   fallback-module-id
-                  expected
+                  resolved-expected
                   (& args)
-                  0)
-                ;; Resolve the shared signature type once for the whole operand list
-                ;; instead of once per operand.
+                  0)]
+              [deferred? ResultMacroCheck.Ok]
+              [else
                 (macro-check-variadic-operands-resolved-at
                   ctx
-                  env
-                  (macro-resolve-signature-type-id
-                    ctx
-                    (& fallback-module)
-                    fallback-module-id
-                    expected)
+                  type-env
+                  resolved-expected
                   (& args)
-                  0))))]
+                  0)]))]
+        [syntax-pools : ctfe_support.CtfeMaybeSyntaxPools
+          (macro-variadic-syntax-pools-after-check env syntax-pools)]
+        ;; Operands read through the definition pools carry caller-origin
+        ;; markers too: the ownership graph checks the expansion, and a
+        ;; diagnostic inside a spliced operand belongs to the caller's file. The
+        ;; wrappers are appended through `ctx`; `macro-bind-variadic-param`
+        ;; rebases the evaluator on its pools so it reads them.
+        [captured-items : ast.AstExprList
+          (macro-caller-origin-expr-list ctx (& args))]
+        (when
+          deferred?
+          (for [index (iterator.range 0 args.len)]
+            (macro-deferred-bool-operand-push!
+              ctx
+              (ast.ast-expr-list-get (& captured-items) index -1)
+              (ast.ast-expr-list-get (& args) index -1))))
         (Ok
-          (let
-            [syntax-pools : ctfe_support.CtfeMaybeSyntaxPools
-              (macro-variadic-syntax-pools-after-check env syntax-pools)]
-            (match syntax-pools
-              [(ctfe_support.CtfeMaybeSyntaxPools.Some pools)
-                (let
-                  [captured-items : ast.AstExprList
-                    (macro-caller-origin-expr-list ctx args)]
-                  ;; Caller-origin wrapping appends through `ctx`, after `pools` was
-                  ;; selected. Advance the captured value's own state cell before CTFE
-                  ;; allocates a parent beside those wrappers.
-                  (ast.ast-node-pool-context-adopt-newer!
-                    (ast.ast-node-pool-context-shared-view (& pools))
-                    (tc-context-pools-live ctx))
-                  (ctfe_support.CompilerCtfeValue.CapturedExprList
-                    captured-items
-                    (ast.ast-node-pool-context-shared-view (& pools))))]
-              ;; Operands read through the definition pools carry caller-origin
-              ;; markers too: the ownership graph checks the expansion, and a
-              ;; diagnostic inside a spliced operand belongs to the caller's file. The
-              ;; wrappers are appended through `ctx`; `macro-bind-variadic-param`
-              ;; rebases the evaluator on its pools so it reads them.
-              [(ctfe_support.CtfeMaybeSyntaxPools.None)
-                (ctfe_support.CompilerCtfeValue.ExprList
-                  (macro-caller-origin-expr-list ctx args))]))))]))
+          (match syntax-pools
+            [(ctfe_support.CtfeMaybeSyntaxPools.Some pools)
+              ;; Caller-origin wrapping appends through `ctx`, after `pools` was
+              ;; selected. Advance the captured value's own state cell before CTFE
+              ;; allocates a parent beside those wrappers.
+              (ast.ast-node-pool-context-adopt-newer!
+                (ast.ast-node-pool-context-shared-view (& pools))
+                (tc-context-pools-live ctx))
+              (ctfe_support.CompilerCtfeValue.CapturedExprList
+                captured-items
+                (ast.ast-node-pool-context-shared-view (& pools)))]
+            [(ctfe_support.CtfeMaybeSyntaxPools.None)
+              (ctfe_support.CompilerCtfeValue.ExprList captured-items)])))]))
 
 (define (macro-bind-variadic-param
   [ctx : TcContext]
@@ -126675,13 +126793,17 @@
                     clause))))]
           [else
             (let
+              [deferred? : bool
+                (macro-bool-operand-deferred? ctx (& resolved-expected))]
               [_
-                (try
-                  (macro-check-operand-with-resolved
-                    ctx
-                    type-env
-                    (& resolved-expected)
-                    (tc-global-shared-view arg-expr)))]
+                (unless
+                  deferred?
+                  (try
+                    (macro-check-operand-with-resolved
+                      ctx
+                      type-env
+                      (& resolved-expected)
+                      (tc-global-shared-view arg-expr))))]
               [record-caller-origin : bool
                 (not (macro-private-place-bridge-name? macro-name))]
               [node : i64
@@ -126692,6 +126814,10 @@
                   arg-id
                   (tc-global-shared-view arg-expr)
                   record-caller-origin)]
+              [_deferred : unit
+                (when
+                  deferred?
+                  (macro-deferred-bool-operand-push! ctx node arg-id))]
               ;; Caller-origin wrapping advances the context cell directly.
               ;; Publish that newer state before `expr-type` checking can
               ;; capture the installed pool back into the context; otherwise
@@ -130973,6 +131099,10 @@
               tc-macro-transformer-run-count
               (+ tc-macro-transformer-run-count 1))
             unit)]
+        [deferred-mark : i64
+          (tc-macro-walk-field
+            (tc-context-macro-state ctx)
+            macro-deferred-bool-operands).len]
         [value
           (try
             (macro-eval-transformer
@@ -130992,6 +131122,7 @@
               (tc-global-shared-view call-expr)))]
         (match value
           [(Expr expanded produced)
+            (macro-confirm-deferred-bool-operands! ctx deferred-mark expanded)
             (macro-expand-call-rewalk
               ctx
               type-env
@@ -131013,6 +131144,7 @@
               (tc-context-pools-live ctx)
               (ast.ast-node-pool-context-shared-view (& pools)))
             (tc-context-install-pools! ctx)
+            (macro-confirm-deferred-bool-operands! ctx deferred-mark expanded)
             (macro-expand-call-rewalk
               ctx
               type-env
@@ -131057,23 +131189,29 @@
     [outer-observed : bool
       (tc-macro-walk-field state macro-expression-observed)]
     [_start : unit (tc-macro-walk-set! state macro-expression-observed false)]
+    [deferred-mark : i64
+      (tc-macro-walk-field state macro-deferred-bool-operands).len]
     [result
-      (macro-expand-call-unframed
+      (macro-settle-deferred-bool-operands
         ctx
         type-env
-        decls
-        macro-name-id
-        declaration-id
-        (tc-global-shared-view macro-name)
-        definition-module
-        definition-module-id
-        params
-        ret
-        body
-        args
-        depth
-        (tc-global-shared-view call-expr)
-        expected)]
+        deferred-mark
+        (macro-expand-call-unframed
+          ctx
+          type-env
+          decls
+          macro-name-id
+          declaration-id
+          (tc-global-shared-view macro-name)
+          definition-module
+          definition-module-id
+          params
+          ret
+          body
+          args
+          depth
+          (tc-global-shared-view call-expr)
+          expected))]
     [pending? : bool
       (and
         (> (tc-macro-walk-field state macro-expression-operand-depth) 0)
@@ -134581,6 +134719,19 @@
            (SpmdProgramIndex) (SpmdProgramCount) (Quote _) (Quasiquote _)
            (Unquote _) (UnquoteSplicing _))
         (Ok (ast.ast-node-push expr))]
+      ;; A `comptime` body is evaluated rather than typechecked, so its macro
+      ;; operands keep their expansion-time check.
+      [(Comptime _)
+        (let
+          [state : TcMacroState (tc-context-macro-state ctx)]
+          [saved : bool
+            (tc-macro-walk-field state macro-bool-operands-main-checked)]
+          (tc-macro-walk-set! state macro-bool-operands-main-checked false)
+          (let
+            [result : ResultMacroExpr
+              (macro-expand-expr-children ctx env (& decls) depth view expr)]
+            (tc-macro-walk-set! state macro-bool-operands-main-checked saved)
+            result))]
       [_ (macro-expand-expr-children ctx env (& decls) depth view expr)])))
 
 (define (macro-expand-module-call-position
@@ -134643,6 +134794,14 @@
             (& call-expr)
             "typecheck: module-scope macro placeholder must be a call"))])))
 
+(define (macro-params-comptime? [params : (& params ast.AstParamList)]) : bool
+  (let
+    [found : bool false]
+    (for [index (iterator.range 0 (ast.ast-param-list-len params))]
+      (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
+        [(Param _ _ comptime?) (when comptime? (set! found true))]))
+    found))
+
 (define (macro-expand-decl
   [ctx : TcContext]
   [top-env : TcTypeEnv]
@@ -134699,6 +134858,16 @@
                 (and
                   saved-escape-rewound
                   (tc-env-has-marker-id? global-env (tc-region-marker-id)))))]
+          [saved-main-checked : bool
+            (tc-macro-walk-field macro-state macro-bool-operands-main-checked)]
+          [_main-checked : unit
+            (tc-macro-walk-set!
+              macro-state
+              macro-bool-operands-main-checked
+              (not
+                (or
+                  (ast.ast-decl-comptime-only? (& decl))
+                  (macro-params-comptime? (& params)))))]
           [params-env : TcTypeEnv (tc-bind-plain-params ctx global-env params)]
           [resolved-ret : ast.AstType (tc-resolve-type-ref ctx (& ret))]
           [body-env : TcTypeEnv
@@ -134720,6 +134889,10 @@
               (set! tc-atomic-arena-owner-seen? saved-atomic)
               (set! tc-ordinary-arena-owner-seen? saved-ordinary)
               (set! tc-escape-rewound-region-seen? saved-escape-rewound)
+              (tc-macro-walk-set!
+                macro-state
+                macro-bool-operands-main-checked
+                saved-main-checked)
               (tc-macro-scratch-without-expected-restore!
                 macro-state
                 scratch-mark))]

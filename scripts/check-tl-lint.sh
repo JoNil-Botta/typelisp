@@ -313,8 +313,7 @@ awk -v outdir="$LINT_CHUNK_DIR" -v size="$LINT_BATCH_SIZE" -v tli="$SRC_CORE_TLI
     {
         source_rules = ($0 ~ /^src\//)
         windows_compiler_consumer = ($0 == "tests/fixtures/archive_cancel_windows.tl")
-        compiler_consumer = ($0 == "tools/embedded-stdlib-tli/roundtrip.tl" ||
-                             $0 == "tools/build-stdlib-sysroot/main.tl" ||
+        compiler_consumer = ($0 == "tools/build-stdlib-sysroot/main.tl" ||
                              $0 == "tools/compiler-dependency-boundary/boundary_core.tl" ||
                              $0 == "tools/linker-bench/driver.tl" ||
                              $0 == "tests/integration/compiler_arena_debug.tl" ||

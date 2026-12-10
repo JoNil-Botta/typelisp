@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	+5487.000	Windows MSVC/UCRT explicit importer (#7512), vswhere/VS/SDK discovery and CRT .drectve evidence (#7513) and their `toolchain import-windows|discover-windows` CLI add ~2,800 lines of compiler source; local same-compiler measure +636.1M instructions:u (116,576,413,543 vs 115,940,275,659 base); no work skipped

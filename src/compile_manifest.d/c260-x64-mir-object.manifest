@@ -1,0 +1,3 @@
+# Direct binary static-data MirObjectUnit module and tests (#11277/#7055).
+case|selfhost_x64_mir_object|src/compiler_x64_mir_object.tl|assembly|none|direct
+end

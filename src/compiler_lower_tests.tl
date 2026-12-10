@@ -59,23 +59,27 @@
   (let
     [all-functions : lower_i64_i64_map.Map (lower_i64_i64_map.new)]
     [owner : lower.CompilerLowerState (lower.compiler-lower-state-new)]
+    [state : lower.LowerReachState
+      (lower.LowerReachState
+        (lower_i64_i64_map.new)
+        (lower.lower-id-set-empty)
+        owner.address
+        0
+        false
+        (ast.ast-expr-list-empty-shared))]
     ;; A failed resolution is not a function identity, even if a table happens
     ;; to contain that word. This distinguishes rejecting the sentinel before
     ;; membership from relying on a particular empty bucket after probing.
     (lower_i64_i64_map.insert-ref! (&mut all-functions) -1 0)
-    (match (lower.lower-reach-add-logical
-      (& all-functions)
-      (State (lower_i64_i64_map.new) (lower.lower-id-set-empty) owner)
-      -1)
-      [(State reachable worklist _)
-        (test.assert-i64-eq
-          (lower_i64_i64_map.len (& reachable))
-          0
-          "an unresolved ID never adds a reachable slot")
-        (test.assert-i64-eq
-          worklist.len
-          0
-          "an unresolved ID never enters the worklist")])))
+    (lower.lower-reach-add-logical! (& all-functions) (&mut state) -1)
+    (test.assert-i64-eq
+      (lower_i64_i64_map.len (& state.reachable))
+      0
+      "an unresolved ID never adds a reachable slot")
+    (test.assert-i64-eq
+      state.worklist.len
+      0
+      "an unresolved ID never enters the worklist")))
 
 (test
   compiler-lower-logical-function-dense-slots
@@ -113,20 +117,22 @@
               cbi.compiler-builtin-id-fix-empty
               (lower_i64_i64_map.with-capacity 1))]
           [state : lower.LowerReachState
-            (State (lower_i64_i64_map.new) (lower.lower-id-set-empty) owner)]
+            (lower.LowerReachState
+              (lower_i64_i64_map.new)
+              (lower.lower-id-set-empty)
+              owner.address
+              0
+              false
+              (ast.ast-expr-list-empty-shared))]
           (test.assert-i64-eq
             (lower_i64_i64_map.len (& all-functions))
             count
             "duplicate declarations keep one dense slot across growth")
-          (set!
-            state
-            (lower.lower-reach-add-logical (& all-functions) state -1))
-          (set!
-            state
-            (lower.lower-reach-add-logical
-              (& all-functions)
-              state
-              9223372036854775807))
+          (lower.lower-reach-add-logical! (& all-functions) (&mut state) -1)
+          (lower.lower-reach-add-logical!
+            (& all-functions)
+            (&mut state)
+            9223372036854775807)
           (for [index (iterator.range 0 count)]
             (let
               [id : i64
@@ -137,38 +143,32 @@
                 (lower_i64_i64_map.get-value-or (& all-functions) id -1)
                 index
                 "slots follow first declaration order")
-              (set!
-                state
-                (lower.lower-reach-add-logical (& all-functions) state id))
-              (set!
-                state
-                (lower.lower-reach-add-logical (& all-functions) state id))))
-          (match state
-            [(State reachable worklist _)
+              (lower.lower-reach-add-logical! (& all-functions) (&mut state) id)
+              (lower.lower-reach-add-logical! (& all-functions) (&mut state) id)))
+          (test.assert-i64-eq
+            (lower_i64_i64_map.len (& state.reachable))
+            count
+            "each slot is reached once")
+          (test.assert-i64-eq
+            state.worklist.len
+            count
+            "missing and repeated IDs add no work")
+          (for [index (iterator.range 0 count)]
+            (let
+              [id : i64
+                (if (= index 0)
+                  0
+                  (+ base (* (- index 1) 65536)))]
               (test.assert-i64-eq
-                (lower_i64_i64_map.len (& reachable))
-                count
-                "each slot is reached once")
-              (test.assert-i64-eq
-                worklist.len
-                count
-                "missing and repeated IDs add no work")
-              (for [index (iterator.range 0 count)]
-                (let
-                  [id : i64
-                    (if (= index 0)
-                      0
-                      (+ base (* (- index 1) 65536)))]
-                  (test.assert-i64-eq
-                    (array-ref worklist.slots index)
-                    id
-                    "the worklist retains logical IDs")
-                  (test.assert-true
-                    (lower.lower-reach-slot-set-contains-id?
-                      (& all-functions)
-                      (& reachable)
-                      id)
-                    "high-bit IDs resolve through their dense slots")))]))))))
+                (array-ref state.worklist.slots index)
+                id
+                "the worklist retains logical IDs")
+              (test.assert-true
+                (lower.lower-reach-slot-set-contains-id?
+                  (& all-functions)
+                  (& state.reachable)
+                  id)
+                "high-bit IDs resolve through their dense slots"))))))))
 
 (test
   compiler-lower-native-lane-table
@@ -1884,6 +1884,7 @@
       (lower.LowerBodyProofScan
         false
         false
+        false
         address-budget
         carrier-budget
         carrier-budget
@@ -1891,6 +1892,7 @@
         (lower_i64_i64_map.new)
         (ast.ast-expr-list-empty-shared)
         (tc_core.tc-context-expr-segment-bases ctx)
+        (ci.intern-capacity)
         (__tl_make-array i64 0))]
     [canonical : bool
       (lower.lower-exposure-has-address?
@@ -1899,9 +1901,9 @@
         false
         (&mut canonical-budget))]
     [complete : bool
-      (lower.lower-body-proof-node!
+      (lower.lower-body-proof-expr!
         ctx
-        expr
+        (& expr)
         0
         false
         (lower.LowerBodyWriteMode.ScanWrites)
@@ -1927,11 +1929,11 @@
         (lower.lower-clone-ast-expr (& expr))
         false
         (&mut budget))]
-    (lower.lower-function-state-scan-body-proofs! ctx state expr)
+    (lower.lower-function-facts-scan! ctx state (& expr))
     (let
       [cached : i64
         (unsafe
-          (deref (lower.compiler-lower-function-state-view state)).address-precheck)]
+          (deref (lower.compiler-lower-function-state-view state)).facts.address-precheck)]
       [ok : bool
         (and (>= cached 0) (= (!= cached 0) canonical) (= canonical want))]
       ok)))
@@ -2176,7 +2178,7 @@
                 plain
                 plain
                 spmd-set)))))
-      (lower.lower-function-state-scan-body-proofs! ctx state (Begin body)))
+      (lower.lower-function-facts-scan! ctx state (& (Begin body))))
     (test.assert-true
       (and
         (lower.compiler-lower-function-state-set-in-loop? state inside)
@@ -2203,16 +2205,16 @@
       (lower.compiler-lower-function-state-new owner)]
     (test.assert-i64-eq
       (unsafe
-        (deref (lower.compiler-lower-function-state-view state)).address-precheck)
+        (deref (lower.compiler-lower-function-state-view state)).facts.address-precheck)
       -1
       "an unscanned state requires the canonical fallback")
     (unsafe
       (set!
-        (deref (lower.compiler-lower-function-state-ptr state)).address-precheck
+        (deref (lower.compiler-lower-function-state-ptr state)).facts.address-precheck
         0))
     (unsafe
       (set!
-        (deref (lower.compiler-lower-function-state-ptr state)).address-exposure-mode
+        (deref (lower.compiler-lower-function-state-ptr state)).facts.address-exposure-mode
         1))
     (lower.compiler-lower-function-state-raw-address-free-set! state true)
     (lower.compiler-lower-function-state-body-proofs-invalidate! state)
@@ -2220,11 +2222,11 @@
       (and
         (=
           (unsafe
-            (deref (lower.compiler-lower-function-state-view state)).address-precheck)
+            (deref (lower.compiler-lower-function-state-view state)).facts.address-precheck)
           -1)
         (=
           (unsafe
-            (deref (lower.compiler-lower-function-state-view state)).address-exposure-mode)
+            (deref (lower.compiler-lower-function-state-view state)).facts.address-exposure-mode)
           -1)
         (not (lower.compiler-lower-function-state-raw-address-free? state)))
       "the helper-splice path invalidates the cached summary and census together")
@@ -2271,10 +2273,10 @@
           false
           (&mut budget))
         "canonical exhaustion conservatively requires the census")
-      (lower.lower-function-state-scan-body-proofs! ctx state body)
+      (lower.lower-function-facts-scan! ctx state (& body))
       (test.assert-i64-eq
         (unsafe
-          (deref (lower.compiler-lower-function-state-view state)).address-precheck)
+          (deref (lower.compiler-lower-function-state-view state)).facts.address-precheck)
         -1
         "the incomplete production carrier leaves the standalone fallback available")
       (test.assert-true
@@ -18980,10 +18982,10 @@
     (lower_i64_i64_map.insert-ref! (&mut scan.facts.scopes) scope scope)
     (unsafe
       (set!
-        (deref (lower.compiler-lower-function-state-ptr function-state)).address-exposure
+        (deref (lower.compiler-lower-function-state-ptr function-state)).facts.address-exposure
         (lower.lower-clone-address-exposure (& scan.facts)))
       (set!
-        (deref (lower.compiler-lower-function-state-ptr function-state)).address-exposure-mode
+        (deref (lower.compiler-lower-function-state-ptr function-state)).facts.address-exposure-mode
         1))
     (for [i (iterator.range 0 5)]
       (let
@@ -22386,3 +22388,216 @@
         (test.assert-true
           parsed-ok
           "plan-only reachability walk survives outer scratch destruction and state reset")))))
+
+(test
+  compiler-lower-prune-keep-plan-type-cleanup
+  ;; Regression for #10831: non-root type-level (:cleanup ...) declarations
+  ;; are indexed as functions so reached cleanups keep their owning type
+  ;; (and transitively nested field types) while unreferenced ones still prune.
+  (let
+    [saved : ast.AstPoolSelection (ast.ast-pool-selection-save)]
+    [parse-pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 16 16)]
+    [_install : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! parse-pools))]
+    [src : String
+      "(import mod_res)
+(define (main) : i64
+  (mod_res.close-outer 0)
+  (mod_res.close-enum 0)
+  0)
+(module mod_res)
+(defstruct InnerRes
+  (:cleanup close-inner)
+  (v i64))
+(defstruct OuterRes
+  (:cleanup close-outer)
+  (inner InnerRes (:owned)))
+(defstruct UnusedRes
+  (:cleanup close-unused)
+  (v i64))
+(defenum UsedEnum
+  (:cleanup close-enum)
+  (Tag i64))
+(defenum UnusedEnum
+  (:cleanup close-unused-enum)
+  (Dead i64))"]
+    [ok : bool
+      (match (parser.parse-ast-source (& src))
+        [(Ok program)
+          (match (parser.parse-ast-source (& src))
+            [(Ok program-apply)
+              (let
+                [mod-res-id : i64 (ci.intern "mod_res")]
+                [paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
+                [decls-count : i64
+                  (match (& program)
+                    [(Program decls) (ast.ast-decl-list-len decls)])]
+                (for [index (iterator.range 0 decls-count)]
+                  (if (< index 2)
+                    (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+                      (&mut paths)
+                      "entry.tl"
+                      cbi.compiler-builtin-id-fix-empty
+                      cbi.compiler-builtin-id-fix-empty)
+                    (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+                      (&mut paths)
+                      "mod_res.tl"
+                      mod-res-id
+                      cbi.compiler-builtin-id-fix-empty)))
+                (let
+                  [lower-state : lower.CompilerLowerState
+                    (lower.compiler-lower-state-new)]
+                  [names : lower.LowerNameEnv
+                    (match (& program)
+                      [(Program decls)
+                        (lower.lower-name-env-from-decls-with-state
+                          lower-state
+                          decls
+                          (& paths)
+                          "entry.tl"
+                          (lower.LowerNameEnv.Nil))])]
+                  [plan : lower.LowerDeclKeepPlan
+                    (lower.lower-prune-unreachable-functions-keep-plan
+                      lower-state
+                      parse-pools
+                      "entry.tl"
+                      program
+                      paths
+                      names)]
+                  [applied : ast.AstProgram
+                    (lower.lower-decl-keep-plan-apply (& plan) program-apply)]
+                  [kept-count : i64
+                    (match (& applied)
+                      [(Program decls) (ast.ast-decl-list-len decls)])]
+                  [result : bool
+                    (and
+                      (= plan.source-count 8)
+                      (= (array-ref plan.keep 1) 1)
+                      (= (array-ref plan.keep 3) 1)
+                      (= (array-ref plan.keep 4) 1)
+                      (= (array-ref plan.keep 5) 0)
+                      (= (array-ref plan.keep 6) 1)
+                      (= (array-ref plan.keep 7) 0)
+                      (= kept-count 6))]
+                  (lower.compiler-lower-state-release-arenas! lower-state)
+                  result))]
+            [(Err _) false])]
+        [(Err _) false])]
+    (unsafe
+      (ast.ast-pool-selection-restore! saved))
+    (test.assert-true
+      ok
+      "keep-plan keeps reached type-level cleanups (and nested fields) while pruning unreferenced ones")))
+
+(test
+  compiler-lower-named-module-flat-import-shadow-name-env
+  ;; Regression for #10696: a named module's own declaration beats a flat
+  ;; import in both the shared global name cache (M::len) and the module-local
+  ;; alias overlay (bare len), while unshadowed flat imports stay visible.
+  (let
+    [saved : ast.AstPoolSelection (ast.ast-pool-selection-save)]
+    [parse-pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 16 16)]
+    [_install : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! parse-pools))]
+    [src : String
+      "(module gen_b)
+(define (len [v : bool]) : bool v)
+(define (only-b [x : i64]) : i64 x)
+(module m)
+(import gen_b.*)
+(define (len [x : i64]) : i64 (+ x 1))"]
+    [ok : bool
+      (match (parser.parse-ast-source (& src))
+        [(Ok program)
+          (let
+            [gen-b-id : i64 (ci.intern "gen_b")]
+            [m-id : i64 (ci.intern "m")]
+            [len-id : i64 (ci.intern "len")]
+            [only-b-id : i64 (ci.intern "only-b")]
+            [m-len-id : i64 (lower.lower-module-name-key-id-by-id m-id len-id)]
+            [m-only-b-id : i64
+              (lower.lower-module-name-key-id-by-id m-id only-b-id)]
+            [gen-b-only-b-id : i64
+              (lower.lower-module-name-key-id-by-id gen-b-id only-b-id)]
+            [paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
+            [decls-count : i64
+              (match (& program)
+                [(Program decls) (ast.ast-decl-list-len decls)])]
+            (for [index (iterator.range 0 decls-count)]
+              (if (< index 3)
+                (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+                  (&mut paths)
+                  "gen_b.tl"
+                  gen-b-id
+                  cbi.compiler-builtin-id-fix-empty)
+                (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+                  (&mut paths)
+                  "m.tl"
+                  m-id
+                  cbi.compiler-builtin-id-fix-empty)))
+            (let
+              [lower-state : lower.CompilerLowerState
+                (lower.compiler-lower-state-new)]
+              [result : bool
+                (match (& program)
+                  [(Program decls)
+                    (let
+                      [names : lower.LowerNameEnv
+                        (lower.lower-name-env-from-decls-with-state
+                          lower-state
+                          decls
+                          (& paths)
+                          "m.tl"
+                          (lower.LowerNameEnv.Nil))]
+                      [base-cache : lower.LowerNameCache
+                        (lower.lower-name-cache-from-env-ref
+                          lower-state
+                          (& names))]
+                      [overlay : lower.LowerNameEnv
+                        (lower.lower-name-env-with-import-aliases-in-module-cache
+                          decls
+                          (lower.LowerNameEnv.Nil)
+                          (& base-cache)
+                          m-id)]
+                      [overlay-cache : lower.LowerNameCache
+                        (lower.lower-name-cache-overlay-ref
+                          lower-state
+                          (& overlay)
+                          m-id)]
+                      [global-m-len : i64
+                        (lower.lower-name-cache-lookup-logical-id
+                          (& base-cache)
+                          m-len-id
+                          -1)]
+                      [global-m-only-b : i64
+                        (lower.lower-name-cache-lookup-logical-id
+                          (& base-cache)
+                          m-only-b-id
+                          -1)]
+                      [overlay-len : i64
+                        (lower.lower-name-cache-lookup-logical-id
+                          (& overlay-cache)
+                          len-id
+                          -1)]
+                      [overlay-only-b : i64
+                        (lower.lower-name-cache-lookup-logical-id
+                          (& overlay-cache)
+                          only-b-id
+                          -1)]
+                      (and
+                        (= global-m-len m-len-id)
+                        (= global-m-only-b gen-b-only-b-id)
+                        (= overlay-len -1)
+                        (= overlay-only-b gen-b-only-b-id)))])]
+              (lower.compiler-lower-state-release-arenas! lower-state)
+              result))]
+        [(Err _) false])]
+    (unsafe
+      (ast.ast-pool-selection-restore! saved))
+    (test.assert-true
+      ok
+      "named module local decl beats flat import in global cache and module overlay")))

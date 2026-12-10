@@ -1,9 +1,9 @@
 ;; coff-import-lib <exports.def> <out.lib>: write a deterministic Microsoft
 ;; AMD64 import library with linker_coff_import_library (#7127).
 ;;
-;; STAND-IN for #7125: the DEF reader below accepts only the subset needed to
-;; spell a final, normalized export table, and is replaced by #7125's
-;; normalized exports once they land:
+;; STAND-IN until #11347: the DEF reader below accepts only the subset needed
+;; to spell a final, normalized export table, and is replaced by
+;; linker_pe_def_reader and linker_pe_export_policy there:
 ;;
 ;;   LIBRARY <dll basename>
 ;;   EXPORTS
@@ -11,6 +11,7 @@
 ;;
 ;; Every export needs an explicit ordinal; `;` starts a comment. The import
 ;; library exposes `<name>`; `<internal>` is the DLL's business and ignored.
+(import linker_coff_export_row as export_row)
 (import linker_coff_import_library as implib)
 (import stdlib.byte_buf)
 (import stdlib.io)
@@ -19,7 +20,7 @@
 (import stdlib.str_cat_runtime as cat)
 (import stdlib.vector)
 (import (vector.vector String core) as words)
-(import (vector.vector implib.CoffExport core) as rows)
+(import (vector.vector export_row.CoffExport core) as rows)
 
 (define (fail [line : i64] [message : (& str)]) : unit
   (io.panic
@@ -58,7 +59,7 @@
                 (string.substring line start (- i start))))])))
     out))
 
-(define (export-row [w : (& w words.Vec)] [line : i64]) : implib.CoffExport
+(define (export-row [w : (& w words.Vec)] [line : i64]) : export_row.CoffExport
   (let
     [name (string.copy (& (array-ref w.slots 0)))]
     [ordinal : i64 -1]
@@ -91,7 +92,7 @@
           [else (fail line "unsupported export attribute")])
         (+= i 1)))
     (when (< ordinal 0) (fail line "every export needs an explicit @ordinal"))
-    (implib.CoffExport
+    (export_row.CoffExport
       (string.copy (& name))
       (if noname
         ""
@@ -143,13 +144,13 @@
               [else (fail line "unsupported DEF statement")])))))
     (when (= (string.string-length (& dll)) 0) (fail 0 "missing LIBRARY"))
     (let
-      [table (__tl_make-array implib.CoffExport exports.len)]
+      [table (__tl_make-array export_row.CoffExport exports.len)]
       (for [i (iterator.range 0 exports.len)]
         (set!
           (array-ref table i)
           (replace!
             (array-ref exports.slots i)
-            (implib.CoffExport "" "" 0 0 false))))
+            (export_row.CoffExport "" "" 0 0 false))))
       (match (implib.write (& dll) (& table))
         [(Err why)
           (io.print-error (cat.str-cat "coff-import-lib: " why))

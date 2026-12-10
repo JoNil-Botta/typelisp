@@ -13,8 +13,10 @@
 ;;
 ;; Safe folding: an address that the program can observe stays unique. A unit
 ;; is pinned when its section is a GC root (the entry, a TLS callback, and any
-;; export or runtime root; the internal linker rejects /EXPORT and /GUARD, so
-;; no export table or load config refers to code yet), or when a live
+;; export or runtime root; a DLL export table reaches code through ADDR32NB
+;; edges and so pins it, input-side /EXPORT directives are still rejected
+;; pending #7102, and /GUARD is rejected so no load config refers to code), or
+;; when a live
 ;; relocation reaches it other than as a direct branch: data, `.xdata` handler
 ;; RVAs and RIP-relative operands all pin, its own code's included. Only the
 ;; unit's own `.pdata` and rows fold with it, so they pin nothing. Pinning is

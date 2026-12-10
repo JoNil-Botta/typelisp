@@ -12901,6 +12901,12 @@
         function-state
         be_state.compiler-backend-scratch-i64-array-scavenge-occupied-masks)]
     [next-idx : i64 (+ (/ point 2) 1)]
+    ;; Indices past the end of `occupied-masks` carry no live register-homed
+    ;; values, matching `compiler-backend-scavenge-occupied-mask-at-point`.
+    [next-mask : i64
+      (if (and (>= next-idx 0) (< next-idx (array-length occupied-masks)))
+        (array-ref occupied-masks next-idx)
+        0)]
     [reg-id : i64 (compiler_abi.compiler-abi-register-id-from-spelling lhs-reg)]
     [bit : i64 (be_operand.compiler-backend-scavenge-reg-id-bit reg-id)]
     [plan-mask : i64
@@ -12910,7 +12916,6 @@
     (if (and
       (>= point 0)
       (> (array-length occupied-masks) 0)
-      (< next-idx (array-length occupied-masks))
       (!= bit 0)
       (be_operand.compiler-backend-scavenge-narrow-window? function-state)
       (=
@@ -12918,7 +12923,7 @@
           (be_operand.compiler-backend-scavenge-phi-edge-mask function-state)
           bit)
         0)
-      (= (bit-and (array-ref occupied-masks next-idx) bit) 0)
+      (= (bit-and next-mask bit) 0)
       (or
         (not (be_operand.compiler-backend-callee-saved-reg? reg-id))
         (!= (bit-and plan-mask bit) 0)))

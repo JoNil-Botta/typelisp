@@ -3601,6 +3601,8 @@
   8)
 (define compiler-backend-use-fact-simd : i64
   16)
+(define compiler-backend-use-fact-vector-float-binop : i64
+  32)
 
 (define (compiler-backend-count-instr-seq-use-facts
   [counts : (&mut counts (__tl_dyn-array i64))]
@@ -3659,6 +3661,18 @@
               (set! f (bit-or f compiler-backend-use-fact-simd)))]
           [(or (TailCall _ _ _) (TailCallIndirect _ _ _) (BoundsCheck _ _ _))
             (set! f (bit-or f compiler-backend-use-fact-outgoing-call))]
+          [(VectorBinOp payload)
+            (when
+              (and
+                (= (bit-and f compiler-backend-use-fact-vector-float-binop) 0)
+                (be_operand.compiler-backend-float-type? (& payload.ty)))
+              (set! f (bit-or f compiler-backend-use-fact-vector-float-binop)))
+            (when
+              (and
+                check-simd?
+                (= (bit-and f compiler-backend-use-fact-simd) 0)
+                (compiler-backend-instr-uses-simd? instr))
+              (set! f (bit-or f compiler-backend-use-fact-simd)))]
           [_
             (when
               (and
@@ -11282,8 +11296,10 @@
                 rhs
                 [bin-lanes lanes]
                 [bin-elem-ty ty])))
-          (match (if (and
-            (not
+          (let
+            [bin-mode : be_state.CompilerBackendMode
+              (be_operand.compiler-backend-vector-mode bin-elem-ty bin-lanes)]
+            (match (if (not
               (and
                 (match (& op)
                   [(BitAnd) true]
@@ -11294,46 +11310,63 @@
                     (& instrs)
                     after-binop)
                   0)))
-            (be_simd.compiler-backend-vector-load-binop-foldable?
-              ctx.type-segment-bases
-              ctx.use-counts
-              load-dst
-              lanes
-              elem-ty
-              op
-              lhs
-              rhs
-              bin-lanes
-              bin-elem-ty))
-            (be_simd.compiler-backend-vector-load-binop-fold-value
-              load-dst
-              op
-              lhs
-              rhs)
-            (be_state.CompilerBackendVectorMemFold.No))
-            [(Some reg-value)
-              (return
-                (compiler-backend-emit-fused-result-rest
-                  ctx.function-state
-                  ctx.backend-state
-                  (be_simd.compiler-backend-emit-vector-binop-memory-source
-                    (be_operand.compiler-backend-vector-mode
+              (be_simd.compiler-backend-vector-load-binop-fold-value
+                ctx.backend-state
+                bin-mode
+                ctx.type-segment-bases
+                ctx.use-counts
+                load-dst
+                lanes
+                elem-ty
+                op
+                lhs
+                rhs
+                bin-lanes
+                bin-elem-ty)
+              (be_state.CompilerBackendVectorLoadBinopFold.No))
+              [(LoadRhs reg-value)
+                (return
+                  (compiler-backend-emit-fused-result-rest
+                    ctx.function-state
+                    ctx.backend-state
+                    (be_simd.compiler-backend-emit-vector-binop-memory-source
+                      bin-mode
+                      ctx.type-segment-bases
+                      ctx.assignments
+                      bin-dst
+                      op
+                      reg-value
+                      false
+                      base
+                      index
+                      bin-lanes
                       bin-elem-ty
-                      bin-lanes)
-                    ctx.type-segment-bases
-                    ctx.assignments
-                    bin-dst
-                    op
-                    reg-value
-                    base
-                    index
-                    bin-lanes
-                    bin-elem-ty
-                    (compiler-backend-emission-instr-diagnostic ctx next)
-                    ctx.backend-state)
-                  after-binop
-                  out))]
-            [(No) unit])]
+                      (compiler-backend-emission-instr-diagnostic ctx next)
+                      ctx.backend-state)
+                    after-binop
+                    out))]
+              [(LoadLhs reg-value)
+                (return
+                  (compiler-backend-emit-fused-result-rest
+                    ctx.function-state
+                    ctx.backend-state
+                    (be_simd.compiler-backend-emit-vector-binop-memory-source
+                      bin-mode
+                      ctx.type-segment-bases
+                      ctx.assignments
+                      bin-dst
+                      op
+                      reg-value
+                      true
+                      base
+                      index
+                      bin-lanes
+                      bin-elem-ty
+                      (compiler-backend-emission-instr-diagnostic ctx next)
+                      ctx.backend-state)
+                    after-binop
+                    out))]
+              [(No) unit]))]
         [_ unit])))
   (compiler-backend-emit-instrs-normal ctx fallthrough instr instrs cursor out))
 
@@ -25827,6 +25860,10 @@
           (!= (bit-and use-facts compiler-backend-use-fact-returning-call) 0)]
         [has-outgoing-candidate : bool
           (!= (bit-and use-facts compiler-backend-use-fact-outgoing-call) 0)]
+        [has-vector-float-binop : bool
+          (!=
+            (bit-and use-facts compiler-backend-use-fact-vector-float-binop)
+            0)]
         [_vzeroupper-duty : unit
           (compiler-backend-set-vzeroupper-duty-known!
             program-index.backend-state
@@ -26490,6 +26527,14 @@
                 program-index.backend-state
                 use-counts
                 fuse-free-counts)]
+            [_non-nan-floats : unit
+              (be_simd.compiler-backend-non-nan-float-plan!
+                (be_state.compiler-backend-state-function-state
+                  program-index.backend-state)
+                emit-vars
+                (& emit-params)
+                (& emit-blocks-list)
+                has-vector-float-binop)]
             [_shift-count-bounds : unit
               (be_state.compiler-backend-function-state-set-i64-array!
                 (be_state.compiler-backend-state-function-state

@@ -2447,6 +2447,19 @@
               (set! (array-ref preferences dst) false-var)
               unit)]
           [_ unit]))]
+    [(VectorBinOp payload-box)
+      (let
+        [dst (deref payload-box).dst]
+        [lhs-value (& (deref payload-box).lhs)]
+        (match lhs-value
+          [(Var lhs-var)
+            (when
+              (and
+                (>= dst 0)
+                (< dst (array-length preferences))
+                (< (array-ref preferences dst) 0))
+              (set! (array-ref preferences dst) lhs-var))]
+          [_ unit]))]
     [_ unit]))
 
 (define (compiler-reg-select-false-preference-seq!

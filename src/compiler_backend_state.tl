@@ -239,6 +239,11 @@
   (No)
   (Some compiler_ir_types.CompilerIrValue))
 
+(defenum CompilerBackendVectorLoadBinopFold
+  (No)
+  (LoadRhs compiler_ir_types.CompilerIrValue)
+  (LoadLhs compiler_ir_types.CompilerIrValue))
+
 ;; `CompilerBackendPhiSource.Temp` carries the location its saved value lives in
 ;; while the cycle is being broken: invalid = the reserved frame temp slot, or a
 ;; canonical register ID when the outermost cycle break scavenged a free
@@ -3387,8 +3392,14 @@
 ;; (compiler-backend-shift-count-mask-free), so the `and` emits as a move.
 (define compiler-backend-function-i64-array-shift-count-mask-free : i64
   13)
-(define compiler-backend-function-i64-array-count : i64
+
+;; Per var: 1 when every lane of the float scalar/vector value is provably
+;; non-NaN (non-NaN float literal, splat of a non-NaN float, or int->float cast),
+;; making packed float Add/Mul strictly bit-exact commutative even on NaNs.
+(define compiler-backend-function-i64-array-non-nan-floats : i64
   14)
+(define compiler-backend-function-i64-array-count : i64
+  15)
 (define compiler-backend-function-live-set-group-vars : i64
   0)
 (define compiler-backend-function-live-set-addressable-group-vars : i64
@@ -4143,7 +4154,8 @@
           compiler-backend-function-i64-array-gep-fold-kind-table
           compiler-backend-function-i64-array-gep-fold-scale-table
           compiler-backend-function-i64-array-jump-forward
-          compiler-backend-function-i64-array-shift-count-bounds)]
+          compiler-backend-function-i64-array-shift-count-bounds
+          compiler-backend-function-i64-array-non-nan-floats)]
       (for [i (iterator.range 0 (array-length empty-slots))]
         (set!
           (array-ref data.i64-arrays (array-ref empty-slots i))

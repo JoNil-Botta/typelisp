@@ -19,6 +19,7 @@
 ;: Let a provider decline, report a redacted failure, or transfer ownership of
 ;: one scoped credential.
 (defenum ProviderResult
+  (:must-use)
   (:cleanup drop-provider)
   (Supply wire.OriginCredential (:owned))
   (Decline)
@@ -67,6 +68,7 @@
 ;: Report the cumulative attempt count with either an owned final response body
 ;: or a redacted terminal failure.
 (defenum AuthResult
+  (:must-use)
   (:cleanup close-result)
   (AuthenticatedResponse i64 exchange.HttpExchangeBody (:owned))
   (AuthStopped i64 wire.AuthFailure))
@@ -115,6 +117,7 @@
 ;: Return a fresh authentication session or reject its configured limits before
 ;: allocating challenge history.
 (defenum SessionResult
+  (:must-use)
   (SessionReady AuthSession)
   (BadSessionLimits))
 
@@ -195,6 +198,7 @@
 
 ;: Decide whether a checked response can be returned or needs one retry.
 (defenum AuthDecision
+  (:must-use)
   (:cleanup drop-auth-decision)
   (AuthReturn exchange.HttpExchangeBody (:owned))
   (AuthRetry wire.AuthFrame (:owned))

@@ -13274,6 +13274,35 @@
           unit
           (io.panic "typecheck: preserving lazy-import handoff reset failed"))))))
 
+(cfg
+  test
+  (test
+    tc-job-state-reset-clears-opaque-program-flags
+    (let
+      [job-state : tc_core.TcJobState (tc_core.tc-job-state-new)]
+      (tc_core.tc-job-state-set-opaque-program! job-state 3)
+      (tc_core.tc-job-state-set-policy-type-name! job-state 7)
+      (unless
+        (and
+          (tc_core.tc-job-state-opaque-program? job-state)
+          (tc_core.tc-job-state-opaque-fields? job-state))
+        (io.panic "typecheck: expected opaque flags before file reset"))
+      (tc_core.tc-job-state-reset-file-state! job-state)
+      (when
+        (or
+          (tc_core.tc-job-state-opaque-program? job-state)
+          (tc_core.tc-job-state-opaque-fields? job-state))
+        (io.panic
+          "typecheck: tc-job-state-reset-file-state! leaked opaque flags"))
+      (tc_core.tc-job-state-set-opaque-program! job-state 3)
+      (tc_core.compiler-typecheck-reset-file-state-for-job! job-state)
+      (when
+        (or
+          (tc_core.tc-job-state-opaque-program? job-state)
+          (tc_core.tc-job-state-opaque-fields? job-state))
+        (io.panic
+          "typecheck: compiler-typecheck-reset-file-state-for-job! leaked opaque flags")))))
+
 ;; --- generated-declarations memo re-arm (#8158) ---------------------------------
 (cfg
   test

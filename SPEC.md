@@ -10581,8 +10581,10 @@ arena helper signatures, and an `arena.Arena` cannot be passed where an
 values do not switch the active arena, free arena chains, rewind allocation,
 or invalidate live safe handles.
 
-The representation fields of `arena.Arena` and `arena.ArenaMark` are opaque
-outside the arena module family (§3.5.4). For low-level interop,
+The representation fields of `arena.Arena` and `arena.ArenaMark`, and the
+owner and mark fields of `arena.ArenaPhase`, are opaque outside the arena
+module family (§3.5.4): safe code there cannot construct a phase or read or
+overwrite its fields, which `arena.rewind-safe!` trusts. For low-level interop,
 `arena.raw-handle` and `arena.mark-raw-handle` return raw integer identities.
 `arena.from-raw-handle` takes an integer and requires `unsafe`. Its caller
 must establish that the integer identifies a live arena for every use.

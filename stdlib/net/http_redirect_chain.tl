@@ -65,6 +65,7 @@
 
 ;: The outcome of retiring the replay factory.
 (defenum ChainFactoryClose
+  (:must-use)
   (NoFactoryClose)
   (FactoryClosed source.HttpBodyClose))
 
@@ -107,6 +108,7 @@
 
 ;: Return an upload to drive, an unread final response, or a terminal failure.
 (defenum ChainStep
+  (:must-use)
   (:cleanup drop-chain-step)
   (ChainUploading ChainUpload (:owned))
   (ChainResponse ChainProgress exchange.HttpExchangeBody (:owned))
@@ -158,6 +160,7 @@
 
 ;: Advance only while the same chain deadline and operation budget allow it.
 (defenum ChainGate
+  (:must-use)
   (Proceed)
   (Stop wire.AuthFailure))
 
@@ -302,29 +305,12 @@
         (& request.body-plan)))
     (return
       (redirect.HttpRedirectRejected (redirect.HttpRedirectInvalidRequest))))
-  (plan-owner-follow
-    owner
-    request
-    (exchange.exchange-response-head response)
-    (exchange.response-source-origin response)
-    settings
-    history))
-
-;: Plan a response head already bound to `request` by its caller. A factory
-;: replays only when `attempt` was created by that factory's generation.
-(define (plan-owner-follow
-  [owner : (& owner (ChainBodyInput input))]
-  [request : (& r redirect.HttpRedirectRequest)]
-  [head : (& h http.HttpResponseHead)]
-  [attempt-origin : source.HttpBodyAttemptOrigin]
-  [settings : (& redirect.HttpRedirectPolicy)]
-  [history : (& redirect.HttpRedirectHistory)]) : redirect.HttpRedirectResult
   (match owner
     [(ChainFactory factory capability)
       (match (redirect.plan-redirect-with-body
         request
         (& capability)
-        head
+        (exchange.exchange-response-head response)
         settings
         history)
         [(HttpRedirectFreshExchange next)
@@ -333,10 +319,10 @@
               (unless
                 (and
                   (source.body-factory-matches-capability?
-                    (& factory)
+                    factory
                     (& capability))
                   (source.body-attempt-origins-eq?
-                    attempt-origin
+                    (exchange.response-source-origin response)
                     (source.HttpBodyFactoryAttempt token)))
                 (return
                   (redirect.HttpRedirectRejected
@@ -349,7 +335,7 @@
       (redirect.plan-redirect-with-body
         request
         (& (redirect.manual-body-capability (& request.body-plan)))
-        head
+        (exchange.exchange-response-head response)
         settings
         history)]))
 
@@ -759,6 +745,7 @@
 
 ;: Classify the initial request after checking its owned body capability.
 (defenum InitialBodyAction
+  (:must-use)
   (InitialBodyAllowed redirect.HttpRedirectBodyAction)
   (InitialBodyRejected))
 

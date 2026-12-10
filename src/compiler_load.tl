@@ -4859,12 +4859,38 @@
           (CompilerLoadSomePath suffix)
           (CompilerLoadNoPath))))))
 
+;; Verify that SOURCE matches the embedded stdlib projection for SUFFIX via
+;; retained proof or blanked equivalence, returning the trusted embedded
+;; projection text itself so callers never parse untrusted disk bytes under
+;; `<embedded-stdlib>:` provenance (#11186).
+(define (compiler-load-verified-embedded-projection-for-disk
+  [load-state : (& CompilerLoadSessionState)]
+  [suffix : (& str)]
+  [source : (& str)]) : ces.CompilerEmbeddedStdlibSource
+  (match (compiler-load-embedded-stdlib-source (string.copy suffix))
+    [(CompilerEmbeddedStdlibSomeSource embedded-text)
+      (if (or
+        (compiler-load-session-state-stdlib-proof-matches?
+          load-state
+          suffix
+          source
+          (& embedded-text))
+        (ces.compiler-embedded-stdlib-source-matches-blanked?
+          source
+          (& embedded-text)))
+        (CompilerEmbeddedStdlibSomeSource embedded-text)
+        (CompilerEmbeddedStdlibNoSource))]
+    [(CompilerEmbeddedStdlibNoSource) (CompilerEmbeddedStdlibNoSource)]))
+
 ;; Verify that SOURCE matches the embedded stdlib copy for SUFFIX under CFGS
 ;; (#11186). When verified, return the trusted embedded source text itself so
 ;; callers never parse untrusted disk bytes under `<embedded-stdlib>:`
 ;; provenance: under `--cfg test`, require exact byte equality against the
-;; canonical embedded source; outside `--cfg test`, verify blanked equivalence
-;; and return the embedded projection text directly.
+;; canonical embedded source when available, or fall back to the verified
+;; embedded projection on projection-only builds (which carry no canonical
+;; view and never parse disk `(test ...)` / `(cfg test ...)` bytes); outside
+;; `--cfg test`, verify blanked equivalence and return the embedded projection
+;; text directly.
 (define (compiler-load-verified-embedded-source-for-cfg
   [load-state : (& CompilerLoadSessionState)]
   [suffix : (& str)]
@@ -4884,21 +4910,15 @@
           (if (string.eq source (& expected))
             (CompilerEmbeddedStdlibSomeSource expected)
             (CompilerEmbeddedStdlibNoSource))]
-        [(CompilerEmbeddedStdlibNoSource) (CompilerEmbeddedStdlibNoSource)])
-      (match (compiler-load-embedded-stdlib-source (string.copy suffix))
-        [(CompilerEmbeddedStdlibSomeSource embedded-text)
-          (if (or
-            (compiler-load-session-state-stdlib-proof-matches?
-              load-state
-              suffix
-              source
-              (& embedded-text))
-            (ces.compiler-embedded-stdlib-source-matches-blanked?
-              source
-              (& embedded-text)))
-            (CompilerEmbeddedStdlibSomeSource embedded-text)
-            (CompilerEmbeddedStdlibNoSource))]
-        [(CompilerEmbeddedStdlibNoSource) (CompilerEmbeddedStdlibNoSource)]))))
+        [(CompilerEmbeddedStdlibNoSource)
+          (compiler-load-verified-embedded-projection-for-disk
+            load-state
+            suffix
+            source)])
+      (compiler-load-verified-embedded-projection-for-disk
+        load-state
+        suffix
+        source))))
 
 (define (compiler-load-stamp-verified-stdlib-disk-result-id
   [load-state : (& CompilerLoadSessionState)]

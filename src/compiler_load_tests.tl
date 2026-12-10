@@ -6925,13 +6925,17 @@
           ;; Under `--cfg test`, an exact canonical stdlib copy receives
           ;; embedded stdlib provenance and retains its `(cfg test ...)` /
           ;; `(test ...)` declarations, while appending a `(cfg test ...)` block
-          ;; must NOT receive embedded stdlib provenance.
+          ;; must NOT receive embedded stdlib provenance on canonical-view
+          ;; builds and must never parse the injected `(cfg test ...)` block on
+          ;; projection-only builds.
           [test-cfgs : sym_i64_env.SymI64Env
             (parser.compiler-cfg-enable (parser.compiler-cfg-empty) "test")]
+          [has-canonical-view? : bool false]
           [cfg-test-canonical-ok? : bool
             (match (ces.compiler-embedded-stdlib-lookup-view "math.tl" true)
               [(CompilerEmbeddedStdlibNoSource) true]
               [(CompilerEmbeddedStdlibSomeSource math-full)
+                (set! has-canonical-view? true)
                 (compiler-load-write-file-text
                   (string.copy (& math-path))
                   (string.copy (& math-full)))
@@ -7001,7 +7005,7 @@
               test-cfgs)]
           [cfg-test-tampered-rejected? : bool
             (match (& loaded-test)
-              [(Ok _ paths _ _)
+              [(Ok decls paths _ _)
                 (let
                   [count : i64 (ast.ast-decl-path-list-len paths)]
                   [saw-math? : bool false]
@@ -7025,7 +7029,11 @@
                               (& prov-path))
                             (load.compiler-load-provider-stdlib))
                           (set! saw-math-stdlib? true)))))
-                  (and saw-math? (not saw-math-stdlib?)))]
+                  (if has-canonical-view?
+                    (and saw-math? (not saw-math-stdlib?))
+                    (and
+                      saw-math?
+                      (= (ast.ast-decl-list-len decls) normal-decl-count))))]
               [(Err _) false])]
           ;; Outside `--cfg test`, a blanker-differential payload using an
           ;; atom-adjacent char literal like `true'('` must neither match the

@@ -1609,10 +1609,11 @@
   16777216)
 
 (define (image-code-text [prefix : (& str)] [code : i64]) : String
-  (string.concat3-borrowed
+  (string.concat4-borrowed
     prefix
     " (native code "
-    (& (string.concat (& (string.int->string code)) ")"))))
+    (& (string.int->string code))
+    ")"))
 
 (define (image-failure-public [kind : i64] [code : i64]) : ProcessImageFailure
   (cond

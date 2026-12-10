@@ -748,6 +748,7 @@
   ;; One job-owned non-fatal channel is shared with lowering and codegen by
   ;; the compiler driver. Its payload arena remains lazy for ordinary jobs.
   (advisory-sink cdiag.CompilerAdvisorySink)
+  (error-budget cdiag.CompilerErrorBudget)
   (semantic-observer TcSemanticObserver)
   ;; Lazily allocated TcSelectedCertificateStoreData cell (zero when unused):
   ;; the ownership-certificate tables reused across this job's file boundaries.
@@ -1089,6 +1090,7 @@
           0
           0
           (cdiag.compiler-advisory-sink-new)
+          (cdiag.compiler-error-budget-new)
           (TcSemanticObserver 0)
           0
           0
@@ -1147,6 +1149,9 @@
 
 (define (tc-job-state-advisory-sink [state : TcJobState]) : cdiag.CompilerAdvisorySink
   (tc-job-state-field state advisory-sink cdiag.CompilerAdvisorySink))
+
+(define (tc-job-state-error-budget [state : TcJobState]) : cdiag.CompilerErrorBudget
+  (tc-job-state-field state error-budget cdiag.CompilerErrorBudget))
 
 (define (tc-job-state-reset-advisories! [state : TcJobState]) : unit
   (cdiag.compiler-advisory-sink-reset! (tc-job-state-advisory-sink state)))
@@ -45460,6 +45465,26 @@
             token-id
             region-marker-id)]))))
 
+;; `rewind-safe!` trusts the generation recorded for a phase token's variable,
+;; so storing another phase into it in place would rewind past values the
+;; checker still treats as live (#10947). USE names the store.
+(define (tc-arena-phase-token-store-ok
+  [env : TcTypeEnv]
+  [name : i64]
+  [use : String]) : ResultTcUnit
+  (if (< name 0)
+    Ok
+    (match (tc-arena-phase-token-region-active env name)
+      [(Some _)
+        (Err
+          (tc-kind-message
+            (ArenaOwnership)
+            (str_cat.str-cat
+              "typecheck: cannot "
+              use
+              " an active arena phase token; bind a new `arena.phase` instead")))]
+      [(No) Ok])))
+
 (define (tc-arena-phase-token-owner-active-scan
   [env : TcTypeEnv]
   [token-id : i64]
@@ -89100,6 +89125,17 @@
     mutable
     (tc-global-shared-view place-expr))
     [(Ok place)
+      (when
+        mutable
+        (try
+          (tc-arena-phase-token-store-ok
+            env
+            (match (ast.ast-expr-unspan-with-segment-bases
+              expr-bases
+              (& place-expr))
+              [(Var name) name]
+              [_ -1])
+            "mutably borrow")))
       (let
         [resolved-lifetime : ast.AstBorrowLifetime
           (match lifetime
@@ -99112,6 +99148,7 @@
               (ResultTcUnit.Err (tc-region-store-escape-error "assignment")))]))
       (return (ResultTcUnit.Err message))]
     [(ResultTcUnit.Ok) unit])
+  (try (tc-arena-phase-token-store-ok env name "assign to"))
   (tc-arena-store-note-tagged!
     ctx
     (tc-arena-store-expr-node ctx (& value))
@@ -149886,6 +149923,8 @@
           (cdiag.compiler-diagnostic-list-single
             (tc-diag-at-start "typecheck: internal decls walk"))))]
     [done : bool false]
+    [budget : cdiag.CompilerErrorBudget
+      (tc-job-state-error-budget (tc-context-job-state ctx))]
     (while (not done)
       (match (ast.ast-decl-list-step cur-decls)
         [(Nil)
@@ -150099,8 +150138,9 @@
                         (match checked
                           [(Ok) false]
                           [(Err message)
-                            (unless
-                              tc-poison-observed
+                            (if tc-poison-observed
+                              (cdiag.compiler-error-budget-note-suppressed!
+                                budget)
                               (cdiag.compiler-diagnostic-list-push!
                                 (&mut diagnostics)
                                 (tc-typecheck-diag-with-rest-path
@@ -150112,6 +150152,17 @@
                             true])]
                       (set! cur-decls rest)
                       (set! cur-paths rest-paths)
+                      (when
+                        (and
+                          failed?
+                          (not tc-poison-observed)
+                          (cdiag.compiler-error-budget-spend! budget)
+                          (> (ast.ast-decl-list-len (& cur-decls)) 0))
+                        ;; Leave through the end-of-list arm.
+                        (cdiag.compiler-error-budget-trip!
+                          budget
+                          (ast.ast-decl-list-len (& cur-decls)))
+                        (set! cur-decls (ast.ast-decl-list-new)))
                       (if (or failed? tc-poison-observed)
                         (begin
                           (set!

@@ -3841,6 +3841,38 @@
     [(or (Add) (Mul) (And) (Or) (BitAnd) (BitOr) (BitXor)) true]
     [_ false]))
 
+;; IEEE-754 floating-point Add/Mul on x86 SSE/AVX/AVX-512 are not NaN-payload
+;; commutative when both operands may be NaN: hardware propagates the first
+;; source operand's (LHS) NaN payload. Integer commutative ops remain safely
+;; swappable unconditionally; float Add/Mul are strictly bit-exact commutative
+;; whenever at least one operand is provably non-NaN.
+(define (compiler-backend-operand-swappable-binop?
+  [op : (& op compiler_ir_types.CompilerIrBinOp)]
+  [elem-ty : (& elem-ty compiler_ast_types.AstType)]) : bool
+  (and
+    (compiler-backend-commutative-binop? op)
+    (not (compiler-backend-float-type? elem-ty))))
+
+(define (compiler-backend-float-commutative-binop?
+  [op : (& op compiler_ir_types.CompilerIrBinOp)]
+  [elem-ty : (& elem-ty compiler_ast_types.AstType)]) : bool
+  (and
+    (compiler-backend-float-type? elem-ty)
+    (match op
+      [(or (Add) (Mul)) true]
+      [_ false])))
+
+;; True when `bits` encodes a non-NaN IEEE-754 value for `elem-ty` (finite,
+;; +/-0, or +/-Inf). Clearing the sign bit places all finite values and Inf
+;; at or below the exponent-all-ones mask, and every SNaN/QNaN strictly above.
+(define (compiler-backend-float-bits-non-nan?
+  [elem-ty : (& elem-ty compiler_ast_types.AstType)]
+  [bits : u64]) : bool
+  (match elem-ty
+    [(F32) (<= (bit-and bits 0x7fffffff) 0x7f800000)]
+    [(F64) (<= (bit-and bits 0x7fffffffffffffff) 0x7ff0000000000000)]
+    [_ false]))
+
 (define (compiler-backend-branch-test-var-asm
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [var-id : i64]

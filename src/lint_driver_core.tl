@@ -148,7 +148,7 @@
     "--generate-baseline <file> --baseline <file> --baseline-root <dir> --baseline-package <name> --baseline-generated <source> --baseline-ratchet <report|stale> --check --fix --fix-dry-run --fix-include-maybe-incorrect --deprecated-string-concat --redundant-function-name
      --redundant-begin --manual-result-propagation
      --prefer-dotted-field --name-case --format <rich|flat> --cfg <name>
-     --target <target> --debug|-g|--backtrace --backend-mode <mode> --opt-level <0|1|2|s> -Os --stdlib-root <dir> --extra-tli <file> --manifest-path <file>"
+     --target <target> --debug|-g|--backtrace --backend-mode <mode> --opt-level <0|1|2|s> -Os --stdlib-root <dir> --max-errors <n> --extra-tli <file> --manifest-path <file>"
     (cli_option.cli-package-options)))
 
 (define (selfhost-lint-config-from [start : i64] [count : i64]) : ResultSelfhostLintConfig
@@ -221,6 +221,8 @@
     (when
       (not (lint_svec.is-empty? (& input-paths)))
       (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) false))
+    (compiler_driver_core.compiler-driver-use-error-limit!
+      options.paths.max-errors)
     (baseline.validate-override! (& baseline-options) (&mut args))
     (set! flags.baseline (baseline.override (& baseline-options)))
     (cond
@@ -1579,7 +1581,7 @@
         (lint_svec.clone-vec stdlib-roots)
         cfgs
         job-state
-        cdiag.compiler-error-budget-default
+        (compiler_check_core.compiler-check-error-limit job-state)
         compiler_check_core.CompilerCheckPreparation.Unchanged)]
     [(PackageContext manifest-dir normal-deps test-deps graph-options _)
       (compiler_check_core.compiler-check-package-source-prepared
@@ -1591,7 +1593,7 @@
         cfgs
         (& (selfhost-lint-package-check-graph cfgs graph-options))
         job-state
-        cdiag.compiler-error-budget-default
+        (compiler_check_core.compiler-check-error-limit job-state)
         compiler_check_core.CompilerCheckPreparation.Unchanged)]))
 
 ;; Source-text typed findings: one check that parses `source` itself.
@@ -1819,6 +1821,10 @@
   [reborrow : lint_reborrow.ReborrowScan]) : lint_core.LintFindings
   (let
     [job-state : tc.TcJobState (tc.tc-job-state-new)]
+    [_limit : unit
+      (compiler_driver_core.compiler-driver-inherit-error-limit!
+        job-state
+        (tc.tc-serial-job-state))]
     [propagation-ranges : (__tl_dyn-array i64)
       (lint_manual_result.manual-result-ranges (& propagation))]
     [coverage-positions : (__tl_dyn-array i64)
@@ -1949,8 +1955,9 @@
                 (and
                   (events.machine?)
                   (not (string.eq selfhost-lint-typed-error "")))
-                (compiler_driver_core.compiler-driver-emit-diagnostics!
-                  (& (deref diag))))
+                (compiler_driver_core.compiler-driver-emit-checked-diagnostics!
+                  (& (deref diag))
+                  (tc.tc-job-state-error-budget job-state)))
               must-use)])]
       (tc.tc-unused-unsafe-tracking-clear! unused-unsafe)
       (tc.tc-job-state-retire-owned-storage! job-state)

@@ -87,7 +87,7 @@
                 core.OwnershipLoanKind.Shared)
               core.OwnershipLoanOrigin.Direct
               (source (+ 2 index))))
-          (set! index (+ index 1))))
+          (+= index 1)))
       (core.OwnershipBody
         (id)
         (__tl_make-array
@@ -139,7 +139,7 @@
                 (core.OwnershipOperation.Assign (place (+ index 1)))
                 (core.OwnershipOperation.Invalidate (place (+ index 1))))
               index))
-          (set! index (+ index 1))))
+          (+= index 1)))
       (set! index 0)
       (while (< index count)
         (begin
@@ -148,7 +148,7 @@
             (instruction
               (core.OwnershipOperation.Borrow (loan index))
               (+ index 2)))
-          (set! index (+ index 1))))
+          (+= index 1)))
       out)))
 
 (define (value-operation [operation : i64] [from : i64]) : core.OwnershipOperation
@@ -174,7 +174,7 @@
       (while (< index count)
         (begin
           (__tl_array-push! out (model.Event.Borrow index))
-          (set! index (+ index 1))))
+          (+= index 1)))
       (__tl_array-push!
         out
         (if (copy-type? operation)
@@ -189,7 +189,7 @@
           (when
             (flag? retained index)
             (__tl_array-push! out (model.Event.Keep index)))
-          (set! index (+ index 1))))
+          (+= index 1)))
       out)))
 
 (define (value-body
@@ -216,7 +216,7 @@
               (instruction
                 (core.OwnershipOperation.UseLoan (loan index))
                 (array-length instructions))))
-          (set! index (+ index 1))))
+          (+= index 1)))
       (body
         loans
         count
@@ -264,7 +264,7 @@
             index)
             [(core.OwnershipResult.Err _) (return false)]
             [_ unit])
-          (set! index (+ index 1))))
+          (+= index 1)))
       (and
         (=
           (array-ref state 1)
@@ -328,7 +328,7 @@
                       (= after 2)
                       (= (bit-and after 2) 0))
                     (return false))))
-              (set! index (+ index 1))))))
+              (+= index 1)))))
       true)))
 
 (define (value-case?
@@ -423,9 +423,9 @@
                         family
                         code)
                       (return false)))
-                  (set! checked (+ checked 1))
-                  (set! code (+ code 1)))))
-            (set! family (+ family 1)))))
+                  (+= checked 1)
+                  (+= code 1))))
+            (+= family 1))))
       (= checked 1160))))
 
 (define (terminator-trace [count : i64] [retained? : bool]) : (__tl_dyn-array
@@ -535,7 +535,7 @@
                   ;; these fixtures cannot manufacture one and must not hide it.
                   (when (> at count) (return false))
                   (when (semantic-at? (& actual) (+ 2 at)) (set! matched? true)))])
-            (set! path (+ path 1)))))
+            (+= path 1))))
       (when
         (and (not branch?) all-accepted? (= count 1))
         (unless
@@ -572,9 +572,9 @@
                       kind
                       code)
                     (return false)))
-                (set! checked (+ checked 1))
-                (set! code (+ code 1))))
-            (set! kind (+ kind 1)))))
+                (+= checked 1)
+                (+= code 1)))
+            (+= kind 1))))
       (= checked 32))))
 
 (define (expected-outcome? [result : model.Outcome] [accepted? : bool]) : bool

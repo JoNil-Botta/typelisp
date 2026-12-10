@@ -351,7 +351,7 @@
     [(= kind op-match-move) (m-acc! m (match-value m p))]
     [(= kind op-const) (m-acc! m a)]
     [(= kind op-hit-ret)
-      (set! m.hits (+ m.hits a))
+      (+= m.hits a)
       (set! m.ret (gen.mix m.acc a))
       (set! m.done true)
       (set! m.live false)]
@@ -369,7 +369,7 @@
     (set! (array-ref m.jp m.jn) p)
     (set! (array-ref m.ja m.jn) a)
     (set! (array-ref m.jb m.jn) b)
-    (set! m.jn (+ m.jn 1))))
+    (+= m.jn 1)))
 
 (define (apply! [m : (&mut m Model)] [kind : i64] [p : i64] [a : i64] [b : i64]) : unit
   (apply-stat! m kind p)
@@ -378,11 +378,6 @@
     (and m.journal (!= kind op-const) (!= kind op-hit-ret))
     (set! m.touched (bit-or m.touched (place-mask p))))
   (journal-push! m kind p a b))
-
-(define (join-state [a : i64] [b : i64]) : i64
-  (if (= a b)
-    a
-    st-maybe))
 
 ;; m.stat := join(m.stat, other.stat); a leaf that becomes maybe-moved records
 ;; `why`.
@@ -784,7 +779,7 @@
     (< cs.n 64)
     (set! (array-ref cs.cls cs.n) class)
     (set! (array-ref cs.pls cs.n) p)
-    (set! cs.n (+ cs.n 1))))
+    (+= cs.n 1)))
 
 ;; The use-of-moved class a read of `p` here belongs to.
 (define (use-class [m : (& m Model)] [c : Ctx] [p : i64]) : i64
@@ -1089,7 +1084,7 @@
   [pos : i64]) : unit
   (when
     (= g.viol-scen 0)
-    (set! g.viol-block (- g.viol-block 1))
+    (-= g.viol-block 1)
     (when
       (<= g.viol-block 0)
       (let
@@ -1459,24 +1454,7 @@
 ;; Programs
 (define (emit-prelude! [g : (&mut g gen.GenState)]) : unit
   (gen.emit! g "(import stdlib.runtime)")
-  (gen.emit! g "")
-  (gen.emit! g "(extern (tl_arena_poison_enable) : unit)")
-  (gen.emit! g "")
-  (gen.emit! g "(define (write-str [s : (& s str)]) : unit")
-  (gen.emit! g "  (let [len : i64 (runtime.string-length s)]")
-  (gen.emit! g "    (unsafe (runtime.os-write 1 (string-data s) len))")
-  (gen.emit! g "    unit))")
-  (gen.emit! g "")
-  (gen.emit! g "(define (report [out : i64] [hits : i64]) : unit")
-  (gen.emit!
-    g
-    "  (let [s1 : String (runtime.int-to-string out)] [s2 : String (runtime.int-to-string hits)]")
-  (gen.emit! g "    (write-str \"out=\")")
-  (gen.emit! g "    (write-str (& s1))")
-  (gen.emit! g "    (write-str \" hits=\")")
-  (gen.emit! g "    (write-str (& s2))")
-  (gen.emit! g "    (write-str \"\\n\")))")
-  (gen.emit! g "")
+  (gen.emit-report-prelude! g)
   (gen.emit! g "(define hits : i64 0)")
   (gen.emit! g "(defstruct In (tag i64) (bx (Box i64)))")
   (gen.emit! g "(defstruct Out (id i64) (a In) (tp (Tuple i64 (Box i64))))")
@@ -1560,28 +1538,6 @@
     m.ret
     m.acc))
 
-(define (emit-main!
-  [g : (&mut g gen.GenState)]
-  [ks : (& ks (Array i64 6))]
-  [count : i64]) : unit
-  (let
-    [j : i64 0]
-    (gen.emit! g "(define (main) : i64")
-    (gen.emit! g "  (tl_arena_poison_enable)")
-    (gen.emit! g "  (let [out : i64 0]")
-    (while (< j count)
-      (gen.emit!
-        g
-        (str_cat.str-cat
-          "    (set! out (mix out (sc"
-          (gen.num j)
-          " "
-          (gen.num (array-ref ks j))
-          ")))"))
-      (+= j 1))
-    (gen.emit! g "    (report out hits)")
-    (gen.emit! g "    0))")))
-
 ;; The last boundary of the last function: insert a violation if none was.
 (define (force-violation!
   [g : (&mut g gen.GenState)]
@@ -1625,9 +1581,9 @@
         (viol-point! g (& m) c 2 0)
         (when (= j (- nfn 1)) (force-violation! g (&mut m) c))
         (set! out (gen.mix out (fn-close! g (& m))))
-        (set! hits (+ hits m.hits)))
+        (+= hits m.hits))
       (+= j 1))
-    (emit-main! g (& ks) nfn)
+    (gen.emit-main! g (& ks) nfn "hits")
     (expect-text out hits)))
 
 (define (generate [state : gen.GenState]) : gen.Case

@@ -125,11 +125,11 @@
     (let
       [v : i64 (gen.gen-range! g lo hi)]
       (ivec.push-ref! (&mut w.tape) v)
-      (set! w.pos (+ w.pos 1))
+      (+= w.pos 1)
       v)
     (let
       [v : i64 (ivec.get (& w.tape) w.pos 0)]
-      (set! w.pos (+ w.pos 1))
+      (+= w.pos 1)
       v)))
 
 (define (pad [n : i64]) : String
@@ -150,7 +150,7 @@
 
 (define (note! [w : (&mut w Walk)] [id : i64]) : unit
   (set! w.clog (bit-and (+ (* w.clog 31) id) 1048575))
-  (set! w.count (+ w.count 1)))
+  (+= w.count 1))
 
 (define (acc! [w : (&mut w Walk)] [x : i64]) : unit
   (when (live? w) (set! w.acc (gen.mix w.acc x))))
@@ -162,13 +162,6 @@
     [(= kind k-top) 4]
     [(= kind k-one) 1]
     [else 3]))
-
-(define (kind-type [kind : i64]) : String
-  (cond
-    [(= kind k-leaf) "Leaf"]
-    [(= kind k-mid) "Mid"]
-    [(= kind k-top) "Top"]
-    [else "Slot"]))
 
 (define (kind-close [kind : i64]) : String
   (cond
@@ -725,7 +718,7 @@
       (= w.scen g.viol-scen)
       (or last (> g.viol-class 1)))
     (when (= w.slot g.viol-block) (inject! g w))
-    (set! w.slot (+ w.slot 1))))
+    (+= w.slot 1)))
 
 ;; ---------------------------------------------------------------------------
 ;; Blocks
@@ -752,7 +745,7 @@
         (if nest
           20
           13))]
-    (when w.rec (set! w.budget (- w.budget 1)))
+    (when w.rec (-= w.budget 1))
     (cond
       [(and (< r 5) (> w.nown 0)) (gen-read! g w)]
       [(and (< r 7) (> w.nown 0)) (gen-cycle! g w)]
@@ -802,19 +795,17 @@
               "]")))
         (set! (array-ref w.kinds o) kind)
         (set-name! (&mut w.names) o name)
-        (when
-          (and (live? w) (run-init! w (& init) o))
-          (set! completed (+ completed 1))))
+        (when (and (live? w) (run-init! w (& init) o)) (+= completed 1)))
       (+= b 1))
     (set! w.nown (+ first nb))
     (set! w.wfirst first)
-    (set! w.wdepth (+ w.wdepth 1))
-    (set! w.indent (+ w.indent 2))
+    (+= w.wdepth 1)
+    (+= w.indent 2)
     (gen-items! g w true)
     (slot! g w true)
     (line! g w ")")
-    (set! w.indent (- w.indent 2))
-    (set! w.wdepth (- w.wdepth 1))
+    (-= w.indent 2)
+    (-= w.wdepth 1)
     ;; Every exit of the body passes the cleanup of the completed bindings.
     (when
       entered
@@ -846,7 +837,7 @@
       (str_cat.str-cat " (while (< " (string.copy (& name)) " " (gen.num n) ")"))
     (set-name! (&mut w.lnames) d name)
     (set! w.nloop (+ d 1))
-    (set! w.indent (+ w.indent 2))
+    (+= w.indent 2)
     (line! g w (str_cat.str-cat "(+= " n2 " 1)"))
     (while (<= iter n)
       (when
@@ -872,31 +863,14 @@
     (set! w.rec save-rec)
     (set! w.emit save-emit)
     (line! g w "))")
-    (set! w.indent (- w.indent 2))
+    (-= w.indent 2)
     (set! w.nloop d)))
 
 ;; ---------------------------------------------------------------------------
 ;; Programs
 (define (emit-prelude! [g : (&mut g gen.GenState)]) : unit
   (gen.emit! g "(import stdlib.runtime)")
-  (gen.emit! g "")
-  (gen.emit! g "(extern (tl_arena_poison_enable) : unit)")
-  (gen.emit! g "")
-  (gen.emit! g "(define (write-str [s : (& s str)]) : unit")
-  (gen.emit! g "  (let [len : i64 (runtime.string-length s)]")
-  (gen.emit! g "    (unsafe (runtime.os-write 1 (string-data s) len))")
-  (gen.emit! g "    unit))")
-  (gen.emit! g "")
-  (gen.emit! g "(define (report [out : i64] [hits : i64]) : unit")
-  (gen.emit!
-    g
-    "  (let [s1 : String (runtime.int-to-string out)] [s2 : String (runtime.int-to-string hits)]")
-  (gen.emit! g "    (write-str \"out=\")")
-  (gen.emit! g "    (write-str (& s1))")
-  (gen.emit! g "    (write-str \" hits=\")")
-  (gen.emit! g "    (write-str (& s2))")
-  (gen.emit! g "    (write-str \"\\n\")))")
-  (gen.emit! g "")
+  (gen.emit-report-prelude! g)
   (gen.emit! g ";; Cleanup log: positional hash and count of cleaned leaf ids.")
   (gen.emit! g "(define clog : i64 0)")
   (gen.emit! g "(define ccount : i64 0)")

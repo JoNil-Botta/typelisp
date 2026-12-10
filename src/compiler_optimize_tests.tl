@@ -1923,14 +1923,10 @@
         (opt-test-addr-of-bound (ir.compiler-ir-block-list-view own))
         (& own))]
     (for [index (iterator.range 0 count)]
-      (match (opt.opt-copy-instr
+      (opt.opt-copy-instr!
         (&mut (ir.compiler-ir-instr-rewrite-new))
-        (replace! state (opt.opt-copy-env-empty))
-        (& (array-ref instrs.slots index)))
-        [(Result next-state rewritten)
-          (set! (array-ref instrs.slots index) rewritten)
-          (set! state next-state)
-          unit]))))
+        (&mut state)
+        (&mut (array-ref instrs.slots index))))))
 
 (define (opt-bounds-instrs!
   [type-segment-bases : i64]
@@ -1988,20 +1984,20 @@
     [builder : ir.CompilerIrInstrBuilder
       (ir.compiler-ir-instr-builder-with-capacity count)]
     (for [index (iterator.range 0 count)]
-      (match (opt.opt-load-cse-dispatch
-        (&mut rw)
-        type-segment-bases
-        (&mut no-canon)
-        hs
-        false
-        sources
-        call-memory
-        cells
-        next-state
-        (ir.compiler-ir-instr-seq-ref instrs index))
-        [(Result after-state new-instr)
-          (set! next-state after-state)
-          (ir.compiler-ir-instr-builder-push! (&mut builder) new-instr)]))
+      (let
+        [instr : ir.CompilerIrInstr (ir.compiler-ir-instr-seq-ref instrs index)]
+        (opt.opt-load-cse-dispatch!
+          (&mut rw)
+          type-segment-bases
+          (&mut no-canon)
+          (& hs)
+          false
+          (& sources)
+          call-memory
+          (& cells)
+          (&mut next-state)
+          (&mut instr))
+        (ir.compiler-ir-instr-builder-push! (&mut builder) instr)))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
 (define (opt-load-cse-instrs
@@ -2161,16 +2157,12 @@
         (opt-test-addr-of-bound (ir.compiler-ir-block-list-view own))
         (& own))]
     [hs (opt.opt-load-header-set-empty)]
-    [dead-kinds (opt.opt-load-kinds-empty)]
-    [load-kinds (opt.opt-load-kinds-empty)]
     [tables : opt.OptBlockExprTables (opt.opt-block-expr-tables-new)]
     (opt.optimize-block-hs-with-kinds
       profile-state
       pools
       type-segment-bases
       hs
-      dead-kinds
-      (& load-kinds)
       (__tl_make-array i64 0)
       (&mut tables)
       block)))
@@ -62432,10 +62424,7 @@ done:
         blocks)]
     [seq : ir.CompilerIrInstrSeq instrs]
     [words : opt.OptExprTable (opt.opt-expr-table-new)]
-    (opt.opt-load-copy-instr-seq-rewrite!
-      type-segment-bases
-      hs
-      true
+    [load-state : opt.OptLoadCseState
       (opt.opt-load-cse-state-with-caps-and-facts
         (profile_state.compiler-profile-state-metrics
           (profile_state.compiler-profile-state-new))
@@ -62443,7 +62432,12 @@ done:
           (ir.compiler-ir-instr-seq-count seq))
         (opt.opt-load-cse-kinds-cap-for-size
           (ir.compiler-ir-instr-seq-count seq))
-        (opt.opt-alias-seed-params type-segment-bases (& params)))
+        (opt.opt-alias-seed-params type-segment-bases (& params)))]
+    (opt.opt-load-copy-instr-seq-rewrite!
+      type-segment-bases
+      hs
+      true
+      (&mut load-state)
       (&mut words)
       (opt.compiler-opt-global-shared-view seq))
     seq))
@@ -63217,45 +63211,52 @@ done:
         (profile_state.compiler-profile-state-new))]
     [key0 : opt.OptLoadKey (Raw (Var 0) (I64) false)]
     [key1 : opt.OptLoadKey (Raw (Var 1) (I64) false)]
-    [table1 : opt.OptLoadTable
-      (opt.opt-load-table-bind
+    [table1 : opt.OptLoadTable (opt.opt-load-table-empty)]
+    [_bind1 : unit
+      (opt.opt-load-table-bind!
         (& profile-state)
         (ast.ast-node-pool-reader-type-segment-bases)
-        (opt.opt-load-table-empty)
+        (&mut table1)
         1
         (opt.opt-load-key-clone (& key0))
         (Var 10)
         0)]
-    [table2 : opt.OptLoadTable
-      (opt.opt-load-table-bind
+    [table2 : opt.OptLoadTable table1]
+    [_bind2 : unit
+      (opt.opt-load-table-bind!
         (& profile-state)
         (ast.ast-node-pool-reader-type-segment-bases)
-        table1
+        (&mut table2)
         1
         (opt.opt-load-key-clone (& key1))
         (Var 11)
         0)]
     [table-updated : opt.OptLoadTable
-      (opt.opt-load-table-bind
+      (opt.opt-load-table-clone
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& table2))]
+    [_bind-updated : unit
+      (opt.opt-load-table-bind!
         (& profile-state)
         (ast.ast-node-pool-reader-type-segment-bases)
-        (opt.opt-load-table-clone
-          (ast.ast-node-pool-reader-type-segment-bases)
-          (& table2))
+        (&mut table-updated)
         1
         (opt.opt-load-key-clone (& key0))
         (Var 12)
         0)]
     [kinds1 : opt.OptLoadPtrKinds
-      (opt.opt-load-kinds-bind
+      (opt.opt-load-kinds-empty-with-cap (& profile-state) 1)]
+    [_kbind1 : unit
+      (opt.opt-load-kinds-bind!
         (& profile-state)
-        (opt.opt-load-kinds-empty-with-cap (& profile-state) 1)
+        (&mut kinds1)
         1
         (OptLoadLocElement true false))]
-    [kinds2 : opt.OptLoadPtrKinds
-      (opt.opt-load-kinds-bind
+    [kinds2 : opt.OptLoadPtrKinds kinds1]
+    [_kbind2 : unit
+      (opt.opt-load-kinds-bind!
         (& profile-state)
-        kinds1
+        (&mut kinds2)
         2
         (OptLoadLocElement true false))]
     [field-ok : opt.OptLoadLocKind
@@ -90107,8 +90108,7 @@ exit:
     [(Some _) false]))
 
 (define (opt-alias-facts-len [facts : (& facts opt.OptAliasFacts)]) : i64
-  (match facts
-    [(Facts map) (opt_i64_i64_map.len map)]))
+  (opt_i64_i64_map.len (& facts.map)))
 
 (define (opt-dead-store-instr-seq
   [type-segment-bases : i64]
@@ -95606,56 +95606,51 @@ i0.cont:
       "dense header set poisons String var with earlier-block AddrOf out of header class")
     (let
       [table : opt.OptExprTable (opt.opt-expr-table-new)]
-      [r0 : opt.OptCseResult
-        (opt.opt-slice-word-cse-instr
-          type-segment-bases
-          (& hs-dense)
-          table
-          (ir.CompilerIrInstr.Mov
-            0
-            (ir.CompilerIrValue.String (box "hello"))
-            (ast.AstType.String)))]
-      [t1 : opt.OptExprTable
-        (match r0
-          [(Result next _) next])]
-      [r1 : opt.OptCseResult
-        (opt.opt-slice-word-cse-instr
-          type-segment-bases
-          (& hs-dense)
-          t1
-          (ir.CompilerIrInstr.Word
-            2
-            (ir.CompilerIrValue.Var 0)
-            1
-            (ast.AstType.I64)))]
-      [t2 : opt.OptExprTable
-        (match r1
-          [(Result next _) next])]
-      [r2 : opt.OptCseResult
-        (opt.opt-slice-word-cse-instr
-          type-segment-bases
-          (& hs-dense)
-          t2
-          (ir.CompilerIrInstr.StorePtr
-            (ir.CompilerIrValue.Var 1)
-            (ir.CompilerIrValue.I64 99)
-            (ast.AstType.I64)))]
-      [t3 : opt.OptExprTable
-        (match r2
-          [(Result next _) next])]
-      [r3 : opt.OptCseResult
-        (opt.opt-slice-word-cse-instr
-          type-segment-bases
-          (& hs-dense)
-          t3
-          (ir.CompilerIrInstr.Word
-            3
-            (ir.CompilerIrValue.Var 0)
-            1
-            (ast.AstType.I64)))]
+      [i0 : ir.CompilerIrInstr
+        (ir.CompilerIrInstr.Mov
+          0
+          (ir.CompilerIrValue.String (box "hello"))
+          (ast.AstType.String))]
+      [i1 : ir.CompilerIrInstr
+        (ir.CompilerIrInstr.Word
+          2
+          (ir.CompilerIrValue.Var 0)
+          1
+          (ast.AstType.I64))]
+      [i2 : ir.CompilerIrInstr
+        (ir.CompilerIrInstr.StorePtr
+          (ir.CompilerIrValue.Var 1)
+          (ir.CompilerIrValue.I64 99)
+          (ast.AstType.I64))]
+      [i3 : ir.CompilerIrInstr
+        (ir.CompilerIrInstr.Word
+          3
+          (ir.CompilerIrValue.Var 0)
+          1
+          (ast.AstType.I64))]
+      (opt.opt-slice-word-cse-instr!
+        type-segment-bases
+        (& hs-dense)
+        (&mut table)
+        (&mut i0))
+      (opt.opt-slice-word-cse-instr!
+        type-segment-bases
+        (& hs-dense)
+        (&mut table)
+        (&mut i1))
+      (opt.opt-slice-word-cse-instr!
+        type-segment-bases
+        (& hs-dense)
+        (&mut table)
+        (&mut i2))
+      (opt.opt-slice-word-cse-instr!
+        type-segment-bases
+        (& hs-dense)
+        (&mut table)
+        (&mut i3))
       (test.assert-true
-        (match r3
-          [(Result _ (Word 3 (Var 0) 1 _)) true]
+        (match (& i3)
+          [(Word 3 (Var 0) 1 _) true]
           [_ false])
         "opt-slice-word-cse-instr does not reuse Word across StorePtr on earlier-block AddrOf String"))))
 

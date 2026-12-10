@@ -2231,14 +2231,15 @@ run_logged "$VECTOR_FIVE_STDOUT" "$VECTOR_FIVE_STDERR" "profiled five-vector fix
 profile_rows "$VECTOR_ONE_STDOUT" "$VECTOR_ONE_STDERR" <<'ROWS'
 c typecheck.macro.generated_module_materializations = 1
 c typecheck.macro.generated_module_memo_hits = 0
-# Every compact vector identity checks all sixteen generated declarations,
-# including the shared slot allocator and the two public place macros.
-c typecheck.macro.generated_decl_checks = 16
+# Every compact scalar vector identity checks all seventeen generated
+# declarations, including the shared slot allocator, `zeroed` and the two
+# public place macros.
+c typecheck.macro.generated_decl_checks = 17
 ROWS
 profile_rows "$VECTOR_FIVE_STDOUT" "$VECTOR_FIVE_STDERR" <<'ROWS'
 c typecheck.macro.generated_module_materializations = 5
 c typecheck.macro.generated_module_memo_hits = 0
-c typecheck.macro.generated_decl_checks = 80
+c typecheck.macro.generated_decl_checks = 85
 # The initial table build is the only whole-program symbol/registry build;
 # every generated vector module extends the live tables at their logical end.
 c typecheck.macro.live_rebuilds = 1

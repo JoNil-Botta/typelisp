@@ -13,6 +13,7 @@
 (import compiler_backend_runtime_windows as runtime_windows)
 (import compiler_backend_runtime_prune as runtime_prune)
 (import compiler_x64_executable_template_catalog as x64_catalog)
+(import compiler_x64_mir_object as mir_obj)
 (import stdlib.text_buf)
 (import compiler_object as cobj)
 (import compiler_object_asm as object_asm)
@@ -1447,6 +1448,424 @@
     program-index
     0))
 
+(define (compiler-backend-emit-literal-unit-direct!
+  [sink : mir_obj.MirDataSinkHandle]
+  [records : (& records cobj.CompilerObjectDataRecordList)]
+  [start : i64]
+  [sectioned : bool]) : i64
+  (let
+    [item-start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+    [raw-start : i64 (mir_obj.mir-data-sink-raw-len sink)]
+    [first : String ""]
+    [offset : i64 0]
+    [i : i64 start]
+    [open : bool true]
+    (while (and open (< i records.len))
+      (match (cobj.compiler-object-data-record-list-ref records i)
+        [(Label label)
+          (if (= offset 0)
+            (begin
+              (mir_obj.mir-data-sink-push-label! sink (& label))
+              (when (= i start) (set! first label)))
+            (mir_obj.mir-data-sink-push-alias! sink (& label) (& first) offset))
+          (+= i 1)]
+        [(Bytes text)
+          (let
+            [n : i64 (string.string-length (& text))]
+            (when
+              (> n 0)
+              (let
+                [_off : i64
+                  (mir_obj.mir-data-sink-append-raw-str! sink (& text))]
+                (+= offset n))))
+          (+= i 1)]
+        [_ (set! open false)]))
+    (when
+      (> offset 0)
+      (mir_obj.mir-data-sink-push-bytes! sink raw-start offset))
+    (let
+      [section : mir_obj.MirSectionSpec
+        (if sectioned
+          (mir_obj.MirSectionSpec.ElfSectionedRodata first)
+          (mir_obj.MirSectionSpec.Rodata))]
+      (mir_obj.mir-data-sink-end-unit! sink (& section) 2 item-start))
+    i))
+
+(define (compiler-backend-emit-string-rodata-direct!
+  [sink : mir_obj.MirDataSinkHandle]
+  [strings : be_state.BackendStringSeq]
+  [sectioned : bool]) : unit
+  (unless
+    (= strings.len 0)
+    (let
+      [records : cobj.CompilerObjectDataRecordList
+        (compiler-backend-literal-records strings 0 (not sectioned))]
+      [i : i64 0]
+      (while (< i records.len)
+        (match (cobj.compiler-object-data-record-list-ref (& records) i)
+          [(Align alignment)
+            (when
+              (= alignment 1)
+              (set!
+                i
+                (-
+                  (compiler-backend-emit-literal-unit-direct!
+                    sink
+                    (& records)
+                    (+ i 1)
+                    sectioned)
+                  1)))]
+          [_ unit])
+        (+= i 1)))))
+
+(define (compiler-backend-emit-string-desc-rodata-direct!
+  [sink : mir_obj.MirDataSinkHandle]
+  [descs : be_state.BackendStringSeq]
+  [sectioned : bool]) : unit
+  (for [i (iterator.range 0 descs.len)]
+    (let
+      [text : (& descs str) (& (array-ref descs.slots i))]
+      [n : i64 (string.string-length text)]
+      [label : String (be_operand.compiler-backend-string-desc-label text)]
+      [item-start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-align! sink 8)
+      (mir_obj.mir-data-sink-push-label! sink (& label))
+      (if (= n 0)
+        (begin
+          (mir_obj.mir-data-sink-push-word-const! sink 0 8)
+          (mir_obj.mir-data-sink-push-word-const! sink 0 8))
+        (let
+          [data-label : String
+            (be_facts.compiler-backend-string-data-label text)]
+          (mir_obj.mir-data-sink-push-word-symbol! sink (& data-label) 0 8)
+          (mir_obj.mir-data-sink-push-word-const! sink n 8)))
+      (let
+        [section : mir_obj.MirSectionSpec
+          (if sectioned
+            (mir_obj.MirSectionSpec.ElfSectionedRodata label)
+            (mir_obj.MirSectionSpec.Rodata))]
+        (mir_obj.mir-data-sink-end-unit! sink (& section) 1 item-start)))))
+
+(define (compiler-backend-emit-bytes-data-direct!
+  [sink : mir_obj.MirDataSinkHandle]
+  [items : (& items be_state.BackendStringSeq)]) : unit
+  (unless
+    (= items.len 0)
+    (let
+      [item-start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+      (for [i (iterator.range 0 items.len)]
+        (let
+          [bytes : (& items str) (& (array-ref items.slots i))]
+          [n : i64 (string.string-length bytes)]
+          [data-label : String
+            (be_facts.compiler-backend-bytes-data-label bytes)]
+          [fat-label : String
+            (be_operand.compiler-backend-bytes-fat-label bytes)]
+          (mir_obj.mir-data-sink-push-align! sink 8)
+          (mir_obj.mir-data-sink-push-label! sink (& data-label))
+          (if (= n 0)
+            (mir_obj.mir-data-sink-push-word-const! sink 0 1)
+            (let
+              [raw-start : i64
+                (mir_obj.mir-data-sink-append-raw-str! sink bytes)]
+              (mir_obj.mir-data-sink-push-bytes! sink raw-start n)))
+          (mir_obj.mir-data-sink-push-align! sink 8)
+          (mir_obj.mir-data-sink-push-label! sink (& fat-label))
+          (mir_obj.mir-data-sink-push-word-symbol! sink (& data-label) 0 8)
+          (mir_obj.mir-data-sink-push-word-const! sink n 8)))
+      (let
+        [section : mir_obj.MirSectionSpec (mir_obj.MirSectionSpec.Data)]
+        (mir_obj.mir-data-sink-end-unit! sink (& section) 0 item-start)))))
+
+(define (compiler-backend-emit-float-rodata-direct!
+  [sink : mir_obj.MirDataSinkHandle]
+  [floats : (& floats be_state.BackendFloatSeq)]
+  [uses-f64-neg : bool]
+  [uses-f32-neg : bool]) : unit
+  (unless
+    (and (= floats.len 0) (not uses-f64-neg) (not uses-f32-neg))
+    (let
+      [item-start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+      (for [index (iterator.range 0 floats.len)]
+        (let
+          [entry : (& floats be_state.BackendFloatEntry)
+            (& (array-ref floats.slots index))]
+          [f64? : bool (be_state.compiler-backend-f64-type? (& entry.ty))]
+          [label : String
+            (be_operand.compiler-backend-float-label (& entry.ty) entry.bits)]
+          (mir_obj.mir-data-sink-push-align!
+            sink
+            (if f64?
+              8
+              4))
+          (mir_obj.mir-data-sink-push-label! sink (& label))
+          (if f64?
+            (mir_obj.mir-data-sink-push-word-const!
+              sink
+              (cast entry.bits : i64)
+              8)
+            (mir_obj.mir-data-sink-push-word-const!
+              sink
+              (cast
+                (be_state.compiler-backend-float-payload-bits
+                  (& entry.ty)
+                  entry.bits)
+                : i64)
+              4))))
+      (when
+        uses-f64-neg
+        (let
+          [f64-label : String (be_facts.compiler-backend-f64-sign-bit-label)]
+          (mir_obj.mir-data-sink-push-align! sink 16)
+          (mir_obj.mir-data-sink-push-label! sink (& f64-label))
+          (mir_obj.mir-data-sink-push-word-const!
+            sink
+            (shl (cast 1 : i64) 63)
+            8)
+          (mir_obj.mir-data-sink-push-word-const! sink 0 8)))
+      (when
+        uses-f32-neg
+        (let
+          [f32-label : String (be_facts.compiler-backend-f32-sign-bit-label)]
+          (mir_obj.mir-data-sink-push-align! sink 16)
+          (mir_obj.mir-data-sink-push-label! sink (& f32-label))
+          (mir_obj.mir-data-sink-push-word-const! sink 0x80000000 8)
+          (mir_obj.mir-data-sink-push-word-const! sink 0 8)))
+      (let
+        [section : mir_obj.MirSectionSpec (mir_obj.MirSectionSpec.Rodata)]
+        (mir_obj.mir-data-sink-end-unit! sink (& section) 0 item-start)))))
+
+(define (compiler-backend-emit-static-data-direct!
+  [sink : mir_obj.MirDataSinkHandle]
+  [bytes : (& str)]) : unit
+  (let
+    [size : i64 (compiler_ir_types.compiler-ir-static-data-size bytes)]
+    [relocs : (__tl_dyn-array compiler_ir_types.CompilerIrStaticDataReloc)
+      (compiler_ir_types.compiler-ir-static-data-relocs bytes)]
+    [cursor : i64 0]
+    (for [reloc (& relocs)]
+      (when
+        (> reloc.offset cursor)
+        (let
+          [run-len : i64 (- reloc.offset cursor)]
+          [raw-start : i64
+            (mir_obj.mir-data-sink-append-raw-str-range!
+              sink
+              bytes
+              cursor
+              run-len)]
+          (mir_obj.mir-data-sink-push-bytes! sink raw-start run-len)))
+      (let
+        [str-label : String
+          (be_facts.compiler-backend-string-data-label (& reloc.text))]
+        (mir_obj.mir-data-sink-push-word-symbol! sink (& str-label) 0 8))
+      (set! cursor (+ reloc.offset 8)))
+    (if (= size 0)
+      (mir_obj.mir-data-sink-push-word-const! sink 0 1)
+      (when
+        (> size cursor)
+        (let
+          [tail-len : i64 (- size cursor)]
+          [raw-start : i64
+            (mir_obj.mir-data-sink-append-raw-str-range!
+              sink
+              bytes
+              cursor
+              tail-len)]
+          (mir_obj.mir-data-sink-push-bytes! sink raw-start tail-len))))
+    (mir_obj.mir-data-sink-push-align! sink 8)))
+
+(define (compiler-backend-emit-global-value-direct!
+  [sink : mir_obj.MirDataSinkHandle]
+  [type-segment-bases : i64]
+  [ty : (& compiler_ast_types.AstType)]
+  [value : (& compiler_ir_types.CompilerIrValue)]
+  [symbol : (& str)]
+  [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackendBuffer
+  (match value
+    [(Unit)
+      (mir_obj.mir-data-sink-push-word-const! sink 0 8)
+      (when
+        (be_facts.compiler-backend-group-type?
+          type-segment-bases
+          program-index
+          ty)
+        (mir_obj.mir-data-sink-push-word-const! sink 0 8))
+      (Ok (text_buf.empty))]
+    [(I64 n)
+      (mir_obj.mir-data-sink-push-word-const! sink n 8)
+      (Ok (text_buf.empty))]
+    [(Bool b)
+      (mir_obj.mir-data-sink-push-word-const!
+        sink
+        (if b
+          1
+          0)
+        8)
+      (Ok (text_buf.empty))]
+    [(Char c)
+      (mir_obj.mir-data-sink-push-word-const!
+        sink
+        (be_state.compiler-backend-char-code c)
+        8)
+      (Ok (text_buf.empty))]
+    [(F64 bits)
+      (if (be_state.compiler-backend-f64-type? ty)
+        (mir_obj.mir-data-sink-push-word-const! sink (cast bits : i64) 8)
+        (mir_obj.mir-data-sink-push-word-const!
+          sink
+          (cast (be_state.compiler-backend-float-payload-bits ty bits) : i64)
+          4))
+      (Ok (text_buf.empty))]
+    [(StaticArray bytes)
+      (let
+        [payload : String
+          (str_cat.str-cat ".L_tl_array_data_" (string.copy symbol))]
+        (mir_obj.mir-data-sink-push-word-symbol! sink (& payload) 0 8)
+        (mir_obj.mir-data-sink-push-label! sink (& payload))
+        (compiler-backend-emit-static-data-direct! sink bytes)
+        (Ok (text_buf.empty)))]
+    [(or (Global name) (GlobalAddr name))
+      (let
+        [target-sym : String
+          (be_operand.compiler-backend-function-or-global-addr-symbol
+            program-index
+            name)]
+        (mir_obj.mir-data-sink-push-word-symbol! sink (& target-sym) 0 8)
+        (Ok (text_buf.empty)))]
+    [(Function name)
+      (let
+        [desc-sym : String
+          (be_operand.compiler-backend-closure-descriptor-label
+            (be_state.compiler-backend-symbol-text-index program-index name))]
+        (mir_obj.mir-data-sink-push-word-symbol! sink (& desc-sym) 0 8)
+        (Ok (text_buf.empty)))]
+    [(String text)
+      (let
+        [n : i64 (string.string-length text)]
+        (if (= n 0)
+          (begin
+            (mir_obj.mir-data-sink-push-word-const! sink 0 8)
+            (mir_obj.mir-data-sink-push-word-const! sink 0 8))
+          (let
+            [data-label : String
+              (be_facts.compiler-backend-string-data-label text)]
+            (mir_obj.mir-data-sink-push-word-symbol! sink (& data-label) 0 8)
+            (mir_obj.mir-data-sink-push-word-const! sink n 8)))
+        (Ok (text_buf.empty)))]
+    [(Bytes text)
+      (let
+        [fat-label : String (be_operand.compiler-backend-bytes-fat-label text)]
+        (mir_obj.mir-data-sink-push-word-symbol! sink (& fat-label) 0 8)
+        (Ok (text_buf.empty)))]
+    [_
+      (Err
+        (box
+          (compiler_diagnostic.compiler-diagnostic-at-start
+            ""
+            "backend: unsupported global initializer")))]))
+
+(define (compiler-backend-emit-globals-direct!
+  [sink : mir_obj.MirDataSinkHandle]
+  [type-segment-bases : i64]
+  [target : be_state.CompilerBackendTarget]
+  [globals : (& globals compiler_ir_types.CompilerIrGlobalSeq)]
+  [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackendBuffer
+  (let
+    [elf? : bool (be_state.compiler-backend-target-elf? target)]
+    [library? : bool
+      (be_state.compiler-backend-state-library-object?
+        program-index.backend-state)]
+    (for [index (iterator.range 0 globals.len)]
+      (match (compiler_ir_types.compiler-ir-global-seq-borrow globals index)
+        [(Global name ty value storage)
+          (let
+            [symbol : String
+              (be_state.compiler-backend-state-user-symbol-id
+                program-index.backend-state
+                name)]
+            [align : i64 (compiler-backend-global-storage-align storage)]
+            [private? : bool
+              (be_state.compiler-backend-state-private-global?
+                program-index.backend-state
+                name)]
+            [zeroed? : bool (compiler-backend-runtime-global? ty value)]
+            [size : i64
+              (if zeroed?
+                (compiler-backend-runtime-global-cell-size
+                  type-segment-bases
+                  program-index
+                  storage
+                  ty)
+                0)]
+            [item-start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
+            (if (and zeroed? (not library?))
+              (begin
+                (unless
+                  private?
+                  (mir_obj.mir-data-sink-push-global! sink (& symbol)))
+                (mir_obj.mir-data-sink-push-common! sink (& symbol) size align)
+                (let
+                  [section : mir_obj.MirSectionSpec
+                    (mir_obj.MirSectionSpec.NoSection)]
+                  (mir_obj.mir-data-sink-end-unit!
+                    sink
+                    (& section)
+                    0
+                    item-start)))
+              (let
+                [section : mir_obj.MirSectionSpec
+                  (if library?
+                    (if elf?
+                      (cond
+                        [zeroed?
+                          (mir_obj.MirSectionSpec.ElfSectionedBss
+                            (string.copy (& symbol)))]
+                        [private?
+                          (mir_obj.MirSectionSpec.ElfSectionedRodata
+                            (string.copy (& symbol)))]
+                        [else
+                          (mir_obj.MirSectionSpec.ElfSectionedData
+                            (string.copy (& symbol)))])
+                      (cond
+                        [zeroed?
+                          (mir_obj.MirSectionSpec.CoffComdatBss
+                            (string.copy (& symbol)))]
+                        [private?
+                          (mir_obj.MirSectionSpec.CoffComdatRdata
+                            (string.copy (& symbol)))]
+                        [else
+                          (mir_obj.MirSectionSpec.CoffComdatData
+                            (string.copy (& symbol)))]))
+                    (mir_obj.MirSectionSpec.Data))]
+                (if library?
+                  (mir_obj.mir-data-sink-push-align! sink align)
+                  (when
+                    (mir_obj.mir-data-sink-take-default-data-global-first! sink)
+                    (mir_obj.mir-data-sink-push-align! sink 8)))
+                (unless
+                  private?
+                  (mir_obj.mir-data-sink-push-global! sink (& symbol)))
+                (when
+                  (and private? elf?)
+                  (mir_obj.mir-data-sink-push-type-object! sink (& symbol)))
+                (mir_obj.mir-data-sink-push-label! sink (& symbol))
+                (if zeroed?
+                  (mir_obj.mir-data-sink-push-zero! sink size)
+                  (let
+                    [_emitted : text_buf.TextBuf
+                      (try
+                        (compiler-backend-emit-global-value-direct!
+                          sink
+                          type-segment-bases
+                          ty
+                          value
+                          (& symbol)
+                          program-index))]
+                    unit))
+                (mir_obj.mir-data-sink-end-unit! sink (& section) 0 item-start))))]))
+    (Ok (text_buf.empty))))
+
 (define (compiler-backend-global-init-call
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
@@ -2600,7 +3019,6 @@
   (cond
     [(or
         (string.eq function "tl_alloc")
-        (string.eq function "tl_alloc_aligned")
         (string.eq function "tl_arena_set")
         (string.eq function "tl_backtrace_stack_set"))
       "%rax"]
@@ -3171,21 +3589,21 @@
       (LinuxStartupTail))
     (LinuxX64)
     (str_cat.str-cat
-      "    movq $0x40010000, %rsi
-    xorq %rdi, %rdi
-    xorq %rdx, %rdx
-    movq $0x22, %r10
+      "    xorl %edi, %edi
+    movl $0x40010000, %esi
+    xorl %edx, %edx
+    movl $0x22, %r10d
     movq $-1, %r8
-    xorq %r9, %r9
-    movq $9, %rax
+    xorl %r9d, %r9d
+    movl $9, %eax
     syscall
     testq %rax, %rax
     js .L_tl_main_stack_abort
     leaq 65536(%rax), %r8
     movq %r8, %rdi
-    movq $0x40000000, %rsi
-    movq $3, %rdx
-    movq $10, %rax
+    movl $0x40000000, %esi
+    movl $3, %edx
+    movl $10, %eax
     syscall
     testq %rax, %rax
     js .L_tl_main_stack_protect_abort
@@ -3210,7 +3628,7 @@
       global-inits
       "    call main
     movq %rax, %rdi
-    movq $231, %rax
+    movl $231, %eax
     syscall
 "
       "    .size _tl_start, . - _tl_start
@@ -3219,18 +3637,18 @@
     .ascii \"tl: main-stack reservation failed\\n\"
     .text
 .L_tl_main_stack_abort:
-    movq $1, %rax
-    movq $2, %rdi
+    movl $1, %eax
+    movl $2, %edi
     leaq .L_tl_main_stack_mmap_error(%rip), %rsi
-    movq $34, %rdx
+    movl $34, %edx
     syscall
-    movq $231, %rax
-    movq $134, %rdi
+    movl $231, %eax
+    movl $134, %edi
     syscall
 .L_tl_main_stack_protect_abort:
     leaq -65536(%r8), %rdi
-    movq $0x40010000, %rsi
-    movq $11, %rax
+    movl $0x40010000, %esi
+    movl $11, %eax
     syscall
     jmp .L_tl_main_stack_abort
 ")))
@@ -3353,21 +3771,43 @@
   [emit-entry : bool]
   [crt-entry : bool]) : text_buf.TextBuf
   (let
+    [sink-addr : i64
+      (be_state.compiler-backend-state-mir-data-sink-address
+        program-index.backend-state)]
+    [direct-data? : bool
+      (and
+        (!= sink-addr 0)
+        (not
+          (be_state.compiler-backend-state-emission-target-policy
+            program-index.backend-state).shared-object))]
     [sectioned-rodata : bool
       (and
         (be_state.compiler-backend-state-library-object?
           program-index.backend-state)
         (be_state.compiler-backend-target-elf? target))]
     [string-buf : text_buf.TextBuf
-      (compiler-backend-emit-string-desc-rodata-into
-        str-descs
-        target
-        sectioned-rodata
-        (compiler-backend-emit-string-rodata-into
-          strings
+      (if direct-data?
+        (let
+          [sink : mir_obj.MirDataSinkHandle
+            (mir_obj.mir-data-sink-from-address sink-addr)]
+          (compiler-backend-emit-string-rodata-direct!
+            sink
+            strings
+            sectioned-rodata)
+          (compiler-backend-emit-string-desc-rodata-direct!
+            sink
+            str-descs
+            sectioned-rodata)
+          globals-buf)
+        (compiler-backend-emit-string-desc-rodata-into
+          str-descs
           target
           sectioned-rodata
-          globals-buf))]
+          (compiler-backend-emit-string-rodata-into
+            strings
+            target
+            sectioned-rodata
+            globals-buf)))]
     (begin
       (cfg
         compile-profile
@@ -3379,7 +3819,13 @@
         (be_state.compiler-backend-profile-start program-index.profile-state))
       (let
         [bytes-buf : text_buf.TextBuf
-          (compiler-backend-emit-bytes-data-into bytes string-buf)]
+          (if direct-data?
+            (begin
+              (compiler-backend-emit-bytes-data-direct!
+                (mir_obj.mir-data-sink-from-address sink-addr)
+                (& bytes))
+              string-buf)
+            (compiler-backend-emit-bytes-data-into bytes string-buf))]
         (begin
           (cfg
             compile-profile
@@ -3391,20 +3837,27 @@
             (be_state.compiler-backend-profile-start
               program-index.profile-state))
           (let
-            [float-literals-buf : text_buf.TextBuf
-              (compiler-backend-emit-float-rodata-into floats target bytes-buf)]
-            [f64-buf : text_buf.TextBuf
-              (compiler-backend-emit-float-sign-bit-rodata-into
-                uses-f64-neg
-                target
-                float-literals-buf
-                true)]
             [f32-buf : text_buf.TextBuf
-              (compiler-backend-emit-float-sign-bit-rodata-into
-                uses-f32-neg
-                target
-                f64-buf
-                false)]
+              (if direct-data?
+                (begin
+                  (compiler-backend-emit-float-rodata-direct!
+                    (mir_obj.mir-data-sink-from-address sink-addr)
+                    (& floats)
+                    uses-f64-neg
+                    uses-f32-neg)
+                  bytes-buf)
+                (compiler-backend-emit-float-sign-bit-rodata-into
+                  uses-f32-neg
+                  target
+                  (compiler-backend-emit-float-sign-bit-rodata-into
+                    uses-f64-neg
+                    target
+                    (compiler-backend-emit-float-rodata-into
+                      floats
+                      target
+                      bytes-buf)
+                    true)
+                  false))]
             [lane-id-buf : text_buf.TextBuf
               (be_facts.compiler-backend-emit-lane-id-rodata-into
                 uses-avx2-i64-lane-id
@@ -3558,12 +4011,26 @@
     ;; read rematerialisable in the allocator.
     [_frozen-globals-known : unit
       (compiler_regalloc.compiler-reg-frozen-globals-finish!)]
+    [sink-addr : i64
+      (be_state.compiler-backend-state-mir-data-sink-address
+        program-index.backend-state)]
     [globals-buf
       (try
-        (compiler-backend-emit-globals-buffer-into
-          type-segment-bases
-          target
-          globals
-          (text_buf.append (text_buf.empty) ".data\n")
-          program-index))]
+        (if (and
+          (!= sink-addr 0)
+          (not
+            (be_state.compiler-backend-state-emission-target-policy
+              program-index.backend-state).shared-object))
+          (compiler-backend-emit-globals-direct!
+            (mir_obj.mir-data-sink-from-address sink-addr)
+            type-segment-bases
+            target
+            globals
+            program-index)
+          (compiler-backend-emit-globals-buffer-into
+            type-segment-bases
+            target
+            globals
+            (text_buf.append (text_buf.empty) ".data\n")
+            program-index)))]
     (Ok globals-buf collections)))

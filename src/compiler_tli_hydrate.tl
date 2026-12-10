@@ -56,7 +56,7 @@
   [bytes : (& bytes (__tl_dyn-array u8))]
   [build : (& build str)]
   [target : (& target str)]) : codec.TliDirectoryResult
-  (codec.tli-decode-directory-for bytes build target))
+  (codec.tli-decode-directory-for bytes build target codec.TliTrust.Verify))
 
 (define (tli-catalog-open-from-directory
   [directory-result : codec.TliDirectoryResult]
@@ -105,7 +105,7 @@
   [target : (& target str)]
   [cfg-digest : (& (Array u8 32))]) : TliCatalogResult
   (tli-catalog-open-from-directory
-    (codec.tli-decode-directory-for-lazy bytes build target)
+    (codec.tli-decode-directory-for bytes build target codec.TliTrust.Lazy)
     cfg-digest))
 
 (define (tli-catalog-directory [catalog : (& catalog TliCatalog)]) : (&
@@ -1217,6 +1217,7 @@
   (emitted (__tl_dyn-array bool))
   (hydrated-module-count i64)
   (any-fn-program-shadow bool)
+  ;; Module id -> the provenance id of the rows its interface projected.
   (hydrated-modules tli_i64_map.Map)
   (fn-summary-slots tli_i64_map.Map)
   (fn-summary-by-link-slots tli_i64_map.Map)
@@ -1283,6 +1284,11 @@
   [facts : (& TliHydratedFacts)]
   [module-id : i64]) : bool
   (tli_i64_map.contains? (& facts.hydrated-modules) module-id))
+
+(define (tli-hydrated-facts-module-provenance-id
+  [facts : (& TliHydratedFacts)]
+  [module-id : i64]) : i64
+  (tli_i64_map.get-value-or (& facts.hydrated-modules) module-id -1))
 
 (define (tli-hydrated-facts-fn-summary-slot
   [facts : (& TliHydratedFacts)]
@@ -2966,7 +2972,7 @@
     (in-arena
       (unsafe
         (arena.from-raw-handle facts.owner-arena))
-      (tli_i64_map.insert-ref! (&mut facts.hydrated-modules) mod-id slot-index)
+      (tli_i64_map.insert-ref! (&mut facts.hydrated-modules) mod-id prov-id)
       (tli-hydrate-record-call-sets! facts record))
     (tli-hydrate-push-decl!
       decls
@@ -3450,6 +3456,68 @@
   [multi : (& TliMultiCatalog)]
   [module-name : (& str)]) : bool
   (>= (tli-multi-catalog-find-module multi module-name) 0))
+
+;; Module names of the attached `--extra-tli` bundles: neither the stdlib nor a
+;; package dependency.
+(define (tli-multi-catalog-extra-module-names [multi : (& TliMultiCatalog)]) : tli_svec.Vec
+  (let
+    [out : tli_svec.Vec (tli_svec.new)]
+    (for [b-idx (iterator.range 0 (tli_bundle_vec.len (& multi.bundles)))]
+      (when
+        (and
+          (not (array-ref multi.bundles.slots b-idx).is-stdlib)
+          (=
+            (string.string-length
+              (& (array-ref multi.bundles.slots b-idx).package-root))
+            0))
+        (for [local
+          (iterator.range
+            0
+            (array-length
+              (array-ref multi.bundles.slots b-idx).directory.entries))]
+          (tli_svec.push-ref!
+            (&mut out)
+            (string.copy
+              (&
+                (array-ref
+                  (array-ref multi.bundles.slots b-idx).directory.entries
+                  local).name))))))
+    out))
+
+;; Names that the bundled MODULE-NAME imports; empty when it is not served.
+(define (tli-multi-catalog-module-import-names
+  [multi : (& TliMultiCatalog)]
+  [module-name : (& str)]) : tli_svec.Vec
+  (let
+    [out : tli_svec.Vec (tli_svec.new)]
+    [gid : i64 (tli-multi-catalog-find-module multi module-name)]
+    (when
+      (>= gid 0)
+      (let
+        [imports : (__tl_dyn-array tli.TliImport)
+          (codec.tli-peek-record-imports-at
+            (&
+              (array-ref
+                multi.bundles.slots
+                (array-ref multi.gid-bundle.slots gid)).directory)
+            (array-ref multi.gid-local.slots gid))]
+        (for [i (iterator.range 0 (array-length imports))]
+          (tli_svec.push-ref!
+            (&mut out)
+            (string.copy (& (array-ref imports i).module-name))))))
+    out))
+
+;; Stop serving MODULE-NAME: lookups miss it and a bundled module importing it
+;; no longer hydrates.
+(define (tli-multi-catalog-forget-module!
+  [multi : (&mut TliMultiCatalog)]
+  [module-name : (& str)]) : unit
+  (let
+    [_removed
+      (tli_str_map.remove-ref!
+        (&mut multi.module-to-gid)
+        (string.copy module-name))]
+    unit))
 
 (define (tli-multi-catalog-module-name-at
   [multi : (& TliMultiCatalog)]

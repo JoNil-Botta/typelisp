@@ -239,7 +239,7 @@
 (module main)
 (import stdlib.vector)
 (define (main) : i64
-  (__tl_string_length (vector.local-vector-string)))")
+  (length (vector.local-vector-string)))")
 
 (define (compiler-lower-smoke-imported-local-vector-ok?) : bool
   (match (lower.lower-compiler-source
@@ -273,7 +273,7 @@
       (string.copy entry)
       "(import stdlib.maybe_string)
 (define (main) : i64
-  (__tl_string_length
+  (length
     (match (maybe_string.maybe-string-single \"a\")
       [(maybe_string.MaybeString.No) \"\"]
       [(maybe_string.MaybeString.Some head) head])))")
@@ -345,7 +345,7 @@
       (string.copy entry)
       "(import issue6339_leaf as leaf)
 (define (main) : i64
-  (__tl_string_length leaf.bad-path))")
+  (length leaf.bad-path))")
     (driver.compiler-driver-reset-file-state!)
     (let
       [ok : bool

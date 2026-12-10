@@ -1,0 +1,235 @@
+# SPMD computed varying-i64 gathers (#8405), run by scripts/verify-spmd-simd.sh
+# (gate stage2-spmd-simd-comparison).
+
+target -
+opt -
+
+file c278_8405_unsupported_cast_index.tl
+(define (fill
+  [tbl : (& tbl (__tl_dyn-array f64))]
+  [xs : (& xs (__tl_dyn-array f64))]
+  [out : (&mut out (__tl_dyn-array f64))]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set! (array-ref out i) (array-ref tbl (cast (array-ref xs i) : i64)))))
+(define (main) : i64
+  (let
+    [tbl : (__tl_dyn-array f64) (__tl_make-array f64 4)]
+    [xs : (__tl_dyn-array f64) (__tl_make-array f64 4)]
+    [out : (__tl_dyn-array f64) (__tl_make-array f64 4)]
+    (fill (& tbl) (& xs) (&mut out) 4)
+    0))
+end-file
+
+file c278_8405_shuffle_gather_direct.tl
+(define (fill
+  [tbl : (& tbl (__tl_dyn-array i32))]
+  [ks : (& ks (__tl_dyn-array i64))]
+  [out : (&mut out (__tl_dyn-array i32))]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set!
+      (array-ref out i)
+      (array-ref
+        tbl
+        (spmd-shuffle
+          (array-ref ks i)
+          (- (- (program-count) 1) (program-index)))))))
+(define (main) : i64
+  (let
+    [tbl : (__tl_dyn-array i32) (__tl_make-array i32 32)]
+    [ks : (__tl_dyn-array i64) (__tl_make-array i64 17)]
+    [out : (__tl_dyn-array i32) (__tl_make-array i32 17)]
+    [k : i64 0]
+    (while (< k 32)
+      (set! (array-ref tbl k) (cast (+ (* k 11) 3) : i32))
+      (+= k 1))
+    (set! k 0)
+    (while (< k 17)
+      (set! (array-ref ks k) (% (+ (* k 5) 1) 32))
+      (+= k 1))
+    (fill (& tbl) (& ks) (&mut out) 17)
+    (set! k 0)
+    (while (< k 17)
+      (when
+        (!= (array-ref out k) (array-ref tbl (array-ref ks k)))
+        (return 1))
+      (+= k 1))
+    42))
+end-file
+
+file c278_8405_shuffle_gather_nested.tl
+(define (fill
+  [tbl : (& tbl (__tl_dyn-array i32))]
+  [ks : (& ks (__tl_dyn-array i64))]
+  [out : (&mut out (__tl_dyn-array i32))]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set!
+      (array-ref out i)
+      (array-ref
+        tbl
+        (+
+          (spmd-shuffle
+            (array-ref ks i)
+            (- (- (program-count) 1) (program-index)))
+          1)))))
+(define (main) : i64
+  (let
+    [tbl : (__tl_dyn-array i32) (__tl_make-array i32 32)]
+    [ks : (__tl_dyn-array i64) (__tl_make-array i64 17)]
+    [out : (__tl_dyn-array i32) (__tl_make-array i32 17)]
+    [k : i64 0]
+    (while (< k 32)
+      (set! (array-ref tbl k) (cast (+ (* k 11) 3) : i32))
+      (+= k 1))
+    (set! k 0)
+    (while (< k 17)
+      (set! (array-ref ks k) (% (+ (* k 5) 1) 30))
+      (+= k 1))
+    (fill (& tbl) (& ks) (&mut out) 17)
+    (set! k 0)
+    (while (< k 17)
+      (when
+        (!= (array-ref out k) (array-ref tbl (+ (array-ref ks k) 1)))
+        (return 1))
+      (+= k 1))
+    42))
+end-file
+
+case c278-8405-computed-gather-runtime
+source tests/spmd/c278_8405_computed_gather.tl
+do link-run
+mode scalar avx2 avx512
+opt 0 1 2
+exit 42
+in stderr
+empty
+
+case c278-8405-computed-gather-opcodes
+source tests/spmd/c278_8405_computed_gather.tl
+mode avx2 avx512
+in fn _tl_c278_8405_computed_gather_map_buf_i64
+contains foreach_avx2_body
+contains vpgatherqq
+in fn _tl_c278_8405_computed_gather_map_slice_u64
+contains foreach_avx2_body
+contains vpgatherqq
+in fn _tl_c278_8405_computed_gather_map_global_i32
+contains foreach_avx2_body
+contains vpgatherqd
+in fn _tl_c278_8405_computed_gather_map_ref_f64_bits
+contains foreach_avx2_body
+contains vgatherqpd
+in fn _tl_c278_8405_computed_gather_map_ref_f32_bits
+contains foreach_avx2_body
+contains vgatherqps
+in fn _tl_c278_8405_computed_gather_map_cast_i32_index
+contains foreach_avx2_body
+contains vpgatherqd
+in fn _tl_c278_8405_computed_gather_map_cast_u32_to_f64
+contains foreach_avx2_body
+contains vgatherqpd
+in fn _tl_c278_8405_computed_gather_map_helper_i64
+contains foreach_avx2_body
+contains vpgatherqq
+not-match call .*helper_affine_i64
+in fn _tl_c278_8405_computed_gather_map_helper_f64
+contains foreach_avx2_body
+contains vgatherqpd
+not-match call .*helper_bits_f64
+in fn _tl_c278_8405_computed_gather_map_helper_f32
+contains foreach_avx2_body
+contains vgatherqps
+not-match call .*helper_bits_f32_slice
+in fn _tl_c278_8405_computed_gather_map_helper_slice_u32
+contains foreach_avx2_body
+contains vpgatherqd
+not-match call .*helper_slice_u32
+in fn _tl_c278_8405_computed_gather_map_helper_buf_u64
+contains foreach_avx2_body
+contains vpgatherqq
+not-match call .*helper_buf_u64
+in fn _tl_c278_8405_computed_gather_map_helper_buf_u64_borrow
+contains foreach_avx2_body
+contains vpgatherqq
+not-match call .*helper_buf_u64
+in fn _tl_c278_8405_computed_gather_map_helper_f64_shadowed_global
+not-contains foreach_avx2_body
+match call .*helper_bits_f64
+in fn _tl_c278_8405_computed_gather_map_helper_f64_inner_shadowed_global
+not-contains foreach_avx2_body
+match call .*helper_bits_f64
+in fn _tl_c278_8405_computed_gather_map_shadowed_loop_index
+contains foreach_avx2_body
+contains vpgatherqq
+in fn _tl_c278_8405_computed_gather_check_local_u32_and_short_f64
+contains foreach_avx2_body
+contains vpgatherqd
+contains vgatherqpd
+
+case c278-8405-computed-gather-oob
+source tests/spmd/c278_8405_computed_gather_oob.tl
+do link-run
+mode scalar avx2 avx512
+opt 0 1 2
+exit 134
+in stderr
+contains array index out of bounds
+
+case c278-8405-computed-gather-oob32
+source tests/spmd/c278_8405_computed_gather_oob32.tl
+do link-run
+mode scalar avx2 avx512
+opt 0 1 2
+exit 134
+in stderr
+contains array index out of bounds
+
+case c278-8405-unsupported-cast-index-reject
+source {{work}}/c278_8405_unsupported_cast_index.tl
+mode scalar avx2 avx512
+exit scalar=0 avx2=1 avx512=1
+if-mode avx2 avx512
+in stderr
+contains lower: SPMD numeric conversion from f64 to i64 is unsupported
+end-if
+
+case c278-8405-shuffle-gather-direct-reject
+source {{work}}/c278_8405_shuffle_gather_direct.tl
+mode scalar avx2 avx512
+exit scalar=0 avx2=1 avx512=1
+if-mode avx2 avx512
+in stderr
+contains lower: SPMD spmd-shuffle requires scalar backend until SIMD shuffle lowering lands
+end-if
+
+case c278-8405-shuffle-gather-nested-reject
+source {{work}}/c278_8405_shuffle_gather_nested.tl
+mode scalar avx2 avx512
+exit scalar=0 avx2=1 avx512=1
+if-mode avx2 avx512
+in stderr
+contains lower: SPMD spmd-shuffle requires scalar backend until SIMD shuffle lowering lands
+end-if
+
+case c278-8405-shuffle-gather-direct-scalar-run
+source {{work}}/c278_8405_shuffle_gather_direct.tl
+do link-run
+mode scalar sse2
+opt 0 1 2
+exit 42
+in stderr
+empty
+
+case c278-8405-shuffle-gather-nested-scalar-run
+source {{work}}/c278_8405_shuffle_gather_nested.tl
+do link-run
+mode scalar sse2
+opt 0 1 2
+exit 42
+in stderr
+empty

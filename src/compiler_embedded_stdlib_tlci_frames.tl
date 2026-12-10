@@ -16,8 +16,8 @@
   (index-end i64)
   (groups i64)
   (directory i64)
-  ;; The shared dictionary's raw length and its stream length; the dictionary
-  ;; stream comes first, at stream offset zero.
+  ;; The shared dictionary's length, stored raw at stream offset zero; its
+  ;; stream length equals it.
   (dictionary-len i64)
   (dictionary-stream i64))
 
@@ -89,7 +89,9 @@
 
 ;; Validate the whole index and the group table before allocating anything: the
 ;; group ranges must be contiguous, byte-aligned, and cover exactly the frames
-;; and the stream.
+;; and the stream. The runtime envelope is the compiler's own `.rodata`, so the
+;; build-time verifier runs this and `-expand` (index hash, frame digests) and
+;; the compiler reads only `-header`.
 (define (compiler-embedded-stdlib-tlci-frames-parse
   [payload : (& payload (__tl_dyn-array u8))]
   [raw-limit : i64]) : ResultCompilerEmbeddedStdlibTlciFrames
@@ -110,7 +112,6 @@
       [raw-len : i64 (tlci.tlci-read-u64 payload 36)]
       [index-end : i64 (tlci.tlci-read-u64 payload 44)]
       [count : i64 (tlci.tlci-read-u64 payload 52)]
-      [expected-hash : i64 (tlci.tlci-read-u64 payload 60)]
       [stream-bytes : i64 (tlci.tlci-read-u64 payload 68)]
       [groups : i64 (tlci.tlci-read-u64 payload 76)]
       [dictionary-len : i64
@@ -139,18 +140,13 @@
           (> dictionary-len raw-limit)
           (< dictionary-stream 0)
           (> dictionary-stream stream-bytes)
-          (!= (= dictionary-len 0) (= dictionary-stream 0))
+          (!= dictionary-stream dictionary-len)
           (>
             count
             (/
               (- index-end directory)
               (compiler-embedded-stdlib-tlci-frames-record-bytes))))
         (return (Err "embedded stdlib tlci frames: invalid index bounds")))
-      (unless
-        (=
-          expected-hash
-          (compiler-embedded-stdlib-tlci-frames-index-hash payload index-end))
-        (return (Err "embedded stdlib tlci frames: index hash mismatch")))
       ;; Group table: contiguous byte ranges after the dictionary, contiguous
       ;; raw ranges, the first group exactly frame zero, and the last group
       ;; ending at the stream end.
@@ -244,32 +240,34 @@
           (return
             (Err
               "embedded stdlib tlci frames: trailing bytes or raw length mismatch")))
-        (Ok
-          (CompilerEmbeddedStdlibTlciFrames
-            raw-len
-            count
-            index-end
-            groups
-            directory
-            dictionary-len
-            dictionary-stream))))))
+        (Ok (compiler-embedded-stdlib-tlci-frames-header payload))))))
 
-;; Expand the shared dictionary every group is coded after.
+;; The header of an envelope `-parse` has accepted, read without checking it
+;; again: the compiler's own `.rodata` was parsed when the build verified it.
+(define (compiler-embedded-stdlib-tlci-frames-header
+  [payload : (& payload (__tl_dyn-array u8))]) : CompilerEmbeddedStdlibTlciFrames
+  (let
+    [groups : i64 (tlci.tlci-read-u64 payload 76)]
+    (CompilerEmbeddedStdlibTlciFrames
+      (tlci.tlci-read-u64 payload 36)
+      (tlci.tlci-read-u64 payload 52)
+      (tlci.tlci-read-u64 payload 44)
+      groups
+      (codec.compiler-embedded-stdlib-tlci-codec-directory groups)
+      (tlci.tlci-read-u64
+        payload
+        (codec.compiler-embedded-stdlib-tlci-codec-dictionary-field))
+      (tlci.tlci-read-u64
+        payload
+        (codec.compiler-embedded-stdlib-tlci-codec-dictionary-stream-field)))))
+
+;; The shared dictionary every group is coded after. It is stored raw at the
+;; start of the stream, so a reader copies it instead of expanding it.
 (define (compiler-embedded-stdlib-tlci-frames-dictionary
   [payload : (& payload (__tl_dyn-array u8))]
-  [catalog : (& catalog CompilerEmbeddedStdlibTlciFrames)]
-  [model : (& model lzss.CompilerLzssModel)]) : ResultCompilerEmbeddedStdlibTlciFramesGroup
-  (if (= catalog.dictionary-len 0)
-    (Ok (__tl_make-array u8 0))
-    (match (codec.compiler-embedded-stdlib-tlci-codec-decode-group-prefix
-      payload
-      catalog.index-end
-      (& (__tl_make-array u8 0))
-      catalog.dictionary-len
-      false
-      model)
-      [(Err message) (Err message)]
-      [(Ok bytes) (Ok bytes)])))
+  [catalog : (& catalog CompilerEmbeddedStdlibTlciFrames)]) : (__tl_dyn-array
+    u8)
+  (tlci.tlci-slice-bytes payload catalog.index-end catalog.dictionary-len))
 
 (define (compiler-embedded-stdlib-tlci-frames-name
   [payload : (& payload (__tl_dyn-array u8))]
@@ -416,9 +414,8 @@
   (let
     [images : (__tl_dyn-array (__tl_dyn-array u8))
       (__tl_make-array (__tl_dyn-array u8) catalog.count)]
-    [dictionary
-      (try
-        (compiler-embedded-stdlib-tlci-frames-dictionary payload catalog model))]
+    [dictionary : (__tl_dyn-array u8)
+      (compiler-embedded-stdlib-tlci-frames-dictionary payload catalog)]
     [index : i64 0]
     [group : i64 0]
     (while (< group catalog.groups)
@@ -487,13 +484,22 @@
       (set! group (+ group 1)))
     (Ok images)))
 
-;; Parse the envelope, expand every frame and rebuild the ordinary catalog.
+;; Parse the envelope, check its index hash, expand every frame and rebuild the
+;; ordinary catalog.
 (define (compiler-embedded-stdlib-tlci-frames-expand
   [payload : (& payload (__tl_dyn-array u8))]
   [raw-limit : i64]) : tlci.ResultTlciBytes
   (let
     [catalog
       (try (compiler-embedded-stdlib-tlci-frames-parse payload raw-limit))]
+    [_
+      (unless
+        (=
+          (tlci.tlci-read-u64 payload 60)
+          (compiler-embedded-stdlib-tlci-frames-index-hash
+            payload
+            catalog.index-end))
+        (return (Err "embedded stdlib tlci frames: index hash mismatch")))]
     [model (try (codec.compiler-embedded-stdlib-tlci-codec-model payload))]
     [images
       (try
@@ -520,7 +526,7 @@
       (= (array-length images) (+ (array-length names) 1)))
     (return (Err "embedded stdlib tlci frames: inconsistent image/name count")))
   (let
-    [surface (try (tlci.tlci-parse-image (& (array-ref images 0))))]
+    [surface (try (tlci.tlci-parse-image (& (array-ref images 0)) false))]
     [count : i64 (array-length names)]
     [code : buf.ByteBufBuilder (buf.byte-buf-builder-new)]
     [fixups : buf.ByteBufBuilder (buf.byte-buf-builder-new)]
@@ -542,7 +548,7 @@
       (let
         [raw : (& images (__tl_dyn-array u8))
           (& (array-ref images (+ index 1)))]
-        [image (try (tlci.tlci-parse-image raw))]
+        [image (try (tlci.tlci-parse-image raw false))]
         [old-base : i64 (tlci.tlci-read-u64 raw 88)]
         [new-base : i64 code.len]
         [table : i64

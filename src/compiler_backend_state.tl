@@ -239,6 +239,11 @@
   (No)
   (Some compiler_ir_types.CompilerIrValue))
 
+(defenum CompilerBackendVectorLoadBinopFold
+  (No)
+  (LoadRhs compiler_ir_types.CompilerIrValue)
+  (LoadLhs compiler_ir_types.CompilerIrValue))
+
 ;; `CompilerBackendPhiSource.Temp` carries the location its saved value lives in
 ;; while the cycle is being broken: invalid = the reserved frame temp slot, or a
 ;; canonical register ID when the outermost cycle break scavenged a free
@@ -294,7 +299,7 @@
 
 (define (compiler-backend-string-shared-view [value : (& value str)]) : String
   (unsafe
-    (string-from-bytes (string-data value) (__tl_string_length value))))
+    (string-from-bytes (string-data value) (string.string-length value))))
 
 (defmacro (compiler-backend-global-array-element-shared-view
   [items : Expr]
@@ -1255,7 +1260,9 @@
   (debug-types CompilerBackendDebugTypes)
   ;; Direct %rsp FPO operand cache (owned by lazy-table-arena, invalidated by slot-cache-epoch).
   (rsp-offset-cache-values (__tl_dyn-array String))
-  (rsp-offset-cache-epochs (__tl_dyn-array i64)))
+  (rsp-offset-cache-epochs (__tl_dyn-array i64))
+  ;; Optional MirDataSinkHandle address for direct binary static data emission.
+  (mir-data-sink-address i64))
 
 (defstruct CompilerBackendState
   (address i64))
@@ -1495,7 +1502,8 @@
         compiler_ir_types.CompilerDebugFormals.None
         (CompilerBackendDebugTypes.None)
         (__tl_make-array String 0)
-        (__tl_make-array i64 0)))
+        (__tl_make-array i64 0)
+        0))
     (CompilerBackendState
       (cast
         (unsafe
@@ -1901,6 +1909,19 @@
               (offset-of (type CompilerBackendStateData) function-state-address)))
           : u64)
         : (MutPtr i64))
+      address)))
+
+(define (compiler-backend-state-mir-data-sink-address
+  [state : CompilerBackendState]) : i64
+  (unsafe
+    (deref (compiler-backend-state-view state)).mir-data-sink-address))
+
+(define (compiler-backend-state-set-mir-data-sink-address!
+  [state : CompilerBackendState]
+  [address : i64]) : unit
+  (unsafe
+    (set!
+      (deref (compiler-backend-state-ptr state)).mir-data-sink-address
       address)))
 
 (define (compiler-backend-stream-state-ptr [state : CompilerBackendStreamState]) : (MutPtr
@@ -3371,8 +3392,14 @@
 ;; (compiler-backend-shift-count-mask-free), so the `and` emits as a move.
 (define compiler-backend-function-i64-array-shift-count-mask-free : i64
   13)
-(define compiler-backend-function-i64-array-count : i64
+
+;; Per var: 1 when every lane of the float scalar/vector value is provably
+;; non-NaN (non-NaN float literal, splat of a non-NaN float, or int->float cast),
+;; making packed float Add/Mul strictly bit-exact commutative even on NaNs.
+(define compiler-backend-function-i64-array-non-nan-floats : i64
   14)
+(define compiler-backend-function-i64-array-count : i64
+  15)
 (define compiler-backend-function-live-set-group-vars : i64
   0)
 (define compiler-backend-function-live-set-addressable-group-vars : i64
@@ -4127,7 +4154,8 @@
           compiler-backend-function-i64-array-gep-fold-kind-table
           compiler-backend-function-i64-array-gep-fold-scale-table
           compiler-backend-function-i64-array-jump-forward
-          compiler-backend-function-i64-array-shift-count-bounds)]
+          compiler-backend-function-i64-array-shift-count-bounds
+          compiler-backend-function-i64-array-non-nan-floats)]
       (for [i (iterator.range 0 (array-length empty-slots))]
         (set!
           (array-ref data.i64-arrays (array-ref empty-slots i))

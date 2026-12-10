@@ -499,22 +499,43 @@
               (expect (= detail.host-code 8) "reload preserves adapter status")]
             [_ (io.panic "lost adapter error kind")])]
         [_ (io.panic "adapter failure misclassified on reload")]))
-    (match (resolver.reload! (&mut state) (prepared "" "search bad..suffix"))
-      [(ReloadFailed (ConfigMalformed error))
-        (expect
-          (and (= error.offset 11) (= error.line 1))
-          "invalid suffix source location")]
-      [_ (io.panic "invalid suffix published")])
-    (match (resolver.reload! (&mut state) (prepared "" "nameserver invalid\n"))
-      [(ReloadFailed (ConfigMalformed _)) unit]
-      [_ (io.panic "expected atomic malformed reload failure")])
-    (match (resolver.reload! (&mut state) (prepared "" "nameserver 0.0.0.0\n"))
-      [(ReloadFailed (ConfigMalformed error))
-        (match error.kind
-          [(ConfigUnspecifiedServer)
-            (expect (= error.line 1) "unusable server location")]
-          [_ (io.panic "expected unspecified nameserver rejection")])]
-      [_ (io.panic "expected atomic unusable reload failure")])
+    ;; Malformed lines are skipped, so a whole-input bound exercises the
+    ;; atomic failed reload.
+    (let
+      [long-line : byte_buf.ByteBuf (byte_buf.with-capacity 8193)]
+      [index : i64 0]
+      (while (< index 8193)
+        (set! long-line (byte_buf.push long-line (cast 35 : u8)))
+        (set! index (+ index 1)))
+      (match (resolver.reload!
+        (&mut state)
+        (config.parse-linux
+          (byte_buf.str-as-bytes "")
+          (byte_buf.as-bytes (& long-line))))
+        [(ReloadFailed (ConfigMalformed error))
+          (match error.kind
+            [(ConfigLineTooLong)
+              (expect
+                (and (= error.offset 8192) (= error.line 1))
+                "line bound source location")]
+            [_ (io.panic "expected line bound rejection")])]
+        [_ (io.panic "expected atomic malformed reload failure")]))
+    (let
+      [servers : (Array config.Nameserver 1)
+        (array (config.Nameserver (V4 (ip.ipv4 0 0 0 0)) 53 0))]
+      [suffixes : (Array String 0) (make-array String 0)]
+      (match (resolver.reload!
+        (&mut state)
+        (config.from-explicit
+          (slice-view servers 0 1)
+          (slice-view suffixes 0 0)
+          (byte_buf.str-as-bytes "")
+          1000))
+        [(ReloadFailed (ConfigMalformed error))
+          (match error.kind
+            [(ConfigUnspecifiedServer) unit]
+            [_ (io.panic "expected unspecified nameserver rejection")])]
+        [_ (io.panic "expected atomic unusable reload failure")]))
     (expect
       (= (resolver.generation (& state)) 7)
       "failed reload preserves generation")

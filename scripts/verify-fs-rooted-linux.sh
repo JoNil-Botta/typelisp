@@ -32,6 +32,10 @@ command -v ld >/dev/null 2>&1 || {
     echo "rooted filesystem verification requires ld" >&2
     exit 1
 }
+command -v readelf >/dev/null 2>&1 || {
+    echo "rooted filesystem verification requires readelf" >&2
+    exit 1
+}
 command -v truncate >/dev/null 2>&1 || {
     echo "rooted filesystem verification requires truncate" >&2
     exit 1
@@ -669,10 +673,11 @@ run_expect guard-die 42 "$GUARD_BIN" die "$GUARD_SHARED"
 run_expect guard-try-after-exit 42 "$GUARD_BIN" try "$GUARD_SHARED"
 assert_mode "$GUARD_SHARED/shared-lock" 600
 
-# Exercise in-process assembly with an external assembler blocked.
-# Check the staged assembly at the external linker boundary; an explicit C
-# library selects the configured CRT driver instead of the in-process static
-# ELF linker.
+# Exercise in-process object emission (MirObjectUnit) with an external assembler
+# blocked. Verify at the external linker boundary that no .s file is staged
+# beside the .o and that the .o has the in-process assembler section order; an
+# explicit C library selects the configured CRT driver instead of the in-process
+# static ELF linker.
 DIRECT_SOURCE="$ROOT/tests/integration/fs_rooted_linux_direct.tl"
 DIRECT_MARKER="$WORKDIR/direct-handoff.marker"
 DIRECT_SHIM="$WORKDIR/no-assembler-bin"
@@ -686,7 +691,11 @@ cat > "$DIRECT_SHIM/cc" <<'SHIM'
 for arg do
     case "$arg" in
         *.o)
-            if [ -s "${arg%.o}.s" ]; then
+            if [ -e "${arg%.o}.s" ]; then
+                echo "unexpected staged assembly beside rooted fixture object $arg" >&2
+                exit 97
+            fi
+            if readelf -SW "$arg" | awk '/\.note\.GNU-stack / { note = NR } /\.symtab / { symtab = NR } END { exit !(note && symtab && note < symtab) }'; then
                 if [ -n "${TL_TEST_ASSEMBLY_MARKER:-}" ]; then
                     printf '%s\n' "$arg" > "$TL_TEST_ASSEMBLY_MARKER"
                 fi
@@ -697,7 +706,7 @@ for arg do
             ;;
     esac
 done
-echo "expected rooted fixture assembly beside the object at link time" >&2
+echo "expected in-process rooted fixture object at link time" >&2
 exit 97
 SHIM
 chmod +x "$DIRECT_SHIM/as" "$DIRECT_SHIM/cc"
@@ -724,7 +733,7 @@ set -e
 [ ! -s "$WORKDIR/direct-build.stderr" ] ||
     fail "in-process assembler rooted assembly run wrote stderr"
 [ -s "$DIRECT_MARKER" ] ||
-    fail "external linker did not observe staged rooted fixture assembly"
+    fail "external linker did not observe in-process rooted fixture object"
 printf 'direct object\n' > "$WORKDIR/direct.expected"
 cmp -s "$WORKDIR/direct.expected" "$WORKDIR/direct-run/root/direct.txt" ||
     fail "in-process assembler rooted payload mismatch"

@@ -50,10 +50,12 @@
   (short String)
   (arity ArgsOptionArity))
 
-;: Immutable sequence of option specs in a contiguous backing array.
+;: Immutable sequence of option specs in a contiguous backing array. Both
+;: fields are opaque: `option-spec-cons` trusts `len <= (array-length slots)`
+;: when it moves specs through raw pointers.
 (defstruct ArgsOptionSpecList
-  (slots (__tl_dyn-array ArgsOptionSpec))
-  (len i64))
+  (slots (__tl_dyn-array ArgsOptionSpec) (:opaque))
+  (len i64 (:opaque)))
 
 ;: One parsed option occurrence in input order. Boolean flags set `has-value`
 ;: false and store the empty string as `value`.
@@ -63,10 +65,12 @@
   (has-value bool))
 
 ;: Immutable sequence of parsed option occurrences in a contiguous backing
-;: array. `len` is the live prefix; the array may hold builder slack.
+;: array. `len` is the live prefix; the array may hold builder slack. Both
+;: fields are opaque: `option-list-push` trusts `len <= (array-length slots)`
+;: when it moves occurrences through raw pointers.
 (defstruct ArgsOptionList
-  (slots (__tl_dyn-array ArgsOption))
-  (len i64))
+  (slots (__tl_dyn-array ArgsOption) (:opaque))
+  (len i64 (:opaque)))
 
 ;: Parsed argv result: ordered option occurrences and ordered positionals.
 (defstruct ArgsParsed

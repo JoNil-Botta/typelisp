@@ -327,3 +327,26 @@
 
 (define (parse-expression! [table : (&mut Table)] [source : (& str)]) : ResultExpression
   (parse-expression-range! table source 0 (string.string-length source)))
+
+(define (symbol-expr [id : i64] [addend : i64]) : Expression
+  (Expression id -1 addend ""))
+
+(define (lookup-named [table : (& Table)] [name : (& name str)]) : i64
+  (let
+    [n (string.string-length name)]
+    (if (and
+      (> n 2)
+      (= (string.string-ref name 0) '"')
+      (= (string.string-ref name (- n 1)) '"'))
+      (lookup table (& (string.substring name 1 (- n 2))))
+      (lookup table name))))
+
+(define (set-symbol-global! [table : (&mut Table)] [id : i64]) : unit
+  (set! (array-ref table.entries.slots id).binding 1))
+
+(define (set-symbol-type! [table : (&mut Table)] [id : i64] [kind : i64]) : unit
+  (set! (array-ref table.entries.slots id).kind kind))
+
+(define (set-symbol-size! [table : (&mut Table)] [id : i64] [origin : Position]) : unit
+  (set! (array-ref table.entries.slots id).size (Expression -2 id 0 ""))
+  (set! (array-ref table.entries.slots id).size-origin origin))

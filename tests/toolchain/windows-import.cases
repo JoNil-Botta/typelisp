@@ -1,0 +1,132 @@
+# `typelisp toolchain import-windows` / `discover-windows` against committed
+# fake VS 2022, Windows 10/11 SDK and xwin-style trees (#7512, #7513). Nothing
+# here runs a Windows tool: import pins files, discovery reads the layout.
+do none
+target -
+opt -
+
+case import-windows-xwin-release-tree
+hosts linux
+run toolchain import-windows --vc-lib "{{root}}/tests/toolchain/windows/xwin/crt/lib/x86_64" --ucrt-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/ucrt/x86_64" --um-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/um/x86_64" --linker "{{root}}/tests/toolchain/windows/xwin-tools/lld-link" --archiver "{{root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md,mt --profile-id xwin
+exit 0
+stderr empty
+stdout contains family llvm
+stdout contains file msvcrt vc-lib "msvcrt.lib" size 27 sha256
+stdout contains file linker tool-linker "lld-link"
+stdout contains profile xwin.md.console bytes
+stdout contains profile xwin.md.wconsole bytes
+stdout contains profile xwin.mt.dll bytes
+stdout contains profile mdd.console unsupported not-implemented
+stdout contains profile mtd.dll unsupported not-implemented
+stdout contains root um-lib
+
+case import-windows-rejects-missing-and-mixed-inputs
+hosts linux
+run toolchain import-windows --vc-lib "{{root}}/tests/toolchain/windows/xwin/crt/lib/x86_64" --ucrt-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/ucrt/x86_64" --um-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/um/x86_64" --linker "{{root}}/tests/toolchain/windows/xwin-tools/lld-link" --archiver "{{root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0
+exit nonzero
+stderr contains missing library msvcrtd.lib
+run toolchain import-windows --vc-lib "{{root}}/tests/toolchain/windows/xwin/crt/lib/x86_64" --ucrt-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/ucrt/x86_64" --um-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/um/x86_64" --linker "{{root}}/tests/toolchain/windows/xwin-tools/lld-link" --archiver "{{root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md
+exit nonzero
+stderr contains tool belongs to the other compiler family
+run toolchain import-windows --vc-lib "{{root}}/tests/toolchain/windows/xwin/crt/lib/x86_64" --ucrt-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/ucrt/x86_64" --um-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/um/x86_64" --linker "{{root}}/tests/toolchain/windows/xwin-tools/lld-link" --archiver "{{root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md,md
+exit nonzero
+stderr contains --crt-modes
+run toolchain import-windows --vc-lib "{{root}}/tests/toolchain/windows/xwin/crt/lib/x86_64" --ucrt-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/ucrt/x86_64" --um-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/um/x86_64" --linker "{{root}}/tests/toolchain/windows/xwin-tools/lld-link" --archiver "{{root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44 --sdk-version 10.0.26100.0 --crt-modes md
+exit nonzero
+stderr contains toolset needs 3 and SDK 4 strict dotted-decimal fields
+run toolchain import-windows --vc-lib "{{root}}/tests/toolchain/windows/xwin/crt/lib/x86_64" --ucrt-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/ucrt/x86_64" --um-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/um/x86_64" --linker "{{root}}/tests/toolchain/windows/xwin-tools/lld-link" --archiver "{{root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md --vs-root /x
+exit nonzero
+stderr contains toolchain: unknown flag --vs-root
+
+case discover-windows-vs2022-sdk10
+hosts linux
+run toolchain discover-windows --vs-root "{{root}}/tests/toolchain/windows/vs2022" --sdk-root "{{root}}/tests/toolchain/windows/sdk10" --profile-id vs2022
+exit 0
+stderr empty
+stdout contains family msvc
+stdout contains toolset 14.44.35207
+stdout contains sdk 10.0.19041.0
+stdout contains file kernel32 um-lib "kernel32.Lib"
+stdout contains file compiler tool-compiler "cl.exe"
+stdout contains file assembler tool-assembler "ml64.exe"
+stdout contains profile vs2022.mdd.gui bytes
+stdout contains profile vs2022.mtd.wgui bytes
+stdout contains profile vs2022.md.dll bytes
+run toolchain discover-windows --vs-root "{{root}}/tests/toolchain/windows/vs2022" --sdk-root "{{root}}/tests/toolchain/windows/sdk10" --family llvm --crt-modes mt
+exit 0
+stdout contains file linker tool-linker "lld-link.exe"
+stdout contains profile windows-msvc.mt.console bytes
+stdout contains profile md.console unsupported not-implemented
+
+case discover-windows-sdk11-selection
+hosts linux
+run toolchain discover-windows --vs-root "{{root}}/tests/toolchain/windows/vs2022" --sdk-root "{{root}}/tests/toolchain/windows/sdk11"
+exit nonzero
+stderr contains several complete versions; name one with --sdk-version
+run toolchain discover-windows --vs-root "{{root}}/tests/toolchain/windows/vs2022" --sdk-root "{{root}}/tests/toolchain/windows/sdk11" --sdk-version 10.0.26100.0 --toolset-version 14.44.35207
+exit 0
+stdout contains sdk 10.0.26100.0
+stdout contains profile windows-msvc.md.console bytes
+
+case discover-windows-rejections
+hosts linux
+run toolchain discover-windows --vs-root "{{root}}/tests/toolchain/windows/vs2022" --sdk-root "{{root}}/tests/toolchain/windows/sdk10" --arch arm64
+exit nonzero
+stderr contains unsupported architecture arm64
+run toolchain discover-windows --vs-root "{{root}}/tests/toolchain/windows/vs2022" --sdk-root "{{root}}/tests/toolchain/windows/sdk10" --toolset-version 14.43.34808
+exit nonzero
+stderr contains toolset directory is missing
+run toolchain discover-windows --vs-root "{{root}}/tests/toolchain/windows/vs2022" --sdk-root "{{root}}/tests/toolchain/windows/sdk10" --sdk-version 10.0.22621.0
+exit nonzero
+stderr contains library root is not an absolute directory
+run toolchain discover-windows --vs-root "{{root}}/tests/toolchain/windows/sdk10" --sdk-root "{{root}}/tests/toolchain/windows/sdk10"
+exit nonzero
+stderr contains Microsoft.VCToolsVersion.default.txt
+run toolchain discover-windows --vswhere "{{root}}/tests/toolchain/windows/xwin-tools/lld-link" --scratch "{{dir}}" --sdk-root "{{root}}/tests/toolchain/windows/sdk10"
+exit nonzero
+stderr contains not a native image
+run toolchain discover-windows --vswhere /bin/true --sdk-root "{{root}}/tests/toolchain/windows/sdk10"
+exit nonzero
+stderr contains need --scratch
+
+case discover-windows-missing-library
+hosts linux
+sh cp -R "{{root}}/tests/toolchain/windows/vs2022" "{{dir}}/vs"
+sh rm "{{dir}}/vs/VC/Tools/MSVC/14.44.35207/lib/x64/libvcruntimed.lib"
+run toolchain discover-windows --vs-root "{{dir}}/vs" --sdk-root "{{root}}/tests/toolchain/windows/sdk10"
+exit nonzero
+stderr contains missing library libvcruntimed.lib
+run toolchain discover-windows --vs-root "{{dir}}/vs" --sdk-root "{{root}}/tests/toolchain/windows/sdk10" --crt-modes md,mdd,mt
+exit 0
+stdout contains profile mtd.console unsupported not-implemented
+
+case import-windows-links-and-case-aliases
+hosts linux
+sh cp -R "{{root}}/tests/toolchain/windows/xwin" "{{dir}}/x"
+sh CCV_vc="{{dir}}/x/crt/lib/x86_64"
+sh mv "{{vc}}/msvcrt.lib" "{{vc}}/real-msvcrt.lib" && ln -s real-msvcrt.lib "{{vc}}/msvcrt.lib" && ln -s msvcrt.lib "{{vc}}/MSVCRT.lib"
+run toolchain import-windows --vc-lib "{{vc}}" --ucrt-lib "{{dir}}/x/sdk/lib/ucrt/x86_64" --um-lib "{{dir}}/x/sdk/lib/um/x86_64" --linker "{{root}}/tests/toolchain/windows/xwin-tools/lld-link" --archiver "{{root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md,mt
+exit 0
+stderr empty
+stdout contains file msvcrt vc-lib "msvcrt.lib" size 27 sha256
+sh mkdir "{{dir}}/elsewhere" "{{dir}}/bin" && cp "{{root}}/tests/toolchain/windows/xwin-tools/lld-link" "{{dir}}/elsewhere/lld-link-18" && ln -s ../elsewhere/lld-link-18 "{{dir}}/bin/lld-link"
+run toolchain import-windows --vc-lib "{{vc}}" --ucrt-lib "{{dir}}/x/sdk/lib/ucrt/x86_64" --um-lib "{{dir}}/x/sdk/lib/um/x86_64" --linker "{{dir}}/bin/lld-link" --archiver "{{root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md,mt
+exit 0
+stderr empty
+sh rm "{{vc}}/msvcrt.lib" "{{vc}}/MSVCRT.lib" && cp "{{vc}}/real-msvcrt.lib" "{{dir}}/outside.lib" && ln -s "{{dir}}/outside.lib" "{{vc}}/msvcrt.lib"
+run toolchain import-windows --vc-lib "{{vc}}" --ucrt-lib "{{dir}}/x/sdk/lib/ucrt/x86_64" --um-lib "{{dir}}/x/sdk/lib/um/x86_64" --linker "{{root}}/tests/toolchain/windows/xwin-tools/lld-link" --archiver "{{root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md,mt
+exit nonzero
+stderr contains file escapes its root: {{vc}}/msvcrt.lib
+sh rm "{{vc}}/msvcrt.lib" && cp "{{vc}}/real-msvcrt.lib" "{{vc}}/msvcrt.lib" && printf 'another msvcrt\n' > "{{vc}}/MSVCRT.lib"
+run toolchain import-windows --vc-lib "{{vc}}" --ucrt-lib "{{dir}}/x/sdk/lib/ucrt/x86_64" --um-lib "{{dir}}/x/sdk/lib/um/x86_64" --linker "{{root}}/tests/toolchain/windows/xwin-tools/lld-link" --archiver "{{root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md,mt
+exit nonzero
+stderr contains ambiguous case-folded file msvcrt.lib
+
+case discover-windows-instance-needs-vswhere
+hosts linux
+run toolchain discover-windows --vs-root "{{root}}/tests/toolchain/windows/vs2022" --sdk-root "{{root}}/tests/toolchain/windows/sdk10" --instance a1b2c3d4
+exit nonzero
+stderr contains --instance and --prerelease need --vswhere
+run toolchain discover-windows --vs-root "{{root}}/tests/toolchain/windows/vs2022" --sdk-root "{{root}}/tests/toolchain/windows/sdk10" --prerelease
+exit nonzero
+stderr contains --instance and --prerelease need --vswhere

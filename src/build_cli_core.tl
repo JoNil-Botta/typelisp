@@ -778,6 +778,8 @@
             (&mut args)
             "build: accepts only one source file")]
         [else (set! has-source true)]))
+    (compiler_driver_core.compiler-driver-use-error-limit!
+      options.paths.max-errors)
     (cond
       [args.failed (Err args.error)]
       [(and has-source has-manifest)
@@ -813,7 +815,7 @@
       (cli_option.cli-args
         "build"
         (str_cat.str-cat
-          "--cfg <name> --stdlib-root <dir> --target <target> --opt-level <0|1|2|s> -Os
+          "--cfg <name> --stdlib-root <dir> --max-errors <n> --target <target> --opt-level <0|1|2|s> -Os
            --debug|-g|--backtrace --manifest-path <file> --backend-mode <mode>
             --locked --update-lock --resolved-dep <alias> <path> <context> <targets> --dependency-context <context>
             --package-metadata <name> <version> <kind> <entry> <digest>
@@ -892,7 +894,8 @@
           (package_cache_core.package-source-inputs-empty)
           (lock_controls.empty)
           (native_tools.empty)
-          (pkg_policy.package-policy-default)))]
+          (pkg_policy.package-policy-default)
+          compiler_diagnostic.compiler-error-budget-default))]
     (when
       (= count (+ idx 1))
       (build_run_core.source-tool-read-worker-header!
@@ -1169,6 +1172,8 @@
             (&mut args)
             "build: unexpected package worker argument ")]))
     (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true)
+    (compiler_driver_core.compiler-driver-use-error-limit!
+      options.paths.max-errors)
     (cond
       [args.failed (Err args.error)]
       [(not has-manifest)
@@ -1641,12 +1646,37 @@
           (return false))))
     true))
 
+;; Raw linker arguments cannot be confined to a fetched checkout (#11198).
+(define (build-package-fetched-raw-args-message
+  [name : (& str)]
+  [field : String])
+  (:cold) : String
+  (str_cat.str-cat-scoped
+    "build: fetched dependency `"
+    (string.copy name)
+    "` declares raw linker arguments in "
+    field
+    "; only the root package and local path dependencies may pass raw linker arguments"))
+
 (define (build-package-fetched-link-set
   [root : (& str)]
   [name : (& str)]
   [prefix : (& str)]
   [set : (& load.CompilerPkgLinkSet)])
   (:cold) : ResultBuildPackageString
+  (when
+    (> (fs.string-vector-len (& set.args)) 0)
+    (return
+      (Err
+        (build-package-failure
+          DependencyPolicy
+          (fs.path-join root "typelisp.pkg")
+          (build-package-fetched-raw-args-message
+            name
+            (str_cat.str-cat-scoped
+              "`(link ("
+              (string.copy prefix)
+              "args ...))`"))))))
   (for [i (iterator.range 0 (fs.string-vector-len (& set.libraries)))]
     (let
       [library : String (fs.string-vector-get (& set.libraries) i "")]
@@ -1722,6 +1752,145 @@
       (str_cat.str-cat
         "build: cannot authenticate fetched manifest "
         (string.copy path)))))
+
+;; Extern link metadata from a fetched dependency's sources follows the same
+;; policy as its manifest `(link ...)`: no raw arguments, plain library names
+;; and search paths confined to the checkout inventory.
+;; The checkout's package name, read and authenticated once per checkout.
+(define (build-package-fetched-checkout-name
+  [index : (& package_cache_core.PackageSourceIndex)]
+  [names : (&mut cli_svec.Vec)]
+  [slot : i64])
+  (:cold) : ResultBuildPackageString
+  (let
+    [cached : String (cli_svec.get names slot "")]
+    (when (> (string.string-length (& cached)) 0) (return (Ok cached)))
+    (match (build-package-read-fetched-manifest
+      (& (fs.path-join (& index.root) "typelisp.pkg"))
+      (&
+        (match (package_cache_core.package-source-index-member
+          index
+          "typelisp.pkg")
+          [(Tracked id) id]
+          [_ ""]))
+      (& index.root))
+      [(Ok manifest)
+        (cli_svec.set-ref! names slot (string.copy (& manifest.name)))
+        (Ok manifest.name)]
+      [(Err failure) (Err failure)])))
+
+(define (build-package-fetched-extern-links
+  [root : (& str)]
+  [name : (& str)]
+  [decl-path : (& str)]
+  [symbol : String]
+  [items : (& ast.AstExternLinkInputList)])
+  (:cold) : ResultBuildPackageString
+  (for [i (iterator.range 0 (ast.ast-extern-link-input-list-len items))]
+    (match (ast.ast-extern-link-input-list-get
+      items
+      i
+      (ast.ast-extern-link-input-fallback))
+      [(Arg _)
+        (return
+          (Err
+            (build-package-failure
+              DependencyPolicy
+              (string.copy decl-path)
+              (build-package-fetched-raw-args-message
+                name
+                (str_cat.str-cat-scoped
+                  "extern `"
+                  (string.copy (& symbol))
+                  "` `(:link-arg ...)`")))))]
+      [(Lib library)
+        (unless
+          (build-package-native-library-name? (& library))
+          (return
+            (Err
+              (build-package-failure
+                CacheIntegrity
+                (string.copy decl-path)
+                (str_cat.str-cat-scoped
+                  "build: fetched package `"
+                  (string.copy name)
+                  "` extern `"
+                  (string.copy (& symbol))
+                  "` `:link-lib` requires a plain native library name, got `"
+                  library
+                  "`")))))]
+      [(Search path)
+        (let
+          [paths : fs.FsStringVector (fs.string-vector-new)]
+          (fs.string-vector-push! (&mut paths) path)
+          (let
+            [_
+              (try
+                (build-package-fetched-search-paths
+                  root
+                  name
+                  ":link-search"
+                  (& paths)))]
+            unit))]))
+  (Ok ""))
+
+(define (build-package-validate-fetched-extern-links
+  [invocation : (& cli_option.CompilerInvocationPaths)]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)])
+  (:cold) : ResultBuildPackageString
+  (when (= invocation.fetched-sources.indexes.len 0) (return (Ok "")))
+  (let
+    [names : cli_svec.Vec (cli_svec.new)]
+    (for [_ (iterator.range 0 invocation.fetched-sources.indexes.len)]
+      (cli_svec.push-ref! (&mut names) ""))
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (match (ast.ast-decl-unwrapped
+        (ast.ast-decl-list-ref-borrowed decls index))
+        [(Extern _ _ _ metadata _)
+          (match (& (deref metadata))
+            [(Metadata _ _ items _ _)
+              (when
+                (> (ast.ast-extern-link-input-list-len items) 0)
+                (let
+                  [path : String (ast.ast-decl-path-list-get paths index "")]
+                  [checkout : i64
+                    (load.compiler-load-fetched-source-index
+                      invocation
+                      (&
+                        (source_overlay.compiler-source-canonical-path
+                          (& invocation.cwd)
+                          (& path))))]
+                  (when
+                    (>= checkout 0)
+                    (let
+                      [root : String
+                        (string.copy
+                          (&
+                            (array-ref
+                              invocation.fetched-sources.indexes.slots
+                              checkout).root))]
+                      [name : String
+                        (try
+                          (build-package-fetched-checkout-name
+                            (&
+                              (array-ref
+                                invocation.fetched-sources.indexes.slots
+                                checkout))
+                            (&mut names)
+                            checkout))]
+                      [_
+                        (try
+                          (build-package-fetched-extern-links
+                            (& root)
+                            (& name)
+                            (& path)
+                            (ast.ast-extern-metadata-symbol
+                              (& (deref metadata)))
+                            items))]
+                      unit))))])]
+        [_ unit])))
+  (Ok ""))
 
 (define (build-package-validate-fetched-manifest
   [alias : (& str)]
@@ -3816,32 +3985,47 @@
             (Err (DependencyManifestFailure resolved-dep.alias diag))]
           [_ (Err failure)])]
       [(Ok dep-manifest)
-        (let
-          [_
-            (try
-              (build-package-validate-fetched-checkout
-                (& provenance)
-                (& dep-manifest)))]
-          (if (not (build-package-kind-lib? dep-manifest.kind))
-            (Err
-              (build-package-failure
-                DependencyGraph
-                (string.copy (& dep-manifest-path))
-                (str_cat.str-cat
-                  "build: dependency `"
-                  resolved-dep.alias
-                  "` at "
-                  dep-manifest-path
-                  " must be a staticlib package")))
-            ;; Do not resolve or read the acquired library's lock. Its
-            ;; dependency-free invariant is checked when the node enters
-            ;; the graph below.
-            (Ok
-              (BuildPackageGraphNode
-                dep-manifest-path
-                dep-manifest
-                provenance
-                production))))])))
+        (build-package-admitted-dep-node
+          dep-manifest-path
+          dep-manifest
+          (& resolved-dep.alias)
+          provenance
+          production)])))
+
+;; The graph node of a dependency manifest that was read: its fetched checkout
+;; must pass the audit and it must be a static library. Do not resolve or read
+;; the acquired library's lock; its dependency-free invariant is checked when
+;; the node enters the graph (build-package-graph-add-node).
+(define (build-package-admitted-dep-node
+  [dep-manifest-path : String]
+  [dep-manifest : load.CompilerPkgManifest]
+  [alias : (& str)]
+  [provenance : BuildPackageSourceProvenance]
+  [production : bool])
+  (:cold) : ResultBuildPackageGraphNode
+  (let
+    [_
+      (try
+        (build-package-validate-fetched-checkout
+          (& provenance)
+          (& dep-manifest)))]
+    (if (not (build-package-kind-lib? dep-manifest.kind))
+      (Err
+        (build-package-failure
+          DependencyGraph
+          (string.copy (& dep-manifest-path))
+          (str_cat.str-cat
+            "build: dependency `"
+            (string.copy alias)
+            "` at "
+            dep-manifest-path
+            " must be a staticlib package")))
+      (Ok
+        (BuildPackageGraphNode
+          dep-manifest-path
+          dep-manifest
+          provenance
+          production)))))
 
 (define (build-package-acquired-library-dependency-message
   [node : (& node BuildPackageGraphNode)]
@@ -3917,6 +4101,16 @@
         production-pass
         next-state))))
 
+;; An empty graph whose root manifest already counts as seen.
+(define (build-package-graph-initial-state [root-path : String])
+  (:cold) : BuildPackageGraphState
+  (BuildPackageGraphState
+    (build-string-index-map-put
+      (build_string_i64_map.with-capacity 32)
+      root-path
+      1)
+    (build-package-graph-node-vec-with-capacity 4)))
+
 (define (build-package-dependency-graph
   [paths : (& cli_option.CompilerInvocationPaths)]
   [manifest-path : String]
@@ -3927,12 +4121,7 @@
     [root-path : String (build-package-normalize-manifest-path manifest-path)]
     [root-dir : String (load.compiler-load-dirname root-path)]
     [initial : BuildPackageGraphState
-      (BuildPackageGraphState
-        (build-string-index-map-put
-          (build_string_i64_map.with-capacity 32)
-          root-path
-          1)
-        (build-package-graph-node-vec-with-capacity 4))]
+      (build-package-graph-initial-state root-path)]
     ;; Normal aliases enter first, so a package that a normal and a test-only
     ;; alias both request is one production node built once.
     [production
@@ -4311,6 +4500,25 @@
                 false))))
         (-= index 1)))
     (Ok out)))
+
+;; A binary's whole native link plan: the root manifest's `(link ...)` inputs,
+;; then its `extern` link metadata, then the dependency section. The dependency
+;; section keeps each package's raw arguments.
+(define (build-package-effective-link-inputs
+  [manifest-inputs : (& build_run_core.SourceToolLinkInputs)]
+  [metadata-inputs : (& build_run_core.SourceToolLinkInputs)]
+  [dep-inputs : (& build_run_core.SourceToolLinkInputs)])
+  (:cold) : build_run_core.SourceToolLinkInputs
+  (build_run_core.clone-source-tool-link-inputs
+    (&
+      (build_run_core.source-tool-link-inputs-merge-with
+        (&
+          (build_run_core.source-tool-link-inputs-merge-with
+            (& (build_run_core.clone-source-tool-link-inputs manifest-inputs))
+            metadata-inputs
+            true))
+        (& (build_run_core.clone-source-tool-link-inputs dep-inputs))
+        false))))
 
 (define (build-package-catalog-dep-root
   [manifest-dir : (& str)]
@@ -8718,14 +8926,13 @@
           stdlib-roots
           manifest-dir
           deps
-          (&
-            (compiler_check_core.compiler-check-package-config
-              (compiler_driver_core.compiler-driver-target-cfgs-with-debug
-                target
-                (target_cfg.compiler-target-user-cfgs cfg-names)
-                debug?)
-              (cfg_core.compiler-cfg-snapshot-to-env graph-cfgs)
-              (cli_svec.clone-vec graph-roots)))))]))
+          (compiler_check_core.compiler-check-package-config
+            (compiler_driver_core.compiler-driver-target-cfgs-with-debug
+              target
+              (target_cfg.compiler-target-user-cfgs cfg-names)
+              debug?)
+            (cfg_core.compiler-cfg-snapshot-to-env graph-cfgs)
+            (cli_svec.clone-vec graph-roots))))]))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -9276,26 +9483,24 @@
                     owned-paths
                     cfgs))
                 (let
+                  [_
+                    (match (build-package-validate-fetched-extern-links
+                      (& request.invocation)
+                      (& decls)
+                      (& paths))
+                      [(Err failure)
+                        (build-package-print-failure failure)
+                        (return (Finished 1))]
+                      [(Ok _) unit])]
                   [metadata-link-inputs : build_run_core.SourceToolLinkInputs
                     (build_run_core.source-tool-link-inputs-from-decls
                       (& decls)
                       (& paths))]
-                  ;; The dependency section keeps each package's raw arguments.
                   [effective-link-inputs : build_run_core.SourceToolLinkInputs
-                    (build_run_core.clone-source-tool-link-inputs
-                      (&
-                        (build_run_core.source-tool-link-inputs-merge-with
-                          (&
-                            (build_run_core.source-tool-link-inputs-merge-with
-                              (&
-                                (build_run_core.clone-source-tool-link-inputs
-                                  (& request.manifest-link-inputs)))
-                              (& metadata-link-inputs)
-                              true))
-                          (&
-                            (build_run_core.clone-source-tool-link-inputs
-                              (& request.dep-link-inputs)))
-                          false)))]
+                    (build-package-effective-link-inputs
+                      (& request.manifest-link-inputs)
+                      (& metadata-link-inputs)
+                      (& request.dep-link-inputs))]
                   [crt-entry : bool
                     (and
                       request.emit-entry
@@ -10600,13 +10805,11 @@
       (build_run_core.source-tool-backend-target
         (target_cfg.clone-compiler-target-cfg (& resolved.values.target)))]
     [doctest-status : i64
-      (doc_test.doc-test-report-status
-        (doc_test.doc-test-typecheck-file-with-roots-and-cfg
-          (owned_view.compiler-owned-shared-view source)
-          (owned_view.compiler-owned-shared-view resolved.stdlib-bindings)
-          (compiler_driver_core.compiler-driver-target-cfgs
-            target
-            (target_cfg.compiler-target-user-cfgs (& resolved.values.cfgs)))))]
+      (doc_test.doc-test-typecheck-file-status
+        (owned_view.compiler-owned-shared-view source)
+        (owned_view.compiler-owned-shared-view resolved.stdlib-bindings)
+        target
+        (& resolved.values.cfgs))]
     (if (= doctest-status 0)
       (let
         [inline-test-status : i64
@@ -11233,7 +11436,7 @@
       (cli_option.cli-args
         "build"
         (str_cat.str-cat
-          "--cfg <name> --stdlib-root <dir> --target <target> --opt-level <0|1|2|s> -Os
+          "--cfg <name> --stdlib-root <dir> --max-errors <n> --target <target> --opt-level <0|1|2|s> -Os
            --debug|-g|--backtrace -o <exe> --backend-mode <mode>
            --manifest-path <file> --profile --release --locked --update-lock "
           (tli_cli.tli-sysroot-cli-options)
@@ -11296,6 +11499,8 @@
           (> (string.string-length (& sysroot-error)) 0)
           (cli_option.cli-args-fail! (&mut args) sysroot-error))))
     (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true)
+    (compiler_driver_core.compiler-driver-use-error-limit!
+      options.paths.max-errors)
     (cond
       [args.failed (Err args.error)]
       [has-source

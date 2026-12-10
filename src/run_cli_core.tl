@@ -55,7 +55,7 @@
 (define (run-cli-source-options)
   (:cold) : String
   (str_cat.str-cat
-    "--stdlib-root <dir> --cfg <name> --target <target> --opt-level <0|1|2|s> -Os
+    "--stdlib-root <dir> --max-errors <n> --cfg <name> --target <target> --opt-level <0|1|2|s> -Os
      --debug|-g|--backtrace --backend-mode <mode> "
     (build_run_core.build-link-cli-options)
     " "
@@ -168,6 +168,7 @@
                 runtime-args))
             (cli_option.cli-args-stop! (&mut args))]))
       (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true)
+      (driver.compiler-driver-use-error-limit! options.paths.max-errors)
       (if args.failed
         (Err args.error)
         (let

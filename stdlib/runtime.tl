@@ -328,15 +328,15 @@
     unit)
   (abort-write-word (cast (- 48 (% value 10)) : u64) 1))
 
-;: Write a signed integer without allocating, including the full INT64_MIN
-;: range needed by division and bounds diagnostics.
+;: Write a signed integer without allocating (both signs via the negative
+;: domain), including the full INT64_MIN range for division and bounds aborts.
 (define (abort-write-signed-decimal [value : i64]) : unit
   (if (< value 0)
     (begin
       ;; "-"
       (abort-write-word 0x2d 1)
       (abort-write-negative-decimal value))
-    (abort-write-decimal (cast value : u64))))
+    (abort-write-negative-decimal (- 0 value))))
 
 (cfg
   compiler-backtrace
@@ -1241,13 +1241,17 @@
 
 ;: Reset the failure marker before a generated test case runs.
 (define (runtime-test-case-begin!) : unit
-  (set! runtime-test-case-failed false))
+  (runtime-test-output-lock!)
+  (set! runtime-test-case-failed false)
+  (runtime-test-output-unlock!))
 
 ;: Record an assertion diagnostic, or abort outside a generated test suite.
 (define (runtime-test-assertion-failure! [message : String]) : unit
   (if runtime-test-suite-active
     (begin
+      (runtime-test-output-lock!)
       (set! runtime-test-case-failed true)
+      (runtime-test-output-unlock!)
       (runtime-test-write-output! (& message)))
     (begin
       (abort-write message)
@@ -1255,10 +1259,14 @@
 
 ;: Finish the current case and return whether any assertion failed.
 (define (runtime-test-case-finish!) : bool
-  (if runtime-test-case-failed
-    (set! runtime-test-failed-count (+ runtime-test-failed-count 1))
-    unit)
-  runtime-test-case-failed)
+  (runtime-test-output-lock!)
+  (let
+    [failed : bool runtime-test-case-failed]
+    (runtime-test-output-unlock!)
+    (if failed
+      (set! runtime-test-failed-count (+ runtime-test-failed-count 1))
+      unit)
+    failed))
 
 ;: Shared finish path. `include-skips` keeps the shipped one-argument runtime
 ;: entry point source-compatible with bootstrap compilers while the current

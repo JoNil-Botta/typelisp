@@ -3,11 +3,22 @@
 (import compiler_lower as lower)
 (import compiler_ir_types as ir)
 (import compiler_ast_types as ast)
+(import compiler_builtin_ids as cbi)
 (import compiler_diagnostic as cdiag)
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
+(import compiler_load as load)
+(import compiler_typecheck_api as tc_api)
+(import compiler_typecheck_core as tc_core)
+(import sym_i64_env)
+(import stdlib.byte_buf)
+(import stdlib.fs)
+(import stdlib.io)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
+(import stdlib.test)
+(import stdlib.vector)
+(import (vector.vector String) as svec)
 
 (define (compiler-lower-spmd-package-callable-source) : String
   "(module spmd_fixture)
@@ -755,7 +766,247 @@
         "scalar lanes 1 [0 active-mask : bool, 1 source 0 varying i64 : i64,"
         " 2 source 1 uniform i64 : i64] index none result varying i64 | "
         "scalar lanes 1 [0 active-mask : bool, 1 source 0 uniform i64 : i64,"
-        " 2 source 1 varying i64 : i64] index none result varying i64"))))
+        " 2 source 1 varying i64 : i64] index none result varying i64"))
+    (compiler-lower-package-type-cleanup-emitted-ok?)))
+
+(define (compiler-lower-package-io-ok? [result : io.ResultIoUnit]) : bool
+  (match result
+    [(OkIoUnit) true]
+    [(ErrIoUnit _) false]))
+
+(define (compiler-lower-package-function-name-contains?
+  [functions : (& ir.CompilerIrFunctionSeq)]
+  [needle : (& str)]) : bool
+  (for [index (iterator.range 0 functions.len)]
+    (match (ir.compiler-ir-function-seq-borrow functions index)
+      [(Function name _ _ _ _ _ _)
+        (let
+          [name-text : String (ir.compiler-ir-symbol-text name)]
+          (when (string.contains (& name-text) needle) (return true)))]))
+  false)
+
+;; Regression for #10831: package src/main.tl structs with (:cleanup ...) and no
+;; field hooks, plus dependency : Decls macro-generated structs with (:cleanup ...),
+;; must emit their cleanup functions while unreferenced cleanups stay pruned.
+(define (compiler-lower-package-type-cleanup-emitted-ok?) : bool
+  (match (fs.try-create-temp-dir "typelisp-lower-pkg-cleanup")
+    [(ErrIoString _) false]
+    [(OkIoString root)
+      (let
+        [src-dir : String (fs.path-join (& root) "src")]
+        [vendor-dir : String (fs.path-join (& root) "vendor")]
+        [dep-dir : String (fs.path-join (& vendor-dir) "cleanup_dep")]
+        [dep-src-dir : String (fs.path-join (& dep-dir) "src")]
+        [pkg-path : String (fs.path-join (& root) "typelisp.pkg")]
+        [main-path : String (fs.path-join (& src-dir) "main.tl")]
+        [res-path : String (fs.path-join (& src-dir) "res.tl")]
+        [dep-pkg-path : String (fs.path-join (& dep-dir) "typelisp.pkg")]
+        [dep-lib-path : String (fs.path-join (& dep-src-dir) "lib.tl")]
+        [pkg-src : String
+          "(package
+  (name \"cleanup_app\")
+  (version \"0.1.0\")
+  (kind \"bin\")
+  (entry \"src/main.tl\")
+  (dependencies
+    (cleanup_dep \"vendor/cleanup_dep\")))"]
+        [dep-pkg-src : String
+          "(package
+  (name \"cleanup_dep\")
+  (version \"0.1.0\")
+  (kind \"lib\")
+  (entry \"src/lib.tl\"))"]
+        [dep-lib-src : String
+          "(defstruct UnusedDepHandle
+  (:cleanup close-unused-dep)
+  (raw i64))
+
+(defmacro (define-dep-handle) : Decls
+  `(begin
+    (defstruct DepHandle
+      (:cleanup close-dep-handle)
+      (raw i64))))"]
+        [res-src : String
+          "(defstruct PkgRes
+  (:cleanup close-pkg-res)
+  (tag i64))
+
+(defstruct UnusedPkgRes
+  (:cleanup close-unused-pkg-res)
+  (tag i64))"]
+        [main-src : String
+          "(module cleanup_app.src.main)
+(import res)
+(import cleanup_dep.src.lib as dep)
+(dep.define-dep-handle)
+
+(defstruct LocalHandle
+  (:cleanup close-local-handle)
+  (id i64))
+
+(define (main) : i64
+  (let
+    [local (LocalHandle 10)]
+    [pkg-res (res.PkgRes 12)]
+    [foreign (DepHandle 20)]
+    (close-local-handle local)
+    (res.close-pkg-res pkg-res)
+    (close-dep-handle foreign)
+    42))"]
+        [dirs-ok : bool
+          (and
+            (compiler-lower-package-io-ok? (fs.try-mkdir (& src-dir)))
+            (compiler-lower-package-io-ok? (fs.try-mkdir (& vendor-dir)))
+            (compiler-lower-package-io-ok? (fs.try-mkdir (& dep-dir)))
+            (compiler-lower-package-io-ok? (fs.try-mkdir (& dep-src-dir))))]
+        [ok : bool
+          (if (not dirs-ok)
+            false
+            (let
+              [_w1 : unit
+                (io.write-file (& pkg-path) (byte_buf.str-as-bytes (& pkg-src)))]
+              [_w2 : unit
+                (io.write-file
+                  (& dep-pkg-path)
+                  (byte_buf.str-as-bytes (& dep-pkg-src)))]
+              [_w3 : unit
+                (io.write-file
+                  (& dep-lib-path)
+                  (byte_buf.str-as-bytes (& dep-lib-src)))]
+              [_w4 : unit
+                (io.write-file (& res-path) (byte_buf.str-as-bytes (& res-src)))]
+              [_w5 : unit
+                (io.write-file
+                  (& main-path)
+                  (byte_buf.str-as-bytes (& main-src)))]
+              [_reset1 : unit (lower.lower-reset-file-state!)]
+              [_reset2 : unit (tc_core.compiler-typecheck-reset-file-state!)]
+              [_reset3 : unit (ci.intern-reset!)]
+              [_reset4 : unit (lower.lower-reset-intern-owned-state!)]
+              [_reset5 : unit (cbi.compiler-builtin-reset!)]
+              [_init : unit (cbi.compiler-builtin-initialize-for-parse!)]
+              [stdlib-roots : svec.Vec (svec.new)]
+              [_stdlib : unit
+                (svec.push-ref! (&mut stdlib-roots) (string.copy "stdlib"))]
+              [cfgs : sym_i64_env.SymI64Env (sym_i64_env.sym-i64-empty)]
+              [pools : ast.AstNodePoolContext
+                (ast.ast-node-pool-context-capture-active)]
+              [prelude : load.ResultCompilerLoadWithPaths
+                (load.compiler-load-executable-prelude
+                  (load.compiler-load-serial-test-session-state)
+                  (svec.clone-vec (& stdlib-roots))
+                  cfgs
+                  pools)]
+              (match prelude
+                [(Err _) false]
+                [(Ok prelude-decls prelude-paths prelude-modules prelude-seen)
+                  (match (load.compiler-load-source-with-paths-and-roots-expect-cfg
+                    (& main-path)
+                    (& main-src)
+                    prelude-seen
+                    (& stdlib-roots)
+                    (ast.AstMaybeModuleName.Some
+                      (ci.intern "cleanup_app.src.main"))
+                    (sym_i64_env.sym-i64-empty))
+                    [(Err _) false]
+                    [(Ok entry-decls entry-paths entry-modules _)
+                      (let
+                        [decls : ast.AstDeclList
+                          (load.compiler-load-decl-list-append
+                            (& prelude-decls)
+                            (& entry-decls))]
+                        [paths : ast.AstDeclPathList
+                          (ast.ast-decl-path-list-with-modules
+                            (load.compiler-load-decl-path-list-append
+                              (& prelude-paths)
+                              (& entry-paths))
+                            (&
+                              (load.compiler-load-decl-module-list-append
+                                (& prelude-modules)
+                                (& entry-modules))))]
+                        [owner : lower.CompilerLowerState
+                          (lower.compiler-lower-state-new)]
+                        [_own : unit
+                          (lower.compiler-lower-state-enable-module-ownership!
+                            owner
+                            false)]
+                        [result : lower.ResultCompilerLower
+                          (lower.lower-standalone-result
+                            owner
+                            (lower.lower-compiler-program-with-decl-paths-mode-cache-and-state
+                              owner
+                              (string.copy (& main-path))
+                              (ast.ast-program decls)
+                              paths
+                              (lower.CompilerLowerMode.Scalar)
+                              stdlib-roots
+                              (sym_i64_env.sym-i64-empty)
+                              "pkg-cleanup-10831"
+                              tc_api.typecheck-post-expand-keep))]
+                        (match result
+                          [(Ok program _ lower-owner)
+                            (let
+                              [emitted-ok : bool
+                                (match (& program)
+                                  [(Program _ functions _ _authority)
+                                    (and
+                                      (compiler-lower-package-function-name-contains?
+                                        functions
+                                        "close_2dlocal_2dhandle")
+                                      (compiler-lower-package-function-name-contains?
+                                        functions
+                                        "close_2dpkg_2dres")
+                                      (compiler-lower-package-function-name-contains?
+                                        functions
+                                        "close_2ddep_2dhandle")
+                                      (not
+                                        (compiler-lower-package-function-name-contains?
+                                          functions
+                                          "close_2dunused_2dpkg_2dres"))
+                                      (not
+                                        (compiler-lower-package-function-name-contains?
+                                          functions
+                                          "close_2dunused_2ddep")))])]
+                              (lower.compiler-lower-arena-state-release!
+                                (lower.compiler-lower-state-arenas lower-owner))
+                              emitted-ok)]
+                          [(Err _) false]))])])))]
+        [_rm1 : bool
+          (compiler-lower-package-io-ok?
+            (fs.try-remove-file-if-exists (& main-path)))]
+        [_rm1b : bool
+          (compiler-lower-package-io-ok?
+            (fs.try-remove-file-if-exists (& res-path)))]
+        [_rm2 : bool
+          (compiler-lower-package-io-ok?
+            (fs.try-remove-file-if-exists (& pkg-path)))]
+        [_rm3 : bool
+          (compiler-lower-package-io-ok?
+            (fs.try-remove-file-if-exists (& dep-lib-path)))]
+        [_rm4 : bool
+          (compiler-lower-package-io-ok?
+            (fs.try-remove-file-if-exists (& dep-pkg-path)))]
+        [_rm5 : bool
+          (compiler-lower-package-io-ok?
+            (fs.try-remove-dir-if-exists (& dep-src-dir)))]
+        [_rm6 : bool
+          (compiler-lower-package-io-ok?
+            (fs.try-remove-dir-if-exists (& dep-dir)))]
+        [_rm7 : bool
+          (compiler-lower-package-io-ok?
+            (fs.try-remove-dir-if-exists (& vendor-dir)))]
+        [_rm8 : bool
+          (compiler-lower-package-io-ok?
+            (fs.try-remove-dir-if-exists (& src-dir)))]
+        [_rm9 : bool
+          (compiler-lower-package-io-ok? (fs.try-remove-dir-if-exists (& root)))]
+        ok)]))
+
+(test
+  compiler-lower-package-type-cleanup-emitted
+  (test.assert-true
+    (compiler-lower-package-type-cleanup-emitted-ok?)
+    "package src/main.tl and dependency : Decls macro type cleanups are emitted"))
 
 (define (lower-spmd-package-structural-identity-components
   [intern-state : ci.InternCompatState]

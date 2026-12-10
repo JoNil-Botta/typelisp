@@ -38,6 +38,8 @@ Common Command Options:
     --backend-mode <mode>          scalar, sse2, avx2, or avx512
     --manifest-path <file>         Package manifest path
     --stdlib-root <dir>            Search root for stdlib/... imports
+    --max-errors <n>               Errors reported per compiled root before
+                                   stopping (1 to 1000000; default 50)
     --opt-level <0|1|2|s>|-Os            Select optimizer level
     --debug, -g                    Emit source line and unwind debug information
     --backtrace                    Alias for --debug (includes fatal-backtrace metadata)
@@ -73,8 +75,8 @@ Summary:
     "Build a source file or package artifact"
     ""
     "Usage:
-    typelisp build <file.tl> [-o <exe>] [--debug|-g|--backtrace] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--cfg <name>...]
-    typelisp build [--deps-only] [--manifest-path <typelisp.pkg>] [--debug|-g|--backtrace] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--cfg <name>...]
+    typelisp build <file.tl> [-o <exe>] [--debug|-g|--backtrace] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--max-errors <n>] [--cfg <name>...]
+    typelisp build [--deps-only] [--manifest-path <typelisp.pkg>] [--debug|-g|--backtrace] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--max-errors <n>] [--cfg <name>...]
 
 Summary:
     Build a source file or package artifact.
@@ -102,6 +104,7 @@ Summary:
     --link-arg <arg>\t               Pass a raw native linker argument
     --link-explain <file>\t          Write why the internal linker kept or dropped each input
     --cfg <name>\t                   Enable a repeatable compile-time cfg predicate name
+    --max-errors <n>\t               Errors reported per compiled root before stopping (1 to 1000000; default 50)
     --stdlib-root <dir>\t            Search root for stdlib/... imports
     --sysroot <dir>\t                Require the selected target bundle in this sysroot
     --no-prebuilt-stdlib\t           Skip prebuilt stdlib discovery
@@ -146,8 +149,8 @@ Prune skips entries that a running build or worker is using.
     "Type check a source file or package"
     ""
     "Usage:
-    typelisp check [<file.tl>] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...]
-    typelisp check --batch <inputs.txt> [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...]
+    typelisp check [<file.tl>] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--max-errors <n>]
+    typelisp check --batch <inputs.txt> [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--max-errors <n>]
 
 Summary:
     Type check a source file or package.
@@ -166,6 +169,7 @@ Summary:
     --backend-mode <mode>\t          Validate scalar, sse2, avx2, or avx512; no code is emitted
     --opt-level <0|1|2|s>|-Os\t            Validate optimizer selection; no code is emitted
     --debug, -g, --backtrace\t        Accept debug selection; no code is emitted
+    --max-errors <n>\t               Errors reported per compiled root before stopping (1 to 1000000; default 50)
     --stdlib-root <dir>\t            Search root for stdlib/... imports
     --sysroot <dir>\t                Select a prebuilt stdlib sysroot
     --no-prebuilt-stdlib\t           Skip prebuilt stdlib discovery
@@ -242,9 +246,9 @@ Summary:
     "Generate assembly or IR"
     ""
     "Usage:
-    typelisp compile <file.tl> [-o <file>] [--debug|-g|--backtrace] [--emit-ir | --dump-ir [after-<pass>] | --emit-tli] [--verify-ir] [--trace-passes] [--pic | --no-entry] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--extra-tli <file>...] [--cfg <name>...] [--profile-allocations]
-    typelisp compile --batch <input-output-list> [--debug|-g|--backtrace] [--no-entry] [--verify-ir] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--extra-tli <file>...] [--cfg <name>...] [--prefix-cache-stats] [--profile-allocations]
-    typelisp compile --batch <artifact-list> --windows-coff-plan <result-plan> --target windows-x86_64 [--debug|-g|--backtrace] [--no-entry] [--verify-ir] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--extra-tli <file>...] [--cfg <name>...] [--prefix-cache-stats] [--profile-allocations]
+    typelisp compile <file.tl> [-o <file>] [--debug|-g|--backtrace] [--emit-ir | --dump-ir [after-<pass>] | --emit-tli] [--verify-ir] [--trace-passes] [--pic | --no-entry] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--max-errors <n>] [--extra-tli <file>...] [--cfg <name>...] [--profile-allocations]
+    typelisp compile --batch <input-output-list> [--debug|-g|--backtrace] [--no-entry] [--verify-ir] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--max-errors <n>] [--extra-tli <file>...] [--cfg <name>...] [--prefix-cache-stats] [--profile-allocations]
+    typelisp compile --batch <artifact-list> --windows-coff-plan <result-plan> --target windows-x86_64 [--debug|-g|--backtrace] [--no-entry] [--verify-ir] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--max-errors <n>] [--extra-tli <file>...] [--cfg <name>...] [--prefix-cache-stats] [--profile-allocations]
 
 Summary:
     Generate assembly, an IR summary, a deterministic textual IR dump, or a metadata-only .tli bundle.
@@ -271,6 +275,7 @@ Summary:
     --debug, -g\t                    Emit source line and unwind debug information
     --backtrace\t                    Alias for --debug (includes fatal-backtrace metadata)
     --profile-allocations\t          Report compiler arena ownership by phase
+    --max-errors <n>\t               Errors reported per compiled root before stopping (1 to 1000000; default 50)
     --stdlib-root <dir>\t            Search root for stdlib/... imports
     --extra-tli <file>\t             Preload a metadata-only .tli bundle for non-stdlib imports (repeatable)
     --cfg <name>\t                   Enable a compile-time cfg predicate name
@@ -285,11 +290,11 @@ Summary:
     "Generate documentation or run doc tests"
     ""
     "Usage:
-    typelisp doc <file.tl> [<out.md>|-o <out.md>] [--stdlib-root <dir>...]
+    typelisp doc <file.tl> [<out.md>|-o <out.md>] [--stdlib-root <dir>...] [--max-errors <n>]
     typelisp doc [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--open] [--no-deps]
-    typelisp doc -o <out.md> [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--stdlib-root <dir>...]
-    typelisp doc --test [<file.tl>...] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--stdlib-root <dir>...]
-    typelisp doc --test --batch <inputs.txt> [--stdlib-root <dir>...] [--prefix-cache-stats]
+    typelisp doc -o <out.md> [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--stdlib-root <dir>...] [--max-errors <n>]
+    typelisp doc --test [<file.tl>...] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--stdlib-root <dir>...] [--max-errors <n>]
+    typelisp doc --test --batch <inputs.txt> [--stdlib-root <dir>...] [--max-errors <n>] [--prefix-cache-stats]
     typelisp doc --html <file.tl> [<imported.tl>...] <out.html>
     typelisp doc --load <file.tl> <out.md> [--stdlib-root <dir>...]
 
@@ -311,6 +316,7 @@ Summary:
     --offline\t                      Run no remote Git operation; use lock pins and cached sources
     --frozen\t                       --locked and --offline, and leave the package cache unchanged
     --update-lock\t                  Refresh remote pins and rewrite typelisp.lock
+    --max-errors <n>\t               Errors reported per compiled root before stopping (1 to 1000000; default 50)
     --stdlib-root <dir>\t            Search root for stdlib/... imports
     --message-format <human|json>\t  Write versioned NDJSON events to stdout in json mode
 "
@@ -504,7 +510,7 @@ Summary:
     "Lint source files or a package"
     ""
     "Usage:
-    typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--extra-tli <file>...] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...] [--fix | --fix-dry-run] [--fix-include-maybe-incorrect]
+    typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--max-errors <n>] [--extra-tli <file>...] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...] [--fix | --fix-dry-run] [--fix-include-maybe-incorrect]
 
 Summary:
     Lint source files or every source in a package.
@@ -539,6 +545,7 @@ Summary:
     --backend-mode <mode>\t          Validate scalar, sse2, avx2, or avx512; no code is emitted
     --opt-level <0|1|2|s>|-Os\t            Validate optimizer selection; no code is emitted
     --debug, -g, --backtrace\t        Accept debug selection; no code is emitted
+    --max-errors <n>\t               Errors reported per compiled root before stopping (1 to 1000000; default 50)
     --stdlib-root <dir>\t            Search root for stdlib/... imports
     --extra-tli <file>\t             Load dependency interfaces that match each file's cfg
 "
@@ -610,8 +617,8 @@ REPL Commands:
     "Compile, link, and run a source file or package"
     ""
     "Usage:
-    typelisp run <file.tl> [--debug|-g|--backtrace] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--cfg <name>...] [-- args...]
-    typelisp run [--manifest-path <typelisp.pkg>] [--debug|-g|--backtrace] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--cfg <name>...] [-- args...]
+    typelisp run <file.tl> [--debug|-g|--backtrace] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--max-errors <n>] [--cfg <name>...] [-- args...]
+    typelisp run [--manifest-path <typelisp.pkg>] [--debug|-g|--backtrace] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--max-errors <n>] [--cfg <name>...] [-- args...]
 
 Summary:
     Compile, link, and run a source file or package binary.
@@ -629,6 +636,7 @@ Summary:
     --opt-level <0|1|2|s>|-Os\t            Optimizer level (source default 1; package release 2, dev 0)
     --debug, -g\t                    Emit line tables and linker debug information
     --backtrace\t                    Alias for --debug (includes fatal-backtrace metadata)
+    --max-errors <n>\t               Errors reported per compiled root before stopping (1 to 1000000; default 50)
     --stdlib-root <dir>\t            Search root for stdlib/... imports
     --cfg <name>\t                   Enable a repeatable compile-time cfg predicate name
     --link-lib <name>\t              Link a named native library for source runs
@@ -645,9 +653,9 @@ Summary:
     "Run or check inline tests"
     ""
     "Usage:
-    typelisp test [--check] [--filter <substring>|--exact <name>] [--include-ignored] [--include-slow] [--shuffle [--seed <u64>]] [<file.tl>] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--cfg <name>...] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...]
-    typelisp test [--check] [--filter <substring>|--exact <name>] [--include-ignored] [--include-slow] [--shuffle [--seed <u64>]] --batch <inputs.txt> [--combined] [--target <target>] [--cfg <name>...] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--prefix-cache-stats]
-    typelisp test --list [--filter <substring>|--exact <name>] [--include-ignored] [--include-slow] [--shuffle [--seed <u64>]] [<file.tl>] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--batch <inputs.txt>] [--cfg <name>...] [--stdlib-root <dir>...]
+    typelisp test [--check] [--filter <substring>|--exact <name>] [--include-ignored] [--include-slow] [--shuffle [--seed <u64>]] [<file.tl>] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--cfg <name>...] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--max-errors <n>]
+    typelisp test [--check] [--filter <substring>|--exact <name>] [--include-ignored] [--include-slow] [--shuffle [--seed <u64>]] --batch <inputs.txt> [--combined] [--target <target>] [--cfg <name>...] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--max-errors <n>] [--prefix-cache-stats]
+    typelisp test --list [--filter <substring>|--exact <name>] [--include-ignored] [--include-slow] [--shuffle [--seed <u64>]] [<file.tl>] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--batch <inputs.txt>] [--cfg <name>...] [--stdlib-root <dir>...] [--max-errors <n>]
 
 Summary:
     Run or typecheck inline `(test ...)` declarations.
@@ -685,6 +693,7 @@ Summary:
     --opt-level <0|1|2|s>|-Os\t            Select selfhost test harness optimization
     --debug, -g\t                    Emit harness debug and fatal-backtrace metadata
     --backtrace\t                    Alias for --debug
+    --max-errors <n>\t               Errors reported per compiled root before stopping (1 to 1000000; default 50)
     --stdlib-root <dir>\t            Search root for stdlib/... imports
     --sysroot <dir>\t                Select a prebuilt stdlib sysroot
     --no-prebuilt-stdlib\t           Skip prebuilt stdlib discovery
@@ -710,6 +719,30 @@ Summary:
     --dependency-context <normal|test>\t  Dependency context (default test)
     --invert <selector>\t            Show the edges that reach one dependency, by alias or package name
     --duplicates\t                   Show only sources shared by aliases and names with several sources
+"
+    ""))
+
+(define (cli-metadata-page) : CommandPage
+  (CommandPage
+    "metadata"
+    "Print the package graph as one versioned JSON document"
+    ""
+    "Usage:
+    typelisp metadata [--manifest-path <typelisp.pkg>] [--target <target>] [--profile <name>|--release] [--cfg <name>]...
+
+Summary:
+    Print one JSON document (schema_version 1) on stdout: packages with
+    sources, exact commits and planned artifacts, declared edges with their
+    activation, the effective configuration with origins, and the ordered
+    production native-link plan from manifest declarations. Reads the
+    manifest, typelisp.lock, and the package cache only; nothing is fetched,
+    written, built, or run.
+"
+    "    --manifest-path <file>\t         Defaults to nearest typelisp.pkg upward
+    --target <target>\t              linux-x86_64 or windows-x86_64 (default host)
+    --profile <name>\t               Package profile (default dev)
+    --release\t                      Select the release profile
+    --cfg <name>\t                   Add a compile-time cfg flag
 "
     ""))
 
@@ -759,20 +792,56 @@ Summary:
   (CommandPage
     "toolchain"
     "Discover an installed toolchain for explicit import"
-    "discover-linux"
+    "discover-linux import-windows discover-windows"
     "Usage:
-    typelisp toolchain discover-linux --driver <path> --dialect <gcc|clang> --scratch <dir>
+    typelisp toolchain discover-linux --driver <path> --dialect <gcc|clang> --scratch <dir> --runtime-floor <ver> [--profile-id <id>] [--out-dir <dir>]
+    typelisp toolchain import-windows --vc-lib <dir> --ucrt-lib <dir> --um-lib <dir> --linker <path> --archiver <path> --toolset-version <v> --sdk-version <v> [options]
+    typelisp toolchain discover-windows --sdk-root <dir> (--vs-root <dir> | --vswhere <path> --scratch <dir>) [options]
+
+Commands:
+    discover-linux    Probe one x86-64 Linux GCC or Clang driver in a clean
+                      environment, print the discovered import request, then
+                      import it and print one sealed profile fingerprint or
+                      unsupported reason per output mode
+    import-windows    Pin explicit x64 MSVC/UCRT library roots and tools (VS,
+                      SDK or xwin-style trees) and print the imported profiles;
+                      nothing is executed
+    discover-windows  Derive those roots from one Visual Studio installation,
+                      named directly or selected through a caller-named vswhere,
+                      and one Windows SDK root, then import them
 
 Summary:
-    Run bounded, clean-environment probes of one installed x86-64 Linux GCC or
-    Clang driver and print the discovered import request. PATH is never
-    searched and no command the driver emits is executed. Probes run in a new
+    PATH is never searched. Probes run with an empty environment in a new
     private directory inside --scratch, removed afterwards; nothing else in
-    --scratch is written.
+    --scratch is written. Discovery never picks the newest of several
+    installations or SDK versions: name one exactly.
+    No command a Linux driver emits is executed. The libc runtime floor of
+    discover-linux is declared by the caller, never discovered.
 "
-    "    --driver <path>\t                Absolute path of the driver to probe
-    --dialect <gcc|clang>\t          Declared driver command-line dialect
-    --scratch <dir>\t                Existing absolute directory to hold the private probe directory
+    "    --driver <path>	                discover-linux: absolute path of the driver to probe
+    --dialect <gcc|clang>	          discover-linux: declared driver command-line dialect
+    --scratch <dir>	                Existing absolute directory for private probe files
+    --runtime-floor <ver>	          discover-linux: declared libc runtime floor, MAJOR.MINOR[.PATCH]
+    --out-dir <dir>	                discover-linux: existing directory to write each sealed profile frame into
+    --vc-lib <dir>	                 import-windows: VC toolset lib/x64 directory
+    --ucrt-lib <dir>	               import-windows: SDK UCRT x64 library directory
+    --um-lib <dir>	                 import-windows: SDK UM x64 library directory
+    --compiler <path>	              import-windows: compiler identity to pin
+    --linker <path>	                import-windows: linker identity to pin
+    --archiver <path>	              import-windows: archiver identity to pin
+    --assembler <path>	             import-windows: assembler identity to pin
+    --vs-root <dir>	                discover-windows: Visual Studio installation
+    --vswhere <path>	               discover-windows: trusted vswhere.exe to run
+    --instance <id|path>	           discover-windows: vswhere instance to select
+    --prerelease	                   discover-windows: admit prerelease instances
+    --sdk-root <dir>	               discover-windows: Windows SDK root
+    --arch <x64>	                   discover-windows: host and target architecture
+    --probe-crt	                    discover-windows: run the four CRT probes
+    --family <msvc|llvm>	           Tool family (default msvc)
+    --toolset-version <v>	          Exact VC toolset version
+    --sdk-version <v>	              Exact Windows SDK version
+    --crt-modes <list>	             Comma list of md, mdd, mt, mtd (default all)
+    --profile-id <id>	              Profile id prefix (default linux-<dialect> or windows-msvc)
 "
     ""))
 
@@ -795,15 +864,16 @@ Summary:
     [14 (cli-inspect-page)]
     [15 (cli-lint-page)]
     [16 (cli-lsp-page)]
-    [17 (cli-new-page)]
-    [18 (cli-repl-page)]
-    [19 (cli-run-page)]
-    [20 (cli-test-page)]
-    [21 (cli-toolchain-page)]
-    [22 (cli-tree-page)]
-    [23 (cli-help-page)]
-    [24 (cli-completions-page)]
-    [25 (cli-reference-page)]
+    [17 (cli-metadata-page)]
+    [18 (cli-new-page)]
+    [19 (cli-repl-page)]
+    [20 (cli-run-page)]
+    [21 (cli-test-page)]
+    [22 (cli-toolchain-page)]
+    [23 (cli-tree-page)]
+    [24 (cli-help-page)]
+    [25 (cli-completions-page)]
+    [26 (cli-reference-page)]
     [_ (CommandPage "" "" "" "" "" "")]))
 
 (define (page [name : (& str)]) : CommandPage

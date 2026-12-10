@@ -1,0 +1,4 @@
+# One function's abort rows name two paths (main.tl, then helper.tl between two main.tl rows).
+abort_row_paths_first|all|0,2|tests/integration/abort_row_paths/main.tl|135|-|0 1 1|helper.tl|expected-stderr:tl: $SRC:9:6: integer division or remainder error: dividend=70 divisor=0\n
+abort_row_paths_other|all|0,2|tests/integration/abort_row_paths/main.tl|135|-|1 0 1|helper.tl|expected-stderr:tl: $CASEDIR/helper.tl:4:4: integer division or remainder error: dividend=91 divisor=0\n
+abort_row_paths_last|all|0,2|tests/integration/abort_row_paths/main.tl|135|-|1 1 0|helper.tl|expected-stderr:tl: $SRC:9:42: integer division or remainder error: dividend=72 divisor=0\n

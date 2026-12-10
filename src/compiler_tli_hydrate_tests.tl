@@ -777,6 +777,27 @@
     (fs.try-remove-dir-if-exists (& lib))
     unit))
 
+(define (tli-test-owned-trust? [options : (& cli_option.TliSysrootOptions)]) : bool
+  (match (sysroot.tli-sysroot-trust options)
+    [(Owned) true]
+    [_ false]))
+
+(test
+  tli-sysroot-trust-is-owned-only-beside-the-compiler
+  (test.assert-true
+    (tli-test-owned-trust?
+      (& (cli_option.TliSysrootOptions "" false "" "" "bin/typelisp" "")))
+    "automatic discovery owns its sysroot")
+  (test.assert-false
+    (tli-test-owned-trust?
+      (&
+        (cli_option.TliSysrootOptions "explicit" false "" "" "bin/typelisp" "")))
+    "--sysroot is verified")
+  (test.assert-false
+    (tli-test-owned-trust?
+      (& (cli_option.TliSysrootOptions "" false "env" "" "bin/typelisp" "")))
+    "an environment sysroot is verified"))
+
 (test
   tli-sysroot-selection-order
   (tli-test-mkdir "target")
@@ -961,9 +982,10 @@
 (define (tli-test-extract-io) : tli.TliBundle
   (api.compiler-typecheck-reset-load-session!)
   (let
-    [files : (Array String 12)
+    [files : (Array String 13)
       (array
         "io.tl"
+        "atomic.tl"
         "byte_buf.tl"
         "checked_size.tl"
         "clone.tl"
@@ -978,6 +1000,14 @@
     [sources : (__tl_dyn-array extract.TliSource)
       (__tl_make-array extract.TliSource (array-length files))]
     [roots : strings.Vec (strings.new)]
+    [stdlib-roots : strings.Vec (strings.new)]
+    ;; As in the sysroot builder, `stdlib/` sources are the stdlib provider.
+    [_stdlib-root : unit
+      (begin
+        (strings.push-ref! (&mut stdlib-roots) "stdlib")
+        (load.compiler-load-session-state-note-configured-stdlib-roots!
+          (& load.compiler-load-active-session-state)
+          (& stdlib-roots)))]
     [cfgs : sym_i64_env.SymI64Env
       (target_cfg.compiler-target-cfgs
         (target_cfg.compiler-target-cfg-host)
@@ -1083,8 +1113,8 @@
       [(Ok root)
         (test.assert-i64-eq
           (hydrate.tli-catalog-ready-count (& catalog))
-          12
-          "stdlib.io has eleven transitive dependencies")
+          13
+          "stdlib.io has twelve transitive dependencies")
         (match (hydrate.tli-catalog-record (& catalog) root)
           [(Some row) (tli-test-io-facts row)]
           [(None) (io.panic "stdlib.io did not hydrate")])]
@@ -1094,12 +1124,16 @@
         (hydrate.tli-catalog-startup-symbols (& catalog))]
       (test.assert-i64-eq
         (array-length symbols)
-        1
-        "only format_writer_core requires runtime initialization")
+        2
+        "format_writer_core and io require runtime initialization")
       (test.assert-owned-string-eq
         (intern.intern-str (array-ref symbols 0))
         "__tl_mod_init_stdlib.format_writer_core"
-        "initialize the writer registry"))))
+        "initialize the writer registry")
+      (test.assert-owned-string-eq
+        (intern.intern-str (array-ref symbols 1))
+        "__tl_mod_init_stdlib.io"
+        "initialize the io stdin state slot"))))
 
 (test
   tli-hydrates-stdlib-io-transitive-closure
@@ -1130,13 +1164,18 @@
         (hydrate.tli-catalog-startup-symbols (& catalog))]
       (test.assert-i64-eq
         (array-length inits)
-        1
-        "one archive startup init symbol")
+        2
+        "two archive startup init symbols")
       (test.assert-owned-string-eq
         (hydrate.tli-hydrate-archive-user-symbol
           (& (intern.intern-str (array-ref inits 0))))
         "_tl___tl_mod_init_stdlib_format_writer_core"
-        "writer registry archive startup symbol"))))
+        "writer registry archive startup symbol")
+      (test.assert-owned-string-eq
+        (hydrate.tli-hydrate-archive-user-symbol
+          (& (intern.intern-str (array-ref inits 1))))
+        "_tl___tl_mod_init_stdlib_io"
+        "io archive startup symbol"))))
 
 (test
   tli-lazy-open-and-archive-startup-symbols
@@ -1238,12 +1277,16 @@
                 (hydrate.tli-multi-startup-archive-symbols (& holder.multi))]
               (test.assert-i64-eq
                 (array-length inits)
-                1
-                "one startup wrapper in the attached closure")
+                2
+                "two startup wrappers in the attached closure")
               (test.assert-owned-string-eq
                 (string.copy (& (array-ref inits 0)))
                 "_tl___tl_mod_init_stdlib_format_writer_core"
-                "attached writer registry startup symbol"))])))
+                "attached writer registry startup symbol")
+              (test.assert-owned-string-eq
+                (string.copy (& (array-ref inits 1)))
+                "_tl___tl_mod_init_stdlib_io"
+                "attached io startup symbol"))])))
     ;; The fixture has no backing stdlib.tli pathname. The transcript must
     ;; identify exactly the bytes attached above, even on a second lookup.
     (let

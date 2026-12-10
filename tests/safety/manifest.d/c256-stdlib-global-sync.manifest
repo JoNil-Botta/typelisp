@@ -1,0 +1,9 @@
+# Safety corpus cases: stdlib globals reachable from spawned tasks are synchronized (#11178).
+# Atomic stdlib counters/flags stay race-free under concurrent spawned callers;
+# lock-guarded runtime harness state stays rejected because the lock is not visible to the checker.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+thread_global_race_stdlib_hmac_generation_ok|run-exit|tests/safety/thread_global_race_stdlib_hmac_generation_ok.tl|42|-
+thread_global_race_stdlib_net_fake_contexts_ok|run-exit|tests/safety/thread_global_race_stdlib_net_fake_contexts_ok.tl|42|-
+thread_global_race_stdlib_local_ipc_fake_count_ok|run-exit|tests/safety/thread_global_race_stdlib_local_ipc_fake_count_ok.tl|42|-
+thread_global_race_stdlib_test_assert_reject|check-fail|tests/safety/thread_global_race_stdlib_test_assert_reject.tl|-|error[E0217]: typecheck: ti.spawn task cannot read mutable global `runtime-test-suite-active` without synchronization

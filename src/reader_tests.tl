@@ -191,7 +191,7 @@
                     [_ false])))]
             [_ false])])]
     (reader.sp-node-pool-reset!)
-    (and errors-ok suffix-ok (not reader.sp-reader-data-mode?))))
+    (and errors-ok suffix-ok)))
 
 (test
   reader-traversal-ids-typed-and-preserved

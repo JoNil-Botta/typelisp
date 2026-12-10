@@ -1,0 +1,5 @@
+path	required	advisory	reason
+src/compiler_x64_mir_object.tl	stage2-selfhost-compile-manifest,stage2-backend-source-import-context,stage2-static-elf-link,stage2-windows-coff-batch-plan,stage2-codegen-target-parity	@compiler	Direct binary MirObjectUnit pipeline for ELF64 and COFF64 static data.
+src/compiler_x64_mir_object_tests.tl	stage2-inline-typelisp-tests,stage2-codegen-target-parity	@compiler	ELF64/COFF64 direct binary static data parity and closed-ELF literal pruning tests.
+src/compile_manifest.d/c260-x64-mir-object.manifest	stage2-selfhost-compile-manifest	-	Selfhost compile manifest entry for compiler_x64_mir_object.
+scripts/codegen-target-dispatch.d/compiler_x64_mir_object_tests.tsv	stage2-codegen-target-parity	-	Target-dispatch test inventory for compiler_x64_mir_object_tests.

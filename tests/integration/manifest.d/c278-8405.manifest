@@ -1,0 +1,4 @@
+# SPMD computed varying-i64 gathers (#8405).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c278_8405_computed_gather_integration|all|0,1,2|tests/integration/c278_8405_computed_gather_integration.tl|42|-|-|stdlib/math.tl|-

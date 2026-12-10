@@ -125,3 +125,43 @@ run check "{{dir}}/entry.tl" --target {{target}} --stdlib-root "{{dir}}"
 exit 1
 stderr order error[E0103]: parse: malformed define || first.tl:2:1 || error[E0301]: compiler-load: cannot read import || second.tl:4:1
 stderr count-fixed = 2 error[
+
+# One load parses each source once and reuses it for every later import of the
+# same file (#10495), without changing which file an import selects: a nested
+# package importer keeps its sibling `helper.tl` over the package root's copy,
+# while a load rooted at the entry's directory selects the root copy.
+
+case loader-shared-sources-nested-importer-keeps-sibling-helper
+file typelisp.pkg
+(package (name "shadow") (version "0.1.0") (kind "bin") (entry "src/main.tl"))
+end-file
+file src/main.tl
+(import nested.user as u)
+(define (main) : i64 (u.use))
+end-file
+file src/root_main.tl
+(import nested.root_user as r)
+(define (main) : i64 (r.use))
+end-file
+file src/helper.tl
+(define (root-only) : i64 1)
+end-file
+file src/nested/helper.tl
+(define (nested-only) : i64 2)
+end-file
+file src/nested/user.tl
+(import helper as h)
+(define (use) : i64 (h.nested-only))
+end-file
+file src/nested/root_user.tl
+(import helper as h)
+(define (use) : i64 (h.root-only))
+end-file
+step package-selects-sibling
+run check --manifest-path "{{dir}}/typelisp.pkg" --target {{target}}
+exit 0
+stderr not-contains error[
+step entry-root-selects-root-copy
+run check "{{dir}}/src/root_main.tl" --target {{target}}
+exit 0
+stderr not-contains error[

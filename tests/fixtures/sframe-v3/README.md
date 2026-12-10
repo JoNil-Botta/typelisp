@@ -38,6 +38,3 @@ exercised by
 used by that oracle. `scripts/verify-sframe-v3-corpus.sh` is the dedicated
 bounded external oracle: it rejects any tool version other than GNU binutils
 2.47 before regenerating and checking both byte streams and `readelf` facts.
-
-Run `scripts/measure-sframe-v3-codec.sh --compiler PATH` for the separate
-1k/10k/100k linearity, ownership, wall-time, output-size, and peak-RSS report.

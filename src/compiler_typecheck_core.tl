@@ -39,6 +39,7 @@
 (import (vector.vector String) as svec)
 (import token)
 (cfg compile-profile (import stdlib.profile))
+(cfg (any compile-profile test) (import compiler_profile_peak as profile_peak))
 (import compiler_tli_types as tli)
 (import compiler_tli_hydrate as tli_hydrate)
 (cfg
@@ -1047,7 +1048,7 @@
   `(let
     [cell : (__tl_dyn-array TcJobStateData) (__tl_make-array TcJobStateData 1)]
     [owner : i64 (arena.tl_arena_current)]
-    [macro-state-addresses : (__tl_dyn-array i64) (__tl_make-array i64 21)]
+    [macro-state-addresses : (__tl_dyn-array i64) (__tl_make-array i64 22)]
     (begin
       ;; The directory never grows, so TcMacroState may carry its data pointer
       ;; directly. Slots 0-10 hold the lazy macro substates and slot 11 is
@@ -1058,7 +1059,8 @@
       ;; own the nominal/type-name and clone families. Profile/test builds use
       ;; slot 17 for the job-owned typecheck metrics view; slot 18 lazily owns
       ;; the module declaration/import index in every build, and slot 19 the
-      ;; type-walk table (canonical type IDs for equality).
+      ;; type-walk table (canonical type IDs for equality). Slot 21 holds the
+      ;; job's `--profile-allocations` session word (zero when inactive).
       (set! (array-ref macro-state-addresses 12) owner)
       (cfg
         (any compile-profile test)
@@ -1120,6 +1122,16 @@
   (define (tc-job-state-new) : TcJobState
     (tc-job-state-new-from-profile-metrics-address (cast 0 : u64))))
 
+;; A serial job's private typecheck metrics view. It also holds the job's
+;; compile-wide peak cells at the offset they occupy in a
+;; `CompilerProfileState`-backed view; they stay zero (inactive) here.
+(cfg
+  (any compile-profile test)
+  (define (compiler-tc-private-profile-metrics-new) : (__tl_dyn-array i64)
+    (__tl_make-array
+      i64
+      profile_peak.compiler-profile-peak-typecheck-view-capacity)))
+
 (cfg
   (any compile-profile test)
   (define (tc-job-state-new) : TcJobState
@@ -1127,7 +1139,7 @@
       compile-profile
       (let
         [metrics : (__tl_dyn-array i64)
-          (__tl_make-array i64 compiler-tc-profile-metric-count)]
+          (compiler-tc-private-profile-metrics-new)]
         (tc-job-state-new-with-profile-metrics-address
           (unsafe
             (ptr->int (ptr-cast (__tl_array-data metrics) : (Ptr i64))))))
@@ -1138,6 +1150,23 @@
 
 (define (tc-job-state-reset-advisories! [state : TcJobState]) : unit
   (cdiag.compiler-advisory-sink-reset! (tc-job-state-advisory-sink state)))
+
+;; The `--profile-allocations` session this job reports to. The driver sets it
+;; once when it creates the job, before any phase runs.
+(define (tc-macro-state-allocation-profile [state : TcMacroState]) : allocation_profile.CompilerAllocationProfile
+  (allocation_profile.CompilerAllocationProfile
+    (tc-macro-state-slot-address state tc-macro-state-slot-allocation-profile)))
+
+(define (tc-job-state-allocation-profile [state : TcJobState]) : allocation_profile.CompilerAllocationProfile
+  (tc-macro-state-allocation-profile (tc-job-state-macro-state state)))
+
+(define (tc-job-state-allocation-profile-set!
+  [state : TcJobState]
+  [profile : allocation_profile.CompilerAllocationProfile]) : unit
+  (tc-macro-state-slot-address-set!
+    (tc-job-state-macro-state state)
+    tc-macro-state-slot-allocation-profile
+    profile.word))
 
 (define (tc-job-state-macro-state [state : TcJobState]) : TcMacroState
   (TcMacroState
@@ -1385,6 +1414,8 @@
   18)
 (define tc-macro-state-slot-spawn-global-effects : i64
   20)
+(define tc-macro-state-slot-allocation-profile : i64
+  21)
 (cfg
   (any compile-profile test)
   (define tc-macro-state-slot-profile-metrics : i64
@@ -32240,11 +32271,12 @@
 
 (cfg
   compile-profile
-  (define (compiler-tc-profile-start) : unit
+  (define (compiler-tc-profile-start [state : TcMacroState]) : unit
     (set! compiler-tc-profile-start-ms (profile.now-ms))
     (set! compiler-tc-profile-start-total (profile.alloc-total))
     (set! compiler-tc-profile-start-live (profile.alloc-live))
-    (profile.alloc-reset-peak)))
+    (profile_peak.compiler-profile-peak-reset-runtime!
+      (compiler-tc-macro-profile-peak-cells state))))
 
 (cfg
   compile-profile
@@ -33349,10 +33381,6 @@
   (any compile-profile test)
   (define compiler-tc-body-fact-profile-misses-start : i64
     15))
-(cfg
-  (any compile-profile test)
-  (define compiler-tc-profile-metric-count : i64
-    141))
 
 (cfg
   (any compile-profile test)
@@ -33400,6 +33428,12 @@
     (cast
       (tc-macro-state-slot-address state tc-macro-state-slot-profile-metrics)
       : u64)))
+
+(cfg
+  compile-profile
+  (define (compiler-tc-macro-profile-peak-cells [state : TcMacroState]) : u64
+    (profile_peak.compiler-profile-peak-typecheck-cells
+      (compiler-tc-macro-profile-metrics-address state))))
 
 (cfg
   (any compile-profile test)
@@ -112232,7 +112266,8 @@
       (compiler-tc-profile-metric-set!
         metrics-address
         compiler-tc-macro-lifetime-start-peak-metric
-        (profile.compile-wide-peak-current))
+        (profile_peak.compiler-profile-peak-current
+          (profile_peak.compiler-profile-peak-typecheck-cells metrics-address)))
       (compiler-tc-profile-metric-set!
         metrics-address
         compiler-tc-macro-lifetime-start-pool-base-metric
@@ -112296,7 +112331,9 @@
       [peak-delta : i64
         (compiler-tc-macro-lifetime-nonnegative
           (-
-            (profile.compile-wide-peak-current)
+            (profile_peak.compiler-profile-peak-current
+              (profile_peak.compiler-profile-peak-typecheck-cells
+                metrics-address))
             (compiler-tc-profile-metric-value
               metrics-address
               compiler-tc-macro-lifetime-start-peak-metric)))]
@@ -112620,41 +112657,55 @@
 (define (macro-expand-allocation-profile-snapshot!
   [state : TcMacroState]
   [reclaiming-symbols : i64]) : unit
-  (if (= (allocation_profile.compiler-allocation-profile-control! 0 "" "" 0) 0)
+  (if (=
+    (allocation_profile.compiler-allocation-profile-control!
+      (tc-macro-state-allocation-profile state)
+      0
+      ""
+      ""
+      0)
+    0)
     unit
     (begin
       (allocation_profile.compiler-allocation-profile-control!
+        (tc-macro-state-allocation-profile state)
         2
         "typecheck.macro.peak"
         "macro-enclosing"
         (arena.tl_arena_current))
       (allocation_profile.compiler-allocation-profile-control!
+        (tc-macro-state-allocation-profile state)
         2
         "typecheck.macro.peak"
         "macro-scratch"
         (tc-macro-walk-field state macro-expand-scratch-arena))
       (allocation_profile.compiler-allocation-profile-control!
+        (tc-macro-state-allocation-profile state)
         2
         "typecheck.macro.peak"
         "macro-symbols-current"
         (tc-macro-walk-field state macro-live-symbols-arena))
       (allocation_profile.compiler-allocation-profile-control!
+        (tc-macro-state-allocation-profile state)
         2
         "typecheck.macro.peak"
         "macro-symbols-retired"
         (tc-macro-walk-field state macro-live-symbols-retired-arena))
       (allocation_profile.compiler-allocation-profile-control!
+        (tc-macro-state-allocation-profile state)
         2
         "typecheck.macro.peak"
         "macro-symbols-reclaiming"
         reclaiming-symbols)
       (allocation_profile.compiler-allocation-profile-control!
+        (tc-macro-state-allocation-profile state)
         2
         "typecheck.macro.peak"
         "macro-hygiene-cache"
         (unsafe
           (deref (tc-macro-module-env-state-view state)).hygiene-cache-arena))
       (allocation_profile.compiler-allocation-profile-control!
+        (tc-macro-state-allocation-profile state)
         2
         "typecheck.macro.peak"
         "typecheck-function-scratch"
@@ -112662,6 +112713,7 @@
         ;; active, so no function scratch arena is attributable here.
         0)
       (allocation_profile.compiler-allocation-profile-control!
+        (tc-macro-state-allocation-profile state)
         2
         "typecheck.macro.peak"
         "typecheck-body-facts"
@@ -112669,27 +112721,33 @@
         ;; old singleton could expose an unrelated job's arena here.
         0)
       (allocation_profile.compiler-allocation-profile-control!
+        (tc-macro-state-allocation-profile state)
         2
         "typecheck.macro.peak"
         "typecheck-prefix-cache"
         (tc-prefix-snapshot-cache-arena-value-for-state
           tc-prefix-snapshot-serial-test-cache-state))
       (allocation_profile.compiler-allocation-profile-control!
+        (tc-macro-state-allocation-profile state)
         2
         "typecheck.macro.peak"
         "typecheck-module-index"
         (tc-module-decl-index-arena-for-state state))
       (allocation_profile.compiler-allocation-profile-control!
+        (tc-macro-state-allocation-profile state)
         2
         "typecheck.macro.peak"
         "compiler-entry"
-        (allocation_profile.compiler-allocation-profile-entry-arena-handle))
+        (allocation_profile.compiler-allocation-profile-entry-arena-handle
+          (tc-macro-state-allocation-profile state)))
       (allocation_profile.compiler-allocation-profile-control!
+        (tc-macro-state-allocation-profile state)
         2
         "typecheck.macro.peak"
         "source-pools"
         ast.node-pool-base-arena)
       (allocation_profile.compiler-allocation-profile-control!
+        (tc-macro-state-allocation-profile state)
         2
         "typecheck.macro.peak"
         "intern-persistent"
@@ -112738,7 +112796,7 @@
         ;; Cache clearing can release independently owned arenas. Start the
         ;; scratch counter after that work so this phase attributes only the
         ;; arena named by macro_scratch_release.
-        (cfg compile-profile (compiler-tc-profile-start))
+        (cfg compile-profile (compiler-tc-profile-start state))
         (unsafe
           (arena.tl_arena_destroy scratch))
         (cfg
@@ -140573,7 +140631,7 @@
               [active-program : ast.AstProgram
                 (ast.ast-program (tc-global-shared-view active-decls))]
               (begin
-                (cfg compile-profile (compiler-tc-profile-start))
+                (cfg compile-profile (compiler-tc-profile-start macro-state))
                 (match (macro-live-symbols-build-or-reuse!
                   macro-state
                   active-program
@@ -140621,7 +140679,7 @@
                                     (compiler-tc-profile-finish "macro_setup"))
                                   (cfg
                                     compile-profile
-                                    (compiler-tc-profile-start))
+                                    (compiler-tc-profile-start macro-state))
                                   (macro-expand-ctfe-env-build-once! ctx)
                                   (cfg
                                     compile-profile
@@ -140629,7 +140687,7 @@
                                       "macro_materialize"))
                                   (cfg
                                     compile-profile
-                                    (compiler-tc-profile-start))
+                                    (compiler-tc-profile-start macro-state))
                                   (match (let
                                     [decls : ast.AstDeclList active-decls]
                                     [paths : ast.AstDeclPathList active-paths]

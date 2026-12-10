@@ -627,13 +627,15 @@
         accepted?)
       (match (core.ownership-check (& fixture) (core.ownership-default-limits))
         [(core.OwnershipResult.Ok) accepted?]
-        [(core.OwnershipResult.Err error)
-          (and
-            (not accepted?)
-            (match error.kind
-              [(core.OwnershipFailureKind.Loan) true]
-              [(core.OwnershipFailureKind.Uninitialized) true]
-              [_ false]))]))))
+        [(core.OwnershipResult.Err error-box)
+          (let
+            [error : (& error-box core.OwnershipFailure) (& (deref error-box))]
+            (and
+              (not accepted?)
+              (match error.kind
+                [(core.OwnershipFailureKind.Loan) true]
+                [(core.OwnershipFailureKind.Uninitialized) true]
+                [_ false])))]))))
 
 (define (authored-controls?) : bool
   ;; Five named valid/invalid pairs. These expected decisions are asserted

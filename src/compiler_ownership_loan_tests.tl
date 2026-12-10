@@ -61,14 +61,16 @@
 (define (loan-test-result [body : own.OwnershipBody]) : i64
   (match (own.ownership-check (& body) (own.ownership-default-limits))
     [(own.OwnershipResult.Ok) 42]
-    [(own.OwnershipResult.Err error)
-      (match error.kind
-        [(own.OwnershipFailureKind.Loan) 1]
-        [(own.OwnershipFailureKind.Structural) 2]
-        [(own.OwnershipFailureKind.Resource) 3]
-        [(own.OwnershipFailureKind.Uninitialized) 4]
-        [(own.OwnershipFailureKind.Cleanup) 6]
-        [(own.OwnershipFailureKind.Unsupported) 5])]))
+    [(own.OwnershipResult.Err error-box)
+      (let
+        [error : (& error-box own.OwnershipFailure) (& (deref error-box))]
+        (match error.kind
+          [(own.OwnershipFailureKind.Loan) 1]
+          [(own.OwnershipFailureKind.Structural) 2]
+          [(own.OwnershipFailureKind.Resource) 3]
+          [(own.OwnershipFailureKind.Uninitialized) 4]
+          [(own.OwnershipFailureKind.Cleanup) 6]
+          [(own.OwnershipFailureKind.Unsupported) 5]))]))
 
 (define (loan-test-one [mode : i64]) : own.OwnershipBody
   (loan-test-body
@@ -339,10 +341,12 @@
   [body : own.OwnershipBody]
   [limits : own.OwnershipLimits]) : bool
   (match (own.ownership-check (& body) limits)
-    [(own.OwnershipResult.Err failure)
-      (match failure.kind
-        [(own.OwnershipFailureKind.Resource) true]
-        [_ false])]
+    [(own.OwnershipResult.Err failure-box)
+      (let
+        [failure : (& failure-box own.OwnershipFailure) (& (deref failure-box))]
+        (match failure.kind
+          [(own.OwnershipFailureKind.Resource) true]
+          [_ false]))]
     [(own.OwnershipResult.Ok) false]))
 
 (define (compiler-ownership-loan-structure-self-test) : i64
@@ -377,16 +381,19 @@
               (own.OwnershipOperation.Borrow bad)))
           (match (own.ownership-check (& body) (own.ownership-default-limits))
             [(own.OwnershipResult.Ok) (return (+ 420 mode))]
-            [(own.OwnershipResult.Err error)
-              (unless
-                (and
-                  (match error.kind
-                    [(own.OwnershipFailureKind.Structural) true]
-                    [_ false])
-                  (= error.block 0)
-                  (= error.instruction at)
-                  (string.eq error.message "invalid loan definition identity"))
-                (return (+ 424 mode)))])
+            [(own.OwnershipResult.Err error-box)
+              (let
+                [error : (& error-box own.OwnershipFailure)
+                  (& (deref error-box))]
+                (unless
+                  (and
+                    (match error.kind
+                      [(own.OwnershipFailureKind.Structural) true]
+                      [_ false])
+                    (= error.block 0)
+                    (= error.instruction at)
+                    (string.eq error.message "invalid loan definition identity"))
+                  (return (+ 424 mode))))])
           (set! mode (+ mode 1)))))
     (unless
       (loan-test-resource?
@@ -426,16 +433,19 @@
       [body : own.OwnershipBody (loan-test-reborrow 1)]
       (match (own.ownership-check (& body) (own.ownership-default-limits))
         [(own.OwnershipResult.Ok) (return 416)]
-        [(own.OwnershipResult.Err failure)
-          (unless
-            (and
-              (= failure.loan 0)
-              (= failure.conflicting-loan 1)
-              (= failure.block 0)
-              (= failure.instruction 2)
-              (= failure.place 3)
-              (= failure.source.line 15))
-            (return 417))]))
+        [(own.OwnershipResult.Err failure-box)
+          (let
+            [failure : (& failure-box own.OwnershipFailure)
+              (& (deref failure-box))]
+            (unless
+              (and
+                (= failure.loan 0)
+                (= failure.conflicting-loan 1)
+                (= failure.block 0)
+                (= failure.instruction 2)
+                (= failure.place 3)
+                (= failure.source.line 15))
+              (return 417)))]))
     42))
 
 (define (compiler-ownership-loan-self-test) : i64
@@ -534,16 +544,18 @@
   [loan : i64]
   [conflicting : i64]) : bool
   (match (own.ownership-check (& body) (own.ownership-default-limits))
-    [(own.OwnershipResult.Err failure)
-      (and
-        (match (& failure.kind)
-          [(own.OwnershipFailureKind.Loan) true]
-          [_ false])
-        (= failure.block block)
-        (= failure.instruction instruction)
-        (= failure.place place)
-        (= failure.loan loan)
-        (= failure.conflicting-loan conflicting))]
+    [(own.OwnershipResult.Err failure-box)
+      (let
+        [failure : (& failure-box own.OwnershipFailure) (& (deref failure-box))]
+        (and
+          (match (& failure.kind)
+            [(own.OwnershipFailureKind.Loan) true]
+            [_ false])
+          (= failure.block block)
+          (= failure.instruction instruction)
+          (= failure.place place)
+          (= failure.loan loan)
+          (= failure.conflicting-loan conflicting)))]
     [_ false]))
 
 (define (compiler-ownership-loan-frontier-self-test) : i64
@@ -765,17 +777,22 @@
           (fixture.ownership-test-return)))
       (fixture.ownership-test-block-id 0))))
 
+;; With `validate?` false only the `ownership-validate-limits` guard runs, as
+;; for a normalizer body: it must reserve the loan solver's dimensions too.
 (define (loan-test-resource-message?
-  [body : own.OwnershipBody]
+  [body : (& body own.OwnershipBody)]
   [limits : own.OwnershipLimits]
-  [message : String]) : bool
-  (match (own.ownership-check (& body) limits)
-    [(own.OwnershipResult.Err failure)
-      (and
-        (match (& failure.kind)
-          [(own.OwnershipFailureKind.Resource) true]
-          [_ false])
-        (string.eq failure.message message))]
+  [message : String]
+  [validate? : bool]) : bool
+  (match (own.ownership-check-validated body limits validate?)
+    [(own.OwnershipResult.Err failure-box)
+      (let
+        [failure : (& failure-box own.OwnershipFailure) (& (deref failure-box))]
+        (and
+          (match (& failure.kind)
+            [(own.OwnershipFailureKind.Resource) true]
+            [_ false])
+          (string.eq failure.message message)))]
     [_ false]))
 
 (define (compiler-ownership-loan-review-self-test) : i64
@@ -786,10 +803,17 @@
     (return 542))
   (unless (= (loan-test-result (loan-test-dead-malformed true)) 2) (return 543))
   (unless
-    (loan-test-resource-message?
-      (loan-test-reborrow 0)
-      (own.OwnershipLimits 65536 40 67108864)
-      "ownership loan state budget exhausted")
+    (and
+      (loan-test-resource-message?
+        (& (loan-test-reborrow 0))
+        (own.OwnershipLimits 65536 40 67108864)
+        "ownership loan state budget exhausted"
+        true)
+      (loan-test-resource-message?
+        (& (loan-test-reborrow 0))
+        (own.OwnershipLimits 65536 40 67108864)
+        "ownership loan state budget exhausted"
+        false))
     (return 544))
   (let
     [body : own.OwnershipBody (loan-test-reborrow 0)]
@@ -797,6 +821,12 @@
       (& body)
       (own.OwnershipLimits 65536 48 67108864))
       [(own.OwnershipResult.Err _) (return 545)]
+      [_ unit])
+    (match (own.ownership-check-validated
+      (& body)
+      (own.OwnershipLimits 65536 48 67108864)
+      false)
+      [(own.OwnershipResult.Err _) (return 548)]
       [_ unit]))
   (let
     [body : own.OwnershipBody (loan-test-one 0)]
@@ -811,10 +841,17 @@
         (loan-test-op 6 0 3)
         (loan-test-op 6 0 3)))
     (unless
-      (loan-test-resource-message?
-        body
-        (own.OwnershipLimits 7 16777216 67108864)
-        "ownership loan point budget exhausted")
+      (and
+        (loan-test-resource-message?
+          (& body)
+          (own.OwnershipLimits 7 16777216 67108864)
+          "ownership loan point budget exhausted"
+          true)
+        (loan-test-resource-message?
+          (& body)
+          (own.OwnershipLimits 7 16777216 67108864)
+          "ownership loan point budget exhausted"
+          false))
       (return 546)))
   (unless (= (loan-test-result (loan-test-scale-body)) 42) (return 547))
   42)

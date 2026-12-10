@@ -11,8 +11,9 @@
 ;; `compiler-state-directory-schema` declares the private fields of a state
 ;; handle, one `[name : Type init]` clause each, and generates the whole access
 ;; surface from that one list (#7021):
-;; - `PREFIX-NAME` and `PREFIX-set-NAME!`, a typed reader and writer per field,
-;;   and `PREFIX-NAME-slot`, the field's directory index, which only they read;
+;; - `PREFIX-NAME`, `PREFIX-set-NAME!`, and `PREFIX-NAME-box`, a typed reader,
+;;   writer, and cell-box handle per field, and `PREFIX-NAME-slot`, the field's
+;;   directory index, which only they read;
 ;; - `PREFIX-slot-count`, and `PREFIX-from-seed`, which allocates the directory
 ;;   and one cell per field in clause order;
 ;; - `PREFIX-fingerprints`, one fingerprint per observed field in clause order,
@@ -21,8 +22,10 @@
 ;; The state type is a one-word struct `(address i64)` naming the directory, an
 ;; array of cell addresses. Every field keeps its own stable typed cell, so an
 ;; access reads one directory word and then the cell: no lookup, branch,
-;; allocation or wide copy. Nothing else may address the cells; the generated
-;; readers and writers are the only raw accesses.
+;; allocation or wide copy. `PREFIX-NAME-box` returns the cell address as a
+;; `(Box Type)` so callers can borrow `(& Type)` / `(&mut Type)` in place
+;; without copying wide aggregates. Nothing else may address the cells; the
+;; generated readers, writers, and cell-box handles are the only raw accesses.
 ;;
 ;; The SEED and ADDRESS operands name the bindings an initializer may read: the
 ;; `seed-type` value passed to `PREFIX-from-seed`, and the new directory's
@@ -129,6 +132,11 @@
             (comptime.string-append
               prefix-text
               (comptime.string-append "-set-" (comptime.string-append name "!"))))]
+        [boxer : Expr
+          (comptime.expr-var
+            (comptime.string-append
+              prefix-text
+              (comptime.string-append "-" (comptime.string-append name "-box"))))]
         [cell-address : Expr
           `(unsafe
             (ptr-read
@@ -145,6 +153,13 @@
               (ptr-write!
                 (int->ptr (cast ,cell-address : u64) : (MutPtr ,ty))
                 value)))]
+        [box-reader : Expr
+          `(define (,boxer [state : ,state-type]) : (Box ,ty)
+            (unsafe
+              (ptr-read
+                (ptr-offset
+                  (int->ptr (cast state.address : u64) : (Ptr (Box ,ty)))
+                  ,slot-global))))]
         [fill : Expr
           `(set!
             (array-ref cells ,slot)
@@ -162,6 +177,7 @@
             accessors))
         (set! accessors (comptime.expr-list-cons reader accessors))
         (set! accessors (comptime.expr-list-cons writer accessors))
+        (set! accessors (comptime.expr-list-cons box-reader accessors))
         (set! inits (comptime.expr-list-cons fill inits))
         (match policy
           ["unobserved" unit]

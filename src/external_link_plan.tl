@@ -11,6 +11,7 @@
 ;# preserve is a typed rejection before anything runs.
 (import native_link_manifest_types as n)
 (import native_link_manifest_core as core)
+(import toolchain_profile_revalidate as rv)
 (import stdlib.clone)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -54,27 +55,21 @@
   (env (__tl_dyn-array ExternalEnvRow))
   (output String))
 
-(defenum ExternalFileShape
-  (ElfFile)
-  (ArchiveFile)
-  (AnyFile))
-
-;: One file the exec layer resolves beneath `root-host` before spawning.
-(defstruct ExternalFileCheck
-  (root-host String)
-  (relative String)
-  (shape ExternalFileShape)
-  (content n.ExpectedContent))
-
+;: `inputs` holds the files the exec layer revalidates beneath their bound
+;: `roots` immediately before spawning.
 (defstruct ExternalStep
   (role ExternalToolRole)
   (tool ExternalToolBinding)
   (helpers (__tl_dyn-array ExternalToolBinding))
   (argv svec.Vec)
   (env (__tl_dyn-array ExternalEnvRow))
-  (inputs (__tl_dyn-array ExternalFileCheck))
+  (roots (__tl_dyn-array n.NativeRootBinding))
+  (inputs (__tl_dyn-array rv.ToolchainFileSeal))
   (input-count i64)
-  (output String))
+  (output String)
+  ;; A profile tool row seals the tool, so its rooted revalidation with the
+  ;; inputs stands in for a rehash by absolute path.
+  (tool-rooted bool))
 
 (defenum ExternalRejectReason
   (InvalidManifest)
@@ -302,6 +297,7 @@
   [tool : (& tool ExternalToolBinding)]
   [helpers : (& helpers (__tl_dyn-array ExternalToolBinding))]
   [env : (& env (__tl_dyn-array ExternalEnvRow))]
+  [roots : (& roots (__tl_dyn-array n.NativeRootBinding))]
   [capacity : i64]
   [output : (& output str)]) : ExternalStep
   (ExternalStep
@@ -310,9 +306,12 @@
     (copy-tools helpers)
     (svec.new)
     (copy-env env)
-    (__tl_make-array ExternalFileCheck capacity)
+    (rv.copy-roots roots)
+    ;; Room for the tool and each helper when a profile row seals them.
+    (__tl_make-array rv.ToolchainFileSeal (+ capacity 1 (array-length helpers)))
     0
-    (string.copy output)))
+    (string.copy output)
+    false))
 
 (define (arg! [step : (&mut step ExternalStep)] [text : (& text str)]) : unit
   (svec.push-ref! (&mut step.argv) (string.copy text)))
@@ -359,11 +358,11 @@
     (str_cat.str-cat root relative)
     (str_cat.str-cat root "/" relative)))
 
-(define (shape-of [kind : (& kind n.NativeFileKind)]) : ExternalFileShape
+(define (shape-of [kind : (& kind n.NativeFileKind)]) : rv.FileShape
   (match kind
-    [(or (n.ObjectFile) (n.SharedObjectFile)) (ElfFile)]
-    [(n.StaticArchiveFile) (ArchiveFile)]
-    [_ (AnyFile)]))
+    [(or (n.ObjectFile) (n.SharedObjectFile)) (rv.ElfFile)]
+    [(n.StaticArchiveFile) (rv.ArchiveFile)]
+    [_ (rv.AnyFile)]))
 
 ;: Resolve `path` through its root binding, record the pre-spawn check and
 ;: append the host path as one argv element.
@@ -395,10 +394,11 @@
           (reject (UnsupportedEvent) ordinal "input check capacity exceeded")))
       (set!
         (array-ref step.inputs step.input-count)
-        (ExternalFileCheck
-          (tuple-ref bound 1)
+        (rv.ToolchainFileSeal
+          (string.copy (& path.root-id))
           (string.copy (& path.relative))
           (shape-of (& path.kind))
+          -1
           (clone.deep path.content)))
       (set! step.input-count (+ step.input-count 1))
       (arg! step (& host))
@@ -587,15 +587,15 @@
                 [(n.StaticPieExecutable)
                   (option! step "--no-dynamic-linker")
                   (ExternalFine)]
-                [(n.PieExecutable)
+                [(or (n.PieExecutable) (n.DynamicExecutable))
                   (reject
                     (UnsupportedEvent)
                     ordinal
-                    "a PIE executable needs an interpreter")]
+                    "a dynamic executable needs an interpreter")]
                 [_ (ExternalFine)])]
             [(n.ExplicitInterpreter path)
               (match output
-                [(n.PieExecutable)
+                [(or (n.PieExecutable) (n.DynamicExecutable))
                   (let
                     [bound : (Tuple bool String)
                       (root-host roots (& path.root-id))]
@@ -614,7 +614,7 @@
                   (reject
                     (UnsupportedEvent)
                     ordinal
-                    "interpreter needs a PIE executable")])]
+                    "interpreter needs a dynamic executable")])]
             [(n.ProfileInterpreter)
               (reject
                 (UnsupportedEvent)
@@ -654,7 +654,7 @@
     [preference-depth : i64 0]
     [static-base : bool
       (match manifest.output
-        [(or (n.PieExecutable) (n.ElfSharedObject)) false]
+        [(or (n.PieExecutable) (n.DynamicExecutable) (n.ElfSharedObject)) false]
         [_ true])]
     (for [i (iterator.range 0 (array-length (& manifest.events)))]
       (let
@@ -824,6 +824,29 @@
         (match checked
           [(ExternalFine) unit]
           [(ExternalReject _) (return checked)])))
+    ;; The profile's default search roots follow the manifest's: every -L
+    ;; applies to every -l, and earlier directories are searched first.
+    (when
+      c-runtime
+      (for [root (& profile.search-roots)]
+        (let
+          [bound : (Tuple bool String)
+            (root-host (& request.roots) (& root.root-id))]
+          (unless
+            (tuple-ref bound 0)
+            (return
+              (reject
+                (MissingRootBinding)
+                -1
+                "profile search root has no binding")))
+          (arg!
+            step
+            (&
+              (str_cat.str-cat
+                "-L"
+                (if (= (string.string-length (& root.relative)) 0)
+                  (tuple-ref bound 1)
+                  (join-host (& (tuple-ref bound 1)) (& root.relative)))))))))
     (ExternalFine)))
 
 (define (admit [input : (& input n.NativeLinkSemanticInput)]) : ExternalCheck
@@ -874,6 +897,87 @@
     [_ unit])
   (check-roots (& request.roots)))
 
+;; The profile tool row a flavor serves.
+(define (tool-role [flavor : (& f ExternalToolFlavor)]) : n.ProfileToolRole
+  (match flavor
+    [(or (GnuAs) (LlvmMc)) (n.AssemblerRole)]
+    [(or (GnuAr) (LlvmAr)) (n.ArchiverRole)]
+    [(or (GnuLd) (LldElf)) (n.LinkerRole)]
+    [_ (n.DriverRole)]))
+
+(define (role-index [role : (& r n.ProfileToolRole)]) : i64
+  (match role
+    [(n.AssemblerRole) 0]
+    [(n.ArchiverRole) 1]
+    [(n.LinkerRole) 2]
+    [(n.DriverRole) 3]))
+
+;; A tool the profile names must be exactly that row's file beneath its bound
+;; root, with the row's digest; it is then revalidated with the inputs.
+(define (profile-tool!
+  [step : (&mut step ExternalStep)]
+  [profile : (& p n.NativeToolchainProfile)]
+  [tool : (& t ExternalToolBinding)]) : ExternalCheck
+  (let
+    [role : n.ProfileToolRole (tool-role (& tool.flavor))]
+    (for [row (& profile.tools)]
+      (when
+        (= (role-index (& role)) (role-index (& row.role)))
+        (let
+          [bound : (Tuple bool String)
+            (root-host (& step.roots) (& row.root-id))]
+          (when
+            (or
+              (not (tuple-ref bound 0))
+              (not
+                (string.eq
+                  (& tool.host-path)
+                  (& (join-host (& (tuple-ref bound 1)) (& row.relative)))))
+              (match (& tool.content)
+                [(n.ExactContent identity)
+                  (not
+                    (all? [i (iterator.range 0 32)]
+                      (=
+                        (array-ref identity.sha256 i)
+                        (array-ref row.content.sha256 i))))]
+                [_ false]))
+            (return
+              (reject
+                (ToolMismatch)
+                -1
+                (str_cat.str-cat
+                  "tool is not the profile's sealed "
+                  (string.copy (& row.id))))))
+          (set!
+            (array-ref step.inputs step.input-count)
+            (rv.ToolchainFileSeal
+              (string.copy (& row.root-id))
+              (string.copy (& row.relative))
+              (rv.ElfFile)
+              (cast row.size : i64)
+              (n.ExactContent (clone.deep row.content))))
+          (set! step.input-count (+ step.input-count 1))
+          (return (ExternalFine))))))
+  (ExternalFine))
+
+;: Bind the step's tool and helpers to the profile's tool rows, if any.
+(define (profile-tools!
+  [step : (&mut step ExternalStep)]
+  [profile : (& p n.NativeToolchainProfile)]) : ExternalCheck
+  (let
+    [tool : ExternalToolBinding (copy-tool (& step.tool))]
+    [before : i64 step.input-count]
+    (match (profile-tool! step profile (& tool))
+      [(ExternalReject why) (return (ExternalReject why))]
+      [_ (set! step.tool-rooted (> step.input-count before))]))
+  (for [i (iterator.range 0 (array-length (& step.helpers)))]
+    (let
+      [helper : ExternalToolBinding (copy-tool (& (array-ref step.helpers i)))]
+      (match (profile-tool! step profile (& helper))
+        [(ExternalReject why) (return (ExternalReject why))]
+        [_ unit])))
+  (ExternalFine))
+
 ;: Shared link body. `prefix` holds the mode flags the caller selected.
 (define (render-link-with
   [request : (& request ExternalLinkRequest)]
@@ -886,6 +990,7 @@
         (& request.tool)
         (& request.helpers)
         (& request.env)
+        (& request.roots)
         (array-length (& request.input.manifest.events))
         (& request.output))]
     (for [i (iterator.range 0 (svec.len prefix))]
@@ -893,6 +998,9 @@
     (let
       [checked : ExternalCheck (events! (&mut step) request mode)]
       (match checked
+        [(ExternalReject why) (return (ExternalRejected why))]
+        [_ unit])
+      (match (profile-tools! (&mut step) (& request.input.profile))
         [(ExternalReject why) (return (ExternalRejected why))]
         [_ unit])
       (arg! (&mut step) "-o")

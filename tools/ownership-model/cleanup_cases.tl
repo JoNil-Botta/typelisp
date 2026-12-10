@@ -49,14 +49,14 @@
           (set!
             (array-ref trace position)
             (model.Event.Initialize model.Owner.Outer))
-          (set! position (+ position 1))))
+          (+= position 1)))
       (when
         inner
         (begin
           (set!
             (array-ref trace position)
             (model.Event.Initialize model.Owner.Inner))
-          (set! position (+ position 1))))
+          (+= position 1)))
       (set! (array-ref trace position) (operation code))
       (set! (array-ref trace (+ position 1)) model.Event.Exit)
       (Input (array (mode manual 1) (mode manual 2)) trace))))

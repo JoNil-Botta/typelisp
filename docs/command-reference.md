@@ -480,7 +480,7 @@ Options:
 
 ```text
 Usage:
-    typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--max-errors <n>] [--extra-tli <file>...] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...]
+    typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--max-errors <n>] [--extra-tli <file>...] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...] [--fix | --fix-dry-run] [--fix-include-maybe-incorrect]
 
 Summary:
     Lint source files or every source in a package.
@@ -494,6 +494,9 @@ Options:
     --baseline-package <name>       Set the portable package identity
     --baseline-generated <path>     Mark a package-relative source as generated (repeatable)
     --check                        Exit non-zero for findings (incompatible with an active baseline)
+    --fix                          Apply the offered fixes, formatted and rechecked, in one transaction
+    --fix-dry-run                  Print the diff --fix would apply; exit 1 when it would change a file
+    --fix-include-maybe-incorrect  Also apply fixes marked maybe-incorrect
     --format <rich|flat>           Rich source diagnostics (default) or stable line output
     --deprecated-string-concat     Enable staged string concat deprecation lint
     --redundant-function-name      Enable staged redundant module-prefix lint

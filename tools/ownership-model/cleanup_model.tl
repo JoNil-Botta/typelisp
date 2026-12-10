@@ -124,7 +124,7 @@
     false
     (begin
       (set! (array-ref memory.stack memory.depth) owner)
-      (set! memory.depth (+ memory.depth 1))
+      (+= memory.depth 1)
       (set! (array-ref memory.phase (owner-index owner)) phase)
       (set! (array-ref memory.partial (owner-index owner)) false)
       true)))
@@ -134,7 +134,7 @@
     false
     (begin
       (set! (array-ref memory.slots slot) memory.next)
-      (set! memory.next (+ memory.next 1))
+      (+= memory.next 1)
       true)))
 
 (define (fresh! [memory : (&mut memory Memory)] [owner : Owner]) : bool
@@ -243,12 +243,12 @@
       (while (< index memory.count)
         (begin
           (when (= (array-ref memory.log index) token) (return false))
-          (set! index (+ index 1))))
+          (+= index 1)))
       (set! (array-ref memory.log memory.count) token)
       (set!
         (array-ref memory.actions memory.count)
         (CleanupAction memory.event owner field token))
-      (set! memory.count (+ memory.count 1))
+      (+= memory.count 1)
       (set! (array-ref memory.slots slot) 0)
       true)))
 
@@ -285,7 +285,7 @@
     (top? (& memory) owner)
     (exit-owner! modes memory owner)
     (begin
-      (set! memory.depth (- memory.depth 1))
+      (-= memory.depth 1)
       (set! (array-ref memory.phase (owner-index owner)) 0)
       true)))
 
@@ -324,7 +324,7 @@
         (set! (array-ref memory.slots start) 0)
         (set! (array-ref memory.slots (+ start 1)) 0)
         (set! (array-ref memory.partial (owner-index owner)) false)
-        (set! memory.exported (+ memory.exported 2))
+        (+= memory.exported 2)
         true))))
 
 (define (report [memory : (& memory Memory)]) : Report
@@ -350,7 +350,7 @@
                   [(Field.Left) Field.Left]
                   [(Field.Right) Field.Right])
                 action.token)))
-          (set! index (+ index 1))))
+          (+= index 1)))
       (Report log actions memory.count (- memory.next 1) memory.exported))))
 
 (define (execute
@@ -425,5 +425,5 @@
                       (clean-field! (&mut memory) owner Field.Right)
                       (return (Outcome.Aborted (report (& memory)))))])]
               (unless valid (return (Outcome.Rejected index))))
-            (set! index (+ index 1))))
+            (+= index 1)))
         Outcome.InvalidInput))))

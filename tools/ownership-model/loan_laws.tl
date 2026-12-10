@@ -72,7 +72,7 @@
             (when
               (or (member? left value) (member? right value))
               (include! (&mut out) value))
-            (set! index (+ index 1)))))
+            (+= index 1))))
       out)))
 
 ;; Explicit membership-to-mask boundary, not the set-theoretic oracle.
@@ -139,8 +139,8 @@
                       (mask-subset? a joined)
                       (mask-subset? b joined))
                     (return (mismatch "scalar-union" a b joined)))
-                  (set! pairs (+ pairs 1))
-                  (when order? (set! ordered (+ ordered 1)))
+                  (+= pairs 1)
+                  (when order? (+= ordered 1))
                   (while (< c 8)
                     (begin
                       (unless
@@ -163,11 +163,11 @@
                               (core.ownership-loan-state-join a c)
                               (core.ownership-loan-state-join b c))
                             (return (mismatch "join-monotonicity" a b c)))
-                          (set! monotone (+ monotone 1))))
-                      (set! triples (+ triples 1))
-                      (set! c (+ c 1))))
-                  (set! b (+ b 1)))))
-            (set! a (+ a 1)))))
+                          (+= monotone 1)))
+                      (+= triples 1)
+                      (+= c 1)))
+                  (+= b 1))))
+            (+= a 1))))
       (or
         (and (= pairs 64) (= triples 512) (= ordered 27) (= monotone 216))
         (mismatch "scalar-count" pairs triples monotone)))))
@@ -207,10 +207,10 @@
                             (encode
                               (union-set (status-set left) (status-set right))))
                           (return (mismatch "product-union" a b slot)))
-                        (set! slot (+ slot 1)))))
-                  (set! pairs (+ pairs 1))
-                  (set! b (+ b 1)))))
-            (set! a (+ a 1)))))
+                        (+= slot 1))))
+                  (+= pairs 1)
+                  (+= b 1))))
+            (+= a 1))))
       (or (= pairs 262144) (mismatch "product-count" pairs 0 0)))))
 
 (define (expired [value : LoanStatus] [demanded? : bool]) : LoanStatus
@@ -234,7 +234,7 @@
             (when
               (member? set value)
               (include! (&mut out) (expired value demanded?)))
-            (set! index (+ index 1)))))
+            (+= index 1))))
       out)))
 
 (define (expiry-laws?) : bool
@@ -265,8 +265,8 @@
                   (set!
                     (array-ref outputs (+ (* code 2) demand))
                     (array-ref state 0))
-                  (set! demand (+ demand 1)))))
-            (set! code (+ code 1)))))
+                  (+= demand 1))))
+            (+= code 1))))
       (set! code 0)
       (while (< code 8)
         (let
@@ -286,10 +286,10 @@
                             (array-ref outputs (+ (* other 2) demand)))
                           (return
                             (mismatch "expiry-monotonicity" code other demand)))
-                        (set! ordered (+ ordered 1))
-                        (set! demand (+ demand 1))))))
-                (set! other (+ other 1))))
-            (set! code (+ code 1)))))
+                        (+= ordered 1)
+                        (+= demand 1)))))
+                (+= other 1)))
+            (+= code 1))))
       (set! code 0)
       (while (< code 512)
         (let
@@ -321,10 +321,10 @@
                               (status-set (component code slot 8))
                               (= (component demand slot 2) 1))))
                         (return (mismatch "expiry-product" code demand slot)))
-                      (set! slot (+ slot 1))))
-                  (set! cases (+ cases 1))
-                  (set! demand (+ demand 1)))))
-            (set! code (+ code 1)))))
+                      (+= slot 1)))
+                  (+= cases 1)
+                  (+= demand 1))))
+            (+= code 1))))
       (or
         (and (= cases 4096) (= ordered 54))
         (mismatch "expiry-count" cases ordered 0)))))
@@ -389,7 +389,7 @@
               core.OwnershipLoanOrigin.Direct
               (law-source)))
           (set! (array-ref instructions slot) (law-instruction 0 slot))
-          (set! slot (+ slot 1))))
+          (+= slot 1)))
       (core.OwnershipBody
         (law-body-id)
         (__tl_make-array
@@ -510,7 +510,7 @@
                           [valid? : bool (step-valid? input operation)]
                           [slot : i64 0]
                           (begin
-                            (set! members (+ members 1))
+                            (+= members 1)
                             (unless valid? (set! expected-failure? true))
                             ;; Only successful concrete successors are semantic
                             ;; outcomes. Rejected abstract prefixes still retain
@@ -536,8 +536,8 @@
                                           code
                                           choice
                                           concrete)))
-                                    (set! slot (+ slot 1)))))))))
-                      (set! concrete (+ concrete 1))))
+                                    (+= slot 1))))))))
+                      (+= concrete 1)))
                   (unless
                     (= failed? expected-failure?)
                     (return (mismatch "transfer-rejection" code choice 0)))
@@ -552,10 +552,10 @@
                         (set!
                           (array-ref outputs (+ (* row 3) slot))
                           (array-ref state slot))
-                        (set! slot (+ slot 1)))))
-                  (set! cases (+ cases 1))
-                  (set! choice (+ choice 1)))))
-            (set! code (+ code 1)))))
+                        (+= slot 1))))
+                  (+= cases 1)
+                  (+= choice 1))))
+            (+= code 1))))
       (set! code 0)
       (while (< code 343)
         (let
@@ -595,11 +595,11 @@
                                     code
                                     other
                                     choice)))
-                              (set! slot (+ slot 1))))
-                          (set! ordered (+ ordered 1))
-                          (set! choice (+ choice 1)))))))
-                (set! other (+ other 1))))
-            (set! code (+ code 1)))))
+                              (+= slot 1)))
+                          (+= ordered 1)
+                          (+= choice 1))))))
+                (+= other 1)))
+            (+= code 1))))
       ;; Each status occurs in four of the seven nonempty sets. Across three
       ;; coordinates: 12^3 memberships, each tested for nine operation/targets.
       (or

@@ -1950,7 +1950,9 @@
                       (simd-op2 mnemonic rhs-reg dst-reg)]
                     [(and
                         (string.eq dst-reg rhs-reg)
-                        (be_operand.compiler-backend-commutative-binop? (& op)))
+                        (be_operand.compiler-backend-operand-swappable-binop?
+                          (& op)
+                          (& elem-ty)))
                       (simd-op2 mnemonic lhs-reg dst-reg)]
                     [(string.eq dst-reg rhs-reg)
                       (simd-asm
@@ -2316,8 +2318,9 @@
                       (cond
                         [(and
                             (not (string.eq dst-reg reg))
-                            (be_operand.compiler-backend-commutative-binop?
-                              (& op)))
+                            (be_operand.compiler-backend-operand-swappable-binop?
+                              (& op)
+                              (& elem-ty)))
                           (simd-asm
                             (insn load-op addr dst-reg)
                             (insn mnemonic reg dst-reg))]
@@ -4307,13 +4310,17 @@
 (define (compiler-backend-vector-load-binop-fold-value
   [load-dst : i64]
   [op : (& op compiler_ir_types.CompilerIrBinOp)]
+  [elem-ty : (& elem-ty compiler_ast_types.AstType)]
   [lhs : compiler_ir_types.CompilerIrValue]
   [rhs : compiler_ir_types.CompilerIrValue]) : be_state.CompilerBackendVectorMemFold
-  (if (be_operand.compiler-backend-branch-uses-var? rhs load-dst)
+  (if (and
+    (be_operand.compiler-backend-branch-uses-var? rhs load-dst)
+    (not (be_operand.compiler-backend-branch-uses-var? lhs load-dst)))
     (Some lhs)
     (if (and
       (be_operand.compiler-backend-branch-uses-var? lhs load-dst)
-      (be_operand.compiler-backend-commutative-binop? op))
+      (not (be_operand.compiler-backend-branch-uses-var? rhs load-dst))
+      (be_operand.compiler-backend-operand-swappable-binop? op elem-ty))
       (Some rhs)
       (No))))
 
@@ -4339,6 +4346,7 @@
     (match (compiler-backend-vector-load-binop-fold-value
       load-dst
       op
+      bin-elem-ty
       (owned_view.compiler-owned-reference-shared-view lhs)
       (owned_view.compiler-owned-reference-shared-view rhs))
       [(Some _) true]

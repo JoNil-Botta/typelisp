@@ -11308,6 +11308,7 @@
             (be_simd.compiler-backend-vector-load-binop-fold-value
               load-dst
               op
+              bin-elem-ty
               lhs
               rhs)
             (be_state.CompilerBackendVectorMemFold.No))

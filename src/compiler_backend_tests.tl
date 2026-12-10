@@ -55367,3 +55367,336 @@ entry:
     (compiler-backend-return-emergency-restore-ok?
       (be_state.CompilerBackendTarget.Windows))
     "Win64 Return and BinOp+Return restore emergency-borrowed regs before leave/ret and shared-return jmp"))
+
+(define (compiler-backend-float-vector-load-fold-program
+  [ir-body : String]
+  [vars : i64]) : ir.CompilerIrProgram
+  (compiler-backend-vector-home-program
+    (Function
+      (ci.intern "vector_float_load_binop_nan_order")
+      (ir.compiler-ir-param-seq-empty)
+      (Unit)
+      vars
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "entry")
+          (irt.instrs ir-body)))
+      Ordinary
+      false)))
+
+(define (compiler-backend-emit-sse2-vector-binop-test
+  [assignments : regalloc.CompilerRegAssignmentTable]
+  [op : ir.CompilerIrBinOp]
+  [elem-ty : ast.AstType]
+  [lanes : i64]) : be_state.ResultCompilerBackend
+  (be_simd.compiler-backend-emit-vector-binop
+    (Sse2)
+    (ast.ast-node-pool-reader-type-segment-bases)
+    assignments
+    2
+    op
+    (Var 0)
+    (Var 1)
+    lanes
+    elem-ty
+    (cdiag.compiler-diagnostic-at-start "" "")
+    (be_state.compiler-backend-state-new
+      (ci.intern-compat-state-capture-active))))
+
+(define (compiler-backend-emit-sse2-mem-source-test
+  [assignments : regalloc.CompilerRegAssignmentTable]
+  [op : ir.CompilerIrBinOp]
+  [elem-ty : ast.AstType]
+  [lanes : i64]) : be_state.ResultCompilerBackend
+  (be_simd.compiler-backend-emit-vector-binop-memory-source
+    (Sse2)
+    (ast.ast-node-pool-reader-type-segment-bases)
+    assignments
+    3
+    op
+    (Var 0)
+    (Var 1)
+    (Var 2)
+    lanes
+    elem-ty
+    (cdiag.compiler-diagnostic-at-start "" "")
+    (be_state.compiler-backend-state-new
+      (ci.intern-compat-state-capture-active))))
+
+(test
+  backend-simd-float-nan-operand-order
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [dst-eq-rhs : regalloc.CompilerRegAssignmentTable
+      (reg-homes "%0=%vec6 %1=%vec7 %2=%vec7")]
+    [dst-eq-lhs : regalloc.CompilerRegAssignmentTable
+      (reg-homes "%0=%vec6 %1=%vec7 %2=%vec6")]
+    [mem-dst-diff : regalloc.CompilerRegAssignmentTable
+      (reg-homes "%0=%vec6 %1=%r12 %2=%r8 %3=%vec8")]
+    [mem-dst-same : regalloc.CompilerRegAssignmentTable
+      (reg-homes "%0=%vec6 %1=%r12 %2=%r8 %3=%vec6")]
+    ;; (1) SSE2 reg-reg dst == rhs preserves lhs op rhs for f32/f64 Add/Mul,
+    ;; while integer commutative swap and dst == lhs stay intact.
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-sse2-vector-binop-test dst-eq-rhs (Add) (F32) 4)
+        (has
+          "    movaps %xmm6, %xmm0\n    addps %xmm7, %xmm0\n    movaps %xmm0, %xmm7\n")
+        (lacks "    addps %xmm6, %xmm7\n"))
+      "SSE2 f32 Add with dst == rhs preserves lhs + rhs via %xmm0")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-sse2-vector-binop-test dst-eq-rhs (Mul) (F32) 4)
+        (has
+          "    movaps %xmm6, %xmm0\n    mulps %xmm7, %xmm0\n    movaps %xmm0, %xmm7\n")
+        (lacks "    mulps %xmm6, %xmm7\n"))
+      "SSE2 f32 Mul with dst == rhs preserves lhs * rhs via %xmm0")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-sse2-vector-binop-test dst-eq-rhs (Add) (F64) 2)
+        (has
+          "    movapd %xmm6, %xmm0\n    addpd %xmm7, %xmm0\n    movapd %xmm0, %xmm7\n")
+        (lacks "    addpd %xmm6, %xmm7\n"))
+      "SSE2 f64 Add with dst == rhs preserves lhs + rhs via %xmm0")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-sse2-vector-binop-test dst-eq-rhs (Mul) (F64) 2)
+        (has
+          "    movapd %xmm6, %xmm0\n    mulpd %xmm7, %xmm0\n    movapd %xmm0, %xmm7\n")
+        (lacks "    mulpd %xmm6, %xmm7\n"))
+      "SSE2 f64 Mul with dst == rhs preserves lhs * rhs via %xmm0")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-sse2-vector-binop-test dst-eq-lhs (Add) (F32) 4)
+        (has "    addps %xmm7, %xmm6\n")
+        (lacks "%xmm0"))
+      "SSE2 f32 Add with dst == lhs keeps single-instruction form")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-sse2-vector-binop-test dst-eq-rhs (Add) (I64) 2)
+        (has "    paddq %xmm6, %xmm7\n")
+        (lacks "%xmm0"))
+      "SSE2 i64 Add with dst == rhs keeps integer commutative swap")
+    ;; (2) SSE2 memory-source emitter preserves reg op addr for f32/f64 Add/Mul
+    ;; (never taking the addr op reg commutative swap), while i64 keeps it.
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-sse2-mem-source-test mem-dst-diff (Add) (F32) 4)
+        (has
+          "    movaps %xmm6, %xmm8\n    movups (%r12,%r8,4), %xmm0\n    addps %xmm0, %xmm8\n")
+        (lacks "    addps %xmm6, %xmm8\n"))
+      "SSE2 f32 Add mem-source with dst != reg computes reg + addr")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-sse2-mem-source-test mem-dst-diff (Mul) (F32) 4)
+        (has
+          "    movaps %xmm6, %xmm8\n    movups (%r12,%r8,4), %xmm0\n    mulps %xmm0, %xmm8\n")
+        (lacks "    mulps %xmm6, %xmm8\n"))
+      "SSE2 f32 Mul mem-source with dst != reg computes reg * addr")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-sse2-mem-source-test mem-dst-diff (Add) (F64) 2)
+        (has
+          "    movapd %xmm6, %xmm8\n    movupd (%r12,%r8,8), %xmm0\n    addpd %xmm0, %xmm8\n")
+        (lacks "    addpd %xmm6, %xmm8\n"))
+      "SSE2 f64 Add mem-source with dst != reg computes reg + addr")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-sse2-mem-source-test mem-dst-diff (Mul) (F64) 2)
+        (has
+          "    movapd %xmm6, %xmm8\n    movupd (%r12,%r8,8), %xmm0\n    mulpd %xmm0, %xmm8\n")
+        (lacks "    mulpd %xmm6, %xmm8\n"))
+      "SSE2 f64 Mul mem-source with dst != reg computes reg * addr")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-sse2-mem-source-test mem-dst-same (Add) (F64) 2)
+        (has "    movupd (%r12,%r8,8), %xmm0\n    addpd %xmm0, %xmm6\n"))
+      "SSE2 f64 Add mem-source with dst == reg computes reg + addr")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-sse2-mem-source-test mem-dst-diff (Add) (I64) 2)
+        (has "    movdqu (%r12,%r8,8), %xmm8\n    paddq %xmm6, %xmm8\n")
+        (lacks "%xmm0"))
+      "SSE2 i64 Add mem-source with dst != reg keeps integer swap")
+    ;; (3) Full-program vector_load + vector_binop fold across AVX2, AVX-512,
+    ;; and SSE2: RHS load folds for float Add/Mul; LHS load does NOT fold.
+    (let
+      [avx2-f32-rhs-add
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = splat float-bits:4607182418800017408 lanes 8 : f32
+             %1 = vector_load 0, 0 lanes 8 : f32
+             %2 = vector_add %0, %1 lanes 8 : f32
+             return"
+            3)
+          (be_state.CompilerBackendTarget.Linux)
+          (Avx2)
+          (ir.compiler-source-spans-empty)
+          true)]
+      [avx2-f32-lhs-add
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = splat float-bits:4607182418800017408 lanes 8 : f32
+             %1 = vector_load 0, 0 lanes 8 : f32
+             %2 = vector_add %1, %0 lanes 8 : f32
+             return"
+            3)
+          (be_state.CompilerBackendTarget.Linux)
+          (Avx2)
+          (ir.compiler-source-spans-empty)
+          true)]
+      [avx2-f64-rhs-mul
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = splat float-bits:4611686018427387904 lanes 4 : f64
+             %1 = vector_load 0, 0 lanes 4 : f64
+             %2 = vector_mul %0, %1 lanes 4 : f64
+             return"
+            3)
+          (be_state.CompilerBackendTarget.Linux)
+          (Avx2)
+          (ir.compiler-source-spans-empty)
+          true)]
+      [avx2-f64-lhs-mul
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = splat float-bits:4611686018427387904 lanes 4 : f64
+             %1 = vector_load 0, 0 lanes 4 : f64
+             %2 = vector_mul %1, %0 lanes 4 : f64
+             return"
+            3)
+          (be_state.CompilerBackendTarget.Linux)
+          (Avx2)
+          (ir.compiler-source-spans-empty)
+          true)]
+      [avx512-f32-rhs-mul
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = splat float-bits:4607182418800017408 lanes 16 : f32
+             %1 = vector_load 0, 0 lanes 16 : f32
+             %2 = vector_mul %0, %1 lanes 16 : f32
+             return"
+            3)
+          (be_state.CompilerBackendTarget.Linux)
+          (Avx512)
+          (ir.compiler-source-spans-empty)
+          true)]
+      [avx512-f32-lhs-mul
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = splat float-bits:4607182418800017408 lanes 16 : f32
+             %1 = vector_load 0, 0 lanes 16 : f32
+             %2 = vector_mul %1, %0 lanes 16 : f32
+             return"
+            3)
+          (be_state.CompilerBackendTarget.Linux)
+          (Avx512)
+          (ir.compiler-source-spans-empty)
+          true)]
+      [avx512-f64-rhs-add
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = splat float-bits:4611686018427387904 lanes 8 : f64
+             %1 = vector_load 0, 0 lanes 8 : f64
+             %2 = vector_add %0, %1 lanes 8 : f64
+             return"
+            3)
+          (be_state.CompilerBackendTarget.Linux)
+          (Avx512)
+          (ir.compiler-source-spans-empty)
+          true)]
+      [avx512-f64-lhs-add
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = splat float-bits:4611686018427387904 lanes 8 : f64
+             %1 = vector_load 0, 0 lanes 8 : f64
+             %2 = vector_add %1, %0 lanes 8 : f64
+             return"
+            3)
+          (be_state.CompilerBackendTarget.Linux)
+          (Avx512)
+          (ir.compiler-source-spans-empty)
+          true)]
+      [sse2-f64-rhs-add
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = splat float-bits:4611686018427387904 lanes 2 : f64
+             %1 = vector_load 0, 0 lanes 2 : f64
+             %2 = vector_add %0, %1 lanes 2 : f64
+             return"
+            3)
+          (be_state.CompilerBackendTarget.Linux)
+          (Sse2)
+          (ir.compiler-source-spans-empty)
+          true)]
+      [sse2-f64-lhs-add
+        (backend.compiler-backend-emit-program-target-with-mode
+          (compiler-backend-float-vector-load-fold-program
+            "%0 = splat float-bits:4611686018427387904 lanes 2 : f64
+             %1 = vector_load 0, 0 lanes 2 : f64
+             %2 = vector_add %1, %0 lanes 2 : f64
+             return"
+            3)
+          (be_state.CompilerBackendTarget.Linux)
+          (Sse2)
+          (ir.compiler-source-spans-empty)
+          true)]
+      (test.assert-true
+        (asm-ok?
+          avx2-f32-rhs-add
+          (has "    vaddps (%r8), ")
+          (lacks "    vmovups (%r8), "))
+        "AVX2 f32 RHS load+Add folds to vaddps mem, reg, dst")
+      (test.assert-true
+        (asm-ok?
+          avx2-f32-lhs-add
+          (has "    vmovups (%r8), ")
+          (lacks "    vaddps (%r8), "))
+        "AVX2 f32 LHS load+Add MUST NOT fold (preserves LHS NaN)")
+      (test.assert-true
+        (asm-ok?
+          avx2-f64-rhs-mul
+          (has "    vmulpd (%r8), ")
+          (lacks "    vmovupd (%r8), "))
+        "AVX2 f64 RHS load+Mul folds to vmulpd mem, reg, dst")
+      (test.assert-true
+        (asm-ok?
+          avx2-f64-lhs-mul
+          (has "    vmovupd (%r8), ")
+          (lacks "    vmulpd (%r8), "))
+        "AVX2 f64 LHS load+Mul MUST NOT fold (preserves LHS NaN)")
+      (test.assert-true
+        (asm-ok?
+          avx512-f32-rhs-mul
+          (has "    vmulps (%r8), ")
+          (lacks "    vmovups (%r8), "))
+        "AVX-512 f32 RHS load+Mul folds to vmulps mem, reg, dst")
+      (test.assert-true
+        (asm-ok?
+          avx512-f32-lhs-mul
+          (has "    vmovups (%r8), ")
+          (lacks "    vmulps (%r8), "))
+        "AVX-512 f32 LHS load+Mul MUST NOT fold (preserves LHS NaN)")
+      (test.assert-true
+        (asm-ok?
+          avx512-f64-rhs-add
+          (has "    vaddpd (%r8), ")
+          (lacks "    vmovupd (%r8), "))
+        "AVX-512 f64 RHS load+Add folds to vaddpd mem, reg, dst")
+      (test.assert-true
+        (asm-ok?
+          avx512-f64-lhs-add
+          (has "    vmovupd (%r8), ")
+          (lacks "    vaddpd (%r8), "))
+        "AVX-512 f64 LHS load+Add MUST NOT fold (preserves LHS NaN)")
+      (test.assert-true
+        (asm-ok?
+          sse2-f64-rhs-add
+          (has "    movupd (%r8), %xmm0\n    addpd %xmm0, "))
+        "SSE2 f64 RHS load+Add folds via %xmm0 preserving reg + addr")
+      (test.assert-true
+        (asm-ok?
+          sse2-f64-lhs-add
+          (has "    movupd (%r8), %xmm")
+          (lacks "    movupd (%r8), %xmm0\n"))
+        "SSE2 f64 LHS load+Add does not swap to reg + addr via %xmm0"))))

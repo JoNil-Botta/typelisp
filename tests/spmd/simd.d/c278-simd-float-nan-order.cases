@@ -1,0 +1,56 @@
+# Packed f32/f64 Add/Mul IEEE LHS NaN payload preservation across Scalar,
+# SSE2, AVX2, and AVX-512 at O0/O1/O2.
+target -
+
+case c278-simd-float-nan-order-runtime
+source tests/spmd/c278_simd_float_nan_order.tl
+opt 0 1 2
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+case c278-simd-float-nan-order-sse2-shape
+source tests/spmd/c278_simd_float_nan_order.tl
+mode sse2
+opt 2
+in fn _tl_c278_simd_float_nan_order_lhs_load_add_f32
+contains addps
+in fn _tl_c278_simd_float_nan_order_lhs_load_mul_f32
+contains mulps
+in fn _tl_c278_simd_float_nan_order_rhs_load_add_f32
+contains addps
+in fn _tl_c278_simd_float_nan_order_rhs_load_mul_f32
+contains mulps
+in fn _tl_c278_simd_float_nan_order_lhs_load_add_f64
+contains addpd
+in fn _tl_c278_simd_float_nan_order_lhs_load_mul_f64
+contains mulpd
+in fn _tl_c278_simd_float_nan_order_rhs_load_add_f64
+contains addpd
+in fn _tl_c278_simd_float_nan_order_rhs_load_mul_f64
+contains mulpd
+
+case c278-simd-float-nan-order-avx-shape
+source tests/spmd/c278_simd_float_nan_order.tl
+mode avx2 avx512
+opt 2
+in fn _tl_c278_simd_float_nan_order_lhs_load_add_f32
+contains vmovups
+contains vaddps
+in fn _tl_c278_simd_float_nan_order_lhs_load_mul_f32
+contains vmovups
+contains vmulps
+in fn _tl_c278_simd_float_nan_order_rhs_load_add_f32
+contains vaddps
+in fn _tl_c278_simd_float_nan_order_rhs_load_mul_f32
+contains vmulps
+in fn _tl_c278_simd_float_nan_order_lhs_load_add_f64
+contains vmovupd
+contains vaddpd
+in fn _tl_c278_simd_float_nan_order_lhs_load_mul_f64
+contains vmovupd
+contains vmulpd
+in fn _tl_c278_simd_float_nan_order_rhs_load_add_f64
+contains vaddpd
+in fn _tl_c278_simd_float_nan_order_rhs_load_mul_f64
+contains vmulpd

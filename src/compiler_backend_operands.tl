@@ -3841,6 +3841,16 @@
     [(or (Add) (Mul) (And) (Or) (BitAnd) (BitOr) (BitXor)) true]
     [_ false]))
 
+;; IEEE-754 floating-point Add/Mul on x86 SSE/AVX/AVX-512 are not NaN-payload
+;; commutative: when both operands are NaN, hardware propagates the first source
+;; operand's (LHS) NaN payload. Integer commutative ops remain safely swappable.
+(define (compiler-backend-operand-swappable-binop?
+  [op : (& op compiler_ir_types.CompilerIrBinOp)]
+  [elem-ty : (& elem-ty compiler_ast_types.AstType)]) : bool
+  (and
+    (compiler-backend-commutative-binop? op)
+    (not (compiler-backend-float-type? elem-ty))))
+
 (define (compiler-backend-branch-test-var-asm
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [var-id : i64]

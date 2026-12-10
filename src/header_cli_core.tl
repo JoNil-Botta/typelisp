@@ -43,6 +43,7 @@
   (paths cli_option.CompilerInvocationPaths))
 
 (defenum ResultHeaderConfig
+  (:must-use)
   (Ok HeaderConfig)
   (Err String))
 

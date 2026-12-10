@@ -29,119 +29,120 @@
   (ReservedProfile n.ContentIdentity)
   (CustomProfile))
 
-;; SHA-256 of the independent kind-2 wire goldens for the reserved v1 records.
+;; SHA-256 of the independent kind-2 wire goldens for the reserved records
+;; (profile schema v2).
 (define (reserved-profile-identity [id : (& str)]) : ReservedProfileIdentity
   (when
     (string.eq id (& elf-dwarf-profile-id))
     (let
       [sha256 : (Array u8 32)
         (array
-          220
-          150
-          120
-          80
-          183
-          139
-          146
-          116
-          152
-          192
-          14
-          168
-          187
-          40
-          209
-          77
-          52
-          247
-          4
-          160
-          126
-          177
-          234
-          50
-          100
-          160
-          243
-          108
-          73
+          174
+          239
+          95
+          228
           133
-          183
-          188)]
+          38
+          168
+          203
+          15
+          187
+          115
+          80
+          246
+          59
+          76
+          146
+          104
+          95
+          105
+          81
+          206
+          70
+          77
+          225
+          22
+          87
+          230
+          232
+          100
+          71
+          131
+          216)]
       (return (ReservedProfile (n.ContentIdentity (cast 1 : u32) sha256)))))
   (if (string.eq id "typelisp-freestanding-linux-x86_64-v1")
     (let
       [sha256 : (Array u8 32)
         (array
-          120
-          210
-          138
-          150
-          140
-          213
-          229
-          9
-          98
-          111
-          228
-          133
-          133
-          231
-          156
-          203
-          83
-          0
-          84
-          45
-          51
-          88
-          33
-          248
-          248
-          133
-          187
-          149
-          6
-          253
-          224
-          163)]
+          59
+          176
+          182
+          169
+          114
+          103
+          31
+          78
+          28
+          112
+          69
+          236
+          199
+          136
+          71
+          167
+          204
+          99
+          19
+          165
+          126
+          71
+          73
+          162
+          49
+          38
+          185
+          58
+          43
+          236
+          165
+          221)]
       (ReservedProfile (n.ContentIdentity (cast 1 : u32) sha256)))
     (if (string.eq id "typelisp-freestanding-windows-x86_64-v1")
       (let
         [sha256 : (Array u8 32)
           (array
-            152
-            48
-            253
-            86
-            75
-            188
-            190
-            66
-            4
-            196
-            32
-            230
-            58
-            33
-            34
-            171
-            163
-            191
-            117
-            62
-            191
+            236
             112
-            240
-            70
-            235
+            105
+            241
+            18
             127
-            170
-            62
-            164
-            76
-            60
-            243)]
+            30
+            214
+            107
+            200
+            22
+            7
+            61
+            238
+            95
+            112
+            34
+            71
+            2
+            96
+            201
+            214
+            221
+            201
+            134
+            150
+            37
+            121
+            126
+            18
+            236
+            44)]
         (ReservedProfile (n.ContentIdentity (cast 1 : u32) sha256)))
       (CustomProfile))))
 
@@ -155,7 +156,7 @@
       (__tl_make-array n.NativeOutputKind 3)]
     [runtime-identities : (__tl_dyn-array String) (__tl_make-array String 3)]
     [capabilities : (__tl_dyn-array n.CapabilityRow)
-      (__tl_make-array n.CapabilityRow 34)]
+      (__tl_make-array n.CapabilityRow 35)]
     [hardening : (__tl_dyn-array n.HardeningRow)
       (__tl_make-array n.HardeningRow 9)]
     (set! (array-ref outputs 0) (n.Relocatable))
@@ -419,6 +420,13 @@
         "typelisp.native-link.capability.v1"
         ""))
     (set!
+      (array-ref capabilities 34)
+      (n.CapabilityRow
+        (n.OutputDynamic)
+        (n.Unsupported (n.RequiresTargetConsumer))
+        "typelisp.native-link.capability.v1"
+        ""))
+    (set!
       (array-ref hardening 0)
       (n.HardeningRow
         (n.PositionIndependent)
@@ -476,7 +484,7 @@
         "typelisp.native-link.hardening.v1"
         ""))
     (n.NativeToolchainProfile
-      (cast 1 : u32)
+      n.profile-schema-version
       (cast 0 : u32)
       (if windows
         "typelisp-freestanding-windows-x86_64-v1"
@@ -495,6 +503,8 @@
       (__tl_make-array n.LogicalRoot 0)
       (__tl_make-array n.ProfileFile 0)
       (__tl_make-array n.ProfileInput 0)
+      (__tl_make-array n.ProfileTool 0)
+      (__tl_make-array n.ProfileSearchRoot 0)
       runtime-identities
       (n.CompilerEntry "_tl_start")
       (n.CompilerStartup "typelisp.compiler-startup.v1")

@@ -26,28 +26,6 @@
   [right : (& right str)]) : String
   (fs.path-join left right))
 
-(define (doc-site-expand-prefix-at?
-  [text : (& text str)]
-  [prefix : (& prefix str)]
-  [start : i64]) : bool
-  (let
-    [text-len : i64 (string.string-length text)]
-    [prefix-len : i64 (string.string-length prefix)]
-    (if (< start 0)
-      false
-      (if (> (+ start prefix-len) text-len)
-        false
-        (let
-          [i : i64 0]
-          [ok : bool true]
-          (while (and ok (< i prefix-len))
-            (if (=
-              (string.string-ref text (+ start i))
-              (string.string-ref prefix i))
-              (set! i (+ i 1))
-              (set! ok false)))
-          ok)))))
-
 (define (doc-site-expand-find-prefix
   [text : (& text str)]
   [prefix : (& prefix str)]
@@ -57,10 +35,10 @@
     [n : i64 (string.string-length text)]
     [found : i64 n]
     (while (and (< i n) (= found n))
-      (if (doc-site-expand-prefix-at? text prefix i)
+      (if (string.is-string-prefix-at text prefix i)
         (set! found i)
         unit)
-      (set! i (+ i 1)))
+      (+= i 1))
     found))
 
 (define (doc-site-expand-string-contains?
@@ -95,7 +73,7 @@
     [out : String "\""]
     (while (< i n)
       (set! out (str_cat.str-cat out (doc-site-expand-json-escape-one text i)))
-      (set! i (+ i 1)))
+      (+= i 1))
     (str_cat.str-cat out "\"")))
 
 (define (doc-site-expand-record!
@@ -159,7 +137,7 @@
     [out : String ""]
     (while (< i n)
       (set! out (str_cat.str-cat out (doc-site-expand-html-escape-one text i)))
-      (set! i (+ i 1)))
+      (+= i 1))
     out))
 
 (define (doc-site-expand-code-block [source : (& source str)]) : String
@@ -858,5 +836,5 @@
           (stdlib_manifest.doc-site-stdlib-module-source (& name))]
         [output : String (stdlib_manifest.doc-site-stdlib-module-page (& name))]
         (doc-site-expand-page site-dir source output)
-        (set! i (+ i 1))))
+        (+= i 1)))
     0))

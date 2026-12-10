@@ -32,7 +32,8 @@
     [(n.StaticArchive) 5]
     [(n.ElfSharedObject) 6]
     [(n.PeDll) 7]
-    [(n.MicrosoftImportLibrary) 8]))
+    [(n.MicrosoftImportLibrary) 8]
+    [(n.DynamicExecutable) 9]))
 
 ;: The profile admits unwinding, which needs the eh-frame lookup table.
 (define (unwind? [profile : (& p n.NativeToolchainProfile)]) : bool
@@ -75,7 +76,13 @@
       [(plan.GccDriver)
         (when (< slash 0) (return false))
         (match helper.flavor
-          [(plan.GnuLd) (when (not (string.eq (& base) "ld")) (return false))]
+          [(plan.GnuLd)
+            ;; A profile names the real file; GCC finds `ld.bfd` by -fuse-ld.
+            (cond
+              [(string.eq (& base) "ld") unit]
+              [(string.eq (& base) "ld.bfd")
+                (svec.push-ref! prefix "-fuse-ld=bfd")]
+              [else (return false)])]
           [_
             (when (not (string.eq (& base) "ld.lld")) (return false))
             (svec.push-ref! prefix "-fuse-ld=lld")])
@@ -103,8 +110,12 @@
         (& request.tool)
         (& request.helpers)
         (& request.env)
+        (& request.roots)
         (array-length (& manifest.events))
         (& request.output))]
+    (match (plan.profile-tools! (&mut step) (& request.input.profile))
+      [(plan.ExternalReject why) (return (plan.ExternalRejected why))]
+      [_ unit])
     ;; GNU ar and llvm-ar: replace, create, index, deterministic headers.
     (plan.arg! (&mut step) "rcsD")
     (plan.arg! (&mut step) (& request.output))
@@ -180,7 +191,7 @@
             "output path is unsafe"))))
     (let
       [step : plan.ExternalStep
-        (plan.new-step (plan.AssemblerTool) tool (& helpers) env 1 output)]
+        (plan.new-step (plan.AssemblerTool) tool (& helpers) env roots 1 output)]
       (match tool.flavor
         [(plan.GnuAs) (plan.arg! (&mut step) "--64")]
         [_
@@ -277,12 +288,14 @@
               (svec.push-ref! (&mut prefix) "-z")
               (svec.push-ref! (&mut prefix) "text")))]
         [(n.PieExecutable) (svec.push-ref! (&mut prefix) "-pie")]
+        [(n.DynamicExecutable)
+          (when driver (svec.push-ref! (&mut prefix) "-no-pie"))]
         [(n.ElfSharedObject) (svec.push-ref! (&mut prefix) "-shared")]
         [_
           (return
             (rejected
               (plan.UnsupportedOutput)
-              "C-runtime plans link static, static-PIE, PIE and shared ELF outputs"))])
+              "C-runtime plans link static, static-PIE, PIE, non-PIE dynamic and shared ELF outputs"))])
       (when
         (unwind? profile)
         (svec.push-ref!

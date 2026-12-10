@@ -303,8 +303,18 @@
     [frames : unwind.Prepared (try (unwind.prepare! g))]
     [tables : sframe.Prepared (try (sframe.prepare! g))]
     [p : plan.Plan (try (plan.plan! g entry))]
-    (try (unwind.relocate! g (& p) (& frames)))
-    (try (sframe.relocate! g (& p) tables))
+    (try
+      (unwind.relocate!
+        g
+        (array-ref p.ranges input.code).start
+        plan.image-base
+        (& frames)))
+    (try
+      (sframe.relocate!
+        g
+        (array-ref p.ranges input.code).start
+        plan.image-base
+        tables))
     ;; With start-stop-gc the reference cannot root the rows. Only a
     ;; surviving output table can provide either boundary symbol.
     (when

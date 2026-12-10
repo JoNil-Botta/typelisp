@@ -80,7 +80,7 @@
         [i : i64 0]
         (while (< i count)
           (md_table_rows.push-ref! (&mut copied) (md-table-row-list-ref rows i))
-          (set! i (+ i 1)))
+          (+= i 1))
         (Table (svec.clone-vec headers) copied))]
     [(Blank) Blank]))
 
@@ -287,7 +287,7 @@
     [done : bool false]
     (while (and (not done) (< i n))
       (if (md-inline-space? (string.string-ref text i))
-        (set! i (+ i 1))
+        (+= i 1)
         (set! done true)))
     (string.substring text i (- n i))))
 
@@ -297,7 +297,7 @@
     [done : bool false]
     (while (and (not done) (> end 0))
       (if (md-inline-space? (string.string-ref (& text) (- end 1)))
-        (set! end (- end 1))
+        (-= end 1)
         (set! done true)))
     (string.substring (& text) 0 end)))
 
@@ -305,23 +305,7 @@
   (md-trim-right (md-trim-left text)))
 
 (define (md-string-prefix-at? [text : String] [prefix : String] [start : i64]) : bool
-  (let
-    [text-len : i64 (string.string-length (& text))]
-    [prefix-len : i64 (string.string-length (& prefix))]
-    (if (< start 0)
-      false
-      (if (> (+ start prefix-len) text-len)
-        false
-        (let
-          [i : i64 0]
-          [ok : bool true]
-          (while (and ok (< i prefix-len))
-            (if (=
-              (string.string-ref (& text) (+ start i))
-              (string.string-ref (& prefix) i))
-              (set! i (+ i 1))
-              (set! ok false)))
-          ok)))))
+  (string.is-string-prefix-at (& text) (& prefix) start))
 
 (define (md-string-prefix? [text : String] [prefix : String]) : bool
   (md-string-prefix-at? text prefix 0))
@@ -333,7 +317,7 @@
     (while (and (not done) (< i n))
       (if (md-newline? (string.string-ref src i))
         (set! done true)
-        (set! i (+ i 1))))
+        (+= i 1)))
     i))
 
 (define (md-next-line-start [src : (& src str)] [line-end : i64] [n : i64]) : i64
@@ -360,7 +344,7 @@
     [n : i64 (string.string-length (& trimmed))]
     [i : i64 0]
     (while (and (< i n) (= (string.string-ref (& trimmed) i) '#'))
-      (set! i (+ i 1)))
+      (+= i 1))
     (unless (and (>= i 1) (<= i 6)) (return 0))
     (unless (< i n) (return 0))
     (if (md-inline-space? (string.string-ref (& trimmed) i))
@@ -422,7 +406,7 @@
     [n : i64 (string.string-length (& trimmed))]
     [i : i64 0]
     (while (and (< i n) (md-decimal-digit? (string.string-ref (& trimmed) i)))
-      (set! i (+ i 1)))
+      (+= i 1))
     (unless (> i 0) (return (- 0 1)))
     (unless (< (+ i 1) n) (return (- 0 1)))
     (if (and
@@ -461,7 +445,7 @@
     (while (and (not done) (< i n))
       (if (md-inline-space? (string.string-ref (& info) i))
         (set! done true)
-        (set! i (+ i 1))))
+        (+= i 1)))
     i))
 
 (define (md-code-info-lang [info : (& info str)]) : String
@@ -490,7 +474,7 @@
         (while (and (not found) (< i n))
           (if (= (string.string-ref (& trimmed) i) '|')
             (set! found true)
-            (set! i (+ i 1))))
+            (+= i 1)))
         found)
       false)))
 
@@ -511,7 +495,7 @@
           (set! has-dash true)
           (set! has-dash has-dash))
         (if (md-table-delimiter-char? c)
-          (set! i (+ i 1))
+          (+= i 1)
           (set! ok false))))
     (and ok has-dash)))
 
@@ -536,7 +520,7 @@
       (set! start 1)
       (set! start start))
     (if (and (> end start) (= (string.string-ref (& trimmed) (- end 1)) '|'))
-      (set! end (- end 1))
+      (-= end 1)
       (set! end end))
     (string.substring (& trimmed) start (- end start))))
 
@@ -555,8 +539,8 @@
             (md-trim
               (string.substring (& body) segment-start (- i segment-start))))
           (set! segment-start (+ i 1))
-          (set! i (+ i 1)))
-        (set! i (+ i 1))))
+          (+= i 1))
+        (+= i 1)))
     (svec.push-ref!
       (&mut items)
       (md-trim (string.substring (& body) segment-start (- n segment-start))))
@@ -599,24 +583,14 @@
       scan-pos
       (CodeFence (md-code-info-lang info) (md-code-info-meta info) body))))
 
-(define (md-scan-blockquote [src : (& src str)] [pos : i64] [n : i64]) : MdScanBlock
-  (let
-    [scan-pos : i64 pos]
-    [items : svec.Vec (svec.new)]
-    [done : bool false]
-    (while (and (not done) (< scan-pos n))
-      (let
-        [line-end : i64 (md-line-end src scan-pos n)]
-        [line : String (string.substring src scan-pos (- line-end scan-pos))]
-        [next : i64 (md-next-line-start src line-end n)]
-        (if (md-blockquote-start? line)
-          (begin
-            (svec.push-ref! (&mut items) (md-blockquote-text line))
-            (set! scan-pos next))
-          (set! done true))))
-    (Block scan-pos (Blockquote items))))
+;; A run of consecutive item lines: 0 blockquote, 1 bullet, 2 numbered list.
+(define (md-item-start? [kind : i64] [line : (& line str)]) : bool
+  (cond
+    [(= kind 0) (md-blockquote-start? line)]
+    [(= kind 1) (md-bullet-start? line)]
+    [else (md-numbered-start? line)]))
 
-(define (md-scan-bullet-list [src : (& src str)] [pos : i64] [n : i64]) : MdScanBlock
+(define (md-scan-items [src : (& src str)] [pos : i64] [n : i64] [kind : i64]) : MdScanBlock
   (let
     [scan-pos : i64 pos]
     [items : svec.Vec (svec.new)]
@@ -626,29 +600,22 @@
         [line-end : i64 (md-line-end src scan-pos n)]
         [line : String (string.substring src scan-pos (- line-end scan-pos))]
         [next : i64 (md-next-line-start src line-end n)]
-        (if (md-bullet-start? line)
+        (if (md-item-start? kind (& line))
           (begin
-            (svec.push-ref! (&mut items) (md-bullet-text line))
+            (svec.push-ref!
+              (&mut items)
+              (cond
+                [(= kind 0) (md-blockquote-text line)]
+                [(= kind 1) (md-bullet-text line)]
+                [else (md-numbered-text line)]))
             (set! scan-pos next))
           (set! done true))))
-    (Block scan-pos (BulletList items))))
-
-(define (md-scan-numbered-list [src : (& src str)] [pos : i64] [n : i64]) : MdScanBlock
-  (let
-    [scan-pos : i64 pos]
-    [items : svec.Vec (svec.new)]
-    [done : bool false]
-    (while (and (not done) (< scan-pos n))
-      (let
-        [line-end : i64 (md-line-end src scan-pos n)]
-        [line : String (string.substring src scan-pos (- line-end scan-pos))]
-        [next : i64 (md-next-line-start src line-end n)]
-        (if (md-numbered-start? line)
-          (begin
-            (svec.push-ref! (&mut items) (md-numbered-text line))
-            (set! scan-pos next))
-          (set! done true))))
-    (Block scan-pos (NumberedList items))))
+    (Block
+      scan-pos
+      (cond
+        [(= kind 0) (Blockquote items)]
+        [(= kind 1) (BulletList items)]
+        [else (NumberedList items)]))))
 
 (define (md-scan-table-rows [src : (& src str)] [pos : i64] [n : i64]) : MdScanRows
   (let
@@ -710,9 +677,9 @@
       [(md-code-fence-start? line) (md-scan-code-fence src pos n)]
       [(> level 0) (Block next (Heading level (md-heading-text line level)))]
       [(md-table-start-at? src pos n) (md-scan-table src pos n)]
-      [(md-blockquote-start? line) (md-scan-blockquote src pos n)]
-      [(md-bullet-start? line) (md-scan-bullet-list src pos n)]
-      [(md-numbered-start? line) (md-scan-numbered-list src pos n)]
+      [(md-blockquote-start? line) (md-scan-items src pos n 0)]
+      [(md-bullet-start? line) (md-scan-items src pos n 1)]
+      [(md-numbered-start? line) (md-scan-items src pos n 2)]
       [else (md-scan-paragraph src pos n)])))
 
 (define (md-scan-blocks [src : (& src str)]) : md_blocks.Vec
@@ -740,7 +707,7 @@
         (if (= (string.string-ref text i) target)
           i
           found))
-      (set! i (+ i 1)))
+      (+= i 1))
     found))
 
 ;: HTML-escape the single character at `idx` (reuses the doc_html entity escaper).
@@ -790,7 +757,7 @@
                   (set! i (+ j 1)))
                 (begin
                   (set! out (string.concat3 out (md-escape-char text i) ""))
-                  (set! i (+ i 1)))))]
+                  (+= i 1))))]
           [(or (= c '*') (= c '_'))
             (let
               [j : i64 (md-find-char text (+ i 1) c)]
@@ -807,7 +774,7 @@
                   (set! i (+ j 1)))
                 (begin
                   (set! out (string.concat3 out (md-escape-char text i) ""))
-                  (set! i (+ i 1)))))]
+                  (+= i 1))))]
           [(= c '[')
             (let
               [jclose : i64 (md-find-char text (+ i 1) ']')]
@@ -829,19 +796,19 @@
                           (set!
                             out
                             (string.concat3 out (md-escape-char text i) ""))
-                          (set! i (+ i 1)))))
+                          (+= i 1))))
                     (begin
                       (set! out (string.concat3 out (md-escape-char text i) ""))
-                      (set! i (+ i 1))))
+                      (+= i 1)))
                   (begin
                     (set! out (string.concat3 out (md-escape-char text i) ""))
-                    (set! i (+ i 1))))
+                    (+= i 1)))
                 (begin
                   (set! out (string.concat3 out (md-escape-char text i) ""))
-                  (set! i (+ i 1)))))]
+                  (+= i 1))))]
           [else
             (set! out (string.concat3 out (md-escape-char text i) ""))
-            (set! i (+ i 1))])))
+            (+= i 1)])))
     out))
 
 ;: Render a heading with the same deterministic anchor scheme used by API docs.
@@ -987,7 +954,7 @@
               (>= code 128))
             (set! out (byte_buf.push out (cast code : u8)))]
           [else unit])
-        (set! i (+ i 1))))
+        (+= i 1)))
     (byte_buf.to-string out)))
 
 (define (md-render-blocks [blocks : md_blocks.Vec]) : String
@@ -1004,7 +971,7 @@
             (&mut seen)
             (doc_render.doc-render-anchor (string.copy text)))]
         [_ unit])
-      (set! i (+ i 1)))
+      (+= i 1))
     (set! i 0)
     (while (< i count)
       (let
@@ -1018,7 +985,7 @@
               (unless
                 (= (string.string-length fragment) 0)
                 (while (svec.contains? (& seen) (& alias))
-                  (set! suffix (+ suffix 1))
+                  (+= suffix 1)
                   (set!
                     alias
                     (str_cat.str-cat
@@ -1036,7 +1003,7 @@
                       "\"></a>\n")))))]
           [_ unit])
         (set! out (byte_buf.append-string out (md-render-block block)))
-        (set! i (+ i 1))))
+        (+= i 1)))
     (byte_buf.to-string out)))
 
 (define (md-render-html [src : String]) : String
@@ -1058,7 +1025,7 @@
           (if (=
             (string.string-ref haystack (+ start i))
             (string.string-ref needle i))
-            (set! i (+ i 1))
+            (+= i 1)
             (set! ok false)))
         ok))))
 
@@ -1076,7 +1043,7 @@
         (while (and (not found) (<= (+ i n) h))
           (if (md-string-contains-at? haystack needle i)
             (set! found true)
-            (set! i (+ i 1))))
+            (+= i 1)))
         found))))
 
 (define (md-render-block-smoke-result

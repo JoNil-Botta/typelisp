@@ -234,7 +234,7 @@
           [s : i64 0]
           [j : i64 0]
           (while (< j c)
-            (set! s (+ s (+ j v)))
+            (+= s (+ j v))
             (+= j 1))
           s)]
       [else (+ (+ c v) (+ 1 v))])))
@@ -274,7 +274,7 @@
   (let
     [b : Blk (Blk kind 0 (make-array i64 16))]
     [i : i64 0]
-    (set! g.names (+ g.names 1))
+    (+= g.names 1)
     (set! b.id g.names)
     (cond
       [(= kind b-copy-capture)
@@ -997,7 +997,7 @@
               (if (= (blk-get b 1) 1)
                 (begin
                   (m-acc! m 0)
-                  (set! sum (+ sum j)))
+                  (+= sum j))
                 (m-acc! m j)))
             (+= i 1))
           (when (= (blk-get b 1) 1) (m-acc! m sum)))]
@@ -1045,7 +1045,7 @@
       [else
         (when (= (blk-get b 1) 1) (m-acc! m (blk-get b 0)))
         (m-acc! m (blk-get b 0))
-        (set! m.hits (+ m.hits (blk-get b 0)))])))
+        (+= m.hits (blk-get b 0))])))
 
 ;; ---------------------------------------------------------------------------
 ;; Wrappers: plain, `if` on the accumulator's parity, `match` on an enum built
@@ -1129,24 +1129,7 @@
   (gen.emit! g "(import (sync.channel String) as sch)")
   (gen.emit! g "(import stdlib.vector)")
   (gen.emit! g "(import (vector.vector i64) as ivec)")
-  (gen.emit! g "")
-  (gen.emit! g "(extern (tl_arena_poison_enable) : unit)")
-  (gen.emit! g "")
-  (gen.emit! g "(define (write-str [s : (& s str)]) : unit")
-  (gen.emit! g "  (let [len : i64 (runtime.string-length s)]")
-  (gen.emit! g "    (unsafe (runtime.os-write 1 (string-data s) len))")
-  (gen.emit! g "    unit))")
-  (gen.emit! g "")
-  (gen.emit! g "(define (report [out : i64] [hits : i64]) : unit")
-  (gen.emit!
-    g
-    "  (let [s1 : String (runtime.int-to-string out)] [s2 : String (runtime.int-to-string hits)]")
-  (gen.emit! g "    (write-str \"out=\")")
-  (gen.emit! g "    (write-str (& s1))")
-  (gen.emit! g "    (write-str \" hits=\")")
-  (gen.emit! g "    (write-str (& s2))")
-  (gen.emit! g "    (write-str \"\\n\")))")
-  (gen.emit! g "")
+  (gen.emit-report-prelude! g)
   (gen.emit! g "(define cleanup-hits : i64 0)")
   (gen.emit! g "")
   (gen.emit! g "(define (drop-i64 [v : i64]) : unit")
@@ -1267,24 +1250,9 @@
         [m : Model (gen-scenario! g j k)]
         (set! (array-ref ks j) k)
         (set! out (gen.mix out m.acc))
-        (set! hits (+ hits m.hits)))
+        (+= hits m.hits))
       (+= j 1))
-    (gen.emit! g "(define (main) : i64")
-    (gen.emit! g "  (tl_arena_poison_enable)")
-    (gen.emit! g "  (let [out : i64 0]")
-    (set! j 0)
-    (while (< j nscen)
-      (gen.emit!
-        g
-        (str_cat.str-cat
-          "    (set! out (mix out (sc"
-          (gen.num j)
-          " "
-          (gen.num (array-ref ks j))
-          ")))"))
-      (+= j 1))
-    (gen.emit! g "    (report out cleanup-hits)")
-    (gen.emit! g "    0))")
+    (gen.emit-main! g (& ks) nscen "cleanup-hits")
     (str_cat.str-cat "out=" (gen.num out) " hits=" (gen.num hits))))
 
 (define (generate [state : gen.GenState]) : gen.Case

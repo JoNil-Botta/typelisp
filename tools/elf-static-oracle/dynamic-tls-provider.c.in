@@ -1,0 +1,4 @@
+/* TLS oracle provider DSO, linked by GNU ld: a thread-local definition the
+   executable reaches with initial-exec access. */
+__thread int prov_tls = 7;
+int prov_tls_get(void) { return prov_tls; }

@@ -1,0 +1,6 @@
+path	required	advisory	reason
+scripts/check-arch-ratchet.sh	arch-ratchet	-	The architecture ratchet and its self-test.
+scripts/arch-ratchet.tsv	arch-ratchet	-	The ratcheted file sets.
+src/compiler_backend_peephole.tl	arch-ratchet	@compiler	Ratcheted retiring text-asm source (legacy-text-asm).
+src/compiler_backend_runtime_prune.tl	arch-ratchet	@compiler	Ratcheted retiring text-asm source (legacy-text-asm).
+src/compiler_linux_asm_*.tl	arch-ratchet	@compiler	Assembly reader and debug writer (legacy-text-asm); the exact paths are mapped elsewhere and the gate is cheap.

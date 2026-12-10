@@ -45,6 +45,19 @@
           (clone.deep input.profile.id)
           "startup"
           (cast 0 : u64))))
+    (set!
+      input.profile.tools
+      (__tl_make-array
+        (n.ProfileTool
+          "ld"
+          (n.LinkerRole)
+          "profile-root"
+          "bin/ld"
+          (cast 7 : u64)
+          (content))))
+    (set!
+      input.profile.search-roots
+      (__tl_make-array (n.ProfileSearchRoot "profile-root" "lib")))
     (set! input.profile.imports (__tl_make-array n.SystemImport 1))
     (set!
       (array-ref input.profile.imports 0)
@@ -55,7 +68,7 @@
   native-link-every-manifest-and-profile-field-sensitive
   (let
     [before : n.NativeLinkSemanticInput (fixture)]
-    (for [i (iterator.range 0 64)]
+    (for [i (iterator.range 0 71)]
       (let
         [after : n.NativeLinkSemanticInput (clone.deep before)]
         (match i
@@ -88,7 +101,7 @@
           [14
             (set! (array-ref after.manifest.events 0).ordinal (cast 100 : u64))]
           [15 (set! (array-ref after.manifest.events 0).id "different-id")]
-          [16 (set! after.profile.schema-version (cast 2 : u32))]
+          [16 (set! after.profile.schema-version (cast 3 : u32))]
           [17 (set! after.profile.extension-version (cast 1 : u32))]
           [18 (set! after.profile.id "sealed.profile")]
           [19 (set! after.profile.version (cast 2 : u32))]
@@ -169,6 +182,14 @@
             (set!
               (array-ref after.profile.hardening 0).schema-id
               "another-schema")]
+          [63 (set! (array-ref after.profile.tools 0).id "as")]
+          [64 (set! (array-ref after.profile.tools 0).role (n.DriverRole))]
+          [65 (set! (array-ref after.profile.tools 0).root-id "other-root")]
+          [66 (set! (array-ref after.profile.tools 0).relative "bin/ld.bfd")]
+          [67 (set! (array-ref after.profile.tools 0).size (cast 8 : u64))]
+          [68
+            (set! (array-ref after.profile.search-roots 0).root-id "other-root")]
+          [69 (set! (array-ref after.profile.search-roots 0).relative "lib64")]
           [_
             (set!
               (array-ref after.profile.hardening 0).helper-id

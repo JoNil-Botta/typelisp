@@ -56111,3 +56111,23 @@ entry:
           sse2-f32-rhs-mul-addrof-live
           (has "    movups (%r8), %xmm0\n    mulps %xmm0, "))
         "SSE2 f32 live addr_of+store_ptr+splat * load preserves LHS order via %xmm0"))))
+
+;; A spilled CopyBytes destination is loaded into a scavenged scratch. The
+;; source's home must be excluded: the copy still reads through it, so a
+;; scratch that reuses it (here the `%r10` hint) clobbers the source address.
+(define (compiler-backend-copy-bytes-spilled-dst-keeps-src-home-ok?) : bool
+  (match (compiler-backend-emit-test-instrs
+    (irt.instrs "copy_bytes %0, %1, 24")
+    (reg-homes "%1=%r10")
+    3)
+    [(Ok asm)
+      (and
+        (asm-has? asm "    movups (%r10), %xmm2\n")
+        (asm-lacks? asm "(%rbp), %r10\n" "    movq %r10, %r10\n" "%xmm15"))]
+    [(Err _) false]))
+
+(test
+  backend-copy-bytes-spilled-dst-scratch-avoids-src-home
+  (test.assert-true
+    (compiler-backend-copy-bytes-spilled-dst-keeps-src-home-ok?)
+    "spilled copy_bytes dst scratch must not reuse the source home"))

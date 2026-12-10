@@ -4009,7 +4009,7 @@
             asm
             "    js .L_tl_main_stack_abort\n"
             ".ascii \"tl: main-stack reservation failed\\n\"\n"
-            ".L_tl_main_stack_abort:\n    movq $1, %rax\n")
+            ".L_tl_main_stack_abort:\n    movl $1, %eax\n")
           (not
             (let
               [needle (compiler-backend-todo-marker)]
@@ -25735,7 +25735,12 @@ entry:
   [target : be_state.CompilerBackendTarget]
   [asm : (& asm str)]) : bool
   (and
-    (= (backend.compiler-backend-string-count asm "    lock ") 14)
+    ;; Linux tl_alloc/tl_alloc_aligned share one CAS and one spinlock.
+    (=
+      (backend.compiler-backend-string-count asm "    lock ")
+      (if (be_facts.compiler-backend-target-windows? target)
+        14
+        10))
     (if (be_facts.compiler-backend-target-windows? target)
       (and
         ;; tl_array_zero and tl_alloc_zeroed's bump each read the current
@@ -25752,7 +25757,7 @@ entry:
             asm
             "%fs:tl_current_arena@tpoff")
           ;; tl_alloc_zeroed reads it for its bump and again after the CAS path.
-          24)
+          22)
         (= (backend.compiler-backend-string-count asm "%gs:0x28") 0)))))
 
 (define (compiler-backend-test-runtime-functions-for-target
@@ -25808,9 +25813,13 @@ entry:
         "tl_linux_clone:\n")
       (be_state.backend-and4
         (=
-          (backend.compiler-backend-string-count
-            asm
-            "    movq $9, %rax\n    syscall\n")
+          (+
+            (backend.compiler-backend-string-count
+              asm
+              "    movq $9, %rax\n    syscall\n")
+            (backend.compiler-backend-string-count
+              asm
+              "    movl $9, %eax\n    syscall\n"))
           4)
         (=
           (backend.compiler-backend-string-count
@@ -25819,21 +25828,23 @@ entry:
           5)
         (= (backend.compiler-backend-string-count asm "    syscall\n") 16)
         (=
-          (backend.compiler-backend-string-count
-            asm
-            "    movq $231, %rax\n    movq $134, %rdi\n    syscall\n")
+          (+
+            (backend.compiler-backend-string-count
+              asm
+              "    movq $231, %rax\n    movq $134, %rdi\n    syscall\n")
+            (backend.compiler-backend-string-count
+              asm
+              "    movl $231, %eax\n    movl $134, %edi\n    syscall\n"))
           3))
       (=
-        (backend.compiler-backend-string-count
-          asm
-          "    call .L_tl_arena_map_chunk\n")
-        4)
+        (backend.compiler-backend-string-count asm ".L_tl_arena_map_chunk:\n")
+        1)
       (asm-has?
         asm
         "    testq $-0x200000, %rsi\n    jz .L_tl_arena_map_done\n    movq %rax, %rdi\n    movl $15, %edx\n    movl $28, %eax\n    syscall\n    movq %rdi, %rax\n")
       (asm-has?
         asm
-        "    movq $158, %rax\n    syscall\n"
+        "    movl $158, %eax\n    syscall\n"
         "    movq $56, %rax\n    syscall\n")
       (asm-lacks? asm "VirtualAlloc" "VirtualFree"))))
 
@@ -25965,7 +25976,8 @@ entry:
     (and
       (asm-has?
         asm
-        "    movq %r10, 0(%rax)\n    movq %r8, 40(%rax)\n    movq %rax, 56(%r8)\n    leaq 64(%rax), %r9\n"
+        "    movq 56(%r8), %r9\n    movq %r9, 0(%rax)\n    movq %r8, 40(%rax)\n"
+        "    movq %rax, 56(%r8)\n    andb $-3, 48(%r8)\n"
         "    movq 56(%r12), %rbx\n    testq %rbx, %rbx\n    jnz .L_tl_arena_destroy_head_ready\n    movq %r12, %rbx\n.L_tl_arena_destroy_head_ready:\n.L_tl_arena_destroy_retired_ready:\n    movq 32(%r12), %r12\n"
         "    movq %rbx, 16(%r8)\n    movq %r8, 56(%r12)\n")
       (asm-lacks?
@@ -45484,14 +45496,13 @@ b_keep:
       "    movq %fs:tl_current_arena@tpoff, %r8\n"
       ".L_tl_alloc_new_arena:\n"
       ".L_tl_arena_map_chunk:\n    testq %rdi, %rdi\n    jnz .L_tl_arena_map_grow\n    cmpq $0x4000000, %rsi\n    ja .L_tl_arena_map_round\n    movl $0x4000000, %esi\n"
-      ".L_tl_arena_map_grow:\n    movl $0x4000000, %eax\n    movq 24(%rdi), %rcx\n    subq %rdi, %rcx\n    xorq %rdi, %rdi\n    cmpq $0x2000000, %rcx\n    jae .L_tl_arena_map_len\n    leaq (%rcx,%rcx), %rax\n"
-      ".L_tl_arena_map_len:\n    cmpq %rax, %rsi\n    cmovbq %rax, %rsi\n    jbe .L_tl_arena_mmap\n.L_tl_arena_map_round:\n    addq $4095, %rsi\n    jc .L_tl_arena_map_overflow\n    andq $-4096, %rsi\n    jmp .L_tl_arena_mmap\n"
-      "    addq $64, %rsi\n"
-      "    leaq (%rax,%rsi), %rcx\n    pop %rsi\n    js .L_tl_alloc_abort\n"
-      "    movq %r10, 0(%rax)\n"
+      ".L_tl_arena_map_grow:\n    movl $0x4000000, %eax\n    movq 24(%rdi), %rcx\n    subq %rdi, %rcx\n    xorl %edi, %edi\n    cmpq $0x2000000, %rcx\n    jae .L_tl_arena_map_len\n    leaq (%rcx,%rcx), %rax\n"
+      ".L_tl_arena_map_len:\n    cmpq %rax, %rsi\n    cmovbq %rax, %rsi\n    jbe .L_tl_arena_mmap\n.L_tl_arena_map_round:\n    addq $4095, %rsi\n    jc .L_tl_alloc_abort\n    andq $-4096, %rsi\n    jmp .L_tl_arena_mmap\n"
+      "    leaq 64(%r11), %rsi\n    addq %rdi, %rsi\n"
+      "    popq %rdx\n    movq %fs:tl_current_arena@tpoff, %r8\n    leaq (%rax,%rsi), %rcx\n"
+      "    movq %r9, 0(%rax)\n"
       "    movq %r8, 40(%rax)\n"
       "    movq %rax, 56(%r8)\n"
-      "    leaq 64(%rax), %r9\n"
       "    movq %rax, 40(%rax)\n"
       "    movq $1, 48(%rax)\n"
       "    leaq 64(%rax), %rcx\n"
@@ -45511,15 +45522,15 @@ b_keep:
           (asm-has? asm "    andq $-8, %rdi\n")
           (asm-has? asm "    movq 16(%r9), %rcx\n")
           (asm-has? asm "    movq %rcx, 16(%r9)\n")
-          (asm-has? asm "    movq $9, %rax\n")
-          (asm-has? asm "    movq $0x22, %r10\n")
+          (asm-has? asm "    movl $9, %eax\n")
+          (asm-has? asm "    movl $0x22, %r10d\n")
           (asm-has? asm "    jc .L_tl_alloc_abort\n")
           (asm-has? asm "    js .L_tl_alloc_abort\n"))
         (be_state.backend-and4
           (asm-has? asm "    testq $1, 48(%r8)\n")
-          (asm-has? asm "    lock cmpxchgq %rcx, 16(%r8)\n")
-          (asm-has? asm "    lock cmpxchgq %rcx, 48(%r9)\n")
-          (asm-has? asm "    movq %rax, 56(%r9)\n"))
+          (asm-has? asm "    lock cmpxchgq %r10, 16(%r9)\n")
+          (asm-has? asm "    lock cmpxchgq %rsi, 48(%r8)\n")
+          (asm-has? asm "    movq %rax, 56(%r8)\n"))
         (asm-has? asm ".L_tl_alloc_abort:\n" "    jmp tl_oom_abort\n"))]
     [(Err _) false]))
 
@@ -47399,8 +47410,7 @@ user_fn:
     (and
       (asm-has?
         rewritten
-        "    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %r8, %fs:(%rax)\n    movq %r9, %rax\n"
-        "    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %r8, %fs:(%rax)\n    subq %rcx, %r10\n"
+        "    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %r8, %fs:(%rax)\n    movq %rcx, %rax\n"
         "    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %rdi, %fs:(%rax)\n    ret\n    .size tl_arena_set,"
         "    leaq .L_tl_global_aggregate_arena(%rip), %rbx\n    movq tl_current_arena@gottpoff(%rip), %r11\n    movq %rbx, %fs:(%r11)\n    call tl_alloc\n"
         "    call tl_alloc\n    movq tl_current_arena@gottpoff(%rip), %r11\n    movq %r13, %fs:(%r11)\n    addq $40, %rsp\n"
@@ -47414,8 +47424,8 @@ user_fn:
       (=
         (backend.compiler-backend-string-count rewritten ", %fs:(")
         (if backtrace
-          9
-          7))
+          8
+          6))
       (asm-lacks? rewritten "@tpoff" "ERR"))))
 
 (test
@@ -54355,10 +54365,10 @@ entry:
         (and
           (asm-has?
             asm
-            "    call main\n    movq %rax, %rdi\n    movq $231, %rax\n    syscall\n")
+            "    call main\n    movq %rax, %rdi\n    movl $231, %eax\n    syscall\n")
           (asm-lacks?
             asm
-            "    call main\n    movq %rax, %rdi\n    movq $60, %rax\n    syscall\n"))
+            "    call main\n    movq %rax, %rdi\n    movl $60, %eax\n    syscall\n"))
         "_tl_start exits via exit_group (231) after main returns")]))
 
 (test

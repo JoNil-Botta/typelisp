@@ -328,15 +328,15 @@
     unit)
   (abort-write-word (cast (- 48 (% value 10)) : u64) 1))
 
-;: Write a signed integer without allocating, including the full INT64_MIN
-;: range needed by division and bounds diagnostics.
+;: Write a signed integer without allocating (both signs via the negative
+;: domain), including the full INT64_MIN range for division and bounds aborts.
 (define (abort-write-signed-decimal [value : i64]) : unit
   (if (< value 0)
     (begin
       ;; "-"
       (abort-write-word 0x2d 1)
       (abort-write-negative-decimal value))
-    (abort-write-decimal (cast value : u64))))
+    (abort-write-negative-decimal (- 0 value))))
 
 (cfg
   compiler-backtrace

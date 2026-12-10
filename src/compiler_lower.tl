@@ -30005,24 +30005,6 @@
           (Ok index-ty)
           (Err "lower: index result type is not fast-pathable"))))))
 
-(define (lower-index-result-type-fast
-  [scope : LowerExprScope]
-  [type-cache : (& LowerTypeCache)]
-  [function-state : CompilerLowerFunctionState]
-  [index : (& ast.AstExpr)]) : tc_core.ResultTcType
-  ;; The type checker contextually adopts i64 for a bare integer index. Do not
-  ;; let the syntax-only result cache reintroduce the default i32 type and a
-  ;; narrowing/sign-extension pair after that checked decision.
-  (if (tc_core.tc-integer-literal-expr? scope.ctx (lower-clone-ast-expr index))
-    (Ok (I64))
-    (let
-      [index-ty : ast.AstType
-        (try
-          (lower-expr-result-type-fast scope type-cache function-state index))]
-      (if (lower-integer-type? (& index-ty))
-        (Ok index-ty)
-        (Err "lower: index result type is not fast-pathable")))))
-
 (define (lower-unary-result-type-fast
   [scope : LowerExprScope]
   [type-cache : (& LowerTypeCache)]
@@ -30157,31 +30139,6 @@
           type-cache
           function-state
           semantic)])))
-
-(define (lower-field-receiver-type-fast
-  [scope : LowerExprScope]
-  [type-cache : (& LowerTypeCache)]
-  [function-state : CompilerLowerFunctionState]
-  [receiver : (& ast.AstExpr)]) : tc_core.ResultTcType
-  (match (ast.ast-expr-unspan receiver)
-    [(BoxGet ptr-box)
-      (let
-        [ptr-ty : ast.AstType
-          (try
-            (lower-expr-result-type-fast-id
-              scope
-              type-cache
-              function-state
-              ptr-box))]
-        (match (lower-resolve-strip-region-borrowed scope.ctx (& ptr-ty))
-          [(or (Ptr inner-ty) (MutPtr inner-ty) (Box inner-ty))
-            (Ok
-              (lower-projected-result-type-fast
-                scope.ctx
-                ptr-ty
-                (tc_core.tc-context-type-get scope.ctx inner-ty)))]
-          [_ (Err "lower: field receiver deref is not fast-pathable")]))]
-    [_ (lower-expr-result-type-fast scope type-cache function-state receiver)]))
 
 (define (lower-struct-get-result-type-fast
   [scope : LowerExprScope]
@@ -30761,35 +30718,6 @@
                     scope.type-env
                     (lower-context-expr-get scope.ctx index-id)
                     (I64)))))]
-          (if (lower-integer-type? (& index-ty))
-            (Ok
-              (tc_core.tc-type-without-regions
-                (tc_core.tc-resolve-type scope.ctx index-ty)))
-            (Err "lower: index result type is not fast-pathable")))])))
-
-(define (lower-index-result-type-or-check
-  [scope : LowerExprScope]
-  [state : LowerState]
-  [index : (& ast.AstExpr)]) : tc_core.ResultTcType
-  (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (match (lower-index-result-type-fast
-      scope
-      (& (__tl-project-field (__tl-box-place data) type-cache))
-      (lower-state-function-state state)
-      index)
-      [(Ok index-ty) (Ok index-ty)]
-      [(Err _)
-        (let
-          [index-ty : ast.AstType
-            (try
-              (lower-query-with-visible-lifetimes
-                scope.type-env
-                (tc_core.tc-expr-with-expected-or-actual
-                  scope.ctx
-                  scope.type-env
-                  (lower-clone-ast-expr index)
-                  (I64))))]
           (if (lower-integer-type? (& index-ty))
             (Ok
               (tc_core.tc-type-without-regions
@@ -73880,41 +73808,6 @@
   (top-env tc_core.TcTypeEnv)
   (mode CompilerLowerMode))
 
-(define (lower-checked-named-function
-  [pass : LowerDeclPassContext]
-  [declaration-name : i64]
-  [body-id : i64]
-  [type-cache : LowerTypeCache]
-  [logical-name : i64]
-  [cold? : bool]
-  [params : ast.AstParamList]
-  [ret : (& ast.AstType)]
-  [body : ast.AstExpr]
-  [written : tc_core.TcBodyParamWriteFact]
-  [spans : ir.CompilerSourceSpans]
-  [names : LowerNameCache]) : ResultLowerFunction
-  (match (tc_core.tc-selected-certificate-lookup
-    pass.ctx
-    declaration-name
-    (& params)
-    ret
-    body-id)
-    [(tc_core.TcSelectedLookup.Err message)
-      (ResultLowerFunction.Err (lower-err message))]
-    [(tc_core.TcSelectedLookup.Legacy)
-      (lower-function-escaping-with-context
-        pass
-        type-cache
-        logical-name
-        cold?
-        params
-        ret
-        body
-        body-id
-        written
-        spans
-        names)]))
-
 (define (lower-function-escaping-with-context
   [pass : LowerDeclPassContext]
   [type-cache : LowerTypeCache]
@@ -77125,19 +77018,18 @@
                             (cfg
                               compile-profile
                               (compiler-lower-profile-detail-start lower-state))
-                            (match (lower-checked-named-function
+                            (match (lower-function-escaping-with-context
                               (LowerDeclPassContext
                                 decl-ctx
                                 cur-local-top-env
                                 pass.mode)
-                              name
-                              body-box
                               (lower-global-shared-view cur-type-cache)
                               function-symbol
                               (ast.ast-decl-meta-cold? (& decl-meta))
                               (lower-global-shared-view params)
                               (& ret)
                               (lower-global-shared-view body)
+                              body-box
                               (tc_core.tc-body-param-write-fact
                                 (tc_core.tc-context-body-state decl-ctx)
                                 body-box)

@@ -1,0 +1,7 @@
+path	required	advisory	reason
+tests/integration/cross_mode_internal_color.tl	stage2-cross-mode-semantic-abi-differential,stage2-sde-fallback-cross-mode-differential	@corpus	Direct fixture input in verify-cross-mode-differential.sh.
+tests/integration/tlci_native_computed_scrutinee.tl	stage2-compile-profile-verifier	@corpus	Direct tracked input named by its owning verifier or compile manifest.
+tests/integration/tlci_native_format_scanner.tl	stage2-compile-profile-verifier	@corpus	Direct tracked input named by its owning verifier or compile manifest.
+tests/integration/tlci_native_index_folds.tl	stage2-compile-profile-verifier	@corpus	Direct tracked input named by its owning verifier or compile manifest.
+tests/integration/tlci_native_template_nodes.tl	stage2-compile-profile-verifier	@corpus	Direct tracked input named by its owning verifier or compile manifest.
+tests/integration/tlci_native_wildcard_arms.tl	stage2-compile-profile-verifier	@corpus	Direct tracked input named by its owning verifier or compile manifest.

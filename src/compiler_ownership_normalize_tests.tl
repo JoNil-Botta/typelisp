@@ -1986,15 +1986,14 @@
     (ast.ast-type-list-push (&mut list) b)
     (normalize-test-shape-type (ast.AstType.Tuple (box list)))))
 
-(define (normalize-test-shape-lifetimes [count : i64]) : (Box
-    ast.AstLifetimeList)
+(define (normalize-test-shape-lifetimes [count : i64]) : i64
   (let
     [list : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
     [index : i64 0]
     (while (< index count)
       (ast.ast-lifetime-list-push (&mut list) (normalize-test-shape-name))
       (set! index (+ index 1)))
-    (box list)))
+    (ast.ast-lifetime-list-intern (& list))))
 
 ;; A random type of at most `depth` type edges over lifetimes 1..5; `flip?`
 ;; swaps `&` and `&mut` (the same shape with other variances). `pool` holds
@@ -2715,7 +2714,7 @@
       (match (norm.normalize-shape-add!
         (&mut wide)
         (& variances)
-        (ast.AstType.VarArgs 0 (box last)))
+        (ast.AstType.VarArgs 0 (ast.ast-lifetime-list-intern (& last))))
         [(norm.NormalizeInt.Ok id)
           (set! before wide.work-used)
           (match (norm.normalize-shape-universal-add! (&mut wide) id)

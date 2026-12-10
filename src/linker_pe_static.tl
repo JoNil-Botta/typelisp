@@ -6,6 +6,7 @@
 (import linker_pe_resolve as resolve)
 (import linker_ar_dialect_reader as ar)
 (import linker_pe_imports as imp)
+(import linker_pe_exports as ex)
 (import linker_pe_layout as layout)
 (import linker_pe_base_reloc as reloc)
 (import linker_pe_icf as icf)
@@ -135,8 +136,21 @@
   [inspect? : bool]
   [rebase : reloc.Rebase]) : ResultImage
   (let
+    [exports (ex.empty)]
+    (image-with-exports! g s inspect? rebase (&mut exports))))
+
+;; A DLL image carries `exports` in data directory 0; an empty table is an
+;; executable.
+(define (image-with-exports!
+  [g : (&mut g graph.Graph)]
+  [s : (& imp.State)]
+  [inspect? : bool]
+  [rebase : reloc.Rebase]
+  [exports : (&mut ex.ExportTable)]) : ResultImage
+  (let
     [imports (try (imp.layout! g s))]
     [tls (try (prepare-tls! g))]
+    [_ (try (ex.bind! g exports))]
     ;; Every base relocation site exists before layout, so the `.reloc`
     ;; header is reserved before any file offset is fixed.
     [reserve?
@@ -146,7 +160,7 @@
     [p (try (layout.plan! g reserve?))]
     [entry
       (layout.rva g (& p) (graph.global g (& runtime.windows-process-entry)))]
-    [claim (layout.TlsClaim 0 0 0 0 0)]
+    [claim (layout.TlsClaim 0 0 0 0)]
     [sites (reloc.new)]
     (try (layout.relocate! g (& p) (&mut sites)))
     (when
@@ -176,7 +190,6 @@
           (layout.TlsClaim
             (layout.rva g (& p) tls.directory)
             (layout.rva g (& p) tls.index)
-            p.tls-init
             (shl bits 20)
             (if (> cb.size 0)
               (+
@@ -208,6 +221,8 @@
       (try (layout.place-reloc! (&mut p) reserve? (reloc.size (& relocations))))
       (let
         [out (__tl_make-array u8 p.file-size)]
+        [image-exports
+          (ex.image-exports g exports (& (layout.class-rvas (& p))))]
         (for [i (iterator.range 1 g.sections.len)]
           (let
             [sec : (& g graph.LinkSection) (& (array-ref g.sections.slots i))]
@@ -219,6 +234,9 @@
                 (& sec.bytes)
                 0
                 sec.size))))
+        ;; The raw template spans the whole `.tls` section, zero tail included,
+        ;; and SizeOfZeroFill stays 0 as MSVC and lld emit it: the section's raw
+        ;; size covers its virtual size, so the zero bytes are in the file.
         (when
           tls.synthesize
           (let
@@ -228,13 +246,9 @@
                 (& (array-ref p.sections input.rodata))
                 claim.address)]
             (le.set-u64! (&mut out) at (+ layout.base-va r.rva))
-            (le.set-u64!
-              (&mut out)
-              (+ at 8)
-              (+ layout.base-va r.rva claim.initialized))
+            (le.set-u64! (&mut out) (+ at 8) (+ layout.base-va r.rva r.size))
             (le.set-u64! (&mut out) (+ at 16) (+ layout.base-va claim.index))
             (le.set-u64! (&mut out) (+ at 24) claim.first-callback)
-            (le.set-u32! (&mut out) (+ at 32) (- r.size claim.initialized))
             (le.set-u32! (&mut out) (+ at 36) claim.alignment)))
         (bytes.byte-buf-builder-copy-array-range-into
           (&mut out)
@@ -248,7 +262,8 @@
           entry
           (& imports)
           claim.address
-          (& relocations.rebase))
+          (& relocations.rebase)
+          (& image-exports))
         (verify.sort-functions!
           (&mut out)
           (array-ref p.sections input.pdata).file
@@ -260,7 +275,15 @@
               (+
                 (array-ref p.sections input.code).rva
                 (array-ref g.sections.slots imports.thunks).offset))]
-          (try (verify.verify (& out) s entry (& claim) thunk (& relocations)))
+          (try
+            (verify.verify
+              (& out)
+              s
+              entry
+              (& claim)
+              thunk
+              (& relocations)
+              (& image-exports)))
           (Ok
             (VerifiedImage
               (buf.from-array out)
@@ -283,6 +306,17 @@
   [s : (&mut imp.State)]
   [inspect : (&mut resolve.Inspection)]
   [g : (&mut graph.Graph)]) : graph.Status
+  (let
+    [exports (ex.empty)]
+    (resolve-graph-with-exports! object libraries s inspect g (&mut exports))))
+
+(define (resolve-graph-with-exports!
+  [object : (& str)]
+  [libraries : (& process.ProcessStringList)]
+  [s : (&mut imp.State)]
+  [inspect : (&mut resolve.Inspection)]
+  [g : (&mut graph.Graph)]
+  [exports : (&mut ex.ExportTable)]) : graph.Status
   (let
     [libs (resolve.new)]
     (graph.add-section!
@@ -319,7 +353,25 @@
             inspect
             (input.primary)
             (buf.to-array contents)))])
-    (try (resolve.select! g (&mut libs) s inspect))
+    ;; The export directory roots its local targets before marking, so the
+    ;; walk extracts their members; a target nothing defines is named with
+    ;; its export origin.
+    (try (ex.attach! g exports))
+    (match (resolve.select! g (&mut libs) s inspect)
+      [(Err why)
+        (let
+          [missing (ex.missing g exports)]
+          (return
+            (Err
+              ;; Only an undefined symbol is an export's to name; capacity
+              ;; and invariant failures keep their own text.
+              (match (& g.failure)
+                [(UndefinedSymbol)
+                  (if (> (string.string-length (& missing)) 0)
+                    missing
+                    why)]
+                [_ why]))))]
+      [(Ok) unit])
     ;; Fold before the ledger renders, so an explanation names each fold. A
     ;; debug link keeps every function: link.exe /DEBUG implies /OPT:NOICF.
     (if inspect.enabled
@@ -385,12 +437,37 @@
   [natives : i64]
   [explain? : bool]) : Explained
   (let
+    [exports (ex.empty)]
+    (link-with-exports
+      object
+      libraries
+      natives
+      explain?
+      (reloc.Fixed)
+      (&mut exports))))
+
+;; The release link of a DLL whose normalized `exports` (`policy.normalize`)
+;; are bound to their targets in place, ready for the import library.
+(define (link-with-exports
+  [object : (& str)]
+  [libraries : (& process.ProcessStringList)]
+  [natives : i64]
+  [explain? : bool]
+  [rebase : reloc.Rebase]
+  [exports : (&mut ex.ExportTable)]) : Explained
+  (let
     [s (imp.new)]
     [g (graph.new)]
     [inspect (resolve.inspection false)]
     [_ (explain.set-enabled! (&mut g.explain) explain?)]
     [resolved
-      (resolve-graph! object libraries (&mut s) (&mut inspect) (&mut g))]
+      (resolve-graph-with-exports!
+        object
+        libraries
+        (&mut s)
+        (&mut inspect)
+        (&mut g)
+        exports)]
     (match (& resolved)
       [(Err message)
         (return
@@ -407,7 +484,12 @@
     ;; directory roots the image adds keep their reasons in it, as in ELF.
     (let
       [result : ResultLink
-        (match (image! (&mut g) (& s) inspect.enabled (reloc.Fixed))
+        (match (image-with-exports!
+          (&mut g)
+          (& s)
+          inspect.enabled
+          rebase
+          exports)
           [(Ok image) (Linked image)]
           [(Err message)
             (link-failure (& s) natives (graph.failed (& g) message))])]

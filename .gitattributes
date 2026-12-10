@@ -46,6 +46,7 @@ tests/fixtures/elf-object/*.expected text eol=lf
 tests/fixtures/elf-dso/*.in binary
 tests/fixtures/elf-dso/*.expected text eol=lf
 tests/fixtures/elf-image/*.in binary
+tests/fixtures/elf-dynamic-image/*.in binary
 tests/fixtures/elf-dso/producer.manifest text eol=lf
 
 # GNU SFrame merge oracle: sources and goldens are LF text, objects exact bytes.
@@ -101,3 +102,8 @@ tests/fixtures/coff_import_library_amd64/*.def text eol=lf
 tests/integration/linker_pe/fixtures/gnu_dlltool_amd64/*.in binary
 tests/integration/linker_pe/fixtures/gnu_dlltool_amd64/*.bin binary
 tests/integration/linker_pe/fixtures/gnu_dlltool_amd64/src/*.s.in text eol=lf
+# DLL export fixtures (#7125, #7126).
+tests/integration/linker_pe/fixtures/pe_exports_amd64/*.bin binary
+tests/integration/linker_pe/fixtures/pe_exports_amd64/*.def text eol=lf
+tests/integration/linker_pe/fixtures/pe_exports_amd64/*.txt text eol=lf
+tests/integration/linker_pe/fixtures/pe_exports_amd64/src/*.s.in text eol=lf

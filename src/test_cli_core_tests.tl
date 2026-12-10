@@ -28,6 +28,7 @@
 (import compiler_profile_state as profile_state)
 (import compiler_typecheck_api)
 (import stdlib.string)
+(import stdlib.format)
 (import stdlib.time)
 (import sym_i64_env)
 (import test_cli_core as tltest)
@@ -109,7 +110,7 @@
         [(Ok value)
           (and
             (= value (bit-not (cast 0 : u64)))
-            (string.eq (tltest.tltest-u64-decimal value) "18446744073709551615"))]
+            (string.eq (format.format-u64-core value) "18446744073709551615"))]
         [_ false])
       (match (tltest.tltest-parse-seed "18446744073709551616")
         [(Err _) true]
@@ -191,6 +192,62 @@
         true
         (tltest-decl-list-has-name? rest name))]))
 
+;; A fixture function with no parameters returning unit.
+(define (tltest-unit-fn [id : i64] [body : i64]) : ast.AstDecl
+  (ast.ast-decl-def-fn-id id (ast.ast-param-list-new) (Unit) body))
+
+;; A fixture test whose body calls the nullary helper HELPER-ID.
+(define (tltest-calling-test
+  [name-id : i64]
+  [helper-id : i64]
+  [span : ast.AstSourceSpan]) : ast.AstDecl
+  (ast.ast-decl-test-id name-id (tltest.tltest-call-expr-id helper-id) span))
+
+;; A fixture declaration list in array order.
+(define (tltest-decls [items : (& (Slice ast.AstDecl))]) : ast.AstDeclList
+  (let
+    [decls : ast.AstDeclList (ast.ast-decl-list-new)]
+    [index : i64 (length items)]
+    (while (> index 0)
+      (-= index 1)
+      (set! decls (ast.ast-decl-cons (& (array-ref items index)) (& decls))))
+    decls))
+
+;; One root path per fixture declaration, in declaration order.
+(define (tltest-root-paths [items : (& (Slice String))]) : ast.AstDeclPathList
+  (let
+    [paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
+    [index : i64 (length items)]
+    (while (> index 0)
+      (-= index 1)
+      (set!
+        paths
+        (ast.ast-decl-root-path-cons
+          (string.copy (& (array-ref items index)))
+          paths)))
+    paths))
+
+;; The declarations, paths and selected test count of a fixture's inline
+;; harness, before the protocol is added.
+(defstruct TlTestFixtureHarness
+  (decls ast.AstDeclList)
+  (paths ast.AstDeclPathList)
+  (count i64))
+
+(define (tltest-fixture-harness
+  [source : (& str)]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)]) : TlTestFixtureHarness
+  (match (tltest.tltest-build-file-harness
+    source
+    decls
+    paths
+    (& (tltest.tltest-invocation)))
+    [(Harness program harness-paths count _)
+      (match program
+        [(Program harness-decls)
+          (TlTestFixtureHarness (deref harness-decls) harness-paths count)])]))
+
 (test
   test-cli-inline-harness-keeps-alias-qualified-base
   (if (let
@@ -221,49 +278,28 @@
           (Some string-id)
           (box span)))]
     [decls : ast.AstDeclList
-      (ast.ast-decl-cons
-        (& (ast.ast-decl-module-id stdlib-string-id))
+      (tltest-decls
         (&
-          (ast.ast-decl-cons
-            (& dep-fn)
-            (&
-              (ast.ast-decl-cons
-                (& (ast.ast-decl-module-id stdlib-args-id))
-                (&
-                  (ast.ast-decl-cons
-                    (& source-import)
-                    (&
-                      (ast.ast-decl-cons
-                        (&
-                          (ast.ast-decl-test-id
-                            owned-id
-                            (tltest.tltest-call-expr-id string-eq-id)
-                            span))
-                        (& (ast.ast-decl-list-new)))))))))))]
+          (array
+            (ast.ast-decl-module-id stdlib-string-id)
+            dep-fn
+            (ast.ast-decl-module-id stdlib-args-id)
+            source-import
+            (tltest-calling-test owned-id string-eq-id span))))]
     [paths : ast.AstDeclPathList
-      (ast.ast-decl-root-path-cons
-        (string.copy (& dep-path))
-        (ast.ast-decl-root-path-cons
-          dep-path
-          (ast.ast-decl-root-path-cons
+      (tltest-root-paths
+        (&
+          (array
+            (string.copy (& dep-path))
+            dep-path
             (string.copy (& source))
-            (ast.ast-decl-root-path-cons
-              (string.copy (& source))
-              (ast.ast-decl-root-path-cons
-                (string.copy (& source))
-                (ast.ast-decl-path-list-new))))))]
-    (match (tltest.tltest-build-file-harness
-      (& source)
-      (& decls)
-      (& paths)
-      (& (tltest.tltest-invocation))
-      false)
-      [(Harness program _ count _)
-        (match program
-          [(Program harness-decls-box)
-            (and
-              (= count 1)
-              (tltest-decl-list-has-name? (deref harness-decls-box) "eq"))])]))
+            (string.copy (& source))
+            (string.copy (& source)))))]
+    [harness : TlTestFixtureHarness
+      (tltest-fixture-harness (& source) (& decls) (& paths))]
+    (and
+      (= harness.count 1)
+      (tltest-decl-list-has-name? (& harness.decls) "eq")))
     unit
     (io.panic "test CLI alias-qualified reachability mismatch")))
 
@@ -276,71 +312,40 @@
     [first-id : i64 (ci.intern-generated-name "first")]
     [second-id : i64 (ci.intern-generated-name "second")]
     [helper-decl : ast.AstDecl
-      (ast.ast-decl-def-fn-id
-        helper-id
-        (ast.ast-param-list-new)
-        (Unit)
-        (ast.ast-node-push (Literal (Unit))))]
+      (tltest-unit-fn helper-id (ast.ast-node-push (Literal (Unit))))]
     [first-span : ast.AstSourceSpan (ast.ast-source-span 11 1 11 1)]
     [second-span : ast.AstSourceSpan (ast.ast-source-span 22 1 22 1)]
     [decls : ast.AstDeclList
-      (ast.ast-decl-cons
-        (& helper-decl)
+      (tltest-decls
         (&
-          (ast.ast-decl-cons
-            (&
-              (ast.ast-decl-test-id
-                first-id
-                (tltest.tltest-call-expr-id helper-id)
-                first-span))
-            (&
-              (ast.ast-decl-cons
-                (&
-                  (ast.ast-decl-test-id
-                    second-id
-                    (tltest.tltest-call-expr-id helper-id)
-                    second-span))
-                (& (ast.ast-decl-list-new)))))))]
+          (array
+            helper-decl
+            (tltest-calling-test first-id helper-id first-span)
+            (tltest-calling-test second-id helper-id second-span))))]
     [paths : ast.AstDeclPathList
-      (ast.ast-decl-root-path-cons
-        "runtime.tl"
-        (ast.ast-decl-root-path-cons
-          "driver.tl"
-          (ast.ast-decl-root-path-cons "driver.tl" (ast.ast-decl-path-list-new))))]
-    (match (tltest.tltest-build-file-harness
-      (& "driver.tl")
-      (& decls)
-      (& paths)
-      (& (tltest.tltest-invocation))
-      false)
-      [(Harness program harness-paths count _)
-        (match program
-          [(Program harness-decls-box)
-            (let
-              [harness-decls : (& harness-decls-box ast.AstDeclList)
-                (& harness-decls-box (deref harness-decls-box))]
-              (and
-                (= count 2)
-                (string.eq (tltest-decl-name-at harness-decls 0) helper-name)
-                (string.eq (tltest-decl-name-at harness-decls 1) "")
-                (string.eq
-                  (tltest-decl-name-at harness-decls 2)
-                  "__tl_inline_test_0")
-                (string.eq (tltest-decl-name-at harness-decls 3) "")
-                (string.eq
-                  (tltest-decl-name-at harness-decls 4)
-                  "__tl_inline_test_1")
-                (string.eq (tltest-decl-name-at harness-decls 5) "")
-                (string.eq (tltest-decl-name-at harness-decls 6) "")
-                (string.eq (tltest-decl-name-at harness-decls 7) "main")
-                (string.eq (tltest-path-at harness-paths 0) "runtime.tl")
-                (string.eq (tltest-path-at harness-paths 1) "driver.tl")
-                (string.eq (tltest-path-at harness-paths 2) "driver.tl")
-                (string.eq (tltest-path-at harness-paths 3) "driver.tl")
-                (string.eq (tltest-path-at harness-paths 4) "driver.tl")
-                (string.eq (tltest-path-at harness-paths 5) "driver.tl")
-                (string.eq (tltest-path-at harness-paths 6) "driver.tl")
-                (string.eq (tltest-path-at harness-paths 7) "driver.tl")))])]))
+      (tltest-root-paths (& (array "runtime.tl" "driver.tl" "driver.tl")))]
+    [harness : TlTestFixtureHarness
+      (tltest-fixture-harness (& "driver.tl") (& decls) (& paths))]
+    [harness-decls : (& harness ast.AstDeclList) (& harness.decls)]
+    [harness-paths : (& harness ast.AstDeclPathList) (& harness.paths)]
+    (and
+      (= harness.count 2)
+      (string.eq (tltest-decl-name-at harness-decls 0) helper-name)
+      (string.eq (tltest-decl-name-at harness-decls 1) "")
+      (string.eq (tltest-decl-name-at harness-decls 2) "__tl_inline_test_0")
+      (string.eq (tltest-decl-name-at harness-decls 3) "")
+      (string.eq (tltest-decl-name-at harness-decls 4) "__tl_inline_test_1")
+      (string.eq (tltest-decl-name-at harness-decls 5) "")
+      (string.eq (tltest-decl-name-at harness-decls 6) "")
+      (string.eq (tltest-decl-name-at harness-decls 7) "main")
+      (string.eq (tltest-path-at harness-paths 0) "runtime.tl")
+      (string.eq (tltest-path-at harness-paths 1) "driver.tl")
+      (string.eq (tltest-path-at harness-paths 2) "driver.tl")
+      (string.eq (tltest-path-at harness-paths 3) "driver.tl")
+      (string.eq (tltest-path-at harness-paths 4) "driver.tl")
+      (string.eq (tltest-path-at harness-paths 5) "driver.tl")
+      (string.eq (tltest-path-at harness-paths 6) "driver.tl")
+      (string.eq (tltest-path-at harness-paths 7) "driver.tl")))
     unit
     (io.panic "test CLI vector builder order mismatch")))
 
@@ -354,49 +359,32 @@
     [field : i64 (ci.intern "field-root-owner.nested.value")]
     [unit-expr : i64 (ast.ast-node-push (Literal (Unit)))]
     [decls : ast.AstDeclList
-      (ast.ast-decl-cons
-        (& (ast.ast-decl-def-id seed (No) unit-expr))
+      (tltest-decls
         (&
-          (ast.ast-decl-cons
-            (& (ast.ast-decl-def-id owner (No) (ast.ast-node-push (Var seed))))
-            (&
-              (ast.ast-decl-cons
-                (& (ast.ast-decl-def-id dead (No) unit-expr))
-                (&
-                  (ast.ast-decl-cons
-                    (&
-                      (ast.ast-decl-test-id
-                        (ci.intern "uses-global-field-root")
-                        (ast.ast-node-push (Var field))
-                        (ast.ast-source-span 1 1 1 1)))
-                    (& (ast.ast-decl-list-new)))))))))]
+          (array
+            (ast.ast-decl-def-id seed (No) unit-expr)
+            (ast.ast-decl-def-id owner (No) (ast.ast-node-push (Var seed)))
+            (ast.ast-decl-def-id dead (No) unit-expr)
+            (ast.ast-decl-test-id
+              (ci.intern "uses-global-field-root")
+              (ast.ast-node-push (Var field))
+              (ast.ast-source-span 1 1 1 1)))))]
     [paths : ast.AstDeclPathList
-      (ast.ast-decl-root-path-cons
-        "field-root.tl"
-        (ast.ast-decl-root-path-cons
-          "field-root.tl"
-          (ast.ast-decl-root-path-cons
+      (tltest-root-paths
+        (&
+          (array
             "field-root.tl"
-            (ast.ast-decl-root-path-cons
-              "field-root.tl"
-              (ast.ast-decl-path-list-new)))))]
-    (match (tltest.tltest-build-file-harness
-      (& "field-root.tl")
-      (& decls)
-      (& paths)
-      (& (tltest.tltest-invocation))
-      false)
-      [(Harness program _ count _)
-        (match program
-          [(Program harness-decls-box)
-            (let
-              [kept : (& harness-decls-box ast.AstDeclList)
-                (& harness-decls-box (deref harness-decls-box))]
-              (and
-                (= count 1)
-                (tltest-decl-list-has-name? kept "field-root-owner")
-                (tltest-decl-list-has-name? kept "field-root-seed")
-                (not (tltest-decl-list-has-name? kept "field-root-unrelated"))))])]))
+            "field-root.tl"
+            "field-root.tl"
+            "field-root.tl")))]
+    [harness : TlTestFixtureHarness
+      (tltest-fixture-harness (& "field-root.tl") (& decls) (& paths))]
+    [kept : (& harness ast.AstDeclList) (& harness.decls)]
+    (and
+      (= harness.count 1)
+      (tltest-decl-list-has-name? kept "field-root-owner")
+      (tltest-decl-list-has-name? kept "field-root-seed")
+      (not (tltest-decl-list-has-name? kept "field-root-unrelated"))))
     unit
     (io.panic "test CLI global field root reachability mismatch")))
 
@@ -500,18 +488,8 @@
     [bytes-view-id : i64 cbi.compiler-builtin-id-tl-bytes-view-from-str-parts]
     [helper-id : i64 (ci.intern-generated-name "__tl_generated_runtime_helper")]
     [test-id : i64 (ci.intern-generated-name "keeps-generated-runtime")]
-    [substring-decl : ast.AstDecl
-      (ast.ast-decl-def-fn-id
-        substring-id
-        (ast.ast-param-list-new)
-        (Unit)
-        unit-expr)]
-    [str-view-decl : ast.AstDecl
-      (ast.ast-decl-def-fn-id
-        str-view-id
-        (ast.ast-param-list-new)
-        (Unit)
-        unit-expr)]
+    [substring-decl : ast.AstDecl (tltest-unit-fn substring-id unit-expr)]
+    [str-view-decl : ast.AstDecl (tltest-unit-fn str-view-id unit-expr)]
     [helper-body : i64
       (ast.ast-node-push
         (Begin
@@ -522,59 +500,34 @@
               (ast.ast-expr-cons
                 (tltest.tltest-call-expr-id bytes-view-id)
                 (& (ast.ast-expr-cons unit-expr (& (ast.ast-expr-list-new)))))))))]
-    [helper-decl : ast.AstDecl
-      (ast.ast-decl-def-fn-id
-        helper-id
-        (ast.ast-param-list-new)
-        (Unit)
-        helper-body)]
+    [helper-decl : ast.AstDecl (tltest-unit-fn helper-id helper-body)]
     [span : ast.AstSourceSpan (ast.ast-source-span 17 1 17 1)]
     [decls : ast.AstDeclList
-      (ast.ast-decl-cons
-        (& substring-decl)
+      (tltest-decls
         (&
-          (ast.ast-decl-cons
-            (& str-view-decl)
-            (&
-              (ast.ast-decl-cons
-                (& helper-decl)
-                (&
-                  (ast.ast-decl-cons
-                    (&
-                      (ast.ast-decl-test-id
-                        test-id
-                        (tltest.tltest-call-expr-id helper-id)
-                        span))
-                    (& (ast.ast-decl-list-new)))))))))]
+          (array
+            substring-decl
+            str-view-decl
+            helper-decl
+            (tltest-calling-test test-id helper-id span))))]
     [paths : ast.AstDeclPathList
-      (ast.ast-decl-root-path-cons
-        "stdlib/runtime.tl"
-        (ast.ast-decl-root-path-cons
-          "stdlib/runtime.tl"
-          (ast.ast-decl-root-path-cons
+      (tltest-root-paths
+        (&
+          (array
+            "stdlib/runtime.tl"
+            "stdlib/runtime.tl"
             "driver.tl"
-            (ast.ast-decl-root-path-cons
-              "driver.tl"
-              (ast.ast-decl-path-list-new)))))]
-    (match (tltest.tltest-build-file-harness
-      (& "driver.tl")
-      (& decls)
-      (& paths)
-      (& (tltest.tltest-invocation))
-      false)
-      [(Harness program _ count _)
-        (match program
-          [(Program harness-decls-box)
-            (let
-              [harness-decls : (& harness-decls-box ast.AstDeclList)
-                (& harness-decls-box (deref harness-decls-box))]
-              (and
-                (= count 1)
-                (string.eq (tltest-decl-name-at harness-decls 0) "substring")
-                (string.eq (tltest-decl-name-at harness-decls 1) "str-view")
-                (string.eq
-                  (tltest-decl-name-at harness-decls 2)
-                  "__tl_generated_runtime_helper")))])]))
+            "driver.tl")))]
+    [harness : TlTestFixtureHarness
+      (tltest-fixture-harness (& "driver.tl") (& decls) (& paths))]
+    [harness-decls : (& harness ast.AstDeclList) (& harness.decls)]
+    (and
+      (= harness.count 1)
+      (string.eq (tltest-decl-name-at harness-decls 0) "substring")
+      (string.eq (tltest-decl-name-at harness-decls 1) "str-view")
+      (string.eq
+        (tltest-decl-name-at harness-decls 2)
+        "__tl_generated_runtime_helper")))
     unit
     (io.panic "test CLI inline harness dropped lowered runtime helper")))
 
@@ -586,12 +539,7 @@
     [substring-id : i64 cbi.compiler-builtin-id-runtime-substring]
     [helper-id : i64 (ci.intern-generated-name "__tl_generated_lambda_helper")]
     [test-id : i64 (ci.intern-generated-name "keeps-generated-lambda-runtime")]
-    [substring-decl : ast.AstDecl
-      (ast.ast-decl-def-fn-id
-        substring-id
-        (ast.ast-param-list-new)
-        (Unit)
-        unit-expr)]
+    [substring-decl : ast.AstDecl (tltest-unit-fn substring-id unit-expr)]
     [lambda-expr : i64
       (ast.ast-expr-lambda (ast.ast-param-list-new) No unit-expr)]
     [helper-body : i64
@@ -600,51 +548,27 @@
           (ast.ast-expr-cons
             lambda-expr
             (& (ast.ast-expr-cons unit-expr (& (ast.ast-expr-list-new)))))))]
-    [helper-decl : ast.AstDecl
-      (ast.ast-decl-def-fn-id
-        helper-id
-        (ast.ast-param-list-new)
-        (Unit)
-        helper-body)]
+    [helper-decl : ast.AstDecl (tltest-unit-fn helper-id helper-body)]
     [span : ast.AstSourceSpan (ast.ast-source-span 18 1 18 1)]
     [decls : ast.AstDeclList
-      (ast.ast-decl-cons
-        (& substring-decl)
+      (tltest-decls
         (&
-          (ast.ast-decl-cons
-            (& helper-decl)
-            (&
-              (ast.ast-decl-cons
-                (&
-                  (ast.ast-decl-test-id
-                    test-id
-                    (tltest.tltest-call-expr-id helper-id)
-                    span))
-                (& (ast.ast-decl-list-new)))))))]
+          (array
+            substring-decl
+            helper-decl
+            (tltest-calling-test test-id helper-id span))))]
     [paths : ast.AstDeclPathList
-      (ast.ast-decl-root-path-cons
-        "stdlib/runtime.tl"
-        (ast.ast-decl-root-path-cons
-          "driver.tl"
-          (ast.ast-decl-root-path-cons "driver.tl" (ast.ast-decl-path-list-new))))]
-    (match (tltest.tltest-build-file-harness
-      (& "driver.tl")
-      (& decls)
-      (& paths)
-      (& (tltest.tltest-invocation))
-      false)
-      [(Harness program _ count _)
-        (match program
-          [(Program harness-decls-box)
-            (let
-              [harness-decls : (& harness-decls-box ast.AstDeclList)
-                (& harness-decls-box (deref harness-decls-box))]
-              (and
-                (= count 1)
-                (string.eq (tltest-decl-name-at harness-decls 0) "substring")
-                (string.eq
-                  (tltest-decl-name-at harness-decls 1)
-                  "__tl_generated_lambda_helper")))])]))
+      (tltest-root-paths
+        (& (array "stdlib/runtime.tl" "driver.tl" "driver.tl")))]
+    [harness : TlTestFixtureHarness
+      (tltest-fixture-harness (& "driver.tl") (& decls) (& paths))]
+    [harness-decls : (& harness ast.AstDeclList) (& harness.decls)]
+    (and
+      (= harness.count 1)
+      (string.eq (tltest-decl-name-at harness-decls 0) "substring")
+      (string.eq
+        (tltest-decl-name-at harness-decls 1)
+        "__tl_generated_lambda_helper")))
     unit
     (io.panic "test CLI inline harness dropped lambda runtime helper")))
 
@@ -658,63 +582,34 @@
       (ci.intern-generated-name "__tl_generated_substring_helper")]
     [test-id : i64
       (ci.intern-generated-name "keeps-generated-substring-runtime")]
-    [substring-decl : ast.AstDecl
-      (ast.ast-decl-def-fn-id
-        substring-id
-        (ast.ast-param-list-new)
-        (Unit)
-        unit-expr)]
+    [substring-decl : ast.AstDecl (tltest-unit-fn substring-id unit-expr)]
     [helper-body : i64
       (ast.ast-node-push
         (Begin
           (ast.ast-expr-cons
             (tltest.tltest-call-expr-id substring-id)
             (& (ast.ast-expr-cons unit-expr (& (ast.ast-expr-list-new)))))))]
-    [helper-decl : ast.AstDecl
-      (ast.ast-decl-def-fn-id
-        helper-id
-        (ast.ast-param-list-new)
-        (Unit)
-        helper-body)]
+    [helper-decl : ast.AstDecl (tltest-unit-fn helper-id helper-body)]
     [span : ast.AstSourceSpan (ast.ast-source-span 19 1 19 1)]
     [decls : ast.AstDeclList
-      (ast.ast-decl-cons
-        (& substring-decl)
+      (tltest-decls
         (&
-          (ast.ast-decl-cons
-            (& helper-decl)
-            (&
-              (ast.ast-decl-cons
-                (&
-                  (ast.ast-decl-test-id
-                    test-id
-                    (tltest.tltest-call-expr-id helper-id)
-                    span))
-                (& (ast.ast-decl-list-new)))))))]
+          (array
+            substring-decl
+            helper-decl
+            (tltest-calling-test test-id helper-id span))))]
     [paths : ast.AstDeclPathList
-      (ast.ast-decl-root-path-cons
-        "stdlib/runtime.tl"
-        (ast.ast-decl-root-path-cons
-          "driver.tl"
-          (ast.ast-decl-root-path-cons "driver.tl" (ast.ast-decl-path-list-new))))]
-    (match (tltest.tltest-build-file-harness
-      (& "driver.tl")
-      (& decls)
-      (& paths)
-      (& (tltest.tltest-invocation))
-      false)
-      [(Harness program _ count _)
-        (match program
-          [(Program harness-decls-box)
-            (let
-              [harness-decls : (& harness-decls-box ast.AstDeclList)
-                (& harness-decls-box (deref harness-decls-box))]
-              (and
-                (= count 1)
-                (string.eq (tltest-decl-name-at harness-decls 0) "substring")
-                (string.eq
-                  (tltest-decl-name-at harness-decls 1)
-                  "__tl_generated_substring_helper")))])]))
+      (tltest-root-paths
+        (& (array "stdlib/runtime.tl" "driver.tl" "driver.tl")))]
+    [harness : TlTestFixtureHarness
+      (tltest-fixture-harness (& "driver.tl") (& decls) (& paths))]
+    [harness-decls : (& harness ast.AstDeclList) (& harness.decls)]
+    (and
+      (= harness.count 1)
+      (string.eq (tltest-decl-name-at harness-decls 0) "substring")
+      (string.eq
+        (tltest-decl-name-at harness-decls 1)
+        "__tl_generated_substring_helper")))
     unit
     (io.panic "test CLI inline harness dropped substring runtime helper")))
 
@@ -727,67 +622,36 @@
     [owned-id : i64 (ci.intern-generated-name "owned")]
     [imported-id : i64 (ci.intern-generated-name "imported")]
     [helper-decl : ast.AstDecl
-      (ast.ast-decl-def-fn-id
-        helper-id
-        (ast.ast-param-list-new)
-        (Unit)
-        (ast.ast-node-push (Literal (Unit))))]
+      (tltest-unit-fn helper-id (ast.ast-node-push (Literal (Unit))))]
     [owned-span : ast.AstSourceSpan (ast.ast-source-span 5 1 5 1)]
     [imported-span : ast.AstSourceSpan (ast.ast-source-span 9 1 9 1)]
     [decls : ast.AstDeclList
-      (ast.ast-decl-cons
-        (& helper-decl)
+      (tltest-decls
         (&
-          (ast.ast-decl-cons
-            (&
-              (ast.ast-decl-test-id
-                owned-id
-                (tltest.tltest-call-expr-id helper-id)
-                owned-span))
-            (&
-              (ast.ast-decl-cons
-                (&
-                  (ast.ast-decl-test-id
-                    imported-id
-                    (tltest.tltest-call-expr-id helper-id)
-                    imported-span))
-                (& (ast.ast-decl-list-new)))))))]
+          (array
+            helper-decl
+            (tltest-calling-test owned-id helper-id owned-span)
+            (tltest-calling-test imported-id helper-id imported-span))))]
     [paths : ast.AstDeclPathList
-      (ast.ast-decl-root-path-cons
-        "driver.tl"
-        (ast.ast-decl-root-path-cons
-          "driver.tl"
-          (ast.ast-decl-root-path-cons
-            "imported.tl"
-            (ast.ast-decl-path-list-new))))]
-    (match (tltest.tltest-build-file-harness
-      (& "driver.tl")
-      (& decls)
-      (& paths)
-      (& (tltest.tltest-invocation))
-      false)
-      [(Harness program harness-paths count _)
-        (match program
-          [(Program harness-decls-box)
-            (let
-              [harness-decls : (& harness-decls-box ast.AstDeclList)
-                (& harness-decls-box (deref harness-decls-box))]
-              (and
-                (= count 1)
-                (string.eq (tltest-decl-name-at harness-decls 0) helper-name)
-                (string.eq (tltest-decl-name-at harness-decls 1) "")
-                (string.eq
-                  (tltest-decl-name-at harness-decls 2)
-                  "__tl_inline_test_0")
-                (string.eq (tltest-decl-name-at harness-decls 3) "")
-                (string.eq (tltest-decl-name-at harness-decls 4) "")
-                (string.eq (tltest-decl-name-at harness-decls 5) "main")
-                (string.eq (tltest-path-at harness-paths 0) "driver.tl")
-                (string.eq (tltest-path-at harness-paths 1) "driver.tl")
-                (string.eq (tltest-path-at harness-paths 2) "driver.tl")
-                (string.eq (tltest-path-at harness-paths 3) "driver.tl")
-                (string.eq (tltest-path-at harness-paths 4) "driver.tl")
-                (string.eq (tltest-path-at harness-paths 5) "driver.tl")))])]))
+      (tltest-root-paths (& (array "driver.tl" "driver.tl" "imported.tl")))]
+    [harness : TlTestFixtureHarness
+      (tltest-fixture-harness (& "driver.tl") (& decls) (& paths))]
+    [harness-decls : (& harness ast.AstDeclList) (& harness.decls)]
+    [harness-paths : (& harness ast.AstDeclPathList) (& harness.paths)]
+    (and
+      (= harness.count 1)
+      (string.eq (tltest-decl-name-at harness-decls 0) helper-name)
+      (string.eq (tltest-decl-name-at harness-decls 1) "")
+      (string.eq (tltest-decl-name-at harness-decls 2) "__tl_inline_test_0")
+      (string.eq (tltest-decl-name-at harness-decls 3) "")
+      (string.eq (tltest-decl-name-at harness-decls 4) "")
+      (string.eq (tltest-decl-name-at harness-decls 5) "main")
+      (string.eq (tltest-path-at harness-paths 0) "driver.tl")
+      (string.eq (tltest-path-at harness-paths 1) "driver.tl")
+      (string.eq (tltest-path-at harness-paths 2) "driver.tl")
+      (string.eq (tltest-path-at harness-paths 3) "driver.tl")
+      (string.eq (tltest-path-at harness-paths 4) "driver.tl")
+      (string.eq (tltest-path-at harness-paths 5) "driver.tl")))
     unit
     (io.panic "test CLI inline harness kept imported test")))
 
@@ -817,33 +681,22 @@
           (box (ast.ast-source-span 0 0 0 0))))]
     [span : ast.AstSourceSpan (ast.ast-source-span 9 1 9 1)]
     [decls : ast.AstDeclList
-      (ast.ast-decl-cons
-        (& import-decl)
+      (tltest-decls
         (&
-          (ast.ast-decl-cons
-            (&
-              (ast.ast-decl-test-id
-                test-id
-                (ast.ast-node-push (Literal (Unit)))
-                span))
-            (& (ast.ast-decl-list-new)))))]
+          (array
+            import-decl
+            (ast.ast-decl-test-id
+              test-id
+              (ast.ast-node-push (Literal (Unit)))
+              span))))]
     [paths : ast.AstDeclPathList
-      (ast.ast-decl-root-path-cons
-        "alias.tl"
-        (ast.ast-decl-root-path-cons "alias.tl" (ast.ast-decl-path-list-new)))]
-    (match (tltest.tltest-build-file-harness
-      (& "alias.tl")
-      (& decls)
-      (& paths)
-      (& (tltest.tltest-invocation))
-      false)
-      [(Harness program _ count _)
-        (match program
-          [(Program harness-decls-box)
-            (match (ast.ast-decl-list-step (deref harness-decls-box))
-              [(Cons first _)
-                (and (= count 1) (tltest-import-alias-preserved? first))]
-              [_ false])])]))
+      (tltest-root-paths (& (array "alias.tl" "alias.tl")))]
+    [harness : TlTestFixtureHarness
+      (tltest-fixture-harness (& "alias.tl") (& decls) (& paths))]
+    (match (ast.ast-decl-list-step (& harness.decls))
+      [(Cons first _)
+        (and (= harness.count 1) (tltest-import-alias-preserved? first))]
+      [_ false]))
     unit
     (io.panic "test CLI inline harness dropped import alias")))
 
@@ -862,80 +715,44 @@
     [test-id : i64
       (ci.intern-generated-name "runtime-helper-not-called-by-test")]
     [dep-decl : ast.AstDecl
-      (ast.ast-decl-def-fn-id
-        dep-id
-        (ast.ast-param-list-new)
-        (Unit)
-        (ast.ast-node-push (Literal (Unit))))]
+      (tltest-unit-fn dep-id (ast.ast-node-push (Literal (Unit))))]
     [helper-decl : ast.AstDecl
-      (ast.ast-decl-def-fn-id
-        helper-id
-        (ast.ast-param-list-new)
-        (Unit)
-        (tltest.tltest-call-expr-id dep-id))]
+      (tltest-unit-fn helper-id (tltest.tltest-call-expr-id dep-id))]
     [eq-dep-decl : ast.AstDecl
-      (ast.ast-decl-def-fn-id
-        eq-dep-id
-        (ast.ast-param-list-new)
-        (Unit)
-        (ast.ast-node-push (Literal (Unit))))]
+      (tltest-unit-fn eq-dep-id (ast.ast-node-push (Literal (Unit))))]
     [eq-decl : ast.AstDecl
-      (ast.ast-decl-def-fn-id
-        eq-id
-        (ast.ast-param-list-new)
-        (Unit)
-        (tltest.tltest-call-expr-id eq-dep-id))]
+      (tltest-unit-fn eq-id (tltest.tltest-call-expr-id eq-dep-id))]
     [span : ast.AstSourceSpan (ast.ast-source-span 13 1 13 1)]
     [decls : ast.AstDeclList
-      (ast.ast-decl-cons
-        (& dep-decl)
+      (tltest-decls
         (&
-          (ast.ast-decl-cons
-            (& helper-decl)
-            (&
-              (ast.ast-decl-cons
-                (& eq-dep-decl)
-                (&
-                  (ast.ast-decl-cons
-                    (& eq-decl)
-                    (&
-                      (ast.ast-decl-cons
-                        (&
-                          (ast.ast-decl-test-id
-                            test-id
-                            (ast.ast-node-push (Literal (Unit)))
-                            span))
-                        (& (ast.ast-decl-list-new)))))))))))]
+          (array
+            dep-decl
+            helper-decl
+            eq-dep-decl
+            eq-decl
+            (ast.ast-decl-test-id
+              test-id
+              (ast.ast-node-push (Literal (Unit)))
+              span))))]
     [paths : ast.AstDeclPathList
-      (ast.ast-decl-root-path-cons
-        "stdlib/runtime.tl"
-        (ast.ast-decl-root-path-cons
-          "stdlib/runtime.tl"
-          (ast.ast-decl-root-path-cons
+      (tltest-root-paths
+        (&
+          (array
+            "stdlib/runtime.tl"
+            "stdlib/runtime.tl"
             "stdlib/string.tl"
-            (ast.ast-decl-root-path-cons
-              "stdlib/string.tl"
-              (ast.ast-decl-root-path-cons
-                "driver.tl"
-                (ast.ast-decl-path-list-new))))))]
-    (match (tltest.tltest-build-file-harness
-      (& "driver.tl")
-      (& decls)
-      (& paths)
-      (& (tltest.tltest-invocation))
-      false)
-      [(Harness program _ count _)
-        (match program
-          [(Program harness-decls-box)
-            (let
-              [harness-decls : (& harness-decls-box ast.AstDeclList)
-                (& harness-decls-box (deref harness-decls-box))]
-              (and
-                (= count 1)
-                (tltest-decl-list-has-name? harness-decls helper-name)
-                (tltest-decl-list-has-name? harness-decls dep-name)
-                (tltest-decl-list-has-name? harness-decls eq-name)
-                (tltest-decl-list-has-name? harness-decls eq-dep-name)))])]))
+            "stdlib/string.tl"
+            "driver.tl")))]
+    [harness : TlTestFixtureHarness
+      (tltest-fixture-harness (& "driver.tl") (& decls) (& paths))]
+    [harness-decls : (& harness ast.AstDeclList) (& harness.decls)]
+    (and
+      (= harness.count 1)
+      (tltest-decl-list-has-name? harness-decls helper-name)
+      (tltest-decl-list-has-name? harness-decls dep-name)
+      (tltest-decl-list-has-name? harness-decls eq-name)
+      (tltest-decl-list-has-name? harness-decls eq-dep-name)))
     unit
     (io.panic "test CLI inline harness pruned runtime string helper root")))
 
@@ -952,65 +769,35 @@
     [wrapper-id : i64 (ci.intern-generated-name (& wrapper-name))]
     [fetch-source-id : i64 cbi.compiler-builtin-id-atomic-i64-fetch-add]
     [test-id : i64 (ci.intern-generated-name "keeps-atomic-runtime-helper")]
-    [fetch-decl : ast.AstDecl
-      (ast.ast-decl-def-fn-id
-        fetch-id
-        (ast.ast-param-list-new)
-        (Unit)
-        unit-expr)]
-    [load-decl : ast.AstDecl
-      (ast.ast-decl-def-fn-id load-id (ast.ast-param-list-new) (Unit) unit-expr)]
+    [fetch-decl : ast.AstDecl (tltest-unit-fn fetch-id unit-expr)]
+    [load-decl : ast.AstDecl (tltest-unit-fn load-id unit-expr)]
     [wrapper-decl : ast.AstDecl
-      (ast.ast-decl-def-fn-id
-        wrapper-id
-        (ast.ast-param-list-new)
-        (Unit)
-        (tltest.tltest-call-expr-id fetch-source-id))]
+      (tltest-unit-fn wrapper-id (tltest.tltest-call-expr-id fetch-source-id))]
     [span : ast.AstSourceSpan (ast.ast-source-span 20 1 20 1)]
     [decls : ast.AstDeclList
-      (ast.ast-decl-cons
-        (& fetch-decl)
+      (tltest-decls
         (&
-          (ast.ast-decl-cons
-            (& load-decl)
-            (&
-              (ast.ast-decl-cons
-                (& wrapper-decl)
-                (&
-                  (ast.ast-decl-cons
-                    (&
-                      (ast.ast-decl-test-id
-                        test-id
-                        (tltest.tltest-call-expr-id wrapper-id)
-                        span))
-                    (& (ast.ast-decl-list-new)))))))))]
+          (array
+            fetch-decl
+            load-decl
+            wrapper-decl
+            (tltest-calling-test test-id wrapper-id span))))]
     [paths : ast.AstDeclPathList
-      (ast.ast-decl-root-path-cons
-        "stdlib/runtime.tl"
-        (ast.ast-decl-root-path-cons
-          "stdlib/runtime.tl"
-          (ast.ast-decl-root-path-cons
+      (tltest-root-paths
+        (&
+          (array
+            "stdlib/runtime.tl"
+            "stdlib/runtime.tl"
             "driver.tl"
-            (ast.ast-decl-root-path-cons
-              "driver.tl"
-              (ast.ast-decl-path-list-new)))))]
-    (match (tltest.tltest-build-file-harness
-      (& "driver.tl")
-      (& decls)
-      (& paths)
-      (& (tltest.tltest-invocation))
-      false)
-      [(Harness program _ count _)
-        (match program
-          [(Program harness-decls-box)
-            (let
-              [harness-decls : (& harness-decls-box ast.AstDeclList)
-                (& harness-decls-box (deref harness-decls-box))]
-              (and
-                (= count 1)
-                (tltest-decl-list-has-name? harness-decls fetch-name)
-                (not (tltest-decl-list-has-name? harness-decls load-name))
-                (tltest-decl-list-has-name? harness-decls wrapper-name)))])]))
+            "driver.tl")))]
+    [harness : TlTestFixtureHarness
+      (tltest-fixture-harness (& "driver.tl") (& decls) (& paths))]
+    [harness-decls : (& harness ast.AstDeclList) (& harness.decls)]
+    (and
+      (= harness.count 1)
+      (tltest-decl-list-has-name? harness-decls fetch-name)
+      (not (tltest-decl-list-has-name? harness-decls load-name))
+      (tltest-decl-list-has-name? harness-decls wrapper-name)))
     unit
     (io.panic "test CLI inline harness atomic runtime reachability mismatch")))
 
@@ -1037,72 +824,35 @@
     [dep-decl : ast.AstDecl
       (tltest-generated-wrapper
         (& dep-name)
-        (ast.ast-decl-def-fn-id
-          dep-id
-          (ast.ast-param-list-new)
-          (Unit)
-          (ast.ast-node-push (Literal (Unit)))))]
+        (tltest-unit-fn dep-id (ast.ast-node-push (Literal (Unit)))))]
     [live-decl : ast.AstDecl
       (tltest-generated-wrapper
         (& live-name)
-        (ast.ast-decl-def-fn-id
-          live-id
-          (ast.ast-param-list-new)
-          (Unit)
-          (tltest.tltest-call-expr-id dep-id)))]
+        (tltest-unit-fn live-id (tltest.tltest-call-expr-id dep-id)))]
     [dead-decl : ast.AstDecl
       (tltest-generated-wrapper
         (& dead-name)
-        (ast.ast-decl-def-fn-id
-          dead-id
-          (ast.ast-param-list-new)
-          (Unit)
-          (ast.ast-node-push (Literal (Unit)))))]
+        (tltest-unit-fn dead-id (ast.ast-node-push (Literal (Unit)))))]
     [span : ast.AstSourceSpan (ast.ast-source-span 23 1 23 1)]
     [decls : ast.AstDeclList
-      (ast.ast-decl-cons
-        (& dep-decl)
+      (tltest-decls
         (&
-          (ast.ast-decl-cons
-            (& live-decl)
-            (&
-              (ast.ast-decl-cons
-                (& dead-decl)
-                (&
-                  (ast.ast-decl-cons
-                    (&
-                      (ast.ast-decl-test-id
-                        test-id
-                        (tltest.tltest-call-expr-id live-id)
-                        span))
-                    (& (ast.ast-decl-list-new)))))))))]
+          (array
+            dep-decl
+            live-decl
+            dead-decl
+            (tltest-calling-test test-id live-id span))))]
     [paths : ast.AstDeclPathList
-      (ast.ast-decl-root-path-cons
-        "driver.tl"
-        (ast.ast-decl-root-path-cons
-          "driver.tl"
-          (ast.ast-decl-root-path-cons
-            "driver.tl"
-            (ast.ast-decl-root-path-cons
-              "driver.tl"
-              (ast.ast-decl-path-list-new)))))]
-    (match (tltest.tltest-build-file-harness
-      (& "driver.tl")
-      (& decls)
-      (& paths)
-      (& (tltest.tltest-invocation))
-      false)
-      [(Harness program _ count _)
-        (match program
-          [(Program harness-decls-box)
-            (let
-              [harness-decls : (& harness-decls-box ast.AstDeclList)
-                (& harness-decls-box (deref harness-decls-box))]
-              (and
-                (= count 1)
-                (tltest-decl-list-has-name? harness-decls live-name)
-                (tltest-decl-list-has-name? harness-decls dep-name)
-                (not (tltest-decl-list-has-name? harness-decls dead-name))))])]))
+      (tltest-root-paths
+        (& (array "driver.tl" "driver.tl" "driver.tl" "driver.tl")))]
+    [harness : TlTestFixtureHarness
+      (tltest-fixture-harness (& "driver.tl") (& decls) (& paths))]
+    [harness-decls : (& harness ast.AstDeclList) (& harness.decls)]
+    (and
+      (= harness.count 1)
+      (tltest-decl-list-has-name? harness-decls live-name)
+      (tltest-decl-list-has-name? harness-decls dep-name)
+      (not (tltest-decl-list-has-name? harness-decls dead-name))))
     unit
     (io.panic "test CLI inline harness generated reachability mismatch")))
 
@@ -1118,54 +868,29 @@
     [dead-decl : ast.AstDecl
       (tltest-generated-wrapper
         (& dead-name)
-        (ast.ast-decl-def-fn-id
-          dead-id
-          (ast.ast-param-list-new)
-          (Unit)
-          (ast.ast-node-push (Literal (Unit)))))]
+        (tltest-unit-fn dead-id (ast.ast-node-push (Literal (Unit)))))]
     [ordinary-decl : ast.AstDecl
-      (ast.ast-decl-def-fn-id
-        ordinary-id
-        (ast.ast-param-list-new)
-        (Unit)
-        (ast.ast-node-push (Literal (Unit))))]
+      (tltest-unit-fn ordinary-id (ast.ast-node-push (Literal (Unit))))]
     [span : ast.AstSourceSpan (ast.ast-source-span 29 1 29 1)]
     [decls : ast.AstDeclList
-      (ast.ast-decl-cons
-        (& dead-decl)
+      (tltest-decls
         (&
-          (ast.ast-decl-cons
-            (& ordinary-decl)
-            (&
-              (ast.ast-decl-cons
-                (&
-                  (ast.ast-decl-test-id
-                    test-id
-                    (ast.ast-node-push (Literal (Unit)))
-                    span))
-                (& (ast.ast-decl-list-new)))))))]
+          (array
+            dead-decl
+            ordinary-decl
+            (ast.ast-decl-test-id
+              test-id
+              (ast.ast-node-push (Literal (Unit)))
+              span))))]
     [paths : ast.AstDeclPathList
-      (ast.ast-decl-root-path-cons
-        "generated.tl"
-        (ast.ast-decl-root-path-cons
-          "generated.tl"
-          (ast.ast-decl-root-path-cons "driver.tl" (ast.ast-decl-path-list-new))))]
-    (match (tltest.tltest-build-file-harness
-      (& "driver.tl")
-      (& decls)
-      (& paths)
-      (& (tltest.tltest-invocation))
-      false)
-      [(Harness program _ count _)
-        (match program
-          [(Program harness-decls-box)
-            (let
-              [harness-decls : (& harness-decls-box ast.AstDeclList)
-                (& harness-decls-box (deref harness-decls-box))]
-              (and
-                (= count 1)
-                (tltest-decl-list-has-name? harness-decls dead-name)
-                (not (tltest-decl-list-has-name? harness-decls ordinary-name))))])]))
+      (tltest-root-paths (& (array "generated.tl" "generated.tl" "driver.tl")))]
+    [harness : TlTestFixtureHarness
+      (tltest-fixture-harness (& "driver.tl") (& decls) (& paths))]
+    [harness-decls : (& harness ast.AstDeclList) (& harness.decls)]
+    (and
+      (= harness.count 1)
+      (tltest-decl-list-has-name? harness-decls dead-name)
+      (not (tltest-decl-list-has-name? harness-decls ordinary-name))))
     unit
     (io.panic "test CLI inline harness pruned imported generated wrapper")))
 
@@ -1179,11 +904,7 @@
     [macro-id : i64 (ci.intern-generated-name (& macro-name))]
     [test-id : i64 (ci.intern-generated-name "uses-macro-generated-helper")]
     [helper-decl : ast.AstDecl
-      (ast.ast-decl-def-fn-id
-        helper-id
-        (ast.ast-param-list-new)
-        (Unit)
-        (ast.ast-node-push (Literal (Unit))))]
+      (tltest-unit-fn helper-id (ast.ast-node-push (Literal (Unit))))]
     [macro-decl : ast.AstDecl
       (ast.ast-decl-def-macro-id
         macro-id
@@ -1192,50 +913,27 @@
         (ast_tests.ast-expr-quasiquote (tltest.tltest-call-expr-id helper-id)))]
     [span : ast.AstSourceSpan (ast.ast-source-span 31 1 31 1)]
     [decls : ast.AstDeclList
-      (ast.ast-decl-cons
-        (& helper-decl)
+      (tltest-decls
         (&
-          (ast.ast-decl-cons
-            (& macro-decl)
-            (&
-              (ast.ast-decl-cons
-                (&
-                  (ast.ast-decl-test-id
-                    test-id
-                    (tltest.tltest-call-expr-id macro-id)
-                    span))
-                (& (ast.ast-decl-list-new)))))))]
+          (array
+            helper-decl
+            macro-decl
+            (tltest-calling-test test-id macro-id span))))]
     [paths : ast.AstDeclPathList
-      (ast.ast-decl-root-path-cons
-        "macro-deps.tl"
-        (ast.ast-decl-root-path-cons
-          "macro-deps.tl"
-          (ast.ast-decl-root-path-cons
-            "macro-deps.tl"
-            (ast.ast-decl-path-list-new))))]
-    (match (tltest.tltest-build-file-harness
-      (& "macro-deps.tl")
-      (& decls)
-      (& paths)
-      (& (tltest.tltest-invocation))
-      false)
-      [(Harness program _ count _)
-        (match program
-          [(Program harness-decls-box)
-            (let
-              [harness-decls : (& harness-decls-box ast.AstDeclList)
-                (& harness-decls-box (deref harness-decls-box))]
-              (and
-                (= count 1)
-                (string.eq (tltest-decl-name-at harness-decls 0) helper-name)
-                (string.eq (tltest-decl-name-at harness-decls 1) macro-name)
-                (string.eq (tltest-decl-name-at harness-decls 2) "")
-                (string.eq
-                  (tltest-decl-name-at harness-decls 3)
-                  "__tl_inline_test_0")
-                (string.eq (tltest-decl-name-at harness-decls 4) "")
-                (string.eq (tltest-decl-name-at harness-decls 5) "")
-                (string.eq (tltest-decl-name-at harness-decls 6) "main")))])]))
+      (tltest-root-paths
+        (& (array "macro-deps.tl" "macro-deps.tl" "macro-deps.tl")))]
+    [harness : TlTestFixtureHarness
+      (tltest-fixture-harness (& "macro-deps.tl") (& decls) (& paths))]
+    [harness-decls : (& harness ast.AstDeclList) (& harness.decls)]
+    (and
+      (= harness.count 1)
+      (string.eq (tltest-decl-name-at harness-decls 0) helper-name)
+      (string.eq (tltest-decl-name-at harness-decls 1) macro-name)
+      (string.eq (tltest-decl-name-at harness-decls 2) "")
+      (string.eq (tltest-decl-name-at harness-decls 3) "__tl_inline_test_0")
+      (string.eq (tltest-decl-name-at harness-decls 4) "")
+      (string.eq (tltest-decl-name-at harness-decls 5) "")
+      (string.eq (tltest-decl-name-at harness-decls 6) "main")))
     unit
     (io.panic "test CLI inline harness dropped macro quasiquote dependency")))
 
@@ -1245,24 +943,25 @@
   [roots : (& cli_svec.Vec)]
   [target : be_state.CompilerBackendTarget]) : bool
   (let
-    [legacy-roots : cli_svec.Vec (cli_svec.clone-vec roots)]
-    (match (compiler_typecheck_api.typecheck-compiler-program-with-paths-cache
-      (tltest.tltest-program-with-print-runtime program target)
-      (tltest.tltest-paths-with-print-runtime
-        target
-        (ast.clone-ast-decl-path-list harness-paths))
-      (cli_svec.clone-vec roots)
-      (tltest.tltest-cfgs target (& (tltest.tltest-invocation)))
-      (compiler_typecheck_api.compiler-typecheck-prefix-cache-scope
-        "typecheck-prefix-test-cli"
-        legacy-roots
-        (tltest.tltest-cfgs target (& (tltest.tltest-invocation)))))
-      [(ResultCompilerTypecheck.Ok _) true]
-      [(ResultCompilerTypecheck.Err diag)
-        (io.print-error
-          (driver.compiler-driver-render-source-diagnostic
-            (cdiag.compiler-diagnostic-list-first (deref diag))))
-        false])))
+    [cfgs : sym_i64_env.SymI64Env
+      (tltest.tltest-cfgs target (& (tltest.tltest-invocation)))]
+    (match (tltest.tltest-add-protocol
+      (ast.clone-ast-program program)
+      (ast.clone-ast-decl-path-list harness-paths)
+      cfgs)
+      [(Decls decls paths)
+        (match (compiler_typecheck_api.typecheck-compiler-program-with-paths-cache
+          (ast.ast-program decls)
+          paths
+          (cli_svec.clone-vec roots)
+          cfgs
+          (tltest-typecheck-cache-scope roots target))
+          [(ResultCompilerTypecheck.Ok _) true]
+          [(ResultCompilerTypecheck.Err diag)
+            (io.print-error
+              (driver.compiler-driver-render-source-diagnostic
+                (cdiag.compiler-diagnostic-list-first (deref diag))))
+            false])])))
 
 (define (tltest-function-base-defined?
   [funcs : (& funcs ir.CompilerIrFunctionSeq)]
@@ -1288,18 +987,18 @@
   [roots : (& cli_svec.Vec)]
   [target : be_state.CompilerBackendTarget]) : bool
   (let
-    [legacy-roots : cli_svec.Vec (cli_svec.clone-vec roots)]
-    (match (lower.lower-compiler-program-with-decl-paths-mode-cache
-      source
-      (tltest.tltest-program-with-print-runtime (& program) target)
-      (tltest.tltest-paths-with-print-runtime target harness-paths)
-      (Scalar)
-      (cli_svec.clone-vec roots)
-      (tltest.tltest-cfgs target (& (tltest.tltest-invocation)))
-      (compiler_typecheck_api.compiler-typecheck-prefix-cache-scope
-        "typecheck-prefix-test-cli"
-        legacy-roots
-        (tltest.tltest-cfgs target (& (tltest.tltest-invocation)))))
+    [cfgs : sym_i64_env.SymI64Env
+      (tltest.tltest-cfgs target (& (tltest.tltest-invocation)))]
+    (match (match (tltest.tltest-add-protocol program harness-paths cfgs)
+      [(Decls decls paths)
+        (lower.lower-compiler-program-with-decl-paths-mode-cache
+          source
+          (ast.ast-program decls)
+          paths
+          (Scalar)
+          (cli_svec.clone-vec roots)
+          cfgs
+          (tltest-typecheck-cache-scope roots target))])
       [(Ok lowered _ _lower-owner)
         (match lowered
           [(Program _ functions _ _authority)
@@ -1314,35 +1013,33 @@
   [paths : ast.AstDeclPathList]
   [roots : (& cli_svec.Vec)]
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (tltest.tltest-build-file-harness
-    (& source)
-    (& decls)
-    (& paths)
-    (& (tltest.tltest-invocation))
-    false)
-    [(Harness program harness-paths count _)
-      (unless (= count 3) (return false))
-      (unless
-        (tltest-nested-module-macro-vector-typecheck-ok?
-          (& program)
-          (& harness-paths)
-          roots
-          target)
-        (begin
-          (io.print-error "nested module macro vector fixture failed typecheck")
-          (return false)))
-      (unless
-        (tltest-nested-module-macro-vector-lower-roots-ok?
-          source
-          program
-          harness-paths
-          roots
-          target)
-        (begin
-          (io.print-error
-            "nested module macro vector fixture did not lower a direct Copy vector clone")
-          (return false)))
-      true]))
+  (let
+    [harness : TlTestFixtureHarness
+      (tltest-fixture-harness (& source) (& decls) (& paths))]
+    [program : ast.AstProgram (ast.ast-program harness.decls)]
+    [harness-paths : ast.AstDeclPathList harness.paths]
+    (unless (= harness.count 3) (return false))
+    (unless
+      (tltest-nested-module-macro-vector-typecheck-ok?
+        (& program)
+        (& harness-paths)
+        roots
+        target)
+      (begin
+        (io.print-error "nested module macro vector fixture failed typecheck")
+        (return false)))
+    (unless
+      (tltest-nested-module-macro-vector-lower-roots-ok?
+        source
+        program
+        harness-paths
+        roots
+        target)
+      (begin
+        (io.print-error
+          "nested module macro vector fixture did not lower a direct Copy vector clone")
+        (return false)))
+    true))
 
 (define (tltest-nested-module-macro-vector-self-test?) : bool
   (match (build_run_core.source-tool-create-temp-dir
@@ -1542,26 +1239,6 @@
     unit
     (io.panic "a qualified expr-var name was pruned from the test harness")))
 
-(define (tltest-nested-generated-result-helper-loaded-ok?
-  [source : String]
-  [decls : ast.AstDeclList]
-  [paths : ast.AstDeclPathList]
-  [roots : (& cli_svec.Vec)]
-  [target : be_state.CompilerBackendTarget]) : bool
-  (match (tltest.tltest-build-file-harness
-    (& source)
-    (& decls)
-    (& paths)
-    (& (tltest.tltest-invocation))
-    false)
-    [(Harness program harness-paths count _)
-      (unless (= count 1) (return false))
-      (tltest-nested-module-macro-vector-typecheck-ok?
-        program
-        harness-paths
-        roots
-        target)]))
-
 (define (tltest-nested-generated-result-helper-self-test?) : bool
   (match (build_run_core.source-tool-create-temp-dir
     "tltest-nested-generated-result-helper")
@@ -1610,12 +1287,16 @@
           (tltest.tltest-cfgs target (& (tltest.tltest-invocation))))
           [(Err _) false]
           [(Ok decls paths _ _)
-            (tltest-nested-generated-result-helper-loaded-ok?
-              source
-              decls
-              paths
-              (& roots)
-              target)]))]))
+            (let
+              [harness : TlTestFixtureHarness
+                (tltest-fixture-harness (& source) (& decls) (& paths))]
+              (and
+                (= harness.count 1)
+                (tltest-nested-module-macro-vector-typecheck-ok?
+                  (& (ast.ast-program harness.decls))
+                  (& harness.paths)
+                  (& roots)
+                  target)))]))]))
 
 (test
   test-cli-inline-harness-nested-generated-result-helper
@@ -1666,13 +1347,12 @@
                       "."
                       (& legacy-roots)
                       source)]
-                  (match (tltest.tltest-build-file-harness
-                    (& owned-source)
-                    (& decls)
-                    (& paths)
-                    (& (tltest.tltest-invocation))
-                    false)
-                    [(Harness _ _ count _) (= count 1)]))])))])
+                  [harness : TlTestFixtureHarness
+                    (tltest-fixture-harness
+                      (& owned-source)
+                      (& decls)
+                      (& paths))]
+                  (= harness.count 1))])))])
     (io.panic "test CLI package loader did not enable test cfg")))
 
 (test
@@ -1723,9 +1403,9 @@
                 [(Err diag)
                   (io.print-error
                     (driver.compiler-driver-render-source-diagnostic
-                      (tltest.tltest-diagnostic-with-source-fallback
-                        source
-                        (deref diag))))
+                      (cdiag.compiler-diagnostic-with-fallback-path
+                        (deref diag)
+                        source)))
                   false])]))])
     (io.panic "stdlib/io imported stdout-write failed to lower string helper")))
 
@@ -2138,41 +1818,27 @@
     [imported-provenance-id : i64 (ci.intern "physical/provenance_imported.tl")]
     [harness-provenance-id : i64
       (tltest.tltest-generated-harness-provenance-id)]
-    [runtime-provenance-id : i64
-      (ci.intern-generated-canonical-name "<generated test runtime>")]
     [empty-id : i64 cbi.compiler-builtin-id-fix-empty]
     [span : ast.AstSourceSpan (ast.ast-source-span 3 1 3 1)]
     [helper-id : i64 (ci.intern-generated-name "__tl_provenance_helper")]
     [decls : ast.AstDeclList
-      (ast.ast-decl-cons
-        (& (ast.ast-decl-module-id owner-id))
+      (tltest-decls
         (&
-          (ast.ast-decl-cons
-            (&
-              (Import
-                (ast.ast-decl-meta-runtime-with-aggregate-markers 0)
-                (Spec
-                  (Module)
-                  (string.copy (& imported-display))
-                  (Some owner-id)
-                  (Some owner-id)
-                  (box span))))
-            (&
-              (ast.ast-decl-cons
-                (&
-                  (ast.ast-decl-def-fn-id
-                    helper-id
-                    (ast.ast-param-list-new)
-                    (Unit)
-                    (ast.ast-node-push (Literal (Unit)))))
-                (&
-                  (ast.ast-decl-cons
-                    (&
-                      (ast.ast-decl-test-id
-                        (ci.intern "provenance-lane-case")
-                        (tltest.tltest-call-expr-id helper-id)
-                        span))
-                    (& (ast.ast-decl-list-new)))))))))]
+          (array
+            (ast.ast-decl-module-id owner-id)
+            (Import
+              (ast.ast-decl-meta-runtime-with-aggregate-markers 0)
+              (Spec
+                (Module)
+                (string.copy (& imported-display))
+                (Some owner-id)
+                (Some owner-id)
+                (box span)))
+            (tltest-unit-fn helper-id (ast.ast-node-push (Literal (Unit))))
+            (tltest-calling-test
+              (ci.intern "provenance-lane-case")
+              helper-id
+              span))))]
     [paths : ast.AstDeclPathList
       (ast.ast-decl-path-cons-with-owner-and-provenance-id
         (string.copy (& display))
@@ -2234,52 +1900,37 @@
                   owner-id
                   provenance-id)
                 (let
-                  [generated : ast.AstDeclPathList
-                    (tltest.tltest-generated-test-paths
-                      (string.copy (& display))
-                      tests)]
                   [full : ast.AstDeclPathList
-                    (tltest.tltest-paths-with-print-runtime
-                      (Linux)
-                      (compiler_load.compiler-load-decl-path-list-append
-                        (& pruned-paths)
-                        (& generated)))]
+                    (tltest.tltest-with-test-paths
+                      (& pruned-paths)
+                      (& tests)
+                      (tltest.tltest-main-paths (& display)))]
                   (and
-                    (tltest-path-lanes-eq?
-                      (& full)
-                      0
-                      runtime-provenance-id
-                      harness-provenance-id)
+                    (tltest-path-lanes-eq? (& full) 0 owner-id provenance-id)
                     (tltest-path-lanes-eq?
                       (& full)
                       1
-                      runtime-provenance-id
-                      harness-provenance-id)
-                    (tltest-path-lanes-eq? (& full) 2 owner-id provenance-id)
-                    (tltest-path-lanes-eq?
-                      (& full)
-                      3
                       owner-id
                       imported-provenance-id)
+                    (tltest-path-lanes-eq? (& full) 2 owner-id provenance-id)
+                    (tltest-path-lanes-eq? (& full) 3 owner-id provenance-id)
                     (tltest-path-lanes-eq? (& full) 4 owner-id provenance-id)
-                    (tltest-path-lanes-eq? (& full) 5 owner-id provenance-id)
-                    (tltest-path-lanes-eq? (& full) 6 owner-id provenance-id)
+                    (tltest-path-lanes-eq?
+                      (& full)
+                      5
+                      empty-id
+                      harness-provenance-id)
+                    (tltest-path-lanes-eq?
+                      (& full)
+                      6
+                      empty-id
+                      harness-provenance-id)
                     (tltest-path-lanes-eq?
                       (& full)
                       7
                       empty-id
                       harness-provenance-id)
-                    (tltest-path-lanes-eq?
-                      (& full)
-                      8
-                      empty-id
-                      harness-provenance-id)
-                    (tltest-path-lanes-eq?
-                      (& full)
-                      9
-                      empty-id
-                      harness-provenance-id)
-                    (string.eq (tltest-path-at (& full) 5) display))))]))]))
+                    (string.eq (tltest-path-at (& full) 3) display))))]))]))
     unit
     (io.panic "test CLI inline provenance lane mismatch")))
 
@@ -2378,37 +2029,50 @@
 (define (tltest-combined-host-target) : be_state.CompilerBackendTarget
   (cfg windows (Windows) (Linux)))
 
+;; Temp artifact paths for a combined fixture harness on the host target.
+(define (tltest-combined-files [dir : (& str)] [name : (& str)]) : build_run_core.SourceToolTempFiles
+  (build_run_core.source-tool-temp-files
+    (string.copy dir)
+    name
+    (tltest-combined-host-target)))
+
 (define (tltest-combined-compile-fixture
   [paths : (& cli_svec.Vec)]
   [roots : (& cli_svec.Vec)]
   [files : (& build_run_core.SourceToolTempFiles)]
-  [counts : (&mut (__tl_dyn-array i64))]
-  [target : be_state.CompilerBackendTarget]) : i64
+  [counts : (&mut (__tl_dyn-array i64))]) : i64
   (let
-    [length : i64 (cli_svec.len paths)]
-    [cases : (__tl_dyn-array (__tl_dyn-array tltest.InlineTest))
-      (__tl_make-array (__tl_dyn-array tltest.InlineTest) length)]
-    [status : i64
-      (tltest.tltest-combined-compile-in-entry
-        paths
-        roots
-        files
-        (&mut cases)
-        0
-        (Scalar)
-        target
-        (& (tltest.tltest-invocation)))]
-    (when
-      (= status 0)
-      (let
-        [index : i64 0]
-        (while (< index length)
-          (set! (array-ref counts index) (array-length (array-ref cases index)))
-          (+= index 1))))
-    status))
+    [entry : tltest.TlTestEntry (tltest.tltest-entry-new)]
+    [result : i64
+      (in-arena
+        entry.owner
+        (let
+          [length : i64 (cli_svec.len paths)]
+          [cases : (__tl_dyn-array (__tl_dyn-array tltest.InlineTest))
+            (__tl_make-array (__tl_dyn-array tltest.InlineTest) length)]
+          [status : i64
+            (tltest.tltest-combined-compile-in-entry
+              paths
+              roots
+              files
+              (&mut cases)
+              0
+              (Scalar)
+              (tltest-combined-host-target)
+              (& (tltest.tltest-invocation)))]
+          (when
+            (= status 0)
+            (let
+              [index : i64 0]
+              (while (< index length)
+                (set!
+                  (array-ref counts index)
+                  (array-length (array-ref cases index)))
+                (+= index 1))))
+          status))]
+    (tltest.tltest-entry-finish entry result)))
 
 (define (tltest-combined-run-index
-  [target : be_state.CompilerBackendTarget]
   [bin-path : (& str)]
   [index : i64]
   [want-status : i64]
@@ -2416,7 +2080,7 @@
   (let
     [command : process.ProcessCommand
       (build_run_core.source-tool-command-for-target
-        target
+        (tltest-combined-host-target)
         (process.command (string.copy bin-path) (process.args-empty)))]
     (match (tltest.tltest-run-harness-child command index 0 0 false 60000)
       [(Exited output completion)
@@ -2447,13 +2111,8 @@
             (build_run_core.source-tool-fs-path-join (& dir) "iso_b.tl")]
           [paths : cli_svec.Vec (cli_svec.new)]
           [roots : cli_svec.Vec (tltest-roots-for-self-test)]
-          [target : be_state.CompilerBackendTarget
-            (tltest-combined-host-target)]
           [files : build_run_core.SourceToolTempFiles
-            (build_run_core.source-tool-temp-files
-              (string.copy (& dir))
-              "combined_iso.tl"
-              target)]
+            (tltest-combined-files (& dir) "combined_iso.tl")]
           [file-counts : (__tl_dyn-array i64) (__tl_make-array i64 2)]
           (tltest-write-text
             (& file-a)
@@ -2465,26 +2124,20 @@
           (cli_svec.push-ref! (&mut paths) file-b)
           (driver.compiler-driver-reset-file-state!)
           (let
-            [entry : tltest.TlTestEntry (tltest.tltest-entry-new)]
-            [entry-result : i64
-              (in-arena
-                entry.owner
-                (tltest-combined-compile-fixture
-                  (& paths)
-                  (& roots)
-                  (& files)
-                  (&mut file-counts)
-                  target))]
             [compile-status : i64
-              (tltest.tltest-entry-finish entry entry-result)]
+              (tltest-combined-compile-fixture
+                (& paths)
+                (& roots)
+                (& files)
+                (&mut file-counts))]
             [ok : bool
               (and
                 (= compile-status 0)
                 (= (array-ref file-counts 0) 1)
                 (= (array-ref file-counts 1) 1)
-                (tltest-combined-run-index target (& files.bin) 0 0 "")
-                (tltest-combined-run-index target (& files.bin) 1 0 "")
-                (tltest-combined-run-index target (& files.bin) 99 2 ""))]
+                (tltest-combined-run-index (& files.bin) 0 0 "")
+                (tltest-combined-run-index (& files.bin) 1 0 "")
+                (tltest-combined-run-index (& files.bin) 99 2 ""))]
             (tltest-clean-temp-files! files)
             (driver.compiler-driver-reset-file-state!)
             ok))])
@@ -2506,18 +2159,10 @@
           [paths : cli_svec.Vec (cli_svec.new)]
           [bad-paths : cli_svec.Vec (cli_svec.new)]
           [roots : cli_svec.Vec (tltest-roots-for-self-test)]
-          [target : be_state.CompilerBackendTarget
-            (tltest-combined-host-target)]
           [files : build_run_core.SourceToolTempFiles
-            (build_run_core.source-tool-temp-files
-              (string.copy (& dir))
-              "combined_fail.tl"
-              target)]
+            (tltest-combined-files (& dir) "combined_fail.tl")]
           [bad-files : build_run_core.SourceToolTempFiles
-            (build_run_core.source-tool-temp-files
-              (string.copy (& dir))
-              "combined_bad.tl"
-              target)]
+            (tltest-combined-files (& dir) "combined_bad.tl")]
           [file-counts : (__tl_dyn-array i64) (__tl_make-array i64 2)]
           [bad-counts : (__tl_dyn-array i64) (__tl_make-array i64 2)]
           (tltest-write-text
@@ -2532,38 +2177,26 @@
           (cli_svec.push-ref! (&mut bad-paths) missing-file)
           (driver.compiler-driver-reset-file-state!)
           (let
-            [entry : tltest.TlTestEntry (tltest.tltest-entry-new)]
-            [entry-result : i64
-              (in-arena
-                entry.owner
-                (tltest-combined-compile-fixture
-                  (& paths)
-                  (& roots)
-                  (& files)
-                  (&mut file-counts)
-                  target))]
             [compile-status : i64
-              (tltest.tltest-entry-finish entry entry-result)]
+              (tltest-combined-compile-fixture
+                (& paths)
+                (& roots)
+                (& files)
+                (&mut file-counts))]
             [run-ok : bool
               (and
                 (= compile-status 0)
-                (tltest-combined-run-index target (& files.bin) 0 0 "")
-                (tltest-combined-run-index target (& files.bin) 1 1 "boom"))]
+                (tltest-combined-run-index (& files.bin) 0 0 "")
+                (tltest-combined-run-index (& files.bin) 1 1 "boom"))]
             (tltest-clean-temp-files! files)
             (driver.compiler-driver-reset-file-state!)
             (let
-              [bad-entry : tltest.TlTestEntry (tltest.tltest-entry-new)]
-              [bad-result : i64
-                (in-arena
-                  bad-entry.owner
-                  (tltest-combined-compile-fixture
-                    (& bad-paths)
-                    (& roots)
-                    (& bad-files)
-                    (&mut bad-counts)
-                    target))]
               [bad-status : i64
-                (tltest.tltest-entry-finish bad-entry bad-result)]
+                (tltest-combined-compile-fixture
+                  (& bad-paths)
+                  (& roots)
+                  (& bad-files)
+                  (&mut bad-counts))]
               (tltest-clean-temp-files! bad-files)
               (driver.compiler-driver-reset-file-state!)
               (and run-ok (= bad-status 1)))))])
@@ -2583,18 +2216,10 @@
           [paths : cli_svec.Vec (cli_svec.new)]
           [single-a : cli_svec.Vec (cli_svec.new)]
           [roots : cli_svec.Vec (tltest-roots-for-self-test)]
-          [target : be_state.CompilerBackendTarget
-            (tltest-combined-host-target)]
           [files : build_run_core.SourceToolTempFiles
-            (build_run_core.source-tool-temp-files
-              (string.copy (& dir))
-              "combined_dupmod.tl"
-              target)]
+            (tltest-combined-files (& dir) "combined_dupmod.tl")]
           [single-files : build_run_core.SourceToolTempFiles
-            (build_run_core.source-tool-temp-files
-              (string.copy (& dir))
-              "single_demo_a.tl"
-              target)]
+            (tltest-combined-files (& dir) "single_demo_a.tl")]
           [file-counts : (__tl_dyn-array i64) (__tl_make-array i64 2)]
           [single-counts : (__tl_dyn-array i64) (__tl_make-array i64 1)]
           (tltest-write-text
@@ -2608,38 +2233,25 @@
           (cli_svec.push-ref! (&mut single-a) file-a)
           (driver.compiler-driver-reset-file-state!)
           (let
-            [entry : tltest.TlTestEntry (tltest.tltest-entry-new)]
-            [entry-result : i64
-              (in-arena
-                entry.owner
-                (tltest-combined-compile-fixture
-                  (& paths)
-                  (& roots)
-                  (& files)
-                  (&mut file-counts)
-                  target))]
             [compile-status : i64
-              (tltest.tltest-entry-finish entry entry-result)]
+              (tltest-combined-compile-fixture
+                (& paths)
+                (& roots)
+                (& files)
+                (&mut file-counts))]
             (driver.compiler-driver-reset-file-state!)
             (let
-              [single-entry : tltest.TlTestEntry (tltest.tltest-entry-new)]
-              [single-result : i64
-                (in-arena
-                  single-entry.owner
-                  (tltest-combined-compile-fixture
-                    (& single-a)
-                    (& roots)
-                    (& single-files)
-                    (&mut single-counts)
-                    target))]
               [single-status : i64
-                (tltest.tltest-entry-finish single-entry single-result)]
+                (tltest-combined-compile-fixture
+                  (& single-a)
+                  (& roots)
+                  (& single-files)
+                  (&mut single-counts))]
               [single-fails? : bool
                 (and
                   (= single-status 0)
                   (= (array-ref single-counts 0) 1)
                   (tltest-combined-run-index
-                    target
                     (& single-files.bin)
                     0
                     1
@@ -2673,13 +2285,8 @@
             (build_run_core.source-tool-fs-path-join (& inline-dir) "foo.tl")]
           [paths : cli_svec.Vec (cli_svec.new)]
           [roots : cli_svec.Vec (tltest-roots-for-self-test)]
-          [target : be_state.CompilerBackendTarget
-            (tltest-combined-host-target)]
           [files : build_run_core.SourceToolTempFiles
-            (build_run_core.source-tool-temp-files
-              (string.copy (& dir))
-              "combined_stem.tl"
-              target)]
+            (tltest-combined-files (& dir) "combined_stem.tl")]
           [file-counts : (__tl_dyn-array i64) (__tl_make-array i64 2)]
           (tltest-write-text
             (& src-foo)
@@ -2692,25 +2299,19 @@
           (cli_svec.push-ref! (&mut paths) inline-foo)
           (driver.compiler-driver-reset-file-state!)
           (let
-            [entry : tltest.TlTestEntry (tltest.tltest-entry-new)]
-            [entry-result : i64
-              (in-arena
-                entry.owner
-                (tltest-combined-compile-fixture
-                  (& paths)
-                  (& roots)
-                  (& files)
-                  (&mut file-counts)
-                  target))]
             [compile-status : i64
-              (tltest.tltest-entry-finish entry entry-result)]
+              (tltest-combined-compile-fixture
+                (& paths)
+                (& roots)
+                (& files)
+                (&mut file-counts))]
             [ok : bool
               (and
                 (= compile-status 0)
                 (= (array-ref file-counts 0) 1)
                 (= (array-ref file-counts 1) 1)
-                (tltest-combined-run-index target (& files.bin) 0 0 "")
-                (tltest-combined-run-index target (& files.bin) 1 0 ""))]
+                (tltest-combined-run-index (& files.bin) 0 0 "")
+                (tltest-combined-run-index (& files.bin) 1 0 ""))]
             ;; A failure here leaves the temp dir non-empty, and the next
             ;; cleanup reports it.
             (let
@@ -2758,10 +2359,7 @@
           [target : be_state.CompilerBackendTarget
             (tltest-combined-host-target)]
           [files : build_run_core.SourceToolTempFiles
-            (build_run_core.source-tool-temp-files
-              (string.copy (& dir))
-              "combined_duppath.tl"
-              target)]
+            (tltest-combined-files (& dir) "combined_duppath.tl")]
           [file-counts : (__tl_dyn-array i64) (__tl_make-array i64 2)]
           (tltest-write-text
             (& file-a)
@@ -2774,29 +2372,18 @@
           (cli_svec.push-ref! (&mut distinct) file-b)
           (driver.compiler-driver-reset-file-state!)
           (let
-            [entry : tltest.TlTestEntry (tltest.tltest-entry-new)]
-            [entry-result : i64
-              (in-arena
-                entry.owner
-                (tltest-combined-compile-fixture
-                  (& paths)
-                  (& roots)
-                  (& files)
-                  (&mut file-counts)
-                  target))]
-            [alias-status : i64 (tltest.tltest-entry-finish entry entry-result)]
-            [exact-entry : tltest.TlTestEntry (tltest.tltest-entry-new)]
-            [exact-result : i64
-              (in-arena
-                exact-entry.owner
-                (tltest-combined-compile-fixture
-                  (& exact-dup)
-                  (& roots)
-                  (& files)
-                  (&mut file-counts)
-                  target))]
+            [alias-status : i64
+              (tltest-combined-compile-fixture
+                (& paths)
+                (& roots)
+                (& files)
+                (&mut file-counts))]
             [exact-status : i64
-              (tltest.tltest-entry-finish exact-entry exact-result)]
+              (tltest-combined-compile-fixture
+                (& exact-dup)
+                (& roots)
+                (& files)
+                (&mut file-counts))]
             [exact-load-message : String
               (match (tltest.tltest-combined-load
                 (& exact-dup)
@@ -2906,11 +2493,7 @@
               ast.AstImportedSpmdMetadata.No)
             (Unit))))]
     [fn-decl : ast.AstDecl
-      (ast.ast-decl-def-fn-id
-        sym-id
-        (ast.ast-param-list-new)
-        (Unit)
-        (ast.ast-node-push (Literal (Unit))))]
+      (tltest-unit-fn sym-id (ast.ast-node-push (Literal (Unit))))]
     (when
       (or
         (tltest.tltest-tli-hydrated-extern-decl? (& c-extern) "app.tl" -1 -1)

@@ -348,7 +348,8 @@
   [expr-pool : compiler_ast_types.AstExprNodePoolState]
   [type-pool : compiler_ast_types.AstTypeNodePoolState]
   [pool-arena : i64]
-  [load-session : compiler_load.CompilerLoadSessionState]) : CompilerDriverState
+  [load-session : compiler_load.CompilerLoadSessionState]
+  [allocation-profile : allocation_profile.CompilerAllocationProfile]) : CompilerDriverState
   (let
     [expr-cell : (__tl_dyn-array compiler_ast_types.AstExprNodePoolState)
       (__tl_make-array compiler_ast_types.AstExprNodePoolState 1)]
@@ -361,7 +362,8 @@
     [lower-cell : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     [pool-arena-cell : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     [profile-state : profile_state.CompilerProfileState
-      (profile_state.compiler-profile-state-new)]
+      (profile_state.compiler-profile-state-new-with-allocation-profile
+        allocation-profile)]
     ;; Intern capability identity is shared by parser, lowering, and backend.
     ;; Create it before switching arenas; the backend's own state data is
     ;; allocated below while the driver's surface arena is current.
@@ -477,8 +479,11 @@
         (array-ref compiler-driver-detached-compat-pools 0)))
     unit))
 
+;; `allocation-profile` is the `--profile-allocations` session this job
+;; reports to; every phase handle copies it from the job's profile state.
 (define (compiler-driver-state-new-for-compile-with-load-session
-  [load-session : compiler_load.CompilerLoadSessionState]) : CompilerDriverState
+  [load-session : compiler_load.CompilerLoadSessionState]
+  [allocation-profile : allocation_profile.CompilerAllocationProfile]) : CompilerDriverState
   (let
     [pool-arena : i64 (compiler_ast_types.ast-node-pool-arena-make)]
     [pools : compiler_ast_types.AstNodePoolContext
@@ -491,13 +496,18 @@
         (compiler_ast_types.ast-expr-pool-cell-read pools.expr-pool)
         (compiler_ast_types.ast-type-pool-cell-read pools.type-pool)
         (compiler_ast_types.ast-node-pool-context-base-arena pools)
-        load-session)]
+        load-session
+        allocation-profile)]
     (cbi.state-capture-from-globals! (&mut (array-ref state.builtin-ids 0)))
+    (compiler_typecheck_core.tc-job-state-allocation-profile-set!
+      (compiler-driver-state-typecheck (& state))
+      allocation-profile)
     state))
 
 (define (compiler-driver-state-new-for-compile) : CompilerDriverState
   (compiler-driver-state-new-for-compile-with-load-session
-    (compiler_load.compiler-load-session-state-new)))
+    (compiler_load.compiler-load-session-state-new)
+    (allocation_profile.compiler-allocation-profile-none)))
 
 (define (compiler-driver-state-session-cache-enabled?
   [state : (& state CompilerDriverState)]) : bool
@@ -508,6 +518,12 @@
     [state : CompilerDriverState
       (owned_view.compiler-owned-reference-shared-view state)]
     state.profile-state))
+
+;; The `--profile-allocations` session this job reports to.
+(define (compiler-driver-state-allocation-profile
+  [state : (& state CompilerDriverState)]) : allocation_profile.CompilerAllocationProfile
+  (profile_state.compiler-profile-state-allocation-profile
+    (& state.profile-state)))
 
 (define (compiler-driver-state-backend [state : (& state CompilerDriverState)]) : be_state.CompilerBackendState
   (let
@@ -641,85 +657,104 @@
 ;; Emit owner candidates plus the active arena at stable compiler phase
 ;; boundaries. `arena_root` lets consumers de-duplicate an active arena that is
 ;; also one of the named owners.
-(define (compiler-driver-allocation-profile-snapshot-for-job!
+(define (compiler-driver-allocation-profile-snapshot-for-owner!
+  [profile : allocation_profile.CompilerAllocationProfile]
   [typecheck-state : compiler_typecheck_core.TcJobState]
   [phase : String]
   [lower-state : compiler_lower.CompilerLowerState]) : unit
-  (if (= (allocation_profile.compiler-allocation-profile-control! 0 "" "" 0) 0)
+  (if (=
+    (allocation_profile.compiler-allocation-profile-control! profile 0 "" "" 0)
+    0)
     unit
     (begin
       (allocation_profile.compiler-allocation-profile-control!
+        profile
         2
         phase
         "active"
         (arena.tl_arena_current))
       (allocation_profile.compiler-allocation-profile-control!
+        profile
         2
         phase
         "compiler-entry"
-        (allocation_profile.compiler-allocation-profile-entry-arena-handle))
+        (allocation_profile.compiler-allocation-profile-entry-arena-handle
+          profile))
       (allocation_profile.compiler-allocation-profile-control!
+        profile
         2
         phase
         "source-pools"
         (compiler-driver-node-pool-base-arena))
       (allocation_profile.compiler-allocation-profile-control!
+        profile
         2
         phase
         "state-pool-arena"
         (array-ref compiler-driver-active-state-pool-arena 0))
       (allocation_profile.compiler-allocation-profile-control!
+        profile
         2
         phase
         "state-surface-arena"
         (array-ref compiler-driver-active-state-surface-arena 0))
       (allocation_profile.compiler-allocation-profile-control!
+        profile
         2
         phase
         "expr-pool-storage"
         (compiler_ast_types.ast-node-pool-expr-storage-arena-handle))
       (allocation_profile.compiler-allocation-profile-control!
+        profile
         2
         phase
         "type-pool-storage"
         (compiler_ast_types.ast-node-pool-type-storage-arena-handle))
       (allocation_profile.compiler-allocation-profile-control!
+        profile
         2
         phase
         "intern-persistent"
         (ci.intern-persistent-arena-handle))
       (allocation_profile.compiler-allocation-profile-control!
+        profile
         2
         phase
         "ir-labels"
         (compiler_ir_types.compiler-ir-label-arena-handle-value))
       (allocation_profile.compiler-allocation-profile-control!
+        profile
         2
         phase
         "ir-label-index"
         (compiler_ir_types.compiler-ir-label-generation-arena-handle-value))
       (allocation_profile.compiler-allocation-profile-control!
+        profile
         2
         phase
         "ir-symbols"
         (compiler_ir_types.compiler-ir-symbol-arena-handle-value))
       (allocation_profile.compiler-allocation-profile-control!
+        profile
         2
         phase
         "load-provenance"
         (compiler_load.compiler-load-session-state-provenance-arena-value
           (compiler_load.compiler-load-serial-test-session-state)))
       (allocation_profile.compiler-allocation-profile-control!
+        profile
         2
         phase
         "lexer-token-buffer"
         (compiler_load.compiler-load-lex-token-buffer-arena-handle))
       (allocation_profile.compiler-allocation-profile-control!
+        profile
         2
         phase
         "reader-node-pool"
         (compiler_load.compiler-load-reader-node-pool-arena-handle))
       (allocation_profile.compiler-allocation-profile-control!
+        profile
         2
         phase
         "semantic-origin-storage"
@@ -735,12 +770,14 @@
               (compiler_parse_core.compiler-parse-origin-storage control)
               0))))
       (allocation_profile.compiler-allocation-profile-control!
+        profile
         2
         phase
         "typecheck-aggregate-layout-cache"
         (compiler_typecheck_core.tc-agg-layout-cache-storage-arena-handle-value-for-job
           typecheck-state))
       (allocation_profile.compiler-allocation-profile-control!
+        profile
         2
         phase
         "lower-scratch"
@@ -749,6 +786,7 @@
           (compiler_lower.compiler-lower-arena-state-scratch-arena
             (& (compiler_lower.compiler-lower-state-arenas lower-state)))))
       (allocation_profile.compiler-allocation-profile-control!
+        profile
         2
         phase
         "lower-canonical-path-memo"
@@ -757,6 +795,7 @@
           (compiler_lower.compiler-lower-state-canonical-path-memo-arena
             lower-state)))
       (allocation_profile.compiler-allocation-profile-control!
+        profile
         2
         phase
         "lower-ir"
@@ -765,6 +804,7 @@
           (compiler_lower.compiler-lower-arena-state-ir-arena
             (& (compiler_lower.compiler-lower-state-arenas lower-state)))))
       (allocation_profile.compiler-allocation-profile-control!
+        profile
         2
         phase
         "optimize-output"
@@ -785,6 +825,7 @@
             (if (= directory-arena 0)
               0
               (allocation_profile.compiler-allocation-profile-control!
+                profile
                 2
                 phase
                 "lower-ir-chunks"
@@ -797,6 +838,7 @@
                 (if (= handle 0)
                   0
                   (allocation_profile.compiler-allocation-profile-control!
+                    profile
                     2
                     phase
                     "lower-ir-chunk"
@@ -804,26 +846,47 @@
               (set! chunk (+ chunk 1))))))
       unit)))
 
+;; A job's phase snapshot reports to the session its typecheck job carries.
+(define (compiler-driver-allocation-profile-snapshot-for-job!
+  [typecheck-state : compiler_typecheck_core.TcJobState]
+  [phase : String]
+  [lower-state : compiler_lower.CompilerLowerState]) : unit
+  (compiler-driver-allocation-profile-snapshot-for-owner!
+    (if (= typecheck-state.address 0)
+      (allocation_profile.compiler-allocation-profile-none)
+      (compiler_typecheck_core.tc-job-state-allocation-profile typecheck-state))
+    typecheck-state
+    phase
+    lower-state))
+
 ;; Command start/complete have no selected lower job. Job phase snapshots
 ;; supply their actual owner; zero here represents absence, never a selector.
-(define (compiler-driver-allocation-profile-snapshot! [phase : String]) : unit
-  (compiler-driver-allocation-profile-snapshot-for-job!
+(define (compiler-driver-allocation-profile-snapshot!
+  [profile : allocation_profile.CompilerAllocationProfile]
+  [phase : String]) : unit
+  (compiler-driver-allocation-profile-snapshot-for-owner!
+    profile
     (compiler_typecheck_core.TcJobState 0)
     phase
     (compiler_lower.CompilerLowerState 0)))
 
 (define (compiler-driver-allocation-profile-pool-storage-snapshot!
+  [profile : allocation_profile.CompilerAllocationProfile]
   [phase : String]
   [pools : compiler_ast_types.AstNodePoolContext]) : unit
-  (if (= (allocation_profile.compiler-allocation-profile-control! 0 "" "" 0) 0)
+  (if (=
+    (allocation_profile.compiler-allocation-profile-control! profile 0 "" "" 0)
+    0)
     unit
     (begin
       (allocation_profile.compiler-allocation-profile-control!
+        profile
         2
         phase
         "expr-pool-storage"
         (compiler_ast_types.ast-node-pool-context-expr-storage-arena pools))
       (allocation_profile.compiler-allocation-profile-control!
+        profile
         2
         phase
         "type-pool-storage"
@@ -833,10 +896,18 @@
 (define (compiler-driver-state-prefix-cache-allocation-profile-snapshot!
   [state : (& state CompilerDriverState)]
   [phase : String]) : unit
-  (if (= (allocation_profile.compiler-allocation-profile-control! 0 "" "" 0) 0)
+  (if (=
+    (allocation_profile.compiler-allocation-profile-control!
+      (compiler-driver-state-allocation-profile state)
+      0
+      ""
+      ""
+      0)
+    0)
     unit
     (begin
       (allocation_profile.compiler-allocation-profile-control!
+        (compiler-driver-state-allocation-profile state)
         2
         phase
         "typecheck-prefix-cache"
@@ -845,11 +916,15 @@
       unit)))
 
 (define (compiler-driver-allocation-profile-backend-output-snapshot!
+  [profile : allocation_profile.CompilerAllocationProfile]
   [backend-state : be_state.CompilerBackendState]) : unit
-  (if (= (allocation_profile.compiler-allocation-profile-control! 0 "" "" 0) 0)
+  (if (=
+    (allocation_profile.compiler-allocation-profile-control! profile 0 "" "" 0)
+    0)
     unit
     (begin
       (allocation_profile.compiler-allocation-profile-control!
+        profile
         2
         "backend"
         "backend-output-home"
@@ -972,6 +1047,7 @@
         unit)
       (compiler_ast_types.ast-node-pool-reader-use! retained)
       (compiler-driver-allocation-profile-pool-storage-snapshot!
+        (compiler-driver-state-allocation-profile state)
         "retained-reader"
         retained)
       (cfg
@@ -2004,7 +2080,7 @@
     (compiler-driver-profile-set!
       state
       compiler-driver-load-profile-start-peak-metric
-      (profile.compile-wide-peak-current))
+      (profile_state.compiler-profile-state-peak-current state))
     (compiler-driver-profile-set!
       state
       compiler-driver-load-profile-token-start-metric
@@ -2077,7 +2153,7 @@
       [peak-delta : i64
         (compiler-driver-profile-nonnegative
           (-
-            (profile.compile-wide-peak-current)
+            (profile_state.compiler-profile-state-peak-current state)
             (compiler-driver-profile-value
               state
               compiler-driver-load-profile-start-peak-metric)))]
@@ -2343,7 +2419,7 @@
       state
       compiler-driver-batch-profile-start-live-metric
       (profile.alloc-live))
-    (profile.alloc-reset-peak)))
+    (profile_state.compiler-profile-state-peak-reset-runtime! state)))
 
 (cfg
   compile-profile
@@ -2453,7 +2529,7 @@
       compiler-driver-profile-phase-start-intern-render-metric
       (ci.intern-profile-render-value
         (compiler-driver-profile-intern-metrics-address state)))
-    (profile.alloc-reset-peak)))
+    (profile_state.compiler-profile-state-peak-reset-runtime! state)))
 
 (cfg
   compile-profile
@@ -2538,7 +2614,7 @@
         state
         compiler-driver-profile-total-start-live-metric
         (profile.alloc-live))
-      (profile.compile-wide-peak-start!)
+      (profile_state.compiler-profile-state-peak-start! state)
       (ci.intern-profile-reset!
         (compiler-driver-profile-intern-metrics-address state))
       (cfg
@@ -2588,7 +2664,8 @@
   (define (compiler-driver-profile-finish-total
     [state : profile_state.CompilerProfileState]) : unit
     (let
-      [compile-wide-peak : i64 (profile.compile-wide-peak-finish!)]
+      [compile-wide-peak : i64
+        (profile_state.compiler-profile-state-peak-finish! state)]
       [intern-metrics-address : u64
         (compiler-driver-profile-intern-metrics-address state)]
       (io.print-error
@@ -3260,6 +3337,8 @@
                 "backend"
                 lower-state)
               (compiler-driver-allocation-profile-backend-output-snapshot!
+                (profile_state.compiler-profile-state-allocation-profile
+                  (& profile-state))
                 backend-state)]
             [_ unit])
           (let
@@ -4536,6 +4615,7 @@
     [_profile-checked-storage : unit
       (begin
         (compiler-driver-allocation-profile-pool-storage-snapshot!
+          (compiler-driver-state-allocation-profile state)
           "checked-pool"
           dest-pools)
         (cfg
@@ -4799,6 +4879,7 @@
                 "load"
                 (compiler-driver-state-owned-lower-state state))
               (compiler-driver-allocation-profile-pool-storage-snapshot!
+                (compiler-driver-state-allocation-profile state)
                 "source-load"
                 pools)
               (cfg
@@ -4900,6 +4981,7 @@
                           (compiler-driver-state-profile state)
                           "lower"))
                       (compiler-driver-allocation-profile-pool-storage-snapshot!
+                        (compiler-driver-state-allocation-profile state)
                         "macro-detach"
                         result-pools)
                       (cfg
@@ -5085,6 +5167,7 @@
               (compiler-driver-state-profile state)
               "load"))
           (compiler-driver-allocation-profile-pool-storage-snapshot!
+            (compiler-driver-state-allocation-profile state)
             "source-load"
             pools)
           (cfg
@@ -5173,6 +5256,7 @@
                       (compiler-driver-state-profile state)
                       "lower"))
                   (compiler-driver-allocation-profile-pool-storage-snapshot!
+                    (compiler-driver-state-allocation-profile state)
                     "macro-detach"
                     result-pools)
                   (cfg
@@ -5435,7 +5519,8 @@
       (compiler-driver-state-new-for-compile-with-load-session
         (compiler_load.compiler-load-session-state-new-for-package-child
           (& parent)
-          paths))]
+          paths)
+        (allocation_profile.compiler-allocation-profile-none))]
     [frontend : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     (set! (array-ref frontend 0) (arena.tl_arena_make))
     (compiler-driver-state-install-pools! state)
@@ -6380,12 +6465,57 @@
   (CommittedWarning String)
   (NotCommitted String))
 
+;; `value` (non-negative) as exactly `width` lowercase hex digits. The work
+;; depends only on `width`, never on `value`.
+(define (compiler-driver-publish-hex [value : i64] [width : i64]) : String
+  (let
+    [digits : String "0123456789abcdef"]
+    [text : String ""]
+    [rest : i64 value]
+    [index : i64 0]
+    (while (< index width)
+      (set!
+        text
+        (str_cat.str-cat (string.substring (& digits) (% rest 16) 1) text))
+      (set! rest (/ rest 16))
+      (set! index (+ index 1)))
+    text))
+
+;; Create the stage directory `<dir>/.typelisp-compile-<pid>-<attempt>`,
+;; retrying the next attempt while the name exists.
+(define (compiler-driver-publish-stage-dir-loop
+  [dir : (& str)]
+  [pid : (& str)]
+  [attempt : i64]) : io.ResultIoString
+  (if (>= attempt fs.fs-temp-attempt-limit)
+    (ErrIoString (io.error-from-status dir fs.fs-status-already-exists))
+    (let
+      [path : String
+        (fs.path-join
+          dir
+          (&
+            (str_cat.str-cat
+              ".typelisp-compile-"
+              pid
+              "-"
+              (compiler-driver-publish-hex attempt 2))))]
+      [status : i64 (fs.mkdir-status (& path))]
+      (cond
+        [(= status io.io-status-ok) (OkIoString path)]
+        [(= status fs.fs-status-already-exists)
+          (compiler-driver-publish-stage-dir-loop dir pid (+ attempt 1))]
+        [else (ErrIoString (io.error-from-status (& path) status))]))))
+
 ;; A compile output is written into a private directory created beside its
 ;; destination, so it shares the destination's filesystem, and then renamed
 ;; over the destination. The directory is named from the process id and a
-;; retry counter local to its creation. Nothing writes the destination itself.
+;; retry counter, each at a fixed width, so the work to name and create it
+;; (and every later path built from it) never depends on the process id.
+;; Nothing writes the destination itself.
 (define (compiler-driver-publish-stage-dir [path : (& str)]) : io.ResultIoString
-  (fs.try-create-temp-dir-in (& (fs.dirname path)) ".typelisp-compile"))
+  (let
+    [pid : String (compiler-driver-publish-hex (fs.process-id) 16)]
+    (compiler-driver-publish-stage-dir-loop (& (fs.dirname path)) (& pid) 0)))
 
 (define (compiler-driver-publish-stage-path [dir : (& str)] [path : (& str)]) : String
   (fs.path-join dir (& (fs.basename path))))

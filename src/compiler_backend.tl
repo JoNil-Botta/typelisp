@@ -12,6 +12,7 @@
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_program_facts as be_facts)
 (import compiler_backend_state as be_state)
+(import compiler_x64_mir_ipra as x64_ipra)
 (import stdlib.iterator)
 (import compiler_lower)
 (import compiler_ir_types)
@@ -67,6 +68,7 @@
       (set! (deref data).rsp-offset-cache-epochs (__tl_make-array i64 0))
       (set! (deref data).copy-thunks (backend_string_i64_map.with-capacity 1))
       (set! (deref data).copy-thunk-bodies (__tl_make-array String 0))
+      (set! (deref data).copy-thunk-xmm-masks (__tl_make-array i64 0))
       (set! (deref data).copy-thunk-count 0)
       (set! (deref data).copy-thunk-size-counts (__tl_make-array i64 0))
       (set! (deref data).copy-thunk-arena 0)
@@ -714,12 +716,14 @@
           [fresh : backend_string_i64_map.Map
             (backend_string_i64_map.with-capacity 1)]
           [bodies : (__tl_dyn-array String) (__tl_make-array String 0)]
+          [xmm-masks : (__tl_dyn-array i64) (__tl_make-array i64 0)]
           [counts : (__tl_dyn-array i64)
             (__tl_make-array
               i64
               (+ be_scalar.compiler-backend-copy-thunk-size-bucket-max 1))]
           (set! (deref data).copy-thunks fresh)
           (set! (deref data).copy-thunk-bodies bodies)
+          (set! (deref data).copy-thunk-xmm-masks xmm-masks)
           (set! (deref data).copy-thunk-size-counts counts)
           unit))
       (set! (deref data).copy-thunk-count 0))))
@@ -1182,6 +1186,14 @@
       (if (string.eq c-xmm "")
         (Ok "")
         (let
+          ;; Rotate volatile %xmm2..%xmm5 when bits 12..14 are free.
+          [thunk-xmm : String
+            (if (and
+              (>= size 32)
+              (string.eq (& c-xmm) "%xmm2")
+              (= (bit-and forbidden 28672) 0))
+              "%xmm2-5"
+              (string.copy (& c-xmm)))]
           [size-count : i64
             (be_scalar.compiler-backend-copy-thunk-size-count
               backend-state
@@ -1388,7 +1400,7 @@
                                   (& c-src)
                                   (& c-dst)
                                   0
-                                  (& c-xmm))]
+                                  (& thunk-xmm))]
                               (or
                                 (be_scalar.compiler-backend-copy-thunk-registered?
                                   (& probe-key)
@@ -1498,7 +1510,7 @@
                         (& chosen-src)
                         (& chosen-dst)
                         chosen-dst-bias
-                        (& c-xmm))]
+                        (& thunk-xmm))]
                     [body : String
                       (if (be_scalar.compiler-backend-copy-thunk-registered?
                         (& key)
@@ -1507,7 +1519,7 @@
                         (be_scalar.compiler-backend-emit-copy-bytes-chunks-canonical
                           (& chosen-dst)
                           (& chosen-src)
-                          (& c-xmm)
+                          (& thunk-xmm)
                           0
                           size
                           chosen-dst-bias))]
@@ -5337,7 +5349,7 @@
     [load-size : i64
       (be_operand.compiler-backend-type-size type-segment-bases load-ty)]
     (if (or
-      (and (not float-load?) (not (= load-size 8)))
+      (and (not float-load?) (not (or (= load-size 8) (= load-size 4))))
       (not (be_simd.compiler-backend-var-single-use? use-counts load-dst)))
       (No)
       (if (< index instrs.len)
@@ -5474,6 +5486,10 @@
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [float? : bool (be_operand.compiler-backend-float-type? load-ty)]
+    [is32? : bool
+      (and
+        (not float?)
+        (= (be_operand.compiler-backend-type-size type-segment-bases load-ty) 4))]
     [scale : i64
       (be_operand.compiler-backend-type-size type-segment-bases elem-ty)]
     [displacement : option_i64.Option
@@ -5483,6 +5499,10 @@
         backend-state
         assignments
         alu-dst)]
+    [alu-dst-reg : String
+      (if is32?
+        (be_scalar.compiler-backend-register-part (& dst-home) 4)
+        (string.copy (& dst-home)))]
     ;; #9976: `x` is read into dst-home AFTER the address is staged, so every
     ;; scavenge also excludes x's home -- an emergency-borrowed register is
     ;; preserved across the bracketed text but not during it (the
@@ -5541,12 +5561,10 @@
               x-asm
               "    "
               mnem
-              (if float?
-                " "
-                "q ")
+              (cond [float? " "] [is32? "l "] [else "q "])
               addr
               ", "
-              dst-home
+              alu-dst-reg
               "\n")))]
       [(None)
         (let
@@ -5652,12 +5670,10 @@
               x-asm
               "    "
               mnem
-              (if float?
-                " "
-                "q ")
+              (cond [float? " "] [is32? "l "] [else "q "])
               load-addr
               ", "
-              dst-home
+              alu-dst-reg
               "\n")))])))
 
 ;; --------------------------------------------------------------------------
@@ -12609,6 +12625,9 @@
           function-state
           index))]))
 
+(define (lea-line [k : i64] [sib : (& str)] [t : (& str)]) : String
+  (str_cat.str-cat "    leaq " (string.int->string k) sib ", " t "\n"))
+
 ;; LEA selection across a sole-use pair. `t = mul x, n` (a SIB factor) or
 ;; `t = add x, k` whose only reader is the very next instruction
 ;; `u = add t, k'` / `u = add t, y` is one `leaq disp(base,index,scale), u`:
@@ -12630,202 +12649,249 @@
   [rhs : (& rhs compiler_ir_types.CompilerIrValue)]
   [ty : (& ty compiler_ast_types.AstType)]
   [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
-  [index : i64]) : be_state.CompilerBackendMaybeAsm
+  [index : i64]
+  [consumed : (&mut i64)]) : be_state.CompilerBackendMaybeAsm
   (match ctx
     [(fields assignments backend-state)
-      (unless
-        (and
-          (< index instrs.len)
-          (compiler-backend-gep-fold-64bit-int? ty)
-          (be_simd.compiler-backend-var-single-use? ctx.use-counts dst)
-          (match lhs
-            [(Var _) true]
-            [_ false]))
-        (return (No)))
       (let
-        [source : String
-          (be_operand.compiler-backend-value-scalar-register
-            backend-state
-            assignments
-            lhs)]
-        ;; The first instruction as a LEA term: a product's factor, or an
-        ;; immediate add's displacement (its index is `source` at scale 1).
-        [scaled? : bool
-          (match op
-            [(Mul) true]
-            [_ false])]
-        [factor : i64
-          (match rhs
-            [(I64 n)
-              (if scaled?
-                n
-                0)]
-            [_ 0])]
-        [offset : CompilerBackendMaybeVarImm
-          (match op
-            [(or (Add) (Sub))
-              (compiler-backend-gep-fold-offset-operands op lhs rhs)]
-            [_ (No)])]
-        [first-disp : i64
-          (match (& offset)
-            [(Some _ k) k]
-            [(No) 0])]
-        ;; A product's SIB text ("" for any other first instruction).
-        [first-sib : String
-          (if scaled?
-            (be_scalar.compiler-backend-mul-sib-operand source factor false)
-            "")]
-        [term-ok? : bool
-          (if scaled?
-            (not (string.eq first-sib ""))
-            (match (& offset)
-              [(Some _ k) (be_operand.compiler-backend-imm32? k)]
-              [(No) false]))]
-        (when
-          (or (string.eq source "") (string.eq source "%rbp") (not term-ok?))
+        [uses : i64
+          (if (and (>= dst 0) (< dst (array-length ctx.use-counts)))
+            (array-ref ctx.use-counts dst)
+            0)]
+        (unless
+          (and
+            (< index instrs.len)
+            (compiler-backend-gep-fold-64bit-int? ty)
+            (or (= uses 1) (= uses 2))
+            (match lhs
+              [(Var _) true]
+              [_ false]))
           (return (No)))
-        (match (compiler_ir_types.compiler-ir-instr-seq-ref instrs index)
-          [(BinOp u op2 a b ty2)
-            (let
-              [target : String
-                (be_scalar.compiler-backend-var-register-home
-                  backend-state
-                  assignments
-                  u)]
-              ;; The addend of `t + y`, when that is the consumer's shape.
-              [addend : i64
-                (match (& op2)
-                  [(Add)
-                    (match (& a)
-                      [(Var av)
-                        (match (& b)
-                          [(Var bv)
-                            (cond
-                              [(and (= av dst) (not (= bv dst))) bv]
-                              [(and (= bv dst) (not (= av dst))) av]
-                              [else (- 0 1)])]
-                          [_ (- 0 1)])]
-                      [_ (- 0 1)])]
-                  [_ (- 0 1)])]
-              [prev-dst : i64
-                (if (>= index 2)
-                  (compiler_ir_types.compiler-ir-instr-dst
-                    (compiler_ir_types.compiler-ir-instr-seq-borrow
+        (let
+          [source : String
+            (be_operand.compiler-backend-value-scalar-register
+              backend-state
+              assignments
+              lhs)]
+          [factor : i64
+            (match rhs
+              [(I64 n)
+                (match op
+                  [(Mul) n]
+                  [(ShlI64) (cond [(= n 1) 2] [(= n 2) 4] [(= n 3) 8] [else 0])]
+                  [_ 0])]
+              [_ 0])]
+          [scaled? : bool (> factor 0)]
+          [offset : CompilerBackendMaybeVarImm
+            (match op
+              [(or (Add) (Sub))
+                (compiler-backend-gep-fold-offset-operands op lhs rhs)]
+              [_ (No)])]
+          [first-disp : i64
+            (match (& offset)
+              [(Some _ k) k]
+              [(No) 0])]
+          [first-sib : String
+            (if scaled?
+              (be_scalar.compiler-backend-mul-sib-operand source factor false)
+              "")]
+          [term-ok? : bool
+            (if scaled?
+              (not (string.eq first-sib ""))
+              (match (& offset)
+                [(Some _ k) (be_operand.compiler-backend-imm32? k)]
+                [(No) false]))]
+          (when
+            (or (string.eq source "") (string.eq source "%rbp") (not term-ok?))
+            (return (No)))
+          ;; 2-use scaled pair: `t = x*s; u1 = t+k1; u2 = t+k2` -> two LEAs.
+          (when
+            (= uses 2)
+            (when (or (not scaled?) (>= (+ index 1) instrs.len)) (return (No)))
+            (return
+              (match (compiler_ir_types.compiler-ir-instr-seq-ref instrs index)
+                [(BinOp u1 op1 a1 b1 ty1)
+                  (match (compiler-backend-gep-fold-offset-operands op1 a1 b1)
+                    [(Some v1 k1)
+                      (match (compiler_ir_types.compiler-ir-instr-seq-ref
+                        instrs
+                        (+ index 1))
+                        [(BinOp u2 op2 a2 b2 ty2)
+                          (match (compiler-backend-gep-fold-offset-operands
+                            op2
+                            a2
+                            b2)
+                            [(Some v2 k2)
+                              (let
+                                [t1
+                                  (be_scalar.compiler-backend-var-register-home
+                                    backend-state
+                                    assignments
+                                    u1)]
+                                [t2
+                                  (be_scalar.compiler-backend-var-register-home
+                                    backend-state
+                                    assignments
+                                    u2)]
+                                [sib
+                                  (be_scalar.compiler-backend-mul-sib-operand
+                                    (& source)
+                                    factor
+                                    true)]
+                                [sw? (string.eq t1 source)]
+                                (if (and
+                                  (= v1 dst)
+                                  (= v2 dst)
+                                  (compiler-backend-gep-fold-64bit-int? (& ty1))
+                                  (compiler-backend-gep-fold-64bit-int? (& ty2))
+                                  (be_operand.compiler-backend-imm32? k1)
+                                  (be_operand.compiler-backend-imm32? k2)
+                                  (not (string.eq t1 ""))
+                                  (not (string.eq t2 ""))
+                                  (or (not sw?) (not (string.eq t2 source)))
+                                  (not
+                                    (compiler-backend-next-compare-reads-var?
+                                      instrs
+                                      (+ index 2)
+                                      u2)))
+                                  (begin
+                                    (set! (deref consumed) 2)
+                                    (Some
+                                      (if sw?
+                                        (str_cat.str-cat
+                                          (lea-line k2 (& sib) (& t2))
+                                          (lea-line k1 (& sib) (& t1)))
+                                        (str_cat.str-cat
+                                          (lea-line k1 (& sib) (& t1))
+                                          (lea-line k2 (& sib) (& t2))))))
+                                  (No)))]
+                            [_ (No)])]
+                        [_ (No)])]
+                    [_ (No)])]
+                [_ (No)])))
+          (match (compiler_ir_types.compiler-ir-instr-seq-ref instrs index)
+            [(BinOp u op2 a b ty2)
+              (let
+                [target : String
+                  (be_scalar.compiler-backend-var-register-home
+                    backend-state
+                    assignments
+                    u)]
+                [addend : i64
+                  (match (& op2)
+                    [(Add)
+                      (match (& a)
+                        [(Var av)
+                          (match (& b)
+                            [(Var bv)
+                              (cond
+                                [(and (= av dst) (!= bv dst)) bv]
+                                [(and (= bv dst) (!= av dst)) av]
+                                [else (- 0 1)])]
+                            [_ (- 0 1)])]
+                        [_ (- 0 1)])]
+                    [_ (- 0 1)])]
+                [prev-dst : i64
+                  (if (>= index 2)
+                    (compiler_ir_types.compiler-ir-instr-dst
+                      (compiler_ir_types.compiler-ir-instr-seq-borrow
+                        instrs
+                        (- index 2)))
+                    -1)]
+                [next-binop-reads-u? : bool
+                  (if (< (+ index 1) instrs.len)
+                    (match (compiler_ir_types.compiler-ir-instr-seq-borrow
                       instrs
-                      (- index 2)))
-                  -1)]
-              [next-binop-reads-u? : bool
-                (if (< (+ index 1) instrs.len)
-                  (match (compiler_ir_types.compiler-ir-instr-seq-borrow
-                    instrs
-                    (+ index 1))
-                    [(BinOp _ _ nl nr _)
-                      (or
-                        (match (& nl)
-                          [(Var v) (= v u)]
-                          [_ false])
-                        (match (& nr)
-                          [(Var v) (= v u)]
-                          [_ false]))]
-                    [_ false])
-                  false)]
-              (when
-                (or
-                  (not (compiler-backend-gep-fold-64bit-int? (& ty2)))
-                  (string.eq target "")
-                  (compiler-backend-next-compare-reads-var?
-                    instrs
-                    (+ index 1)
-                    u))
-                (return (No)))
-              (if (>= addend 0)
-                ;; `u = t + y`: needs a free base slot -- a 2/4/8 product (no base
-                ;; register) or an add of an immediate (the sum's index alone).
-                ;; A forwarded addr-of addend has no register home ("" here), so
-                ;; it falls back to the plain pair.
-                (let
-                  [base : String
-                    (be_operand.compiler-backend-value-scalar-register
-                      backend-state
-                      assignments
-                      (& (compiler_ir_types.CompilerIrValue.Var addend)))]
-                  [free-base? : bool
-                    (or (not scaled?) (= factor 2) (= factor 4) (= factor 8))]
-                  (if (or
-                    (not free-base?)
-                    (string.eq base "")
-                    (string.eq base "%rbp"))
-                    (No)
-                    (let
-                      ;; Avoid slow 3-component `leaq disp(dep, inv), dep` (3c
-                      ;; latency on `dep`) when `dep` (`base == target`) was just
-                      ;; produced by the preceding instruction and `inv` (`source`)
-                      ;; is independent: splitting to `leaq disp(inv), tmp; addq
-                      ;; tmp, dep` runs `leaq disp(inv)` in parallel with `dep`'s
-                      ;; producer and leaves only a 1c `addq` on `dep`.
-                      [split-3op? : bool
-                        (and
-                          (not scaled?)
-                          (!= first-disp 0)
-                          (string.eq base target)
-                          (not (string.eq source target))
-                          (= prev-dst addend)
-                          next-binop-reads-u?)]
-                      [dst-home-reg : String
-                        (if split-3op?
-                          (be_scalar.compiler-backend-var-register-home
+                      (+ index 1))
+                      [(BinOp _ _ nl nr _)
+                        (or
+                          (match (& nl)
+                            [(Var v) (= v u)]
+                            [_ false])
+                          (match (& nr)
+                            [(Var v) (= v u)]
+                            [_ false]))]
+                      [_ false])
+                    false)]
+                (when
+                  (or
+                    (not (compiler-backend-gep-fold-64bit-int? (& ty2)))
+                    (string.eq target "")
+                    (compiler-backend-next-compare-reads-var?
+                      instrs
+                      (+ index 1)
+                      u))
+                  (return (No)))
+                (if (>= addend 0)
+                  (let
+                    [base : String
+                      (be_operand.compiler-backend-value-scalar-register
+                        backend-state
+                        assignments
+                        (& (compiler_ir_types.CompilerIrValue.Var addend)))]
+                    [free-base? : bool
+                      (or (not scaled?) (= factor 2) (= factor 4) (= factor 8))]
+                    (if (or
+                      (not free-base?)
+                      (string.eq base "")
+                      (string.eq base "%rbp"))
+                      (No)
+                      (let
+                        [split-3op? : bool
+                          (and
+                            (not scaled?)
+                            (!= first-disp 0)
+                            (string.eq base target)
+                            (not (string.eq source target))
+                            (= prev-dst addend)
+                            next-binop-reads-u?)]
+                        [dst-home-reg : String
+                          (if split-3op?
+                            (be_scalar.compiler-backend-var-register-home
+                              backend-state
+                              assignments
+                              dst)
+                            "")]
+                        (match (if split-3op?
+                          (be_scalar.compiler-backend-split-3op-lea-asm
                             backend-state
-                            assignments
-                            dst)
-                          "")]
-                      (match (if split-3op?
-                        (be_scalar.compiler-backend-split-3op-lea-asm
-                          backend-state
-                          first-disp
-                          (& source)
-                          (& base)
-                          (& dst-home-reg))
-                        (be_state.CompilerBackendMaybeAsm.No))
-                        [(Some split-asm) (Some split-asm)]
-                        [(No)
-                          (Some
-                            (str_cat.str-cat
-                              "    leaq "
-                              (if (= first-disp 0)
-                                ""
-                                (string.int->string first-disp))
-                              "("
-                              base
-                              (if scaled?
-                                (string.substring
-                                  first-sib
-                                  1
-                                  (- (string.string-length first-sib) 1))
-                                (str_cat.str-cat "," source ")"))
-                              ", "
-                              target
-                              "\n"))]))))
-                ;; `u = t + k'`: only after a product; two immediate adds are the
-                ;; folder's job.
-                (match (compiler-backend-gep-fold-offset-operands op2 a b)
-                  [(Some v k)
-                    (if (and
-                      scaled?
-                      (= v dst)
-                      (be_operand.compiler-backend-imm32? k))
-                      (Some
-                        (str_cat.str-cat
-                          "    leaq "
-                          (string.int->string k)
-                          first-sib
-                          ", "
-                          target
-                          "\n"))
-                      (No))]
-                  [(No) (No)])))]
-          [_ (No)]))]))
+                            first-disp
+                            (& source)
+                            (& base)
+                            (& dst-home-reg))
+                          (be_state.CompilerBackendMaybeAsm.No))
+                          [(Some split-asm) (Some split-asm)]
+                          [(No)
+                            (Some
+                              (str_cat.str-cat
+                                "    leaq "
+                                (if (= first-disp 0)
+                                  ""
+                                  (string.int->string first-disp))
+                                "("
+                                base
+                                (if scaled?
+                                  (string.substring
+                                    first-sib
+                                    1
+                                    (- (string.string-length first-sib) 1))
+                                  (str_cat.str-cat "," source ")"))
+                                ", "
+                                target
+                                "\n"))]))))
+                  (match (compiler-backend-gep-fold-offset-operands op2 a b)
+                    [(Some v k)
+                      (if (and
+                        scaled?
+                        (= v dst)
+                        (be_operand.compiler-backend-imm32? k))
+                        (Some (lea-line k (& first-sib) (& target)))
+                        (No))]
+                    [(No) (No)])))]
+            [_ (No)])))]))
 
-;; Does the instruction at `index` compare `var`?
+;; Does the instruction at `index` compare `var` against 0 (the only shape
+;; whose `testq` can be dropped after a flags-writing `addq`)?
 (define (compiler-backend-next-compare-reads-var?
   [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
   [index : i64]
@@ -12836,9 +12902,13 @@
       [(BinOp _ op a b _)
         (and
           (be_facts.compiler-backend-compare-op? (& op))
-          (or
-            (be_operand.compiler-backend-branch-uses-var? (& a) var)
-            (be_operand.compiler-backend-branch-uses-var? (& b) var)))]
+          (match (& a)
+            [(I64 0) (be_operand.compiler-backend-branch-uses-var? (& b) var)]
+            [_
+              (match (& b)
+                [(I64 0)
+                  (be_operand.compiler-backend-branch-uses-var? (& a) var)]
+                [_ false])]))]
       [_ false])))
 
 ;; A sole-use byte offset such as i*24 followed by an address addition can
@@ -12965,24 +13035,27 @@
   [instrs : compiler_ir_types.CompilerIrInstrSeq]
   [index : i64]
   [out : (&mut out be_state.CompilerBackendAsmBuf)]) : be_state.ResultCompilerBackend
-  (match (compiler-backend-lea-pair-asm
-    (& ctx)
-    dst
-    op
-    (& lhs)
-    (& rhs)
-    (& ty)
-    (& instrs)
-    index)
-    [(Some text)
-      (return
-        (compiler-backend-emit-fused-result-rest
-          ctx.function-state
-          ctx.backend-state
-          (Ok text)
-          (+ index 1)
-          out))]
-    [(No) unit])
+  (let
+    [consumed : i64 1]
+    (match (compiler-backend-lea-pair-asm
+      (& ctx)
+      dst
+      op
+      (& lhs)
+      (& rhs)
+      (& ty)
+      (& instrs)
+      index
+      (&mut consumed))
+      [(Some text)
+        (return
+          (compiler-backend-emit-fused-result-rest
+            ctx.function-state
+            ctx.backend-state
+            (Ok text)
+            (+ index consumed)
+            out))]
+      [(No) unit]))
   (when
     (match (& op)
       [(Mul) true]
@@ -20650,53 +20723,72 @@
                   generation)]
               [_ unit]))]))))
 
-;; Does the compare that decides this block's branch read an induction variable
-;; against a loop-invariant bound?
+(define (cb-inv?
+  [st : (& st CompilerBackendPlacement)]
+  [g : i64]
+  [v : (& v compiler_ir_types.CompilerIrValue)]) : bool
+  (compiler-backend-placement-invariant? st st.variant g v))
+
+(define (cb-bound?
+  [st : (& st CompilerBackendPlacement)]
+  [ins : (& ins compiler_ir_types.CompilerIrInstrSeq)]
+  [g : i64]
+  [o? : bool]
+  [val : (& val compiler_ir_types.CompilerIrValue)]) : bool
+  (when (cb-inv? st g val) (return true))
+  (unless o? (return false))
+  (match val
+    [(Var v)
+      (let
+        [pv : i64 -1]
+        [k : i64 (- ins.len 2)]
+        (while (>= k 0)
+          (match (owned_view.compiler-owned-element-view ins.slots k)
+            [(Load d b _)
+              (when
+                (= d v)
+                (when (cb-inv? st g (& b)) (return true))
+                (match (& b)
+                  [(Var p) (set! pv p)]
+                  [_ (return false)]))]
+            [(Gep d b x _)
+              (when
+                (= d pv)
+                (return (and (cb-inv? st g (& b)) (cb-inv? st g (& x)))))]
+            [_ unit])
+          (-= k 1))
+        false)]
+    [_ false]))
+
 (define (compiler-backend-placement-counting-test?
   [st : (& st CompilerBackendPlacement)]
   [instrs : compiler_ir_types.CompilerIrInstrSeq]
-  [generation : i64]) : bool
+  [g : i64]) : bool
   (match (compiler-backend-placement-branch-cond instrs)
     [(Var v)
       (let
         [i : i64 (- instrs.len 2)]
-        [found : bool false]
         (while (>= i 0)
           (match (owned_view.compiler-owned-element-view instrs.slots i)
-            [(BinOp dst op lhs rhs _)
+            [(BinOp d op l r _)
               (when
-                (= dst v)
-                (set!
-                  found
-                  (and
-                    (compiler_ir_types.compiler-ir-binop-compare? (& op))
-                    (or
-                      (and
-                        (compiler-backend-placement-marked?
-                          st
-                          (& st.iv)
-                          generation
-                          (& lhs))
-                        (compiler-backend-placement-invariant?
-                          st
-                          st.variant
-                          generation
-                          (& rhs)))
-                      (and
-                        (compiler-backend-placement-marked?
-                          st
-                          (& st.iv)
-                          generation
-                          rhs)
-                        (compiler-backend-placement-invariant?
-                          st
-                          st.variant
-                          generation
-                          lhs)))))
-                (set! i 0))]
+                (= d v)
+                (let
+                  [o?
+                    (match op
+                      [(or (Lt) (Le) (Gt) (Ge)) true]
+                      [_ false])]
+                  [li (compiler-backend-placement-marked? st (& st.iv) g (& l))]
+                  [ri (compiler-backend-placement-marked? st (& st.iv) g (& r))]
+                  (return
+                    (and
+                      (compiler_ir_types.compiler-ir-binop-compare? (& op))
+                      (or
+                        (and li (cb-bound? st (& instrs) g o? (& r)))
+                        (and ri (cb-bound? st (& instrs) g o? (& l))))))))]
             [_ unit])
           (-= i 1))
-        found)]
+        false)]
     [_ false]))
 
 ;; The admission itself: some exiting block of this loop counts.
@@ -21128,7 +21220,7 @@
   [header-count : i64]
   [generation-base : i64]
   [pinned : i64]
-  [keep-tail? : bool]) : unit
+  [keep-tail? : bool]) : i64
   (let
     [generation : i64 (+ generation-base header-count)]
     [dest : i64 0]
@@ -21208,7 +21300,8 @@
                             dest))
                         (-= hi (- stop p))
                         (+= placed (- stop p)))
-                      (set! p stop))))))))))))
+                      (set! p stop))))))))))
+    dest))
 
 ;; Ball and Larus's opcode heuristic for the branch that ends `instrs`: 1 when
 ;; it predicts the TRUE arm, -1 the FALSE arm, 0 when it says nothing. An
@@ -21509,131 +21602,200 @@
                   (set! (array-ref st.pos b) dest)
                   (set! (array-ref st.gathered b) true))))))))))
 
-;; `rotateLoop`. Innermost loops first, so an outer rotation moves whole inner
-;; runs. Each loop's run is rotated left past its exiting block, which lands
-;; that block at the bottom and makes the old bottom -- the latch -- adjacent to
-;; the header.
+(define (cb-other-arm
+  [st : (& st CompilerBackendPlacement)]
+  [b : i64]
+  [a : i64]) : i64
+  (let
+    [o (array-ref st.succ-off b)]
+    (cond
+      [(!= (- (array-ref st.succ-off (+ b 1)) o) 2) -1]
+      [(= (array-ref st.succ-buf o) a) (array-ref st.succ-buf (+ o 1))]
+      [(= (array-ref st.succ-buf (+ o 1)) a) (array-ref st.succ-buf o)]
+      [else -1])))
+
+(define (cb-pull-exit!
+  [st : (&mut st CompilerBackendPlacement)]
+  [nest : (& nest compiler_regalloc.CompilerRegLoopNest)]
+  [hi : i64]
+  [pin : i64]
+  [kt? : bool]
+  [g : i64]) : unit
+  (let
+    [eb (array-ref st.order hi)]
+    [off (array-ref st.succ-off eb)]
+    [m (+ hi 1)]
+    (when (or (!= (array-ref st.term-kind eb) 2) (>= m st.count)) (return unit))
+    (when (!= (- (array-ref st.succ-off (+ eb 1)) off) 2) (return unit))
+    (let
+      [s0 (array-ref st.succ-buf off)]
+      [in0? (compiler_regalloc.compiler-reg-loop-nest-member? nest s0 g)]
+      [ex (cond [in0? (array-ref st.succ-buf (+ off 1))] [else s0])]
+      [nx (array-ref st.order m)]
+      [ep (array-ref st.pos ex)]
+      [ek (array-ref st.term-kind ex)]
+      [ei (array-ref st.inner ex)]
+      [ni (array-ref st.inner nx)]
+      (when (or (= ex nx) (<= ep m) (< ep pin)) (return unit))
+      (when (or (!= ei ni) (= ei ex) (= ni nx)) (return unit))
+      (unless (compiler-backend-placement-free-slot? st ep) (return unit))
+      (when (and kt? (!= ek 1) (!= ek 5)) (return unit))
+      (compiler-backend-placement-move-before! st m (- ep m) (+ ep 1)))))
+
+(define (cb-mid-exit?
+  [st : (& st CompilerBackendPlacement)]
+  [nest : (& nest compiler_regalloc.CompilerRegLoopNest)]
+  [seq : (& seq compiler_ir_types.CompilerIrBlockSeq)]
+  [lo : i64]
+  [hi : i64]
+  [ex : i64]
+  [g : i64]) : bool
+  (let
+    [h (array-ref st.order lo)]
+    [hb (array-ref st.order hi)]
+    [m (+ hi 1)]
+    (when (or (< (- ex lo) 3) (>= m st.count)) (return false))
+    (when (!= (array-ref st.term-kind hb) 1) (return false))
+    (when (compiler-backend-placement-succ-outside? st nest h g) (return false))
+    (unless (compiler-backend-placement-succ? st hb h) (return false))
+    (let
+      [eb (array-ref st.order ex)]
+      [nx (array-ref st.order m)]
+      (unless (compiler-backend-placement-succ? st eb nx) (return false)))
+    (match (compiler_ir_types.compiler-ir-block-seq-borrow seq hb)
+      [(Block _ bi)
+        (when (< bi.len 2) (return false))
+        (match (owned_view.compiler-owned-element-view bi.slots (- bi.len 2))
+          [(Phi _ _ _) false]
+          [_ true])])))
+
 (define (compiler-backend-placement-rotate!
   [st : (&mut st CompilerBackendPlacement)]
   [nest : (& nest compiler_regalloc.CompilerRegLoopNest)]
   [seq : (& seq compiler_ir_types.CompilerIrBlockSeq)]
-  [sorted : (__tl_dyn-array i64)]
-  [header-count : i64]
-  [generation-base : i64]) : unit
-  (let
-    [n : i64 st.count]
-    [generation : i64 generation-base]
-    (for [i (iterator.range 0 n)]
-      (set! (array-ref st.pos (array-ref st.order i)) i))
-    (for [i (iterator.range 0 header-count)]
-      (let
-        [h : i64 (array-ref sorted i)]
-        (+= generation 1)
+  [sorted : (& sorted (__tl_dyn-array i64))]
+  [hc : i64]
+  [gbase : i64]
+  [pin : i64]
+  [kt? : bool]
+  [sink? : bool]) : unit
+  (for [i (iterator.range 0 st.count)]
+    (set! (array-ref st.pos (array-ref st.order i)) i))
+  (for [i (iterator.range 0 hc)]
+    (let
+      [h (array-ref sorted i)]
+      [g (+ gbase i 1)]
+      [tot (compiler_regalloc.compiler-reg-loop-nest-header-members! nest h g)]
+      [t1 (+ tot 1)]
+      [lo (array-ref st.pos h)]
+      [hi lo]
+      [fst h]
+      [lst h]
+      [gath : i64 0]
+      [ex : i64 -1]
+      [exc : i64 0]
+      (set! (array-ref st.members 0) h)
+      (for [m (iterator.range 0 tot)]
         (let
-          [total : i64
-            (compiler_regalloc.compiler-reg-loop-nest-header-members!
-              nest
-              h
-              generation)]
-          [lo : i64 (array-ref st.pos h)]
-          [hi : i64 (array-ref st.pos h)]
-          ;; The run as the front end laid it out: before this pass the order
-          ;; is the identity, so a block's index is its original position.
-          [first : i64 h]
-          [last : i64 h]
-          [gathered : i64 0]
-          [exiting : i64 (- 0 1)]
-          [span : i64 0]
-          [shift : i64 0]
-          ;; The nest hands its member list back in one shared buffer, so
-          ;; take a copy -- header first -- before anything stamps again.
-          (set! (array-ref st.members 0) h)
-          (for [m (iterator.range 0 total)]
-            (let
-              [q : i64 (array-ref st.pos (array-ref nest.members m))]
-              (set! (array-ref st.members (+ m 1)) (array-ref nest.members m))
-              (cond
-                [(array-ref st.gathered (array-ref nest.members m))
-                  (+= gathered 1)]
-                [else
-                  (when
-                    (< (array-ref nest.members m) first)
-                    (set! first (array-ref nest.members m)))
-                  (when
-                    (> (array-ref nest.members m) last)
-                    (set! last (array-ref nest.members m)))])
-              (if (< q lo)
-                (set! lo q)
-                unit)
-              (if (> q hi)
-                (set! hi q)
-                unit)))
-          ;; Rotate only a run that is contiguous, that is entered at its
-          ;; header, that is not the entry block's, and whose trip count
-          ;; the counting-loop shape vouches for. A member `gather!` brought
-          ;; into the run counts as laid out there. A run that only exit
-          ;; sinking made contiguous is a search loop with early exits:
-          ;; when it also counts (a bounded hash probe) the admission
-          ;; cannot tell it from a counting loop, and its usual single
-          ;; trip would pay the entry jump, so it keeps its top test.
-          (when
-            (and
-              (= (- (+ hi 1) lo) (+ total 1))
-              (= (- (+ last 1) first) (+ (- total gathered) 1))
-              (> lo 0)
-              (= (array-ref st.order lo) h)
-              (compiler-backend-placement-counting-loop?
-                st
-                nest
-                seq
-                h
-                (+ total 1)
-                generation))
-            ;; The exiting block is the last one whose own innermost
-            ;; loop is this one -- so the cut never lands inside a
-            ;; nested run -- and which has both a successor that stays
-            ;; and one that leaves, so it can sit at the bottom and fall
-            ;; out of the loop.
-            (for [p (iterator.range lo (+ hi 1))]
+          [mb (array-ref nest.members m)]
+          [q (array-ref st.pos mb)]
+          (set! (array-ref st.members (+ m 1)) mb)
+          (cond
+            [(array-ref st.gathered mb) (+= gath 1)]
+            [else
+              (when (< mb fst) (set! fst mb))
+              (when (> mb lst) (set! lst mb))])
+          (when (< q lo) (set! lo q))
+          (when (> q hi) (set! hi q))))
+      (when
+        (and
+          (= (- (+ hi 1) lo) t1)
+          (= (- (+ lst 1) fst) (+ (- tot gath) 1))
+          (> lo 0)
+          (= (array-ref st.order lo) h))
+        (for [p (iterator.range lo (+ hi 1))]
+          (let
+            [b (array-ref st.order p)]
+            [tk (array-ref st.term-kind b)]
+            (when
+              (and
+                (or (= tk 2) (= tk 3))
+                (= (array-ref st.inner b) h)
+                (compiler-backend-placement-succ-inside? st nest b g)
+                (compiler-backend-placement-succ-outside? st nest b g))
+              (set! ex p)
+              (+= exc 1))))
+        (when
+          (and (>= ex 0) (< ex hi))
+          (let
+            [hb (array-ref st.order hi)]
+            [pr (array-ref st.order (- lo 1))]
+            [out? (compiler-backend-placement-succ-outside? st nest hb g)]
+            (when
+              (and
+                (not (and out? (compiler-backend-placement-pred? nest h pr)))
+                (or
+                  (and sink? (= exc 1) (cb-mid-exit? st nest seq lo hi ex g))
+                  (compiler-backend-placement-counting-loop? st nest seq h t1 g)))
               (let
-                [b : i64 (array-ref st.order p)]
-                (if (and
-                  (= (array-ref st.inner b) h)
-                  (compiler-backend-placement-succ-inside? st nest b generation)
-                  (compiler-backend-placement-succ-outside?
-                    st
-                    nest
-                    b
-                    generation))
-                  (set! exiting p)
-                  unit)))
-            ;; ViableTopFallthrough: the header already falls through
-            ;; from outside and the bottom already exits, so this loop
-            ;; is bottom-tested already and rotating only moves its
-            ;; jumps around.
-            (unless
-              (or
-                (< exiting 0)
-                (= exiting hi)
-                (and
-                  (compiler-backend-placement-pred?
-                    nest
-                    h
-                    (array-ref st.order (- lo 1)))
-                  (compiler-backend-placement-succ-outside?
-                    st
-                    nest
-                    (array-ref st.order hi)
-                    generation)))
-              (set! span (- (+ hi 1) lo))
-              (set! shift (- (+ exiting 1) lo))
-              (for [k (iterator.range 0 span)]
-                (set!
-                  (array-ref st.scratch k)
-                  (array-ref st.order (+ lo (% (+ k shift) span)))))
-              (for [k (iterator.range 0 span)]
-                (set! (array-ref st.order (+ lo k)) (array-ref st.scratch k))
-                (set! (array-ref st.pos (array-ref st.scratch k)) (+ lo k))))))))))
+                [sp (- (+ hi 1) lo)]
+                [sh (- (+ ex 1) lo)]
+                (for [k (iterator.range 0 sp)]
+                  (set!
+                    (array-ref st.scratch k)
+                    (array-ref st.order (+ lo (% (+ k sh) sp)))))
+                (for [k (iterator.range 0 sp)]
+                  (let
+                    [x (array-ref st.scratch k)]
+                    (set! (array-ref st.order (+ lo k)) x)
+                    (set! (array-ref st.pos x) (+ lo k))))
+                (when sink? (cb-pull-exit! st nest hi pin kt? g))))))))))
+
+(define (cb-cold-stop
+  [st : (& st CompilerBackendPlacement)]
+  [nest : (& nest compiler_regalloc.CompilerRegLoopNest)]
+  [seq : (& seq compiler_ir_types.CompilerIrBlockSeq)]
+  [p : i64]
+  [lim : i64]) : i64
+  (let
+    [bef (array-ref st.order (- p 1))]
+    [h (array-ref st.inner bef)]
+    [fst (array-ref st.order p)]
+    [oth (cb-other-arm st bef fst)]
+    [ic : i64 0]
+    (when (< oth 0) (return -1))
+    (let
+      [stop (array-ref st.pos oth)]
+      [oi (array-ref st.inner oth)]
+      [po nest.pred-offsets]
+      [ps nest.pred-sources]
+      (when (or (< stop (+ p 2)) (>= stop lim) (!= oi h)) (return -1))
+      (when (compiler-backend-placement-bare-jump-at? st stop) (return -1))
+      (let
+        [ls (array-ref st.order (- stop 1))]
+        (when
+          (>= (compiler-backend-placement-falls-into st ls stop st.count) 0)
+          (return -1)))
+      (for [k (iterator.range p stop)]
+        (let
+          [q (array-ref st.order k)]
+          [qi (array-ref st.inner q)]
+          (when (or (= q h) (and (>= qi 0) (!= qi h))) (return -1))
+          (for [pe (iterator.range (array-ref po q) (array-ref po (+ q 1)))]
+            (let
+              [pp (array-ref st.pos (array-ref ps pe))]
+              (unless
+                (or (and (>= pp p) (< pp stop)) (and (= k p) (= pp (- p 1))))
+                (return -1))))
+          (match (compiler_ir_types.compiler-ir-block-seq-borrow seq q)
+            [(Block _ bi) (+= ic bi.len)])))
+      (when (< ic 16) (return -1))
+      (let
+        [s0 (array-ref st.succ-buf (array-ref st.succ-off bef))]
+        [pr
+          (match (compiler_ir_types.compiler-ir-block-seq-borrow seq bef)
+            [(Block _ bi) (compiler-backend-placement-opcode-predict bi)])]
+        (cond [(= pr (cond [(= s0 fst) -1] [else 1])) stop] [else -1])))))
 
 ;; Where each block's slice of the gep displacement table starts, and how long
 ;; the whole table has to be for the permutation to be sound.
@@ -21720,19 +21882,6 @@
       (+= i 1))
     same))
 
-(define (compiler-backend-placement-apply
-  [seq : compiler_ir_types.CompilerIrBlockSeq]
-  [order : (__tl_dyn-array i64)]
-  [n : i64]) : compiler_ir_types.CompilerIrBlockList
-  (let
-    [slots : (__tl_dyn-array compiler_ir_types.CompilerIrBlock)
-      (__tl_make-array compiler_ir_types.CompilerIrBlock n)]
-    (for [i (iterator.range 0 n)]
-      (set!
-        (array-ref slots i)
-        (compiler_ir_types.compiler-ir-block-seq-ref seq (array-ref order i))))
-    (Array (compiler_ir_types.CompilerIrBlockSeq slots n))))
-
 ;; The gep table is sound to permute only when it holds exactly one entry per
 ;; Gep in the list being laid out. Anything else would mean a pass after the
 ;; fold cloned a gep-bearing block, and the emitter's cursor would then read a
@@ -21800,6 +21949,7 @@
   (let
     [sorted : (__tl_dyn-array i64) (__tl_make-array i64 (+ header-count 1))]
     [size : (__tl_dyn-array i64) (__tl_make-array i64 st.count)]
+    [dest : i64 st.count]
     (compiler-backend-placement-loop-info!
       (be_state.compiler-backend-global-shared-view st)
       nest
@@ -21821,23 +21971,43 @@
         pinned))
     (when
       sink?
-      (compiler-backend-placement-sink-exits!
-        (&mut st)
-        nest
-        (& sorted)
-        header-count
-        (* 2 (+ header-count 1))
-        pinned
-        keep-tail?))
+      (set!
+        dest
+        (compiler-backend-placement-sink-exits!
+          (&mut st)
+          nest
+          (& sorted)
+          header-count
+          (* 2 (+ header-count 1))
+          pinned
+          keep-tail?)))
     (when
       rotate?
       (compiler-backend-placement-rotate!
         (&mut st)
         nest
         seq
-        sorted
+        (& sorted)
         header-count
-        (* 4 (+ header-count 1))))))
+        (* 4 (+ header-count 1))
+        pinned
+        keep-tail?
+        sink?))
+    (let
+      [p (cond [(> pinned 1) pinned] [else 1])]
+      [lim (cond [sink? dest] [else 0])]
+      (while (< p lim)
+        (let
+          [b (array-ref st.order (- p 1))]
+          [d : i64 0]
+          (when
+            (and (= (array-ref st.term-kind b) 2) (>= (array-ref st.inner b) 0))
+            (set! d (- (cb-cold-stop st nest seq p lim) p)))
+          (cond
+            [(> d 0)
+              (compiler-backend-placement-move-before! (&mut st) p d dest)
+              (-= lim d)]
+            [else (+= p 1)]))))))
 
 ;; Stably sink cold blocks in positions [start, n) to the tail while keeping
 ;; entry (0), the shrink-wrap prefix [0, pinned), and the relative order of
@@ -22117,19 +22287,169 @@
       be_state.compiler-backend-scratch-i64-loop-block-count
       count)))
 
-;; The pass entry. Returns the input list untouched whenever the layout is the
-;; identity or the function declines, so a compile that gains nothing allocates
-;; no blocks and rewrites no table.
+(define (cb-lbl [seq : (& seq compiler_ir_types.CompilerIrBlockSeq)] [b : i64]) : i64
+  (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
+    [(Block l _) l]))
+
+(define (cb-rw-blk
+  [blk : compiler_ir_types.CompilerIrBlock]
+  [op : i64]
+  [np : i64]
+  [ot : i64]
+  [nt : i64]) : compiler_ir_types.CompilerIrBlock
+  (match blk
+    [(Block lbl ins)
+      (let
+        [io (__tl_make-array compiler_ir_types.CompilerIrInstr ins.len)]
+        (for [k (iterator.range 0 ins.len)]
+          (set!
+            (array-ref io k)
+            (compiler_ir_types.compiler-ir-instr-seq-ref (& ins) k))
+          (match (owned_view.compiler-owned-element-view ins.slots k)
+            [(Branch c t f)
+              (when
+                (or (= t ot) (= f ot))
+                (let
+                  [c2 (compiler_ir_types.compiler-ir-clone-value c)]
+                  [t2 (cond [(= t ot) nt] [else t])]
+                  [f2 (cond [(= f ot) nt] [else f])]
+                  (set! (array-ref io k) (Branch c2 t2 f2))))]
+            [(TotalEnumBranch c t f)
+              (when
+                (or (= t ot) (= f ot))
+                (let
+                  [c2 (compiler_ir_types.compiler-ir-clone-value c)]
+                  [t2 (cond [(= t ot) nt] [else t])]
+                  [f2 (cond [(= f ot) nt] [else f])]
+                  (set! (array-ref io k) (TotalEnumBranch c2 t2 f2))))]
+            [(Phi d ps ty)
+              (when
+                (>= op 0)
+                (let
+                  [p2
+                    (compiler_ir_types.compiler-ir-phi-input-seq-relabel
+                      ps
+                      op
+                      np)]
+                  [ty2 (compiler_ast_types.clone-ast-type ty)]
+                  (set! (array-ref io k) (Phi d p2 ty2))))]
+            [_ unit]))
+        (Block lbl (compiler_ir_types.CompilerIrInstrSeq io ins.len)))]))
+
+(define (cb-bp-lbl [bl : i64]) : i64
+  (let
+    [t (compiler_ir_types.compiler-ir-label-text bl)]
+    (compiler_ir_types.compiler-ir-label (& (str_cat.str-cat t ".backphi")))))
+
+(define (cb-bp
+  [bs : be_state.CompilerBackendState]
+  [asgn : compiler_regalloc.CompilerRegAssignmentTable]
+  [st : (&mut st CompilerBackendPlacement)]
+  [seq : (& seq compiler_ir_types.CompilerIrBlockSeq)]
+  [bp : i64]
+  [pin : i64]) : i64
+  (let
+    [b (array-ref st.order bp)]
+    [h (array-ref st.inner b)]
+    [oth (cb-other-arm st b h)]
+    (when (or (< oth 0) (= oth h)) (return 0))
+    (let
+      [hp (array-ref st.pos h)]
+      [op (array-ref st.pos oth)]
+      [adj? (= op (+ bp 1))]
+      [t0 (array-ref st.succ-buf (array-ref st.succ-off b))]
+      [bl (cb-lbl seq b)]
+      [hlb (cb-lbl seq h)]
+      [sav (compiler_regalloc.compiler-reg-early-exit-saving-label-current)]
+      [pre (array-ref st.order (cond [(> hp 0) (- hp 1)] [else 0]))]
+      [sc (array-ref st.scratch hp)]
+      (when (or (<= hp 0) (< hp pin) (> hp bp) (= hlb sav)) (return 0))
+      (when (or (>= sc 0) (and (not adj?) (!= t0 h))) (return 0))
+      (when (and (<= op bp) (>= op hp)) (return 0))
+      (when
+        (and adj? (compiler-backend-placement-bare-jump-at? st op))
+        (return 0))
+      (when
+        (compiler-backend-placement-succ? st pre h)
+        (when (= (array-ref st.term-kind pre) 2) (return 0))
+        (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
+          [(Block _ bi)
+            (when
+              (!= (compiler-backend-placement-opcode-predict bi) 0)
+              (return 0))]))
+      (match (compiler_ir_types.compiler-ir-block-seq-borrow seq h)
+        [(Block _ hi)
+          (let
+            [r (be_calls.compiler-backend-leading-phi-copies-seq bs asgn hi bl)]
+            (match r
+              [(Ok c) (when (<= c.len 0) (return 0))]
+              [(Err _) (return 0)]))])
+      (set! (array-ref st.scratch hp) bl)
+      (set! (array-ref st.members bp) hlb)
+      1)))
+
+(define (cb-apply-backphis
+  [bs : be_state.CompilerBackendState]
+  [asgn : compiler_regalloc.CompilerRegAssignmentTable]
+  [st : (&mut st CompilerBackendPlacement)]
+  [seq : (& seq compiler_ir_types.CompilerIrBlockSeq)]
+  [pin : i64]
+  [sink? : bool]) : (__tl_dyn-array compiler_ir_types.CompilerIrBlock)
+  (let
+    [n st.count]
+    [sp : i64 0]
+    (when
+      (and sink? (= compiler-backend-placement-mode 1))
+      (for [i (iterator.range 0 n)]
+        (set! (array-ref st.scratch i) -1)
+        (set! (array-ref st.members i) -1))
+      (for [r (iterator.range 0 n)]
+        (let
+          [bp (- (- n 1) r)]
+          [b (array-ref st.order bp)]
+          (when
+            (and (= (array-ref st.term-kind b) 2) (>= (array-ref st.inner b) 0))
+            (+= sp (cb-bp bs asgn st seq bp pin))))))
+    (when
+      (and (= sp 0) (compiler-backend-placement-identity? st.order n))
+      (return (__tl_make-array compiler_ir_types.CompilerIrBlock 0)))
+    (let
+      [out (__tl_make-array compiler_ir_types.CompilerIrBlock (+ n sp))]
+      [w : i64 0]
+      (for [i (iterator.range 0 n)]
+        (let
+          [b (array-ref st.order i)]
+          [op (cond [(> sp 0) (array-ref st.scratch i)] [else -1])]
+          [ot (cond [(> sp 0) (array-ref st.members i)] [else -1])]
+          [blk (compiler_ir_types.compiler-ir-block-seq-ref seq b)]
+          (when
+            (or (>= op 0) (>= ot 0))
+            (let
+              [bl (cb-lbl seq b)]
+              [np (cond [(>= op 0) (cb-bp-lbl op)] [else -1])]
+              [nt (cond [(>= ot 0) (cb-bp-lbl bl)] [else -1])]
+              (when
+                (>= op 0)
+                (let
+                  [j (compiler_ir_types.compiler-ir-instr-seq1 (Jump bl))]
+                  (set! (array-ref out w) (Block np j))
+                  (+= w 1)))
+              (set! blk (cb-rw-blk blk op np ot nt))))
+          (set! (array-ref out w) blk)
+          (+= w 1)))
+      out)))
+
 (define (compiler-backend-placement-blocks
+  [bs : be_state.CompilerBackendState]
   [function-state : be_state.CompilerBackendFunctionState]
+  [asgn : compiler_regalloc.CompilerRegAssignmentTable]
   [blocks : compiler_ir_types.CompilerIrBlockList]
   [sink? : bool]
   [pinned : i64]
   [keep-tail? : bool]
   [cold-labels : (& (__tl_dyn-array i64))]) : compiler_ir_types.CompilerIrBlockList
   (let
-    [dense : compiler_ir_types.CompilerIrBlockList
-      (be_state.compiler-backend-global-shared-view blocks)]
+    [dense (be_state.compiler-backend-global-shared-view blocks)]
     (match dense
       [(Array seq)
         (match (compiler-backend-placement-plan-for-seq
@@ -22139,7 +22459,6 @@
           keep-tail?
           cold-labels)
           [(No)
-            ;; Frame-layout retries reuse this function's scratch owner.
             (be_state.compiler-backend-function-scratch-set-i64!
               function-state
               be_state.compiler-backend-scratch-i64-loop-block-count
@@ -22147,18 +22466,18 @@
             blocks]
           [(Some st)
             (let
-              [n : i64 st.count]
+              [n st.count]
+              [sp (cb-apply-backphis bs asgn (&mut st) (& seq) pinned sink?)]
+              [sn (array-length (& sp))]
               (compiler-backend-placement-retain-loop-blocks!
                 function-state
                 (& seq)
                 st.inner)
-              (if (compiler-backend-placement-identity? st.order n)
+              (if (= sn 0)
                 blocks
-                ;; Only a real permutation has to carry the gep displacement
-                ;; table, so its walk is paid here and not on every function.
                 (let
-                  [starts : (__tl_dyn-array i64) (__tl_make-array i64 (+ n 1))]
-                  [total : i64
+                  [starts (__tl_make-array i64 (+ n 1))]
+                  [total
                     (compiler-backend-placement-gep-starts! seq (&mut starts))]
                   (if (not
                     (compiler-backend-placement-gep-table-permutable?
@@ -22166,17 +22485,17 @@
                       total))
                     blocks
                     (begin
-                      (if (be_state.compiler-backend-function-state-bool?
-                        function-state
-                        be_state.compiler-backend-function-bool-gep-fold-ready)
+                      (when
+                        (be_state.compiler-backend-function-state-bool?
+                          function-state
+                          be_state.compiler-backend-function-bool-gep-fold-ready)
                         (compiler-backend-placement-permute-geps!
                           function-state
                           st.order
                           starts
                           n
-                          total)
-                        unit)
-                      (compiler-backend-placement-apply seq st.order n))))))])])))
+                          total))
+                      (Array (compiler_ir_types.CompilerIrBlockSeq sp sn)))))))])])))
 
 ;; ---------------------------------------------------------------------------
 ;; SW-1: general shrink-wrapping -- the prologue at the dominator of the frame's
@@ -25249,7 +25568,9 @@
               [cold-placement-labels : (__tl_dyn-array i64)
                 (compiler-backend-cold-block-labels (& colored-blocks))]
               (compiler-backend-placement-blocks
+                backend-state
                 function-state
+                assignments
                 colored-blocks
                 true
                 (compiler_regalloc.compiler-reg-early-exit-prefix-count-current)
@@ -25258,7 +25579,9 @@
                   backend-state)
                 (& cold-placement-labels)))
             (compiler-backend-placement-blocks
+              backend-state
               function-state
+              assignments
               colored-blocks
               (and
                 scalar-registers-enabled
@@ -27679,14 +28002,6 @@
   (has-caller (__tl_dyn-array bool))
   (has-tail-indirect (__tl_dyn-array bool)))
 
-(defstruct CompilerBackendIpraScanAcc
-  (gp i64)
-  (xmm i64)
-  (fail-closed? bool))
-
-(defstruct CompilerBackendIpraCopyCache
-  (slots (__tl_dyn-array i64)))
-
 (define (compiler-backend-ipra-build-scc
   [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]) : CompilerBackendIpraSccPlan
   (let
@@ -28243,1160 +28558,6 @@
             (bit-and site-gp full-gp)
             (shl (bit-and site-xmm full-xmm) 16)))])))
 
-;; Match `[s, e)` in `data` against any space-separated exact token in `tokens`.
-(define (compiler-backend-ipra-in-list?
-  [data : (Ptr u8)]
-  [s : i64]
-  [e : i64]
-  [tokens : (& str)]) : bool
-  (let
-    [tlen : i64 (- e s)]
-    [slen : i64 (string.string-length tokens)]
-    [sdata : (Ptr u8)
-      (unsafe
-        (string-data tokens))]
-    [i : i64 0]
-    (while (< i slen)
-      (let
-        [sp : i64
-          (be_operand.compiler-backend-peephole-scan-byte-range sdata i slen 32)]
-        (when
-          (and
-            (= (- sp i) tlen)
-            (be_operand.compiler-backend-peephole-ranges-eq?
-              data
-              s
-              e
-              sdata
-              i
-              sp))
-          (return true))
-        (set! i (+ sp 1))))
-    false))
-
-;; Match `[s, e)` in `data` against any space-separated prefix in `prefixes`.
-(define (compiler-backend-ipra-starts-any?
-  [data : (Ptr u8)]
-  [s : i64]
-  [e : i64]
-  [prefixes : (& str)]) : bool
-  (let
-    [tlen : i64 (- e s)]
-    [slen : i64 (string.string-length prefixes)]
-    [sdata : (Ptr u8)
-      (unsafe
-        (string-data prefixes))]
-    [i : i64 0]
-    (while (< i slen)
-      (let
-        [sp : i64
-          (be_operand.compiler-backend-peephole-scan-byte-range sdata i slen 32)]
-        [plen : i64 (- sp i)]
-        (when
-          (and
-            (<= plen tlen)
-            (be_operand.compiler-backend-peephole-ranges-eq?
-              data
-              s
-              (+ s plen)
-              sdata
-              i
-              sp))
-          (return true))
-        (set! i (+ sp 1))))
-    false))
-
-;; Parse an AT&T register token `[s, e)` starting with `%`.
-;; Returns 0..15 for GP regs, 32..47 for xmm0..15/ymm0..15/zmm0..15,
-;; 48 for xmm/ymm/zmm16..31 or k0..k7, or -1 (fail-closed) if unrecognized.
-(define (compiler-backend-ipra-parse-reg [data : (Ptr u8)] [s : i64] [e : i64]) : i64
-  (let
-    [end : i64 e]
-    ;; Strip trailing AVX-512 opmask `{kN}` / `{z}` decorators.
-    (let
-      [brace : i64
-        (be_operand.compiler-backend-peephole-scan-byte-range data s end 123)]
-      (when (< brace end) (set! end brace)))
-    (let
-      [len : i64 (- end s)]
-      (if (or
-        (< len 3)
-        (!= (be_state.compiler-backend-peephole-byte-at data s) 37))
-        -1
-        (let
-          [b1 : i64 (be_state.compiler-backend-peephole-byte-at data (+ s 1))]
-          [b2 : i64 (be_state.compiler-backend-peephole-byte-at data (+ s 2))]
-          (cond
-            ;; %xmmN / %ymmN / %zmmN (bytes: x=120, y=121, z=122, m=109)
-            [(and
-                (>= len 5)
-                (or (= b1 120) (= b1 121) (= b1 122))
-                (= b2 109)
-                (=
-                  (be_state.compiler-backend-peephole-byte-at data (+ s 3))
-                  109))
-              (let
-                [d0 : i64
-                  (be_state.compiler-backend-peephole-byte-at data (+ s 4))]
-                (cond
-                  [(or (< d0 48) (> d0 57)) -1]
-                  [(= len 5) (+ 32 (- d0 48))]
-                  [(= len 6)
-                    (let
-                      [d1 : i64
-                        (be_state.compiler-backend-peephole-byte-at
-                          data
-                          (+ s 5))]
-                      (if (or (< d1 48) (> d1 57))
-                        -1
-                        (let
-                          [num : i64 (+ (* (- d0 48) 10) (- d1 48))]
-                          (cond
-                            [(< num 16) (+ 32 num)]
-                            [(< num 32) 48]
-                            [else -1]))))]
-                  [else -1]))]
-            ;; %k0..%k7 (k=107)
-            [(and (= len 3) (= b1 107) (>= b2 48) (<= b2 55)) 48]
-            ;; %r8..%r15[dwb] (r=114)
-            [(and (= b1 114) (>= b2 49) (<= b2 57))
-              (let
-                [num : i64 (- b2 48)]
-                [pos : i64 (+ s 3)]
-                (when
-                  (and
-                    (= num 1)
-                    (< pos end)
-                    (let
-                      [d1 : i64
-                        (be_state.compiler-backend-peephole-byte-at data pos)]
-                      (and (>= d1 48) (<= d1 53))))
-                  (set!
-                    num
-                    (+
-                      10
-                      (-
-                        (be_state.compiler-backend-peephole-byte-at data pos)
-                        48)))
-                  (+= pos 1))
-                (cond
-                  [(or (< num 8) (> num 15)) -1]
-                  [(= pos end) num]
-                  [(= (+ pos 1) end)
-                    (let
-                      [suf : i64
-                        (be_state.compiler-backend-peephole-byte-at data pos)]
-                      ;; d=100, w=119, b=98
-                      (if (or (= suf 100) (= suf 119) (= suf 98))
-                        num
-                        -1))]
-                  [else -1]))]
-            [else
-              (cond
-                [(compiler-backend-ipra-in-list?
-                    data
-                    s
-                    end
-                    "%rax %eax %ax %al %ah")
-                  0]
-                [(compiler-backend-ipra-in-list?
-                    data
-                    s
-                    end
-                    "%rcx %ecx %cx %cl %ch")
-                  1]
-                [(compiler-backend-ipra-in-list?
-                    data
-                    s
-                    end
-                    "%rdx %edx %dx %dl %dh")
-                  2]
-                [(compiler-backend-ipra-in-list?
-                    data
-                    s
-                    end
-                    "%rbx %ebx %bx %bl %bh")
-                  3]
-                [(compiler-backend-ipra-in-list?
-                    data
-                    s
-                    end
-                    "%rsp %esp %sp %spl")
-                  4]
-                [(compiler-backend-ipra-in-list?
-                    data
-                    s
-                    end
-                    "%rbp %ebp %bp %bpl")
-                  5]
-                [(compiler-backend-ipra-in-list?
-                    data
-                    s
-                    end
-                    "%rsi %esi %si %sil")
-                  6]
-                [(compiler-backend-ipra-in-list?
-                    data
-                    s
-                    end
-                    "%rdi %edi %di %dil")
-                  7]
-                [else -1])]))))))
-
-(define (compiler-backend-ipra-record-dst-operand!
-  [acc : (&mut acc CompilerBackendIpraScanAcc)]
-  [data : (Ptr u8)]
-  [s : i64]
-  [e : i64]) : unit
-  (let
-    [lo : i64 s]
-    [hi : i64 e]
-    (while (and
-      (< lo hi)
-      (= (be_state.compiler-backend-peephole-byte-at data lo) 32))
-      (+= lo 1))
-    (while (and
-      (> hi lo)
-      (= (be_state.compiler-backend-peephole-byte-at data (- hi 1)) 32))
-      (-= hi 1))
-    (if (>= lo hi)
-      (set! acc.fail-closed? true)
-      (let
-        [b0 : i64 (be_state.compiler-backend-peephole-byte-at data lo)]
-        (cond
-          [(= b0 37)
-            ;; Register operand (unless it is segment-prefixed memory like %fs:0).
-            (let
-              [colon : i64
-                (be_operand.compiler-backend-peephole-scan-byte-range
-                  data
-                  lo
-                  hi
-                  58)]
-              (if (< colon hi)
-                unit
-                (let
-                  [rid : i64 (compiler-backend-ipra-parse-reg data lo hi)]
-                  (cond
-                    [(and (>= rid 0) (< rid 16))
-                      (set! acc.gp (bit-or acc.gp (shl 1 rid)))]
-                    [(and (>= rid 32) (< rid 48))
-                      (set! acc.xmm (bit-or acc.xmm (shl 1 (- rid 32))))]
-                    [(= rid 48) unit]
-                    [else (set! acc.fail-closed? true)]))))]
-          [(= b0 36) (set! acc.fail-closed? true)]
-          [else
-            ;; Memory operand: must not contain a bare `%` outside parentheses.
-            (let
-              [depth : i64 0]
-              [saw-paren? : bool false]
-              [bad? : bool false]
-              (for [i (iterator.range lo hi)]
-                (let
-                  [b : i64 (be_state.compiler-backend-peephole-byte-at data i)]
-                  (cond
-                    [(= b 40)
-                      (+= depth 1)
-                      (set! saw-paren? true)]
-                    [(= b 41) (-= depth 1)]
-                    [(and (= b 37) (= depth 0)) (set! bad? true)]
-                    [else unit])))
-              (when (or bad? (not saw-paren?)) (set! acc.fail-closed? true)))])))))
-
-(define (compiler-backend-ipra-last-comma [data : (Ptr u8)] [s : i64] [e : i64]) : i64
-  (let
-    [depth : i64 0]
-    [last : i64 -1]
-    (for [i (iterator.range s e)]
-      (let
-        [b : i64 (be_state.compiler-backend-peephole-byte-at data i)]
-        (cond
-          [(= b 40) (+= depth 1)]
-          [(= b 41) (-= depth 1)]
-          [(and (= b 44) (= depth 0)) (set! last i)]
-          [else unit])))
-    last))
-
-(define (compiler-backend-ipra-first-comma
-  [data : (Ptr u8)]
-  [s : i64]
-  [e : i64]) : i64
-  (let
-    [depth : i64 0]
-    (for [i (iterator.range s e)]
-      (let
-        [b : i64 (be_state.compiler-backend-peephole-byte-at data i)]
-        (cond
-          [(= b 40) (+= depth 1)]
-          [(= b 41) (-= depth 1)]
-          [(and (= b 44) (= depth 0)) (return i)]
-          [else unit])))
-    -1))
-
-(define (compiler-backend-ipra-range-starts-with?
-  [data : (Ptr u8)]
-  [s : i64]
-  [e : i64]
-  [prefix : (& str)]) : bool
-  (let
-    [plen : i64 (string.string-length prefix)]
-    (and
-      (<= (+ s plen) e)
-      (be_operand.compiler-backend-peephole-range-eq? data s (+ s plen) prefix))))
-
-;; True iff `[os, e)` is an intra-function local label target (leading `.`
-;; excluding cross-function `.L_tl_tail_` labels, or leading ASCII digit).
-(define (compiler-backend-ipra-local-target?
-  [data : (Ptr u8)]
-  [os : i64]
-  [e : i64]) : bool
-  (and
-    (< os e)
-    (let
-      [ob0 : i64 (be_state.compiler-backend-peephole-byte-at data os)]
-      (or
-        (and
-          (= ob0 46)
-          (not
-            (compiler-backend-ipra-range-starts-with? data os e ".L_tl_tail_")))
-        (and (>= ob0 48) (<= ob0 57))))))
-
-(define (compiler-backend-ipra-zero-write-mnemonic?
-  [data : (Ptr u8)]
-  [ms : i64]
-  [me : i64]) : bool
-  (or
-    (compiler-backend-ipra-in-list?
-      data
-      ms
-      me
-      "ret retq nop nopl nopw ud2 int3 pause mfence lfence sfence cld std vzeroupper endbr64 leave leaveq pushq pushl pushw cmpb cmpw cmpl cmpq testb testw testl testq bt btw btl btq ucomiss ucomisd comiss comisd vucomiss vucomisd vcomiss vcomisd ptest vptest")
-    (compiler-backend-ipra-range-starts-with? data ms me "prefetch")))
-
-;; Explicit allowlist of AT&T x86-64 mnemonics that write ONLY their last operand.
-;; Anything not recognized here (or in the special handlers) fails closed.
-(define (compiler-backend-ipra-write-last-mnemonic?
-  [data : (Ptr u8)]
-  [ms : i64]
-  [me : i64]) : bool
-  (let
-    [b0 : i64 (be_state.compiler-backend-peephole-byte-at data ms)]
-    (cond
-      ;; a: add*, adc*, and*, aes*
-      [(= b0 97)
-        (compiler-backend-ipra-starts-any? data ms me "add adc and aes")]
-      ;; b: bsf*, bsr*, bswap*, bts*, btr*, btc*, blend*, bls*, bextr*, bzhi*
-      [(= b0 98)
-        (compiler-backend-ipra-starts-any?
-          data
-          ms
-          me
-          "bsf bsr bswap bts btr btc blend bls bextr bzhi")]
-      ;; c: cmov*, cvt*, cmp[sp][sd]
-      [(= b0 99)
-        (or
-          (compiler-backend-ipra-starts-any? data ms me "cmov cvt")
-          (compiler-backend-ipra-in-list? data ms me "cmpss cmpsd cmpps cmppd"))]
-      ;; d: dec*, divss/divsd/divps/divpd (integer div* is handled earlier!)
-      [(= b0 100)
-        (or
-          (compiler-backend-ipra-range-starts-with? data ms me "dec")
-          (compiler-backend-ipra-in-list? data ms me "divss divsd divps divpd"))]
-      ;; e: extractps
-      [(= b0 101)
-        (be_operand.compiler-backend-peephole-range-eq? data ms me "extractps")]
-      ;; i: inc*, insertps (idiv*/imul* are handled earlier!)
-      [(= b0 105)
-        (or
-          (compiler-backend-ipra-range-starts-with? data ms me "inc")
-          (be_operand.compiler-backend-peephole-range-eq? data ms me "insertps"))]
-      ;; k: kmov*, kand*, kor*, kxor*, knot*, kshift*, kadd*
-      [(= b0 107)
-        (compiler-backend-ipra-starts-any?
-          data
-          ms
-          me
-          "kmov kand kor kxor knot kshift kadd")]
-      ;; l: lea*, lzcnt*
-      [(= b0 108) (compiler-backend-ipra-starts-any? data ms me "lea lzcnt")]
-      ;; m: mov* (excluding exact non-rep string moves movsb/movsw/movsl/movsq),
-      ;; min*, max*, mulss/mulsd/mulps/mulpd (integer mul* handled earlier!)
-      [(= b0 109)
-        (and
-          (not
-            (compiler-backend-ipra-in-list?
-              data
-              ms
-              me
-              "movsb movsw movsl movsq"))
-          (or
-            (compiler-backend-ipra-starts-any? data ms me "mov min max")
-            (compiler-backend-ipra-in-list?
-              data
-              ms
-              me
-              "mulss mulsd mulps mulpd")))]
-      ;; n: neg*, not*
-      [(= b0 110) (compiler-backend-ipra-starts-any? data ms me "neg not")]
-      ;; o: or*
-      [(= b0 111) (compiler-backend-ipra-range-starts-with? data ms me "or")]
-      ;; p: pop*, popcnt*, packed SIMD ALU/shuffle/bitmanip
-      [(= b0 112)
-        (or
-          (compiler-backend-ipra-in-list?
-            data
-            ms
-            me
-            "popq popl popw psadbw pclmulqdq")
-          (compiler-backend-ipra-starts-any?
-            data
-            ms
-            me
-            "popcnt pxor pand por padd psub pmul pmin pmax psll psrl psra pshuf punpck pack pinsr pextr pblend pmov pcmpeq pcmpgt pabs psign phadd phsub pmadd pavg pdep pext"))]
-      ;; r: rol*, ror*, round*, rcpss, rsqrtss
-      [(= b0 114)
-        (or
-          (compiler-backend-ipra-starts-any? data ms me "rol ror round")
-          (compiler-backend-ipra-in-list? data ms me "rcpss rsqrtss"))]
-      ;; s: sub*, sbb*, shl*, shr*, sal*, sar*, set*, sqrt*, shuf*, sha*
-      [(= b0 115)
-        (compiler-backend-ipra-starts-any?
-          data
-          ms
-          me
-          "sub sbb shl shr sal sar set sqrt shuf sha")]
-      ;; t: tzcnt*
-      [(= b0 116) (compiler-backend-ipra-range-starts-with? data ms me "tzcnt")]
-      ;; u: unpck*
-      [(= b0 117) (compiler-backend-ipra-range-starts-with? data ms me "unpck")]
-      ;; v: AVX/AVX2/AVX-512 single-dest instructions (explicitly exclude
-      ;; vzeroall, vgather*, vpgather* which modify non-last operands).
-      [(= b0 118)
-        (and
-          (>= (- me ms) 4)
-          (not
-            (be_operand.compiler-backend-peephole-range-eq?
-              data
-              ms
-              me
-              "vzeroall"))
-          (not
-            (compiler-backend-ipra-starts-any? data ms me "vgather vpgather")))]
-      ;; x: xor* (xchg*/xadd*/xgetbv are handled earlier!)
-      [(= b0 120) (compiler-backend-ipra-range-starts-with? data ms me "xor")]
-      [else false])))
-
-(define (compiler-backend-ipra-parse-nonneg-int
-  [data : (Ptr u8)]
-  [s : i64]
-  [e : i64]) : i64
-  (if (>= s e)
-    -1
-    (let
-      [val : i64 0]
-      (for [i (iterator.range s e)]
-        (let
-          [b : i64 (be_state.compiler-backend-peephole-byte-at data i)]
-          (if (or (< b 48) (> b 57))
-            (return -1)
-            (set! val (+ (* val 10) (- b 48))))))
-      val)))
-
-(define (compiler-backend-ipra-scan-call-target!
-  [acc : (&mut acc CompilerBackendIpraScanAcc)]
-  [src : (& str)]
-  [data : (Ptr u8)]
-  [ts : i64]
-  [te : i64]
-  [backend-state : be_state.CompilerBackendState]
-  [sym-to-fn : (& backend_string_i64_map.Map)]
-  [scc-id : (& (__tl_dyn-array i64))]
-  [current-scc : i64]
-  [emitted-known : (& (__tl_dyn-array bool))]
-  [emitted-gp : (& (__tl_dyn-array i64))]
-  [emitted-xmm : (& (__tl_dyn-array i64))]
-  [copy-thunk-cache : (&mut copy-thunk-cache CompilerBackendIpraCopyCache)]) : unit
-  (let
-    [lo : i64 ts]
-    [hi : i64 te]
-    (while (and
-      (< lo hi)
-      (= (be_state.compiler-backend-peephole-byte-at data lo) 32))
-      (+= lo 1))
-    (while (and
-      (> hi lo)
-      (= (be_state.compiler-backend-peephole-byte-at data (- hi 1)) 32))
-      (-= hi 1))
-    (if (>= lo hi)
-      (set! acc.fail-closed? true)
-      (if (compiler-backend-ipra-range-starts-with?
-        data
-        lo
-        hi
-        "tl_copy_chunks_")
-        ;; Scan & cache the exact emitted body of `tl_copy_chunks_<K>`.
-        (let
-          [idx : i64 (compiler-backend-ipra-parse-nonneg-int data (+ lo 15) hi)]
-          [count : i64
-            (be_scalar.compiler-backend-state-copy-thunk-count backend-state)]
-          (if (or (< idx 0) (>= idx count))
-            (set! acc.fail-closed? true)
-            (begin
-              (when
-                (<= (array-length copy-thunk-cache.slots) idx)
-                (let
-                  [old-len : i64 (array-length copy-thunk-cache.slots)]
-                  [new-cap : i64
-                    (let
-                      [doubled : i64 (* old-len 2)]
-                      [need : i64 (+ idx 1)]
-                      (if (> doubled need)
-                        doubled
-                        (if (< need 32)
-                          32
-                          need)))]
-                  [grown : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
-                  (for [ci (iterator.range 0 old-len)]
-                    (set!
-                      (array-ref grown ci)
-                      (array-ref copy-thunk-cache.slots ci)))
-                  (for [ci (iterator.range old-len new-cap)]
-                    (set! (array-ref grown ci) -1))
-                  (set! copy-thunk-cache.slots grown)))
-              (let
-                [cached : i64 (array-ref copy-thunk-cache.slots idx)]
-                (when
-                  (< cached 0)
-                  (let
-                    [bodies : (__tl_dyn-array String)
-                      (be_scalar.compiler-backend-state-copy-thunk-bodies
-                        backend-state)]
-                    [thunk-body (& (array-ref bodies idx))]
-                    [tacc : CompilerBackendIpraScanAcc
-                      (CompilerBackendIpraScanAcc 0 0 false)]
-                    (compiler-backend-ipra-scan-text!
-                      (&mut tacc)
-                      thunk-body
-                      false
-                      backend-state
-                      sym-to-fn
-                      scc-id
-                      -1
-                      emitted-known
-                      emitted-gp
-                      emitted-xmm
-                      copy-thunk-cache)
-                    (set!
-                      cached
-                      (if tacc.fail-closed?
-                        -2
-                        (bit-or
-                          (bit-and tacc.gp 65535)
-                          (shl (bit-and tacc.xmm 65535) 16))))
-                    (set! (array-ref copy-thunk-cache.slots idx) cached)))
-                (if (= cached -2)
-                  (set! acc.fail-closed? true)
-                  (begin
-                    (set! acc.gp (bit-or acc.gp (bit-and cached 65535)))
-                    (set!
-                      acc.xmm
-                      (bit-or acc.xmm (bit-and (shr cached 16) 65535)))))))))
-        ;; Internal symbol lookup (any @PLT / extern / unemitted target fails closed).
-        (match (backend_string_i64_map.get-borrowed
-          sym-to-fn
-          (string.slice-view src lo (- hi lo)))
-          [(LookupFound callee-idx)
-            (cond
-              [(and
-                  (>= current-scc 0)
-                  (= (array-ref scc-id callee-idx) current-scc))
-                ;; Intra-SCC edge: unioned across all members when the SCC completes.
-                unit]
-              [(array-ref emitted-known callee-idx)
-                (set! acc.gp (bit-or acc.gp (array-ref emitted-gp callee-idx)))
-                (set!
-                  acc.xmm
-                  (bit-or acc.xmm (array-ref emitted-xmm callee-idx)))]
-              [else (set! acc.fail-closed? true)])]
-          [(LookupMissing) (set! acc.fail-closed? true)])))))
-
-(define (compiler-backend-ipra-scan-line!
-  [acc : (&mut acc CompilerBackendIpraScanAcc)]
-  [src : (& str)]
-  [data : (Ptr u8)]
-  [line-s : i64]
-  [line-e : i64]
-  [has-tail-indirect? : bool]
-  [backend-state : be_state.CompilerBackendState]
-  [sym-to-fn : (& backend_string_i64_map.Map)]
-  [scc-id : (& (__tl_dyn-array i64))]
-  [current-scc : i64]
-  [emitted-known : (& (__tl_dyn-array bool))]
-  [emitted-gp : (& (__tl_dyn-array i64))]
-  [emitted-xmm : (& (__tl_dyn-array i64))]
-  [copy-thunk-cache : (&mut copy-thunk-cache CompilerBackendIpraCopyCache)]) : unit
-  (when acc.fail-closed? (return unit))
-  (let
-    [e : i64 line-e]
-    (while (and
-      (> e line-s)
-      (let
-        [b : i64 (be_state.compiler-backend-peephole-byte-at data (- e 1))]
-        (or (= b 32) (= b 9) (= b 13))))
-      (-= e 1))
-    (when (<= e line-s) (return unit))
-    (let
-      [b0 : i64 (be_state.compiler-backend-peephole-byte-at data line-s)]
-      ;; Full-line comments starting with `#` at column 0.
-      (when (= b0 35) (return unit))
-      (let
-        [ms : i64 line-s]
-        (while (and
-          (< ms e)
-          (let
-            [b : i64 (be_state.compiler-backend-peephole-byte-at data ms)]
-            (or (= b 32) (= b 9))))
-          (+= ms 1))
-        (when (>= ms e) (return unit))
-        (let
-          [fb : i64 (be_state.compiler-backend-peephole-byte-at data ms)]
-          ;; Indented `#` comment.
-          (when (= fb 35) (return unit))
-          ;; Fail closed on `;` (byte 59) anywhere on a non-comment line
-          ;; (blocks multi-statement lines like `nop; movq $1, %r8`).
-          (when
-            (<
-              (be_operand.compiler-backend-peephole-scan-byte-range
-                data
-                line-s
-                e
-                59)
-              e)
-            (set! acc.fail-closed? true)
-            (return unit))
-          ;; Unindented lines: labels (`foo:`, `.L1:`, `997:`) or directives (`.`).
-          (when
-            (and (!= b0 32) (!= b0 9))
-            (unless
-              (or
-                (= b0 46)
-                (= (be_state.compiler-backend-peephole-byte-at data (- e 1)) 58))
-              (set! acc.fail-closed? true))
-            (return unit))
-          ;; Indented directives (`.globl`, `.cfi_*`, `.seh_*`, `.p2align`, `.quad`, ...).
-          (when (= fb 46) (return unit)))
-        (let
-          [me : i64 ms]
-          (while (and
-            (< me e)
-            (let
-              [b : i64 (be_state.compiler-backend-peephole-byte-at data me)]
-              (and (!= b 32) (!= b 9))))
-            (+= me 1))
-          ;; Strip `lock` prefix.
-          (when
-            (be_operand.compiler-backend-peephole-range-eq? data ms me "lock")
-            (set! ms me)
-            (while (and
-              (< ms e)
-              (let
-                [b : i64 (be_state.compiler-backend-peephole-byte-at data ms)]
-                (or (= b 32) (= b 9))))
-              (+= ms 1))
-            (when (>= ms e) (set! acc.fail-closed? true) (return unit))
-            (set! me ms)
-            (while (and
-              (< me e)
-              (let
-                [b : i64 (be_state.compiler-backend-peephole-byte-at data me)]
-                (and (!= b 32) (!= b 9))))
-              (+= me 1)))
-          (let
-            [os : i64 me]
-            (while (and
-              (< os e)
-              (let
-                [b : i64 (be_state.compiler-backend-peephole-byte-at data os)]
-                (or (= b 32) (= b 9))))
-              (+= os 1))
-            (cond
-              ;; `rep` / `repe` / `repz` / `repne` / `repnz` string ops.
-              [(compiler-backend-ipra-in-list?
-                  data
-                  ms
-                  me
-                  "rep repe repz repne repnz")
-                (cond
-                  [(compiler-backend-ipra-range-starts-with? data os e "movs")
-                    (set! acc.gp (bit-or acc.gp 194))]
-                  [(compiler-backend-ipra-range-starts-with? data os e "stos")
-                    (set! acc.gp (bit-or acc.gp 130))]
-                  [(compiler-backend-ipra-starts-any? data os e "cmps scas")
-                    (set! acc.gp (bit-or acc.gp 194))]
-                  [(be_operand.compiler-backend-peephole-range-eq?
-                      data
-                      os
-                      e
-                      "ret")
-                    unit]
-                  [else (set! acc.fail-closed? true)])]
-              ;; Non-`rep` string moves clobber `%rsi` (bit 6) and `%rdi` (bit 7).
-              [(compiler-backend-ipra-in-list?
-                  data
-                  ms
-                  me
-                  "movsb movsw movsl movsq")
-                (set! acc.gp (bit-or acc.gp 192))]
-              [(compiler-backend-ipra-zero-write-mnemonic? data ms me) unit]
-              ;; `call` / `callq`
-              [(compiler-backend-ipra-in-list? data ms me "call callq")
-                (unless
-                  (be_peephole.compiler-backend-peephole-line-noreturn-abort?
-                    data
-                    line-s
-                    e)
-                  (if (or
-                    (>= os e)
-                    (= (be_state.compiler-backend-peephole-byte-at data os) 42))
-                    (set! acc.fail-closed? true)
-                    (compiler-backend-ipra-scan-call-target!
-                      acc
-                      src
-                      data
-                      os
-                      e
-                      backend-state
-                      sym-to-fn
-                      scc-id
-                      current-scc
-                      emitted-known
-                      emitted-gp
-                      emitted-xmm
-                      copy-thunk-cache)))]
-              ;; `jmp` / `jmpq`
-              [(compiler-backend-ipra-in-list? data ms me "jmp jmpq")
-                (cond
-                  [(compiler-backend-ipra-local-target? data os e) unit]
-                  [(or
-                      (>= os e)
-                      (compiler-backend-ipra-range-starts-with?
-                        data
-                        os
-                        e
-                        ".L_tl_tail_"))
-                    (set! acc.fail-closed? true)]
-                  [(= (be_state.compiler-backend-peephole-byte-at data os) 42)
-                    ;; Indirect `jmp *...`: fail closed if function has
-                    ;; TailCallIndirect, otherwise local switch jump table.
-                    (when has-tail-indirect? (set! acc.fail-closed? true))]
-                  [else
-                    (compiler-backend-ipra-scan-call-target!
-                      acc
-                      src
-                      data
-                      os
-                      e
-                      backend-state
-                      sym-to-fn
-                      scc-id
-                      current-scc
-                      emitted-known
-                      emitted-gp
-                      emitted-xmm
-                      copy-thunk-cache)])]
-              ;; Conditional `j*` jumps: local label target only; non-local
-              ;; targets scan the callee or fail closed.
-              [(and
-                  (= (be_state.compiler-backend-peephole-byte-at data ms) 106)
-                  (>= (- me ms) 2)
-                  (<= (- me ms) 4))
-                (cond
-                  [(compiler-backend-ipra-local-target? data os e) unit]
-                  [(or
-                      (>= os e)
-                      (=
-                        (be_state.compiler-backend-peephole-byte-at data os)
-                        42)
-                      (compiler-backend-ipra-range-starts-with?
-                        data
-                        os
-                        e
-                        ".L_tl_tail_"))
-                    (set! acc.fail-closed? true)]
-                  [else
-                    (compiler-backend-ipra-scan-call-target!
-                      acc
-                      src
-                      data
-                      os
-                      e
-                      backend-state
-                      sym-to-fn
-                      scc-id
-                      current-scc
-                      emitted-known
-                      emitted-gp
-                      emitted-xmm
-                      copy-thunk-cache)])]
-              ;; Implicit-write GP instructions.
-              [(compiler-backend-ipra-in-list?
-                  data
-                  ms
-                  me
-                  "cqto cqo cdq cltd cwd")
-                (set! acc.gp (bit-or acc.gp 4))]
-              [(compiler-backend-ipra-in-list?
-                  data
-                  ms
-                  me
-                  "cltq cdqe cwde cbtw cbw")
-                (set! acc.gp (bit-or acc.gp 1))]
-              [(compiler-backend-ipra-in-list?
-                  data
-                  ms
-                  me
-                  "divb divw divl divq idivb idivw idivl idivq mulb mulw mull mulq")
-                (set! acc.gp (bit-or acc.gp 5))]
-              [(compiler-backend-ipra-in-list?
-                  data
-                  ms
-                  me
-                  "imulb imulw imull imulq")
-                (let
-                  [lc : i64 (compiler-backend-ipra-last-comma data os e)]
-                  (if (< lc 0)
-                    (set! acc.gp (bit-or acc.gp 5))
-                    (compiler-backend-ipra-record-dst-operand!
-                      acc
-                      data
-                      (+ lc 1)
-                      e)))]
-              [(compiler-backend-ipra-in-list?
-                  data
-                  ms
-                  me
-                  "xchgb xchgw xchgl xchgq xaddb xaddw xaddl xaddq")
-                (let
-                  [fc : i64 (compiler-backend-ipra-first-comma data os e)]
-                  (if (< fc 0)
-                    (set! acc.fail-closed? true)
-                    (begin
-                      (compiler-backend-ipra-record-dst-operand! acc data os fc)
-                      (compiler-backend-ipra-record-dst-operand!
-                        acc
-                        data
-                        (+ fc 1)
-                        e))))]
-              [(compiler-backend-ipra-in-list?
-                data
-                ms
-                me
-                "cmpxchgb cmpxchgw cmpxchgl cmpxchgq")
-                (set! acc.gp (bit-or acc.gp 1))
-                (let
-                  [lc : i64 (compiler-backend-ipra-last-comma data os e)]
-                  (if (< lc 0)
-                    (set! acc.fail-closed? true)
-                    (compiler-backend-ipra-record-dst-operand!
-                      acc
-                      data
-                      (+ lc 1)
-                      e)))]
-              [(be_operand.compiler-backend-peephole-range-eq?
-                  data
-                  ms
-                  me
-                  "cmpxchg16b")
-                (set! acc.gp (bit-or acc.gp 5))]
-              [(compiler-backend-ipra-in-list?
-                  data
-                  ms
-                  me
-                  "syscall cpuid xgetbv")
-                (set! acc.fail-closed? true)]
-              [(compiler-backend-ipra-write-last-mnemonic? data ms me)
-                (let
-                  [lc : i64 (compiler-backend-ipra-last-comma data os e)]
-                  (compiler-backend-ipra-record-dst-operand!
-                    acc
-                    data
-                    (if (< lc 0)
-                      os
-                      (+ lc 1))
-                    e))]
-              [else (set! acc.fail-closed? true)])))))))
-
-(define (compiler-backend-ipra-scan-text!
-  [acc : (&mut acc CompilerBackendIpraScanAcc)]
-  [src : (& str)]
-  [has-tail-indirect? : bool]
-  [backend-state : be_state.CompilerBackendState]
-  [sym-to-fn : (& backend_string_i64_map.Map)]
-  [scc-id : (& (__tl_dyn-array i64))]
-  [current-scc : i64]
-  [emitted-known : (& (__tl_dyn-array bool))]
-  [emitted-gp : (& (__tl_dyn-array i64))]
-  [emitted-xmm : (& (__tl_dyn-array i64))]
-  [copy-thunk-cache : (&mut copy-thunk-cache CompilerBackendIpraCopyCache)]) : unit
-  (let
-    [n : i64 (string.string-length src)]
-    [data : (Ptr u8)
-      (unsafe
-        (string-data src))]
-    [i : i64 0]
-    (while (and (< i n) (not acc.fail-closed?))
-      (let
-        [nl : i64
-          (be_operand.compiler-backend-peephole-scan-byte-range data i n 10)]
-        (compiler-backend-ipra-scan-line!
-          acc
-          src
-          data
-          i
-          nl
-          has-tail-indirect?
-          backend-state
-          sym-to-fn
-          scc-id
-          current-scc
-          emitted-known
-          emitted-gp
-          emitted-xmm
-          copy-thunk-cache)
-        (set! i (+ nl 1))))))
-
-(define (compiler-backend-ipra-scan-text-standalone
-  [src : (& str)]
-  [has-tail-indirect? : bool]
-  [backend-state : be_state.CompilerBackendState]) : CompilerBackendIpraScanAcc
-  (let
-    [acc : CompilerBackendIpraScanAcc (CompilerBackendIpraScanAcc 0 0 false)]
-    [empty-syms : backend_string_i64_map.Map
-      (backend_string_i64_map.with-capacity 4)]
-    [empty-i64 : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    [empty-bool : (__tl_dyn-array bool) (__tl_make-array bool 0)]
-    [cache : CompilerBackendIpraCopyCache
-      (CompilerBackendIpraCopyCache (__tl_make-array i64 0))]
-    (compiler-backend-ipra-scan-text!
-      (&mut acc)
-      src
-      has-tail-indirect?
-      backend-state
-      (& empty-syms)
-      (& empty-i64)
-      -1
-      (& empty-bool)
-      (& empty-i64)
-      (& empty-i64)
-      (&mut cache))
-    acc))
-
-;; Scan one flushed assembly chunk containing 1..64 functions from a single
-;; IPRA wave-batch, attributing instructions per `.globl <sym>` function unit
-;; back to each SCC accumulator in `[batch-s-lo, batch-s-hi)`.
-(define (compiler-backend-ipra-scan-flushed-batch-text!
-  [src : (& str)]
-  [batch-s-lo : i64]
-  [batch-s-hi : i64]
-  [scc-needs-scan : (& (__tl_dyn-array bool))]
-  [scc-gp : (&mut scc-gp (__tl_dyn-array i64))]
-  [scc-xmm : (&mut scc-xmm (__tl_dyn-array i64))]
-  [scc-fail : (&mut scc-fail (__tl_dyn-array bool))]
-  [fn-seen : (&mut fn-seen (__tl_dyn-array bool))]
-  [has-tail-indirect : (& (__tl_dyn-array bool))]
-  [backend-state : be_state.CompilerBackendState]
-  [sym-to-fn : (& backend_string_i64_map.Map)]
-  [scc-id : (& (__tl_dyn-array i64))]
-  [emitted-known : (& (__tl_dyn-array bool))]
-  [emitted-gp : (& (__tl_dyn-array i64))]
-  [emitted-xmm : (& (__tl_dyn-array i64))]
-  [copy-thunk-cache : (&mut copy-thunk-cache CompilerBackendIpraCopyCache)]) : unit
-  (let
-    [n : i64 (string.string-length src)]
-    [data : (Ptr u8)
-      (unsafe
-        (string-data src))]
-    [cur-scc : i64 -1]
-    [cur-has-tail? : bool false]
-    [acc : CompilerBackendIpraScanAcc (CompilerBackendIpraScanAcc 0 0 false)]
-    [i : i64 0]
-    (while (< i n)
-      (let
-        [nl : i64
-          (be_operand.compiler-backend-peephole-scan-byte-range data i n 10)]
-        [e : i64 nl]
-        (while (and
-          (> e i)
-          (let
-            [b : i64 (be_state.compiler-backend-peephole-byte-at data (- e 1))]
-            (or (= b 32) (= b 9) (= b 13))))
-          (-= e 1))
-        (let
-          [ms : i64 i]
-          (while (and
-            (< ms e)
-            (let
-              [b : i64 (be_state.compiler-backend-peephole-byte-at data ms)]
-              (or (= b 32) (= b 9))))
-            (+= ms 1))
-          (cond
-            [(and
-              (< ms e)
-              (compiler-backend-ipra-range-starts-with? data ms e ".globl "))
-              (when
-                (>= cur-scc 0)
-                (set! (array-ref scc-gp cur-scc) acc.gp)
-                (set! (array-ref scc-xmm cur-scc) acc.xmm)
-                (set! (array-ref scc-fail cur-scc) acc.fail-closed?))
-              (if (<
-                (be_operand.compiler-backend-peephole-scan-byte-range
-                  data
-                  i
-                  e
-                  59)
-                e)
-                (begin
-                  (when (>= cur-scc 0) (set! (array-ref scc-fail cur-scc) true))
-                  (set! cur-scc -1))
-                (let
-                  [sym-s : i64 (+ ms 7)]
-                  (while (and
-                    (< sym-s e)
-                    (let
-                      [b : i64
-                        (be_state.compiler-backend-peephole-byte-at data sym-s)]
-                      (or (= b 32) (= b 9))))
-                    (+= sym-s 1))
-                  (if (>= sym-s e)
-                    (set! cur-scc -1)
-                    (match (backend_string_i64_map.get-borrowed
-                      sym-to-fn
-                      (string.slice-view src sym-s (- e sym-s)))
-                      [(LookupFound fidx)
-                        (let
-                          [s : i64 (array-ref scc-id fidx)]
-                          (if (and
-                            (>= s batch-s-lo)
-                            (< s batch-s-hi)
-                            (array-ref scc-needs-scan s))
-                            (begin
-                              (set! (array-ref fn-seen fidx) true)
-                              (set! cur-scc s)
-                              (set!
-                                cur-has-tail?
-                                (array-ref has-tail-indirect fidx))
-                              (set! acc.gp (array-ref scc-gp s))
-                              (set! acc.xmm (array-ref scc-xmm s))
-                              (set! acc.fail-closed? (array-ref scc-fail s)))
-                            (set! cur-scc -1)))]
-                      [(LookupMissing) (set! cur-scc -1)]))))]
-            [(and
-                (< i e)
-                (= ms i)
-                (compiler-backend-ipra-starts-any?
-                  data
-                  i
-                  e
-                  "_tl_outline_ _tl_stdlib_outline_"))
-              (when
-                (>= cur-scc 0)
-                (set! (array-ref scc-gp cur-scc) acc.gp)
-                (set! (array-ref scc-xmm cur-scc) acc.xmm)
-                (set! (array-ref scc-fail cur-scc) acc.fail-closed?)
-                (set! cur-scc -1))]
-            [(>= cur-scc 0)
-              (compiler-backend-ipra-scan-line!
-                (&mut acc)
-                src
-                data
-                i
-                nl
-                cur-has-tail?
-                backend-state
-                sym-to-fn
-                scc-id
-                cur-scc
-                emitted-known
-                emitted-gp
-                emitted-xmm
-                copy-thunk-cache)]
-            [else unit]))
-        (set! i (+ nl 1))))
-    (when
-      (>= cur-scc 0)
-      (set! (array-ref scc-gp cur-scc) acc.gp)
-      (set! (array-ref scc-xmm cur-scc) acc.xmm)
-      (set! (array-ref scc-fail cur-scc) acc.fail-closed?))))
-
-(define (compiler-backend-ipra-scan-flushed-batch-chunks!
-  [out : (& out text_buf.TextBuf)]
-  [chunk-start : i64]
-  [chunk-end : i64]
-  [batch-s-lo : i64]
-  [batch-s-hi : i64]
-  [scc-needs-scan : (& (__tl_dyn-array bool))]
-  [scc-gp : (&mut scc-gp (__tl_dyn-array i64))]
-  [scc-xmm : (&mut scc-xmm (__tl_dyn-array i64))]
-  [scc-fail : (&mut scc-fail (__tl_dyn-array bool))]
-  [fn-seen : (&mut fn-seen (__tl_dyn-array bool))]
-  [has-tail-indirect : (& (__tl_dyn-array bool))]
-  [backend-state : be_state.CompilerBackendState]
-  [sym-to-fn : (& backend_string_i64_map.Map)]
-  [scc-id : (& (__tl_dyn-array i64))]
-  [emitted-known : (& (__tl_dyn-array bool))]
-  [emitted-gp : (& (__tl_dyn-array i64))]
-  [emitted-xmm : (& (__tl_dyn-array i64))]
-  [copy-thunk-cache : (&mut copy-thunk-cache CompilerBackendIpraCopyCache)]) : unit
-  (when
-    (< chunk-start chunk-end)
-    (match (& out.chunks)
-      [(text_buf.TextBufChunkNil) unit]
-      [(text_buf.TextBufChunkInline chunk)
-        (when
-          (and (= chunk-start 0) (> chunk-end 0))
-          (compiler-backend-ipra-scan-flushed-batch-text!
-            (& chunk)
-            batch-s-lo
-            batch-s-hi
-            scc-needs-scan
-            scc-gp
-            scc-xmm
-            scc-fail
-            fn-seen
-            has-tail-indirect
-            backend-state
-            sym-to-fn
-            scc-id
-            emitted-known
-            emitted-gp
-            emitted-xmm
-            copy-thunk-cache))]
-      [(text_buf.TextBufChunkDense store _)
-        (let
-          [slots (& (deref store).slots)]
-          [limit : i64
-            (if (< chunk-end (array-length slots))
-              chunk-end
-              (array-length slots))]
-          (for [ci (iterator.range chunk-start limit)]
-            (compiler-backend-ipra-scan-flushed-batch-text!
-              (& (array-ref slots ci))
-              batch-s-lo
-              batch-s-hi
-              scc-needs-scan
-              scc-gp
-              scc-xmm
-              scc-fail
-              fn-seen
-              has-tail-indirect
-              backend-state
-              sym-to-fn
-              scc-id
-              emitted-known
-              emitted-gp
-              emitted-xmm
-              copy-thunk-cache)))])))
-
 (define (compiler-backend-ipra-record-scc!
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
@@ -29500,7 +28661,7 @@
           (__tl_make-array i64 0)
           (__tl_make-array bool 0)
           (__tl_make-array bool 0)))]
-    [sym-to-fn : backend_string_i64_map.Map
+    [sym-to-fn-cell : (__tl_dyn-array backend_string_i64_map.Map)
       (unsafe
         (in-arena
           (arena.from-raw-handle ipra-arena-handle)
@@ -29517,8 +28678,8 @@
                         program-index
                         fname)
                       i)]))
-              m)
-            (backend_string_i64_map.with-capacity 0))))]
+              (__tl_make-array m))
+            (__tl_make-array (backend_string_i64_map.with-capacity 0)))))]
     [eligible : (__tl_dyn-array bool)
       (unsafe
         (in-arena
@@ -29564,11 +28725,6 @@
             (if ipra-enabled?
               fn-count
               0))))]
-    [copy-thunk-cache : CompilerBackendIpraCopyCache
-      (unsafe
-        (in-arena
-          (arena.from-raw-handle ipra-arena-handle)
-          (CompilerBackendIpraCopyCache (__tl_make-array i64 0))))]
     [scc-total : i64
       (if ipra-enabled?
         scc-plan.scc-count
@@ -29633,6 +28789,24 @@
               0))))]
     [batch-limit : i64
       be_state.compiler-backend-assembly-stream-batch-function-limit]
+    [ipra-ctx-addr : i64
+      (if (and ipra-enabled? streaming?)
+        (unsafe
+          (in-arena
+            (arena.from-raw-handle ipra-arena-handle)
+            (x64_ipra.mir-ipra-stream-fold-ctx-new
+              (__tl_array-data scc-needs-scan)
+              (__tl_array-data scc-gp)
+              (__tl_array-data scc-xmm)
+              (__tl_array-data scc-fail)
+              (__tl_array-data fn-seen)
+              (__tl_array-data scc-plan.has-tail-indirect)
+              (__tl_array-data sym-to-fn-cell)
+              (__tl_array-data scc-plan.scc-id)
+              (__tl_array-data emitted-known)
+              (__tl_array-data emitted-gp)
+              (__tl_array-data emitted-xmm))))
+        0)]
     [batch-s-lo : i64 0]
     (when
       ipra-enabled?
@@ -29644,7 +28818,6 @@
       (let
         [batch-s-hi : i64 (+ batch-s-lo 1)]
         [batch-any-needs-scan? : bool false]
-        [batch-chunk-start : i64 0]
         ;; When IPRA + streaming are active, group consecutive mutually
         ;; independent SCCs from the same bottom-up topological wave up to the
         ;; 64-function stream batch limit so peephole/sweep flushes once per
@@ -29675,12 +28848,13 @@
                   (break))))
             (when
               batch-any-needs-scan?
-              (let
-                [out-before : text_buf.TextBuf
-                  (compiler-backend-assembly-stream-output stream)]
-                (set!
-                  batch-chunk-start
-                  (text_buf.chunk-count (& out-before.chunks) 0)))))
+              (x64_ipra.mir-ipra-stream-fold-ctx-set-batch!
+                ipra-ctx-addr
+                batch-s-lo
+                batch-s-hi)
+              (be_state.compiler-backend-stream-set-ipra-fold-ctx!
+                stream
+                ipra-ctx-addr)))
           (when
             ipra-enabled?
             (set! batch-any-needs-scan? (array-ref scc-needs-scan batch-s-lo))))
@@ -29696,8 +28870,8 @@
                 (+ si 1))]
             [scc-needs-scan? : bool
               (and ipra-enabled? (array-ref scc-needs-scan si))]
-            [scc-acc : CompilerBackendIpraScanAcc
-              (CompilerBackendIpraScanAcc 0 0 false)]
+            [scc-acc : x64_ipra.MirIpraClobberAcc
+              (x64_ipra.MirIpraClobberAcc 0 0 false)]
             (for [pos (iterator.range s-lo s-hi)]
               (let
                 [index : i64
@@ -29829,18 +29003,17 @@
                             (unsafe
                               (in-arena
                                 (arena.from-raw-handle ipra-arena-handle)
-                                (compiler-backend-ipra-scan-text!
+                                (x64_ipra.mir-ipra-scan-text!
                                   (&mut scc-acc)
                                   (& head)
                                   (array-ref scc-plan.has-tail-indirect index)
                                   backend-state
-                                  (& sym-to-fn)
-                                  (& scc-plan.scc-id)
+                                  (& (array-ref sym-to-fn-cell 0))
+                                  (__tl_array-data scc-plan.scc-id)
                                   si
-                                  (& emitted-known)
-                                  (& emitted-gp)
-                                  (& emitted-xmm)
-                                  (&mut copy-thunk-cache))))
+                                  (__tl_array-data emitted-known)
+                                  (__tl_array-data emitted-gp)
+                                  (__tl_array-data emitted-xmm))))
                             ;; Non-streaming PIC defers zero-coalesce until after
                             ;; emit-function-seq-into: guard zero-stores on XMM.
                             (when
@@ -29855,6 +29028,9 @@
                     [(Err message)
                       (when
                         streaming?
+                        (be_state.compiler-backend-stream-set-ipra-fold-ctx!
+                          stream
+                          0)
                         (unsafe
                           (arena.set! caller-arena)))
                       (return (Err message))]))))
@@ -29882,33 +29058,7 @@
         (when
           (and ipra-enabled? streaming? batch-any-needs-scan?)
           (compiler-backend-assembly-stream-flush-batch! backend-state stream)
-          (let
-            [out-after : text_buf.TextBuf
-              (compiler-backend-assembly-stream-output stream)]
-            [batch-chunk-end : i64
-              (text_buf.chunk-count (& out-after.chunks) 0)]
-            (unsafe
-              (in-arena
-                (arena.from-raw-handle ipra-arena-handle)
-                (compiler-backend-ipra-scan-flushed-batch-chunks!
-                  (& out-after)
-                  batch-chunk-start
-                  batch-chunk-end
-                  batch-s-lo
-                  batch-s-hi
-                  (& scc-needs-scan)
-                  (&mut scc-gp)
-                  (&mut scc-xmm)
-                  (&mut scc-fail)
-                  (&mut fn-seen)
-                  (& scc-plan.has-tail-indirect)
-                  backend-state
-                  (& sym-to-fn)
-                  (& scc-plan.scc-id)
-                  (& emitted-known)
-                  (& emitted-gp)
-                  (& emitted-xmm)
-                  (&mut copy-thunk-cache)))))
+          (be_state.compiler-backend-stream-set-ipra-fold-ctx! stream 0)
           (for [si (iterator.range batch-s-lo batch-s-hi)]
             (when
               (array-ref scc-needs-scan si)
@@ -31198,6 +30348,19 @@ tl_shared_object_init:
                 (be_peephole.compiler-backend-expand-stack-probes!
                   backend-state
                   (&mut records))]
+              [ipra-ctx : i64
+                (be_state.compiler-backend-stream-ipra-fold-ctx stream)]
+              [ipra-lines : (MutPtr be_state.CompilerBackendPeepholeLineRecord)
+                (unsafe
+                  (__tl_array-data records.lines))]
+              [ipra-live : (MutPtr i64)
+                (unsafe
+                  (__tl_array-data records.live))]
+              [ipra-len : i64 records.len]
+              [ipra-bounds : (MutPtr i64)
+                (unsafe
+                  (__tl_array-data records.sweep-boundaries))]
+              [ipra-bound-len : i64 records.sweep-boundary-len]
               ;; Win64 renders into scratch: the unwind lowering writes the
               ;; group's only home copy. Loop alignment reads the final order,
               ;; so it runs on the render; on Linux it writes the home copy.
@@ -31255,6 +30418,17 @@ tl_shared_object_init:
                       debug?
                       (be_state.compiler-backend-state-emission-target-policy
                         backend-state).windows)])]
+              [_ipra : unit
+                (when
+                  (!= ipra-ctx 0)
+                  (x64_ipra.mir-ipra-fold-live-records-raw!
+                    ipra-ctx
+                    ipra-lines
+                    ipra-live
+                    ipra-len
+                    ipra-bounds
+                    ipra-bound-len
+                    backend-state))]
               (be_state.CompilerBackendPeepholeSweepChunkState
                 (text_buf.append state.out kept)
                 (text_buf.empty)

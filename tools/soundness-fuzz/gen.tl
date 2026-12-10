@@ -126,7 +126,7 @@
     out))
 
 (define (fresh-name! [g : (&mut g GenState)] [prefix : (& prefix str)]) : String
-  (set! g.names (+ g.names 1))
+  (+= g.names 1)
   (str_cat.str-cat (string.copy prefix) (string.int->string g.names)))
 
 ;; Append to both the valid program and its invalid twin.
@@ -137,6 +137,72 @@
   (svec.push-ref! (&mut g.bad) "\n"))
 
 ;; Append to the invalid twin only.
+;; What every family's program declares after its imports: the arena-poison
+;; hook and the `report` line the driver reads back.
+(define (emit-report-prelude! [g : (&mut g GenState)]) : unit
+  (emit! g "")
+  (emit! g "(extern (tl_arena_poison_enable) : unit)")
+  (emit! g "")
+  (emit! g "(define (write-str [s : (& s str)]) : unit")
+  (emit! g "  (let [len : i64 (runtime.string-length s)]")
+  (emit! g "    (unsafe (runtime.os-write 1 (string-data s) len))")
+  (emit! g "    unit))")
+  (emit! g "")
+  (emit! g "(define (report [out : i64] [hits : i64]) : unit")
+  (emit!
+    g
+    "  (let [s1 : String (runtime.int-to-string out)] [s2 : String (runtime.int-to-string hits)]")
+  (emit! g "    (write-str \"out=\")")
+  (emit! g "    (write-str (& s1))")
+  (emit! g "    (write-str \" hits=\")")
+  (emit! g "    (write-str (& s2))")
+  (emit! g "    (write-str \"\\n\")))")
+  (emit! g ""))
+
+;; Every family's `main`: run scenarios `sc0`..`sc<count-1>` with their drawn
+;; `k`s, mix the results and report them with the `hits` global.
+(define (emit-main!
+  [g : (&mut g GenState)]
+  [ks : (& ks (Slice i64))]
+  [count : i64]
+  [hits : (& hits str)]) : unit
+  (let
+    [j : i64 0]
+    (emit! g "(define (main) : i64")
+    (emit! g "  (tl_arena_poison_enable)")
+    (emit! g "  (let [out : i64 0]")
+    (while (< j count)
+      (emit!
+        g
+        (str_cat.str-cat
+          "    (set! out (mix out (sc"
+          (num j)
+          " "
+          (num (array-ref ks j))
+          ")))"))
+      (+= j 1))
+    (emit! g (str_cat.str-cat "    (report out " (string.copy hits) ")"))
+    (emit! g "    0))")))
+
+;; The lines of `text`, without their newlines.
+(define (split-lines [text : (& text str)]) : svec.Vec
+  (let
+    [lines : svec.Vec (svec.new)]
+    [n : i64 (string.string-length text)]
+    [start : i64 0]
+    (while (< start n)
+      (let
+        [nl : i64 (string.index-of-byte text start (cast 10 : u8))]
+        [end : i64
+          (if (< nl 0)
+            n
+            nl)]
+        (svec.push-ref!
+          (&mut lines)
+          (string.substring text start (- end start)))
+        (set! start (+ end 1))))
+    lines))
+
 (define (emit-bad! [g : (&mut g GenState)] [text : String]) : unit
   (svec.push-ref! (&mut g.bad) text)
   (svec.push-ref! (&mut g.bad) "\n"))

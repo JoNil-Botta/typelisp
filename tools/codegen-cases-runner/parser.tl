@@ -127,9 +127,6 @@
   (cases casevec.Vec)
   (fixtures-output String))
 
-(define (empty-parsed-file) : ParsedFile
-  (ParsedFile false "" "" "" (fbvec.new) (casevec.new) ""))
-
 (define (case-row-copy [r : (& r CaseRow)]) : CaseRow
   (CaseRow
     r.kind
@@ -229,7 +226,7 @@
     [i : i64 0]
     (while (< i n)
       (svec.push-ref! (&mut out) (svec.get src i ""))
-      (set! i (+ i 1)))
+      (+= i 1))
     out))
 
 (define (copy-rowvec [src : (& src rowvec.Vec)]) : rowvec.Vec
@@ -250,7 +247,7 @@
             (string.copy (& r.b))
             (string.copy (& r.c))
             r.n)))
-      (set! i (+ i 1)))
+      (+= i 1))
     out))
 
 (define (defaults-new) : CaseDefaults
@@ -297,7 +294,7 @@
               (let
                 [b : i64 (util.byte-at name i)]
                 (if (or (util.is-alnum-byte? b) (= b 95))
-                  (set! i (+ i 1))
+                  (+= i 1)
                   (set! ok false))))
             ok))))))
 
@@ -313,7 +310,7 @@
           (let
             [b : i64 (util.byte-at id i)]
             (if (or (util.is-alnum-byte? b) (= b 95) (= b 45))
-              (set! i (+ i 1))
+              (+= i 1)
               (set! ok false))))
         ok))))
 
@@ -335,7 +332,7 @@
           (let
             [b : i64 (util.byte-at s i)]
             (if (or (util.is-alnum-byte? b) (= b 95) (= b 46) (= b 47) (= b 45))
-              (set! i (+ i 1))
+              (+= i 1)
               (set! ok false))))
         ok))))
 
@@ -360,7 +357,7 @@
           (let
             [b : i64 (util.byte-at rest i)]
             (if (or (= b 110) (= b 120))
-              (set! i (+ i 1))
+              (+= i 1)
               (set! all-nx false))))
         (if all-nx
           (FileHeader
@@ -371,17 +368,6 @@
               (- (string.string-length rest) (+ sp 1))))
           (FileHeader "-" (string.copy rest))))
       (FileHeader "-" (string.copy rest)))))
-
-(define (svec-has? [v : (& v svec.Vec)] [target : (& target str)]) : bool
-  (let
-    [n : i64 (svec.len v)]
-    [i : i64 0]
-    [found : bool false]
-    (while (and (not found) (< i n))
-      (if (string.eq (svec.get v i "") target)
-        (set! found true)
-        (set! i (+ i 1))))
-    found))
 
 ;; Check if a byte can continue a path segment (used to detect prefix boundaries
 ;; after a pre-file name like `foo.tl` vs `foo.tl.out` or `foo.tl:1:`).
@@ -448,7 +434,7 @@
     [i : i64 0]
     (while (< i (svec.len (& cdef.setups)))
       (when (text-touches-repo? (svec.get (& cdef.setups) i "")) (return true))
-      (set! i (+ i 1)))
+      (+= i 1))
     (let
       [rows : (& cdef (Slice CaseRow)) (rowvec.view (& cdef.rows))]
       (set! i 0)
@@ -470,7 +456,7 @@
                     (string.contains (& row.a) "{{root}}/target")
                     (string.contains (& row.a) "{{native-root}}/target")))])
             (return true)))
-        (set! i (+ i 1))))
+        (+= i 1)))
     false))
 
 (define (text-has-non-prefile-work-token?
@@ -517,7 +503,7 @@
                         (when
                           (and at-boundary (string.eq (& slice-s) (& pf.path)))
                           (set! matched-pre true)))))
-                  (set! p (+ p 1)))
+                  (+= p 1))
                 (when (not matched-pre) (set! needs true))
                 (set! pos after)))))))
     needs))
@@ -552,7 +538,7 @@
         (when
           (text-touches-any-work? (svec.get setups si ""))
           (set! needs true))
-        (set! si (+ si 1))))
+        (+= si 1)))
     ;; Scan ALL row kinds; always barrier file/sh touching {{work}} or {{native-work}}
     ;; even on pre-file names.
     (let
@@ -577,7 +563,7 @@
                   (text-has-non-prefile-work? (& r.b) pre-files)
                   (text-has-non-prefile-work? (& r.c) pre-files))
                 (set! needs true))]))
-        (set! i (+ i 1))))
+        (+= i 1)))
     needs))
 
 ;; Mutable parser state for one .cases file.
@@ -661,7 +647,9 @@
         (and ps.ok (not (string.eq (& ps.cfg.do-action) "none")))
         (ps-die! ps eof-line "fixture inventory requires do none"))
       (when
-        (and ps.ok (svec-has? (& ps.seen-fixture-sources) (& ps.cfg.source)))
+        (and
+          ps.ok
+          (util.svec-has? (& ps.seen-fixture-sources) (& ps.cfg.source)))
         (ps-die!
           ps
           eof-line
@@ -746,11 +734,11 @@
   (when (> ps.ncase 0) (ps-finish-case! ps line))
   (when
     ps.ok
-    (if (svec-has? (& ps.seen-ids) id)
+    (if (util.svec-has? (& ps.seen-ids) id)
       (ps-die! ps line (str_cat.str-cat "duplicate case " (string.copy id)))
       (begin
         (svec.push-ref! (&mut ps.seen-ids) (string.copy id))
-        (set! ps.ncase (+ ps.ncase 1))
+        (+= ps.ncase 1)
         (set! ps.cfg (defaults-copy (& ps.dflt)))
         (set! ps.case-id (string.copy id))
         (set! ps.case-line line)
@@ -1031,7 +1019,7 @@
         (string.eq kw "if-host")
         (string.eq kw "if-isa"))
         (ps-close-step! ps)
-        (set! ps.depth (+ ps.depth 1))
+        (+= ps.depth 1)
         (let
           [kind : i64
             (cond
@@ -1054,7 +1042,7 @@
           (ps-die! ps line "end-if without if")
           (begin
             (ps-close-block-step! ps)
-            (set! ps.depth (- ps.depth 1))
+            (-= ps.depth 1)
             (rowvec.push-ref!
               (&mut ps.rows)
               (CaseRow rk-end-if line "" "" "" 0))))]
@@ -1225,7 +1213,7 @@
                               "expectation before the first case: "
                               kw))]
                         [else (ps-parse-row! (&mut ps) nr (& kw) (& rest))])))))))
-          (set! idx (+ idx 1)))
+          (+= idx 1))
         (when
           (and ps.ok infile)
           (set! ps.ok false)
@@ -1305,9 +1293,9 @@
                           (bbc.byte-buf-builder-push (&mut out) (cast 32 : u8))
                           (bbc.byte-buf-builder-append-string (&mut out) e))
                         (bbc.byte-buf-builder-append-string (&mut out) "]\n"))
-                      (set! ei (+ ei 1))))
-                  (set! mi (+ mi 1))))
-              (set! oi (+ oi 1))))
-          (set! ti (+ ti 1))))
-      (set! ci (+ ci 1)))
+                      (+= ei 1)))
+                  (+= mi 1)))
+              (+= oi 1)))
+          (+= ti 1)))
+      (+= ci 1))
     (bbc.byte-buf-builder-finish-string (& out))))

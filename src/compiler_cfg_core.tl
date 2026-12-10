@@ -3,7 +3,6 @@
 (import compiler_intern as ci)
 (import sym_i64_env)
 (import stdlib.string)
-(import compiler_owned_view as owned_view)
 (cfg test (import stdlib.test))
 
 ;; Snapshot bindings retain source order, duplicate shadowing and zero values.
@@ -21,8 +20,8 @@
 
 (define (compiler-cfg-snapshot-fill!
   [cfgs : sym_i64_env.SymI64Env]
-  [slots : (__tl_dyn-array String)]
-  [values : (__tl_dyn-array i64)]
+  [slots : (&mut (__tl_dyn-array String))]
+  [values : (&mut (__tl_dyn-array i64))]
   [index : i64]) : unit
   (match (sym_i64_env.sym-i64-view cfgs)
     [(SymI64ViewNil) unit]
@@ -37,11 +36,7 @@
     [count : i64 (compiler-cfg-env-binding-count cfgs)]
     [slots : (__tl_dyn-array String) (__tl_make-array String count)]
     [values : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    (compiler-cfg-snapshot-fill!
-      cfgs
-      (owned_view.compiler-owned-shared-view slots)
-      (owned_view.compiler-owned-shared-view values)
-      0)
+    (compiler-cfg-snapshot-fill! cfgs (&mut slots) (&mut values) 0)
     (CompilerCfgSnapshot slots values count)))
 
 (define (compiler-cfg-snapshot-to-env [names : (& names CompilerCfgSnapshot)]) : sym_i64_env.SymI64Env

@@ -41,13 +41,14 @@
   (profile-files (__tl_dyn-array String))
   (entry String))
 
-;: A read input: its bytes, and for an archive each ordinary member's start
-;: and size, in member order.
+;: A read input: its bytes, and for an archive each ordinary member's start,
+;: size and name, in member order.
 (defstruct InputFile
   (path String)
   (contents byte_buf.ByteBuf)
   (member-starts (__tl_dyn-array i64))
-  (member-sizes (__tl_dyn-array i64)))
+  (member-sizes (__tl_dyn-array i64))
+  (member-names (__tl_dyn-array String)))
 
 ;: The selected inputs: the graph of the selected objects and the binding
 ;: plan's provider rows of the retained DSOs.
@@ -127,6 +128,9 @@
           (set!
             file.member-sizes
             (__tl_make-array i64 (array-length lib.members)))
+          (set!
+            file.member-names
+            (__tl_make-array String (array-length lib.members)))
           (for [m (iterator.range 0 (array-length lib.members))]
             (let
               [member : ar.ArMember (array-ref lib.members m)]
@@ -138,7 +142,18 @@
                         (& text)
                         member.content-offset
                         member.content-size)]
-                    (match (object-body (& file.path) (& raw))
+                    [name : String
+                      (string.substring
+                        (& text)
+                        member.name-offset
+                        member.name-size)]
+                    [where : String
+                      (cat.str-cat
+                        (string.copy (& file.path))
+                        "("
+                        (string.copy (& name))
+                        ")")]
+                    (match (object-body (& where) (& raw))
                       [(Err why) (return (Err why))]
                       [(Ok (ObjectInput view))
                         (select.add-member! (&mut members) view)
@@ -148,6 +163,7 @@
                         (set!
                           (array-ref file.member-sizes count)
                           member.content-size)
+                        (set! (array-ref file.member-names count) name)
                         (+= count 1)]
                       [(Ok _) unit]))]
                 [_ unit])))
@@ -205,7 +221,8 @@
     (string.copy path)
     (byte_buf.new)
     (__tl_make-array i64 0)
-    (__tl_make-array i64 0)))
+    (__tl_make-array i64 0)
+    (__tl_make-array String 0)))
 
 ;: Read every input and profile file, each declared in `request` under the
 ;: "profile" root; the inputs are also used, in order.
@@ -269,6 +286,69 @@
             (array-ref file.member-sizes member))]
         (input.add-object! g groups (& raw) true)))))
 
+;; The input `origin` names: its path, and an archive member's name.
+(define (origin-name [files : (& f (__tl_dyn-array InputFile))] [origin : i64]) : String
+  (let
+    [file : (& f InputFile)
+      (& (array-ref files (/ origin select.member-scale)))]
+    [member : i64 (- (% origin select.member-scale) 1)]
+    (if (< member 0)
+      (string.copy (& file.path))
+      (cat.str-cat
+        (string.copy (& file.path))
+        "("
+        (string.copy (& (array-ref file.member-names member)))
+        ")"))))
+
+;: Why the graph's sections [start, end), which an archive member or a
+;: script-named object selection pulled, would be ordered unlike GNU ld's
+;: output, or "". The graph holds pulled objects after every direct object,
+;: whereas GNU ld places them at their archive or script; `after` is the
+;: first section of the direct objects named after the first archive or
+;: script and `direct-end` the end of the direct objects' sections. A pulled
+;: `.init` or `.fini` would land after crtn's epilogue, and a constructor
+;: array entry of the same kind and priority as such a later direct entry
+;: would follow it rather than precede it.
+(define (pulled-order-error
+  [g : (& g graph.Graph)]
+  [start : i64]
+  [end : i64]
+  [after : i64]
+  [direct-end : i64]) : String
+  (for [i (iterator.range start end)]
+    (let
+      [name : (& g str) (& (array-ref g.sections.slots i).name)]
+      (when
+        (or (string.eq name ".init") (string.eq name ".fini"))
+        (return
+          (cat.str-cat
+            "contributes "
+            (string.copy name)
+            ", whose place in the run would differ from GNU ld's")))))
+  (for [k (iterator.range 0 g.init-arrays.len)]
+    (let
+      [key : i64 (array-ref g.init-arrays.slots k)]
+      [section : i64 (graph.array-key-section key)]
+      (when
+        (and (>= section start) (< section end))
+        (for [j (iterator.range 0 g.init-arrays.len)]
+          (let
+            [other : i64 (array-ref g.init-arrays.slots j)]
+            [at : i64 (graph.array-key-section other)]
+            (when
+              (and
+                (>= at after)
+                (< at direct-end)
+                (= (shr other 31) (shr key 31)))
+              (return
+                (cat.str-cat
+                  "contributes "
+                  (string.copy (& (array-ref g.sections.slots section).name))
+                  " at the priority of "
+                  (string.copy (& (array-ref g.sections.slots at).name))
+                  " in a later input, which GNU ld would order after it"))))))))
+  "")
+
 ;: Read and select the inputs of `link` and build the graph of the selected
 ;: objects: the objects the inputs name directly, in order, then the archive
 ;: members and script-named objects selection pulled, in pull order. The
@@ -284,6 +364,9 @@
     [g : graph.Graph (graph.new)]
     [groups : names.Map (names.with-capacity 8)]
     [providers : provider_vec.Vec (provider_vec.new)]
+    ;; The first section of the direct objects after the first archive or
+    ;; script, which a pulled object would precede under GNU ld.
+    [after : i64 -1]
     (for [i (iterator.range 0 (array-length link.inputs))]
       (match (array-ref request.files.slots i).body
         [(ObjectInput _)
@@ -293,7 +376,15 @@
             (& files)
             (* i select.member-scale))
             [(Ok) unit]
-            [(Err why) (return (Err why))])]
+            [(Err why)
+              (return
+                (Err
+                  (cat.str-cat
+                    (string.copy (& (array-ref link.inputs i)))
+                    ": "
+                    why)))])]
+        [(or (ArchiveInput _) (ScriptInput _))
+          (when (< after 0) (set! after g.sections.len))]
         [_ unit]))
     (select.define-output! (&mut request) "_GLOBAL_OFFSET_TABLE_")
     (select.define-output! (&mut request) "_DYNAMIC")
@@ -305,6 +396,7 @@
           (string.copy (& (array-ref boundaries i))))))
     (let
       [selection : select.DsoSelection (select.select (& request))]
+      [direct-end : i64 g.sections.len]
       (when
         (> selection.diagnostics.len 0)
         (return
@@ -318,9 +410,31 @@
             (and
               (= (% origin select.member-scale) 0)
               (< (/ origin select.member-scale) (array-length link.inputs)))
-            (match (add-origin! (&mut g) (&mut groups) (& files) origin)
-              [(Ok) unit]
-              [(Err why) (return (Err why))]))))
+            (let
+              [start : i64 g.sections.len]
+              (match (add-origin! (&mut g) (&mut groups) (& files) origin)
+                [(Ok) unit]
+                [(Err why)
+                  (return
+                    (Err (cat.str-cat (origin-name (& files) origin) ": " why)))])
+              (let
+                [why : String
+                  (pulled-order-error
+                    (& g)
+                    start
+                    g.sections.len
+                    (if (< after 0)
+                      direct-end
+                      after)
+                    direct-end)]
+                (unless
+                  (string.eq (& why) "")
+                  (return
+                    (Err
+                      (cat.str-cat
+                        (origin-name (& files) origin)
+                        ", pulled by selection, "
+                        why)))))))))
       (for [row (iterator.range 0 selection.needed.len)]
         (let
           [file : i64 (array-ref selection.needed.slots row).file]
@@ -361,6 +475,60 @@
           (& link.entry))])))
 
 (cfg test (import stdlib.test))
+
+(cfg
+  test
+  (define (order-section! [g : (&mut graph.Graph)] [name : (& str)]) : i64
+    (let
+      [index : i64 g.sections.len]
+      (graph.add-section!
+        g
+        (graph.LinkSection
+          (string.copy name)
+          input.data
+          8
+          8
+          (__tl_make-array u8 8)
+          -1
+          -1
+          0))
+      index)))
+
+;; Direct objects hold sections [0, 2), the second after the first archive;
+;; selection pulled [2, 5). A pulled unprioritized `.init_array` entry, which
+;; GNU ld would place before the later direct one, and a pulled `.fini` fail;
+;; a pulled entry of another priority, or one with no later direct entry of
+;; its priority, keeps GNU ld's order.
+(cfg
+  test
+  (test
+    pulled-member-order
+    (let
+      [g : graph.Graph (graph.new)]
+      [_init : i64 (order-section! (&mut g) ".init")]
+      [later : i64 (order-section! (&mut g) ".init_array")]
+      [pulled : i64 (order-section! (&mut g) ".init_array")]
+      [prioritized : i64 (order-section! (&mut g) ".init_array.00101")]
+      [_fini : i64 (order-section! (&mut g) ".fini")]
+      (graph.add-init-array! (&mut g) later 1 -1)
+      (graph.add-init-array! (&mut g) pulled 1 -1)
+      (graph.add-init-array! (&mut g) prioritized 1 101)
+      (test.assert-owned-string-eq
+        (pulled-order-error (& g) 2 3 1 2)
+        "contributes .init_array at the priority of .init_array in a later input, which GNU ld would order after it"
+        "same priority as a later direct entry")
+      (test.assert-owned-string-eq
+        (pulled-order-error (& g) 2 3 2 2)
+        ""
+        "no later direct entry")
+      (test.assert-owned-string-eq
+        (pulled-order-error (& g) 3 4 1 2)
+        ""
+        "another priority")
+      (test.assert-owned-string-eq
+        (pulled-order-error (& g) 4 5 1 2)
+        "contributes .fini, whose place in the run would differ from GNU ld's"
+        "a pulled .fini"))))
 
 ;; An input is read by its contents, not its name: `!<arch>\n`, an ELF
 ;; ET_DYN, another ELF type, and anything else as a linker script.

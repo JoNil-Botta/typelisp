@@ -295,6 +295,25 @@
         (bind.has-form? p symbol bind.form-symbolic)
         (io.print "R 64 {}\n" (string.copy (& s.name)))))))
 
+;; The exports of a link: an executable's referenced definitions, a DSO's
+;; every default global, or the export allowlist of the VERSION map at
+;; `map-path` ("-" for none).
+(define (map-exports [map-path : (& str)] [executable : bool]) : bind.ExportsResult
+  (if (string.eq map-path "-")
+    (bind.ExportsResult.Ok
+      (if executable
+        (bind.ExportReferenced)
+        (bind.ExportAll)))
+    (let
+      [bytes : (__tl_dyn-array u8)
+        (byte_buf.to-array (io.read-file (string.copy map-path)))]
+      (bind.exports-from-version-map
+        (&
+          (version_map.parse
+            map-path
+            (& bytes)
+            (& (version_map.default-limits))))))))
+
 (define (run-plan) : graph.Status
   (let
     [mode : String (string.copy (io.arg 2))]
@@ -312,22 +331,9 @@
         [executable (bind.Pie)]
         [else (bind.Dso)])]
     [exports : bind.Exports
-      (if executable
-        (bind.ExportReferenced)
-        (bind.ExportAll))]
-    (unless
-      (string.eq (& map-path) "-")
-      (let
-        [bytes : (__tl_dyn-array u8)
-          (byte_buf.to-array (io.read-file (string.copy (& map-path))))]
-        [parsed : version_map.VersionMapResult
-          (version_map.parse
-            (& map-path)
-            (& bytes)
-            (& (version_map.default-limits)))]
-        (match (bind.exports-from-version-map (& parsed))
-          [(Ok value) (set! exports value)]
-          [(Err why) (return (Err why))])))
+      (match (map-exports (& map-path) executable)
+        [(Ok value) value]
+        [(Err why) (return (Err why))])]
     (let
       [policy : bind.Policy
         (bind.Policy
@@ -361,12 +367,13 @@
           [(Err why) (return (Err why))])))
     (Ok)))
 
-;; `--dynamic-link MODE OUT ENTRY INPUT... [-- PROFILE-FILE...]`: link
+;; `--dynamic-link MODE OUT ENTRY MAP INPUT... [-- PROFILE-FILE...]`: link
 ;; objects, archives, DSOs and linker scripts, with the profile files those
 ;; may name, into a PIE (`pie`) or a shared object (`dso`, ENTRY `-`) with this
 ;; linker's dynamic image writer, under the glibc-style profile of `semantic`
 ;; with full RELRO and BIND_NOW, or a PIE without RELRO whose PLT binds lazily
-;; (`pie-lazy`) (scripts/verify-elf-dynamic-image.sh).
+;; (`pie-lazy`) (scripts/verify-elf-dynamic-image.sh). MAP is a VERSION map
+;; whose export allowlist the image's .dynsym follows, or `-`.
 (define (run-link) : graph.Status
   (let
     [mode : String (string.copy (io.arg 2))]
@@ -391,11 +398,11 @@
           false
           ;; Copy relocations are executable-only.
           executable
-          (if executable
-            (bind.ExportReferenced)
-            (bind.ExportAll))
+          (match (map-exports (io.arg 5) executable)
+            [(Ok value) value]
+            [(Err why) (return (Err why))])
           (bind.cdylib-runtime-exports (& (native.GlibcRuntime))))]
-      (match (driver.link (& (request policy (not lazy) 5 entry)))
+      (match (driver.link (& (request policy (not lazy) 6 entry)))
         [(Ok written)
           (let
             [bytes : byte_buf.ByteBuf (byte_buf.from-array written.bytes)]

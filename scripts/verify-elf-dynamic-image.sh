@@ -47,7 +47,7 @@ reject() {
 # PIC, so libc's `stdout` is read through the GOT rather than copied.
 gcc -O1 -fPIC -fno-asynchronous-unwind-tables -c -x c "$SRC/dynamic-run.c.in" \
     -o "$WORK/run.o"
-"$WORK/oracle" --dynamic-link pie "$WORK/run" _start "$WORK/run.o" "$LIBC" "$LDSO"
+"$WORK/oracle" --dynamic-link pie "$WORK/run" _start - "$WORK/run.o" "$LIBC" "$LDSO"
 status=0
 "$WORK/run" > "$WORK/run.out" || status=$?
 [ "$status" -eq 42 ] || fail "PIE exited with $status, expected 42"
@@ -80,7 +80,7 @@ expect "$WORK/run.readelf" 'Name: GLIBC_2\.2\.5 +Flags: none +Version: 2'
 # PC-relatively, so the image copies it with R_X86_64_COPY.
 gcc -O1 -fPIE -fno-asynchronous-unwind-tables -c -x c "$SRC/dynamic-run.c.in" \
     -o "$WORK/copy.o"
-"$WORK/oracle" --dynamic-link pie "$WORK/copy" _start "$WORK/copy.o" "$LIBC" "$LDSO"
+"$WORK/oracle" --dynamic-link pie "$WORK/copy" _start - "$WORK/copy.o" "$LIBC" "$LDSO"
 status=0
 "$WORK/copy" > "$WORK/copy.out" || status=$?
 [ "$status" -eq 42 ] || fail "copy PIE exited with $status, expected 42"
@@ -105,7 +105,7 @@ for cc in gcc "$CLANG"; do
     for pic in "" -fPIC; do
         name=tls-$(basename "$cc")$pic
         "$cc" -O1 $pic -c -x c "$SRC/dynamic-tls-run.c.in" -o "$WORK/$name.o"
-        "$WORK/oracle" --dynamic-link pie "$WORK/$name" _start "$WORK/$name.o" \
+        "$WORK/oracle" --dynamic-link pie "$WORK/$name" _start - "$WORK/$name.o" \
             "$LIBC" "$LDSO" "$WORK/libtlsprov.so" "$LIBGCC_S"
         status=0
         LD_LIBRARY_PATH="$WORK" "$WORK/$name" > "$WORK/$name.out" || status=$?
@@ -127,7 +127,7 @@ done
 # the same source carries GNU SFrame v3 (tests/fixtures/elf-dynamic-image):
 # PT_GNU_SFRAME.
 tls_dso() {
-    "$WORK/oracle" --dynamic-link dso "$1/libdyn.so.1" - "$1/lib.o" "$LIBC" "$LDSO" \
+    "$WORK/oracle" --dynamic-link dso "$1/libdyn.so.1" - - "$1/lib.o" "$LIBC" "$LDSO" \
         "$LIBGCC_S"
     readelf -lW -S -d -r --dyn-syms "$1/libdyn.so.1" > "$1/dso.readelf"
     expect "$1/dso.readelf" '^  TLS +0x'
@@ -160,7 +160,7 @@ gcc -O1 -fPIC -c -x c "$SRC/dynamic-provider.c.in" -o "$WORK/provider.o"
 ld -shared "$WORK/provider.o" -soname libprov.so -o "$WORK/libprov.so"
 gcc -O1 -fPIC -fno-asynchronous-unwind-tables -c -x c "$SRC/dynamic-lib.c.in" \
     -o "$WORK/lib.o"
-"$WORK/oracle" --dynamic-link dso "$WORK/libdyn.so.1" - "$WORK/lib.o" "$WORK/libprov.so"
+"$WORK/oracle" --dynamic-link dso "$WORK/libdyn.so.1" - - "$WORK/lib.o" "$WORK/libprov.so"
 readelf -lW -d -r --dyn-syms -V "$WORK/libdyn.so.1" > "$WORK/dso.readelf"
 expect "$WORK/dso.readelf" 'Elf file type is DYN'
 reject "$WORK/dso.readelf" 'INTERP|\(DEBUG\)|PIE'
@@ -183,7 +183,7 @@ LD_LIBRARY_PATH="$WORK" "$WORK/user" "$WORK/libdyn.so.1" || status=$?
 [ "$status" -eq 37 ] || fail "DSO user exited with $status, expected 37"
 
 # A second link writes the same bytes.
-"$WORK/oracle" --dynamic-link pie "$WORK/run.again" _start "$WORK/run.o" "$LIBC" "$LDSO"
+"$WORK/oracle" --dynamic-link pie "$WORK/run.again" _start - "$WORK/run.o" "$LIBC" "$LDSO"
 cmp -s "$WORK/run" "$WORK/run.again" || fail "PIE bytes differ between identical links"
 
 # GOTPCRELX relaxation (#8294) and .rela.dyn order (#8295): a clang -fPIE -O2
@@ -205,7 +205,7 @@ for want in 'GOTPCRELX[[:space:]]+tail' 'REX_GOTPCRELX[[:space:]]+counter' \
     expect "$WORK/gotpcrelx.o.dis" "R_X86_64_$want"
 done
 for mode in pie pie-lazy; do
-    "$WORK/oracle" --dynamic-link "$mode" "$WORK/gotpcrelx-$mode" _start \
+    "$WORK/oracle" --dynamic-link "$mode" "$WORK/gotpcrelx-$mode" _start - \
         "$WORK/gotpcrelx.o" "$WORK/gotpcrelx-defs.o" "$LIBC" "$LDSO"
     status=0
     "$WORK/gotpcrelx-$mode" > "$WORK/gotpcrelx-$mode.out" || status=$?
@@ -228,7 +228,7 @@ for mode in pie pie-lazy; do
     expect "$WORK/gotpcrelx-$mode.readelf" 'R_X86_64_GLOB_DAT .* exit@GLIBC_2\.2\.5'
 done
 reject "$WORK/gotpcrelx-pie-lazy.readelf" 'GNU_RELRO|BIND_NOW|Flags: NOW'
-"$WORK/oracle" --dynamic-link pie-lazy "$WORK/lazy" _start "$WORK/run.o" "$LIBC" "$LDSO"
+"$WORK/oracle" --dynamic-link pie-lazy "$WORK/lazy" _start - "$WORK/run.o" "$LIBC" "$LDSO"
 status=0
 "$WORK/lazy" > "$WORK/lazy.out" || status=$?
 [ "$status" -eq 42 ] || fail "lazy PIE exited with $status, expected 42"
@@ -242,7 +242,7 @@ reject "$WORK/lazy.readelf" 'GNU_RELRO|BIND_NOW|Flags: NOW'
 # the C-identifier section `mysec`, as GNU ld defines it.
 gcc -O1 -fPIE -fno-asynchronous-unwind-tables -c -x c "$SRC/dynamic-start-stop.c.in" \
     -o "$WORK/start-stop.o"
-"$WORK/oracle" --dynamic-link pie "$WORK/start-stop" _start "$WORK/start-stop.o" "$LIBC" "$LDSO"
+"$WORK/oracle" --dynamic-link pie "$WORK/start-stop" _start - "$WORK/start-stop.o" "$LIBC" "$LDSO"
 status=0
 "$WORK/start-stop" || status=$?
 [ "$status" -eq 7 ] || fail "__start_mysec PIE exited with $status, expected 7"
@@ -292,7 +292,7 @@ NR > 3 && $8 != "" {
 # requires the same output, exit status and loader view.
 crt_pie() {
     name=$1; shift
-    "$WORK/oracle" --dynamic-link pie "$WORK/$name" _start "$SCRT1" "$CRTI" "$BEGIN" \
+    "$WORK/oracle" --dynamic-link pie "$WORK/$name" _start - "$SCRT1" "$CRTI" "$BEGIN" \
         "$@" "$SCRIPT" "$END" "$CRTN" -- $PROFILE
     "$LLD" -pie -z now -z relro --hash-style=gnu --eh-frame-hdr \
         --dynamic-linker /lib64/ld-linux-x86-64.so.2 -rpath '$ORIGIN/lib' \
@@ -334,5 +334,91 @@ printf '%s\n' 'typelisp: 42 pid' 'c: constructor' 'status 42' \
     | cmp -s - "$WORK/crt-typelisp.out" \
     || fail "TypeLisp PIE output differs: $(cat "$WORK/crt-typelisp.out")"
 expect "$WORK/crt-typelisp.view" '^R R_X86_64_JUMP_SLOT getpid@GLIBC_2\.2\.5$'
+
+# A TypeLisp shared-object code-model DSO (#7042), linked with
+# dynamic-dso.map.in's export allowlist: exactly the shim's five listed
+# functions reach .dynsym, the TypeLisp symbols, the hidden `dso_hidden` and
+# the unlisted default `shim_unlisted` do not, and ld.lld's link of the same
+# inputs and map agrees on the loader view. gcc and clang C consumers, linked
+# through the C runtime by both linkers and found by $ORIGIN/lib, interpose
+# `dso_value`: the DSO's internal call through `dso_calls_value` reaches the
+# executable's definition, while the protected `dso_protected` stays bound
+# within the DSO.
+mkdir -p "$WORK/lib" "$WORK/dso-lld"
+TYPELISP_BACKEND_CODE_MODEL=shared-object "$TL" compile "$SRC/dynamic_dso_lib.tl" \
+    -o "$WORK/dso-tl.s" --stdlib-root stdlib > /dev/null
+"$TL" assemble "$WORK/dso-tl.s" -o "$WORK/dso-tl.o"
+gcc -O1 -fPIC -c -x c "$SRC/dynamic-dso-shim.c.in" -o "$WORK/dso-shim.o"
+"$WORK/oracle" --dynamic-link dso "$WORK/lib/libdyn.so.1" - "$SRC/dynamic-dso.map.in" \
+    "$WORK/dso-tl.o" "$WORK/dso-shim.o"
+"$LLD" -shared -z now -z relro --hash-style=gnu --eh-frame-hdr -soname libdyn.so.1 \
+    --version-script "$SRC/dynamic-dso.map.in" -o "$WORK/dso-lld/libdyn.so.1" \
+    "$WORK/dso-tl.o" "$WORK/dso-shim.o"
+# ld.lld gives a DSO a PT_PHDR; GNU ld, which this linker follows, does not.
+loader_view "$WORK/lib/libdyn.so.1" > "$WORK/dso-tl.view"
+loader_view "$WORK/dso-lld/libdyn.so.1" | grep -v '^P PHDR$' > "$WORK/dso-tl.lld.view"
+diff -u "$WORK/dso-tl.lld.view" "$WORK/dso-tl.view" >&2 \
+    || fail "the TypeLisp DSO's loader view differs from ld.lld's"
+awk '$1 == "S" && $5 == "DEF" { print $4, $6 }' "$WORK/dso-tl.view" | sort -k2 \
+    | tr '\n' ' ' > "$WORK/dso-tl.exports"
+expect "$WORK/dso-tl.exports" '^DEFAULT dso_calls_protected DEFAULT dso_calls_value PROTECTED dso_protected DEFAULT dso_value DEFAULT tl_mix $'
+expect "$WORK/dso-tl.view" '^R R_X86_64_JUMP_SLOT dso_value$'
+# The internal path finds no external tool: a second link with no PATH writes
+# the same bytes.
+env -i PATH=/nonexistent "$WORK/oracle" --dynamic-link dso "$WORK/dso-again.so" - \
+    "$SRC/dynamic-dso.map.in" "$WORK/dso-tl.o" "$WORK/dso-shim.o"
+cmp -s "$WORK/lib/libdyn.so.1" "$WORK/dso-again.so" \
+    || fail "DSO bytes differ between identical links"
+for cc in gcc "$CLANG"; do
+    name=dso-user-$(basename "$cc")
+    "$cc" -O1 -fPIE -c -x c "$SRC/dynamic-dso-user.c.in" -o "$WORK/$name.o"
+    crt_pie "$name" "$WORK/$name.o" "$WORK/lib/libdyn.so.1"
+    printf '%s\n' 'mix 42 value 7 protected 8' 'status 8' | cmp -s - "$WORK/$name.out" \
+        || fail "$name output differs: $(cat "$WORK/$name.out")"
+    expect "$WORK/$name.view" '^S FUNC GLOBAL DEFAULT DEF dso_value$'
+    expect "$WORK/$name.view" '^D \(NEEDED\) Shared library: \[libdyn\.so\.1\]$'
+done
+
+# Versioned providers (#7042): a GNU-linked DSO defines `ver_func@VER_1`
+# (non-default) and `ver_func@@VER_2` (default). The consumer's plain
+# reference binds VER_2 and its `.symver` reference VER_1; both linkers'
+# images run alike and need both versions. A reference to a version the
+# provider lacks, and a reference with no provider, fail both links.
+gcc -O1 -fPIC -c -x c "$SRC/dynamic-ver-provider.c.in" -o "$WORK/ver-provider.o"
+ld -shared --version-script "$SRC/dynamic-ver-provider.map.in" -soname libver.so.1 \
+    "$WORK/ver-provider.o" -o "$WORK/lib/libver.so.1"
+for cc in gcc "$CLANG"; do
+    name=ver-user-$(basename "$cc")
+    "$cc" -O1 -fPIE -c -x c "$SRC/dynamic-ver-user.c.in" -o "$WORK/$name.o"
+    crt_pie "$name" "$WORK/$name.o" "$WORK/lib/libver.so.1"
+    printf '%s\n' 'versions 2 1 10 30' 'status 42' | cmp -s - "$WORK/$name.out" \
+        || fail "$name output differs: $(cat "$WORK/$name.out")"
+    expect "$WORK/$name.view" '^R R_X86_64_JUMP_SLOT ver_func@VER_2$'
+    expect "$WORK/$name.view" '^R R_X86_64_JUMP_SLOT ver_func@VER_1$'
+    expect "$WORK/$name.view" '^V Name: VER_1$'
+    expect "$WORK/$name.view" '^V Name: VER_2$'
+done
+# $1: a name; $2 and $3: patterns this linker's and ld.lld's diagnostics must
+# match; $4...: the objects. Both linkers must refuse the link.
+crt_refused() {
+    name=$1; want=$2; want_lld=$3; shift 3
+    if "$WORK/oracle" --dynamic-link pie "$WORK/$name" _start - "$SCRT1" "$CRTI" \
+        "$BEGIN" "$@" "$SCRIPT" "$END" "$CRTN" -- $PROFILE 2> "$WORK/$name.err"; then
+        fail "$name linked"
+    fi
+    grep -Eq -- "$want" "$WORK/$name.err" || fail "$name: $(cat "$WORK/$name.err")"
+    if "$LLD" -pie --dynamic-linker /lib64/ld-linux-x86-64.so.2 -o "$WORK/$name.lld" \
+        "$SCRT1" "$CRTI" "$BEGIN" "$@" "$SCRIPT" "$END" "$CRTN" 2> "$WORK/$name.lld.err"; then
+        fail "ld.lld linked $name"
+    fi
+    grep -Eq -- "$want_lld" "$WORK/$name.lld.err" \
+        || fail "$name: ld.lld: $(cat "$WORK/$name.lld.err")"
+}
+gcc -O1 -fPIE -DVER_MISSING -c -x c "$SRC/dynamic-ver-user.c.in" -o "$WORK/ver-missing.o"
+crt_refused ver-mismatch \
+    '^`ver_func@VER_9`: libver\.so\.1 lacks version VER_9 \(available: ver_func@@VER_2, ver_func@VER_1\)$' \
+    'undefined symbol: ver_func@VER_9$' "$WORK/ver-missing.o" "$WORK/lib/libver.so.1"
+crt_refused ver-no-provider '^no selected input provides `ver_func' 'undefined symbol: ver_func' \
+    "$WORK/ver-user-gcc.o"
 
 echo "ELF dynamic image oracle: PIE and DSO images, with TLS and unwind tables, load and run."

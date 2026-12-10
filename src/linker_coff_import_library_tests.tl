@@ -2,6 +2,7 @@
 ;; file (tests/fixtures/coff_import_library_amd64/README.md). LLVM writes the
 ;; DEF ordinal into a named import's hint; this writer uses the name-table
 ;; position, so those two bytes per named short member are the only difference.
+(import linker_coff_export_row as export_row)
 (import compiler_archive as archives)
 (import compiler_assemble_windows_x64 as coff_asm)
 (import compiler_backend_state as target)
@@ -31,22 +32,22 @@
 
 ;; example.def: Func @1, Data @2 DATA, Ord @7 NONAME, Alias = Func @4,
 ;; Hidden @5 PRIVATE, Const @6 CONSTANT.
-(define (example) : (__tl_dyn-array implib.CoffExport)
+(define (example) : (__tl_dyn-array export_row.CoffExport)
   (__tl_make-array
-    (implib.CoffExport "Func" "Func" 1 0 false)
-    (implib.CoffExport "Data" "Data" 2 1 false)
-    (implib.CoffExport "Ord" "" 7 0 false)
-    (implib.CoffExport "Alias" "Alias" 4 0 false)
-    (implib.CoffExport "Hidden" "Hidden" 5 0 true)
-    (implib.CoffExport "Const" "Const" 6 2 false)))
+    (export_row.CoffExport "Func" "Func" 1 0 false)
+    (export_row.CoffExport "Data" "Data" 2 1 false)
+    (export_row.CoffExport "Ord" "" 7 0 false)
+    (export_row.CoffExport "Alias" "Alias" 4 0 false)
+    (export_row.CoffExport "Hidden" "Hidden" 5 0 true)
+    (export_row.CoffExport "Const" "Const" 6 2 false)))
 
-(define (written [exports : (& e (__tl_dyn-array implib.CoffExport))]) : String
+(define (written [exports : (& e (__tl_dyn-array export_row.CoffExport))]) : String
   (match (implib.write "example.dll" exports)
     [(Ok bytes) bytes]
     [(Err why) (cat.str-cat "error: " why)]))
 
 (define (rejects
-  [exports : (__tl_dyn-array implib.CoffExport)]
+  [exports : (__tl_dyn-array export_row.CoffExport)]
   [expected : (& str)]
   [label : (& str)]) : unit
   (match (implib.write "example.dll" (& exports))
@@ -226,15 +227,15 @@
     [(Err why)
       (test.assert-string-eq (& why) "invalid DLL basename" "DLL basename")]))
 
-(define (wide [count : i64]) : (__tl_dyn-array implib.CoffExport)
+(define (wide [count : i64]) : (__tl_dyn-array export_row.CoffExport)
   (let
-    [rows (__tl_make-array implib.CoffExport count)]
+    [rows (__tl_make-array export_row.CoffExport count)]
     (for [i (iterator.range 0 count)]
       (let
         [name (cat.str-cat "Export_" (string.int->string (- count i)))]
         (set!
           (array-ref rows i)
-          (implib.CoffExport
+          (export_row.CoffExport
             (string.copy (& name))
             name
             (+ i 1)
@@ -244,15 +245,15 @@
 
 ;; Code-only exports `Export_1` .. `Export_<count>`; each table is a prefix of
 ;; the next, so admission is monotone in the count.
-(define (code-only [count : i64]) : (__tl_dyn-array implib.CoffExport)
+(define (code-only [count : i64]) : (__tl_dyn-array export_row.CoffExport)
   (let
-    [rows (__tl_make-array implib.CoffExport count)]
+    [rows (__tl_make-array export_row.CoffExport count)]
     (for [i (iterator.range 0 count)]
       (let
         [name (cat.str-cat "Export_" (string.int->string (+ i 1)))]
         (set!
           (array-ref rows i)
-          (implib.CoffExport (string.copy (& name)) name (+ i 1) 0 false))))
+          (export_row.CoffExport (string.copy (& name)) name (+ i 1) 0 false))))
     rows))
 
 ;; The largest library the import-library budget retains (#11281): the whole

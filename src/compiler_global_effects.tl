@@ -101,9 +101,15 @@
   (words.push-ref! (&mut graph.links) next)
   (/ (words.len (& graph.links)) 2))
 
+;; A new edge may change every summary.
+(define (forget-summaries! [graph : (&mut graph Graph)]) : unit
+  (unless
+    (ids.is-empty? (& graph.summaries))
+    (ids.clear-ref! (&mut graph.summaries))
+    (set! graph.summary-arrays (__tl_make-array (__tl_dyn-array i64) 0))))
+
 (define (add-call! [graph : (&mut graph Graph)] [caller : i64] [callee : i64]) : unit
-  (ids.clear-ref! (&mut graph.summaries))
-  (set! graph.summary-arrays (__tl_make-array (__tl_dyn-array i64) 0))
+  (forget-summaries! graph)
   (let
     [head : i64 (array-ref graph.callers callee)]
     (when (= head 0) (words.push-ref! (&mut graph.callee-nodes) callee))
@@ -115,8 +121,7 @@
   [graph : (&mut graph Graph)]
   [function : i64]
   [global : i64]) : unit
-  (ids.clear-ref! (&mut graph.summaries))
-  (set! graph.summary-arrays (__tl_make-array (__tl_dyn-array i64) 0))
+  (forget-summaries! graph)
   (let
     [head : i64 (ids.get-value-or (& graph.writers) global 0)]
     [next : i64 (link! graph function head)]

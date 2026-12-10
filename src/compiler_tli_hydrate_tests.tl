@@ -777,6 +777,27 @@
     (fs.try-remove-dir-if-exists (& lib))
     unit))
 
+(define (tli-test-owned-trust? [options : (& cli_option.TliSysrootOptions)]) : bool
+  (match (sysroot.tli-sysroot-trust options)
+    [(Owned) true]
+    [_ false]))
+
+(test
+  tli-sysroot-trust-is-owned-only-beside-the-compiler
+  (test.assert-true
+    (tli-test-owned-trust?
+      (& (cli_option.TliSysrootOptions "" false "" "" "bin/typelisp" "")))
+    "automatic discovery owns its sysroot")
+  (test.assert-false
+    (tli-test-owned-trust?
+      (&
+        (cli_option.TliSysrootOptions "explicit" false "" "" "bin/typelisp" "")))
+    "--sysroot is verified")
+  (test.assert-false
+    (tli-test-owned-trust?
+      (& (cli_option.TliSysrootOptions "" false "env" "" "bin/typelisp" "")))
+    "an environment sysroot is verified"))
+
 (test
   tli-sysroot-selection-order
   (tli-test-mkdir "target")

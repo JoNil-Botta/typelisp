@@ -1,0 +1,2 @@
+{"path":"src/tests/c_function_pointer_types.tl","owner":"decl-v1/4:test24:c-function-type-identity","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"2/1/1:(12/3:not1/1:(12/1:=12/5:first12/12:other-result2/1:)2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"src/tests/c_function_pointer_types.tl","owner":"decl-v1/4:test24:c-function-type-identity","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"2/1/1:(12/3:not1/1:(12/1:=12/5:first12/8:ordinary2/1:)2/1:)","provenance":"editable-source","occurrence":0}

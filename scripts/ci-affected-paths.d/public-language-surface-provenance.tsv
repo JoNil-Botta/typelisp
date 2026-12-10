@@ -1,0 +1,15 @@
+path	required	advisory	reason
+scripts/verify-public-language-surface.sh	stage2-public-language-surface-provenance	-	Replays the public-language provenance and safety fixtures.
+tests/integration/private_intrinsic_provenance.tl	stage2-public-language-surface-provenance	@corpus	Private fallback provenance fixture.
+tests/integration/generated_string_vector_private_intrinsics.tl	stage2-public-language-surface-provenance	@corpus	Public generated modules that contain private fallbacks.
+tests/integration/comptime_current_module.tl	stage2-public-language-surface-provenance	@corpus	CTFE module identity fixture replayed in reused jobs.
+tests/safety/entry_value_scope_u2_nested_reflected_expr_string_ok.tl	stage2-public-language-surface-provenance	@corpus	Unrelated CTFE job between reused provenance checks.
+tests/safety/raw_pointer_values_defined.tl	stage2-public-language-surface-provenance	@corpus	Safe raw-pointer value operations.
+tests/safety/macro_unsafe_hygiene_repro_reject.tl	stage2-public-language-surface-provenance	@corpus	Unsafe macro expansion keeps its diagnostic.
+tests/inline/stdlib_eq.tl	stage2-public-language-surface-provenance	@corpus	Positive control for public generated equality.
+src/compiler_intern_state*.tl	stage2-public-language-surface-provenance	@compiler	Macro definition identity retained across jobs.
+src/compiler_ctfe*.tl	stage2-public-language-surface-provenance	@compiler	CTFE dispatch and private string macros.
+src/tlci_core*.tl	stage2-public-language-surface-provenance	@compiler	TLCI string helpers over private fallbacks.
+stdlib/eq*.tl	stage2-public-language-surface-provenance	@stdlib	Generated equality over private string fallbacks.
+stdlib/math*.tl	stage2-public-language-surface-provenance	@stdlib	Float wrappers over private fallbacks.
+stdlib/string*.tl	stage2-public-language-surface-provenance	@stdlib	String wrappers over private fallbacks.

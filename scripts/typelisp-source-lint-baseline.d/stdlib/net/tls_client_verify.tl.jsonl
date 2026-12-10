@@ -1,0 +1,1 @@
+{"path":"stdlib/net/tls_client_verify.tl","owner":"decl-v1/6:define18:certificate-verify","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"1T/1/1:(12/1:&12/3:key2/1:)","provenance":"editable-source","occurrence":0}

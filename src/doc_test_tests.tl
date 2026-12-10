@@ -990,7 +990,7 @@ typecheck: return type mismatch"))]
           (compiler_load.compiler-pkg-deps-empty))]
       (and
         (doc_test.doc-test-run-report-ok? (& report))
-        (= (doc_test.doc-test-run-report-count report) 3)))))
+        (= (doc_test.doc-test-run-report-count-ref (& report)) 3)))))
 
 (define (doc-test-advisory-list-single [diagnostic : cdiag.CompilerDiagnostic]) : cdiag.CompilerAdvisoryList
   (let

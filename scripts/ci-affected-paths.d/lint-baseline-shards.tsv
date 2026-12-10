@@ -1,0 +1,2 @@
+path	required	advisory	reason
+scripts/typelisp-source-lint-baseline.d/*	typelisp-source-lint,stage2-examples,stage2-stdlib-modules-and-fixtures	-	Per-source lint debt shards read by the source, example and stdlib concat lint passes.

@@ -164,10 +164,6 @@
 
 ;; Source symbols remain ids from lexer through reader and parser. Consumers
 ;; request display text explicitly only when diagnostics or data formats need it.
-;: Preserve the lexer-assigned id across the reader/parser boundary.
-(define (symbol-id [name-id : ci.InternSyntaxId]) : i64
-  (ci.intern-syntax-id-value name-id))
-
 ;: Intern a process-stable parser literal once and memoize its String object.
 (define (stable-symbol-id [text : (& str)]) : i64
   (ci.intern-source-slice text 0 (ci.intern-private-string-length text)))

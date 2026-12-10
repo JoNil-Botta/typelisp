@@ -1176,7 +1176,9 @@ macro-name or declaration-identity exception in parser, expansion, or
 typechecking; a renamed copy of the declaration has the same semantics.
 
 Macro bodies can build expression literals with `expr-bool`, `expr-int`,
-`expr-string`, and `expr-var`. `expr-binary-data` builds an opaque
+`expr-string`, and `expr-var`. An `expr-var` name resolves at the macro's use
+site; `module-value-expr` names a value of the macro's defining module.
+`expr-binary-data` builds an opaque
 `(__tl_dyn-array u8)` static payload from a compile-time string, without
 materializing array-literal syntax. `expr-struct-get` builds a field access whose
 field token is computed during macro CTFE, `expr-tuple-ref` builds a tuple
@@ -1420,7 +1422,9 @@ categories:
   directly; multiple returned declarations are treated as if wrapped in an
   implicit `(begin ...)`. No import binding is created. This form is for
   one-off helper declarations; module-shaped reusable families should prefer
-  `: Module`.
+  `: Module`. Declaration operands such as a `define` or `defmacro` form arrive
+  unexpanded: `comptime.expr-*` inspection sees their source syntax, and macro
+  calls inside them are expanded after the result is spliced.
 
 Expression macros are the expression-position form above: the declared result
 is the produced expression type that the expansion must satisfy after
@@ -11431,7 +11435,7 @@ of the call agrees, with a machine-applicable
 edit that passes `r`). Each is suppressible with `;; lint-allow: <rule-id>` or a project
 `(lint (rule <rule-id> allow))`. `lint --baseline <file>` grandfathers
 recorded findings by a portable identity; the repository's own gate keeps its
-remaining debt in `scripts/typelisp-source-lint-baseline.jsonl`.
+remaining debt in per-source shards under `scripts/typelisp-source-lint-baseline.d/`.
 `--name-case` enables four independently suppressible rules:
 `global-name-case` for kebab-case top-level values,
 `function-name-case` for kebab-case functions, dispatch functions, and macros,

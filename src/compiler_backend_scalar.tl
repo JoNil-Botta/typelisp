@@ -12847,6 +12847,56 @@
       ty
       backend-state)))
 
+;; If `lhs` is register-homed and dead immediately after this instruction (both
+;; the value's own interval ends here and no live value or coalesced alias
+;; occupies its register at the next instruction), reuse `lhs-reg` directly as
+;; the scratch/result register of a spilled-dst BinOp instead of scavenging
+;; another register or booking an emergency save/restore.
+(define (compiler-backend-dying-lhs-reg-for-spill-binop
+  [backend-state : be_state.CompilerBackendState]
+  [lhs : (& compiler_ir_types.CompilerIrValue)]
+  [lhs-reg : (& lhs-reg str)]
+  [exclude-reg : (& exclude-reg str)]) : String
+  (when
+    (or
+      (string.eq lhs-reg "")
+      (and (not (string.eq exclude-reg "")) (string.eq lhs-reg exclude-reg))
+      (compiler-backend-value-live-after-here? backend-state lhs))
+    (return ""))
+  (let
+    [function-state : be_state.CompilerBackendFunctionState
+      (be_state.compiler-backend-state-function-state backend-state)]
+    [point : i64
+      (be_state.compiler-backend-function-state-emission-point function-state)]
+    [occupied-masks : (__tl_dyn-array i64)
+      (be_state.compiler-backend-function-scratch-i64-array
+        function-state
+        be_state.compiler-backend-scratch-i64-array-scavenge-occupied-masks)]
+    [next-idx : i64 (+ (/ point 2) 1)]
+    [reg-id : i64 (compiler_abi.compiler-abi-register-id-from-spelling lhs-reg)]
+    [bit : i64 (be_operand.compiler-backend-scavenge-reg-id-bit reg-id)]
+    [plan-mask : i64
+      (be_state.compiler-backend-function-scratch-i64
+        function-state
+        be_state.compiler-backend-scratch-i64-scavenge-plan-reg-mask)]
+    (if (and
+      (>= point 0)
+      (> (array-length occupied-masks) 0)
+      (< next-idx (array-length occupied-masks))
+      (!= bit 0)
+      (be_operand.compiler-backend-scavenge-narrow-window? function-state)
+      (=
+        (bit-and
+          (be_operand.compiler-backend-scavenge-phi-edge-mask function-state)
+          bit)
+        0)
+      (= (bit-and (array-ref occupied-masks next-idx) bit) 0)
+      (or
+        (not (be_operand.compiler-backend-callee-saved-reg? reg-id))
+        (!= (bit-and plan-mask bit) 0)))
+      (string.copy lhs-reg)
+      "")))
+
 (define (compiler-backend-emit-binop-spill-direct-immediate
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -12860,18 +12910,26 @@
   [imm : String]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
-    [result-reg : String
-      (be_operand.compiler-backend-scavenge-reg
-        dst
-        (compiler-backend-binop-scavenge-exclude-for-op op)
-        5
-        "%r8"
-        backend-state)]
     [lhs-reg : String
       (be_operand.compiler-backend-value-scalar-register
         backend-state
         assignments
         lhs)]
+    [dying-lhs : String
+      (compiler-backend-dying-lhs-reg-for-spill-binop
+        backend-state
+        (& lhs)
+        (& lhs-reg)
+        "")]
+    [result-reg : String
+      (if (not (string.eq (& dying-lhs) ""))
+        dying-lhs
+        (be_operand.compiler-backend-scavenge-reg
+          dst
+          (compiler-backend-binop-scavenge-exclude-for-op op)
+          5
+          "%r8"
+          backend-state))]
     ;; `x + 0` / `x - 0` are x at every width (wrapping included): the
     ;; staged lhs move is the whole result, so no arithmetic follows.
     [zero-addsub? : bool
@@ -13001,21 +13059,30 @@
         rhs
         operand-ty
         backend-state)]
-    [exclude : (__tl_dyn-array String)
-      (if (string.eq rhs-reg "")
-        (compiler-backend-binop-scavenge-exclude-for-op op)
-        (compiler-backend-scavenge-exclude-with rhs-reg))]
-    [exclude-n : i64
-      (if (string.eq rhs-reg "")
-        5
-        6)]
+    [lhs-reg : String
+      (be_operand.compiler-backend-value-scalar-register
+        backend-state
+        assignments
+        lhs)]
+    [dying-lhs : String
+      (compiler-backend-dying-lhs-reg-for-spill-binop
+        backend-state
+        (& lhs)
+        (& lhs-reg)
+        (& rhs-reg))]
     [result-reg : String
-      (be_operand.compiler-backend-scavenge-reg
-        dst
-        exclude
-        exclude-n
-        "%r8"
-        backend-state)]
+      (if (not (string.eq (& dying-lhs) ""))
+        dying-lhs
+        (be_operand.compiler-backend-scavenge-reg
+          dst
+          (if (string.eq rhs-reg "")
+            (compiler-backend-binop-scavenge-exclude-for-op op)
+            (compiler-backend-scavenge-exclude-with rhs-reg))
+          (if (string.eq rhs-reg "")
+            5
+            6)
+          "%r8"
+          backend-state))]
     [lhs-asm
       (try
         (be_operand.compiler-backend-emit-load-value
@@ -17962,6 +18029,96 @@
             dst-reg
             ")\n")]))))
 
+;; Extract the exact XMM clobber bitmask (`1 << N` for `%xmmN`, rotating
+;; `%xmm2-5` range by leading byte count, 0 for an empty body, or -1
+;; fail-closed) from a canonical copy-thunk key (`bytes|src|dst|dst-bias|xmm`).
+(define (compiler-backend-copy-thunk-key-xmm-mask
+  [key : (& str)]
+  [body : (& str)]) : i64
+  (if (= (string.string-length body) 0)
+    0
+    (let
+      [klen : i64 (string.string-length key)]
+      [data : (Ptr u8)
+        (unsafe
+          (string-data key))]
+      [bar : i64 (- klen 1)]
+      (while (and
+        (>= bar 0)
+        (!= (be_state.compiler-backend-peephole-byte-at data bar) 124))
+        (-= bar 1))
+      (let
+        [s : i64 (+ bar 1)]
+        [len : i64 (- klen s)]
+        (cond
+          [(not
+              (and
+                (>= len 5)
+                (= (be_state.compiler-backend-peephole-byte-at data s) 37)
+                (=
+                  (be_state.compiler-backend-peephole-byte-at data (+ s 1))
+                  120)
+                (=
+                  (be_state.compiler-backend-peephole-byte-at data (+ s 2))
+                  109)
+                (=
+                  (be_state.compiler-backend-peephole-byte-at data (+ s 3))
+                  109)))
+            -1]
+          [(or (= len 5) (= len 6))
+            (let
+              [d0 : i64
+                (be_state.compiler-backend-peephole-byte-at data (+ s 4))]
+              (cond
+                [(or (< d0 48) (> d0 57)) -1]
+                [(= len 5) (shl 1 (- d0 48))]
+                [else
+                  (let
+                    [d1 : i64
+                      (be_state.compiler-backend-peephole-byte-at data (+ s 5))]
+                    (if (or (< d1 48) (> d1 57))
+                      -1
+                      (let
+                        [reg : i64 (+ (* (- d0 48) 10) (- d1 48))]
+                        (if (< reg 16)
+                          (shl 1 reg)
+                          -1))))]))]
+          [(and
+              (= len 7)
+              (= (be_state.compiler-backend-peephole-byte-at data (+ s 4)) 50)
+              (= (be_state.compiler-backend-peephole-byte-at data (+ s 5)) 45)
+              (= (be_state.compiler-backend-peephole-byte-at data (+ s 6)) 53))
+            (let
+              [i : i64 0]
+              [bytes : i64 0]
+              [ok : bool true]
+              (while (and
+                ok
+                (< i bar)
+                (!= (be_state.compiler-backend-peephole-byte-at data i) 124))
+                (let
+                  [ch : i64 (be_state.compiler-backend-peephole-byte-at data i)]
+                  (if (and (>= ch 48) (<= ch 57))
+                    (set!
+                      bytes
+                      (if (< bytes 64)
+                        (+ (* bytes 10) (- ch 48))
+                        64))
+                    (set! ok false)))
+                (+= i 1))
+              (cond
+                [(or
+                    (not ok)
+                    (= i 0)
+                    (<= bytes 0)
+                    (!= (be_state.compiler-backend-peephole-byte-at data i) 124))
+                  -1]
+                [(>= bytes 64) 60]
+                [(>= bytes 48) 28]
+                [(>= bytes 32) 12]
+                [else 4]))]
+          [else -1])))))
+
 ;; Register `key`'s thunk (its instruction text is `body`) and return the
 ;; symbol to call. The index is the registration order, so the symbols and the
 ;; emitted program text depend only on emission order.
@@ -17980,6 +18137,10 @@
           [index : i64 (compiler-backend-state-copy-thunk-count backend-state)]
           [bodies : (__tl_dyn-array String)
             (compiler-backend-state-copy-thunk-bodies backend-state)]
+          [xmm-mask : i64
+            (compiler-backend-copy-thunk-key-xmm-mask (& key) (& body))]
+          [masks : (__tl_dyn-array i64)
+            (be_state.compiler-backend-state-copy-thunk-xmm-masks backend-state)]
           (if (< index (array-length bodies))
             (set! (array-ref bodies index) body)
             (begin
@@ -17987,6 +18148,13 @@
               (compiler-backend-state-set-copy-thunk-bodies!
                 backend-state
                 bodies)))
+          (if (< index (array-length masks))
+            (set! (array-ref masks index) xmm-mask)
+            (begin
+              (__tl_array-push! masks xmm-mask)
+              (be_state.compiler-backend-state-set-copy-thunk-xmm-masks!
+                backend-state
+                masks)))
           (backend_string_i64_map.insert-ref! (&mut seen) key index)
           (compiler-backend-state-set-copy-thunks! backend-state seen)
           (compiler-backend-state-set-copy-thunk-count!

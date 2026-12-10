@@ -5,8 +5,7 @@
 # gate, the reference workflow and the ledger make is a function of record files
 # and integers, so `scripts/self-compile.sh --self-test` can drive each rule
 # from fixtures.
-# perf/README.md (`self_compile`) describes the contract; #9307 and council
-# decision D-C15-9307 define it.
+# perf/README.md (`self_compile`) describes the contract; #9307 defines it.
 
 SC_METRIC=self_compile/compile_cli_opt1
 SC_RECORD_SCHEMA=typelisp-self-compile-record/1
@@ -71,7 +70,7 @@ sc_pr_gate_ppm_set() {
 }
 
 # Reuse key and measurement identity: two measurements may be subtracted only
-# when every one of these fields is equal (D-C15 amendment 4). The kernel is
+# when every one of these fields is equal. The kernel is
 # recorded as info.kernel but not bound: Cachegrind counts guest user-space
 # instructions of a static binary, and hosted runners alternate kernels. That
 # field is not required, so a record published before it was recorded (it then
@@ -476,9 +475,8 @@ sc_gate_decide() {
     else
         _sgd_status=IMPROVEMENT
     fi
-    # D-C15 amendment 10: a cost beyond +5000 ppm, declared or measured, is
-    # non-routine; an improvement beyond -5000 ppm needs both reviewers to
-    # explain its source.
+    # A cost beyond +5000 ppm, declared or measured, is non-routine; an
+    # improvement beyond -5000 ppm must have its source explained.
     _sgd_routing=routine
     if [ "$(sc_ppm_exceeds "$_sgd_own" "$_sgd_base" 5000)" = yes ]; then
         if [ "$(sc_bn cmp "$_sgd_own" 0)" -gt 0 ]; then

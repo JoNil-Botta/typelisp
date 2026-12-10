@@ -568,11 +568,14 @@ same "{{dir}}/step3.stdout" "{{stdout}}"
 step embedded-effects
 run run --direct observational_enum_discards.tl
 exit 42
-stderr empty
+# run publishes the must-use result of its own check, as build does (#7429).
+stderr count-fixed = 1 warning[unused-must-use-value]: unused must-use value of type RecoverableResult
+stderr contains observational_enum_discards.tl:85:3
 step source-effects
 run run --direct observational_enum_discards.tl --stdlib-root source-stdlib
 exit 42
-stderr empty
+stderr count-fixed = 1 warning[unused-must-use-value]: unused must-use value of type RecoverableResult
+stderr contains observational_enum_discards.tl:85:3
 step format-discards
 run fmt --check observational_enum_discards.tl
 exit 0

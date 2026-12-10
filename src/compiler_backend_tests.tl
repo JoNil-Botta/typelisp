@@ -12,6 +12,7 @@
 (import compiler_object_layout as layout)
 (import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_backend as backend)
+(import compiler_x64_mir_ipra as x64_ipra)
 (import compiler_backend_calls as be_calls)
 (import compiler_backend_scalar as be_scalar)
 (import compiler_backend_peephole as be_peephole)
@@ -54069,93 +54070,87 @@ entry:
     [state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))]
-    [leaf-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [leaf-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "_tl_leaf:\n    .cfi_startproc\n    movl $1, %eax\n    addq %rdi, %r10\n    xorps %xmm2, %xmm2\n    movq %r10, -8(%rsp)\n    ret\n    .cfi_endproc\n"
         false
         state)]
-    [idiv-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [idiv-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    cqto\n    idivq %rcx\n    ret\n"
         false
         state)]
-    [imul2-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [imul2-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    imulq %rdi, %rsi\n    ret\n"
         false
         state)]
-    [imul1-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [imul1-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    imulq %rcx\n    ret\n"
         false
         state)]
-    [abort-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [abort-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    cmpq %rsi, %rdi\n    jb .Lok\n    call .L_tl_abort_tl_oob_abort_at\n.Lok:\n    movq %rdi, %rax\n    ret\n"
         false
         state)]
-    [syscall-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [syscall-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    syscall\n    ret\n"
         false
         state)]
-    [unknown-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [unknown-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    foobarq %rdi, %rax\n    ret\n"
         false
         state)]
-    [vgather-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [vgather-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    vgatherdps %ymm2, (%rdi,%ymm1,4), %ymm0\n    ret\n"
         false
         state)]
-    [switch-ok-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
-        "    jmp *(%r10)\n"
-        false
-        state)]
-    [tail-ind-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
-        "    jmp *%r11\n"
-        true
-        state)]
-    [movsq-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [switch-ok-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone "    jmp *(%r10)\n" false state)]
+    [tail-ind-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone "    jmp *%r11\n" true state)]
+    [movsq-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    movsq\n    ret\n"
         false
         state)]
-    [movsb-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [movsb-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    movsb\n    ret\n"
         false
         state)]
-    [movsbq-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [movsbq-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    movsbq (%rdi), %r8\n    ret\n"
         false
         state)]
-    [semi-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [semi-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    nop; movq $1, %r8\n    ret\n"
         false
         state)]
-    [semi-label-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [semi-label-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "foo: movq $1, %r8; bar:\n    ret\n"
         false
         state)]
-    [jcc-local-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [jcc-local-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    testq %rdi, %rdi\n    je .Ldone\n    jne 1f\n1:\n.Ldone:\n    ret\n"
         false
         state)]
-    [jcc-nonlocal-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [jcc-nonlocal-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    testq %rdi, %rdi\n    je _tl_other\n    ret\n"
         false
         state)]
-    [jcc-tail-merge-acc : backend.CompilerBackendIpraScanAcc
-      (backend.compiler-backend-ipra-scan-text-standalone
+    [jcc-tail-merge-acc : x64_ipra.MirIpraClobberAcc
+      (x64_ipra.mir-ipra-scan-text-standalone
         "    testq %rdi, %rdi\n    jne .L_tl_tail_1\n    ret\n"
         false
         state)]
@@ -54686,6 +54681,310 @@ entry:
           "phi parallel move emits reg-to-reg read of %r12 before zeroing %r12")]
       [(Err _)
         (test.assert-true false "phi edge copy emission unexpectedly failed")])))
+
+;; #10676: spilled-dst immediate BinOp reuses a register-homed `lhs` in-place
+;; iff `lhs` dies at this instruction AND no other live/coalesced value occupies
+;; its register at the next instruction (avoiding emergency save/restore).
+(test
+  backend-spill-binop-dying-lhs-reuse
+  (let
+    [all-gp : i64
+      (bit-or
+        (bit-or
+          (bit-or
+            (be_operand.compiler-backend-scavenge-reg-bit "%r9")
+            (be_operand.compiler-backend-scavenge-reg-bit "%rcx"))
+          (bit-or
+            (be_operand.compiler-backend-scavenge-reg-bit "%rdx")
+            (be_operand.compiler-backend-scavenge-reg-bit "%r10")))
+        (bit-or
+          (bit-or
+            (be_operand.compiler-backend-scavenge-reg-bit "%r11")
+            (be_operand.compiler-backend-scavenge-reg-bit "%r8"))
+          (bit-or
+            (bit-or
+              (be_operand.compiler-backend-scavenge-reg-bit "%r12")
+              (be_operand.compiler-backend-scavenge-reg-bit "%r13"))
+            (bit-or
+              (bit-or
+                (be_operand.compiler-backend-scavenge-reg-bit "%r14")
+                (be_operand.compiler-backend-scavenge-reg-bit "%r15"))
+              (bit-or
+                (bit-or
+                  (be_operand.compiler-backend-scavenge-reg-bit "%rbx")
+                  (be_operand.compiler-backend-scavenge-reg-bit "%rsi"))
+                (bit-or
+                  (be_operand.compiler-backend-scavenge-reg-bit "%rdi")
+                  (be_operand.compiler-backend-scavenge-reg-bit "%rax")))))))]
+    [r9-bit : i64 (be_operand.compiler-backend-scavenge-reg-bit "%r9")]
+    [assignments : regalloc.CompilerRegAssignmentTable
+      (regalloc.compiler-reg-assignment-table-insert
+        (regalloc.compiler-reg-assignment-table-insert
+          (regalloc.compiler-reg-assignment-table-make 4)
+          0
+          (Register cabi.compiler-reg-id-r9))
+        1
+        (Spill 5))]
+    ;; Case 1: lhs (%r9) dies at point 0 and %r9 is free at next-idx=1.
+    (let
+      [state1 : be_state.CompilerBackendState
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      [fn1 : be_state.CompilerBackendFunctionState
+        (be_state.compiler-backend-state-function-state state1)]
+      [masks1 : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+      [ends1 : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+      (set! (array-ref masks1 0) all-gp)
+      (set! (array-ref masks1 1) (bit-xor all-gp r9-bit))
+      (set! (array-ref ends1 0) 0)
+      (be_state.compiler-backend-function-scratch-set-i64-array!
+        fn1
+        be_state.compiler-backend-scratch-i64-array-scavenge-occupied-masks
+        masks1)
+      (be_state.compiler-backend-function-scratch-set-i64-array!
+        fn1
+        be_state.compiler-backend-scratch-i64-array-scavenge-ends
+        ends1)
+      (be_state.compiler-backend-function-scratch-set-i64!
+        fn1
+        be_state.compiler-backend-scratch-i64-current-instr-reserved-mask
+        r9-bit)
+      (match (be_scalar.compiler-backend-emit-binop-spill-direct-immediate
+        (ast.ast-node-pool-reader-type-segment-bases)
+        assignments
+        1
+        ""
+        (Rotr)
+        (Var 0)
+        (I64 25)
+        (U32)
+        (U32)
+        "$25"
+        state1)
+        [(Ok asm)
+          (test.assert-true
+            (asm-has? asm "    rorl $25, %r9d\n")
+            "dying %r9 lhs rotates in-place without staging copy")
+          (test.assert-true
+            (not (asm-has? asm "%xmm"))
+            "dying %r9 lhs avoids emergency xmm park")]
+        [(Err _)
+          (test.assert-true false "dying-lhs spill immediate binop failed")]))
+    ;; Case 2: lhs (%r9) is still live after point 0 (ends[0] == 2).
+    (let
+      [state2 : be_state.CompilerBackendState
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      [fn2 : be_state.CompilerBackendFunctionState
+        (be_state.compiler-backend-state-function-state state2)]
+      [masks2 : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+      [ends2 : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+      (set! (array-ref masks2 0) all-gp)
+      (set! (array-ref masks2 1) all-gp)
+      (set! (array-ref ends2 0) 2)
+      (be_state.compiler-backend-function-scratch-set-i64-array!
+        fn2
+        be_state.compiler-backend-scratch-i64-array-scavenge-occupied-masks
+        masks2)
+      (be_state.compiler-backend-function-scratch-set-i64-array!
+        fn2
+        be_state.compiler-backend-scratch-i64-array-scavenge-ends
+        ends2)
+      (be_state.compiler-backend-function-scratch-set-i64!
+        fn2
+        be_state.compiler-backend-scratch-i64-current-instr-reserved-mask
+        r9-bit)
+      (match (be_scalar.compiler-backend-emit-binop-spill-direct-immediate
+        (ast.ast-node-pool-reader-type-segment-bases)
+        assignments
+        1
+        ""
+        (Rotr)
+        (Var 0)
+        (I64 25)
+        (U32)
+        (U32)
+        "$25"
+        state2)
+        [(Ok asm)
+          (test.assert-true
+            (not (asm-has? asm "    rorl $25, %r9d\n"))
+            "live %r9 lhs must not be clobbered in-place")]
+        [(Err _)
+          (test.assert-true false "live-lhs spill immediate binop failed")]))
+    ;; Case 3: lhs ends at 0, but another coalesced alias keeps %r9 occupied at next-idx=1.
+    (let
+      [state3 : be_state.CompilerBackendState
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      [fn3 : be_state.CompilerBackendFunctionState
+        (be_state.compiler-backend-state-function-state state3)]
+      [masks3 : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+      [ends3 : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+      (set! (array-ref masks3 0) all-gp)
+      (set! (array-ref masks3 1) all-gp)
+      (set! (array-ref ends3 0) 0)
+      (be_state.compiler-backend-function-scratch-set-i64-array!
+        fn3
+        be_state.compiler-backend-scratch-i64-array-scavenge-occupied-masks
+        masks3)
+      (be_state.compiler-backend-function-scratch-set-i64-array!
+        fn3
+        be_state.compiler-backend-scratch-i64-array-scavenge-ends
+        ends3)
+      (be_state.compiler-backend-function-scratch-set-i64!
+        fn3
+        be_state.compiler-backend-scratch-i64-current-instr-reserved-mask
+        r9-bit)
+      (match (be_scalar.compiler-backend-emit-binop-spill-direct-immediate
+        (ast.ast-node-pool-reader-type-segment-bases)
+        assignments
+        1
+        ""
+        (Rotr)
+        (Var 0)
+        (I64 25)
+        (U32)
+        (U32)
+        "$25"
+        state3)
+        [(Ok asm)
+          (test.assert-true
+            (not (asm-has? asm "    rorl $25, %r9d\n"))
+            "coalesced alias in %r9 at next-idx prevents in-place overwrite")]
+        [(Err _)
+          (test.assert-true
+            false
+            "coalesced-alias spill immediate binop failed")]))
+    ;; Case 4: 2-operand Mul spill-direct-source with dying %rax lhs and spilled rhs
+    ;; reuses %rax in-place (imulq never requires %rax/%rdx exclusion).
+    (let
+      [rax-bit : i64 (be_operand.compiler-backend-scavenge-reg-bit "%rax")]
+      [mul-assign : regalloc.CompilerRegAssignmentTable
+        (regalloc.compiler-reg-assignment-table-insert
+          (regalloc.compiler-reg-assignment-table-insert
+            (regalloc.compiler-reg-assignment-table-insert
+              (regalloc.compiler-reg-assignment-table-make 4)
+              0
+              (Register cabi.compiler-reg-id-rax))
+            1
+            (Spill 2))
+          2
+          (Spill 3))]
+      [state4 : be_state.CompilerBackendState
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      [fn4 : be_state.CompilerBackendFunctionState
+        (be_state.compiler-backend-state-function-state state4)]
+      [masks4 : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+      [ends4 : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+      (set! (array-ref masks4 0) all-gp)
+      (set! (array-ref masks4 1) (bit-xor all-gp rax-bit))
+      (set! (array-ref ends4 0) 0)
+      (be_state.compiler-backend-function-scratch-set-i64-array!
+        fn4
+        be_state.compiler-backend-scratch-i64-array-scavenge-occupied-masks
+        masks4)
+      (be_state.compiler-backend-function-scratch-set-i64-array!
+        fn4
+        be_state.compiler-backend-scratch-i64-array-scavenge-ends
+        ends4)
+      (be_state.compiler-backend-function-scratch-set-i64!
+        fn4
+        be_state.compiler-backend-scratch-i64-current-instr-reserved-mask
+        rax-bit)
+      (match (be_scalar.compiler-backend-emit-binop-spill-direct-source
+        (ast.ast-node-pool-reader-type-segment-bases)
+        mul-assign
+        2
+        "imul"
+        (Mul)
+        (Var 0)
+        (Var 1)
+        (I64)
+        (I64)
+        state4)
+        [(Ok asm)
+          (test.assert-true
+            (asm-has? asm ", %rax\n")
+            "dying %rax lhs in 2-operand imulq reuses %rax directly")
+          (test.assert-true
+            (not (asm-has? asm "    movq %rax, %r8\n"))
+            "dying %rax lhs in 2-operand imulq avoids staging copy to %r8")]
+        [(Err _) (test.assert-true false "dying-rax spill source imul failed")]))
+    ;; Case 5: commutative BitXor with spilled lhs and rhs already in dst-home (%rax)
+    ;; folds the memory operand directly (`xorq slot, %rax`) without staging %rax.
+    (let
+      [comm-assign : regalloc.CompilerRegAssignmentTable
+        (regalloc.compiler-reg-assignment-table-insert
+          (regalloc.compiler-reg-assignment-table-insert
+            (regalloc.compiler-reg-assignment-table-insert
+              (regalloc.compiler-reg-assignment-table-make 4)
+              0
+              (Spill 2))
+            1
+            (Register cabi.compiler-reg-id-rax))
+          2
+          (Register cabi.compiler-reg-id-rax))]
+      [state5 : be_state.CompilerBackendState
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      (match (be_scalar.compiler-backend-emit-binop
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (regalloc.compiler-reg-var-types-empty)
+        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
+        comm-assign
+        2
+        (BitXor)
+        (Var 0)
+        (Var 1)
+        (I64)
+        state5)
+        [(Ok asm)
+          (test.assert-true
+            (asm-has? asm "    xorq ")
+            "commutative spilled-lhs BitXor emits direct xorq")
+          (test.assert-true
+            (not (asm-has? asm "    movq %rax, "))
+            "commutative spilled-lhs BitXor does not stage rhs out of dst-home")]
+        [(Err _)
+          (test.assert-true false "commutative spilled-lhs BitXor failed")]))
+    ;; Case 6: commutative BitAnd with Global lhs and rhs already in dst-home (%rax)
+    ;; keeps the `movq global(%rip), %rax ; andq %scav, %rax` RMW shape so the RMW-2
+    ;; peephole can fold a following store into one `andq %scav, global(%rip)`.
+    (let
+      [rmw-name : i64 (ci.intern "rmw_and")]
+      [rmw-assign : regalloc.CompilerRegAssignmentTable
+        (regalloc.compiler-reg-assignment-table-insert
+          (regalloc.compiler-reg-assignment-table-insert
+            (regalloc.compiler-reg-assignment-table-make 4)
+            1
+            (Register cabi.compiler-reg-id-rax))
+          2
+          (Register cabi.compiler-reg-id-rax))]
+      [state6 : be_state.CompilerBackendState
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      (match (be_scalar.compiler-backend-emit-binop
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (regalloc.compiler-reg-var-types-empty)
+        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
+        rmw-assign
+        2
+        (BitAnd)
+        (Global rmw-name)
+        (Var 1)
+        (I64)
+        state6)
+        [(Ok asm)
+          (test.assert-true
+            (asm-has? asm "    movq _tl_rmw_and(%rip), %rax\n")
+            "global-lhs BitAnd loads global into dst-home for RMW-2 folding")
+          (test.assert-true
+            (not (asm-has? asm "    andq _tl_rmw_and(%rip), %rax\n"))
+            "global-lhs BitAnd does not fold global into source operand")]
+        [(Err _)
+          (test.assert-true false "global-lhs BitAnd RMW preservation failed")]))))
 
 (define (compiler-backend-tail-call-emergency-restore-ok?
   [target : be_state.CompilerBackendTarget]) : bool

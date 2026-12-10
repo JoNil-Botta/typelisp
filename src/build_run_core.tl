@@ -20,6 +20,8 @@
 (import stdlib.vector)
 (import (vector.vector String) as cli_svec)
 (import compiler_driver_core)
+(import compiler_check_core)
+(import compiler_typecheck_core as tc)
 (import compiler_profile_state as profile_state)
 (import compiler_lower)
 (import compiler_backend as backend)
@@ -35,6 +37,7 @@
 (import compiler_ast_types as ast)
 (import compiler_ir_types as ir)
 (import compiler_load as load)
+(import tli_cli_core as tli_cli)
 (import package_dep_core)
 (import package_policy_core as pkg_policy)
 (import compiler_runtime_bindings as runtime_bindings)
@@ -714,6 +717,254 @@
         (process.args-from-string-vec (& origins.declared-by))))
     out))
 
+;: Resolve a manifest `search-paths` value against the manifest directory.
+;: Relative paths are joined and normalized so package builds do not depend on
+;: the caller's working directory; absolute paths are left as written.
+(define (build-package-link-resolve-search-path
+  [manifest-dir : (& str)]
+  [value : String])
+  (:cold) : String
+  (if (load.compiler-load-absolute-path? value)
+    value
+    (load.compiler-load-normalize-path
+      (load.compiler-load-join-root-path (string.copy manifest-dir) value))))
+
+;; The declaration of a link input: its package, and the manifest field when
+;; there is one.
+(define (build-package-link-declared-by [owner : (& str)] [field : (& str)])
+  (:cold) : String
+  (if (= (string.string-length field) 0)
+    (string.copy owner)
+    (str_cat.str-cat-scoped owner " field `" field "`")))
+
+;; `package `NAME` (MANIFEST)`, the owner of a manifest's link inputs.
+(define (build-package-link-owner [name : (& str)] [manifest-path : (& str)])
+  (:cold) : String
+  (str_cat.str-cat-scoped "package `" name "` (" manifest-path ")"))
+
+;; Record the origin of every value of one `(link ...)` field.
+(define (build-package-link-add-field-origins
+  [inputs : SourceToolLinkInputs]
+  [kind : String]
+  [manifest-dir : (& str)]
+  [owner : (& str)]
+  [field : String]
+  [vec : (& vec fs.FsStringVector)])
+  (:cold) : SourceToolLinkInputs
+  (let
+    [out : SourceToolLinkInputs inputs]
+    (for [index (iterator.range 0 (fs.string-vector-len vec))]
+      (let
+        [value : String (fs.string-vector-get vec index "")]
+        (set!
+          out
+          (source-tool-link-inputs-add-origin
+            out
+            (& kind)
+            (if (string.eq (& kind) "search-path")
+              (build-package-link-resolve-search-path manifest-dir value)
+              value)
+            (& (build-package-link-declared-by owner (& field)))))))
+    out))
+
+(define (build-package-link-add-set-origins
+  [inputs : SourceToolLinkInputs]
+  [manifest-dir : String]
+  [owner : String]
+  [prefix : String]
+  [set : (& load.CompilerPkgLinkSet)])
+  (:cold) : SourceToolLinkInputs
+  (build-package-link-add-field-origins
+    (build-package-link-add-field-origins
+      (build-package-link-add-field-origins
+        inputs
+        "library"
+        (& manifest-dir)
+        (& owner)
+        (str_cat.str-cat
+          (owned_view.compiler-owned-shared-view prefix)
+          "libraries")
+        (& set.libraries))
+      "search-path"
+      (& manifest-dir)
+      (& owner)
+      (str_cat.str-cat
+        (owned_view.compiler-owned-shared-view prefix)
+        "search-paths")
+      (& set.search-paths))
+    "arg"
+    (& manifest-dir)
+    (& owner)
+    (str_cat.str-cat prefix "args")
+    (& set.args)))
+
+(define (build-package-link-add-libs
+  [inputs : SourceToolLinkInputs]
+  [vec : (& vec fs.FsStringVector)]
+  [idx : i64])
+  (:cold) : SourceToolLinkInputs
+  (if (>= idx (fs.string-vector-len vec))
+    inputs
+    (build-package-link-add-libs
+      (source-tool-link-inputs-add-ast
+        inputs
+        (Lib (fs.string-vector-get vec idx "")))
+      vec
+      (+ idx 1))))
+
+(define (build-package-link-add-search-paths
+  [inputs : SourceToolLinkInputs]
+  [manifest-dir : String]
+  [vec : (& vec fs.FsStringVector)]
+  [idx : i64])
+  (:cold) : SourceToolLinkInputs
+  (if (>= idx (fs.string-vector-len vec))
+    inputs
+    (build-package-link-add-search-paths
+      (source-tool-link-inputs-add-ast
+        inputs
+        (Search
+          (build-package-link-resolve-search-path
+            (& manifest-dir)
+            (fs.string-vector-get vec idx ""))))
+      manifest-dir
+      vec
+      (+ idx 1))))
+
+(define (build-package-link-add-args
+  [inputs : SourceToolLinkInputs]
+  [vec : (& vec fs.FsStringVector)]
+  [idx : i64])
+  (:cold) : SourceToolLinkInputs
+  (if (>= idx (fs.string-vector-len vec))
+    inputs
+    (build-package-link-add-args
+      (source-tool-link-inputs-add-ast
+        inputs
+        (Arg (fs.string-vector-get vec idx "")))
+      vec
+      (+ idx 1))))
+
+(define (build-package-link-add-scope
+  [inputs : SourceToolLinkInputs]
+  [manifest-dir : (& str)]
+  [owner : (& str)]
+  [prefix : String]
+  [set : (& load.CompilerPkgLinkSet)])
+  (:cold) : SourceToolLinkInputs
+  (build-package-link-add-set-origins
+    (build-package-link-add-args
+      (build-package-link-add-search-paths
+        (build-package-link-add-libs inputs (& set.libraries) 0)
+        (string.copy manifest-dir)
+        (& set.search-paths)
+        0)
+      (& set.args)
+      0)
+    (string.copy manifest-dir)
+    (string.copy owner)
+    prefix
+    set))
+
+;: Convert a manifest `(link ...)` section into link inputs for `target`:
+;: all-target inputs first, then the per-target (linux / windows) inputs,
+;: preserving first-seen order and dropping exact duplicates within each class.
+;: `owner` names the declaring package in every input's origin record.
+(define (build-package-manifest-link-inputs
+  [link : (& load.CompilerPkgLink)]
+  [manifest-dir : (& str)]
+  [owner : (& str)]
+  [target : be_state.CompilerBackendTarget])
+  (:cold) : SourceToolLinkInputs
+  (let
+    [inputs : SourceToolLinkInputs
+      (build-package-link-add-scope
+        (source-tool-link-inputs-empty)
+        manifest-dir
+        owner
+        ""
+        (& link.all))]
+    (match target
+      [(Linux)
+        (build-package-link-add-scope
+          inputs
+          manifest-dir
+          owner
+          "linux-"
+          (& link.linux))]
+      [(Windows)
+        (build-package-link-add-scope
+          inputs
+          manifest-dir
+          owner
+          "windows-"
+          (& link.windows))])))
+
+;; Options a package build accepts.
+(define (build-package-cli-options)
+  (:cold) : String
+  (str_cat.str-cat
+    "--cfg <name> --stdlib-root <dir> --target <target> --opt-level <0|1|2|s> -Os
+     --debug|-g|--backtrace -o <exe> --manifest-path <file> --backend-mode <mode> "
+    (cli_option.cli-package-options)
+    (tli_cli.tli-sysroot-cli-options)))
+
+;; Native link options only source builds accept.
+(define (build-link-cli-options)
+  (:cold) : String
+  "--link-lib <name> --link-search <dir> --link-arg <arg>")
+
+(define (build-link-option!
+  [inputs : (&mut SourceToolLinkInputs)]
+  [args : (& cli_option.CliArgs)]) : bool
+  (when
+    (string.eq (& args.name) "--link-explain")
+    ;; A build that stops before its link must not leave an old explanation.
+    (set! inputs.explain-path (cli_option.cli-args-value args))
+    (match (fs.try-remove-file-if-exists (& inputs.explain-path))
+      [_ unit])
+    (return true))
+  (let
+    [kind : String
+      (cond
+        [(string.eq (& args.name) "--link-lib") "library"]
+        [(string.eq (& args.name) "--link-search") "search-path"]
+        [(string.eq (& args.name) "--link-arg") "arg"]
+        [else (return false)])]
+    [value : String (cli_option.cli-args-value args)]
+    [with-origin : SourceToolLinkInputs
+      (source-tool-link-inputs-add-origin
+        (clone-source-tool-link-inputs inputs)
+        (& kind)
+        (string.copy (& value))
+        (& args.name))]
+    (set!
+      (deref inputs)
+      (cond
+        [(string.eq (& kind) "library")
+          (source-tool-link-inputs-add-lib with-origin value)]
+        [(string.eq (& kind) "search-path")
+          (source-tool-link-inputs-add-search-dir with-origin value)]
+        [else (source-tool-link-inputs-add-raw-arg with-origin value)]))
+    true))
+
+;; The configured lint a source build publishes from its own check: the
+;; observer installed on the production typecheck, and the report run once
+;; that check ends. The report returns the rendered findings, as `Err` when
+;; the policy denies them.
+(defenum SourceToolLint
+  (Disabled)
+  (Observed
+    compiler_check_core.CompilerCheckObserver
+    i64
+    (-> i64 ResultSourceToolString)))
+
+(define (source-tool-report-lint [rendered : String])
+  (:cold) : unit
+  (when
+    (> (string.string-length (& rendered)) 0)
+    (events.report-error (& rendered))))
+
 ;; Derive the native inputs before lowering can retire the declarations.
 ;; Keep the inputs in the caller's scope for CRT selection and the linker.
 (define (source-tool-lower-source
@@ -723,13 +974,16 @@
   [opt-level : i64]
   [mode : be_state.CompilerBackendMode]
   [user-cfgs : sym_i64_env.SymI64Env]
-  [link-inputs : (&mut SourceToolLinkInputs)])
+  [link-inputs : (&mut SourceToolLinkInputs)]
+  [observing : (& compiler_check_core.CompilerCheckObserverState)])
   (:cold) : compiler_driver_core.ResultCompilerDriverLowered
   (let
     [profile : profile_state.CompilerProfileState
       (profile_state.compiler-profile-state-new)]
     [cfgs : sym_i64_env.SymI64Env
-      (compiler_driver_core.compiler-driver-target-cfgs target user-cfgs)]
+      (compiler_check_core.compiler-check-observer-cfgs
+        observing
+        (compiler_driver_core.compiler-driver-target-cfgs target user-cfgs))]
     [_profile : unit
       (cfg
         compile-profile
@@ -852,6 +1106,7 @@
   [opt-level : i64]
   [mode : be_state.CompilerBackendMode]
   [cfgs : sym_i64_env.SymI64Env]
+  [lint : SourceToolLint]
   [link-inputs : (&mut SourceToolLinkInputs)])
   (:cold) : mir_obj.ResultMirObjectEmit
   (let
@@ -859,6 +1114,13 @@
       (if (events.compiler-telemetry?)
         (string.copy (& source))
         "")]
+    [observing : compiler_check_core.CompilerCheckObserverState
+      (compiler_check_core.compiler-check-observer-begin!
+        (tc.tc-serial-job-state)
+        (match (& lint)
+          [(Observed observer _ _) observer]
+          [(SourceToolLint.Disabled)
+            compiler_check_core.CompilerCheckObserver.Unobserved]))]
     [lowered : compiler_driver_core.ResultCompilerDriverLowered
       (source-tool-lower-source
         (& source)
@@ -867,7 +1129,48 @@
         opt-level
         mode
         cfgs
-        link-inputs)]
+        link-inputs
+        (& observing))]
+    [_observed : unit
+      (compiler_check_core.compiler-check-observer-finish! observing)]
+    ;; The lint result of the production check: warnings are printed, and a
+    ;; denied result stops the build before any assembly is emitted.
+    [verdict : ResultSourceToolString
+      (match lint
+        [(Observed _ context report) (report context)]
+        [(SourceToolLint.Disabled) (Ok "")])]
+    [failed : bool
+      (match (& lowered)
+        [(Ok _ _ _ _ _ _ _) false]
+        [(Err _ _) true])]
+    ;; Lint findings follow the check's diagnostics, as `typelisp check`
+    ;; orders them.
+    [report : ResultSourceToolString
+      (match verdict
+        [(Ok rendered)
+          (if failed
+            (Err rendered)
+            (begin
+              (source-tool-report-lint rendered)
+              (Ok "")))]
+        [(Err rendered) (Err rendered)])]
+    (match report
+      [(Ok _) unit]
+      [(Err rendered)
+        (match lowered
+          [(Ok _ _ _ _ _ _ lower-state)
+            (compiler_driver_core.compiler-driver-release-lower-arenas-after-emit!
+              lower-state)
+            (return (Err rendered))]
+          [(Err diag advisories)
+            (compiler_driver_core.compiler-driver-print-advisories
+              (& advisories))
+            (return
+              (Err
+                (str_cat.str-cat
+                  (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
+                    (deref diag))
+                  rendered)))])])
     (match (compiler_driver_core.compiler-driver-emit-lowered-result
       (compiler_driver_core.CompilerDriverOutputRoute.MirObject)
       (& source)
@@ -2477,7 +2780,7 @@
 ;; environment, a program the caller already lowered (the test harness), or
 ;; assembly the caller already emitted (doctests).
 (defenum SourceToolProgram
-  (Source cli_svec.Vec sym_i64_env.SymI64Env)
+  (Source cli_svec.Vec sym_i64_env.SymI64Env SourceToolLint)
   (Lowered
     ir.CompilerIrProgram
     ir.CompilerSourceSpans
@@ -2554,7 +2857,7 @@
   [link-inputs : (&mut SourceToolLinkInputs)])
   (:cold) : mir_obj.ResultMirObjectEmit
   (match program
-    [(Source stdlib-roots cfgs)
+    [(Source stdlib-roots cfgs lint)
       (source-tool-emit-assembly
         source
         target
@@ -2562,6 +2865,7 @@
         opt-level
         mode
         cfgs
+        lint
         link-inputs)]
     [(Lowered lowered spans lower-state harness-entry?)
       (match (compiler_driver_core.compiler-driver-emit-lowered-with-harness-entry
@@ -2789,6 +3093,7 @@
   [opt-level : i64]
   [mode : be_state.CompilerBackendMode]
   [link-inputs : SourceToolLinkInputs]
+  [lint : SourceToolLint]
   [temp-dir : String])
   (:cold) : i64
   (let
@@ -2830,7 +3135,8 @@
               source
               (Source
                 stdlib-roots
-                (target_cfg.compiler-target-user-cfgs (& cfg-names)))
+                (target_cfg.compiler-target-user-cfgs (& cfg-names))
+                lint)
               target
               opt-level
               mode
@@ -2902,7 +3208,8 @@
   [cfg-names : cli_svec.Vec]
   [opt-level : i64]
   [mode : be_state.CompilerBackendMode]
-  [link-inputs : SourceToolLinkInputs])
+  [link-inputs : SourceToolLinkInputs]
+  [lint : SourceToolLint])
   (:cold) : i64
   (match (source-tool-create-temp-dir "typelisp-build")
     [(Ok temp-dir)
@@ -2916,6 +3223,7 @@
         opt-level
         mode
         link-inputs
+        lint
         temp-dir)]
     [(Err message)
       (events.report-error
@@ -2944,6 +3252,7 @@
   [mode : be_state.CompilerBackendMode]
   [link-inputs : SourceToolLinkInputs]
   [stream-output : bool]
+  [lint : SourceToolLint]
   [temp-dir : String])
   (:cold) : i64
   (let
@@ -2955,7 +3264,8 @@
           source
           (Source
             stdlib-roots
-            (target_cfg.compiler-target-user-cfgs (& cfg-names)))
+            (target_cfg.compiler-target-user-cfgs (& cfg-names))
+            lint)
           target
           opt-level
           mode
@@ -2999,6 +3309,32 @@
   [link-inputs : SourceToolLinkInputs]
   [stream-output : bool])
   (:cold) : i64
+  (source-tool-run-source-linted
+    source
+    target
+    stdlib-roots
+    cfg-names
+    runtime-args
+    opt-level
+    mode
+    link-inputs
+    stream-output
+    SourceToolLint.Disabled))
+
+;: Build and run `source`, publishing `lint` from its production check as
+;: `source-tool-build-source` does.
+(define (source-tool-run-source-linted
+  [source : String]
+  [target : be_state.CompilerBackendTarget]
+  [stdlib-roots : cli_svec.Vec]
+  [cfg-names : cli_svec.Vec]
+  [runtime-args : process.ProcessStringList]
+  [opt-level : i64]
+  [mode : be_state.CompilerBackendMode]
+  [link-inputs : SourceToolLinkInputs]
+  [stream-output : bool]
+  [lint : SourceToolLint])
+  (:cold) : i64
   (match (source-tool-create-temp-dir "typelisp-run")
     [(Ok temp-dir)
       (source-tool-run-source-in-temp
@@ -3011,6 +3347,7 @@
         mode
         link-inputs
         stream-output
+        lint
         temp-dir)]
     [(Err message)
       (events.report-error

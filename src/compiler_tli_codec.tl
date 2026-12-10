@@ -2910,8 +2910,25 @@
   (Unread)
   (Computed (Array u8 32)))
 
+;; How much of a TLI file an open verifies. Every tier checks the header, the
+;; build and target identity, section bounds, each accessed pool string's UTF-8
+;; and each decoded record's structure.
+(defenum TliTrust
+  ;; Untrusted input checked whole at open: `index_sha256`, `content_sha256`,
+  ;; every pool string and the compact globals, then each decoded record's
+  ;; `module_sha256` and compact body's `inline_ir_sha256`.
+  (Verify)
+  ;; Untrusted input checked on use: each decoded record's `module_sha256` and
+  ;; compact body's `inline_ir_sha256`, nothing up front.
+  (Lazy)
+  ;; The sysroot found beside the running compiler image and built by it (its
+  ;; header names this compiler build): part of the compiler installation, so
+  ;; no digest is checked.
+  (Owned))
+
 (defstruct TliDirectory
   (schema-version i64)
+  (trust TliTrust)
   (flags i64)
   (compiler-build String)
   (target-triple String)
@@ -2930,6 +2947,13 @@
   (snapshot (__tl_dyn-array (__tl_dyn-array u8)))
   (snapshot-digest (__tl_dyn-array TliSnapshotDigest))
   (owned-bytes i64))
+
+;; Every tier but `Owned` checks each decoded record's digest.
+(define (tli-directory-verifies-records?
+  [directory : (& directory TliDirectory)]) : bool
+  (match directory.trust
+    [(Owned) false]
+    [_ true]))
 
 ;; Package identities cover the whole wire image, including the header digest
 ;; fields. Cache the value with the immutable snapshot across batch attachments.
@@ -3147,9 +3171,13 @@
 ;; Open the envelope over a private arena-owned snapshot.
 (define (tli-decode-directory-inner
   [bytes : (__tl_dyn-array u8)]
-  [verify-content-digest? : bool]) : TliDirectoryResult
+  [trust : TliTrust]) : TliDirectoryResult
   (let
     [length : i64 (array-length bytes)]
+    [verify-content-digest? : bool
+      (match trust
+        [(Verify) true]
+        [_ false])]
     (when (> length tli-max-file-bytes) (return (tli-file-limit-error)))
     (let
       [rd : binary.CompilerIncrementalBinaryReader
@@ -3312,6 +3340,7 @@
                     [directory : TliDirectory
                       (TliDirectory
                         version
+                        trust
                         flags
                         build
                         target
@@ -3406,15 +3435,15 @@
 ;; Borrowed input arrays can be changed by the caller after opening.
 (define (tli-decode-directory-copy
   [bytes : (& bytes (__tl_dyn-array u8))]
-  [verify-content-digest? : bool]) : TliDirectoryResult
+  [trust : TliTrust]) : TliDirectoryResult
   (if (> (array-length bytes) tli-max-file-bytes)
     (tli-file-limit-error)
     (tli-decode-directory-inner
       (binary.compiler-incremental-binary-copy bytes)
-      verify-content-digest?)))
+      trust)))
 
 (define (tli-decode-directory [bytes : (& bytes (__tl_dyn-array u8))]) : TliDirectoryResult
-  (tli-decode-directory-copy bytes true))
+  (tli-decode-directory-copy bytes TliTrust.Verify))
 
 (define (tli-check-directory-compatibility
   [decoded : TliDirectoryResult]
@@ -3441,23 +3470,10 @@
 (define (tli-decode-directory-for
   [bytes : (& bytes (__tl_dyn-array u8))]
   [expected-build : (& expected-build str)]
-  [expected-target : (& expected-target str)]) : TliDirectoryResult
+  [expected-target : (& expected-target str)]
+  [trust : TliTrust]) : TliDirectoryResult
   (tli-check-directory-compatibility
-    (tli-decode-directory-copy bytes true)
-    expected-build
-    expected-target))
-
-;; Lazy open for compiler-job hydration: skips up-front index and content
-;; SHA-256 hashing and decoding unused pool strings. Header fields, section
-;; bounds, every accessed pool string's UTF-8, every decoded module record's
-;; `module_sha256` and import digests, and every decoded compact body's
-;; `inline_ir_sha256` are verified fail-closed.
-(define (tli-decode-directory-for-lazy
-  [bytes : (& bytes (__tl_dyn-array u8))]
-  [expected-build : (& expected-build str)]
-  [expected-target : (& expected-target str)]) : TliDirectoryResult
-  (tli-check-directory-compatibility
-    (tli-decode-directory-copy bytes false)
+    (tli-decode-directory-copy bytes trust)
     expected-build
     expected-target))
 
@@ -3466,9 +3482,9 @@
   [bytes : (__tl_dyn-array u8)]
   [expected-build : (& expected-build str)]
   [expected-target : (& expected-target str)]
-  [verify-content-digest? : bool]) : TliDirectoryResult
+  [trust : TliTrust]) : TliDirectoryResult
   (tli-check-directory-compatibility
-    (tli-decode-directory-inner bytes verify-content-digest?)
+    (tli-decode-directory-inner bytes trust)
     expected-build
     expected-target))
 
@@ -3672,30 +3688,31 @@
             (tli.TliDecodeError.OffsetOutOfRange)
             start
             "TLI record lies outside the file"))]
+      [(and
+          (tli-directory-verifies-records? directory)
+          (not
+            (tli-digest-eq?
+              (&
+                (tli-module-digest
+                  (& (array-ref directory.snapshot 0))
+                  start
+                  length))
+              (& entry.module-sha256))))
+        (TliBudgetedModuleResult.Err
+          (tli.TliDecodeFailure
+            (tli.TliDecodeError.DigestMismatch)
+            start
+            "TLI module SHA-256 mismatch"))]
       [else
         (let
-          [computed : (Array u8 32)
-            (tli-module-digest
-              (& (array-ref directory.snapshot 0))
-              start
-              length)]
-          (when
-            (not (tli-digest-eq? (& computed) (& entry.module-sha256)))
-            (return
-              (TliBudgetedModuleResult.Err
-                (tli.TliDecodeFailure
-                  (tli.TliDecodeError.DigestMismatch)
-                  start
-                  "TLI module SHA-256 mismatch"))))
-          (let
-            [rd : binary.CompilerIncrementalBinaryReader
-              (tli-section-reader directory start length owned-bytes)]
-            [record : tli.TliModuleRecord
-              (tli-read-record! (&mut rd) (& directory.pool) entry directory)]
-            (tli-check-end! (&mut rd))
-            (if rd.cursor.ok?
-              (TliBudgetedModuleResult.Ok record rd.owned-bytes)
-              (TliBudgetedModuleResult.Err (tli-read-error (& rd))))))])))
+          [rd : binary.CompilerIncrementalBinaryReader
+            (tli-section-reader directory start length owned-bytes)]
+          [record : tli.TliModuleRecord
+            (tli-read-record! (&mut rd) (& directory.pool) entry directory)]
+          (tli-check-end! (&mut rd))
+          (if rd.cursor.ok?
+            (TliBudgetedModuleResult.Ok record rd.owned-bytes)
+            (TliBudgetedModuleResult.Err (tli-read-error (& rd)))))])))
 
 ;; Read only the second u32 string-pool id (`source_path`) from record `index`
 ;; without decoding types, functions, or values.
@@ -4152,10 +4169,17 @@
           "TLI compact body slice lies outside compact IR section"))))
   (let
     [abs-start : i64 (+ directory.compact-ir-offset rel-offset)]
-    [computed : (Array u8 32)
-      (tli-module-digest (& (array-ref directory.snapshot 0)) abs-start length)]
-    (unless
-      (tli-digest-eq? (& computed) expected-sha)
+    (when
+      (and
+        (tli-directory-verifies-records? directory)
+        (not
+          (tli-digest-eq?
+            (&
+              (tli-module-digest
+                (& (array-ref directory.snapshot 0))
+                abs-start
+                length))
+            expected-sha)))
       (return
         (TliCompactBodyResult.Err
           (tli.TliDecodeFailure

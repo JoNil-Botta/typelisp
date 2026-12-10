@@ -9,6 +9,7 @@
 (import linker_pe_icf as icf)
 (import linker_pe_imports as imp)
 (import linker_pe_input as input)
+(import linker_pe_exports as ex)
 (import linker_pe_layout as layout)
 (import linker_pe_resolve as resolve)
 (import linker_pe_static as linker)
@@ -118,7 +119,8 @@
     l.image.entry
     (& l.image.tls)
     l.image.thunk
-    (& l.image.relocations))
+    (& l.image.relocations)
+    (& (ex.none)))
     [(Ok) ""]
     [(Err why) why]))
 

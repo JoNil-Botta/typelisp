@@ -1109,7 +1109,7 @@ MODULE_VIEW_BUILT=$(profile_live_counter_value_in "$MODULE_VIEW_STDERR" "lower.m
 echo "[compile-profile] verify compile-wide peak survives nested reset"
 run_logged "$PEAK_RESET_STDOUT" "$PEAK_RESET_STDERR" "compile-wide nested peak reset fixture failed" \
     "$PROFILE_BIN" run tests/integration/compile_profile_nested_peak_reset.tl \
-    --cfg compile-profile --stdlib-root . --stdlib-root stdlib
+    --cfg compile-profile --stdlib-root . --stdlib-root stdlib --stdlib-root src
 
 echo "[compile-profile] verify zeroed array allocation counts"
 run_logged "$WORKDIR/make-array.stdout" "$WORKDIR/make-array.stderr" "zeroed array allocation count fixture failed" \

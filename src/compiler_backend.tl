@@ -22241,6 +22241,14 @@
                   [t2 (cond [(= t ot) nt] [else t])]
                   [f2 (cond [(= f ot) nt] [else f])]
                   (set! (array-ref io k) (Branch c2 t2 f2))))]
+            [(TotalEnumBranch c t f)
+              (when
+                (or (= t ot) (= f ot))
+                (let
+                  [c2 (compiler_ir_types.compiler-ir-clone-value c)]
+                  [t2 (cond [(= t ot) nt] [else t])]
+                  [f2 (cond [(= f ot) nt] [else f])]
+                  (set! (array-ref io k) (TotalEnumBranch c2 t2 f2))))]
             [(Phi d ps ty)
               (when
                 (>= op 0)

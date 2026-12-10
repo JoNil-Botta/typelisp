@@ -54,6 +54,75 @@ file c257_placement_park.tl
             (+= acc c)
             (+= i 1)))))
     acc))
+
+;; 3. Exhaustive 2-variant enum match at loop backedge with non-coalesced
+;;    loop-carried phi rewrites into `.backphi` fallthrough at -O2.
+(defenum LoopStep
+  (Cont)
+  (Stop))
+
+(define (enum-backedge-carry
+  [xs : (& (__tl_dyn-array i64))]
+  [n : i64]) : i64
+  (let
+    [i : i64 0]
+    [a : i64 1]
+    [b : i64 2]
+    [c : i64 3]
+    (while true
+      (let
+        [x : i64 (if (< i n) (array-ref xs i) 0)]
+        [na : i64 (if (> x 0) (+ b x) (- c x))]
+        [nb : i64 (+ a na)]
+        [nc : i64 (bit-xor b na)]
+        [st : LoopStep (if (< (+ i 1) n) (LoopStep.Cont) (LoopStep.Stop))]
+        (set! a na)
+        (set! b nb)
+        (set! c nc)
+        (+= i 1)
+        (match st
+          [LoopStep.Cont unit]
+          [LoopStep.Stop (break)])))
+    (+ a (+ b c))))
+end-file
+
+file c257_placement_park_enum_run.tl
+(defenum LoopStep
+  (Cont)
+  (Stop))
+
+(define (enum-backedge-carry
+  [xs : (& (__tl_dyn-array i64))]
+  [n : i64]) : i64
+  (let
+    [i : i64 0]
+    [a : i64 1]
+    [b : i64 2]
+    [c : i64 3]
+    (while true
+      (let
+        [x : i64 (if (< i n) (array-ref xs i) 0)]
+        [na : i64 (if (> x 0) (+ b x) (- c x))]
+        [nb : i64 (+ a na)]
+        [nc : i64 (bit-xor b na)]
+        [st : LoopStep (if (< (+ i 1) n) (LoopStep.Cont) (LoopStep.Stop))]
+        (set! a na)
+        (set! b nb)
+        (set! c nc)
+        (+= i 1)
+        (match st
+          [LoopStep.Cont unit]
+          [LoopStep.Stop (break)])))
+    (+ a (+ b c))))
+
+(define (main) : i64
+  (let
+    [xs : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+    (set! (array-ref xs 0) 3)
+    (set! (array-ref xs 1) -2)
+    (set! (array-ref xs 2) 5)
+    (set! (array-ref xs 3) -1)
+    (enum-backedge-carry (& xs) 4)))
 end-file
 
 case c257-backedge-phi-fallthrough
@@ -83,3 +152,20 @@ in fn _tl_c257_placement_park_scan_rare_escape
 after ^[[:space:]]+je [.]L.*_if_then[.]4$
 next-line ^[.]L.*_if_else[.]5:$
 order _if_else.5: || _while_exit.2: || _if_then.4:
+
+case c257-backedge-phi-enum-match
+source {{work}}/c257_placement_park.tl
+args --no-entry
+target linux-x86_64 windows-x86_64
+opt 2
+in fn _tl_c257_placement_park_enum_backedge_carry
+match ^[.]L[^ ]*[.]backphi:$
+match ^[[:space:]]+jl [.]L[^ ]*[.]backphi$
+order _if_merge.9.backphi: || _while_header.0: || _if_merge.9:
+
+case c257-backedge-phi-enum-match-run
+source {{work}}/c257_placement_park_enum_run.tl
+target linux-x86_64
+opt 0 1 2 s
+do build-run
+exit 81

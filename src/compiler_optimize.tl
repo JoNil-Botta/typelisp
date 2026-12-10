@@ -18030,6 +18030,22 @@
 (defenum OptSsaConstructResult
   (Result ir.CompilerIrFunction OptCfgContext OptSsaVerdict))
 
+(define (opt-ssa-needs-return-storage-verify?
+  [func : (& ir.CompilerIrFunction)]
+  [facts : (& OptSsaFacts)]) : bool
+  (match func
+    [(Function _ params _ _ _ abi _)
+      (match abi
+        [(ir.CompilerIrFunctionAbi.ReturnStorage boxed)
+          (let
+            [hidden-index : i64 (deref boxed).index]
+            (if (and (>= hidden-index 0) (< hidden-index params.len))
+              (match (ir.compiler-ir-param-seq-borrow params hidden-index)
+                [(ir.CompilerIrParam.Param _ _ hidden-var)
+                  (opt-ssa-candidate? facts hidden-var)])
+              true))]
+        [_ false])]))
+
 (define (opt-ssa-construct-materialized-with-context-result
   [fallback : (& ir.CompilerIrFunction)]
   [blocks : (& ir.CompilerIrBlockList)]
@@ -18048,6 +18064,8 @@
             renamed
             outs
             sites)]
+        [verify-return-storage? : bool
+          (opt-ssa-needs-return-storage-verify? fallback facts)]
         (opt-verify-at
           "ssa"
           (opt-verify-post-at
@@ -18059,7 +18077,7 @@
               next-blocks
               next-frame
               false
-              true)
+              verify-return-storage?)
               [(Result func committed?)
                 (OptSsaConstructResult.Result
                   func
